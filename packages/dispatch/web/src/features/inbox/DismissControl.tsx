@@ -1,7 +1,7 @@
 import { createContext, type ReactNode, useContext } from "react";
 
 import type { MyReplyRow } from "../../api/types";
-import { linkHoverText, linkText } from "../../theme/shell-classes";
+import { textMutedHoverToSecondary } from "../../theme/shell-classes";
 import type { InboxShow } from "../refs/routes";
 import { ThreadLine } from "./ThreadTitle";
 import { dismissThreadRow, type InboxDismissRow } from "./useInboxDismiss";
@@ -70,7 +70,10 @@ export function DismissControl({
       {(line) => (
         <button
           aria-label={`${label}: ${line ?? ""}`}
-          className={`min-h-11 shrink-0 text-sm font-medium md:min-h-8 ${linkText} ${linkHoverText} ${
+          // A control, not a link: its words are the muted grey and darken under the pointer.
+          // Blue is for links, focus, the selected item and the unread dot alone (the design's
+          // Part 5, 21.2 rule 7; the triage's item 35).
+          className={`min-h-11 shrink-0 text-sm font-medium md:min-h-8 ${textMutedHoverToSecondary} ${
             shown
               ? ""
               : "opacity-0 group-focus-within:opacity-100 group-hover:opacity-100 [@media(hover:none)]:opacity-100 [@media(any-pointer:coarse)]:opacity-100"

@@ -174,7 +174,9 @@ test("with no node focused, the facts are the issue's", () => {
       within(facts).getByRole("heading", { name: PROPERTY_LABELS.focused_node })
     ).toBeDefined();
     const text = facts.textContent ?? "";
-    expect(text).toContain(`${sentenceCase(NODE_TYPE_NAMES.issue)}:`);
+    // A field's label is its words alone (the design's Part 3, 15.2, Field; the triage's
+    // item 36 took the colons off).
+    expect(text).toContain(sentenceCase(NODE_TYPE_NAMES.issue));
     expect(text).toContain(issue.title);
     expect(text).toContain(issueStatusWord("in_progress"));
     expect(
@@ -392,12 +394,13 @@ test("the facts name the focused node's kind, state and author, and draw no firs
         fact.querySelector("dd")?.textContent,
       ])
     ).toEqual([
-      [`${CONTROL_LABELS.node_kind}:`, sentenceCase(NODE_TYPE_NAMES.ask)],
-      [`${PROPERTY_LABELS.status}:`, NODE_STATE_WORDS.ask.open],
-      [`${CONTROL_LABELS.written_by}:`, "bob"],
+      [CONTROL_LABELS.node_kind, sentenceCase(NODE_TYPE_NAMES.ask)],
+      [PROPERTY_LABELS.status, NODE_STATE_WORDS.ask.open],
+      [CONTROL_LABELS.written_by, "bob"],
     ]);
     // `textContent` separates each row's words, so word-boundary matches read the kind as a word
-    // (`Kind: Question Status: Open`, not `Kind:QuestionStatus:Open`).
+    // (`Kind Question Status Open`, not `KindQuestionStatusOpen`): a field's label is its words
+    // alone, with no colon after them (the design's Part 3, 15.2, Field).
     expect(facts.textContent).toMatch(new RegExp(`\\b${NODE_TYPE_NAMES.ask}\\b`, "i"));
     expect(facts.textContent, "the facts drew the row's first line").not.toContain(question.text);
   } finally {

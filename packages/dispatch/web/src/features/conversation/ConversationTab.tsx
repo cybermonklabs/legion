@@ -15,7 +15,6 @@ import type {
   MessageWithTrees,
   UserState,
 } from "../../api/types";
-import { dsGhostControl } from "../../components/design-controls";
 import { PinButton } from "../../components/PinButton";
 import { FOOT_COMPOSER_FRAME_BOUND, useFootInset } from "../../hooks/useFootInset";
 import { useSending } from "../../hooks/useSending";
@@ -1473,10 +1472,11 @@ export function ConversationTab({
           {FILTERS.map(({ label, value }) => (
             <button
               aria-pressed={filter === value}
-              // Ghost controls at the design language's one control height, the one that is on
-              // marked by its fill: the group was an outlined box of 44 px buttons standing
-              // among ghost controls (the design's Part 5, 21.2 rule 3; the triage's item 28).
-              className={`${dsGhostControl} ${
+              // Ghost controls, the one that is on marked by its fill: the group was an
+              // outlined box standing among ghost controls (the design's Part 5, 21.2 rule 3;
+              // the triage's item 28). Each keeps the box it had - 44 px under a finger, 32 px
+              // from `md` - so no press square of its own stands over its neighbour's.
+              className={`min-h-11 rounded-md px-3 text-sm font-medium md:min-h-8 ${
                 filter === value
                   ? `${surfaceMutedBg} ${textPrimaryOnSurfaceMuted}`
                   : textSecondaryOnCanvas

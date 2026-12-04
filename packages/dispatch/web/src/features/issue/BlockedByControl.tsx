@@ -7,6 +7,7 @@ import type { IssueDetails } from "../../api/types";
 import { CappedGroup } from "../../components/CappedGroup";
 import { dsGhostControlStart } from "../../components/design-controls";
 import { RefusableButton } from "../../components/RefusableButton";
+import { usePageWords } from "../../components/tooltips";
 import { inputMethodKey } from "../../hooks/inputMethodKey";
 import { textPrimaryOnSurface } from "../../theme/classes";
 import {
@@ -101,6 +102,9 @@ export function IssueKeyLine({
   issue: IssueDetails | undefined;
   issueKey: string;
 }): ReactNode {
+  // Inside `NoTooltips` each text carries one of the page's two marks (R21): the issue's key
+  // and its title are the issue's own words, its status word is the page's.
+  const page = usePageWords();
   return (
     <Link
       // The mark stands beside the entry's first line, never beside its second: below 80 rem
@@ -114,15 +118,17 @@ export function IssueKeyLine({
       to={buildIssuePath({ key: issueKey, kind: "issue" })}
     >
       {issue === undefined ? null : <StatusIcon className="mt-0.5" status={issue.status} />}
-      <span className="min-w-0">
+      <span className="min-w-0" {...page?.authorText}>
         {/* The key is one run and never breaks inside itself: the row drew "INFRA-" over
             "4869", which reads as another issue (`sidebar-1196-new-1440x900-whole-2.png`; the
             triage's item 25; the design's Part 5, 22.4 fault 3). The title beside it gives
             way instead. */}
-        <span className="font-semibold whitespace-nowrap">{issueKey}</span>
+        <span className="font-semibold whitespace-nowrap" data-issue-key="">
+          {issueKey}
+        </span>
         {issue === undefined ? null : (
           <>
-            <span className={`mx-2 text-xs ${textMutedOnSurface}`}>
+            <span className={`mx-2 text-xs ${textMutedOnSurface}`} {...page?.pageChrome}>
               {isIssueStatus(issue.status) ? statusLabel(issue.status) : issue.status}
             </span>
             <span className={textPrimaryOnSurface}>{issue.title}</span>

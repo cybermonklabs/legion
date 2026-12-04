@@ -95,10 +95,14 @@ function AskReply({
   const page = usePageWords();
   return (
     // No fill and no indent around a reply: the thread is a run of bylines on the card's own
-    // ground, each reply under the one before it in time order (CR-4).
+    // ground, each reply under the one before it in time order (CR-4). The reply is laid on
+    // the named indent's own two columns - the 20 px mark, then 8 px, then the words - so its
+    // byline and its words start on one line with the card's kind word and the asker's name,
+    // and the indent is a column's width and a gap of the scale rather than 28 px of padding
+    // (the design's Part 5, 21.2 rules 1 and 2; the triage's item 33).
     <li
       aria-current={current ? "true" : undefined}
-      className="text-sm"
+      className="grid grid-cols-[1.25rem_minmax(0,1fr)] gap-x-2 text-sm"
       data-reply=""
       data-reply-unread={unread ? "" : undefined}
       ref={markRef}
@@ -108,7 +112,7 @@ function AskReply({
           beside it, so a byline that wraps never starts or ends a line with one (the design's
           Part 5, 22.3). */}
       <p
-        className={`flex min-h-7 min-w-0 items-center gap-2 text-xs ${tooltips ? textMutedOnSurface : ON_PAGE.quiet}`}
+        className={`col-span-2 flex min-h-7 min-w-0 items-center gap-2 text-xs ${tooltips ? textMutedOnSurface : ON_PAGE.quiet}`}
       >
         <AskAvatar actor={comment.author} tone={tooltips ? "main" : "page"} />
         {unread ? (
@@ -135,13 +139,11 @@ function AskReply({
           <CopyRefButton className="ds-control ml-auto h-7 min-h-0! max-md:h-9" route={reference} />
         )}
       </p>
-      {/* The reply's words start on the named 28 px indent, under its author's name and on the
-          column the card's kind word and the asker's name stand on: the reply itself keeps the
-          content edge, where its avatar is (CR-4's "no indent and no fill"; the design's
-          Part 5, 21.2 rule 1; the triage's item 33, which read a reply's text on the content
-          edge under a name 28 px in). */}
+      {/* The reply's words stand in the indent's second column, under its author's name and on
+          the column the card's kind word and the asker's name stand on, while the reply itself
+          keeps the content edge, where its avatar is (CR-4's "no indent and no fill"). */}
       <div
-        className={`mt-1 pl-7 ${tooltips ? textPrimaryOnSurface : ON_PAGE.ink}`}
+        className={`col-start-2 mt-1 ${tooltips ? textPrimaryOnSurface : ON_PAGE.ink}`}
         {...page?.authorText}
       >
         <PostBody

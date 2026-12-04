@@ -1984,6 +1984,54 @@ export async function seedRootWithLinks(): Promise<RootLinksSeed> {
   return { blocked: blocked.key, blocker: blocker.key, issueKey: root, underIt };
 }
 
+/** An issue whose sidebar draws each unit the design's rule 5 names, in the shapes the pictures
+ *  caught breaking (`sidebar-1196-new-1440x900-whole-2.png`, `issue-481-today-1440x900.png`). */
+export interface SidebarUnitsSeed {
+  /** The issue the sidebar is read on. */
+  readonly issueKey: string;
+  /** The issue it waits on, whose title is long enough to wrap in the sidebar's column. */
+  readonly blocker: { readonly key: string; readonly title: string };
+  /** Its parent, with a status of its own and a title the row draws beside the key. */
+  readonly parent: { readonly key: string; readonly title: string };
+  /** The pull request's repository and number, as the sidebar's Code group names them. */
+  readonly pull: { readonly number: number; readonly repository: string };
+}
+
+/** An issue with a parent, a blocker and a pull request, for the units of the sidebar: the
+ *  Parent row drew a bare key with no mark and no title, a blocker's key broke inside itself
+ *  ("INFRA-" over "4869") and the pull request's number broke after its "#"
+ *  (`issue-481-today-1440x900.png`, `sidebar-1196-new-1440x900-whole-2.png`; the triage's
+ *  items 25 and 38). Every title here is long, and the repository's name is as long as
+ *  `cybermonklabs/legion`, so each value wraps in the sidebar's column at every width this
+ *  part reads. No fake GitHub stands behind the link, as none stood behind the picture's: the
+ *  repository and the number are the address's own, which the page draws before any read. */
+export async function seedSidebarUnits(): Promise<SidebarUnitsSeed> {
+  const parent = await newIssue(
+    "The ledger's move to the new region, with the mirror's copy and the cutover night"
+  );
+  await patchIssue(parent.key, { status: "in_progress" });
+  const issue = await newIssue("The cutover night's own run book", { parent: parent.key });
+  const blocker = await newIssue(
+    "The design research the page waits on, read end to end before the cutover"
+  );
+  const repository = `cybermonklabs/hac-ledger-${crypto.randomUUID().slice(0, 8)}`;
+  const number = 2813;
+  await patchIssue(issue.key, {
+    blocked_by: [blocker.key],
+    external_links: [{ kind: "github_pr", url: `https://github.com/${repository}/pull/${number}` }],
+  });
+  const read = await getIssue(issue.key);
+  expect(read.parent, `${issue.key} stands under ${parent.key}`).toBe(parent.key);
+  expect(read.blocked_by ?? [], `${blocker.key} blocks ${issue.key}`).toEqual([blocker.key]);
+  expect(read.external_links ?? [], `${issue.key} names its pull request`).toHaveLength(1);
+  return {
+    blocker: { key: blocker.key, title: blocker.title },
+    issueKey: issue.key,
+    parent: { key: parent.key, title: parent.title },
+    pull: { number, repository },
+  };
+}
+
 /** The steps of `seedLongApproval`'s spec, one paragraph each, which the document draws on one
  *  line: at 40 steps and a 900 px screen its document runs past the screen, so what the pane
  *  draws after it starts below the screen. */

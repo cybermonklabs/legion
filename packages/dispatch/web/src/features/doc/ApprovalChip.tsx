@@ -85,7 +85,6 @@ const ON_PAGE = {
   dialog: `${pageHairBorder} ${pagePaperBg}`,
   dismiss: pageQuietText,
   failure: pageFailedText,
-  filled: `${pageInkFill} refused:cursor-not-allowed refused:bg-page-hair refused:text-page-muted`,
   heading: pageInkText,
   pending: pageQuietText,
   reason: pageMutedText,

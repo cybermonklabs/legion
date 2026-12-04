@@ -176,7 +176,9 @@ export function IssuePins({
   return (
     <section aria-label={CONTROL_LABELS.pinned} data-testid="issue-pins">
       <h2
-        className={`text-sm font-semibold outline-none ${pageInkText}`}
+        // A group heading: 12 px weight 600, as every other heading of the sidebar is (the
+        // design's Part 3, 15.2, Group heading; the triage's item 36).
+        className={`text-xs font-semibold outline-none ${pageInkText}`}
         ref={heading}
         tabIndex={-1}
         {...pageChrome}

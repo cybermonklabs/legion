@@ -2060,6 +2060,16 @@ const ONE_LINE_BY_ROW_25 = "[data-one-line-name]";
 const WORD_BOUNDS_BY_FIX_28 = "[data-open-decision-link]";
 
 /**
+ * The runs that hold their line inside a value on purpose, because a key cut in two reads as
+ * another issue (the design's Part 5, 22.4 fault 3, "A key, a date, a version and a short code
+ * chip never break"; the triage's item 25): an issue's key in a sidebar list and in Parent
+ * (`data-issue-key`), a pull request's number (`data-pr-number`) and the issue key a session's
+ * title ends in (`data-name-key`). Each stands inside a value that wraps around it, so the
+ * value still gives way in its row; only the run itself does not.
+ */
+const KEY_RUNS = "[data-issue-key], [data-pr-number], [data-name-key]";
+
+/**
  * The one element that carries the mark of a value and is no value: the card's avatar tile
  * (`data-ask-avatar`, `ask-body/ask-agent.tsx`). It is a mark of the author, a 20 px square of
  * the one or two first letters of their name, drawn beside the name itself and hidden from a
@@ -2160,7 +2170,7 @@ function wrapOffences(mountName: string, value: Element, root: Element): string[
   ];
   for (const [where, elements] of read) {
     for (const element of elements) {
-      if (element.matches(ONE_LINE_BY_ROW_25)) continue;
+      if (element.matches(ONE_LINE_BY_ROW_25) || element.matches(KEY_RUNS)) continue;
       const held = holdsItsLine(element);
       if (held.length === 0) continue;
       offences.push(

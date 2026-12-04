@@ -76,7 +76,7 @@ import {
 import { SubscribedAgents } from "../issue/SubscribedAgents";
 import { issue as marginIssue } from "../margin/margin-fixture";
 import { IssuePriorityLine } from "../priorities/IssuePriorityLine";
-import { AgentName, AgentUnresponsiveNote, useAgentText } from "../refs/AgentName";
+import { AgentName, AgentUnresponsiveNote, UNNAMED_AGENT, useAgentText } from "../refs/AgentName";
 import { warmMarkdownRenderer } from "../refs/markdown-engine";
 import { mentionOptions } from "../refs/party-options";
 import { Timestamp } from "../refs/Timestamp";
@@ -1169,6 +1169,12 @@ function textNode(words: string): string {
   return JSON.stringify(words);
 }
 
+/** The box a divider and the part it divides stand in, in the pill: the two are one item of
+ *  the chip's line, so a "·" never ends a line with nothing after it (`ClaimChip`'s
+ *  `SincePart`; the triage's item 25). In a row of Details they are words of one sentence and
+ *  stand in no box of their own. */
+const PILL_SINCE_PART = '<span class="inline-flex min-w-0 max-w-full items-center gap-1">';
+
 /** The claim's markup in each state as `ClaimChip` drew it before a claim in a row of Details
  *  became a sentence (`claimShape`): `main`'s pill outside `NoTooltips`, with `inRow` or without,
  *  and the header's pill inside it. Inside, each of the page's words is built from its list
@@ -1184,9 +1190,11 @@ const RECORDED_CLAIMS: Readonly<Record<Surface, Readonly<Record<ClaimState, read
         '<span class="shrink-0">',
         textNode(PROPERTY_LABELS.claim),
         '<span class="min-w-0 [overflow-wrap:anywhere]">',
+        PILL_SINCE_PART,
         '<span class="min-w-0 [overflow-wrap:anywhere]">',
         '"·"',
         '<time class="min-w-0 [overflow-wrap:anywhere] max-w-full [overflow-wrap:anywhere]">',
+        PILL_SINCE_PART,
         '<span class="min-w-0 [overflow-wrap:anywhere]">',
         '"·"',
         '<span class="min-w-0 [overflow-wrap:anywhere]">',
@@ -1202,6 +1210,7 @@ const RECORDED_CLAIMS: Readonly<Record<Surface, Readonly<Record<ClaimState, read
         '<span class="shrink-0">',
         textNode(PROPERTY_LABELS.claim),
         '<span class="min-w-0 [overflow-wrap:anywhere]">',
+        PILL_SINCE_PART,
         '<span class="min-w-0 [overflow-wrap:anywhere]">',
         '"·"',
         '<time class="min-w-0 [overflow-wrap:anywhere] max-w-full [overflow-wrap:anywhere]">',
@@ -1211,9 +1220,11 @@ const RECORDED_CLAIMS: Readonly<Record<Surface, Readonly<Record<ClaimState, read
         '<span class="shrink-0">',
         textNode(PROPERTY_LABELS.claim),
         '<span class="min-w-0 [overflow-wrap:anywhere]">',
+        PILL_SINCE_PART,
         '<span class="min-w-0 [overflow-wrap:anywhere]">',
         '"·"',
         '<time class="min-w-0 [overflow-wrap:anywhere] max-w-full [overflow-wrap:anywhere]">',
+        PILL_SINCE_PART,
         '<span class="min-w-0 [overflow-wrap:anywhere]">',
         '"·"',
         '<span class="min-w-0 [overflow-wrap:anywhere]">',
@@ -1224,9 +1235,11 @@ const RECORDED_CLAIMS: Readonly<Record<Surface, Readonly<Record<ClaimState, read
         '<span class="shrink-0">',
         textNode(PROPERTY_LABELS.claim),
         '<span class="min-w-0 [overflow-wrap:anywhere]">',
+        PILL_SINCE_PART,
         '<span class="min-w-0 [overflow-wrap:anywhere]">',
         '"·"',
         '<time class="min-w-0 [overflow-wrap:anywhere] max-w-full [overflow-wrap:anywhere]">',
+        PILL_SINCE_PART,
         '<span class="min-w-0 [overflow-wrap:anywhere]">',
         '"·"',
         '<span class="min-w-0 [overflow-wrap:anywhere]">',
@@ -1237,9 +1250,11 @@ const RECORDED_CLAIMS: Readonly<Record<Surface, Readonly<Record<ClaimState, read
         '<span class="shrink-0">',
         textNode(PROPERTY_LABELS.claim),
         '<span class="min-w-0 [overflow-wrap:anywhere]">',
+        PILL_SINCE_PART,
         '<span class="min-w-0 [overflow-wrap:anywhere]">',
         '"·"',
         '<time class="min-w-0 [overflow-wrap:anywhere] max-w-full [overflow-wrap:anywhere]">',
+        PILL_SINCE_PART,
         '<span class="min-w-0 [overflow-wrap:anywhere]">',
         '"·"',
         '<span class="min-w-0 [overflow-wrap:anywhere]">',
@@ -1261,9 +1276,11 @@ const RECORDED_CLAIMS: Readonly<Record<Surface, Readonly<Record<ClaimState, read
         '<span class="truncate ">',
         '<span class="min-w-0 [overflow-wrap:anywhere] min-w-0 truncate">',
         '<span class="inline-flex min-w-0 max-w-full flex-wrap items-center gap-1">',
+        PILL_SINCE_PART,
         '<span class="min-w-0 [overflow-wrap:anywhere]">',
         '"·"',
         '<time class="min-w-0 [overflow-wrap:anywhere]">',
+        PILL_SINCE_PART,
         '<span class="min-w-0 [overflow-wrap:anywhere]">',
         '"·"',
         '<span class="min-w-0 [overflow-wrap:anywhere]">',
@@ -1282,6 +1299,7 @@ const RECORDED_CLAIMS: Readonly<Record<Surface, Readonly<Record<ClaimState, read
         '<span class="truncate ">',
         '<span class="min-w-0 [overflow-wrap:anywhere] min-w-0 truncate">',
         '<span class="inline-flex min-w-0 max-w-full flex-wrap items-center gap-1">',
+        PILL_SINCE_PART,
         '<span class="min-w-0 [overflow-wrap:anywhere]">',
         '"·"',
         '<time class="min-w-0 [overflow-wrap:anywhere]">',
@@ -1294,9 +1312,11 @@ const RECORDED_CLAIMS: Readonly<Record<Surface, Readonly<Record<ClaimState, read
         '<span class="truncate ">',
         '<span class="min-w-0 [overflow-wrap:anywhere] min-w-0 truncate">',
         '<span class="inline-flex min-w-0 max-w-full flex-wrap items-center gap-1">',
+        PILL_SINCE_PART,
         '<span class="min-w-0 [overflow-wrap:anywhere]">',
         '"·"',
         '<time class="min-w-0 [overflow-wrap:anywhere]">',
+        PILL_SINCE_PART,
         '<span class="min-w-0 [overflow-wrap:anywhere]">',
         '"·"',
         '<span class="min-w-0 [overflow-wrap:anywhere]">',
@@ -1310,6 +1330,7 @@ const RECORDED_CLAIMS: Readonly<Record<Surface, Readonly<Record<ClaimState, read
         '<span class="truncate ">',
         '<span class="min-w-0 [overflow-wrap:anywhere] min-w-0 truncate">',
         '<span class="inline-flex min-w-0 max-w-full flex-wrap items-center gap-1">',
+        PILL_SINCE_PART,
         '<span class="min-w-0 [overflow-wrap:anywhere]">',
         '"·"',
         '<time class="min-w-0 [overflow-wrap:anywhere]">',
@@ -1322,9 +1343,11 @@ const RECORDED_CLAIMS: Readonly<Record<Surface, Readonly<Record<ClaimState, read
         '<span class="truncate ">',
         '<span class="min-w-0 [overflow-wrap:anywhere] min-w-0 truncate">',
         '<span class="inline-flex min-w-0 max-w-full flex-wrap items-center gap-1">',
+        PILL_SINCE_PART,
         '<span class="min-w-0 [overflow-wrap:anywhere]">',
         '"·"',
         '<time class="min-w-0 [overflow-wrap:anywhere]">',
+        PILL_SINCE_PART,
         '<span class="min-w-0 [overflow-wrap:anywhere]">',
         '"·"',
         '<span class="min-w-0 [overflow-wrap:anywhere]">',
@@ -1966,10 +1989,15 @@ test("author names a session by its title and never by its short id", async () =
       const author = row.querySelector("[data-author]")?.textContent;
       if (actor === undefined) {
         expect(author).toBe("");
-      } else {
-        expect(author).toBe(row.querySelector("[data-label]")?.textContent ?? "");
-        expect(author).not.toBe("");
+        continue;
       }
+      // An author a reader is shown is named by the one word for a session nothing names,
+      // outside `NoTooltips` too, where `label` keeps `main`'s short id: an address names
+      // nobody (`refs/AgentName.tsx`'s `actorShownText`; the triage's item 13; the design's
+      // Part 2, 9.2 row 4).
+      const label = row.querySelector("[data-label]")?.textContent ?? "";
+      expect(author).toBe(name === "nameless" ? UNNAMED_AGENT : label);
+      expect(author).not.toBe("");
     }
     // Outside, `main`'s short id names the session nothing names, in `label`, `sessionText`, the
     // mention's title and every sentence.
@@ -2050,12 +2078,14 @@ test("the default shapes keep their recorded class strings", async () => {
       "inline-flex min-w-0 items-center rounded-full border px-2 ds-control min-h-7 py-0.5 max-md:min-h-9 text-center text-xs font-medium [overflow-wrap:anywhere] border-amber-700 dark:border-amber-400 text-amber-800 dark:text-amber-300",
     "ApprovalSteps Not requested":
       "inline-flex min-w-0 items-center rounded-full border px-2 py-1 text-center text-xs font-medium [overflow-wrap:anywhere] border-dashed border-slate-300 dark:border-slate-700 text-slate-700 dark:text-slate-300",
+    // Both actions are ghost controls at the design language's one control height: the sidebar
+    // drew a second filled blue Approve beside the card's and an outlined Request changes
+    // among ghosts (the design's Part 5, 22.5 fault 5 and 21.2 rule 3; the triage's items 28
+    // and 31).
     "ApprovalSteps Approve":
-      "min-h-11 rounded-lg px-3 py-2 text-sm font-medium md:min-h-8 md:py-1 bg-sky-700 text-white not-refused:hover:bg-sky-800 refused:cursor-not-allowed refused:bg-slate-300 refused:text-slate-700 dark:refused:bg-slate-700 dark:refused:text-slate-300",
-    // The header's second action in `secondaryButton`'s look, as the
-    // `RefusableButton` it was drew it.
+      "ds-control inline-flex h-7 shrink-0 items-center gap-1 rounded-md px-2 text-sm font-medium outline-none focus-visible:ring-2 max-md:h-9 focus-visible:ring-sky-600 dark:focus-visible:ring-sky-400 hover:bg-page-hair text-slate-700 dark:text-slate-300",
     "ApprovalSteps Request changes":
-      "min-h-11 rounded-lg border px-3 py-2 text-sm font-medium border-slate-300 dark:border-slate-700 text-slate-700 dark:text-slate-300 not-refused:hover:border-sky-500 dark:not-refused:hover:border-sky-400 refused:text-slate-400 dark:refused:text-slate-600 md:min-h-8 md:py-1",
+      "ds-control inline-flex h-7 shrink-0 items-center gap-1 rounded-md px-2 text-sm font-medium outline-none focus-visible:ring-2 max-md:h-9 focus-visible:ring-sky-600 dark:focus-visible:ring-sky-400 hover:bg-page-hair text-slate-700 dark:text-slate-300",
     "ApprovalSteps reason":
       "min-w-0 text-xs [overflow-wrap:anywhere] text-slate-700 dark:text-slate-300",
 
@@ -2115,6 +2145,7 @@ test("the default shapes keep their recorded class strings", async () => {
     "ClaimChip holder group": "inline-flex min-w-0 max-w-full items-center gap-1 whitespace-nowrap",
     "ClaimChip holder": "min-w-0 [overflow-wrap:anywhere] min-w-0 truncate",
     "ClaimChip since group": "inline-flex min-w-0 max-w-full flex-wrap items-center gap-1",
+    "ClaimChip since part": "inline-flex min-w-0 max-w-full items-center gap-1",
     "ClaimChip dot": "min-w-0 [overflow-wrap:anywhere]",
     "ClaimChip age": "min-w-0 [overflow-wrap:anywhere]",
     "ClaimChip, lapsed":
@@ -2165,8 +2196,10 @@ test("the default shapes keep their recorded class strings", async () => {
     "IssueLabels rail line": "relative flex min-w-0 flex-wrap items-center gap-1",
     "IssueLabels chip":
       "inline-flex min-h-11 max-w-full items-center rounded-full px-3 py-1 text-xs font-medium [overflow-wrap:anywhere] sm:min-h-7 sm:px-2 bg-slate-200 dark:bg-slate-700 text-slate-700 dark:text-slate-300",
+    // A ghost control, never an outlined button standing alone among the group's ghosts (the
+    // triage's item 28); with no label before it, it hangs its padding outside the line.
     "IssueLabels trigger":
-      "ds-control h-7 shrink-0 rounded-lg border px-2 text-xs font-medium whitespace-nowrap max-md:h-9 border-slate-300 dark:border-slate-700 text-slate-700 dark:text-slate-300 not-refused:hover:border-sky-500 dark:not-refused:hover:border-sky-400 refused:text-slate-400 dark:refused:text-slate-600",
+      "ds-control inline-flex h-7 shrink-0 items-center gap-1 rounded-md px-2 text-sm font-medium outline-none focus-visible:ring-2 max-md:h-9 focus-visible:ring-sky-600 dark:focus-visible:ring-sky-400 hover:bg-page-hair text-xs whitespace-nowrap text-slate-700 dark:text-slate-300 refused:text-slate-400 dark:refused:text-slate-600",
 
     // features/priorities/IssuePriorityLine.tsx, outside `NoTooltips`: the line as the value of
     // the Advances row of today's issue header's Details (INFRA-5200), each priority's link and
@@ -2644,22 +2677,22 @@ test("the default shapes keep their recorded class strings", async () => {
       caseOf(view, "no priority").querySelector("span[aria-hidden='true']")
     );
 
-    // The chip's two groups are its children, Holder first and Since last.
+    // The chip's two groups are its children, Holder first and Since last, and each part of
+    // Since stands with its own divider in a box of its own (`ClaimChip`'s `SincePart`).
     const held = within(caseOf(view, "held")).getByTestId("issue-claim");
     classAt("ClaimChip, held", held);
     classAt("ClaimChip holder group", held.firstElementChild);
     classAt("ClaimChip holder", held.querySelector("[data-agent-name]"));
     classAt("ClaimChip since group", held.lastElementChild);
-    classAt(
-      "ClaimChip dot",
-      held.lastElementChild?.querySelector(":scope > span[aria-hidden='true']")
-    );
-    classAt("ClaimChip age", held.lastElementChild?.querySelector(":scope > time"));
+    const heldAge = held.lastElementChild?.firstElementChild;
+    classAt("ClaimChip since part", heldAge);
+    classAt("ClaimChip dot", heldAge?.querySelector(":scope > span[aria-hidden='true']"));
+    classAt("ClaimChip age", heldAge?.querySelector(":scope > time"));
     const lapsed = within(caseOf(view, "lapsed")).getByTestId("issue-claim");
     classAt("ClaimChip, lapsed", lapsed);
     classAt(
       "ClaimChip lapsed dot",
-      lapsed.lastElementChild?.querySelectorAll(":scope > span[aria-hidden='true']")[1]
+      lapsed.lastElementChild?.children[1]?.querySelector(":scope > span[aria-hidden='true']")
     );
     classAt(
       "ClaimChip not running",
@@ -2668,7 +2701,7 @@ test("the default shapes keep their recorded class strings", async () => {
     const unresponsive = within(caseOf(view, "unresponsive claim")).getByTestId("issue-claim");
     classAt(
       "ClaimChip unresponsive dot",
-      unresponsive.lastElementChild?.querySelectorAll(":scope > span[aria-hidden='true']")[1]
+      unresponsive.lastElementChild?.children[1]?.querySelector(":scope > span[aria-hidden='true']")
     );
     classAt("ClaimChip unresponsive", within(unresponsive).getByTestId("issue-claim-unresponsive"));
 

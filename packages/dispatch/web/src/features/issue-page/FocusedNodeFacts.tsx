@@ -110,7 +110,7 @@ export function FocusedNodeFacts({
     // No rule of its own under the facts: the group they stand in draws one, 16 px below this
     // one, which read as a doubled divider (step 9's review, fix 22).
     <section data-focused-node={node.id} data-testid="focused-node-facts" ref={section}>
-      <h2 className={`text-sm font-semibold ${pageInkText}`} {...pageChrome}>
+      <h2 className={`text-xs font-semibold ${pageInkText}`} {...pageChrome}>
         {PROPERTY_LABELS.focused_node}
       </h2>
       <dl className="mt-1 flex min-w-0 flex-col gap-1 text-sm">
@@ -632,17 +632,20 @@ function Fact({
 }
 
 /** The line of one fact, each fact's row of the list: a space, its name in the page's words, a
- *  space, and its value, the `dd` it is given. The line lays out with flex, which draws no
- *  whitespace text, so the spaces change nothing on screen; they keep `textContent` reading word
- *  by word (`Kind: Question Status: Open`, not `Kind:QuestionStatus:Open`), the heading's words
- *  apart from the first fact's among them. */
+ *  space, and its value, the `dd` it is given. A field is "a 12 px label, then the value as
+ *  plain 14 px text" (the design's Part 3, 15.2), so the label is 12 px and carries no colon,
+ *  as every other field of the sidebar draws one; it read as a 14 px "Issue:" and "Status:"
+ *  (the triage's item 36). The line lays out with flex, which draws no whitespace text, so the
+ *  spaces change nothing on screen; they keep `textContent` reading word by word ("Kind
+ *  Question Status Open", not "KindQuestionStatusOpen"), the heading's words apart from the
+ *  first fact's among them. */
 function FactRow({ children, label }: { children: ReactNode; label: string }): ReactNode {
   return (
     <>
       {" "}
       <div className="flex min-w-0 flex-wrap items-baseline gap-2">
-        <dt className={`font-medium ${pageQuietText}`} {...pageChrome}>
-          {label}:
+        <dt className={`text-xs font-medium ${pageQuietText}`} {...pageChrome}>
+          {label}
         </dt>{" "}
         {children}
       </div>

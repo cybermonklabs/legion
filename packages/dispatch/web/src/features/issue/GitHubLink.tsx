@@ -277,7 +277,9 @@ export function GitHubLink({ link }: { link: ExternalLink }): ReactNode {
               item 25; the design's Part 5, 22.4 fault 3, and 21.2 rule 5). */}
           <span className="min-w-0 font-medium [overflow-wrap:anywhere]" {...page.authorText}>
             {repository}
-            <span className="whitespace-nowrap">{number}</span>
+            <span className="whitespace-nowrap" data-pr-number="">
+              {number}
+            </span>
           </span>
           {reference === undefined ? (
             unavailable ? (

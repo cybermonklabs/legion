@@ -103,6 +103,7 @@ import {
   seedRowKinds,
   seedSettledBlockOfClosedIssue,
   seedSettledCards,
+  seedSidebarUnits,
   seedSwipeItems,
   seedThreadRows,
   seedThreeOpenQuestions,
@@ -583,18 +584,21 @@ const CONTROLS = "button, a[role='button'], select, input, [role='button']";
  *  they are no roots: the other audits read the parts `ROOTS` names. */
 const GLUED_PARTS = "[data-ask-approval-link], [data-dashboard-more]";
 
-/** Every control the height audit reads: each design control, each control inside the roots
- *  that is not one, so a control the part did not restyle is read too, and today's comment
- *  composer's own send. That send stands in no root - the composer is neither the card nor the
- *  header - and it was drawn 36 px tall on a desktop against the design language's 28 px, with
- *  no reading of these audits over it (the triage's item 29; the design's Part 5, 21.2 rule 3).
- *  The composer's other controls belong to its own part and are not read here: the one named
- *  is its send (`conversation/MentionComposer.tsx`'s `data-comment-composer`). */
+/** Every control the height audit reads: each design control, and each control inside the roots
+ *  that is not one, so a control the part did not restyle is read too. */
 const AUDITED_CONTROLS = [
   ".ds-control",
-  '[data-comment-composer] button[type="submit"]',
   ...ROOTS.flatMap((root) => [`${root} :is(${CONTROLS})`, `${root}:is(${CONTROLS})`]),
 ].join(", ");
+
+/** Today's comment composer's own send, which the height audit reads beside them where the
+ *  pointer is a mouse. The send stands in no root - the composer is neither the card nor the
+ *  header - and it was drawn 36 px tall on a desktop against the design language's 28 px, with
+ *  no reading of these audits over it (the triage's item 29; the design's Part 5, 21.2 rule 3).
+ *  Under a finger `styles.css`'s floor gives it 44 px, as it does every other control of that
+ *  composer below 1280 px, which the triage's Accepted row holds, so a touch run leaves it
+ *  out. The composer's other controls are its own part's and are read nowhere here. */
+const COMPOSER_SEND = '[data-comment-composer] button[type="submit"]';
 
 /** Every control the press-square audit reads: those above, and the phone reading view's strip
  *  - Back, the item's steps and More where it draws one. The strip is no part of the height
@@ -3532,7 +3536,9 @@ for (const width of WIDTHS) {
     for (const surface of surfaces(page, seeds)) {
       if (surface.glueOnly === true) continue;
       await settle(page, surface);
-      const off = (await controlsOf(page, AUDITED_CONTROLS))
+      // Today's composer's send is read where the pointer is a mouse alone (`COMPOSER_SEND`).
+      const read = touch ? AUDITED_CONTROLS : `${AUDITED_CONTROLS}, ${COMPOSER_SEND}`;
+      const off = (await controlsOf(page, read))
         .filter((control) =>
           control.mark
             ? control.width !== MARK_SIZE || control.height !== MARK_SIZE
@@ -9894,6 +9900,15 @@ test("row 53: a record's options start their words on one column @phone", async 
       [...new Set(starts)],
       `${named}: the x each option's words start at, ${starts.join(", ")}`
     ).toHaveLength(1);
+    // That one column is the design's named indent: the 20 px mark column, then 8 px, from the
+    // card's own content edge. The record's words stood 20 px in and a choosable option's 41
+    // (`inbox-question-1440x900.png`, `decisions-2947-1440x900-whole-5.png`; the triage's
+    // item 34; the design's Part 5, 21.2 rule 1).
+    const edge = (await wordsAtContentEdge(page, seed.askId)).contentLeft;
+    expect(
+      Math.round((starts[0] ?? 0) - edge),
+      `${named}: the options' words stand ${Math.round((starts[0] ?? 0) - edge)} px inside the card's content edge`
+    ).toBe(28);
   }
 });
 
@@ -11041,6 +11056,79 @@ test("row 73: the answer box's hint never stands over its placeholder @phone", a
         place.inside,
         `${named}: the hint stands in the box's own corner; ${place.where}`
       ).toBe(true);
+    }
+  }
+});
+
+// The triage's items 38 and 25 (VIA 20, VIB 5, VIB 2, VIA 11, BLOCKING): the sidebar's Parent
+// drew a bare "INFRA-222" with no status mark and no title (`issue-481-today-1440x900.png`),
+// a blocker's key broke inside itself - "INFRA-" over "4869" - and the pull request's number
+// broke after its "#" - "cybermonklabs/legion#" over "2813"
+// (`sidebar-1196-new-1440x900-whole-2.png`). The design's Part 5, 21.2 rule 5: "An issue is
+// its status mark, key and title, as one link … A pull request is its state mark, repository
+// and number, and title, as one link"; 22.4 fault 3: "A key, a date, a version and a short
+// code chip never break". Both pages draw this sidebar, so the row reads both.
+test("row 74: the sidebar draws its parent as one issue, and no key or pull request number breaks inside itself @phone", async ({
+  page,
+}) => {
+  const seed = await seedSidebarUnits();
+  // The widths of this run: the project's own name decides them, never the page. From 761 to
+  // 1279 px the sidebar is folded to the line of its groups' names (the design's 11.2; ruling
+  // 7's accepted departure), where it draws no row to read, so 1024 px is left out, as row 44
+  // leaves it out.
+  for (const width of widths().filter((read) => read !== 1024)) {
+    for (const [where, address] of [
+      ["the new page", `/issues/${seed.issueKey}?issue_page=new`],
+      ["today's page", `/issues/${seed.issueKey}`],
+    ] as const) {
+      const named = `${where} at ${width} px`;
+      await at(page, width);
+      await page.goto(address);
+      await expect(page.getByRole("heading", { level: 1 }).first()).toBeVisible();
+      await page.waitForLoadState("networkidle");
+      const sidebar = page.locator("[data-issue-sidebar]").filter({ visible: true }).first();
+      // The parent is one link: its status mark, its key and its title, in that order, where
+      // the row drew the key alone with "Edit" beside it.
+      const parent = sidebar.locator(`[data-sidebar-issue="${seed.parent.key}"]`).first();
+      await expect(parent, `${named}: the parent as one link`).toBeVisible();
+      await expect(parent, `${named}: the parent's title`).toContainText(seed.parent.title);
+      await expect(
+        parent.locator("svg[data-status-icon]").first(),
+        `${named}: the parent's status mark`
+      ).toBeVisible();
+      // Every key the sidebar draws - the parent's and the blocker's - stands on one line, and
+      // so does the pull request's number: a run drawn on two lines was cut inside itself.
+      const broken = await sidebar.evaluate((root) =>
+        [...root.querySelectorAll("[data-issue-key], [data-pr-number]")]
+          .filter((run) => run.getClientRects().length > 0)
+          .map((run) => {
+            const range = document.createRange();
+            range.selectNodeContents(run);
+            const lines = [...range.getClientRects()].filter((rect) => rect.width > 0).length;
+            return { lines, words: (run.textContent ?? "").trim() };
+          })
+          .filter(({ lines }) => lines !== 1)
+          .map(({ lines, words }) => `"${words}" stands on ${lines} lines`)
+      );
+      expect(broken, `${named}: a key or a pull request number breaks inside itself`).toEqual([]);
+      await expect(
+        sidebar.locator(`[data-sidebar-issue="${seed.blocker.key}"]`).first(),
+        `${named}: the blocker as one link`
+      ).toContainText(seed.blocker.title);
+      // The pull request reads as one unit on both pages. The new page draws its number as a
+      // run of its own, which the reading above holds to one line; today's page draws the
+      // repository and the number as one unbreakable run (`GitHubLink.tsx`'s `shrink-0`), so
+      // there the words themselves are what the row reads.
+      await expect(
+        sidebar,
+        `${named}: the pull request as its repository and its number`
+      ).toContainText(`${seed.pull.repository}#${seed.pull.number}`);
+      if (where === "the new page") {
+        await expect(
+          sidebar.locator("[data-pr-number]").first(),
+          `${named}: the pull request's number as its own run`
+        ).toHaveText(`#${seed.pull.number}`);
+      }
     }
   }
 });

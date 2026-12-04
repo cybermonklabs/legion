@@ -3574,8 +3574,10 @@ test("the focused node's facts follow the focus, and Details reads nothing more 
         "data-focused-node",
         seeded.first
       );
-      const kind = [`${CONTROL_LABELS.node_kind}:`, sentenceCase(NODE_TYPE_NAMES.comment)];
-      const author = [`${CONTROL_LABELS.written_by}:`, "bob"];
+      // A field's label is its words alone: "a 12 px label, then the value as plain 14 px
+      // text" (the design's Part 3, 15.2, Field; the triage's item 36 took the colons off).
+      const kind = [CONTROL_LABELS.node_kind, sentenceCase(NODE_TYPE_NAMES.comment)];
+      const author = [CONTROL_LABELS.written_by, "bob"];
       await expect
         .poll(() => drawnFacts(facts), "the facts do not name the row's kind and who wrote it")
         .toEqual(expect.arrayContaining([kind, author]));
@@ -6050,7 +6052,7 @@ test("the facts of a focused ask hold its edit history, its recipients and its c
       await expect(followers).toContainText("Facts follower (e2e)");
 
       // The asker's name, written by it, opens its copy handles.
-      await expect(facts.getByText(`${CONTROL_LABELS.written_by}:`, { exact: true })).toBeVisible();
+      await expect(facts.getByText(CONTROL_LABELS.written_by, { exact: true })).toBeVisible();
       const { session_title: askerTitle, tmux: askerTmux } = factsAsker.actor.origin;
       const handles = [
         `Copy session ID ${factsAsker.actor.id}`,

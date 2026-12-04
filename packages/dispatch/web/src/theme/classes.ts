@@ -272,8 +272,11 @@ export const CALLOUT_SUCCESS_TIMESTAMP_TEXT = pair(P.EMERALD_700, P.EMERALD_400)
 export const calloutSuccessBodyText = "text-emerald-800 dark:text-emerald-300";
 export const calloutSuccessTimestampText = "text-emerald-700 dark:text-emerald-400";
 /** A blockquote's left-border accent stripe: purely decorative (2px, no text), so it stays one
- * fixed shade in both schemes rather than a `dark:`-paired role. */
-export const quoteAccentBorder = "border-sky-400";
+ * fixed shade in both schemes rather than a `dark:`-paired role. The shade is a grey: blue is
+ * for links, focus, the selected item and the unread dot alone, and a quoted line is none of
+ * them (the design's Part 5, 21.2 rule 7; the triage's item 35, which read the bar blue on
+ * today's Conversation). */
+export const quoteAccentBorder = "border-slate-300";
 export const successQuoteAccentBorder = "border-emerald-400";
 /** A quoted anchor's body text (the quote itself, not the callout around it) — a recurring
  * pair distinct from `TEXT_SECONDARY`/`TEXT_MUTED` (AskCard, CommentsTab, and Composer all use
@@ -768,9 +771,16 @@ export const pageHeaderControl = `ds-control inline-flex h-7 min-w-7 shrink-0 it
 export const pageField =
   "border-page-hair bg-page-paper text-page-ink placeholder:text-page-quiet focus:border-page-ink";
 /** An issue's status as the header's pill draws it (the prototype's `.st-*`): in progress, under
- *  test and in review in the in-progress blue, done in the passed green, and every other status
- *  in the not-run grey. The pill's glyph and its word say the status; the colour repeats it. */
-export const pageStatusProgressText = "text-page-in-progress";
+ *  test and in review in the page's yellow, done in the passed green, and every other status
+ *  in the not-run grey. The pill's glyph and its word say the status; the colour repeats it.
+ *
+ *  The yellow is the page's own amber (`page-step`), the one yellow its palette holds: an issue
+ *  in progress is what yellow is for, and blue is for links, focus, the selected item and the
+ *  unread dot alone, so the half-filled circle drew the wrong job's colour (the design's
+ *  Part 5, 21.2 rule 7, and 22.1 row 3, "a half-filled yellow circle for in progress"; the
+ *  triage's item 35). `--color-page-in-progress` stays as INFRA-3913's table sets it; nothing
+ *  draws it now. */
+export const pageStatusProgressText = "text-page-step";
 export const pageStatusDoneText = "text-page-passed";
 export const pageStatusIdleText = "text-page-not-run";
 /** The count of what waits on the reader (the prototype's `.waitchip`): its words on the waiting
@@ -780,7 +790,7 @@ export const pageWaitingChip = "border-page-waiting bg-page-waiting-tint text-pa
 export const pageLabelChip = "border-page-hair bg-page-pane text-page-muted";
 /** A person's initial in a filled circle (the prototype's `.ava`). */
 export const pageAvatar = "bg-page-ink text-page-paper";
-export const pageSegmentProgressBg = "bg-page-in-progress";
+export const pageSegmentProgressBg = "bg-page-step";
 export const pageSegmentBg = "bg-page-hair";
 /** A row of Details (the prototype's `.frow`): its rule, and the hover of a row that is a
  *  control of its own (a file, a menu item). */

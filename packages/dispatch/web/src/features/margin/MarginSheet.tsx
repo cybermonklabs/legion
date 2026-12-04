@@ -331,7 +331,10 @@ export function MarginSheet({
             <button
               aria-expanded={sheet.expanded}
               aria-label={reviewToggleLabel}
-              className={`flex h-16 w-full items-center justify-between px-4 text-left text-sm font-semibold ${textPrimaryOnSurface}`}
+              // The label starts on the page's own content edge, 24 px, which the body it
+              // stands under keeps (`app.tsx`'s `p-6`): it stood 8 px inside it (the design's
+              // Part 5, 21.2 rule 1; the triage's item 32).
+              className={`flex h-16 w-full items-center justify-between px-6 text-left text-sm font-semibold ${textPrimaryOnSurface}`}
               onClick={() => {
                 if (sheetDragMoved.current) {
                   sheetDragMoved.current = false;

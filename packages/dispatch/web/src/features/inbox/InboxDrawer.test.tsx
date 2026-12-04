@@ -1,7 +1,7 @@
 import { beforeAll, expect, spyOn, test } from "bun:test";
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import { render, screen, waitFor, within } from "@testing-library/react";
-import userEvent from "@testing-library/user-event";
+import userEvent, { type UserEvent } from "@testing-library/user-event";
 import { useState } from "react";
 import { MemoryRouter, useLocation } from "react-router-dom";
 
@@ -37,6 +37,28 @@ function Harness() {
 /** What the drawer must never write to: the address of the page it is a peek over. */
 function LocationProbe() {
   return <output data-testid="location">{useLocation().search}</output>;
+}
+
+/** The drawer's row `rowId`, found in the open drawer, and opened as its card where it is
+ *  closed. The drawer's rows are closed until a press opens one (the design's 9.1; row 58 of
+ *  `e2e/header-ask-card.e2e.ts`, and `e2e/inbox-drawer.ts`'s `openDrawerRow`, which presses the
+ *  row's own time), so a test that reads the card presses the row first. */
+async function drawerRow(
+  user: UserEvent,
+  dialog: HTMLElement,
+  rowId: string,
+  open = true
+): Promise<HTMLElement> {
+  const row = await waitFor(() => {
+    const found = dialog.querySelector<HTMLElement>(`[data-inbox-row="${rowId}"]`);
+    if (found === null) throw new Error(`the drawer draws no row ${rowId}`);
+    return found;
+  });
+  if (!open || row.querySelector("[data-ask-card]") !== null) return row;
+  const time = row.querySelector<HTMLElement>("time");
+  if (time === null) throw new Error(`the drawer's row ${rowId} draws no time to press`);
+  await user.click(time);
+  return row;
 }
 
 function renderDrawer() {
@@ -139,12 +161,11 @@ test("Snooze inside the drawer folds the row into Later, same as the Inbox page"
     const dialog = await screen.findByRole("dialog", { name: "Inbox" });
     await within(dialog).findByText("Which approach?");
 
-    const row = within(dialog).getByTestId("ask-ask-a").closest<HTMLElement>("[data-inbox-row]");
-    if (row === null) throw new Error("ask-a row missing");
-    await user.selectOptions(
-      within(row).getByLabelText("Snooze CORE-1: Which approach?"),
-      "tomorrow"
-    );
+    // The drawer's rows are closed, and Snooze stands in the card a press opens (`drawerRow`).
+    // The control is named by its word and the question it belongs to, which the card's head
+    // words at its own width, so the row reads it by the word that opens that name.
+    await drawerRow(user, dialog, "ask-a");
+    await user.selectOptions(within(dialog).getByLabelText(/^Snooze /), "tomorrow");
 
     await waitFor(() =>
       expect(within(dialog).queryByText("Which approach?")).not.toBeInTheDocument()
@@ -176,6 +197,8 @@ test("Answering an ask inside the drawer submits and removes it from the list, s
   try {
     await user.click(screen.getByRole("button", { name: "Open inbox" }));
     const dialog = await screen.findByRole("dialog", { name: "Inbox" });
+    // The drawer's rows are closed; a press opens the one this row answers (`drawerRow`).
+    await drawerRow(user, dialog, "ask-a");
     const card = await within(dialog).findByTestId("ask-ask-a");
     // "Ship" is a Markdown label (`MarkdownBody`), unnamed until the lazy Markdown engine loads.
     await user.click(await within(card).findByRole("radio", { name: "Ship" }));
@@ -200,10 +223,8 @@ test("Escape with a row focused backs out of the row first; only a second Escape
     await user.click(screen.getByRole("button", { name: "Open inbox" }));
     // The drawer is drawn at once, over the inbox's loading skeleton, so the row is waited for.
     const dialog = await screen.findByRole("dialog", { name: "Inbox" });
-    const row = (await within(dialog).findByTestId("ask-ask-a")).closest<HTMLElement>(
-      "[data-inbox-row]"
-    );
-    if (row === null) throw new Error("ask-a row missing");
+    // The row itself, closed as the drawer draws it: this row reads the focus, not the card.
+    const row = await drawerRow(user, dialog, "ask-a", false);
     row.focus();
     expect(row).toHaveFocus();
 
@@ -239,6 +260,8 @@ test("at 1440 px the drawer is still today's Inbox: the card in the row, no read
   try {
     await user.click(screen.getByRole("button", { name: "Open inbox" }));
     const dialog = await screen.findByRole("dialog", { name: "Inbox" });
+    // The drawer's rows are closed until one is pressed open, and the card stands in that row.
+    await drawerRow(user, dialog, "ask-a");
     const card = await within(dialog).findByTestId("ask-ask-a");
 
     expect(card.closest("[data-inbox-row]")?.getAttribute("data-inbox-row")).toBe("ask-a");

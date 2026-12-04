@@ -100,7 +100,9 @@ export function AssigneeControl({
                 data-initial={assignee.charAt(0).toUpperCase()}
               />
             )}
-            <span className="min-w-0 [overflow-wrap:anywhere]">{label}</span>
+            <span className="min-w-0 [overflow-wrap:anywhere]" {...mark}>
+              {label}
+            </span>
           </span>
         ) : (
           <span
