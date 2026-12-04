@@ -227,14 +227,17 @@ func loadCopyTableMeta(ctx context.Context, pool *store.Pool) (map[string]*copyT
 	return out, rows.Err()
 }
 
-// copyWrittenAfter are the tables whose rows a trigger of another table also writes, each with
-// that table: the copy writes its own rows of each after the table whose trigger writes them, so
-// the replica keeps its source's row rather than the trigger's.
+// copyWrittenAfter are the tables whose replication must follow another table because of a trigger
+// relationship: either a trigger of the listed table also writes rows of this table (so the copy
+// writes this table after it and the replica keeps its source's row rather than the trigger's), or
+// a trigger on this table reads the listed table at commit (priority_tuples_priority_members reads
+// the replica's issues rows when priority_tuples commits).
 var copyWrittenAfter = map[string][]string{
 	"document_block_versions": {"artifact_versions"},
 	"search_text_versions":    {"artifact_versions"},
 	"user_threads":            {"asks", "comments", "messages"},
 	"session_titles":          {"events"},
+	"priority_tuples":         {"issues"},
 }
 
 // copyReplicatedTables is every replicate table the copy writes itself (a table a trigger keeps,

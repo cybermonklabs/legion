@@ -28,11 +28,12 @@ import (
 // again once they run out), the block-index table check `indexed`, the request_keys table check
 // `keyed`. ran is every statement in order.
 type fakeSeedDB struct {
-	counts      map[string][]int64
-	indexed     bool
-	keyed       bool
-	searchItems bool
-	ran         []string
+	counts          map[string][]int64
+	indexed         bool
+	keyed           bool
+	searchItems     bool
+	priorityMembers bool
+	ran             []string
 }
 
 type fakeRow struct{ v any }
@@ -58,6 +59,8 @@ func (db *fakeSeedDB) QueryRow(_ context.Context, sql string, _ ...any) pgx.Row 
 		return fakeRow{db.keyed}
 	case sqlSearchItemsTables:
 		return fakeRow{db.searchItems}
+	case sqlPriorityMembersFillTable:
+		return fakeRow{db.priorityMembers}
 	}
 	seq := db.counts[sql]
 	if len(seq) > 1 {
@@ -100,12 +103,12 @@ func TestSeedFinishWaitsForTheOutboxAndTheBackfillThenVacuumsAndInstallsTheTrigg
 	var logged bytes.Buffer
 	f, clock := fakeFinisher(15*time.Minute, &logged)
 	start := *clock
-	db := &fakeSeedDB{indexed: true, keyed: true, searchItems: true, counts: map[string][]int64{sqlUnpublishedEvents: {5, 3, 0}, sqlBlockIndexOwed: {7, 0}, sqlSearchItemsOwed: {0}, sqlRequestKeysCount: {0}}}
+	db := &fakeSeedDB{indexed: true, keyed: true, searchItems: true, priorityMembers: true, counts: map[string][]int64{sqlUnpublishedEvents: {5, 3, 0}, sqlBlockIndexOwed: {7, 0}, sqlSearchItemsOwed: {0}, sqlPriorityMembersFillOwed: {0}, sqlRequestKeysCount: {0}}}
 	if err := f.finish(context.Background(), db); err != nil {
 		t.Fatal(err)
 	}
 	want := []string{sqlUnpublishedEvents, sqlUnpublishedEvents, sqlUnpublishedEvents, sqlBlockIndexTables, sqlBlockIndexOwed, sqlBlockIndexOwed,
-		sqlSearchItemsTables, sqlSearchItemsOwed, sqlRequestKeysTable, sqlRequestKeysDel, sqlRequestKeysCount, sqlVacuumAnalyze, commitTriggerSQL}
+		sqlSearchItemsTables, sqlSearchItemsOwed, sqlPriorityMembersFillTable, sqlPriorityMembersFillOwed, sqlRequestKeysTable, sqlRequestKeysDel, sqlRequestKeysCount, sqlVacuumAnalyze, commitTriggerSQL}
 	if !slices.Equal(db.ran, want) {
 		t.Fatalf("statements run %q, want %q", db.ran, want)
 	}
@@ -236,6 +239,66 @@ func TestSeedFinishFailsWhenTheSearchItemsFillDoesNotFinish(t *testing.T) {
 		t.Errorf("failed after %s of waiting, want 10 s", waited)
 	}
 	if n := count(db.ran, sqlSearchItemsOwed); n != 6 {
+		t.Errorf("read the owed count %d times, want 6", n)
+	}
+}
+
+// TestSeedFinishWaitsForThePriorityMembersFillThenPasses: the priority-members wait polls its owed
+// count every 2 s until the fill records done true (0), then returns.
+func TestSeedFinishWaitsForThePriorityMembersFillThenPasses(t *testing.T) {
+	var logged bytes.Buffer
+	f, clock := fakeFinisher(15*time.Minute, &logged)
+	start := *clock
+	db := &fakeSeedDB{priorityMembers: true, counts: map[string][]int64{sqlPriorityMembersFillOwed: {1, 0}}}
+	if err := f.waitPriorityMembers(context.Background(), db); err != nil {
+		t.Fatal(err)
+	}
+	want := []string{sqlPriorityMembersFillTable, sqlPriorityMembersFillOwed, sqlPriorityMembersFillOwed}
+	if !slices.Equal(db.ran, want) {
+		t.Fatalf("statements run %q, want %q", db.ran, want)
+	}
+	if waited := clock.Sub(start); waited != seedFinishPoll {
+		t.Errorf("waited %s, want one poll of 2 s", waited)
+	}
+	if !strings.Contains(logged.String(), "priority-members fill to finish") {
+		t.Errorf("the log lacks the priority-members wait line:\n%s", logged.String())
+	}
+}
+
+// TestSeedFinishSkipsThePriorityMembersWaitOnABuildWithoutItsTable: a build older than migration
+// 20261203101734 has no priority_members_fill table, so seed-finish reads the existence check and
+// nothing else.
+func TestSeedFinishSkipsThePriorityMembersWaitOnABuildWithoutItsTable(t *testing.T) {
+	var logged bytes.Buffer
+	f, _ := fakeFinisher(15*time.Minute, &logged)
+	db := &fakeSeedDB{counts: map[string][]int64{}}
+	if err := f.waitPriorityMembers(context.Background(), db); err != nil {
+		t.Fatal(err)
+	}
+	if !slices.Equal(db.ran, []string{sqlPriorityMembersFillTable}) {
+		t.Fatalf("statements run %q, want only the table check", db.ran)
+	}
+	if !strings.Contains(logged.String(), "no priority_members_fill table") || !strings.Contains(logged.String(), "20261203101734") {
+		t.Errorf("the log lacks the skip line naming migration 20261203101734:\n%s", logged.String())
+	}
+}
+
+// TestSeedFinishFailsWhenThePriorityMembersFillDoesNotFinish: once it has waited -timeout and the
+// fill has still not recorded done true, it fails by name and nothing after it runs.
+func TestSeedFinishFailsWhenThePriorityMembersFillDoesNotFinish(t *testing.T) {
+	var logged bytes.Buffer
+	f, clock := fakeFinisher(10*time.Second, &logged)
+	start := *clock
+	db := &fakeSeedDB{priorityMembers: true, counts: map[string][]int64{sqlPriorityMembersFillOwed: {1}}}
+	err := f.waitPriorityMembers(context.Background(), db)
+	const want = "Dispatch's priority-members fill is still unfinished (1 owed) after 10 s"
+	if err == nil || err.Error() != want {
+		t.Fatalf("error %v, want %q", err, want)
+	}
+	if waited := clock.Sub(start); waited < 10*time.Second || waited > 10*time.Second+seedFinishPoll {
+		t.Errorf("failed after %s of waiting, want 10 s", waited)
+	}
+	if n := count(db.ran, sqlPriorityMembersFillOwed); n != 6 {
 		t.Errorf("read the owed count %d times, want 6", n)
 	}
 }
@@ -516,12 +579,12 @@ func TestSeedFinishRunsTheEmbeddingGateAfterTheBackfillAndBeforeTheVacuum(t *tes
 		{body: coverageBody(model.SearchCoverageKinds{Issue: kindCounts(5, 0, 2, 0)})},
 	}}
 	f, _ := fakeEmbedFinisher(8*time.Hour, cov, "", &logged)
-	db := &fakeSeedDB{indexed: true, keyed: true, searchItems: true, counts: map[string][]int64{sqlUnpublishedEvents: {0}, sqlBlockIndexOwed: {0}, sqlSearchItemsOwed: {0}, sqlRequestKeysCount: {0}}}
+	db := &fakeSeedDB{indexed: true, keyed: true, searchItems: true, priorityMembers: true, counts: map[string][]int64{sqlUnpublishedEvents: {0}, sqlBlockIndexOwed: {0}, sqlSearchItemsOwed: {0}, sqlPriorityMembersFillOwed: {0}, sqlRequestKeysCount: {0}}}
 	err := f.finish(context.Background(), db)
 	if err == nil || !strings.Contains(err.Error(), "issue 2") {
 		t.Fatalf("error %v, want the 2 issue rows the queue gave up on named", err)
 	}
-	want := []string{sqlUnpublishedEvents, sqlBlockIndexTables, sqlBlockIndexOwed, sqlSearchItemsTables, sqlSearchItemsOwed}
+	want := []string{sqlUnpublishedEvents, sqlBlockIndexTables, sqlBlockIndexOwed, sqlSearchItemsTables, sqlSearchItemsOwed, sqlPriorityMembersFillTable, sqlPriorityMembersFillOwed}
 	if !slices.Equal(db.ran, want) {
 		t.Fatalf("statements run %q, want %q: nothing after the gate", db.ran, want)
 	}

@@ -206,6 +206,16 @@ var copyRules = map[string]copyTableRule{
 			"tables; a copy whose source already recorded the pass done must reset this row to done false so " +
 			"the fill runs again (see search_items)",
 	},
+	"priority_members_fill": {
+		Table: copyRuleGlobal,
+		Why: "the priority-members fill's single progress row (migration 20261203101734); kept as the " +
+			"clone holds it, because truncating it removes the singleton row and leaves the server's " +
+			"fill with store.ErrPriorityMembersProgressGone. On a clone whose production already ran " +
+			"the fill, done stays true and every replica's rows came from the three triggers during " +
+			"replication. On a clone that the copy's own migrations brought to this release, done " +
+			"stays false and the server's boot fill (store.FillPriorityMembers) walks every issue, " +
+			"replicas included, until done is true",
+	},
 
 	// -------------------------------------------------------------------------
 	// Omit tables (emptied by the copy): credentials, request keys, leases and
@@ -652,6 +662,29 @@ var copyRules = map[string]copyTableRule{
 		KeyCols:     []string{"issue_key"},
 		UUIDCols:    []string{"artifact_id"},
 		KeptBy:      "comments_watermark",
+	},
+	// priority_members holds the stored advances projection, kept by the three deferred constraint
+	// triggers on issues and priority_tuples (migrations 20261203101732 and 20261203101733). The
+	// copy writes each replica with triggers on, one transaction per table and replica, so the
+	// triggers populate each replica's membership from the replica's own issues and priority_tuples
+	// while leaving the clone's own rows intact. Order check: an issue with no parent that asserts
+	// its own advances tuple gets its row only from priority_tuples_priority_members, which finds
+	// the issue only if the replica's issues committed before its priority_tuples. Because
+	// priority_tuples has no foreign key to issues, copyReplicatedTables placed issues before
+	// priority_tuples only alphabetically; copyWrittenAfter lists priority_tuples after issues so
+	// that order holds structurally too. Also, issues.parent_key is a self-referential foreign key
+	// (issues -> issues) that loadCopyTableMeta excludes (cl.oid <> rf.oid), and issues has no
+	// foreign key to any other replicate table (project_key references global projects), so
+	// parent_key is never deferred to writeDeferred: every replica's parent_key is written in the
+	// issues insert transaction itself, before priority_tuples commits and fires
+	// priority_tuples_priority_members over the full replica subtree.
+	"priority_members": {
+		Table:       copyRuleReplicate,
+		IssueKeyCol: "issue_key",
+		KeyCols:     []string{"issue_key"},
+		IDCols:      []string{"priority_id"},
+		PKCols:      []string{"priority_id", "issue_key"},
+		KeptBy:      "issues_priority_members_insert, issues_priority_members_parent, priority_tuples_priority_members",
 	},
 	"user_threads": {
 		Table:         copyRuleReplicate,

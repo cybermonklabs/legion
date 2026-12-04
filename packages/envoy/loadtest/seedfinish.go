@@ -74,6 +74,13 @@ const (
 	// (a missing or null done counts as not done, so the wait keeps waiting). It is 0 only once the
 	// fill is finished and the queue is drained, which is when every searchable item has its row.
 	sqlSearchItemsOwed = "select (select count(*) from public.search_items_queue) + (case when (select done from public.search_items_fill) then 0 else 1 end)"
+	// priority_members_fill (migration 20261203101734) holds the single progress row for the
+	// server's boot fill of priority_members (store.FillPriorityMembers). A build older than that
+	// migration has no such table.
+	sqlPriorityMembersFillTable = "select to_regclass('public.priority_members_fill') is not null"
+	// Owed is 0 once the fill has recorded itself done, and 1 otherwise (a missing row or null done
+	// counts as not done, so the wait keeps waiting).
+	sqlPriorityMembersFillOwed = "select case when (select done from public.priority_members_fill) then 0::bigint else 1::bigint end"
 )
 
 // pgSession is what seed-finish uses of a Postgres connection; *pgx.Conn is one.
@@ -230,11 +237,12 @@ func runSeedFinish(args []string) error {
 // finish waits until the outbox has published every seed event, then, when the build has the
 // block-index tables, until Dispatch's block-index backfill owes nothing: a seed that still owed
 // it would hand every step about 100 s of that backfill inside its window, and production in
-// steady state owes none. Then, with a deployment to read (-url), it waits until meaning search
-// has embedded the seed (waitEmbedded). Then, when the build has request_keys, it deletes the
-// seed's idempotency keys and checks that none is left; then it runs vacuum analyze and installs
-// the commit-time trigger (commitTriggerSQL). The vacuum comes last so it reads the table the
-// embed queue has finished writing, not one it is still filling.
+// steady state owes none. Then it waits for Dispatch's search-items fill (waitSearchItems) and
+// priority-members fill (waitPriorityMembers). Then, with a deployment to read (-url), it waits
+// until meaning search has embedded the seed (waitEmbedded). Then, when the build has request_keys,
+// it deletes the seed's idempotency keys and checks that none is left; then it runs vacuum analyze
+// and installs the commit-time trigger (commitTriggerSQL). The vacuum comes last so it reads the
+// table the embed queue has finished writing, not one it is still filling.
 func (f seedFinisher) finish(ctx context.Context, db pgSession) error {
 	f.lg.Print("waiting for the outbox to publish every seed event")
 	if err := f.waitZero(ctx, db, sqlUnpublishedEvents, "the outbox still holds %d unpublished events"); err != nil {
@@ -253,6 +261,9 @@ func (f seedFinisher) finish(ctx context.Context, db pgSession) error {
 		f.lg.Print("no block-index tables (a build older than migration 0121): no backfill to wait for")
 	}
 	if err := f.waitSearchItems(ctx, db); err != nil {
+		return err
+	}
+	if err := f.waitPriorityMembers(ctx, db); err != nil {
 		return err
 	}
 	if err := f.waitEmbedded(ctx); err != nil {
@@ -326,6 +337,23 @@ func (f seedFinisher) waitSearchItems(ctx context.Context, db pgSession) error {
 	}
 	f.lg.Print("waiting for Dispatch's search-items fill to write every searchable item")
 	return f.waitZero(ctx, db, sqlSearchItemsOwed, "Dispatch's search-items fill is unfinished or its queue holds %d owed writes")
+}
+
+// waitPriorityMembers waits until Dispatch's priority-members fill has recorded itself done
+// (sqlPriorityMembersFillOwed). A build older than migration 20261203101734 has no
+// priority_members_fill table and nothing to wait for (sqlPriorityMembersFillTable). It is bounded
+// by f.timeout and refuses by name, like the outbox, block-index and search-items waits.
+func (f seedFinisher) waitPriorityMembers(ctx context.Context, db pgSession) error {
+	var present bool
+	if err := db.QueryRow(ctx, sqlPriorityMembersFillTable).Scan(&present); err != nil {
+		return fmt.Errorf("%s: %w", sqlPriorityMembersFillTable, err)
+	}
+	if !present {
+		f.lg.Print("no priority_members_fill table (a build older than migration 20261203101734): no fill to wait for")
+		return nil
+	}
+	f.lg.Print("waiting for Dispatch's priority-members fill to finish")
+	return f.waitZero(ctx, db, sqlPriorityMembersFillOwed, "Dispatch's priority-members fill is still unfinished (%d owed)")
 }
 
 // seconds is d as whole seconds, "900 s".

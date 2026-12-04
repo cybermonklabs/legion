@@ -384,6 +384,8 @@ type IdleView struct {
 	// start row StartWaitsForPodSQL holds): only the pod's update round
 	// or its release lets them start.
 	StartsWaitingForPod []claim.Role
+	// HeldFor is the reason of the pod's running hold streak (store's pod_holds), "" for none.
+	HeldFor string
 	// RoleStopQueued is whether a supervise row that stops a role of the issue still waits in
 	// the outbox: a close's suspend, issue_close or tree_close, or an idle release's role stop.
 	// IssueSuspendQueued is whether the issue's issue_suspend row does, the act of a close that
@@ -439,8 +441,17 @@ type IdleView struct {
 	// PauseUnused is whether nothing a pause left still needs the held pod, as the store's
 	// unusedPausePod reads it (the predicate the update round's read of the hold shares). It says
 	// nothing of the disk: the release of such a pod reads a pod-owned disk first
-	// (workflow.UnownedPodRelease).
+	// (workflow.UnownedPodRelease). The store leaves it false where roles of PauseRolesOnly still
+	// need the pod; a reader that asks the runtime sets it where the issue's live pod was built
+	// without every one of those roles (runtime.IssuePodRoles).
 	PauseUnused bool
+	// PauseRolesOnly is, where a hold stands over a pod that is not yet unused (PauseHeld and not
+	// PauseUnused), no pause of the project stands, no held outbox row is queued, and no claim
+	// records a process, each role that still needs the pod — by a claim that may run without a
+	// recorded process or a launch a pause still owes — in role order; nil otherwise. Where the
+	// issue's live pod lacks every role in it (runtime.IssuePodRoles.PodLacksRole), the hold reads
+	// as unused while PauseHeld stays true for the all-heads read.
+	PauseRolesOnly []claim.Role
 	// Holding is whether a hold streak of this pod is running (store's pod_holds). The rule
 	// never reads it: it is here because the daemon's pass needs it to know whether it has a
 	// streak to end, and the view is the one read of the pod that pass already makes.
