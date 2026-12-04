@@ -68,8 +68,6 @@ async function observeSend(page: Page, text: string) {
           text: Node;
           neighbors: ReadonlyMap<HTMLElement, boolean>;
           focus: Element | null;
-          bottomGap: number;
-          scrollTop: number;
         }
       | undefined;
     let originalTextRemoved = false;
@@ -114,20 +112,19 @@ async function observeSend(page: Page, text: string) {
               ])
           ),
           focus: document.activeElement,
-          bottomGap: bottomGap(),
-          scrollTop: viewport.scrollTop,
         };
       },
-      check(shouldBeHeld: boolean, dispatchTurn?: string) {
+      async check(shouldBeHeld: boolean, dispatchTurn?: string) {
         remember(observer.takeRecords());
         if (original === undefined) throw new Error("Capture the pending row before measuring it");
-        const { row, paragraph, text, neighbors, focus, scrollTop } = original;
+        const { row, paragraph, text, neighbors, focus } = original;
+        const scrollTolerance = 2;
         const current = rows();
         const matches = current.filter(
           (candidate) => !previous.has(candidate) && textElements(candidate).length === 1
         );
         const survivors = new Set(current);
-        return {
+        const sample = {
           attached: row.isConnected,
           duplicateRows: matches.filter((candidate) => candidate !== row).length,
           focusUnchanged: focus === document.activeElement,
@@ -146,11 +143,21 @@ async function observeSend(page: Page, text: string) {
               Boolean(candidate.compareDocumentPosition(row) & Node.DOCUMENT_POSITION_FOLLOWING) ===
                 wasBefore
           ),
-          stillFollowing:
-            original.bottomGap <= 2
-              ? bottomGap() <= 2
-              : Math.abs(viewport.scrollTop - scrollTop) <= 2,
+          stillFollowing: bottomGap() <= scrollTolerance,
         };
+        if (!shouldBeHeld && !sample.stillFollowing) {
+          // An assistant row can arrive after afterPaint and before ResizeObserver scrolls.
+          // Give only the live-end gap a chance to settle; keep the rest of the sample.
+          const deadline = performance.now() + 500;
+          do {
+            const { promise, resolve } = Promise.withResolvers<void>();
+            setTimeout(resolve, 16);
+            await promise;
+            if (performance.now() >= deadline) break;
+            sample.stillFollowing = bottomGap() <= scrollTolerance;
+          } while (!sample.stillFollowing);
+        }
+        return sample;
       },
       stop() {
         observer.disconnect();
@@ -162,6 +169,16 @@ async function observeSend(page: Page, text: string) {
 async function press(page: Page, body: string) {
   const composer = page.getByTestId("agent-composer").locator("textarea");
   await composer.fill(body);
+  // A new assistant row can briefly open a gap while the pending row is being captured.
+  // Check the reader's starting position before the press instead.
+  const viewport = page.getByTestId("agent-thread");
+  await expect
+    .poll(() => viewport.evaluate((el) => el.scrollHeight - el.clientHeight - el.scrollTop), {
+      intervals: [16],
+      message: "the reader starts at the live end before pressing Send",
+      timeout: 500,
+    })
+    .toBeLessThanOrEqual(2);
   await page.getByRole("button", { exact: true, name: "Send" }).click();
 }
 
