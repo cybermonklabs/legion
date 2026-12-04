@@ -5,7 +5,7 @@
     "": {
       "name": "legion-worker-omp-plugins",
       "dependencies": {
-        "@bopstack/pi-codegraph": "0.1.1",
+        "@bopstack/pi-codegraph": "github:sjawhar/pi-codegraph#f1b809366d890c4411e0424b174e958a9915ce9b",
       },
     },
   },
@@ -52,7 +52,7 @@
 
     "@babel/runtime": ["@babel/runtime@7.29.10", "", {}, "sha512-NpugTzbKgGrNe45Ui32cN8vCFFMxVtP/9rtfwv0nP5FRDAjvYBxJcLVpYA9mr1jxP6cnIT7x9LUzuDTbWYYNRA=="],
 
-    "@bopstack/pi-codegraph": ["@bopstack/pi-codegraph@0.1.1", "", { "peerDependencies": { "@earendil-works/pi-coding-agent": "*", "@earendil-works/pi-tui": "*", "typebox": "*" } }, "sha512-KvMGRI5Mif0pCOFpt9C1JGhqyuiDW9YADcNBx3QpvSz12vjx+1kYEhU8A5UCbcPkqtbaUj8mW8XnZiYyONoecA=="],
+    "@bopstack/pi-codegraph": ["@bopstack/pi-codegraph@github:sjawhar/pi-codegraph#f1b8093", { "peerDependencies": { "@earendil-works/pi-coding-agent": "*", "@oh-my-pi/pi-coding-agent": "*", "typebox": "*" }, "optionalPeers": ["@oh-my-pi/pi-coding-agent"] }, "sjawhar-pi-codegraph-f1b8093", "sha512-o50fJLQ4FwXESVfpjB6HoiblmUm0V8qnuCX9ZTHTbIJQ2+XFa9uCu9ir0mZXmYprdYl405S0bP1hQTzMPCKPsA=="],
 
     "@earendil-works/pi-agent-core": ["@earendil-works/pi-agent-core@1.4.0", "", { "dependencies": { "@earendil-works/pi-ai": "1.4.0", "typebox": "1.3.27" } }, "sha512-PoKY84SKUwnt7S5QBZaGUqfNO1kjP3KHpHUA9QpFTj4cOjaVWMYIcBPJ6FDRCdE8Zen9OSECQUd0uUfVgtSmgA=="],
 

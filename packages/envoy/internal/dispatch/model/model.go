@@ -3449,12 +3449,24 @@ func CommentMentionIdempotencyKey(commentID, target, mentionMode string) string 
 // message_deliveries row): a sender's claim older than this was left by a sender that never came
 // back, since a send is bounded by the listener client's own window and the short transaction that
 // records its outcome. The API's claim transactions and mention sender and the outbox's mention
-// rule read it through the delivery predicates below, so they agree on it.
+// rule read it through the delivery predicates below, so they agree on it: each predicate reads it
+// as DeliveryClaimLapseInterval. Go-side reads of the lease - the mention sender's claim refresh
+// period, the outbox's unnamedForwardBound - read this constant itself.
 const DeliveryClaimLapse = time.Minute
 
-// DeliveryClaimLapseInterval is DeliveryClaimLapse as a Postgres interval literal in whole
-// seconds, for SQL that compares a delivery's claimed_at or created_at against now().
-var DeliveryClaimLapseInterval = fmt.Sprintf("interval '%d seconds'", int64(DeliveryClaimLapse/time.Second))
+// DeliveryClaimLapseSetting is the database setting DeliveryClaimLapseInterval reads first.
+const DeliveryClaimLapseSetting = "dispatch.delivery_claim_lapse"
+
+// DeliveryClaimLapseInterval is the claim lease as a Postgres interval, for SQL that compares a
+// delivery's claimed_at or created_at against now(): the setting DeliveryClaimLapseSetting where
+// the session carries one, else DeliveryClaimLapse in whole seconds. No deployment sets
+// DeliveryClaimLapseSetting, so production judges every claim on DeliveryClaimLapse. A test sets
+// it for the connections of a database it owns, as the window its rows are judged in: a claim the
+// product wrote in the past stays live through that window, and an attempt aged past it is owed.
+// It is one parenthesized expression, so it stands wherever an interval literal may.
+var DeliveryClaimLapseInterval = fmt.Sprintf(
+	"(coalesce(nullif(current_setting('%s', true), '')::interval, interval '%d seconds'))",
+	DeliveryClaimLapseSetting, int64(DeliveryClaimLapse/time.Second))
 
 // The four states a delivery attempt row and its receipt carry (migration 20261114081434),
 // which CommentDelivery.State and MessageDelivery.State document. `pending` is the row a claim
@@ -3536,15 +3548,7 @@ var MentionSweepWindowInterval = fmt.Sprintf("interval '%d seconds'", int64(Ment
 // DeliveryClaimFreeSQL is true of a delivery attempt no sender holds: never claimed, or claimed
 // more than DeliveryClaimLapse ago. The API's claim transactions take a pending attempt that reads
 // so, a comment mention's and a targeted message's alike.
-var DeliveryClaimFreeSQL = DeliveryClaimFreeAfterSQL(DeliveryClaimLapseInterval)
-
-// DeliveryClaimFreeAfterSQL is DeliveryClaimFreeSQL under lapse, a Postgres interval literal in
-// whole seconds as DeliveryClaimLapseInterval is: never claimed, or claimed more than lapse ago.
-// Every deployment reads DeliveryClaimFreeSQL; the API passes a lapse of its own only where a test
-// replaced a targeted message's claim lapse (messageClaimLapse in internal/dispatch/api).
-func DeliveryClaimFreeAfterSQL(lapse string) string {
-	return `(claimed_at is null or claimed_at < now() - ` + lapse + `)`
-}
+var DeliveryClaimFreeSQL = `(claimed_at is null or claimed_at < now() - ` + DeliveryClaimLapseInterval + `)`
 
 // DeliveryClaimSinceSQL is true of a delivery attempt whose claim was written by the holder of the
 // claim param names: the row was claimed no earlier than param and less than DeliveryClaimLapse
@@ -4821,7 +4825,10 @@ type GraphReferences struct {
 // reference as the request named it, Kind, the kind of node it names (a GraphNode kind), Name,
 // the words a reader is shown for the target in place of its text (refs.TargetNames), and Gone,
 // whether nothing answers to that reference now. A gone target carries no name: its node was
-// deleted, so there is nothing left to name it by. Ambiguous says why a member is gone when its
+// deleted, so there is nothing left to name it by. Status is the issue's status as its
+// issues.status column stores it ("in_progress", "done"), read beside its name
+// (refs.TargetNames): only a member whose Kind is issue and which is not gone carries one, and
+// the key is left out of every other member. Ambiguous says why a member is gone when its
 // reference writes a short id that two or more items carry: the read answers that member gone
 // and answers every other member, where GET /api/v1/references refuses such an id with a 409.
 // TextTree is a block's whole text as the tree a reader is shown, every link and dispatch://
@@ -4856,10 +4863,11 @@ type GraphReferences struct {
 // included, since that fence closes nothing in its text. Only a member whose Kind is block carries
 // one, and only for a caller that sent `Dispatch-Trees: 1`.
 type ReferenceTarget struct {
-	Ref  string `json:"ref"`
-	Kind string `json:"kind"`
-	Name string `json:"name"`
-	Gone bool   `json:"gone"`
+	Ref    string `json:"ref"`
+	Kind   string `json:"kind"`
+	Name   string `json:"name"`
+	Gone   bool   `json:"gone"`
+	Status string `json:"status,omitempty" description:"the issue's status, for a member naming an issue that is not gone"`
 	// Ambiguous is true for a reference whose short id two or more items carry in the scope
 	// that the reference names. Such a member is gone, with the name "", and every other
 	// member of the read is answered. The key is left out otherwise.

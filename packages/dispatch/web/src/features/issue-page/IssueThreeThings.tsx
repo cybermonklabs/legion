@@ -243,10 +243,10 @@ function BriefRow({
     <button
       aria-describedby={detail === undefined ? undefined : `${id}-counts`}
       aria-labelledby={`${id}-label`}
-      // Below 1280 px every button takes `styles.css`'s 44 px floor, in no layer. A row is two
-      // lines of 18 px, past the 24 px a target needs (WCAG 2.2's 2.5.8), so `min-h-0!` takes the
-      // height off, and `items-start!` keeps the column's left edge, which the floor's
-      // `align-items: center` would take.
+      // Below 1280 px, where a pointer of the device is coarse, the unlayered 44 px floor in
+      // `styles.css` applies to the button. A row is two lines of 18 px, past the 24 px a target
+      // needs (WCAG 2.2's 2.5.8), so `min-h-0!` takes the height off. `items-start!` keeps the
+      // column's left edge, which the floor's `align-items: center` would take.
       className={`group flex min-h-0! w-full flex-col items-start! text-left text-[13px] leading-[18px] focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-page-ink ${pageMutedText}`}
       data-brief-row={filter}
       onClick={() => navigate(presetPath(issueKey, filter))}
