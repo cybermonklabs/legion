@@ -1871,12 +1871,14 @@ as `internal/dispatch/api` defines the `/api/v2` filters
 (the priority an issue resolves to, the `advances` relations it states or inherits, and the rest),
 a null row for each `changed_after` form, whose `total` is null,
 and two checks that the reader may read every issue: no private project and no restricted member.
-`v2-tenfold` runs it with psql, its variables from the corpus as the load client renders its placeholders.
+`v2-tenfold` runs it with psql, its variables from the corpus as the load client renders its placeholders,
+and `route_status=no_holder`'s from the listener's roster: the sessions a route reaches and the roles whose holder it reaches.
 `TestTheV2TenfoldCountsHoldOneStatementForEachForm` holds the file to the mix,
 and `TestTheV2TenfoldCountsCountWhatTheFormsKeep`, which takes a database (`DISPATCH_TEST_DATABASE_URL`),
 runs it on Production's corpus and checks nine forms' counts against counts made another way:
 the plain list's and the project's, `status=`'s from the event log, `ancestor=`'s on both routes by a walk up each issue's chain,
-and `open=`, `advances=`, `pinned=` and `key=` against the corpus's own counts.
+and `open=`, `advances=`, `pinned=` and `key=` against the corpus's own counts;
+and `route_status=no_holder`'s over three rosters: none, the corpus's role held, and that role held with every session it routes to reached.
 The Job's run proves the others against the server's totals.
 
 ### Editors
@@ -3775,12 +3777,15 @@ mode, which the script's header describes in full:
   the p50, p95 and p99 of its server time and of its `db_ms`, and its 5xx count,
   each form judged on the read limits.
   Then the totals after the window:
-  `stack.sh reset` starts Dispatch again, which the step stopped, on a fresh clone of the seeded template,
-  with the listener restarted and no write, so no total moves while it is read;
-  psql runs `routes-INFRA-7548-v2-tenfold.counts.sql`, its variables from the corpus,
-  and the run fails on its checks of the readers, a private project or a restricted member,
-  and on a listener that lists a session before or after the pages,
-  since `route_status=no_holder` counts each open issue with a route.
+  `stack.sh start-dispatch` starts Dispatch again, which the step stopped, on the step's database as the window's writes left it,
+  with no write, so the totals read the rows the window's writes left and no total moves while it is read;
+  NATS and the listener keep running, with the sessions the window's load registered.
+  It reads the listener's roster, the sessions it lists live or unresponsive and the roles they hold,
+  as Dispatch judges a route by them,
+  and psql runs `routes-INFRA-7548-v2-tenfold.counts.sql`, its variables from the corpus and from that roster,
+  which `route_status=no_holder`'s count takes;
+  the run fails on its checks of the readers, a private project or a restricted member,
+  and on a roster that moved between its read before the `route_status` forms' pages, which are read first, and its read after them.
   Each form is read one request at a time as the load client sends it:
   by offset at up to 20 pages spread evenly over the pages of its count, the first and the last among them,
   and a `changed_after` form along its whole chain from the corpus's cursor;

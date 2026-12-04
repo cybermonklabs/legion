@@ -1,8 +1,9 @@
 -- routes-INFRA-7548-v2-tenfold.counts.sql: the count, by SQL, of the issues that each form of
 -- routes-INFRA-7548-v2-tenfold.txt keeps (dispatch://INFRA-7548, c-v2-tenfold), which each page of
 -- the form must answer as its total. The Job's v2-tenfold mode (job/issue-list-run.sh, v2_totals)
--- runs it with psql on the stack's database once the window is over and no write runs, and
--- compares each page's total with its form's row. Each statement answers one row, form and total:
+-- runs it with psql on the stack's database once the window is over, on the rows the window's
+-- writes left, with the writes stopped, and compares each page's total with its form's row. Each
+-- statement answers one row, form and total:
 -- a form of the mix by its name, or a check of the readers, named check:<what>, whose total must
 -- be 0. TestTheV2TenfoldCountsHoldOneStatementForEachForm holds the file to one statement for each
 -- form of the mix, and TestTheV2TenfoldCountsCountWhatTheFormsKeep runs it on Production's corpus.
@@ -21,10 +22,15 @@
 --   open                   no closed_at;
 --   moved                  no filter: moved=true adds moved_at and moved_by to the items;
 --   pinned                 the issues the reader, person-0, pinned;
---   route_status=no_holder the open issues whose route reaches nobody, which is each open issue
---                          with a route: the Job reads the totals on a stack whose listener,
---                          restarted by stack.sh reset, lists no session (v2_totals checks it
---                          before and after the pages), so no route has a holder;
+--   route_status=no_holder the open issues whose route reaches nobody by the listener's roster:
+--                          a route to a session the listener lists live or unresponsive reaches
+--                          it, and a route to a role reaches the session that holds it (of the
+--                          sessions that list it, the one seen last, then the least id) where that
+--                          session is live or unresponsive (api's routeRoster.reach); any other
+--                          route, one that does not parse among them, reaches nobody. v2_totals
+--                          reads the roster from the listener, which the window's load registered
+--                          its sessions with, before the route_status forms' pages and after them,
+--                          and fails on a roster that moved between the two reads;
 --   the windows            updated_at and closed_at at or after the from and before the to;
 --   ancestor               the issues below the anchor, at most 32 links down, the anchor not;
 --   changed_after          a null total, which a count would read each change after the cursor
@@ -43,7 +49,9 @@
 -- ({il_big_project}), parent_20 ({il_parent_20}), leaf ({il_leaf}), largest_subtree
 -- ({il_largest_subtree}), largest_priority ({il_largest_priority}), updated_from, updated_to,
 -- closed_from and closed_to (each moment in RFC 3339 to the second), pinned_by (pinned_by) and keys
--- (the 100 keys as one text[] literal).
+-- (the 100 keys as one text[] literal); and from the listener's roster, reached_sessions (the ids
+-- of the sessions it lists live or unresponsive) and held_roles (the roles whose holder is one of
+-- them), each one text[] literal.
 
 select 'check:private-projects' as form, count(*) as total from projects where visibility <> 'public';
 
@@ -115,7 +123,10 @@ select 'v2-moved' as form, count(*) as total from issues i;
 select 'v2-pinned' as form, count(*) as total from issues i
 where exists (select 1 from user_issue_state s where s.issue_key = i.key and s.login = :'pinned_by' and s.pinned);
 
-select 'v2-route-status' as form, count(*) as total from issues i where i.closed_at is null and i.route is not null;
+select 'v2-route-status' as form, count(*) as total from issues i
+where i.closed_at is null and i.route is not null
+	and not (i.route like 'session:%' and substr(i.route, 9) = any(:'reached_sessions'::text[]))
+	and not (i.route like 'role:%' and substr(i.route, 6) = any(:'held_roles'::text[]));
 
 select 'v2-updated' as form, count(*) as total from issues i
 where i.updated_at >= :'updated_from'::timestamptz and i.updated_at < :'updated_to'::timestamptz;
@@ -209,7 +220,9 @@ where i.project_key = :'big_project'
 	and exists (select 1 from user_issue_state s where s.issue_key = i.key and s.login = :'pinned_by' and s.pinned);
 
 select 'v2-project-route-status' as form, count(*) as total from issues i
-where i.project_key = :'big_project' and i.closed_at is null and i.route is not null;
+where i.project_key = :'big_project' and i.closed_at is null and i.route is not null
+	and not (i.route like 'session:%' and substr(i.route, 9) = any(:'reached_sessions'::text[]))
+	and not (i.route like 'role:%' and substr(i.route, 6) = any(:'held_roles'::text[]));
 
 select 'v2-project-updated' as form, count(*) as total from issues i
 where i.project_key = :'big_project'

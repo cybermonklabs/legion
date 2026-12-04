@@ -101,18 +101,22 @@
 #                 form, its offered and completed counts, the p50, p95 and p99 of its server time
 #                 and of its db_ms, and its 5xx count, each form judged on the read limits (p95 at
 #                 most 300 ms, p99 at most 1 s, at most one 5xx in 1,000). Then the totals after
-#                 the window (v2_totals): stack.sh reset starts Dispatch again, which the step
-#                 stopped, on a fresh clone of the seeded template, with the listener restarted and
-#                 no write, so no total moves while it is read; psql runs
-#                 loadtest/routes-INFRA-7548-v2-tenfold.counts.sql, each form's count by SQL, with
-#                 its variables from the corpus, and the run fails on its checks of the readers (a
-#                 private project, a restricted member) and on a listener that lists a session
-#                 before or after the pages (route_status=no_holder counts each open routed issue).
-#                 Each form is then read one request at a time as the load client sends it: by
-#                 offset at up to 20 pages spread evenly over the pages of its count, the first and
-#                 the last among them, and a changed_after form along its whole chain from the
-#                 corpus's cursor; each page's total must equal its form's count (null for
-#                 changed_after). It writes report.md (the judge's report, then the totals' table)
+#                 the window (v2_totals): stack.sh start-dispatch starts Dispatch again, which the
+#                 step stopped, on the step's database as the window's writes left it, with no
+#                 write, so the totals read the rows the window's writes left and no total moves
+#                 while it is read; NATS and the listener keep running, with the sessions the
+#                 window's load registered. It reads the listener's roster (the sessions it lists
+#                 live or unresponsive, and the roles they hold, as Dispatch judges a route by
+#                 them), and psql runs loadtest/routes-INFRA-7548-v2-tenfold.counts.sql, each form's
+#                 count by SQL, with its variables from the corpus and from that roster, which
+#                 route_status=no_holder's count takes; the run fails on its checks of the readers
+#                 (a private project, a restricted member). Each form is then read one request at a
+#                 time as the load client sends it, the route_status forms first, after which the
+#                 roster is read again and must not have moved: by offset at up to 20 pages spread
+#                 evenly over the pages of its count, the first and the last among them, and a
+#                 changed_after form along its whole chain from the corpus's cursor; each page's
+#                 total must equal its form's count (null for changed_after). It writes report.md
+#                 (the judge's report, then the totals' table)
 #                 and v2-tenfold.json (the run, the commits, the corpus, the window, the judge's
 #                 command, rows and verdict, and each form's count, pages and totals), and passes
 #                 only when every row meets the read limits and every page's total is its count.
@@ -1636,42 +1640,57 @@ v2_total_pages=20
 v2_chain_pages=2000
 
 # v2_totals_how: how the totals read what they give, which report.md and v2-tenfold.json print.
-v2_totals_how="How: after the window, stack.sh reset starts Dispatch again, which the step stopped, on a fresh clone of the seeded template, with the listener restarted and no write running, so no total moves while it is read. psql runs loadtest/routes-INFRA-7548-v2-tenfold.counts.sql, with its variables from the corpus as the load client renders its placeholders, which counts by SQL the issues each form's filters keep; each is one the reader may read, since its checks find no private project and no restricted member, and the listener lists no session before the pages or after them, so route_status=no_holder keeps each open issue with a route. Each form is read one request at a time as the load client sends it (its identity, encoding and User-Agent): a form paged by offset at up to $v2_total_pages pages spread evenly over the pages of its count, the first and the last among them, and a changed_after form along its whole chain of changed_through from the corpus's cursor to changed_complete. A page is equal when it answered 200 with its form's count as its total (null for changed_after), and a form passes when every page it read is equal."
+v2_totals_how="How: after the window, stack.sh start-dispatch starts Dispatch again, which the step stopped, on the step's database as the window's writes left it, with no write running, so no total moves while it is read; NATS and the listener keep running, with the sessions the window's load registered. The listener's roster is read (GET /v1/sessions?include=unresponsive): the sessions it lists live or unresponsive, and the roles they hold, as Dispatch judges a route by them. psql runs loadtest/routes-INFRA-7548-v2-tenfold.counts.sql, with its variables from the corpus as the load client renders its placeholders and from that roster, which counts by SQL the issues each form's filters keep; each is one the reader may read, since its checks find no private project and no restricted member. Each form is read one request at a time as the load client sends it (its identity, encoding and User-Agent), the route_status forms first, after which the roster is read again and must not have moved: a form paged by offset at up to $v2_total_pages pages spread evenly over the pages of its count, the first and the last among them, and a changed_after form along its whole chain of changed_through from the corpus's cursor to changed_complete. A page is equal when it answered 200 with its form's count as its total (null for changed_after), and a form passes when every page it read is equal."
 
-# v2_count_vars: into count_vars, psql's -v NAME=VALUE for each variable of the counts file, from
+# v2_count_vars: into count_vars, psql's -v NAME=VALUE for each variable of the counts file: from
 # the corpus the seed wrote (issue-list-corpus.json), each as the load client's placeholder renders
-# it (issuelist.go, issueListValues) before its URL escape: a moment in RFC 3339 to the second, as
-# Go's time.RFC3339 writes it, and the 100 keys as one text[] literal.
+# it (issuelist.go, issueListValues) before its URL escape, a moment in RFC 3339 to the second, as
+# Go's time.RFC3339 writes it, and the 100 keys as one text[] literal; and from the listener's
+# roster before the pages (totals/roster-before.json), the sessions a route reaches and the roles
+# a route reaches the holder of, each as one text[] literal.
 v2_count_vars() {
   local pair
   count_vars=()
   while IFS= read -r pair; do
     count_vars+=(-v "$pair")
-  done < <(jq -r 'def second: sub("\\.[0-9]+"; "");
+  done < <(
+    jq -r 'def second: sub("\\.[0-9]+"; "");
       "big_project=\(.largest_project)", "parent_20=\(.parent_of_20)", "leaf=\(.leaf)",
       "largest_subtree=\(.largest_subtree)", "largest_priority=\(.priorities[0].id)",
       "updated_from=\(.updated_window.from | second)", "updated_to=\(.updated_window.to | second)",
       "closed_from=\(.closed_window.from | second)", "closed_to=\(.closed_window.to | second)",
-      "pinned_by=\(.pinned_by)", "keys={\(.keys | join(","))}"' "$LOADTEST_ROOT/issue-list-corpus.json")
-  ((${#count_vars[@]} == 22)) || fail "the corpus gave ${#count_vars[@]} of the counts' 22 psql arguments (issue-list-corpus.json)"
+      "pinned_by=\(.pinned_by)", "keys={\(.keys | join(","))}"' "$LOADTEST_ROOT/issue-list-corpus.json"
+    jq -r '"reached_sessions={\(.reached | map(@json) | join(","))}", "held_roles={\(.held | map(@json) | join(","))}"' "$out/totals/roster-before.json"
+  )
+  ((${#count_vars[@]} == 26)) || fail "the corpus and the roster gave ${#count_vars[@]} of the counts' 26 psql arguments (issue-list-corpus.json, totals/roster-before.json)"
 }
 
-# v2_listener_sessions WHEN: the sessions the stack's listener lists, live and unresponsive
-# (totals/listener-WHEN.json), which must be none, since the counts file's route_status=no_holder
-# counts each open issue with a route; before the pages, a listener that does not answer yet, as
-# one that refills its list after its start, is asked again every 2 s for up to a minute.
-v2_listener_sessions() {
-  local file=$out/totals/listener-$1.json n try=1
+# v2_listener_roster WHEN: the listener's roster as Dispatch judges a route by it (api's
+# buildRouteRoster and routeRoster.reach), from the sessions the stack's listener lists, live and
+# unresponsive (totals/listener-WHEN.json): into totals/roster-WHEN.json, reached, the ids of the
+# sessions listed live or unresponsive, which a route to the session reaches, and held, each role
+# whose holder, of the sessions that list it the one seen last and then the least id, is live or
+# unresponsive, which a route to the role reaches. start-dispatch leaves the listener running with
+# the sessions the window's load registered, which lapse once their heartbeats have stopped, so the
+# roster is read before the route_status forms and after them. Before the pages, a listener that
+# does not answer yet is asked again every 2 s for up to a minute.
+v2_listener_roster() {
+  local file=$out/totals/listener-$1.json try=1
   until printf 'Authorization: Bearer %s' "$(jq -r .listener_token "$stack_json")" |
     curl -fsS --max-time 10 -H @- "http://127.0.0.1:$listener_port/v1/sessions?include=unresponsive" >"$file" 2>>"$out/totals/curl.err"; do
     if [ "$1" != before ] || ((try >= 30)); then
-      fail "the stack's listener did not answer its sessions $1 the totals' pages (totals/curl.err)"
+      fail "the stack's listener did not answer its sessions $1 the route_status forms (totals/curl.err)"
     fi
     try=$((try + 1))
     sleep 2
   done
-  n=$(jq -er 'length' "$file") || fail "the stack's listener answered no list of sessions $1 the totals' pages (totals/listener-$1.json)"
-  ((n == 0)) || fail "the stack's listener lists $n sessions $1 the totals' pages, so route_status=no_holder's count by SQL, each open issue with a route, is not the server's (totals/listener-$1.json)"
+  jq -c 'if type != "array" then error("no list of sessions") else . end
+    | {reached: ([.[] | select(.state == "live" or .state == "unresponsive") | .session_id] | unique),
+       held: ([.[] | .session_id as $id | (.last_seen // 0) as $seen | .state as $state
+           | .roles[]? | {role: ., id: $id, seen: $seen, state: $state}]
+         | group_by(.role) | map(sort_by(-.seen, .id) | .[0] | select(.state == "live" or .state == "unresponsive") | .role))}' \
+    "$file" >"$out/totals/roster-$1.json" 2>>"$out/totals/curl.err" ||
+    fail "the stack's listener answered no list of sessions $1 the route_status forms (totals/listener-$1.json)"
 }
 
 # v2_total_page FORM K POSITION PATH COUNT: the totals' request K of the form FORM at PATH (its
@@ -1697,64 +1716,79 @@ v2_total_page() {
   page_through=$(jq -rn --argjson b "$parsed" '$b.changed_through | if . == null then "none" else tostring end')
 }
 
-# v2_totals: the totals after the window (the header, v2_totals_how): stack.sh reset, the counts by
-# SQL (totals/counts.tsv) with their checks of the readers, the listener's sessions before and
-# after the pages, and each form of the mix (mix_forms' lines) read at its pages (v2_total_page).
-# It writes totals.json, each form's count, the pages it read and equal, the totals and statuses
-# they answered and its verdict, and totals.md, the same as a table.
+# v2_total_form FORM PATH WHO ENCODING TREES: the totals' pages of the form FORM, whose first page
+# is at PATH, as the load client sends it (form_headers), each beside the form's count in
+# totals/counts.tsv (v2_total_page): a form paged by offset at up to v2_total_pages offsets spread
+# evenly over the pages of its count, the first and the last among them, and a changed_after form
+# along its chain of changed_through from the cursor PATH names to changed_complete.
+v2_total_form() {
+  local form=$1 path=$2 who=$3 encoding=$4 trees=$5 count limit offset offsets cursor k=0
+  form_headers "$form" "$who" "$encoding" "$trees" "$work/tmp/totals-headers"
+  count=$(awk -F '\t' -v f="$form" '$1 == f { print ($2 == "" ? "null" : $2); found = 1 } END { if (!found) print "missing" }' "$out/totals/counts.tsv")
+  [ "$count" != missing ] || fail "routes-INFRA-7548-v2-tenfold.counts.sql holds no statement of the form $form (totals/counts.tsv)"
+  if [[ $path == *changed_after=* ]]; then
+    cursor=$(jq -rn --arg path "$path" '$path | capture("[?&]changed_after=(?<c>[0-9]+)").c')
+    [[ $cursor =~ ^[0-9]+$ ]] || fail "the form $form's path $path names no changed_after cursor"
+    while :; do
+      v2_total_page "$form" "$k" "$cursor" "$(jq -rn --arg path "$path" --arg value "$cursor" "$path_with_def"' with("changed_after"; $value)')" "$count"
+      k=$((k + 1))
+      if [ "$page_status" != 200 ] || [ "$page_complete" != false ] || [[ ! $page_through =~ ^[0-9]+$ ]]; then
+        return 0
+      fi
+      ((k < v2_chain_pages)) || fail "the changed_after form $form's chain did not end within $v2_chain_pages pages (totals/pages.jsonl)"
+      cursor=$page_through
+    done
+  fi
+  [[ $count =~ ^[0-9]+$ ]] || fail "routes-INFRA-7548-v2-tenfold.counts.sql answers $count for $form, which pages by offset (totals/counts.tsv)"
+  limit=$(jq -rn --arg path "$path" '$path | capture("[?&]limit=(?<l>[0-9]+)").l')
+  [[ $limit =~ ^[1-9][0-9]*$ ]] || fail "the form $form's path $path names no limit"
+  # The page indexes: each page of the count where it has at most v2_total_pages, else that many
+  # spread evenly from the first to the last.
+  offsets=$(jq -rn --argjson count "$count" --argjson limit "$limit" --argjson most "$v2_total_pages" '
+    ([1, (($count + $limit - 1) / $limit | floor)] | max) as $pages
+    | [range(0; [$most, $pages] | min) | if $pages <= $most then . else (. * ($pages - 1) / ($most - 1) | round) end]
+    | unique | .[] | . * $limit')
+  [ -n "$offsets" ] || fail "no page offsets for the form $form, whose count is $count at limit $limit"
+  while IFS= read -r offset; do
+    v2_total_page "$form" "$k" "$offset" "$(jq -rn --arg path "$path" --arg value "$offset" "$path_with_def"' with("offset"; $value)')" "$count"
+    k=$((k + 1))
+  done <<<"$offsets"
+}
+
+# v2_totals: the totals after the window (the header, v2_totals_how): stack.sh start-dispatch on the
+# step's database as the window's writes left it, the listener's roster (v2_listener_roster), the
+# counts by SQL (totals/counts.tsv) with their checks of the readers, and each form of the mix
+# (mix_forms' lines) read at its pages (v2_total_form): the route_status forms first, between the
+# roster's two reads, which must be the same, then the others. It writes totals.json, each form's
+# count, the pages it read and equal, the totals and statuses they answered and its verdict, and
+# totals.md, the same as a table.
 v2_totals() {
-  local dir=$out/totals counts_file=$lt/routes-INFRA-7548-v2-tenfold.counts.sql checks
-  local form rate path who encoding trees count limit offset offsets cursor k
+  local dir=$out/totals counts_file=$lt/routes-INFRA-7548-v2-tenfold.counts.sql checks form path who encoding trees
   local -a count_vars
   mkdir -p -- "$dir"
   : >"$dir/pages.jsonl"
-  logged totals-reset "$lt/stack.sh" reset "$out/totals-dispatch.log" || fail "stack.sh reset before the totals failed (totals-reset.log)"
+  logged totals-start "$lt/stack.sh" start-dispatch "$out/totals-dispatch.log" ||
+    fail "stack.sh start-dispatch before the totals failed (totals-start.log)"
   listener_port=$(jq -er .ports.listener "$stack_json") || fail "stack.json records no listener port"
+  v2_listener_roster before
   v2_count_vars
   stack_psql dispatch -F $'\t' "${count_vars[@]}" -f "$counts_file" >"$dir/counts.tsv" ||
     fail "psql did not run routes-INFRA-7548-v2-tenfold.counts.sql (totals/counts.tsv)"
   checks=$(awk -F '\t' '$1 ~ /^check:/ && $2 != "0" { printf "%s %s; ", $1, $2 }' "$dir/counts.tsv")
   [ -z "$checks" ] || fail "the database holds readers the counts do not count for: ${checks}(totals/counts.tsv)"
-  v2_listener_sessions before
   # Dispatch keeps one answer of the listener for 5 s (routeRosterTTL), so no page reads one older
-  # than the listener's answer above.
+  # than the roster read above.
   sleep 6
 
-  while IFS=$'\t' read -r form rate path who encoding trees; do
-    form_headers "$form" "$who" "$encoding" "$trees" "$work/tmp/totals-headers"
-    count=$(awk -F '\t' -v f="$form" '$1 == f { print ($2 == "" ? "null" : $2); found = 1 } END { if (!found) print "missing" }' "$dir/counts.tsv")
-    [ "$count" != missing ] || fail "routes-INFRA-7548-v2-tenfold.counts.sql holds no statement of the form $form (totals/counts.tsv)"
-    k=0
-    if [[ $path == *changed_after=* ]]; then
-      cursor=$(jq -rn --arg path "$path" '$path | capture("[?&]changed_after=(?<c>[0-9]+)").c')
-      [[ $cursor =~ ^[0-9]+$ ]] || fail "the form $form's path $path names no changed_after cursor"
-      while :; do
-        v2_total_page "$form" "$k" "$cursor" "$(jq -rn --arg path "$path" --arg value "$cursor" "$path_with_def"' with("changed_after"; $value)')" "$count"
-        k=$((k + 1))
-        if [ "$page_status" != 200 ] || [ "$page_complete" != false ] || [[ ! $page_through =~ ^[0-9]+$ ]]; then
-          break
-        fi
-        ((k < v2_chain_pages)) || fail "the changed_after form $form's chain did not end within $v2_chain_pages pages (totals/pages.jsonl)"
-        cursor=$page_through
-      done
-      continue
-    fi
-    [[ $count =~ ^[0-9]+$ ]] || fail "routes-INFRA-7548-v2-tenfold.counts.sql answers $count for $form, which pages by offset (totals/counts.tsv)"
-    limit=$(jq -rn --arg path "$path" '$path | capture("[?&]limit=(?<l>[0-9]+)").l')
-    [[ $limit =~ ^[1-9][0-9]*$ ]] || fail "the form $form's path $path names no limit"
-    # The page indexes: each page of the count where it has at most v2_total_pages, else that many
-    # spread evenly from the first to the last.
-    offsets=$(jq -rn --argjson count "$count" --argjson limit "$limit" --argjson most "$v2_total_pages" '
-      ([1, (($count + $limit - 1) / $limit | floor)] | max) as $pages
-      | [range(0; [$most, $pages] | min) | if $pages <= $most then . else (. * ($pages - 1) / ($most - 1) | round) end]
-      | unique | .[] | . * $limit')
-    [ -n "$offsets" ] || fail "no page offsets for the form $form, whose count is $count at limit $limit"
-    while IFS= read -r offset; do
-      v2_total_page "$form" "$k" "$offset" "$(jq -rn --arg path "$path" --arg value "$offset" "$path_with_def"' with("offset"; $value)')" "$count"
-      k=$((k + 1))
-    done <<<"$offsets"
-  done < <(jq -r '[.form, (.rate | tostring), .path, .identity, .encoding, (.trees | tostring)] | @tsv' "$forms")
-  v2_listener_sessions after
+  while IFS=$'\t' read -r form path who encoding trees; do
+    v2_total_form "$form" "$path" "$who" "$encoding" "$trees"
+  done < <(jq -r 'select(.path | test("[?&]route_status=")) | [.form, .path, .identity, .encoding, (.trees | tostring)] | @tsv' "$forms")
+  v2_listener_roster after
+  cmp -s -- "$dir/roster-before.json" "$dir/roster-after.json" ||
+    fail "the listener's roster moved while the route_status forms were read (totals/roster-before.json, totals/roster-after.json), so their counts by SQL are of another roster than the server's"
+  while IFS=$'\t' read -r form path who encoding trees; do
+    v2_total_form "$form" "$path" "$who" "$encoding" "$trees"
+  done < <(jq -r 'select(.path | test("[?&]route_status=") | not) | [.form, .path, .identity, .encoding, (.trees | tostring)] | @tsv' "$forms")
 
   jq -n --slurpfile pages "$dir/pages.jsonl" --slurpfile forms "$forms" '
     [$forms[] | .form as $f | [$pages[] | select(.form == $f)] as $p
