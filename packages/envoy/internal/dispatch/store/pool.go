@@ -749,13 +749,18 @@ const outboxPoolSize = 2
 // registryPoolSize bounds the pool processes.Register uses to stamp this process's row.
 const registryPoolSize = 1
 
-// listenerConnections counts the production listener rows. The test hooks'
+// ListenerConnections counts the production listener rows for all roles. The test hooks'
 // fan-out is not included because production never enables it.
-const listenerConnections = int(poolKindCount - hubListener)
+const ListenerConnections = int(poolKindCount - hubListener)
 
 // ConnectionsPerProcess is the connection budget for a process running all roles
 // at their default sizes. Use ConnectionsFor for other role sets or sizes.
-const ConnectionsPerProcess = sharedPoolSize + RoomsPoolSize + roomAppendsPoolSize + healthPoolSize + LeasePoolSize + outboxPoolSize + compactionPoolSize + textTreePoolSize + registryPoolSize + horizonPoolSize + listenerConnections
+// The server's startup check multiplies this default by DISPATCH_CONNECTION_PROCESSES
+// and checks the product against DISPATCH_CONNECTION_BUDGET (resolveConnectionBudget).
+// The migration runner's lock watch (pgmigrate's Locking.watchExec) opens one connection
+// beside the migration's to read what the migration's backend waits for. The infra
+// component counts that connection separately, not as part of the server's budget.
+const ConnectionsPerProcess = sharedPoolSize + RoomsPoolSize + roomAppendsPoolSize + healthPoolSize + LeasePoolSize + outboxPoolSize + compactionPoolSize + textTreePoolSize + registryPoolSize + horizonPoolSize + ListenerConnections
 
 // Outbox is the pool the events outbox reads and records events through, reads the
 // followers and authors a publish routes to, and holds its publisher hold on. Under load the API's
@@ -980,6 +985,44 @@ func (p *Pool) Config() *pgxpool.Config { return p.pool.Config() }
 
 // Stat reports the pool's current connection counts.
 func (p *Pool) Stat() *pgxpool.Stat { return p.pool.Stat() }
+
+// PoolStats is one open pool's connection counts.
+type PoolStats struct {
+	Name string
+	Stat *pgxpool.Stat
+}
+
+// Stats reports the shared pool's and every opened separate pool's connection counts, in one fixed
+// order. An unopened separate pool is omitted and never opened by reading Stats, so scraping it
+// opens no connection.
+func (p *Pool) Stats() []PoolStats {
+	p.mu.Lock()
+	entries := [...]struct {
+		name string
+		pool *pgxpool.Pool
+	}{
+		{"requests", p.pool},
+		{"rooms", p.rooms},
+		{"room-appends", p.roomAppends},
+		{"health", p.health},
+		{"listen", p.listen},
+		{"leases", p.leases},
+		{"outbox", p.outbox},
+		{"compaction", p.compaction},
+		{"horizon", p.horizon},
+		{"text-trees", p.textTrees},
+	}
+	p.mu.Unlock()
+
+	stats := make([]PoolStats, 0, len(entries))
+	for _, entry := range entries {
+		if entry.pool == nil {
+			continue
+		}
+		stats = append(stats, PoolStats{Name: entry.name, Stat: entry.pool.Stat()})
+	}
+	return stats
+}
 
 // ConnectionUse is how many connections of the shared, document-rooms and room-appends pools are
 // in use, and how many those pools have taken back since they opened, whether returned or

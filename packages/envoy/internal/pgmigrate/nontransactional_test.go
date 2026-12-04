@@ -199,15 +199,18 @@ func connect(t *testing.T, ctx context.Context, url string) *pgx.Conn {
 }
 
 // ExecNonTransactional builds the index with lock_timeout at IndexBuildLockTimeout, five minutes,
-// the build's bound and not LockTimeout's five seconds, each text setting at its value
-// (textSettings), and session_authorization, role and search_path at the values that RESET gives
-// them (resetSettings), whatever the session set, and gives the session each setting back after,
-// its own lock_timeout of 123ms among them. The event trigger fails the build where one of them
-// differs: it compares search_path, role, current_user and session_user with what the connection
-// read when it was new, before the session set all seven to other values. The session sets
-// session_authorization to the role other and role to group, a role that other is a member of.
-// Each role takes the name of the test's own database, which is random, since a role spans the
-// cluster that every test shares.
+// the build's bound and not LockTimeout's five seconds, statement_timeout at the build's own bound
+// (IndexBuildStatementTimeout, ten minutes, or the bound the migration declares, 20 minutes on the
+// second call), each text setting at its value (textSettings), and session_authorization, role and
+// search_path at the values that RESET gives them (resetSettings), whatever the session set, and
+// gives the session each setting back after, its own lock_timeout of 123ms and statement_timeout of
+// 45s among them. The event trigger fails the build where one of them differs: it compares
+// search_path, role, current_user and session_user with what the connection read when it was new,
+// before the session set all eight to other values, and statement_timeout with the bound the
+// session names for the call in pgmigrate_test.build_statement_timeout, a setting that
+// ExecNonTransactional neither sets nor restores. The session sets session_authorization to the
+// role other and role to group, a role that other is a member of. Each role takes the name of the
+// test's own database, which is random, since a role spans the cluster that every test shares.
 func TestExecNonTransactionalBuildsAnIndexAndRestoresTimeout(t *testing.T) {
 	t.Parallel()
 	ctx := context.Background()
@@ -235,6 +238,7 @@ func TestExecNonTransactionalBuildsAnIndexAndRestoresTimeout(t *testing.T) {
 			execute format($f$create function check_build_settings() returns event_trigger language plpgsql as $fn$
 			begin
 				if current_setting('lock_timeout') <> '5min' or current_setting('standard_conforming_strings') <> 'on'
+					or current_setting('statement_timeout') <> current_setting('pgmigrate_test.build_statement_timeout')
 					or current_setting('backslash_quote') <> 'safe_encoding' or current_setting('client_encoding') <> 'UTF8'
 					or current_setting('search_path') <> %L or current_setting('role') <> %L
 					or current_user <> %L or session_user <> %L then
@@ -245,6 +249,7 @@ func TestExecNonTransactionalBuildsAnIndexAndRestoresTimeout(t *testing.T) {
 		end $do$;
 		create event trigger check_build_settings on ddl_command_start when tag in ('CREATE INDEX') execute function check_build_settings();
 		set lock_timeout = '123ms'; set standard_conforming_strings = off; set backslash_quote = off; set client_encoding = 'SJIS';
+		set statement_timeout = '45s'; set pgmigrate_test.build_statement_timeout = '10min';
 		set session authorization `+other+`; set role `+group+`; set search_path = x`); err != nil {
 		t.Fatal(err)
 	}
@@ -252,6 +257,11 @@ func TestExecNonTransactionalBuildsAnIndexAndRestoresTimeout(t *testing.T) {
 	if err := ExecNonTransactional(ctx, conn, migration, nil); err != nil {
 		t.Fatal(err)
 	}
+	// The retry declares a bound of its own, which its build runs under in place of ten minutes.
+	if _, err := conn.Exec(ctx, "set pgmigrate_test.build_statement_timeout = '20min'"); err != nil {
+		t.Fatal(err)
+	}
+	migration.StatementTimeout = 20 * time.Minute
 	if err := ExecNonTransactional(ctx, conn, migration, nil); err != nil {
 		t.Fatalf("idempotent retry: %v", err)
 	}
@@ -262,6 +272,7 @@ func TestExecNonTransactionalBuildsAnIndexAndRestoresTimeout(t *testing.T) {
 	}
 	for _, restored := range []setting{
 		{"lock_timeout", "123ms"},
+		{"statement_timeout", "45s"},
 		{"standard_conforming_strings", "off"},
 		{"backslash_quote", "off"},
 		{"client_encoding", "SJIS"},
