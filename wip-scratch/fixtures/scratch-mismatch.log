@@ -1,0 +1,123 @@
+﻿2026-12-04T16:05:34.4783687Z Current runner version: '2.338.2'
+2026-12-04T16:05:34.4808801Z ##[group]Runner Image Provisioner
+2026-12-04T16:05:34.4809749Z Hosted Compute Agent
+2026-12-04T16:05:34.4810627Z Version: 20261111.635
+2026-12-04T16:05:34.4811301Z Commit: b8a594ea514ff44cadb5342986c68b1eac6e22ed
+2026-12-04T16:05:34.4811961Z Build Date: 2026-11-11T01:49:01Z
+2026-12-04T16:05:34.4812582Z Worker ID: {e7660ac6-d73e-4ed0-b07d-4c8e6bd9fdcd}
+2026-12-04T16:05:34.4813252Z Region: westus3
+2026-12-04T16:05:34.4813745Z Cloud: Azure
+2026-12-04T16:05:34.4814228Z ##[endgroup]
+2026-12-04T16:05:34.4815683Z ##[group]Operating System
+2026-12-04T16:05:34.4816269Z Ubuntu
+2026-12-04T16:05:34.4816789Z 24.04.5
+2026-12-04T16:05:34.4817301Z LTS
+2026-12-04T16:05:34.4817787Z ##[endgroup]
+2026-12-04T16:05:34.4818289Z ##[group]Runner Image
+2026-12-04T16:05:34.4818842Z Image: ubuntu-24.04
+2026-12-04T16:05:34.4819365Z Version: 20261129.29.1
+2026-12-04T16:05:34.4820868Z Included Software: https://github.com/actions/runner-images/blob/ubuntu24/20261129.29/images/ubuntu/Ubuntu2404-Readme.md
+2026-12-04T16:05:34.4822248Z Image Release: https://github.com/actions/runner-images/releases/tag/ubuntu24%2F20261129.29
+2026-12-04T16:05:34.4823119Z ##[endgroup]
+2026-12-04T16:05:34.4824288Z ##[group]GITHUB_TOKEN Permissions
+2026-12-04T16:05:34.4826469Z Actions: read
+2026-12-04T16:05:34.4827060Z Checks: read
+2026-12-04T16:05:34.4827561Z Contents: read
+2026-12-04T16:05:34.4828133Z Metadata: read
+2026-12-04T16:05:34.4828670Z ##[endgroup]
+2026-12-04T16:05:34.4831046Z Secret source: Actions
+2026-12-04T16:05:34.4831931Z Cache mode: write
+2026-12-04T16:05:34.4832592Z Prepare workflow directory
+2026-12-04T16:05:34.5165458Z Prepare all required actions
+2026-12-04T16:05:34.5276466Z Complete job name: mismatch
+2026-12-04T16:05:34.6196561Z ##[group]Run set -u
+2026-12-04T16:05:34.6197371Z [36;1mset -u[0m
+2026-12-04T16:05:34.6198168Z [36;1mout="$RUNNER_TEMP/cap"; mkdir -p "$out" "$RUNNER_TEMP/ctx-x" "$RUNNER_TEMP/ctx-y"[0m
+2026-12-04T16:05:34.6199050Z [36;1mcap() {[0m
+2026-12-04T16:05:34.6199559Z [36;1m  local name=$1; shift[0m
+2026-12-04T16:05:34.6200660Z [36;1m  local status=0[0m
+2026-12-04T16:05:34.6201631Z [36;1m  "$@" >"$out/$name.stdout" 2>"$out/$name.stderr" || status=$?[0m
+2026-12-04T16:05:34.6202934Z [36;1m  echo "=== BEGIN $name (exit $status): $*"[0m
+2026-12-04T16:05:34.6203942Z [36;1m  cat "$out/$name.stderr"[0m
+2026-12-04T16:05:34.6204851Z [36;1m  echo "=== B64 $name"[0m
+2026-12-04T16:05:34.6205952Z [36;1m  base64 -w0 "$out/$name.stderr"; echo[0m
+2026-12-04T16:05:34.6207009Z [36;1m  echo "=== END $name"[0m
+2026-12-04T16:05:34.6207967Z [36;1m}[0m
+2026-12-04T16:05:34.6209294Z [36;1mblob() { echo "$RUNNER_TEMP/reg/docker/registry/v2/blobs/sha256/${1:7:2}/${1:7}/data"; }[0m
+2026-12-04T16:05:34.6211504Z [36;1mdocker run -d -p 5000:5000 --name reg -v "$RUNNER_TEMP/reg:/var/lib/registry" registry:2 >/dev/null[0m
+2026-12-04T16:05:34.6213319Z [36;1mhead -c 2000000 /dev/urandom >"$RUNNER_TEMP/ctx-x/f"[0m
+2026-12-04T16:05:34.6214360Z [36;1mhead -c 2000000 /dev/urandom >"$RUNNER_TEMP/ctx-y/f"[0m
+2026-12-04T16:05:34.6215257Z [36;1mprintf 'FROM scratch\nCOPY f /f\n' >"$RUNNER_TEMP/ctx-x/Dockerfile"[0m
+2026-12-04T16:05:34.6216261Z [36;1mprintf 'FROM scratch\nCOPY f /f\n' >"$RUNNER_TEMP/ctx-y/Dockerfile"[0m
+2026-12-04T16:05:34.6217051Z [36;1msleep 2[0m
+2026-12-04T16:05:34.6217750Z [36;1mdocker build -q -t 127.0.0.1:5000/x:1 "$RUNNER_TEMP/ctx-x" >/dev/null[0m
+2026-12-04T16:05:34.6218738Z [36;1mdocker build -q -t 127.0.0.1:5000/y:1 "$RUNNER_TEMP/ctx-y" >/dev/null[0m
+2026-12-04T16:05:34.6219567Z [36;1mdocker push -q 127.0.0.1:5000/x:1 >/dev/null[0m
+2026-12-04T16:05:34.6220515Z [36;1mdocker push -q 127.0.0.1:5000/y:1 >/dev/null[0m
+2026-12-04T16:05:34.6221547Z [36;1mmx=$(docker buildx imagetools inspect --format '{{json .Manifest.Digest}}' 127.0.0.1:5000/x:1 | tr -d '"')[0m
+2026-12-04T16:05:34.6222834Z [36;1mmy=$(docker buildx imagetools inspect --format '{{json .Manifest.Digest}}' 127.0.0.1:5000/y:1 | tr -d '"')[0m
+2026-12-04T16:05:34.6224471Z [36;1mlx=$(docker buildx imagetools inspect --raw "127.0.0.1:5000/x@$mx" | python3 -c 'import json,sys; m=json.load(sys.stdin); print(m["layers"][0]["digest"] if "layers" in m else "")')[0m
+2026-12-04T16:05:34.6226032Z [36;1mecho "x manifest $mx layer $lx; y manifest $my"[0m
+2026-12-04T16:05:34.6226903Z [36;1mdocker rmi -f 127.0.0.1:5000/x:1 127.0.0.1:5000/y:1 >/dev/null[0m
+2026-12-04T16:05:34.6227612Z [36;1mdocker image ls[0m
+2026-12-04T16:05:34.6228892Z [36;1msudo python3 -c 'import sys; f=sys.argv[1]; b=bytearray(open(f,"rb").read()); b[len(b)//2]^=0xFF; open(f,"wb").write(bytes(b))' "$(blob "$lx")"[0m
+2026-12-04T16:05:34.6230697Z [36;1msudo python3 -c 'import sys; f=sys.argv[1]; b=open(f,"rb").read(); open(f,"wb").write(b.rstrip()+b"\n ")' "$(blob "$my")"[0m
+2026-12-04T16:05:34.6231834Z [36;1mcap docker-pull-layer-mismatch docker pull "127.0.0.1:5000/x@$mx"[0m
+2026-12-04T16:05:34.6232802Z [36;1mcap docker-pull-manifest-mismatch docker pull "127.0.0.1:5000/y@$my"[0m
+2026-12-04T16:05:34.6233931Z [36;1mcap skopeo-manifest-mismatch skopeo inspect --raw --tls-verify=false "docker://127.0.0.1:5000/y@$my"[0m
+2026-12-04T16:05:34.6235151Z [36;1mcap buildx-manifest-mismatch docker buildx imagetools inspect --raw "127.0.0.1:5000/y@$my"[0m
+2026-12-04T16:05:34.6236042Z [36;1mtrue[0m
+2026-12-04T16:05:34.7270436Z shell: /usr/bin/bash -e {0}
+2026-12-04T16:05:34.7272030Z ##[endgroup]
+2026-12-04T16:05:34.8265630Z Unable to find image 'registry:2' locally
+2026-12-04T16:05:35.6286845Z 2: Pulling from library/registry
+2026-12-04T16:05:35.8551125Z 44cf07d57ee4: Pulling fs layer
+2026-12-04T16:05:35.8553487Z bbbdd6c6894b: Pulling fs layer
+2026-12-04T16:05:35.8555059Z 8e82f80af0de: Pulling fs layer
+2026-12-04T16:05:35.8556464Z 3493bf46cdec: Pulling fs layer
+2026-12-04T16:05:35.8557620Z 6d464ea18732: Pulling fs layer
+2026-12-04T16:05:35.8558712Z 6d464ea18732: Waiting
+2026-12-04T16:05:35.8559744Z 3493bf46cdec: Waiting
+2026-12-04T16:05:36.0494315Z 44cf07d57ee4: Verifying Checksum
+2026-12-04T16:05:36.0497409Z 44cf07d57ee4: Download complete
+2026-12-04T16:05:36.0527338Z bbbdd6c6894b: Verifying Checksum
+2026-12-04T16:05:36.0531509Z bbbdd6c6894b: Download complete
+2026-12-04T16:05:36.0640171Z 8e82f80af0de: Verifying Checksum
+2026-12-04T16:05:36.0641568Z 8e82f80af0de: Download complete
+2026-12-04T16:05:36.1395530Z 44cf07d57ee4: Pull complete
+2026-12-04T16:05:36.2164618Z 3493bf46cdec: Download complete
+2026-12-04T16:05:36.2198270Z 6d464ea18732: Verifying Checksum
+2026-12-04T16:05:36.2200174Z 6d464ea18732: Download complete
+2026-12-04T16:05:36.2214182Z bbbdd6c6894b: Pull complete
+2026-12-04T16:05:36.3166871Z 8e82f80af0de: Pull complete
+2026-12-04T16:05:36.3253067Z 3493bf46cdec: Pull complete
+2026-12-04T16:05:36.3334656Z 6d464ea18732: Pull complete
+2026-12-04T16:05:36.3370460Z Digest: sha256:a3d8aaa63ed8681a604f1dea0aa03f100d5895b6a58ace528858a7b332415373
+2026-12-04T16:05:36.3380318Z Status: Downloaded newer image for registry:2
+2026-12-04T16:05:39.4882856Z x manifest sha256:30706e3de33713b538f586a2ce92eb077116a3b8e4738dfe16130948013b8de3 layer sha256:969425248d97e7f0cf635d4df1b8f715fd1af81d22a7f066e1061720b3b98fd5; y manifest sha256:53261b008a471c89094c3a602e69a971090b95cecce465e70e4813cc2fddd42c
+2026-12-04T16:05:39.5204845Z REPOSITORY                                   TAG       IMAGE ID       CREATED       SIZE
+2026-12-04T16:05:39.5206755Z ghcr.io/github/gh-aw-firewall/squid          latest    4c45093b75f9   6 days ago    57.3MB
+2026-12-04T16:05:39.5207960Z ghcr.io/github/gh-aw-firewall/agent          latest    6e8b1a030c06   6 days ago    1.04GB
+2026-12-04T16:05:39.5209154Z ghcr.io/github/gh-aw-firewall/api-proxy      latest    00a76fa7c38c   6 days ago    376MB
+2026-12-04T16:05:39.5210681Z ghcr.io/github/gh-aw-mcpg                    latest    bb046d3e0e67   6 days ago    187MB
+2026-12-04T16:05:39.5212905Z ghcr.io/dependabot/dependabot-updater-core   latest    151f0aecd116   9 days ago    846MB
+2026-12-04T16:05:39.5214325Z ghcr.io/github/github-mcp-server             latest    f590a28965b6   10 days ago   51.1MB
+2026-12-04T16:05:39.5215401Z registry                                     2         26b2eb03618e   3 years ago   25.4MB
+2026-12-04T16:05:39.6017542Z === BEGIN docker-pull-layer-mismatch (exit 0): docker pull 127.0.0.1:5000/x@sha256:30706e3de33713b538f586a2ce92eb077116a3b8e4738dfe16130948013b8de3
+2026-12-04T16:05:39.6031278Z === B64 docker-pull-layer-mismatch
+2026-12-04T16:05:39.6046990Z 
+2026-12-04T16:05:39.6047712Z === END docker-pull-layer-mismatch
+2026-12-04T16:05:39.6300385Z === BEGIN docker-pull-manifest-mismatch (exit 1): docker pull 127.0.0.1:5000/y@sha256:53261b008a471c89094c3a602e69a971090b95cecce465e70e4813cc2fddd42c
+2026-12-04T16:05:39.6310054Z manifest verification failed for digest sha256:53261b008a471c89094c3a602e69a971090b95cecce465e70e4813cc2fddd42c
+2026-12-04T16:05:39.6312800Z === B64 docker-pull-manifest-mismatch
+2026-12-04T16:05:39.6326130Z bWFuaWZlc3QgdmVyaWZpY2F0aW9uIGZhaWxlZCBmb3IgZGlnZXN0IHNoYTI1Njo1MzI2MWIwMDhhNDcxYzg5MDk0YzNhNjAyZTY5YTk3MTA5MGI5NWNlY2NlNDY1ZTcwZTQ4MTNjYzJmZGRkNDJjCg==
+2026-12-04T16:05:39.6328252Z === END docker-pull-manifest-mismatch
+2026-12-04T16:05:40.6249629Z === BEGIN skopeo-manifest-mismatch (exit 0): skopeo inspect --raw --tls-verify=false docker://127.0.0.1:5000/y@sha256:53261b008a471c89094c3a602e69a971090b95cecce465e70e4813cc2fddd42c
+2026-12-04T16:05:40.6259056Z === B64 skopeo-manifest-mismatch
+2026-12-04T16:05:40.6268458Z 
+2026-12-04T16:05:40.6269321Z === END skopeo-manifest-mismatch
+2026-12-04T16:05:40.6886525Z === BEGIN buildx-manifest-mismatch (exit 0): docker buildx imagetools inspect --raw 127.0.0.1:5000/y@sha256:53261b008a471c89094c3a602e69a971090b95cecce465e70e4813cc2fddd42c
+2026-12-04T16:05:40.6895948Z === B64 buildx-manifest-mismatch
+2026-12-04T16:05:40.6905198Z 
+2026-12-04T16:05:40.6906055Z === END buildx-manifest-mismatch
+2026-12-04T16:05:40.7070452Z Cleaning up orphan processes

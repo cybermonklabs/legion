@@ -1,0 +1,1155 @@
+﻿2026-11-30T08:59:35.9113559Z Current runner version: '2.338.2'
+2026-11-30T08:59:35.9148937Z ##[group]Runner Image Provisioner
+2026-11-30T08:59:35.9149991Z Hosted Compute Agent
+2026-11-30T08:59:35.9150609Z Version: 20261111.635
+2026-11-30T08:59:35.9151499Z Commit: b8a594ea514ff44cadb5342986c68b1eac6e22ed
+2026-11-30T08:59:35.9152258Z Build Date: 2026-11-11T01:49:01Z
+2026-11-30T08:59:35.9153146Z Worker ID: {b8c958d4-abd6-4a64-85e6-7b6ae97291d2}
+2026-11-30T08:59:35.9153897Z Region: eastus2
+2026-11-30T08:59:35.9154589Z Cloud: Azure
+2026-11-30T08:59:35.9155218Z ##[endgroup]
+2026-11-30T08:59:35.9157193Z ##[group]Operating System
+2026-11-30T08:59:35.9158047Z Ubuntu
+2026-11-30T08:59:35.9158886Z 24.04.5
+2026-11-30T08:59:35.9159419Z LTS
+2026-11-30T08:59:35.9160110Z ##[endgroup]
+2026-11-30T08:59:35.9160714Z ##[group]Runner Image
+2026-11-30T08:59:35.9161509Z Image: ubuntu-24.04-arm
+2026-11-30T08:59:35.9162107Z Version: 20261122.193.1
+2026-11-30T08:59:35.9163638Z Included Software: https://github.com/actions/runner-images/blob/ubuntu24-arm64/20261122.193/images/ubuntu/Ubuntu2404-Arm64-Readme.md
+2026-11-30T08:59:35.9165297Z Image Release: https://github.com/actions/runner-images/releases/tag/ubuntu24-arm64%2F20261122.193
+2026-11-30T08:59:35.9166442Z ##[endgroup]
+2026-11-30T08:59:35.9167758Z ##[group]GITHUB_TOKEN Permissions
+2026-11-30T08:59:35.9171129Z Actions: read
+2026-11-30T08:59:35.9171780Z Checks: write
+2026-11-30T08:59:35.9172665Z Contents: read
+2026-11-30T08:59:35.9173278Z Metadata: read
+2026-11-30T08:59:35.9173834Z ##[endgroup]
+2026-11-30T08:59:35.9176781Z Secret source: Actions
+2026-11-30T08:59:35.9178010Z Cache mode: write
+2026-11-30T08:59:35.9179385Z Prepare workflow directory
+2026-11-30T08:59:35.9676663Z Prepare all required actions
+2026-11-30T08:59:35.9726818Z Getting action download info
+2026-11-30T08:59:36.1434272Z Download action repository 'actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1' (SHA:3d3c42e5aac5ba805825da76410c181273ba90b1)
+2026-11-30T08:59:36.2399325Z Download action repository 'actions/setup-go@b7ad1dad31e06c5925ef5d2fc7ad053ef454303e' (SHA:b7ad1dad31e06c5925ef5d2fc7ad053ef454303e)
+2026-11-30T08:59:36.4309770Z Download action repository 'actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9' (SHA:55cc8345863c7cc4c66a329aec7e433d2d1c52a9)
+2026-11-30T08:59:36.6254519Z Uses: cybermonklabs/legion/.github/workflows/ci-job-envoy-go.yaml@refs/heads/gh-readonly-queue/main/pr-6366-85cd747cbf3f31c9475e015cae3efac755481b8c (84683f3a2dad6181e04644d6e605f95c58e46572)
+2026-11-30T08:59:36.6260390Z ##[group] Inputs
+2026-11-30T08:59:36.6328399Z   ci-ok-changes: {
+  "result": "success",
+  "outputs": {
+    "envoy_infra_build": "true",
+    "text_checks": "true",
+    "envoy_go_race": "true",
+    "envoy_go_race_api": "true",
+    "envoy_go_race_docs": "true",
+    "worker_image": "true",
+    "envoy_go_build": "true",
+    "envoy_refill": "true",
+    "ci_images": "false",
+    "broker_client": "true",
+    "dispatch_browser_pr": "true",
+    "go_notices": "true",
+    "ci_filters": "true",
+    "proof_sdk_offline": "false",
+    "ref_is_main": "false",
+    "daemon_go_tests": "true",
+    "pi_envoy": "true",
+    "claude_envoy": "true",
+    "envoy_infra_go": "true",
+    "dispatch_two_builds": "true",
+    "broker_multiprocess": "true",
+    "envoy_e2e_local": "true",
+    "filter_verdicts": "{\n  \"airlock_lean\": \"false\",\n  \"airlock_lean_count\": \"0\",\n  \"architecture_check_test\": \"false\",\n  \"architecture_check_test_count\": \"0\",\n  \"broker_client\": \"true\",\n  \"broker_client_count\": \"3\",\n  \"broker_multiprocess\": \"true\",\n  \"broker_multiprocess_count\": \"2\",\n  \"browser_image\": \"false\",\n  \"browser_image_count\": \"0\",\n  \"bun_test_reports_test\": \"false\",\n  \"bun_test_reports_test_count\": \"0\",\n  \"bun_test_steps_test\": \"false\",\n  \"bun_test_steps_test_count\": \"0\",\n  \"cancel_started_act_test\": \"false\",\n  \"cancel_started_act_test_count\": \"0\",\n  \"check_action_pins_test\": \"false\",\n  \"check_action_pins_test_count\": \"0\",\n  \"check_biome_tree_test\": \"false\",\n  \"check_biome_tree_test_count\": \"0\",\n  \"check_bun_version_test\": \"false\",\n  \"check_bun_version_test_count\": \"0\",\n  \"check_bun_workspace_manifests_test\": \"false\",\n  \"check_bun_workspace_manifests_test_count\": \"0\",\n  \"check_changelog_fragments_test\": \"false\",\n  \"check_changelog_fragments_test_count\": \"0\",\n  \"check_ci_filters_test\": \"false\",\n  \"check_ci_filters_test_count\": \"0\",\n  \"check_ci_images_test\": \"false\",\n  \"check_ci_images_test_count\": \"0\",\n  \"check_ci_tools_test\": \"false\",\n  \"check_ci_tools_test_count\": \"0\",\n  \"check_daemon_api_contract_test\": \"false\",\n  \"check_daemon_api_contract_test_count\": \"0\",\n  \"check_fireevent_reasons_test\": \"false\",\n  \"check_fireevent_reasons_test_count\": \"0\",\n  \"check_gh_version_test\": \"false\",\n  \"check_gh_version_test_count\": \"0\",\n  \"check_gitleaks_version_test\": \"false\",\n  \"check_gitleaks_version_test_count\": \"0\",\n  \"check_image_build_inputs_test\": \"false\",\n  \"check_image_build_inputs_test_count\": \"0\",\n  \"check_image_trigger_paths_test\": \"false\",\n  \"check_image_trigger_paths_test_count\": \"0\",\n  \"check_legion_release_paths_test\": \"false\",\n  \"check_legion_release_paths_test_count\": \"0\",\n  \"check_playwright_version_test\": \"false\",\n  \"check_playwright_version_test_count\": \"0\",\n  \"check_plugin_names_test\": \"false\",\n  \"check_plugin_names_test_count\": \"0\",\n  \"check_private_names_keys_test\": \"false\",\n  \"check_private_names_keys_test_count\": \"0\",\n  \"check_private_names_terms_test\": \"false\",\n  \"check_private_names_terms_test_count\": \"0\",\n  \"check_private_names_test\": \"false\",\n  \"check_private_names_test_count\": \"0\",\n  \"check_release_credentials_test\": \"false\",\n  \"check_release_credentials_test_count\": \"0\",\n  \"check_ts_filters_test\": \"false\",\n  \"check_ts_filters_test_count\": \"0\",\n  \"check_workflow_files_test\": \"false\",\n  \"check_workflow_files_test_count\": \"0\",\n  \"check_zod_version_test\": \"false\",\n  \"check_zod_version_test_count\": \"0\",\n  \"ci_filters\": \"true\",\n  \"ci_filters_count\": \"16\",\n  \"ci_images\": \"false\",\n  \"ci_images_count\": \"0\",\n  \"ci_ok_reconcile_test\": \"false\",\n  \"ci_ok_reconcile_test_count\": \"0\",\n  \"ci_ok_report_test\": \"false\",\n  \"ci_ok_report_test_count\": \"0\",\n  \"ci_ok_test\": \"false\",\n  \"ci_ok_test_count\": \"0\",\n  \"ci_router_outputs_test\": \"false\",\n  \"ci_router_outputs_test_count\": \"0\",\n  \"ci_tools_proof_test\": \"false\",\n  \"ci_tools_proof_test_count\": \"0\",\n  \"ci_tools_test\": \"false\",\n  \"ci_tools_test_count\": \"0\",\n  \"claude_envoy\": \"true\",\n  \"claude_envoy_count\": \"5\",\n  \"conflicts_script\": \"false\",\n  \"conflicts_script_count\": \"0\",\n  \"contracts\": \"true\",\n  \"contracts_count\": \"6\",\n  \"daemon_contract_order_test\": \"false\",\n  \"daemon_contract_order_test_count\": \"0\",\n  \"daemon_go_tests\": \"true\",\n  \"daemon_go_tests_count\": \"15\",\n  \"disk_watch_test\": \"false\",\n  \"disk_watch_test_count\": \"0\",\n  \"dispatch_browser\": \"true\",\n  \"dispatch_browser_count\": \"17\",\n  \"dispatch_browser_fetch_binaries_test\": \"false\",\n  \"dispatch_browser_fetch_binaries_test_count\": \"0\",\n  \"dispatch_browser_latest_blobs_test\": \"false\",\n  \"dispatch_browser_latest_blobs_test_count\": \"0\",\n  \"dispatch_browser_pr\": \"true\",\n  \"dispatch_browser_pr_count\": \"17\",\n  \"dispatch_browser_reading_rows_test\": \"false\",\n  \"dispatch_browser_reading_rows_test_count\": \"0\",\n  \"dispatch_browser_run_reads_test\": \"false\",\n  \"dispatch_browser_run_reads_test_count\": \"0\",\n  \"dispatch_browser_samples_test\": \"false\",\n  \"dispatch_browser_samples_test_count\": \"0\",\n  \"dispatch_browser_shard_record_test\": \"false\",\n  \"dispatch_browser_shard_record_test_count\": \"0\",\n  \"dispatch_memory\": \"true\",\n  \"dispatch_memory_count\": \"7\",\n  \"dispatch_multiprocess\": \"true\",\n  \"dispatch_multiprocess_count\": \"7\",\n  \"dispatch_references\": \"true\",\n  \"dispatch_references_count\": \"1\",\n  \"dispatch_two_builds\": \"true\",\n  \"dispatch_two_builds_count\": \"26\",\n  \"dispatch_two_builds_go\": \"true\",\n  \"dispatch_two_builds_go_count\": \"19\",\n  \"dispatch_ui\": \"true\",\n  \"dispatch_ui_count\": \"11\",\n  \"docs\": \"true\",\n  \"docs_count\": \"18\",\n  \"edited_migrations_base_test\": \"false\",\n  \"edited_migrations_base_test_count\": \"0\",\n  \"envoy_client\": \"true\",\n  \"envoy_client_count\": \"6\",\n  \"envoy_e2e_local\": \"true\",\n  \"envoy_e2e_local_count\": \"4\",\n  \"envoy_go\": \"true\",\n  \"envoy_go_count\": \"21\",\n  \"envoy_go_build\": \"true\",\n  \"envoy_go_build_count\": \"20\",\n  \"envoy_go_checks\": \"true\",\n  \"envoy_go_checks_count\": \"16\",\n  \"envoy_go_claim_model\": \"true\",\n  \"envoy_go_claim_model_count\": \"19\",\n  \"envoy_go_race\": \"true\",\n  \"envoy_go_race_count\": \"8\",\n  \"envoy_go_race_api\": \"true\",\n  \"envoy_go_race_api_count\": \"17\",\n  \"envoy_go_race_docs\": \"true\",\n  \"envoy_go_race_docs_count\": \"3\",\n  \"envoy_infra_build\": \"true\",\n  \"envoy_infra_build_count\": \"7\",\n  \"envoy_infra_go\": \"true\",\n  \"envoy_infra_go_count\": \"7\",\n  \"envoy_refill\": \"true\",\n  \"envoy_refill_count\": \"1\",\n  \"envoy_session_stall\": \"true\",\n  \"envoy_session_stall_count\": \"16\",\n  \"envoy_smoke\": \"true\",\n  \"envoy_smoke_count\": \"18\",\n  \"fetch_depth_if_shallow_test\": \"false\",\n  \"fetch_depth_if_shallow_test_count\": \"0\",\n  \"find_pr_payload_test\": \"false\",\n  \"find_pr_payload_test_count\": \"0\",\n  \"gh_read_test\": \"false\",\n  \"gh_read_test_count\": \"0\",\n  \"go_cache_working_set_test\": \"false\",\n  \"go_cache_working_set_test_count\": \"0\",\n  \"go_legs_test\": \"false\",\n  \"go_legs_test_count\": \"0\",\n  \"go_notices\": \"true\",\n  \"go_notices_count\": \"6\",\n  \"go_tagged_tests_test\": \"false\",\n  \"go_tagged_tests_test_count\": \"0\",\n  \"go_test_step_expansion_test\": \"false\",\n  \"go_test_step_expansion_test_count\": \"0\",\n  \"go_work_sum\": \"false\",\n  \"go_work_sum_count\": \"0\",\n  \"go_work_sum_test\": \"false\",\n  \"go_work_sum_test_count\": \"0\",\n  \"guide_layout\": \"true\",\n  \"guide_layout_count\": \"1\",\n  \"harness_case_times_test\": \"false\",\n  \"harness_case_times_test_count\": \"0\",\n  \"harness_pool_test\": \"false\",\n  \"harness_pool_test_count\": \"0\",\n  \"image_order_test\": \"false\",\n  \"image_order_test_count\": \"0\",\n  \"large_pr_lanes_test\": \"false\",\n  \"large_pr_lanes_test_count\": \"0\",\n  \"listener_server_change\": \"true\",\n  \"listener_server_change_count\": \"6\",\n  \"main_bypass_check_test\": \"false\",\n  \"main_bypass_check_test_count\": \"0\",\n  \"merge_group_cancels_test\": \"false\",\n  \"merge_group_cancels_test_count\": \"0\",\n  \"merge_window_image\": \"false\",\n  \"merge_window_image_count\": \"0\",\n  \"mirror_ci_images_test\": \"false\",\n  \"mirror_ci_images_test_count\": \"0\",\n  \"mirror_ci_tools_test\": \"false\",\n  \"mirror_ci_tools_test_count\": \"0\",\n  \"pi_envoy\": \"true\",\n  \"pi_envoy_count\": \"5\",\n  \"pi_legion\": \"true\",\n  \"pi_legion_count\": \"10\",\n  \"pi_legion_build\": \"true\",\n  \"pi_legion_build_count\": \"5\",\n  \"pi_shared\": \"true\",\n  \"pi_shared_count\": \"5\",\n  \"plugin_pack\": \"true\",\n  \"plugin_pack_count\": \"15\",\n  \"postgres_service_settings_test\": \"false\",\n  \"postgres_service_settings_test_count\": \"0\",\n  \"priority_conflicts_test\": \"false\",\n  \"priority_conflicts_test_count\": \"0\",\n  \"private_names_port\": \"true\",\n  \"private_names_port_count\": \"2\",\n  \"proof_sdk_offline\": \"false\",\n  \"proof_sdk_offline_count\": \"0\",\n  \"race_memory_test\": \"false\",\n  \"race_memory_test_count\": \"0\",\n  \"release_bump_test\": \"false\",\n  \"release_bump_test_count\": \"0\",\n  \"release_push_test\": \"false\",\n  \"release_push_test_count\": \"0\",\n  \"repo_paths_test\": \"false\",\n  \"repo_paths_test_count\": \"0\",\n  \"select_e2e_proofs_test\": \"false\",\n  \"select_e2e_proofs_test_count\": \"0\",\n  \"sessions_script\": \"false\",\n  \"sessions_script_count\": \"0\",\n  \"step_models_chain\": \"true\",\n  \"step_models_chain_count\": \"15\",\n  \"test\": \"true\",\n  \"test_count\": \"5\",\n  \"test_fixtures\": \"false\",\n  \"test_fixtures_count\": \"0\",\n  \"testcontainers_links_test\": \"false\",\n  \"testcontainers_links_test_count\": \"0\",\n  \"text_checks\": \"true\",\n  \"text_checks_count\": \"30\",\n  \"tool_fallback\": \"false\",\n  \"tool_fallback_count\": \"0\",\n  \"tooling_checks\": \"true\",\n  \"tooling_checks_count\": \"9\",\n  \"typecheck\": \"true\",\n  \"typecheck_count\": \"2\",\n  \"worker_image\": \"true\",\n  \"worker_image_count\": \"13\",\n  \"workflow_paths_test\": \"false\",\n  \"workflow_paths_test_count\": \"0\",\n  \"changes\": \"[\\\"broker_client\\\",\\\"broker_multiprocess\\\",\\\"ci_filters\\\",\\\"claude_envoy\\\",\\\"contracts\\\",\\\"daemon_go_tests\\\",\\\"dispatch_browser\\\",\\\"dispatch_browser_pr\\\",\\\"dispatch_memory\\\",\\\"dispatch_multiprocess\\\",\\\"dispatch_references\\\",\\\"dispatch_two_builds\\\",\\\"dispatch_two_builds_go\\\",\\\"dispatch_ui\\\",\\\"docs\\\",\\\"envoy_client\\\",\\\"envoy_e2e_local\\\",\\\"envoy_go\\\",\\\"envoy_go_build\\\",\\\"envoy_go_checks\\\",\\\"envoy_go_claim_model\\\",\\\"envoy_go_race\\\",\\\"envoy_go_race_api\\\",\\\"envoy_go_race_docs\\\",\\\"envoy_infra_build\\\",\\\"envoy_infra_go\\\",\\\"envoy_refill\\\",\\\"envoy_session_stall\\\",\\\"envoy_smoke\\\",\\\"go_notices\\\",\\\"guide_layout\\\",\\\"listener_server_change\\\",\\\"pi_envoy\\\",\\\"pi_legion\\\",\\\"pi_legion_build\\\",\\\"pi_shared\\\",\\\"plugin_pack\\\",\\\"private_names_port\\\",\\\"step_models_chain\\\",\\\"test\\\",\\\"text_checks\\\",\\\"tooling_checks\\\",\\\"typecheck\\\",\\\"worker_image\\\"]\"\n}",
+    "private_names_port": "true",
+    "sessions_script": "false",
+    "envoy_client": "true",
+    "pi_shared": "true",
+    "dispatch_ui": "true",
+    "dispatch_references": "true",
+    "dispatch_memory": "true",
+    "envoy_smoke": "true",
+    "browser_image": "false",
+    "conflicts_script": "false",
+    "dispatch_two_builds_go": "true",
+    "airlock_lean": "false",
+    "tool_fallback": "false",
+    "test": "true",
+    "step_models_chain": "true",
+    "docs": "true",
+    "merge_window_image": "false",
+    "pi_legion_build": "true",
+    "dispatch_browser": "true",
+    "envoy_go_checks": "true",
+    "dispatch_multiprocess": "true",
+    "typecheck": "true",
+    "tooling_checks": "true",
+    "plugin_pack": "true",
+    "matched_filters": "[\"broker_client\",\"broker_multiprocess\",\"ci_filters\",\"claude_envoy\",\"contracts\",\"daemon_go_tests\",\"dispatch_browser\",\"dispatch_browser_pr\",\"dispatch_memory\",\"dispatch_multiprocess\",\"dispatch_references\",\"dispatch_two_builds\",\"dispatch_two_builds_go\",\"dispatch_ui\",\"docs\",\"envoy_client\",\"envoy_e2e_local\",\"envoy_go\",\"envoy_go_build\",\"envoy_go_checks\",\"envoy_go_claim_model\",\"envoy_go_race\",\"envoy_go_race_api\",\"envoy_go_race_docs\",\"envoy_infra_build\",\"envoy_infra_go\",\"envoy_refill\",\"envoy_session_stall\",\"envoy_smoke\",\"go_notices\",\"guide_layout\",\"listener_server_change\",\"pi_envoy\",\"pi_legion\",\"pi_legion_build\",\"pi_shared\",\"plugin_pack\",\"private_names_port\",\"step_models_chain\",\"test\",\"text_checks\",\"tooling_checks\",\"typecheck\",\"worker_image\"]",
+    "test_fixtures": "false",
+    "envoy_go_claim_model": "true",
+    "listener_server_change": "true",
+    "envoy_session_stall": "true",
+    "contracts": "true",
+    "pi_legion": "true",
+    "envoy_go": "true"
+  }
+}
+2026-11-30T08:59:36.6383722Z ##[endgroup]
+2026-11-30T08:59:36.6384434Z Complete job name: envoy-go / envoy-go (leg 1)
+2026-11-30T08:59:36.7089379Z ##[group]Checking docker version
+2026-11-30T08:59:36.7103757Z ##[command]/usr/bin/docker version --format '{{.Server.APIVersion}}'
+2026-11-30T08:59:36.7701621Z '1.48'
+2026-11-30T08:59:36.7717130Z Docker daemon API version: '1.48'
+2026-11-30T08:59:36.7718345Z ##[command]/usr/bin/docker version --format '{{.Client.APIVersion}}'
+2026-11-30T08:59:36.7872949Z '1.48'
+2026-11-30T08:59:36.7886781Z Docker client API version: '1.48'
+2026-11-30T08:59:36.7892892Z ##[endgroup]
+2026-11-30T08:59:36.7897029Z ##[group]Clean up resources from previous jobs
+2026-11-30T08:59:36.7902956Z ##[command]/usr/bin/docker ps --all --quiet --no-trunc --filter "label=555e0c"
+2026-11-30T08:59:36.8036099Z ##[command]/usr/bin/docker network prune --force --filter "label=555e0c"
+2026-11-30T08:59:36.8164242Z ##[endgroup]
+2026-11-30T08:59:36.8165160Z ##[group]Create local container network
+2026-11-30T08:59:36.8176055Z ##[command]/usr/bin/docker network create --label 555e0c github_network_124ee024e09f47b78ec5675ab22e1ce5
+2026-11-30T08:59:36.9044568Z 1f7ab536ab610429113b01c5c3e2d76b40bf8ff9671dc58840343fede9969d47
+2026-11-30T08:59:36.9065649Z ##[endgroup]
+2026-11-30T08:59:36.9094113Z ##[group]Starting postgres service container
+2026-11-30T08:59:36.9119770Z ##[command]/usr/bin/docker --config /home/runner/work/_temp/.docker_cd8f0fe8-05b2-4c9a-b344-cc0da1e690f2 login ghcr.io -u sjawhar-agent[bot] --password-stdin
+2026-11-30T08:59:37.1069042Z ##[command]/usr/bin/docker --config /home/runner/work/_temp/.docker_cd8f0fe8-05b2-4c9a-b344-cc0da1e690f2 pull ghcr.io/cybermonklabs/legion/ci@sha256:2358fcba361ed2233a5ed81b5fe4ca779ccb304120ce531a3bf51c0ed7e2bc11
+2026-11-30T08:59:37.3227040Z ghcr.io/cybermonklabs/legion/ci@sha256:2358fcba361ed2233a5ed81b5fe4ca779ccb304120ce531a3bf51c0ed7e2bc11: Pulling from cybermonklabs/legion/ci
+2026-11-30T08:59:37.3913149Z 333125b5cee9: Pulling fs layer
+2026-11-30T08:59:37.3915266Z 4ae47f395d02: Pulling fs layer
+2026-11-30T08:59:37.3916489Z e92ef36a29b8: Pulling fs layer
+2026-11-30T08:59:37.3917511Z b5ee1b5c3c80: Pulling fs layer
+2026-11-30T08:59:37.3918347Z 01b63868aaaf: Pulling fs layer
+2026-11-30T08:59:37.3919517Z c742fe5c5635: Pulling fs layer
+2026-11-30T08:59:37.3920364Z 884d50502ada: Pulling fs layer
+2026-11-30T08:59:37.3921244Z c87fedb0cd84: Pulling fs layer
+2026-11-30T08:59:37.3922068Z 898f16631109: Pulling fs layer
+2026-11-30T08:59:37.3922875Z b51410812dc5: Pulling fs layer
+2026-11-30T08:59:37.3923761Z 0eeabe3e18a9: Pulling fs layer
+2026-11-30T08:59:37.3924615Z ca60b2bb7e18: Pulling fs layer
+2026-11-30T08:59:37.3925487Z 2d1f4daa9c3c: Pulling fs layer
+2026-11-30T08:59:37.3926296Z 950777e5c036: Pulling fs layer
+2026-11-30T08:59:37.3927113Z 5b9b229a4162: Pulling fs layer
+2026-11-30T08:59:37.3928015Z 898f16631109: Waiting
+2026-11-30T08:59:37.3929194Z b51410812dc5: Waiting
+2026-11-30T08:59:37.3929921Z 0eeabe3e18a9: Waiting
+2026-11-30T08:59:37.3930753Z ca60b2bb7e18: Waiting
+2026-11-30T08:59:37.3931467Z 2d1f4daa9c3c: Waiting
+2026-11-30T08:59:37.3932248Z 950777e5c036: Waiting
+2026-11-30T08:59:37.3933064Z 5b9b229a4162: Waiting
+2026-11-30T08:59:37.3933787Z b5ee1b5c3c80: Waiting
+2026-11-30T08:59:37.3934645Z c742fe5c5635: Waiting
+2026-11-30T08:59:37.3935343Z 01b63868aaaf: Waiting
+2026-11-30T08:59:37.3936151Z c87fedb0cd84: Waiting
+2026-11-30T08:59:37.5011041Z 4ae47f395d02: Verifying Checksum
+2026-11-30T08:59:37.5013183Z 4ae47f395d02: Download complete
+2026-11-30T08:59:37.5349522Z e92ef36a29b8: Verifying Checksum
+2026-11-30T08:59:37.5354195Z e92ef36a29b8: Download complete
+2026-11-30T08:59:37.5985991Z 333125b5cee9: Verifying Checksum
+2026-11-30T08:59:37.5986941Z 333125b5cee9: Download complete
+2026-11-30T08:59:37.6341286Z b5ee1b5c3c80: Verifying Checksum
+2026-11-30T08:59:37.6344231Z b5ee1b5c3c80: Download complete
+2026-11-30T08:59:37.6843780Z 01b63868aaaf: Verifying Checksum
+2026-11-30T08:59:37.6844856Z 01b63868aaaf: Download complete
+2026-11-30T08:59:37.7323696Z c742fe5c5635: Verifying Checksum
+2026-11-30T08:59:37.7327961Z c742fe5c5635: Download complete
+2026-11-30T08:59:37.7431332Z 884d50502ada: Verifying Checksum
+2026-11-30T08:59:37.7432215Z 884d50502ada: Download complete
+2026-11-30T08:59:37.7926438Z c87fedb0cd84: Verifying Checksum
+2026-11-30T08:59:37.7931307Z c87fedb0cd84: Download complete
+2026-11-30T08:59:37.8415130Z b51410812dc5: Verifying Checksum
+2026-11-30T08:59:37.8415643Z b51410812dc5: Download complete
+2026-11-30T08:59:37.9057584Z 0eeabe3e18a9: Download complete
+2026-11-30T08:59:37.9501815Z ca60b2bb7e18: Verifying Checksum
+2026-11-30T08:59:37.9504249Z ca60b2bb7e18: Download complete
+2026-11-30T08:59:38.0061280Z 2d1f4daa9c3c: Verifying Checksum
+2026-11-30T08:59:38.0062627Z 2d1f4daa9c3c: Download complete
+2026-11-30T08:59:38.0771011Z 950777e5c036: Verifying Checksum
+2026-11-30T08:59:38.0771520Z 950777e5c036: Download complete
+2026-11-30T08:59:38.1459738Z 5b9b229a4162: Verifying Checksum
+2026-11-30T08:59:38.1460266Z 5b9b229a4162: Download complete
+2026-11-30T08:59:38.1875369Z 898f16631109: Verifying Checksum
+2026-11-30T08:59:38.1875864Z 898f16631109: Download complete
+2026-11-30T08:59:38.6793538Z 333125b5cee9: Pull complete
+2026-11-30T08:59:41.3332844Z 4ae47f395d02: Pull complete
+2026-11-30T08:59:41.4787233Z e92ef36a29b8: Pull complete
+2026-11-30T08:59:41.5190893Z b5ee1b5c3c80: Pull complete
+2026-11-30T08:59:41.8535163Z 01b63868aaaf: Pull complete
+2026-11-30T08:59:41.9108341Z c742fe5c5635: Pull complete
+2026-11-30T08:59:41.9175008Z 884d50502ada: Pull complete
+2026-11-30T08:59:41.9252623Z c87fedb0cd84: Pull complete
+2026-11-30T08:59:44.9860475Z 898f16631109: Pull complete
+2026-11-30T08:59:44.9988190Z b51410812dc5: Pull complete
+2026-11-30T08:59:45.0088357Z 0eeabe3e18a9: Pull complete
+2026-11-30T08:59:45.0193643Z ca60b2bb7e18: Pull complete
+2026-11-30T08:59:45.0274363Z 2d1f4daa9c3c: Pull complete
+2026-11-30T08:59:45.0752819Z 950777e5c036: Pull complete
+2026-11-30T08:59:45.2003826Z 5b9b229a4162: Pull complete
+2026-11-30T08:59:45.2042458Z Digest: sha256:2358fcba361ed2233a5ed81b5fe4ca779ccb304120ce531a3bf51c0ed7e2bc11
+2026-11-30T08:59:45.2048363Z Status: Downloaded newer image for ghcr.io/cybermonklabs/legion/ci@sha256:2358fcba361ed2233a5ed81b5fe4ca779ccb304120ce531a3bf51c0ed7e2bc11
+2026-11-30T08:59:45.2057112Z ghcr.io/cybermonklabs/legion/ci@sha256:2358fcba361ed2233a5ed81b5fe4ca779ccb304120ce531a3bf51c0ed7e2bc11
+2026-11-30T08:59:45.2122607Z ##[command]/usr/bin/docker create --name d0ef4ad60ebb4e88a97966e5bcd96676_ghcriocybermonklabslegioncisha2562358fcba361ed2233a5ed81b5fe4ca779ccb304120ce531a3bf51c0ed7e2bc11_d42a00 --label 555e0c --network github_network_124ee024e09f47b78ec5675ab22e1ce5 --network-alias postgres -p 5432:5432 --shm-size=1g --health-cmd "pg_isready -h 127.0.0.1 -U postgres" --health-start-period 60s --health-start-interval 1s --health-interval 10s --health-timeout 5s --health-retries 5 -e "POSTGRES_PASSWORD=ci" -e GITHUB_ACTIONS=true -e CI=true ghcr.io/cybermonklabs/legion/ci@sha256:2358fcba361ed2233a5ed81b5fe4ca779ccb304120ce531a3bf51c0ed7e2bc11 postgres -c fsync=off -c full_page_writes=off -c synchronous_commit=off -c max_connections=1000 -c max_prepared_transactions=10
+2026-11-30T08:59:45.2365548Z c1638d934b60c8536d1dc0c455a843e1e58900fa697c1b0c708cda4a00c6fd22
+2026-11-30T08:59:45.2389795Z ##[command]/usr/bin/docker start c1638d934b60c8536d1dc0c455a843e1e58900fa697c1b0c708cda4a00c6fd22
+2026-11-30T08:59:45.3925647Z c1638d934b60c8536d1dc0c455a843e1e58900fa697c1b0c708cda4a00c6fd22
+2026-11-30T08:59:45.3949544Z ##[command]/usr/bin/docker ps --all --filter id=c1638d934b60c8536d1dc0c455a843e1e58900fa697c1b0c708cda4a00c6fd22 --filter status=running --no-trunc --format "{{.ID}} {{.Status}}"
+2026-11-30T08:59:45.4066192Z c1638d934b60c8536d1dc0c455a843e1e58900fa697c1b0c708cda4a00c6fd22 Up Less than a second (health: starting)
+2026-11-30T08:59:45.4088408Z ##[command]/usr/bin/docker port c1638d934b60c8536d1dc0c455a843e1e58900fa697c1b0c708cda4a00c6fd22
+2026-11-30T08:59:45.4202348Z 5432/tcp -> 0.0.0.0:5432
+2026-11-30T08:59:45.4203020Z 5432/tcp -> [::]:5432
+2026-11-30T08:59:45.4257280Z ##[endgroup]
+2026-11-30T08:59:45.4266044Z ##[group]Waiting for all services to be ready
+2026-11-30T08:59:45.4280061Z ##[command]/usr/bin/docker inspect --format="{{if .Config.Healthcheck}}{{print .State.Health.Status}}{{end}}" c1638d934b60c8536d1dc0c455a843e1e58900fa697c1b0c708cda4a00c6fd22
+2026-11-30T08:59:45.4395079Z starting
+2026-11-30T08:59:45.4416646Z postgres service is starting, waiting 2 seconds before checking again.
+2026-11-30T08:59:47.4419143Z ##[command]/usr/bin/docker inspect --format="{{if .Config.Healthcheck}}{{print .State.Health.Status}}{{end}}" c1638d934b60c8536d1dc0c455a843e1e58900fa697c1b0c708cda4a00c6fd22
+2026-11-30T08:59:47.4534365Z healthy
+2026-11-30T08:59:47.4550454Z postgres service is healthy.
+2026-11-30T08:59:47.4550992Z ##[endgroup]
+2026-11-30T08:59:47.4915798Z ##[group]Run actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+2026-11-30T08:59:47.4916871Z with:
+2026-11-30T08:59:47.4917178Z   persist-credentials: false
+2026-11-30T08:59:47.4917636Z   repository: cybermonklabs/legion
+2026-11-30T08:59:47.4920935Z   token: ***
+2026-11-30T08:59:47.4921332Z   ssh-strict: true
+2026-11-30T08:59:47.4921613Z   ssh-user: git
+2026-11-30T08:59:47.4921865Z   clean: true
+2026-11-30T08:59:47.4922198Z   sparse-checkout-cone-mode: true
+2026-11-30T08:59:47.4922484Z   fetch-depth: 1
+2026-11-30T08:59:47.4922808Z   fetch-tags: false
+2026-11-30T08:59:47.4923182Z   show-progress: true
+2026-11-30T08:59:47.4923417Z   lfs: false
+2026-11-30T08:59:47.4923680Z   submodules: false
+2026-11-30T08:59:47.4923923Z   set-safe-directory: true
+2026-11-30T08:59:47.4924247Z   allow-unsafe-pr-checkout: false
+2026-11-30T08:59:47.4925048Z env:
+2026-11-30T08:59:47.4925336Z   GOPROXY: https://proxy.golang.org|direct
+2026-11-30T08:59:47.4925787Z   JOB_TIMEOUT_MINUTES: 35
+2026-11-30T08:59:47.4926573Z   DISPATCH_TEST_DATABASE_URL: ***localhost:5432/postgres?sslmode=disable
+2026-11-30T08:59:47.4927335Z   BROKER_TEST_DATABASE_URL: ***localhost:5432/postgres?sslmode=disable
+2026-11-30T08:59:47.4927768Z   TESTCONTAINERS_RYUK_DISABLED: true
+2026-11-30T08:59:47.4928120Z ##[endgroup]
+2026-11-30T08:59:47.5838270Z Syncing repository: cybermonklabs/legion
+2026-11-30T08:59:47.5840570Z ##[group]Getting Git version info
+2026-11-30T08:59:47.5841033Z Working directory is '/home/runner/work/legion/legion'
+2026-11-30T08:59:47.5842008Z [command]/usr/bin/git version
+2026-11-30T08:59:47.5879559Z git version 2.56.1
+2026-11-30T08:59:47.5897705Z ##[endgroup]
+2026-11-30T08:59:47.5908693Z Temporarily overriding HOME='/home/runner/work/_temp/61ab8e54-0245-4892-a432-c435f8e5dec0' before making global git config changes
+2026-11-30T08:59:47.5909945Z Adding repository directory to the temporary git global config as a safe directory
+2026-11-30T08:59:47.5912733Z [command]/usr/bin/git config --global --add safe.directory /home/runner/work/legion/legion
+2026-11-30T08:59:47.5946665Z Deleting the contents of '/home/runner/work/legion/legion'
+2026-11-30T08:59:47.5950535Z ##[group]Determining repository object format
+2026-11-30T08:59:47.5958717Z ##[endgroup]
+2026-11-30T08:59:47.5967175Z ##[group]Initializing the repository
+2026-11-30T08:59:47.5968010Z [command]/usr/bin/git init /home/runner/work/legion/legion
+2026-11-30T08:59:47.6054842Z hint: Using 'master' as the name for the initial branch. This default branch name
+2026-11-30T08:59:47.6056410Z hint: will change to "main" in Git 3.0. To configure the initial branch name
+2026-11-30T08:59:47.6057047Z hint: to use in all of your new repositories, which will suppress this warning,
+2026-11-30T08:59:47.6057611Z hint: call:
+2026-11-30T08:59:47.6057891Z hint:
+2026-11-30T08:59:47.6058296Z hint: 	git config --global init.defaultBranch <name>
+2026-11-30T08:59:47.6058971Z hint:
+2026-11-30T08:59:47.6059343Z hint: Names commonly chosen instead of 'master' are 'main', 'trunk' and
+2026-11-30T08:59:47.6059893Z hint: 'development'. The just-created branch can be renamed via this command:
+2026-11-30T08:59:47.6060453Z hint:
+2026-11-30T08:59:47.6060788Z hint: 	git branch -m <name>
+2026-11-30T08:59:47.6061127Z hint:
+2026-11-30T08:59:47.6061520Z hint: Disable this message with "git config set advice.defaultBranchName false"
+2026-11-30T08:59:47.6062075Z Initialized empty Git repository in /home/runner/work/legion/legion/.git/
+2026-11-30T08:59:47.6063665Z [command]/usr/bin/git remote add origin https://github.com/cybermonklabs/legion
+2026-11-30T08:59:47.6118905Z ##[endgroup]
+2026-11-30T08:59:47.6119897Z ##[group]Disabling automatic garbage collection
+2026-11-30T08:59:47.6121361Z [command]/usr/bin/git config --local gc.auto 0
+2026-11-30T08:59:47.6162480Z ##[endgroup]
+2026-11-30T08:59:47.6163060Z ##[group]Setting up auth
+2026-11-30T08:59:47.6163458Z Removing SSH command configuration
+2026-11-30T08:59:47.6164012Z [command]/usr/bin/git config --local --name-only --get-regexp core\.sshCommand
+2026-11-30T08:59:47.6199339Z [command]/usr/bin/git submodule foreach --recursive sh -c "git config --local --name-only --get-regexp 'core\.sshCommand' && git config --local --unset-all 'core.sshCommand' || :"
+2026-11-30T08:59:47.6503891Z Removing HTTP extra header
+2026-11-30T08:59:47.6518599Z [command]/usr/bin/git config --local --name-only --get-regexp http\.https\:\/\/github\.com\/\.extraheader
+2026-11-30T08:59:47.6552768Z [command]/usr/bin/git submodule foreach --recursive sh -c "git config --local --name-only --get-regexp 'http\.https\:\/\/github\.com\/\.extraheader' && git config --local --unset-all 'http.https://github.com/.extraheader' || :"
+2026-11-30T08:59:47.6752774Z Removing includeIf entries pointing to credentials config files
+2026-11-30T08:59:47.6756591Z [command]/usr/bin/git config --local --name-only --get-regexp ^includeIf\.gitdir:
+2026-11-30T08:59:47.6789936Z [command]/usr/bin/git submodule foreach --recursive git config --local --show-origin --name-only --get-regexp remote.origin.url
+2026-11-30T08:59:47.6999820Z [command]/usr/bin/git config --file /home/runner/work/_temp/git-credentials-813e133c-f9af-4333-a9f2-878055cf6694.config http.https://github.com/.extraheader AUTHORIZATION: basic ***
+2026-11-30T08:59:47.7038672Z [command]/usr/bin/git config --local includeIf.gitdir:/home/runner/work/legion/legion/.git.path /home/runner/work/_temp/git-credentials-813e133c-f9af-4333-a9f2-878055cf6694.config
+2026-11-30T08:59:47.7069340Z [command]/usr/bin/git config --local includeIf.gitdir:/home/runner/work/legion/legion/.git/worktrees/*.path /home/runner/work/_temp/git-credentials-813e133c-f9af-4333-a9f2-878055cf6694.config
+2026-11-30T08:59:47.7101912Z [command]/usr/bin/git config --local includeIf.gitdir:/github/workspace/.git.path /github/runner_temp/git-credentials-813e133c-f9af-4333-a9f2-878055cf6694.config
+2026-11-30T08:59:47.7133800Z [command]/usr/bin/git config --local includeIf.gitdir:/github/workspace/.git/worktrees/*.path /github/runner_temp/git-credentials-813e133c-f9af-4333-a9f2-878055cf6694.config
+2026-11-30T08:59:47.7163267Z ##[endgroup]
+2026-11-30T08:59:47.7164072Z ##[group]Fetching the repository
+2026-11-30T08:59:47.7169291Z [command]/usr/bin/git -c protocol.version=2 fetch --no-tags --prune --no-recurse-submodules --depth=1 origin +84683f3a2dad6181e04644d6e605f95c58e46572:refs/remotes/origin/gh-readonly-queue/main/pr-6366-85cd747cbf3f31c9475e015cae3efac755481b8c
+2026-11-30T08:59:50.4329941Z From https://github.com/cybermonklabs/legion
+2026-11-30T08:59:50.4331011Z  * [new ref]           84683f3a2dad6181e04644d6e605f95c58e46572 -> origin/gh-readonly-queue/main/pr-6366-85cd747cbf3f31c9475e015cae3efac755481b8c
+2026-11-30T08:59:50.4338897Z [command]/usr/bin/git branch --list --remote origin/gh-readonly-queue/main/pr-6366-85cd747cbf3f31c9475e015cae3efac755481b8c
+2026-11-30T08:59:50.4366098Z   origin/gh-readonly-queue/main/pr-6366-85cd747cbf3f31c9475e015cae3efac755481b8c
+2026-11-30T08:59:50.4373015Z [command]/usr/bin/git rev-parse refs/remotes/origin/gh-readonly-queue/main/pr-6366-85cd747cbf3f31c9475e015cae3efac755481b8c
+2026-11-30T08:59:50.4397439Z 84683f3a2dad6181e04644d6e605f95c58e46572
+2026-11-30T08:59:50.4400639Z ##[endgroup]
+2026-11-30T08:59:50.4401363Z ##[group]Determining the checkout info
+2026-11-30T08:59:50.4402088Z ##[endgroup]
+2026-11-30T08:59:50.4405158Z [command]/usr/bin/git sparse-checkout disable
+2026-11-30T08:59:50.4450507Z [command]/usr/bin/git config --local --unset-all extensions.worktreeConfig
+2026-11-30T08:59:50.4480555Z ##[group]Checking out the ref
+2026-11-30T08:59:50.4484751Z [command]/usr/bin/git checkout --progress --force -B gh-readonly-queue/main/pr-6366-85cd747cbf3f31c9475e015cae3efac755481b8c refs/remotes/origin/gh-readonly-queue/main/pr-6366-85cd747cbf3f31c9475e015cae3efac755481b8c
+2026-11-30T08:59:51.4659347Z Updating files:  73% (16255/21986)
+2026-11-30T08:59:51.4768060Z Updating files:  74% (16270/21986)
+2026-11-30T08:59:51.4937452Z Updating files:  75% (16490/21986)
+2026-11-30T08:59:51.5101307Z Updating files:  76% (16710/21986)
+2026-11-30T08:59:51.5241183Z Updating files:  77% (16930/21986)
+2026-11-30T08:59:51.5393092Z Updating files:  78% (17150/21986)
+2026-11-30T08:59:51.5458333Z Updating files:  79% (17369/21986)
+2026-11-30T08:59:51.5625305Z Updating files:  80% (17589/21986)
+2026-11-30T08:59:51.5737596Z Updating files:  81% (17809/21986)
+2026-11-30T08:59:51.5809943Z Updating files:  82% (18029/21986)
+2026-11-30T08:59:51.5868981Z Updating files:  83% (18249/21986)
+2026-11-30T08:59:51.5918020Z Updating files:  84% (18469/21986)
+2026-11-30T08:59:51.5972024Z Updating files:  85% (18689/21986)
+2026-11-30T08:59:51.6048960Z Updating files:  86% (18908/21986)
+2026-11-30T08:59:51.6122719Z Updating files:  87% (19128/21986)
+2026-11-30T08:59:51.6163907Z Updating files:  88% (19348/21986)
+2026-11-30T08:59:51.6253311Z Updating files:  89% (19568/21986)
+2026-11-30T08:59:51.6386076Z Updating files:  90% (19788/21986)
+2026-11-30T08:59:51.6527460Z Updating files:  91% (20008/21986)
+2026-11-30T08:59:51.6697845Z Updating files:  92% (20228/21986)
+2026-11-30T08:59:51.6780353Z Updating files:  93% (20447/21986)
+2026-11-30T08:59:51.6929738Z Updating files:  94% (20667/21986)
+2026-11-30T08:59:51.7048518Z Updating files:  95% (20887/21986)
+2026-11-30T08:59:51.7181876Z Updating files:  96% (21107/21986)
+2026-11-30T08:59:51.7317252Z Updating files:  97% (21327/21986)
+2026-11-30T08:59:51.7480924Z Updating files:  98% (21547/21986)
+2026-11-30T08:59:51.7620280Z Updating files:  99% (21767/21986)
+2026-11-30T08:59:51.7620723Z Updating files: 100% (21986/21986)
+2026-11-30T08:59:51.7621226Z Updating files: 100% (21986/21986), done.
+2026-11-30T08:59:51.7825343Z Switched to a new branch 'gh-readonly-queue/main/pr-6366-85cd747cbf3f31c9475e015cae3efac755481b8c'
+2026-11-30T08:59:51.7827417Z branch 'gh-readonly-queue/main/pr-6366-85cd747cbf3f31c9475e015cae3efac755481b8c' set up to track 'origin/gh-readonly-queue/main/pr-6366-85cd747cbf3f31c9475e015cae3efac755481b8c'.
+2026-11-30T08:59:51.7861701Z ##[endgroup]
+2026-11-30T08:59:51.7909469Z [command]/usr/bin/git log -1 --format=%H
+2026-11-30T08:59:51.7936181Z 84683f3a2dad6181e04644d6e605f95c58e46572
+2026-11-30T08:59:51.7959087Z ##[group]Removing auth
+2026-11-30T08:59:51.7959552Z Removing SSH command configuration
+2026-11-30T08:59:51.7960122Z [command]/usr/bin/git config --local --name-only --get-regexp core\.sshCommand
+2026-11-30T08:59:51.7989900Z [command]/usr/bin/git submodule foreach --recursive sh -c "git config --local --name-only --get-regexp 'core\.sshCommand' && git config --local --unset-all 'core.sshCommand' || :"
+2026-11-30T08:59:51.8235574Z Removing HTTP extra header
+2026-11-30T08:59:51.8240255Z [command]/usr/bin/git config --local --name-only --get-regexp http\.https\:\/\/github\.com\/\.extraheader
+2026-11-30T08:59:51.8283376Z [command]/usr/bin/git submodule foreach --recursive sh -c "git config --local --name-only --get-regexp 'http\.https\:\/\/github\.com\/\.extraheader' && git config --local --unset-all 'http.https://github.com/.extraheader' || :"
+2026-11-30T08:59:51.8522131Z Removing includeIf entries pointing to credentials config files
+2026-11-30T08:59:51.8524704Z [command]/usr/bin/git config --local --name-only --get-regexp ^includeIf\.gitdir:
+2026-11-30T08:59:51.8551518Z includeif.gitdir:/home/runner/work/legion/legion/.git.path
+2026-11-30T08:59:51.8552045Z includeif.gitdir:/home/runner/work/legion/legion/.git/worktrees/*.path
+2026-11-30T08:59:51.8552607Z includeif.gitdir:/github/workspace/.git.path
+2026-11-30T08:59:51.8553059Z includeif.gitdir:/github/workspace/.git/worktrees/*.path
+2026-11-30T08:59:51.8560963Z [command]/usr/bin/git config --local --get-all includeif.gitdir:/home/runner/work/legion/legion/.git.path
+2026-11-30T08:59:51.8584997Z /home/runner/work/_temp/git-credentials-813e133c-f9af-4333-a9f2-878055cf6694.config
+2026-11-30T08:59:51.8594764Z [command]/usr/bin/git config --local --unset includeif.gitdir:/home/runner/work/legion/legion/.git.path \/home\/runner\/work\/_temp\/git\-credentials\-813e133c\-f9af\-4333\-a9f2\-878055cf6694\.config
+2026-11-30T08:59:51.8632257Z [command]/usr/bin/git config --local --get-all includeif.gitdir:/home/runner/work/legion/legion/.git/worktrees/*.path
+2026-11-30T08:59:51.8661733Z /home/runner/work/_temp/git-credentials-813e133c-f9af-4333-a9f2-878055cf6694.config
+2026-11-30T08:59:51.8670036Z [command]/usr/bin/git config --local --unset includeif.gitdir:/home/runner/work/legion/legion/.git/worktrees/*.path \/home\/runner\/work\/_temp\/git\-credentials\-813e133c\-f9af\-4333\-a9f2\-878055cf6694\.config
+2026-11-30T08:59:51.8708217Z [command]/usr/bin/git config --local --get-all includeif.gitdir:/github/workspace/.git.path
+2026-11-30T08:59:51.8738599Z /github/runner_temp/git-credentials-813e133c-f9af-4333-a9f2-878055cf6694.config
+2026-11-30T08:59:51.8751525Z [command]/usr/bin/git config --local --unset includeif.gitdir:/github/workspace/.git.path \/github\/runner_temp\/git\-credentials\-813e133c\-f9af\-4333\-a9f2\-878055cf6694\.config
+2026-11-30T08:59:51.8789449Z [command]/usr/bin/git config --local --get-all includeif.gitdir:/github/workspace/.git/worktrees/*.path
+2026-11-30T08:59:51.8814104Z /github/runner_temp/git-credentials-813e133c-f9af-4333-a9f2-878055cf6694.config
+2026-11-30T08:59:51.8823209Z [command]/usr/bin/git config --local --unset includeif.gitdir:/github/workspace/.git/worktrees/*.path \/github\/runner_temp\/git\-credentials\-813e133c\-f9af\-4333\-a9f2\-878055cf6694\.config
+2026-11-30T08:59:51.8859741Z [command]/usr/bin/git submodule foreach --recursive git config --local --show-origin --name-only --get-regexp remote.origin.url
+2026-11-30T08:59:51.9105749Z Removing credentials config '/home/runner/work/_temp/git-credentials-813e133c-f9af-4333-a9f2-878055cf6694.config'
+2026-11-30T08:59:51.9115977Z ##[endgroup]
+2026-11-30T08:59:51.9584104Z Prepare all required actions
+2026-11-30T08:59:51.9584927Z Getting action download info
+2026-11-30T08:59:52.0241531Z Download action repository 'oven-sh/setup-bun@0c5077e51419868618aeaa5fe8019c62421857d6' (SHA:0c5077e51419868618aeaa5fe8019c62421857d6)
+2026-11-30T08:59:52.2061584Z ##[group]Run ./.github/actions/setup-bun
+2026-11-30T08:59:52.2061914Z env:
+2026-11-30T08:59:52.2062312Z   GOPROXY: https://proxy.golang.org|direct
+2026-11-30T08:59:52.2062680Z   JOB_TIMEOUT_MINUTES: 35
+2026-11-30T08:59:52.2063467Z   DISPATCH_TEST_DATABASE_URL: ***localhost:5432/postgres?sslmode=disable
+2026-11-30T08:59:52.2064234Z   BROKER_TEST_DATABASE_URL: ***localhost:5432/postgres?sslmode=disable
+2026-11-30T08:59:52.2064725Z   TESTCONTAINERS_RYUK_DISABLED: true
+2026-11-30T08:59:52.2065069Z ##[endgroup]
+2026-11-30T08:59:52.2132731Z ##[start-action display=Read whether a Bun of the pinned version is already installed;id=__self.bun-already-here]
+2026-11-30T08:59:52.2182618Z ##[group]Run set -euo pipefail
+2026-11-30T08:59:52.2183238Z [36;1mset -euo pipefail[0m
+2026-11-30T08:59:52.2183636Z [36;1mpinned=$(tr -d '[:space:]' < .bun-version)[0m
+2026-11-30T08:59:52.2184042Z [36;1mexisting=false[0m
+2026-11-30T08:59:52.2184351Z [36;1mif [ -x "$HOME/.bun/bin/bun" ]; then[0m
+2026-11-30T08:59:52.2184810Z [36;1m  revision=$("$HOME/.bun/bin/bun" --revision) || revision=[0m
+2026-11-30T08:59:52.2185227Z [36;1m  [ "${revision%%+*}" != "$pinned" ] || existing=true[0m
+2026-11-30T08:59:52.2185573Z [36;1mfi[0m
+2026-11-30T08:59:52.2185947Z [36;1mprintf 'existing=%s\n' "$existing" >> "$GITHUB_OUTPUT"[0m
+2026-11-30T08:59:52.2221709Z shell: /usr/bin/bash --noprofile --norc -e -o pipefail {0}
+2026-11-30T08:59:52.2222163Z env:
+2026-11-30T08:59:52.2222580Z   GOPROXY: https://proxy.golang.org|direct
+2026-11-30T08:59:52.2222925Z   JOB_TIMEOUT_MINUTES: 35
+2026-11-30T08:59:52.2223536Z   DISPATCH_TEST_DATABASE_URL: ***localhost:5432/postgres?sslmode=disable
+2026-11-30T08:59:52.2224363Z   BROKER_TEST_DATABASE_URL: ***localhost:5432/postgres?sslmode=disable
+2026-11-30T08:59:52.2224847Z   TESTCONTAINERS_RYUK_DISABLED: true
+2026-11-30T08:59:52.2225203Z ##[endgroup]
+2026-11-30T08:59:52.2349796Z ##[end-action id=__self.bun-already-here;outcome=success;conclusion=success;duration_ms=21]
+2026-11-30T08:59:52.2353614Z ##[start-action display=Run oven-sh/setup-bun@0c5077e51419868618aeaa5fe8019c62421857d6;id=__self.setup-bun]
+2026-11-30T08:59:52.2440015Z ##[group]Run oven-sh/setup-bun@0c5077e51419868618aeaa5fe8019c62421857d6
+2026-11-30T08:59:52.2440427Z with:
+2026-11-30T08:59:52.2440757Z   bun-version-file: .bun-version
+2026-11-30T08:59:52.2441044Z   no-cache: true
+2026-11-30T08:59:52.2443853Z   token: ***
+2026-11-30T08:59:52.2444213Z env:
+2026-11-30T08:59:52.2444476Z   GOPROXY: https://proxy.golang.org|direct
+2026-11-30T08:59:52.2444863Z   JOB_TIMEOUT_MINUTES: 35
+2026-11-30T08:59:52.2445371Z   DISPATCH_TEST_DATABASE_URL: ***localhost:5432/postgres?sslmode=disable
+2026-11-30T08:59:52.2446095Z   BROKER_TEST_DATABASE_URL: ***localhost:5432/postgres?sslmode=disable
+2026-11-30T08:59:52.2446533Z   TESTCONTAINERS_RYUK_DISABLED: true
+2026-11-30T08:59:52.2446831Z ##[endgroup]
+2026-11-30T08:59:52.3827337Z Obtained version 1.4.4 from .bun-version
+2026-11-30T08:59:52.3840737Z Downloading a new version of Bun: https://github.com/oven-sh/bun/releases/download/bun-v1.4.4/bun-linux-aarch64.zip
+2026-11-30T08:59:52.7097456Z [command]/usr/bin/unzip -o -q /home/runner/work/_temp/3609e69f-9785-4424-ab01-29b3a13dd6c1.zip
+2026-11-30T08:59:53.3905579Z [command]/home/runner/.bun/bin/bun --revision
+2026-11-30T08:59:53.3965793Z 1.4.4+38afee6c8
+2026-11-30T08:59:53.4099454Z ##[end-action id=__self.setup-bun;outcome=success;conclusion=success;duration_ms=1174]
+2026-11-30T08:59:53.4103124Z ##[start-action display=Install Bun from npm when the release asset did not serve it;id=__self.bun-second-source]
+2026-11-30T08:59:53.4147306Z ##[group]Run set -euo pipefail
+2026-11-30T08:59:53.4147613Z [36;1mset -euo pipefail[0m
+2026-11-30T08:59:53.4148188Z [36;1m# shellcheck source=.github/scripts/ci-tools.sh[0m
+2026-11-30T08:59:53.4148820Z [36;1m. "$GITHUB_ACTION_PATH/../../scripts/ci-tools.sh"[0m
+2026-11-30T08:59:53.4149262Z [36;1m# The row is chosen the way oven-sh/setup-bun chooses its asset, so both sources serve[0m
+2026-11-30T08:59:53.4149823Z [36;1m# the same build: an x86_64 CPU without avx2 takes the baseline one, and a /proc/cpuinfo[0m
+2026-11-30T08:59:53.4150379Z [36;1m# this step cannot read counts as having no avx2, which is that action's own fallback.[0m
+2026-11-30T08:59:53.4150776Z [36;1mmachine=$(uname -m)[0m
+2026-11-30T08:59:53.4150982Z [36;1mcase "$machine" in[0m
+2026-11-30T08:59:53.4151178Z [36;1m  x86_64)[0m
+2026-11-30T08:59:53.4151404Z [36;1m    if grep -q avx2 /proc/cpuinfo 2> /dev/null; then[0m
+2026-11-30T08:59:53.4151693Z [36;1m      row=bun-linux-x64[0m
+2026-11-30T08:59:53.4151901Z [36;1m    else[0m
+2026-11-30T08:59:53.4152090Z [36;1m      row=bun-linux-x64-baseline[0m
+2026-11-30T08:59:53.4152356Z [36;1m    fi[0m
+2026-11-30T08:59:53.4152525Z [36;1m    ;;[0m
+2026-11-30T08:59:53.4152730Z [36;1m  aarch64 | arm64) row=bun-linux-aarch64 ;;[0m
+2026-11-30T08:59:53.4152985Z [36;1m  *)[0m
+2026-11-30T08:59:53.4153339Z [36;1m    echo "::error::setup-bun: .github/ci-tools.yaml holds no Bun row for a $machine runner" >&2[0m
+2026-11-30T08:59:53.4153747Z [36;1m    exit 1[0m
+2026-11-30T08:59:53.4153916Z [36;1m    ;;[0m
+2026-11-30T08:59:53.4154077Z [36;1mesac[0m
+2026-11-30T08:59:53.4154399Z [36;1m# What decides this is the filesystem, not whether the step above was green: a cached[0m
+2026-11-30T08:59:53.4154931Z [36;1m# Bun of the pinned version is as good as a downloaded one, and a step that exited 0[0m
+2026-11-30T08:59:53.4155348Z [36;1m# having installed something else is not.[0m
+2026-11-30T08:59:53.4155652Z [36;1mpinned=$(tr -d '[:space:]' < .bun-version)[0m
+2026-11-30T08:59:53.4155913Z [36;1mrevision=[0m
+2026-11-30T08:59:53.4156112Z [36;1mif [ -x "$HOME/.bun/bin/bun" ]; then[0m
+2026-11-30T08:59:53.4156435Z [36;1m  revision=$("$HOME/.bun/bin/bun" --revision) || revision=[0m
+2026-11-30T08:59:53.4156732Z [36;1mfi[0m
+2026-11-30T08:59:53.4156972Z [36;1mif [ -n "$revision" ] && [ "${revision%%+*}" = "$pinned" ]; then[0m
+2026-11-30T08:59:53.4157830Z [36;1m  # Which of the three served those bytes. oven-sh/setup-bun keeps a Bun of the pinned[0m
+2026-11-30T08:59:53.4158375Z [36;1m  # version that was already at that path and reports a cache hit for it, exactly as it[0m
+2026-11-30T08:59:53.4159144Z [36;1m  # does for a restore from this repository's Actions cache, so the step before it is[0m
+2026-11-30T08:59:53.4159687Z [36;1m  # what separates the two: `existing-install` where that Bun was there first, `cache`[0m
+2026-11-30T08:59:53.4160211Z [36;1m  # where no bun was and that action restored one. Neither word is a row's, because[0m
+2026-11-30T08:59:53.4160657Z [36;1m  # neither is a store an install can fetch a tool from, and[0m
+2026-11-30T08:59:53.4161117Z [36;1m  # .github/scripts/ci-tools.sh's header is where both are written down; the release[0m
+2026-11-30T08:59:53.4161600Z [36;1m  # asset is every row's primary, so that word is read from the row.[0m
+2026-11-30T08:59:53.4161943Z [36;1m  if [ "false" = 'true' ]; then[0m
+2026-11-30T08:59:53.4162186Z [36;1m    source=existing-install[0m
+2026-11-30T08:59:53.4162424Z [36;1m  elif [ "false" = 'true' ]; then[0m
+2026-11-30T08:59:53.4162658Z [36;1m    source=cache[0m
+2026-11-30T08:59:53.4162843Z [36;1m  else[0m
+2026-11-30T08:59:53.4163057Z [36;1m    source=$(ci_tools_source_name "$row" primary)[0m
+2026-11-30T08:59:53.4163321Z [36;1m  fi[0m
+2026-11-30T08:59:53.4163613Z [36;1m  echo "setup-bun: $source served Bun $pinned, so this step installs nothing"[0m
+2026-11-30T08:59:53.4163971Z [36;1melse[0m
+2026-11-30T08:59:53.4164178Z [36;1m  source=$(ci_tools_source_name "$row" second)[0m
+2026-11-30T08:59:53.4164594Z [36;1m  echo "setup-bun: no Bun $pinned at $HOME/.bun/bin/bun, so the second source serves it"[0m
+2026-11-30T08:59:53.4165411Z [36;1m  # Whatever is at that path is not the pinned version — that is what this branch was[0m
+2026-11-30T08:59:53.4165967Z [36;1m  # chosen on — and no step has held it to the row's digest. Both names go, and they go[0m
+2026-11-30T08:59:53.4166496Z [36;1m  # before the fetch and not after: a second source that refuses ends this step under[0m
+2026-11-30T08:59:53.4167023Z [36;1m  # errexit, and the fourth step, the one that takes a refused bun away, never runs. The[0m
+2026-11-30T08:59:53.4167554Z [36;1m  # bun and the bunx would then stay in ~/.bun/bin, which the second step put on this[0m
+2026-11-30T08:59:53.4168042Z [36;1m  # job's PATH, where a later step whose `if:` is `always()` would find them.[0m
+2026-11-30T08:59:53.4169069Z [36;1m  rm -f "$HOME/.bun/bin/bun" "$HOME/.bun/bin/bunx"[0m
+2026-11-30T08:59:53.4169395Z [36;1m  mkdir -p "$HOME/.bun/bin"[0m
+2026-11-30T08:59:53.4169757Z [36;1m  # The fetch's own destination, so the 107 MB binary is written once and not three[0m
+2026-11-30T08:59:53.4170294Z [36;1m  # times. The trust boundary is where it was: .github/scripts/ci-tools.sh verifies the[0m
+2026-11-30T08:59:53.4170823Z [36;1m  # digest before it moves the bytes to this path, and removes its own temporary on[0m
+2026-11-30T08:59:53.4171362Z [36;1m  # every path that refuses, so nothing unverified is ever at this name.[0m
+2026-11-30T08:59:53.4171767Z [36;1m  ci_tools_fetch_fallback "$row" "$HOME/.bun/bin/bun"[0m
+2026-11-30T08:59:53.4172063Z [36;1m  chmod 0755 "$HOME/.bun/bin/bun"[0m
+2026-11-30T08:59:53.4172438Z [36;1m  # The bunx link again, which the fetch does not make: it writes the bun alone, and[0m
+2026-11-30T08:59:53.4172959Z [36;1m  # the link the removal above took away is the one oven-sh/setup-bun makes before it[0m
+2026-11-30T08:59:53.4173500Z [36;1m  # downloads anything, so without this line `command -v bunx` finds nothing after an[0m
+2026-11-30T08:59:53.4174000Z [36;1m  # install from the second source and every `bunx` of a later step fails.[0m
+2026-11-30T08:59:53.4174503Z [36;1m  # It is made after the bytes passed the row's digest, and the removal takes the pair[0m
+2026-11-30T08:59:53.4175031Z [36;1m  # rather than the bun alone because what sits at the bunx name need not be a link to[0m
+2026-11-30T08:59:53.4175845Z [36;1m  # the bun beside it: a copy of another binary, or a link to one elsewhere, would[0m
+2026-11-30T08:59:53.4176360Z [36;1m  # outlive a second source that refuses and stay runnable on this job's PATH. Either[0m
+2026-11-30T08:59:53.4176831Z [36;1m  # way this name ends as a link to the bun this step installed.[0m
+2026-11-30T08:59:53.4177199Z [36;1m  ln -sfn "$HOME/.bun/bin/bun" "$HOME/.bun/bin/bunx"[0m
+2026-11-30T08:59:53.4177467Z [36;1mfi[0m
+2026-11-30T08:59:53.4177718Z [36;1mprintf 'row=%s\nsource=%s\n' "$row" "$source" >> "$GITHUB_OUTPUT"[0m
+2026-11-30T08:59:53.4209946Z shell: /usr/bin/bash --noprofile --norc -e -o pipefail {0}
+2026-11-30T08:59:53.4210242Z env:
+2026-11-30T08:59:53.4210444Z   GOPROXY: https://proxy.golang.org|direct
+2026-11-30T08:59:53.4210708Z   JOB_TIMEOUT_MINUTES: 35
+2026-11-30T08:59:53.4211221Z   DISPATCH_TEST_DATABASE_URL: ***localhost:5432/postgres?sslmode=disable
+2026-11-30T08:59:53.4211732Z   BROKER_TEST_DATABASE_URL: ***localhost:5432/postgres?sslmode=disable
+2026-11-30T08:59:53.4212068Z   TESTCONTAINERS_RYUK_DISABLED: true
+2026-11-30T08:59:53.4212287Z ##[endgroup]
+2026-11-30T08:59:53.4905217Z setup-bun: github-release served Bun 1.4.4, so this step installs nothing
+2026-11-30T08:59:53.4914794Z ##[end-action id=__self.bun-second-source;outcome=success;conclusion=success;duration_ms=81]
+2026-11-30T08:59:53.4918275Z ##[start-action display=Check the installed Bun is the pinned binary;id=__self.__run]
+2026-11-30T08:59:53.4946723Z ##[group]Run set -euo pipefail
+2026-11-30T08:59:53.4947178Z [36;1mset -euo pipefail[0m
+2026-11-30T08:59:53.4947488Z [36;1m# shellcheck source=.github/scripts/ci-tools.sh[0m
+2026-11-30T08:59:53.4947920Z [36;1m. "$GITHUB_ACTION_PATH/../../scripts/ci-tools.sh"[0m
+2026-11-30T08:59:53.4948860Z [36;1mbun=$(command -v bun) || bun=[0m
+2026-11-30T08:59:53.4949227Z [36;1mif [ -z "$bun" ]; then[0m
+2026-11-30T08:59:53.4949735Z [36;1m  echo "::error::setup-bun: no bun is on this job's PATH, so neither source installed one" >&2[0m
+2026-11-30T08:59:53.4950202Z [36;1m  exit 1[0m
+2026-11-30T08:59:53.4950417Z [36;1mfi[0m
+2026-11-30T08:59:53.4950772Z [36;1mecho "setup-bun: checking $bun"[0m
+2026-11-30T08:59:53.4951224Z [36;1m# The one check this action cannot run before the install: the bytes it must hold are[0m
+2026-11-30T08:59:53.4951864Z [36;1m# the ones oven-sh/setup-bun already put at ~/.bun/bin, and that action puts ~/.bun/bin[0m
+2026-11-30T08:59:53.4952475Z [36;1m# on the job's PATH itself, before it downloads them. A refused binary left there is one[0m
+2026-11-30T08:59:53.4953059Z [36;1m# a later step of the same job runs — .github/workflows/dispatch-browser.yaml runs[0m
+2026-11-30T08:59:53.4953756Z [36;1m# `bunx playwright merge-reports` in a step whose `if:` is `always()` — so the refusal[0m
+2026-11-30T08:59:53.4954387Z [36;1m# takes the binary away. ci_tools_verify leaves the file where it is, by design, and[0m
+2026-11-30T08:59:53.4954901Z [36;1m# this is the call site that owns it.[0m
+2026-11-30T08:59:53.4955328Z [36;1mif ! ci_tools_verify "bun-linux-aarch64" "$bun" "github-release"; then[0m
+2026-11-30T08:59:53.4955876Z [36;1m  # Every bun this refusal takes away: the one it refused, at the path it was found at,[0m
+2026-11-30T08:59:53.4956543Z [36;1m  # the bunx beside it, and the pair in ~/.bun/bin where the refused one came from[0m
+2026-11-30T08:59:53.4957121Z [36;1m  # somewhere else, since nothing held that pair to the row either and the second step[0m
+2026-11-30T08:59:53.4957805Z [36;1m  # put that directory on this job's PATH. Removing the refused file is the choice taken[0m
+2026-11-30T08:59:53.4958395Z [36;1m  # over refusing a bun outside ~/.bun/bin and leaving it where it is: a refusal that[0m
+2026-11-30T08:59:53.4959665Z [36;1m  # leaves the binary a later step runs is the state this action exists to prevent.[0m
+2026-11-30T08:59:53.4960380Z [36;1m  # A bunx is a symbolic link to the bun beside it, and a link whose target this loop[0m
+2026-11-30T08:59:53.4961247Z [36;1m  # has already removed answers -e with false, so each path is read as a link too.[0m
+2026-11-30T08:59:53.4961717Z [36;1m  removed=[0m
+2026-11-30T08:59:53.4961954Z [36;1m  left=[0m
+2026-11-30T08:59:53.4962386Z [36;1m  for path in "$bun" "$(dirname -- "$bun")/bunx" "$HOME/.bun/bin/bun" "$HOME/.bun/bin/bunx"; do[0m
+2026-11-30T08:59:53.4962938Z [36;1m    [ -e "$path" ] || [ -L "$path" ] || continue[0m
+2026-11-30T08:59:53.4963270Z [36;1m    rm -f -- "$path" || true[0m
+2026-11-30T08:59:53.4963630Z [36;1m    if [ -e "$path" ] || [ -L "$path" ]; then[0m
+2026-11-30T08:59:53.4963987Z [36;1m      left="$left $path"[0m
+2026-11-30T08:59:53.4964293Z [36;1m    else[0m
+2026-11-30T08:59:53.4964581Z [36;1m      removed="$removed $path"[0m
+2026-11-30T08:59:53.4964867Z [36;1m    fi[0m
+2026-11-30T08:59:53.4965155Z [36;1m  done[0m
+2026-11-30T08:59:53.4965554Z [36;1m  # What this shell ran as bun is in its own hash table, so the table is dropped before[0m
+2026-11-30T08:59:53.4966170Z [36;1m  # the path is read again: this sentence is about the filesystem, not about a name[0m
+2026-11-30T08:59:53.4966702Z [36;1m  # this step looked up before it removed the file.[0m
+2026-11-30T08:59:53.4967036Z [36;1m  hash -r[0m
+2026-11-30T08:59:53.4967282Z [36;1m  still=$(command -v bun) || still=[0m
+2026-11-30T08:59:53.4967866Z [36;1m  message="setup-bun: the bun at $bun is not the binary the bun-linux-aarch64 row pins, so this step refused it."[0m
+2026-11-30T08:59:53.4968838Z [36;1m  # `removed` is empty only where every rm failed, which the sentence below says: the[0m
+2026-11-30T08:59:53.4969520Z [36;1m  # bun this refusal was given came from `command -v bun`, so a file was at that path.[0m
+2026-11-30T08:59:53.4970003Z [36;1m  if [ -n "$removed" ]; then[0m
+2026-11-30T08:59:53.4970697Z [36;1m    message="$message It removed${removed}, so no later step of this job runs them."[0m
+2026-11-30T08:59:53.4971223Z [36;1m  fi[0m
+2026-11-30T08:59:53.4971494Z [36;1m  if [ -n "$left" ]; then[0m
+2026-11-30T08:59:53.4971975Z [36;1m    message="$message It could not remove${left}, which stay on this job's PATH."[0m
+2026-11-30T08:59:53.4972392Z [36;1m  fi[0m
+2026-11-30T08:59:53.4972613Z [36;1m  if [ -n "$still" ]; then[0m
+2026-11-30T08:59:53.4973123Z [36;1m    message="$message A bun this action did not install is still on this job's PATH at $still."[0m
+2026-11-30T08:59:53.4973615Z [36;1m  fi[0m
+2026-11-30T08:59:53.4973883Z [36;1m  echo "::error::$message" >&2[0m
+2026-11-30T08:59:53.4974169Z [36;1m  exit 1[0m
+2026-11-30T08:59:53.4974387Z [36;1mfi[0m
+2026-11-30T08:59:53.5004163Z shell: /usr/bin/bash --noprofile --norc -e -o pipefail {0}
+2026-11-30T08:59:53.5004661Z env:
+2026-11-30T08:59:53.5004997Z   GOPROXY: https://proxy.golang.org|direct
+2026-11-30T08:59:53.5005311Z   JOB_TIMEOUT_MINUTES: 35
+2026-11-30T08:59:53.5006051Z   DISPATCH_TEST_DATABASE_URL: ***localhost:5432/postgres?sslmode=disable
+2026-11-30T08:59:53.5006687Z   BROKER_TEST_DATABASE_URL: ***localhost:5432/postgres?sslmode=disable
+2026-11-30T08:59:53.5007186Z   TESTCONTAINERS_RYUK_DISABLED: true
+2026-11-30T08:59:53.5007504Z ##[endgroup]
+2026-11-30T08:59:53.5086317Z setup-bun: checking /home/runner/.bun/bin/bun
+2026-11-30T08:59:53.6280903Z ci-tools: bun-linux-aarch64: github-release served the bytes, sha256 354c2b049c716aca07b2e5cddb887928ac58950675d1258bb6312083917793b6
+2026-11-30T08:59:53.6290390Z ##[end-action id=__self.__run;outcome=success;conclusion=success;duration_ms=137]
+2026-11-30T08:59:53.6332156Z ##[group]Run bun install --frozen-lockfile
+2026-11-30T08:59:53.6332513Z [36;1mbun install --frozen-lockfile[0m
+2026-11-30T08:59:53.6354085Z shell: /usr/bin/bash -e {0}
+2026-11-30T08:59:53.6354302Z env:
+2026-11-30T08:59:53.6354511Z   GOPROXY: https://proxy.golang.org|direct
+2026-11-30T08:59:53.6354773Z   JOB_TIMEOUT_MINUTES: 35
+2026-11-30T08:59:53.6355484Z   DISPATCH_TEST_DATABASE_URL: ***localhost:5432/postgres?sslmode=disable
+2026-11-30T08:59:53.6356007Z   BROKER_TEST_DATABASE_URL: ***localhost:5432/postgres?sslmode=disable
+2026-11-30T08:59:53.6356758Z   TESTCONTAINERS_RYUK_DISABLED: true
+2026-11-30T08:59:53.6356985Z ##[endgroup]
+2026-11-30T08:59:53.6449595Z bun install v1.4.4 (38afee6c8)
+2026-11-30T08:59:53.6481498Z Resolving dependencies
+2026-11-30T08:59:53.6489442Z Resolved, downloaded and extracted [9]
+2026-11-30T08:59:56.3806247Z 
+2026-11-30T08:59:56.3808903Z $ bun packages/contracts/scripts/gen-api.ts || { rm -f packages/contracts/src/dispatch-api.generated.ts packages/contracts/src/dispatch-api-v2.generated.ts || exit 1; echo 'postinstall: packages/contracts/scripts/gen-api.ts failed (above), so packages/contracts/src/dispatch-api.generated.ts and packages/contracts/src/dispatch-api-v2.generated.ts are removed: every type check that reads the Dispatch API types fails naming one until `bun run gen:api` in packages/contracts succeeds' >&2; }
+2026-11-30T08:59:57.5399345Z 
+2026-11-30T08:59:57.5400050Z + @biomejs/biome@2.5.15
+2026-11-30T08:59:57.5400325Z + @types/bun@1.4.2
+2026-11-30T08:59:57.5400534Z + @types/spdx-expression-parse@3.0.0
+2026-11-30T08:59:57.5400853Z + @typescript/native-preview@7.0.0-dev.20260707.2
+2026-11-30T08:59:57.5401136Z + mdast-util-from-markdown@2.0.3
+2026-11-30T08:59:57.5401368Z + mdast-util-frontmatter@2.0.1
+2026-11-30T08:59:57.5401584Z + mdast-util-gfm@3.1.0
+2026-11-30T08:59:57.5401797Z + micromark-extension-frontmatter@2.0.0
+2026-11-30T08:59:57.5402056Z + micromark-extension-gfm@3.0.0
+2026-11-30T08:59:57.5402290Z + spdx-expression-parse@3.0.1
+2026-11-30T08:59:57.5402525Z + spdx-license-list@6.12.0
+2026-11-30T08:59:57.5402725Z + typescript@5.9.3
+2026-11-30T08:59:57.5402904Z + @toon-format/toon@4.1.1
+2026-11-30T08:59:57.5403094Z + nats@2.29.3
+2026-11-30T08:59:57.5403251Z + zod@4.3.6
+2026-11-30T08:59:57.5403344Z 
+2026-11-30T08:59:57.5403422Z 1007 packages installed [3.90s]
+2026-11-30T08:59:57.5529576Z ##[group]Run actions/setup-go@b7ad1dad31e06c5925ef5d2fc7ad053ef454303e
+2026-11-30T08:59:57.5529999Z with:
+2026-11-30T08:59:57.5530184Z   go-version-file: packages/envoy/go.mod
+2026-11-30T08:59:57.5530489Z   go-download-base-url: https://go.dev/dl
+2026-11-30T08:59:57.5530730Z   cache: false
+2026-11-30T08:59:57.5530896Z   check-latest: false
+2026-11-30T08:59:57.5531074Z env:
+2026-11-30T08:59:57.5531255Z   GOPROXY: https://proxy.golang.org|direct
+2026-11-30T08:59:57.5531507Z   JOB_TIMEOUT_MINUTES: 35
+2026-11-30T08:59:57.5532004Z   DISPATCH_TEST_DATABASE_URL: ***localhost:5432/postgres?sslmode=disable
+2026-11-30T08:59:57.5532511Z   BROKER_TEST_DATABASE_URL: ***localhost:5432/postgres?sslmode=disable
+2026-11-30T08:59:57.5532848Z   TESTCONTAINERS_RYUK_DISABLED: true
+2026-11-30T08:59:57.5533067Z ##[endgroup]
+2026-11-30T08:59:57.6573837Z Setup go version spec 1.27.3
+2026-11-30T08:59:57.6574716Z Using custom Go download base URL: https://go.dev/dl
+2026-11-30T08:59:57.6585516Z Attempting to download 1.27.3...
+2026-11-30T08:59:58.0270858Z Install from custom download URL
+2026-11-30T08:59:58.0271215Z Acquiring go1.27.3 from https://go.dev/dl/go1.27.3.linux-arm64.tar.gz
+2026-11-30T08:59:58.4621703Z Extracting Go...
+2026-11-30T08:59:58.4734248Z [command]/usr/bin/tar xz --warning=no-unknown-keyword --overwrite -C /home/runner/work/_temp/82aa8a12-89d4-474f-91eb-ed6dcb9db827 -f /home/runner/work/_temp/99036230-ca8c-4429-b9dc-2bc64fcb9649
+2026-11-30T08:59:59.7891789Z Successfully extracted go to /home/runner/work/_temp/82aa8a12-89d4-474f-91eb-ed6dcb9db827
+2026-11-30T08:59:59.7967603Z Requested version 'go1.27.3' resolved to installed version '1.27.3'
+2026-11-30T08:59:59.7968244Z Adding to the cache ...
+2026-11-30T09:00:05.9158641Z Successfully cached go to /opt/hostedtoolcache/go-54f6ddaf/1.27.3/arm64
+2026-11-30T09:00:05.9160624Z Added go to the path
+2026-11-30T09:00:05.9161796Z Successfully set up Go version 1.27.3
+2026-11-30T09:00:05.9334484Z go version go1.27.3 linux/arm64
+2026-11-30T09:00:05.9334713Z 
+2026-11-30T09:00:05.9334966Z ##[group]go env
+2026-11-30T09:00:06.0510755Z AR='ar'
+2026-11-30T09:00:06.0510973Z CC='gcc'
+2026-11-30T09:00:06.0511146Z CGO_CFLAGS='-O2 -g'
+2026-11-30T09:00:06.0511340Z CGO_CPPFLAGS=''
+2026-11-30T09:00:06.0511993Z CGO_CXXFLAGS='-O2 -g'
+2026-11-30T09:00:06.0512188Z CGO_ENABLED='1'
+2026-11-30T09:00:06.0512365Z CGO_FFLAGS='-O2 -g'
+2026-11-30T09:00:06.0512547Z CGO_LDFLAGS='-O2 -g'
+2026-11-30T09:00:06.0512733Z CXX='g++'
+2026-11-30T09:00:06.0512894Z GCCGO='gccgo'
+2026-11-30T09:00:06.0513059Z GO111MODULE=''
+2026-11-30T09:00:06.0513228Z GOARCH='arm64'
+2026-11-30T09:00:06.0513393Z GOARM64='v8.0'
+2026-11-30T09:00:06.0513603Z GOAUTH='netrc'
+2026-11-30T09:00:06.0513782Z GOBIN='/home/runner/go/bin'
+2026-11-30T09:00:06.0514016Z GOCACHE='/home/runner/.cache/go-build'
+2026-11-30T09:00:06.0514255Z GOCACHEPROG=''
+2026-11-30T09:00:06.0514428Z GODEBUG=''
+2026-11-30T09:00:06.0514614Z GOENV='/home/runner/.config/go/env'
+2026-11-30T09:00:06.0514834Z GOEXE=''
+2026-11-30T09:00:06.0515009Z GOEXPERIMENT=''
+2026-11-30T09:00:06.0515187Z GOFIPS140='off'
+2026-11-30T09:00:06.0515354Z GOFLAGS=''
+2026-11-30T09:00:06.0515957Z GOGCCFLAGS='-fPIC -pthread -Wl,--no-gc-sections -fmessage-length=0 -ffile-prefix-map=/tmp/go-build1158347509=/tmp/go-build -gno-record-gcc-switches'
+2026-11-30T09:00:06.0516568Z GOHOSTARCH='arm64'
+2026-11-30T09:00:06.0516748Z GOHOSTOS='linux'
+2026-11-30T09:00:06.0516921Z GOINSECURE=''
+2026-11-30T09:00:06.0517091Z GOMOD='/dev/null'
+2026-11-30T09:00:06.0517295Z GOMODCACHE='/home/runner/go/pkg/mod'
+2026-11-30T09:00:06.0517527Z GONOPROXY=''
+2026-11-30T09:00:06.0517691Z GONOSUMDB=''
+2026-11-30T09:00:06.0517851Z GOOS='linux'
+2026-11-30T09:00:06.0518025Z GOPACKAGESDRIVER=''
+2026-11-30T09:00:06.0518217Z GOPATH='/home/runner/go'
+2026-11-30T09:00:06.0518679Z GOPRIVATE=''
+2026-11-30T09:00:06.0518959Z GOPROXY='https://proxy.golang.org|direct'
+2026-11-30T09:00:06.0519283Z GOROOT='/opt/hostedtoolcache/go-54f6ddaf/1.27.3/arm64'
+2026-11-30T09:00:06.0519569Z GOSUMDB='sum.golang.org'
+2026-11-30T09:00:06.0520145Z GOTELEMETRY='local'
+2026-11-30T09:00:06.0520423Z GOTELEMETRYDIR='/home/runner/.config/go/telemetry'
+2026-11-30T09:00:06.0520691Z GOTMPDIR=''
+2026-11-30T09:00:06.0520856Z GOTOOLCHAIN='local'
+2026-11-30T09:00:06.0521187Z GOTOOLDIR='/opt/hostedtoolcache/go-54f6ddaf/1.27.3/arm64/pkg/tool/linux_arm64'
+2026-11-30T09:00:06.0521542Z GOVCS=''
+2026-11-30T09:00:06.0521804Z GOVERSION='go1.27.3'
+2026-11-30T09:00:06.0522035Z GOWORK='/home/runner/work/legion/legion/go.work'
+2026-11-30T09:00:06.0522311Z PKG_CONFIG='pkg-config'
+2026-11-30T09:00:06.0522439Z 
+2026-11-30T09:00:06.0522756Z ##[endgroup]
+2026-11-30T09:00:06.0679654Z ##[group]Run actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9
+2026-11-30T09:00:06.0680047Z with:
+2026-11-30T09:00:06.0680225Z   path: ~/go/pkg/mod
+~/.cache/go-build
+
+2026-11-30T09:00:06.0680486Z   key: go-envoy-test-Linux-ARM64-go1.27.3
+2026-11-30T09:00:06.0680751Z   restore-keys: go-envoy-test-Linux-ARM64-
+2026-11-30T09:00:06.0681005Z   enableCrossOsArchive: false
+2026-11-30T09:00:06.0681224Z   fail-on-cache-miss: false
+2026-11-30T09:00:06.0681426Z   lookup-only: false
+2026-11-30T09:00:06.0681603Z env:
+2026-11-30T09:00:06.0681788Z   GOPROXY: https://proxy.golang.org|direct
+2026-11-30T09:00:06.0682055Z   JOB_TIMEOUT_MINUTES: 35
+2026-11-30T09:00:06.0682566Z   DISPATCH_TEST_DATABASE_URL: ***localhost:5432/postgres?sslmode=disable
+2026-11-30T09:00:06.0683078Z   BROKER_TEST_DATABASE_URL: ***localhost:5432/postgres?sslmode=disable
+2026-11-30T09:00:06.0683412Z   TESTCONTAINERS_RYUK_DISABLED: true
+2026-11-30T09:00:06.0683641Z   GOTOOLCHAIN: local
+2026-11-30T09:00:06.0683856Z ##[endgroup]
+2026-11-30T09:00:06.2626970Z Cache hit for restore-key: go-envoy-test-Linux-ARM64-go1.27.3-9a3e5e1c1c051b9993599fc6563065083869ba6f
+2026-11-30T09:00:07.3139775Z Received 213909504 of 1004714309 (21.3%), 201.8 MBs/sec
+2026-11-30T09:00:08.3177325Z Received 490733568 of 1004714309 (48.8%), 231.9 MBs/sec
+2026-11-30T09:00:09.3198943Z Received 771751936 of 1004714309 (76.8%), 243.7 MBs/sec
+2026-11-30T09:00:10.2657717Z Received 1004714309 of 1004714309 (100.0%), 241.6 MBs/sec
+2026-11-30T09:00:10.2659786Z Cache Size: ~958 MB (1004714309 B)
+2026-11-30T09:00:10.2775948Z [command]/usr/bin/tar -xf /home/runner/work/_temp/7a690751-d3b8-444a-816d-813a03dc7003/cache.tzst -P -C /home/runner/work/legion/legion --use-compress-program unzstd
+2026-11-30T09:00:26.7523476Z Cache restored successfully
+2026-11-30T09:00:26.7943197Z Cache restored from key: go-envoy-test-Linux-ARM64-go1.27.3-9a3e5e1c1c051b9993599fc6563065083869ba6f
+2026-11-30T09:00:26.8195157Z ##[group]Run .github/scripts/postgres-service-settings.sh "c1638d934b60c8536d1dc0c455a843e1e58900fa697c1b0c708cda4a00c6fd22" postgres
+2026-11-30T09:00:26.8196125Z [36;1m.github/scripts/postgres-service-settings.sh "c1638d934b60c8536d1dc0c455a843e1e58900fa697c1b0c708cda4a00c6fd22" postgres[0m
+2026-11-30T09:00:26.8217155Z shell: /usr/bin/bash -e {0}
+2026-11-30T09:00:26.8217380Z env:
+2026-11-30T09:00:26.8217589Z   GOPROXY: https://proxy.golang.org|direct
+2026-11-30T09:00:26.8217860Z   JOB_TIMEOUT_MINUTES: 35
+2026-11-30T09:00:26.8218661Z   DISPATCH_TEST_DATABASE_URL: ***localhost:5432/postgres?sslmode=disable
+2026-11-30T09:00:26.8219225Z   BROKER_TEST_DATABASE_URL: ***localhost:5432/postgres?sslmode=disable
+2026-11-30T09:00:26.8219596Z   TESTCONTAINERS_RYUK_DISABLED: true
+2026-11-30T09:00:26.8219831Z   GOTOOLCHAIN: local
+2026-11-30T09:00:26.8220013Z ##[endgroup]
+2026-11-30T09:00:26.9209569Z postgres: c1638d934b60c8536d1dc0c455a843e1e58900fa697c1b0c708cda4a00c6fd22: fsync=off full_page_writes=off synchronous_commit=off max_connections=1000 max_prepared_transactions=10 shm_size=1073741824 (shared_memory_size=198MB)
+2026-11-30T09:00:26.9244586Z ##[group]Run .github/scripts/pg-connection-ceiling.sh "c1638d934b60c8536d1dc0c455a843e1e58900fa697c1b0c708cda4a00c6fd22"
+2026-11-30T09:00:26.9245454Z [36;1m.github/scripts/pg-connection-ceiling.sh "c1638d934b60c8536d1dc0c455a843e1e58900fa697c1b0c708cda4a00c6fd22"[0m
+2026-11-30T09:00:26.9266306Z shell: /usr/bin/bash -e {0}
+2026-11-30T09:00:26.9266526Z env:
+2026-11-30T09:00:26.9266731Z   GOPROXY: https://proxy.golang.org|direct
+2026-11-30T09:00:26.9266996Z   JOB_TIMEOUT_MINUTES: 35
+2026-11-30T09:00:26.9267514Z   DISPATCH_TEST_DATABASE_URL: ***localhost:5432/postgres?sslmode=disable
+2026-11-30T09:00:26.9268062Z   BROKER_TEST_DATABASE_URL: ***localhost:5432/postgres?sslmode=disable
+2026-11-30T09:00:26.9268402Z   TESTCONTAINERS_RYUK_DISABLED: true
+2026-11-30T09:00:26.9268845Z   GOTOOLCHAIN: local
+2026-11-30T09:00:26.9269032Z ##[endgroup]
+2026-11-30T09:00:28.2484396Z pg-connection-ceiling: 980 connections the suite needs (testlimits.ServerConnections) + 3 reserved for superusers = 983; the service allows 1000
+2026-11-30T09:00:28.3180465Z ##[group]Run docker exec "c1638d934b60c8536d1dc0c455a843e1e58900fa697c1b0c708cda4a00c6fd22" psql -U postgres -Atc "select current_setting('server_version_num'), coalesce((select default_version from pg_available_extensions where name = 'vector'), 'no vector')"
+2026-11-30T09:00:28.3182325Z [36;1mdocker exec "c1638d934b60c8536d1dc0c455a843e1e58900fa697c1b0c708cda4a00c6fd22" psql -U postgres -Atc "select current_setting('server_version_num'), coalesce((select default_version from pg_available_extensions where name = 'vector'), 'no vector')"[0m
+2026-11-30T09:00:28.3203653Z shell: /usr/bin/bash -e {0}
+2026-11-30T09:00:28.3203886Z env:
+2026-11-30T09:00:28.3204096Z   GOPROXY: https://proxy.golang.org|direct
+2026-11-30T09:00:28.3204361Z   JOB_TIMEOUT_MINUTES: 35
+2026-11-30T09:00:28.3204953Z   DISPATCH_TEST_DATABASE_URL: ***localhost:5432/postgres?sslmode=disable
+2026-11-30T09:00:28.3205718Z   BROKER_TEST_DATABASE_URL: ***localhost:5432/postgres?sslmode=disable
+2026-11-30T09:00:28.3206132Z   TESTCONTAINERS_RYUK_DISABLED: true
+2026-11-30T09:00:28.3206369Z   GOTOOLCHAIN: local
+2026-11-30T09:00:28.3206553Z ##[endgroup]
+2026-11-30T09:00:28.4496237Z 180006|0.8.7
+2026-11-30T09:00:28.4569357Z Prepare all required actions
+2026-11-30T09:00:28.4702318Z ##[group]Run ./.github/actions/pull-test-images
+2026-11-30T09:00:28.4702586Z with:
+2026-11-30T09:00:28.4703148Z   consts: packages/envoy/internal/testnats/nats.go Image
+packages/envoy/internal/testnats/nats.go HubImage
+packages/envoy/internal/tests3/seaweedfs.go Image
+
+2026-11-30T09:00:28.4703773Z env:
+2026-11-30T09:00:28.4704266Z   GOPROXY: https://proxy.golang.org|direct
+2026-11-30T09:00:28.4704525Z   JOB_TIMEOUT_MINUTES: 35
+2026-11-30T09:00:28.4705052Z   DISPATCH_TEST_DATABASE_URL: ***localhost:5432/postgres?sslmode=disable
+2026-11-30T09:00:28.4705578Z   BROKER_TEST_DATABASE_URL: ***localhost:5432/postgres?sslmode=disable
+2026-11-30T09:00:28.4705916Z   TESTCONTAINERS_RYUK_DISABLED: true
+2026-11-30T09:00:28.4706148Z   GOTOOLCHAIN: local
+2026-11-30T09:00:28.4706328Z ##[endgroup]
+2026-11-30T09:00:28.4710698Z ##[start-action display=Pull the images tests start;id=__self_2.__run]
+2026-11-30T09:00:28.4740901Z ##[group]Run images=()
+2026-11-30T09:00:28.4741142Z [36;1mimages=()[0m
+2026-11-30T09:00:28.4741352Z [36;1mwhile read -r file name; do[0m
+2026-11-30T09:00:28.4741595Z [36;1m  [ -n "$file" ] || continue[0m
+2026-11-30T09:00:28.4741902Z [36;1m  image=$(sed -n "s/^const $name = \"\(.*\)\"\$/\1/p" "$file")[0m
+2026-11-30T09:00:28.4742305Z [36;1m  [ -n "$image" ] || { echo "::error::no const $name in $file"; exit 1; }[0m
+2026-11-30T09:00:28.4742658Z [36;1m  images+=("$image")[0m
+2026-11-30T09:00:28.4743333Z [36;1mdone <<<"$CONSTS"[0m
+2026-11-30T09:00:28.4743595Z [36;1mwhile read -r image; do[0m
+2026-11-30T09:00:28.4744166Z [36;1m  [ -z "$image" ] || images+=("$image")[0m
+2026-11-30T09:00:28.4744475Z [36;1mdone <<<"$IMAGES"[0m
+2026-11-30T09:00:28.4744772Z [36;1m[ "${#images[@]}" -gt 0 ] || { echo "::error::no image to pull"; exit 1; }[0m
+2026-11-30T09:00:28.4745113Z [36;1mfor image in "${images[@]}"; do[0m
+2026-11-30T09:00:28.4745356Z [36;1m  docker pull "$image"[0m
+2026-11-30T09:00:28.4745579Z [36;1mdone[0m
+2026-11-30T09:00:28.4766896Z shell: /usr/bin/bash --noprofile --norc -e -o pipefail {0}
+2026-11-30T09:00:28.4767247Z env:
+2026-11-30T09:00:28.4767446Z   GOPROXY: https://proxy.golang.org|direct
+2026-11-30T09:00:28.4767710Z   JOB_TIMEOUT_MINUTES: 35
+2026-11-30T09:00:28.4768180Z   DISPATCH_TEST_DATABASE_URL: ***localhost:5432/postgres?sslmode=disable
+2026-11-30T09:00:28.4769031Z   BROKER_TEST_DATABASE_URL: ***localhost:5432/postgres?sslmode=disable
+2026-11-30T09:00:28.4769396Z   TESTCONTAINERS_RYUK_DISABLED: true
+2026-11-30T09:00:28.4769634Z   GOTOOLCHAIN: local
+2026-11-30T09:00:28.4770213Z   CONSTS: packages/envoy/internal/testnats/nats.go Image
+packages/envoy/internal/testnats/nats.go HubImage
+packages/envoy/internal/tests3/seaweedfs.go Image
+
+2026-11-30T09:00:28.4770836Z   IMAGES: 
+2026-11-30T09:00:28.4770993Z ##[endgroup]
+2026-11-30T09:00:43.7161609Z Error response from daemon: Get "https://ghcr.io/v2/cybermonklabs/legion/ci/manifests/sha256:5498ba57b9471840be3d15b033a4eec554d1c02fa6c2cc0ca2d888637f6c6e2f": Get "https://ghcr.io/token?scope=repository%3Acybermonklabs%2Flegion%2Fci%3Apull&service=ghcr.io": net/http: request canceled (Client.Timeout exceeded while awaiting headers)
+2026-11-30T09:00:43.7248285Z ##[error]Process completed with exit code 1.
+2026-11-30T09:00:43.7256064Z ##[end-action id=__self_2.__run;outcome=failure;conclusion=failure;duration_ms=15254]
+2026-11-30T09:00:43.7318745Z ##[group]Run allowed=$(timeout -k 5 10 docker exec "c1638d934b60c8536d1dc0c455a843e1e58900fa697c1b0c708cda4a00c6fd22" psql -U postgres -Atc "show max_connections" 2>/dev/null) || allowed=""
+2026-11-30T09:00:43.7320061Z [36;1mallowed=$(timeout -k 5 10 docker exec "c1638d934b60c8536d1dc0c455a843e1e58900fa697c1b0c708cda4a00c6fd22" psql -U postgres -Atc "show max_connections" 2>/dev/null) || allowed=""[0m
+2026-11-30T09:00:43.7320925Z [36;1mpeak=$(sort -n "$RUNNER_TEMP/pg-connections.txt" 2>/dev/null | tail -n 1) || peak=""[0m
+2026-11-30T09:00:43.7321450Z [36;1msamples=$(wc -l 2>/dev/null < "$RUNNER_TEMP/pg-connections.txt") || samples=0[0m
+2026-11-30T09:00:43.7321827Z [36;1mif [ -n "$peak" ]; then[0m
+2026-11-30T09:00:43.7322259Z [36;1m  echo "pg connections: the peak of ${peak} over ${samples} samples, max_connections ${allowed:-UNKNOWN}"[0m
+2026-11-30T09:00:43.7322703Z [36;1melse[0m
+2026-11-30T09:00:43.7323082Z [36;1m  echo "pg connections: UNKNOWN, no sample was taken (max_connections ${allowed:-UNKNOWN})"[0m
+2026-11-30T09:00:43.7323805Z [36;1mfi[0m
+2026-11-30T09:00:43.7343592Z shell: /usr/bin/bash -e {0}
+2026-11-30T09:00:43.7343816Z env:
+2026-11-30T09:00:43.7344022Z   GOPROXY: https://proxy.golang.org|direct
+2026-11-30T09:00:43.7344283Z   JOB_TIMEOUT_MINUTES: 35
+2026-11-30T09:00:43.7344907Z   DISPATCH_TEST_DATABASE_URL: ***localhost:5432/postgres?sslmode=disable
+2026-11-30T09:00:43.7345433Z   BROKER_TEST_DATABASE_URL: ***localhost:5432/postgres?sslmode=disable
+2026-11-30T09:00:43.7345774Z   TESTCONTAINERS_RYUK_DISABLED: true
+2026-11-30T09:00:43.7346007Z   GOTOOLCHAIN: local
+2026-11-30T09:00:43.7346189Z ##[endgroup]
+2026-11-30T09:00:43.7987939Z pg connections: UNKNOWN, no sample was taken (max_connections 1000)
+2026-11-30T09:00:43.8036739Z Prepare all required actions
+2026-11-30T09:00:43.8037225Z Getting action download info
+2026-11-30T09:00:43.8898341Z Download action repository 'actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a' (SHA:043fb46d1a93c77aae656e7c1c64a875d1fc6a0a)
+2026-11-30T09:00:43.9573078Z ##[group]Run ./.github/actions/go-test-events-upload
+2026-11-30T09:00:43.9573362Z with:
+2026-11-30T09:00:43.9573530Z   check-run-id: 141735185798
+2026-11-30T09:00:43.9573737Z env:
+2026-11-30T09:00:43.9573931Z   GOPROXY: https://proxy.golang.org|direct
+2026-11-30T09:00:43.9574189Z   JOB_TIMEOUT_MINUTES: 35
+2026-11-30T09:00:43.9574668Z   DISPATCH_TEST_DATABASE_URL: ***localhost:5432/postgres?sslmode=disable
+2026-11-30T09:00:43.9575188Z   BROKER_TEST_DATABASE_URL: ***localhost:5432/postgres?sslmode=disable
+2026-11-30T09:00:43.9575533Z   TESTCONTAINERS_RYUK_DISABLED: true
+2026-11-30T09:00:43.9575766Z   GOTOOLCHAIN: local
+2026-11-30T09:00:43.9575951Z ##[endgroup]
+2026-11-30T09:00:43.9579867Z ##[start-action display=Upload the go test events;id=__self_3.__actions_upload-artifact]
+2026-11-30T09:00:43.9614069Z ##[group]Run actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a
+2026-11-30T09:00:43.9614421Z with:
+2026-11-30T09:00:43.9614600Z   name: go-test-events-141735185798
+2026-11-30T09:00:43.9614881Z   path: /home/runner/work/_temp/go-test-events/
+2026-11-30T09:00:43.9615149Z   if-no-files-found: error
+2026-11-30T09:00:43.9615359Z   compression-level: 6
+2026-11-30T09:00:43.9615550Z   overwrite: false
+2026-11-30T09:00:43.9615739Z   include-hidden-files: false
+2026-11-30T09:00:43.9615956Z   archive: true
+2026-11-30T09:00:43.9616121Z env:
+2026-11-30T09:00:43.9616322Z   GOPROXY: https://proxy.golang.org|direct
+2026-11-30T09:00:43.9616578Z   JOB_TIMEOUT_MINUTES: 35
+2026-11-30T09:00:43.9617030Z   DISPATCH_TEST_DATABASE_URL: ***localhost:5432/postgres?sslmode=disable
+2026-11-30T09:00:43.9617561Z   BROKER_TEST_DATABASE_URL: ***localhost:5432/postgres?sslmode=disable
+2026-11-30T09:00:43.9617919Z   TESTCONTAINERS_RYUK_DISABLED: true
+2026-11-30T09:00:43.9618155Z   GOTOOLCHAIN: local
+2026-11-30T09:00:43.9618342Z ##[endgroup]
+2026-11-30T09:00:44.0818787Z ##[error]No files were found with the provided path: /home/runner/work/_temp/go-test-events/. No artifacts will be uploaded.
+2026-11-30T09:00:44.0871183Z ##[end-action id=__self_3.__actions_upload-artifact;outcome=failure;conclusion=failure;duration_ms=129]
+2026-11-30T09:00:44.0922715Z Prepare all required actions
+2026-11-30T09:00:44.0974853Z ##[group]Run ./.github/actions/ci-ok-report
+2026-11-30T09:00:44.0975111Z with:
+2026-11-30T09:00:44.0975270Z   job: envoy-go
+2026-11-30T09:00:44.1010781Z   changes: {
+  "result": "success",
+  "outputs": {
+    "envoy_infra_build": "true",
+    "text_checks": "true",
+    "envoy_go_race": "true",
+    "envoy_go_race_api": "true",
+    "envoy_go_race_docs": "true",
+    "worker_image": "true",
+    "envoy_go_build": "true",
+    "envoy_refill": "true",
+    "ci_images": "false",
+    "broker_client": "true",
+    "dispatch_browser_pr": "true",
+    "go_notices": "true",
+    "ci_filters": "true",
+    "proof_sdk_offline": "false",
+    "ref_is_main": "false",
+    "daemon_go_tests": "true",
+    "pi_envoy": "true",
+    "claude_envoy": "true",
+    "envoy_infra_go": "true",
+    "dispatch_two_builds": "true",
+    "broker_multiprocess": "true",
+    "envoy_e2e_local": "true",
+    "filter_verdicts": "{\n  \"airlock_lean\": \"false\",\n  \"airlock_lean_count\": \"0\",\n  \"architecture_check_test\": \"false\",\n  \"architecture_check_test_count\": \"0\",\n  \"broker_client\": \"true\",\n  \"broker_client_count\": \"3\",\n  \"broker_multiprocess\": \"true\",\n  \"broker_multiprocess_count\": \"2\",\n  \"browser_image\": \"false\",\n  \"browser_image_count\": \"0\",\n  \"bun_test_reports_test\": \"false\",\n  \"bun_test_reports_test_count\": \"0\",\n  \"bun_test_steps_test\": \"false\",\n  \"bun_test_steps_test_count\": \"0\",\n  \"cancel_started_act_test\": \"false\",\n  \"cancel_started_act_test_count\": \"0\",\n  \"check_action_pins_test\": \"false\",\n  \"check_action_pins_test_count\": \"0\",\n  \"check_biome_tree_test\": \"false\",\n  \"check_biome_tree_test_count\": \"0\",\n  \"check_bun_version_test\": \"false\",\n  \"check_bun_version_test_count\": \"0\",\n  \"check_bun_workspace_manifests_test\": \"false\",\n  \"check_bun_workspace_manifests_test_count\": \"0\",\n  \"check_changelog_fragments_test\": \"false\",\n  \"check_changelog_fragments_test_count\": \"0\",\n  \"check_ci_filters_test\": \"false\",\n  \"check_ci_filters_test_count\": \"0\",\n  \"check_ci_images_test\": \"false\",\n  \"check_ci_images_test_count\": \"0\",\n  \"check_ci_tools_test\": \"false\",\n  \"check_ci_tools_test_count\": \"0\",\n  \"check_daemon_api_contract_test\": \"false\",\n  \"check_daemon_api_contract_test_count\": \"0\",\n  \"check_fireevent_reasons_test\": \"false\",\n  \"check_fireevent_reasons_test_count\": \"0\",\n  \"check_gh_version_test\": \"false\",\n  \"check_gh_version_test_count\": \"0\",\n  \"check_gitleaks_version_test\": \"false\",\n  \"check_gitleaks_version_test_count\": \"0\",\n  \"check_image_build_inputs_test\": \"false\",\n  \"check_image_build_inputs_test_count\": \"0\",\n  \"check_image_trigger_paths_test\": \"false\",\n  \"check_image_trigger_paths_test_count\": \"0\",\n  \"check_legion_release_paths_test\": \"false\",\n  \"check_legion_release_paths_test_count\": \"0\",\n  \"check_playwright_version_test\": \"false\",\n  \"check_playwright_version_test_count\": \"0\",\n  \"check_plugin_names_test\": \"false\",\n  \"check_plugin_names_test_count\": \"0\",\n  \"check_private_names_keys_test\": \"false\",\n  \"check_private_names_keys_test_count\": \"0\",\n  \"check_private_names_terms_test\": \"false\",\n  \"check_private_names_terms_test_count\": \"0\",\n  \"check_private_names_test\": \"false\",\n  \"check_private_names_test_count\": \"0\",\n  \"check_release_credentials_test\": \"false\",\n  \"check_release_credentials_test_count\": \"0\",\n  \"check_ts_filters_test\": \"false\",\n  \"check_ts_filters_test_count\": \"0\",\n  \"check_workflow_files_test\": \"false\",\n  \"check_workflow_files_test_count\": \"0\",\n  \"check_zod_version_test\": \"false\",\n  \"check_zod_version_test_count\": \"0\",\n  \"ci_filters\": \"true\",\n  \"ci_filters_count\": \"16\",\n  \"ci_images\": \"false\",\n  \"ci_images_count\": \"0\",\n  \"ci_ok_reconcile_test\": \"false\",\n  \"ci_ok_reconcile_test_count\": \"0\",\n  \"ci_ok_report_test\": \"false\",\n  \"ci_ok_report_test_count\": \"0\",\n  \"ci_ok_test\": \"false\",\n  \"ci_ok_test_count\": \"0\",\n  \"ci_router_outputs_test\": \"false\",\n  \"ci_router_outputs_test_count\": \"0\",\n  \"ci_tools_proof_test\": \"false\",\n  \"ci_tools_proof_test_count\": \"0\",\n  \"ci_tools_test\": \"false\",\n  \"ci_tools_test_count\": \"0\",\n  \"claude_envoy\": \"true\",\n  \"claude_envoy_count\": \"5\",\n  \"conflicts_script\": \"false\",\n  \"conflicts_script_count\": \"0\",\n  \"contracts\": \"true\",\n  \"contracts_count\": \"6\",\n  \"daemon_contract_order_test\": \"false\",\n  \"daemon_contract_order_test_count\": \"0\",\n  \"daemon_go_tests\": \"true\",\n  \"daemon_go_tests_count\": \"15\",\n  \"disk_watch_test\": \"false\",\n  \"disk_watch_test_count\": \"0\",\n  \"dispatch_browser\": \"true\",\n  \"dispatch_browser_count\": \"17\",\n  \"dispatch_browser_fetch_binaries_test\": \"false\",\n  \"dispatch_browser_fetch_binaries_test_count\": \"0\",\n  \"dispatch_browser_latest_blobs_test\": \"false\",\n  \"dispatch_browser_latest_blobs_test_count\": \"0\",\n  \"dispatch_browser_pr\": \"true\",\n  \"dispatch_browser_pr_count\": \"17\",\n  \"dispatch_browser_reading_rows_test\": \"false\",\n  \"dispatch_browser_reading_rows_test_count\": \"0\",\n  \"dispatch_browser_run_reads_test\": \"false\",\n  \"dispatch_browser_run_reads_test_count\": \"0\",\n  \"dispatch_browser_samples_test\": \"false\",\n  \"dispatch_browser_samples_test_count\": \"0\",\n  \"dispatch_browser_shard_record_test\": \"false\",\n  \"dispatch_browser_shard_record_test_count\": \"0\",\n  \"dispatch_memory\": \"true\",\n  \"dispatch_memory_count\": \"7\",\n  \"dispatch_multiprocess\": \"true\",\n  \"dispatch_multiprocess_count\": \"7\",\n  \"dispatch_references\": \"true\",\n  \"dispatch_references_count\": \"1\",\n  \"dispatch_two_builds\": \"true\",\n  \"dispatch_two_builds_count\": \"26\",\n  \"dispatch_two_builds_go\": \"true\",\n  \"dispatch_two_builds_go_count\": \"19\",\n  \"dispatch_ui\": \"true\",\n  \"dispatch_ui_count\": \"11\",\n  \"docs\": \"true\",\n  \"docs_count\": \"18\",\n  \"edited_migrations_base_test\": \"false\",\n  \"edited_migrations_base_test_count\": \"0\",\n  \"envoy_client\": \"true\",\n  \"envoy_client_count\": \"6\",\n  \"envoy_e2e_local\": \"true\",\n  \"envoy_e2e_local_count\": \"4\",\n  \"envoy_go\": \"true\",\n  \"envoy_go_count\": \"21\",\n  \"envoy_go_build\": \"true\",\n  \"envoy_go_build_count\": \"20\",\n  \"envoy_go_checks\": \"true\",\n  \"envoy_go_checks_count\": \"16\",\n  \"envoy_go_claim_model\": \"true\",\n  \"envoy_go_claim_model_count\": \"19\",\n  \"envoy_go_race\": \"true\",\n  \"envoy_go_race_count\": \"8\",\n  \"envoy_go_race_api\": \"true\",\n  \"envoy_go_race_api_count\": \"17\",\n  \"envoy_go_race_docs\": \"true\",\n  \"envoy_go_race_docs_count\": \"3\",\n  \"envoy_infra_build\": \"true\",\n  \"envoy_infra_build_count\": \"7\",\n  \"envoy_infra_go\": \"true\",\n  \"envoy_infra_go_count\": \"7\",\n  \"envoy_refill\": \"true\",\n  \"envoy_refill_count\": \"1\",\n  \"envoy_session_stall\": \"true\",\n  \"envoy_session_stall_count\": \"16\",\n  \"envoy_smoke\": \"true\",\n  \"envoy_smoke_count\": \"18\",\n  \"fetch_depth_if_shallow_test\": \"false\",\n  \"fetch_depth_if_shallow_test_count\": \"0\",\n  \"find_pr_payload_test\": \"false\",\n  \"find_pr_payload_test_count\": \"0\",\n  \"gh_read_test\": \"false\",\n  \"gh_read_test_count\": \"0\",\n  \"go_cache_working_set_test\": \"false\",\n  \"go_cache_working_set_test_count\": \"0\",\n  \"go_legs_test\": \"false\",\n  \"go_legs_test_count\": \"0\",\n  \"go_notices\": \"true\",\n  \"go_notices_count\": \"6\",\n  \"go_tagged_tests_test\": \"false\",\n  \"go_tagged_tests_test_count\": \"0\",\n  \"go_test_step_expansion_test\": \"false\",\n  \"go_test_step_expansion_test_count\": \"0\",\n  \"go_work_sum\": \"false\",\n  \"go_work_sum_count\": \"0\",\n  \"go_work_sum_test\": \"false\",\n  \"go_work_sum_test_count\": \"0\",\n  \"guide_layout\": \"true\",\n  \"guide_layout_count\": \"1\",\n  \"harness_case_times_test\": \"false\",\n  \"harness_case_times_test_count\": \"0\",\n  \"harness_pool_test\": \"false\",\n  \"harness_pool_test_count\": \"0\",\n  \"image_order_test\": \"false\",\n  \"image_order_test_count\": \"0\",\n  \"large_pr_lanes_test\": \"false\",\n  \"large_pr_lanes_test_count\": \"0\",\n  \"listener_server_change\": \"true\",\n  \"listener_server_change_count\": \"6\",\n  \"main_bypass_check_test\": \"false\",\n  \"main_bypass_check_test_count\": \"0\",\n  \"merge_group_cancels_test\": \"false\",\n  \"merge_group_cancels_test_count\": \"0\",\n  \"merge_window_image\": \"false\",\n  \"merge_window_image_count\": \"0\",\n  \"mirror_ci_images_test\": \"false\",\n  \"mirror_ci_images_test_count\": \"0\",\n  \"mirror_ci_tools_test\": \"false\",\n  \"mirror_ci_tools_test_count\": \"0\",\n  \"pi_envoy\": \"true\",\n  \"pi_envoy_count\": \"5\",\n  \"pi_legion\": \"true\",\n  \"pi_legion_count\": \"10\",\n  \"pi_legion_build\": \"true\",\n  \"pi_legion_build_count\": \"5\",\n  \"pi_shared\": \"true\",\n  \"pi_shared_count\": \"5\",\n  \"plugin_pack\": \"true\",\n  \"plugin_pack_count\": \"15\",\n  \"postgres_service_settings_test\": \"false\",\n  \"postgres_service_settings_test_count\": \"0\",\n  \"priority_conflicts_test\": \"false\",\n  \"priority_conflicts_test_count\": \"0\",\n  \"private_names_port\": \"true\",\n  \"private_names_port_count\": \"2\",\n  \"proof_sdk_offline\": \"false\",\n  \"proof_sdk_offline_count\": \"0\",\n  \"race_memory_test\": \"false\",\n  \"race_memory_test_count\": \"0\",\n  \"release_bump_test\": \"false\",\n  \"release_bump_test_count\": \"0\",\n  \"release_push_test\": \"false\",\n  \"release_push_test_count\": \"0\",\n  \"repo_paths_test\": \"false\",\n  \"repo_paths_test_count\": \"0\",\n  \"select_e2e_proofs_test\": \"false\",\n  \"select_e2e_proofs_test_count\": \"0\",\n  \"sessions_script\": \"false\",\n  \"sessions_script_count\": \"0\",\n  \"step_models_chain\": \"true\",\n  \"step_models_chain_count\": \"15\",\n  \"test\": \"true\",\n  \"test_count\": \"5\",\n  \"test_fixtures\": \"false\",\n  \"test_fixtures_count\": \"0\",\n  \"testcontainers_links_test\": \"false\",\n  \"testcontainers_links_test_count\": \"0\",\n  \"text_checks\": \"true\",\n  \"text_checks_count\": \"30\",\n  \"tool_fallback\": \"false\",\n  \"tool_fallback_count\": \"0\",\n  \"tooling_checks\": \"true\",\n  \"tooling_checks_count\": \"9\",\n  \"typecheck\": \"true\",\n  \"typecheck_count\": \"2\",\n  \"worker_image\": \"true\",\n  \"worker_image_count\": \"13\",\n  \"workflow_paths_test\": \"false\",\n  \"workflow_paths_test_count\": \"0\",\n  \"changes\": \"[\\\"broker_client\\\",\\\"broker_multiprocess\\\",\\\"ci_filters\\\",\\\"claude_envoy\\\",\\\"contracts\\\",\\\"daemon_go_tests\\\",\\\"dispatch_browser\\\",\\\"dispatch_browser_pr\\\",\\\"dispatch_memory\\\",\\\"dispatch_multiprocess\\\",\\\"dispatch_references\\\",\\\"dispatch_two_builds\\\",\\\"dispatch_two_builds_go\\\",\\\"dispatch_ui\\\",\\\"docs\\\",\\\"envoy_client\\\",\\\"envoy_e2e_local\\\",\\\"envoy_go\\\",\\\"envoy_go_build\\\",\\\"envoy_go_checks\\\",\\\"envoy_go_claim_model\\\",\\\"envoy_go_race\\\",\\\"envoy_go_race_api\\\",\\\"envoy_go_race_docs\\\",\\\"envoy_infra_build\\\",\\\"envoy_infra_go\\\",\\\"envoy_refill\\\",\\\"envoy_session_stall\\\",\\\"envoy_smoke\\\",\\\"go_notices\\\",\\\"guide_layout\\\",\\\"listener_server_change\\\",\\\"pi_envoy\\\",\\\"pi_legion\\\",\\\"pi_legion_build\\\",\\\"pi_shared\\\",\\\"plugin_pack\\\",\\\"private_names_port\\\",\\\"step_models_chain\\\",\\\"test\\\",\\\"text_checks\\\",\\\"tooling_checks\\\",\\\"typecheck\\\",\\\"worker_image\\\"]\"\n}",
+    "private_names_port": "true",
+    "sessions_script": "false",
+    "envoy_client": "true",
+    "pi_shared": "true",
+    "dispatch_ui": "true",
+    "dispatch_references": "true",
+    "dispatch_memory": "true",
+    "envoy_smoke": "true",
+    "browser_image": "false",
+    "conflicts_script": "false",
+    "dispatch_two_builds_go": "true",
+    "airlock_lean": "false",
+    "tool_fallback": "false",
+    "test": "true",
+    "step_models_chain": "true",
+    "docs": "true",
+    "merge_window_image": "false",
+    "pi_legion_build": "true",
+    "dispatch_browser": "true",
+    "envoy_go_checks": "true",
+    "dispatch_multiprocess": "true",
+    "typecheck": "true",
+    "tooling_checks": "true",
+    "plugin_pack": "true",
+    "matched_filters": "[\"broker_client\",\"broker_multiprocess\",\"ci_filters\",\"claude_envoy\",\"contracts\",\"daemon_go_tests\",\"dispatch_browser\",\"dispatch_browser_pr\",\"dispatch_memory\",\"dispatch_multiprocess\",\"dispatch_references\",\"dispatch_two_builds\",\"dispatch_two_builds_go\",\"dispatch_ui\",\"docs\",\"envoy_client\",\"envoy_e2e_local\",\"envoy_go\",\"envoy_go_build\",\"envoy_go_checks\",\"envoy_go_claim_model\",\"envoy_go_race\",\"envoy_go_race_api\",\"envoy_go_race_docs\",\"envoy_infra_build\",\"envoy_infra_go\",\"envoy_refill\",\"envoy_session_stall\",\"envoy_smoke\",\"go_notices\",\"guide_layout\",\"listener_server_change\",\"pi_envoy\",\"pi_legion\",\"pi_legion_build\",\"pi_shared\",\"plugin_pack\",\"private_names_port\",\"step_models_chain\",\"test\",\"text_checks\",\"tooling_checks\",\"typecheck\",\"worker_image\"]",
+    "test_fixtures": "false",
+    "envoy_go_claim_model": "true",
+    "listener_server_change": "true",
+    "envoy_session_stall": "true",
+    "contracts": "true",
+    "pi_legion": "true",
+    "envoy_go": "true"
+  }
+}
+2026-11-30T09:00:44.1046084Z   job-status: failure
+2026-11-30T09:00:44.1046280Z env:
+2026-11-30T09:00:44.1046484Z   GOPROXY: https://proxy.golang.org|direct
+2026-11-30T09:00:44.1046749Z   JOB_TIMEOUT_MINUTES: 35
+2026-11-30T09:00:44.1047244Z   DISPATCH_TEST_DATABASE_URL: ***localhost:5432/postgres?sslmode=disable
+2026-11-30T09:00:44.1047775Z   BROKER_TEST_DATABASE_URL: ***localhost:5432/postgres?sslmode=disable
+2026-11-30T09:00:44.1048125Z   TESTCONTAINERS_RYUK_DISABLED: true
+2026-11-30T09:00:44.1048357Z   GOTOOLCHAIN: local
+2026-11-30T09:00:44.1048689Z ##[endgroup]
+2026-11-30T09:00:44.1054333Z ##[start-action display=Post the failing ci-ok when this job's result decides a merge-group run;id=__self_4.__run]
+2026-11-30T09:00:44.1072498Z ##[group]Run "$GITHUB_ACTION_PATH/../../scripts/ci-ok-report.sh"
+2026-11-30T09:00:44.1072911Z [36;1m"$GITHUB_ACTION_PATH/../../scripts/ci-ok-report.sh"[0m
+2026-11-30T09:00:44.1093105Z shell: /usr/bin/bash --noprofile --norc -e -o pipefail {0}
+2026-11-30T09:00:44.1093405Z env:
+2026-11-30T09:00:44.1093610Z   GOPROXY: https://proxy.golang.org|direct
+2026-11-30T09:00:44.1093868Z   JOB_TIMEOUT_MINUTES: 35
+2026-11-30T09:00:44.1094337Z   DISPATCH_TEST_DATABASE_URL: ***localhost:5432/postgres?sslmode=disable
+2026-11-30T09:00:44.1094851Z   BROKER_TEST_DATABASE_URL: ***localhost:5432/postgres?sslmode=disable
+2026-11-30T09:00:44.1095195Z   TESTCONTAINERS_RYUK_DISABLED: true
+2026-11-30T09:00:44.1095425Z   GOTOOLCHAIN: local
+2026-11-30T09:00:44.1098083Z   GH_TOKEN: ***
+2026-11-30T09:00:44.1098249Z   JOB: envoy-go
+2026-11-30T09:00:44.1098703Z   JOB_STATUS: failure
+2026-11-30T09:00:44.1133550Z   CHANGES: {
+  "result": "success",
+  "outputs": {
+    "envoy_infra_build": "true",
+    "text_checks": "true",
+    "envoy_go_race": "true",
+    "envoy_go_race_api": "true",
+    "envoy_go_race_docs": "true",
+    "worker_image": "true",
+    "envoy_go_build": "true",
+    "envoy_refill": "true",
+    "ci_images": "false",
+    "broker_client": "true",
+    "dispatch_browser_pr": "true",
+    "go_notices": "true",
+    "ci_filters": "true",
+    "proof_sdk_offline": "false",
+    "ref_is_main": "false",
+    "daemon_go_tests": "true",
+    "pi_envoy": "true",
+    "claude_envoy": "true",
+    "envoy_infra_go": "true",
+    "dispatch_two_builds": "true",
+    "broker_multiprocess": "true",
+    "envoy_e2e_local": "true",
+    "filter_verdicts": "{\n  \"airlock_lean\": \"false\",\n  \"airlock_lean_count\": \"0\",\n  \"architecture_check_test\": \"false\",\n  \"architecture_check_test_count\": \"0\",\n  \"broker_client\": \"true\",\n  \"broker_client_count\": \"3\",\n  \"broker_multiprocess\": \"true\",\n  \"broker_multiprocess_count\": \"2\",\n  \"browser_image\": \"false\",\n  \"browser_image_count\": \"0\",\n  \"bun_test_reports_test\": \"false\",\n  \"bun_test_reports_test_count\": \"0\",\n  \"bun_test_steps_test\": \"false\",\n  \"bun_test_steps_test_count\": \"0\",\n  \"cancel_started_act_test\": \"false\",\n  \"cancel_started_act_test_count\": \"0\",\n  \"check_action_pins_test\": \"false\",\n  \"check_action_pins_test_count\": \"0\",\n  \"check_biome_tree_test\": \"false\",\n  \"check_biome_tree_test_count\": \"0\",\n  \"check_bun_version_test\": \"false\",\n  \"check_bun_version_test_count\": \"0\",\n  \"check_bun_workspace_manifests_test\": \"false\",\n  \"check_bun_workspace_manifests_test_count\": \"0\",\n  \"check_changelog_fragments_test\": \"false\",\n  \"check_changelog_fragments_test_count\": \"0\",\n  \"check_ci_filters_test\": \"false\",\n  \"check_ci_filters_test_count\": \"0\",\n  \"check_ci_images_test\": \"false\",\n  \"check_ci_images_test_count\": \"0\",\n  \"check_ci_tools_test\": \"false\",\n  \"check_ci_tools_test_count\": \"0\",\n  \"check_daemon_api_contract_test\": \"false\",\n  \"check_daemon_api_contract_test_count\": \"0\",\n  \"check_fireevent_reasons_test\": \"false\",\n  \"check_fireevent_reasons_test_count\": \"0\",\n  \"check_gh_version_test\": \"false\",\n  \"check_gh_version_test_count\": \"0\",\n  \"check_gitleaks_version_test\": \"false\",\n  \"check_gitleaks_version_test_count\": \"0\",\n  \"check_image_build_inputs_test\": \"false\",\n  \"check_image_build_inputs_test_count\": \"0\",\n  \"check_image_trigger_paths_test\": \"false\",\n  \"check_image_trigger_paths_test_count\": \"0\",\n  \"check_legion_release_paths_test\": \"false\",\n  \"check_legion_release_paths_test_count\": \"0\",\n  \"check_playwright_version_test\": \"false\",\n  \"check_playwright_version_test_count\": \"0\",\n  \"check_plugin_names_test\": \"false\",\n  \"check_plugin_names_test_count\": \"0\",\n  \"check_private_names_keys_test\": \"false\",\n  \"check_private_names_keys_test_count\": \"0\",\n  \"check_private_names_terms_test\": \"false\",\n  \"check_private_names_terms_test_count\": \"0\",\n  \"check_private_names_test\": \"false\",\n  \"check_private_names_test_count\": \"0\",\n  \"check_release_credentials_test\": \"false\",\n  \"check_release_credentials_test_count\": \"0\",\n  \"check_ts_filters_test\": \"false\",\n  \"check_ts_filters_test_count\": \"0\",\n  \"check_workflow_files_test\": \"false\",\n  \"check_workflow_files_test_count\": \"0\",\n  \"check_zod_version_test\": \"false\",\n  \"check_zod_version_test_count\": \"0\",\n  \"ci_filters\": \"true\",\n  \"ci_filters_count\": \"16\",\n  \"ci_images\": \"false\",\n  \"ci_images_count\": \"0\",\n  \"ci_ok_reconcile_test\": \"false\",\n  \"ci_ok_reconcile_test_count\": \"0\",\n  \"ci_ok_report_test\": \"false\",\n  \"ci_ok_report_test_count\": \"0\",\n  \"ci_ok_test\": \"false\",\n  \"ci_ok_test_count\": \"0\",\n  \"ci_router_outputs_test\": \"false\",\n  \"ci_router_outputs_test_count\": \"0\",\n  \"ci_tools_proof_test\": \"false\",\n  \"ci_tools_proof_test_count\": \"0\",\n  \"ci_tools_test\": \"false\",\n  \"ci_tools_test_count\": \"0\",\n  \"claude_envoy\": \"true\",\n  \"claude_envoy_count\": \"5\",\n  \"conflicts_script\": \"false\",\n  \"conflicts_script_count\": \"0\",\n  \"contracts\": \"true\",\n  \"contracts_count\": \"6\",\n  \"daemon_contract_order_test\": \"false\",\n  \"daemon_contract_order_test_count\": \"0\",\n  \"daemon_go_tests\": \"true\",\n  \"daemon_go_tests_count\": \"15\",\n  \"disk_watch_test\": \"false\",\n  \"disk_watch_test_count\": \"0\",\n  \"dispatch_browser\": \"true\",\n  \"dispatch_browser_count\": \"17\",\n  \"dispatch_browser_fetch_binaries_test\": \"false\",\n  \"dispatch_browser_fetch_binaries_test_count\": \"0\",\n  \"dispatch_browser_latest_blobs_test\": \"false\",\n  \"dispatch_browser_latest_blobs_test_count\": \"0\",\n  \"dispatch_browser_pr\": \"true\",\n  \"dispatch_browser_pr_count\": \"17\",\n  \"dispatch_browser_reading_rows_test\": \"false\",\n  \"dispatch_browser_reading_rows_test_count\": \"0\",\n  \"dispatch_browser_run_reads_test\": \"false\",\n  \"dispatch_browser_run_reads_test_count\": \"0\",\n  \"dispatch_browser_samples_test\": \"false\",\n  \"dispatch_browser_samples_test_count\": \"0\",\n  \"dispatch_browser_shard_record_test\": \"false\",\n  \"dispatch_browser_shard_record_test_count\": \"0\",\n  \"dispatch_memory\": \"true\",\n  \"dispatch_memory_count\": \"7\",\n  \"dispatch_multiprocess\": \"true\",\n  \"dispatch_multiprocess_count\": \"7\",\n  \"dispatch_references\": \"true\",\n  \"dispatch_references_count\": \"1\",\n  \"dispatch_two_builds\": \"true\",\n  \"dispatch_two_builds_count\": \"26\",\n  \"dispatch_two_builds_go\": \"true\",\n  \"dispatch_two_builds_go_count\": \"19\",\n  \"dispatch_ui\": \"true\",\n  \"dispatch_ui_count\": \"11\",\n  \"docs\": \"true\",\n  \"docs_count\": \"18\",\n  \"edited_migrations_base_test\": \"false\",\n  \"edited_migrations_base_test_count\": \"0\",\n  \"envoy_client\": \"true\",\n  \"envoy_client_count\": \"6\",\n  \"envoy_e2e_local\": \"true\",\n  \"envoy_e2e_local_count\": \"4\",\n  \"envoy_go\": \"true\",\n  \"envoy_go_count\": \"21\",\n  \"envoy_go_build\": \"true\",\n  \"envoy_go_build_count\": \"20\",\n  \"envoy_go_checks\": \"true\",\n  \"envoy_go_checks_count\": \"16\",\n  \"envoy_go_claim_model\": \"true\",\n  \"envoy_go_claim_model_count\": \"19\",\n  \"envoy_go_race\": \"true\",\n  \"envoy_go_race_count\": \"8\",\n  \"envoy_go_race_api\": \"true\",\n  \"envoy_go_race_api_count\": \"17\",\n  \"envoy_go_race_docs\": \"true\",\n  \"envoy_go_race_docs_count\": \"3\",\n  \"envoy_infra_build\": \"true\",\n  \"envoy_infra_build_count\": \"7\",\n  \"envoy_infra_go\": \"true\",\n  \"envoy_infra_go_count\": \"7\",\n  \"envoy_refill\": \"true\",\n  \"envoy_refill_count\": \"1\",\n  \"envoy_session_stall\": \"true\",\n  \"envoy_session_stall_count\": \"16\",\n  \"envoy_smoke\": \"true\",\n  \"envoy_smoke_count\": \"18\",\n  \"fetch_depth_if_shallow_test\": \"false\",\n  \"fetch_depth_if_shallow_test_count\": \"0\",\n  \"find_pr_payload_test\": \"false\",\n  \"find_pr_payload_test_count\": \"0\",\n  \"gh_read_test\": \"false\",\n  \"gh_read_test_count\": \"0\",\n  \"go_cache_working_set_test\": \"false\",\n  \"go_cache_working_set_test_count\": \"0\",\n  \"go_legs_test\": \"false\",\n  \"go_legs_test_count\": \"0\",\n  \"go_notices\": \"true\",\n  \"go_notices_count\": \"6\",\n  \"go_tagged_tests_test\": \"false\",\n  \"go_tagged_tests_test_count\": \"0\",\n  \"go_test_step_expansion_test\": \"false\",\n  \"go_test_step_expansion_test_count\": \"0\",\n  \"go_work_sum\": \"false\",\n  \"go_work_sum_count\": \"0\",\n  \"go_work_sum_test\": \"false\",\n  \"go_work_sum_test_count\": \"0\",\n  \"guide_layout\": \"true\",\n  \"guide_layout_count\": \"1\",\n  \"harness_case_times_test\": \"false\",\n  \"harness_case_times_test_count\": \"0\",\n  \"harness_pool_test\": \"false\",\n  \"harness_pool_test_count\": \"0\",\n  \"image_order_test\": \"false\",\n  \"image_order_test_count\": \"0\",\n  \"large_pr_lanes_test\": \"false\",\n  \"large_pr_lanes_test_count\": \"0\",\n  \"listener_server_change\": \"true\",\n  \"listener_server_change_count\": \"6\",\n  \"main_bypass_check_test\": \"false\",\n  \"main_bypass_check_test_count\": \"0\",\n  \"merge_group_cancels_test\": \"false\",\n  \"merge_group_cancels_test_count\": \"0\",\n  \"merge_window_image\": \"false\",\n  \"merge_window_image_count\": \"0\",\n  \"mirror_ci_images_test\": \"false\",\n  \"mirror_ci_images_test_count\": \"0\",\n  \"mirror_ci_tools_test\": \"false\",\n  \"mirror_ci_tools_test_count\": \"0\",\n  \"pi_envoy\": \"true\",\n  \"pi_envoy_count\": \"5\",\n  \"pi_legion\": \"true\",\n  \"pi_legion_count\": \"10\",\n  \"pi_legion_build\": \"true\",\n  \"pi_legion_build_count\": \"5\",\n  \"pi_shared\": \"true\",\n  \"pi_shared_count\": \"5\",\n  \"plugin_pack\": \"true\",\n  \"plugin_pack_count\": \"15\",\n  \"postgres_service_settings_test\": \"false\",\n  \"postgres_service_settings_test_count\": \"0\",\n  \"priority_conflicts_test\": \"false\",\n  \"priority_conflicts_test_count\": \"0\",\n  \"private_names_port\": \"true\",\n  \"private_names_port_count\": \"2\",\n  \"proof_sdk_offline\": \"false\",\n  \"proof_sdk_offline_count\": \"0\",\n  \"race_memory_test\": \"false\",\n  \"race_memory_test_count\": \"0\",\n  \"release_bump_test\": \"false\",\n  \"release_bump_test_count\": \"0\",\n  \"release_push_test\": \"false\",\n  \"release_push_test_count\": \"0\",\n  \"repo_paths_test\": \"false\",\n  \"repo_paths_test_count\": \"0\",\n  \"select_e2e_proofs_test\": \"false\",\n  \"select_e2e_proofs_test_count\": \"0\",\n  \"sessions_script\": \"false\",\n  \"sessions_script_count\": \"0\",\n  \"step_models_chain\": \"true\",\n  \"step_models_chain_count\": \"15\",\n  \"test\": \"true\",\n  \"test_count\": \"5\",\n  \"test_fixtures\": \"false\",\n  \"test_fixtures_count\": \"0\",\n  \"testcontainers_links_test\": \"false\",\n  \"testcontainers_links_test_count\": \"0\",\n  \"text_checks\": \"true\",\n  \"text_checks_count\": \"30\",\n  \"tool_fallback\": \"false\",\n  \"tool_fallback_count\": \"0\",\n  \"tooling_checks\": \"true\",\n  \"tooling_checks_count\": \"9\",\n  \"typecheck\": \"true\",\n  \"typecheck_count\": \"2\",\n  \"worker_image\": \"true\",\n  \"worker_image_count\": \"13\",\n  \"workflow_paths_test\": \"false\",\n  \"workflow_paths_test_count\": \"0\",\n  \"changes\": \"[\\\"broker_client\\\",\\\"broker_multiprocess\\\",\\\"ci_filters\\\",\\\"claude_envoy\\\",\\\"contracts\\\",\\\"daemon_go_tests\\\",\\\"dispatch_browser\\\",\\\"dispatch_browser_pr\\\",\\\"dispatch_memory\\\",\\\"dispatch_multiprocess\\\",\\\"dispatch_references\\\",\\\"dispatch_two_builds\\\",\\\"dispatch_two_builds_go\\\",\\\"dispatch_ui\\\",\\\"docs\\\",\\\"envoy_client\\\",\\\"envoy_e2e_local\\\",\\\"envoy_go\\\",\\\"envoy_go_build\\\",\\\"envoy_go_checks\\\",\\\"envoy_go_claim_model\\\",\\\"envoy_go_race\\\",\\\"envoy_go_race_api\\\",\\\"envoy_go_race_docs\\\",\\\"envoy_infra_build\\\",\\\"envoy_infra_go\\\",\\\"envoy_refill\\\",\\\"envoy_session_stall\\\",\\\"envoy_smoke\\\",\\\"go_notices\\\",\\\"guide_layout\\\",\\\"listener_server_change\\\",\\\"pi_envoy\\\",\\\"pi_legion\\\",\\\"pi_legion_build\\\",\\\"pi_shared\\\",\\\"plugin_pack\\\",\\\"private_names_port\\\",\\\"step_models_chain\\\",\\\"test\\\",\\\"text_checks\\\",\\\"tooling_checks\\\",\\\"typecheck\\\",\\\"worker_image\\\"]\"\n}",
+    "private_names_port": "true",
+    "sessions_script": "false",
+    "envoy_client": "true",
+    "pi_shared": "true",
+    "dispatch_ui": "true",
+    "dispatch_references": "true",
+    "dispatch_memory": "true",
+    "envoy_smoke": "true",
+    "browser_image": "false",
+    "conflicts_script": "false",
+    "dispatch_two_builds_go": "true",
+    "airlock_lean": "false",
+    "tool_fallback": "false",
+    "test": "true",
+    "step_models_chain": "true",
+    "docs": "true",
+    "merge_window_image": "false",
+    "pi_legion_build": "true",
+    "dispatch_browser": "true",
+    "envoy_go_checks": "true",
+    "dispatch_multiprocess": "true",
+    "typecheck": "true",
+    "tooling_checks": "true",
+    "plugin_pack": "true",
+    "matched_filters": "[\"broker_client\",\"broker_multiprocess\",\"ci_filters\",\"claude_envoy\",\"contracts\",\"daemon_go_tests\",\"dispatch_browser\",\"dispatch_browser_pr\",\"dispatch_memory\",\"dispatch_multiprocess\",\"dispatch_references\",\"dispatch_two_builds\",\"dispatch_two_builds_go\",\"dispatch_ui\",\"docs\",\"envoy_client\",\"envoy_e2e_local\",\"envoy_go\",\"envoy_go_build\",\"envoy_go_checks\",\"envoy_go_claim_model\",\"envoy_go_race\",\"envoy_go_race_api\",\"envoy_go_race_docs\",\"envoy_infra_build\",\"envoy_infra_go\",\"envoy_refill\",\"envoy_session_stall\",\"envoy_smoke\",\"go_notices\",\"guide_layout\",\"listener_server_change\",\"pi_envoy\",\"pi_legion\",\"pi_legion_build\",\"pi_shared\",\"plugin_pack\",\"private_names_port\",\"step_models_chain\",\"test\",\"text_checks\",\"tooling_checks\",\"typecheck\",\"worker_image\"]",
+    "test_fixtures": "false",
+    "envoy_go_claim_model": "true",
+    "listener_server_change": "true",
+    "envoy_session_stall": "true",
+    "contracts": "true",
+    "pi_legion": "true",
+    "envoy_go": "true"
+  }
+}
+2026-11-30T09:00:44.1168641Z   EVENT: merge_group
+2026-11-30T09:00:44.1168881Z   HEAD_SHA: 84683f3a2dad6181e04644d6e605f95c58e46572
+2026-11-30T09:00:44.1169352Z   BASE_SHA: 85cd747cbf3f31c9475e015cae3efac755481b8c
+2026-11-30T09:00:44.1169642Z   BASE_REF: refs/heads/main
+2026-11-30T09:00:44.1169838Z ##[endgroup]
+2026-11-30T09:00:55.4214250Z changes: success
+2026-11-30T09:00:55.4214520Z lint: in_progress
+2026-11-30T09:00:55.4214786Z priority-conflicts: success
+2026-11-30T09:00:55.4215156Z typecheck: success (selected: needs.changes.outputs.typecheck is true)
+2026-11-30T09:00:55.4215592Z test: success (selected: needs.changes.outputs.test is true)
+2026-11-30T09:00:55.4216062Z tooling-checks: success (selected: needs.changes.outputs.tooling_checks is true)
+2026-11-30T09:00:55.4216596Z daemon-go: in_progress (selected: needs.changes.outputs.daemon_go_tests is true)
+2026-11-30T09:00:55.4217125Z plugin-pack: in_progress (selected: needs.changes.outputs.plugin_pack is true)
+2026-11-30T09:00:55.4217684Z step-models-chain: in_progress (selected: needs.changes.outputs.step_models_chain is true)
+2026-11-30T09:00:55.4219122Z private-names-port: success (selected: needs.changes.outputs.private_names_port is true)
+2026-11-30T09:00:55.4219650Z docs: in_progress (selected: needs.changes.outputs.docs is true)
+2026-11-30T09:00:55.4220095Z contracts: success (selected: needs.changes.outputs.contracts is true)
+2026-11-30T09:00:55.4220605Z test-fixtures: skipped (not selected: needs.changes.outputs.test_fixtures is false)
+2026-11-30T09:00:55.4221182Z conflicts-script: skipped (not selected: needs.changes.outputs.conflicts_script is false)
+2026-11-30T09:00:55.4221779Z sessions-script: skipped (not selected: needs.changes.outputs.sessions_script is false)
+2026-11-30T09:00:55.4222329Z broker-client: success (selected: needs.changes.outputs.broker_client is true)
+2026-11-30T09:00:55.4222852Z envoy-client: in_progress (selected: needs.changes.outputs.envoy_client is true)
+2026-11-30T09:00:55.4223341Z pi-shared: success (selected: needs.changes.outputs.pi_shared is true)
+2026-11-30T09:00:55.4223810Z pi-envoy: in_progress (selected: needs.changes.outputs.pi_envoy is true)
+2026-11-30T09:00:55.4224296Z pi-legion: in_progress (selected: needs.changes.outputs.pi_legion is true)
+2026-11-30T09:00:55.4224813Z pi-legion-build: success (selected: needs.changes.outputs.pi_legion_build is true)
+2026-11-30T09:00:55.4225342Z dispatch-ui: in_progress (selected: needs.changes.outputs.dispatch_ui is true)
+2026-11-30T09:00:55.4225896Z dispatch-browser: in_progress (selected: needs.changes.outputs.dispatch_browser is true)
+2026-11-30T09:00:55.4226521Z dispatch-browser-pr: skipped (not selected: it runs only on pull_request, and this run is merge_group)
+2026-11-30T09:00:55.4227109Z claude-envoy: in_progress (selected: needs.changes.outputs.claude_envoy is true)
+2026-11-30T09:00:55.4227599Z envoy-go: failure (selected: needs.changes.outputs.envoy_go is true)
+2026-11-30T09:00:55.4228090Z envoy-go-build: in_progress (selected: needs.changes.outputs.envoy_go_build is true)
+2026-11-30T09:00:55.4228823Z envoy-go-checks: in_progress (selected: needs.changes.outputs.envoy_go_checks is true)
+2026-11-30T09:00:55.4229405Z envoy-infra-go: in_progress (selected: needs.changes.outputs.envoy_infra_go is true)
+2026-11-30T09:00:55.4229976Z envoy-infra-build: in_progress (selected: needs.changes.outputs.envoy_infra_build is true)
+2026-11-30T09:00:55.4230522Z text-checks: in_progress (selected: needs.changes.outputs.text_checks is true)
+2026-11-30T09:00:55.4231089Z envoy-go-claim-model: in_progress (selected: needs.changes.outputs.envoy_go_claim_model is true)
+2026-11-30T09:00:55.4231672Z envoy-go-race: in_progress (selected: needs.changes.outputs.envoy_go_race is true)
+2026-11-30T09:00:55.4232223Z envoy-go-race-api: in_progress (selected: needs.changes.outputs.envoy_go_race_api is true)
+2026-11-30T09:00:55.4232814Z envoy-go-race-docs: in_progress (selected: needs.changes.outputs.envoy_go_race_docs is true)
+2026-11-30T09:00:55.4233394Z dispatch-memory: in_progress (selected: needs.changes.outputs.dispatch_memory is true)
+2026-11-30T09:00:55.4234024Z dispatch-multiprocess: in_progress (selected: needs.changes.outputs.dispatch_multiprocess is true)
+2026-11-30T09:00:55.4235024Z dispatch-two-builds: in_progress (selected: needs.changes.outputs.dispatch_two_builds is true)
+2026-11-30T09:00:55.4235698Z listener-server-change: in_progress (selected: needs.changes.outputs.listener_server_change is true)
+2026-11-30T09:00:55.4236333Z broker-multiprocess: success (selected: needs.changes.outputs.broker_multiprocess is true)
+2026-11-30T09:00:55.4236903Z airlock-lean: skipped (not selected: needs.changes.outputs.airlock_lean is false)
+2026-11-30T09:00:55.4237423Z envoy-smoke: in_progress (selected: needs.changes.outputs.envoy_smoke is true)
+2026-11-30T09:00:55.4237943Z envoy-e2e-local: success (selected: needs.changes.outputs.envoy_e2e_local is true)
+2026-11-30T09:00:55.4238761Z envoy-session-stall: in_progress (selected: needs.changes.outputs.envoy_session_stall is true)
+2026-11-30T09:00:55.4239361Z envoy-refill: in_progress (selected: needs.changes.outputs.envoy_refill is true)
+2026-11-30T09:00:55.4240089Z ci-filters: success (selected: needs.changes.outputs.ci_filters is true)
+2026-11-30T09:00:55.4240560Z ci-images: skipped (not selected: needs.changes.outputs.ci_images is false)
+2026-11-30T09:00:55.4241073Z tool-fallback: skipped (not selected: needs.changes.outputs.tool_fallback is false)
+2026-11-30T09:00:55.4241633Z tool-fallback-arm: skipped (not selected: needs.changes.outputs.tool_fallback is false)
+2026-11-30T09:00:55.4242259Z proof-sdk-offline: skipped (not selected: needs.changes.outputs.proof_sdk_offline is false)
+2026-11-30T09:00:55.4242856Z worker-image: skipped (not selected: it runs only on pull_request, and this run is merge_group)
+2026-11-30T09:00:55.4243461Z browser-image: skipped (not selected: needs.changes.outputs.browser_image is false)
+2026-11-30T09:00:55.4244035Z merge-window-image: skipped (not selected: needs.changes.outputs.merge_window_image is false)
+2026-11-30T09:00:55.4245565Z ##[error]lint ended in_progress; lint runs on every change, so ci-ok passes only when it succeeded
+2026-11-30T09:00:55.4247471Z ##[error]daemon-go ended in_progress, but changes selected it (needs.changes.outputs.daemon_go_tests is true); a selected job must succeed, and a in_progress is no conclusion at all, so this verdict was reached before the job ended
+2026-11-30T09:00:55.4251636Z ##[error]plugin-pack ended in_progress, but changes selected it (needs.changes.outputs.plugin_pack is true); a selected job must succeed, and a in_progress is no conclusion at all, so this verdict was reached before the job ended
+2026-11-30T09:00:55.4254170Z ##[error]step-models-chain ended in_progress, but changes selected it (needs.changes.outputs.step_models_chain is true); a selected job must succeed, and a in_progress is no conclusion at all, so this verdict was reached before the job ended
+2026-11-30T09:00:55.4256374Z ##[error]docs ended in_progress, but changes selected it (needs.changes.outputs.docs is true); a selected job must succeed, and a in_progress is no conclusion at all, so this verdict was reached before the job ended
+2026-11-30T09:00:55.4259067Z ##[error]envoy-client ended in_progress, but changes selected it (needs.changes.outputs.envoy_client is true); a selected job must succeed, and a in_progress is no conclusion at all, so this verdict was reached before the job ended
+2026-11-30T09:00:55.4261495Z ##[error]pi-envoy ended in_progress, but changes selected it (needs.changes.outputs.pi_envoy is true); a selected job must succeed, and a in_progress is no conclusion at all, so this verdict was reached before the job ended
+2026-11-30T09:00:55.4263700Z ##[error]pi-legion ended in_progress, but changes selected it (needs.changes.outputs.pi_legion is true); a selected job must succeed, and a in_progress is no conclusion at all, so this verdict was reached before the job ended
+2026-11-30T09:00:55.4265924Z ##[error]dispatch-ui ended in_progress, but changes selected it (needs.changes.outputs.dispatch_ui is true); a selected job must succeed, and a in_progress is no conclusion at all, so this verdict was reached before the job ended
+2026-11-30T09:00:55.4268992Z ##[error]dispatch-browser ended in_progress, but changes selected it (needs.changes.outputs.dispatch_browser is true); a selected job must succeed, and a in_progress is no conclusion at all, so this verdict was reached before the job ended
+2026-11-30T09:00:55.4271464Z ##[error]claude-envoy ended in_progress, but changes selected it (needs.changes.outputs.claude_envoy is true); a selected job must succeed, and a in_progress is no conclusion at all, so this verdict was reached before the job ended
+2026-11-30T09:00:55.4273369Z ##[error]envoy-go ended failure, but changes selected it (needs.changes.outputs.envoy_go is true); a selected job must succeed, and this one failed: its log says what broke
+2026-11-30T09:00:55.4275645Z ##[error]envoy-go-build ended in_progress, but changes selected it (needs.changes.outputs.envoy_go_build is true); a selected job must succeed, and a in_progress is no conclusion at all, so this verdict was reached before the job ended
+2026-11-30T09:00:55.4278579Z ##[error]envoy-go-checks ended in_progress, but changes selected it (needs.changes.outputs.envoy_go_checks is true); a selected job must succeed, and a in_progress is no conclusion at all, so this verdict was reached before the job ended
+2026-11-30T09:00:55.4281100Z ##[error]envoy-infra-go ended in_progress, but changes selected it (needs.changes.outputs.envoy_infra_go is true); a selected job must succeed, and a in_progress is no conclusion at all, so this verdict was reached before the job ended
+2026-11-30T09:00:55.4283465Z ##[error]envoy-infra-build ended in_progress, but changes selected it (needs.changes.outputs.envoy_infra_build is true); a selected job must succeed, and a in_progress is no conclusion at all, so this verdict was reached before the job ended
+2026-11-30T09:00:55.4285745Z ##[error]text-checks ended in_progress, but changes selected it (needs.changes.outputs.text_checks is true); a selected job must succeed, and a in_progress is no conclusion at all, so this verdict was reached before the job ended
+2026-11-30T09:00:55.4288134Z ##[error]envoy-go-claim-model ended in_progress, but changes selected it (needs.changes.outputs.envoy_go_claim_model is true); a selected job must succeed, and a in_progress is no conclusion at all, so this verdict was reached before the job ended
+2026-11-30T09:00:55.4290652Z ##[error]envoy-go-race ended in_progress, but changes selected it (needs.changes.outputs.envoy_go_race is true); a selected job must succeed, and a in_progress is no conclusion at all, so this verdict was reached before the job ended
+2026-11-30T09:00:55.4293124Z ##[error]envoy-go-race-api ended in_progress, but changes selected it (needs.changes.outputs.envoy_go_race_api is true); a selected job must succeed, and a in_progress is no conclusion at all, so this verdict was reached before the job ended
+2026-11-30T09:00:55.4295517Z ##[error]envoy-go-race-docs ended in_progress, but changes selected it (needs.changes.outputs.envoy_go_race_docs is true); a selected job must succeed, and a in_progress is no conclusion at all, so this verdict was reached before the job ended
+2026-11-30T09:00:55.4297892Z ##[error]dispatch-memory ended in_progress, but changes selected it (needs.changes.outputs.dispatch_memory is true); a selected job must succeed, and a in_progress is no conclusion at all, so this verdict was reached before the job ended
+2026-11-30T09:00:55.4300493Z ##[error]dispatch-multiprocess ended in_progress, but changes selected it (needs.changes.outputs.dispatch_multiprocess is true); a selected job must succeed, and a in_progress is no conclusion at all, so this verdict was reached before the job ended
+2026-11-30T09:00:55.4302926Z ##[error]dispatch-two-builds ended in_progress, but changes selected it (needs.changes.outputs.dispatch_two_builds is true); a selected job must succeed, and a in_progress is no conclusion at all, so this verdict was reached before the job ended
+2026-11-30T09:00:55.4305646Z ##[error]listener-server-change ended in_progress, but changes selected it (needs.changes.outputs.listener_server_change is true); a selected job must succeed, and a in_progress is no conclusion at all, so this verdict was reached before the job ended
+2026-11-30T09:00:55.4308067Z ##[error]envoy-smoke ended in_progress, but changes selected it (needs.changes.outputs.envoy_smoke is true); a selected job must succeed, and a in_progress is no conclusion at all, so this verdict was reached before the job ended
+2026-11-30T09:00:55.4310611Z ##[error]envoy-session-stall ended in_progress, but changes selected it (needs.changes.outputs.envoy_session_stall is true); a selected job must succeed, and a in_progress is no conclusion at all, so this verdict was reached before the job ended
+2026-11-30T09:00:55.4313158Z ##[error]envoy-refill ended in_progress, but changes selected it (needs.changes.outputs.envoy_refill is true); a selected job must succeed, and a in_progress is no conclusion at all, so this verdict was reached before the job ended
+2026-11-30T09:00:56.0552677Z posted ci-ok (failure) on 84683f3a2dad6181e04644d6e605f95c58e46572: https://github.com/cybermonklabs/legion/runs/141738480020
+2026-11-30T09:00:56.0587607Z ##[end-action id=__self_4.__run;outcome=success;conclusion=success;duration_ms=11953]
+2026-11-30T09:00:56.0849927Z Post job cleanup.
+2026-11-30T09:00:56.0855708Z ##[start-action display=Run oven-sh/setup-bun@0c5077e51419868618aeaa5fe8019c62421857d6;id=__2801ddc3-320b-476c-83cf-75d9da9cee5b.setup-bun]
+2026-11-30T09:00:56.0861665Z ##[end-action id=__2801ddc3-320b-476c-83cf-75d9da9cee5b.setup-bun;outcome=skipped;conclusion=skipped;duration_ms=0]
+2026-11-30T09:00:56.0945845Z Post job cleanup.
+2026-11-30T09:00:56.1710284Z [command]/usr/bin/git version
+2026-11-30T09:00:56.1749109Z git version 2.56.1
+2026-11-30T09:00:56.1780706Z Temporarily overriding HOME='/home/runner/work/_temp/84ee5960-6a26-4371-9988-d6d9e74546aa' before making global git config changes
+2026-11-30T09:00:56.1782416Z Adding repository directory to the temporary git global config as a safe directory
+2026-11-30T09:00:56.1786059Z [command]/usr/bin/git config --global --add safe.directory /home/runner/work/legion/legion
+2026-11-30T09:00:56.1819851Z Removing SSH command configuration
+2026-11-30T09:00:56.1825142Z [command]/usr/bin/git config --local --name-only --get-regexp core\.sshCommand
+2026-11-30T09:00:56.1880486Z [command]/usr/bin/git submodule foreach --recursive sh -c "git config --local --name-only --get-regexp 'core\.sshCommand' && git config --local --unset-all 'core.sshCommand' || :"
+2026-11-30T09:00:56.2096053Z Removing HTTP extra header
+2026-11-30T09:00:56.2100683Z [command]/usr/bin/git config --local --name-only --get-regexp http\.https\:\/\/github\.com\/\.extraheader
+2026-11-30T09:00:56.2132455Z [command]/usr/bin/git submodule foreach --recursive sh -c "git config --local --name-only --get-regexp 'http\.https\:\/\/github\.com\/\.extraheader' && git config --local --unset-all 'http.https://github.com/.extraheader' || :"
+2026-11-30T09:00:56.2375558Z Removing includeIf entries pointing to credentials config files
+2026-11-30T09:00:56.2380982Z [command]/usr/bin/git config --local --name-only --get-regexp ^includeIf\.gitdir:
+2026-11-30T09:00:56.2413801Z [command]/usr/bin/git submodule foreach --recursive git config --local --show-origin --name-only --get-regexp remote.origin.url
+2026-11-30T09:00:56.2748997Z Print service container logs: d0ef4ad60ebb4e88a97966e5bcd96676_ghcriocybermonklabslegioncisha2562358fcba361ed2233a5ed81b5fe4ca779ccb304120ce531a3bf51c0ed7e2bc11_d42a00
+2026-11-30T09:00:56.2754367Z ##[command]/usr/bin/docker logs --details c1638d934b60c8536d1dc0c455a843e1e58900fa697c1b0c708cda4a00c6fd22
+2026-11-30T09:00:56.2870862Z  The files belonging to this database system will be owned by user "postgres".
+2026-11-30T09:00:56.2873008Z  initdb: warning: enabling "trust" authentication for local connections
+2026-11-30T09:00:56.2873786Z  initdb: hint: You can change this by editing pg_hba.conf or using the option -A, or --auth-local and --auth-host, the next time you run initdb.
+2026-11-30T09:00:56.2874947Z  2026-11-30 08:59:46.380 UTC [1] LOG:  starting PostgreSQL 18.6 (Debian 18.6-1.pgdg12+2) on aarch64-unknown-linux-gnu, compiled by gcc (Debian 12.2.0-14+deb12u1) 12.2.0, 64-bit
+2026-11-30T09:00:56.2875829Z  2026-11-30 08:59:46.380 UTC [1] LOG:  listening on IPv4 address "0.0.0.0", port 5432
+2026-11-30T09:00:56.2876465Z  2026-11-30 08:59:46.380 UTC [1] LOG:  listening on IPv6 address "::", port 5432
+2026-11-30T09:00:56.2877016Z  2026-11-30 08:59:46.380 UTC [1] LOG:  listening on Unix socket "/var/run/postgresql/.s.PGSQL.5432"
+2026-11-30T09:00:56.2877654Z  2026-11-30 08:59:46.383 UTC [73] LOG:  database system was shut down at 2026-11-30 08:59:46 UTC
+2026-11-30T09:00:56.2878148Z  This user must also own the server process.
+2026-11-30T09:00:56.2880405Z  2026-11-30 08:59:46.386 UTC [1] LOG:  database system is ready to accept connections
+2026-11-30T09:00:56.2881029Z  
+2026-11-30T09:00:56.2881396Z  The database cluster will be initialized with locale "en_US.utf8".
+2026-11-30T09:00:56.2890944Z  The default database encoding has accordingly been set to "UTF8".
+2026-11-30T09:00:56.2891933Z  The default text search configuration will be set to "english".
+2026-11-30T09:00:56.2892521Z  
+2026-11-30T09:00:56.2892791Z  Data page checksums are enabled.
+2026-11-30T09:00:56.2893596Z  
+2026-11-30T09:00:56.2894016Z  fixing permissions on existing directory /var/lib/postgresql/18/docker ... ok
+2026-11-30T09:00:56.2894599Z  creating subdirectories ... ok
+2026-11-30T09:00:56.2894978Z  selecting dynamic shared memory implementation ... posix
+2026-11-30T09:00:56.2895389Z  selecting default "max_connections" ... 100
+2026-11-30T09:00:56.2895743Z  selecting default "shared_buffers" ... 128MB
+2026-11-30T09:00:56.2896086Z  selecting default time zone ... Etc/UTC
+2026-11-30T09:00:56.2896522Z  creating configuration files ... ok
+2026-11-30T09:00:56.2896828Z  running bootstrap script ... ok
+2026-11-30T09:00:56.2897244Z  performing post-bootstrap initialization ... ok
+2026-11-30T09:00:56.2897593Z  syncing data to disk ... ok
+2026-11-30T09:00:56.2897857Z  
+2026-11-30T09:00:56.2898185Z  
+2026-11-30T09:00:56.2898681Z  Success. You can now start the database server using:
+2026-11-30T09:00:56.2899112Z  
+2026-11-30T09:00:56.2899428Z      pg_ctl -D /var/lib/postgresql/18/docker -l logfile start
+2026-11-30T09:00:56.2899868Z  
+2026-11-30T09:00:56.2900610Z  waiting for server to start....2026-11-30 08:59:46.147 UTC [53] LOG:  starting PostgreSQL 18.6 (Debian 18.6-1.pgdg12+2) on aarch64-unknown-linux-gnu, compiled by gcc (Debian 12.2.0-14+deb12u1) 12.2.0, 64-bit
+2026-11-30T09:00:56.2901576Z  2026-11-30 08:59:46.147 UTC [53] LOG:  listening on Unix socket "/var/run/postgresql/.s.PGSQL.5432"
+2026-11-30T09:00:56.2902220Z  2026-11-30 08:59:46.149 UTC [59] LOG:  database system was shut down at 2026-11-30 08:59:45 UTC
+2026-11-30T09:00:56.2902759Z  2026-11-30 08:59:46.152 UTC [53] LOG:  database system is ready to accept connections
+2026-11-30T09:00:56.2903279Z   done
+2026-11-30T09:00:56.2903515Z  server started
+2026-11-30T09:00:56.2903732Z  
+2026-11-30T09:00:56.2904198Z  /usr/local/bin/docker-entrypoint.sh: ignoring /docker-entrypoint-initdb.d/*
+2026-11-30T09:00:56.2904648Z  
+2026-11-30T09:00:56.2905079Z  waiting for server to shut down....2026-11-30 08:59:46.251 UTC [53] LOG:  received fast shutdown request
+2026-11-30T09:00:56.2906005Z  2026-11-30 08:59:46.251 UTC [53] LOG:  aborting any active transactions
+2026-11-30T09:00:56.2906689Z  2026-11-30 08:59:46.253 UTC [53] LOG:  background worker "logical replication launcher" (PID 62) exited with exit code 1
+2026-11-30T09:00:56.2907268Z  2026-11-30 08:59:46.254 UTC [57] LOG:  shutting down
+2026-11-30T09:00:56.2907745Z  2026-11-30 08:59:46.254 UTC [57] LOG:  checkpoint starting: shutdown immediate
+2026-11-30T09:00:56.2909130Z  2026-11-30 08:59:46.255 UTC [57] LOG:  checkpoint complete: wrote 0 buffers (0.0%), wrote 3 SLRU buffers; 0 WAL file(s) added, 0 removed, 0 recycled; write=0.001 s, sync=0.001 s, total=0.001 s; sync files=0, longest=0.000 s, average=0.000 s; distance=0 kB, estimate=0 kB; lsn=0/1759450, redo lsn=0/1759450
+2026-11-30T09:00:56.2910264Z  2026-11-30 08:59:46.265 UTC [53] LOG:  database system is shut down
+2026-11-30T09:00:56.2910702Z   done
+2026-11-30T09:00:56.2910955Z  server stopped
+2026-11-30T09:00:56.2911164Z  
+2026-11-30T09:00:56.2911511Z  PostgreSQL init process complete; ready for start up.
+2026-11-30T09:00:56.2911847Z  
+2026-11-30T09:00:56.2918390Z Stop and remove container: d0ef4ad60ebb4e88a97966e5bcd96676_ghcriocybermonklabslegioncisha2562358fcba361ed2233a5ed81b5fe4ca779ccb304120ce531a3bf51c0ed7e2bc11_d42a00
+2026-11-30T09:00:56.2923678Z ##[command]/usr/bin/docker rm --force c1638d934b60c8536d1dc0c455a843e1e58900fa697c1b0c708cda4a00c6fd22
+2026-11-30T09:00:58.4193183Z c1638d934b60c8536d1dc0c455a843e1e58900fa697c1b0c708cda4a00c6fd22
+2026-11-30T09:00:58.4221446Z Remove container network: github_network_124ee024e09f47b78ec5675ab22e1ce5
+2026-11-30T09:00:58.4226534Z ##[command]/usr/bin/docker network rm github_network_124ee024e09f47b78ec5675ab22e1ce5
+2026-11-30T09:00:58.5232907Z github_network_124ee024e09f47b78ec5675ab22e1ce5
+2026-11-30T09:00:58.5312712Z Cleaning up orphan processes

@@ -1,0 +1,267 @@
+File noble-installers.patch: application/octet-stream, version 1, 14,976 bytes.
+Document token: sha256:7f87b966b21fe02ac1d184f204b6d8b1e08c416b3a91bc8a1210d7adbc98dfd8
+
+diff --git a/.github/actions/install-tmux/action.yml b/.github/actions/install-tmux/action.yml
+new file mode 100644
+index 0000000000000000000000000000000000000000..d5c4d70598a6c0dc255f42772da15ba697536903
+--- /dev/null
++++ b/.github/actions/install-tmux/action.yml
+@@ -0,0 +1,20 @@
++name: Install tmux
++description: Use the runner's tmux or install Ubuntu's tmux packages pinned by the signed Noble release index.
++inputs:
++  install:
++    description: Set to 'false' to fetch and verify the packages without installing them.
++    default: 'true'
++runs:
++  using: composite
++  steps:
++    - shell: bash
++      env:
++        INSTALL: ${{ inputs.install }}
++        NOBLE_PINS: |
++          3da51e864e4067779a2ba3a87daf5e4d8030c0aaa6291a1ce12483d4f73bf752 pool/main/libe/libevent/libevent-core-2.1-7t64_2.1.12-stable-9ubuntu2_amd64.deb
++          46c0dfbfeca19ba0773398d654b7e7225b178f26b414f0e2f8250519551bfb32 pool/main/libu/libutempter/libutempter0_1.2.1-3build1_amd64.deb
++          8a62bd2fbe4e17bad9585c4428d95e275a0850b65bafcee599d672e5f11df5bb pool/main/t/tmux/tmux_3.4-1build1_amd64.deb
++          5d850f798f640405b3209639d65e1daa9dc2441338d0c3130c2cd40c7650ec44 pool/main/libe/libevent/libevent-core-2.1-7t64_2.1.12-stable-9ubuntu2_arm64.deb
++          ba9c2f6b051d47fe3b34dbeac8fe34ac87853dd34eae1492aa034e56de511186 pool/main/libu/libutempter/libutempter0_1.2.1-3build1_arm64.deb
++          85a1062c486764bf8dbe90aeebad612e3a9aefa538777fdd22324ba4662b666e pool/main/t/tmux/tmux_3.4-1build1_arm64.deb
++      run: bash "$GITHUB_ACTION_PATH/../../scripts/install-noble-tool.sh" tmux
+diff --git a/.github/actions/install-zsh/action.yml b/.github/actions/install-zsh/action.yml
+new file mode 100644
+index 0000000000000000000000000000000000000000..c0fdf9039d63f94d1fe0fde9a06871269b0d56f8
+--- /dev/null
++++ b/.github/actions/install-zsh/action.yml
+@@ -0,0 +1,17 @@
++name: Install zsh
++description: Use the runner's zsh or install Ubuntu's zsh packages pinned by the signed Noble release index.
++inputs:
++  install:
++    description: Set to 'false' to fetch and verify the packages without installing them.
++    default: 'true'
++runs:
++  using: composite
++  steps:
++    - shell: bash
++      env:
++        INSTALL: ${{ inputs.install }}
++        NOBLE_PINS: |
++          56d160585b417af0cc04d7372f74a3b734609d7cc43ef8ea6e92bfdfc27f77c3 pool/main/z/zsh/zsh-common_5.9-6ubuntu2_all.deb
++          bd5cc8dd3a01a6db38c0a815d75202c356a9c7f378674ba7bed9bc86dcba8af0 pool/main/z/zsh/zsh_5.9-6ubuntu2_amd64.deb
++          3793dc77fa48800593cbef52339c6b3259faa845b0c2220bd64ea84861e548f6 pool/main/z/zsh/zsh_5.9-6ubuntu2_arm64.deb
++      run: bash "$GITHUB_ACTION_PATH/../../scripts/install-noble-tool.sh" zsh
+diff --git a/.github/ci-gates/claude-envoy.py b/.github/ci-gates/claude-envoy.py
+index 42dc0bc9afc20e7b387112f176b62d7926df88d2..bfdce678a3a53309dc80ec7e19fcc1600a42d8fc 100644
+--- a/.github/ci-gates/claude-envoy.py
++++ b/.github/ci-gates/claude-envoy.py
+@@ -3,4 +3,5 @@ GATE = gate("claude_envoy", "claude-envoy", reads=CLAUDE_ENVOY_JOB + reads(
+     (TEST_FIXTURES_SRC, "packages/claude-envoy/tests import @legion/test-fixtures"),
+ ) + dispatch_api_types(at("claude-envoy", "Typecheck Claude Envoy plugin"))
+   + biome(at("claude-envoy", "Lint Claude Envoy plugin")) + bun_job("claude-envoy")
++  + install_noble_tool("claude-envoy", "zsh")
+   + bun_test_run("claude-envoy", "Test Claude Envoy plugin"))
+diff --git a/.github/ci-gates/daemon-go.py b/.github/ci-gates/daemon-go.py
+index 72ff54deb7e5dac12f728f618f25accd5b4c9aad..1d3a69ded2ca1ad5df5273036c036218f8381fb9 100644
+--- a/.github/ci-gates/daemon-go.py
++++ b/.github/ci-gates/daemon-go.py
+@@ -124,6 +124,8 @@ GATE = gate("daemon_go_tests", "daemon-go", workflow=CI, runs=[
+ ) + CI_SELF + job_self("daemon-go") + DAEMON_FORCED_ORDER_READS
+   + ceiling_reads(DAEMON_RACE_LEGS_JOB, DAEMON_FILE)
+   + service_settings_reads(DAEMON_PLAIN_LEGS_JOB, DAEMON_FILE) + service_settings_reads(DAEMON_RACE_LEGS_JOB, DAEMON_FILE)
++  + install_noble_tool(DAEMON_PLAIN_LEGS_JOB, "tmux", DAEMON_FILE)
++  + install_noble_tool(DAEMON_RACE_LEGS_JOB, "tmux", DAEMON_FILE)
+   + install_jj(DAEMON_PLAIN_LEGS_JOB, DAEMON_FILE) + install_omp(DAEMON_PLAIN_LEGS_JOB, DAEMON_FILE)
+   + setup_go(DAEMON_PLAIN_LEGS_JOB, f"{DAEMON}/go.mod", DAEMON_FILE)
+   + install_gotestsum(DAEMON_PLAIN_LEGS_JOB, DAEMON_FILE) + go_test_events(DAEMON_PLAIN_LEGS_JOB, DAEMON_FILE)
+diff --git a/.github/ci-gates/dispatch-ui.py b/.github/ci-gates/dispatch-ui.py
+index 74ba6a1d075f6536180768e23a746dde39f50755..8c53354bbb5c5470ae9844edc5d2e3cb5fc27861 100644
+--- a/.github/ci-gates/dispatch-ui.py
++++ b/.github/ci-gates/dispatch-ui.py
+@@ -68,6 +68,7 @@ GATE = gate("dispatch_ui", "dispatch-ui", reads=reads(
+                      "@legion/envoy-client/broker-credential, so this job's program holds envoy-client's sources "
+                      "(check-ts-filters.sh measures it)")
+   + dispatch_api_types(DISPATCH_UI_TYPECHECK) + bun_job("dispatch-ui")
++  + install_noble_tool("dispatch-ui-harness", "zsh", DISPATCH_UI_FILE)
+   + bun_test_run("dispatch-ui", "Test dispatch dashboard"))
+ GATE = with_reads(GATE, [
+     Read('packages/envoy-client/test/**', "filter dispatch_ui held packages/envoy-client/test/** by hand before the filters were computed: it selected 10 file(s) no other read of this gate declares"),
+diff --git a/.github/ci-gates/pi-envoy.py b/.github/ci-gates/pi-envoy.py
+index 380d9a164534372385629179b2d5c630f938ec1f..9fc87fb9c5718d44cabbae3227643342800a5a96 100644
+--- a/.github/ci-gates/pi-envoy.py
++++ b/.github/ci-gates/pi-envoy.py
+@@ -19,6 +19,7 @@ GATE = gate("pi_envoy", "pi-envoy", reads=reads(
+     ("scripts/e2e/lib/pack-plugin.sh", "`packages/pi-envoy/scripts/prepack.test.ts#the packed tarball` packs with it"),
+ ) + envoy_client_dep("packages/pi-envoy/tsconfig.json paths @legion/envoy-client/*; `packages/pi-envoy/extensions/envoy.ts#@legion/envoy-client/` imports")
+   + dispatch_api_types(at("pi-envoy", "Typecheck pi-envoy"))
++  + install_noble_tool("pi-envoy", "tmux")
+   + install_omp("pi-envoy") + bun_job("pi-envoy") + bun_test_run("pi-envoy", "Test pi-envoy"))
+ GATE = with_reads(GATE, [
+     Read('packages/daemon/internal/prompts/**', "filter pi_envoy held packages/daemon/internal/prompts/** by hand before the filters were computed: it selected 1 file(s) no other read of this gate declares", but=('**/*_test.go',)),
+diff --git a/.github/ci-notes/ci.md b/.github/ci-notes/ci.md
+index 2878625fe461f3fb0ef2b36b9f5bf450a86b66b2..32377ecfbaaa464cbe277b96d89f42be931a796d 100644
+--- a/.github/ci-notes/ci.md
++++ b/.github/ci-notes/ci.md
+@@ -2874,6 +2874,13 @@ packages: write is the ghcr.io push, which is `crane copy` for an image row and
+ registry API call .github/scripts/mirror-ci-tools.sh makes for a tool row; actions: read
+ and checks: write are the ci-ok-report step's.
+ 
++## Installing tmux and zsh on Ubuntu runners
++
++`install-tmux` and `install-zsh` use the executable already on the runner when present.
++For a missing tool, the action fetches the `.deb` files for the runner's architecture without updating apt's indexes.
++To update a pin, verify Ubuntu's `dists/noble/InRelease` signature, the digest of `main/binary-<arch>/Packages.gz` in that release, and the archive digest in that index.
++Set the action's `install` input to `'false'` to check the downloads without installing them.
++
+ ## The tool fallback proof: what it drives, what it only reasons about, and how to read it when it is red
+ 
+ The live proof of the second source every tool install of this repository now has: it faults
+diff --git a/.github/scripts/ci_job_reads.py b/.github/scripts/ci_job_reads.py
+index 8ce41af1eb2f069a76a5ccf81038ce0fbe1a6bab..79bca998929593114151c3cc2d9358f8f4b9ac81 100644
+--- a/.github/scripts/ci_job_reads.py
++++ b/.github/scripts/ci_job_reads.py
+@@ -390,6 +390,15 @@ def biome(where):
+     )
+ 
+ 
++def install_noble_tool(job, tool, workflow=""):
++    step = at(job, f"Install {tool}", workflow)
++    return reads(
++        (f".github/actions/install-{tool}/action.yml", step),
++        (".github/scripts/install-noble-tool.sh", f"{step} fetches and checks the packages"),
++        (".github/scripts/ci-tools.sh", f"{step} fetches the archives through ci_tools_curl"),
++    )
++
++
+ def install_jj(job, workflow=""):
+     return reads(
+         (".github/actions/install-jj/**", at(job, "./.github/actions/install-jj", workflow)),
+diff --git a/.github/scripts/install-noble-tool.sh b/.github/scripts/install-noble-tool.sh
+new file mode 100755
+index 0000000000000000000000000000000000000000..10c0a4ddd75fb06e8ffc94d690b1154099faae1d
+--- /dev/null
++++ b/.github/scripts/install-noble-tool.sh
+@@ -0,0 +1,50 @@
++#!/usr/bin/env bash
++# Called by install-zsh and install-tmux with their Noble archive pins.
++set -euo pipefail
++
++tool=$1
++case "$INSTALL" in
++  true|false) ;;
++  *) echo "install-$tool: expected install=true or false, got $INSTALL" >&2; exit 1 ;;
++esac
++if [[ $INSTALL == true ]] && command -v "$tool" > /dev/null; then
++  echo "$tool is already installed; no packages fetched"
++  exit 0
++fi
++
++arch=$(dpkg --print-architecture)
++case "$arch" in
++  amd64) mirror=https://archive.ubuntu.com/ubuntu ;;
++  arm64) mirror=https://ports.ubuntu.com/ubuntu-ports ;;
++  *) echo "install-$tool: no pinned packages for $arch" >&2; exit 1 ;;
++esac
++# shellcheck source=.github/scripts/ci-tools.sh
++source "${BASH_SOURCE[0]%/*}/ci-tools.sh"
++work=$(mktemp -d "${RUNNER_TEMP:?}/$tool.XXXXXXXX")
++trap 'rm -rf -- "$work"' EXIT
++files=()
++found=false
++while read -r digest path; do
++  case "$path" in *_"$arch".deb|*_all.deb) ;; *) continue ;; esac
++  name=${path##*/}
++  if [[ $name == "$tool"_*_"$arch".deb ]]; then found=true; fi
++  file=$work/$name
++  if ! ci_tools_curl "$file" 60 "$mirror/$path"; then
++    echo "install-$tool: failed to fetch $mirror/$path" >&2
++    exit 1
++  fi
++  if ! printf '%s  %s\n' "$digest" "$file" | sha256sum --check --strict; then
++    echo "install-$tool: $name does not match pinned SHA-256 $digest" >&2
++    exit 1
++  fi
++  files+=("$file")
++done <<< "$NOBLE_PINS"
++if [[ $found != true ]]; then
++  echo "install-$tool: no $tool archive pinned for $arch" >&2
++  exit 1
++fi
++if [[ $INSTALL == true ]]; then
++  # -G preserves a dependency if the runner has a newer security update.
++  sudo dpkg -G -i "${files[@]}"
++  command -v "$tool"
++fi
+diff --git a/.github/workflows/ci-job-claude-envoy.yaml b/.github/workflows/ci-job-claude-envoy.yaml
+index bdaa5fb737249dc8bac28b3d5966fabab32e42c3..b5aa1cdf439361755f46da3395abe491da7adb82 100644
+--- a/.github/workflows/ci-job-claude-envoy.yaml
++++ b/.github/workflows/ci-job-claude-envoy.yaml
+@@ -64,7 +64,7 @@ jobs:
+       # zsh, whose EQUALS option reads a bare `=word` as a path, and fails the zsh row on CI where
+       # zsh is missing; the runner image has no zsh.
+       - name: Install zsh
+-        run: sudo apt-get update && sudo apt-get install -y --no-install-recommends zsh
++        uses: ./.github/actions/install-zsh
+       - name: Test Claude Envoy plugin
+         run: ../../.github/scripts/bun_test_run.py test bun run test
+         working-directory: packages/claude-envoy
+diff --git a/.github/workflows/ci-job-daemon-go.yaml b/.github/workflows/ci-job-daemon-go.yaml
+index e2ef1518e954223331a032ced64476946cf3bce3..3281725dba32bde7e928fb1d4ce1b1d7b4514900 100644
+--- a/.github/workflows/ci-job-daemon-go.yaml
++++ b/.github/workflows/ci-job-daemon-go.yaml
+@@ -182,7 +182,7 @@ jobs:
+       # supervises under tmux and refuses to start without it, which is also what the Stage 1
+       # proof's boot needs (`scripts/e2e/stage1-skeleton.sh#tmux is required`).
+       - name: Install tmux
+-        run: sudo apt-get update && sudo apt-get install -y --no-install-recommends tmux
++        uses: ./.github/actions/install-tmux
+ 
+       # The workspace and boundary tests drive a real jj, the one the worker image ships (its
+       # working-copy filters are among what they plant), and the daemon resolves jj at boot and
+@@ -476,7 +476,7 @@ jobs:
+ 
+       # internal/daemon's tests boot the daemon on the tmux runtime, which resolves tmux.
+       - name: Install tmux
+-        run: sudo apt-get update && sudo apt-get install -y --no-install-recommends tmux
++        uses: ./.github/actions/install-tmux
+ 
+       # internal/launcher's TestPGDisk tests run the worker image's real legion-testpg, each on a
+       # cluster of its own (newPGDiskRig), and t.Fatal rather than skip under GITHUB_ACTIONS where
+diff --git a/.github/workflows/ci-job-dispatch-ui.yaml b/.github/workflows/ci-job-dispatch-ui.yaml
+index 28ec516728c246f5b086240d5cc583400dfa73a9..8eaeb90f0af61db9842ce56fda99f971c08dd600 100644
+--- a/.github/workflows/ci-job-dispatch-ui.yaml
++++ b/.github/workflows/ci-job-dispatch-ui.yaml
+@@ -176,7 +176,7 @@ jobs:
+       # and name bash; each skips that row where zsh is missing, and the runner image has no zsh
+       # (dash, the other shell they run under, is Ubuntu's /bin/sh).
+       - name: Install zsh
+-        run: sudo apt-get update && sudo apt-get install -y --no-install-recommends zsh
++        uses: ./.github/actions/install-zsh
+       # The database cases of e2e/__tests__/psql-session.test.ts and harness-stacks.test.ts skip
+       # themselves where LEGION_TEST_PG_DSN names no server, so in this job they do not run: it
+       # has no `postgres:` service. A container of the pinned image for
+diff --git a/.github/workflows/ci-job-pi-envoy.yaml b/.github/workflows/ci-job-pi-envoy.yaml
+index f22122db429ccf8daec94cf54d33ecc19e9a8427..3424ff9956edf0be19b041cc73f7c760ef479099 100644
+--- a/.github/workflows/ci-job-pi-envoy.yaml
++++ b/.github/workflows/ci-job-pi-envoy.yaml
+@@ -61,7 +61,7 @@ jobs:
+       # the only way the place a session registers can be read from the session itself, and refuses
+       # on GitHub Actions without a tmux.
+       - name: Install tmux
+-        run: sudo apt-get update && sudo apt-get install -y --no-install-recommends tmux
++        uses: ./.github/actions/install-tmux
+       - run: bun install --frozen-lockfile
+       - name: Build contracts for pi-envoy
+         run: bun run build
+diff --git a/.github/workflows/dispatch-unit-repeat.yaml b/.github/workflows/dispatch-unit-repeat.yaml
+index 1729b0a9e3938624d3080bb3311c126bc2b2111d..bfc87ac34bb6f00e7aef7d124979b5689f0e6b21 100644
+--- a/.github/workflows/dispatch-unit-repeat.yaml
++++ b/.github/workflows/dispatch-unit-repeat.yaml
+@@ -182,7 +182,7 @@ jobs:
+       # the other shell they run under, is Ubuntu's /bin/sh).
+       - name: Install zsh
+         if: matrix.lane == 'harness'
+-        run: sudo apt-get update && sudo apt-get install -y --no-install-recommends zsh
++        uses: ./.github/actions/install-zsh
+       # The harness rows that ci-job-dispatch-ui.yaml skips for want of a database repeat here,
+       # as they run in a pod: e2e/__tests__/psql-session.test.ts, harness-stacks.test.ts's "psql
+       # reads its own stack's database", and the rows of replace-blocks-guard.test.ts that need a
