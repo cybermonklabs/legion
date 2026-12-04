@@ -1,0 +1,178 @@
+{
+  "testEngine": {
+    "name": "axe-core",
+    "version": "4.14.0"
+  },
+  "toolOptions": {
+    "runOnly": {
+      "type": "tag",
+      "values": ["wcag2a", "wcag2aa", "wcag21a", "wcag21aa", "wcag22aa"]
+    },
+    "reporter": "v1"
+  },
+  "violations": [
+    {
+      "id": "target-size",
+      "impact": "serious",
+      "tags": ["cat.sensory-and-visual-cues", "wcag22aa", "wcag258", "EN-301-549v4", "EN-9.2.5.8"],
+      "description": "Ensure touch targets have sufficient size and space",
+      "help": "All touch targets must be 24px large, or leave sufficient space",
+      "helpUrl": "https://dequeuniversity.com/rules/axe/4.14/target-size?application=playwright",
+      "nodes": [
+        {
+          "any": [
+            {
+              "id": "target-size",
+              "data": {
+                "minSize": 24,
+                "width": 50.5,
+                "height": 16
+              },
+              "relatedNodes": [],
+              "impact": "serious",
+              "message": "Target has insufficient size (50.5px by 16px, should be at least 24px by 24px)"
+            },
+            {
+              "id": "target-offset",
+              "data": {
+                "closestOffset": 18,
+                "minOffset": 24
+              },
+              "relatedNodes": [
+                {
+                  "html": "<a data-dispatch-ref=\"dispatch://CORE-1/artifact/verification-md\" class=\"dispatch-inline-link underline text-sky-700 dark:text-sky-400 hover:text-sky-900 dark:hover:text-sky-300\" href=\"/issues/CORE-1/artifacts/verification-md\">served by · CORE-1</a>",
+                  "target": [
+                    ".p-3:nth-child(1) > .text-slate-500.dark\\:text-slate-400.text-xs > .dispatch-inline-link.underline.hover\\:text-sky-900"
+                  ]
+                }
+              ],
+              "impact": "serious",
+              "message": "Target has insufficient space to its closest neighbors. Safe clickable space has a diameter of 18px instead of at least 24px."
+            }
+          ],
+          "all": [],
+          "none": [],
+          "impact": "serious",
+          "html": "<a data-dispatch-ref=\"dispatch://CORE-1/artifact/verification-md#b-c-ready\" class=\"underline text-sky-700 dark:text-sky-400 hover:text-sky-900 dark:hover:text-sky-300\" href=\"/issues/CORE-1/artifacts/verification-md#b-c-ready\">",
+          "target": [
+            ".p-3:nth-child(1) > ul > li:nth-child(1) > .gap-x-1.text-slate-500.dark\\:text-slate-400 > .underline.hover\\:text-sky-900.dark\\:hover\\:text-sky-300:nth-child(3)"
+          ],
+          "failureSummary": "Fix any of the following:\n  Target has insufficient size (50.5px by 16px, should be at least 24px by 24px)\n  Target has insufficient space to its closest neighbors. Safe clickable space has a diameter of 18px instead of at least 24px."
+        },
+        {
+          "any": [
+            {
+              "id": "target-size",
+              "data": {
+                "minSize": 24,
+                "width": 50.5,
+                "height": 16
+              },
+              "relatedNodes": [],
+              "impact": "serious",
+              "message": "Target has insufficient size (50.5px by 16px, should be at least 24px by 24px)"
+            },
+            {
+              "id": "target-offset",
+              "data": {
+                "closestOffset": 18,
+                "minOffset": 24
+              },
+              "relatedNodes": [
+                {
+                  "html": "<a data-dispatch-ref=\"dispatch://CORE-1/artifact/plan-md\" class=\"dispatch-inline-link underline text-sky-700 dark:text-sky-400 hover:text-sky-900 dark:hover:text-sky-300\" href=\"/issues/CORE-1/artifacts/plan-md\">served by · CORE-1</a>",
+                  "target": [
+                    ".p-3:nth-child(2) > .text-slate-500.dark\\:text-slate-400.text-xs > .dispatch-inline-link.underline.hover\\:text-sky-900"
+                  ]
+                }
+              ],
+              "impact": "serious",
+              "message": "Target has insufficient space to its closest neighbors. Safe clickable space has a diameter of 18px instead of at least 24px."
+            }
+          ],
+          "all": [],
+          "none": [],
+          "impact": "serious",
+          "html": "<a data-dispatch-ref=\"dispatch://CORE-1/artifact/plan-md#b-t0\" class=\"underline text-sky-700 dark:text-sky-400 hover:text-sky-900 dark:hover:text-sky-300\" href=\"/issues/CORE-1/artifacts/plan-md#b-t0\"><time datetime=\"2026-12-04T08:37:24.958175Z\" title=\"12/4/2026, 8:37:24 AM\">just now</time></a>",
+          "target": [
+            ".p-3:nth-child(2) > ul > li:nth-child(1) > .gap-x-1.text-slate-500.dark\\:text-slate-400 > .underline.hover\\:text-sky-900.dark\\:hover\\:text-sky-300:nth-child(3)"
+          ],
+          "failureSummary": "Fix any of the following:\n  Target has insufficient size (50.5px by 16px, should be at least 24px by 24px)\n  Target has insufficient space to its closest neighbors. Safe clickable space has a diameter of 18px instead of at least 24px."
+        }
+      ]
+    }
+  ],
+  "incomplete": [
+    {
+      "id": "label-content-name-mismatch",
+      "impact": "serious",
+      "tags": [
+        "cat.semantics",
+        "wcag21a",
+        "wcag253",
+        "EN-301-549",
+        "EN-9.2.5.3",
+        "RGAAv4",
+        "RGAA-6.1.5"
+      ],
+      "description": "Ensure that elements labelled through their content must have their visible text as part of their accessible name",
+      "help": "Elements must have their visible text as part of their accessible name",
+      "helpUrl": "https://dequeuniversity.com/rules/axe/4.14/label-content-name-mismatch?application=playwright",
+      "nodes": [
+        {
+          "any": [
+            {
+              "id": "label-content-name-mismatch",
+              "data": null,
+              "relatedNodes": [],
+              "impact": "serious",
+              "message": "Unable to determine if the visible text is part of the accessible name"
+            }
+          ],
+          "all": [],
+          "none": [],
+          "impact": "serious",
+          "html": "<button aria-label=\"Hide sidebar\" class=\"absolute top-2 right-2 min-h-11 min-w-11 rounded-lg text-sm font-medium hover:bg-slate-800\" type=\"button\"><span aria-hidden=\"true\">‹</span></button>",
+          "target": [".top-2"],
+          "failureSummary": "Fix any of the following:\n  Unable to determine if the visible text is part of the accessible name"
+        },
+        {
+          "any": [
+            {
+              "id": "label-content-name-mismatch",
+              "data": null,
+              "relatedNodes": [],
+              "impact": "serious",
+              "message": "Unable to determine if the visible text is part of the accessible name"
+            }
+          ],
+          "all": [],
+          "none": [],
+          "impact": "serious",
+          "html": "<button aria-expanded=\"false\" aria-haspopup=\"listbox\" aria-label=\"Edit labels\" class=\"min-h-11 shrink-0 ro...\" data-page-keys=\"\" type=\"button\">",
+          "target": ["button[aria-label=\"Edit labels\"]"],
+          "failureSummary": "Fix any of the following:\n  Unable to determine if the visible text is part of the accessible name"
+        },
+        {
+          "any": [
+            {
+              "id": "label-content-name-mismatch",
+              "data": null,
+              "relatedNodes": [],
+              "impact": "serious",
+              "message": "Unable to determine if the visible text is part of the accessible name"
+            }
+          ],
+          "all": [],
+          "none": [],
+          "impact": "serious",
+          "html": "<button aria-label=\"Hide margin\" class=\"min-h-11 min-w-11 rounded-lg text-sm font-medium hover:bg-slate-800\" type=\"button\"><span aria-hidden=\"true\">›</span></button>",
+          "target": ["button[aria-label=\"Hide margin\"]"],
+          "failureSummary": "Fix any of the following:\n  Unable to determine if the visible text is part of the accessible name"
+        }
+      ]
+    }
+  ],
+  "passes": [],
+  "inapplicable": []
+}
