@@ -7,12 +7,12 @@ import (
 )
 
 // A task an earlier release queued is that release's own text, which no record of this release
-// drew: main's tasks are prose, and a production check's look task (workflow/check.go's checkTask
-// on main) quotes the checking role's pending summary as it was written, after "woken by the wake
-// named at the last look — ". Main's Delivery.message sends any task behind its notes as
-// `prefix + text`, word for word. Such a task still reaches a session after the upgrade: a start
-// row or a pending delivery main queued is run or sent by this release, and the upgrade's restart
-// puts the relaunch's note, or the cut-turn note, in front of it.
+// drew: that release's tasks are prose, and a production check's look task (workflow/check.go's
+// checkTask in that release) quotes the checking role's pending summary as it was written, after
+// "woken by the wake named at the last look — ". That release's Delivery.message sends any task
+// behind its notes as `prefix + text`, word for word. Such a task still reaches a session after
+// the upgrade: a start row or a pending delivery that release queued is run or sent by this
+// release, and the upgrade's restart puts the relaunch's note, or the cut-turn note, in front of it.
 //
 // This change's own words say such a text goes as written: texts.InFront ("A text that no record
 // drew, such as an operator's task, goes in front of no note by this rule but by InFrontOfWords,
@@ -20,7 +20,7 @@ import (
 // still hold lines of a block's form, such as two `<details>` sections of a log ... such a text is
 // never read here, since its caller joins it as its author wrote it"). The task carries no record
 // of this release (no `kind:` line), so the input says it is no drawn text. Delivery.message
-// tells an undrawn text by its run alone (operatorsOwn: Generation 0), so main's task of a run is
+// tells an undrawn text by its run alone (operatorsOwn: Generation 0), so that release's task of a run is
 // read as a record, and the second `<details>` section of the tester's summary is renamed.
 func TestATaskAnEarlierReleaseQueuedGoesBehindTheNotesAsThatReleaseWroteIt(t *testing.T) {
 	const issue = "LEGION-208"

@@ -12,7 +12,7 @@ import (
 // such cycle. A cycle holds the child for an issue that is waiting for the child: the daemon names
 // it and acts no further, since taking the link off decides what the work depends on, which is a
 // person's decision, and dropping a Dispatch link of its own accord would lose a fact nobody asked
-// it to lose. The notice keeps record.EndChildRule word for word (EndChildRule), as main's notice
+// it to lose. The notice keeps record.EndChildRule word for word (EndChildRule), as an earlier release's notice
 // did, which dispatch://INFRA-3178's R6 has such a notice say (R8 of dispatch://INFRA-3686); how a
 // child leaves is what that text and the architect's prompt say (go/architect-common.md).
 //

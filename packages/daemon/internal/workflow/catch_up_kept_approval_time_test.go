@@ -7,7 +7,7 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/record"
 )
 
-// Main's catch-up of a kept decision (workflow/catch_up.go via workflow/parked_decision.go)
+// An earlier release's catch-up of a kept decision (workflow/catch_up.go via workflow/parked_decision.go)
 // named it with no time: "While nobody in %s's tree could hear it, a person
 // decided on the tree: %s (%s by %s)". The branch adds a time, and keeps the time a person
 // approved a spec document on the kept row's words (the daemon's noticeWords: "An approval and a

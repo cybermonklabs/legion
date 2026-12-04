@@ -8,11 +8,11 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/intake"
 )
 
-// Main's endLook (workflow/check.go) queues the retry of a look nobody reported as a
-// check_wake row whose reason is "the retry of a look nobody reported: "+cause, and main's tester
-// prompt (go/tester.md) told that reason apart from a pending report's: "for a look
+// An earlier release's endLook (workflow/check.go) queues the retry of a look nobody reported as a
+// check_wake row whose reason is "the retry of a look nobody reported: "+cause, and that release's
+// tester prompt (go/tester.md) told that reason apart from a pending report's: "for a look
 // your own `wake_at` started, the reason being the summary you sent, or for the retry of a look
-// nobody reported, the reason being that retry's sentence". Main's checkReported counts a report
+// nobody reported, the reason being that retry's sentence". That release's checkReported counts a report
 // of the check's current look "however that look ended — its bound came due, an operator's hold met
 // its start, or the checking role's claim failed in it (dispatch://INFRA-714/spec R12)".
 //
@@ -48,7 +48,7 @@ func TestARetryRowAnEarlierReleaseQueuedStaysARetryAfterALateReportOfItsLook(t *
 	}
 	earlier := decodeWake(t, checkWakeRows(t, rig.pool, issue)[0])
 	if earlier.Look != 1 || earlier.Reason != "the retry of a look nobody reported: look bound" || earlier.Retry {
-		t.Fatalf("the earlier release's row = %+v, want look 1's retry in main's words with no mark", earlier)
+		t.Fatalf("the earlier release's row = %+v, want look 1's retry in that release's words with no mark", earlier)
 	}
 
 	// The tester's report of look 1 lands after its bound ended it, as the checking agent's report

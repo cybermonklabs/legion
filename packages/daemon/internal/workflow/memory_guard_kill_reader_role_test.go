@@ -11,11 +11,11 @@ import (
 
 // dispatch://INFRA-3686's R4: "A card for a message from another session, and a card for a daemon
 // notice or role message, carries no reply command, no session id or role of the reader". The
-// memory-guard-kill notice, which main added and this branch made
+// memory-guard-kill notice, which an earlier release added and this branch made
 // a record, reaches the controller alone, on its project's controller topic, and the card prints
 // each field of the payload the outbox publishes there (record.Notice, the daemon's
-// controllerNotice). Main's notice carried `role: controller` beside its reason; this branch took
-// main's `role: architect` out of the checks-red notice for R4 (verification c-card-compact: "no
+// controllerNotice). An earlier release's notice carried `role: controller` beside its reason; this branch took
+// that release's `role: architect` out of the checks-red notice for R4 (verification c-card-compact: "no
 // field that names the reader's role"), and keeps `role: controller` here, on every cause. The
 // controller's prompt names every other field of the notice and not this one: the process is
 // "one of your own processes" in every text of the kind.

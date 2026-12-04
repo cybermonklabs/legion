@@ -41,7 +41,7 @@ func owedAPauseLaunch(r *podUpdateRig, role claim.Role) bool {
 	return false
 }
 
-// Main's notice of an operator's hold named the claims the hold is of, and only those
+// An earlier release's notice of an operator's hold named the claims the hold is of, and only those
 // (daemon/podupdate.go:operatorHoldReason, over heldByOperator: "An operator
 // suspended %s. The daemon does not replace the pod until the operator resumes each of them.").
 // heldByOperator counts a claim only where the round asks it (roundAsks), and the round asks no

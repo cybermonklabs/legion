@@ -41,8 +41,8 @@ func queuedRoot(key, parent, rank string, seq int64) record.Issue {
 }
 
 // joinedNotices is every child-status notice queued on child, as its facts: the change, the tree
-// it runs under, the phase a start begins (the first step of its plan, main's "starts planning
-// under"), the closed tree it came from and every issue it waited on.
+// it runs under, the phase a start begins (the first step of its plan, an earlier release's
+// "starts planning under"), the closed tree it came from and every issue it waited on.
 func joinedNotices(t *testing.T, pool *pgxpool.Pool, child string) []string {
 	t.Helper()
 	var told []string

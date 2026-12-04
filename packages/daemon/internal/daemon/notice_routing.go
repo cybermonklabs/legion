@@ -333,8 +333,8 @@ func earlierNoticeFor(tree treeSnapshot, architect claim.Token, runs func(claim.
 // (texts.UrgencyOf), read with the variant the notice's own payload carries
 // (record.Notice.UrgencyVariant, its keys of the same names). A copy of a notice (reholdNotice)
 // carries the payload of the row it copies, so it goes with that row's urgency. A row an earlier
-// release queued carries only the keys that release wrote: a checks-red row of main names no
-// head, and so goes med (texts' checksRedUrgency), as a phase-finished row of main names no to.
+// release queued carries only the keys that release wrote: a checks-red row of that release names
+// no head, and so goes med (texts' checksRedUrgency), as a phase-finished row of it names no to.
 func noticeUrgency(notice record.Notice, reader claim.Role) texts.Urgency {
 	return texts.UrgencyOf(notice.Kind, reader, notice.UrgencyVariant())
 }

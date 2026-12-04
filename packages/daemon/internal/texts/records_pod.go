@@ -30,9 +30,9 @@ type VolumeNearFullRecord struct {
 // (VolumeSize) with the time they were measured, whether a cut ended the walk early and the
 // targets it did not measure (VolumeMissing); the faults the trimmer recovered from; and whether
 // the trimmer switched itself off. Each Omitted count is how many entries the launcher's bound
-// left out of a list. The keys are the shape main's release keeps in its outbox rows. SizesAt is
+// left out of a list. The keys are the shape an earlier release kept in its outbox rows. SizesAt is
 // left out where it is zero, since then no walk measured the sizes, as in the report of a trimmer
-// that switched itself off: a row main's release queued, which writes the zero time, reads back as
+// that switched itself off: a row an earlier release queued, which writes the zero time, reads back as
 // zero all the same.
 type VolumeSweep struct {
 	PodUID              string          `json:"podUid"`

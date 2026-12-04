@@ -18,8 +18,8 @@ import (
 )
 
 // goldenStep is one step this change took out of a daemon text, for one set of its readers: the
-// kind, main's sentence as the Go literal of its builder, with a format verb (%s, %[1]s or %d, and …
-// stand for any text), and the readers.
+// kind, the sentence an earlier release sent, as the Go literal of its builder, with a format
+// verb (%s, %[1]s or %d, and … stand for any text), and the readers.
 type goldenStep struct {
 	kind     texts.Kind
 	sentence string
@@ -32,7 +32,7 @@ type goldenStep struct {
 // a step out of all the same.
 const goldenTurnEnded texts.Kind = "turn ended"
 
-// goldenWorkspaceAfterRelease is main's account of a workspace after an idle release,
+// goldenWorkspaceAfterRelease is an earlier release's account of a workspace after an idle release,
 // the one line of its data file workflow/workspace-after-release.txt without the line's newline,
 // which its wake task said (workflow/wake.go:WakeTask) and its plugin's workspace recreated notice
 // said too (packages/pi-shared/src/workspace-recreated.ts).
@@ -90,7 +90,7 @@ var goldenSteps = []goldenStep{
 	{texts.CheckLook, "At that report the daemon stops this process and keeps this session, and your next look resumes it with a task naming the summary you gave as what woke it.", "implementer"},
 	{texts.CheckLook, " Wait for nothing in this session: end the turn with the report.", "tester"},
 	{texts.CheckLook, " Wait for nothing in this session: end the turn with the report.", "implementer"},
-	// This sentence is main's, the tail of the look-id line (intake/facts.go:LookIDLine,
+	// This sentence is an earlier release's, the tail of the look-id line (intake/facts.go:LookIDLine,
 	// "This look has the look id `<id>`. Your report gives check_opened_at and look_id from
 	// this task."); the report's step in the look task itself is the row below.
 	{texts.CheckLook, "Your report gives check_opened_at and look_id from this task.", "tester, implementer"},
@@ -120,8 +120,8 @@ var goldenSteps = []goldenStep{
 	{texts.ArchitectStart, " Decompose nothing anew.", "architect (root)"},
 	{texts.ArchitectStart, "Re-admission cleared the old generation and its design gate with it. ", "architect (root)"},
 	{texts.ArchitectStart, " Its pull request has merged, so the daemon starts no worker for that phase, and the root stands there until the rest of its tree has left the workflow, when the daemon closes it.", "architect (root)"},
-	// Main's wake after a release (workflow/wake.go:WakeTask, "..." +
-	// WorkspaceAfterRelease + " Your session is as you left it. "), whose middle is main's data
+	// An earlier release's wake after a release (workflow/wake.go:WakeTask, "..." +
+	// WorkspaceAfterRelease + " Your session is as you left it. "), whose middle is that release's data
 	// file (goldenWorkspaceAfterRelease).
 	{texts.PodWake, "Your issue's pod had been released while it was idle, and this wake brought it back. %s Your session is as you left it. ", "planner, implementer, tester, reviewer, merger"},
 	{texts.PodWake, "Your issue's pod had been released while it was idle, and this wake brought it back. %s Your session is as you left it. ", "architect"},
@@ -141,7 +141,7 @@ var goldenSteps = []goldenStep{
 	{texts.PodWake, ". Nothing else asked for you, so take up your phase where you left it.", "planner, implementer, tester, reviewer, merger"},
 	{texts.PodWake, "Your project was paused, and its pause stopped your session. This wake started it again. Your pod, your workspace and any work you had not pushed are as you left them. ", "planner, implementer, tester, reviewer, merger"},
 	{texts.PodWake, "Your project was paused, and its pause stopped your session. This wake started it again. Your pod, your workspace and any work you had not pushed are as you left them. ", "architect"},
-	// Main's message of a declined idle release (daemon/outbox.go:declineMessage),
+	// An earlier release's message of a declined idle release (daemon/outbox.go:declineMessage),
 	// told to the role the release's check read the workspace through: any role of the issue pod.
 	{texts.IdleReleaseDeclined, "The idle release does not take a pod whose workspace holds such work, so the pod stays and the release waits for your push. The daemon does not push for you.", "planner, implementer, tester, reviewer, merger"},
 	{texts.IdleReleaseDeclined, "The idle release does not take a pod whose workspace holds such work, so the pod stays and the release waits for your push. The daemon does not push for you.", "architect"},
@@ -210,9 +210,9 @@ var goldenSteps = []goldenStep{
 	{texts.OutOfMemoryNote, "The work that filled the pod can be another role's, not yours. An issue pod runs no heavy build and no whole test suite, so read skill://legion-worker/references/tools.md before you run such work again, and send it to CI on the pull request or where your deployment's instructions say.", "planner, implementer, tester, reviewer, merger"},
 	{texts.OutOfMemoryNote, "The work that filled the pod can be another role's, not yours.", "architect"},
 	{texts.OutOfMemoryNote, "An issue pod runs no heavy build and no whole test suite, so read skill://legion-worker/references/tools.md before you run such work again, and send it to CI on the pull request or where your deployment's instructions say.", "architect"},
-	// Main's notes of a disk limit eviction behind its plain sentence (supervise/plain_cause.go:
+	// An earlier release's notes of a disk limit eviction behind its plain sentence (supervise/plain_cause.go:
 	// diskLimitCounts, testDatabaseCounts), which both the relaunch note's cause and the cut-turn
-	// note's sentence carried (endDied), and main's sentence of a task sent again to a process a
+	// note's sentence carried (endDied), and that release's sentence of a task sent again to a process a
 	// read found running (supervise/delivery.go:sentAgainTask).
 	{texts.RelaunchNote, "That limit counts each role's home, /tmp and /var/tmp, the container's logs and what is written in the container's own layer.", "planner, implementer, tester, reviewer, merger"},
 	{texts.RelaunchNote, "That limit counts each role's home, /tmp and /var/tmp, the container's logs and what is written in the container's own layer.", "architect"},
@@ -411,7 +411,7 @@ var goldenSteps = []goldenStep{
 	{texts.ArchitectStalled, " The daemon writes no second start while that task stands.", "controller"},
 	{texts.ArchitectStalled, ", and the outbox only runs that start again on its backoff", "controller"},
 	{texts.ArchitectStalled, " The root waits on a person, and the daemon queues the next start of its architect when that wait is answered.", "controller"},
-	// Main's pod-wait-held reasons (daemon/idle.go:podWaitHeldWords, daemon/outbox.go:
+	// An earlier release's pod-wait-held reasons (daemon/idle.go:podWaitHeldWords, daemon/outbox.go:
 	// podWaitWithNoReleaseWords and podWaitDeclinedWords): what the record's fields mean, each step
 	// they gave the controller, and what ends the wait.
 	{texts.PodWaitHeld, "The daemon removes such a pod when it has had no activity for %d minutes, but not while the operator or the controller holds a claim of it.", "controller"},
@@ -635,7 +635,7 @@ var goldenSteps = []goldenStep{
 	{texts.PlanNotTaken, "%s is in the variant %s of the experiment %s, whose issues run the project's default steps.", "architect"},
 	{texts.RetroHeld, "A parent is accepted only once no issue beneath it is still in the workflow.", "architect"},
 	{texts.RetroHeld, "Run each one to done, or end it; Legion starts the retro when the last one leaves.", "architect"},
-	// The steps of main's texts that a row of its own names: the look task's wake_at, its defect steps
+	// The steps of an earlier release's texts that a row of its own names: the look task's wake_at, its defect steps
 	// and its report step
 	// (workflow/check.go:checkTask), the update ask's turn (supervise/table.go:UpdateTask), the
 	// relaunch's continue for the controller (supervise/relaunch.go:relaunchSentence), the provider
@@ -665,7 +665,7 @@ var goldenSteps = []goldenStep{
 	{texts.RootResume, " Your %s is approved at version %d and the design gate is open: %s, so act on it as on design-approved.", "architect (root)"},
 	{texts.ArchitectStart, " register that spec%s at its current version, which opens the design gate with no approval.", "architect (root)"},
 	{goldenTurnEnded, "Nothing else was touched. Decide whether that call is still worth making, and go on with your work.", "controller"},
-	// The rest of main's start task (workflow/architect_start.go). Each of its steps has a row
+	// The rest of an earlier release's start task (workflow/architect_start.go). Each of its steps has a row
 	// here: writeFreshTree's spec and decomposition, writeCarriedPhase's resume,
 	// writeGateStanding's carry and take-up (its two literals joined), writeGateOpen's take-up,
 	// and writeGateAsk's approval and registration for one gated document and for several. Its
@@ -705,8 +705,9 @@ var goldenSteps = []goldenStep{
 	{texts.ArchitectStart, "its %s is registered at version %d and a person has approved that version", "architect (root)"},
 	{texts.ArchitectStart, "its %s is registered at version %d and a person has asked for changes to it", "architect (root)"},
 	{texts.ArchitectStart, "its %s is registered at version %d and no person has answered it", "architect (root)"},
-	// The sentences of the texts main wrote since, each of which this change made a record of its
-	// kind. The wait on children (workflow/awaiting_children.go:awaitingChildrenNotice,
+	// The sentences of the texts earlier releases wrote while this change was open, each of which
+	// this change made a record of its kind. The wait on children
+	// (workflow/awaiting_children.go:awaitingChildrenNotice,
 	// ReturnFromChildren, returnTask, mergedChildren): the rules for ending a child stay word for
 	// word (record.EndChildRule), so the row of ChildrenFirst names them and no row repeats them.
 	{texts.AwaitingChildren, "is in awaiting_children, holding the start of %s: %s. No phase of %s starts while Dispatch shows an open child under it: %s.", "architect"},
@@ -841,7 +842,7 @@ var goldenSteps = []goldenStep{
 	{texts.ClaimWriteRefused, "The daemon put the claim back to the row in the store, and it asks the agent for its state. ", "architect, controller"},
 	{texts.ClaimWriteRefused, "Architect: act only if the role stays stuck for more than one probe interval (probe_interval_seconds). Then send the claim and this notice to the controller. ", "architect"},
 	{texts.ClaimWriteRefused, "Controller: treat this as a defect of the daemon. In the daemon's log, find the lines %s and %s for this claim. File the defect with the claim, the SQLSTATE and the constraint.", "controller"},
-	// The sentences of main's texts that the merges of main took out, for each reader whose prompt
+	// The sentences of an earlier release's texts that the merges of main took out, for each reader whose prompt
 	// gives the step: the root's resume on an ancestor's approval
 	// (workflow/awaiting_reconcile.go:resumeTask), the kept decisions
 	// (workflow/parked_decision.go:KeptDecisionsTask), the look task's report

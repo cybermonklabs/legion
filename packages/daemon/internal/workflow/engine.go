@@ -1642,7 +1642,7 @@ func WorkerDied(issue string, role claim.Role, at phase.Phase, failure *record.N
 
 // WorkerDiedNotWorking is the worker-died notice of a role whose claim failed while issue works a
 // phase the role does not work (claimFailed): the notice WorkerDied builds, with the phase the
-// issue works (Working) and that the failure holds nothing (NothingHeld), the fact main's notice
+// issue works (Working) and that the failure holds nothing (NothingHeld), the fact an earlier release's notice
 // gave ("; nothing is held"), which dispatch://INFRA-2009's R5 keeps. That the phase runs on and
 // nothing waits on the architect's retry_or_escalate is the architect's prompt's reading
 // (go/architect-common.md).
@@ -1664,7 +1664,7 @@ func HeldFailureNotice(issue string, role claim.Role, from phase.Phase, failure 
 // its account of the start each whole and on one line with every character kept (lineEscaped),
 // each line break and each backslash written as Go writes it in a string, so two texts never read
 // alike, a blank line stays in its place, and a reader that unescapes the value gets the text as
-// it came, as main carried it whole. The account of a death ends in a tail of the role's log over
+// it came, as an earlier release carried it whole. The account of a death ends in a tail of the role's log over
 // many lines, a sentence of refused turns holds the provider's message, and a start's account can
 // run over lines too, so as they came each would be a value over several lines, which the card
 // that shows the notice can write only with an escaped new line. It is a copy where any of the
@@ -1800,7 +1800,7 @@ func oneBoundedLine(text string) (string, bool) {
 // writes it in a string (escapedInLine), `\n` for a line feed, `\u2028` for the line separator and
 // `\\` for a backslash, and every other byte as it was. The backslash is written so too because a
 // name a role chose may hold one followed by an `n`, which would otherwise read as the line feed
-// of another name (main wrote each such name with %q, which tells the two apart). Text that holds
+// of another name (an earlier release wrote each such name with %q, which tells the two apart). Text that holds
 // neither is returned as it is.
 func lineEscaped(text string) string {
 	at := strings.IndexFunc(text, escapedInLine)
@@ -2244,7 +2244,7 @@ func (e *Engine) memoryGuardKill(ctx context.Context, tx pgx.Tx, fact intake.Mem
 // (printable), its pid, how much it held, and the pod's memory against its
 // limit: the anonymous memory reading for the guard, the memory counter for the kernel
 // (memoryKillCause). The sizes are binary units a reader can compare at a glance (binarySize).
-// Every cause says where heavy work runs (texts.MemoryKillHeavyWork), as main's note ended every
+// Every cause says where heavy work runs (texts.MemoryKillHeavyWork), as an earlier release's note ended every
 // cause with it and dispatch://INFRA-3557's W4 has the guard's note say it.
 func MemoryKillMessage(issue string, report shimwire.LauncherMemoryKill) texts.MemoryKillRecord {
 	cause, pod := memoryKillCause(report)
@@ -2337,9 +2337,9 @@ func (e *Engine) controllerMemoryGuardKill(ctx context.Context, tx pgx.Tx, fact 
 // cause names (memoryKillCause), the process by its executable as the launcher sent it, with every
 // character that does not print written as its Go escape (printable) and none
 // of its arguments, its pid, how much it held and the pod's limit, each size in binary units
-// (binarySize), as MemoryKillMessage writes them for a role. It names no role: main's notice named
+// (binarySize), as MemoryKillMessage writes them for a role. It names no role: an earlier release's notice named
 // `role: controller`, the role of its one reader on every cause, which the controller's card would
-// print (texts.MemoryGuardKillRecord). What main's notice said beside them, which differs by cause,
+// print (texts.MemoryGuardKillRecord). What that release's notice said beside them, which differs by cause,
 // is the controller's prompt's (roles/controller-root.md).
 func ControllerMemoryGuardKillNotice(project string, report shimwire.LauncherMemoryKill) texts.MemoryGuardKillRecord {
 	cause, pod := memoryKillCause(report)
@@ -3492,7 +3492,7 @@ func noticeFor(trigger TriggerKind, issue record.Issue, from, to phase.Phase, ha
 // (decision 9 of the plan), and the handoff commit), and whole where it names none.
 //
 // A worker's own backward move (TriggerBackward, request_backward_move) keeps the phase-finished
-// kind the architect's prompt routes on, says that it is that move (moved_back: true), as main's
+// kind the architect's prompt routes on, says that it is that move (moved_back: true), as an earlier release's
 // "moved back to <to> by the <role>" did whatever the words, and carries in reason the words the
 // role that moved it gave, whole, by that role at now: Dispatch's own bound already holds them,
 // since the move posts them on the issue (backwardReasonRefusal). The handoff row a move writes is

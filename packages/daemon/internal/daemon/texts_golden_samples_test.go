@@ -864,7 +864,7 @@ func (b *goldenBuild) startParts(r goldenRendering) {
 	b.task(r, "alone", claim.RoleArchitect, issue, supervise.RelaunchNote(issue, ended, false),
 		goldenWant("issue", issue, "cause", cause, "in_turn", true))
 	// With no report of the process's last turn: a process in no turn (sample 1) and a turn cut off
-	// whose record names no work that stopped (sample 2), of each of which main's note said that
+	// whose record names no work that stopped (sample 2), of each of which an earlier release's note said that
 	// every subagent and background job of the process is gone.
 	unreported := supervise.EndedWork{At: r.at(2), Cause: cause, Turn: r.n == 2}
 	want := goldenWant("issue", r.key(63), "cause", cause, "process_background_work", texts.ProcessBackgroundWorkGone)

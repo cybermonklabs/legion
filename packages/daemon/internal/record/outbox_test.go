@@ -1170,10 +1170,10 @@ func TestAPhaseEndedRowDecodesWithAndWithoutADroppedMergeForward(t *testing.T) {
 const newsOnlyRefusal = "a supervise start for news alone carries no task and no entry"
 
 // A hook prompt's message is three parts with a blank line between them: its first line, which
-// R8 keeps as main writes it because a worker knows a hook by it; the hook's words exactly as the
+// R8 keeps as an earlier release wrote it because a worker knows a hook by it; the hook's words exactly as the
 // deployment wrote them; and the facts as key: value lines, the form the renderer writes. The
-// facts stand below the words, because the shipped hook's words point at them. They are main's
-// facts: the count that fired the hook, every move count of the issue in the order
+// facts stand below the words, because the shipped hook's words point at them. They are the facts
+// an earlier release gave: the count that fired the hook, every move count of the issue in the order
 // phase.MovePairs() gives (neither the map's own order nor alphabetical), and the pull
 // request only for an issue with one. The words of the hook come through whole: a prompt that
 // spells a word in angle brackets is published with it, since the daemon substitutes nothing
@@ -1840,7 +1840,7 @@ func TestAnOutboxRowOfAKindOffTheListIsRefused(t *testing.T) {
 	}
 }
 
-// Each row below is the payload main's daemon queued, as its JSON stands in the outbox: a
+// Each row below is the payload an earlier release's daemon queued, as its JSON stands in the outbox: a
 // phase-finished notice whose reason holds the move back's prose, a worker-stalled notice, a
 // base-merged and a pr-merged-into-base notice, an architect-stalled wake and a memory-guard-kill
 // notice whose facts are a sentence in the reason,
@@ -1848,7 +1848,7 @@ func TestAnOutboxRowOfAKindOffTheListIsRefused(t *testing.T) {
 // kept, a held notice with the architect's words, the tick's lists, a role message of no kind with
 // its body, an update ask with its text, a merge forward's ask and its landed, and a start with
 // the decisions it kept. This daemon decodes and validates each, for one release, into the
-// payload main wrote.
+// payload that release wrote.
 func TestARowAnOlderDaemonQueuedStillDecodes(t *testing.T) {
 	at := time.Date(2026, 11, 8, 9, 0, 0, 0, time.UTC)
 	kept := &KeptDecisions{Decisions: []DecisionMark{{Ref: "dispatch://LEGION-208/ask/a1", At: at, Issue: "LEGION-208", Decision: DecisionAskAnswered, Actor: "user:alice"}}}
@@ -1944,17 +1944,17 @@ func TestARowAnOlderDaemonQueuedStillDecodes(t *testing.T) {
 		t.Run(tc.name, func(t *testing.T) {
 			got, err := DecodeOutboxPayload(OutboxRow{ID: 77, Kind: tc.kind, Issue: "LEGION-208", Payload: json.RawMessage(tc.payload)})
 			if err != nil {
-				t.Fatalf("the row main's daemon queued does not decode: %v", err)
+				t.Fatalf("the row an earlier release's daemon queued does not decode: %v", err)
 			}
 			if !reflect.DeepEqual(got, tc.want) {
 				gotJSON, _ := json.Marshal(got)
-				t.Fatalf("the row main's daemon queued decodes as %s, want the payload it wrote %s", gotJSON, tc.payload)
+				t.Fatalf("the row an earlier release's daemon queued decodes as %s, want the payload it wrote %s", gotJSON, tc.payload)
 			}
 		})
 	}
 }
 
-// The sentences of a pr-merged-into-base notice as main's workflow/pullrequest.go (mergedIntoOtherBase)
+// The sentences of a pr-merged-into-base notice as an earlier release's workflow/pullrequest.go (mergedIntoOtherBase)
 // wrote them: of an issue that was done before the merge, of a child whose production check waits
 // for its base, and of a root whose recorded merges do not confirm that the change reaches the
 // default branch.
@@ -1970,12 +1970,12 @@ const (
 		"A person closes the root issue. `close_root` refuses it once its phase has started."
 )
 
-// A pr-merged-into-base row main's daemon queued, with its facts in the sentences of its reason, can
+// A pr-merged-into-base row an earlier release's daemon queued, with its facts in the sentences of its reason, can
 // be in the outbox when this release runs, as a base-merged row can. It decodes, and the copy the
 // daemon publishes for it carries the kind, the role and that reason as the row held it, and no key
 // of this release's record. It is told at med to the architect above the child, as a row of this
 // release is, and the copy is a valid row again, which a re-hold of it queues.
-func TestAPrMergedIntoBaseRowMainQueuedIsPublishedWithItsSentences(t *testing.T) {
+func TestAPrMergedIntoBaseRowAnEarlierReleaseQueuedIsPublishedWithItsSentences(t *testing.T) {
 	for _, tc := range []struct{ name, reason string }{
 		{"an issue done before the merge", mergedIntoBaseOfADoneIssue},
 		{"a child", mergedIntoBaseOfAChild},
@@ -1986,11 +1986,11 @@ func TestAPrMergedIntoBaseRowMainQueuedIsPublishedWithItsSentences(t *testing.T)
 			row := OutboxRow{ID: 77, Kind: OutboxKindNotice, Issue: "LEGION-209", Payload: json.RawMessage(payload)}
 			decoded, err := DecodeOutboxPayload(row)
 			if err != nil {
-				t.Fatalf("the row main's daemon queued does not decode: %v", err)
+				t.Fatalf("the row an earlier release's daemon queued does not decode: %v", err)
 			}
 			notice, ok := decoded.(Notice)
 			if !ok || notice.Kind != texts.PRMergedIntoBase || notice.Role != claim.RoleArchitect || notice.Reason != tc.reason {
-				t.Fatalf("the row decodes as %#v, want a pr-merged-into-base notice for an architect with main's reason", decoded)
+				t.Fatalf("the row decodes as %#v, want a pr-merged-into-base notice for an architect with the reason an earlier release wrote", decoded)
 			}
 			published, key := notice.Published(row.ID)
 			if key != OutboxKey(row.ID) {
@@ -2024,9 +2024,9 @@ func TestAPrMergedIntoBaseRowMainQueuedIsPublishedWithItsSentences(t *testing.T)
 }
 
 // A trimmer that switched itself off made its report with no size walk, so the row this daemon
-// queues for it holds no sizesAt, where main's release wrote the zero time there. Both rows decode
+// queues for it holds no sizesAt, where an earlier release wrote the zero time there. Both rows decode
 // into the same sweep, which states no time of a walk.
-func TestAVolumeRowOfNoWalkHoldsNoWalkTimeAndMainsRowStillDecodes(t *testing.T) {
+func TestAVolumeRowOfNoWalkHoldsNoWalkTimeAndAnEarlierReleasesRowStillDecodes(t *testing.T) {
 	off := &VolumeNearFull{PodUID: "pod-uid", Trimmer: "trim-1", Episode: 1, RaisedBy: "first", UsedBytes: 45 << 30, FreeBytes: 1 << 30,
 		StopReason: "the trimmer switched itself off after 3 panics in a row of sweeps", Sizes: []VolumeSize{},
 		Faults: []string{"panic: a", "panic: b", "panic: c"}, SwitchedOff: true}
@@ -2047,7 +2047,7 @@ func TestAVolumeRowOfNoWalkHoldsNoWalkTimeAndMainsRowStillDecodes(t *testing.T) 
 	for _, tc := range []struct {
 		name    string
 		payload json.RawMessage
-	}{{"this daemon's row", row.Payload}, {"main's row", json.RawMessage(mains)}} {
+	}{{"this daemon's row", row.Payload}, {"an earlier release's row", json.RawMessage(mains)}} {
 		got, err := DecodeOutboxPayload(OutboxRow{ID: 77, Kind: OutboxKindNotice, Issue: "LEGION-208", Payload: tc.payload})
 		if err != nil {
 			t.Fatalf("%s does not decode: %v", tc.name, err)

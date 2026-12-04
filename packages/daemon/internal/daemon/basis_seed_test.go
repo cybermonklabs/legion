@@ -33,7 +33,7 @@ func basisEndOf(n record.Notice) texts.BasisEnd {
 
 // basisSeedAncestorRef is the ancestor's primary document, which each basis-ended notice of these
 // tests is about, and namesBasisSeedAncestor says that n names that ancestor and that document:
-// main's text named "the primary document of LEGION-100 (dispatch://LEGION-100/spec)".
+// an earlier release's text named "the primary document of LEGION-100 (dispatch://LEGION-100/spec)".
 const basisSeedAncestorRef = "dispatch://" + basisSeedAncestor + "/spec"
 
 func namesBasisSeedAncestor(n record.Notice) bool {

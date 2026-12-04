@@ -511,7 +511,7 @@ func designLow() []urgencyCase {
 		// accepting, which the architect holds itself, and med for an issue held from a worker's
 		// phase, which no worker holds (its notice names the hold). Every row this release writes
 		// names its head; a row that names none is an earlier release's, which names no hold either
-		// and may be of a held issue, so it is med in every phase (main's row of an issue held from
+		// and may be of a held issue, so it is med in every phase (an earlier release's row of an issue held from
 		// testing, workflow's mergeForward: role, phase and reason alone). pr-merged to the
 		// architect is low, and pr-merged-into-base to it is med in every phase: the architect above
 		// a child ends it, so the notice is one it acts on.
@@ -541,7 +541,7 @@ func designLow() []urgencyCase {
 		{texts.RestingRoot, arch, texts.Variant{Change: texts.RestingClosed}, texts.Med},
 		{texts.RestingRoot, arch, texts.Variant{Change: texts.RestingLeft}, texts.Med},
 		{texts.RestingRoot, arch, texts.Variant{}, texts.Med},
-		// plan-not-taken and retro-held to the architect (main's notices of an owner's plan): the
+		// plan-not-taken and retro-held to the architect (the notices of an owner's plan): the
 		// first step already runs the plan it took, and the daemon starts the held retro by itself
 		// when the last issue beneath leaves, so neither waits on the architect (texts' lowToArchitect).
 		{texts.PlanNotTaken, arch, texts.Variant{}, texts.Low},

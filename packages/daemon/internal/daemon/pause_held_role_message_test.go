@@ -119,9 +119,9 @@ func TestARoleMessageThePauseHeldForARoleItStoppedIsDeliveredOnceAfterTheResume(
 // The role was released before the pause, so without the pause the message would have reached
 // no session either, and a launch at the resume would wake a session for nothing. R5 of
 // dispatch://INFRA-3686 ("A project's resume still launches each reader it held a `low` text for")
-// could be read as asking for that launch; the issue's architect ruled that main's rule stands
-// here. So this change keeps main's behaviour for a `low` role message held for a role released
-// before the pause.
+// could be read as asking for that launch; the issue's architect ruled that an earlier release's
+// rule stands here. So this change keeps an earlier release's behaviour for a `low` role message
+// held for a role released before the pause.
 func TestARoleMessageThePauseHeldForARoleReleasedBeforeThePauseKeepsMainsRule(t *testing.T) {
 	t.Parallel()
 	r := newPauseDaemonRig(t, nil)

@@ -1241,8 +1241,8 @@ func TestOutboxControllerNoticeGoesToTheControllersRoleTopicAlone(t *testing.T) 
 	}
 }
 
-// A tick row main's release queued (#6728, legion-v26.86.0) carries its slots reading as that
-// release's record.SlotsReading writes it: every count's key, and the reading's sentence as `line`
+// A tick row an earlier release queued carries its slots reading as that release's
+// record.SlotsReading writes it: every count's key, and the reading's sentence as `line`
 // beside them. Such a row can stand in the outbox at the upgrade: one the old daemon queued before
 // it stopped, or one that waited while Envoy was down. This release decodes it strictly, as it
 // decodes every row (record.DecodeOutboxPayload), and delivers it as it delivers every controller
@@ -1250,9 +1250,9 @@ func TestOutboxControllerNoticeGoesToTheControllersRoleTopicAlone(t *testing.T) 
 // tick's record states (texts.SlotsReading) and no `line`. A row the decode refused would be
 // retried for ever, and while it stood admission would queue no later tick
 // (record.Store.ControllerNoticePending).
-func TestATickRowMainsReleaseQueuedIsDeliveredWithItsCountsAndNoLine(t *testing.T) {
+func TestATickRowAnEarlierReleaseQueuedIsDeliveredWithItsCountsAndNoLine(t *testing.T) {
 	t.Parallel()
-	// The payload as main's daemon encodes a tick's record.Notice: its kind, and its slots reading
+	// The payload as an earlier release's daemon encodes a tick's record.Notice: its kind, and its slots reading
 	// with every count's key and the sentence record.SlotsLine wrote of those counts.
 	slots := `{"inUse":2,"cap":3,"p0":1,"working":{"count":1,"oldest":"2026-11-21T08:00:00Z"},` +
 		`"stopped":{"count":0},"person":{"count":1,"oldest":"2026-11-21T07:00:00Z"},"issue":{"count":0},` +
@@ -1270,7 +1270,7 @@ func TestATickRowMainsReleaseQueuedIsDeliveredWithItsCountsAndNoLine(t *testing.
 	publisher.holds(legionController, "ses_controller")
 
 	if err := (&outbox{project: "legion", dispatchProject: "LEGION", pool: pool, records: record.NewStore(), notices: publisher}).execute(context.Background(), row); err != nil {
-		t.Fatalf("deliver the tick row main's release queued: %v", err)
+		t.Fatalf("deliver the tick row an earlier release queued: %v", err)
 	}
 	if got := publisher.topics(); fmt.Sprint(got) != "["+controllerRoleTopic+"]" {
 		t.Fatalf("the tick went to %v, want the controller's role topic alone", got)
@@ -1283,7 +1283,7 @@ func TestATickRowMainsReleaseQueuedIsDeliveredWithItsCountsAndNoLine(t *testing.
 		t.Fatalf("encode the published tick: %v", err)
 	}
 	if want := `{"kind":"tick","slots":` + slots + `}}`; string(published) != want {
-		t.Fatalf("the published tick is\n%s\nwant main's counts and no line:\n%s", published, want)
+		t.Fatalf("the published tick is\n%s\nwant the counts an earlier release queued and no line:\n%s", published, want)
 	}
 }
 

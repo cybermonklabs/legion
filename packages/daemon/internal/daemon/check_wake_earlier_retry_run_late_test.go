@@ -14,9 +14,9 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/workflow"
 )
 
-// Main's endLook (workflow/check.go) queues the retry of a look nobody reported as a
-// check_wake row whose reason is "the retry of a look nobody reported: "+cause, and main's tester
-// prompt (go/tester.md) told such a look apart from the tester's own wake by that
+// An earlier release's endLook (workflow/check.go) queues the retry of a look nobody reported as a
+// check_wake row whose reason is "the retry of a look nobody reported: "+cause, and that release's
+// tester prompt (go/tester.md) told such a look apart from the tester's own wake by that
 // reason: "for a look your own `wake_at` started, the reason being the summary you sent, or for
 // the retry of a look nobody reported, the reason being that retry's sentence".
 //

@@ -49,7 +49,7 @@ import (
 //     and the 5 children not yet released whole, which are the 25 that are not done; the 35 done
 //     ones by key alone; and the 3 waiting in accepting for this architect's acceptance, in the
 //     catch-up's accepting list. The record has no reason (texts.CatchUpRecord): the accepting
-//     list is where main's reason named them.
+//     list is where an earlier release's reason named them.
 //   - The children-first notice names all 30 open children.
 //   - A tick names its held and blocked lists and its 30 silent workers whole.
 //   - The CI settlement, the review-stuck reason of a head GitHub will not merge, and the

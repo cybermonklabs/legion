@@ -432,7 +432,7 @@ type sentences struct{ abandoned, ended bool }
 // role's own log, a line that opens a block's tag among it, and the task was drawn before any note
 // was. The notes stay word for word. A task that no record of this release drew is another
 // author's words, which go as that author wrote them, tags and all: an operator's task, and a task
-// an earlier release queued (a start row or a pending delivery main stored, which this release
+// an earlier release queued (a start row or a pending delivery that release stored, which this release
 // runs or sends after the upgrade's restart, behind the relaunch's note or the cut-turn note),
 // whose prose can quote a role's summary as that role wrote it, a log in two `<details>` sections
 // among it. The notes go in front of it joined by texts.InFrontOfWords, which draws again any

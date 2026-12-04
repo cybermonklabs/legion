@@ -147,7 +147,7 @@ func TestPodUpdateTheControllerAsksForOpensTheRoundAndItsAskReachesEachReadyRole
 	rows := map[claim.Role]int{}
 	for _, ask := range rig.asks() {
 		rows[ask.Role]++
-		// The record names what the role's push keeps, so each role's is its own (main's #5161).
+		// The record names what the role's push keeps, so each role's is its own.
 		want := supervise.UpdateTask(podUpdateIssue, ask.Role, podUpdateRound, podUpdatePod, nil, requestedPodUpdateReasons, podUpdateStart.Add(podUpdateGrace))
 		if ask.Round != podUpdateRound || ask.Pod != podUpdatePod || !reflect.DeepEqual(ask.Record(podUpdateIssue), want) {
 			t.Errorf("the ask to the %s = %+v, want round %s of pod %s with the record:\n%+v", ask.Role, ask, podUpdateRound, podUpdatePod, want)

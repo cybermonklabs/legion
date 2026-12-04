@@ -226,7 +226,7 @@ func (b *goldenBuild) notices(r goldenRendering) {
 			"merge_commit", merged.MergeSHA, "branch", merged.Branch, "stacked_pull_request", ref))
 	// pr-merged-into-base: a child's pull request merged into a branch that is not the default
 	// branch, by each way the change reaches the default branch (with the production check where
-	// main's builder named it), an issue that was done before the merge, and a root.
+	// an earlier release's builder named it), an issue that was done before the merge, and a root.
 	into := record.Issue{Key: r.key(150), Tree: r.key(99), DefaultBranch: "main-" + r.words("merged-into-base/default", 5), Phase: phase.Merging}
 	intoPR := record.PullRequest{Issue: into.Key, Repo: r.repo, Number: 900 + r.n, Base: "legion/" + r.key(151)}
 	intoRef, carrierRef := texts.PullRequestRef(r.repo, intoPR.Number), texts.PullRequestRef(r.repo, 910+r.n)
@@ -320,7 +320,7 @@ func (b *goldenBuild) notices(r goldenRendering) {
 				"begins", begins.Text, "words.begins.by", texts.ByDaemon, "words.begins.at", queued, "words.begins.rest", begins.Rest))
 		// A message of the daemon's own whose first line is empty, ended by a carriage return and a
 		// line feed: begins quotes nothing, and the notice says that the first line is empty, as
-		// main's said that such a message begins "".
+		// an earlier release's notice said that such a message begins "".
 		blank := "\r\n" + r.words("refused/blank", dispatchbody.BlockUnits+120)
 		answer = goldenPostRefused(t, issue.Key, blank)
 		refused = messagePostRefused(issue.Key, record.MessagePost{Body: blank}, answer)
@@ -1298,7 +1298,7 @@ func (b *goldenBuild) catchUps(r goldenRendering) {
 			want["catch_up.gates[0].step"], want["catch_up.gates[0].version"] = "spec", fmt.Sprint(tree.gate.LatestVersion)
 			want["catch_up.gates[0].open"], want["catch_up.gates[0].document"] = "false", "dispatch://"+tree.owner.Key+"/spec"
 			want["relaunch.cause"] = ended.Cause
-			// A turn cut off whose record names no work that stopped and no report: main's note said
+			// A turn cut off whose record names no work that stopped and no report: an earlier release's note said
 			// that every other subagent and background job of the process is gone too.
 			if !ended.Reported {
 				want["relaunch.process_background_work"] = texts.ProcessBackgroundWorkGone

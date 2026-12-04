@@ -835,7 +835,7 @@ func messagePostRefused(issue string, payload record.MessagePost, cause error) t
 // supervision writes of its own facts. A line ends at a line feed, or at a carriage return and a
 // line feed, neither of which is part of the line (leadLine). A line past messageRefusedPreview is
 // cut with nothing added to it. A body whose first line is empty quotes nothing and says so
-// (first_line_empty), as main's notice said such a body begins "". The words object counts the
+// (first_line_empty), as an earlier release's notice said such a body begins "". The words object counts the
 // rest of the words the block quotes (rest): every unit of them after the block's head, the lines
 // after the first among them, so a reason of two lines is never read as one the block holds
 // whole. The length and the rest are both in UTF-16 units (texts.Units, texts.Bound), as Dispatch
@@ -2495,7 +2495,7 @@ const lowNoticeRecheck = time.Hour
 // and every issue under it), and its record half (record.CatchUpTree) is replaced whole with what
 // that read states, so a gate registered or an issue added while the row waited reaches the
 // architect with the catch-up (dispatch://INFRA-2819). What the architect's last process ended,
-// which the row was queued with (record.Notice.Relaunch), stays the row's; a row main queued
+// which the row was queued with (record.Notice.Relaunch), stays the row's; a row an earlier release queued
 // carries the sentence of it in its catch-up instead (record.CatchUp.Relaunch;
 // recomposedCatchUp.told says what goes out). The kept
 // decisions it tells are written again in that read from the ones the row claimed, each asked of

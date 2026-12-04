@@ -45,7 +45,7 @@ func TestAChecksRedOfAnIssueNoWorkerHoldsIsMedForTheArchitect(t *testing.T) {
 	}
 }
 
-// Since main's #6233 a conflict confirmed on an issue held from testing or reviewing asks no merge
+// A conflict confirmed on an issue held from testing or reviewing asks no merge
 // forward, so it writes no checks-red: tellConfirmedConflict tells the role that works the phase
 // the issue stays in (RoleFor of record.StandsAt: the held tester or reviewer) a conflict-notice
 // role message instead, as conflict_notice_test.go's held-tester case has it. That message is med,

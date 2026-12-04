@@ -216,7 +216,7 @@ var escapedLine = strings.NewReplacer(`\`, `\\`, "\n", `\n`, "\r", `\r`).Replace
 // the provider's message, and as they came each was a value over several lines, which the card
 // shows only as an escaped new line (c-card-compact). Each line break and each backslash is
 // written as Go writes it in a string, so every character is kept and two texts never read alike:
-// main carried each whole, and a backslash before an n in the start's account stays apart from a
+// an earlier release carried each whole, and a backslash before an n in the start's account stays apart from a
 // line feed. The negative controls are failureOnOneLine returning the failure as it came, and
 // joining its lines with " / ", which loses the line feed and the backslash.
 func TestAFailureRecordOfANoticeIsOnOneLine(t *testing.T) {

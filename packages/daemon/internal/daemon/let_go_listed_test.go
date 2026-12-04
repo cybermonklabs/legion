@@ -6,11 +6,12 @@ import (
 	"testing"
 )
 
-// R8 of dispatch://INFRA-3686 keeps as a field each fact main's text gave. Main's let-go notice
-// named a child that Dispatch's listing no longer holds as "no longer listed" (tellLetGoWaits),
-// and the record gave such a child an empty status, which no reader can tell from a
-// status left out. Each child of a let-go notice says whether the listing holds it: here one child
-// the listing shows in backlog, and one it no longer holds, which the notice names with no status.
+// R8 of dispatch://INFRA-3686 keeps as a field each fact an earlier release's text gave. That
+// release's let-go notice named a child that Dispatch's listing no longer holds as "no longer
+// listed" (tellLetGoWaits), and the record gave such a child an empty status, which no reader can
+// tell from a status left out. Each child of a let-go notice says whether the listing holds it:
+// here one child the listing shows in backlog, and one it no longer holds, which the notice names
+// with no status.
 func TestALetGoNoticeSaysWhetherTheListingHoldsEachChild(t *testing.T) {
 	t.Parallel()
 	const tree, shown, gone = "LEGION-988", "LEGION-989", "LEGION-990"

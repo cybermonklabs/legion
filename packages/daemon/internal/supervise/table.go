@@ -450,7 +450,7 @@ type PodUpdateOpen struct {
 // The reviewer creates no commit and pushes nothing (its role part), so its ask names no branch to
 // push to, and its steps of background work, before the answer and after it, ask no commit or push
 // of what the work made (createsNoCommit, texts.UpdateBackgroundStepNoCommit and
-// texts.UpdateLateBackgroundWorkNoCommit), as main's ask to it said ("1. You create no commit, so
+// texts.UpdateLateBackgroundWorkNoCommit), as an earlier release's ask to it said ("1. You create no commit, so
 // you push nothing."). dispatch://INFRA-4203's R2 step of the background work stays a field in
 // both forms.
 func UpdateTask(issue string, role claim.Role, round, pod string, drift []runtime.DriftItem, reasons string, endsAt time.Time) texts.UpdateAskRecord {

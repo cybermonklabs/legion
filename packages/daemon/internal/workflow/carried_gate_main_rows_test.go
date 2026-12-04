@@ -15,18 +15,18 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/texts"
 )
 
-// mainGateRow inserts a design_gates row with the columns main's PutGate names (issue, step,
-// artifact_id, latest_version, approved_version, ..., ever_opened), so
-// document_issue stays null, as every row a daemon on main writes on this schema.
+// mainGateRow inserts a design_gates row with the columns an earlier release's PutGate names
+// (issue, step, artifact_id, latest_version, approved_version, ..., ever_opened), so
+// document_issue stays null, as every row an earlier release's daemon writes on this schema.
 func mainGateRow(t *testing.T, pool *pgxpool.Pool, issue string, step record.DesignStep, artifact string, latest int, approved *int) {
 	t.Helper()
 	if _, err := pool.Exec(context.Background(), `insert into design_gates (issue, step, artifact_id, latest_version, approved_version, ever_opened)
 		values ($1, $2, $3, $4, $5, $6)`, issue, string(step), artifact, latest, approved, approved != nil && *approved == latest); err != nil {
-		t.Fatalf("insert main's gate row of %s %s: %v", issue, step, err)
+		t.Fatalf("insert an earlier release's gate row of %s %s: %v", issue, step, err)
 	}
 }
 
-// backfill runs the update of migration 20261122040952_design_gate_document_issue as its file writes it, over rows main wrote
+// backfill runs the update of migration 20261122040952_design_gate_document_issue as its file writes it, over rows an earlier release wrote
 // before the upgrade.
 func backfill(t *testing.T, pool *pgxpool.Pool) {
 	t.Helper()
@@ -61,7 +61,7 @@ func documentIssues(t *testing.T, pool *pgxpool.Pool, issue string) map[string]s
 	return got
 }
 
-// seedOldRootAndCarried records, with main's SQL for the gate rows, the old root gatedRoot (done)
+// seedOldRootAndCarried records, with an earlier release's SQL for the gate rows, the old root gatedRoot (done)
 // and LEGION-209, a root of its own a hand-over created with the old root's gate at generation 2
 // (handed_over_roots gate_carried), holding a copy of each old row on the old root's documents.
 // from is LEGION-209's handed_over_from: the old root before its promotion, "" after it (admit's
@@ -100,7 +100,7 @@ func readCatchUp(t *testing.T, pool *pgxpool.Pool, key string) record.CatchUpTre
 	return tree
 }
 
-// A carried root its promotion opened before the upgrade: main wrote its carried rows (no
+// A carried root its promotion opened before the upgrade: an earlier release wrote its carried rows (no
 // document_issue), the promotion cleared its handed_over_from, and the store still records that a
 // hand-over created it with its gate at this generation (handed_over_roots), on the old root's
 // artifacts, which the old root's own rows hold. The migration's backfill fills none of its rows
@@ -127,12 +127,13 @@ func TestAPromotedCarriedRootsCatchUpNamesTheOldRootsDocumentAfterTheUpgrade(t *
 	}
 }
 
-// A carry a daemon on main made on this schema (a rollback, then a roll forward): the carried
-// root is still at admitted, in the line, handed over from the old root, with main's rows (no
-// document_issue). Its catch-up names the old root's documents (gateDocumentIssue reads
-// handed_over_from); its architect-start task, a gate-standing shape, names the carried root's own
-// documents for the same rows (gateSteps reads the row's document_issue alone).
-func TestARootMainCarriedNamesTheOldRootsDocumentInItsStartTask(t *testing.T) {
+// A carry an earlier release's daemon made on this schema (a rollback, then a roll forward): the
+// carried root is still at admitted, in the line, handed over from the old root, with that
+// release's rows (no document_issue). Its catch-up names the old root's documents
+// (gateDocumentIssue reads handed_over_from); its architect-start task, a gate-standing shape,
+// names the carried root's own documents for the same rows (gateSteps reads the row's
+// document_issue alone).
+func TestARootAnEarlierReleaseCarriedNamesTheOldRootsDocumentInItsStartTask(t *testing.T) {
 	t.Parallel()
 	pool := migratedPool(t)
 	seedOldRootAndCarried(t, pool, phase.Admitted, gatedRoot)

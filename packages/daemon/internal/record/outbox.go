@@ -1268,16 +1268,16 @@ type SilentIssue = texts.SilentIssue
 // beside them.
 type TickSlots struct {
 	texts.SlotsReading
-	// Line is the reading as one sentence (SlotsLine), which main's release (#6728,
-	// legion-v26.86.0) wrote in the slots of every tick notice it queued, its Notice.Slots being a
-	// SlotsReading. No tick of this release carries it: the tick's record states the reading as its
-	// counts alone. It stays because the outbox decodes a payload strictly and refuses an unknown
-	// field (DecodeOutboxPayload): without it a tick row that release queued fails on every attempt,
-	// and while that row stands no later tick is queued (Store.ControllerNoticePending), so the
-	// controller gets no tick, and no daily report, until an operator deletes the row. The decode
-	// takes the sentence and keeps none of it (droppedString), so the tick published from such a row
-	// states the record's counts alone, as every tick of this release does. It can go once no daemon
-	// of a release before this one shares the database and no unsent controller_notice row holds it.
+	// Line is the reading as one sentence (SlotsLine), which an earlier release wrote in the slots
+	// of every tick notice it queued, its Notice.Slots being a SlotsReading. No tick of this release
+	// carries it: the tick's record states the reading as its counts alone. It stays because the
+	// outbox decodes a payload strictly and refuses an unknown field (DecodeOutboxPayload): without
+	// it a tick row that release queued fails on every attempt, and while that row stands no later
+	// tick is queued (Store.ControllerNoticePending), so the controller gets no tick, and no daily
+	// report, until an operator deletes the row. The decode takes the sentence and keeps none of it
+	// (droppedString), so the tick published from such a row states the record's counts alone, as
+	// every tick of this release does. It can go once no daemon of a release before this one shares
+	// the database and no unsent controller_notice row holds it.
 	Line droppedString `json:"line,omitzero"`
 }
 
@@ -1323,7 +1323,7 @@ func (*droppedString) UnmarshalJSON(data []byte) error {
 // publish, so a re-held copy, which carries only what the publish carried (Published), keeps it
 // for its own delivery.
 //
-// A row main's release queued carries the sentence of that in the catch-up too (Relaunch), and
+// A row an earlier release queued carries the sentence of that in the catch-up too (Relaunch), and
 // the key is here so that such a row still decodes: DecodeOutboxPayload refuses a key it does not
 // know, and a row it refuses fails every state read that passes it. This release puts the key on
 // no row of its own, so a rollback leaves no row the earlier release refuses for it. What the
@@ -3541,15 +3541,15 @@ func (p MergeForwardMessage) Kind() texts.Kind {
 // names the issue branch the role asked pushes the merge to (claim.IssueBranch), which
 // dispatch://INFRA-4374's R0 and R1 have it say; it says that two of GitHub's reads found the head
 // conflicting (texts.ConflictReadsConfirmed), the confirmed conflict every ask is made for, as
-// main's ask said that a second read confirmed it; and an ask whose why is a required check that
+// an earlier release's ask said that a second read confirmed it; and an ask whose why is a required check that
 // has not passed says that GitHub runs no check on the head (texts.ChecksOnHeadNone), which R0 has
 // it say. The hold names the role asked, the implementer on every hold: before merging the
 // implementer is the role asked, and the merger is held only behind an ask of the implementer that
-// has not landed (MergeForwardHolds), as main's hold said that the implementer is asked. The
+// has not landed (MergeForwardHolds), as an earlier release's hold said that the implementer is asked. The
 // reviewer shares no workspace with the role asked: its $LEGION_WORKSPACE is its own clone of the
 // issue, which the merge does not change, and the daemon starts it again in a clone at the new
 // head before it tells it that head (supervise's ReviewHeadHolds). So the hold of a reviewer alone
-// says so, in the two fields main's reviewer hold said it by
+// says so, in the two fields an earlier release's reviewer hold said it by
 // (texts.HoldWorkspaceOwnClone, texts.HoldRelaunchAtNewHead); every other worker's hold has
 // neither, and its workspace is the one it shares with the implementer. The landed names the head
 // the merge left (Landed), and the review, a row an earlier daemon stored
@@ -3565,7 +3565,7 @@ func (p MergeForwardMessage) Kind() texts.Kind {
 // issue stands in: the planner in planning, the tester in testing, the implementer in retro, the
 // merger in merging) - is its prompt's (internal/prompts/go/worker-common.md and the prompt of
 // each role). So is which roles share the issue workspace the merge is made in (every role of the
-// issue but the reviewer), which main's ask said, and what the merger's ask told the merger beside
+// issue but the reviewer), which an earlier release's ask said, and what the merger's ask told the merger beside
 // the implementer's: that the merge and its conflict are its own to resolve, and that,
 // once its merge lands, the new head needs no new review and the merger merges it once the checks
 // the repository requires pass (internal/prompts/roles/merger.md).

@@ -12,12 +12,12 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/store"
 )
 
-// Main's project-paused notice carried the operator's reason whole (pause/pause.go:pausedNotice:
-// `Pause: &record.ProjectPause{... Reason: pause.Reason}`). INFRA-3686's R1 bounds a
-// person's words at 4,000 units: "Above that, it carries the first part, the count of the rest
-// ... and the item's reference", and the change cuts the reason there (pause.PausedNotice,
-// `words."pause.reason".rest`). `read_state` gives the cut reason whole, in `lastPause` once a
-// resume has ended the pause (PauseStateTx).
+// An earlier release's project-paused notice carried the operator's reason whole
+// (pause/pause.go:pausedNotice: `Pause: &record.ProjectPause{... Reason: pause.Reason}`).
+// INFRA-3686's R1 bounds a person's words at 4,000 units: "Above that, it carries the first part,
+// the count of the rest ... and the item's reference", and the change cuts the reason there
+// (pause.PausedNotice, `words."pause.reason".rest`). `read_state` gives the cut reason whole, in
+// `lastPause` once a resume has ended the pause (PauseStateTx).
 //
 // Here the operator pauses with a reason over the bound, so the notice cuts it; resumes, after
 // which `lastPause` holds the whole reason; and pauses again, and the state names that pause in

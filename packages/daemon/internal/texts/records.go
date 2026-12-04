@@ -77,13 +77,13 @@ type StatusState struct {
 // A turn cut off also says what it lost, whatever the report says (InFlightToolCalls and
 // TurnBackgroundWork, set exactly where InTurn is): its tool calls in flight were never answered,
 // and the subagents and background jobs of that turn are gone. dispatch://INFRA-714's R6 has the
-// first prompt after a relaunch say that its tool calls and subagents were lost, as main's note
+// first prompt after a relaunch say that its tool calls and subagents were lost, as an earlier release's note
 // said of every turn cut off ("Your tool calls in flight were never answered." and "The subagents
 // and background jobs of that turn are gone."), and R8 of dispatch://INFRA-3686 keeps both as
 // fields.
 //
 // ProcessBackgroundWork says that every subagent and background job the agent started in that
-// process is gone, where main's note said so: wherever no report speaks of the process's last
+// process is gone, where an earlier release's note said so: wherever no report speaks of the process's last
 // turn (no Reported), for a process in no turn ("So every subagent and background job that you
 // started in that process is gone."), and for a turn cut off whose record names no work that
 // stopped, no Stopped and no Background ("Every other subagent and background job that you
@@ -96,7 +96,7 @@ type StatusState struct {
 // disk limit of a disk_limit death counted the pod's test database (dispatch://INFRA-1117 R9,
 // R11). LargeFiles states R9's step for either disk eviction (disk_limit or disk_request): keep
 // large files under $TMPDIR, on the issue's volume (LargeFilesUnderTmpdir), which R8 of
-// dispatch://INFRA-3686 keeps as a field. Main's note followed a disk eviction's sentence with what
+// dispatch://INFRA-3686 keeps as a field. An earlier release's note followed a disk eviction's sentence with what
 // the limit counts too; that is its readers' prompts' now, which read death and
 // test_database_counted.
 type RelaunchFacts struct {

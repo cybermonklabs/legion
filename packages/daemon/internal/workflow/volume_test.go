@@ -436,7 +436,7 @@ func TestAVolumeReportOfAnIssueNobodyRunsWritesNothing(t *testing.T) {
 // measures. Such a name reaches the architect as the value of one field of the notice, which the
 // card's encoder quotes, and never inside a sentence of the daemon's, where it could read like the
 // daemon's own words: the notice writes no sentence, and each name is on one line with every
-// character of it kept, each line break written as Go writes it in a string, as main's sentence
+// character of it kept, each line break written as Go writes it in a string, as an earlier release's sentence
 // quoted the name. A value of a daemon text holds no line break, so no value of the
 // card that shows it is a line of its own or an escaped new line. The golden file's
 // volume-near-full samples hold such a name, so the card's own test of every golden payload reads
@@ -517,7 +517,7 @@ func TestANameTheRoleChoseReachesTheArchitectAsAFieldValue(t *testing.T) {
 // answer, and the cut walk's mark beside the count of targets the report left out. A reader tells
 // a lower bound from a whole size by the size's own refused read, and a cut walk from a refused
 // read by sizesPartial, as the architect's prompt says; for exactly these reports the sentence
-// main once wrote read `that walk ended early and measured none of ` followed by nothing, with the
+// an earlier release once wrote read `that walk ended early and measured none of ` followed by nothing, with the
 // unreadable directory's bytes given as the directory's own. Each case's volume crosses the outbox
 // row, which a later daemon decodes strictly.
 func TestTheNoticeTellsADirectoryReadInPartAndAWalkThatWasCutApart(t *testing.T) {
@@ -650,7 +650,7 @@ func TestASwitchedOffNoticeCarriesTheLastReadingAsTheReportGaveIt(t *testing.T) 
 // R2: "The fields are those of the kind, ... the versions and the state that the reader acts on
 // that its event has" (dispatch://INFRA-3686/spec). The report of a trimmer that switched itself
 // off is made by no sweep and measures no size, so it holds no time of a size walk; the notice must
-// state none, as main's sentence left the time out where it was zero, rather than a walk measured
+// state none, as an earlier release's sentence left the time out where it was zero, rather than a walk measured
 // at 0001-01-01, which the architect's prompt reads as the time the walk measured the sizes.
 func TestASwitchedOffVolumeNoticeStatesNoTimeOfAWalk(t *testing.T) {
 	t.Parallel()

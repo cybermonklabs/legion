@@ -237,7 +237,7 @@ func resumeRecordOf(t *testing.T, waiting record.Awaiting, step record.DesignSte
 }
 
 // The task an answered root's architect resumes with names what answered the wait, how the
-// document of the step in question stands now (that document whatever the act, as main named it in
+// document of the step in question stands now (that document whatever the act, as an earlier release named it in
 // each sentence of the gate), what waits on the architect and what is still with the person, each
 // as a field.
 func TestTheResumeTaskNamesEveryItemStillWithThePerson(t *testing.T) {
@@ -376,7 +376,7 @@ func TestTheResumeTaskNamesEveryItemStillWithThePerson(t *testing.T) {
 		{
 			// A question asked before any step of the gate was registered has no gate row (the
 			// step stepInQuestion names is unregistered), so the task names no gate state, as
-			// main's resume wrote no gate sentence for it.
+			// an earlier release's resume wrote no gate sentence for it.
 			name:    "a question nobody will answer any more",
 			waiting: record.Awaiting{Ask: "ask-q", AnsweredAt: &answered, AnsweredBy: record.AnsweredByClosed, AnsweredDetail: "a session of your tree"},
 			step:    record.DesignStepSpec,

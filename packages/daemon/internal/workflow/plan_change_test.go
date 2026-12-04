@@ -451,7 +451,7 @@ func TestALaterVersionChangesAWaitingOrStoppedTask(t *testing.T) {
 		}
 		row := roleRowOf(t, pool, engine, key, claim.RoleImplementer)
 		// The task names the restart as fields: restarted by the plan, its version and the task
-		// that was stopped (main's "Reason: the owner gave version 6 of the plan while task a was
+		// that was stopped (an earlier release's "Reason: the owner gave version 6 of the plan while task a was
 		// stopped.").
 		told := readTaskOf(t, row.EntryTask).fields
 		if row.Entry != entry+1 || !row.EntryMovedBack || told["restarted"] != RestartedByPlan || told["plan_version"] != "6" || told["stopped_tasks[1]"] != "a" {
@@ -623,7 +623,7 @@ func TestAVersionThatReplacesTheStoppedDefaultTaskStartsTheNewTask(t *testing.T)
 			t.Fatalf("%s after version 1 stands in %s with hold %+v, want implementing, the phase of a's step 1, with no hold", key, after.issue.Phase, after.issue.Hold)
 		}
 		row := roleRowOf(t, pool, engine, key, claim.RoleImplementer)
-		// The task names the restart as fields (main's "Reason: the owner gave version 1 of the
+		// The task names the restart as fields (an earlier release's "Reason: the owner gave version 1 of the
 		// plan while task default was stopped.").
 		if told := readTaskOf(t, row.EntryTask).fields; row.Entry != 1 || told["restarted"] != RestartedByPlan || told["plan_version"] != "1" || told["stopped_tasks[1]"] != "default" {
 			t.Fatalf("the implementer's row has entry %d and task %q, want entry 1, raised, whose task names restarted: plan, plan_version: 1 and stopped_tasks default", row.Entry, row.EntryTask)

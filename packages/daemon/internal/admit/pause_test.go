@@ -451,7 +451,7 @@ func TestTheGateArmCountsNoTimeBeforeTheArchitectsLetOut(t *testing.T) {
 			}
 			if tc.event == texts.CountedFromEntryConfirmed {
 				// The moment is the entry's first confirmation, so the notice names the entry, as
-				// main's "first confirmed a task of phase entry %d" did.
+				// an earlier release's "first confirmed a task of phase entry %d" did.
 				wantEntry = seededEntry
 			}
 			if wake := architectWakes(t, pool, root)[0]; !wake.CountedFrom.Equal(tc.from) || wake.CountedFromEvent != tc.event || wake.PauseID != wantPause ||

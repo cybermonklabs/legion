@@ -908,7 +908,7 @@ func TestPodUpdateARestartLeavesTheHeldTaskToNoTurnButItsOwn(t *testing.T) {
 // older daemon opened recorded the drift as text alone, and its ask names that text as one field.
 // The reviewer creates no commit and pushes nothing, so its ask names no branch to push to, and
 // its two fields of background work, before the answer and after it, ask no commit and no push
-// (finish_or_stop, answer_again), as main's ask to the reviewer said: "1. You create no commit,
+// (finish_or_stop, answer_again), as an earlier release's ask to the reviewer said: "1. You create no commit,
 // so you push nothing." A round whose drift does not break the pod names no breaks_pod.
 func TestUpdateTaskNamesTheMomentThePodGoesAndWhatGoesWithIt(t *testing.T) {
 	endsAt := time.Date(2026, 11, 13, 14, 30, 0, 0, time.FixedZone("UTC+2", 2*60*60))

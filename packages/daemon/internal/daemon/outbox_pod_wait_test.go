@@ -214,7 +214,7 @@ func outboxPodWaitHeld(t *testing.T, runner *outbox, issue string) []texts.PodWa
 
 // queuedPodWaitHeld are the records of the pod-wait-held controller notices pool holds for issue,
 // in the order they were queued, each read from its row's payload with every key the record does
-// not declare refused: a payload that carries a role or a reason, as main's notice did, fails.
+// not declare refused: a payload that carries a role or a reason, as an earlier release's notice did, fails.
 func queuedPodWaitHeld(t *testing.T, pool *store.Pool, issue string) []texts.PodWaitHeldRecord {
 	t.Helper()
 	rows, err := pool.Query(context.Background(), `select payload::text from outbox

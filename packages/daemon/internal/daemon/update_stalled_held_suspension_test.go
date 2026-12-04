@@ -12,7 +12,7 @@ import (
 
 // R3 of dispatch://INFRA-3686: "A list in a daemon text names each item its reader acts on, such
 // as ... the claims an `update-stalled` names", and R8: "a fact or a step that it has the text give
-// stays as a field". Main's notice of an operator's hold named every claim the hold is of
+// stays as a field". An earlier release's notice of an operator's hold named every claim the hold is of
 // (operatorHoldReason over heldByOperator: "An operator suspended implementer (working). The daemon
 // does not replace the pod until the operator resumes each of them."). heldByOperator reads
 // supervise's Claim.RuleHolds, which is also true of an operator's suspension held for its
@@ -63,7 +63,7 @@ func TestAnOperatorsHoldOverARunningTurnNamesTheClaimTheOperatorSuspended(t *tes
 		}
 	}
 	if len(byOperator) != 1 || byOperator[0] != string(claim.RoleImplementer) {
-		t.Errorf("the update-stalled notice of the operator's hold (holds: %s) lists %+v, and names %v with suspended_by: operator; want the implementer the operator suspended, which main's text named (\"An operator suspended implementer (working).\")",
+		t.Errorf("the update-stalled notice of the operator's hold (holds: %s) lists %+v, and names %v with suspended_by: operator; want the implementer the operator suspended, which an earlier release's text named (\"An operator suspended implementer (working).\")",
 			notices[0].Holds, notices[0].Update.Waiting, byOperator)
 	}
 }

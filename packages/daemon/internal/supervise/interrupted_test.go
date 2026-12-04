@@ -30,9 +30,9 @@ var (
 	outOfMemoryStatement = "\nreason: " + texts.OutOfMemoryReason
 )
 
-// interruptedTask is main's note of a task's turn cut off under cause (main's interruptedTask),
-// in the record form a prompt carries it: the cut-turn note under that cause (CutTurnNote), and
-// the blank line that joins it to the task.
+// interruptedTask is an earlier release's note of a task's turn cut off under cause (that
+// release's interruptedTask), in the record form a prompt carries it: the cut-turn note under that
+// cause (CutTurnNote), and the blank line that joins it to the task.
 func interruptedTask(cause string) string {
 	return partText(CutTurnNote(queuedClaim().Issue, EndedWork{Cause: cause})) + "\n\n"
 }

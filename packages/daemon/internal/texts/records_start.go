@@ -74,7 +74,7 @@ const ToolsGuide = "skill://legion-worker/references/tools.md"
 // memory (NewOutOfMemoryNote): the reason Kubernetes ended the container that runs every
 // role of the issue, and the guide to read before running heavy work again (ReadBeforeHeavyWork,
 // ToolsGuide). dispatch://INFRA-1229's R2 has the role get, with its task, a note that its pod ran
-// out of memory and a pointer to that guide, as main's note said ("read
+// out of memory and a pointer to that guide, as an earlier release's note said ("read
 // skill://legion-worker/references/tools.md before you run such work again"), and R8 of
 // dispatch://INFRA-3686 keeps the pointer as a field. The note names no reason where the relaunch
 // note in front of it already says the pod ran out of memory, in its cause's plain sentence that
@@ -105,7 +105,7 @@ type ProviderErrorNoteRecord struct {
 // SentAgainNoteRecord is the note in front of a task that a death the daemon judged of the
 // claim's process took back, sent again to that same process after a read found it running
 // (supervise's SentAgainNote): the daemon read the process as ended (ReadAs) and it runs on
-// (Process), so the task comes again with nothing of a cause or a turn cut off. Main's sentence
+// (Process), so the task comes again with nothing of a cause or a turn cut off. An earlier release's sentence
 // said so ("This task is sent to you again because the daemon wrongly read your process as
 // ended; your process did not end"); what the agent does on it, carry on from where its
 // conversation stands, is its role prompt's.

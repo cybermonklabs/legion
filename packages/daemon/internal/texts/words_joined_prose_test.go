@@ -81,7 +81,7 @@ func TestANoteInFrontOfAProseStartWithNewsOpensNoTagOfTheNews(t *testing.T) {
 
 // A text tells by itself whether this release drew it (Drawn): a record Render drew opens with its
 // record line, `kind: ` and a kind on the list, or carries it second behind the look task's lead.
-// Prose holds none, also where it opens with the lead main's look task opened with, and so does
+// Prose holds none, also where it opens with the lead an earlier release's look task opened with, and so does
 // the controller's start message, a fixed sentence with no field.
 func TestATextIsDrawnWhereItOpensWithARecordLine(t *testing.T) {
 	look, err := Render(CheckLookRecord{Issue: "LEGION-208", Title: "root", Kind: CheckLook, Look: 2, WokenBy: WokenByNamed,
@@ -99,7 +99,7 @@ func TestATextIsDrawnWhereItOpensWithARecordLine(t *testing.T) {
 	}{
 		{name: "this release's look task, behind its lead", text: look, drawn: true},
 		{name: "a news record", text: proseNews(t), drawn: true},
-		{name: "main's look task, behind the same lead", text: "Production check of LEGION-208: root.\n" +
+		{name: "an earlier release's look task, behind the same lead", text: "Production check of LEGION-208: root.\n" +
 			"Repository acme/widgets, pull request #42. Look 2, woken by the wake named at the last look — Production does not carry the merge yet."},
 		{name: "a line of a kind's form that names no kind on the list", text: "kind: of a mess\nissue: LEGION-208"},
 		{name: "a record line second, of a kind whose record has no lead", text: "Look at this.\nkind: design-news\nissue: LEGION-208"},

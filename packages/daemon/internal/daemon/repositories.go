@@ -1932,7 +1932,7 @@ func (w *workflowRuntime) tellReleaseWaits(ctx context.Context, repos []string, 
 // Each child is named with the status listing, Dispatch's own project listing of this pass, gives
 // it, since that status is why nothing records it: a child a person moved out of todo is recorded
 // again only once it is todo again. A child the listing no longer holds is named as such (listed:
-// false), with no status, as main named it no longer listed. A child whose parent the workflow
+// false), with no status, as an earlier release named it no longer listed. A child whose parent the workflow
 // does not record is named with that parent, as tellReleaseWaits names it: a release_children
 // files a child under its parent's unread repository when the parent is what waits
 // (enterOnUnreadRepository), and the child, todo all along, is recorded only under a recorded

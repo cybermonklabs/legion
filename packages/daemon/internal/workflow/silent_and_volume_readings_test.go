@@ -14,7 +14,7 @@ import (
 // silentReadingAt is the moment the notices below were read.
 var silentReadingAt = time.Date(2026, 11, 22, 9, 0, 0, 0, time.UTC)
 
-// Main's worker-silent notice (workflow/silence.go:workerSilentRecord) named the
+// An earlier release's worker-silent notice (workflow/silence.go:workerSilentRecord) named the
 // setting whose bound the worker passed: "past the bound this deployment gives a phase worker
 // (worker_silence_minutes)". Its worker-background-stalled notice
 // (workflow/silence.go:workerBackgroundRecord) did the same: "which is past the bound this
@@ -32,7 +32,7 @@ func TestTheSilenceNoticesCarryTheBoundTheyPassed(t *testing.T) {
 	}
 }
 
-// Main's worker-silent notice (workflow/silence.go:workerSilentDid) said which start
+// An earlier release's worker-silent notice (workflow/silence.go:workerSilentDid) said which start
 // the daemon wrote, by the entry the phases row names and the one the claim was last given: "the
 // daemon wrote the start row that sends the work of phase entry %d its phase row names, which its
 // claim, last given entry %d, never had", "the daemon wrote the start row that sends the phase's
@@ -52,7 +52,7 @@ func TestTheWorkerSilentNoticeTellsApartTheTwoStartsTheDaemonWrote(t *testing.T)
 	}
 }
 
-// Main's volume-near-full notice (workflow/engine.go:volumeNoticeReason) told a sweep
+// An earlier release's volume-near-full notice (workflow/engine.go:volumeNoticeReason) told a sweep
 // as "the volume %s's roles share on pod %s was still above its low mark when the sweep ended",
 // and a trimmer that switched itself off, a report no sweep makes, as "the cache trimmer on %s's
 // pod %s has switched itself off and frees nothing more until the pod's roles container restarts
@@ -71,7 +71,7 @@ func TestASwitchedOffTrimmersNoticeIsThatOfATrimmerThatMadeNoReading(t *testing.
 	}
 }
 
-// Main's volume-near-full notice (workflow/engine.go:volumeNoticeReason) wrote each
+// An earlier release's volume-near-full notice (workflow/engine.go:volumeNoticeReason) wrote each
 // size's name with %q, "; %q holds %d bytes (%d older than an hour, %d older than a day)", because
 // "a name two levels under /legion, a directory's or a file's, is one a role of that pod chose",
 // so a name holding a line feed and one holding a backslash and an `n` read apart ("a\nb" and
@@ -99,12 +99,12 @@ func TestTwoNamesTheRoleChoseReachTheArchitectAsTwoValues(t *testing.T) {
 		t.Fatalf("the notice carries not the two sizes: %s", payload)
 	}
 	if got, other := read.Volume.Sizes[0].Path, read.Volume.Sizes[1].Path; got == other {
-		t.Errorf("the size of %q and the size of %q reach the architect under one name, %q, which the prompt reads as a line feed; main wrote them %s and %s: %s",
+		t.Errorf("the size of %q and the size of %q reach the architect under one name, %q, which the prompt reads as a line feed; an earlier release wrote them %s and %s: %s",
 			fed, slashed, got, strconv.Quote(fed), strconv.Quote(slashed), payload)
 	}
 }
 
-// Main's volume-near-full notice (workflow/engine.go:volumeNoticeReason) counted the
+// An earlier release's volume-near-full notice (workflow/engine.go:volumeNoticeReason) counted the
 // faults the report left out as the older ones: "; faults the trimmer recovered from: %d", then
 // each fault, then "; %d older faults are left out of this report". The launcher keeps the newest
 // faults and drops the older (internal/launcher's carryHeld and takeBack: "the bound keeps the

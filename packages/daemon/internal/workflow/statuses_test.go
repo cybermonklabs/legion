@@ -140,9 +140,10 @@ func TestTheCIMessageNamesEachStatus(t *testing.T) {
 	}
 }
 
-// R2 (a fact main's builder gave stays a field) and R3 (a CI settlement counts the checks and
-// statuses that passed): main's settlement of a head on which no check ran said so, "CI settled at
-// <head> reporting no check", beside the head's statuses (review.go's settledChecks).
+// R2 (a fact an earlier release's builder gave stays a field) and R3 (a CI settlement counts the
+// checks and statuses that passed): an earlier release's settlement of a head on which no check
+// ran said so, "CI settled at <head> reporting no check", beside the head's statuses
+// (review.go's settledChecks).
 // Every text that tallies a head's CI counts its checks and its commit statuses apart, so a head
 // with no check run and three successful statuses reads passed: 0, with no check named, and
 // passed_statuses: 3, never the passed: 3 of three checks that passed. The settlement is told to

@@ -549,7 +549,7 @@ const (
 // GitHub skipped, each commit status that did not pass with its state, the count of the checks
 // that passed (passed) and the count of the commit statuses that passed (passedStatuses). The two
 // counts stay apart, so a head on which no check ran reads as one (no check named and passed: 0),
-// whatever its statuses, as main's settlement said "reporting no check" beside them.
+// whatever its statuses, as an earlier release's settlement said "reporting no check" beside them.
 type checkTally struct {
 	notPassed         []texts.CheckConclusion
 	skipped           []string

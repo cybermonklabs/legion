@@ -17,7 +17,7 @@ import (
 // each of those causes: the death of a ready role holding its task that no turn has confirmed yet.
 // That task opens with the relaunch note too: its cause holds the plain sentence before the
 // runtime's detail, it states the death's kind (death), whose disk eviction its reader's prompt
-// gives the guidance of, and it states no turn (no in_turn), where main's note said the role was in
+// gives the guidance of, and it states no turn (no in_turn), where an earlier release's note said the role was in
 // no turn after the runtime's detail. TestPlainCauseADeathWithATaskNoTurnConfirmedIsToldInTheNextTask
 // holds the whole note of that walk for one cause; this test holds its order for each.
 func TestPlainCauseTheCauseSentenceStandsBeforeTheRuntimesDetailWhereverTheTaskOpens(t *testing.T) {

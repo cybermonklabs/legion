@@ -13,7 +13,7 @@ import (
 // A message-refused notice quotes the first line of what the asker wrote as the asker wrote it, in
 // a block of its own "which nothing else shares" (dispatch://INFRA-3686 R1). A line ends at a line
 // feed, or at a carriage return and a line feed, and neither is part of it: begins held the
-// carriage return of a first line that ended with both. Main's notice said that a message whose
+// carriage return of a first line that ended with both. An earlier release's notice said that a message whose
 // first line is empty begins "", and the branch's gave no begins and no word of that line at all,
 // so it says so (first_line_empty). The line endings that end the words leave no words out, and
 // the words object counted a final line feed as one unit of rest. The lines of white space alone an

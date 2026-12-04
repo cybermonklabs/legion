@@ -623,7 +623,7 @@ func seedMergedRootUnder(t *testing.T, role claim.Role, children ...record.Issue
 
 // assertWaitNotice checks that the architect was told the close waits exactly once: one pr-merged
 // notice, naming the pull request and waiting, the keys the close is waiting for, with no reason,
-// and keeping word for word the two texts main's sentence gave (a status the daemon has not taken
+// and keeping word for word the two texts an earlier release's sentence gave (a status the daemon has not taken
 // yet, record.StatusNotTakenYet, and the rule that ends a child, record.EndChildRule), as R8 keeps
 // dispatch://INFRA-3178's R6. The architect's other notices — a child's close or its move out of
 // the workflow among them — are not this one's business.
