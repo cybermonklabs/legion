@@ -1,4 +1,4 @@
-/** What `e2e/acceptance/outside-path-reach.sh` does with a target list on a pipe when the device's
+/** Job: What `e2e/acceptance/outside-path-reach.sh` does with a target list on a pipe when the device's
  *  shell exports TMOUT, which bash's `read` takes as its timeout. Each row gives the list through
  *  `/dev/stdin`, a named pipe or a process substitution, with the host's PATH or bash, curl and
  *  sleep alone, and needs the whole list read: the last line's hub listens, so the run must fail

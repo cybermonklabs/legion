@@ -1,4 +1,4 @@
-/** Which artifact `e2e/tools/shard-weights.ts` reads for a run `--run` names, or why it refuses
+/** Job: Which artifact `e2e/tools/shard-weights.ts` reads for a run `--run` names, or why it refuses
  *  the run (`namedArtifactOf`), over GitHub's answers captured on 2026-11-27 under
  *  `fixtures/shard-weights-run/`: the `dispatch-browser-report-1` artifacts of full-lane run
  *  46005406939 and of pull-request-lane run 46048358172, and run 46005406939's own answer. */

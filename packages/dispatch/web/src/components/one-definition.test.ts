@@ -1034,6 +1034,7 @@ describe("the shared controls are defined once, under components/", () => {
     "%s is exported from components/ and sets its own `data-control`, and no page defines one",
     (name, key) => {
       const source = stripComments(
+        // census: checks how source is written: its own file exports it and reads its CONTROL key
         readFileSync(join(import.meta.dir, `${name}.tsx`), "utf8"),
         `components/${name}.tsx`
       );

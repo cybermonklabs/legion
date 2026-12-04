@@ -68,7 +68,7 @@ from pathlib import Path
 sys.dont_write_bytecode = True
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 from bun_test_record import (  # noqa: E402
-    EXIT, MARKER, NAME, PATTERN, REPORTS_DIR, beside, literal_fault, read_run, report_of, write_exit)
+    EXIT, MARKER, NAME, PATTERN, beside, literal_fault, read_run, report_of, reports_directory, write_exit)
 
 PATTERN_FLAGS = ("-t", "--test-name-pattern")
 # One `bun test` command with no shell operator: the only script `bun run` may run here.
@@ -165,10 +165,10 @@ def main(argv: list) -> int:
     temp, workspace = os.environ.get("RUNNER_TEMP"), os.environ.get("GITHUB_WORKSPACE")
     if not temp or not workspace:
         return refuse("RUNNER_TEMP and GITHUB_WORKSPACE name where the report goes; this runs under a runner")
-    where = os.path.relpath(os.path.realpath(os.getcwd()), os.path.realpath(workspace))
-    if where == ".." or where.startswith("../"):
+    try:
+        directory = reports_directory(temp, workspace, os.getcwd())
+    except ValueError:
         return refuse(f"the working directory {os.getcwd()} is outside GITHUB_WORKSPACE {workspace}")
-    directory = Path(temp) / REPORTS_DIR / ("" if where == "." else where)
     report = report_of(directory, name)
     marker, ended, selection = (beside(report, suffix) for suffix in (MARKER, EXIT, PATTERN))
     directory.mkdir(parents=True, exist_ok=True)

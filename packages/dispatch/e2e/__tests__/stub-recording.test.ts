@@ -1,4 +1,4 @@
-/** What the normaliser must and must not hide (e2e/stub/recording.ts).
+/** Job: What the normaliser must and must not hide (e2e/stub/recording.ts).
  *
  *  Two things, which the job depends on in turn. The normaliser decides what a committed
  *  recording holds, and the risk it carries is the one every eraser carries: a field erased is

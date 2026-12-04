@@ -1,4 +1,4 @@
-/** The stand-in Dispatch the tailnet leg's tests run against, as a process of its own, so a test
+/** Job: The stand-in Dispatch the tailnet leg's tests run against, as a process of its own, so a test
  *  worker's event loop that something holds never holds its answers.
  *  `outside-agent-tailnet-stand-ins.ts` starts it with its settings
  *  in the environment, `OUTSIDE_STAND_IN_DISPATCH` (JSON): a nonce, the state directory, whether

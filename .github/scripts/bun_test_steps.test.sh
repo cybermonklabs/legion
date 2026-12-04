@@ -111,7 +111,7 @@ jobs:
       - run: bunx tsc --noEmit
       - run: bun run typecheck
 YAML
-# A workflow ci.yaml does not call: its bare bun test is outside the rule.
+# A workflow ci.yaml does not call: its repeat leg is outside the rule.
 cat > "$root/.github/workflows/repeat.yaml" <<'YAML'
 name: Repeat
 on: workflow_dispatch
@@ -119,7 +119,11 @@ jobs:
   leg:
     runs-on: ubuntu-latest
     steps:
-      - run: bun run test:repeat
+      - run: >-
+          exec ../../.github/scripts/dispatch-unit-repeat-leg.sh 7800 60 "$RUNNER_TEMP/repeat-leg"
+          ../../.github/scripts/bun_test_run.py repeat-harness
+          bun run test:harness --randomize --seed 42 --rerun-each 20 e2e/__tests__
+        working-directory: packages/dispatch
 YAML
 run_check "$root"
 check "exits 0" "$(is "$status" 0)"

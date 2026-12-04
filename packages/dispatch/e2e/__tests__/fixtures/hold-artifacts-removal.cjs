@@ -1,5 +1,5 @@
 "use strict";
-// The held removal of e2e/__tests__/playwright-worker-exit.test.ts, loaded into the Playwright
+// Job: The held removal of e2e/__tests__/playwright-worker-exit.test.ts, loaded into the Playwright
 // runner with NODE_OPTIONS=--require. Each fs.promises.rm or fs.promises.rmdir of a worker's
 // artifacts directory (`<outputDir>/.playwright-artifacts-<n>`) waits, before it runs, for two
 // events of the runner, in turn:

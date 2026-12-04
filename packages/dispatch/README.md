@@ -403,8 +403,12 @@ The rules a row follows:
 - A row binds `page`, `browser` or `context`, and a file it writes goes under
   `testInfo.outputPath()`. A claim that needs no browser goes in `e2e/__tests__/` or a Go test
   (`e2e/no-browser-rows.ts`).
-- A row takes under 2 s, or carries `// SLOW(>=2s): <why>` directly above it;
-  `bun e2e/tools/check-slow-rows.ts <report.json>` checks a run's report for both.
+- A row whose slowest passing run takes 2 s or more carries `// SLOW(>=2s): <why>` directly above its `test(` call or an enclosing `test.describe(` call, unless the slow-row allow-list names it.
+  Blank lines and comment-only lines between the marker and the call are allowed.
+  From this package, run `bun e2e/tools/report-gate.ts <report.json>` to check a merged report of this tree.
+  Use `--earlier-tree` for one report from before a row was renamed or removed; the gate lists those rows without judging them.
+  The gate reads the committed slowest-run record for a single report; for a directory of reports, it takes the slowest passing result across the reports instead.
+  Pass `--base <commit>` to also check that neither allow-list grew since that commit, where its list already existed.
 - A helper whose next step depends on what the page shows reads it with `settledState`
   (`e2e/settled.ts`), never with a one-instant read such as `isVisible()` or `count()`.
 - An assertion fails with the change reverted, and what decides its scope, such as the seeding
@@ -422,6 +426,30 @@ The rules a row follows:
   counts do not (`shownAgentRows` and `agentRow` in `e2e/agents.ts`), and `toBeHidden()` passes
   when nothing matches, so put `toHaveCount(1)` beside it where the row must be mounted.
 
+## Test census and fixed-wait rule
+
+Run two checks from this package to keep test debt from growing:
+
+```bash
+bun run census:tests
+bun run lint
+```
+
+`bun run census:tests` runs the twelve test-census rules (`e2e/tools/census/census.ts`) over `packages/dispatch` and `packages/proof-editor`.
+It refuses any item of the checked tree missing from that tree's `e2e/tools/census/baselines/<rule>.txt`, and any `spyon-api` file count above its baseline.
+It also compares the baseline files of the head with those of the base, and refuses any entry the head adds or any count it raises.
+The base is the merge base with `main` of the head, or `--base <rev>` or `CENSUS_BASE`.
+The head is `pull_request.head.sha` on a `pull_request` run, whose checked tree is GitHub's merge ref; it is `--head <rev>` or `CENSUS_HEAD` where set, and otherwise the checked tree itself.
+Where the base holds no baseline of a rule and the head adds one, the census reads the rule's items at the base and at the commits `baselines/heads.txt` pins; an entry above both the base's and the checked tree's items only warns.
+`bun run lint` runs Biome over `web/src` and `e2e`, and then runs `bun e2e/tools/census/census.ts --rule fixed-waits`.
+That rule refuses any fixed wait outside `e2e/tools/census/baselines/fixed-waits.txt`: `waitForTimeout` on any receiver, optional calls included; `Bun.sleep` and `Bun.sleepSync`, `globalThis.Bun` included, and `sleep` and `sleepSync` imported from `"bun"`; `setTimeout` and `scheduler.wait` of `node:timers/promises`; a `new Promise` wrapping `setTimeout`; and a `setTimeout` passed a `Promise.withResolvers()` resolver.
+It refuses any allow-list entry that the head adds against the base, as the other rules do.
+A `biome-ignore` comment allows no wait: the census blanks every such comment in the copies of the files it hands Biome.
+A baseline entry that no longer matches the tree prints a warning and exits 0.
+To shrink the baselines after removing items, run `bun e2e/tools/census/census.ts --update`, which drops unmatched unnumbered lines and lowers unnumbered counts to the working tree without touching numbered lines or adding entries.
+When a pull request pinned in `e2e/tools/census/baselines/heads.txt` closes unmerged, the next change to a baseline runs `bun e2e/tools/census/census.ts --drop <n>` to remove every `#<n>` line and its `heads.txt` entry.
+Make every baseline change with `--update` or `--drop`, and never add a baseline line by hand.
+
 ## What a spec costs the browser lane
 
 In most merge groups the full browser lane is the last check to finish, and its slowest leg
@@ -429,15 +457,20 @@ decides when it finishes. So the time a spec adds to its leg is time each change
 queue waits.
 
 A spec's cost here is the row time of its rows on the lane's shard and alone legs, which the
-merge job of `.github/workflows/dispatch-browser.yaml` joins into one Playwright report and
-uploads as `dispatch-browser-report-<attempt>`. The multiprocess, embedder and visual jobs write
-no row into that report (`.github/ci-notes/dispatch-browser.md`), so a spec that only they run is
-not in it. A row is one test in one project. Its time is the duration of every attempt it ran,
-summed, since a retry is time its leg spent. An attempt Playwright skipped counts no time, and a
-file whose every row was skipped is not listed. `e2e/tools/shard-weights.ts` reads a row's time
-the same way. A test runs once in each project that takes it: `chromium` by its file, and
-`iphone`, `webkit` and `firefox` by a tag in its title (see "Projects" below). So a spec that
-four projects run can cost up to four times its tests.
+merge job of `.github/workflows/dispatch-browser.yaml` includes in the Playwright report it
+uploads as `dispatch-browser-report-<attempt>`.
+The same report includes the visual, embedder and multiprocess rows, with `job-visual`,
+`job-embedder` and `job-multiprocess` tags, which this cost calculation leaves out.
+A row is one test in one project.
+Its time is the duration of every attempt it ran, summed, since a retry is time its leg spent.
+An attempt Playwright skipped counts no time, and a file whose every row was skipped is not listed.
+`e2e/tools/shard-weights.ts` reads the same rows and times.
+A test runs once in each project that takes it: `chromium` by its file, and `iphone`, `webkit` and `firefox` by a tag in its title (see "Projects" below).
+So a spec that four projects run can cost up to four times its tests.
+
+For fixture setup times, open a row in the Playwright HTML report or trace.
+They show the database reset (`freshDatabase`) and the default context setup, which signs in unless the row opts out.
+The JSON report has row durations but no fixture timings, and there is no separate per-part breakdown.
 
 To measure the lane, read the report of a passed merge-group run of ci.yaml. A run whose change
 did not select the browser lane holds no such report, and `gh run download` then fails. The
@@ -453,6 +486,7 @@ dir="$(mktemp -d)"
 gh run download "$run" --repo cybermonklabs/legion --name "dispatch-browser-report-$attempt" --dir "$dir"
 jq -er '
   [.. | objects | select(has("tests") and has("file")) as $spec
+    | select(any($spec.tags[]?; startswith("job-")) | not)
     | $spec.tests[] | .projectName as $project
     | [.results[] | select(.status != "skipped") | .duration] | select(length > 0)
     | {file: $spec.file, project: $project, seconds: (add / 1000)}]
@@ -468,8 +502,8 @@ jq -er '
 ' "$dir/report.json"
 ```
 
-A spec that only the multiprocess, embedder or visual job runs is not in that report. Read the
-time of each job's browser step instead:
+A spec that only the multiprocess, embedder or visual job runs is in the report under that job's tag.
+To measure the whole job's browser step rather than its row time, read the step's start and end:
 
 ```bash
 gh run view "$run" --repo cybermonklabs/legion --json jobs --jq '.jobs[] | select(.name | startswith("dispatch-browser / ")) | .name as $job | .steps[] | select(.name | startswith("Browser-test")) | [$job, .name, .startedAt, .completedAt] | @tsv'

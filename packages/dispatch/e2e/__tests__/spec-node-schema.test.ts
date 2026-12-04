@@ -1,4 +1,4 @@
-// The schema of a node of The Spec, and the YAML of the spec files, read the same in TypeScript as
+// Job: The schema of a node of The Spec, and the YAML of the spec files, read the same in TypeScript as
 // in Go (R5 of the specification). ajv reads the one schema of the repository and the one table
 // of its cases that the Go test TestSchemaCases reads; the yaml library reads each YAML file of
 // specgraph's testdata/nodes, which the printer writes (TestPrintWritesTheFileForm), each as the

@@ -1,0 +1,29 @@
+{
+  "summary": {
+    "changed": 0,
+    "unchanged": 1,
+    "matches": 0,
+    "duration": 489527443,
+    "errors": 0,
+    "warnings": 1,
+    "infos": 0,
+    "skipped": 0,
+    "suggestedFixesSkipped": 0,
+    "diagnosticsNotPrinted": 0,
+    "scannerDuration": 4733939
+  },
+  "diagnostics": [
+    {
+      "severity": "warning",
+      "message": "Suppression comment has no effect. Remove the suppression or make sure you are suppressing the correct rule.",
+      "category": "suppressions/unused",
+      "location": {
+        "path": "web/src/features/issue-page/shared-controls.options.test.tsx",
+        "start": { "line": 7, "column": 3 },
+        "end": { "line": 7, "column": 151 }
+      },
+      "advices": []
+    }
+  ],
+  "command": "lint"
+}

@@ -1,4 +1,4 @@
-/** What `priorities-production.test.ts` and `priority-list-production.test.ts` share, the tests of
+/** Job: What `priorities-production.test.ts` and `priority-list-production.test.ts` share, the tests of
  *  the two looks at production whose common steps `e2e/acceptance/lib.sh` holds: the commits and
  *  the Dispatch every row names, the stand-in `gh` and the parts of the stand-ins of `curl` and
  *  `gcloud` both files write alike, the bash functions every stand-in runs as, an access log line,

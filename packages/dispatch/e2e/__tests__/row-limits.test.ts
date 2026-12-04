@@ -1,26 +1,30 @@
+// Job: Check row-limits.ts reads every source file and refuses unexplained or underived limits.
 import { expect, test } from "bun:test";
-import { mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { execFileSync } from "node:child_process";
+import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { fileURLToPath } from "node:url";
 
-import { minimumReasonWords } from "../fixed-waits";
+import { minimumReasonWords } from "../reason-comments";
 import { limitsOfFiles, refusedLimits, testFiles, type WallClockLimit } from "../row-limits";
 
-// Like e2e/__tests__/fixed-waits.test.ts, this file starts no subprocess and imports no
-// Playwright config: it reads this directory from its own source, so the whole file is a parse
-// of the directory's test files and states no limit of its own.
+// The scan parses source without loading it. Only the inventory row starts a child: it reads
+// Git's index to check the scanner's file list against an independent source.
 const e2eDirectory = fileURLToPath(new URL("..", import.meta.url));
+
+const fixture = "__tests__/fixtures/row-limits.fixture.ts";
+const spellings = "__tests__/fixtures/row-limits-spellings.fixture.ts";
+// These files are scanned too, but their deliberately wrong limits are asserted by path below.
+const controls: ReadonlySet<string> = new Set([fixture, spellings]);
+
+function directoryRefusals(limits: readonly WallClockLimit[]) {
+  return refusedLimits(limits).filter(({ limit }) => !controls.has(limit.file));
+}
 
 const scannedFiles = testFiles(e2eDirectory);
 const realLimits = limitsOfFiles(e2eDirectory, scannedFiles);
-// The rule is run over the directory once, here, because two tests below read the result: the
-// one that asserts it and the one that prints the evidence line only when it held.
-const realRefused = refusedLimits(realLimits);
-
-/** The planted controls, read by name rather than by pointing `testFiles` at their directory:
- *  they are no test of this directory, and all but seven of them are written to be refused. */
-const fixture = "__tests__/fixtures/row-limits.fixture.ts";
+const realRefused = directoryRefusals(realLimits);
 const fixtureLimits = limitsOfFiles(e2eDirectory, [fixture]);
 
 /** One planted limit, by the line the fixture writes it on. */
@@ -30,12 +34,8 @@ function planted(line: number): WallClockLimit {
   return found;
 }
 
-// A scan that found nothing would satisfy the rule below without reading a limit, so this is
-// asserted once here rather than again in each test that reads `realLimits`. Each of the two
-// shapes the directory writes is read on a real file: a `rowLimit` call, and a hook's second
-// argument under a reason; and so is a row that waits for a bounded child, which states its
-// limit as a `rowLimit` call. No real row writes a `timeout` option or a reason, so those are
-// read on the planted rows below.
+// A scan that found nothing would satisfy the directory rule. Check that it reads actual
+// derived limits, hooks that give reasons, and rows waiting on a bounded child.
 test("the scan reads files and limits of the real directory", () => {
   expect(scannedFiles.length).toBeGreaterThan(0);
   expect(realLimits.length).toBeGreaterThan(0);
@@ -51,196 +51,174 @@ test("the scan reads files and limits of the real directory", () => {
   );
 });
 
-/** The extensions `bun test` 1.4.4 collects a test file under, in any case, measured on
- *  2026-11-12 as `collectedTestFile` of `e2e/row-limits.ts` records. */
-const collectedExtensions = new Set(["ts", "tsx", "js", "jsx", "mjs", "cjs", "mts", "cts"]);
+test("the scan reads every file of e2e/__tests__ with a source extension", () => {
+  const prefix = "packages/dispatch/e2e/";
+  const tracked = execFileSync("git", ["ls-files", "-z", `${prefix}__tests__`], {
+    cwd: fileURLToPath(new URL("../../../../", import.meta.url)),
+    encoding: "utf8",
+    env: { PATH: process.env.PATH, GIT_OPTIONAL_LOCKS: "0" },
+  })
+    .split("\0")
+    .filter((file) => /\.(ts|tsx|js|jsx|mjs|cjs|mts|cts)$/i.test(file))
+    .map((file) => file.slice(prefix.length))
+    .sort();
+  expect(tracked.length).toBeGreaterThan(0);
 
-/** The endings of a name, before its extension, that make it a test file under that measure. */
-const collectedEndings = [".test", "_test", ".spec", "_spec"];
-
-/** Whether `bun test` collects a file of this name, read by splitting the name at its last dot
- *  rather than by the pattern `e2e/row-limits.ts` matches, so this row checks that pattern
- *  against a second reading of the same measurement. */
-function isCollected(name: string): boolean {
-  const lower = name.toLowerCase();
-  const dot = lower.lastIndexOf(".");
-  if (dot === -1 || !collectedExtensions.has(lower.slice(dot + 1))) return false;
-  const stem = lower.slice(0, dot);
-  return collectedEndings.some((ending) => stem.endsWith(ending));
-}
-
-/** Every file under `relative` that `bun test` collects, at any depth, in every directory below
- *  it but `node_modules` and one whose name begins with a dot, which bun 1.4.4 skips. Paths are
- *  relative to `root`, as the scan names them. The walk is written out here, with `node:fs`
- *  alone, so this row reads the directory itself and borrows no code from the rule it checks. */
-function collectedFiles(root: string, relative: string): string[] {
-  const files: string[] = [];
-  for (const entry of readdirSync(join(root, relative), { withFileTypes: true })) {
-    const path = `${relative}/${entry.name}`;
-    if (entry.isDirectory()) {
-      if (entry.name !== "node_modules" && !entry.name.startsWith(".")) {
-        files.push(...collectedFiles(root, path));
-      }
-    } else if (entry.isFile() && isCollected(entry.name)) {
-      files.push(path);
-    }
-  }
-  return files;
-}
-
-// The walk is `e2e/source-files.ts`'s, which the suite's other source scans walk with too, and
-// the filters `testFiles` hands it are this rule's own, so what it covers is asserted rather than
-// assumed: every file `bun test` collects in this directory, at any depth below it, `fixtures/`
-// included, and no file beside them. The set this row expects is walked above, not asked of the
-// rule.
-test("the scan reads every test file of the directory, wherever it stands", () => {
-  const collected = collectedFiles(e2eDirectory, "__tests__").sort();
-  expect(scannedFiles).toEqual(collected);
-  expect(scannedFiles).toContain("__tests__/fake-envoy.test.ts");
+  const hidden = "__tests__/.hidden/helper.TS";
+  const dependency = "__tests__/node_modules/helper.js";
+  withSources({ [hidden]: "", [dependency]: "" }, (root) => {
+    const read = new Set(scannedFiles);
+    expect({
+      missingTracked: tracked.filter((file) => !read.has(file)),
+      inScratch: testFiles(root),
+    }).toEqual({ missingTracked: [], inScratch: [hidden, dependency] });
+  });
 });
 
-// The controls of `fixtures/` are left out because no name there carries a `test` or `spec`
-// token, and each is read from the directory's own listing, so a control added there is held to
-// that too: one whose name `bun test` would collect runs on the lane as a test file of its own.
-test("the scan leaves out every control of fixtures/", () => {
-  const controls = readdirSync(join(e2eDirectory, "__tests__/fixtures"));
-  expect(controls).toContain("row-limits.fixture.ts");
-  expect(controls.filter(isCollected)).toEqual([]);
-  expect(scannedFiles.filter((file) => file.startsWith("__tests__/fixtures/"))).toEqual([]);
-});
-
-// `bun test <directory>` collects more than `*.test.ts`: a `.spec` or `_spec` ending and a
-// `_test` one, under any of eight extensions and in any case, run on the lane like any other test
-// file. This row plants a bare `90_000` under one name of each such spelling, and the same row
-// under names `bun test` does not collect and in the directories it does not go down, and proves
-// the rule reads and refuses exactly the first set. The `.tsx` and `.jsx` rows stand below a JSX
-// element whose text holds one backtick: read as TypeScript, that backtick opens a template
-// literal that swallows the row, so a refusal on line 3 is a file parsed as what it is. The
-// CommonJS rows destructure `test` off `require("bun:test")` under a name of their own, `t`,
-// because the bare `test` is read whatever a file binds: only a reading of that `require`
-// makes `t(...)` a row.
-test("the scan reads every spelling of a test file the lane collects", () => {
-  const root = mkdtempSync(join(tmpdir(), "row-limits-spellings-"));
+function withSources(
+  sources: Readonly<Record<string, string>>,
+  read: (root: string) => void
+): void {
+  const root = mkdtempSync(join(tmpdir(), "row-limits-"));
   try {
-    const esm = 'import { test } from "bun:test";\ntest("planted", () => {}, 90_000);\n';
-    const cjs = 'const { test: t } = require("bun:test");\nt("planted", () => {}, 90_000);\n';
-    const jsx =
-      'import { test } from "bun:test";\n' +
-      "const element = <p>one ` tick</p>;\n" +
-      'test("planted", () => element, 90_000);\n';
-    const plants: [string, string][] = [
-      ["__tests__/zz.spec.ts", esm],
-      ["__tests__/zz_test.ts", esm],
-      ["__tests__/zz_spec.ts", esm],
-      ["__tests__/zz.test.tsx", jsx],
-      ["__tests__/zz.spec.jsx", jsx],
-      ["__tests__/zz.test.js", esm],
-      ["__tests__/zz.test.mjs", esm],
-      ["__tests__/zz.spec.cjs", cjs],
-      ["__tests__/zz_test.mts", esm],
-      ["__tests__/zz_spec.cts", cjs],
-      ["__tests__/zz.TEST.ts", esm],
-      ["__tests__/zz.fixture.ts", esm],
-      ["__tests__/test.ts", esm],
-      ["__tests__/zz.tests.ts", esm],
-      ["__tests__/zz-test.ts", esm],
-      ["__tests__/zz.test.d.ts", esm],
-      ["__tests__/node_modules/zz.test.ts", esm],
-      ["__tests__/.hidden/zz.test.ts", esm],
-    ];
-    for (const [file, source] of plants) {
+    for (const [file, source] of Object.entries(sources)) {
       mkdirSync(join(root, file, ".."), { recursive: true });
       writeFileSync(join(root, file), source);
     }
-    const read = [
-      "__tests__/zz.TEST.ts",
-      "__tests__/zz.spec.cjs",
-      "__tests__/zz.spec.jsx",
-      "__tests__/zz.spec.ts",
-      "__tests__/zz.test.js",
-      "__tests__/zz.test.mjs",
-      "__tests__/zz.test.tsx",
-      "__tests__/zz_spec.cts",
-      "__tests__/zz_spec.ts",
-      "__tests__/zz_test.mts",
-      "__tests__/zz_test.ts",
-    ];
-    expect(testFiles(root)).toEqual(read);
-    expect(collectedFiles(root, "__tests__").sort()).toEqual(read);
-
-    const refused = refusedLimits(limitsOfFiles(root, testFiles(root)));
-    const jsxFiles = new Set(["__tests__/zz.spec.jsx", "__tests__/zz.test.tsx"]);
-    expect(refused.map((refusal) => `${refusal.limit.file}:${refusal.limit.line}`)).toEqual(
-      read.map((file) => `${file}:${jsxFiles.has(file) ? 3 : 2}`)
-    );
-    for (const refusal of refused) {
-      expect(refusal.why).toStartWith(`${refusal.limit.file}:${refusal.limit.line} the row `);
-      expect(refusal.why).toContain("stops at 90_000, which is no call of `rowLimit`");
-    }
+    read(root);
   } finally {
     rmSync(root, { force: true, recursive: true });
   }
-});
+}
 
-// The lane is `bun run test:harness e2e/__tests__`, and package.json's `test:harness` script is
-// `bun test --parallel=8 --timeout 60000`. `bun test <directory>` collects a `*.test.ts` at any
-// depth below it, so a row written one directory down runs on the lane like any other. This row
-// plants the same bare `90_000` at the top of a scratch `__tests__`, one directory below it, and
-// under its `fixtures/`, and proves the rule reads all three files and refuses the limit in each.
-test("the scan reads a test file of a subdirectory, which the lane runs too", () => {
-  const root = mkdtempSync(join(tmpdir(), "row-limits-reach-"));
-  try {
-    const planted = 'import { test } from "bun:test";\ntest("planted", () => {}, 90_000);\n';
-    for (const file of [
-      "__tests__/top.test.ts",
-      "__tests__/sub/nested.test.ts",
-      // `fixtures/` is walked like every other directory: a `*.test.ts` planted there runs on
-      // the lane, so the rule reads it.
-      "__tests__/fixtures/planted.test.ts",
-    ]) {
-      mkdirSync(join(root, file, ".."), { recursive: true });
-      writeFileSync(join(root, file), planted);
+const unexplainedRow = 'import { test } from "bun:test";\ntest("planted", () => {}, 999);\n';
+
+// The JSX text contains an unmatched backtick. Parsing the file as TypeScript instead of JSX
+// would swallow the planted call. The CommonJS rows use `t` to exercise the `require` binding.
+test("source files are parsed according to their extension", () => {
+  const cjs = 'const { test: t } = require("bun:test");\nt("planted", () => {}, 999);\n';
+  const jsx =
+    'import { test } from "bun:test";\n' +
+    "const element = <p>one ` tick</p>;\n" +
+    'test("planted", () => element, 999);\n';
+  withSources(
+    {
+      "__tests__/control.TSX": jsx,
+      "__tests__/control.cjs": cjs,
+      "__tests__/control.cts": cjs,
+      "__tests__/control.js": unexplainedRow,
+      "__tests__/control.jsx": jsx,
+      "__tests__/control.mjs": unexplainedRow,
+      "__tests__/control.mts": unexplainedRow,
+      "__tests__/control.test.json": unexplainedRow,
+      "__tests__/control.ts": unexplainedRow,
+    },
+    (root) => {
+      const refused = refusedLimits(limitsOfFiles(root, testFiles(root)));
+      expect(refused.map(({ limit }) => `${limit.file}:${limit.line}`)).toEqual([
+        "__tests__/control.TSX:3",
+        "__tests__/control.cjs:2",
+        "__tests__/control.cts:2",
+        "__tests__/control.js:2",
+        "__tests__/control.jsx:3",
+        "__tests__/control.mjs:2",
+        "__tests__/control.mts:2",
+        "__tests__/control.ts:2",
+      ]);
     }
-    expect(testFiles(root)).toEqual([
-      "__tests__/fixtures/planted.test.ts",
-      "__tests__/sub/nested.test.ts",
-      "__tests__/top.test.ts",
-    ]);
-    const refused = refusedLimits(limitsOfFiles(root, testFiles(root)));
-    expect(refused.map((refusal) => refusal.limit.file)).toEqual([
-      "__tests__/fixtures/planted.test.ts",
-      "__tests__/sub/nested.test.ts",
-      "__tests__/top.test.ts",
-    ]);
-  } finally {
-    rmSync(root, { force: true, recursive: true });
-  }
+  );
 });
 
-// The control for a false refusal, which belongs here rather than in either file below: a wrong
-// refusal of the judge's `2_000` or of the `100` the supervisors' `afterEach` passes to `stop`
-// leaves both those files green, so running them proves nothing and this row is where it would
-// show. Both numbers are arguments of ordinary calls, which none of the five places a limit is
-// written reaches, and `check-slow-rows.test.ts` writes whole spec files - `test(` calls and all -
-// inside template literals, which the scan parses as the strings they are.
+test("the scan reads a source file whatever its name: one named as no test file is read", () => {
+  const file = "__tests__/planted-row.ts";
+  withSources({ [file]: unexplainedRow }, (root) => {
+    expect(refusedLimits(limitsOfFiles(root, testFiles(root))).map(({ why }) => why)).toEqual([
+      expect.stringContaining(`${file}:2 the row "planted" stops at 999`),
+    ]);
+  });
+});
+
+test("the scan reads a nested fixture's runnable rows", () => {
+  const file = "__tests__/fixtures/sub/planted.test.ts";
+  withSources({ [file]: unexplainedRow }, (root) => {
+    expect(refusedLimits(limitsOfFiles(root, testFiles(root))).map(({ why }) => why)).toEqual([
+      expect.stringContaining(`${file}:2 the row "planted" stops at 999`),
+    ]);
+  });
+});
+
+test("a control the tests read by path is the only file whose refusals the directory row allows", () => {
+  const other = "__tests__/fixtures/sub/row-limits.fixture.ts";
+  withSources({ [fixture]: unexplainedRow, [other]: unexplainedRow }, (root) => {
+    const limits = limitsOfFiles(root, testFiles(root));
+    expect(refusedLimits(limits).map(({ limit }) => limit.file)).toEqual([fixture, other]);
+    expect(directoryRefusals(limits).map(({ why }) => why)).toEqual([
+      expect.stringContaining(`${other}:2 the row "planted" stops at 999`),
+    ]);
+  });
+});
+
+// Neither a row written inside a template literal nor an ordinary call inside a hook sets a
+// limit; a row's own limit beside them is read, so the scan read the planted file.
 test("a number that is no row's or hook's own limit is read nowhere", () => {
-  const files = ["__tests__/check-slow-rows.test.ts", "__tests__/local-instance-support.test.ts"];
-  const sources = files.map((file) => readFileSync(join(e2eDirectory, file), "utf8"));
-  expect(sources[0]).toContain("judge(");
-  expect(sources[0]).toContain("2_000");
-  expect(sources[0]).toContain("test(");
-  expect(sources[1]).toContain("made.stop(100)");
+  const supervisor = "__tests__/ordinary-call.ts";
+  const planted = [
+    'import { afterEach, test } from "bun:test";',
+    "const made = { stop: (ms: number) => ms };",
+    "afterEach(() => made.stop(100));",
+    'test("explained", () => {},',
+    "  // The planted row drives nothing and states this limit so the scan has one to read.",
+    "  5_000);",
+  ].join("\n");
+  withSources({ [supervisor]: planted }, (root) => {
+    const limits = limitsOfFiles(root, [supervisor]);
+    expect(limits.map((limit) => limit.stated?.text)).toEqual(["5_000"]);
+    expect(refusedLimits(limits)).toEqual([]);
+  });
+  const file = "__tests__/template.ts";
+  const source = "const spec = `test('template', () => {}, 2_000);`;\njudge(2_000);\n";
+  withSources({ [file]: source }, (root) => {
+    expect(limitsOfFiles(root, [file])).toEqual([]);
+  });
+});
 
-  const limits = limitsOfFiles(e2eDirectory, files);
-  expect(limits.length).toBeGreaterThan(0);
-  expect(limits.map((limit) => limit.stated?.text)).not.toContain("2_000");
-  expect(limits.map((limit) => limit.stated?.text)).not.toContain("100");
-  expect(limits.filter((limit) => limit.file === files[0])).toEqual([]);
-  expect(refusedLimits(limits)).toEqual([]);
+test("a parameter typed as a callback is a body, not a wall-clock limit", () => {
+  const file = "__tests__/rows-with-parameters.ts";
+  const source = [
+    'import { test } from "bun:test";',
+    "function wrapped(skip: boolean) {",
+    "  return (name: string, body: () => Promise<void>) => test.skipIf(skip)(name, body, 999);",
+    "}",
+    "function other(body: number) {",
+    '  test("numeric parameter", () => {}, body);',
+    "}",
+  ].join("\n");
+  withSources({ [file]: source }, (root) => {
+    expect(limitsOfFiles(root, [file]).map(({ line, stated }) => [line, stated?.text])).toEqual([
+      [3, "999"],
+      [6, "body"],
+    ]);
+  });
+});
+
+test("a direct Playwright import is not a Bun global", () => {
+  const file = "__tests__/mixed.ts";
+  const source = [
+    'import { test, test as it } from "@playwright/test";',
+    'import { test as bunRow } from "bun:test";',
+    'test.skip(condition, "not a Bun limit");',
+    'it("Playwright row", importedBody);',
+    'bunRow("Bun row", () => {}, 999);',
+  ].join("\n");
+  withSources({ [file]: source }, (root) => {
+    expect(limitsOfFiles(root, [file]).map(({ line, stated }) => [line, stated?.text])).toEqual([
+      [5, "999"],
+    ]);
+  });
 });
 
 test("every wall-clock limit of the directory is derived or says what it drives", () => {
-  expect(realRefused.map((refusal) => refusal.why)).toEqual([]);
+  expect(realRefused.map(({ why }) => why)).toEqual([]);
 });
 
 // Each limit of this fixture is written in a spelling `bun test` honours beyond a bare `test`,
@@ -253,7 +231,6 @@ test("every wall-clock limit of the directory is derived or says what it drives"
 // a row reached through a `const` bound to a name the file binds to `test` on a later line, which
 // one pass over the bindings in source order does not read.
 test("a limit Bun honours under a spelling of its own is refused like any other", () => {
-  const spellings = "__tests__/fixtures/row-limits-spellings.fixture.ts";
   const lines = [26, 28, 30, 33, 38, 42, 45, 48, 51, 59];
   const refused = refusedLimits(limitsOfFiles(e2eDirectory, [spellings]));
   expect(refused.map((refusal) => refusal.limit.line)).toEqual(lines);
@@ -565,9 +542,8 @@ test("a row that awaits a name assigned to a listing waits for that listing", ()
   );
 });
 
-// The listing files of this directory are the incident's own shape, so the reading above is held
-// over them too: each row of theirs that states a `rowLimit` awaits a listing started at module
-// load, and each is read as waiting for it, under the `listing` bound.
+// The listing files cover both calls in the row body and waits on listings started at module load.
+// Every such row is read as waiting for a listing under the `listing` bound.
 test("the rows of the listing files are read as waiting for their listings", () => {
   const listingFiles = [
     "__tests__/no-browser-rows.test.ts",
@@ -577,22 +553,26 @@ test("the rows of the listing files are read as waiting for their listings", () 
   const rows = realLimits.filter(
     (limit) => listingFiles.includes(limit.file) && limit.stated?.fromBounds
   );
-  expect(rows.map((limit) => limit.file)).toEqual([
+  const listings = rows.map(({ file, kind, bound, waitsFor }) => {
+    expect(kind).toBe("row");
+    expect(bound).toBe("listing");
+    if (waitsFor.length === 1 && waitsFor[0] === "`listing`") return `${file} (direct listing)`;
+    expect(waitsFor.length).toBeGreaterThan(0);
+    for (const wait of waitsFor) expect(wait).toEndWith("(which waits for `listing`)");
+    return file;
+  });
+  expect(listings).toEqual([
     "__tests__/no-browser-rows.test.ts",
     "__tests__/pull-request-lane.test.ts",
     "__tests__/pull-request-lane.test.ts",
     "__tests__/pull-request-lane.test.ts",
+    "__tests__/row-configurations.test.ts (direct listing)", // The invalid report tag.
+    "__tests__/row-configurations.test.ts (direct listing)", // With and without each job tag.
     "__tests__/row-configurations.test.ts",
     "__tests__/row-configurations.test.ts",
     // The bus project's row: the bus files run in that project and in no other.
     "__tests__/row-configurations.test.ts",
   ]);
-  for (const row of rows) {
-    expect(row.kind).toBe("row");
-    expect(row.bound).toBe("listing");
-    expect(row.waitsFor.length).toBeGreaterThan(0);
-    for (const wait of row.waitsFor) expect(wait).toEndWith("(which waits for `listing`)");
-  }
 });
 
 // A `rowLimit` is held to the bound of what its row waits for, where the scan reads that bound:
@@ -703,11 +683,13 @@ test("a bounded export reached through import() or require is read as an importe
 // asserts, so the line is there only when the rule held in this run.
 test("the directory's limits are reported for the record", () => {
   if (realRefused.length === 0) {
-    const stated = realLimits.filter((limit) => limit.stated !== undefined);
+    const stated = realLimits.filter(
+      (limit) => !controls.has(limit.file) && limit.stated !== undefined
+    );
     const derived = stated.filter((limit) => limit.stated?.fromBounds).length;
     console.log(
-      `row limits: scanned ${scannedFiles.length} test files and found ${stated.length} ` +
-        `wall-clock limits in ${new Set(stated.map((limit) => limit.file)).size} of them; ` +
+      `row limits: scanned ${scannedFiles.length} source files and found ${stated.length} ` +
+        `wall-clock limits outside the controls in ${new Set(stated.map((limit) => limit.file)).size} files; ` +
         `${derived} are read from the bounds through \`rowLimit\` and the other ` +
         `${stated.length - derived} carry a reason of at least ${minimumReasonWords} words ` +
         "on the line above them."

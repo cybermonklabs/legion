@@ -1,4 +1,4 @@
-/** The planted controls of e2e/__tests__/zero-wait-calls.test.ts: a call on a probe's answer whose
+/** Job: The planted controls of e2e/__tests__/zero-wait-calls.test.ts: a call on a probe's answer whose
  *  result decides a path, each written twice, once on the answer in place and once on a name the
  *  answer is bound to, and one answer handed to a function that decides inside it.
  *

@@ -1,4 +1,4 @@
-/** What `e2e/acceptance/outside-edge-refusals.sh` refuses before it probes anything: an input, a
+/** Job: What `e2e/acceptance/outside-edge-refusals.sh` refuses before it probes anything: an input, a
  *  list line, a tool missing or too old, and a shell that is not bash. Each refused run must print
  *  its one `UNKNOWN:` line, exit 2, and send the stand-in edge no request. The fixtures, and the
  *  stand-in each row starts, are `outside-edge-refusals-fixtures.ts`'s.

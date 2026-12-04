@@ -1,4 +1,4 @@
-/** The planted shapes of e2e/__tests__/no-browser-rows.test.ts that turn on WHAT A NAME IS BOUND
+/** Job: The planted shapes of e2e/__tests__/no-browser-rows.test.ts that turn on WHAT A NAME IS BOUND
  *  TO: a reading that matched the name in a call against the functions a file declares read
  *  every one of the first five as a function of this file that binds `page`, reported
  *  `fixtures: ["page"]` for each, and let a row that drives nothing through the gate. The

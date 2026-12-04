@@ -1,3 +1,4 @@
+// Job: Check api.ts's heaviest replay seed against its turn, byte and prose budgets.
 import { expect, test } from "bun:test";
 import { AGENT_STREAM_LIMITS } from "@legion/contracts";
 

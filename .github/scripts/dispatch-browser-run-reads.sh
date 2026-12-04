@@ -303,20 +303,11 @@ case "$mode" in
     # the leg is read from that rest, so it is the same in both forms.
     #
     # `shard (3)` becomes `shard-3` and `alone (webkit-alone)` becomes `alone-webkit-alone`.
-    # `binaries`, `dashboard`, `merge`, `multiprocess`, `embedder` and `visual` are this
-    # workflow's other six jobs: they pass the name filter and get a null leg, so reading one
-    # passes them over and reading three names them as holding no row. `binaries` and
-    # `dashboard` are in that filter because a build that failed in either leaves the jobs that
-    # run rows skipped and no blob report anywhere, so a run read without them is reported as
-    # legs that uploaded nothing rather than as the build that handed them nothing. `visual` is
-    # in it because a run whose only red job is that one must
-    # not read "every leg of this workflow concluded success": the verdict step fails ci-ok
-    # either way, so the gate held, but the summary a person reads was wrong. `embedder` is there
-    # for the same reason. ci.yaml's own jobs do not get a null leg - the caller's segment drops
-    # them first, which is what keeps them out of reading three, since that reading selects on
-    # conclusion alone: `dispatch-multiprocess` and `broker-multiprocess` are named under no
-    # caller, and under an outer job's name their second segment is their own id, as in
-    # `approval / dispatch-multiprocess / dispatch-multiprocess`.
+    # `visual`, `embedder` and `multiprocess` use their job names as legs. Only `binaries`,
+    # `dashboard` and `merge` have a null leg. The producers still pass the name filter:
+    # when a build fails, reading three names it even if every test job skipped.
+    # ci.yaml's own `dispatch-multiprocess` and `broker-multiprocess` jobs are not under
+    # this caller's segment, so neither reading includes them.
     #
     # The project part takes any name that holds no `)`, and the readings take one leg per
     # line, so a project named with a space, a digit or a capital is one leg here rather than
@@ -332,6 +323,7 @@ case "$mode" in
         | {id, name, conclusion,
             leg: (($job | capture("^shard \\((?<n>[0-9]+)\\)$") | "shard-\(.n)")
               // ($job | capture("^alone \\((?<p>[^)]*)\\)$") | "alone-\(.p)")
+              // ($job | capture("^(?<leg>visual|embedder|multiprocess)$") | .leg)
               // null)}]' "$pages" > "$out_file"
     ;;
   blobs-refused)

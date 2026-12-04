@@ -1,3 +1,4 @@
+// Job: Exercise fake-envoy.ts's reseeding and registry responses through its own HTTP server.
 import { expect, test } from "bun:test";
 import { spawn } from "node:child_process";
 import { once } from "node:events";

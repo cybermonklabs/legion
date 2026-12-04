@@ -1,3 +1,4 @@
+// Job: Check silence-read.ts bounds time between pieces of a response, not the whole read.
 import { afterEach, beforeEach, expect, jest, test } from "bun:test";
 
 import { readUntilSilent, type SilenceRead } from "../silence-read";

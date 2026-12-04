@@ -31,10 +31,8 @@ export interface Measured {
   readonly held: number;
 }
 
-// The row's file as the list reporter prints it, relative to the package (`packageRoot` in
-// e2e/measure-reporter.ts holds that reading, in the comment above it) rather than to the run's
-// cwd or to Playwright's rootDir, which is this directory: the command the refusal below prints
-// is run from the package.
+// The refusal prints a command to run from the package, so its file path is relative to the
+// package, not to the run's cwd or to Playwright's rootDir (this directory).
 const packageRoot = fileURLToPath(new URL("..", import.meta.url));
 
 /**

@@ -97,6 +97,13 @@ CASE_ATTRIBUTES = ("time", "line", "file")
 # (skipped under a skipped describe, failed when it threw), and a --parallel worker that crashed.
 HOOK = "(unnamed)"
 CRASH = "(worker crashed)"
+CRASH_REASON = ("the --parallel worker running {} crashed: the tests of "
+                "that file it had not reported are not in the report")
+
+
+def reports_directory(temp: str, workspace: str, cwd: str) -> Path:
+    """The runner's report directory. Refuse a working directory outside the workspace."""
+    return Path(temp) / REPORTS_DIR / Path(cwd).resolve().relative_to(Path(workspace).resolve())
 
 
 def report_of(directory: Path, name: str) -> Path:
@@ -225,8 +232,7 @@ def read_report(path: Path, report: str):
                 skipped, failure = case.find("skipped") is not None, case.find("failure") is not None
                 if case.get("line") is None and names[-1] in (HOOK, CRASH) and skipped != failure:
                     if failure and names[-1] == CRASH:
-                        failed.append(f"the --parallel worker running {rooted(case.get('file'))} crashed: the tests of "
-                                      "that file it had not reported are not in the report")
+                        failed.append(CRASH_REASON.format(rooted(case.get('file'))))
                     elif failure:
                         where = f"of {' > '.join(names[:-1])!r}" if len(names) > 1 else "at the top"
                         scope = "describe" if len(names) > 1 else "file"

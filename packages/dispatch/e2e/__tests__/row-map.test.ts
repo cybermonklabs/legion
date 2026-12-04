@@ -1,4 +1,5 @@
-/** This test generates the row map itself on each run. It reads no map from a file.
+/** Job: Check row-map.ts accounts for real, stubbed and removed rows from freshly listed output.
+ *  This test generates the row map itself on each run. It reads no map from a file.
  *
  *  `e2e/tools/row-map.ts` generates the map, and the test reads the map from the tool's output.
  *  Git does not keep `e2e/row-map.md`. A map that drifts from the suite is worse than none: it

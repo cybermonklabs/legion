@@ -243,9 +243,31 @@ jobs:
       # config or test file that Biome would rewrite fails here instead of on the next person who
       # runs it. The script runs `biome check .` with every diagnostic shown, and also fails on each
       # file Biome skips for its size, which Biome reports only in a warning while it exits 0.
+      #
+      # The second command, `bun run lint` in packages/dispatch, runs the fixed-wait rule, a Biome
+      # plugin that the whole-tree command does not load: its config is
+      # packages/dispatch/biome/fixed-waits.json, which no Biome run finds by itself. The package's
+      # census runs Biome with it over the package's test files, fails on each fixed wait its
+      # allow-list does not hold, and fails on an allow-list of the pull request's head that adds an
+      # entry against the same allow-list at the merge base with main of that head. The head is the
+      # event payload's `pull_request.head.sha`, and on any other event the checked-out commit
+      # (`packages/dispatch/e2e/tools/census/base.ts#resolveHead`,
+      # `packages/dispatch/e2e/tools/census/base.ts#resolveBase`). The census fetches main, that
+      # head and the merge base from origin itself, anonymously, as the daemon API contract step
+      # above fetches its base. On a pull request and a merge group that step's fetch without blobs
+      # has made the checkout a partial clone by then, so the merge base the census reads holds no
+      # blobs either, and git fetches the blobs the census reads when it reads them. The step runs
+      # `bun run lint` whatever the whole-tree check's status, and fails when either fails.
+      # `bun run lint` is `bunx biome check web/src e2e && <the census with --rule fixed-waits>`, so
+      # a Biome failure in packages/dispatch/web/src or packages/dispatch/e2e also skips the
+      # fixed-wait census in that run.
       # why: .github/ci-notes/ci.md#why-every-biome-step-prints-every-warning-and-error
       - name: Check the whole tree with Biome
-        run: .github/scripts/check-biome-tree.sh
+        run: |
+          tree=0
+          .github/scripts/check-biome-tree.sh || tree=$?
+          (cd packages/dispatch && bun run lint)
+          exit "$tree"
 
       # The listener and the Legion daemon refuse a nats-server below packages/envoy/natsversion's
       # floor, so a live proof that starts one, and a script or page that installs one, must name

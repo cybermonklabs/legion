@@ -23,9 +23,9 @@
  * this rule's. The reason is a comment that ends on the line directly above the probe's line and
  * runs to at least `minimumReasonWords` words, saying why one instant's answer is safe there.
  *
- * - The measure of a reason is `e2e/fixed-waits.ts`'s: `reasonAboveCall` and `shortReason` are
+ * - The measure of a reason is `e2e/reason-comments.ts`'s: `reasonAboveCall` and `shortReason` are
  *   imported from there, so the suite holds one measure of a reason and not two. What that
- *   measure is for, and what no scan can judge about a sentence, is THE RULE of that module.
+ *   measure is for, and what no scan can judge about a sentence, is THE MEASURE of that module.
  * - The line is the probe CALL's, the line its first token stands on, and the comments read are
  *   the ones above the call's statement. So a probe on a later line of its statement stands under
  *   no reason, and its refusal tells the writer to give it a line of its own.
@@ -155,14 +155,14 @@
  *   answer of `evaluate`, `evaluateAll` and `evaluateHandle` is the page's state at the instant
  *   they ran, so a branch on it is read as a branch on any probe is.
  *
- * WHAT IS READ. Every file `suiteFiles` of `e2e/fixed-waits.ts` reads, for the reasons that
+ * WHAT IS READ. Every file `suiteFiles` of `e2e/reason-comments.ts` reads, for the reasons that
  * module's WHAT IS READ gives: every `.ts` under the `e2e` directory but `__tests__`, whose
  * controls are written to be refused, and `harness-*.ts`. Every one is parsed, with no filter of
  * its text first, because a wrapper written in one file is called in another and any file may
- * hold either. A probe is read by the NAME it is called under, as a wait is in
- * `e2e/fixed-waits.ts`, and that fails the same safe way: anything spelled `x.count(...)` or
- * `x.isVisible(...)`, a locator or another object, is asked for its reason rather than skipped. No
- * type checker is needed for that, so the scan parses files and builds no program.
+ * hold either. A probe is read by the NAME it is called under, and that fails the safe way:
+ * anything spelled `x.count(...)` or `x.isVisible(...)`, a locator or another object, is asked
+ * for its reason rather than skipped. No type checker is needed for that, so the scan parses
+ * files and builds no program.
  *
  * WHAT IT DOES NOT SEE. One class: a decision made where the check does not read. The check reads
  * the expression an answer stands in, up to the first stop of the climb, and the positions of a
@@ -219,7 +219,7 @@ import { readFileSync } from "node:fs";
 import { join } from "node:path";
 import * as ts from "typescript";
 
-import { minimumReasonWords, reasonAboveCall, shortReason } from "./fixed-waits";
+import { minimumReasonWords, reasonAboveCall, shortReason } from "./reason-comments";
 
 /** One probe of one file of the suite whose answer decides a path. */
 export type DecidingProbe = {

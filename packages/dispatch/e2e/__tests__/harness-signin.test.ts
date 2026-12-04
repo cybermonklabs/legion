@@ -1,3 +1,5 @@
+// Job: Check harness sign-in mode, issuer startup and which server build migrates first.
+// The rows drive harness-listeners.ts, run-server.sh and run-signin-issuer.sh.
 import { describe, expect, test } from "bun:test";
 import { tmpdir } from "node:os";
 import { fileURLToPath } from "node:url";

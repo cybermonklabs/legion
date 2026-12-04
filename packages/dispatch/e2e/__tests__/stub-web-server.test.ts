@@ -1,4 +1,5 @@
-/** Which runs of this config are given the stubbed layer's web server, and which must not be.
+/** Job: Check playwright.config.ts gives the stub web server only to runs that need it.
+ *  Which runs of this config are given the stubbed layer's web server, and which must not be.
  *
  *  `e2e/playwright.config.ts` declares `bun e2e/stub/static-server.ts` as a `webServer`, and
  *  Playwright starts a `webServer` for every run of a config but a listing - whatever projects

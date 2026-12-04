@@ -445,6 +445,8 @@ itself, whose tests import its sources by relative path.
   from `LEGION_PROOF_DEADLINE_MS`, epoch milliseconds its script sets, and with neither a wait
   refuses to start.
 
+- In `packages/dispatch`, `bun run lint` refuses fixed waits and `bun run census:tests` checks the other test-census rules against ratcheting baselines (`packages/dispatch/README.md`, "Test census and fixed-wait rule").
+
 - A command whose rows wait through it loads the row-deadline preload,
   `--preload @legion/test-fixtures/row-deadline`, as `packages/test-fixtures`' own `test` script
   does. The preload marks the start of each row, the end of each row's body, the end of each row
@@ -497,6 +499,15 @@ itself, whose tests import its sources by relative path.
   and its own `--timeout` is the guard. The declared guard wins over the
   command line, so the worker `--timeout=5000` that `--parallel` injects does not lower it; a package
   that declares none takes the command line's `--timeout`, unchanged.
+
+- The Dispatch harness scans every TypeScript and JavaScript source file below `packages/dispatch/e2e/__tests__` for Bun row and hook limits, regardless of its name or directory.
+  The scan does not try to predict which files Bun will run.
+  Use `rowLimit` for a row or hook that waits for a bounded child.
+  For a row or hook that drives a process and uses a separate limit, explain what it drives and why that duration is enough on the line immediately above the limit.
+  The directory check allows refusals only in the explicitly listed fixtures that its tests read as negative controls.
+
+- A Playwright fixture that exercises the report gate uses rows that open no browser and a config whose `outputDir` is in the test's temporary directory.
+  For a row's identity, compare the gate's source keys with those read from the real JSON report independently, including tests whose titles Playwright builds while loading a spec.
 
 ## A test that looks for a process it started
 
@@ -600,21 +611,14 @@ printed an act message, naming each message with its component and the frames th
 
 `packages/dispatch/bunfig.toml` sets `[test] randomize = true`. Bun reads that file only from the
 directory it starts in, and `bun run <script>` starts in the package's directory, so the file
-reaches `bun run test`, `test:web`, `test:web:cold`, `test:harness` and `test:repeat` from any
-directory, and with them CI's "Test dispatch dashboard" and "Test dispatch harness" steps and the
-weekly repeated run. It also reaches a `bun test <file>` started in `packages/dispatch`, but not one
-started from the repository root or from a subdirectory. Each `web/src/` and `e2e/` path below is
-under `packages/dispatch`, and each command runs there.
+reaches `bun run test`, `test:web`, `test:web:cold` and `test:harness` from any directory, and with them CI's "Test dispatch dashboard" and "Test dispatch harness" steps and the weekly repeated run.
+It also reaches a `bun test <file>` started in `packages/dispatch`, but not one started from the repository root or from a subdirectory.
+Each `web/src/` and `e2e/` path below is under `packages/dispatch`, and each command runs there.
 
-- To reproduce a failing row, run its file alone with the seed its lane printed in its summary
-  (` --seed=<n>`): `bun run test:web web/src/<file> --seed=<n>`,
-  `bun run test:web:cold web/src/<file> --seed=<n>` for a row of the web-cold lane, or
-  `bun run test:harness e2e/__tests__/<file> --seed=<n>`. Add `--rerun-each=<k>` for a row that
-  first failed on run k, which the report of `bun run test:repeat` names. The order of the tests in
-  a file depends only on the seed and on that file, so this repeats the order the row failed in. A
-  row that failed from the lane's load, such as one that times a real process, or from another file
-  that ran beside it, can pass alone: run it with the files that ran beside it, or under the same
-  load.
+- To reproduce a failing row of a repeat leg, run the command from its step summary, with the file, the leg's `--seed=<n>` and `--rerun-each=<k>`, and the cold preload if the leg used it.
+  For a regular run, use its printed seed with `bun run test:web web/src/<file> --seed=<n>`, `bun run test:web:cold web/src/<file> --seed=<n>` or `bun run test:harness e2e/__tests__/<file> --seed=<n>`.
+  The order of the tests in a file depends only on the seed and on that file.
+  A row that failed from the lane's load, such as one that times a real process, or from another file that ran beside it, can pass alone: run it with the files that ran beside it, or under the same load.
 
 - No flag of `bun test` turns random order off: `--randomize=false` is refused, and
   `--no-randomize` still shuffles. `bun --config=<file> test …` reads that file in place of
@@ -625,17 +629,12 @@ under `packages/dispatch`, and each command runs there.
 - Read the order a run used from its junit file (`--reporter=junit --reporter-outfile=<f>`), not
   from its console: Bun prints no `(pass)` lines where `CLAUDECODE` or `AGENT` is set.
 
-- `bun run test:repeat --lane <web|web-cold|harness> [--reruns <k>] [--seed <n>] --out <dir>` runs
-  one lane with every test run k times (`--rerun-each`), 20 when `--reruns` is left out, and writes
-  a report of every row that failed, with how many of its runs failed, its seed and the command
-  that runs it again, and of every failure that belongs to no row. A SIGTERM or a SIGINT stops it:
-  it stops Bun and reports each test file a worker was in, with the run and the row it was in, by
-  the row's place and name. One that comes after Bun has ended, while it writes its report, is
-  named in the report beside Bun's results. A worker, or Bun's test process, killed from outside,
-  as the out-of-memory killer kills one, is named the same way: each file it was in, with the run
-  and the row. `.github/workflows/dispatch-unit-repeat.yaml` runs it weekly, each lane under three
-  seeds, under a deadline that sends it that SIGTERM; the step `exec`s `timeout`, so the SIGINT
-  that GitHub's runner sends a cancelled step, or one at its budget, reaches it too.
+- `.github/workflows/dispatch-unit-repeat.yaml` runs the web, web-cold and harness lanes each week, under three seeds per lane.
+  Each leg uses the shared CI wrapper to run `bun run <script> [--preload <file>] --randomize --seed <n> --rerun-each <k> <target>` with Bun's JUnit reporter.
+  The step summary lists failed rows, their files, the leg's seed, and commands to rerun them.
+  When Bun ends before reporting every result, the summary says what is missing and distinguishes files Bun was still running at an interruption from worker crashes.
+  The leg script passes the runner's cancellation signals to GNU `timeout`, which also enforces the leg's deadline.
+  The artifact keeps the wrapper's record, the deadline status and Bun's stderr.
 
 - A rerun of a file keeps every module the run before loaded, so a module-level store or cache
   keeps what that run left in it. Where a row needs such state empty, the module exports a reset and
@@ -660,24 +659,6 @@ under `packages/dispatch`, and each command runs there.
   module loading the next, which a smaller `DISPATCH_COLD_HOLD_MS` tells apart. The weekly
   workflow runs it as the `web-cold` lane with `--reruns 1`: a rerun of a file keeps the modules
   its first run loaded, so only the first run is cold.
-
-- `bun run test:web:late-reads` is `test:web` with `web/src/__tests__/hold-read-answers.ts` added
-  last to its preloads. That file wraps the `queryFn` of every TanStack query, so each read's
-  answer reaches its cache one turn of the real event loop after its request has answered, while
-  what a page draws without a read comes at once. A row that waits for what the page draws at
-  once, then reads what a read brings without waiting for it, fails there under every seed, where
-  under `test:web` it fails only on a runner loaded enough to split the two commits:
-  a row of `settings.test.tsx` read the sidebar's Settings link after the page's heading, and the
-  sidebar draws its links only once its inbox, pinned issues and projects have answered. The wait
-  is the real `setImmediate`, which a fake clock does not hold, and a cache a row seeds, a mutation
-  and a write of the page's store run no `queryFn`, so none of them is held. A row that fails there
-  and passes under `test:web` reads before it waits. Waiting fixes none of three other kinds of
-  failure, which the head of `hold-read-answers.ts` names: a row that times a read's answer (the
-  query client's own rows, a write's 401 path through the sign-in check), a row that ends while a
-  read it never reads is out, whose late answer React reports outside `act`, and a page that
-  never reaches the state its row waits for, which is a finding about the page. No workflow runs
-  the lane: it is for a change to a test that reads what a read draws, and for a search of that
-  class.
 
 - A spy or a stub on a DOM method goes on the prototype that owns it, which `Object.hasOwn` tells:
   happy-dom's `Element.prototype`, not `HTMLElement.prototype`, owns `getBoundingClientRect`,

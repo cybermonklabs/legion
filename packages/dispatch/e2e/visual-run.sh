@@ -154,10 +154,11 @@ for name in $(env | sed -n 's/^\(DISPATCH_E2E_[A-Za-z0-9_]*\)=.*/\1/p'); do
     forward="$forward -e $name"
   fi
 done
-# The listeners whose names carry no `DISPATCH_E2E_` prefix (e2e/harness-ports.ts), the base URL
-# a deployed run targets, and CI, which the config reads for its retry count.
+# The listeners without the harness prefix (e2e/harness-ports.ts), the deployed base URL,
+# the blob reporter's output settings, and CI, which the config reads for its retry count.
 for name in DEV_OIDC_ISSUER_PORT FAKE_BROKER_PORT FAKE_EMBEDDER_PORT FAKE_ENVOY_PORT \
-  FAKE_GITHUB_PORT PLAIN_HTTP_PORT REAL_BROKER_PORT PLAYWRIGHT_BASE_URL CI; do
+  FAKE_GITHUB_PORT PLAIN_HTTP_PORT REAL_BROKER_PORT PLAYWRIGHT_BASE_URL \
+  PLAYWRIGHT_BLOB_OUTPUT_DIR PLAYWRIGHT_BLOB_OUTPUT_NAME CI; do
   forward="$forward -e $name"
 done
 

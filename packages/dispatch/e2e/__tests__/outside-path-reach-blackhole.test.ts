@@ -1,4 +1,4 @@
-/** The two runs of `e2e/acceptance/outside-path-reach.sh` that need a network which drops a
+/** Job: The two runs of `e2e/acceptance/outside-path-reach.sh` that need a network which drops a
  *  packet to 192.0.2.1 (TEST-NET-1, RFC 5737) rather than refusing it. The module asks once, with
  *  the script's own probe, before it registers them: where the network refuses the address at once
  *  the two rows are skipped with that reason printed, never passed, and any other answer fails this

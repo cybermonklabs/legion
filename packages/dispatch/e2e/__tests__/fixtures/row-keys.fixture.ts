@@ -1,4 +1,5 @@
-/** The rows of `row-keys.config.ts`: one at the top of its file, one in a titled `describe`, one
+/** Job: Supply empty and multiline titles for shard-split.test.ts to check listed row keys.
+ *  The rows of `row-keys.config.ts`: one at the top of its file, one in a titled `describe`, one
  *  in a `describe` with no title, one in a titled `describe` inside that, and one whose title
  *  holds a newline, which Playwright allows. The rows do nothing: the config is only listed. */
 import { test } from "@playwright/test";
