@@ -2,6 +2,7 @@ package redact
 
 import (
 	"io"
+	"strconv"
 	"strings"
 	"unicode/utf8"
 )
@@ -38,8 +39,14 @@ func Runes(text string, n int) string {
 // Runes gives. Bytes writes no ellipsis: a caller that wants one appends it where cut is true.
 func Bytes(text string, n int) (kept string, cut bool) {
 	text = URLCredentials(text)
+	return headOf(text, n), len(text) > n
+}
+
+// headOf is Bytes' cut of text, which the rule has read: text where it is n bytes or fewer, and
+// otherwise its first n bytes, the end moved back as Bytes says.
+func headOf(text string, n int) string {
 	if len(text) <= n {
-		return text, false
+		return text
 	}
 	end := n
 	for i := n; i >= max(0, n-utf8.UTFMax+1); i-- {
@@ -48,7 +55,7 @@ func Bytes(text string, n int) (kept string, cut bool) {
 			break
 		}
 	}
-	return text[:end], true
+	return text[:end]
 }
 
 // Tail is the end of text, at most n bytes of it, n at least 0, once URLCredentials has read it
@@ -59,7 +66,11 @@ func Bytes(text string, n int) (kept string, cut bool) {
 // utf8.UTFMax-1 bytes ahead and staying put where none starts there, so a valid character is
 // never split and a run of bytes that start no character cannot take the whole tail.
 func Tail(text string, n int) (tail string, cut int) {
-	text = URLCredentials(text)
+	return tailOf(URLCredentials(text), n)
+}
+
+// tailOf is Tail's cut of text, which the rule has read.
+func tailOf(text string, n int) (tail string, cut int) {
 	if len(text) <= n {
 		return text, 0
 	}
@@ -71,6 +82,38 @@ func Tail(text string, n int) (tail string, cut int) {
 		}
 	}
 	return text[cut:], cut
+}
+
+// Ends is text cut to at most n bytes keeping both its ends, once URLCredentials has read it
+// whole: what the rule leaves of it when that is n bytes or fewer, and otherwise its start and its
+// end, cut where a rune starts as Bytes and Tail cut, with one mark between them that names how
+// many bytes it left out there, ` [<count> bytes cut] ` (EndsMark). What it answers, the mark
+// included, is at most n bytes, so Ends of what Ends answered with the same n is that same text:
+// a text one process cut, which another cuts again to the same bound, keeps the first cut's count.
+// The two ends share what the mark leaves of n, the start taking the first half and the end the
+// rest. Both are kept because a text such as an error says what failed at its start and what to
+// do about it at its end. The rule reads first for the reason Runes gives. Where n is too small to
+// hold the mark of a text this long, Ends keeps the start alone, as Bytes does.
+func Ends(text string, n int) string {
+	text = URLCredentials(text)
+	if len(text) <= n {
+		return text
+	}
+	// The count the mark names is less than the text's length, so the mark of that length is as
+	// long as any mark this text can take.
+	room := n - len(EndsMark(len(text)))
+	if room < 0 {
+		return headOf(text, n)
+	}
+	head := headOf(text, room/2)
+	tail, _ := tailOf(text, room-len(head))
+	return head + EndsMark(len(text)-len(head)-len(tail)) + tail
+}
+
+// EndsMark is the mark Ends writes between the two ends of a text it cut, naming the count of
+// bytes it left out there: ` [<count> bytes cut] `, a space on each side.
+func EndsMark(cut int) string {
+	return " [" + strconv.Itoa(cut) + " bytes cut] "
 }
 
 // Read is the text a bounded read kept, through URLCredentials, where cut says whether the read's

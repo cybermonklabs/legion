@@ -696,36 +696,16 @@ func (img Image) counted(r ran) ran {
 //
 // The helper is the pane user's, which writes its answer as long as it likes: its words, and the
 // decode's error of a line that is no answer, which quotes a number the helper wrote whole, are
-// cut to paneuser.LineKept with the bytes cut named (paneuser.CutError). What the command printed
-// reaches the run whole, since the checks parse it, and a check quotes it only through oneLine,
-// which keeps maxDetail bytes of it.
+// cut to paneuser.LineKept with the bytes cut named where the answer is read (paneuser.HostOne).
+// What the command printed reaches the run whole, since the checks parse it, and a check quotes it
+// only through oneLine, which keeps maxDetail bytes of it.
 func (img Image) runAsThePaneUser(attempt context.Context, budget time.Duration, name string, args []string) ran {
 	asked := paneuser.RunRequest{Argv: append([]string{name}, args...), Dir: img.WorkDir, Env: envMap(img.Env)}
-	var answer paneuser.RunAnswer
-	answered := false
-	hosted := img.PaneUser.Switch().Host(attempt, paneuser.OpRun, asked, func(line []byte) error {
-		if answered {
-			return errors.New("the run answered more than one line")
-		}
-		answered = true
-		if err := json.Unmarshal(line, &answer); err != nil {
-			return paneuser.CutError(err.Error())
-		}
-		return nil
-	})
+	answer, unfinished := paneuser.HostOne[paneuser.RunAnswer](attempt, img.PaneUser.Switch(), paneuser.OpRun, asked)
 	// Read before the caller's deferred cancel, as the run in this process reads it.
 	cause := context.Cause(attempt)
 	timedOut := errors.Is(cause, errCommandTimeout)
 	r := ran{stdout: omplaunch.PrefixMasked(answer.Stdout, img.Prefix), stderr: omplaunch.PrefixMasked(answer.Stderr, img.Prefix)}
-	var unfinished error
-	switch {
-	case hosted != nil:
-		unfinished = hosted
-	case !answered:
-		unfinished = errors.New("the run as the pane user answered no line")
-	case answer.Error != "":
-		unfinished = paneuser.CutError(answer.Error)
-	}
 	switch {
 	case unfinished == nil:
 		// A command that reached an exit of its own keeps it, whenever either end fired.

@@ -217,12 +217,13 @@ func backfillClones(stateDir string, paneUser bool, log *slog.Logger) ([]workspa
 	if !paneUser {
 		return sharedClones(stateDir)
 	}
-	passed := paneuser.NewStepLog(log, slog.LevelWarn, "workflow backfill: more entries below the shared clones are no clone than the backfill names with a line each, and it counts the rest here; it passes over every one of them and fills each record from the clones beside them. Look below the shared clones, and remove what a pane left there (docs/deployment.md, \"Running panes as their own user\")")
+	passed := paneuser.NewStepLog(paneuser.Entries{
+		Log: log, Level: slog.LevelWarn,
+		Message: "workflow backfill: an entry below the shared clones is no clone the backfill reads a repository's spelling from, so it passes over it and fills each record from the clones beside it. Look at it, and remove it if a pane left it (docs/deployment.md, \"Running panes as their own user\")",
+		Summary: "workflow backfill: more entries below the shared clones are no clone than the backfill names with a line each, and it counts the rest here; it passes over every one of them and fills each record from the clones beside them. Look below the shared clones, and remove what a pane left there (docs/deployment.md, \"Running panes as their own user\")",
+	})
 	defer passed.End()
-	return paneUsersSharedClones(stateDir, func(path, why string) {
-		passed.Line("workflow backfill: an entry below the shared clones is no clone the backfill reads a repository's spelling from, so it passes over it and fills each record from the clones beside it. Look at it, and remove it if a pane left it (docs/deployment.md, \"Running panes as their own user\")",
-			paneuser.CutAttrs("path", path, "why", why)...)
-	}), nil
+	return paneUsersSharedClones(stateDir, func(path, why string) { passed.Line("path", path, "why", why) }), nil
 }
 
 // filling is what fillRepositories writes into one record: its repository, as the shared clone or

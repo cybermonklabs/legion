@@ -2085,14 +2085,15 @@ func TestAdoptWorkingCopyFailureOverOneLineKeepsItsStartAndItsLockNote(t *testin
 	if !ok || got.ID != "adopt" || got.OK {
 		t.Fatalf("the shim answered %#v, want the failed adoption", got)
 	}
-	// The shim keeps 4 KiB of a reason and a line that says what it cut (shimwire.CutAnswerError).
-	if len(got.Error) > 8<<10 {
-		t.Fatalf("the failed adoption's reason has %d bytes, want it cut to about 4 KiB", len(got.Error))
+	// The shim keeps at most 4 KiB of a reason, the words that say how many bytes it cut among
+	// them (shimwire.CutAnswerError).
+	if len(got.Error) > shimwire.MaxAnswerErrorBytes {
+		t.Fatalf("the failed adoption's reason has %d bytes, want it cut to at most %d", len(got.Error), shimwire.MaxAnswerErrorBytes)
 	}
 	for _, want := range []string{
 		"Command failed (exit 1)",
 		"the working copy is stale",
-		"bytes of this error were cut here",
+		" bytes cut] ",
 		"git lock " + lock + " was last written 31m",
 		"Run the command again in about 16 minutes.",
 	} {

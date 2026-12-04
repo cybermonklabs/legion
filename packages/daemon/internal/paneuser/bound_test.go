@@ -3,10 +3,12 @@ package paneuser_test
 import (
 	"context"
 	"os"
+	"path/filepath"
 	"testing"
 
 	"github.com/sjawhar/legion/daemon/internal/paneuser"
 	"github.com/sjawhar/legion/daemon/internal/paneuser/paneusertest"
+	"github.com/sjawhar/legion/daemon/internal/runtime/shellprefix"
 )
 
 // standInAccount is the pane user a stand-in helper runs as: this process's own user, which a
@@ -41,6 +43,35 @@ func TestHostEndsAHelperAtItsOpsBound(t *testing.T) {
 				t.Errorf("the op handed its caller %d lines, want none: the helper wrote no whole line", read)
 			}
 			helper.Gone(t)
+		})
+	}
+}
+
+// The end of a helper that does not stop is a helper of the pane user's too, so a pane can stop
+// it, or have it fail before it answers, as it stopped the helper it ends. The process the daemon
+// started for the op is its own child all the same — sudo, or here, with no sudo, the helper
+// itself — which the daemon's user may signal: the call still sends it SIGCONT, kills it where it
+// does not exit, and reaps it, and the end's own the same, so an act leaves no process of the
+// daemon's stopped for good and no wait of the daemon's on one. The act fails at the op's bound,
+// naming it.
+//
+// Not parallel: the rows give the ops bounds of their own (paneusertest.Bound).
+func TestHostReapsWhatItStartedWhereTheEndOfAHelperFails(t *testing.T) {
+	for _, row := range []struct{ name, end string }{
+		{"an end that stops itself", "kill -STOP $$\nexec sleep 600\n"},
+		{"an end that fails before it answers", "exit 3\n"},
+	} {
+		t.Run(row.name, func(t *testing.T) {
+			paneusertest.Bound(t, paneuser.OpSelfTest, paneusertest.RowBound)
+			paneusertest.Bound(t, paneuser.OpEnd, paneusertest.RowBound)
+			ends := filepath.Join(t.TempDir(), "end-pid")
+			helper := paneusertest.StandInWithEnd(t, standInAccount(t), "echo $$ >"+shellprefix.Literal(ends)+"\n"+row.end, paneusertest.Stops())
+			err := paneusertest.Ended(t, paneuser.OpSelfTest, func() error {
+				return helper.Switch.Host(context.Background(), paneuser.OpSelfTest, nil, func([]byte) error { return nil })
+			})
+			paneusertest.NamesTheBound(t, err, paneuser.OpSelfTest)
+			helper.Reaped(t)
+			paneusertest.ReapedAt(t, "the end's helper", ends)
 		})
 	}
 }

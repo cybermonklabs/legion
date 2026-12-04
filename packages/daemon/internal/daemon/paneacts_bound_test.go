@@ -60,7 +60,7 @@ func TestEveryActAsThePaneUserEndsAtItsBound(t *testing.T) {
 			_, err := newPaneActs(pane, nil, "").Provision(ctx, workspace.Request{
 				StateDir: boundRowState(t), Repo: acmeWidgets, Issue: "DEMO-1", DefaultBranch: "main",
 				CredentialHelper: workspace.GitHubCredentialHelper, StoreLock: &sync.Mutex{},
-			}, nil)
+			}, nil, paneuser.Lines{})
 			return err
 		}},
 		{"the outbox provisions the reviewer's own clone", paneuser.OpWorkspace, func(t *testing.T, pane *paneuser.Deployment) error {
@@ -76,7 +76,7 @@ func TestEveryActAsThePaneUserEndsAtItsBound(t *testing.T) {
 			return newPaneActs(pane, nil, "").ProvisionReview(ctx, state, workspace.ReviewRequest{
 				Clone: located.Clone, Dir: review, Repo: acmeWidgets, Issue: "DEMO-1", DefaultBranch: "main",
 				StoreLock: &sync.Mutex{},
-			}, reviewOrigin{})
+			}, reviewOrigin{}, paneuser.Lines{})
 		}},
 		{"the outbox removes a workspace", paneuser.OpWorkspace, func(t *testing.T, pane *paneuser.Deployment) error {
 			located, err := workspace.Location(boundRowState(t), acmeWidgets, "DEMO-1")
@@ -105,7 +105,7 @@ func TestEveryActAsThePaneUserEndsAtItsBound(t *testing.T) {
 			return newPaneActs(pane, nil, "").WarmCodegraphIndex(ctx, state, filepath.Join(workspace.WorkspaceRoot(state), "acme", "widgets", "demo-1"))
 		}},
 		{"boot brings each shared clone to the credential helper", paneuser.OpConfigureCredential, func(t *testing.T, pane *paneuser.Deployment) error {
-			return newPaneActs(pane, nil, "").ConfigureCloneCredential(ctx, boundRowState(t), func(string) {}, func(string, string) {})
+			return newPaneActs(pane, nil, "").ConfigureCloneCredential(ctx, boundRowState(t), paneuser.Entries{}, paneuser.Entries{})
 		}},
 		{"the boot gate verifies the plugins", paneuser.OpGate, func(t *testing.T, pane *paneuser.Deployment) error {
 			gate := pluginGate{

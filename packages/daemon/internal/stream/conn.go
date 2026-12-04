@@ -778,9 +778,10 @@ func (c *Conn) logNotAFrame(line []byte, err error) {
 // and its call id, a prompt's reason and its error's provider, model and code, the model that
 // answered, the models a launch's totals name — is cut as a refusal's words are (paneuser.CutText),
 // naming the bytes it cut, before any reader of the event reads it. A cut leaves every text
-// within paneuser.LineKept as it is, so no id, name or code the daemon or a real agent writes
-// changes, and no comparison of one does. A text that only a line of this reader's own logs is
-// cut on that line (paneuser.CutAttrs).
+// within paneuser.LineKept as it is but for a URL's credentials and query, which it takes out
+// (redact.URLCredentials) and which no id, name or code the daemon or a real agent writes holds,
+// so none of those changes, and no comparison of one does. A text that only a line of this
+// reader's own logs is cut on that line (paneuser.CutAttrs).
 //
 // A launch's last model totals are pushed as FinalTotals. A model_totals_final frame that is not
 // valid is dropped, with one line naming the claim.

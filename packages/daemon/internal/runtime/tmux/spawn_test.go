@@ -91,7 +91,7 @@ func testSpec() runtime.SpawnSpec {
 		Role:       claim.RoleTester,
 		Generation: 2,
 		BootToken:  "boot-secret",
-		Env:        map[string]string{"JJ_USER": "legion-tester", "PATH": "/legion/bin:/usr/bin", "TZ": "UTC"},
+		Env:        map[string]string{"JJ_USER": "legion-tester", "TZ": "UTC"},
 		Secrets:    map[string]string{"ENVOY_TOKEN": "envoy-secret"},
 		Prompt:     runtime.PromptParts{RolePromptPaths: []string{"/roles/tester.md"}},
 	}
@@ -351,6 +351,10 @@ func TestValidateSpawnSpecRefuses(t *testing.T) {
 		{"the controller's marker", func(s *runtime.SpawnSpec) { s.Env["LEGION_CONTROLLER"] = "1" }, "spawn legion-omp-legion-43-tester: Env sets LEGION_CONTROLLER, which the runtime sets itself"},
 		{"the composed spend attributes", func(s *runtime.SpawnSpec) { s.Env[runtime.SpendAttributesVariable] = "legion.issue=OTHER-1" },
 			"spawn legion-omp-legion-43-tester: Env sets " + runtime.SpendAttributesVariable + ", which the runtime sets itself"},
+		// The launch composes the pane's PATH itself (launchPath), from the launcher directory,
+		// the spec's PathDirs and the operator's PATH, so a spec's own PATH would reach no pane.
+		{"the pane's PATH", func(s *runtime.SpawnSpec) { s.Env["PATH"] = "/srv/tools/bin:/usr/bin" },
+			"spawn legion-omp-legion-43-tester: Env sets PATH, which the runtime sets itself"},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			spec := testSpec()

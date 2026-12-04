@@ -30,6 +30,7 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/ghrepo"
 	"github.com/sjawhar/legion/daemon/internal/intake"
 	"github.com/sjawhar/legion/daemon/internal/notify"
+	"github.com/sjawhar/legion/daemon/internal/paneuser"
 	"github.com/sjawhar/legion/daemon/internal/phase"
 	"github.com/sjawhar/legion/daemon/internal/record"
 	"github.com/sjawhar/legion/daemon/internal/runtime"
@@ -3127,8 +3128,9 @@ func (outboxTokens) InstalledOwners(context.Context, appauth.AppRole) ([]string,
 // outbox a test builds by hand, each act the test's own. A provision and a review clone are
 // handed the workspace package's request as the acts of a daemon with no pane user hand it on:
 // its Source, or its Origin, made from the token the outbox handed over, with the one-shot
-// credential under the state directory itself. An act the test leaves nil does nothing and
-// succeeds, and no stand-in warms a codegraph index.
+// credential under the state directory itself, and its Log relaying to the logger the outbox
+// handed over (paneuser.Relay). An act the test leaves nil does nothing and succeeds, and no
+// stand-in warms a codegraph index.
 type outboxActs struct {
 	provision       func(context.Context, workspace.Request) (workspace.Workspace, error)
 	provisionReview func(context.Context, workspace.ReviewRequest) error
@@ -3137,21 +3139,26 @@ type outboxActs struct {
 	unprovisioned   func(context.Context, workspace.Workspace) (string, error)
 }
 
-func (a outboxActs) Provision(ctx context.Context, request workspace.Request, token func() (string, error)) (workspace.Workspace, error) {
+func (a outboxActs) Provision(ctx context.Context, request workspace.Request, token func() (string, error), log paneuser.Lines) (workspace.Workspace, error) {
 	if a.provision == nil {
 		return workspace.Workspace{}, nil
 	}
-	request.Source = workspace.FromGitHub(token, request.StateDir)
+	relay := paneuser.NewRelay(log)
+	defer relay.End()
+	request.Source, request.Log = workspace.FromGitHub(token, request.StateDir), relay.Line
 	return a.provision(ctx, request)
 }
 
-func (a outboxActs) ProvisionReview(ctx context.Context, stateDir string, request workspace.ReviewRequest, origin reviewOrigin) error {
+func (a outboxActs) ProvisionReview(ctx context.Context, stateDir string, request workspace.ReviewRequest, origin reviewOrigin, log paneuser.Lines) error {
 	if a.provisionReview == nil {
 		return nil
 	}
 	if origin.URL != "" {
 		request.Origin = workspace.OriginWithToken(origin.URL, origin.Token, stateDir)
 	}
+	relay := paneuser.NewRelay(log)
+	defer relay.End()
+	request.Log = relay.Line
 	return a.provisionReview(ctx, request)
 }
 

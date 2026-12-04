@@ -1,9 +1,6 @@
 package shimwire
 
 import (
-	"fmt"
-	"unicode/utf8"
-
 	"github.com/sjawhar/legion/daemon/internal/redact"
 )
 
@@ -17,28 +14,18 @@ import (
 // first words, and its end, where workspace.RunCommand puts the note it adds to a failure
 // (workspace.StaleGitLockNote, which tells the role what to do about a git lock). The daemon names
 // the reason on its log lines, and for the read in the message on the issue too, which a short
-// reason keeps readable.
+// reason keeps readable. It is the bound the daemon cuts every refusal a pane's shim answers to
+// (paneuser.LineKept), so the daemon's cut of a reason the shim cut leaves it as it is.
 const MaxAnswerErrorBytes = 4 << 10
 
-// CutAnswerError is reason as a one-line answer carries it: with any credential a URL in it names
-// taken out (redact.URLCredentials), all of it when it is at most MaxAnswerErrorBytes, and otherwise
-// its first and its last half of that bound, each cut where a UTF-8 character starts, with a line
-// between them that says how many bytes were cut there and how long the reason was.
+// CutAnswerError is reason as a one-line answer carries it (redact.Ends): with any credential a
+// URL in it names taken out (redact.URLCredentials), all of it when that is at most
+// MaxAnswerErrorBytes, and otherwise its start and its end, each cut where a UTF-8 character
+// starts, with ` [<n> bytes cut] ` between them naming the bytes left out there, at most
+// MaxAnswerErrorBytes in all. A shim built before this cut writes a longer mark of its own on a
+// line between the two ends; the daemon's cut then keeps that answer's two ends in turn.
 func CutAnswerError(reason string) string {
-	reason = redact.URLCredentials(reason)
-	if len(reason) <= MaxAnswerErrorBytes {
-		return reason
-	}
-	head := MaxAnswerErrorBytes / 2
-	for head > 0 && !utf8.RuneStart(reason[head]) {
-		head--
-	}
-	tail := len(reason) - MaxAnswerErrorBytes/2
-	for tail < len(reason) && !utf8.RuneStart(reason[tail]) {
-		tail++
-	}
-	return fmt.Sprintf("%s\n[%d bytes of this error were cut here. The error had %d bytes.]\n%s",
-		reason[:head], tail-head, len(reason), reason[tail:])
+	return redact.Ends(reason, MaxAnswerErrorBytes)
 }
 
 // AnswerWorkspaceWork is the one answer to a `workspace-work` request, whichever process makes the

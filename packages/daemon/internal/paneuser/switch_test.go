@@ -102,8 +102,8 @@ func TestHostStopsAtItsContext(t *testing.T) {
 		t.Parallel()
 		// The end helper is the pane user's too, so what it answers it could not end is that
 		// user's to write: the op's error carries a bounded part of it and names the bytes cut.
-		// The end answered it ended nothing, so the stopped helper is still there, and the
-		// stand-in's cleanup kills it.
+		// The end answered it ended nothing, so the switch kills the process it started, which
+		// here, with no sudo, is the stopped helper itself.
 		const mark = "pane-chose:"
 		const long = 1 << 20
 		end := "printf '{\"kind\":\"" + paneuser.LineDone + "\",\"error\":\"" + mark + "'\n" +

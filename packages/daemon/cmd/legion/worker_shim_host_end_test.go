@@ -2,6 +2,7 @@ package main
 
 import (
 	"context"
+	"fmt"
 	"os"
 	"path/filepath"
 	"strconv"
@@ -100,4 +101,107 @@ func TestTheRealSwitchEndsAHelperThatWillNotStop(t *testing.T) {
 			waitForTheGroupToGo(t, left)
 		})
 	}
+}
+
+// A helper that did not stop, whose end fails too, holds no process of the daemon's past the act:
+// the sudo the daemon started for the helper is continued, killed where it does not exit, and
+// reaped before the act answers, through the real sudo rule. The end fails because its bound
+// passes before it can answer, as an end a pane stopped or killed fails at its bound. The run's
+// child stops its parent, the helper, and a process of the pane user's it starts outside the
+// helper's session goes on stopping it, so a SIGCONT the daemon's sudo relays does not make it go
+// on for good, and only the kill of that sudo ends it. The act fails at the run op's bound, naming
+// it and the end that failed, and once it has answered no process the daemon started for it
+// stands, in any state: the pane user's own may outlive the act (docs/deployment.md, "Running
+// panes as their own user"), and the row ends them itself, as that user, through the switch.
+//
+// It runs only through a real sudo rule, where LEGION_TEST_PANE_USER, LEGION_TEST_SUDO and
+// LEGION_TEST_LEGION are set: as this process's own user the daemon's child is the helper itself,
+// which paneuser's TestHostReapsWhatItStartedWhereTheEndOfAHelperFails reads with a stand-in, and
+// what is read here is whether the daemon's user signals and reaps the sudo between.
+// scripts/e2e/pane-user-sudo.sh runs it as the daemon user in a throwaway container.
+func TestTheRealSwitchReapsItsOwnSudoWhereTheEndFails(t *testing.T) {
+	// Not parallel: it gives the run and the end ops bounds of their own (paneusertest.Bound).
+	if os.Getenv("LEGION_TEST_PANE_USER") == "" && os.Getenv("LEGION_TEST_SUDO") == "" && os.Getenv("LEGION_TEST_LEGION") == "" {
+		t.Skip("it reads the daemon's sudo between it and the pane user, so it runs only where LEGION_TEST_PANE_USER, LEGION_TEST_SUDO and LEGION_TEST_LEGION name a real sudo rule (scripts/e2e/pane-user-sudo.sh)")
+	}
+	account, sudo, legion := paneUserForTheSwitch(t)
+	under := testtmp.Dir(t, "")
+	if err := os.Chmod(under, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	var environ []string
+	for name, value := range tmux.PaneUserEnvironment([]string{"PATH=" + os.Getenv("PATH"), "HOME=" + t.TempDir()}, account) {
+		environ = append(environ, name+"="+value)
+	}
+	host, err := paneuser.NewSwitch(account, environ, sudo, legion)
+	if err != nil {
+		t.Fatalf("the switch: %v", err)
+	}
+	paneusertest.Bound(t, paneuser.OpRun, 3*time.Second)
+	paneusertest.Bound(t, paneuser.OpEnd, time.Millisecond)
+	where := paneDir(t, under, "row", 0o777)
+	pids := filepath.Join(where, "pids")
+	// The helper ($PPID), the shell that becomes `sleep 600`, and the stopper, which leaves the
+	// helper's session (setsid) and stops the helper every 20 ms for a minute at the most.
+	argv := []string{"sh", "-c", `echo "$PPID" >"$1"; echo "$$" >>"$1"; ` +
+		`setsid sh -c 'until=$(($(date +%s) + 60)); while [ "$(date +%s)" -lt "$until" ] && kill -STOP "$1" 2>/dev/null; do sleep 0.02; done' stopper "$PPID" & ` +
+		`echo "$!" >>"$1"; exec sleep 600`, "sh", pids}
+	t.Cleanup(func() {
+		left := pidsIn(t, pids)
+		if len(left) == 0 {
+			return
+		}
+		kill := []string{"kill", "-KILL"}
+		for _, pid := range left {
+			kill = append(kill, strconv.Itoa(pid))
+		}
+		_ = host.Host(context.Background(), paneuser.OpRun, paneuser.RunRequest{Argv: kill, Dir: where}, func([]byte) error { return nil })
+	})
+	done := make(chan error, 1)
+	go func() {
+		done <- host.Host(context.Background(), paneuser.OpRun, paneuser.RunRequest{Argv: argv, Dir: where}, func([]byte) error { return nil })
+	}()
+	testwait.WithinPolling(t, testwait.Bounded(t, 30*time.Second, time.Minute), testwait.Poll,
+		"the run's child to write the helper's pid, its own and the stopper's", func() bool { return len(pidsIn(t, pids)) >= 3 })
+	err = testwait.ReceiveWithin(t, paneuser.Bound(paneuser.OpRun)+paneusertest.Past, "the run's answer",
+		"it waits on a helper of the pane user's, or on the daemon's own sudo, past the op's bound", done)
+	t.Logf("the run answered: %v", err)
+	paneusertest.NamesTheBound(t, err, paneuser.OpRun)
+	if !strings.Contains(err.Error(), "could not be ended") {
+		t.Errorf("the run answered %q, want it to say the helper could not be ended: its end failed at its bound", err)
+	}
+	if left := childrenOfThisProcess(t, "worker-shim"); len(left) != 0 {
+		t.Errorf("after the act answered, the processes it started are still there: %s; want each continued, killed where it did not exit, and reaped", strings.Join(left, "; "))
+	}
+}
+
+// childrenOfThisProcess is each child of this test process whose command line holds word, in any
+// state, a zombie no wait has reaped among them, as its pid, its state and its command line.
+func childrenOfThisProcess(t *testing.T, word string) []string {
+	t.Helper()
+	entries, err := os.ReadDir("/proc")
+	if err != nil {
+		t.Fatalf("list the processes of /proc: %v", err)
+	}
+	self := strconv.Itoa(os.Getpid())
+	var children []string
+	for _, entry := range entries {
+		if _, err := strconv.Atoi(entry.Name()); err != nil {
+			continue
+		}
+		stat, err := os.ReadFile(filepath.Join("/proc", entry.Name(), "stat"))
+		if err != nil {
+			continue
+		}
+		// The state and the parent follow the process's name, which ends at the last ')'.
+		fields := strings.Fields(string(stat[strings.LastIndexByte(string(stat), ')')+1:]))
+		if len(fields) < 2 || fields[1] != self {
+			continue
+		}
+		cmdline, _ := os.ReadFile(filepath.Join("/proc", entry.Name(), "cmdline"))
+		if line := strings.ReplaceAll(strings.TrimRight(string(cmdline), "\x00"), "\x00", " "); strings.Contains(line, word) || len(cmdline) == 0 && fields[0] == "Z" {
+			children = append(children, fmt.Sprintf("pid %s, state %s, %q", entry.Name(), fields[0], line))
+		}
+	}
+	return children
 }

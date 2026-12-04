@@ -757,17 +757,17 @@ func TestTheRealSwitchRoundTripsEachOpWithTheHost(t *testing.T) {
 			clones = append(clones, located.Clone)
 		}
 
-		var wrote []string
+		var kept keptRecords
 		line, err := daemon.PaneAct(t.Context(), host, paneuser.OpConfigureCredential,
 			paneuser.ConfigureCredentialRequest{StateDir: state, Tools: map[string]string{"git": git}},
-			daemon.PaneAnswers{Wrote: func(clone string) { wrote = append(wrote, clone) }, CloneRoot: workspace.CloneRoot(state)})
+			daemon.PaneAnswers{Wrote: paneuser.Entries{Log: slog.New(&kept), Message: "the helper rewrote a clone"}, CloneRoot: workspace.CloneRoot(state)})
 		if err != nil {
 			t.Fatalf("the configure-credential op: %v", err)
 		}
 		if line.Kind != paneuser.LineDone {
 			t.Errorf("the act answered a %s line, want its done line", line.Kind)
 		}
-		if !slices.Equal(wrote, clones) {
+		if wrote := kept.values("clone"); !slices.Equal(wrote, clones) {
 			t.Errorf("the helper named the clones %q, want both of them, %q", wrote, clones)
 		}
 		for _, clone := range clones {
@@ -845,13 +845,14 @@ func TestTheRealSwitchRoundTripsEachOpWithTheHost(t *testing.T) {
 			if err := os.RemoveAll(entry); err != nil {
 				t.Fatal(err)
 			}
-			rig.logged, rig.begun = nil, nil
+			rig.kept.reset()
+			rig.begun = nil
 			store := &countingLock{}
 			if _, err := rig.provision(t, daemon.PaneAnswers{Store: store, Token: rig.mint}); err != nil {
 				t.Fatalf("the second provision: %v", err)
 			}
-			if !slices.ContainsFunc(rig.logged, func(line string) bool { return strings.Contains(line, "had lost its git worktree entry") }) {
-				t.Errorf("the request's Log was given %q, want the line the restore logs", rig.logged)
+			if logged := rig.kept.messages(); !slices.ContainsFunc(logged, func(line string) bool { return strings.Contains(line, "had lost its git worktree entry") }) {
+				t.Errorf("the request's Log was given %q, want the line the restore logs", logged)
 			}
 			if steps := rig.steps(); !slices.Contains(steps, "configuration") {
 				t.Errorf("the request's Steps began %q, want the provision's own steps", steps)
@@ -878,7 +879,6 @@ func TestTheRealSwitchRoundTripsEachOpWithTheHost(t *testing.T) {
 
 		t.Run("a review clone is made from the shared clone", func(t *testing.T) {
 			store, places := &countingLock{}, &countingPlaces{}
-			var logged []string
 			if _, err := daemon.PaneAct(t.Context(), rig.host, paneuser.OpWorkspace, paneuser.WorkspaceRequest{
 				Act: paneuser.ActReview, Tools: rig.tools,
 				Repo: rig.located.Repo.String(), Issue: "WIDGETS-42", DefaultBranch: "main",
@@ -886,8 +886,7 @@ func TestTheRealSwitchRoundTripsEachOpWithTheHost(t *testing.T) {
 				OriginURL:     workspace.GitHubURL(rig.located.Repo),
 				Workspace:     paneuser.WorkspaceAt{Clone: rig.located.Clone},
 				Review:        rig.review,
-			}, daemon.PaneAnswers{Store: store, Slot: places.take, Token: rig.mint,
-				Log: func(line string) { logged = append(logged, line) }}); err != nil {
+			}, daemon.PaneAnswers{Store: store, Slot: places.take, Token: rig.mint}); err != nil {
 				t.Fatalf("the review clone: %v", err)
 			}
 			// The clone stands where the daemon named it, holds the tree GitHub holds, and is
@@ -968,10 +967,10 @@ func TestTheRealSwitchRoundTripsEachOpWithTheHost(t *testing.T) {
 			Timeout:    testwait.Bounded(t, 30*time.Second, time.Minute),
 			Contract:   theGatesContract,
 		}
-		var logged []string
+		var kept keptRecords
 		gate := func() error {
 			line, err := daemon.PaneAct(t.Context(), host, paneuser.OpGate, asked,
-				daemon.PaneAnswers{Log: func(line string) { logged = append(logged, line) }})
+				daemon.PaneAnswers{Log: paneuser.Lines{Log: slog.New(&kept)}})
 			if line.Kind != paneuser.LineDone {
 				t.Errorf("the gate act answered a %s line, want its done line", line.Kind)
 			}
@@ -994,7 +993,7 @@ func TestTheRealSwitchRoundTripsEachOpWithTheHost(t *testing.T) {
 			t.Fatalf("the gate as the pane user refused a loaded plugin of its contract: %v", err)
 		}
 		passed := "boot gate: pi-legion speaks this daemon's contract and loads with pi-envoy"
-		if !slices.ContainsFunc(logged, func(line string) bool { return strings.Contains(line, passed) }) {
+		if logged := kept.messages(); !slices.ContainsFunc(logged, func(line string) bool { return strings.Contains(line, passed) }) {
 			t.Errorf("the act logged %q, want the gate's own pass line (%q) among them", logged, passed)
 		}
 	})
@@ -1427,10 +1426,10 @@ type paneWorkspaceRig struct {
 	record string
 	token  string
 
-	mu     sync.Mutex
-	mints  int
-	logged []string
-	begun  []string
+	mu    sync.Mutex
+	mints int
+	kept  keptRecords
+	begun []string
 }
 
 // recordsThenRunsGit is the git every provisioning command runs: it writes its own argv and the
@@ -1505,14 +1504,10 @@ func newPaneWorkspaceRig(t *testing.T, under string, account paneuser.Account, s
 }
 
 // provision runs the provision act with answers, which the row fills with what the daemon keeps,
-// and records every line the act logged and every step it began.
+// and keeps every line the act logged and every step it began.
 func (r *paneWorkspaceRig) provision(t *testing.T, answers daemon.PaneAnswers) (paneuser.ActLine, error) {
 	t.Helper()
-	answers.Log = func(line string) {
-		r.mu.Lock()
-		defer r.mu.Unlock()
-		r.logged = append(r.logged, line)
-	}
+	answers.Log = paneuser.Lines{Log: slog.New(&r.kept)}
 	answers.Step = func(name string) {
 		r.mu.Lock()
 		defer r.mu.Unlock()
@@ -1556,6 +1551,70 @@ func (r *paneWorkspaceRig) at() paneuser.WorkspaceAt {
 		Dir: r.located.Dir, Bookmark: r.located.Bookmark, Clone: r.located.Clone,
 		Repo: r.located.Repo.String(), DefaultBranch: "main",
 	}
+}
+
+// keptRecords is the plain logger a row hands an act (paneuser.Lines, paneuser.Entries), which
+// keeps each record the act logged — its message and the value of each of its attributes — for
+// the row to read. An act may log from more than one goroutine, so it keeps them under a lock.
+// It keeps no attributes given through With, which no act calls.
+type keptRecords struct {
+	mu      sync.Mutex
+	records []keptRecord
+}
+
+// keptRecord is one record a keptRecords kept.
+type keptRecord struct {
+	message string
+	values  map[string]string
+}
+
+func (*keptRecords) Enabled(context.Context, slog.Level) bool { return true }
+
+func (k *keptRecords) Handle(_ context.Context, record slog.Record) error {
+	kept := keptRecord{message: record.Message, values: map[string]string{}}
+	record.Attrs(func(attr slog.Attr) bool {
+		kept.values[attr.Key] = attr.Value.String()
+		return true
+	})
+	k.mu.Lock()
+	defer k.mu.Unlock()
+	k.records = append(k.records, kept)
+	return nil
+}
+
+func (k *keptRecords) WithAttrs([]slog.Attr) slog.Handler { return k }
+
+func (k *keptRecords) WithGroup(string) slog.Handler { return k }
+
+// messages is the message of each record kept, in the order they were logged.
+func (k *keptRecords) messages() []string {
+	k.mu.Lock()
+	defer k.mu.Unlock()
+	messages := make([]string, 0, len(k.records))
+	for _, record := range k.records {
+		messages = append(messages, record.message)
+	}
+	return messages
+}
+
+// values is the value of key on each record kept that carries it, in the order they were logged.
+func (k *keptRecords) values(key string) []string {
+	k.mu.Lock()
+	defer k.mu.Unlock()
+	var values []string
+	for _, record := range k.records {
+		if value, ok := record.values[key]; ok {
+			values = append(values, value)
+		}
+	}
+	return values
+}
+
+// reset forgets every record kept.
+func (k *keptRecords) reset() {
+	k.mu.Lock()
+	defer k.mu.Unlock()
+	k.records = nil
 }
 
 // seedGitHubRepository is the bare repository the stand-in serves as acme/widgets: one commit on

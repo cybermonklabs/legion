@@ -472,27 +472,15 @@ func (r *Runtime) resumeByID(ctx context.Context, spec runtime.SpawnSpec, dirs r
 // warnSkipped warns once, naming spec's claim, of every folder and file the search for its
 // session skipped as unreadable, each with why (newestOneFolderDown), and says nothing where it
 // skipped none. Under a pane user the list is what that user's helper answered, as long and as
-// many as it chose, so the warning names the first paneuser.EntriesLogged entries, each cut to
-// paneuser.LineKept, counts the rest (paneuser.UnnamedEntriesKey), and names the bytes it cut
-// (paneuser.CutBytesKey).
+// many as it chose, so the warning carries it as every such list is carried (paneuser.CutList):
+// the first paneuser.EntriesLogged entries, each cut to paneuser.LineKept, the count of the rest
+// and the bytes cut.
 func (r *Runtime) warnSkipped(spec runtime.SpawnSpec, skipped []string) {
 	if len(skipped) == 0 {
 		return
 	}
-	named := make([]string, 0, min(len(skipped), paneuser.EntriesLogged))
-	cut := 0
-	for _, entry := range skipped[:cap(named)] {
-		kept, n := paneuser.Cut(entry)
-		named, cut = append(named, kept), cut+n
-	}
-	attrs := []any{"claim", spec.Claim, "backend", runtime.Of(spec.Backend), "skipped", named}
-	if unnamed := len(skipped) - len(named); unnamed > 0 {
-		attrs = append(attrs, paneuser.UnnamedEntriesKey, unnamed)
-	}
-	if cut > 0 {
-		attrs = append(attrs, paneuser.CutBytesKey, cut)
-	}
-	r.log.Warn("tmux runtime: the session search skipped what it could not read", attrs...)
+	r.log.Warn("tmux runtime: the session search skipped what it could not read",
+		append([]any{"claim", spec.Claim, "backend", runtime.Of(spec.Backend)}, paneuser.CutList("skipped", skipped)...)...)
 }
 
 // warnOlder warns of found, the file a resume of spec found, where it sits in dirs.older, the
@@ -589,32 +577,19 @@ func CarrySession(wanted paneuser.CarrySessionRequest, from io.Reader) (string, 
 // the search is that user's to make and not this daemon's. A launch's context has no deadline of
 // its own, so the switch holds the helper to the find-session op's bound (paneuser.Bounds), and
 // ends a helper that does not stop at it. The helper's failure to look is its own words, cut
-// (paneuser.CutError).
+// (paneuser.HostOne), and still names where it looked and what it skipped.
 func (r *Runtime) searchForSession(ctx context.Context, wanted paneuser.FindSessionRequest) (found string, searched []paneuser.SearchedDir, skipped []string, err error) {
 	if r.pane == nil {
 		return findSession(wanted)
 	}
-	var answer paneuser.FindSessionAnswer
-	answered := false
-	if err := r.pane.Switch().Host(ctx, paneuser.OpFindSession, wanted, func(line []byte) error {
-		if answered {
-			return errors.New("the find-session helper answered more than once, and one search answers one line")
-		}
-		answered = true
-		if err := json.Unmarshal(line, &answer); err != nil {
-			return fmt.Errorf("read what the find-session helper answered: %w", err)
-		}
-		return nil
-	}); err != nil {
-		return "", nil, nil, err
-	}
+	answer, err := paneuser.HostOne[paneuser.FindSessionAnswer](ctx, r.pane.Switch(), paneuser.OpFindSession, wanted)
 	switch {
-	case !answered:
-		return "", nil, nil, errors.New("the find-session helper ended before it answered")
+	case err == nil:
+		return answer.Found, answer.Searched, answer.Skipped, nil
 	case answer.Error != "":
-		return "", answer.Searched, answer.Skipped, paneuser.CutError(answer.Error)
+		return "", answer.Searched, answer.Skipped, err
 	}
-	return answer.Found, answer.Searched, answer.Skipped, nil
+	return "", nil, nil, err
 }
 
 // carriedPart is how much of a carried session the daemon reads and sends at a time. A session

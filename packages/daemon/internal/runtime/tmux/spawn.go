@@ -110,10 +110,13 @@ var controllerOwned = map[string]bool{"LEGION_CONTROLLER": true, "LEGION_SLACK_C
 var composed = map[string]bool{runtime.SpendAttributesVariable: true}
 
 // ownedNames is every variable a launch spec may not set: the ones the runtime sets on some pane
-// itself and the composed ones, whose value is the operator's to begin and the runtime's to
-// finish, since the shared refusal reads one set (runtime.ValidateSpawnSpec).
+// itself, the composed ones, whose value is the operator's to begin and the runtime's to finish,
+// and PATH, which the launch composes itself (launchPath) from the launcher directory, the spec's
+// PathDirs and the operator's PATH, so a spec's own would reach no pane. The shared refusal reads
+// one set (runtime.ValidateSpawnSpec). PATH rides no pair, so it is no runtimeOwned name; the
+// operator's pane variable of that name is theirs to set (`runtime.tmux.pane_env`).
 var ownedNames = func() map[string]bool {
-	owned := map[string]bool{}
+	owned := map[string]bool{"PATH": true}
 	for _, set := range []map[string]bool{runtimeOwned, controllerOwned, composed} {
 		for name := range set {
 			owned[name] = true
@@ -132,10 +135,7 @@ var ownedNames = func() map[string]bool {
 // over a NAME the pane already carries (internal/shim/config.go:59-98), so a spec that collides
 // with one is refused here rather than launch a pane without its key. operatorEnv is the
 // operator's pane variables (Options.PaneEnv): a spec variable or secret pointer of the same name
-// would have one of the two silently win, so it is refused too. PATH is the one name both may
-// hold, since neither collides: neither rides a pair, and a spec's own PATH reaches no pane at
-// all, the launch composing the pane's PATH from the launcher directory, the spec's PathDirs and
-// the operator's PATH (launch, launchPath).
+// would have one of the two silently win, so it is refused too.
 func validateSpawnSpec(spec runtime.SpawnSpec, providerKeys []string, operatorEnv map[string]string) error {
 	if err := runtime.ValidateSpawnSpec(spec, ownedNames); err != nil {
 		return err
@@ -160,7 +160,7 @@ func validateSpawnSpec(spec runtime.SpawnSpec, providerKeys []string, operatorEn
 		}
 	}
 	for _, name := range sortedKeys(spec.Env) {
-		if _, set := operatorEnv[name]; set && name != "PATH" {
+		if _, set := operatorEnv[name]; set {
 			return refuse("Env sets %s, which runtime.tmux.pane_env sets on every pane", name)
 		}
 	}
@@ -346,9 +346,9 @@ func (r *Runtime) paneStateDir() string {
 // and role written after them (runtime.SpendResourceAttributes), so a pane's attributes name the
 // issue it serves, then the
 // spec's own variables sorted, then a `<NAME>_FILE` pointer per secret file. PATH is never among
-// them, wherever it was written — tmux would replace it (LEGION-91) — so the PATH the launch
-// composes (launchPath), in which a spec's own PATH has no part, reaches a pane through the export
-// in the pane's own command instead (shimShellCommand); and neither is any secret's value. No XDG base
+// them — tmux would replace it (LEGION-91), and a spec may not set it (ownedNames) — so the PATH
+// the launch composes (launchPath) reaches a pane through the export in the pane's own command
+// instead (shimShellCommand); and neither is any secret's value. No XDG base
 // directory is among them either: a pane reads the operator's own, as it reads the rest of the
 // daemon's environment, and under a pane user it reads none of them (PaneUserEnvironment). No other tool path
 // is told: a pane's jj and its git are the launcher directory's jj and git wrappers where
@@ -424,9 +424,7 @@ func panePairs(spec runtime.SpawnSpec, in PaneInputs, files []runtime.SecretFile
 	// deliberate, and a reader need not prove it here.
 	add(runtime.SpendAttributesVariable, runtime.SpendResourceAttributes(in.OperatorEnv[runtime.SpendAttributesVariable], spec))
 	for _, name := range sortedKeys(spec.Env) {
-		if name != "PATH" {
-			add(name, spec.Env[name])
-		}
+		add(name, spec.Env[name])
 	}
 	for _, file := range files {
 		add(file.Variable+"_FILE", file.Path)

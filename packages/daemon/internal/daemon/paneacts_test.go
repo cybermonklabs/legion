@@ -173,20 +173,20 @@ func TestEveryWorkspaceActUnderAPaneUserRunsThroughTheSwitch(t *testing.T) {
 		rig := newPaneUserRig(t)
 		_, _ = rig.outbox(t).acts.Provision(ctx, workspace.Request{
 			StateDir: rig.stateDir, Repo: acmeWidgets, Issue: "DEMO-1", DefaultBranch: "main",
-		}, nil)
+		}, nil, paneuser.Lines{})
 		rig.held(t, "workspace")
 	})
 
 	t.Run("the outbox provisions the reviewer's own clone", func(t *testing.T) {
 		t.Parallel()
 		rig := newPaneUserRig(t)
-		_ = rig.outbox(t).acts.ProvisionReview(ctx, rig.stateDir, rig.reviewRequest(t), reviewOrigin{})
+		_ = rig.outbox(t).acts.ProvisionReview(ctx, rig.stateDir, rig.reviewRequest(t), reviewOrigin{}, paneuser.Lines{})
 		rig.held(t, "workspace")
 
 		// The same act of a deployment that names no pane user runs in this process, where it
 		// always has: the git it clones the shared clone with is the one this rig records.
 		here := newPaneUserRig(t)
-		_ = here.outboxOf(t, newPaneActs(nil, here.tools, "")).acts.ProvisionReview(ctx, here.stateDir, here.reviewRequest(t), reviewOrigin{})
+		_ = here.outboxOf(t, newPaneActs(nil, here.tools, "")).acts.ProvisionReview(ctx, here.stateDir, here.reviewRequest(t), reviewOrigin{}, paneuser.Lines{})
 		if ran, err := os.ReadFile(here.ran); err != nil || !strings.Contains(string(ran), "git") {
 			t.Errorf("the review clone of a daemon with no pane user ran %q, %v in this process; want the git it is cloned with", ran, err)
 		}

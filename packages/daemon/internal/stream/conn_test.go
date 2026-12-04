@@ -947,11 +947,12 @@ func TestAdoptWorkingCopyAsksTheShimAndReadsItsResult(t *testing.T) {
 // Under a pane user the shim that answers each request is the pane's own, which a pane runs, so
 // a refusal's words are the pane's to write, as long as it likes up to the frames a chunked line
 // carries: the refusal, which supervise logs and keeps as the claim's last failure, carries at
-// most paneuser.LineKept bytes of them, its first and its last half, and names the bytes cut. A
-// shim's own answer to a read of its workspace comes cut to its two ends already
+// most paneuser.LineKept bytes of them, its start and its end, and names the bytes cut. A shim's
+// own answer to a read of its workspace comes cut to its two ends already, within that bound
 // (shimwire.CutAnswerError), and its end is the note a failed jj command carries on a git lock
-// (workspace.StaleGitLockNote), which says what to do about the lock: the refusal keeps that
-// note's last sentence.
+// (workspace.StaleGitLockNote), which says what to do about the lock: the refusal carries that
+// answer as the shim cut it, the note's last sentence and the shim's count of the bytes it cut
+// among it.
 func TestARefusalCarriesABoundedPartOfWhatTheShimWrote(t *testing.T) {
 	t.Parallel()
 	const mark = "pane-chose:"
@@ -988,9 +989,9 @@ func TestARefusalCarriesABoundedPartOfWhatTheShimWrote(t *testing.T) {
 		note := workspace.StaleGitLockNote(failure, time.Now())
 		const lastSentence = "If the lock is still there after that time, tell the issue's architect."
 		reason := shimwire.CutAnswerError("Command failed (exit 1): jj git fetch\n" + mark + strings.Repeat("Q", 1<<20) + "\n" + failure + "\n" + note)
-		if !strings.HasSuffix(note, lastSentence) || !strings.HasSuffix(reason, lastSentence) || len(reason) <= paneuser.LineKept {
-			t.Fatalf("test setup: the shim's answer is %d bytes ending %q, want more than %d ending in the note's last sentence %q",
-				len(reason), reason[max(0, len(reason)-120):], paneuser.LineKept, lastSentence)
+		if !strings.HasSuffix(note, lastSentence) || !strings.HasSuffix(reason, lastSentence) || !strings.Contains(reason, " bytes cut] ") {
+			t.Fatalf("test setup: the shim's answer is %d bytes ending %q, want one the shim cut, ending in the note's last sentence %q",
+				len(reason), reason[max(0, len(reason)-120):], lastSentence)
 		}
 		h := startListener(t, harnessOptions{})
 		p := h.connect(testToken)
@@ -1008,14 +1009,71 @@ func TestARefusalCarriesABoundedPartOfWhatTheShimWrote(t *testing.T) {
 		if !errors.As(err, &refused) || refused.Command != shimwire.TypeWorkspaceWork {
 			t.Fatalf("WorkspaceWork = %v, want a RefusedError of %s carrying the shim's words", err, shimwire.TypeWorkspaceWork)
 		}
-		cut := fmt.Sprintf("[%d bytes cut]", len(reason)-paneuser.LineKept)
 		for _, said := range []string{refused.Reason, err.Error()} {
-			if !strings.Contains(said, mark) || !strings.HasSuffix(said, lastSentence) || !strings.Contains(said, cut) || strings.Count(said, "Q") > paneuser.LineKept {
-				t.Errorf("the refusal says %d bytes ending %q, want the start of the shim's answer, at most %d bytes of what it cut, %q, and its end, the note's last sentence %q",
-					len(said), said[max(0, len(said)-160):], paneuser.LineKept, cut, lastSentence)
+			if !strings.Contains(said, reason) || !strings.Contains(said, mark) || !strings.HasSuffix(said, lastSentence) || strings.Count(said, "Q") > paneuser.LineKept {
+				t.Errorf("the refusal says %d bytes whose middle reads %q, want the shim's answer as it cut it, %d bytes whose middle reads %q, at most %d of them of what the pane wrote, ending in the note's last sentence %q",
+					len(said), middleOf(said), len(reason), middleOf(reason), paneuser.LineKept, lastSentence)
 			}
 		}
 	})
+}
+
+// A reason the pane's shim already cut (shimwire.CutAnswerError) is within the bound the daemon
+// cuts a refusal to, the words that name the bytes the shim cut among it, so the refusal carries
+// it as the shim answered it: the error, the log line and the claim's record name the bytes the
+// shim cut, and no count of the daemon's own taken over the shim's words. The reason is 10,026
+// bytes, as a failed jj command's can be, and reaches the daemon as each request's refusal.
+func TestARefusalTheShimCutKeepsTheShimsCount(t *testing.T) {
+	t.Parallel()
+	const start = "Command failed (exit 1): jj log\n"
+	reason := start + strings.Repeat("Q", 10026-len(start))
+	answered := shimwire.CutAnswerError(reason)
+	if len(answered) >= len(reason) {
+		t.Fatalf("test setup: the shim answered %d bytes of a reason of %d, want them cut", len(answered), len(reason))
+	}
+	for _, row := range []struct {
+		name string
+		ask  func(t *testing.T, p *peer, conn *Conn) error
+	}{
+		{"a refusal of a workspace read", func(t *testing.T, p *peer, conn *Conn) error {
+			result := async(func() error {
+				_, err := conn.WorkspaceWork(context.Background(), "INFRA-945", time.Minute)
+				return err
+			})
+			request := p.expect(shimwire.TypeWorkspaceWork).(shimwire.WorkspaceWork)
+			p.send(shimwire.WorkspaceWorkResult{ID: request.ID, OK: false, Error: answered})
+			return awaitResult(t, result)
+		}},
+		{"a refusal of an adoption", func(t *testing.T, p *peer, conn *Conn) error {
+			result := async(func() error {
+				return conn.AdoptWorkingCopy(context.Background(), runtime.GitIdentity{Name: "legion-bot", Email: "bot@legion.dev"}, "", 3*time.Second)
+			})
+			request := p.expect(shimwire.TypeAdoptWorkingCopy).(shimwire.AdoptWorkingCopy)
+			p.send(shimwire.AdoptWorkingCopyResult{ID: request.ID, OK: false, Error: answered})
+			return awaitResult(t, result)
+		}},
+	} {
+		t.Run(row.name, func(t *testing.T) {
+			t.Parallel()
+			h := startListener(t, harnessOptions{})
+			p := h.connect(testToken)
+			err := row.ask(t, p, h.conn())
+			var refused *RefusedError
+			if !errors.As(err, &refused) {
+				t.Fatalf("the request answered %v, want a RefusedError carrying the shim's words", err)
+			}
+			if refused.Reason != answered || !strings.Contains(err.Error(), answered) {
+				t.Errorf("the refusal carries %d bytes whose middle reads %q, want the shim's %d bytes as it answered them, whose middle reads %q",
+					len(refused.Reason), middleOf(refused.Reason), len(answered), middleOf(answered))
+			}
+		})
+	}
+}
+
+// middleOf is the 120 bytes or so about the middle of text, where a cut that keeps a text's two
+// ends puts the words that name the bytes it cut.
+func middleOf(text string) string {
+	return text[max(0, len(text)/2-60):min(len(text), len(text)/2+60)]
 }
 
 // A prompt's result and an extension's failure carry the worker's Oh My Pi's own words, which the

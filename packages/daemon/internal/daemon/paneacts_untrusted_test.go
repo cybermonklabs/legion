@@ -41,7 +41,7 @@ func TestAHelperLineIsReadAsUntrustedInput(t *testing.T) {
 		_, err := acts.Provision(ctx, workspace.Request{
 			StateDir: rig.stateDir, Repo: acmeWidgets, Issue: "DEMO-1", DefaultBranch: "main",
 			Steps: workspace.NewStepsReportedTo(func(name string) { began = append(began, name) }),
-		}, nil)
+		}, nil, paneuser.Lines{})
 		if err == nil || !strings.Contains(err.Error(), "step") {
 			t.Errorf("the provision answered %v, want a refusal of the step line", err)
 		}
@@ -58,7 +58,7 @@ func TestAHelperLineIsReadAsUntrustedInput(t *testing.T) {
 		}}), rig.tools, "")
 		made, err := acts.Provision(ctx, workspace.Request{
 			StateDir: rig.stateDir, Repo: acmeWidgets, Issue: "DEMO-1", DefaultBranch: "main",
-		}, nil)
+		}, nil, paneuser.Lines{})
 		if err == nil {
 			t.Errorf("the provision answered the workspace %s, want a refusal of the done line: the daemon acts on no path a helper named", made.Dir)
 		}
@@ -74,13 +74,13 @@ func TestAHelperLineIsReadAsUntrustedInput(t *testing.T) {
 			`{"kind":"clone","text":"/etc"}`,
 			`{"kind":"done"}`,
 		}}), rig.tools, "")
-		var wrote []string
-		err := acts.ConfigureCloneCredential(ctx, rig.stateDir, func(clone string) { wrote = append(wrote, clone) }, func(string, string) {})
+		var logs syncBuffer
+		err := acts.ConfigureCloneCredential(ctx, rig.stateDir, paneuser.Entries{Log: jsonLogger(&logs), Message: rewroteMark}, paneuser.Entries{})
 		if err == nil || !strings.Contains(err.Error(), "clone") {
 			t.Errorf("the credential fix-up answered %v, want a refusal of the clone line", err)
 		}
-		if len(wrote) != 0 {
-			t.Errorf("the daemon took the clones %q from the helper's lines, want none", wrote)
+		if wrote := loggedLines(t, logs.String(), rewroteMark); len(wrote) != 0 {
+			t.Errorf("the daemon took the clones %v from the helper's lines, want none", wrote)
 		}
 	})
 
@@ -91,13 +91,17 @@ func TestAHelperLineIsReadAsUntrustedInput(t *testing.T) {
 			helperLine(t, paneuser.ActLine{Kind: paneuser.LineClone, Text: workspace.CloneRoot(rig.stateDir)}),
 			helperLine(t, paneuser.ActLine{Kind: paneuser.LineDone}),
 		}}), rig.tools, "")
-		var wrote []string
-		err := acts.ConfigureCloneCredential(ctx, rig.stateDir, func(clone string) { wrote = append(wrote, clone) }, func(string, string) {})
+		var logs syncBuffer
+		err := acts.ConfigureCloneCredential(ctx, rig.stateDir, paneuser.Entries{Log: jsonLogger(&logs), Message: rewroteMark}, paneuser.Entries{})
 		if err == nil || !strings.Contains(err.Error(), "clone") {
 			t.Errorf("the credential fix-up answered %v, want a refusal of the clone line: the root holds the clones and is none", err)
 		}
-		if len(wrote) != 0 {
-			t.Errorf("the daemon took the clones %q from the helper's lines, want none", wrote)
+		if wrote := loggedLines(t, logs.String(), rewroteMark); len(wrote) != 0 {
+			t.Errorf("the daemon took the clones %v from the helper's lines, want none", wrote)
 		}
 	})
 }
+
+// rewroteMark is the line the rows above name each clone the fix-up rewrote with, so a row reads
+// whether it named any.
+const rewroteMark = "the fix-up rewrote a shared clone"

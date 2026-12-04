@@ -1482,6 +1482,7 @@ legion ALL=(legion-pane) NOPASSWD:SETENV: /usr/local/bin/legion worker-shim *
 `legion` is the daemon's own Unix user, `legion-pane` the pane user, and the path is the very
 `legion` binary the daemon runs (`readlink /proc/<the daemon's pid>/exe` prints it).
 Write it in a file of its own under `/etc/sudoers.d`, mode 0440, and check it with `visudo -c`.
+Leave I/O logging off for the rule, with no `log_input`, `log_output` or I/O plugin applying to it: the end of a helper that does not stop needs sudo to run the helper in sudo's own session, as the paragraphs on each act's bound below say.
 `NOPASSWD` is needed because nobody is at a terminal to type a password, and `SETENV` because the
 daemon runs the helper with `sudo -n -E -H -u <pane user>`: the environment it keeps is the one
 the daemon computed for that user, and a rule without `SETENV` refuses the call.
@@ -1577,7 +1578,7 @@ These are the steps of the boot that read such a directory, and none of them sto
 Each of these steps that passes over or renames aside entries names the first ten of them with a line each, and counts the rest in one more line, whose `unnamed_entries` says how many: a pane that fills a directory with names adds no more lines than that to a boot's log, and the step still passes over or renames aside every one of them.
 The read for an earlier daemon's clone counts each of its three directories on its own, and the fix-up counts the clones it rewrote, with or without a pane user, apart from the entries it passed over.
 A path or a reason a pane or its helper wrote is logged cut to its first 4 KiB, and the line's `cut_bytes` says how many bytes were cut.
-An error a helper answered reaches the daemon cut where the daemon reads it: an error longer than 4 KiB keeps its first and last 2 KiB, with `[<n> bytes cut]` between them, so the line that logs it says how many bytes were cut.
+An error a helper answered reaches the daemon cut where the daemon reads it: an error within 4 KiB is whole, and a longer one keeps at most 4 KiB, its start and its end with ` [<n> bytes cut] ` between them, the count of the bytes left out, so the line that logs it says how many bytes were cut.
 
 `legion config check` makes the second of these reads as the boot does and writes nothing, and it makes none of the other four, the gate among them, so it passes every state directory the boot goes on over.
 A step added to the boot that reads a directory the pane user writes joins this list and stops no boot over what it finds there.
@@ -1715,10 +1716,13 @@ Every act the daemon makes as the pane user waits on a helper of that user's, wh
 The bound rides in the helper's request, and a helper that is not stopped ends itself and every child it started when the bound passes.
 At the bound the daemon closes the helper's input, which is how a helper is told to stop, and reads what it answers in the time an orderly stop takes, two seconds.
 The daemon starts each helper's sudo in a session of its own, whose id is the pid of that sudo, so the helper and everything it starts are in that session unless they leave it, and no other process can join it.
+That holds only while sudo runs its command in that session itself: under a sudoers rule with I/O logging (`log_input`, `log_output` or an I/O plugin) sudo runs its command under a monitor in a session of its own, which the daemon cannot name, so the rule must leave I/O logging off.
 A helper still there after that stop is ended with every process of the pane user's in its session: the daemon runs `legion worker-shim host end` as the pane user, through the same sudo rule, which sends each such process SIGTERM and SIGCONT, so that a stopped helper goes on and stops in order, and kills whatever is left two seconds later.
 The end names the session by the pid of the sudo the daemon started, which the daemon has not yet reaped, and never by a pid a helper wrote, so it signals no process that was not started for that act.
 The codegraph build a provision starts leaves the session on purpose, and no end reaches it.
-The act then fails with a reason that names the helper's op and its bound, and the store lock and the checkout place it held are let go once its helper has been ended.
+The end's helper is the pane user's too, so a pane can stop it or have it fail as it can the helper it ends.
+However the end goes, the daemon sends the sudo it started SIGCONT, kills it where it has not exited two seconds later, and reaps it, so no process of the daemon's is left stopped; what of the pane user's the end did not reach can outlive the act.
+The act then fails with a reason that names the helper's op and its bound, and the store lock and the checkout place it held are let go when the act returns, whether or not its helper was ended.
 An act's wait for the store lock of its repository is spent within that act's own bound, so an act queued behind a stopped helper waits no longer than its bound either, and one that gives up takes the lock from nobody.
 The acts, the op each sends and its bound:
 
@@ -1748,9 +1752,11 @@ What a helper logs during an act reaches the daemon's log as the act's own lines
 Any process of the pane user's can write on a helper's output, so the daemon relays the first 100 lines of one act, each cut to its first 4 KiB with the line's `cut_bytes` naming the bytes cut, and once the act is over logs one warning whose `dropped_lines` says how many more it dropped.
 A provision or a review clone the daemon makes in its own process, with no pane user, logs its lines within the same bound.
 A path a helper answers that the daemon logs, such as the copy a carry wrote or why a workspace needs a provision, is cut the same way, and a launch's warning of what its session search skipped names the first ten entries and counts the rest in `unnamed_entries`.
-The error each act of the list answers (`workspace`, `warm-codegraph`, `configure-credential`, `gate`, `self-test`, `can-read`, `run`, `find-session`, `carry-session` and `end`) reaches the daemon cut: an error longer than 4 KiB keeps its first and last 2 KiB, with `[<n> bytes cut]` between them, the count of bytes cut, so a pane that writes a long manifest version, path or reason makes no long line.
+The error each act of the list answers (`workspace`, `warm-codegraph`, `configure-credential`, `gate`, `self-test`, `can-read`, `run`, `find-session`, `carry-session` and `end`) reaches the daemon cut: an error within 4 KiB is whole, and a longer one keeps at most 4 KiB, its start and its end with ` [<n> bytes cut] ` between them, the count of the bytes left out, so a pane that writes a long manifest version, path or reason makes no long line.
+Either way, a URL's credentials and its query in such an error are taken out.
 An error keeps its end because a failed `jj` command ends its error with what to do about a git lock.
 What a pane's own shim sends on the worker stream is cut the same way: a refusal of a request, the reason a prompt ran no turn or failed and its error's provider, model and code, a malformed frame's error, the delivery id that a turn's start, a prompt's result or a replayed refusal names, a tool step's name and call id, the provider and model a message answered with, the command a response names, and each model a launch's totals name.
+A shim cuts the reason of its own refusal to the same 4 KiB with the same mark, so the daemon's log and the claim's record carry that reason as the shim cut it, naming the shim's count; a shim of an earlier release marks its cut on a line of its own, and the daemon then keeps the two ends of that answer in turn.
 A refusal's code and request id, and each value of an extension's failure, are logged cut to their first 4 KiB, with the line's `cut_bytes` naming the bytes cut; and totals that the daemon refuses quote at most the first 64 bytes of a model's name.
 
 `legion controller start` keeps a state directory of its own (`$XDG_STATE_HOME/legion` by

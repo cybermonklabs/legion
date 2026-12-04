@@ -4,8 +4,8 @@
 // user is held to — one the pane user stopped with SIGSTOP (Stops), and one that writes a line
 // with no end (WritesAnEndlessLine) — with the short bound such a row gives the op it sends
 // (Bound) and the reads of its verdict: the act answered within that bound (Ended), it failed
-// naming the op and the bound (NamesTheBound), its helper is gone (Gone), and what it said of a
-// long text the helper wrote is cut to the bound (CutToTheBound).
+// naming the op and the bound (NamesTheBound), its helper is gone (Gone) or gone and reaped
+// (Reaped), and what it said of a long text the helper wrote is cut to the bound (CutToTheBound).
 package paneusertest
 
 import (
@@ -225,7 +225,7 @@ func NamesTheBound(t *testing.T, err error, op string) {
 // the act answered.
 func (h *Helper) Gone(t *testing.T) {
 	t.Helper()
-	pid, ok := h.pid()
+	pid, ok := pidIn(h.pids)
 	if !ok {
 		t.Fatal("the stand-in helper never ran: it wrote no pid")
 	}
@@ -233,16 +233,47 @@ func (h *Helper) Gone(t *testing.T) {
 	if err != nil {
 		return
 	}
-	// The state follows the process's name, which ends at the last ')': a name may hold one.
-	state := strings.TrimSpace(string(stat[strings.LastIndexByte(string(stat), ')')+1:]))
-	if !strings.HasPrefix(state, "Z") && !strings.HasPrefix(state, "X") {
+	if state := stateOf(stat); !strings.HasPrefix(state, "Z") && !strings.HasPrefix(state, "X") {
 		t.Errorf("the stand-in helper, pid %d, is still there (state %.1s) after its act answered", pid, state)
 	}
 }
 
+// Reaped fails t unless the helper's last run is gone and reaped: no process of the pid it wrote
+// is left, not even one that has exited and waits to be reaped. A stand-in runs with no sudo, so
+// that run is the very process the switch started for its op, which the daemon's user may signal
+// and must reap, however the end of it went. It reads once, with no wait, as Gone does.
+func (h *Helper) Reaped(t *testing.T) {
+	t.Helper()
+	ReapedAt(t, "the stand-in helper", h.pids)
+}
+
+// ReapedAt is Reaped of the process that wrote its pid to the file pids, such as an end op's
+// script of a row's own (StandInWithEnd); what names it in the failure.
+func ReapedAt(t *testing.T, what, pids string) {
+	t.Helper()
+	pid, ok := pidIn(pids)
+	if !ok {
+		t.Fatalf("%s never ran: it wrote no pid to %s", what, pids)
+	}
+	if stat, err := os.ReadFile(fmt.Sprintf("/proc/%d/stat", pid)); err == nil {
+		t.Errorf("%s, pid %d, is still there (state %.1s) after its act answered, want it ended and reaped", what, pid, stateOf(stat))
+	}
+}
+
+// stateOf is the state of a process as its /proc/<pid>/stat gives it, which follows the process's
+// name, and the name ends at the last ')': a name may hold one.
+func stateOf(stat []byte) string {
+	return strings.TrimSpace(string(stat[strings.LastIndexByte(string(stat), ')')+1:]))
+}
+
 // pid is the pid the helper's last run wrote, and false where none has run.
 func (h *Helper) pid() (int, bool) {
-	read, err := os.ReadFile(h.pids)
+	return pidIn(h.pids)
+}
+
+// pidIn is the pid written to the file pids, and false where none is.
+func pidIn(pids string) (int, bool) {
+	read, err := os.ReadFile(pids)
 	if err != nil {
 		return 0, false
 	}
@@ -253,15 +284,19 @@ func (h *Helper) pid() (int, bool) {
 // CutToTheBound fails t unless said — an error the daemon answered, or a value it logged, that
 // carries a text a process of the pane user wrote, mark followed by a run of fill, wrote bytes of
 // ASCII in all — carries at most paneuser.LineKept bytes of that text, its start among them, and
-// names the bytes it cut, as paneuser.CutText cuts it.
+// names the bytes it cut, as paneuser.CutText cuts it: the mark between the text's two ends
+// (redact.EndsMark) counts every byte the cut left out, which for ASCII is the same count for
+// every text of that length, the mark's own bytes taken from the bound.
 func CutToTheBound(t *testing.T, said, mark, fill string, wrote int) {
 	t.Helper()
-	cut := fmt.Sprintf("[%d bytes cut]", wrote-paneuser.LineKept)
+	cut := strings.TrimSpace(strings.Trim(paneuser.CutText(strings.Repeat("x", wrote)), "x"))
 	switch kept := strings.Count(said, fill); {
 	case !strings.Contains(said, mark):
 		t.Fatalf("the daemon said %d bytes that hold nothing of the %d the helper wrote (%.200q…), want a bounded part of them", len(said), wrote, said)
 	case kept > paneuser.LineKept:
 		t.Errorf("the daemon said %d bytes of the %d the helper wrote, want at most %d (paneuser.LineKept)", kept, wrote, paneuser.LineKept)
+	case wrote <= paneuser.LineKept || !strings.HasPrefix(cut, "["):
+		t.Fatalf("test setup: a text of %d bytes is no text the bound of %d cuts", wrote, paneuser.LineKept)
 	case !strings.Contains(said, cut):
 		t.Errorf("the daemon said %d bytes of the %d the helper wrote and named no %q, want the bytes it cut named", kept, wrote, cut)
 	}

@@ -91,7 +91,11 @@ func PrepareStateDir(stateDir string, modes Modes, layout []LayoutDir, log *slog
 	// is a name that user can rename away, and is made the way that answers an entry it left
 	// there.
 	paneWrites := map[string]bool{}
-	asides := NewStepLog(log, slog.LevelWarn, "legion daemon: the boot renamed aside more entries a pane left where it makes directories of its own than it names with a line each, and counts the rest here; it renamed aside every one of them. Look for the names ending in .pane-<UTC time> beside the state directory's own directories, and remove them (docs/deployment.md, \"Running panes as their own user\")")
+	asides := NewStepLog(Entries{
+		Log: log, Level: slog.LevelWarn,
+		Message: "legion daemon: a pane left an entry where the daemon makes a directory of its own; it is renamed aside to make way for the daemon's directory, and the boot goes on. Look at what is under the aside name and remove it (docs/deployment.md, \"Running panes as their own user\")",
+		Summary: "legion daemon: the boot renamed aside more entries a pane left where it makes directories of its own than it names with a line each, and counts the rest here; it renamed aside every one of them. Look for the names ending in .pane-<UTC time> beside the state directory's own directories, and remove them (docs/deployment.md, \"Running panes as their own user\")",
+	})
 	defer asides.End()
 	for _, dir := range layout {
 		mode := modes.Dir()
@@ -124,8 +128,7 @@ func PrepareStateDir(stateDir string, modes Modes, layout []LayoutDir, log *slog
 // `repos/github.com`.
 func makeDirUnderPaneWritable(path string, mode fs.FileMode, modes Modes, log *slog.Logger, asides *StepLog) {
 	err := makeDirNoFollow(path, daemonUID, modes.Group(), mode, func(aside, stood string) {
-		asides.Line("legion daemon: a pane left an entry where the daemon makes a directory of its own; it is renamed aside to make way for the daemon's directory, and the boot goes on. Look at what is under the aside name and remove it (docs/deployment.md, \"Running panes as their own user\")",
-			"path", path, "aside", aside, "stood", stood)
+		asides.Line("path", path, "aside", aside, "stood", stood)
 	})
 	if err != nil {
 		log.Warn("legion daemon: the boot could not make a directory of its own inside a directory the pane user writes, and goes on without it; what needs it fails when it runs, naming it. Look at what stands at the path and remove it if a pane left it (docs/deployment.md, \"Running panes as their own user\")",
@@ -198,10 +201,17 @@ func EarlierClone(root string, depth int, account Account, log *slog.Logger) (st
 	if err := unix.Fstat(fd, &stat); err != nil || int(stat.Uid) != daemonUID {
 		return "", 0
 	}
-	passes := NewStepLog(log, slog.LevelWarn, "legion daemon: the boot passed more entries below the row than it names with a line each, and counts the rest here; it passed every one of them and left each where it stands. Look at the row, and remove what a pane left there (docs/deployment.md, \"Running panes as their own user\")",
-		"row", root)
+	passes := NewStepLog(Entries{
+		Log: log, Level: slog.LevelWarn,
+		Message: "legion daemon: the boot passed an entry below the state directory's clones, workspaces and review clones that it does not take for a clone an earlier daemon made; the entry is left where it stands, nothing a symlink there leads to is read, and the boot goes on. Look at it, and remove it if a pane left it (docs/deployment.md, \"Running panes as their own user\")",
+		Summary: "legion daemon: the boot passed more entries below the row than it names with a line each, and counts the rest here; it passed every one of them and left each where it stands. Look at the row, and remove what a pane left there (docs/deployment.md, \"Running panes as their own user\")",
+		Attrs:   []any{"row", root},
+	})
 	defer passes.End()
-	return earlierCloneBelow(dir, fd, root, depth, account, passes)
+	// Each entry passed is one line naming its path and what stood there, or why it could not be
+	// read, so an operator can look at it and remove it; both are names a pane chose, which the
+	// step's lines cut to LineKept.
+	return earlierCloneBelow(dir, fd, root, depth, account, func(path, stood string) { passes.Line("path", path, "stood", stood) })
 }
 
 // walkBatch is how many names EarlierClone reads of a directory at a time, so a directory the
@@ -209,61 +219,45 @@ func EarlierClone(root string, depth int, account Account, log *slog.Logger) (st
 const walkBatch = 256
 
 // earlierCloneBelow is EarlierClone's walk of dir, a directory opened as path under the
-// descriptor fd, whose entries stand depth levels above the clones it looks for.
-func earlierCloneBelow(dir *os.File, fd int, path string, depth int, account Account, passes *StepLog) (string, int) {
-	for {
-		names, err := dir.Readdirnames(walkBatch)
-		for _, name := range names {
-			if clone, owner := earlierCloneAt(fd, name, filepath.Join(path, name), depth, account, passes); clone != "" {
-				return clone, owner
-			}
-		}
-		if err != nil {
-			if !errors.Is(err, io.EOF) {
-				logPassed(passes, path, err.Error())
-			}
-			return "", 0
-		}
-	}
+// descriptor fd, whose entries stand depth levels above the clones it looks for: the first clone
+// an earlier daemon made below it, and that clone's owner. Each entry it passes, it hands to
+// passed with what stood there.
+func earlierCloneBelow(dir *os.File, fd int, path string, depth int, account Account, passed func(path, stood string)) (clone string, owner int) {
+	eachName(dir, path, passed, func(name string) bool {
+		clone, owner = earlierCloneAt(fd, name, filepath.Join(path, name), depth, account, passed)
+		return clone != ""
+	})
+	return clone, owner
 }
 
 // earlierCloneAt judges name, an entry of the directory parent, path being name as the log
 // prints it: a directory EarlierClone enters is walked further where depth is more than one, and
-// is otherwise a clone where it holds a `.jj` or `.git` of the daemon's user.
-func earlierCloneAt(parent int, name, path string, depth int, account Account, passes *StepLog) (string, int) {
-	var stat unix.Stat_t
-	if err := unix.Fstatat(parent, name, &stat, unix.AT_SYMLINK_NOFOLLOW); err != nil {
-		if !errors.Is(err, unix.ENOENT) {
-			logPassed(passes, path, (&fs.PathError{Op: "stat", Path: path, Err: err}).Error())
+// is otherwise a clone where it holds a `.jj` or `.git` of the daemon's user. A directory of the
+// pane user's, and a setgid one of the daemon's, is passed with no word, and one of another user
+// with its kind.
+func earlierCloneAt(parent int, name, path string, depth int, account Account, passed func(path, stood string)) (string, int) {
+	dir, fd := directoryBelow(parent, name, path, passed, func(stat unix.Stat_t) bool {
+		switch {
+		case int(stat.Uid) == account.UID:
+			return false
+		case int(stat.Uid) != daemonUID:
+			passed(path, kindStanding(stat))
+			return false
 		}
+		return stat.Mode&unix.S_ISGID == 0
+	})
+	if dir == nil {
 		return "", 0
 	}
-	switch {
-	case stat.Mode&unix.S_IFMT != unix.S_IFDIR:
-		logPassed(passes, path, kindStanding(stat))
-		return "", 0
-	case int(stat.Uid) == account.UID:
-		return "", 0
-	case int(stat.Uid) != daemonUID:
-		logPassed(passes, path, kindStanding(stat))
-		return "", 0
-	case stat.Mode&unix.S_ISGID != 0:
-		return "", 0
-	}
-	fd, err := rolefile.OpenDirectory(parent, name, path)
-	if err != nil {
-		logPassed(passes, path, err.Error())
-		return "", 0
-	}
-	dir := os.NewFile(uintptr(fd), path)
 	defer dir.Close()
 	// The descriptor is what is judged: a pane that swapped the name since the stat has the walk
 	// read what it swapped in, and that is entered only if it too is an earlier daemon's.
+	var stat unix.Stat_t
 	if err := unix.Fstat(fd, &stat); err != nil || !madeBeforeThePaneUser(stat, account) {
 		return "", 0
 	}
 	if depth > 1 {
-		return earlierCloneBelow(dir, fd, path, depth-1, account, passes)
+		return earlierCloneBelow(dir, fd, path, depth-1, account, passed)
 	}
 	for _, marker := range []string{".jj", ".git"} {
 		var held unix.Stat_t
@@ -271,7 +265,7 @@ func earlierCloneAt(parent int, name, path string, depth int, account Account, p
 			return path, int(held.Uid)
 		}
 	}
-	logPassed(passes, path, fmt.Sprintf("%s that holds no .jj or .git of that user's", kindStanding(stat)))
+	passed(path, fmt.Sprintf("%s that holds no .jj or .git of that user's", kindStanding(stat)))
 	return "", 0
 }
 
@@ -279,15 +273,6 @@ func earlierCloneAt(parent int, name, path string, depth int, account Account, p
 // daemon's user, not the pane user's, with no setgid bit.
 func madeBeforeThePaneUser(stat unix.Stat_t, account Account) bool {
 	return stat.Mode&unix.S_IFMT == unix.S_IFDIR && int(stat.Uid) != account.UID && int(stat.Uid) == daemonUID && stat.Mode&unix.S_ISGID == 0
-}
-
-// logPassed is the boot's one line for an entry EarlierClone passed without entering it or
-// taking it for a clone, to passes: its path and what stood there, or why it could not be read,
-// so an operator can look at it and remove it. The path and the error that quotes it are names a
-// pane chose, so each is cut to LineKept.
-func logPassed(passes *StepLog, path, stood string) {
-	passes.Line("legion daemon: the boot passed an entry below the state directory's clones, workspaces and review clones that it does not take for a clone an earlier daemon made; the entry is left where it stands, nothing a symlink there leads to is read, and the boot goes on. Look at it, and remove it if a pane left it (docs/deployment.md, \"Running panes as their own user\")",
-		CutAttrs("path", path, "stood", stood)...)
 }
 
 // SharedClones is every shared clone below root, `<state_dir>/repos/github.com`, as a deployment
@@ -317,18 +302,20 @@ func SharedClones(root string, passed func(path, why string)) []string {
 	}
 	defer dir.Close()
 	var clones []string
-	eachName(dir, root, passed, func(owner string) {
+	eachName(dir, root, passed, func(owner string) bool {
 		ownerPath := filepath.Join(root, owner)
-		ownerDir, ownerFD := directoryBelow(fd, owner, ownerPath, passed)
+		ownerDir, ownerFD := directoryBelow(fd, owner, ownerPath, passed, nil)
 		if ownerDir == nil {
-			return
+			return false
 		}
 		defer ownerDir.Close()
-		eachName(ownerDir, ownerPath, passed, func(repo string) {
+		eachName(ownerDir, ownerPath, passed, func(repo string) bool {
 			if clone := cloneBelow(ownerFD, repo, filepath.Join(ownerPath, repo), passed); clone != "" {
 				clones = append(clones, clone)
 			}
+			return false
 		})
+		return false
 	})
 	slices.Sort(clones)
 	return clones
@@ -352,12 +339,15 @@ func openRoot(root string) (*os.File, int) {
 }
 
 // eachName hands each every name of dir, a directory opened as path, reading walkBatch names at a
-// time; a read that fails is handed to passed and ends the walk of dir.
-func eachName(dir *os.File, path string, passed func(path, why string), each func(name string)) {
+// time, until each answers true, which stops the walk of dir; a read that fails is handed to
+// passed and ends the walk of dir.
+func eachName(dir *os.File, path string, passed func(path, why string), each func(name string) (stop bool)) {
 	for {
 		names, err := dir.Readdirnames(walkBatch)
 		for _, name := range names {
-			each(name)
+			if each(name) {
+				return
+			}
 		}
 		if err != nil {
 			if !errors.Is(err, io.EOF) {
@@ -371,8 +361,10 @@ func eachName(dir *os.File, path string, passed func(path, why string), each fun
 // directoryBelow opens name, an entry of the directory parent shown as path, where it is a
 // directory, read and opened with no symlink followed, and answers it with its descriptor.
 // Anything else, and a directory that could not be opened, is handed to passed and answered as
-// nil; a name removed since its directory was read is passed with no word.
-func directoryBelow(parent int, name, path string, passed func(path, why string)) (*os.File, int) {
+// nil; a name removed since its directory was read is passed with no word. enters, where it is
+// not nil, judges a directory before it is opened, and one it answers false for is answered as
+// nil, passed with whatever word enters gave it.
+func directoryBelow(parent int, name, path string, passed func(path, why string), enters func(stat unix.Stat_t) bool) (*os.File, int) {
 	var stat unix.Stat_t
 	if err := unix.Fstatat(parent, name, &stat, unix.AT_SYMLINK_NOFOLLOW); err != nil {
 		if !errors.Is(err, unix.ENOENT) {
@@ -382,6 +374,9 @@ func directoryBelow(parent int, name, path string, passed func(path, why string)
 	}
 	if stat.Mode&unix.S_IFMT != unix.S_IFDIR {
 		passed(path, kindStanding(stat))
+		return nil, -1
+	}
+	if enters != nil && !enters(stat) {
 		return nil, -1
 	}
 	fd, err := rolefile.OpenDirectory(parent, name, path)
@@ -396,7 +391,7 @@ func directoryBelow(parent int, name, path string, passed func(path, why string)
 // `.git` is a directory, each read with no symlink followed, and "" for anything else, which is
 // handed to passed.
 func cloneBelow(parent int, name, path string, passed func(path, why string)) string {
-	dir, fd := directoryBelow(parent, name, path, passed)
+	dir, fd := directoryBelow(parent, name, path, passed, nil)
 	if dir == nil {
 		return ""
 	}

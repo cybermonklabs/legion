@@ -5,9 +5,11 @@ import (
 	"fmt"
 	"io"
 	"math/rand/v2"
+	"strconv"
 	"strings"
 	"testing"
 	"testing/iotest"
+	"unicode/utf8"
 )
 
 // plantedUser and plantedQuery are what the cut tests write into a URL as its user name and its
@@ -313,6 +315,98 @@ func TestTailKeepsTheEndOfWhatTheURLRuleLeavesOfTheWholeText(t *testing.T) {
 				t.Fatalf("Tail(%q, %d) = %q, %d; want %q, %d", tc.text, tc.n, got, cut, tc.want, tc.wantCut)
 			}
 		})
+	}
+}
+
+// Ends keeps a text within its bound whole, through the rule, and cuts a longer one to its start
+// and its end with ` [<n> bytes cut] ` between them, n counting every byte left out, at most the
+// bound in all: room is made for the mark of the text's whole length, the start takes the first
+// half of what that leaves and the end the rest, each cut where a character starts. A bound too
+// small for the mark keeps the start alone.
+func TestEndsKeepsBothEndsWithTheCountOfWhatItCut(t *testing.T) {
+	for _, tc := range []struct {
+		name, text string
+		n          int
+		want       string
+	}{
+		{name: "a text within the bound", text: "fatal: the remote end hung up", n: 64, want: "fatal: the remote end hung up"},
+		{name: "a text of exactly the bound", text: strings.Repeat("x", 64), n: 64, want: strings.Repeat("x", 64)},
+		{
+			// The mark of a 100-byte text, " [100 bytes cut] ", takes 17 bytes of the 64; the
+			// start takes 23 of the 47 left and the end 24, and the mark names the other 53.
+			name: "a text past the bound", text: strings.Repeat("a", 50) + strings.Repeat("z", 50), n: 64,
+			want: strings.Repeat("a", 23) + " [53 bytes cut] " + strings.Repeat("z", 24),
+		},
+		{
+			// The start's half, 23, ends inside é, which starts at 22; the end's 25 bytes start
+			// inside é too, which ends at 75, so it keeps 24.
+			name: "two-byte characters across both cuts", text: strings.Repeat("é", 50), n: 64,
+			want: strings.Repeat("é", 11) + " [54 bytes cut] " + strings.Repeat("é", 12),
+		},
+		{
+			name: "three-byte characters across both cuts", text: strings.Repeat("€", 40), n: 64,
+			want: strings.Repeat("€", 7) + " [75 bytes cut] " + strings.Repeat("€", 8),
+		},
+		{
+			name: "four-byte characters across both cuts", text: strings.Repeat("𝄞", 30), n: 64,
+			want: strings.Repeat("𝄞", 5) + " [76 bytes cut] " + strings.Repeat("𝄞", 6),
+		},
+		{name: "a bound too small for the mark", text: strings.Repeat("a", 100), n: 10, want: strings.Repeat("a", 10)},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			if got := Ends(tc.text, tc.n); got != tc.want {
+				t.Fatalf("Ends of %d bytes to %d = %q (%d bytes), want %q (%d bytes)", len(tc.text), tc.n, got, len(got), tc.want, len(tc.want))
+			}
+		})
+	}
+}
+
+// Ends of what Ends answered is that same text: what Ends answers, the mark included, is never
+// past the bound, for a text of every length from one byte past it to far past it and of
+// characters of each width starting at each alignment, so a text one process cut is not cut again
+// by another that holds it to the same bound, and keeps the first cut's count. Each cut leaves
+// valid UTF-8 valid, and the count is every byte between the two ends. A text the rule takes
+// credentials out of keeps no part of them, wherever the cuts fall.
+func TestEndsOfWhatEndsAnsweredIsThatText(t *testing.T) {
+	const bound = 128
+	const mark = " bytes cut] "
+	for _, char := range []string{"x", "é", "€", "𝄞"} {
+		for pad := range utf8.UTFMax {
+			for count := bound / len(char); count <= 12*bound/len(char); count += 5 {
+				text := strings.Repeat("a", pad) + strings.Repeat(char, count)
+				if len(text) <= bound {
+					continue
+				}
+				once := Ends(text, bound)
+				start, end := strings.Index(once, " ["), strings.Index(once, mark)
+				if start < 0 || end < start {
+					t.Fatalf("Ends of %d bytes of %q to %d = %q, which names no bytes cut", len(text), char, bound, once)
+				}
+				head, tail := once[:start], once[end+len(mark):]
+				cut, err := strconv.Atoi(once[start+len(" [") : end])
+				switch {
+				case len(once) > bound || !utf8.ValidString(once):
+					t.Fatalf("Ends of %d bytes of %q to %d is %d bytes (valid UTF-8 %t), want at most the bound, all valid", len(text), char, bound, len(once), utf8.ValidString(once))
+				case err != nil || !strings.HasPrefix(text, head) || !strings.HasSuffix(text, tail) || cut != len(text)-len(head)-len(tail):
+					t.Fatalf("Ends of %d bytes of %q to %d = %q, want a start and an end of the text with the count of every byte between them", len(text), char, bound, once)
+				}
+				if again := Ends(once, bound); again != once {
+					t.Fatalf("Ends of its own %q = %q, want the same text", once, again)
+				}
+			}
+		}
+	}
+	for words := range 20 {
+		text := "start " + plantedURL + " " + strings.Repeat("w", 7*words) + " end " + plantedURL
+		once := Ends(text, 80)
+		for _, planted := range []string{plantedUser, plantedQuery} {
+			if part := partOf(once, planted); part != "" {
+				t.Fatalf("Ends(%q, 80) = %q, which holds %q of %q", text, once, part, planted)
+			}
+		}
+		if again := Ends(once, 80); len(once) > 80 || again != once {
+			t.Fatalf("Ends(%q, 80) = %q (%d bytes), and Ends of that = %q, want at most 80 bytes kept as they are", text, once, len(once), again)
+		}
 	}
 }
 

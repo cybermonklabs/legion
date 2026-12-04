@@ -647,7 +647,9 @@ func (s *commandSwitch) argv(op string) []string {
 // it started holds its output open, and how long a line of that output is. So this call holds
 // to the op's bound (WithBound) and to lineBound, and a helper still there once this call is
 // done with it is ended with every process of its session (end): the daemon may signal no
-// process of that user's itself, so the end is an op of its own, run as that user.
+// process of that user's itself, so the end is an op of its own, run as that user. The one
+// process this call started, its own child, it signals and reaps itself however the end went
+// (finish), before it answers.
 func (s *commandSwitch) Host(ctx context.Context, op string, request any, answer func(line []byte) error) error {
 	if _, bounded := Bounds[op]; !bounded {
 		return fmt.Errorf("this daemon sends no op %q to the pane user %s: every op it sends has a bound (paneuser.Bounds)", op, s.account.Name)
@@ -757,54 +759,99 @@ func (s *commandSwitch) Host(ctx context.Context, op string, request any, answer
 		}
 	}
 	// The caller is done with this op, however it ended: the helper is told to stop by the close
-	// of its input, and is waited for no longer than whatever still holds a pipe of its own
-	// gets. A helper that answered and went as its own deadline passed is a helper that ended,
-	// so what the wait says outranks the end of that span wherever the two come together. A
-	// helper still there then is ended, and so is every process of its session, before this call
-	// answers: whatever the caller holds for the act, a repository's store lock among them, it
-	// lets go of once this call has answered, and no helper of that act is left to act on.
+	// of its input, and ended where it does not (finish). Whatever the caller holds for the act,
+	// a repository's store lock among them, it lets go of once this call has answered.
 	closeInput()
-	ended := within(exited, procgroup.WaitDelayNow())
-	endedHere := !ended
-	var unended error
-	if endedHere {
-		ended, unended = s.endChild(op, cmd, exited)
-	}
-	var waitErr error
-	if ended {
-		waitErr = reap()
-		if errors.Is(waitErr, exec.ErrWaitDelay) {
-			// The helper exited and something it started held its standard error open past the
-			// delay, which os/exec then closed. That is no failure of the act: the answers came
-			// on this call's own pipe, and only what the helper said on its standard error,
-			// which a failed run quotes from, can have been cut short.
-			waitErr = nil
-		}
-	} else {
-		// Nothing more ends it from here: it is reaped whenever it does end.
-		go func() { _ = reap() }()
-	}
-	left := ""
-	if unended != nil {
-		left = fmt.Sprintf("; the helper did not stop, and it could not be ended: %v", unended)
-	}
+	ended := s.finish(op, cmd, exited, reap, said)
+	var cause error
 	switch {
-	case ended && !endedHere && waitErr == nil && answerErr == nil:
+	case ended == nil && answerErr == nil:
 		return nil
 	case ctx.Err() != nil:
 		// The bound, or the caller's own end where that came first, cut the op short: that is
 		// what ended it, whatever the cut then made the answer function or the read say.
-		return fmt.Errorf("%s as the pane user %s: %w%s", op, s.account.Name, context.Cause(ctx), left)
-	case answerErr != nil && left != "":
-		return fmt.Errorf("%w%s", answerErr, left)
+		cause = fmt.Errorf("%s as the pane user %s: %w", op, s.account.Name, context.Cause(ctx))
 	case answerErr != nil:
-		return answerErr
-	case endedHere && left == "":
-		return fmt.Errorf("%s as the pane user %s: the helper's output ended and the helper did not, so it was ended with every process of its session", op, s.account.Name)
-	case endedHere:
-		return fmt.Errorf("%s as the pane user %s: the helper's output ended and the helper did not%s", op, s.account.Name, left)
+		cause = answerErr
+	default:
+		return fmt.Errorf("%s as the pane user %s: %w", op, s.account.Name, ended)
 	}
-	return fmt.Errorf("%s as the pane user %s: %w%s", op, s.account.Name, waitErr, said.firstLine())
+	// A helper that could not be ended is said after what ended the op, since a helper of that
+	// user's may then outlive it.
+	var unended *unendedError
+	if errors.As(ended, &unended) {
+		return fmt.Errorf("%w; %v", cause, unended)
+	}
+	return cause
+}
+
+// errEnded is how a helper went that exited only once every process of its session was ended
+// (finish).
+var errEnded = errors.New("the helper's output ended and the helper did not, so it was ended with every process of its session")
+
+// unendedError is how a helper went that did not stop and could not be ended (finish), with why.
+type unendedError struct{ why error }
+
+func (e *unendedError) Error() string {
+	return "the helper did not stop, and it could not be ended: " + e.why.Error()
+}
+
+// finish is the stop, the end and the reap of the helper of op that Host started as cmd, once
+// Host has told it to stop by the close of its input. It waits for the helper to exit no longer
+// than whatever still holds a pipe of its own gets (procgroup.WaitDelayNow): a helper that
+// answered and went as its own deadline passed is a helper that ended, so what the wait says
+// outranks the end of that span wherever the two come together. A helper still there then is
+// ended with every process of its session (end). It answers nil for a helper that exited when
+// told to, with status 0, and otherwise how the helper went: the status it exited with, followed
+// by the first line of what it said on its standard error, the end of its session (errEnded), or
+// why it could not be ended (unendedError).
+//
+// The process Host started — sudo, or the helper where this switch has no sudo — is the daemon's
+// own child, which the daemon's user may signal, unlike the pane user's processes under it. So
+// however the end went, that child is sent SIGCONT, killed where it has not exited within the
+// time an orderly stop takes, and reaped before finish answers: a pane that stopped or killed
+// the end's own helper, as it may since that helper is the pane user's too, leaves no process of
+// the daemon's stopped for good and no wait of the daemon's on one. What the pane user started
+// under that child, and the end did not reach, may outlive the act.
+func (s *commandSwitch) finish(op string, cmd *exec.Cmd, exited <-chan struct{}, reap func() error, said *head) error {
+	if within(exited, procgroup.WaitDelayNow()) {
+		err := reap()
+		if err == nil || errors.Is(err, exec.ErrWaitDelay) {
+			// ErrWaitDelay: the helper exited and something it started held its standard error
+			// open past the delay, which os/exec then closed. That is no failure of the act: the
+			// answers came on Host's own pipe, and only what the helper said on its standard
+			// error, which a failed run quotes from, can have been cut short.
+			return nil
+		}
+		return fmt.Errorf("%w%s", err, said.firstLine())
+	}
+	endErr := s.end(op, cmd.Process.Pid)
+	// A sudo that runs its command with no terminal stops itself whenever that command stops, as
+	// job control would, and waits for its command again only once it is continued: so a helper
+	// the end killed stays sudo's unreaped child, and sudo stays there, until sudo is sent
+	// SIGCONT. Where the end failed, sudo's command may still be there, stopped, and sudo with
+	// it, so sudo is killed: it has no command of its own to end. Without sudo the child is the
+	// helper, which the end has ended, or which the kill ends where the end failed.
+	_ = cmd.Process.Signal(syscall.SIGCONT)
+	gone := within(exited, procgroup.StopGraceNow()+procgroup.WaitDelayNow())
+	if !gone {
+		_ = cmd.Process.Kill()
+		gone = within(exited, procgroup.WaitDelayNow())
+	}
+	if gone {
+		_ = reap()
+	} else {
+		// A process a kill does not end at once — one in an uninterruptible wait of the
+		// kernel's — is reaped whenever it does end.
+		go func() { _ = reap() }()
+	}
+	switch {
+	case endErr != nil:
+		return &unendedError{why: endErr}
+	case !gone:
+		return &unendedError{why: errors.New("every process of its session was ended, and the process this daemon started for it is still there though it was killed")}
+	}
+	return errEnded
 }
 
 // within is whether done closes within span.
@@ -824,58 +871,73 @@ func within(done <-chan struct{}, span time.Duration) bool {
 	}
 }
 
-// endChild ends the helper of op that Host started as cmd, which did not exit when it was told
-// to stop, with every process of its session (end), and waits for cmd's process to exit, which
-// exited says: it answers whether that process exited, and, where it did not, why.
-func (s *commandSwitch) endChild(op string, cmd *exec.Cmd, exited <-chan struct{}) (bool, error) {
-	if err := s.end(op, cmd.Process.Pid); err != nil {
-		return false, err
-	}
-	// A sudo that runs its command with no terminal stops itself whenever that command stops, as
-	// job control would, and waits for its command again only once it is continued: so a helper
-	// the end killed stays sudo's unreaped child, and sudo stays there, until sudo is sent
-	// SIGCONT. That sudo is Host's own child, which the daemon's user started and may signal,
-	// unlike the pane user's processes under it; without sudo the child is the helper, already
-	// ended, which the signal leaves as it is.
-	_ = cmd.Process.Signal(syscall.SIGCONT)
-	if !within(exited, procgroup.StopGraceNow()+procgroup.WaitDelayNow()) {
-		return false, errors.New("every process of its session was ended, and it is still there")
-	}
-	return true, nil
-}
-
 // end ends the helper of op that this switch started as session, which did not stop when it was
 // told to, with every process of the pane user's in that session: the end op (OpEnd), run as the
 // pane user through this same switch, under its own bound. session is the pid of the process
 // Host started, the session's leader, which Host has not reaped, so no other session can have
-// taken its id. An end helper that does not stop is not ended in turn: its own bound ends the
-// wait for it, and the error says so. What the end helper answers it could not end is that
-// user's to write, so it is cut as every error a helper answers is (CutError).
+// taken its id. An end helper that does not stop is ended by no end in turn: its own bound ends
+// the wait for it, Host kills and reaps the process it started for the end (finish), and the
+// error says the end did not answer. What the end helper answers it could not end is that
+// user's to write, so it is cut as every error a helper answers is (HostOne).
 func (s *commandSwitch) end(op string, session int) error {
 	if op == OpEnd {
-		return errors.New("it is the end of another helper, which nothing ends but its own bound")
+		return errors.New("it is the end of another helper, which no end ends in turn")
 	}
-	var answer ActLine
+	answer, err := HostOne[ActLine](context.Background(), s, OpEnd, EndRequest{Session: session})
+	if err == nil && answer.Kind != LineDone {
+		return errors.New("the end helper ended before it answered")
+	}
+	return err
+}
+
+// ErrNoAnswer is HostOne's error where the op's helper ended with no line, and ErrSecondAnswer
+// where it wrote a second: each op HostOne reads answers exactly one line.
+var (
+	ErrNoAnswer     = errors.New("ended before it answered")
+	ErrSecondAnswer = errors.New("answered more than once")
+)
+
+// failure is an answer that carries an error of its helper's own, the Error field the run,
+// find-session and end ops answer it in (RunAnswer, FindSessionAnswer, ActLine), which HostOne
+// cuts and answers as the op's error.
+type failure interface{ failure() string }
+
+func (a RunAnswer) failure() string         { return a.Error }
+func (a FindSessionAnswer) failure() string { return a.Error }
+func (a ActLine) failure() string           { return a.Error }
+
+// HostOne runs op through sw with request, as Host does, and reads the one line the op answers as
+// a T: the self-test, run, find-session and end ops each answer exactly one. A second line ends
+// the op (ErrSecondAnswer), as a line that is no T does with the decode's error, and an op that
+// ended with no line is ErrNoAnswer, each naming the op. An answer that carries an error of its
+// helper's own (failure) is the op's error. The helper is the pane user's, which writes as much
+// as it likes, so that error and the decode's, which quotes what the helper wrote, are cut
+// (CutError) here, the one place every such read goes through. It answers the T it read, the
+// zero T where it read none, beside the error, so a caller still reads what an answer that
+// failed carried.
+func HostOne[T any](ctx context.Context, sw Switch, op string, request any) (T, error) {
+	var answer T
 	answered := false
-	err := s.Host(context.Background(), OpEnd, EndRequest{Session: session}, func(line []byte) error {
+	err := sw.Host(ctx, op, request, func(line []byte) error {
 		if answered {
-			return errors.New("the end helper answered more than once, and an end answers one line")
+			return fmt.Errorf("the %s helper %w, and the %s op answers one line", op, ErrSecondAnswer, op)
 		}
 		answered = true
 		if err := json.Unmarshal(line, &answer); err != nil {
-			return fmt.Errorf("read what the end helper answered: %w", err)
+			return fmt.Errorf("read what the %s helper answered: %w", op, CutError(err.Error()))
 		}
 		return nil
 	})
 	switch {
 	case err != nil:
-		return err
-	case !answered || answer.Kind != LineDone:
-		return errors.New("the end helper ended before it answered")
-	case answer.Error != "":
-		return CutError(answer.Error)
+		return answer, err
+	case !answered:
+		return answer, fmt.Errorf("the %s helper %w", op, ErrNoAnswer)
 	}
-	return nil
+	if failed, ok := any(answer).(failure); ok && failed.failure() != "" {
+		return answer, CutError(failed.failure())
+	}
+	return answer, nil
 }
 
 // lineBound is the longest answer line this daemon reads from a helper, and lineRead how much of

@@ -514,22 +514,18 @@ func (p paneUserProbe) run(ctx context.Context) error {
 
 // selfTest refuses a sudo rule that does not work, a helper that turned out to be the wrong
 // user, a kernel that hides that user's processes from the daemon, and a pane-environment name
-// that did not survive sudo. A line it cannot read is cut where it is read (paneuser.CutError):
-// the decode's error quotes a number the helper wrote whole, as long as the helper wrote it.
+// that did not survive sudo. A helper that answered no line, or more than one, is refused too. A
+// line it cannot read is cut where it is read (paneuser.HostOne): the decode's error quotes a
+// number the helper wrote whole, as long as the helper wrote it.
 func (p paneUserProbe) selfTest(ctx context.Context) error {
-	var answer paneuser.SelfTestAnswer
-	lines := 0
-	if err := p.host.Host(ctx, paneuser.OpSelfTest, nil, func(line []byte) error {
-		lines++
-		if err := json.Unmarshal(line, &answer); err != nil {
-			return paneuser.CutError(err.Error())
-		}
-		return nil
-	}); err != nil {
+	answer, err := paneuser.HostOne[paneuser.SelfTestAnswer](ctx, p.host, paneuser.OpSelfTest, nil)
+	switch {
+	case errors.Is(err, paneuser.ErrNoAnswer):
+		return fmt.Errorf("runtime.tmux.pane_user is %s, and the self-test of `legion worker-shim host` answered no line, want one: %s", p.account.Name, paneUserSudoRule)
+	case errors.Is(err, paneuser.ErrSecondAnswer):
+		return fmt.Errorf("runtime.tmux.pane_user is %s, and the self-test of `legion worker-shim host` answered more than one line, want one: %s", p.account.Name, paneUserSudoRule)
+	case err != nil:
 		return fmt.Errorf("runtime.tmux.pane_user is %s, and this daemon could not run `legion worker-shim host` as that user: %w; %s", p.account.Name, err, paneUserSudoRule)
-	}
-	if lines != 1 {
-		return fmt.Errorf("runtime.tmux.pane_user is %s, and the self-test of `legion worker-shim host` answered %d lines, want one: %s", p.account.Name, lines, paneUserSudoRule)
 	}
 	switch {
 	case answer.UID == 0:

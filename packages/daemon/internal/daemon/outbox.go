@@ -5038,13 +5038,11 @@ func (r *outbox) ensureReviewClone(ctx context.Context, key string, repo ghrepo.
 	defer issue.Unlock()
 	store, releaseStore := r.provisions.stores.take(located.Clone)
 	defer releaseStore()
-	relay := paneuser.NewRelay(r.log, slog.LevelWarn, "review clone: ", "issue", key)
 	err = r.acts.ProvisionReview(ctx, r.stateDir, workspace.ReviewRequest{
 		Clone: located.Clone, Dir: dir, Repo: repo, Issue: key, DefaultBranch: defaultBranch, Head: head,
 		StoreLock: store, CheckoutSlot: r.provisions.slot,
-		Log: relay.Line,
-	}, reviewOrigin{URL: workspace.GitHubURL(repo), Token: mint})
-	relay.End()
+	}, reviewOrigin{URL: workspace.GitHubURL(repo), Token: mint},
+		paneuser.Lines{Log: r.log, Level: slog.LevelWarn, Message: "review clone: ", Attrs: []any{"issue", key}})
 	if err != nil {
 		return fmt.Errorf("provision the review clone of %s: %w", key, err)
 	}
@@ -5080,7 +5078,7 @@ func (r *outbox) unprovisioned(ctx context.Context, key string, working workspac
 // the store lock go. The order is issue turn, store lock, checkout place, and nothing that holds a
 // place waits on a store lock, so the three never wait in a cycle, and a provision waiting on its
 // repository's store lock holds no place another repository's checkout needs. What the provision
-// logs is a warning, relayed within the bound every act's lines are relayed within
+// logs is a warning, relayed within the bound the act holds every act's lines within
 // (paneuser.Relay); why a launch found its workspace in need of a provision is the act's answer,
 // cut to paneuser.LineKept, since under a pane user a helper of that user's answers it.
 func (r *outbox) provisionIn(ctx context.Context, key string, repo ghrepo.Repository, defaultBranch string, onlyMissing bool) error {
@@ -5124,14 +5122,11 @@ func (r *outbox) provisionIn(ctx context.Context, key string, repo ghrepo.Reposi
 	}
 	store, releaseStore := r.provisions.stores.take(located.Clone)
 	defer releaseStore()
-	relay := paneuser.NewRelay(r.log, slog.LevelWarn, "provisioning: ", "issue", key)
 	provisioned, err := r.acts.Provision(ctx, workspace.Request{
 		StateDir: r.stateDir, Repo: repo, Issue: key, DefaultBranch: defaultBranch, CredentialHelper: workspace.GitHubCredentialHelper,
-		Log:          relay.Line,
 		StoreLock:    store,
 		CheckoutSlot: r.provisions.slot,
-	}, mint)
-	relay.End()
+	}, mint, paneuser.Lines{Log: r.log, Level: slog.LevelWarn, Message: "provisioning: ", Attrs: []any{"issue", key}})
 	if err != nil {
 		return fmt.Errorf("provision workspace for %s: %w", key, err)
 	}
