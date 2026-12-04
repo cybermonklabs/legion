@@ -453,8 +453,8 @@ CONTRACTS_REGISTER = "contracts/register"
 def contracts_package_reads():
     """What job contracts reads: the package, the root files its type check compiles, the
     tables and generated files its tests read, its install and test runner, packages/envoy's
-    go.mod and go.work (its setup-go reads the go.mod's `go` line, and the generator its tests run
-    formats with the gofmt of the toolchain those two files select,
+    go.mod and go.work (its setup-go reads the Go version that go.mod names, and the generator its
+    tests run formats with the gofmt of the toolchain those two files select,
     `packages/contracts/scripts/gen-go.ts#moduleGofmt`), and what its scripts' `bun run contracts`
     reads (contract_outputs)."""
     typecheck = at("contracts", "Typecheck contracts")
