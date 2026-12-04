@@ -18,7 +18,7 @@ type body struct {
 func readBody(language, definition string) (body, error) {
 	b := body{map[string]struct{}{}, map[sqltree.FunctionName]struct{}{}, map[string]struct{}{}}
 	if language == "plpgsql" {
-		return b, sqltree.WalkPLpgSQL(definition, b.readSQL)
+		return b, walkPLpgSQL(definition, b.readSQL)
 	}
 	tree, err := pgquery.Parse(definition)
 	if err != nil {
@@ -27,7 +27,7 @@ func readBody(language, definition string) (body, error) {
 	if len(tree.Stmts) != 1 || tree.Stmts[0].Stmt.GetCreateFunctionStmt() == nil {
 		return b, fmt.Errorf("expected one CREATE FUNCTION with a SQL body")
 	}
-	return b, sqltree.WalkBody(tree.Stmts[0].Stmt, definition, b.readSQL, b.walkSQL)
+	return b, WalkBody(tree.Stmts[0].Stmt, definition, b.readSQL, b.walkSQL)
 }
 
 func (b body) readSQL(sql string) error {
@@ -83,7 +83,7 @@ func (b body) call(fn *pg.FuncCall) error {
 			} else if i != 0 {
 				continue
 			}
-			if value, ok := sqltree.ConstantString(arg); ok {
+			if value, ok := constantString(arg); ok {
 				b.notifies[value] = struct{}{}
 				return nil
 			}

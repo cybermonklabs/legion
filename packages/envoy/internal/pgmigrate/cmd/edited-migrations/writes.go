@@ -5,6 +5,7 @@ import (
 
 	pg "github.com/pganalyze/pg_query_go/v6"
 	"github.com/sjawhar/envoy/internal/dispatch/tables"
+	"github.com/sjawhar/envoy/internal/dispatch/tables/catalogstore"
 	"github.com/sjawhar/envoy/internal/dispatch/tables/sqltree"
 	pgquery "github.com/wasilibs/go-pgquery"
 	"google.golang.org/protobuf/reflect/protoreflect"
@@ -196,7 +197,7 @@ func (w *writeReader) readParsedSQL(sql string, parsed *pg.ParseResult) error {
 			if stmt.StmtLen > 0 {
 				end = int(stmt.StmtLocation + stmt.StmtLen)
 			}
-			if err := sqltree.WalkBody(stmt.Stmt, sql[stmt.StmtLocation:end], w.readSQL, w.walk); err != nil {
+			if err := catalogstore.WalkBody(stmt.Stmt, sql[stmt.StmtLocation:end], w.readSQL, w.walk); err != nil {
 				return fmt.Errorf("cannot read SQL body: %w", err)
 			}
 			continue
