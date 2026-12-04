@@ -477,6 +477,14 @@ func (r *askReplay) stageVersion(batch *pgx.Batch, id string, at time.Time) {
 	}
 	batch.Queue(`insert into artifact_versions (artifact_id, number, markdown, created_at) values ($1, $2, $3, $4)`,
 		id, v.Number, markdown, v.At)
+	// A stored version (blocks unchecked: a document other than a decisions.md) reaches the gate
+	// only through document_search, which its insert has just set, so the document's other
+	// versions are dropped: an export's stored texts are more than the replay's database can hold
+	// on the issue's volume, and no statement the gate runs reads them. A decisions.md keeps every
+	// version, as the decisions arm reads its versions.
+	if v.Blocks != nil && *v.Blocks == askreplay.BlocksUnchecked {
+		batch.Queue(`delete from artifact_versions where artifact_id = $1 and number <> $2`, id, v.Number)
+	}
 	r.versions[id] = v.Number
 }
 
