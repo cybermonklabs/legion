@@ -38,7 +38,8 @@ func TestTakeLifecycleWalkRegressionSeeds(t *testing.T) {
 		{57, []takeWalkEvent{walkCompactStart, walkReplace, walkTurnStart}},
 		// After a restart during compaction, a start with no open turn is recorded.
 		{90, []takeWalkEvent{walkCompactStart, walkReplace, walkTakeTask, walkRestart}},
-		// Model rule: a streaming answer can start a turn that ends before a restart during compaction.
+		// A take turn that ends under a compaction is written, so a restart during that compaction
+		// reads no open turn (the model also lets a streaming answer start that turn).
 		{116, []takeWalkEvent{walkCompactStart, walkReplace, walkTakeTask, walkStreaming, walkTurnEnd, walkRestart}},
 		// A streaming answer starts the kept take's turn after a false compaction death.
 		{126, []takeWalkEvent{walkCompactStart, walkTurnStart, walkTakeTask, walkTurnEnd, walkCompactEnd,
