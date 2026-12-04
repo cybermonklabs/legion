@@ -16,6 +16,7 @@ import (
 	"github.com/sjawhar/envoy/internal/cipher/policy/policytest"
 	"github.com/sjawhar/envoy/internal/cipher/secretstore"
 	"github.com/sjawhar/envoy/internal/cipher/secretstore/memory"
+	"github.com/sjawhar/envoy/internal/cipher/secretstore/secretstoretest"
 )
 
 // The sources of the profile tests: secrets in the store, each owned by appOwner.
@@ -160,7 +161,8 @@ func TestAPassingProfileIsServedByItsName(t *testing.T) {
 
 // TestAFailedProfileIsRefusedAloneAndTheOthersServe holds one row for each way a profile fails
 // against its source (R2): the profile is not served, the policy's refusals name it with the row's
-// reason, and GITHUB_READ, the passing profile in the same file, is still served.
+// reason, and GITHUB_READ, the passing profile in the same file, is still served. The store holds
+// every source (everySource) and a github-installations one (tokensSource).
 func TestAFailedProfileIsRefusedAloneAndTheOthersServe(t *testing.T) {
 	for _, row := range []struct {
 		name, profile, reason string
@@ -180,9 +182,11 @@ func TestAFailedProfileIsRefusedAloneAndTheOthersServe(t *testing.T) {
 		{"no proxy on a google-login source", `{"name": "LOGIN_READ", "source": "LOGIN_KEY"}`, policy.ReasonProfileSourceNotProxied},
 		{"no proxy on an azure-login source", `{"name": "AZURE_READ", "source": "AZURE_KEY"}`, policy.ReasonProfileSourceNotProxied},
 		{"an allow of its own and no proxy", `{"name": "ALLOWED_READ", "source": "LEGION_IMPLEMENT_APP", ` + acmeRead + `, "allow": []}`, policy.ReasonProfileSourceNotProxied},
+		{"an app value behind no kind", `{"name": "APP_JWT", "source": "LEGION_IMPLEMENT_APP", "github": {"accounts": ["acme"], "permissions": {"metadata": "read"}, "value": "app"}}`, policy.ReasonProfileSourceNotProxied},
+		{"an app value on a github-installations source", `{"name": "TOKENS_JWT", "source": "APP_TOKENS", "github": {"accounts": ["acme"], "permissions": {"metadata": "read"}, "value": "app"}, ` + apiProxy + `}`, policy.ReasonProfileBlockMismatch},
 	} {
 		t.Run(row.name, func(t *testing.T) {
-			cur, _ := profiled(t, everySource(), readProfile, row.profile)
+			cur, _ := profiled(t, append(everySource(), tokensSource()), readProfile, row.profile)
 			set := cur.Get()
 			name := policytest.Profiles(t, policytest.KindsFile(row.profile), daemonService).Names()[0]
 			if refusal := refusedProfile(t, set, name, row.reason); refusal.Detail == "" {
@@ -265,6 +269,15 @@ func TestAProfileLooserThanItsSourceIsRefused(t *testing.T) {
 			})
 		}
 	})
+	t.Run("a dotted App's looser profile is refused while its words are served", func(t *testing.T) {
+		cur, _ := profiled(t, []memory.Secret{aliceApp(policy.TierAgent)},
+			`{"name": "github.alice.ci", "source": "github.alice", "requesters": ["bob@example.com"], `+acmeRead+`}`)
+		set := cur.Get()
+		refusedProfile(t, set, "github.alice.ci", policy.ReasonProfileLooser)
+		for _, word := range policy.AccessWords() {
+			servedProfile(t, set, "github.alice."+word)
+		}
+	})
 }
 
 // TestAFailedProfilesNameReleasesNoStoredValue: a profile that holds a stored secret's own name and
@@ -344,6 +357,21 @@ func TestWithholdingASourceWithholdsItsProfiles(t *testing.T) {
 		d, err := set.Evaluate("GITHUB_READ", policy.Requester{Operator: appOwner, Withheld: row.withheld})
 		if err != nil || d.Outcome != row.want || (row.want == policy.Approval && d.Approver != appOwner) {
 			t.Errorf("Evaluate(GITHUB_READ) withholding %v = %+v, %v; want %s", row.withheld, d, err, row.want)
+		}
+	}
+
+	wordSet := policytest.Current(t, memory.New(aliceApp(policy.TierAgent)), daemonService).Get()
+	for _, row := range []struct {
+		withheld []string
+		want     string
+	}{
+		{nil, policy.Automatic},
+		{[]string{"github.alice.read"}, policy.Approval},
+		{[]string{"github.alice"}, policy.Approval},
+	} {
+		d, err := wordSet.Evaluate("github.alice.push", policy.Requester{Operator: alice, Withheld: row.withheld})
+		if err != nil || d.Outcome != row.want || (row.want == policy.Approval && d.Approver != alice) {
+			t.Errorf("Evaluate(github.alice.push) withholding %v = %+v, %v; want %s", row.withheld, d, err, row.want)
 		}
 	}
 }
@@ -501,11 +529,12 @@ func TestAProfileOfTheSourcesOwnNameServesThatName(t *testing.T) {
 	servedProfile(t, set, "GITHUB_READ")
 }
 
-// TestAGitHubAppWithNoProfileIsRefusedByName: a github-app secret no profile names is refused by
-// its name, with a refusal that says it has no profile, in a deployment with a profiles file and
-// in one with none; a stored value no profile names is served as always.
+// TestAGitHubAppWithNoProfileIsRefusedByName: a dotted github-app secret is refused by its own
+// name with github-app-by-name naming its five words and is served through those words, in a
+// deployment with an empty profiles file and in one with none; a stored value no profile names is
+// served as always.
 func TestAGitHubAppWithNoProfileIsRefusedByName(t *testing.T) {
-	app := policytest.TypeSecret("APP_KEY", appOwner, policy.TierAgent, policy.TypeGitHubApp, policytest.TypeValue(policy.TypeGitHubApp))
+	app := aliceApp(policy.TierAgent)
 	plain := policytest.Secret("PLAIN_KEY", appOwner, policy.TierAgent, "plain-v1")
 	for name, cur := range map[string]*policy.Current{
 		"an empty profiles file": policytest.ProfiledCurrent(t, memory.New(app, plain), policytest.ProfilesFile()),
@@ -513,16 +542,22 @@ func TestAGitHubAppWithNoProfileIsRefusedByName(t *testing.T) {
 	} {
 		t.Run(name, func(t *testing.T) {
 			set := cur.Get()
-			if secret, served := set.Secrets["APP_KEY"]; served {
-				t.Fatalf("APP_KEY is served (%+v); want it refused", secret)
+			if secret, served := set.Secrets["github.alice"]; served {
+				t.Fatalf("github.alice is served (%+v); want it refused", secret)
 			}
-			refusal := set.Refused[policytest.ID("APP_KEY")]
-			if refusal.Reason != policy.ReasonGitHubAppNoProfile || refusal.Owner != appOwner || !strings.Contains(refusal.Detail, "no profile") {
-				t.Errorf("APP_KEY's refusal = %+v; want %s with its owner, saying it has no profile", refusal, policy.ReasonGitHubAppNoProfile)
+			if refusal, refused := set.Refused[policytest.ID("github.alice")]; refused {
+				t.Errorf("github.alice is in Set.Refused: %+v; want no entry for an App served through its words", refusal)
 			}
-			_, err := set.Evaluate("APP_KEY", policy.Requester{Operator: appOwner})
-			if !errors.Is(err, policy.ErrProfileRefused) || !strings.Contains(err.Error(), "no profile") {
-				t.Errorf("Evaluate(APP_KEY) = %v; want ErrProfileRefused saying it has no profile", err)
+			_, err := set.Evaluate("github.alice", policy.Requester{Operator: alice})
+			if !errors.Is(err, policy.ErrProfileRefused) || !strings.Contains(err.Error(), policy.ReasonGitHubAppByName) {
+				t.Fatalf("Evaluate(github.alice) = %v; want ErrProfileRefused naming %s", err, policy.ReasonGitHubAppByName)
+			}
+			for _, word := range policy.AccessWords() {
+				wordName := "github.alice." + word
+				if !strings.Contains(err.Error(), wordName) {
+					t.Errorf("Evaluate(github.alice) = %q; does not name %q", err, wordName)
+				}
+				servedProfile(t, set, wordName)
 			}
 			if _, served := set.Secrets["PLAIN_KEY"]; !served {
 				t.Errorf("PLAIN_KEY, a stored value no profile names, is not served: %+v", set.Refused[policytest.ID("PLAIN_KEY")])
@@ -549,6 +584,25 @@ func TestAProfileOfAValueRefusedSourceNamesTheSourcesReason(t *testing.T) {
 	if err != nil || lk.Served || lk.Reason != policy.ReasonProfileSourceMissing {
 		t.Errorf("RefreshOne(GITHUB_READ) = %+v, %v; want it refused %s", lk, err, policy.ReasonProfileSourceMissing)
 	}
+
+	t.Run("RefuseValue on a word refuses its App and withdraws its words", func(t *testing.T) {
+		wordCur := policytest.Current(t, memory.New(aliceApp(policy.TierAgent)), daemonService)
+		servedProfile(t, wordCur.Get(), "github.alice.read")
+		wordCur.RefuseValue(t.Context(), "github.alice.read", wordCur.Get().ValueVersion("github.alice.read"), policy.TypeGitHubApp, errors.New("bad app key"))
+		wordSet := wordCur.Get()
+		if refusal := wordSet.Refused[policytest.ID("github.alice")]; refusal.Reason != policy.ReasonValueMalformed || refusal.Detail != "bad app key" {
+			t.Fatalf("RefuseValue(github.alice.read) left github.alice refused %+v; want %s with detail bad app key", refusal, policy.ReasonValueMalformed)
+		}
+		for _, word := range policy.AccessWords() {
+			wordName := "github.alice." + word
+			if secret, served := wordSet.Secrets[wordName]; served {
+				t.Errorf("%s is still served (%+v) after its App's value was refused", wordName, secret)
+			}
+			if refusal, refused := wordSet.Refused[profileKey(wordName)]; refused {
+				t.Errorf("%s entered Set.Refused (%+v); words of a refused App must not", wordName, refusal)
+			}
+		}
+	})
 }
 
 // describedIDs records the secret id of every Describe call made through it.
@@ -602,6 +656,163 @@ func TestRereadingAProfileNameRereadsItsSource(t *testing.T) {
 	if lk, err := cur.RefreshOne(t.Context(), "GITHUB_READ"); err != nil || lk.Served || lk.Reason != policy.ReasonProfileSourceMissing {
 		t.Errorf("RefreshOne(GITHUB_READ) once its source is gone = %+v, %v; want it refused %s", lk, err, policy.ReasonProfileSourceMissing)
 	}
+}
+
+// TestRereadingAWordRereadsItsApp: a reread of a dotted App's word describes the App alone,
+// updates every word in the live policy, and reports the App and its five words in Moved when the
+// App's value version moves. Deleting the App withdraws its words and moves them too. Where the
+// secret the word's shape names gets no words (a stored secret of no type, a dotted
+// github-installations secret served through a profile, a github-app secret tagged
+// proxy-narrowed=true), the reread answers the word as the live policy answers it, absent, as
+// Evaluate answers no secret, and never as the App's own served lookup; its Moved holds the App's
+// names, since the App's value is what it read.
+func TestRereadingAWordRereadsItsApp(t *testing.T) {
+	store := memory.New(aliceApp(policy.TierAgent))
+	described := &describedIDs{Store: store}
+	loader := policytest.Loader(described, daemonService)
+	cur, err := policy.NewCurrent(t.Context(), loader, time.Hour)
+	if err != nil {
+		t.Fatal(err)
+	}
+	described.take()
+
+	wantMoved := []string{
+		"github.alice",
+		"github.alice.admin-read",
+		"github.alice.push",
+		"github.alice.read",
+		"github.alice.review",
+		"github.alice.write",
+	}
+	updated := aliceApp(policy.TierHuman)
+	updated.Value += " "
+	store.Put(updated)
+	lk, err := cur.RefreshOne(t.Context(), "github.alice.push")
+	if err != nil || !lk.Served || lk.Secret.Name != "github.alice.push" || lk.Secret.Tier != policy.TierHuman {
+		t.Fatalf("RefreshOne(github.alice.push) after its App became human tier = %+v, %v; want the word served at human tier", lk, err)
+	}
+	if got := cur.Get().Secrets["github.alice.push"].Tier; got != policy.TierHuman {
+		t.Errorf("live github.alice.push's tier = %s; want human", got)
+	}
+	if ids := described.take(); !slices.Equal(ids, []string{policytest.ID("github.alice")}) {
+		t.Errorf("the reread described %v; want its App alone, %s", ids, policytest.ID("github.alice"))
+	}
+	if got := slices.Sorted(slices.Values(lk.Moved)); !slices.Equal(got, wantMoved) {
+		t.Errorf("RefreshOne(github.alice.push).Moved = %v; want %v", got, wantMoved)
+	}
+
+	store.Delete(policytest.ID("github.alice"))
+	lk, err = cur.RefreshOne(t.Context(), "github.alice.push")
+	if err != nil || lk.Served || lk.Reason != policy.ReasonAbsent {
+		t.Errorf("RefreshOne(github.alice.push) once its App is gone = %+v, %v; want absent", lk, err)
+	}
+	if got := slices.Sorted(slices.Values(lk.Moved)); !slices.Equal(got, wantMoved) {
+		t.Errorf("RefreshOne(github.alice.push).Moved after deletion = %v; want %v", got, wantMoved)
+	}
+	if _, served := cur.Get().Secrets["github.alice.push"]; served {
+		t.Errorf("github.alice.push is still served after its App was deleted")
+	}
+
+	// The App is created again after the last load, so the live set holds no word of it: a reread
+	// of a word reads the App by the word's shape, and answers the word served.
+	described.take()
+	store.Put(aliceApp(policy.TierAgent))
+	lk, err = cur.RefreshOne(t.Context(), "github.alice.read")
+	if err != nil || !lk.Served || lk.Secret.Name != "github.alice.read" {
+		t.Errorf("RefreshOne(github.alice.read) of an App created since the last load = %+v, %v; want the word served", lk, err)
+	}
+	if ids := described.take(); !slices.Equal(ids, []string{policytest.ID("github.alice")}) {
+		t.Errorf("the reread of a word of a new App described %v; want its App alone, %s", ids, policytest.ID("github.alice"))
+	}
+
+	// A name of a word's shape whose App gets no words is answered as the policy answers it.
+	installations := policytest.TypeSecret("github.alice", alice, policy.TierAgent, policy.TypeGitHubInstallations, policytest.TypeValue(policy.TypeGitHubInstallations))
+	installations.Tags[policy.TagGitHubOwners] = "acme"
+	narrowed := policytest.Narrowed(policytest.Proxied(aliceApp(policy.TierAgent), "github"))
+	for _, row := range []struct {
+		name   string
+		app    memory.Secret
+		file   string
+		reload memory.Secret
+		want   []string
+	}{
+		{
+			name:   "a stored secret of no type",
+			app:    policytest.Secret("github.alice", alice, policy.TierAgent, "plain-v1"),
+			file:   policytest.ProfilesFile(),
+			reload: policytest.Secret("github.alice", alice, policy.TierAgent, "plain-v2"),
+			want:   []string{"github.alice", "github.alice.read"},
+		},
+		{
+			name:   "a github-installations secret served through a profile",
+			app:    installations,
+			file:   policytest.ProfilesFile(`{"name": "TOKENS_READ", "source": "github.alice", "github": {"accounts": ["acme"], "permissions": {"contents": "read", "metadata": "read"}, "value": "token"}}`),
+			reload: withValue(installations, policytest.TypeValue(policy.TypeGitHubInstallations)+" "),
+			want:   []string{"TOKENS_READ", "github.alice", "github.alice.read"},
+		},
+		{
+			name:   "a github-app secret tagged proxy-narrowed=true",
+			app:    narrowed,
+			file:   policytest.KindsFile(`{"name": "github.alice.ci", "source": "github.alice", "github": {"accounts": ["acme"], "permissions": {"contents": "read", "metadata": "read"}}, "allow": [{"method": "GET", "pathPrefix": "/repos/"}]}`),
+			reload: withValue(narrowed, policytest.TypeValue(policy.TypeGitHubApp)+" "),
+			want:   []string{"github.alice", "github.alice.ci", "github.alice.read"},
+		},
+	} {
+		t.Run(row.name, func(t *testing.T) {
+			store := memory.New(row.app)
+			cur := policytest.ProfiledCurrent(t, store, row.file, daemonService)
+			if _, served := cur.Get().Secrets["github.alice.read"]; served {
+				t.Fatalf("the load serves github.alice.read; this row needs an App that gets no words")
+			}
+			store.Put(row.reload)
+			lk, err := cur.RefreshOne(t.Context(), "github.alice.read")
+			if err != nil || lk.Served || lk.Reason != policy.ReasonAbsent {
+				t.Errorf("RefreshOne(github.alice.read) = %+v, %v; want it absent, as no secret of that name is served", lk, err)
+			}
+			if _, err := cur.Get().Evaluate("github.alice.read", policy.Requester{Operator: alice}); !errors.Is(err, policy.ErrUnknownSecret) {
+				t.Errorf("Evaluate(github.alice.read) = %v; want ErrUnknownSecret, which the reread must answer alike", err)
+			}
+			if got := slices.Sorted(slices.Values(lk.Moved)); !slices.Equal(got, row.want) {
+				t.Errorf("RefreshOne(github.alice.read).Moved = %v; want %v", got, row.want)
+			}
+		})
+	}
+}
+
+// TestARereadOfAWordWhoseOwnReadFailsHasMergedItsApp: a reread of a name of a word's shape whose
+// App gets no words reads the App first and the name itself after it. When the read of the name
+// fails, the App's reread has already merged and published, so the error says so
+// (policy.ErrWordNameUnread, which the reread route tells the other pods on), still wraps the
+// store's failure, and Lookup.Moved holds the App's names and the name.
+func TestARereadOfAWordWhoseOwnReadFailsHasMergedItsApp(t *testing.T) {
+	denied := errors.New("AccessDeniedException: no describe")
+	store := memory.New(policytest.Secret("github.alice", alice, policy.TierAgent, "plain-v1"))
+	failing := secretstoretest.Failing{Store: store, DescribeErr: denied, DescribeID: policytest.ID("github.alice.read")}
+	cur := policytest.ProfiledCurrent(t, failing, policytest.ProfilesFile(), daemonService)
+	if _, served := cur.Get().Secrets["github.alice.read"]; served {
+		t.Fatalf("the load serves github.alice.read; this test needs an App that gets no words")
+	}
+
+	store.Put(policytest.Secret("github.alice", alice, policy.TierHuman, "plain-v2"))
+	lk, err := cur.RefreshOne(t.Context(), "github.alice.read")
+	if !errors.Is(err, policy.ErrWordNameUnread) || !errors.Is(err, denied) || errors.Is(err, policy.ErrValueUnchecked) {
+		t.Errorf("RefreshOne(github.alice.read) whose own read fails = %v; want ErrWordNameUnread wrapping the store's failure, and not ErrValueUnchecked", err)
+	}
+	if lk.Served || lk.Reason != "" {
+		t.Errorf("RefreshOne(github.alice.read) whose own read fails answered %+v; want no answer", lk)
+	}
+	if got := cur.Get().Secrets["github.alice"].Tier; got != policy.TierHuman {
+		t.Errorf("the live github.alice's tier = %s; want human, which the App's reread merged before the name's read failed", got)
+	}
+	if got, want := slices.Sorted(slices.Values(lk.Moved)), []string{"github.alice", "github.alice.read"}; !slices.Equal(got, want) {
+		t.Errorf("RefreshOne(github.alice.read).Moved = %v; want %v", got, want)
+	}
+}
+
+// withValue is s with the value value, the new version of the same secret.
+func withValue(s memory.Secret, value string) memory.Secret {
+	s.Value = value
+	return s
 }
 
 // TestTheFirstPublishWritesTheProfilesLine: the pod's first publish writes one profiles-applied
