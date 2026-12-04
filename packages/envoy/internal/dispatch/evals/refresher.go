@@ -248,9 +248,11 @@ func (s *Store) runRefresher(ctx context.Context, deps RefresherDeps, sched refr
 	seeds := &seeding{}
 	// The loop's goroutine alone reads and writes these. began is when the last pass that began a
 	// batch of the walks started; batch is that batch while it has days a pass left for the next
-	// (gapBatch), nil once a pass built them; held is the retry of a pass whose safe horizon held
-	// an event back. Their times are sched.wall's, the wall clock's, which the loop's timer runs
-	// on, unless a test moves it, and not sched.now's, which a test stands still.
+	// (gapBatch), nil once a pass built them; sizes is the size of each scope of the rebuild's
+	// batches a person's write cancelled one of (gapBatch.sizes), which each batch the loop begins
+	// holds, so it outlasts the gap; held is the retry of a pass whose safe horizon held an event
+	// back. Their times are sched.wall's, the wall clock's, which the loop's timer runs on, unless
+	// a test moves it, and not sched.now's, which a test stands still.
 	wall := sched.wall
 	if wall == nil {
 		wall = time.Now
@@ -258,6 +260,7 @@ func (s *Store) runRefresher(ctx context.Context, deps RefresherDeps, sched refr
 	var (
 		began time.Time
 		batch *gapBatch
+		sizes = map[batchScope]int{}
 		held  = duty.Backoff{First: horizonRetry, Max: sched.gap}
 	)
 	duty.RunWoken(ctx, duty.WokenLoop{
@@ -269,7 +272,7 @@ func (s *Store) runRefresher(ctx context.Context, deps RefresherDeps, sched refr
 			started, asOf := wall(), sched.now()
 			begun := !started.Before(began.Add(sched.gap))
 			if begun {
-				began, batch = started, &gapBatch{}
+				began, batch = started, &gapBatch{sizes: sizes}
 			}
 			walking := batch != nil
 			report, next, err := s.refresh(ctx, deps, sched, seeds, batch)
@@ -320,8 +323,41 @@ func earlier(a, b time.Time) time.Time {
 // one across its passes and begins a new one each RefresherGap; RefreshThrough and a test's pass
 // give each pass a new one, which builds a whole batch. The refold of a stale cut takes none of it
 // (refoldStaleCuts), and nor does a rebuild's refold run (verifyQueued).
+//
+// sizes is the size of each scope of the rebuild's batches (batchScope) that a person's write left
+// below the pass's batch size: the most days or end days its next batch builds or folds (sized),
+// half as many as the batch the write cancelled, down to one (cancelled), and twice as many after
+// each batch of the scope that commits, up to the pass's batch size (refresh.batch, walkBatch in
+// the server), where the scope leaves the map (committed). A batch the write cancels rolls back
+// whole, so at one size a batch that runs for a time L would commit only in a window of L with no
+// write, and writes closer together than L would hold it back for as long as they came; halved at
+// each cancel, it comes down in a few cancels to the windows the writes leave. That is all the
+// sizes bound: writes that come faster than one end day's fold still hold the rebuild back, since
+// a batch of one day or end day is the least there is, and only a write made to wait for more than
+// one batch could stop them, where a write waits for no more than one end day's fold of one eval
+// (figureGroup.foldEnds), as R14's 2 s for a write to reach every open page and the 50 ms line on
+// a write's wait need. The cap of a batch that spends the gap's batch is still what the gap's
+// batch leaves its walk (left); a refold run spends none, so its scope's size alone caps it. The
+// loop gives each batch it begins its one map of the sizes, so a size outlasts the gap as a
+// yielded pass's batch outlasts the pass; a pass with a new batch of its own, a test's or
+// RefreshThrough's, begins every scope at the pass's batch size.
 type gapBatch struct {
 	built map[walkKey]int
+	sizes map[batchScope]int
+}
+
+// batchScope is what the size of a rebuild's batch a person's write can cancel is kept under
+// (gapBatch.sizes): of a batch of a walk of the day rows (rebuildWalk), a batch of a figures walk
+// (foldRebuild) and a check run (verifyQueued), the key it spends its days or end days of the
+// gap's batch under (rebuildBatchKey), which a walk's batches share with the check runs of its
+// days, and a project's figures walk with the check runs of its end days, since each builds those
+// days or end days as the other does and one cap of the gap's batch already holds both; of a
+// refold run, which spends none of the gap's batch, its project's key of the figures walk, under
+// which no batch of the rebuild spends any, and the eval of its record ("" for every eval of the
+// project), since a run of one eval folds that eval alone and a run of every eval folds them all.
+type batchScope struct {
+	key  walkKey
+	eval string
 }
 
 // through is the last day of the days the batch has left key's walk of size days to build from
@@ -349,6 +385,49 @@ func (b *gapBatch) spend(key walkKey, n int) {
 		b.built = map[walkKey]int{}
 	}
 	b.built[key] += n
+}
+
+// sized is the most days or end days the next batch of scope builds or folds, under a pass's
+// batch of size: the size a person's write's cancel left scope at (sizes), or the pass's batch
+// size where none did.
+func (b *gapBatch) sized(scope batchScope, size int) int {
+	size = max(size, 1)
+	if shrunk, ok := b.sizes[scope]; ok && shrunk < size {
+		return shrunk
+	}
+	return size
+}
+
+// sizedEnd is end, the last day of a batch of scope from next, moved back to the last of the days
+// scope's size gives it (sized), under a pass's batch of size.
+func (b *gapBatch) sizedEnd(scope batchScope, size int, next, end time.Time) time.Time {
+	if most := next.AddDate(0, 0, b.sized(scope, size)-1); end.After(most) {
+		return most
+	}
+	return end
+}
+
+// cancelled records that a person's write cancelled a batch of scope of days days or end days: the
+// next builds or folds half as many, at least one.
+func (b *gapBatch) cancelled(scope batchScope, days int) {
+	if b.sizes == nil {
+		b.sizes = map[batchScope]int{}
+	}
+	b.sizes[scope] = max(days/2, 1)
+}
+
+// committed records that a batch of scope committed, under a pass's batch of size: a scope a
+// cancel left smaller has its size doubled, up to size, where it leaves the sizes.
+func (b *gapBatch) committed(scope batchScope, size int) {
+	shrunk, ok := b.sizes[scope]
+	if !ok {
+		return
+	}
+	if shrunk *= 2; shrunk >= max(size, 1) {
+		delete(b.sizes, scope)
+		return
+	}
+	b.sizes[scope] = shrunk
 }
 
 // refreshThroughPasses bounds RefreshThrough: a pass builds walkBatch days of each walk, so this
