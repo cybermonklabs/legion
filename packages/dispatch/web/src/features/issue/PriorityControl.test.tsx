@@ -274,7 +274,9 @@ test.each(["badge", "header"] as const)(
         screen.getByText(variant === "header" ? "No priority" : "Priority", { selector: "span" }),
         `${variant} unset priority`
       ).toBeVisible();
-      expect(trigger(), `${variant} unset choice`).toHaveAccessibleName(`${PRIORITY} Priority`);
+      expect(trigger(), `${variant} unset choice`).toHaveAccessibleName(
+        `${PRIORITY} ${variant === "header" ? "No priority" : "Priority"}`
+      );
       expect(screen.queryByRole("link"), `${variant} unset priority has no source`).toBeNull();
       expect(trigger(), `${variant} unset priority has no description`).not.toHaveAttribute(
         "aria-describedby"

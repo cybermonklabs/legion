@@ -30,8 +30,8 @@ import {
   patchIssue,
   putProjectDefaultRepository,
 } from "./api";
-import { nextFrames } from "./frames";
 import { listTrigger } from "./filters";
+import { nextFrames } from "./frames";
 import {
   closeDetails,
   filterRow,

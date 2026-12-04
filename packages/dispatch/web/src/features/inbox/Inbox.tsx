@@ -60,8 +60,8 @@ import {
   textSecondaryOnCanvas,
 } from "../../theme/shell-classes";
 import { searchWords } from "../agents/agent-search";
-import { ASK_CARD_WORDS } from "../ask-body/ask-body-words";
 import { AskHandOn } from "../ask-body/AskHandOn";
+import { ASK_CARD_WORDS } from "../ask-body/ask-body-words";
 import { declineRefusal } from "../ask-body/DeclineControl";
 import { CredentialRequestsSection } from "../credentials/CredentialRequestsSection";
 import { type CredentialRequests, useCredentialRequests } from "../credentials/pending";
@@ -139,7 +139,7 @@ import {
   rowUrgency,
   threadReferenceRoute,
 } from "./list-row";
-import { AskMarkCheckbox, MarkCheckbox, ThreadMarkCheckbox } from "./MarkCheckbox";
+import { AskMarkCheckbox, ThreadMarkCheckbox } from "./MarkCheckbox";
 import { MARK_ALL_REFUSED_TEXT, MARK_ALL_STOPPED_TEXT, useMarkAllRead } from "./mark-all";
 import { useMotionHold } from "./motion-hold";
 import {
@@ -464,7 +464,7 @@ function AskShortRow({
     /** The signed-in person's lowercase email; "Assign to me" writes it. */
     viewer: string;
   }): ReactNode {
-  const { name, reads } = useControlName(ask, ordinal);
+  const { name } = useControlName(ask, ordinal);
   const snooze = useAskSnooze(ask.id);
   const assign = useAskAssign(ask.id);
   const handOn = useInboxWrites(AskHandOnWritesContext).of(ask);
@@ -475,13 +475,7 @@ function AskShortRow({
     <ShortRowFrame
       age={formatAskAge(rowLastActivityAt(row))}
       check={
-        <AskMarkCheckbox
-          ask={ask}
-          marked={marked}
-          onMark={onMark}
-          ordinal={ordinal}
-          reads={reads}
-        />
+        <AskMarkCheckbox ask={ask} marked={marked} onMark={onMark} ordinal={ordinal} />
       }
       group={groupKey}
       onRelease={onRelease}
@@ -547,7 +541,10 @@ function AskShortRow({
             refusal={
               answer.error === null
                 ? undefined
-                : answerFailure({ error: answer.error, method: answer.method }).message
+                : answerFailure(
+                    { error: answer.error, method: answer.method },
+                    ask.kind === "approval"
+                  ).message
             }
           />
           <RowWriteNote
@@ -637,7 +634,6 @@ function InboxCardRow({
   ask,
   group: groupKey,
   onAnswered,
-  onMark,
   onRelease,
   onSelect,
   ordinal,

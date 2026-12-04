@@ -768,9 +768,7 @@ test("RepoControl rolls back and shows the server's refusal", async () => {
     expect(
       await screen.findByText('repo must be "owner/name" (got "zed/gadgets.git/extra")')
     ).toBeTruthy();
-    expect(trigger()).toHaveAccessibleDescription(
-      "acme/widgets, inherited or the project's default"
-    );
+    expect(trigger()).toHaveAccessibleDescription("acme/widgets, from the project");
     expect(trigger()).toHaveAccessibleName(`${REPOSITORY} acme/widgets`);
     expect(screen.getByText("acme/widgets", { selector: badge })).toBeTruthy();
   } finally {
@@ -930,8 +928,8 @@ test("the issue header's Repository badge's tooltip says what the badge means, n
   for (const [own, want, name] of [
     [
       { repo: null, resolvedRepo: "acme/widgets" },
-      "Inherited or the project's default",
-      "acme/widgets, inherited or the project's default",
+      "from the project",
+      "acme/widgets, from the project",
     ],
     [{ repo: "acme/gadgets", resolvedRepo: "acme/gadgets" }, "acme/gadgets", "acme/gadgets"],
     [{ repo: null, resolvedRepo: null }, "", null],

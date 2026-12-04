@@ -524,7 +524,7 @@ async function markOpenThread(user: UserEvent): Promise<HTMLElement> {
 // pending, so a landing is made in the commit that asks for it.
 test("at 390 px the bar's Dismiss of the open row lands on the next row's view's scroller, never in the hidden list", async () => {
   const user = userEvent.setup();
-  const width = movableReadingPaneWidth(390);
+  const width = movableWindowWidth(390);
   const threads = serveThreads();
   const { unmount } = renderInbox("/?group=none");
   const focus = recordFocus();
@@ -553,7 +553,7 @@ test("at 390 px the bar's Dismiss of the open row lands on the next row's view's
 // scroller.
 test("at 390 px the bar's Snooze of the open row lands on the next row's view's scroller once the write lands, never in the hidden list", async () => {
   const user = userEvent.setup();
-  const width = movableReadingPaneWidth(390);
+  const width = movableWindowWidth(390);
   const snoozes = serveHeldSnoozes(SNOOZED_ROWS);
   const { unmount } = renderInbox();
   const focus = recordFocus();
@@ -587,7 +587,7 @@ test.each(["a wheel", "a key"] as const)(
   "at 390 px, with the landing of the bar's Dismiss of the open row owed, %s in the row's reading view owes it again, made on the next row's view's scroller once the row goes",
   async (reader) => {
     const user = userEvent.setup();
-    const width = movableReadingPaneWidth(390);
+    const width = movableWindowWidth(390);
     const threads = serveThreads();
     const { queryClient, unmount } = renderInbox("/?group=none");
     try {
@@ -635,7 +635,7 @@ test.each(["a wheel", "a key"] as const)(
 // landing, and it is made on the next row's view's scroller.
 test("at 390 px, with the bar's Snooze of the open row out, an x on the view's scroller that unticks the open row owes the landing, made on the next row's view's scroller once the row goes", async () => {
   const user = userEvent.setup();
-  const width = movableReadingPaneWidth(390);
+  const width = movableWindowWidth(390);
   const snoozes = serveHeldSnoozes(SNOOZED_ROWS);
   const { unmount } = renderInbox();
   try {
@@ -752,7 +752,7 @@ test.each(["no act", "a wheel", "a key"] as const)(
   "at 390 px, with the bar's Dismiss of the open row and another row out while the pointer travels, %s, the write landing and the rows going lands the focus on the next row's view's scroller, never on the body",
   async (reader) => {
     const user = userEvent.setup();
-    const width = movableReadingPaneWidth(390);
+    const width = movableWindowWidth(390);
     const threads = serveHeldDismiss();
     const { unmount } = renderInbox("/?group=none");
     const focus = recordFocus();
@@ -812,7 +812,7 @@ test.each(["no act", "a wheel", "a key"] as const)(
 // page put it on, and no mark takes it.
 test("at 390 px the open row another device dismissed is named leaving by nothing: the view gives way to the list at its place, and the bar's hand-off lands nothing", async () => {
   const user = userEvent.setup();
-  const width = movableReadingPaneWidth(390);
+  const width = movableWindowWidth(390);
   const threads = serveHeldDismiss();
   const { queryClient, unmount } = renderInbox("/?group=none");
   const focus = recordFocus();
@@ -851,7 +851,7 @@ test("at 390 px the open row another device dismissed is named leaving by nothin
 // again.
 test("at 390 px a refused Dismiss of the open row ends its name at the refusal: the landing is made on the scroller of the row's reading view, and nothing is owed after it", async () => {
   const user = userEvent.setup();
-  const width = movableReadingPaneWidth(390);
+  const width = movableWindowWidth(390);
   const threads = serveHeldDismiss();
   const { unmount } = renderInbox("/?group=none");
   try {
@@ -2043,7 +2043,7 @@ describe("the selection bar's hand-off over the Inbox reading view at 390 px, by
    *  so the view draws the thread's reply box after its scroller in the Tab order
    *  (`serveThreads`). */
   async function owedOpenRow(user: UserEvent, roots = false): Promise<OwedOpenRow> {
-    restores.push(movableReadingPaneWidth(390).restore);
+    restores.push(movableWindowWidth(390).restore);
     restores.push(serveThreads(roots).restore);
     const moves = watchMoves();
     restores.push(moves.restore);
@@ -2077,7 +2077,7 @@ describe("the selection bar's hand-off over the Inbox reading view at 390 px, by
    *  the row stays drawn in its view, named leaving. `letGo` lets the write land, and the commit
    *  that draws its answer takes the row, its view and the bar away together. */
   async function snoozedOpenRow(user: UserEvent): Promise<HeldOpenRow> {
-    restores.push(movableReadingPaneWidth(390).restore);
+    restores.push(movableWindowWidth(390).restore);
     const snoozes = serveHeldSnoozes(SNOOZED_ROWS);
     restores.push(snoozes.restore);
     const { unmount } = renderInbox();
@@ -2154,7 +2154,7 @@ describe("the selection bar's hand-off over the Inbox reading view at 390 px, by
   // makes is on that same scroller (`a refused Dismiss of the open row ends its name`, above).
   test("the act's end stands: a wheel over the view's scroller lands nothing if a refused Dismiss keeps the open row and no row is named leaving", async () => {
     const user = userEvent.setup();
-    restores.push(movableReadingPaneWidth(390).restore);
+    restores.push(movableWindowWidth(390).restore);
     const threads = serveHeldDismiss();
     restores.push(threads.restore);
     const moves = watchMoves();
@@ -2557,7 +2557,7 @@ describe("the selection bar's hand-off over the Inbox reading view at 390 px, by
    *  picked over it with its write held. `letGo` lets the write land, and the commit that draws
    *  its answer takes the row and the bar away together. */
   async function snoozedSelectedRow(user: UserEvent): Promise<HeldOpenRow> {
-    restores.push(movableReadingPaneWidth(1440).restore);
+    restores.push(movableWindowWidth(1440).restore);
     const snoozes = serveHeldSnoozes(SNOOZED_ROWS);
     restores.push(snoozes.restore);
     const { unmount } = renderInbox();

@@ -14,7 +14,7 @@ import { createAsk, createIssue, createIssueArtifact, createProject, patchIssue 
 import { control, controlRow, openFilterPanel, rowControls } from "./filters";
 import { drawer, peekTrigger } from "./inbox-drawer";
 import { hidePhoneOptions, showPhoneOptions } from "./inbox-filter";
-import { isPhone } from "./reading-pane";
+import { hasReadingPane } from "./reading-pane";
 import { expandedState, settledState } from "./settled";
 
 /** The eight pages R2 names, spelled as a failure spells them. */
@@ -356,7 +356,7 @@ export async function resetScroll(page: Page, firstRow: Locator): Promise<void> 
   });
 }
 
-/** The Inbox, at `/`, with its first row drawn. On a phone (`isPhone`) its row's first line - the
+/** The Inbox, at `/`, with its first row drawn. On the phone layout its row's first line - the
  *  Filter trigger, Mark all read, Blocked on you and View - stands in the panel Inbox options
  *  opens over the page (`ControlRow`'s `phone`), which is no second control row: the surface is
  *  read through the body, which holds the page and that panel, its row is every element there
@@ -365,7 +365,7 @@ export async function resetScroll(page: Page, firstRow: Locator): Promise<void> 
  *  (`rowControls`). */
 async function openInbox(page: Page): Promise<Surface> {
   const main = page.getByTestId("main-content");
-  const phone = isPhone(page);
+  const phone = !hasReadingPane(page);
   const root = phone ? page.locator("body") : main;
   await page.goto("/");
   const firstRow = page.locator("[data-inbox-row]").first();

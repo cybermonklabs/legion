@@ -25,7 +25,8 @@ import {
   pressInputMethodKey,
 } from "../../__tests__/input-method-keys";
 import { keyedAttempt } from "../../__tests__/keyed-attempt";
-import { pickNamed } from "../../__tests__/list-picks";
+import { pickIn } from "../../__tests__/issue-picks";
+import { panelOf, pickNamed, rows } from "../../__tests__/list-picks";
 import { answerRequests } from "../../__tests__/network";
 import {
   artifactRecordHandler,
@@ -653,9 +654,9 @@ test("the header keeps state actions available while approval awaits", async () 
     expect(pin).toHaveAttribute("aria-pressed", "false");
 
     const stateActions = screen.getByTestId("issue-state-actions");
-    // The status select says the status it holds in its own name ("Status Todo"), so a screen
-    // reader hears the value with the field (`IssuePropertiesRow`, the design's 11.1).
-    expect(within(stateActions).getByRole("combobox", { name: /^Status\b/ })).not.toBeNull();
+    // The status's trigger says the status it holds in its own name ("Status Todo"), so a
+    // screen reader hears the value with the field (`IssuePropertiesRow`, the design's 11.1).
+    expect(within(stateActions).getByRole("button", { name: /^Status\b/ })).not.toBeNull();
     expect(
       within(stateActions).getByRole("button", { name: pickNamed("Priority of CORE-1") })
     ).not.toBeNull();
@@ -834,7 +835,9 @@ test("the header draws no character the page's typeface lacks", async () => {
     expect(
       within(header).getByRole("button", { name: CONTROL_LABELS.issue_actions })
     ).toBeInTheDocument();
-    expect(within(header).getByRole("combobox", { name: /^Status\b/ })).toHaveValue("in_progress");
+    expect(within(header).getByRole("button", { name: /^Status\b/ })).toHaveAccessibleName(
+      "Status In progress"
+    );
     const offenders: string[] = [];
     let read = 0;
     const walker = document.createTreeWalker(header, NodeFilter.SHOW_TEXT);
@@ -1061,12 +1064,19 @@ test("the header keeps an unrequested draft approval passive", async () => {
   }
 });
 
-/** The header's Status select, which names the status it holds ("Status Todo",
- *  `IssuePropertiesRow.tsx`), so a case finds it by the label's own word in the header's state
- *  line rather than by a name the status is part of. */
-async function statusSelect(): Promise<HTMLSelectElement> {
-  const stateActions = await screen.findByTestId("issue-state-actions");
-  return within(stateActions).getByRole("combobox", { name: /^Status\b/ }) as HTMLSelectElement;
+/** The header's Status: the shared list's single pick, whose trigger is named for the list and
+ *  then the status it shows ("Status Todo", `IssuePropertiesRow.tsx`), so a case finds it by the
+ *  list's own word in the header's state line rather than by a name the status is part of. */
+function statusPick(): HTMLElement {
+  return within(screen.getByTestId("issue-state-actions")).getByRole("button", {
+    name: /^Status\b/,
+  });
+}
+
+/** The same, awaited: the state line is drawn once the page's read of the issue has landed. */
+async function statusTrigger(): Promise<HTMLElement> {
+  await screen.findByTestId("issue-state-actions");
+  return statusPick();
 }
 
 test("the header closes an issue and reopens it into Backlog", async () => {
@@ -1082,8 +1092,11 @@ test("the header closes an issue and reopens it into Backlog", async () => {
   const view = renderHeader();
 
   try {
-    const openStatus = await statusSelect();
-    expect([...openStatus.options].map((option) => option.value)).not.toContain("done");
+    // An open issue's list offers no Done: an issue closes through Close issue.
+    const openStatus = await statusTrigger();
+    await user.click(openStatus);
+    expect(rows(within(panelOf(openStatus)).getByRole("listbox"))).not.toContain("Done");
+    await user.keyboard("{Escape}");
 
     await openIssueActions();
     await user.click(screen.getByRole("button", { name: "Close issue" }));
@@ -1103,9 +1116,9 @@ test("the header closes an issue and reopens it into Backlog", async () => {
 
     expect(await screen.findByText("This issue is closed.")).toBeTruthy();
     // A closed issue's status is a read-only value and no control (step 9's review, fix 15; the
-    // design's 11.1 row 3), so the state line holds no Status select and says the word itself.
+    // design's 11.1 row 3), so the state line holds no Status pick and says the word itself.
     const closedState = await screen.findByTestId("issue-state-actions");
-    expect(within(closedState).queryByRole("combobox", { name: /^Status\b/ })).toBeNull();
+    expect(within(closedState).queryByRole("button", { name: /^Status\b/ })).toBeNull();
     expect(closedState.querySelector("[data-header-status]")?.textContent).toContain(
       statusLabel("done")
     );
@@ -1129,7 +1142,7 @@ test("the header closes an issue and reopens it into Backlog", async () => {
     await waitFor(() =>
       expect(screen.queryByText("This issue is closed.")).not.toBeInTheDocument()
     );
-    expect((await statusSelect()).value).toBe("backlog");
+    expect(await statusTrigger()).toHaveAccessibleName("Status Backlog");
   } finally {
     view.unmount();
     patchIssue.mockRestore();
@@ -1147,22 +1160,21 @@ test("the header lets a human move a Todo issue to In progress", async () => {
   const view = renderHeader("/issues/CORE-1/conversation");
 
   try {
-    const status = await statusSelect();
-    expect(status.value).toBe("todo");
-    expect(
-      [...status.options].map((option) => ({ text: option.text, value: option.value }))
-    ).toEqual([
-      { text: "Triage", value: "triage" },
-      { text: "Icebox", value: "icebox" },
-      { text: "Backlog", value: "backlog" },
-      { text: "Todo", value: "todo" },
-      { text: "In progress", value: "in_progress" },
-      { text: "Testing", value: "testing" },
-      { text: "Needs review", value: "needs_review" },
-      { text: "Retro", value: "retro" },
+    const status = await statusTrigger();
+    expect(status).toHaveAccessibleName("Status Todo");
+    await user.click(status);
+    expect(rows(within(panelOf(status)).getByRole("listbox"))).toEqual([
+      "Triage",
+      "Icebox",
+      "Backlog",
+      "✓Todo",
+      "In progress",
+      "Testing",
+      "Needs review",
+      "Retro",
     ]);
 
-    await user.selectOptions(status, "in_progress");
+    await user.click(within(panelOf(status)).getByRole("option", { name: "In progress" }));
     await waitFor(() =>
       expect(patchIssue).toHaveBeenCalledWith("CORE-1", { status: "in_progress" }, keyedAttempt)
     );
@@ -1330,7 +1342,7 @@ test("s is off while the status select is aria-disabled", async () => {
 
   try {
     const heading = await screen.findByRole("heading", { level: 1, name: issue.title });
-    const status = within(screen.getByTestId("issue-state-actions")).getByRole("combobox", {
+    const status = within(screen.getByTestId("issue-state-actions")).getByRole("button", {
       name: /^Status\b/,
     });
     expect(keyApplies("status"), "s is off while the status select takes a press").toBe(true);
@@ -1650,7 +1662,7 @@ test.each(["waits on the reader", "is answered"])(
 
     try {
       const stateActions = await screen.findByTestId("issue-state-actions");
-      const status = within(stateActions).getByRole("combobox", { name: /^Status\b/ });
+      const status = within(stateActions).getByRole("button", { name: /^Status\b/ });
       const review = await screen.findByTestId("issue-review");
       // The group draws its chip and its actions once the page's reads have gone quiet, or at
       // the bound of the place it stands in (`IssueSidebarGroups`'s `useSettledAboveIt`), so
@@ -1713,7 +1725,7 @@ test("the title's heading takes no Tab stop, and Tab reaches Edit title, a butto
   try {
     const heading = await screen.findByRole("heading", { level: 1, name: issue.title });
     expect(heading).not.toHaveAttribute("tabindex");
-    const status = within(screen.getByTestId("issue-state-actions")).getByRole("combobox", {
+    const status = within(screen.getByTestId("issue-state-actions")).getByRole("button", {
       name: /^Status\b/,
     });
     // Every Tab stop from the page's start to the Status, which the header draws after the title.
@@ -2679,7 +2691,7 @@ test("a title an edit ended with nothing typed while its write was out stays the
     await screen.findByText("Could not update this issue.");
     expect(heading).toHaveTextContent(/^Review the plan$/);
 
-    await user.selectOptions(await statusSelect(), "in_progress");
+    await pickIn(user, statusPick, "In progress");
     await waitFor(() =>
       expect(patchIssue).toHaveBeenCalledWith("CORE-1", { status: "in_progress" }, keyedAttempt)
     );
@@ -2723,7 +2735,7 @@ test("a title draft the reader never touched takes the title a status pick's wri
 
   try {
     const heading = await screen.findByRole("heading", { level: 1, name: issue.title });
-    await user.selectOptions(await statusSelect(), "in_progress");
+    await pickIn(user, statusPick, "In progress");
     await waitFor(() =>
       expect(patchIssue).toHaveBeenCalledWith("CORE-1", { status: "in_progress" }, keyedAttempt)
     );
@@ -2759,7 +2771,7 @@ test("a status pick that lands while a title saved after it waits behind it leav
   const view = renderHeader("/issues/CORE-1", queryClient);
 
   try {
-    await user.selectOptions(await statusSelect(), "in_progress");
+    await pickIn(user, statusPick, "In progress");
     await waitFor(() =>
       expect(patchIssue).toHaveBeenCalledWith("CORE-1", { status: "in_progress" }, keyedAttempt)
     );
@@ -3148,7 +3160,7 @@ test("the actions group closes once a focus moved by code goes to a control outs
 
   try {
     const { control, group } = await openIssueActionsByKey(user);
-    const status = within(screen.getByTestId("issue-state-actions")).getByRole("combobox", {
+    const status = within(screen.getByTestId("issue-state-actions")).getByRole("button", {
       name: /^Status\b/,
     });
     act(() => status.focus());
@@ -3225,19 +3237,19 @@ test("a status pick the rule would refuse asks the question, and Keep as it is p
   const view = renderHeader();
 
   try {
-    const status = await screen.findByRole("combobox", { name: /^Status\b/ });
-    await user.selectOptions(status, "in_progress");
+    await statusTrigger();
+    await pickIn(user, statusPick, "In progress");
     const question = await screen.findByRole("dialog", { name: "Move CORE-1 to In progress?" });
-    expect(status).toHaveValue("in_progress");
+    expect(statusPick()).toHaveAccessibleName("Status In progress");
     expect(patchIssue).not.toHaveBeenCalled();
 
     await user.click(within(question).getByRole("button", { name: "Keep as it is" }));
     await waitFor(() => expect(screen.queryByRole("dialog")).not.toBeInTheDocument());
-    expect(status).toHaveValue("todo");
+    expect(statusPick()).toHaveAccessibleName("Status Todo");
     expect(patchIssue).not.toHaveBeenCalled();
 
     // The next pick is taken: its dry run asks nothing, and its PATCH goes.
-    await user.selectOptions(status, "backlog");
+    await pickIn(user, statusPick, "Backlog");
     await waitFor(() =>
       expect(patchIssue).toHaveBeenCalledWith("CORE-1", { status: "backlog" }, keyedAttempt)
     );
@@ -3262,12 +3274,12 @@ test("a status pick whose dry run is refused for another reason says why, and th
   const view = renderHeader();
 
   try {
-    const status = await screen.findByRole("combobox", { name: /^Status\b/ });
-    await user.selectOptions(status, "in_progress");
+    await statusTrigger();
+    await pickIn(user, statusPick, "In progress");
     expect(
       await screen.findByText(`Couldn't change the status of CORE-1 — ${refusal.message}`)
     ).toHaveAttribute("role", "alert");
-    expect(status).toHaveValue("todo");
+    expect(statusPick()).toHaveAccessibleName("Status Todo");
     expect(patchIssue).not.toHaveBeenCalled();
   } finally {
     view.unmount();
@@ -3294,11 +3306,11 @@ test("a second status pick while the first one's dry run is out shows at once, a
   const view = renderHeader();
 
   try {
-    const status = await screen.findByRole("combobox", { name: /^Status\b/ });
-    await user.selectOptions(status, "testing");
-    expect(status).toHaveValue("testing");
-    await user.selectOptions(status, "needs_review");
-    expect(status).toHaveValue("needs_review");
+    await statusTrigger();
+    await pickIn(user, statusPick, "Testing");
+    expect(statusPick()).toHaveAccessibleName("Status Testing");
+    await pickIn(user, statusPick, "Needs review");
+    expect(statusPick()).toHaveAccessibleName("Status Needs review");
     expect(statusChanges).toHaveBeenCalledTimes(1);
     expect(patchIssue).not.toHaveBeenCalled();
 

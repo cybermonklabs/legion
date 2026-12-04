@@ -58,7 +58,7 @@ import { gotoIssue, presetChooser, presetMenu } from "./issue-page";
 import { withIssuePage } from "./issue-page-option";
 import { rowSnooze } from "./keyboard-inbox";
 import { modKey } from "./keyboard-palette";
-import { hasReadingPane, isPhone } from "./reading-pane";
+import { hasReadingPane } from "./reading-pane";
 import { expandedState, settledState, settledValue } from "./settled";
 import {
   closeControlPanel,
@@ -292,7 +292,7 @@ test("a chip of the Inbox's row that has the keyboard focus is shown whole, with
     // the chips the line has no room for. The walk starts at the row's first stop: its search box,
     // or on a phone, which draws the box only once Inbox search is pressed, Inbox search itself,
     // in the bar at the row's head (#6159, `ControlRow`'s `phone`).
-    await (isPhone(page)
+    await (!hasReadingPane(page)
       ? row.getByRole("button", { exact: true, name: "Inbox search" })
       : control(row, CONTROL.searchBox)
     ).focus();
@@ -801,7 +801,7 @@ test("the selection bar gone from the keyboard hands the focus to the row marked
     // own, Escape clears the selection and leaves the focus there. On a phone the filter trigger
     // stands in the panel Inbox options opens (`ControlRow`'s `phone`), whose Escape is the
     // panel's own, so the page's control there is Inbox options, in the bar, which holds it.
-    const trigger = isPhone(page)
+    const trigger = !hasReadingPane(page)
       ? page.getByRole("button", { exact: true, name: "Inbox options" })
       : control(controlRow(main), CONTROL.panelTrigger).first();
     await mark(inboxBox(1));
@@ -1163,7 +1163,7 @@ test("no press in the shared controls drops the keyboard focus onto the page, at
     // On a phone Mark all read and Blocked on you stand in the panel Inbox options opens
     // (`ControlRow`'s `phone`), which is opened first.
     await showPhoneOptions(page);
-    const pageControls = isPhone(page)
+    const pageControls = !hasReadingPane(page)
       ? page.getByRole("dialog", { exact: true, name: "Inbox options" })
       : row;
     const markAll = pageControls.getByRole("button", { exact: true, name: "Mark all read" });

@@ -144,8 +144,11 @@ function header(drawn: IssueDetails = details): {
   });
   client.setQueryData(issueQuery(base.key).queryKey, drawn);
   // The header reads the project list, the project's architecture sources and the issue's
-  // subscribers at once; none of them is what these rows are about.
+  // subscribers at once; none of them is what these rows are about. The sidebar it draws into
+  // the page's slot counts what waits on the reader from its own reads (`answerWaitingReads`),
+  // and nothing waits in these rows.
   const restoreReads = mockHeaderReads();
+  const waitingReads = answerWaitingReads(drawn);
   const subscribers = spyOn(api, "getIssueSubscribers").mockResolvedValue([]);
   const patches = answerIssuePatches().mockImplementation(async (_key, input) => ({
     ...base,
@@ -170,6 +173,7 @@ function header(drawn: IssueDetails = details): {
     unmount: () => {
       view.unmount();
       restoreReads();
+      waitingReads();
       subscribers.mockRestore();
     },
     user,

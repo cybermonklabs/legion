@@ -478,21 +478,21 @@ describe("every status writer of the page asks", () => {
     }
   });
 
-  test("the new issue page's status select", async () => {
+  test("the new issue page's status pick", async () => {
     const writes = answerWrites();
     const user = userEvent.setup();
     const cleanup = renderOutlineHeader(issue);
     // The control carries no tooltip - no element of that page does - so its name holds the
     // status's own word beside the field's: "Status Backlog" (the design's 11.1 row 3,
-    // `IssuePropertiesRow.tsx`). The name therefore moves with the value the row sets.
-    const statusSelect = () => screen.getByRole("combobox", { name: /^Status / });
+    // `IssuePropertiesRow.tsx`). The name therefore moves with the value the row sets. The
+    // status is the shared list's single pick (#3729), so the row opens the list and presses
+    // the status's row in it.
+    const statusTrigger = () => screen.getByRole("button", { name: pickNamed("Status") });
     try {
-      await user.selectOptions(
-        await screen.findByRole("combobox", { name: /^Status / }),
-        "backlog"
-      );
+      await screen.findByRole("button", { name: pickNamed("Status") });
+      await pick(user, "Status", "Backlog");
       await expectDryRunFirst(writes, "CORE-1", "backlog");
-      expect(statusSelect()).toHaveValue("backlog");
+      expect(statusTrigger()).toHaveAccessibleName("Status Backlog");
     } finally {
       cleanup();
     }

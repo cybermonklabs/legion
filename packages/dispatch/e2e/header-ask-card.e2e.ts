@@ -35,8 +35,8 @@ import { SEND_DEADLINE_MS } from "../web/src/features/writes/keyed-write";
 import { getAsk, getIssue, patchIssue } from "./api";
 import { recordClipboard } from "./clipboard";
 import { documentEditor } from "./editor";
-import { nextFrames, settledScrollTop } from "./frames";
 import { listTrigger } from "./filters";
+import { nextFrames, settledScrollTop } from "./frames";
 import {
   AGENT_TITLES,
   ANCHOR_QUOTE,

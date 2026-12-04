@@ -2,7 +2,7 @@ import { expect, type Locator, type Page } from "@playwright/test";
 
 import { CONTROL } from "../web/src/components/control-names";
 import { control, openFilterPanel, rowControls } from "./filters";
-import { hasReadingPane, isPhone } from "./reading-pane";
+import { hasReadingPane } from "./reading-pane";
 import { expandedState, settledState } from "./settled";
 
 /**
@@ -39,7 +39,7 @@ export async function showPhoneOptions(page: Page): Promise<void> {
 /** Shuts the panel `showPhoneOptions` opens, as a reader does, by Inbox options itself, unless it
  *  is shut. Nothing to do on a wider page. */
 export async function hidePhoneOptions(page: Page): Promise<void> {
-  if (!isPhone(page)) return;
+  if (hasReadingPane(page)) return;
   const trigger = page.getByRole("button", { exact: true, name: "Inbox options" });
   if ((await expandedState("the Inbox's options", trigger)) === "open") await trigger.click();
   await expect(page.getByRole("dialog", { name: "Inbox options" })).toHaveCount(0);
