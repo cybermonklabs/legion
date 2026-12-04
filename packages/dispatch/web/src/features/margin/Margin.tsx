@@ -1,6 +1,7 @@
 import { type ReactNode, useEffect, useLayoutEffect, useRef } from "react";
 import { useLocation } from "react-router-dom";
 
+import { WidthSteps } from "../../components/WidthSteps";
 import { detailsBackdrop25, pageHairBorder, pagePaperBg } from "../../theme/classes";
 import {
   borderDefault,
@@ -204,6 +205,20 @@ export function Margin({
             event.currentTarget.releasePointerCapture(event.pointerId);
           }}
           tabIndex={0}
+        />
+        <WidthSteps
+          className="absolute top-2 right-full z-20 mr-1.5 hidden xl:flex"
+          direction="column"
+          narrower={{
+            held: marginWidth <= MIN_MARGIN_WIDTH,
+            label: "Make the margin narrower",
+            onPress: () => setClampedMarginWidth(marginWidth - MARGIN_WIDTH_STEP),
+          }}
+          wider={{
+            held: marginWidth >= maxWidth,
+            label: "Make the margin wider",
+            onPress: () => setClampedMarginWidth(marginWidth + MARGIN_WIDTH_STEP),
+          }}
         />
         <MarginSheet
           collapsed={railShown}
@@ -452,56 +467,76 @@ function DetailsResizeHandle({
   const resizePointer = useRef<
     { pointerId: number; startWidth: number; startX: number } | undefined
   >(undefined);
+  const maxWidth = maxMarginWidth();
   return (
-    <hr
-      aria-controls="review-margin"
-      aria-label="Resize margin"
-      aria-orientation="vertical"
-      aria-valuemax={maxMarginWidth()}
-      aria-valuemin={MIN_MARGIN_WIDTH}
-      aria-valuenow={width}
-      className={`fixed top-0 z-50 h-dvh w-2 border-0 border-l cursor-col-resize focus-visible:outline-none focus-visible:ring-2 ${borderDefault} ${focusVisibleRing}`}
-      style={{ right: `${width - 4}px` }}
-      onDoubleClick={() => onWidthChange(DEFAULT_MARGIN_WIDTH)}
-      onKeyDown={(event) => {
-        if (event.key !== "ArrowLeft" && event.key !== "ArrowRight") {
-          return;
-        }
-        event.preventDefault();
-        onWidthChange(width + (event.key === "ArrowLeft" ? MARGIN_WIDTH_STEP : -MARGIN_WIDTH_STEP));
-      }}
-      onPointerCancel={(event) => {
-        if (resizePointer.current?.pointerId === event.pointerId) {
+    <>
+      <hr
+        aria-controls="review-margin"
+        aria-label="Resize margin"
+        aria-orientation="vertical"
+        aria-valuemax={maxWidth}
+        aria-valuemin={MIN_MARGIN_WIDTH}
+        aria-valuenow={width}
+        className={`fixed top-0 z-50 h-dvh w-2 border-0 border-l cursor-col-resize focus-visible:outline-none focus-visible:ring-2 ${borderDefault} ${focusVisibleRing}`}
+        style={{ right: `${width - 4}px` }}
+        onDoubleClick={() => onWidthChange(DEFAULT_MARGIN_WIDTH)}
+        onKeyDown={(event) => {
+          if (event.key !== "ArrowLeft" && event.key !== "ArrowRight") {
+            return;
+          }
+          event.preventDefault();
+          onWidthChange(
+            width + (event.key === "ArrowLeft" ? MARGIN_WIDTH_STEP : -MARGIN_WIDTH_STEP)
+          );
+        }}
+        onPointerCancel={(event) => {
+          if (resizePointer.current?.pointerId === event.pointerId) {
+            resizePointer.current = undefined;
+          }
+        }}
+        onPointerDown={(event) => {
+          if (event.button !== 0) {
+            return;
+          }
+          event.preventDefault();
+          event.currentTarget.setPointerCapture(event.pointerId);
+          resizePointer.current = {
+            pointerId: event.pointerId,
+            startWidth: width,
+            startX: event.clientX,
+          };
+        }}
+        onPointerMove={(event) => {
+          const pointer = resizePointer.current;
+          if (pointer?.pointerId !== event.pointerId) {
+            return;
+          }
+          onWidthChange(pointer.startWidth + pointer.startX - event.clientX);
+        }}
+        onPointerUp={(event) => {
+          if (resizePointer.current?.pointerId !== event.pointerId) {
+            return;
+          }
           resizePointer.current = undefined;
-        }
-      }}
-      onPointerDown={(event) => {
-        if (event.button !== 0) {
-          return;
-        }
-        event.preventDefault();
-        event.currentTarget.setPointerCapture(event.pointerId);
-        resizePointer.current = {
-          pointerId: event.pointerId,
-          startWidth: width,
-          startX: event.clientX,
-        };
-      }}
-      onPointerMove={(event) => {
-        const pointer = resizePointer.current;
-        if (pointer?.pointerId !== event.pointerId) {
-          return;
-        }
-        onWidthChange(pointer.startWidth + pointer.startX - event.clientX);
-      }}
-      onPointerUp={(event) => {
-        if (resizePointer.current?.pointerId !== event.pointerId) {
-          return;
-        }
-        resizePointer.current = undefined;
-        event.currentTarget.releasePointerCapture(event.pointerId);
-      }}
-      tabIndex={0}
-    />
+          event.currentTarget.releasePointerCapture(event.pointerId);
+        }}
+        tabIndex={0}
+      />
+      <WidthSteps
+        className="fixed top-2 z-50 flex"
+        direction="column"
+        narrower={{
+          held: width <= MIN_MARGIN_WIDTH,
+          label: "Make Details narrower",
+          onPress: () => onWidthChange(width - MARGIN_WIDTH_STEP),
+        }}
+        style={{ right: `${width + 6}px` }}
+        wider={{
+          held: width >= maxWidth,
+          label: "Make Details wider",
+          onPress: () => onWidthChange(width + MARGIN_WIDTH_STEP),
+        }}
+      />
+    </>
   );
 }

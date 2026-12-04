@@ -1,4 +1,4 @@
-import { type RefObject, useEffect, useLayoutEffect, useRef, useState } from "react";
+import { type RefObject, useCallback, useEffect, useLayoutEffect, useRef, useState } from "react";
 import { NavigationType, useLocation, useNavigationType } from "react-router-dom";
 
 import { firstFocusableIn, focusableIn } from "../../components/focus-place";
@@ -113,9 +113,10 @@ interface FocusRecord {
 // Every open dialog's focus record, by its element. A dialog's layout effect adds its own entry
 // in the commit that opens it, and its layout cleanup deletes it in the commit that closes it;
 // a commit's layout cleanups run before its passive cleanups, so a closing dialog never finds
-// itself here. A record's `giveBackTo` is written as its dialog opens, and by other dialogs only
-// through three functions below, each in one phase: `takeOverTargetOfInner` (layout),
-// `giveBackToField` (frame) and `handOverFocus` (passive cleanup). `ownField` reads the map.
+// itself here. A record's `giveBackTo` is written as its dialog opens, by `keepFocusOn` before a
+// control closes the dialog, and by other dialogs only through three functions below, each in one
+// phase: `takeOverTargetOfInner` (layout), `giveBackToField` (frame) and `handOverFocus` (passive
+// cleanup). `ownField` reads the map.
 const focusRecords = new Map<HTMLElement, FocusRecord>();
 
 /** Layout phase, by a dialog (`container`, its `record`) opening with the focus already inside
@@ -199,6 +200,9 @@ export interface UseDialogOptions {
 
 export interface DialogHandle<T extends HTMLElement> {
   containerRef: RefObject<T | null>;
+  /** Sets the element this dialog gives the focus back to when it closes, overriding the element
+   *  that held the focus as it opened. Does nothing while no dialog is open. */
+  keepFocusOn: (element: HTMLElement) => void;
 }
 
 /**
@@ -246,6 +250,11 @@ export function useDialog<T extends HTMLElement>({
   // this ref because the dialog may have no element (no entry in `focusRecords`), and because the
   // passive cleanup runs after the layout cleanup has deleted the entry.
   const focusRecord = useRef<FocusRecord | null>(null);
+  const keepFocusOn = useCallback((element: HTMLElement) => {
+    if (focusRecord.current !== null) {
+      focusRecord.current.giveBackTo = element;
+    }
+  }, []);
 
   // The focus moves to the dialog itself at once, in the commit that opens it, so a key typed
   // before its field takes the focus reaches nothing behind it: a Space on the control that
@@ -278,7 +287,9 @@ export function useDialog<T extends HTMLElement>({
       }
     }
     if (container === null) {
-      return;
+      return () => {
+        focusRecord.current = null;
+      };
     }
     const makeFocusable = () => {
       record.madeFocusable = !container.hasAttribute("tabindex");
@@ -298,6 +309,7 @@ export function useDialog<T extends HTMLElement>({
     focusRecords.set(container, record);
     return () => {
       focusRecords.delete(container);
+      focusRecord.current = null;
     };
   }, [open]);
 
@@ -403,7 +415,7 @@ export function useDialog<T extends HTMLElement>({
     };
   }, [open, initialFocusRef]);
 
-  return { containerRef };
+  return { containerRef, keepFocusOn };
 }
 
 /** Tracks a media query so mobile-only dialog behaviour does not activate on desktop. */

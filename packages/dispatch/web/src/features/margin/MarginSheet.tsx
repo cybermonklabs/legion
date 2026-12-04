@@ -327,10 +327,14 @@ export function MarginSheet({
               aria-expanded={sheet.expanded}
               aria-label={reviewToggleLabel}
               className={`flex h-16 w-full items-center justify-between px-4 text-left text-sm font-semibold ${textPrimaryOnSurface}`}
-              onClick={() => {
+              onClick={(event) => {
                 if (sheetDragMoved.current) {
                   sheetDragMoved.current = false;
                   return;
+                }
+                event.currentTarget.focus({ preventScroll: true });
+                if (sheet.expanded) {
+                  dialog.keepFocusOn(event.currentTarget);
                 }
                 sheet.toggle();
               }}

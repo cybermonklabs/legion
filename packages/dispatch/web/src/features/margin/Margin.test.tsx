@@ -1,8 +1,9 @@
 import { beforeAll, expect, jest, spyOn, test } from "bun:test";
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
-import { act, render, screen, waitFor, within } from "@testing-library/react";
+// biome-ignore lint/style/noRestrictedImports: Safari's pointer click focuses no button; fireEvent.click dispatches a click without moving focus, verifying focusedPress takes focus itself.
+import { act, fireEvent, render, screen, waitFor, within } from "@testing-library/react";
 import userEvent, { type UserEvent } from "@testing-library/user-event";
-import { type ReactNode, useEffect, useState } from "react";
+import { type ReactNode, useEffect, useMemo, useState } from "react";
 import { MemoryRouter, useLocation, useNavigate } from "react-router-dom";
 
 import { commentDeliveryFields } from "../../__tests__/comment-fixture";
@@ -18,6 +19,7 @@ import { heldSends } from "../conversation/held-sends";
 import { SendMovedError } from "../conversation/send-request";
 import type { RetypeOutcome } from "../doc/editor";
 import { issueAsk } from "../inbox/inbox-fixture";
+import { type MarginDrawer, MarginSlotProvider } from "../issue-page/margin-slot";
 import { warmMarkdownRenderer } from "../refs/markdown-engine";
 import { buildIssuePath, buildProjectPath } from "../refs/page-routes";
 import { COMPACT_VIEWPORT_QUERY } from "../shell/useDialog";
@@ -40,6 +42,7 @@ import {
   stubDocumentBridge,
   stubViewport,
 } from "./margin-fixture";
+import { MARGIN_WIDTH_STEP, MIN_MARGIN_WIDTH, maxMarginWidth } from "./margin-width";
 
 // The rows draw through the shared renderer, whose Markdown engine loads lazily, and they run in
 // random order, so the file loads the engine before its first row, whichever row that is.
@@ -2655,5 +2658,201 @@ test("Margin restores edit controls and the draft when an owner save rejects", a
     commentBlocks.mockRestore();
     getInbox.mockRestore();
     listArtifactAsks.mockRestore();
+  }
+});
+
+test("margin column Narrower and Wider step by 24 px, hold at 280 px and maxMarginWidth(), and keep focus on the pressed button", async () => {
+  const queryClient = new QueryClient({
+    defaultOptions: { queries: { retry: false, staleTime: Number.POSITIVE_INFINITY } },
+  });
+  queryClient.setQueryData(["issue", issue.key], issue);
+  queryClient.setQueryData(["inbox"], []);
+  queryClient.setQueryData(["asks", issue.key], []);
+  queryClient.setQueryData(["user-state"], {});
+  queryClient.setQueryData(["comments", issue.key], []);
+  const restoreViewport = stubViewport(DESKTOP_WIDTH);
+  const maxWidth = maxMarginWidth();
+  const changes: number[] = [];
+
+  function ResizableMargin({ initial }: { initial: number }): ReactNode {
+    const [width, setWidth] = useState(initial);
+    return (
+      <Margin
+        onWidthChange={(next) => {
+          changes.push(next);
+          setWidth(next);
+        }}
+        width={width}
+      />
+    );
+  }
+
+  const renderAt = (initial: number) =>
+    render(
+      <MemoryRouter initialEntries={[buildIssuePath({ key: issue.key, kind: "issue" })]}>
+        <QueryClientProvider client={queryClient}>
+          <MarginProvider>
+            <ResizableMargin initial={initial} />
+          </MarginProvider>
+        </QueryClientProvider>
+      </MemoryRouter>
+    );
+
+  const mid = renderAt(384);
+  try {
+    const narrower = await screen.findByRole("button", { name: "Make the margin narrower" });
+    const wider = screen.getByRole("button", { name: "Make the margin wider" });
+    expect(narrower.getAttribute("aria-disabled")).toBeNull();
+    expect(wider.getAttribute("aria-disabled")).toBeNull();
+
+    document.body.focus();
+    fireEvent.click(narrower);
+    expect(screen.getByTestId("desktop-margin-shell").getAttribute("style")).toContain(
+      `width: ${384 - MARGIN_WIDTH_STEP}px`
+    );
+    expect(document.activeElement).toBe(narrower);
+
+    document.body.focus();
+    fireEvent.click(wider);
+    expect(screen.getByTestId("desktop-margin-shell").getAttribute("style")).toContain(
+      "width: 384px"
+    );
+    expect(document.activeElement).toBe(wider);
+  } finally {
+    mid.unmount();
+  }
+
+  changes.length = 0;
+  const minView = renderAt(MIN_MARGIN_WIDTH);
+  try {
+    const narrower = await screen.findByRole("button", { name: "Make the margin narrower" });
+    const wider = screen.getByRole("button", { name: "Make the margin wider" });
+    expect(narrower.getAttribute("aria-disabled")).toBe("true");
+    expect(wider.getAttribute("aria-disabled")).toBeNull();
+
+    document.body.focus();
+    fireEvent.click(narrower);
+    expect(changes).toEqual([]);
+    expect(document.activeElement).toBe(narrower);
+  } finally {
+    minView.unmount();
+  }
+
+  changes.length = 0;
+  const maxView = renderAt(maxWidth);
+  try {
+    const narrower = await screen.findByRole("button", { name: "Make the margin narrower" });
+    const wider = screen.getByRole("button", { name: "Make the margin wider" });
+    expect(wider.getAttribute("aria-disabled")).toBe("true");
+    expect(narrower.getAttribute("aria-disabled")).toBeNull();
+
+    document.body.focus();
+    fireEvent.click(wider);
+    expect(changes).toEqual([]);
+    expect(document.activeElement).toBe(wider);
+  } finally {
+    maxView.unmount();
+    restoreViewport();
+  }
+});
+
+test("Details drawer Narrower and Wider step by 24 px, hold at 280 px and maxMarginWidth(), and keep focus on the pressed button", async () => {
+  const queryClient = new QueryClient({
+    defaultOptions: { queries: { retry: false, staleTime: Number.POSITIVE_INFINITY } },
+  });
+  queryClient.setQueryData(["issue", issue.key], issue);
+  queryClient.setQueryData(["inbox"], []);
+  queryClient.setQueryData(["asks", issue.key], []);
+  queryClient.setQueryData(["user-state"], {});
+  queryClient.setQueryData(["comments", issue.key], []);
+  const restoreViewport = stubViewport(DESKTOP_WIDTH);
+  const maxWidth = maxMarginWidth();
+  const changes: number[] = [];
+
+  function ResizableDrawer({ initial }: { initial: number }): ReactNode {
+    const [width, setWidth] = useState(initial);
+    const drawer = useMemo<MarginDrawer>(
+      () => ({ open: true, page: undefined, setOpen: () => {}, setPage: () => {} }),
+      []
+    );
+    return (
+      <MarginSlotProvider drawer={drawer} drawsSlot>
+        <Margin
+          onWidthChange={(next) => {
+            changes.push(next);
+            setWidth(next);
+          }}
+          width={width}
+        />
+      </MarginSlotProvider>
+    );
+  }
+
+  const renderAt = (initial: number) =>
+    render(
+      <MemoryRouter initialEntries={[buildIssuePath({ key: issue.key, kind: "issue" })]}>
+        <QueryClientProvider client={queryClient}>
+          <MarginProvider>
+            <ResizableDrawer initial={initial} />
+          </MarginProvider>
+        </QueryClientProvider>
+      </MemoryRouter>
+    );
+
+  const mid = renderAt(384);
+  try {
+    const narrower = await screen.findByRole("button", { name: "Make Details narrower" });
+    const wider = screen.getByRole("button", { name: "Make Details wider" });
+    expect(narrower.getAttribute("aria-disabled")).toBeNull();
+    expect(wider.getAttribute("aria-disabled")).toBeNull();
+
+    document.body.focus();
+    fireEvent.click(narrower);
+    expect(screen.getByTestId("desktop-margin-shell").getAttribute("style")).toContain(
+      `width: ${384 - MARGIN_WIDTH_STEP}px`
+    );
+    expect(document.activeElement).toBe(narrower);
+
+    document.body.focus();
+    fireEvent.click(wider);
+    expect(screen.getByTestId("desktop-margin-shell").getAttribute("style")).toContain(
+      "width: 384px"
+    );
+    expect(document.activeElement).toBe(wider);
+  } finally {
+    mid.unmount();
+  }
+
+  changes.length = 0;
+  const minView = renderAt(MIN_MARGIN_WIDTH);
+  try {
+    const narrower = await screen.findByRole("button", { name: "Make Details narrower" });
+    const wider = screen.getByRole("button", { name: "Make Details wider" });
+    expect(narrower.getAttribute("aria-disabled")).toBe("true");
+    expect(wider.getAttribute("aria-disabled")).toBeNull();
+
+    document.body.focus();
+    fireEvent.click(narrower);
+    expect(changes).toEqual([]);
+    expect(document.activeElement).toBe(narrower);
+  } finally {
+    minView.unmount();
+  }
+
+  changes.length = 0;
+  const maxView = renderAt(maxWidth);
+  try {
+    const narrower = await screen.findByRole("button", { name: "Make Details narrower" });
+    const wider = screen.getByRole("button", { name: "Make Details wider" });
+    expect(wider.getAttribute("aria-disabled")).toBe("true");
+    expect(narrower.getAttribute("aria-disabled")).toBeNull();
+
+    document.body.focus();
+    fireEvent.click(wider);
+    expect(changes).toEqual([]);
+    expect(document.activeElement).toBe(wider);
+  } finally {
+    maxView.unmount();
+    restoreViewport();
   }
 });

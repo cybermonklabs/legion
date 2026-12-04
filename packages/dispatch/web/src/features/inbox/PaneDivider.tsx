@@ -16,6 +16,7 @@
 
 import { type ReactNode, type RefObject, useRef } from "react";
 
+import { WidthSteps } from "../../components/WidthSteps";
 import { borderDefault, focusVisibleRing } from "../../theme/shell-classes";
 import { useUserPreference } from "../shell/userPreference";
 
@@ -60,58 +61,72 @@ export function PaneDivider({ columns, onWidthChange, width }: PaneDividerProps)
   );
   const setWidth = (next: number) => onWidthChange(clampPaneWidth(next));
   return (
-    <hr
-      aria-controls="inbox-pane"
-      aria-label="Resize reading pane"
-      aria-orientation="vertical"
-      aria-valuemax={Math.round(MAX_PANE_WIDTH * 100)}
-      aria-valuemin={Math.round(MIN_PANE_WIDTH * 100)}
-      aria-valuenow={Math.round(width * 100)}
-      className={`mx-3 h-full w-0.5 shrink-0 cursor-col-resize border-0 border-l focus-visible:outline-none focus-visible:ring-2 ${borderDefault} ${focusVisibleRing}`}
-      data-testid="inbox-pane-divider"
-      onDoubleClick={() => setWidth(DEFAULT_PANE_WIDTH)}
-      onKeyDown={(event) => {
-        if (event.key !== "ArrowLeft" && event.key !== "ArrowRight") {
-          return;
-        }
-        event.preventDefault();
-        // The pane is the right-hand column, so the line moving left widens it.
-        setWidth(width + (event.key === "ArrowLeft" ? PANE_WIDTH_STEP : -PANE_WIDTH_STEP));
-      }}
-      onPointerCancel={(event) => {
-        if (drag.current?.pointerId === event.pointerId) {
+    <div className="flex h-full shrink-0 flex-col items-center gap-1 px-1">
+      <WidthSteps
+        narrower={{
+          held: width <= MIN_PANE_WIDTH,
+          label: "Make the reading pane narrower",
+          onPress: () => setWidth(width - PANE_WIDTH_STEP),
+        }}
+        wider={{
+          held: width >= MAX_PANE_WIDTH,
+          label: "Make the reading pane wider",
+          onPress: () => setWidth(width + PANE_WIDTH_STEP),
+        }}
+      />
+      <hr
+        aria-controls="inbox-pane"
+        aria-label="Resize reading pane"
+        aria-orientation="vertical"
+        aria-valuemax={Math.round(MAX_PANE_WIDTH * 100)}
+        aria-valuemin={Math.round(MIN_PANE_WIDTH * 100)}
+        aria-valuenow={Math.round(width * 100)}
+        className={`min-h-0 w-0.5 flex-1 shrink-0 cursor-col-resize border-0 border-l focus-visible:outline-none focus-visible:ring-2 ${borderDefault} ${focusVisibleRing}`}
+        data-testid="inbox-pane-divider"
+        onDoubleClick={() => setWidth(DEFAULT_PANE_WIDTH)}
+        onKeyDown={(event) => {
+          if (event.key !== "ArrowLeft" && event.key !== "ArrowRight") {
+            return;
+          }
+          event.preventDefault();
+          // The pane is the right-hand column, so the line moving left widens it.
+          setWidth(width + (event.key === "ArrowLeft" ? PANE_WIDTH_STEP : -PANE_WIDTH_STEP));
+        }}
+        onPointerCancel={(event) => {
+          if (drag.current?.pointerId === event.pointerId) {
+            drag.current = undefined;
+          }
+        }}
+        onPointerDown={(event) => {
+          if (event.button !== 0) {
+            return;
+          }
+          event.preventDefault();
+          event.currentTarget.setPointerCapture(event.pointerId);
+          drag.current = { pointerId: event.pointerId, startWidth: width, startX: event.clientX };
+        }}
+        onPointerMove={(event) => {
+          const pointer = drag.current;
+          const row = columns.current;
+          if (pointer?.pointerId !== event.pointerId || row === null) {
+            return;
+          }
+          // A row with no measured width yet would make every drag one division by zero.
+          const span = row.clientWidth;
+          if (span <= 0) {
+            return;
+          }
+          setWidth(pointer.startWidth + (pointer.startX - event.clientX) / span);
+        }}
+        onPointerUp={(event) => {
+          if (drag.current?.pointerId !== event.pointerId) {
+            return;
+          }
           drag.current = undefined;
-        }
-      }}
-      onPointerDown={(event) => {
-        if (event.button !== 0) {
-          return;
-        }
-        event.preventDefault();
-        event.currentTarget.setPointerCapture(event.pointerId);
-        drag.current = { pointerId: event.pointerId, startWidth: width, startX: event.clientX };
-      }}
-      onPointerMove={(event) => {
-        const pointer = drag.current;
-        const row = columns.current;
-        if (pointer?.pointerId !== event.pointerId || row === null) {
-          return;
-        }
-        // A row with no measured width yet would make every drag one division by zero.
-        const span = row.clientWidth;
-        if (span <= 0) {
-          return;
-        }
-        setWidth(pointer.startWidth + (pointer.startX - event.clientX) / span);
-      }}
-      onPointerUp={(event) => {
-        if (drag.current?.pointerId !== event.pointerId) {
-          return;
-        }
-        drag.current = undefined;
-        event.currentTarget.releasePointerCapture(event.pointerId);
-      }}
-      tabIndex={0}
-    />
+          event.currentTarget.releasePointerCapture(event.pointerId);
+        }}
+        tabIndex={0}
+      />
+    </div>
   );
 }

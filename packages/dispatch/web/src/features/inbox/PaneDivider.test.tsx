@@ -1,6 +1,7 @@
 import { afterEach, expect, test } from "bun:test";
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
-import { cleanup, render, screen } from "@testing-library/react";
+// biome-ignore lint/style/noRestrictedImports: Safari's pointer click focuses no button; fireEvent.click dispatches a click without moving focus, verifying focusedPress takes focus itself.
+import { cleanup, fireEvent, render, screen } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { type ReactNode, useRef } from "react";
 
@@ -95,4 +96,52 @@ test("the width the reader set is read back on the next load, clamped to what th
   window.localStorage.setItem(STORAGE_KEY, "not a width");
   renderDivider();
   expect(standsAt()).toBe(60);
+});
+
+test("Narrower and Wider step the share by two points, persist it, hold at 30% and 80%, and keep focus on the pressed button", () => {
+  renderDivider();
+  const narrower = screen.getByRole("button", { name: "Make the reading pane narrower" });
+  const wider = screen.getByRole("button", { name: "Make the reading pane wider" });
+
+  // `fireEvent.click` moves no focus of its own (matching Safari's pointer click): the pressed
+  // button focuses itself via `focusedPress`.
+  document.body.focus();
+  fireEvent.click(narrower);
+  expect(standsAt()).toBe(58);
+  expect(Number(window.localStorage.getItem(STORAGE_KEY))).toBeCloseTo(0.58, 5);
+  expect(document.activeElement).toBe(narrower);
+
+  document.body.focus();
+  fireEvent.click(wider);
+  expect(standsAt()).toBe(60);
+  expect(Number(window.localStorage.getItem(STORAGE_KEY))).toBeCloseTo(0.6, 5);
+  expect(document.activeElement).toBe(wider);
+  cleanup();
+
+  // Held at 30%: Narrower is aria-disabled, writes nothing, and keeps focus on itself.
+  window.localStorage.setItem(STORAGE_KEY, "0.3");
+  renderDivider();
+  const minNarrower = screen.getByRole("button", { name: "Make the reading pane narrower" });
+  const minWider = screen.getByRole("button", { name: "Make the reading pane wider" });
+  expect(minNarrower.getAttribute("aria-disabled")).toBe("true");
+  expect(minWider.getAttribute("aria-disabled")).toBeNull();
+  document.body.focus();
+  fireEvent.click(minNarrower);
+  expect(standsAt()).toBe(30);
+  expect(window.localStorage.getItem(STORAGE_KEY)).toBe("0.3");
+  expect(document.activeElement).toBe(minNarrower);
+  cleanup();
+
+  // Held at 80%: Wider is aria-disabled, writes nothing, and keeps focus on itself.
+  window.localStorage.setItem(STORAGE_KEY, "0.8");
+  renderDivider();
+  const maxNarrower = screen.getByRole("button", { name: "Make the reading pane narrower" });
+  const maxWider = screen.getByRole("button", { name: "Make the reading pane wider" });
+  expect(maxWider.getAttribute("aria-disabled")).toBe("true");
+  expect(maxNarrower.getAttribute("aria-disabled")).toBeNull();
+  document.body.focus();
+  fireEvent.click(maxWider);
+  expect(standsAt()).toBe(80);
+  expect(window.localStorage.getItem(STORAGE_KEY)).toBe("0.8");
+  expect(document.activeElement).toBe(maxWider);
 });
