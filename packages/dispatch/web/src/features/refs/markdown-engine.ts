@@ -351,12 +351,10 @@ export function setParseWorkerFactory(factory: ParseWorkerFactory | undefined): 
   createParseWorker = factory;
 }
 
-/** How long the worker may hold one body, in place of `PARSE_TIME_LIMIT_MS` until the next call,
- *  so a row that proves what the deadline ends in need not wait it out, as
- *  `resetMermaidDiagrams` does for the diagram renderer's limit. With no argument it puts the
- *  page's own deadline back. */
-export function setParseDeadline(limitMs = PARSE_TIME_LIMIT_MS): void {
-  setPeriodForTests(parseDeadline.periodName, limitMs);
+/** Overrides the time the worker may hold one body until the test ends. With no argument,
+ *  leaves the deadline alone. */
+export function setParseDeadline(limitMs?: number): void {
+  if (limitMs !== undefined) setPeriodForTests(parseDeadline.periodName, limitMs);
 }
 
 /** What a caller of `renderWithEngine` wants beyond the rendering itself. */

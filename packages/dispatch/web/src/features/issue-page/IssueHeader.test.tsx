@@ -4008,14 +4008,22 @@ function labelGridBrief(line: LabelGridLine): string {
   return `${line.shown.length} shown${cut}, count ${line.count ?? "none"} ${line.place}, box row ${line.boxRow}${visibility}`;
 }
 
+const labelGridBeforeRooms = [
+  [30, 45, 60, 75],
+  [90, 115, 150],
+  [200, 260, 330],
+  [430, 480, 600],
+];
+const labelGridRooms = labelGridBeforeRooms.flat();
+
 async function labelGrid(
   client: QueryClient,
   drive: LabelGridDrive,
   name: string,
   labels: readonly string[],
-  narrowWhenDrawn: number
+  narrowWhenDrawn: number,
+  beforeRooms: readonly number[]
 ) {
-  const rooms = [30, 45, 60, 75, 90, 115, 150, 200, 260, 330, 430, 480, 600];
   const countWords = (left: number) =>
     left === 0 ? null : `+${left} label${left === 1 ? "" : "s"}`;
   const emptyBelow = (line: LabelGridLine) => line.shown.length === 0 && line.place === "below";
@@ -4027,13 +4035,13 @@ async function labelGrid(
   const ownMoves = drive === "stub" ? [true, false] : [true];
   let states = 0;
   const freshFits = new Map<number, LabelGridLine>();
-  for (const room of rooms) {
+  for (const room of labelGridRooms) {
     freshFits.set(
       room,
       (await driveLabelGrid(client, drive, labels, room, room, true, narrowWhenDrawn)).settled
     );
   }
-  for (const before of rooms) {
+  for (const before of beforeRooms) {
     for (const [after, fresh] of freshFits) {
       if (before === after) continue;
       for (const ownMove of ownMoves) {
@@ -4081,7 +4089,7 @@ async function labelGrid(
   return { states, failures, kinds };
 }
 
-// Run one drive, label set, and narrowing per row so every grid fits the web command's guard.
+// Split the starting widths across rows so each row fits the command's guard under load.
 // Reuse one client within each row; creating one per render leaves the preload clearing an
 // IndexedDB transaction per render (`driveLabelGrid`).
 const labelGridSets = {
@@ -4093,22 +4101,25 @@ const labelGridSets = {
 for (const drive of ["stub", "depth"] as const) {
   for (const narrowWhenDrawn of [0, 40]) {
     for (const [name, labels] of Object.entries(labelGridSets)) {
-      test(`the ${drive} label grid fits ${name} with ${narrowWhenDrawn} px drawn-only narrowing`, async () => {
-        const { states, failures, kinds } = await labelGrid(
-          headerClient(),
-          drive,
-          name,
-          labels,
-          narrowWhenDrawn
-        );
-        console.log(
-          `GRID ${drive} ${name} ${narrowWhenDrawn} px: ${states} states, ${failures.length} failures: ${JSON.stringify(Object.fromEntries(kinds))}`
-        );
-        expect(
-          failures.length,
-          `${failures.length} grid failures\n${failures.slice(0, 20).join("\n")}`
-        ).toBe(0);
-      });
+      for (const beforeRooms of labelGridBeforeRooms) {
+        test(`the ${drive} label grid fits ${name} with ${narrowWhenDrawn} px drawn-only narrowing from ${beforeRooms.join(", ")} px`, async () => {
+          const { states, failures, kinds } = await labelGrid(
+            headerClient(),
+            drive,
+            name,
+            labels,
+            narrowWhenDrawn,
+            beforeRooms
+          );
+          console.log(
+            `GRID ${drive} ${name} ${narrowWhenDrawn} px from ${beforeRooms.join(", ")} px: ${states} states, ${failures.length} failures: ${JSON.stringify(Object.fromEntries(kinds))}`
+          );
+          expect(
+            failures.length,
+            `${failures.length} grid failures\n${failures.slice(0, 20).join("\n")}`
+          ).toBe(0);
+        });
+      }
     }
   }
 }

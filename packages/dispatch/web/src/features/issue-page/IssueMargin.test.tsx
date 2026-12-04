@@ -214,8 +214,8 @@ beforeAll(async () => {
 });
 
 beforeEach(() => {
-  // Let reads finish in the test that mounted them, not background refreshes after it.
-  setPeriodForTests("minRefetchInterval", 60_000);
+  // Even after subtracting elapsed time, a background refresh should wait past the row.
+  setPeriodForTests("minRefetchInterval", 3_600_000);
   // Held writes in the real-clock rows do not need to reach the store's late state.
   setPeriodForTests("sendDeadline", 60 * 60_000);
 });
@@ -229,7 +229,7 @@ async function refreshBlocks(queryClient: QueryClient, event: DispatchEvent): Pr
       await jump(refreshMs);
     });
   } finally {
-    setPeriodForTests("minRefetchInterval", 60_000);
+    setPeriodForTests("minRefetchInterval", 3_600_000);
   }
 }
 

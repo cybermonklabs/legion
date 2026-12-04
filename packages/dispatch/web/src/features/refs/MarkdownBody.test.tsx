@@ -2198,36 +2198,32 @@ describe("A long body parsed in the worker", () => {
     const worker = installFakeParseWorker();
     setParseDeadline(workerDeadlineMs);
     const markdown = longBody("A body left with the worker");
-    try {
-      await onFakeClock(async () => {
-        const left = render(<MarkdownBody markdown={markdown} />);
-        try {
-          await waitForPostedBody(worker);
-        } finally {
-          left.unmount();
-        }
-        // Terminating the worker says the deadline passed while the element was gone.
-        await jump(workerDeadlineMs);
-        expect(worker.workers[0]?.terminated).toBe(true);
-      });
-    } finally {
-      setParseDeadline();
-    }
+    await onFakeClock(async () => {
+      const left = render(<MarkdownBody markdown={markdown} />);
+      try {
+        await waitForPostedBody(worker);
+      } finally {
+        left.unmount();
+      }
+      // Terminating the worker says the deadline passed while the element was gone.
+      await jump(workerDeadlineMs);
+      expect(worker.workers[0]?.terminated).toBe(true);
 
-    const back = render(<MarkdownBody markdown={markdown} />);
-    try {
-      await worker.waitForRequests(2);
-      expect(worker.requests[1]?.markdown).toBe(markdown);
-      expect(worker.workers).toHaveLength(2);
-      expect(pendingMark(back.container)).toBe("true");
+      const back = render(<MarkdownBody markdown={markdown} />);
+      try {
+        await worker.waitForRequests(2);
+        expect(worker.requests[1]?.markdown).toBe(markdown);
+        expect(worker.workers).toHaveLength(2);
+        expect(pendingMark(back.container)).toBe("true");
 
-      await act(() => worker.answer(1));
-      await waitFor(() => expect(topItems(back.container)).toHaveLength(longItems));
-      await waitFor(() => expect(pendingMark(back.container)).toBeNull());
-      expect(fallbackMark(back.container)).toBeNull();
-    } finally {
-      back.unmount();
-    }
+        await act(() => worker.answer(1));
+        await waitFor(() => expect(topItems(back.container)).toHaveLength(longItems));
+        await waitFor(() => expect(pendingMark(back.container)).toBeNull());
+        expect(fallbackMark(back.container)).toBeNull();
+      } finally {
+        back.unmount();
+      }
+    });
   });
 
   // Every paint recomputes the ask hosts, so a body whose decision card arrives late draws it

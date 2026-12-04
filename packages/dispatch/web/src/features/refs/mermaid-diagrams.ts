@@ -388,14 +388,14 @@ export function mermaidDrawsWaiting(): boolean {
 
 /**
  * Terminates the worker and forgets it, every cached drawing, every remembered opening, every
- * waiting draw and a failure, so a test starts from a page that has drawn nothing. `limitMs`
- * sets the `mermaidRenderLimit` period for the test, defaulting to `RENDER_TIME_LIMIT_MS`.
+ * waiting draw and a failure, so a test starts from a page that has drawn nothing. Passing
+ * `limitMs` also overrides the draw limit until the test ends. Omitting it leaves the period alone.
  */
-export function resetMermaidDiagrams(limitMs = RENDER_TIME_LIMIT_MS): void {
+export function resetMermaidDiagrams(limitMs?: number): void {
   mermaidQueue.clear();
   mermaidQueue.recover();
   window.removeEventListener("online", recover);
   drawings.clear();
   opened.clear();
-  setPeriodForTests(mermaidRenderLimit.periodName, limitMs);
+  if (limitMs !== undefined) setPeriodForTests(mermaidRenderLimit.periodName, limitMs);
 }

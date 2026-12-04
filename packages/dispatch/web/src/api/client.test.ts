@@ -1,6 +1,7 @@
 import { expect, test } from "bun:test";
 import { NO_ROUTE_ROLLING_RELEASE_MESSAGE, type Sleep, sleep } from "@legion/contracts";
 
+import { onFakeClock } from "../__tests__/fake-clock";
 import { runningPage } from "../__tests__/running-page";
 import {
   ApiError,
@@ -159,8 +160,10 @@ test("a request aborted during a no-route wait rejects at once with the abort an
   // caller's signal is the one the wait is given.
   const api = createApiClient(stub.fetch, undefined, wait);
 
-  await expect(api.githubRest("user", { signal: controller.signal })).rejects.toBe(reason);
-  expect(stub.requests).toHaveLength(1);
+  await onFakeClock(async () => {
+    await expect(api.githubRest("user", { signal: controller.signal })).rejects.toBe(reason);
+    expect(stub.requests).toHaveLength(1);
+  });
 });
 
 // Every request the page makes names its build, so Dispatch's request log tells the requests of

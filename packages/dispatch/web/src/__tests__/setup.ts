@@ -21,6 +21,7 @@
 // - web/src/__tests__/responsive-shell.test.tsx
 // - web/src/__tests__/search-tier-route.test.tsx
 // - web/src/__tests__/testing-library-fake-timers.test.tsx
+// - web/src/api/client.test.ts
 // - web/src/api/corrected-post-families.test.ts
 // - web/src/api/corrected-post-messages.test.ts
 // - web/src/api/corrected-post-versions.test.ts

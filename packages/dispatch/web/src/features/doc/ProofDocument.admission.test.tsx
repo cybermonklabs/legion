@@ -328,6 +328,7 @@ test("ProofDocument backs off from a socket the server keeps refusing and stops 
   const { connections, refuse, sync, toolbar, view } = renderProofDocument();
   try {
     await sync();
+    jest.useFakeTimers();
     for (const [index, delay] of [0, 1_000, 2_000, 4_000, 8_000].entries()) {
       const refusal = refuseHoldingTimers(refuse);
       expect(refusal.delays).toEqual([delay]);
@@ -356,6 +357,7 @@ test("ProofDocument starts the refusal backoff again once a socket syncs", async
   const { connections, refuse, sync, view } = renderProofDocument({ fake });
   try {
     await sync();
+    jest.useFakeTimers();
     for (const [index, delay] of [0, 1_000].entries()) {
       const refusal = refuseHoldingTimers(refuse);
       expect(refusal.delays).toEqual([delay]);
