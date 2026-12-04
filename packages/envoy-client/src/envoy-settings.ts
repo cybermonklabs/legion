@@ -190,7 +190,7 @@ const NO_NATS_CONNECTION = "this session opens no NATS connection";
  * `ENVOY_INBOUND`, or `envoy.inbound in <file>`), presenting `relayCredential`, the session's
  * broker credential, the only one the socket admits (`src/listener-relay.ts`); or not at all,
  * `off` saying why, and `noSessionNamed` set where the reason is a broker token for a process that
- * names no session (`NoSessionNamedError`), which a caller with a remedy of its own branches on.
+ * names no session (`NoSessionNamedError`).
  * `natsServersSetting` names the setting the servers came from (`ENVOY_NATS_URL`, or
  * `envoy.natsUrls in <file>`), which a log names them by (`natsServersForLog`), never by their
  * text. */
