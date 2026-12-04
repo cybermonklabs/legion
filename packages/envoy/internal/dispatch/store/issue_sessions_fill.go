@@ -42,28 +42,7 @@ const fillIssueSessionsFirstBatchQuery = `
 		 where issue_key is not null
 		 order by issue_key, seq
 		 limit $1
-	), pairs as (
-		select issue_key, actor->>'id' as session_id, min(created_at) as first_at
-		  from batch
-		 where actor->>'kind' = 'session' and actor->>'id' is not null
-		 group by issue_key, actor->>'id'
-	), filled as (
-		insert into issue_sessions (issue_key, session_id, first_at)
-		select issue_key, session_id, first_at from pairs
-		on conflict (issue_key, session_id) do update
-		   set first_at = excluded.first_at
-		 where excluded.first_at < issue_sessions.first_at
-		returning 1
-	), last_row as (
-		select issue_key, seq
-		  from batch
-		 order by issue_key desc, seq desc
-		 limit 1
-	)
-	select (select count(*) from filled),
-	       (select issue_key from last_row),
-	       (select seq from last_row)
-`
+	), ` + fillIssueSessionsBatchTail
 
 // fillIssueSessionsNextBatchQuery runs every batch after the first: it reads the next $3 rows of
 // events above ($1, $2) by keyset through events_issue_key_seq_key, upserts each session pair's
@@ -76,7 +55,13 @@ const fillIssueSessionsNextBatchQuery = `
 		 where (issue_key, seq) > ($1, $2)
 		 order by issue_key, seq
 		 limit $3
-	), pairs as (
+	), ` + fillIssueSessionsBatchTail
+
+// fillIssueSessionsBatchTail is what the two batch statements share after their batch CTE: it
+// groups the batch's session events into pairs, upserts each pair's earliest created_at under the
+// insert trigger's own guard, and answers the rows written and the last (issue_key, seq) read from
+// the batch.
+const fillIssueSessionsBatchTail = `pairs as (
 		select issue_key, actor->>'id' as session_id, min(created_at) as first_at
 		  from batch
 		 where actor->>'kind' = 'session' and actor->>'id' is not null
@@ -119,12 +104,27 @@ const fillIssueSessionsNextBatchQuery = `
 //     EXCLUSIVE to the waiting writer, so a later batch's nowait fails with 55P03 until the writer
 //     commits. Because a batch takes all its table locks with nowait and waits for no lock after
 //     them, no wait cycle forms with writers.
+//   - A process that boots after the fill has ended locks neither table: FillIssueSessions first
+//     reads, on the pool and outside any batch transaction, whether issue_sessions_fill holds its
+//     progress row, and returns 0 and nil where it does not. Only 20261204124952 writes that row,
+//     once, and only the final batch deletes it, in its own transaction, so an absence a process
+//     reads is a migration that owed no fill or a delete that committed, and is final. Without
+//     that read every later boot would take EXCLUSIVE on issue_sessions, which every write of
+//     events touches, and retry on 55P03 behind an autovacuum or a writer's commit, only to find
+//     no progress row.
 //   - A process that boots while another fills returns nil only once the whole fill has ended:
-//     FillIssueSessions loops until a batch transaction holding the table lock reads no progress
-//     row in issue_sessions_fill (either the batch that read no more events and deleted the row,
-//     or a later batch that finds it gone). It never returns early because another process holds
-//     the lock.
+//     where it reads the progress row, FillIssueSessions loops until a batch transaction holding
+//     the table lock reads no progress row in issue_sessions_fill (either the batch that read no
+//     more events and deleted the row, or a later batch that finds it gone). It never returns
+//     early because another process holds the lock.
 func (s *Store) FillIssueSessions(ctx context.Context) (int64, error) {
+	var owed bool
+	if err := s.Pool.QueryRow(ctx, `select exists (select from issue_sessions_fill)`).Scan(&owed); err != nil {
+		return 0, fmt.Errorf("read whether the issue_sessions fill is owed: %w", err)
+	}
+	if !owed {
+		return 0, nil
+	}
 	batchSize := s.IssueSessionsFillRows
 	if batchSize <= 0 {
 		batchSize = IssueSessionsFillBatch

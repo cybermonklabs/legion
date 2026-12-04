@@ -376,21 +376,27 @@ func TestEachFactsReadReadsItsTablesThroughAnIndex(t *testing.T) {
 // events_issue_ask_turns' `where type in (...)` predicate names the exact same event types, in the
 // same order, as askTurnEventTypes.
 func TestTheAskTurnIndexNamesTheTypesTheReadReads(t *testing.T) {
-	types := indexedTypes(t, "events_issue_ask_turns")
+	path, text := indexMigration(t, "events_issue_ask_turns")
+	types := typesIn(text)
+	if types == nil {
+		t.Fatalf("%s holds no `where type in (...)`:\n%s", path, text)
+	}
 	if !slices.Equal(types, askTurnEventTypes) {
 		t.Errorf("events_issue_ask_turns indexes %v, want askTurnEventTypes %v", types, askTurnEventTypes)
 	}
-	// Negative control: perturbing one type must make the comparison fail.
-	perturbed := slices.Clone(askTurnEventTypes)
-	perturbed[0] = "ask.other"
-	if slices.Equal(types, perturbed) {
-		t.Errorf("comparison matched perturbed type list %v", perturbed)
+	// Negative control: the migration's text with one type renamed must parse to a list that
+	// differs from askTurnEventTypes.
+	renamed := strings.ReplaceAll(text, "'ask.opened'", "'ask.other'")
+	if renamed == text {
+		t.Fatalf("%s names no 'ask.opened' for the control to rename", path)
+	}
+	if perturbed := typesIn(renamed); slices.Equal(perturbed, askTurnEventTypes) {
+		t.Errorf("control: %s with 'ask.opened' renamed 'ask.other' parses to %v, the same as askTurnEventTypes", path, perturbed)
 	}
 }
 
-// indexedTypes are the types named in the `where type in (...)` predicate of the one migration
-// that creates index, in its order (same parser as asof/indexes_test.go).
-func indexedTypes(t *testing.T, index string) []string {
+// indexMigration is the path and text of the one migration that creates index.
+func indexMigration(t *testing.T, index string) (path, text string) {
 	t.Helper()
 	files, err := filepath.Glob(filepath.Join("..", "..", "store", "migrations", "*_"+index+".up.sql"))
 	if err != nil || len(files) != 1 {
@@ -400,15 +406,22 @@ func indexedTypes(t *testing.T, index string) []string {
 	if err != nil {
 		t.Fatal(err)
 	}
+	return files[0], string(content)
+}
+
+// typesIn are the types named in the `where type in (...)` predicate of a migration's text, outside
+// its comments and in its order, and none where it holds no such predicate (same parser as
+// asof/indexes_test.go).
+func typesIn(text string) []string {
 	var statement []string
-	for _, line := range strings.Split(string(content), "\n") {
+	for _, line := range strings.Split(text, "\n") {
 		if !strings.HasPrefix(strings.TrimSpace(line), "--") {
 			statement = append(statement, line)
 		}
 	}
 	predicate := regexp.MustCompile(`(?s)\bwhere\s+type\s+in\s+\(([^)]*)\)`).FindStringSubmatch(strings.Join(statement, "\n"))
 	if predicate == nil {
-		t.Fatalf("%s holds no `where type in (...)`:\n%s", files[0], content)
+		return nil
 	}
 	var types []string
 	for _, literal := range regexp.MustCompile(`'([^']*)'`).FindAllStringSubmatch(predicate[1], -1) {

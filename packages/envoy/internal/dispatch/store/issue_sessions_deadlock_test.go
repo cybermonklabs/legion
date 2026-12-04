@@ -118,8 +118,8 @@ func appendSessionEvent(ctx context.Context, broker *events.Broker, tx pgx.Tx, i
 //
 // Negative controls (each in its own database, paused deterministically with an advisory lock):
 //   - an update function with no row lock pausing between read and write leaves 12:00 in (i);
-//   - plan v15's recompute (lock only an existing row, guard where none) leaves 09:00 in (iv);
-//   - plan v16's two-statement recompute (`on conflict do nothing`, pause on target pair, then
+//   - a recompute that locks only an existing row (guard where none) leaves 09:00 in (iv);
+//   - a two-statement recompute (`on conflict do nothing`, pause on target pair, then
 //     `select ... for update`) leaves no row in (vi) before the fill where main gives 11:00.
 func TestAnEventUpdateAndAnAppendOfItsPairKeepMainsFirstTime(t *testing.T) {
 	t.Parallel()
@@ -698,9 +698,9 @@ func TestAnEventUpdateAndAnAppendOfItsPairKeepMainsFirstTime(t *testing.T) {
 		t.Logf("negative control 1 failed as required (no row lock in case (i)): %s", diff)
 	})
 
-	// Negative control 2 (case (iv)): plan v15's recompute (lock only an existing row, guard
-	// where none) leaves 09:00 in case (iv) when both pre-trigger events are deleted concurrently.
-	t.Run("control_2_plan_v15_recompute_leaves_0900_in_case_iv", func(t *testing.T) {
+	// Negative control 2 (case (iv)): a recompute that locks only an existing row (guard where
+	// none) leaves 09:00 in case (iv) when both pre-trigger events are deleted concurrently.
+	t.Run("control_existing_row_only_lock_leaves_0900_in_case_iv", func(t *testing.T) {
 		t.Parallel()
 		ctx := testwait.Context(t)
 		db := store.OpenMigratedTestStoreForTest(t, store.MigrationBeforeIssueSessionsForTest(t))
@@ -717,7 +717,7 @@ func TestAnEventUpdateAndAnAppendOfItsPairKeepMainsFirstTime(t *testing.T) {
 			declare
 				earliest timestamptz;
 			begin
-				-- Plan v15 control: lock only an existing row (locks 0 rows when no row exists).
+				-- Existing-row-only lock control: lock only an existing row (locks 0 rows when no row exists).
 				perform 1 from public.issue_sessions s
 				 where s.issue_key = p_issue_key and s.session_id = p_session_id
 				   for update;
@@ -814,13 +814,13 @@ func TestAnEventUpdateAndAnAppendOfItsPairKeepMainsFirstTime(t *testing.T) {
 		if !got[pair].Equal(t0900) || len(want) != 0 {
 			t.Fatalf("control 2 got %v want empty; expected control to leave 09:00", got)
 		}
-		t.Logf("negative control 2 failed as required (plan v15 recompute in case (iv)): %s", diff)
+		t.Logf("negative control 2 failed as required (existing-row-only lock in case (iv)): %s", diff)
 	})
 
-	// Negative control 3 (case (vi)): plan v16's two-statement recompute (`on conflict do nothing`,
-	// pause on the target pair, then `select ... for update`) leaves no row in case (vi) before
-	// the fill where main gives 11:00.
-	t.Run("control_3_plan_v16_two_statement_recompute_leaves_no_row_in_case_vi", func(t *testing.T) {
+	// Negative control 3 (case (vi)): a two-statement recompute (`on conflict do nothing`, pause
+	// on the target pair, then `select ... for update`) leaves no row in case (vi) before the
+	// fill where main gives 11:00.
+	t.Run("control_two_statement_recompute_leaves_no_row_in_case_vi", func(t *testing.T) {
 		t.Parallel()
 		ctx := testwait.Context(t)
 		db := store.OpenMigratedTestStoreForTest(t, store.LatestMigrationVersionForTest())
@@ -839,7 +839,7 @@ func TestAnEventUpdateAndAnAppendOfItsPairKeepMainsFirstTime(t *testing.T) {
 			declare
 				earliest timestamptz;
 			begin
-				-- Plan v16 control: two-statement lock (on conflict do nothing, then select ... for update).
+				-- Two-statement recompute control: on conflict do nothing, then select ... for update.
 				insert into public.issue_sessions (issue_key, session_id, first_at)
 				values (p_issue_key, p_session_id, 'infinity')
 				on conflict (issue_key, session_id) do nothing;
@@ -941,12 +941,12 @@ func TestAnEventUpdateAndAnAppendOfItsPairKeepMainsFirstTime(t *testing.T) {
 		if len(got) != 0 || !want[pair].Equal(t1100) {
 			t.Fatalf("control 3 got %v want %v; expected empty issue_sessions against main's 11:00", got, want)
 		}
-		t.Logf("negative control 3 failed as required (plan v16 two-statement recompute in case (vi)): %s", diff)
+		t.Logf("negative control 3 failed as required (two-statement recompute in case (vi)): %s", diff)
 	})
 }
 
-// TestAWriterOfSeveralIssuesAndSessionsWaitsForAtMostOneFillBatch verifies R5's single-batch wait
-// bound:
+// TestAWriterOfSeveralIssuesAndSessionsWaitsForAtMostOneFillBatch verifies the bound of one
+// batch on a writer's wait:
 //
 //   - Pre-trigger events span three batches at IssueSessionsFillRows = 2.
 //   - A helper holds issue_sessions_fill for update so batch 1 stalls after its work, before commit.
@@ -960,7 +960,7 @@ func TestAnEventUpdateAndAnAppendOfItsPairKeepMainsFirstTime(t *testing.T) {
 //     the writer). Then the writer commits, the fill finishes, and issue_sessions equals main's
 //     group by.
 //
-// Negative control: plan v13's keyed lock (a lock per session bucket): batch 1 holds S1's lock,
+// Negative control: a keyed session lock (a lock per session bucket): batch 1 holds S1's lock,
 // the writer waits for it, batch 2 takes S2's lock while the writer still waits, then batch 1
 // commits; the writer waits a second time for batch 2 and reads batch 2's end from the cursor.
 func TestAWriterOfSeveralIssuesAndSessionsWaitsForAtMostOneFillBatch(t *testing.T) {
@@ -1086,15 +1086,15 @@ func TestAWriterOfSeveralIssuesAndSessionsWaitsForAtMostOneFillBatch(t *testing.
 		store.RequireSameIssueSessionsForTest(t, "after writer and fill", store.ReadIssueSessionsForTest(t, ctx, db), store.ReadMainIssueSessionsForTest(t, ctx, db))
 	})
 
-	// Negative control: plan v13's keyed form (a lock per session bucket). Batch 1 locks S1,
+	// Negative control: the keyed session lock (a lock per session bucket). Batch 1 locks S1,
 	// writer waits on S1, batch 2 locks S2 while writer still waits, batch 1 commits; writer waits
 	// a second time on S2 and observes batch 2's end on the cursor.
-	t.Run("control_plan_v13_keyed_lock_waits_for_two_batches", func(t *testing.T) {
+	t.Run("control_keyed_session_lock_waits_for_two_batches", func(t *testing.T) {
 		t.Parallel()
 		ctx := testwait.Context(t)
 		db := seedThreeBatches(t)
 
-		// Replace the insert trigger function with plan v13's per-session keyed advisory lock.
+		// Replace the insert trigger function with a per-session keyed advisory lock.
 		if _, err := db.Pool.Exec(ctx, `
 			create or replace function events_issue_sessions_inserted() returns trigger language plpgsql as $$
 			begin
@@ -1108,7 +1108,7 @@ func TestAWriterOfSeveralIssuesAndSessionsWaitsForAtMostOneFillBatch(t *testing.
 			end;
 			$$;
 		`); err != nil {
-			t.Fatalf("install v13 keyed trigger: %v", err)
+			t.Fatalf("install the keyed session lock trigger: %v", err)
 		}
 
 		// Control batch 1 holds S1's bucket lock.
@@ -1194,12 +1194,12 @@ func TestAWriterOfSeveralIssuesAndSessionsWaitsForAtMostOneFillBatch(t *testing.
 			t.Fatalf("control writer read cursor: %v", err)
 		}
 		if curIssue != nil && *curIssue == "P-1" && curSeq != nil && *curSeq == 2 {
-			t.Fatalf("v13 keyed control unexpectedly saw batch 1's end (P-1, 2); expected writer to wait for batch 2")
+			t.Fatalf("keyed session lock control unexpectedly saw batch 1's end (P-1, 2); expected writer to wait for batch 2")
 		}
 		if curIssue == nil || *curIssue != "P-2" || curSeq == nil || *curSeq != 2 {
-			t.Fatalf("v13 keyed control cursor = (%v, %v), want batch 2's end (P-2, 2)", curIssue, curSeq)
+			t.Fatalf("keyed session lock control cursor = (%v, %v), want batch 2's end (P-2, 2)", curIssue, curSeq)
 		}
-		t.Logf("negative control failed as required (plan v13 keyed lock): writer waited a second time and read cursor=(%s, %d) instead of batch 1's end (P-1, 2)", *curIssue, *curSeq)
+		t.Logf("negative control failed as required (keyed session lock): writer waited a second time and read cursor=(%s, %d) instead of batch 1's end (P-1, 2)", *curIssue, *curSeq)
 	})
 }
 

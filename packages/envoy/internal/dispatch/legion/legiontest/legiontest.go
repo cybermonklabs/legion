@@ -23,7 +23,6 @@ package legiontest
 import (
 	"context"
 	"fmt"
-	"maps"
 	"slices"
 	"strings"
 	"testing"
@@ -31,7 +30,6 @@ import (
 
 	"github.com/google/uuid"
 	"github.com/jackc/pgx/v5"
-	"github.com/jackc/pgx/v5/pgconn"
 
 	"github.com/sjawhar/envoy/internal/ciphertoken"
 	"github.com/sjawhar/envoy/internal/dispatch/legion"
@@ -386,52 +384,24 @@ func joinTrees(ctx context.Context, pool *store.Pool, fixture Fixture) error {
 	})
 }
 
-// OneTreeCases is what WriteOneTreeCases wrote over SeedOneTree's history: the issue, and the
-// session where one wrote it, of each case, and the issue an event drives a check's narrow pass by.
+// OneTreeCases is what WriteOneTreeCases wrote over SeedOneTree's history: the issue an event
+// drives a check's narrow pass by, and every issue a case wrote an event on.
 type OneTreeCases struct {
 	// Child is the first tree's open child, which no case writes on. A check writes an event on it
 	// to drive a narrow pass, which computes every issue of the one tree (legionfacts'
 	// treeScopeKeys).
 	Child string
-	// Renamed is the session renamed after it wrote: the tester of the implemented child of the
-	// first tree of Fixture.Roots the sampler never saw, RenamedFrom, which writes on that tree's
-	// open child, RenamedTo, under a title naming RenamedTo after every event it wrote on
-	// RenamedFrom. Its newest title names RenamedTo (delivery.ResolveSessionTitles), so its events on
-	// RenamedFrom are that issue's phase work no longer, and its event on RenamedTo is RenamedTo's.
-	Renamed, RenamedFrom, RenamedTo string
-	// PullRequestClosed is the issue that took an `issue.pull_request_closed` event with a status,
-	// as prclose records a close of its pull request while it sat in `backlog`: the open child of
-	// the third tree of Fixture.Roots the sampler never saw.
-	PullRequestClosed string
-	// Claimed is the issue that took an `issue.claimed` and an `issue.released` event, each with
-	// its status, from its reviewer's session, Claimer: Spec.PlannedTree's reviewed child.
-	Claimed, Claimer string
-	// HandedBack is the issue of the ask Ask, which its reviewer's session, Asker, opened, a person
-	// answered, and Asker then handed back and resolved: two turns of the ask on a person, the
-	// second opened by a hand-back and closed by a resolution, both a Legion session's. It is the
-	// reviewed child of the second tree of Fixture.Roots the sampler never saw.
-	HandedBack, Ask, Asker string
-	// Daemon is the issue that took an event of the project's daemon session, DaemonSession
-	// (legion.DaemonSession), which moved it to `in_progress`: Spec.CheckedTree's open child.
-	Daemon, DaemonSession string
-	// Earlier is the issue on which its implementer's session, EarlierSession, wrote an event older
-	// than the first one it wrote there, written after every other event of the pair: the
-	// implemented child of the third tree of Fixture.Roots the sampler never saw.
-	Earlier, EarlierSession string
-	// Again is the issue on which its implementer's session, AgainSession, wrote a later event: a
-	// session already on the issue. It is the implemented child of a later tree the sampler saw.
-	Again, AgainSession string
 	// Keys is every issue a case wrote an event on, sorted.
 	Keys []string
 }
 
-// WriteOneTreeCases writes the events of the cases OneTreeCases names over SeedOneTree's history
-// fixture, as rows the history's own events are not: each is a row one of the four reads of
-// events that main's pass sends answers, or a row it must not answer, of a shape the history does
-// not hold. Each goes in at its issue's next seq, with the fields Write gives an event of its kind
-// (eventPayload), through insertEvents, in one transaction that also moves each issue's last_seq to
-// its last event's seq. It uses only what this package and plain SQL had at cybermonklabs/legion's
-// 6fe28d84, as SeedOneTree does, and it answers what it wrote.
+// WriteOneTreeCases writes the events of the cases writeOneTreeCases names over SeedOneTree's
+// history fixture, as rows the history's own events are not: each is a row one of the four reads
+// of events that main's pass sends answers, or a row it must not answer, of a shape the history
+// does not hold. Each goes in at its issue's next seq, with the fields Write gives an event of its
+// kind (eventPayload), through insertEvents, in one transaction that also moves each issue's
+// last_seq to its last event's seq. It uses only what this package and plain SQL had at
+// cybermonklabs/legion's 6fe28d84, as SeedOneTree does, and it answers what it wrote.
 func WriteOneTreeCases(t testing.TB, pool *store.Pool, fixture Fixture) OneTreeCases {
 	t.Helper()
 	cases, err := writeOneTreeCases(t.Context(), pool, fixture)
@@ -484,63 +454,70 @@ func writeOneTreeCases(ctx context.Context, pool *store.Pool, fixture Fixture) (
 	first, _ := tree(oneTreeFirst)
 	cases := OneTreeCases{Child: first[open]}
 
-	// A later event of a session already on the issue: the implementer's second comment.
+	// again is the issue on which its implementer's session wrote a later event, its second
+	// comment: a session already on the issue. It is the implemented child of a later tree the
+	// sampler saw.
 	issues, at := tree(oneTreeSeen)
-	cases.Again, cases.AgainSession = issues[implemented], sessionID("implementer", issues[implemented])
-	s.event(cases.Again, "comment.created", SessionActor("implementer", cases.Again), `{}`, at(8))
+	again := issues[implemented]
+	s.event(again, "comment.created", SessionActor("implementer", again), `{}`, at(8))
 
-	// A session renamed after it wrote: the tester, which wrote on the implemented child at hour
-	// 14, writes on the open child at hour 38 under a title naming the open child.
+	// renamed is the session renamed after it wrote: the tester of the implemented child of the
+	// first tree of Fixture.Roots the sampler never saw, renamedFrom, on which it wrote at hour 14,
+	// writes on that tree's open child, renamedTo, at hour 38 under a title naming renamedTo, after
+	// every event it wrote on renamedFrom. Its newest title names renamedTo
+	// (delivery.ResolveSessionTitles), so its events on renamedFrom are that issue's phase work no
+	// longer, and its event on renamedTo is renamedTo's.
 	issues, at = tree(oneTreeUnseen)
-	cases.RenamedFrom, cases.RenamedTo = issues[implemented], issues[open]
-	cases.Renamed = sessionID("tester", cases.RenamedFrom)
-	s.event(cases.RenamedTo, "comment.created", titledSession(cases.Renamed, "Legion tester · "+cases.RenamedTo), `{}`, at(38))
+	renamedFrom, renamedTo := issues[implemented], issues[open]
+	renamed := sessionID("tester", renamedFrom)
+	s.event(renamedTo, "comment.created", titledSession(renamed, "Legion tester · "+renamedTo), `{}`, at(38))
 
-	// An ask a Legion session handed back and resolved: the reviewed child's reviewer opens a
-	// second ask after its first was answered, a person answers it, and the reviewer hands it back
-	// and resolves it before its handoff at hour 33.
+	// handedBack is the issue of an ask its reviewer's session opened after its first ask was
+	// answered, a person answered, and the reviewer then handed back and resolved before its
+	// handoff at hour 33: two turns of the ask on a person, the second opened by a hand-back and
+	// closed by a resolution, both a Legion session's. It is the reviewed child of the second tree
+	// of Fixture.Roots the sampler never saw.
 	issues, at = tree(oneTreeUnseen + 1)
-	cases.HandedBack = issues[reviewed]
-	cases.Ask = uuid.NewSHA1(askNamespace, []byte(cases.HandedBack+"/handed back")).String()
-	cases.Asker = sessionID("reviewer", cases.HandedBack)
-	ask := fmt.Sprintf(`{"id":%q}`, cases.Ask)
-	reviewer := SessionActor("reviewer", cases.HandedBack)
-	s.event(cases.HandedBack, "ask.opened", reviewer, ask, at(31.25))
-	s.event(cases.HandedBack, "ask.answered", person, ask, at(31.5))
-	s.event(cases.HandedBack, "ask.handed_back", reviewer, ask, at(32))
-	s.event(cases.HandedBack, "ask.resolved", reviewer, ask, at(32.5))
+	handedBack := issues[reviewed]
+	ask := fmt.Sprintf(`{"id":%q}`, uuid.NewSHA1(askNamespace, []byte(handedBack+"/handed back")).String())
+	reviewer := SessionActor("reviewer", handedBack)
+	s.event(handedBack, "ask.opened", reviewer, ask, at(31.25))
+	s.event(handedBack, "ask.answered", person, ask, at(31.5))
+	s.event(handedBack, "ask.handed_back", reviewer, ask, at(32))
+	s.event(handedBack, "ask.resolved", reviewer, ask, at(32.5))
 
-	// A close of the open child's pull request, which prclose records with the status the child
-	// sat at, `backlog`, two hours into the six it sat there; and an event of the implemented
-	// child's implementer half an hour before its first one there, written after it.
+	// pullRequestClosed is the issue that took an `issue.pull_request_closed` event with a status,
+	// as prclose records a close of its pull request while it sat in `backlog`, two hours into the
+	// six it sat there: the open child of the third tree of Fixture.Roots the sampler never saw.
+	// earlier is the issue on which its implementer's session wrote an event half an hour older
+	// than the first one it wrote there, written after every other event of the pair: the
+	// implemented child of the same tree.
 	issues, at = tree(oneTreeUnseen + 2)
-	cases.PullRequestClosed = issues[open]
-	s.event(cases.PullRequestClosed, "issue.pull_request_closed", `{"kind":"system","id":"pull-request-close"}`,
+	pullRequestClosed := issues[open]
+	s.event(pullRequestClosed, "issue.pull_request_closed", `{"kind":"system","id":"pull-request-close"}`,
 		fmt.Sprintf(`{"repo":"acme/%s","number":1,"url":"https://github.com/acme/%s/pull/1","rule":"backlog","status":"backlog","since":%q}`,
 			strings.ToLower(fixture.Project), strings.ToLower(fixture.Project), at(20).UTC().Format(time.RFC3339)), at(22))
-	cases.Earlier, cases.EarlierSession = issues[implemented], sessionID("implementer", issues[implemented])
-	s.event(cases.Earlier, "comment.created", SessionActor("implementer", cases.Earlier), `{}`, at(3.5))
+	earlier := issues[implemented]
+	s.event(earlier, "comment.created", SessionActor("implementer", earlier), `{}`, at(3.5))
 
-	// A claim and its release by the reviewed child's reviewer, each with the status the child
-	// stood at, from its first review event to its handoff.
+	// claimed is the issue that took an `issue.claimed` and an `issue.released` event from its
+	// reviewer's session, each with the status it stood at, from its first review event to its
+	// handoff: Spec.PlannedTree's reviewed child.
 	issues, at = tree(oneTreePlanned)
-	cases.Claimed, cases.Claimer = issues[reviewed], sessionID("reviewer", issues[reviewed])
-	claimer := SessionActor("reviewer", cases.Claimed)
-	s.event(cases.Claimed, "issue.claimed", claimer, `{"status":"needs_review","reason":"claimed"}`, at(26.25))
-	s.event(cases.Claimed, "issue.released", claimer, `{"status":"needs_review","reason":"released"}`, at(33))
+	claimed := issues[reviewed]
+	claimer := SessionActor("reviewer", claimed)
+	s.event(claimed, "issue.claimed", claimer, `{"status":"needs_review","reason":"claimed"}`, at(26.25))
+	s.event(claimed, "issue.released", claimer, `{"status":"needs_review","reason":"released"}`, at(33))
 
-	// The daemon's session moving the open child to `in_progress` half an hour after its
-	// implementer's first event. The daemon's session carries no title.
+	// daemon is the issue that took an event of the project's daemon session, daemonSession
+	// (legion.DaemonSession), which carries no title and moved it to `in_progress` half an hour
+	// after its implementer's first event: Spec.CheckedTree's open child.
 	issues, at = tree(oneTreeChecked)
-	cases.Daemon, cases.DaemonSession = issues[open], ciphertoken.LegionDaemonSessionPrefix+fixture.Project
-	s.event(cases.Daemon, "issue.updated", fmt.Sprintf(`{"kind":"session","id":%q}`, cases.DaemonSession),
+	daemon, daemonSession := issues[open], ciphertoken.LegionDaemonSessionPrefix+fixture.Project
+	s.event(daemon, "issue.updated", fmt.Sprintf(`{"kind":"session","id":%q}`, daemonSession),
 		`{"status":"in_progress"}`, at(12.5))
 
-	written := map[string]bool{}
-	for _, issue := range s.rows.eventIssues {
-		written[issue] = true
-	}
-	cases.Keys = slices.Sorted(maps.Keys(written))
+	cases.Keys = slices.Compact(slices.Sorted(slices.Values(s.rows.eventIssues)))
 	lastSeqs := make([]int32, len(cases.Keys))
 	for index, key := range cases.Keys {
 		lastSeqs[index] = s.seq[key]
@@ -1376,8 +1353,8 @@ func (s *seeding) write(ctx context.Context, pool *store.Pool) error {
 // eventWriter is what insertEvents writes through: the pool Write writes a history through, or the
 // transaction WriteOneTreeCases writes its cases in.
 type eventWriter interface {
-	Exec(ctx context.Context, sql string, args ...any) (pgconn.CommandTag, error)
-	QueryRow(ctx context.Context, sql string, args ...any) pgx.Row
+	legion.Execer
+	legion.RowQueryer
 }
 
 // insertEvents writes events in one statement, which takes their columns as arrays and unnests

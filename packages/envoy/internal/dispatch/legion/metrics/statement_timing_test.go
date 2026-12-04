@@ -47,10 +47,6 @@ const (
 	fillFinishedMessage = "dispatch: issue_sessions fill finished"
 )
 
-// issueSessionsFillBatchRows is the N the Job fills issue_sessions with: the fill's own default,
-// written out so the measurement says which N it measured.
-const issueSessionsFillBatchRows = 5000
-
 // measuredRead is one of the four statements this change rewrites: main's frozen text
 // (testdata/main-6fe28d84), the head's text as ReadIssues sends it, and the comparison of what the
 // two answer.
@@ -192,12 +188,14 @@ func TestStatementTimings(t *testing.T) {
 
 	// 1. The before side, on main's schema.
 	mains := make([]benchtime.Buffers, len(reads))
+	mainTexts := make([]string, len(reads))
 	for i, read := range reads {
 		args := []any{keys}
 		if read.mainTakesTypes {
 			args = append(args, askTurnEventTypes)
 		}
-		statement := benchtime.Statement{SQL: readMainStatement(t, read.mainFile), Args: args}
+		mainTexts[i] = readMainStatement(t, read.mainFile)
+		statement := benchtime.Statement{SQL: mainTexts[i], Args: args}
 		runner.Before(t, read.name+" on "+place+", main's text", statement)
 		mains[i] = runner.ReadBuffers(t, read.name+", main's text", statement)
 		for _, plan := range plansOf(mains[i]) {
@@ -236,7 +234,7 @@ func TestStatementTimings(t *testing.T) {
 		if read.mainTakesTypes {
 			mainArgs = append(mainArgs, askTurnEventTypes)
 		}
-		rows, differs := read.answers(t, ctx, database.Pool, readMainStatement(t, read.mainFile), mainArgs, traced.sql, traced.args)
+		rows, differs := read.answers(t, ctx, database.Pool, mainTexts[i], mainArgs, traced.sql, traced.args)
 		if differs != "" {
 			t.Errorf("%s: the new statement answers other rows than main's text on the tree of %s: %s", read.name, root, differs)
 		} else {
@@ -283,6 +281,7 @@ func requireMainSchema(t *testing.T, ctx context.Context, pool *store.Pool) {
 	if err != nil {
 		t.Fatalf("look for this change's tables and indexes: %v", err)
 	}
+	defer rows.Close()
 	var found []string
 	for rows.Next() {
 		var name string
@@ -383,8 +382,9 @@ func applyHeadMigrations(t *testing.T, ctx context.Context, database *store.Stor
 	if err := database.MigrateThrough(ctx, versionBeforeIssueSessions(t)); err != nil {
 		t.Fatalf("migrate through the version before this change's: %v", err)
 	}
+	migrations := headMigrations(t)
 	var total time.Duration
-	for _, migration := range headMigrations(t) {
+	for _, migration := range migrations {
 		started := time.Now()
 		if err := database.MigrateThrough(ctx, migration.version); err != nil {
 			t.Fatalf("migrate through %d (%s): %v", migration.version, migration.name, err)
@@ -393,7 +393,7 @@ func applyHeadMigrations(t *testing.T, ctx context.Context, database *store.Stor
 		total += took
 		t.Logf("migration %d_%s: %v wall", migration.version, migration.name, took.Round(time.Millisecond))
 	}
-	t.Logf("this head's %d migrations: %v wall in all", len(headMigrations(t)), total.Round(time.Millisecond))
+	t.Logf("this head's %d migrations: %v wall in all", len(migrations), total.Round(time.Millisecond))
 }
 
 // fillLog is the slog handler the fill's log goes to while it runs: it keeps each record, which
@@ -463,7 +463,7 @@ func fillBatches(records []slog.Record) []fillBatch {
 // held a row, and the seed holds about 1.25 million.
 func fillIssueSessionsTimed(t *testing.T, ctx context.Context, database *store.Store) {
 	t.Helper()
-	database.IssueSessionsFillRows = issueSessionsFillBatchRows
+	database.IssueSessionsFillRows = store.IssueSessionsFillBatch
 	log := &fillLog{t: t}
 	restore := logtest.Swap(t, log)
 	started := time.Now()
@@ -495,7 +495,7 @@ func fillIssueSessionsTimed(t *testing.T, ctx context.Context, database *store.S
 		t.Fatalf("count issue_sessions: %v", err)
 	}
 	t.Logf("the issue_sessions fill at N = %d: %v wall, %d rows written, %d rows in the table, %d batches that read rows (the last one that reads none and ends the fill not counted), the longest %v, %d retries for the table lock",
-		issueSessionsFillBatchRows, took.Round(time.Millisecond), written, pairs, len(batches), longest.Round(time.Millisecond), retries)
+		store.IssueSessionsFillBatch, took.Round(time.Millisecond), written, pairs, len(batches), longest.Round(time.Millisecond), retries)
 }
 
 // insertCostSessionPrefix starts the id of every session TestEventInsertCost writes as, so that its
@@ -856,11 +856,11 @@ func measureInsertCost(t *testing.T, ctx context.Context, pool *store.Pool, brok
 	if err != nil {
 		t.Fatalf("read pg_stat_statements: %v", err)
 	}
+	defer rows.Close()
 	var all []statementStats
 	for rows.Next() {
 		var s statementStats
 		if err := rows.Scan(&s.query, &s.toplevel, &s.calls, &s.rows, &s.hit, &s.read, &s.dirtied, &s.meanExecutionMillisecond); err != nil {
-			rows.Close()
 			t.Fatalf("read a row of pg_stat_statements: %v", err)
 		}
 		all = append(all, s)

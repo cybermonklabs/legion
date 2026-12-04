@@ -51,8 +51,8 @@ const (
 
 // sqlRunner is what a pool and a transaction share that these tests write and read through.
 type sqlRunner interface {
+	rowsQueryer
 	Exec(ctx context.Context, sql string, args ...any) (pgconn.CommandTag, error)
-	Query(ctx context.Context, sql string, args ...any) (pgx.Rows, error)
 	QueryRow(ctx context.Context, sql string, args ...any) pgx.Row
 }
 
@@ -1258,7 +1258,7 @@ func sqlLiteral(t *testing.T, arg any) string {
 	t.Helper()
 	switch value := arg.(type) {
 	case string:
-		return "'" + strings.ReplaceAll(value, "'", "''") + "'"
+		return store.QuoteLiteral(value)
 	case int, int32, int64:
 		return fmt.Sprint(value)
 	}
@@ -1381,16 +1381,8 @@ func writerBesideAStalledBatch(t *testing.T, fill func(ctx context.Context, db *
 	var found findings
 	db := openOwedFill(t, ctx, 5)
 
-	holder, err := db.Pool.Begin(ctx)
-	if err != nil {
-		t.Fatalf("begin the helper's transaction: %v", err)
-	}
+	holder := holdProgressRow(t, ctx, db)
 	defer holder.Rollback(context.Background())
-	var cursorIssue *string
-	var cursorSeq *int32
-	if err := holder.QueryRow(ctx, `select issue_key, seq from issue_sessions_fill for update`).Scan(&cursorIssue, &cursorSeq); err != nil {
-		t.Fatalf("hold the progress row: %v", err)
-	}
 	done := make(chan error, 1)
 	go func() { done <- fill(ctx, db) }()
 	storetest.WaitForLockWaiters(t, holder, 1)
@@ -1427,7 +1419,10 @@ func writerBesideAStalledBatch(t *testing.T, fill func(ctx context.Context, db *
 		var issue *string
 		var seq *int32
 		if err := writer.QueryRow(ctx, `select issue_key, seq from issue_sessions_fill`).Scan(&issue, &seq); err == nil {
-			cursor = fmt.Sprintf("%s, %d", *issue, *seq)
+			cursor = "null, null"
+			if issue != nil && seq != nil {
+				cursor = fmt.Sprintf("%s, %d", *issue, *seq)
+			}
 		} else if !errors.Is(err, pgx.ErrNoRows) {
 			t.Fatalf("the writer's read of the cursor: %v", err)
 		}
@@ -1448,6 +1443,24 @@ func writerBesideAStalledBatch(t *testing.T, fill func(ctx context.Context, db *
 		found.addf("answer: issue_sessions differs from main's group by: %s", diff)
 	}
 	return found
+}
+
+// holdProgressRow begins a helper transaction on db that holds the progress row for update, so
+// that a fill batch stalls at its cursor update after its work and before its commit. The caller
+// rolls it back to let the batch go.
+func holdProgressRow(t *testing.T, ctx context.Context, db *store.Store) pgx.Tx {
+	t.Helper()
+	holder, err := db.Pool.Begin(ctx)
+	if err != nil {
+		t.Fatalf("begin the helper's transaction: %v", err)
+	}
+	var cursorIssue *string
+	var cursorSeq *int32
+	if err := holder.QueryRow(ctx, `select issue_key, seq from issue_sessions_fill for update`).Scan(&cursorIssue, &cursorSeq); err != nil {
+		_ = holder.Rollback(context.Background())
+		t.Fatalf("hold the progress row: %v", err)
+	}
+	return holder
 }
 
 // TestTheFillCommitsBatchByBatch (R5, ca-fill): the fill commits each batch in a transaction of its
@@ -1525,16 +1538,8 @@ func twoFillsAtOnce(t *testing.T, fill func(ctx context.Context, db *store.Store
 		fills[i].IssueSessionsFillRows = 2
 	}
 
-	holder, err := db.Pool.Begin(ctx)
-	if err != nil {
-		t.Fatalf("begin the helper's transaction: %v", err)
-	}
+	holder := holdProgressRow(t, ctx, db)
 	defer holder.Rollback(context.Background())
-	var cursorIssue *string
-	var cursorSeq *int32
-	if err := holder.QueryRow(ctx, `select issue_key, seq from issue_sessions_fill for update`).Scan(&cursorIssue, &cursorSeq); err != nil {
-		t.Fatalf("hold the progress row: %v", err)
-	}
 
 	var released atomic.Bool
 	var returned atomic.Int64

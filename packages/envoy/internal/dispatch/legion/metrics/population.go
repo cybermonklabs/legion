@@ -58,7 +58,7 @@ var askTurnsStatement = `
 func sqlStringList(values []string) string {
 	quoted := make([]string, len(values))
 	for index, value := range values {
-		quoted[index] = "'" + strings.ReplaceAll(value, "'", "''") + "'"
+		quoted[index] = store.QuoteLiteral(value)
 	}
 	return "(" + strings.Join(quoted, ", ") + ")"
 }
@@ -602,20 +602,15 @@ func TreeLinks(ctx context.Context, pool *store.Pool, project string) (map[strin
 }
 
 // readRoleEvents reads the first event each session wrote on each of the issues through
-// legion.FirstSessionEvents (which reads issue_sessions through issue_sessions_pkey and reads no
-// row of events; bound in rows read: the sum over keys of their (issue, session) pairs — the
-// answer's rows alone), and keeps the ones a session titled `Legion <role> · <that issue's key>`
-// wrote. The first event per session is all the rule needs ("each role's phase starts at the first
-// event of a session titled …"). On production (2026-12-04, INFRA-1557's tree of 526 issues,
-// dispatch://INFRA-7766), main's scan of events read 10,190 buffers for an answer of 3,136 rows;
-// locally on PostgreSQL 18.7 over 1.9 million events, reading the tree's pairs through
-// issue_sessions_pkey read 75 buffers.
+// legion.FirstSessionEvents and keeps, skipping the daemon's session, the earliest time of each
+// role a session titled `Legion <role> · <that issue's key>` wrote ("each role's phase starts at
+// the first event of a session titled …").
 func (p *Population) readRoleEvents(ctx context.Context, pool *store.Pool, keys []string) error {
 	events, err := legion.FirstSessionEvents(ctx, pool, keys)
 	if err != nil {
 		return err
 	}
-	var found []legion.SessionEvent
+	found := events[:0]
 	sessions := map[string]bool{}
 	for _, one := range events {
 		// The daemon's own session has no title and cannot be a Legion role (DaemonSession).
@@ -650,8 +645,8 @@ func (p *Population) readRoleEvents(ctx context.Context, pool *store.Pool, keys 
 // index events_issue_status_marks (20261204124954), whose predicate matches its own `type like
 // 'issue.%' and payload->>'status' is not null`, so its bound in rows read is the sum over keys of
 // their status-bearing `issue.%` events — the answer's rows alone. On production (2026-12-04,
-// INFRA-1557's tree of 526 issues, dispatch://INFRA-7766), main read 10,265 buffers of events for
-// an answer of 3,319 rows.
+// INFRA-1557's tree of 526 issues, dispatch://INFRA-7766), the statement before INFRA-7766 read
+// 10,265 buffers of events for an answer of 3,319 rows.
 func (p *Population) readStatusMarks(ctx context.Context, pool *store.Pool, keys []string) error {
 	rows, err := pool.Query(ctx, `
 		select issue_key, created_at, payload->>'status'
@@ -698,8 +693,8 @@ type askTurn struct {
 // askTurnsStatement, whose literal `type in (...)` matches the index's predicate under both custom
 // and generic plans, so its bound in rows read is the sum over keys of their ask-turn events — the
 // answer's rows alone. On production (2026-12-04, INFRA-1557's tree of 526 issues,
-// dispatch://INFRA-7766), main read 9,813 buffers (custom; 10,215 generic) of events for an answer
-// of 8 rows.
+// dispatch://INFRA-7766), the statement before INFRA-7766 read 9,813 buffers (custom; 10,215
+// generic) of events for an answer of 8 rows.
 func (p *Population) readAskTurns(ctx context.Context, pool *store.Pool, keys []string) error {
 	rows, err := pool.Query(ctx, askTurnsStatement, keys)
 	if err != nil {

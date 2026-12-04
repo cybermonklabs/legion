@@ -359,9 +359,9 @@ func verifyLockWaitPositiveControl(t *testing.T, ctx context.Context, database *
 	probeReaped = true
 	_ = probeConn.Close(context.Background())
 
-	// Wait briefly for Postgres to clear the cancelled probe's lock entry so the next quiet look
-	// does not mistake our own probe for a Dispatch reader.
-	testwait.Holds(time.Second, 10*time.Millisecond, func() bool {
+	// Wait for Postgres to clear the cancelled probe's lock entry so the next quiet look does not
+	// mistake our own probe for a Dispatch reader.
+	testwait.Eventually(t, "Postgres to clear the cancelled probe's lock entry", func() bool {
 		for _, w := range issueSessionsLockWaiters(t, ctx, database.Pool) {
 			if w.pid == probePID {
 				return false

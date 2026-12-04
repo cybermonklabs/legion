@@ -9,7 +9,6 @@ import (
 	"time"
 
 	"github.com/jackc/pgx/v5"
-	"github.com/jackc/pgx/v5/pgconn"
 
 	"github.com/sjawhar/envoy/internal/testwait"
 )
@@ -59,68 +58,49 @@ func RequireSameIssueSessionsForTest(t *testing.T, what string, got, want map[Is
 // readIssueSessions reads every row of issue_sessions into a map keyed by (issue_key, session_id).
 func readIssueSessions(t *testing.T, ctx context.Context, s *Store) map[issueSessionKey]time.Time {
 	t.Helper()
-	rows, err := s.Pool.Query(ctx, `select issue_key, session_id, first_at from issue_sessions`)
-	if err != nil {
-		t.Fatalf("read issue_sessions: %v", err)
-	}
-	defer rows.Close()
-	got := map[issueSessionKey]time.Time{}
-	for rows.Next() {
-		var key issueSessionKey
-		var firstAt time.Time
-		if err := rows.Scan(&key.issue, &key.session, &firstAt); err != nil {
-			t.Fatalf("scan issue_sessions row: %v", err)
-		}
-		got[key] = firstAt
-	}
-	if err := rows.Err(); err != nil {
-		t.Fatalf("iterate issue_sessions: %v", err)
-	}
-	return got
+	return readPairs(t, ctx, s, `select issue_key, session_id, first_at from issue_sessions`)
 }
 
-// readMainIssueSessions reads main's group-by answer directly from events under main's sessionWrote
-// predicate (legion/phase_work.go:108).
+// readMainIssueSessions reads main's group-by answer directly from events under legion's
+// `sessionWrote` predicate (legion.sessionWrote).
 func readMainIssueSessions(t *testing.T, ctx context.Context, s *Store) map[issueSessionKey]time.Time {
 	t.Helper()
-	rows, err := s.Pool.Query(ctx, `
+	return readPairs(t, ctx, s, `
 		select issue_key, actor->>'id', min(created_at)
 		  from events
 		 where issue_key is not null and actor->>'kind' = 'session' and actor->>'id' is not null
 		 group by 1, 2
 	`)
+}
+
+// readPairs reads the (issue_key, session_id, first_at) rows query answers into a map keyed by
+// (issue_key, session_id).
+func readPairs(t *testing.T, ctx context.Context, s *Store, query string) map[issueSessionKey]time.Time {
+	t.Helper()
+	rows, err := s.Pool.Query(ctx, query)
 	if err != nil {
-		t.Fatalf("read main issue_sessions from events: %v", err)
+		t.Fatalf("read (issue_key, session_id, first_at) pairs: %v\n%s", err, query)
 	}
 	defer rows.Close()
-	want := map[issueSessionKey]time.Time{}
+	pairs := map[issueSessionKey]time.Time{}
 	for rows.Next() {
 		var key issueSessionKey
 		var firstAt time.Time
 		if err := rows.Scan(&key.issue, &key.session, &firstAt); err != nil {
-			t.Fatalf("scan main issue_sessions row: %v", err)
+			t.Fatalf("scan a (issue_key, session_id, first_at) pair: %v\n%s", err, query)
 		}
-		want[key] = firstAt
+		pairs[key] = firstAt
 	}
 	if err := rows.Err(); err != nil {
-		t.Fatalf("iterate main issue_sessions: %v", err)
+		t.Fatalf("iterate (issue_key, session_id, first_at) pairs: %v\n%s", err, query)
 	}
-	return want
+	return pairs
 }
 
 func requireSameIssueSessions(t *testing.T, what string, got, want map[issueSessionKey]time.Time) {
 	t.Helper()
-	if len(got) != len(want) {
-		t.Fatalf("%s: got %d pairs %v, want %d pairs %v", what, len(got), got, len(want), want)
-	}
-	for k, wantAt := range want {
-		gotAt, ok := got[k]
-		if !ok {
-			t.Fatalf("%s: missing pair %+v (want %s)", what, k, wantAt)
-		}
-		if !gotAt.Equal(wantAt) {
-			t.Fatalf("%s: pair %+v first_at = %s, want %s", what, k, gotAt, wantAt)
-		}
+	if ok, diff := sameIssueSessions(got, want); !ok {
+		t.Fatalf("%s: %s", what, diff)
 	}
 }
 
@@ -178,11 +158,6 @@ func waitForPIDQueuedBehind(t *testing.T, holder pgx.Tx, pid int32) {
 		}
 		return queued, queued
 	})
-}
-
-func isPGCode(err error, code string) bool {
-	var pgErr *pgconn.PgError
-	return errors.As(err, &pgErr) && pgErr.Code == code
 }
 
 // TestTheFillResumesAndFinishesOnce seeds pre-trigger events on a database migrated through the
@@ -321,6 +296,78 @@ func TestTheFillResumesAndFinishesOnce(t *testing.T) {
 		t.Fatalf("second FillIssueSessions wrote %d rows, want 0", again)
 	}
 	requireSameIssueSessions(t, "issue_sessions after second fill", readIssueSessions(t, ctx, database), want)
+}
+
+// TestAFinishedFillTakesNoLockOnIssueSessions holds a boot after the fill to taking no table
+// lock: on a database whose fill has ended, FillIssueSessions returns 0 and nil well inside a 2 s
+// deadline while a helper transaction holds issue_sessions in ACCESS EXCLUSIVE mode, because it
+// reads the committed absence of the progress row before it locks anything.
+//
+// Negative control: a database that still owes its fill (its progress row present), under the
+// same held lock, takes the locked path, retries on 55P03 past the deadline and returns context
+// deadline exceeded.
+func TestAFinishedFillTakesNoLockOnIssueSessions(t *testing.T) {
+	t.Parallel()
+	ctx := testwait.Context(t)
+	const timeout = 2 * time.Second
+
+	// owing answers a database given one session event before the issue_sessions migrations and
+	// then migrated to head, so its progress row is present and its fill owed.
+	owing := func(t *testing.T) *Store {
+		t.Helper()
+		db := openMigratedTestStore(t, migrationBefore(t, issueSessionsTable))
+		if _, err := db.Pool.Exec(ctx, `
+			insert into projects (key, name, default_assignee) values ('END', 'End', 'alice');
+			insert into issues (key, project_key, number, title, created_by, rank)
+			values ('END-1', 'END', 1, 'END-1', '{"kind":"user","id":"alice"}', 'a');
+			insert into events (issue_key, seq, type, actor, payload, notify, created_at)
+			values ('END-1', 1, 'comment.created', '{"kind":"session","id":"ses_1"}'::jsonb, '{}', false, '2026-10-01 09:00:00+00');
+		`); err != nil {
+			t.Fatalf("seed a pre-trigger session event: %v", err)
+		}
+		if err := db.Migrate(ctx); err != nil {
+			t.Fatalf("migrate to head: %v", err)
+		}
+		return db
+	}
+
+	// fillUnderHeldLock holds issue_sessions in ACCESS EXCLUSIVE mode in a helper transaction
+	// and runs FillIssueSessions under the 2 s deadline, answering what it returned and when.
+	fillUnderHeldLock := func(t *testing.T, db *Store) (rows int64, elapsed time.Duration, err error) {
+		t.Helper()
+		holder, err := db.Pool.Begin(ctx)
+		if err != nil {
+			t.Fatalf("begin the helper transaction: %v", err)
+		}
+		defer holder.Rollback(context.Background())
+		if _, err := holder.Exec(ctx, `lock table issue_sessions in access exclusive mode`); err != nil {
+			t.Fatalf("hold issue_sessions in access exclusive mode: %v", err)
+		}
+		started := time.Now()
+		fillCtx, cancel := context.WithTimeout(ctx, timeout)
+		defer cancel()
+		rows, err = db.FillIssueSessions(fillCtx)
+		return rows, time.Since(started), err
+	}
+
+	ended := owing(t)
+	if rows, err := ended.FillIssueSessions(ctx); err != nil || rows != 1 {
+		t.Fatalf("the fill to its end = (%d, %v), want (1, nil)", rows, err)
+	}
+	rows, elapsed, err := fillUnderHeldLock(t, ended)
+	if err != nil || rows != 0 {
+		t.Fatalf("FillIssueSessions after the fill ended, beside a held lock of issue_sessions = (%d, %v) after %s, want (0, nil)", rows, err, elapsed)
+	}
+	if elapsed >= timeout/2 {
+		t.Fatalf("FillIssueSessions after the fill ended returned after %s beside a held lock of issue_sessions, want well inside %s", elapsed, timeout)
+	}
+
+	// Negative control: the fill still owed takes the table lock it cannot get.
+	rows, elapsed, err = fillUnderHeldLock(t, owing(t))
+	if !errors.Is(err, context.DeadlineExceeded) || elapsed < timeout {
+		t.Fatalf("control: FillIssueSessions on a database that owes its fill, beside a held lock of issue_sessions = (%d, %v) after %s, want context deadline exceeded after at least %s", rows, err, elapsed, timeout)
+	}
+	t.Logf("negative control failed as required (the fill still owed): FillIssueSessions returned %v after %s", err, elapsed)
 }
 
 // TestTheFillAndAConcurrentEventUpdateKeepTheUpdatedFirstTime verifies both interleavings between
@@ -622,7 +669,7 @@ func TestTheTriggersWaitForAFillBatch(t *testing.T) {
 		}
 		defer probe.Rollback(context.Background())
 		_, err = probe.Exec(ctx, `lock table issue_sessions in exclusive mode nowait`)
-		if !isPGCode(err, "55P03") {
+		if !isLockNotAvailable(err) {
 			t.Fatalf("lock table issue_sessions exclusive nowait (%s) = %v, want SQLSTATE 55P03", why, err)
 		}
 	}

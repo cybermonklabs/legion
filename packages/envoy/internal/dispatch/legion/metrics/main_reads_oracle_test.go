@@ -137,7 +137,7 @@ func openBeforeIssueSessions(t *testing.T) *store.Store {
 	})
 }
 
-// queryRows runs statement with args on tx or pool.
+// rowsQueryer runs a statement with args on a transaction or a pool.
 type rowsQueryer interface {
 	Query(ctx context.Context, sql string, args ...any) (pgx.Rows, error)
 }

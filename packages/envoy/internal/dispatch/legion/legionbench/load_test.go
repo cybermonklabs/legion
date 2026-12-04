@@ -3,9 +3,9 @@ package legionbench
 import (
 	"context"
 	"fmt"
+	"maps"
 	"os"
 	"path/filepath"
-	"slices"
 	"strconv"
 	"strings"
 	"testing"
@@ -134,8 +134,8 @@ func checkLoadedPairs(t testing.TB, database *store.Store, counts Counts) {
 // (i) holds issue_sessions to main's group by over the loaded events, with more than 0 pairs,
 // issue_sessions_fill to no row, and the Counts Load answered to issue_sessions with that number
 // of pairs. Two controls must fail that check: a load into a database whose
-// events_issue_sessions_inserted is disabled, which writes no pair, and the counts of a copy of
-// countedTables without issue_sessions (countRows, count's own read), which name no issue_sessions.
+// events_issue_sessions_inserted is disabled, which writes no pair, and the Counts Load answered
+// with issue_sessions deleted, which name no issue_sessions.
 // (ii) requires Load to return with no error and its Counts to hold no issue_sessions.
 func TestLoadWritesThePairsTheEventsHold(t *testing.T) {
 	t.Parallel()
@@ -154,17 +154,11 @@ func TestLoadWritesThePairsTheEventsHold(t *testing.T) {
 			"a load whose COPY writes the pairs through the trigger from one that writes none", nil,
 			func(tb testing.TB) { checkLoadedPairs(tb, control, controlCounts) })
 
-		without := slices.DeleteFunc(slices.Clone(countedTables), func(table string) bool { return table == "issue_sessions" })
-		if len(without) != len(countedTables)-1 {
-			t.Fatalf("countedTables %v names issue_sessions %d times, want once", countedTables, len(countedTables)-len(without))
-		}
-		withoutCounts, err := countRows(t.Context(), database.Pool, without)
-		if err != nil {
-			t.Fatalf("count the loaded tables of countedTables without issue_sessions: %v", err)
-		}
-		explaintest.RequireControlFails(t, "the counts of countedTables without issue_sessions", "the control",
+		without := maps.Clone(counts)
+		delete(without, "issue_sessions")
+		explaintest.RequireControlFails(t, "the counts without issue_sessions", "the control",
 			"counts that name the table from counts that do not", nil,
-			func(tb testing.TB) { checkLoadedPairs(tb, database, withoutCounts) })
+			func(tb testing.TB) { checkLoadedPairs(tb, database, without) })
 	})
 	t.Run("(ii) main's schema", func(t *testing.T) {
 		t.Parallel()

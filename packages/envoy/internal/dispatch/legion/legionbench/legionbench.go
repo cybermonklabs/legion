@@ -291,12 +291,7 @@ func existingTables(ctx context.Context, pool *store.Pool, tables []string) ([]s
 
 // count reads how many rows each of countedTables holds, those the database has.
 func count(ctx context.Context, pool *store.Pool) (Counts, error) {
-	return countRows(ctx, pool, countedTables)
-}
-
-// countRows reads how many rows each of tables holds, those the database has (existingTables).
-func countRows(ctx context.Context, pool *store.Pool, tables []string) (Counts, error) {
-	held, err := existingTables(ctx, pool, tables)
+	held, err := existingTables(ctx, pool, countedTables)
 	if err != nil {
 		return nil, err
 	}

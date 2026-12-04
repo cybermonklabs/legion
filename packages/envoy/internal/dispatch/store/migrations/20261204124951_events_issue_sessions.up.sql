@@ -1,8 +1,8 @@
 -- 20261204124951_events_issue_sessions.up.sql
 --
 -- Keeps 20261204124950's issue_sessions in step with events (dispatch://INFRA-7766): one row per
--- (issue_key, session_id) pair that an event matching main's sessionWrote predicate
--- (legion/phase_work.go:108: issue_key is not null and actor->>'kind' = 'session' and
+-- (issue_key, session_id) pair that an event matching legion's `sessionWrote` predicate
+-- (legion.sessionWrote: issue_key is not null and actor->>'kind' = 'session' and
 -- actor->>'id' is not null) names, holding the earliest created_at of that pair's events.
 --
 -- Deferred constraint triggers and ordering: each row trigger is a constraint trigger deferred to
