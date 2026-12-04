@@ -22,6 +22,8 @@
 // (streamAnthropicToolUse).
 package daemon
 
+//ci:reads scripts/daemon-contract.sh installProofPlugins runs scripts/e2e/lib/pack-plugin.sh, which runs it with bash to write each packed manifest's contract
+
 import (
 	"encoding/json"
 	"fmt"

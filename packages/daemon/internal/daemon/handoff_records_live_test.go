@@ -37,6 +37,8 @@
 // of the task a started worker's shim was prompted with.
 package daemon
 
+//ci:reads scripts/e2e/completion-head.ts completionReport runs it under bun, as the pane's plugin finds its handoff record
+
 import (
 	"bytes"
 	"context"

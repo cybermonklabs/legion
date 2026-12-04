@@ -11,11 +11,13 @@
 # what the ten read beyond it: the frozen Bun install, the dispatch CLI they run under bun and the
 # modules it loads, scripts/e2e/completion-head.ts and what it loads, and the read script of the
 # plan ratings test and the library it sources. Those reads are declared here, keyed on the ten
-# names, rather than as //ci:reads lines of the test files, which would apply to the daemon-go race
-# step too, since it compiles those files: with them there, a change to the lockfile or to the CLI
-# would run the daemon's whole Go suite. The contracts modules the two bun entries load are the
-# listed block .github/scripts/ci_ts_programs.py gives this filter, and check-ts-filters.sh holds
-# the filter to every file either entry's bundle loads.
+# names. The reads-check of .github/actions/go-test-events-upload holds each read the trace of the
+# package's tests finds to the //ci: lines of its test files and to no gate's
+# (ci_filter_coverage.py's package_attribution), so the test files name each such read too:
+# handoff_records_live_test.go and plan_ratings_live_test.go their scripts, and
+# step_models_live_test.go the Bun install, the CLI and the pi-shared modules. The contracts
+# modules the two bun entries load are the listed block .github/scripts/ci_ts_programs.py gives
+# this filter, and check-ts-filters.sh holds the filter to every file either entry's bundle loads.
 DAEMON_LIVE_CALL = at(DAEMON_LIVE_JOB, "./.github/actions/daemon-live", CI)
 DAEMON_LIVE_PULL = at(DAEMON_LIVE_JOB, "Pull the NATS test container image", DAEMON_LIVE_ACTION)
 GATE = gate("daemon_live", DAEMON_LIVE_JOB, workflow=CI, runs=[

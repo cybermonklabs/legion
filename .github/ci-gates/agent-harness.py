@@ -10,13 +10,15 @@
 # pane-drivers' go test runs the three AGENT_HARNESS_PANE_TESTS by name and compiles the package
 # they are in to do it, so this filter is that package's whole test closure, with what the //ci:
 # lines of its test files declare. What the three read beyond it is declared here, keyed on their
-# names, rather than as //ci: lines of their files, which would apply to the daemon-go race step
-# too, since it compiles those files: the `legion` live_agent_proof_test.go's buildProofLegion
-# builds, and the two plugins its installProofPlugins packs (PACK_READS, as the plugin-pack gate
-# declares them). The other legs each run a script of scripts/e2e, read here whole: the script,
-# the files of scripts/e2e/lib it sources, runs or starts under bun and what those load, the go
-# builds it starts (packages/envoy/scripts/dev-stack.sh's among them), the claude-envoy build two
-# of them run, and the pins each holds its hosts to.
+# names: the `legion` live_agent_proof_test.go's buildProofLegion builds, and the two plugins its
+# installProofPlugins packs (PACK_READS, as the plugin-pack gate declares them). The reads-check
+# of .github/actions/go-test-events-upload holds each read the trace of the package's tests finds
+# to the //ci: lines of its test files and to no gate's, so the test files name each such read
+# too: live_agent_proof_test.go the contract script the pack runs, and step_models_live_test.go
+# the plugins' sources. The other legs each run a script of scripts/e2e, read here whole: the
+# script, the files of scripts/e2e/lib it sources, runs or starts under bun and what those load,
+# the go builds it starts (packages/envoy/scripts/dev-stack.sh's among them), the claude-envoy
+# build two of them run, and the pins each holds its hosts to.
 #
 # live-rig-smoke's script builds its driver, the same package's test binary under -tags e2e, so
 # that Run is the package's test closure under the tag, with the //ci: lines of the files the tag
