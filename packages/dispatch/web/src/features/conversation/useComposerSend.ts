@@ -44,9 +44,12 @@ export interface ComposerSend {
 export function useComposerSend(
   mutationKey: MutationKey | undefined,
   {
+    composeAddress,
     landed,
     refused,
   }: {
+    /** Inbox Compose selects a refusal by the request's address as well as its send name. */
+    readonly composeAddress?: Address;
     readonly landed: (sent: SentRequest, answer: unknown) => void;
     /** A refusal hands back exactly the draft the request turned down, not a later edit. */
     readonly refused: (held: HeldSend) => void;
@@ -55,7 +58,7 @@ export function useComposerSend(
   const mount = useId();
   const key = useMemo<MutationKey>(() => mutationKey ?? ["composer", mount], [mount, mutationKey]);
   const store = useHeldSends();
-  const held = useHeldSend(key);
+  const held = useHeldSend(key, composeAddress);
   const outcomes = useRef({ landed, refused });
   outcomes.current = { landed, refused };
   const id = useMemo(() => hashKey(key), [key]);
@@ -78,7 +81,7 @@ export function useComposerSend(
     send: (build, visibleDraft) => {
       if (store.sendingNow(key)) return;
       // No send is out, so what the store holds under the name, if anything, is a refusal.
-      store.send(key, build(store.get(key)), visibleDraft);
+      store.send(key, build(store.get(key, composeAddress)), visibleDraft);
     },
     sending: held !== undefined && held.status !== "refused",
     sendingNow: () => store.sendingNow(key),

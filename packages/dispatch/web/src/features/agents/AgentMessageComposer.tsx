@@ -22,12 +22,13 @@ import {
   secondaryButtonText,
 } from "../../theme/shell-classes";
 import type { ListedReplies, ReplyParent, ReplyTarget } from "../conversation/composer-model";
-import { useHeldSends, useHeldSendsTo } from "../conversation/held-sends";
+import { composerSend, useHeldSends } from "../conversation/held-sends";
 import { type HostDraft, MentionComposer } from "../conversation/MentionComposer";
 import { PendingSendTurn } from "../conversation/PendingSendTurn";
 import { useSessionSends } from "../conversation/useSessionSends";
 import { focusOnDocument } from "../shell/roving";
 import { StopTrying } from "../writes/StopTrying";
+import { isLive, ofKind, useWriteSelection, useWrites, type Write } from "../writes/write-store";
 import {
   AGENT_ROW_SELECTOR,
   ISSUE_LIST_MARKS,
@@ -248,21 +249,32 @@ function SessionQueueBlocker({
   sendKey: MutationKey;
   sessionId: string;
 }): ReactNode {
-  const store = useHeldSends();
-  const pending = useHeldSendsTo(sessionId);
+  const writes = useWrites();
   const name = hashKey(sendKey);
-  const waiting = pending.some(
-    (held) => held.status === "waiting" && hashKey(held.mutationKey) === name
-  );
-  if (!waiting) return null;
-  const late = pending.find((held) => held.status === "late");
-  if (late?.status !== "late") return null;
+  const target = `session:${sessionId}`;
+  const late = useWriteSelection(`compose-blocker:${target}:${name}`, (rows) => {
+    let first: Write | undefined;
+    let waiting: Write | undefined;
+    for (const row of rows) {
+      if (row.target !== target || !isLive(row)) continue;
+      if (first === undefined || row.joined < first.joined) first = row;
+      if (row.status !== "queued") continue;
+      const send = ofKind(row, composerSend);
+      if (send !== undefined && hashKey(send.detail.mutationKey) === name) waiting = row;
+    }
+    return first?.status === "late" && waiting !== undefined && first.joined < waiting.joined
+      ? first
+      : undefined;
+  });
+  if (late === undefined) return null;
   return (
     <div className="flex flex-wrap items-center gap-3">
       <p className="text-sm" role="status">
-        Waiting for an earlier message to this agent.
+        {late.kind === composerSend.name
+          ? "Waiting for an earlier message to this agent."
+          : "Waiting for an earlier change to this session."}
       </p>
-      <StopTrying onStop={() => store.stop(late.mutationKey)} stopping={late.stopping} />
+      <StopTrying onStop={() => writes.stop(late.id)} stopping={late.stopping} />
     </div>
   );
 }

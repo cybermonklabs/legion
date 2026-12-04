@@ -7,7 +7,7 @@ import {
   type QueryClient,
   useQueryClient,
 } from "@tanstack/react-query";
-import { type Dispatch, type SetStateAction, useEffect, useRef, useState } from "react";
+import { type Dispatch, type SetStateAction, useEffect, useMemo, useRef, useState } from "react";
 
 import { api } from "../../api/client";
 import { agentMessagesQuery } from "../../api/queries";
@@ -15,7 +15,12 @@ import type { Actor } from "../../api/types";
 import { pastDeadlineKey } from "../../hooks/useSending";
 import { newSendKey } from "../../lib/send-key";
 import { partyMention } from "../refs/party-mention";
-import { retriesUnderItsKey, SEND_DEADLINE_MS, SendStoppedError } from "../writes/keyed-write";
+import {
+  refusedByDispatch,
+  retriesUnderItsKey,
+  SEND_DEADLINE_MS,
+  SendStoppedError,
+} from "../writes/keyed-write";
 import { type Shape, shape } from "../writes/tab-storage";
 import {
   defineWriteKind,
@@ -38,7 +43,6 @@ import {
   sameAddress,
   saveCommentEdit,
   sendAttempt,
-  unedited,
 } from "./send-request";
 
 /** A held send's draft as its composer restores it: the text, a suggestion's replacement, and
@@ -66,9 +70,6 @@ export interface ComposerSend {
    *  key nothing has gone out under, and this one waits for the draft to come back, where the
    *  send is this one again, its key with it. */
   readonly stoppedSend?: SentRequest;
-  /** Inbox Compose can move the editor without moving the request the store can retry. Only
-   *  the open dialog reads this address, so it is not kept across a reload. */
-  readonly composeAddress?: CarriedAddress;
 }
 
 /** A comment edit as a send keeps it across a reload: which comment it saves, the ids its press
@@ -519,14 +520,13 @@ function heldSend(write: Write<ComposerSend>): HeldSend | undefined {
   }
   let held = views.get(write);
   if (held !== undefined) return held;
-  const { composeAddress, request, stoppedSend } = write.detail;
-  const editorRequest = composeAddress === undefined ? request : { ...request, ...composeAddress };
+  const { request, stoppedSend } = write.detail;
   const base = {
     draft: write.detail.draft,
     id: write.id,
     mutationKey: write.detail.mutationKey,
     pressedAt: write.pressedAt,
-    request: editorRequest,
+    request,
     signingOutElsewhere: write.signingOutElsewhere,
   };
   switch (write.status) {
@@ -542,14 +542,10 @@ function heldSend(write: Write<ComposerSend>): HeldSend | undefined {
       held = { ...base, status: "late", stopping: write.stopping };
       break;
     case "refused": {
-      const moved =
-        composeAddress !== undefined &&
-        !sameAddress(request, editorRequest) &&
-        retriesUnderItsKey(write.refusal);
-      const movedFrom = stoppedSend ?? (moved ? request : undefined);
+      const refusal = stoppedSend === undefined ? write.refusal : new SendMovedError(stoppedSend);
       held = {
         ...base,
-        refusal: movedFrom === undefined ? write.refusal : new SendMovedError(movedFrom),
+        refusal,
         status: "refused",
       };
       break;
@@ -570,12 +566,28 @@ function heldIn(rows: readonly Write[]): HeldSend[] {
   return held;
 }
 
-/** The send `rows` holds under `mutationKey`, if any. */
-function heldUnder(rows: readonly Write[], mutationKey: MutationKey): HeldSend | undefined {
+/** Compose shows a refusal at its original address first. If there is none, only a stopped
+ *  request can follow the draft to another address. Other composers still hold one send. */
+function heldUnder(
+  rows: readonly Write[],
+  mutationKey: MutationKey,
+  address?: Address
+): HeldSend | undefined {
   const name = hashKey(sendName(mutationKey));
-  return heldIn(rows)
-    .filter((held) => hashKey(held.mutationKey) === name)
-    .at(-1);
+  let stopped: HeldSend | undefined;
+  for (let i = rows.length - 1; i >= 0; i--) {
+    const row = rows[i];
+    if (row === undefined) continue;
+    const write = ofKind(row, composerSend);
+    if (write === undefined || hashKey(write.detail.mutationKey) !== name) continue;
+    const held = heldSend(write);
+    if (held === undefined) continue;
+    if (address === undefined || held.status !== "refused" || sameAddress(held.request, address)) {
+      return held;
+    }
+    if (stopped === undefined && retriesUnderItsKey(held.refusal)) stopped = held;
+  }
+  return stopped;
 }
 
 /** `detail`, the record of a refused send whose refusal is `refusal`, carried to `to` by the
@@ -637,8 +649,8 @@ function holdsSeeds(held: HeldSend, seeds: HeldDraft["seeds"]): boolean {
 
 /**
  * The app's held sends, as its composers read and make them, over the one write store
- * (`writesOf`): one send per composer's name, which a composer that mounts under that name shows,
- * out or refused, whatever unmounted the one that made it.
+ * (`writesOf`). A generic composer holds one send; Inbox Compose keeps earlier sends recoverable
+ * under the same dialog and recipient name, including when it sends to another issue.
  */
 export class HeldSends {
   readonly #writes: Writes;
@@ -652,8 +664,8 @@ export class HeldSends {
     return this.#writes.subscribe(listener);
   }
 
-  get(mutationKey: MutationKey): HeldSend | undefined {
-    return heldUnder(this.#writes.rows(), mutationKey);
+  get(mutationKey: MutationKey, address?: Address): HeldSend | undefined {
+    return heldUnder(this.#writes.rows(), mutationKey, address);
   }
 
   /** Closes one dialog's recovery surface. Explicit Discard drops only its own sends. */
@@ -670,7 +682,7 @@ export class HeldSends {
         this.#writes.discard(write.id);
         continue;
       }
-      const { composeAddress: _editor, ...detail } = write.detail;
+      const { detail } = write;
       const mutationKey =
         detail.request.owner.kind === "session"
           ? releasedComposeName(detail.request.sendKey)
@@ -679,8 +691,8 @@ export class HeldSends {
     }
   }
 
-  /** Retry the matching request, not necessarily the last one this editor showed. Other
-   *  refusals must still be recoverable, including an unconfirmed send at the old address. */
+  /** Supersedes a definitive refusal at the same address, or an unconfirmed request retried
+   *  under its original key. Other requests stay recoverable. */
   #retryCompose(mutationKey: MutationKey, next: SentRequest): SentRequest {
     const rows = this.#writes.rows();
     const name = hashKey(mutationKey);
@@ -692,7 +704,7 @@ export class HeldSends {
       const { request } = write.detail;
       if (!sameAddress(request, next)) continue;
       const retry = requestFor(request, write.refusal, next);
-      if (retry.sendKey !== request.sendKey && !unedited(request, next)) continue;
+      if (retry.sendKey !== request.sendKey && !refusedByDispatch(write.refusal)) continue;
       this.#writes.supersede(write.id);
       return retry;
     }
@@ -725,14 +737,17 @@ export class HeldSends {
    *  margin compose's mark stays in the document for it. The refused draft lives at its send's
    *  address, or at the one the reader carried it to (`carry`), so only a request to that address
    *  is its Retry (`sameAddress`): one from a composer its host has moved to another - another
-   *  row's or thread's address, a Reply on a message - is refused too, and the refusal stands. */
+   *  row's or thread's address, a Reply on a message - is refused too, and the refusal stands.
+   *  Inbox Compose can send at another address without changing an earlier request. */
   send(mutationKey: MutationKey, request: SentRequest, visibleDraft = request.draft): boolean {
     const held = this.get(mutationKey);
-    if (held !== undefined && (held.status !== "refused" || !sameAddress(held.request, request))) {
-      return false;
+    if (held !== undefined && held.status !== "refused") return false;
+    if (isComposeSend(mutationKey)) {
+      request = this.#retryCompose(mutationKey, request);
+    } else if (held !== undefined) {
+      if (!sameAddress(held.request, request)) return false;
+      this.#writes.supersede(held.id);
     }
-    if (isComposeSend(mutationKey)) request = this.#retryCompose(mutationKey, request);
-    else if (held !== undefined) this.#writes.supersede(held.id);
     const { owner } = request;
     this.#writes
       .run({
@@ -817,12 +832,10 @@ export class HeldSends {
    *  may have been delivered (`SendMovedError`); carried back, it is that request again, under
    *  its own key. A move of the host's carries nothing (`send`). */
   carry(mutationKey: MutationKey, from: Address, to: CarriedAddress): void {
+    // Compose derives its refusal from the new address, without changing any stored request.
+    if (isComposeSend(mutationKey)) return;
     const held = this.get(mutationKey);
     if (held?.status !== "refused" || !sameAddress(held.request, from)) return;
-    if (isComposeSend(mutationKey)) {
-      this.#writes.amend(held.id, composerSend, (detail) => ({ ...detail, composeAddress: to }));
-      return;
-    }
     this.#writes.amend(held.id, composerSend, (detail) => carriedTo(detail, held.refusal, to));
   }
 
@@ -907,11 +920,30 @@ export function useHeldSends(): HeldSends {
   return heldSends(useQueryClient());
 }
 
-/** The held send under `mutationKey`, re-rendering when it changes. */
-export function useHeldSend(mutationKey: MutationKey | undefined): HeldSend | undefined {
-  return useWriteSelection(mutationKey === undefined ? "" : hashKey(mutationKey), (rows) =>
-    mutationKey === undefined ? undefined : heldUnder(rows, mutationKey)
+/** The held send under `mutationKey`, as shown at the dialog's address when supplied. */
+export function useHeldSend(
+  mutationKey: MutationKey | undefined,
+  address?: Address
+): HeldSend | undefined {
+  const key =
+    mutationKey === undefined
+      ? ""
+      : hashKey(address === undefined ? mutationKey : [mutationKey, address]);
+  const held = useWriteSelection(key, (rows) =>
+    mutationKey === undefined ? undefined : heldUnder(rows, mutationKey, address)
   );
+  return useMemo(() => {
+    if (held?.status !== "refused" || address === undefined || sameAddress(held.request, address)) {
+      return held;
+    }
+    // Only the editor sees this projection. Recovery and retries still read the stored request.
+    const { owner, replyTo, statement } = address;
+    return {
+      ...held,
+      refusal: new SendMovedError(held.request),
+      request: { ...held.request, owner, replyTo, statement },
+    };
+  }, [address, held]);
 }
 
 /** Every held send whose name starts with `prefix`, re-rendering only when one of them changes. */

@@ -918,10 +918,19 @@ export function MentionComposer({
   standing = false,
   stoppedAside,
 }: MentionComposerProps): ReactNode {
+  /** The statement the issue page's box comments on: part of the address the composer shows, as
+   *  its reply is. */
+  const statement = outline?.anchor;
+  const hosted = hostDraft !== undefined;
+  const composeAddress = useMemo<Address | undefined>(
+    () => (hosted ? { anchor, edit, owner, replyTo, statement } : undefined),
+    [anchor, edit, hosted, owner, replyTo, statement]
+  );
   // This composer's send, held by its target rather than by this mount (`useComposerSend`): a
   // composer that mounts where a send is out, or was refused, shows that send and its draft.
   // `landed` and `replaceDraft` are declared below, and run only once a send settles.
   const outgoing = useComposerSend(mutationKey, {
+    composeAddress,
     landed: (sent, answer) => landed(sent, answer),
     refused: (held) => replaceDraft(held.draft.draft),
   });
@@ -932,9 +941,6 @@ export function MentionComposer({
    *  keeps the draft itself (`hostDraft`). */
   const keptName = hostDraft === undefined ? composerName : undefined;
   const unsent = useUnsentDrafts();
-  /** The statement the issue page's box comments on: part of the address the composer shows, as
-   *  its reply is. */
-  const statement = outline?.anchor;
   // Only the mount reads it, so it is computed once rather than on every keystroke (`mountDraft`).
   // A host that keeps the draft gives the field its body, over a held send's draft too: a refused
   // or out send keeps its own request, and Send composes from the field as it stands.

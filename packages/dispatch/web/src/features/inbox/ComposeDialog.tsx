@@ -65,7 +65,6 @@ import {
   deliveryPlan,
   requestFor,
   type SentRequest,
-  sameAddress,
   sendAttempt,
 } from "../conversation/send-request";
 import { useAgents } from "../conversation/useAgents";
@@ -415,23 +414,6 @@ export function ComposeDialog({ onClose }: { onClose: () => void }): ReactNode {
   };
   const changeRecipients = (next: string[]) => {
     if (sendingNow()) return;
-    const [recipient] = next;
-    if (recipient !== undefined && next.length === 1 && recipient !== one) {
-      const key = composeSendKey(dialogId, recipient);
-      const held = heldSends.get(key);
-      const address = {
-        anchor: undefined,
-        edit: undefined,
-        owner:
-          issueKey === ""
-            ? { kind: "session" as const, sessionId: recipient }
-            : { issueKey, kind: "issue" as const },
-        replyTo: null,
-      };
-      if (held?.status === "refused" && !sameAddress(held.request, address)) {
-        heldSends.carry(key, held.request, address);
-      }
-    }
     composition.setSelected(() => new Set(next));
   };
   /** Escape, Cancel and a click on the backdrop do nothing while a send is out.
