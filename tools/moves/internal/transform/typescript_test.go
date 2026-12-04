@@ -777,6 +777,12 @@ func tsHazards() []tsRow {
 		return tsImporter("hazards/"+name, "web/src/features/inbox/"+name+suffix, before+tsTrailing, after+tsTrailingMoved)
 	}
 	same := func(name, suffix, text string) tsRow { return hazard(name, suffix, text, text) }
+	// moved is a hazard whose text names the moved file, as every one of its specifiers is
+	// rewritten.
+	moved := func(name, suffix, text string) tsRow {
+		return hazard(name, suffix, text, strings.ReplaceAll(text, `"../shell/roving`, `"../../lib/shell/roving`))
+	}
+	regexLine := `/'/.test("x"); import("../shell/roving"); //'`
 	jsxApostrophe := "function f() {\n" + tsCredentialRequests + "}\n" + "function g() {\n" + tsDrillDown + "}\n"
 	return []tsRow{
 		// Regular expressions holding a backtick and both quotes.
@@ -824,6 +830,67 @@ func tsHazards() []tsRow {
 		// closes, so the "<" is read again as code.
 		same("type_annotation_generic", ".tsx", tsLines(`const f: <T>(x: T) => T = g;`)),
 		same("hashbang", ".ts", tsLines(`#!/usr/bin/env bun`)),
+
+		// The type of an as or satisfies ends at an operator other than | and &, at a "," of the
+		// bracket it started in and at a ternary's ":"; a type alias's type ends at a line break.
+		// JSX may follow each.
+		moved("jsx_after_as_and", ".tsx", tsLines(`const el = x as boolean && <p>it's {import("../shell/roving")} don't</p>;`)),
+		same("jsx_after_as_logical", ".tsx", tsLines(
+			`const a = x as any ?? <p>it's</p>;`,
+			`const b = x as any || <p>it's</p>;`,
+			`const c = x satisfies boolean && <p>it's</p>;`,
+			`const d = true as const && <p>don't</p>;`)),
+		moved("jsx_after_as_in_array", ".tsx", tsLines(`const xs = [x as string, <p>it's {import("../shell/roving")}</p>];`)),
+		moved("jsx_after_as_in_ternary", ".tsx", tsLines(`const t = c ? x as string : <p>it's {import("../shell/roving")}</p>;`)),
+		moved("jsx_after_type_alias_line_break", ".tsx", tsLines(`type T = string`, `render(<p>it's {import("../shell/roving")}</p>);`)),
+		// What export default takes is an expression: JSX, or an object literal, whose [k]: is no
+		// type annotation.
+		moved("export_default_jsx", ".tsx", tsLines(`export default <p>it's {import("../shell/roving")} don't</p>;`)),
+		moved("export_default_object", ".tsx", tsLines(`export default { [k]: <p>it's</p>, b: () => import("../shell/roving") };`)),
+		// A "/" after the ">" that closes type arguments divides, also after an instantiation
+		// expression.
+		moved("division_after_as_type_args", ".ts", tsLines(
+			`const r = x as N<string> / f(require("../shell/roving")) / 2;`,
+			`const q = x satisfies N<string> / f(require("../shell/roving")) / 2;`)),
+		moved("division_after_instantiation_expression", ".ts", tsLines(`const i = f<string> / g(require("../shell/roving")) / 2;`)),
+		// The of of a for head goes before an expression; of as a name stays a name.
+		same("regex_after_for_of", ".ts", tsLines(`for (const m of /'/.exec("'") ?? []) {}`)),
+		moved("division_after_of_name", ".ts", tsLines(`let of = 2;`, `const h = of / f(require("../shell/roving")) / 2;`)),
+		// The "}" of a type alias's object type ends the statement at the line break after it.
+		moved("regex_after_type_alias_object", ".ts", tsLines(`type T = { a: string }`, regexLine)),
+		// The "}" of a function or class expression ends an expression, so a "/" after it
+		// divides; that of a declaration ends a statement.
+		moved("division_after_function_expression", ".ts", tsLines(
+			`const g = function () {} / f(require("../shell/roving")) / 2;`,
+			`const k = class {} / f(require("../shell/roving")) / 2;`,
+			`h(function () {} / f(require("../shell/roving")) / 2);`)),
+		moved("regex_after_function_declaration", ".ts", tsLines(
+			`function d() {}`, regexLine,
+			`class D {}`, regexLine,
+			`export default function () {}`, regexLine)),
+		// TypeScript's tree holds these calls with their type arguments.
+		moved("require_type_arguments", ".ts", tsLines(
+			`const r = require<Roving>("../shell/roving");`,
+			`mock.module<Roving>("../shell/roving", () => ({}));`,
+			`const u = new URL<Roving>("../shell/roving.ts", import.meta.url);`)),
+		// A statement ends at the line break after an import or export declaration, a
+		// declaration list, a label's or a case's function, and an ambient block; a type alias
+		// starts a line after an expression with no ";".
+		moved("regex_after_import_declarations", ".ts", tsLines(
+			`import { roving as r1 } from "../shell/roving"`, regexLine,
+			`export * from "../shell/roving"`, regexLine,
+			`import r2 = require("../shell/roving")`, regexLine,
+			`import r3 = ns.roving`, regexLine)),
+		moved("regex_after_declarations", ".ts", tsLines(
+			`let v!: string`, regexLine,
+			`let a: string, b: number`, regexLine)),
+		moved("regex_after_labeled_function", ".ts", tsLines(
+			`label: function lf() {}`, regexLine,
+			`switch (v) {`, `  case 1: function cf() {}`, `  `+regexLine, `}`)),
+		moved("regex_after_ambient_blocks", ".ts", tsLines(
+			`declare global { interface W { a: string } }`, regexLine,
+			`declare module "m" { export const a: string }`, regexLine)),
+		moved("regex_after_type_on_new_line", ".ts", tsLines(`const g = function () {}`, `type X = string`, regexLine)),
 	}
 }
 
@@ -844,6 +911,15 @@ func tsDecoys() []tsRow {
 		decoy("member_module", tsPane, tsLines(`other.module("../shell/roving", () => ({}));`)),
 		// From web/src/features/, shell/roving read as a relative path would name the moved file.
 		decoy("bare_specifier", "web/src/features/x.ts", tsLines(`import x from "shell/roving";`)),
+		// A "/" after the object literal of export default, or after the "}" of a function or
+		// class expression, divides, and the string after it holds the import.
+		decoy("division_after_export_default", tsPane, tsLines(`export default {} /'/; import("../shell/roving"); //'/ 1;`)),
+		decoy("division_after_function_expression", tsPane, tsLines(
+			`const g = function () {} /'/; import("../shell/roving"); //'/ 1;`,
+			`x = class {} /'/; import("../shell/roving"); //'/ 1;`,
+			`h(function () {} /'/; import("../shell/roving"); //'/ 1);`)),
+		// A JavaScript file has no type arguments in an expression: these are comparisons.
+		decoy("js_require_comparison", "web/src/features/inbox/pane.js", tsLines(`const r = require<T>("../shell/roving");`)),
 	}
 }
 

@@ -32,6 +32,7 @@ func ScanSpecifiers(path string, src []byte) ([]Specifier, error) {
 		path:    path,
 		src:     src,
 		jsx:     isJSXPath(path),
+		js:      isJSPath(path),
 	}
 	if err := s.scan(); err != nil {
 		return nil, err
@@ -40,8 +41,13 @@ func ScanSpecifiers(path string, src []byte) ([]Specifier, error) {
 }
 
 func isJSXPath(path string) bool {
-	return strings.HasSuffix(path, ".tsx") ||
-		strings.HasSuffix(path, ".jsx") ||
+	return strings.HasSuffix(path, ".tsx") || isJSPath(path)
+}
+
+// isJSPath reports whether path is a JavaScript file, in which TypeScript reads no type arguments
+// in an expression.
+func isJSPath(path string) bool {
+	return strings.HasSuffix(path, ".jsx") ||
 		strings.HasSuffix(path, ".js") ||
 		strings.HasSuffix(path, ".mjs") ||
 		strings.HasSuffix(path, ".cjs")
@@ -109,13 +115,14 @@ type bracketFrame struct {
 	open             byte // '(', '[', '{', '$' (for ${)
 	pos              int  // byte offset of opening delimiter
 	parenHead        bool // for '(': opened after if/for/while/with or 'for await'
+	fnParams         bool // for '(': opened the parameters of a function expression
 	braceBlock       bool // for '{': opened a block rather than an object literal
+	exprBody         bool // for '{': opened the body of a function or class expression
 	isJSXExpr        bool // for '{': opened inside JSX
 	typeBody         bool // interface / type-literal body
 	prevTernaryDepth int  // saved outer ternaryDepth
 	prevInType       bool // saved outer inType
 	prevTypeAngle    int  // saved outer typeAngleDepth
-	prevTypeBody     bool // saved outer typeBody
 	prevStmtStart    bool // saved outer stmtStart
 	inParenOfType    bool // '(' inside a type expression
 	braceClassBody   bool // '{' opened a class body
@@ -128,9 +135,15 @@ type tsState struct {
 	regexAllowed   bool
 	stmtStart      bool
 	inType         bool
+	typeExpr       bool // the type read at its level is that of an as or satisfies expression
+	condPending    int  // conditional types of that type whose extends is read and ? is not
+	condOpen       int  // conditional types of that type whose ? is read and : is not
 	typeAngleDepth int
-	typeBody       bool
 	classHead      bool
+	classExpr      bool // the class whose head is read is a class expression
+	fnHead         bool // a function expression's head is read, up to its parameters' "("
+	fnBody         bool // a function expression's parameters are read, and its body's "{" is not
+	declEnd        int  // end of the token that ends the import or export declaration read
 	typeHead       bool
 	forAwait       bool
 	prev           tsToken
@@ -149,6 +162,7 @@ type tsScanner struct {
 	path       string
 	src        []byte
 	jsx        bool
+	js         bool
 	specs      []Specifier
 	stack      []bracketFrame
 	trialDepth int
@@ -168,7 +182,6 @@ func (s *tsScanner) restore(st scannerState) {
 func (s *tsScanner) push(f bracketFrame) {
 	f.prevInType = s.inType
 	f.prevTypeAngle = s.typeAngleDepth
-	f.prevTypeBody = s.typeBody
 	f.prevTernaryDepth = s.ternaryDepth
 	f.prevStmtStart = s.stmtStart
 	s.stack = append(s.stack, f)
@@ -181,7 +194,6 @@ func (s *tsScanner) pop() bracketFrame {
 	s.stack = s.stack[:len(s.stack)-1]
 	s.inType = f.prevInType
 	s.typeAngleDepth = f.prevTypeAngle
-	s.typeBody = f.prevTypeBody
 	s.ternaryDepth = f.prevTernaryDepth
 	return f
 }
@@ -211,9 +223,10 @@ func lineAt(src []byte, pos int) int {
 	}
 	line := 1
 	for i := 0; i < pos; i++ {
-		if src[i] == '\n' {
+		switch src[i] {
+		case '\n':
 			line++
-		} else if src[i] == '\r' {
+		case '\r':
 			line++
 			if i+1 < pos && src[i+1] == '\n' {
 				i++
@@ -366,6 +379,9 @@ func (s *tsScanner) nextToken() (tsToken, error) {
 	n := len(s.src)
 	if s.pos >= n {
 		return tsToken{kind: tokEOF, start: s.pos, end: s.pos, newLine: newline}, nil
+	}
+	if newline {
+		s.endTypeAtLineBreak()
 	}
 
 	start := s.pos
@@ -858,7 +874,6 @@ func (s *tsScanner) scanJSXExprContainer() error {
 	s.push(bracketFrame{open: '{', pos: openPos, isJSXExpr: true})
 	s.inType = false
 	s.typeAngleDepth = 0
-	s.typeBody = false
 	s.ternaryDepth = 0
 	s.regexAllowed = true
 	s.stmtStart = false
@@ -933,8 +948,8 @@ func (s *tsScanner) scanJSXOpeningTag(elemStack *[]string) error {
 			if s.pos >= n {
 				return errJSXAbort
 			}
-			vc := src[s.pos]
-			if vc == '"' || vc == '\'' {
+			switch vc := src[s.pos]; vc {
+			case '"', '\'':
 				s.pos++
 				for s.pos < n && src[s.pos] != vc {
 					s.pos++
@@ -943,15 +958,15 @@ func (s *tsScanner) scanJSXOpeningTag(elemStack *[]string) error {
 					return errJSXAbort
 				}
 				s.pos++
-			} else if vc == '{' {
+			case '{':
 				if err := s.scanJSXExprContainer(); err != nil {
 					return err
 				}
-			} else if vc == '<' {
+			case '<':
 				if err := s.scanJSXElement(); err != nil {
 					return err
 				}
-			} else {
+			default:
 				return errJSXAbort
 			}
 		}
@@ -1182,27 +1197,51 @@ func (s *tsScanner) recordFromLiteral(p *tsLookahead, form string) {
 		return
 	}
 	if lit, ok := p.next(); ok && lit.kind == tokString {
-		s.recordLiteral(lit, form)
+		s.recordModuleSpecifier(lit, form)
 	}
 }
 
-// recordImportEquals records the string of `import n = require("s")`, where p has read the "=".
+// recordModuleSpecifier records lit, the module specifier of an import or export declaration,
+// and notes that the declaration, so the statement, ends with it.
+func (s *tsScanner) recordModuleSpecifier(lit tsToken, form string) {
+	s.declEnd = lit.end
+	s.recordLiteral(lit, form)
+}
+
+// recordImportEquals records the string of `import n = require("s")`, where p has read the "=",
+// and notes where the declaration ends: at that ")", or at the last name of `import n = a.b`.
 func (s *tsScanner) recordImportEquals(p *tsLookahead) {
-	req, ok := p.next()
-	if !ok || !req.isIdentText(s.src, "require") {
+	name, ok := p.next()
+	if !ok || name.kind != tokIdent {
 		return
 	}
-	lp, ok := p.next()
-	if !ok || lp.kind != tokLParen {
+	next, ok := p.next()
+	if !ok {
 		return
 	}
-	lit, ok := p.next()
-	if !ok || (lit.kind != tokString && lit.kind != tokNoSubTemplate) {
+	if next.kind == tokLParen && name.isIdentText(s.src, "require") {
+		lit, ok := p.next()
+		if !ok || (lit.kind != tokString && lit.kind != tokNoSubTemplate) {
+			return
+		}
+		if rp, ok := p.next(); ok && rp.kind == tokRParen {
+			s.declEnd = rp.end
+			s.recordLiteral(lit, "import-equals")
+		}
 		return
 	}
-	if rp, ok := p.next(); ok && rp.kind == tokRParen {
-		s.recordLiteral(lit, "import-equals")
+	end := name.end
+	for next.kind == tokDot {
+		part, ok := p.next()
+		if !ok || part.kind != tokIdent {
+			return
+		}
+		end = part.end
+		if next, ok = p.next(); !ok {
+			break
+		}
 	}
+	s.declEnd = end
 }
 
 func (s *tsScanner) matchImport(tok tsToken) {
@@ -1212,7 +1251,7 @@ func (s *tsScanner) matchImport(tok tsToken) {
 		return
 	}
 	if t1.kind == tokString {
-		s.recordLiteral(t1, "import")
+		s.recordModuleSpecifier(t1, "import")
 		return
 	}
 	if t1.kind == tokLParen {
@@ -1258,7 +1297,7 @@ func (s *tsScanner) matchImport(tok tsToken) {
 		if next.isIdentText(s.src, "from") {
 			lit, ok := p.next()
 			if ok && lit.kind == tokString {
-				s.recordLiteral(lit, "import")
+				s.recordModuleSpecifier(lit, "import")
 			}
 			return
 		}
@@ -1324,7 +1363,7 @@ func (s *tsScanner) matchExport(tok tsToken) {
 		}
 		lit, ok := p.next()
 		if ok && lit.kind == tokString {
-			s.recordLiteral(lit, "export")
+			s.recordModuleSpecifier(lit, "export")
 		}
 		return
 	}
@@ -1343,9 +1382,10 @@ func skipBalancedBraces(p *tsLookahead) bool {
 		if !ok || t.kind == tokEOF {
 			return false
 		}
-		if t.kind == tokLBrace {
+		switch t.kind {
+		case tokLBrace:
 			depth++
-		} else if t.kind == tokRBrace {
+		case tokRBrace:
 			depth--
 		}
 	}
@@ -1357,8 +1397,7 @@ func (s *tsScanner) matchRequire(tok tsToken) {
 		return
 	}
 	p := tsLookahead{src: s.src, pos: tok.end}
-	lp, ok := p.next()
-	if !ok || lp.kind != tokLParen {
+	if !s.callParen(&p) {
 		return
 	}
 	s.recordCallArgument(&p, "require")
@@ -1370,8 +1409,7 @@ func (s *tsScanner) matchNewURL(tok tsToken) {
 	if !ok || !urlTok.isIdentText(s.src, "URL") {
 		return
 	}
-	lp, ok := p.next()
-	if !ok || lp.kind != tokLParen {
+	if !s.callParen(&p) {
 		return
 	}
 	arg1, ok := p.next()
@@ -1431,11 +1469,22 @@ func (s *tsScanner) matchMockModule(tok tsToken) {
 	if !ok || !mod.isIdentText(s.src, "module") {
 		return
 	}
-	lp, ok := p.next()
-	if !ok || lp.kind != tokLParen {
+	if !s.callParen(&p) {
 		return
 	}
 	s.recordCallArgument(&p, "mock-module")
+}
+
+// callParen reads with p the "(" of a call, after the type arguments a TypeScript file may give
+// the callee first: require<T>("./a") calls require with "./a".
+func (s *tsScanner) callParen(p *tsLookahead) bool {
+	t, ok := p.next()
+	if ok && t.kind == tokLT && !s.js {
+		if t, ok = s.skipTypeArguments(t.end); ok {
+			p.pos = t.end
+		}
+	}
+	return ok && t.kind == tokLParen
 }
 
 func (s *tsScanner) advanceState(tok tsToken) {
@@ -1448,6 +1497,15 @@ func (s *tsScanner) advanceState(tok tsToken) {
 		s.forAwait = false
 	}
 
+	// A function expression's head holds a "*", its name and its type parameters before the "("
+	// of its parameters, and only its return type comes between their ")" and its body's "{".
+	if s.fnHead && s.typeAngleDepth == 0 && tok.kind != tokIdent && tok.kind != tokStar && tok.kind != tokLT && tok.kind != tokGT && tok.kind != tokLParen {
+		s.fnHead = false
+	}
+	if s.fnBody && !s.inType && tok.kind != tokColon && tok.kind != tokLBrace {
+		s.fnBody = false
+	}
+
 	if s.inType && s.typeAngleDepth == 0 {
 		switch tok.kind {
 		case tokSemi:
@@ -1457,21 +1515,16 @@ func (s *tsScanner) advanceState(tok tsToken) {
 				s.inType = false
 			}
 		case tokComma:
-			if len(s.stack) > 0 && s.stack[len(s.stack)-1].open == '(' && !s.stack[len(s.stack)-1].inParenOfType {
-				s.inType = false
-			} else if len(s.stack) == 0 {
+			// A "," ends a type that started in its bracket, which holds a list of parameters,
+			// elements or properties rather than the type.
+			if s.atTypeLevel() {
 				s.inType = false
 			}
-		case tokIdent:
-			if tok.newLine && !s.typeBody && prev.kind != tokOtherPunct && prev.kind != tokColon &&
-				prev.kind != tokEq && prev.kind != tokArrow && prev.kind != tokComma &&
-				prev.kind != tokQuestion && !prev.isWord(s.src, "extends") && !prev.isWord(s.src, "typeof") &&
-				!prev.isWord(s.src, "keyof") && !prev.isWord(s.src, "readonly") && !prev.isWord(s.src, "infer") &&
-				!prev.isWord(s.src, "as") && !prev.isWord(s.src, "satisfies") &&
-				!tok.isWord(s.src, "extends") && !tok.isWord(s.src, "is") {
-				if isStatementStartKeyword(s.src, tok) {
-					s.inType = false
-				}
+		default:
+			// An operator after a type, other than | and &, ends the type: the expression goes
+			// on with it.
+			if s.atTypeLevel() && completesType(s.src, prev) && s.isExpressionOperator(tok) {
+				s.inType = false
 			}
 		}
 	}
@@ -1484,20 +1537,27 @@ func (s *tsScanner) advanceState(tok tsToken) {
 			prev.isWord(s.src, "while") ||
 			prev.isWord(s.src, "with")
 		s.forAwait = false
-		s.push(bracketFrame{open: '(', pos: tok.start, parenHead: parenHead, inParenOfType: s.inType})
+		fnParams := false
+		if s.typeAngleDepth == 0 {
+			fnParams = s.fnHead
+			s.fnHead = false
+		}
+		s.push(bracketFrame{open: '(', pos: tok.start, parenHead: parenHead, fnParams: fnParams, inParenOfType: s.inType})
 		s.ternaryDepth = 0
 		if !s.inType {
 			s.typeAngleDepth = 0
-			s.typeBody = false
 		}
 		s.regexAllowed = true
 		s.stmtStart = false
 
 	case tokRParen:
 		if len(s.stack) > 0 && s.stack[len(s.stack)-1].open == '(' {
-			parenHead := s.pop().parenHead
-			s.regexAllowed = parenHead
-			s.stmtStart = parenHead
+			frame := s.pop()
+			s.regexAllowed = frame.parenHead
+			s.stmtStart = frame.parenHead
+			if frame.fnParams {
+				s.fnBody = true
+			}
 		} else {
 			s.regexAllowed = false
 			s.stmtStart = false
@@ -1531,21 +1591,27 @@ func (s *tsScanner) advanceState(tok tsToken) {
 			isTypeBody = false
 			braceBlock = true
 		}
-		s.push(bracketFrame{open: '{', pos: tok.start, braceBlock: braceBlock, typeBody: isTypeBody, braceClassBody: isClassBody})
+		exprBody := (isClassBody && s.classExpr) || (s.fnBody && !isTypeBody)
+		if !isTypeBody {
+			s.fnBody = false
+		}
+		s.push(bracketFrame{open: '{', pos: tok.start, braceBlock: braceBlock, exprBody: exprBody, typeBody: isTypeBody, braceClassBody: isClassBody})
 		s.classHead = false
+		s.classExpr = false
 		s.typeHead = false
 		s.ternaryDepth = 0
 		s.typeAngleDepth = 0
-		s.typeBody = isTypeBody
 		s.inType = isTypeBody
 		s.regexAllowed = true
 		s.stmtStart = braceBlock
 
 	case tokRBrace:
 		if len(s.stack) > 0 && s.stack[len(s.stack)-1].open == '{' {
+			// The "}" of a function or class expression ends an expression, after which a "/"
+			// divides; that of another block ends a statement.
 			frame := s.pop()
-			s.regexAllowed = frame.braceBlock
-			s.stmtStart = frame.braceBlock || frame.braceClassBody
+			s.regexAllowed = frame.braceBlock && !frame.exprBody
+			s.stmtStart = (frame.braceBlock || frame.braceClassBody) && !frame.exprBody
 		} else {
 			s.regexAllowed = false
 			s.stmtStart = false
@@ -1554,7 +1620,6 @@ func (s *tsScanner) advanceState(tok tsToken) {
 	case tokTemplateHead, tokTemplateMiddle:
 		s.inType = false
 		s.typeAngleDepth = 0
-		s.typeBody = false
 		s.ternaryDepth = 0
 		s.regexAllowed = true
 		s.stmtStart = false
@@ -1564,20 +1629,43 @@ func (s *tsScanner) advanceState(tok tsToken) {
 		s.stmtStart = false
 
 	case tokQuestion:
-		if !s.inType && !s.isOptionalMarker(tok.end) {
+		switch {
+		case s.atTypeLevel() && s.condPending > 0:
+			// The ? of a conditional type.
+			s.condPending--
+			s.condOpen++
+		case s.inType && !s.atTypeLevel(), s.isOptionalMarker(tok.end):
+		default:
+			// A ternary's ?, which ends a type before it.
+			s.inType = false
 			s.ternaryDepth++
 		}
 		s.regexAllowed = true
 		s.stmtStart = false
 
 	case tokColon:
-		if s.ternaryDepth > 0 && !s.inType {
+		stmtStart := false
+		switch {
+		case s.atTypeLevel() && s.condOpen > 0:
+			// The : of a conditional type.
+			s.condOpen--
+		case s.atTypeLevel() && s.ternaryDepth > 0:
+			// A ternary's :, which ends the type before it.
+			s.inType = false
 			s.ternaryDepth--
-		} else if !s.inType && s.isTypeAnnotationColon(prev) {
-			s.inType = true
+		case s.inType && !s.atTypeLevel():
+		case s.ternaryDepth > 0:
+			s.ternaryDepth--
+		case !s.inType && s.isTypeAnnotationColon(prev):
+			s.enterType(false)
+		default:
+			// The : of a case, a label or a property, which ends a type before it; in a block a
+			// statement follows it.
+			s.inType = false
+			stmtStart = len(s.stack) == 0 || s.stack[len(s.stack)-1].braceBlock
 		}
 		s.regexAllowed = true
-		s.stmtStart = false
+		s.stmtStart = stmtStart
 
 	case tokArrow:
 		if s.inType && prev.kind != tokRParen && !s.isInsideTypeContext() {
@@ -1589,7 +1677,7 @@ func (s *tsScanner) advanceState(tok tsToken) {
 	case tokEq:
 		if s.typeHead {
 			s.typeHead = false
-			s.inType = true
+			s.enterType(false)
 		}
 		s.regexAllowed = true
 		s.stmtStart = false
@@ -1602,14 +1690,16 @@ func (s *tsScanner) advanceState(tok tsToken) {
 		s.regexAllowed = true
 		s.stmtStart = false
 	case tokGT:
-		if s.typeAngleDepth > 0 {
+		// A ">" that closes type arguments ends a type or a callee, after which a "/" divides.
+		closes := s.typeAngleDepth > 0
+		if closes {
 			s.typeAngleDepth--
 		}
-		s.regexAllowed = true
+		s.regexAllowed = !closes
 		s.stmtStart = false
-
 	case tokSemi:
 		s.classHead = false
+		s.classExpr = false
 		s.typeHead = false
 		s.inType = false
 		s.typeAngleDepth = 0
@@ -1623,28 +1713,62 @@ func (s *tsScanner) advanceState(tok tsToken) {
 	case tokIdent:
 		if !tok.propName {
 			word := string(s.src[tok.start:tok.end])
+			regexAllowed := isExpressionKeyword(word)
+			stmtStart := word == "else" || word == "do" || word == "try" || word == "finally" || word == "export"
 			switch word {
-			case "class":
-				s.classHead = true
+			case "async":
+				// The modifier of a function on its line: the function is read where async is.
+				if s.isAsyncFunction(tok.end) {
+					regexAllowed, stmtStart = s.regexAllowed, s.stmtStart
+				}
+			case "function", "class":
+				// Read where an operand goes, it is an expression, whose "}" ends an expression;
+				// after export default it is a declaration.
+				exportDefault := prev.isWord(s.src, "default") || (prev.isWord(s.src, "async") && prevPrev.isWord(s.src, "default"))
+				expr := s.regexAllowed && !s.stmtStart && !exportDefault
+				if word == "class" {
+					s.classHead = true
+					s.classExpr = expr
+				} else {
+					s.fnHead = expr
+				}
 			case "implements":
 				if s.classHead {
-					s.inType = true
+					s.enterType(false)
 				}
 			case "interface":
-				if s.stmtStart || prev.isWord(s.src, "export") || prev.isWord(s.src, "declare") {
+				// A declaration starts a statement, also on a line after one with no ";".
+				if (s.stmtStart || tok.newLine || prev.isWord(s.src, "export") || prev.isWord(s.src, "declare") || prev.isWord(s.src, "default")) && s.nextIsName(tok.end) {
 					s.typeHead = true
 				}
 			case "type":
-				if (s.stmtStart || prev.isWord(s.src, "export") || prev.isWord(s.src, "declare")) && s.looksLikeTypeAlias(tok.end) {
+				if (s.stmtStart || tok.newLine || prev.isWord(s.src, "export") || prev.isWord(s.src, "declare")) && s.looksLikeTypeAlias(tok.end) {
 					s.typeHead = true
 				}
 			case "as", "satisfies":
-				if !s.inType && prev.kind != tokStar && !s.isImportExportAs() {
-					s.inType = true
+				// It starts a type, also after the type of an as or satisfies before it.
+				if (!s.inType || (s.atTypeLevel() && completesType(s.src, prev))) && prev.kind != tokStar && !s.isImportExportAs() {
+					s.enterType(true)
 				}
+			case "extends":
+				// At a type's level it starts a conditional type, but for the constraint of an infer.
+				if s.atTypeLevel() && !prevPrev.isWord(s.src, "infer") {
+					s.condPending++
+				}
+			case "default":
+				// After export, an expression follows, but for the declarations above; in a
+				// switch, a ":".
+				if prev.isWord(s.src, "export") {
+					regexAllowed = true
+				} else {
+					stmtStart = true
+				}
+			case "of":
+				// The of of a for head, after its binding, goes before an expression.
+				regexAllowed = s.isForOf(prev)
 			}
-			s.regexAllowed = isExpressionKeyword(word)
-			s.stmtStart = word == "else" || word == "do" || word == "try" || word == "finally" || word == "export" || word == "default"
+			s.regexAllowed = regexAllowed
+			s.stmtStart = stmtStart
 		} else {
 			s.regexAllowed = false
 			s.stmtStart = false
@@ -1653,6 +1777,12 @@ func (s *tsScanner) advanceState(tok tsToken) {
 	default:
 		s.regexAllowed = tok.kind != tokDot && tok.kind != tokQuestionDot
 		s.stmtStart = false
+	}
+
+	// The token that ends an import or export declaration ends the statement.
+	if tok.end == s.declEnd {
+		s.regexAllowed = true
+		s.stmtStart = true
 	}
 
 	s.prevPrev = prev
@@ -1679,7 +1809,10 @@ func (s *tsScanner) isBraceBlock(prev, prevPrev tsToken) bool {
 		return prevPrev.isWord(s.src, "class") || prevPrev.isWord(s.src, "extends") ||
 			prevPrev.isWord(s.src, "implements") || prevPrev.isWord(s.src, "namespace") ||
 			prevPrev.isWord(s.src, "module") || prevPrev.isWord(s.src, "enum") ||
-			prevPrev.isWord(s.src, "interface")
+			prevPrev.isWord(s.src, "interface") || prevPrev.isWord(s.src, "declare")
+	case tokString:
+		// module "m" { … }, the body of an ambient module.
+		return prevPrev.isWord(s.src, "module")
 	default:
 		return false
 	}
@@ -1704,7 +1837,8 @@ func (s *tsScanner) isTypeAnnotationColon(prev tsToken) bool {
 	if prev.isWord(s.src, "default") {
 		return false
 	}
-	if prev.kind == tokRParen || prev.kind == tokQuestion || prev.kind == tokRBracket || prev.kind == tokRBrace {
+	// A "!" before ":" is that of a definite assignment (let x!: T).
+	if prev.kind == tokRParen || prev.kind == tokQuestion || prev.kind == tokRBracket || prev.kind == tokRBrace || prev.kind == tokBang {
 		return true
 	}
 	if prev.kind == tokIdent {
@@ -1715,6 +1849,11 @@ func (s *tsScanner) isTypeAnnotationColon(prev tsToken) bool {
 			}
 		}
 		if s.prevPrev.isWord(s.src, "const") || s.prevPrev.isWord(s.src, "let") || s.prevPrev.isWord(s.src, "var") {
+			return true
+		}
+		// In a block, a name after "," before ":" is a declarator of a declaration list
+		// (let a: A, b: B).
+		if s.prevPrev.kind == tokComma && (len(s.stack) == 0 || s.stack[len(s.stack)-1].braceBlock) {
 			return true
 		}
 	}
@@ -1730,6 +1869,13 @@ func (s *tsScanner) isInsideTypeContext() bool {
 	return false
 }
 
+// nextIsName reports whether a name follows pos, as that of an interface declaration does.
+func (s *tsScanner) nextIsName(pos int) bool {
+	p := tsLookahead{src: s.src, pos: pos}
+	name, ok := p.next()
+	return ok && name.kind == tokIdent
+}
+
 func (s *tsScanner) looksLikeTypeAlias(afterType int) bool {
 	p := tsLookahead{src: s.src, pos: afterType}
 	name, ok := p.next()
@@ -1743,21 +1889,36 @@ func (s *tsScanner) looksLikeTypeAlias(afterType int) bool {
 	return next.kind == tokEq || next.kind == tokLT
 }
 
+// looksLikeGenericCallTypeArgs reports whether the "<" just before afterLT opens the type
+// arguments of an expression, as TypeScript 5.9.3 reads them in a TypeScript file
+// (parseTypeArgumentsInExpression, typescript.js:37000).
 func (s *tsScanner) looksLikeGenericCallTypeArgs(afterLT int) bool {
+	if s.js {
+		return false
+	}
+	next, ok := s.skipTypeArguments(afterLT)
+	return ok && canFollowTypeArguments(s.src, next)
+}
+
+// skipTypeArguments reads a type argument list from afterLT, just past its "<", to the ">" that
+// closes it, and returns the token after that ">". ok is false where a token that no type
+// argument list holds comes first, and where the ">" starts ">=", which TypeScript reads again
+// as an operator.
+func (s *tsScanner) skipTypeArguments(afterLT int) (tsToken, bool) {
 	tmp := tsScanner{tsState: tsState{pos: afterLT, inType: true, typeAngleDepth: 1}, src: s.src, trialDepth: 1}
 	angleDepth := 1
 	bracketDepth := 0
 	for angleDepth > 0 {
 		tok, err := tmp.nextToken()
 		if err != nil || tok.kind == tokEOF {
-			return false
+			return tsToken{}, false
 		}
 		switch tok.kind {
 		case tokLParen, tokLBracket, tokLBrace:
 			bracketDepth++
 		case tokRParen, tokRBracket, tokRBrace:
 			if bracketDepth == 0 {
-				return false
+				return tsToken{}, false
 			}
 			bracketDepth--
 		case tokLT:
@@ -1772,22 +1933,175 @@ func (s *tsScanner) looksLikeGenericCallTypeArgs(afterLT int) bool {
 			}
 		case tokSemi:
 			if bracketDepth == 0 {
-				return false
+				return tsToken{}, false
 			}
 		case tokOtherPunct:
 			if bracketDepth == 0 {
 				raw := string(s.src[tok.start:tok.end])
 				if raw != "|" && raw != "&" && raw != "-" {
-					return false
+					return tsToken{}, false
 				}
 			}
 		}
 	}
+	if tmp.pos < len(s.src) && s.src[tmp.pos] == '=' {
+		return tsToken{}, false
+	}
 	next, err := tmp.nextToken()
 	if err != nil {
+		return tsToken{}, false
+	}
+	return next, true
+}
+
+// canFollowTypeArguments reports whether next, the token after a type argument list, keeps the
+// list one, as TypeScript 5.9.3 decides (canFollowTypeArgumentsInExpression, typescript.js:37015):
+// a call's "(" or template does, as does a line break, a binary operator or a token that starts
+// no expression; "<", ">", "+" and "-" do not.
+func canFollowTypeArguments(src []byte, next tsToken) bool {
+	switch next.kind {
+	case tokLParen, tokNoSubTemplate, tokTemplateHead:
+		return true
+	case tokLT, tokGT:
 		return false
 	}
-	return next.kind == tokLParen || next.kind == tokNoSubTemplate || next.kind == tokTemplateHead
+	raw := string(src[next.start:next.end])
+	if raw == "+" || raw == "-" {
+		return false
+	}
+	if next.newLine {
+		return true
+	}
+	switch next.kind {
+	case tokIdent:
+		return next.isWord(src, "in") || next.isWord(src, "instanceof") || next.isWord(src, "as") || next.isWord(src, "satisfies")
+	case tokString, tokNumber, tokLBrace, tokLBracket, tokBang, tokPlusPlus, tokMinusMinus:
+		return false
+	case tokOtherPunct:
+		return raw != "~" && raw != "@"
+	}
+	return true
+}
+
+// atTypeLevel reports whether the scanner reads a type at that type's own level: the type of an
+// annotation, a type alias, an implements clause, or an as or satisfies expression, which
+// started in the innermost open bracket or outside every bracket, so the declaration or the
+// expression goes on after it. Type arguments, and a bracket that a type opened (a tuple, an
+// object type, a parenthesized or function type), are not that level.
+func (s *tsScanner) atTypeLevel() bool {
+	if !s.inType || s.typeAngleDepth > 0 {
+		return false
+	}
+	if len(s.stack) == 0 {
+		return true
+	}
+	top := s.stack[len(s.stack)-1]
+	return !top.prevInType && !top.typeBody
+}
+
+// enterType starts a type at the current level: expr says whether it is the type of an as or
+// satisfies expression, which goes on with an operator after the type, rather than that of a
+// declaration, after which a line break can end the statement.
+func (s *tsScanner) enterType(expr bool) {
+	s.inType = true
+	s.typeExpr = expr
+	s.condPending = 0
+	s.condOpen = 0
+}
+
+// completesType reports whether a type can end at tok: a name, other than a word that takes a
+// type after it, a literal, a closing bracket, or the ">" of type arguments. asserts is a name
+// here: TypeScript reads `asserts x` only where x is on asserts's line.
+func completesType(src []byte, tok tsToken) bool {
+	switch tok.kind {
+	case tokIdent:
+		if tok.propName {
+			return true
+		}
+		switch string(src[tok.start:tok.end]) {
+		case "keyof", "typeof", "readonly", "infer", "unique", "is", "extends", "new",
+			"abstract", "as", "satisfies", "implements":
+			return false
+		}
+		return true
+	case tokString, tokNumber, tokNoSubTemplate, tokTemplateTail, tokRParen, tokRBracket, tokRBrace, tokGT:
+		return true
+	}
+	return false
+}
+
+// isExpressionOperator reports whether tok is a binary operator that no type holds: every one but
+// | and &, with in and instanceof.
+func (s *tsScanner) isExpressionOperator(tok tsToken) bool {
+	switch tok.kind {
+	case tokSlash, tokStar, tokGT:
+		return true
+	case tokOtherPunct:
+		raw := string(s.src[tok.start:tok.end])
+		return raw != "|" && raw != "&"
+	case tokIdent:
+		return tok.isWord(s.src, "in") || tok.isWord(s.src, "instanceof")
+	}
+	return false
+}
+
+// endTypeAtLineBreak ends, before the token after a line break is read, the type read at its own
+// level where the type can end at the token before the line break and the token after it does
+// not go on with the type: TypeScript reads no type arguments, array type, extends clause or type
+// predicate across a line break. After the type of a declaration that token starts a statement;
+// after the type of an as or satisfies expression, a name, a literal or an opening bracket starts
+// one, and an operator goes on with the expression.
+func (s *tsScanner) endTypeAtLineBreak() {
+	if !s.atTypeLevel() || !completesType(s.src, s.prev) {
+		return
+	}
+	c := s.src[s.pos]
+	if s.typeExpr {
+		switch c {
+		case '(', '[', '{', '"', '\'', '`', '@', '0', '1', '2', '3', '4', '5', '6', '7', '8', '9':
+		default:
+			if !isIdentStart(s.src, s.pos) {
+				return
+			}
+		}
+		s.inType = false
+		s.stmtStart = true
+		return
+	}
+	switch c {
+	case '|', '&', '.', '?', ':', '=', ',', ';', ')', ']', '}', '>':
+		return
+	}
+	s.inType = false
+	s.regexAllowed = true
+	s.stmtStart = true
+}
+
+// isAsyncFunction reports whether the async that ends at afterAsync is the modifier of a function,
+// which follows it on its line.
+func (s *tsScanner) isAsyncFunction(afterAsync int) bool {
+	p := tsLookahead{src: s.src, pos: afterAsync}
+	next, ok := p.next()
+	return ok && !next.newLine && next.isIdentText(s.src, "function")
+}
+
+// isForOf reports whether an of after prev is the of of a for head: the innermost bracket is the
+// head's "(", and prev ends the binding before it.
+func (s *tsScanner) isForOf(prev tsToken) bool {
+	if len(s.stack) == 0 {
+		return false
+	}
+	top := s.stack[len(s.stack)-1]
+	if top.open != '(' || !top.parenHead {
+		return false
+	}
+	switch prev.kind {
+	case tokRBracket, tokRBrace:
+		return true
+	case tokIdent:
+		return !prev.isWord(s.src, "const") && !prev.isWord(s.src, "let") && !prev.isWord(s.src, "var") && !prev.isWord(s.src, "using")
+	}
+	return false
 }
 
 func (s *tsScanner) isImportExportAs() bool {
@@ -1798,18 +2112,6 @@ func isExpressionKeyword(word string) bool {
 	switch word {
 	case "return", "throw", "typeof", "void", "yield", "await", "delete",
 		"in", "instanceof", "new", "do", "else", "case", "break", "continue", "debugger":
-		return true
-	}
-	return false
-}
-
-func isStatementStartKeyword(src []byte, tok tsToken) bool {
-	if tok.kind != tokIdent || tok.propName {
-		return false
-	}
-	switch string(src[tok.start:tok.end]) {
-	case "const", "let", "var", "function", "class", "import", "export", "return",
-		"if", "for", "while", "switch", "try", "throw", "async", "declare", "interface", "type", "enum":
 		return true
 	}
 	return false
