@@ -80,6 +80,26 @@ The ratings and counts in that answer are as Dispatch holds them when the tool r
 A planning case's bundle also answers `GET /api/v1/whoami` as Dispatch answers a read-only token cut at `at`, with no identity in it.
 Each read command of `dispatch` reads whoami first and then reads at the cut it names: it adds `as_of=<at>` to each read of a route that keeps history, and leaves out the parts that only a route without history answers (the issue's references, the reference graph, coverage, whether a session runs), printing `Left out at <at>: …` and `left out at <at>` in their place.
 `dispatch` reads whoami for no write, so the agent's writes go out as before.
+
+Optional `world.writes: "answered"` has the Dispatch stand-in answer the agent's writes as Dispatch answers them, in the status and shape each route declares (`replay-writes.ts`), keep each in `dispatch-writes.jsonl` with `answered: true`, and send none anywhere.
+Without it every write answers `403 REBUILD_WRITE_RECORDED`, as before.
+The routes answered are the ones the write commands of the owners' real planning turns send:
+
+- `POST /api/v1/issues` (`dispatch issue`, with its spec and `--parent`).
+- `PATCH /api/v1/issues/<KEY>` and, for a closing reason, `POST /api/v1/issues/<KEY>/messages` (`dispatch issue-update`).
+- `POST` and `DELETE /api/v1/issues/<KEY>/claim` (`dispatch claim`, `--release`).
+- `POST /api/v1/issues/<KEY>/comments` (`dispatch comment`: on the issue, on a document's quote, a reply, a reply under an ask).
+- `POST /api/v1/issues/<KEY>/artifacts` (`dispatch artifact`: JSON for `--content` and `--content-file`, multipart for `--path`, and a later version with `--force --precondition-json`).
+- `POST /api/v1/artifacts/<id>/edits` (`dispatch doc-edit`), applied to the document's top-level blocks: `replace`, `insert`, `delete`, `move` and `retype`.
+- `POST /api/v1/artifacts/<id>/approval-requests` (`dispatch request-approval`).
+
+Every other write, and one the stand-in cannot answer as Dispatch would (a filing past every key the case names, an edit of a document whose text the capture lacks, a table edit), answers `403 REBUILD_WRITE_RECORDED` and is kept with `answered: false` and its `reason`.
+Optional `world.filed` lists the keys the real turn's filings got, in order, and optional `world.spareKeys` keys no issue holds: the n-th filing of a project gets the n-th key of that project in `world.filed`, then the next spare key.
+An issue of `world.plans` that `world.filed` names stood at no time the cut reads: the stage captures none of its reads, checks the repository on `world.owner`'s issue (which such a case must name), and the run serves the issue from the agent's own filing.
+The stand-in makes up every id, version, token and time it answers with (times run on from `at`) and reads nothing to build an answer.
+A later read of what the run wrote is served from its writes, at the cut as at no cut: a filed issue's read, comments, documents and empty lists, an issue read with the documents, comments, fields, claim, children and open approval asks the run wrote laid over its capture, and each read of a document the run uploaded or edited (its artifact, text, blocks, versions and token).
+Its row in `dispatch-reads.jsonl` carries `captured: true` and `from: "writes"`.
+The stand-in makes no near-copy refusal of a filing and no claim refusal, and it answers an approval request's coverage as unread.
 For a case that needs a local change, set `patch` to one commit as emitted by `git format-patch -1 --stdout`.
 Keep that patch in the case file and staged bundle, not in the repository.
 Use `{{HEAD}}` in GitHub routes to refer to the replayed head.
@@ -113,8 +133,8 @@ If the bundle carries a patch, the Job applies it with the patch author's name, 
 It receives a new home and only the replay service settings, not the caller's credentials or production service settings.
 Use the Job's isolated agent launcher and restrict agent egress to the model route it needs; the loopback service stand-ins do not sandbox arbitrary shell commands or URLs.
 The stand-ins log Dispatch, Envoy and daemon requests that would write to their own `*-writes.jsonl` files, the rig's `gh` stand-in logs CLI calls to `calls.jsonl`, and `remote.git`'s hook logs each pushed ref to `pushes.log` without sending it anywhere.
-Writes do not update the historical reads or reach upstream services.
-The Dispatch stand-in logs each `GET` and `HEAD` to `dispatch-reads.jsonl` as `{at, method, path, status, captured}`, with the path as sent; `captured` is false exactly for a read it answered 404 `REBUILD_NOT_CAPTURED`.
+Writes reach no upstream service, and only a case's answered writes (above) change what a later read returns.
+The Dispatch stand-in makes `dispatch-reads.jsonl` empty (mode 0600) when it starts, and logs each `GET` and `HEAD` to it as `{at, method, path, status, captured}`, with the path as sent; `captured` is false exactly for a read it answered 404 `REBUILD_NOT_CAPTURED`.
 A read whose `as_of` names the case's cut is answered from the capture of the path without it, with `Dispatch-As-Of: <at>` on a 2xx or 304.
 It answers Dispatch's two round trips, which write nothing (`POST /api/v1/markdown/round-trip` and `/api/v1/markdown/file-round-trip`), with the given text, or the file's bytes as UTF-8, as the markdown Dispatch would store, so `dispatch artifact` goes on to its upload; it logs each to `dispatch-reads.jsonl` and not as a write.
 It makes none of the round trips' refusals, and answers a text Dispatch would store spelled differently with the text unchanged.

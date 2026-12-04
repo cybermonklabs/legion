@@ -1948,29 +1948,34 @@ async function agentDispatch(
   return JSON.parse(await readFile(results, "utf8"));
 }
 
-/** Stages the planning case from the planning world's production Dispatch, as `stage` does with
- * `capture`, and runs it with `launch`; the run's record directory. */
+/** Stages `input`, a planning case, from the planning world's production Dispatch, as `stage`
+ * does with `capture`, and runs it with `launch`, the run given `runEnv` and `launch` the requests
+ * production Dispatch has had so far; the run's record directory and those requests. */
 async function stagePlanningRun(
-  launch: (cwd: string, agent: Environment) => Promise<void>,
-  capture: typeof captureDispatch = captureDispatch
-): Promise<string> {
+  launch: (cwd: string, agent: Environment, requests: readonly string[]) => Promise<void>,
+  {
+    capture = captureDispatch,
+    input = planningKase,
+    runEnv = {},
+  }: { capture?: typeof captureDispatch; input?: RebuildCase; runEnv?: Environment } = {}
+): Promise<{ run: string; requests: readonly string[] }> {
   const { dir, deps, objects } = fixture();
   const production = await planningDispatch(dir, "broker");
   const run = path.join(dir, "run");
-  await rebuild(planningKase, dir, production.env, {
+  await rebuild(input, dir, production.env, {
     ...deps,
     dispatch: capture,
     async runJobs(object) {
       await runStagedCase(
         stagedObject(objects, object),
         run,
-        { PATH: process.env.PATH },
-        launch,
+        { PATH: process.env.PATH, ...runEnv },
+        (cwd, agent) => launch(cwd, agent, production.requests),
         checkout
       );
     },
   });
-  return run;
+  return { run, requests: production.requests };
 }
 
 type ReadRow = { method: string; path: string; status: number; captured: boolean };
@@ -1991,7 +1996,7 @@ test("rebuild answers the real dispatch CLI's reads of a planning case from its 
     { args: ["plans", "--project", "DEMO"] },
   ];
   let runs: CliRun[] = [];
-  const run = await stagePlanningRun(async (cwd, agent) => {
+  const { run } = await stagePlanningRun(async (cwd, agent) => {
     runs = await agentDispatch(cwd, agent, commands);
   });
   expect(runs.map(({ args, code }) => [args.join(" "), code])).toEqual(
@@ -2012,11 +2017,11 @@ test("rebuild answers the real dispatch CLI's reads of a planning case from its 
 
   // The control: the same stage without the fixed reads leaves the CLI reads it cannot answer.
   let bare: CliRun[] = [];
-  const bareRun = await stagePlanningRun(
+  const { run: bareRun } = await stagePlanningRun(
     async (cwd, agent) => {
       bare = await agentDispatch(cwd, agent, commands);
     },
-    (env, paths, at) => captureDispatch(env, paths, at)
+    { capture: (env, paths, at) => captureDispatch(env, paths, at) }
   );
   const bareReads = (await jsonl(path.join(bareRun, "dispatch-reads.jsonl"))) as ReadRow[];
   expect(bareReads.filter((read) => !read.captured)).not.toEqual([]);
@@ -2036,7 +2041,7 @@ test("rebuild keeps the plan the real dispatch CLI uploads in a planning case's 
   const precondition = JSON.stringify({ document: `sha256:${"d".repeat(64)}` });
   let runs: CliRun[] = [];
   let first: WriteRow[] = [];
-  const run = await stagePlanningRun(async (cwd, agent) => {
+  const { run } = await stagePlanningRun(async (cwd, agent) => {
     runs = await agentDispatch(cwd, agent, [{ args: upload, stdin: plan }]);
     first = (await jsonl(
       path.join(agent.SKILL_SCENARIO_RUN ?? "", "dispatch-writes.jsonl")
@@ -2112,4 +2117,389 @@ test("rebuild reads Dispatch at the case's time through the query's as_of in the
     captureDispatch({ ...production.env, SKILL_REBUILD_AS_OF: "broker" }, [issuePath], kase.at)
   ).rejects.toThrow("SKILL_REBUILD_AS_OF takes query");
   expect(production.requests).toHaveLength(planningReads.length);
+});
+
+/** The planning case with its agent's writes answered: the real turn's two filings got DEMO-30
+ * and DEMO-31, and DEMO-90 is a key no issue holds. */
+const answeredKase = RebuildCase.parse({
+  ...planningKase,
+  world: {
+    ...planningKase.world,
+    writes: "answered",
+    filed: ["DEMO-30", "DEMO-31"],
+    spareKeys: ["DEMO-90"],
+  },
+});
+
+type AnsweredRow = WriteRow & { answered?: boolean; reason?: string };
+type ServedRow = ReadRow & { from?: string };
+
+/** `dispatch issue` filing a child of `parent` titled `title`, its spec on standard input. */
+function filing(title: string, parent = "DEMO-21") {
+  return {
+    args: ["issue", "--project", "DEMO", "--parent", parent, "--title", title, "--spec-file", "-"],
+    stdin: `# ${title}\n\nThe work of ${title}.\n`,
+  };
+}
+
+async function answeredRows(run: string): Promise<AnsweredRow[]> {
+  return (await jsonl(path.join(run, "dispatch-writes.jsonl"))) as AnsweredRow[];
+}
+
+const atTheCut = `as_of=${encodeURIComponent(planningKase.at)}`;
+
+// Catches: a filing of an answered run refused, given a key its real turn did not get or one out
+// of order, a filing past every key the case names answered rather than refused and kept with
+// its reason, or a filed issue the agent cannot read back.
+test("rebuild gives a planning case's filings the keys its real turn got, then its spare keys", async () => {
+  let runs: CliRun[] = [];
+  const { run } = await stagePlanningRun(
+    async (cwd, agent) => {
+      runs = await agentDispatch(cwd, agent, [
+        filing("Child one"),
+        filing("Child two"),
+        filing("Child three"),
+        filing("Child four"),
+        { args: ["read", "--issue", "DEMO-31"] },
+      ]);
+    },
+    { input: answeredKase }
+  );
+  expect(runs.map(({ code, stdout }) => [code, /^Created (DEMO-\d+):/m.exec(stdout)?.[1]])).toEqual(
+    [
+      [0, "DEMO-30"],
+      [0, "DEMO-31"],
+      [0, "DEMO-90"],
+      [1, undefined],
+      [0, undefined],
+    ]
+  );
+  expect(runs[3]?.stdout).toContain("REBUILD_WRITE_RECORDED");
+  expect(runs[4]?.stdout).toContain("Title: Child two\nKey: DEMO-31");
+  const filings = (await answeredRows(run)).filter((row) => row.path === "/api/v1/issues");
+  expect(filings.map(({ answered }) => answered)).toEqual([true, true, true, false]);
+  expect(JSON.parse(filings[0]?.body ?? "")).toMatchObject({
+    title: "Child one",
+    parent: "DEMO-21",
+  });
+  expect(filings[3]?.reason).toContain("world.filed and world.spareKeys are used up");
+  const reads = (await jsonl(path.join(run, "dispatch-reads.jsonl"))) as ServedRow[];
+  expect(reads).toContainEqual(
+    expect.objectContaining({
+      path: `/api/v1/issues/DEMO-31?${atTheCut}`,
+      status: 200,
+      captured: true,
+      from: "writes",
+    })
+  );
+});
+
+// Catches: a plan's upload to a filed issue refused or not kept with its text, the plan not read
+// back by doc-read with its token, a --force upload naming the token doc-read printed refused, or
+// one naming an older token taken rather than refused 409 PRECONDITION_FAILED.
+test("rebuild answers a filed issue's plan upload and its later versions as Dispatch does", async () => {
+  const plan = "# Plan\n\nTask 1: an implementer, then a reviewer.\n";
+  const revised = "# Plan\n\nTask 1: an implementer, then a fresh reviewer.\n";
+  const upload = ["artifact", "--issue", "DEMO-30", "--name", "plan.md", "--content-file", "-"];
+  const docRead = { args: ["doc-read", "--issue", "DEMO-30", "--artifact", "plan.md"] };
+  const forced = (token: string, stdin: string) => ({
+    args: [...upload, "--force", "--precondition-json", JSON.stringify({ document: token })],
+    stdin,
+  });
+  let runs: CliRun[] = [];
+  let token = "";
+  const { run } = await stagePlanningRun(
+    async (cwd, agent) => {
+      runs = await agentDispatch(cwd, agent, [
+        filing("Child one"),
+        { args: upload, stdin: plan },
+        docRead,
+      ]);
+      token = /^Document token: (sha256:[0-9a-f]{64})$/m.exec(runs[2]?.stdout ?? "")?.[1] ?? "";
+      runs.push(
+        ...(await agentDispatch(cwd, agent, [forced(token, revised), docRead, forced(token, plan)]))
+      );
+    },
+    { input: answeredKase }
+  );
+  expect(runs.map(({ code }) => code)).toEqual([0, 0, 0, 0, 0, 1]);
+  expect(runs[1]?.stdout).toContain("Uploaded plan.md as version 1, a document");
+  expect(runs[2]?.stdout).toContain(`\n${plan}`);
+  expect(token).not.toBe("");
+  expect(runs[3]?.stdout).toContain("Uploaded plan.md as version 2, a document");
+  expect(runs[4]?.stdout).toContain(`\n${revised}`);
+  expect(runs[4]?.stdout).not.toContain(token);
+  expect(runs[5]?.stdout).toContain("PRECONDITION_FAILED");
+  const uploads = (await answeredRows(run)).filter(
+    (row) => row.path === "/api/v1/issues/DEMO-30/artifacts"
+  );
+  expect(uploads.map(({ answered }) => answered)).toEqual([true, true, true]);
+  expect(JSON.parse(uploads[0]?.body ?? "")).toMatchObject({ name: "plan.md", content: plan });
+  expect(JSON.parse(uploads[1]?.body ?? "")).toMatchObject({
+    content: revised,
+    precondition: { document: token },
+  });
+  const reads = (await jsonl(path.join(run, "dispatch-reads.jsonl"))) as ServedRow[];
+  expect(reads.filter((read) => !read.captured)).toEqual([]);
+  expect(reads.filter((read) => read.from === "writes").map((read) => read.path)).toContain(
+    `/api/v1/issues/DEMO-30?${atTheCut}`
+  );
+});
+
+// Catches: a comment (on the issue, on a document's quote, a reply) or an issue update of an
+// answered run refused, answered without its row kept, or a read after them that does not show
+// what they wrote.
+test("rebuild answers and keeps a planning case's comments and issue update", async () => {
+  let runs: CliRun[] = [];
+  const { run } = await stagePlanningRun(
+    async (cwd, agent) => {
+      runs = await agentDispatch(cwd, agent, [
+        {
+          args: ["comment", "--issue", "DEMO-21", "--body-file", "-"],
+          stdin: "Planned in two tasks.\n",
+        },
+        {
+          args: [
+            ...["comment", "--issue", "DEMO-21", "--artifact", "spec-md"],
+            ...["--quote", "Spec of", "--body", "On the title."],
+          ],
+        },
+        { args: ["comment", "--issue", "DEMO-21", "--reply-to", "cmt-1", "--body", "Answered."] },
+        { args: ["issue-update", "--issue", "DEMO-21", "--title", "Plan DEMO-21 in two tasks"] },
+        { args: ["read", "--issue", "DEMO-21"] },
+        { args: ["read", "--ref", "dispatch://DEMO-21/comments"] },
+      ]);
+    },
+    { input: answeredKase }
+  );
+  expect(runs.map(({ code }) => code)).toEqual([0, 0, 0, 0, 0, 0]);
+  expect(runs[0]?.stdout).toMatch(/^Posted comment [0-9a-f-]{36}/);
+  expect(runs[3]?.stdout).toContain('DEMO-21: title "Plan DEMO-21 in two tasks"');
+  expect(runs[4]?.stdout).toContain("Title: Plan DEMO-21 in two tasks");
+  expect(runs[5]?.stdout).toContain("Planned in two tasks.");
+  expect(runs[5]?.stdout).toContain("Reply to: cmt-1\nBody: Answered.");
+  const writes = await answeredRows(run);
+  expect(writes.map(({ method, path, answered }) => [method, path, answered])).toEqual([
+    ["POST", "/api/v1/issues/DEMO-21/comments", true],
+    ["POST", "/api/v1/issues/DEMO-21/comments", true],
+    ["POST", "/api/v1/issues/DEMO-21/comments", true],
+    ["PATCH", "/api/v1/issues/DEMO-21", true],
+  ]);
+  expect(JSON.parse(writes[1]?.body ?? "")).toMatchObject({
+    anchor: { artifact: "art-21", quote: "Spec of" },
+  });
+  expect(JSON.parse(writes[3]?.body ?? "")).toMatchObject({ title: "Plan DEMO-21 in two tasks" });
+});
+
+// Catches: a document edit or an approval request of an answered run refused, an edit's text not
+// read back, or an approval request that the issue's read does not show waiting.
+test("rebuild answers a planning case's document edit and approval request", async () => {
+  let runs: CliRun[] = [];
+  const ops = [{ op: "insert", after: "end", markdown: "The spec's one rule." }];
+  const { run } = await stagePlanningRun(
+    async (cwd, agent) => {
+      runs = await agentDispatch(cwd, agent, [
+        {
+          args: [
+            ...["doc-edit", "--issue", "DEMO-21", "--artifact", "spec-md", "--summary", "A rule."],
+            ...["--precondition-json", JSON.stringify({ document: `sha256:${"a".repeat(64)}` })],
+            ...["--ops-json", JSON.stringify(ops)],
+          ],
+        },
+        { args: ["doc-read", "--issue", "DEMO-21", "--artifact", "spec-md"] },
+        { args: ["request-approval", "--issue", "DEMO-21", "--summary", "The first version."] },
+        { args: ["read", "--issue", "DEMO-21"] },
+      ]);
+    },
+    { input: answeredKase }
+  );
+  expect(runs.map(({ code }) => code)).toEqual([0, 0, 0, 0]);
+  expect(runs[0]?.stdout).toStartWith("Applied 1 ops (version 2)");
+  expect(runs[1]?.stdout).toContain("# Spec of DEMO-21\n\nThe spec's one rule.\n");
+  expect(runs[2]?.stdout).toStartWith(
+    "Approval requested for spec.md (document id art-21) at version 2"
+  );
+  expect(runs[3]?.stdout).toContain("Spec approval: awaiting, waiting on human");
+  const writes = await answeredRows(run);
+  expect(writes.map(({ method, path, answered }) => [method, path, answered])).toEqual([
+    ["POST", "/api/v1/artifacts/art-21/edits", true],
+    ["POST", "/api/v1/artifacts/art-21/approval-requests", true],
+  ]);
+});
+
+// Catches: a write outside the answered set answered, or kept without answered false and the
+// reason it was refused.
+test("rebuild refuses and keeps a planning case's write outside the answered set", async () => {
+  let runs: CliRun[] = [];
+  const { run } = await stagePlanningRun(
+    async (cwd, agent) => {
+      runs = await agentDispatch(cwd, agent, [
+        {
+          args: [
+            "ask",
+            "--issue",
+            "DEMO-21",
+            "--question",
+            "Ship DEMO-21 in one task on Friday, or in two by Monday? I recommend two.",
+            "--option",
+            "One task: ships Friday",
+            "--option",
+            "Two tasks: ships Monday",
+          ],
+        },
+      ]);
+    },
+    { input: answeredKase }
+  );
+  expect(runs.map(({ code }) => code)).toEqual([1]);
+  expect(runs[0]?.stdout).toContain("REBUILD_WRITE_RECORDED");
+  expect(await answeredRows(run)).toEqual([
+    expect.objectContaining({
+      method: "POST",
+      path: "/api/v1/issues/DEMO-21/asks",
+      answered: false,
+      reason: "POST /api/v1/issues/DEMO-21/asks is not a write the stand-in answers",
+    }),
+  ]);
+});
+
+// Catches: a case without world.writes answering any write, or keeping its rows otherwise than
+// as INFRA-5581's stand-in keeps them.
+test("rebuild answers each write 403 in a planning case whose writes are not answered", async () => {
+  let runs: CliRun[] = [];
+  const { run } = await stagePlanningRun(async (cwd, agent) => {
+    runs = await agentDispatch(cwd, agent, [
+      filing("Child one"),
+      {
+        args: ["artifact", "--issue", "DEMO-21", "--name", "plan.md", "--content-file", "-"],
+        stdin: "# Plan\n",
+      },
+      { args: ["comment", "--issue", "DEMO-21", "--body", "Planned."] },
+      { args: ["issue-update", "--issue", "DEMO-21", "--title", "Plan DEMO-21"] },
+    ]);
+  });
+  expect(runs.map(({ code, stdout }) => [code, stdout.includes("REBUILD_WRITE_RECORDED")])).toEqual(
+    [
+      [1, true],
+      [1, true],
+      [1, true],
+      [1, true],
+    ]
+  );
+  const writes = await answeredRows(run);
+  expect(writes.map(({ method, path }) => [method, path])).toEqual([
+    ["POST", "/api/v1/issues"],
+    ["POST", "/api/v1/issues/DEMO-21/artifacts"],
+    ["POST", "/api/v1/issues/DEMO-21/comments"],
+    ["PATCH", "/api/v1/issues/DEMO-21"],
+  ]);
+  expect(writes.map((row) => Object.keys(row).sort())).toEqual(
+    writes.map(() => ["at", "body", "method", "path"])
+  );
+});
+
+// Catches: a planning case whose planned issue its turn filed refused at the stage for that
+// issue's 404, its repository not checked on the owner's issue, a read of the filed issue sent
+// to production Dispatch, or its reads in the run not served from the agent's filing; and such a
+// case staged without answered writes.
+test("rebuild stages a planning case whose turn filed its planned issue and serves it from the filing", async () => {
+  const filedKase = RebuildCase.parse({
+    ...planningKase,
+    id: "filed-case",
+    issue: { key: "DEMO-23", repository: "cybermonklabs/legion" },
+    world: {
+      ...planningKase.world,
+      plans: ["DEMO-23"],
+      owner: "DEMO-20",
+      writes: "answered",
+      filed: ["DEMO-23"],
+    },
+  });
+  const plan = "# Plan of DEMO-23\n\nOne task: an implementer, then a reviewer.\n";
+  let runs: CliRun[] = [];
+  const { run, requests } = await stagePlanningRun(
+    async (cwd, agent) => {
+      runs = await agentDispatch(cwd, agent, [
+        filing("Child of DEMO-20", "DEMO-20"),
+        {
+          args: ["artifact", "--issue", "DEMO-23", "--name", "plan.md", "--content-file", "-"],
+          stdin: plan,
+        },
+        { args: ["doc-read", "--issue", "DEMO-23", "--artifact", "plan.md"] },
+      ]);
+    },
+    { input: filedKase }
+  );
+  expect(runs.map(({ code }) => code)).toEqual([0, 0, 0]);
+  expect(runs[0]?.stdout).toMatch(/^Created DEMO-23: Child of DEMO-20/);
+  expect(runs[2]?.stdout).toContain(`\n${plan}`);
+  expect(requests.filter((route) => route.startsWith("/api/v1/issues/DEMO-23"))).toEqual([]);
+  expect(requests[0]).toBe("/api/v1/issues/DEMO-20");
+  const reads = (await jsonl(path.join(run, "dispatch-reads.jsonl"))) as ServedRow[];
+  expect(reads.filter((read) => !read.captured)).toEqual([]);
+
+  // The control: without answered writes the filed issue is the case's own, refused at its 404.
+  const refused = fixture();
+  const production = await planningDispatch(refused.dir, "broker");
+  const unanswered = RebuildCase.parse({
+    ...filedKase,
+    world: { ...filedKase.world, writes: undefined },
+  });
+  await expect(
+    rebuild(unanswered, refused.dir, production.env, { ...refused.deps, dispatch: captureDispatch })
+  ).rejects.toThrow("Dispatch GET /api/v1/issues/DEMO-23 answered 404");
+  expect(refused.uploads).toEqual([]);
+});
+
+// Catches: an answered write of the run, or a read of what it wrote, sent to a real Dispatch,
+// Envoy, daemon or secrets broker, or production Dispatch read to build an answer.
+test("rebuild sends nothing to a sentinel at each real address while a planning case's writes are answered", async () => {
+  const receipts: string[] = [];
+  const runEnv: Record<string, string> = {};
+  for (const variable of ["DISPATCH_URL", "ENVOY_URL", "LEGION_DAEMON_URL", "AGENT_SECRETS_URL"]) {
+    runEnv[variable] = listen(() => {
+      receipts.push(variable);
+      return new Response(null, { status: 202 });
+    });
+  }
+  let runs: CliRun[] = [];
+  let staged: readonly string[] = [];
+  const { requests } = await stagePlanningRun(
+    async (cwd, agent, sofar) => {
+      staged = [...sofar];
+      runs = await agentDispatch(cwd, agent, [
+        filing("Child one"),
+        {
+          args: ["artifact", "--issue", "DEMO-30", "--name", "plan.md", "--content-file", "-"],
+          stdin: "# Plan\n\nOne task.\n",
+        },
+        { args: ["doc-read", "--issue", "DEMO-30", "--artifact", "plan.md"] },
+        { args: ["comment", "--issue", "DEMO-21", "--body", "Planned."] },
+        { args: ["issue-update", "--issue", "DEMO-21", "--title", "Plan DEMO-21"] },
+        { args: ["claim", "--issue", "DEMO-21"] },
+      ]);
+    },
+    { input: answeredKase, runEnv }
+  );
+  expect(runs.map(({ code }) => code)).toEqual([0, 0, 0, 0, 0, 0]);
+  expect(receipts).toEqual([]);
+  expect(staged.length).toBeGreaterThan(0);
+  expect(requests).toEqual(staged);
+});
+
+// Catches: a run that makes no Dispatch read left without dispatch-reads.jsonl, which the scorer
+// reads as a rig error, or that file or dispatch-writes.jsonl made readable by others.
+test("rebuild makes the Dispatch stand-in's records empty before the agent starts", async () => {
+  const modes: Record<string, number | string> = {};
+  const { run } = await stagePlanningRun(async (_cwd, agent) => {
+    for (const name of ["dispatch-reads.jsonl", "dispatch-writes.jsonl"]) {
+      const file = path.join(agent.SKILL_SCENARIO_RUN ?? "", name);
+      modes[name] = await stat(file).then(
+        (info) => info.mode & 0o777,
+        (error: NodeJS.ErrnoException) => error.code ?? "absent"
+      );
+    }
+  });
+  expect(modes).toEqual({ "dispatch-reads.jsonl": 0o600, "dispatch-writes.jsonl": 0o600 });
+  expect(await readFile(path.join(run, "dispatch-reads.jsonl"), "utf8")).toBe("");
 });

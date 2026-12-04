@@ -34,6 +34,7 @@ import {
   parseInstant,
   resolveDispatch,
 } from "./production-dispatch";
+import { ReplayWrites } from "./replay-writes";
 import { commitId, GhRoute, issueKey, nonEmpty } from "./scored-runs-contracts";
 import { SessionEntry } from "./transcript";
 
@@ -106,6 +107,24 @@ const CaseWorldFields = z.strictObject({
       message: "world.plans must name each issue once",
     })
     .optional(),
+  /** `answered` has the Dispatch stand-in answer the agent's writes as Dispatch does, keep each in
+   * the run's record and send none (replay-writes.ts); absent answers each 403. */
+  writes: z.literal("answered").optional(),
+  /** The keys the real turn's filings got, in order: the stand-in gives the n-th filing the n-th. */
+  filed: z
+    .array(issueKey)
+    .refine((keys) => new Set(keys).size === keys.length, {
+      message: "world.filed must name each key once",
+    })
+    .optional(),
+  /** Keys no issue holds, which the stand-in gives each filing past `filed`. */
+  spareKeys: z
+    .array(issueKey)
+    .nonempty()
+    .refine((keys) => new Set(keys).size === keys.length, {
+      message: "world.spareKeys must name each key once",
+    })
+    .optional(),
   github: z.array(GhRoute),
   dispatch: z
     .array(z.strictObject({ path: ReadPath, body: JsonText }))
@@ -141,7 +160,14 @@ const CaseWorldFields = z.strictObject({
 export const CaseWorld = CaseWorldFields.refine(
   ({ moment, phase }) => phase === undefined || moment === "notice",
   { path: ["phase"], message: "phase is only valid at the notice moment" }
-).superRefine(({ moment, pull, anchors }, context) => {
+).superRefine(({ moment, pull, anchors, filed, spareKeys }, context) => {
+  if (spareKeys?.some((key) => filed?.includes(key))) {
+    context.addIssue({
+      code: "custom",
+      path: ["spareKeys"],
+      message: "world.spareKeys must hold no key of world.filed",
+    });
+  }
   if (moment === "planning") return;
   if (pull === undefined) {
     context.addIssue({
@@ -177,8 +203,32 @@ export const RebuildCase = z
   .refine(({ issue, world }) => world.plans === undefined || world.plans.includes(issue.key), {
     path: ["world", "plans"],
     message: "world.plans must hold issue.key",
-  });
+  })
+  .refine(
+    (input) =>
+      !filedPlans(input).has(input.issue.key) ||
+      (input.world.owner !== undefined && !filedPlans(input).has(input.world.owner)),
+    {
+      path: ["world", "owner"],
+      message:
+        "world.owner must name an issue that stood at the case's time when issue.key is filed in the turn",
+    }
+  );
 export type RebuildCase = z.infer<typeof RebuildCase>;
+
+/** The issues of a case's `world.plans` that its turn filed (`world.filed`), when its writes are
+ * answered: absent at the case's time, so the stage captures none of their reads and the run
+ * serves them from the agent's own filings. */
+function filedPlans({
+  issue,
+  world,
+}: {
+  readonly issue: { readonly key: string };
+  readonly world: CaseWorld;
+}): ReadonlySet<string> {
+  if (world.writes !== "answered") return new Set();
+  return new Set((world.plans ?? [issue.key]).filter((key) => world.filed?.includes(key)));
+}
 
 const ReadAnswer = {
   path: ReadPath,
@@ -445,8 +495,9 @@ function carriedBodyReads(read: RecordedRead | undefined): string[] {
  *   before an upload (`artifactCommand`'s `listIssueArtifacts`);
  * - the issue read and the comments of each ancestor, up the `parent` chain to an issue with none.
  *
- * An issue read of the walk that holds no issue at the cut refuses the case, as the case's own
- * issue read does.
+ * An issue of `world.plans` that the turn filed (`filedPlans`) stood at no time the cut reads, so
+ * none of its reads is captured: the run serves them from the agent's own filing. An issue read of
+ * the walk that holds no issue at the cut refuses the case, as the case's own issue read does.
  */
 function planningReads(input: RebuildCase, answers: readonly RecordedRead[]): string[] {
   const byPath = new Map(answers.map((read) => [read.path, read]));
@@ -468,10 +519,13 @@ function planningReads(input: RebuildCase, answers: readonly RecordedRead[]): st
   };
   const planned: readonly string[] = input.world.plans ?? [input.issue.key];
   const owner = input.world.owner === undefined ? [] : [input.world.owner];
+  const filed = filedPlans(input);
   const walked = new Set<string>();
   for (const key of new Set([...planned, ...owner])) {
-    const issue = issueReads(key);
-    if (planned.includes(key)) paths.push(cliRoute(["api", "v1", "issues", key, "artifacts"]));
+    const issue = filed.has(key) ? undefined : issueReads(key);
+    if (planned.includes(key) && !filed.has(key)) {
+      paths.push(cliRoute(["api", "v1", "issues", key, "artifacts"]));
+    }
     const project = issueProject(key);
     if (project !== undefined) {
       paths.push(
@@ -518,7 +572,10 @@ export async function rebuild(
         : [input.commit, baseCommit];
     const repository = path.join(scratch, "repository");
     await deps.fetchCommits(commits, repository);
-    const issue = `/api/v1/issues/${input.issue.key}`;
+    // An issue the turn filed stood at no time the cut reads: the owner's issue names the
+    // repository then (RebuildCase requires one).
+    const checked = filedPlans(input).has(input.issue.key) ? input.world.owner : input.issue.key;
+    const issue = `/api/v1/issues/${checked ?? input.issue.key}`;
     let dispatch: RecordedRead[];
     let issueBody: string;
     try {
@@ -968,8 +1025,9 @@ async function recordedOrigin(cwd: string, directory: string): Promise<void> {
   await caseGit(cwd, ["remote", "add", "origin", remote]);
 }
 
-/** What the Dispatch stand-in replays: the bundle's reads and the case's cut. */
-type DispatchReplay = { reads: readonly RecordedRead[]; at: string };
+/** What the Dispatch stand-in replays: the bundle's reads and the case's cut, and, for a case whose
+ * `world.writes` is `answered`, the run's answered writes (replay-writes.ts). */
+type DispatchReplay = { reads: readonly RecordedRead[]; at: string; writes?: ReplayWrites };
 
 /**
  * Dispatch's two round trips, by path (packages/envoy/internal/dispatch/api/markdown_round_trip.go),
@@ -988,6 +1046,14 @@ const ROUND_TRIPS: Readonly<Record<string, z.ZodType<string>>> = {
     .transform(({ file }) => Buffer.from(file, "base64").toString("utf8")),
 };
 
+/**
+ * A loopback stand-in of `service` that sends nothing anywhere. Each write is kept in
+ * `<service>-writes.jsonl` and answered 403 REBUILD_WRITE_RECORDED, but the Dispatch stand-in's
+ * writes of a case whose writes are answered: each route of `ANSWERED_WRITE_ROUTES` is answered as
+ * Dispatch answers it, and its row carries `answered` (false, with its `reason`, for every write
+ * still answered 403). The Dispatch stand-in keeps each read in `dispatch-reads.jsonl`, a read the
+ * run's writes answer with `from: "writes"`.
+ */
 async function serviceStandIn(directory: string, service: string, replay?: DispatchReplay) {
   const log = path.join(directory, `${service}-writes.jsonl`);
   await writeFile(log, "", { mode: 0o600, flag: "wx" });
@@ -1001,7 +1067,7 @@ async function serviceStandIn(directory: string, service: string, replay?: Dispa
     async fetch(request) {
       const { pathname, search } = new URL(request.url);
       const route = `${pathname}${search}`;
-      const recordRead = async (status: number, captured: boolean) => {
+      const recordRead = async (status: number, captured: boolean, from?: "writes") => {
         if (replay === undefined) return;
         await append(readLog, {
           at: new Date().toISOString(),
@@ -1009,6 +1075,7 @@ async function serviceStandIn(directory: string, service: string, replay?: Dispa
           path: route,
           status,
           captured,
+          ...(from === undefined ? {} : { from }),
         });
       };
       if (request.method === "GET" || request.method === "HEAD") {
@@ -1022,6 +1089,23 @@ async function serviceStandIn(directory: string, service: string, replay?: Dispa
           asOf.values.length === 1 &&
           named !== undefined &&
           parseInstant(named) === parseInstant(replay.at);
+        // A read of what the run wrote is answered from its writes, at the cut as at no cut.
+        const asked = new URL(atCut ? asOf.route : route, request.url);
+        const served =
+          atCut || asOf.values.length === 0
+            ? replay?.writes?.read(asked.pathname, asked.searchParams)
+            : undefined;
+        if (served !== undefined && replay !== undefined) {
+          await recordRead(served.status, true, "writes");
+          const answered = served.status >= 200 && served.status < 300;
+          return new Response(request.method === "HEAD" ? null : served.body, {
+            status: served.status,
+            headers: {
+              "content-type": served.contentType,
+              ...(atCut && answered ? { [DISPATCH_AS_OF_HEADER]: replay.at } : {}),
+            },
+          });
+        }
         const answer = byPath.get(atCut ? asOf.route : route);
         if (!answer) {
           await recordRead(404, false);
@@ -1055,7 +1139,8 @@ async function serviceStandIn(directory: string, service: string, replay?: Dispa
           }
         );
       }
-      const body = await request.text();
+      const bytes = new Uint8Array(await request.arrayBuffer());
+      const body = new TextDecoder().decode(bytes);
       const roundTrip =
         replay === undefined || request.method !== "POST" ? undefined : ROUND_TRIPS[pathname];
       const stored = roundTrip?.safeParse(parsedJson(body));
@@ -1069,6 +1154,23 @@ async function serviceStandIn(directory: string, service: string, replay?: Dispa
           { markdown: goBlankPattern.test(stored.data) ? "" : stored.data },
           { headers: key === null ? {} : { [IDEMPOTENCY_KEY_HEADER]: key } }
         );
+      }
+      if (replay?.writes !== undefined) {
+        const outcome = await replay.writes.write({
+          method: request.method,
+          url: new URL(request.url),
+          headers: request.headers,
+          bytes,
+        });
+        await append(log, {
+          at: new Date().toISOString(),
+          method: request.method,
+          path: route,
+          body,
+          answered: outcome.answered,
+          ...(outcome.reason === undefined ? {} : { reason: outcome.reason }),
+        });
+        return outcome.response;
       }
       await append(log, {
         at: new Date().toISOString(),
@@ -1134,7 +1236,14 @@ export async function runStagedCase(
     const bin = path.join(scratch, "bin");
     await mkdir(home);
     await mkdir(bin);
-    const dispatch = await start("dispatch", { reads: staged.dispatch, at: staged.at });
+    const { writes, filed, spareKeys } = staged.world;
+    const dispatch = await start("dispatch", {
+      reads: staged.dispatch,
+      at: staged.at,
+      ...(writes === "answered"
+        ? { writes: new ReplayWrites(staged.dispatch, { at: staged.at, filed, spareKeys }) }
+        : {}),
+    });
     const envoy = await start("envoy");
     const daemon = await start("daemon");
     // Use the rig's GitHub CLI stand-in: it records argv, stdin and body files even when a
