@@ -658,8 +658,15 @@ html:has([data-issue-page]) {
    each button also takes back the display its own classes give it, which the floor's
    `inline-flex`, in no layer, would outrank: a kind's chip is hidden at 760 px and below until
    the box holds the caret (`pageComposer.chip`). A menu or a dialog the box opens, and the
-   reference picker's list, keep the floor, as every box's do. */
-html:has([data-issue-page])
+   reference picker's list, keep the floor, as every box's do. The box stands inside the page's
+   own element (`IssueOutlinePage.tsx`), and the rules are scoped by that element, not by
+   `html:has([data-issue-page])`: under that scope each element the page inserted made the browser
+   restyle about 10 to 14 elements of every row already drawn, as the floor's rule above says of
+   such a scope (decision 176). A trace of INFRA-1196's Conversation on the preview at 29d2a97e gave
+   each chunk of rows 111 to 131 ms of style recalculation at 1440 px with 737 to 881 rows drawn,
+   and 8 to 49 ms with these three rules taken out. The leading `html` keeps the rules' weight. */
+html
+  [data-issue-page]
   [data-issue-composer]
   button:not([role="menu"] *):not([role="dialog"] *):not([role="listbox"] *) {
   min-width: 24px;
@@ -667,13 +674,14 @@ html:has([data-issue-page])
 }
 
 @media (width < 80rem) and (any-pointer: coarse) {
-  html:has([data-issue-page])
+  html
+    [data-issue-page]
     [data-issue-composer]
     button:not([role="menu"] *):not([role="dialog"] *):not([role="listbox"] *) {
     display: revert-layer;
   }
 
-  html:has([data-issue-page]) [data-issue-composer] textarea:not([role="dialog"] *) {
+  html [data-issue-page] [data-issue-composer] textarea:not([role="dialog"] *) {
     min-width: revert-layer;
     min-height: revert-layer;
   }
