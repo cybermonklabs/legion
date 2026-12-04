@@ -113,6 +113,7 @@ import argparse
 import csv
 import functools
 import hashlib
+import heapq
 import itertools
 import json
 import math
@@ -1088,20 +1089,24 @@ def cmd_list(args: argparse.Namespace) -> int:
 # ---------------------------------------------------------------------------
 
 def _load_limits_tsv(path: Path) -> dict[str, int]:
-    limits: dict[str, int] = {}
+    """`limits`' TSV: a header naming at least `key` and `limit_minutes`, then one row a step. A line that starts with
+    `#` is a note, and a quote is read as itself (the `with` map of a key holds them)."""
     with path.open(newline="", encoding="utf-8") as fh:
-        reader = csv.DictReader(fh, delimiter="\t")
-        if not reader.fieldnames or "key" not in reader.fieldnames or "limit_minutes" not in reader.fieldnames:
-            raise ValueError(f"{path}: header must contain 'key' and 'limit_minutes' columns")
-        for line_no, row in enumerate(reader, start=2):
-            key = (row.get("key") or "").strip()
-            val_raw = (row.get("limit_minutes") or "").strip()
-            if not key:
-                continue
-            val = _parse_int(val_raw)
-            if val is None:
-                raise ValueError(f"{path}:{line_no}: limit_minutes {val_raw!r} is not an integer")
-            limits[key] = val
+        numbered = [(n, line) for n, line in enumerate(fh, start=1) if not line.startswith("#")]
+    reader = csv.DictReader((line for _, line in numbered), delimiter="\t", quoting=csv.QUOTE_NONE)
+    if not reader.fieldnames or "key" not in reader.fieldnames or "limit_minutes" not in reader.fieldnames:
+        raise ValueError(f"{path}: header must contain 'key' and 'limit_minutes' columns")
+    limits: dict[str, int] = {}
+    for row in reader:
+        line_no = numbered[reader.line_num - 1][0]
+        key = (row.get("key") or "").strip()
+        val_raw = (row.get("limit_minutes") or "").strip()
+        if not key:
+            continue
+        val = _parse_int(val_raw)
+        if val is None:
+            raise ValueError(f"{path}:{line_no}: limit_minutes {val_raw!r} is not an integer")
+        limits[key] = val
     return limits
 
 
@@ -1722,6 +1727,11 @@ class ActionsReader:
     def graphql_key(query: str, variables: dict[str, Any]) -> str:
         return "graphql\n" + query + "\n" + json.dumps(variables, sort_keys=True)
 
+    @staticmethod
+    def log_name(job_id: int) -> str:
+        """Where a job's log is kept: answers/<sha256 of "rest\\n<its path>">.log."""
+        return ActionsReader.answer_name(f"rest\n{ACTIONS_API}/jobs/{job_id}/logs").removesuffix(".json") + ".log"
+
     def _load_index(self) -> dict[tuple[Any, ...], tuple[str, int]]:
         """From the journal: (count|steps, run id), (tree, head) and (blob, oid) -> (answer file, the member's place in
         its query), and (more, node id, cursor) -> (answer file, the page's alias number). What a query holds depends
@@ -1956,11 +1966,11 @@ class ActionsReader:
 
     def job_log(self, job_id: int) -> tuple[str | None, str]:
         """A job's log, from the cache or one `gh api -i --allow-escape-sequences` call (a log holds the escapes of
-        the tools it ran, which gh refuses without the flag), kept verbatim as answers/<sha256 of "rest\\n<path>">.log
-        and named in the journal (kind log). None, with the reason, where GitHub gives none: a 404 or 410 once the
-        log has expired, any other refusal, or no answer after ATTEMPTS tries. Nothing is kept for such a log."""
+        the tools it ran, which gh refuses without the flag), kept verbatim under log_name and named in the journal
+        (kind log). None, with the reason, where GitHub gives none: a 404 or 410 once the log has expired, any other
+        refusal, or no answer after ATTEMPTS tries. Nothing is kept for such a log."""
         path = f"{ACTIONS_API}/jobs/{job_id}/logs"
-        name = self.answer_name("rest\n" + path).removesuffix(".json") + ".log"
+        name = self.log_name(job_id)
         try:
             body = (self.cache / name).read_bytes()
         except FileNotFoundError:
@@ -2669,6 +2679,12 @@ def cmd_read(args: argparse.Namespace) -> int:
     return reading.summary(Path(args.cache))
 
 
+def reading_key(end: datetime, days: float, names: list[str] | None) -> str:
+    """A reading's key in state.json: one reading per argument set."""
+    chosen = sorted(Path(n).name for n in names) if names else None
+    return f"end={_iso(end)} days={days:g} files={','.join(chosen) if chosen else 'in-step'}"
+
+
 def run_reading(root: Path, end: datetime, days: float, cache: Path, names: list[str] | None,
                 log: Callable[[str], None]) -> Reading:
     """One `read` of [end - days, end) into `cache`, kept in its state.json under the reading's key. ValueError for a
@@ -2676,14 +2692,920 @@ def run_reading(root: Path, end: datetime, days: float, cache: Path, names: list
     files = reading_files(root, names)
     gh = ActionsReader(cache, log)
     reading = Reading(gh, files, end - timedelta(days=days), end, log)
+    key = reading_key(end, days, names)
     names = sorted(Path(n).name for n in names) if names else None
-    key = f"end={_iso(end)} days={days:g} files={','.join(names) if names else 'in-step'}"
     log(f"read {key}: {len(files)} files, {len(reading.tops())} with runs of their own; cache {cache}")
     reading.list_runs()
     reading.read_steps()
     reading.read_definitions()
     reading.save(cache / "state.json", key, days, names)
     return reading
+
+
+# ---------------------------------------------------------------------------
+# The join (W2): each run's steps, paired with the steps of its leaf job in the files at the run's head
+# ---------------------------------------------------------------------------
+
+LONG_DAYS = 30  # the second reading, of the files whose steps have no successful run in the first
+LOG_SAMPLES = 8  # continue-on-error samples of one step whose logs are read, longest first, until one is kept
+# The steps the runner adds to a job's own, which pair with no step of the file: these by name, and each step whose
+# name starts with "Pre " or "Post " where it does not agree with the file's next step.
+RUNNER_STEPS = frozenset({"Set up job", "Initialize containers", "Stop containers", "Complete job"})
+_RUNNER_PREFIXES = ("Pre ", "Post ")
+_EXPRESSION_RE = re.compile(r"\$\{\{(.*?)\}\}", re.S)
+_MATRIX_REF_RE = re.compile(r"^\s*matrix\.([A-Za-z_][A-Za-z0-9_-]*)\s*$")
+_LOG_TIME_RE = re.compile(r"^\ufeff?(\d{4}-\d\d-\d\dT\d\d:\d\d:\d\d)(\.\d+)?Z ")
+
+_TMUX_APT = "run:sudo apt-get update && sudo apt-get install -y --no-install-recommends tmux"
+_ZSH_APT = "run:sudo apt-get update && sudo apt-get install -y --no-install-recommends zsh"
+_NATS_IMAGE = "ghcr.io/cybermonklabs/legion/ci@sha256:5498ba57b9471840be3d15b033a4eec554d1c02fa6c2cc0ca2d888637f6c6e2f"
+_NATS_PULL = "uses:./.github/actions/pull-test-images|with=" + json.dumps({"images": _NATS_IMAGE}, separators=(",", ":"))
+
+# ALIASES: an identity a step had in the window, mapped to the head's identity of the same step, with the reason it
+# changed: (leaf file, job id, the identity in the window, the identity at the head, the reason). The ordinal stays.
+# A step's samples under its old identity count as the head step's. For each head step with no successful run,
+# `limits` prints the identities of its job that have samples but no step at the head: the rows this table may lack.
+ALIASES: tuple[tuple[str, str, str, str, str], ...] = (
+    ("ci-job-claude-envoy.yaml", "claude-envoy", "run:bun install --frozen-lockfile",
+     "run:.github/scripts/install-frozen-bun.sh 90", "#6900 put the frozen install behind install-frozen-bun.sh 90"),
+    ("dispatch-browser.yaml", "dashboard", "run:bun install --frozen-lockfile",
+     "run:.github/scripts/install-frozen-bun.sh 105", "#6900 put the frozen install behind install-frozen-bun.sh 105"),
+    ("ci-job-daemon-go.yaml", "daemon-go-legs", _TMUX_APT, "uses:./.github/actions/install-tmux",
+     "#6900 moved the apt install of tmux into install-tmux"),
+    ("ci-job-daemon-go.yaml", "daemon-go-race-legs", _TMUX_APT, "uses:./.github/actions/install-tmux",
+     "#6900 moved the apt install of tmux into install-tmux"),
+    ("ci-job-pi-envoy.yaml", "pi-envoy", _TMUX_APT, "uses:./.github/actions/install-tmux",
+     "#6900 moved the apt install of tmux into install-tmux"),
+    ("ci-job-claude-envoy.yaml", "claude-envoy", _ZSH_APT, "uses:./.github/actions/install-zsh",
+     "#6900 moved the apt install of zsh into install-zsh"),
+    ("ci-job-dispatch-ui.yaml", "dispatch-ui-harness", _ZSH_APT, "uses:./.github/actions/install-zsh",
+     "#6900 moved the apt install of zsh into install-zsh"),
+    ("ci-job-claude-envoy.yaml", "claude-envoy", f"run:docker pull {_NATS_IMAGE}", _NATS_PULL,
+     "#6900 put the pull behind pull-test-images, which pulls again"),
+    ("ci-job-envoy-client.yaml", "envoy-client", f"run:docker pull {_NATS_IMAGE}", _NATS_PULL,
+     "#6900 put the pull behind pull-test-images, which pulls again"),
+)
+_ALIAS_MAP = {(f".github/workflows/{file}", job, old): (new, why) for file, job, old, new, why in ALIASES}
+
+# The longest successful run of each step kind in the merge-group jobs of the spec's window (its Design, "Step
+# limits"), in seconds: the value of a step with no successful run in 30 days.
+STEP_KINDS: tuple[tuple[str, int], ...] = (
+    ("Install tmux", 38),
+    ("Install zsh", 34),
+    ("Pull … image(s)", 214),
+    ("actions/cache/restore", 405),
+    ("actions/checkout", 58),
+    ("actions/setup-go", 111),
+    ("setup-bun", 112),
+    ("install-omp", 31),
+    ("the other install-* actions", 65),
+    ("bun install --frozen-lockfile", 870),
+)
+_PULL_IMAGES_NAME_RE = re.compile(r"\bpull\b.*\bimages?\b", re.I)
+_FROZEN_INSTALL_RE = re.compile(r"\bbun\s+install\b[^\n]*--frozen-lockfile\b|\binstall-frozen-bun\.sh\b")
+
+
+def step_kind(r: StepRecord) -> str | None:
+    """The kind of the spec's table a step is of, by its action, its name or its command; None for another."""
+    base = r.uses.split("@", 1)[0]
+    m = LOCAL_ACTION.match(r.uses)
+    action = m.group(1) if m else None
+    if action == "install-tmux" or r.display_name == "Install tmux":
+        return "Install tmux"
+    if action == "install-zsh" or r.display_name == "Install zsh":
+        return "Install zsh"
+    if action == "pull-test-images" or _PULL_IMAGES_NAME_RE.search(r.display_name):
+        return "Pull … image(s)"
+    if base in ("actions/cache/restore", "actions/checkout", "actions/setup-go"):
+        return base
+    if action == "setup-bun" or base == "oven-sh/setup-bun":
+        return "setup-bun"
+    if action == "install-omp":
+        return "install-omp"
+    if action and action.startswith("install-"):
+        return "the other install-* actions"
+    if not r.uses and _FROZEN_INSTALL_RE.search(r.run):
+        return "bun install --frozen-lockfile"
+    return None
+
+
+def step_command(uses: str, run: str) -> str:
+    """The same-command rule's key: a step's action without its @ref, else its run text with the white space folded."""
+    if uses.strip():
+        return "uses:" + uses.strip().split("@", 1)[0]
+    return "run:" + _fold(run)
+
+
+def _fold(text: str) -> str:
+    return " ".join(text.split())
+
+
+def _scalar_text(value: Any) -> str | None:
+    """A matrix value as GitHub writes it into a name; None for a mapping or a list."""
+    if isinstance(value, bool):
+        return "true" if value else "false"
+    if value is None:
+        return ""
+    if isinstance(value, (int, float, str)):
+        return str(value)
+    return None
+
+
+def _name_pattern(template: str, leg: dict[str, Any] | None) -> str:
+    """A regex for GitHub's rendering of a name: each ${{ matrix.<key> }} as the leg's value where the leg is known,
+    each other ${{ … }} as any text, the white space folded."""
+    template = _fold(template)
+    parts, pos = [], 0
+    for m in _EXPRESSION_RE.finditer(template):
+        parts.append(re.escape(template[pos:m.start()]))
+        ref = _MATRIX_REF_RE.match(m.group(1))
+        value = _scalar_text(leg[ref.group(1)]) if leg is not None and ref and ref.group(1) in leg else None
+        parts.append(re.escape(value) if value is not None else ".*")
+        pos = m.end()
+    parts.append(re.escape(template[pos:]))
+    return "".join(parts)
+
+
+@dataclass
+class _DefStep:
+    """One step of a job, as a file at some revision writes it."""
+    identity: str
+    ordinal: int
+    pattern: re.Pattern[str]  # its display name, each ${{ … }} as any text
+    display: str
+    coe: bool  # it continues on error
+    command: str
+
+
+@dataclass
+class _DefJob:
+    """One job of a file at some revision: the file it calls, or its steps; and the names GitHub gives it."""
+    job_id: str
+    calls: str | None
+    names: list[tuple[re.Pattern[str], str, bool]]  # its name on each leg, the leg's label, and whether it is literal
+    loose: re.Pattern[str]  # its name with each expression, and the matrix's suffix, as any text
+    steps: list[_DefStep]
+
+
+def _compile_jobs(name: str, text: str | None, e2e_text: str | None) -> dict[str, _DefJob] | None:
+    """The jobs of a workflow file's text as the join reads them; None for a text that holds no jobs. A job's name on
+    a leg is its `name:` with the leg's values, or GitHub's default: the job id, then the leg's values in brackets
+    (also after a `name:` that names no matrix value)."""
+    if text is None:
+        return None
+    try:
+        doc = yaml.load(text, Loader=YAML_LOADER)
+    except yaml.YAMLError:
+        return None
+    jobs = doc.get("jobs") if isinstance(doc, dict) else None
+    if not isinstance(jobs, dict):
+        return None
+    path = f".github/workflows/{name}"
+    out: dict[str, _DefJob] = {}
+    for job_id_raw, job in jobs.items():
+        if not isinstance(job, dict):
+            continue
+        job_id = str(job_id_raw)
+        m = _LOCAL_WORKFLOW_RE.match(str(job.get("uses", "")).strip())
+        steps_raw = job.get("steps")
+        if m is None and not isinstance(steps_raw, list):
+            continue
+        strategy = job.get("strategy")
+        has_matrix = isinstance(strategy, dict) and strategy.get("matrix") is not None
+        legs = _expand_matrix_legs(job, path, None, e2e_text) if has_matrix else [{}]
+        template = str(job.get("name") or job_id)
+        refs = [r.group(1) for r in (_MATRIX_REF_RE.match(e.group(1)) for e in _EXPRESSION_RE.finditer(template)) if r]
+        literal = not _EXPRESSION_RE.search(template)
+        names: list[tuple[re.Pattern[str], str, bool]] = []
+        for leg in legs or []:
+            pattern = _name_pattern(template, leg)
+            values = [_scalar_text(v) for v in leg.values()]
+            if leg and not refs:
+                if all(v is not None for v in values):
+                    pattern += re.escape(f" ({', '.join(v for v in values if v is not None)})")
+                else:
+                    pattern += r" \(.*\)"
+            label = ", ".join(f"{k}={_scalar_text(leg[k])}" for k in (refs or list(leg))
+                              if k in leg and _scalar_text(leg[k]) is not None)
+            names.append((re.compile(pattern), label, literal and "\\(.*\\)" not in pattern))
+        loose = re.compile(_name_pattern(template, None) + (r"(?: \(.*\))?" if has_matrix and not refs else ""))
+        steps: list[_DefStep] = []
+        counts: dict[str, int] = {}
+        for step in steps_raw if isinstance(steps_raw, list) else []:
+            if not isinstance(step, dict):
+                continue
+            ident = step_identity(step)
+            counts[ident] = counts.get(ident, 0) + 1
+            display = step_display_name(step)
+            coe = step.get("continue-on-error")
+            steps.append(_DefStep(ident, counts[ident], re.compile(_name_pattern(display, None)), display,
+                                  coe is not None and coe is not False and str(coe).strip().lower() != "false",
+                                  step_command(str(step.get("uses") or ""), str(step.get("run") or ""))))
+        out[job_id] = _DefJob(job_id, m.group(1) if m else None, names, loose, steps)
+    return out
+
+
+class _Answers:
+    """Answer files of a cache, parsed, the last few kept: a run's next pages and the blobs of one head are mostly in
+    the answer read just before."""
+
+    def __init__(self, cache: Path, size: int = 8) -> None:
+        self.cache, self.size = cache, size
+        self.kept: dict[str, Any] = {}
+
+    def get(self, name: str) -> Any:
+        if name in self.kept:
+            answer = self.kept.pop(name)
+        else:
+            try:
+                body = (self.cache / name).read_bytes()
+                answer = json.loads(body) if body else None
+            except (FileNotFoundError, ValueError):
+                answer = None
+            if len(self.kept) >= self.size:
+                del self.kept[next(iter(self.kept))]
+        self.kept[name] = answer
+        return answer
+
+
+class _Definitions:
+    """The workflow files at each head of a reading, each blob compiled once."""
+
+    def __init__(self, reading: dict[str, Any], answers: _Answers) -> None:
+        self.heads = reading.get("heads") or {}
+        self.blobs = reading.get("blobs") or {}
+        self.answers = answers
+        self.compiled: dict[tuple[str, str | None], dict[str, _DefJob] | None] = {}
+
+    def _text(self, oid: str | None) -> str | None:
+        name = self.blobs.get(oid) if oid else None
+        answer = self.answers.get(name) if name else None
+        node = (((answer or {}).get("data") or {}).get("repository") or {}).get(f"b{oid}")
+        return node.get("text") if isinstance(node, dict) and not node.get("isTruncated") else None
+
+    def jobs(self, head: str, name: str) -> dict[str, _DefJob] | None:
+        h = self.heads.get(head) or {}
+        oid = (h.get("workflows") or {}).get(name)
+        if oid is None:
+            return None
+        e2e = h.get("e2e_scripts") if name == "e2e.yaml" else None
+        if (oid, e2e) not in self.compiled:
+            self.compiled[(oid, e2e)] = _compile_jobs(name, self._text(oid), self._text(e2e) if e2e else None)
+        return self.compiled[(oid, e2e)]
+
+    def resolve(self, head: str, top: str, name: str) -> tuple[str, _DefJob, str] | None:
+        """The leaf job a check run's name names, followed through each workflow call of the files at the run's head
+        (one " / " for each), with its leg's label ("" where no one leg renders the name); None where no job, or more
+        than one, does. A literal name outranks one with expressions, which outranks the loose form."""
+        tiers: list[dict[tuple[str, str], tuple[str, _DefJob, str]]] = [{}, {}, {}]
+
+        def walk(file: str, rest: str, depth: int) -> None:
+            jobs = self.jobs(head, file)
+            if not jobs or depth > 10:
+                return
+            for job in jobs.values():
+                if job.calls:
+                    for m in re.finditer(" / ", rest):
+                        if job.loose.fullmatch(rest[:m.start()]):
+                            walk(job.calls, rest[m.end():], depth + 1)
+                    continue
+                hits = [(label, literal) for pattern, label, literal in job.names if pattern.fullmatch(rest)]
+                if hits:
+                    tier = 0 if any(literal for _, literal in hits) else 1
+                    tiers[tier].setdefault((file, job.job_id), (file, job, hits[0][0] if len(hits) == 1 else ""))
+                elif job.loose.fullmatch(rest):
+                    tiers[2].setdefault((file, job.job_id), (file, job, ""))
+
+        walk(top, _fold(name), 0)
+        found = next((tier for tier in tiers if tier), {})
+        return next(iter(found.values())) if len(found) == 1 else None
+
+
+def _pair(api_steps: list[dict[str, Any]], defs: list[_DefStep]) -> tuple[list[tuple[dict[str, Any], _DefStep]],
+                                                                       list[tuple[dict[str, Any], _DefStep | None]]]:
+    """A job's steps from the API paired in order with the steps of its leaf job, the runner's own steps left out,
+    each pair agreeing by display name. A pair that disagrees, or an API step past the file's last, is unmatched."""
+    pairs: list[tuple[dict[str, Any], _DefStep]] = []
+    unmatched: list[tuple[dict[str, Any], _DefStep | None]] = []
+    k = 0
+    for s in sorted((s for s in api_steps if isinstance(s.get("number"), int)), key=lambda s: s["number"]):
+        name = _fold(str(s.get("name") or ""))
+        if name in RUNNER_STEPS:
+            continue
+        if k < len(defs) and defs[k].pattern.fullmatch(name):
+            pairs.append((s, defs[k]))
+            k += 1
+        elif name.startswith(_RUNNER_PREFIXES):
+            continue
+        else:
+            unmatched.append((s, defs[k] if k < len(defs) else None))
+            k += 1
+    return pairs, unmatched
+
+
+def _head_key(path: str, job_id: str, d: _DefStep, head_keys: set[str]) -> tuple[str, str]:
+    """A step's key at the head: its own where the head has a step of that key, else the alias table's, with the
+    alias row's reason ("" where none applies)."""
+    key = f"{path}::{job_id}::{d.identity}::{d.ordinal}"
+    alias = None if key in head_keys else _ALIAS_MAP.get((path, job_id, d.identity))
+    if alias is None:
+        return key, ""
+    return f"{path}::{job_id}::{alias[0]}::{d.ordinal}", alias[1]
+
+
+@dataclass(frozen=True)
+class Sample:
+    """One step of one job of a run, paired with its step in the files at the run's head."""
+    key: str  # the head's key of the step, through the alias table
+    leaf: str  # <file path>::<job id>
+    seconds: int
+    conclusion: str  # GitHub's, in upper case: SUCCESS, FAILURE, CANCELLED, SKIPPED…
+    coe: bool  # the step continues on error at the run's head
+    run: int
+    job: int
+    number: int
+    leg: str
+    started: datetime
+    completed: datetime
+    command: str
+    alias: str  # the reason of the alias row its key came through; "" for none
+
+
+def _readings(cache: Path) -> dict[str, Any]:
+    """The readings a cache's state.json holds, by key; none where it holds no state."""
+    try:
+        state = json.loads((cache / "state.json").read_text(encoding="utf-8"))
+    except (FileNotFoundError, ValueError):
+        return {}
+    return state.get("readings") or {} if isinstance(state, dict) else {}
+
+
+class Join:
+    """The runs of one reading whose steps were read, from its cache alone: each job resolved to its leaf job in the
+    files at the run's head and its steps paired with that job's, each pair given to `visit`. The jobs of a run that
+    agree by name, started_at and completed_at are one job a re-run copied, counted once (the lowest id)."""
+
+    def __init__(self, cache: Path, reading: dict[str, Any], head_keys: set[str], log: Callable[[str], None]) -> None:
+        self.gh = ActionsReader(cache, log)
+        self.reading = reading
+        self.head_keys = head_keys  # the key of each step at the head, of any disposition
+        self.answers = _Answers(cache)
+        self.defs = _Definitions(reading, self.answers)
+        self.runs = self.missing = self.jobs = self.copies = 0
+        self.unresolved: dict[tuple[str, str], list[int]] = {}  # (file, job name) -> [jobs, a run, a job]
+        self.unmatched: dict[tuple[str, str, str], list[int]] = {}  # (leaf, API name, file's name) -> [n, run, job, step]
+        self.unmatched_keys: dict[str, int] = {}  # a head key -> the unmatched records paired with its step
+
+    def run(self, visit: Callable[[Sample], None], keep: Callable[[dict[str, Any]], bool] = lambda run: True) -> None:
+        runs = [r for r in (self.reading.get("runs") or {}).values() if r.get("steps") == "read" and keep(r)]
+        runs.sort(key=lambda r: (*(self.gh.index.get(("steps", r["id"])) or ("", 0)), r["id"]))
+        for run in runs:
+            state = self._checks(run)
+            if state is None:
+                self.missing += 1
+                continue
+            self.runs += 1
+            seen: set[tuple[Any, Any, Any]] = set()
+            for check in sorted(state.checks.values(), key=lambda c: c.get("databaseId") or 0):
+                if not check["steps"]:
+                    continue
+                copy = (check.get("name"), check.get("startedAt"), check.get("completedAt"))
+                if copy[1] and copy[2]:
+                    if copy in seen:
+                        self.copies += 1
+                        continue
+                    seen.add(copy)
+                self.jobs += 1
+                self._job(run, check, visit)
+
+    def _checks(self, run: dict[str, Any]) -> _RunChecks | None:
+        """A run's check runs and steps as `read` kept them, every further page found through the journal; None where
+        the cache lacks a page."""
+        hit = self.gh.index.get(("steps", run["id"]))
+        if hit is None:
+            return _RunChecks(run) if run.get("check_runs") == 0 else None
+        nodes = ((self.answers.get(hit[0]) or {}).get("data") or {}).get("nodes") or []
+        node = nodes[hit[1]] if hit[1] < len(nodes) else None
+        if not isinstance(node, dict):
+            return None
+        state = _RunChecks(run)
+        state.take_checks((node.get("checkSuite") or {}).get("checkRuns"))
+        while True:
+            items: list[tuple[str, Any, Any, str, int]] = []
+            if state.next_checks:
+                items.append(("checks", state, None, state.next_checks, 0))
+                state.next_checks = None
+            for check in state.checks.values():
+                if check["next_steps"]:
+                    items.append(("steps", state, check, check["next_steps"], 0))
+                    check["next_steps"] = None
+            if not items:
+                return state
+            for item in items:
+                kind, _, check, after, _ = item
+                more = self.gh.index.get(("more", run["node_id"] if kind == "checks" else check["id"], after))
+                answer = self.answers.get(more[0]) if more else None
+                if answer is None:
+                    return None
+                Reading._take_more(item, (answer.get("data") or {}).get(f"c{more[1]}"))
+                if state.failed:
+                    return None
+
+    def _job(self, run: dict[str, Any], check: dict[str, Any], visit: Callable[[Sample], None]) -> None:
+        name = _fold(str(check.get("name") or ""))
+        found = self.defs.resolve(run.get("head_sha") or "", run["file"], name)
+        if found is None:
+            record = self.unresolved.setdefault((run["file"], name), [0, run["id"], check.get("databaseId") or 0])
+            record[0] += 1
+            return
+        file, job, leg = found
+        path = f".github/workflows/{file}"
+        pairs, unmatched = _pair(check["steps"], job.steps)
+        for s, d in unmatched:
+            leaf = f"{path}#{job.job_id}"
+            record = self.unmatched.setdefault((leaf, _fold(str(s.get("name") or "")), d.display if d else ""),
+                                               [0, run["id"], check.get("databaseId") or 0, s["number"]])
+            record[0] += 1
+            if d is not None:
+                key = _head_key(path, job.job_id, d, self.head_keys)[0]
+                self.unmatched_keys[key] = self.unmatched_keys.get(key, 0) + 1
+        for s, d in pairs:
+            if not s.get("startedAt") or not s.get("completedAt"):
+                continue
+            key, alias = _head_key(path, job.job_id, d, self.head_keys)
+            started, completed = _utc(s["startedAt"]), _utc(s["completedAt"])
+            visit(Sample(key, f"{path}::{job.job_id}", int((completed - started).total_seconds()),
+                         str(s.get("conclusion") or "").upper(), d.coe, run["id"], check.get("databaseId") or 0,
+                         s["number"], leg, started, completed, d.command, alias))
+
+    def notes(self) -> list[str]:
+        """The `#` lines that say what the join could not pair: each unmatched record and each unresolved job."""
+        lines = [f"# unmatched records: {sum(r[0] for r in self.unmatched.values())}"]
+        for (leaf, api, expected), (n, run, job, step) in sorted(self.unmatched.items()):
+            against = f"its file's step {expected!r}" if expected else "no step of its file"
+            lines.append(f"# unmatched: {leaf}: run {run} job {job} step {step} {api!r} against {against} ({n} records)")
+        lines.append(f"# unresolved jobs: {sum(r[0] for r in self.unresolved.values())}")
+        for (file, name), (n, run, job) in sorted(self.unresolved.items()):
+            lines.append(f"# unresolved: {file}: run {run} job {job} {name!r}: no one job of the files at the run's "
+                         f"head renders this name ({n} jobs)")
+        return lines
+
+
+class _LogCheck:
+    """Whether a continue-on-error sample failed, by its job's log: an ##[error] line timed from the step's
+    started_at to one second past its completed_at (the API gives whole seconds and the log fractions) drops it, and
+    a log GitHub does not give makes it unknown. Each job's log is read once, through the reading's cache."""
+
+    def __init__(self, gh: ActionsReader) -> None:
+        self.gh = gh
+        self.errors: dict[int, list[datetime] | str] = {}
+
+    def _errors(self, job: int) -> list[datetime] | str:
+        if job not in self.errors:
+            text, how = self.gh.job_log(job)
+            if text is None:
+                self.errors[job] = how
+            else:
+                times = []
+                for line in text.splitlines():
+                    m = _LOG_TIME_RE.match(line) if "##[error]" in line else None
+                    if m:
+                        times.append(datetime.fromisoformat(f"{m.group(1)}{(m.group(2) or '')[:7]}+00:00"))
+                self.errors[job] = times
+        return self.errors[job]
+
+    def verdict(self, s: Sample) -> tuple[str, str]:
+        """kept, dropped or unknown, with the reason."""
+        got = self._errors(s.job)
+        if isinstance(got, str):
+            return "unknown", got
+        last = s.completed + timedelta(seconds=1)
+        hit = next((t for t in got if s.started <= t <= last), None)
+        if hit is not None:
+            return "dropped", f"its log holds ##[error] at {hit.strftime('%Y-%m-%dT%H:%M:%S.%f')}Z"
+        return "kept", ""
+
+
+class _Samples:
+    """The successful samples of one step, or of one command: how many, the longest that continues on no error, and
+    the LOG_SAMPLES longest that continue on error, which their logs decide."""
+    __slots__ = ("count", "best", "coe", "found")
+    _order = itertools.count()  # breaks a tie of seconds, so that a heap never compares two samples
+
+    def __init__(self) -> None:
+        self.count = 0
+        self.best: Sample | None = None
+        self.coe: list[tuple[int, int, Sample]] = []
+        self.found: tuple[Sample | None] | None = None
+
+    def add(self, s: Sample) -> None:
+        if s.conclusion != "SUCCESS":
+            return
+        self.count += 1
+        if not s.coe:
+            if self.best is None or s.seconds > self.best.seconds:
+                self.best = s
+            return
+        item = (s.seconds, next(self._order), s)
+        if len(self.coe) < LOG_SAMPLES:
+            heapq.heappush(self.coe, item)
+        elif item[0] > self.coe[0][0]:
+            heapq.heapreplace(self.coe, item)
+
+    def longest(self, check: _LogCheck, events: list[tuple[str, Sample, str]]) -> Sample | None:
+        """The longest successful run: the longest sample that continues on no error, unless a longer one that
+        continues on error has a log with no error in its time. Each sample dropped or unknown goes to `events`, the
+        first time it is asked."""
+        if self.found is None:
+            self.found = (self.best,)
+            for seconds, _, s in sorted(self.coe, reverse=True):
+                if self.best is not None and self.best.seconds >= seconds:
+                    break
+                verdict, why = check.verdict(s)
+                if verdict == "kept":
+                    self.found = (s,)
+                    break
+                events.append((verdict, s, why))
+        return self.found[0]
+
+    def top(self) -> Sample | None:
+        """The longest successful run by the API, logs unread."""
+        return max([s for _, _, s in self.coe] + ([self.best] if self.best else []), key=lambda s: s.seconds,
+                   default=None)
+
+
+# ---------------------------------------------------------------------------
+# Subcommand: limits (W2), each in step's limit at the head
+# ---------------------------------------------------------------------------
+
+@dataclass
+class LimitCalc:
+    """One limit's arithmetic: the raw minutes, rounded up, the 2-minute floor, the clamp to the job's limit less 1
+    (None where it did not cut) and the final limit."""
+    raw: float
+    rounded: int
+    floor: int
+    clamp: int | None
+    final: int
+    arithmetic: str
+    note: str = ""
+
+
+def _limit(seconds: float, job_minutes: int | None, arithmetic: str) -> LimitCalc:
+    raw = seconds / 60
+    rounded = math.ceil(raw - 1e-9)
+    floor = max(2, rounded)
+    if job_minutes is not None and floor > job_minutes - 1:
+        return LimitCalc(raw, rounded, floor, job_minutes - 1, job_minutes - 1, arithmetic)
+    return LimitCalc(raw, rounded, floor, None, floor, arithmetic)
+
+
+def rule_limit(longest: float, job_minutes: int | None) -> LimitCalc:
+    """The Design's rule: min(job - 1, max(2, ceil(1.5 x longest / 60))) minutes."""
+    return _limit(1.5 * longest, job_minutes, f"1.5 × {longest:g} s")
+
+
+def bounded_limit(bound: int, case: str, longest: float | None, job_minutes: int | None,
+                  attempt_bound: int | None = None, other: float | None = None) -> LimitCalc:
+    """A step that bounds its own attempts: ceil(bound / 60) minutes where it runs its bounded command alone, and
+    ceil((bound + 1.5 x longest) / 60) where it does other work too (`other` seconds in place of 1.5 x longest where
+    the step has no successful run); both at least 2. Where that does not fit below the job's limit less 1, the job's
+    limit stays (D11): the step takes smaller bounds that fit, named with its bounds before and after (a smaller B for
+    install-frozen-bun.sh <B>, whose bound is 2 x (B + 5) + 10 s); where none fits, it goes to the architect."""
+    bound_text = f"2 × ({attempt_bound} + 5) + 10 s" if attempt_bound is not None else f"{bound} s"
+    if case == "alone":
+        second, text = 0.0, bound_text
+    elif other is not None:
+        second, text = other, f"{bound_text} + {other:g} s"
+    else:
+        second, text = 1.5 * (longest or 0), f"{bound_text} + 1.5 × {longest or 0:g} s"
+    calc = _limit(bound + second, job_minutes, text)
+    if calc.clamp is None or job_minutes is None:
+        return calc
+    fit = 60 * (job_minutes - 1) - second
+    if attempt_bound is not None:
+        smaller = math.floor((fit - 10) / 2 - 5)
+        new = 2 * (smaller + 5) + 10
+        before = f"install-frozen-bun.sh {attempt_bound} ({bound} s)"
+        after = f"install-frozen-bun.sh {smaller} ({new} s)"
+        fits = smaller >= 1
+    else:
+        new = math.floor(fit)
+        before, after, fits = f"bounds of {bound} s", f"bounds of at most {new} s", new >= 1
+    where = f"does not fit below the job's limit less 1 ({job_minutes - 1} min)"
+    if not fits:
+        calc.note = (f"{before} {where}, and no smaller bounds keep a second attempt: it goes to the architect "
+                     f"before it changes; the job's limit stays {job_minutes} (D11)")
+        return calc
+    calc.final = min(job_minutes - 1, max(2, math.ceil((new + second) / 60 - 1e-9)))
+    calc.note = f"{before} {where}: it takes {after}; the job's limit stays {job_minutes} (D11)"
+    return calc
+
+
+LIMITS_COLUMNS = ("key", "limit_minutes", "workflow", "job", "step", "display_name", "identity", "samples",
+                  "longest_seconds", "longest_run", "longest_job", "longest_step", "longest_leg", "rule", "fallback",
+                  "raw", "rounded", "floor", "clamp", "job_limit", "arithmetic", "note")
+
+
+def _cell(value: Any) -> str:
+    """A TSV cell: no tab and no line break, `-` for nothing."""
+    text = "-" if value is None or value == "" else str(value)
+    return text.replace("\t", " ").replace("\r", " ").replace("\n", " ")
+
+
+def _where(s: Sample) -> str:
+    return f"run {s.run} job {s.job} step {s.number} ({s.seconds} s)"
+
+
+def _step_name(r: StepRecord) -> str:
+    return f"{r.workflow}#{r.job_id} step {r.step_index} ({r.display_name})"
+
+
+class _Pool:
+    """The samples of one reading's steps by key and by command, and of the identities with no step at the head."""
+
+    def __init__(self, cache: Path, reading: dict[str, Any], keys: set[str], head_keys: set[str],
+                 log: Callable[[str], None]) -> None:
+        self.join = Join(cache, reading, head_keys, log)
+        self.check = _LogCheck(self.join.gh)
+        self.steps: dict[str, _Samples] = {}
+        self.commands: dict[str, _Samples] = {}
+        self.orphans: dict[str, dict[str, _Samples]] = {}
+
+        def visit(s: Sample) -> None:
+            if s.key in keys:
+                self.steps.setdefault(s.key, _Samples()).add(s)
+            self.commands.setdefault(s.command, _Samples()).add(s)
+            if s.key not in head_keys:
+                self.orphans.setdefault(s.leaf, {}).setdefault(s.key, _Samples()).add(s)
+
+        self.join.run(visit)
+
+
+def cmd_limits(args: argparse.Namespace) -> int:
+    root = Path(args.root).resolve()
+    try:
+        end = _utc(args.end)
+    except ValueError as exc:
+        print(f"limits: --end {args.end}: {exc}", file=sys.stderr)
+        return 2
+    if not args.days > 0:
+        print(f"limits: --days {args.days} is not above 0", file=sys.stderr)
+        return 2
+    cache = Path(args.cache)
+    cache30 = Path(args.cache_30) if args.cache_30 else cache
+    log = _Log(sys.stderr)
+    key = reading_key(end, args.days, None)
+    reading = _readings(cache).get(key)
+    if reading is None:
+        print(f"limits: {cache / 'state.json'} holds no reading {key}: run read first", file=sys.stderr)
+        return 2
+    everything = inventory_steps(root)
+    records = [r for r in everything if r.disposition.startswith("in:")]
+    head_keys = {r.key for r in everything}
+    in_keys = {r.key for r in records}
+
+    def unread_reasons(rd: dict[str, Any], name: str) -> list[str] | None:
+        f = (rd.get("files") or {}).get(name)
+        if f is None:
+            return [f"not among the files of the reading {key}"]
+        return None if f.get("status") == "read" else list(f.get("unread") or ["unread"])
+
+    unread = {Path(r.workflow).name: unread_reasons(reading, Path(r.workflow).name) for r in records}
+    pool7 = _Pool(cache, reading, in_keys, head_keys, log)
+    events: list[tuple[str, Sample, str]] = []
+    longest: dict[str, tuple[Sample | None, int, str]] = {}  # key -> (longest, samples, the reading it came from)
+    for r in records:
+        if unread[Path(r.workflow).name] is None:
+            samples = pool7.steps.get(r.key)
+            longest[r.key] = (samples.longest(pool7.check, events) if samples else None,
+                              samples.count if samples else 0, "7-day")
+
+    def needs_run(r: StepRecord) -> bool:
+        return (r.key in longest and longest[r.key][0] is None and not (r.bound and r.bound.case == "alone")
+                and not pool7.join.unmatched_keys.get(r.key))
+
+    need30 = [r for r in records if needs_run(r)]
+    readings30 = [rd for rd in _readings(cache30).values() if rd.get("end") == _iso(end) and rd.get("days") == LONG_DAYS]
+    covered = {name for rd in readings30 for name, f in (rd.get("files") or {}).items() if f.get("status") == "read"}
+    pending = sorted({Path(r.workflow).name for r in need30} - covered)
+    pools30: list[_Pool] = []
+    for rd in readings30:
+        if any(unread_reasons(rd, Path(r.workflow).name) is None for r in need30):
+            pools30.append(_Pool(cache30, rd, {r.key for r in need30}, head_keys, log))
+    for r in need30:
+        if Path(r.workflow).name not in covered:
+            continue
+        best: tuple[Sample | None, int, str] = (None, 0, "30-day")
+        for p in pools30:
+            samples = p.steps.get(r.key)
+            got = samples.longest(p.check, events) if samples else None
+            if got is not None and (best[0] is None or got.seconds > best[0].seconds):
+                best = (got, samples.count if samples else 0, "30-day")
+        longest[r.key] = best
+
+    def same_command(r: StepRecord) -> tuple[Sample | None, int]:
+        command = step_command(r.uses, r.run)
+        best: tuple[Sample | None, int] = (None, 0)
+        for p in [pool7, *pools30]:
+            samples = p.commands.get(command)
+            got = samples.longest(p.check, events) if samples else None
+            if got is not None and (best[0] is None or got.seconds > best[0].seconds):
+                best = (got, samples.count if samples else 0)
+        return best
+
+    rows: list[dict[str, Any]] = []
+    named: list[tuple[str, str]] = []
+    status = 0
+    for r in records:
+        job_limit = min(r.job_limits) if r.job_limits and r.job_limit_status != "unresolved" else None
+        row: dict[str, Any] = {"key": r.key, "workflow": r.workflow, "job": r.job_id, "step": r.step_index,
+                               "display_name": r.display_name, "identity": f"{r.identity}::{r.ordinal}",
+                               "job_limit": job_limit if job_limit is not None else "unresolved"}
+        rows.append(row)
+        reasons = unread[Path(r.workflow).name]
+        if reasons is not None:
+            row.update(limit_minutes="unread", fallback="unread", note="; ".join(reasons))
+            status = 1
+            continue
+        sample, count, source = longest[r.key]
+        row["samples"] = count
+        fallback = "none" if source == "7-day" else source
+        other: float | None = None
+        arithmetic = ""
+        note = []
+        logs = [verdict for verdict, s, _ in events if s.key == r.key]
+        if logs:
+            note.append(f"of its longest successful runs by the API, {logs.count('dropped')} dropped by their logs "
+                        f"and {logs.count('unknown')} unknown")
+        if sample is not None and sample.alias:
+            note.append(f"its longest run came through the alias table: {sample.alias}")
+        bounded_alone = r.bound is not None and r.bound.case == "alone"
+        if sample is None and not bounded_alone:
+            if pool7.join.unmatched_keys.get(r.key):
+                note.append(f"{pool7.join.unmatched_keys[r.key]} unmatched records name this step, so its runs are "
+                            f"unknown, not none")
+                row.update(limit_minutes="unmatched", fallback="unmatched", note="; ".join(note))
+                status = 1
+                continue
+            if Path(r.workflow).name in pending:
+                row.update(limit_minutes="pending", fallback="30-day read needed", note="; ".join(note))
+                status = 1
+                continue
+            kind = step_kind(r)
+            if kind is not None:
+                fallback, other = f"step-kind {kind}", 1.5 * dict(STEP_KINDS)[kind]
+                arithmetic = f"1.5 × {dict(STEP_KINDS)[kind]} s ({kind}, the spec's table)"
+            else:
+                sample, count = same_command(r)
+                row["samples"] = count
+                if sample is not None:
+                    fallback = "same-command"
+                    note.append(f"the same command's longest, in {sample.key}")
+                else:
+                    fallback, other, arithmetic = "5-minute", 300.0, "5 minutes"
+        if r.bound is not None:
+            rule = f"bounded {r.bound.case}"
+            calc = bounded_limit(r.bound.bound_seconds, r.bound.case, sample.seconds if sample else None, job_limit,
+                                 r.bound.attempt_bound, None if sample is not None else other)
+        elif sample is not None:
+            rule, calc = "1.5x", rule_limit(sample.seconds, job_limit)
+        else:
+            rule, calc = "1.5x", _limit(other or 300.0, job_limit, arithmetic)
+            if fallback == "5-minute":
+                rule = "5-minute"
+        if calc.note:
+            note.append(calc.note)
+        if sample is not None:
+            row.update(longest_seconds=sample.seconds, longest_run=sample.run, longest_job=sample.job,
+                       longest_step=sample.number, longest_leg=sample.leg)
+        row.update(limit_minutes=calc.final, rule=rule, fallback=fallback, raw=f"{calc.raw:.2f}",
+                   rounded=calc.rounded, floor=calc.floor, clamp=calc.clamp, arithmetic=calc.arithmetic,
+                   note="; ".join(note))
+        said = f"{_step_name(r)}: {calc.arithmetic} = {calc.raw:.2f} min, limit {calc.final} min"
+        if calc.clamp is not None:
+            named.append(("clamped to the job's limit less 1", f"{said} (job {job_limit} min)"))
+        if fallback != "none":
+            named.append((fallback.split(" ", 1)[0], said))
+        if r.bound is not None:
+            named.append(("bounded", said + (f"; {calc.note}" if calc.note else "")))
+
+    print("\t".join(LIMITS_COLUMNS))
+    for row in rows:
+        print("\t".join(_cell(row.get(c)) for c in LIMITS_COLUMNS))
+    for what, said in named:
+        print(f"# named {what}: {said}")
+    for verdict, s, why in events:
+        print(f"# log {verdict}: {s.key}: {_where(s)}: {why}")
+    no_runs: dict[str, list[str]] = {}
+    for r in records:
+        if r.key in longest and longest[r.key][0] is None:
+            no_runs.setdefault(f"{r.workflow}::{r.job_id}", []).append(r.display_name)
+    for leaf, names in no_runs.items():
+        for old, samples in sorted((pool7.orphans.get(leaf) or {}).items()):
+            top = samples.top()
+            if top is not None:
+                print(f"# no head step: {old}: {samples.count} successful runs, the longest {_where(top)}; its job's "
+                      f"steps with none: {', '.join(names)}")
+    unread_files = {name: f.get("unread") or ["unread"] for name, f in (reading.get("files") or {}).items()
+                    if f.get("status") != "read"}
+    unread_files.update((name, reasons) for name, reasons in unread.items() if reasons and name not in unread_files)
+    for name, reasons in sorted(unread_files.items()):
+        status = 1
+        for reason in reasons:
+            print(f"# unread {name}: {reason}")
+    if pending:
+        print(f"# 30-day read needed for {' '.join(pending)}: python3 .github/scripts/step-limits.py read "
+              f"--end {_iso(end)} --days {LONG_DAYS} --cache {cache30} --files {' '.join(pending)}")
+    for line in pool7.join.notes():
+        print(line)
+    by_rule: dict[str, int] = {}
+    for row in rows:
+        label = f"{row.get('rule') or '-'} / {row.get('fallback') or '-'}"
+        by_rule[label] = by_rule.get(label, 0) + 1
+    print(f"# rows: {len(rows)}; by rule and fallback: "
+          + ", ".join(f"{label} {n}" for label, n in sorted(by_rule.items())))
+    j = pool7.join
+    print(f"# joined {j.runs} runs of the reading ({j.missing} whose steps the cache lacks), {j.jobs} jobs "
+          f"({j.copies} re-run copies counted once); {j.gh.status()}")
+    return status
+
+
+# ---------------------------------------------------------------------------
+# Subcommand: audit (W2), the reader of c-setup-production
+# ---------------------------------------------------------------------------
+
+AUDIT_FILE = "ci.yaml"
+AUDIT_EVENT = "merge_group"
+
+
+def cmd_audit(args: argparse.Namespace) -> int:
+    root = Path(args.root).resolve()
+    try:
+        start, end = _utc(args.start), _utc(args.end)
+    except ValueError as exc:
+        print(f"audit: {exc}", file=sys.stderr)
+        return 2
+    if end <= start:
+        print(f"audit: --end {args.end} is not after --start {args.start}", file=sys.stderr)
+        return 2
+    cache = Path(args.cache)
+    log = _Log(sys.stderr)
+    days = (end - start).total_seconds() / 86400
+    key = reading_key(end, days, [AUDIT_FILE])
+    reading = _readings(cache).get(key)
+    if reading is None or reading.get("status") != "read":
+        try:
+            run_reading(root, end, days, cache, [AUDIT_FILE], log)
+        except ValueError as exc:
+            print(f"audit: {exc}", file=sys.stderr)
+            return 2
+        reading = _readings(cache).get(key) or {}
+    docs = {p.name: _load_yaml_file(p) for p in sorted((root / ".github/workflows").glob("*.y*ml"))}
+    reached, todo = set(), [AUDIT_FILE]
+    while todo:
+        name = todo.pop()
+        if name not in reached and name in docs:
+            reached.add(name)
+            todo.extend(_local_calls(docs[name]))
+    everything = inventory_steps(root)
+    listed = {r.key: r for r in everything if r.disposition.startswith("in:") and Path(r.workflow).name in reached}
+    ran: dict[str, list[Sample]] = {}
+
+    def visit(s: Sample) -> None:
+        if s.key in listed and s.conclusion not in ("", "SKIPPED"):
+            ran.setdefault(s.key, []).append(s)
+
+    join = Join(cache, reading, {r.key for r in everything}, log)
+    join.run(visit, keep=lambda run: run.get("file") == AUDIT_FILE and run.get("event") == AUDIT_EVENT)
+    groups = sum(1 for run in (reading.get("runs") or {}).values()
+                 if run.get("file") == AUDIT_FILE and run.get("event") == AUDIT_EVENT)
+    print(f"# audit [{_iso(start)}, {_iso(end)}): {groups} {AUDIT_EVENT} runs of {AUDIT_FILE} in the reading, "
+          f"{join.runs} joined; {len(listed)} listed steps of {', '.join(sorted(reached))} at {root}")
+    print("key\tlimit_minutes\truns\tlongest_seconds\tlongest_run\tlongest_job\tlongest_step\tpast_limit")
+    past: list[tuple[StepRecord, Sample]] = []
+    for k, r in listed.items():
+        samples = ran.get(k)
+        if not samples:
+            continue
+        top = max(samples, key=lambda s: s.seconds)
+        over = [s for s in samples if r.own_limit is not None and s.seconds > 60 * r.own_limit]
+        past.extend((r, s) for s in over)
+        print("\t".join(_cell(v) for v in (k, r.own_limit if r.own_limit is not None else "none", len(samples),
+                                             top.seconds, top.run, top.job, top.number, len(over))))
+    for r, s in past:
+        print(f"# past its limit: {_step_name(r)}: {_where(s)} ran past its limit of {r.own_limit} min "
+              f"({s.conclusion.lower()})")
+    for k, r in listed.items():
+        if k not in ran:
+            print(f"# ran in none: {_step_name(r)}")
+    for line in join.notes():
+        print(line)
+    unread = [f"# unread {name}: {reason}" for name, f in sorted((reading.get("files") or {}).items())
+              if f.get("status") != "read" for reason in f.get("unread") or ["unread"]]
+    for line in unread:
+        print(line)
+    return 1 if past or unread or not reading else 0
 
 
 # ---------------------------------------------------------------------------
@@ -2732,6 +3654,23 @@ def build_parser() -> argparse.ArgumentParser:
                         help="Read these files under .github/workflows (and the workflows that call them) instead of "
                              "each file with an in step")
     p_read.set_defaults(func=cmd_read)
+
+    p_limits = sub.add_parser("limits", parents=[root_parent],
+                              help="Each in step's limit at the head, from the runs a read kept, as a TSV")
+    p_limits.add_argument("--end", required=True, help="T0, the end of the reading's window")
+    p_limits.add_argument("--days", type=float, default=7, help="The reading's length in days (default 7)")
+    p_limits.add_argument("--cache", required=True, help="The cache that read kept the reading in")
+    p_limits.add_argument("--cache-30", default=None, metavar="DIR",
+                          help=f"The cache of the {LONG_DAYS}-day readings, where it is not --cache")
+    p_limits.set_defaults(func=cmd_limits)
+
+    p_audit = sub.add_parser("audit", parents=[root_parent],
+                             help=f"Each listed step's runs in the {AUDIT_EVENT} runs of {AUDIT_FILE} of an interval, "
+                                  "against its limit")
+    p_audit.add_argument("--start", required=True, help="The interval's start, as 2026-12-04T15:00:00Z")
+    p_audit.add_argument("--end", required=True, help="The interval's end")
+    p_audit.add_argument("--cache", required=True, help="The directory that keeps each answer, under $TMPDIR")
+    p_audit.set_defaults(func=cmd_audit)
 
     return parser
 

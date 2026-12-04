@@ -1,8 +1,9 @@
 #!/usr/bin/env bash
 # Tests for `step-limits.py`: step inventory dispositions (in/out/work), nested and second-checkout
 # local actions, step-limit checks against job limits, matrix legs, bounds and computed TSVs,
-# network-client fetch mapping, bun-install audit, retry audit, real-tree dispositions, and offline
-# negative controls at c49a397a.
+# network-client fetch mapping, bun-install audit, retry audit, real-tree dispositions, offline
+# negative controls at c49a397a, and the reading: the join of captured runs, `limits` and `audit`
+# over them, laid out as a `read` cache.
 #
 # Run from anywhere: .github/scripts/step-limits.test.sh
 # CI runs it in ci.yaml's test job.
@@ -747,5 +748,513 @@ for job in envoy-go-legs envoy-go-alone envoy-go-natslive; do
 done
 check "names Pull test container images display name" \
   "$(has_text "$out" "(Pull test container images)")"
+
+# ---------------------------------------------------------------------------
+# The reading: the join, limits and audit, over captured runs laid out as a read cache
+# ---------------------------------------------------------------------------
+# testdata/step-limits/README.md names each capture. make-cache.py writes the runs a case names
+# into a cache as `read` keeps one, through step-limits.py's own cache writers, so limits and audit
+# read them by the code that reads a real reading. A stand-in gh first on PATH answers each call as
+# GitHub answers for a log it no longer holds, and records it: a case reads the cache alone but for
+# the logs it leaves out.
+t0=2026-12-04T17:00:00Z
+h_changes=cbfe6ae44b6ef48abf0ad95725b206ba8dde0dc2
+h_rerun=cc0bdda12255e27caa98c829c5e2e5f4e6c685cd
+h_merge=f8b63c4310df60a77c2e707868c0753ba52c17a5
+h_race=12794450944cd910ac944df1e63db5abd90e779f
+h_lanes=64c769290f4b0ed37aae6d8d619306517e0510b5
+h_repeat=1bd630798f334e6485bb7220d896cf6a07f6f4df
+h_codeql=3b929cbf22e22a9b24349300366eba2216c9398e
+
+cat > "$work/make-cache.py" <<'PY'
+"""Lay fixture runs of testdata/step-limits/ out as a `read` cache, through step-limits.py's own writers."""
+import argparse
+import hashlib
+import importlib.util
+import json
+import sys
+from datetime import timedelta
+from pathlib import Path
+
+ap = argparse.ArgumentParser()
+ap.add_argument("--tool", required=True)
+ap.add_argument("--fixtures", required=True)
+ap.add_argument("--cache", required=True)
+ap.add_argument("--end", required=True)
+ap.add_argument("--days", type=float, required=True)
+ap.add_argument("--files", action="append", default=[], help="the reading's --files: its key")
+ap.add_argument("--heads", default=None, help="the files at each head, in place of the fixtures' heads/")
+ap.add_argument("--unread", action="append", default=[], help="a file a page of whose runs stayed unread")
+ap.add_argument("--no-log", action="append", default=[], help="a job whose log the cache does not hold")
+ap.add_argument("runs", nargs="*", type=int)
+args = ap.parse_args()
+
+spec = importlib.util.spec_from_file_location("step_limits", args.tool)
+sl = importlib.util.module_from_spec(spec)
+sys.modules["step_limits"] = sl
+spec.loader.exec_module(sl)
+
+fixtures = Path(args.fixtures)
+heads = Path(args.heads) if args.heads else fixtures / "heads"
+cache = Path(args.cache)
+end = sl._utc(args.end)
+gh = sl.ActionsReader(cache, lambda message: None)
+
+
+def documents(text):
+    """The JSON documents of `gh api --paginate`'s output, one after another."""
+    decoder, docs, i = json.JSONDecoder(), [], 0
+    while i < len(text):
+        if text[i].isspace():
+            i += 1
+            continue
+        doc, i = decoder.raw_decode(text, i)
+        docs.append(doc)
+    return docs
+
+
+def workflows(head):
+    return sorted((heads / head / ".github/workflows").glob("*.y*ml"))
+
+
+runs = {}
+for run_id in args.runs:
+    run = json.loads((fixtures / "runs" / f"{run_id}.json").read_text())
+    run["file"] = Path(run["path"]).name
+    runs[run_id] = run
+tops = sorted({run["file"] for run in runs.values()} or {Path(n).name for n in args.files})
+called = sorted({p.name for run in runs.values() for p in workflows(run["head_sha"])} - set(tops))
+files = {name: sl.ReadFile(name, True, [], [], [name]) for name in tops}
+files.update({name: sl.ReadFile(name, False, [], tops, tops) for name in called})
+reading = sl.Reading(gh, files, end - timedelta(days=args.days), end, lambda message: None)
+
+for run_id, run in runs.items():
+    f = files[run["file"]]
+    f.listed += 1
+    f.runs.append(run_id)
+    reading.runs[run_id] = run
+    # The plan's GraphQL capture asks no check run's id or times: they are the REST job's of that id.
+    jobs = {job["id"]: job for page in documents((fixtures / "jobs" / f"{run_id}.json").read_text())
+            for job in page["jobs"]}
+    pages = sorted((fixtures / "steps").glob(f"{run_id}-*.json"), key=lambda p: int(p.stem.split("-")[1]))
+    checks = steps = 0
+    after = None
+    for n, page in enumerate(pages, start=1):
+        conn = json.loads(page.read_text())["data"]["node"]["checkSuite"]["checkRuns"]
+        for node in conn["nodes"]:
+            job = jobs[node["databaseId"]]
+            node.update(id=job["node_id"], startedAt=job["started_at"], completedAt=job["completed_at"],
+                        conclusion=(job["conclusion"] or "").upper() or None)
+            checks += 1
+            steps += len(node["steps"]["nodes"])
+        node = {"databaseId": run_id, "checkSuite": {"checkRuns": conn}}
+        if n == 1:
+            query, variables = sl._steps_query(100), {"ids": [run["node_id"]]}
+            body, kind = {"data": {"nodes": [node]}}, "steps"
+        else:
+            page_of = type("PageOf", (), {"run": run})()
+            query, variables, _ = sl._continuation_query([("checks", page_of, None, after, 100)])
+            body, kind = {"data": {"c0": node}}, "steps-more"
+        gh._keep(gh.answer_name(gh.graphql_key(query, variables)), json.dumps(body).encode(),
+                 {"kind": kind, "request": {"query": query, "variables": variables}, "runs": [run_id]})
+        after = conn["pageInfo"]["endCursor"]
+    reading.results[run_id] = {"steps": "read", "check_runs": checks, "step_count": steps}
+    f.read += 1
+    f.check_runs += checks
+    f.steps += steps
+
+for head in sorted({run["head_sha"] for run in runs.values()}):
+    oids = {}
+    for p in workflows(head):
+        data = p.read_bytes()
+        oid = hashlib.sha1(b"blob %d\0" % len(data) + data).hexdigest()
+        oids[p.name] = oid
+        if oid not in reading.blobs:
+            query = sl._blobs_query([oid])
+            name = gh.answer_name(gh.graphql_key(query, {}))
+            body = {"data": {"repository": {f"b{oid}": {"text": data.decode(), "isTruncated": False}}}}
+            gh._keep(name, json.dumps(body).encode(),
+                     {"kind": "blob", "request": {"query": query, "variables": {}}, "blobs": [oid]})
+            reading.blobs[oid] = name
+    reading.heads[head] = {"workflows": oids, "missing": [], "gone": False}
+
+for p in sorted((fixtures / "job-logs").glob("*.txt")):
+    if p.stem not in args.no_log:
+        gh._keep(gh.log_name(int(p.stem)), p.read_bytes(),
+                 {"kind": "log", "request": f"{sl.ACTIONS_API}/jobs/{p.stem}/logs", "job": int(p.stem)})
+
+for name in args.unread:
+    files[name].unread.append("HTTP 502 on a page of its runs, 6 tries")
+names = sorted(Path(n).name for n in args.files) or None
+reading.save(cache / "state.json", sl.reading_key(end, args.days, names), args.days, names)
+PY
+
+mkdir -p "$work/bin"
+cat > "$work/bin/gh" <<'SH'
+#!/usr/bin/env bash
+printf '%s\n' "$*" >> "$GH_CALLS"
+printf 'HTTP/2.0 410 Gone\r\nContent-Type: application/json\r\n\r\n{"message":"Gone"}'
+exit 1
+SH
+chmod +x "$work/bin/gh"
+export GH_CALLS="$work/gh-calls"
+
+# make_cache <cache> <days> [make-cache.py options] <run>...: a reading of those runs, ending at $t0
+# unless the options name another --end, in the cache $work/<cache>.
+make_cache() {
+  local cache="$1" days="$2"
+  shift 2
+  python3 "$work/make-cache.py" --tool "$tool" --fixtures "$fixtures" --cache "$work/$cache" --end "$t0" \
+    --days "$days" "$@"
+}
+
+# reading_tool <root> <args...>: the tool with the stand-in gh first on PATH; sets $out (its stdout),
+# $status and $gh_calls, the calls it made.
+reading_tool() {
+  local root="$1"
+  shift
+  : > "$GH_CALLS"
+  set +e
+  out=$(PATH="$work/bin:$PATH" python3 "$tool" --root "$root" "$@" 2>"$work/stderr")
+  status=$?
+  set -e
+  gh_calls=$(<"$GH_CALLS")
+}
+
+# limits_of <root> <cache>: limits over the 7-day reading ending at $t0.
+limits_of() { reading_tool "$1" limits --cache "$work/$2" --end "$t0"; }
+
+# cell <file> <job> <step> <column>: that column of limits' row in $out for step <step> of <file>#<job>.
+cell() {
+  F=".github/workflows/$1" J="$2" S="$3" C="$4" awk -F '\t' '
+    NR == 1 { for (i = 1; i <= NF; i++) at[$i] = i; next }
+    /^#/ { next }
+    $(at["workflow"]) == ENVIRON["F"] && $(at["job"]) == ENVIRON["J"] && $(at["step"]) == ENVIRON["S"] {
+      print $(at[ENVIRON["C"]])
+    }' <<<"$out"
+}
+
+# tree_copy <name> <tree>: a copy of a fixture tree to change; echoes the directory that holds it.
+tree_copy() {
+  mkdir -p "$work/$1"
+  cp -R "$2" "$work/$1/"
+  echo "$work/$1"
+}
+
+# calc <python expression over the module sl>: prints its value.
+calc() {
+  python3 - "$tool" "$1" <<'PY'
+import importlib.util
+import sys
+
+spec = importlib.util.spec_from_file_location("step_limits", sys.argv[1])
+sl = importlib.util.module_from_spec(spec)
+sys.modules["step_limits"] = sl
+spec.loader.exec_module(sl)
+print(eval(sys.argv[2], {"sl": sl}))
+PY
+}
+
+echo "case: the GraphQL steps equal the REST steps of each fixture job"
+compared=$(python3 - "$fixtures" <<'PY'
+import json
+import sys
+from pathlib import Path
+
+fixtures = Path(sys.argv[1])
+
+
+def documents(text):
+    decoder, docs, i = json.JSONDecoder(), [], 0
+    while i < len(text):
+        if text[i].isspace():
+            i += 1
+            continue
+        doc, i = decoder.raw_decode(text, i)
+        docs.append(doc)
+    return docs
+
+
+jobs, differ = 0, []
+for run in sorted(p.stem for p in (fixtures / "runs").glob("*.json")):
+    rest = {j["id"]: j for page in documents((fixtures / "jobs" / f"{run}.json").read_text()) for j in page["jobs"]}
+    gql = {n["databaseId"]: n for p in sorted((fixtures / "steps").glob(f"{run}-*.json"))
+           for n in json.loads(p.read_text())["data"]["node"]["checkSuite"]["checkRuns"]["nodes"]}
+    if set(rest) != set(gql):
+        differ.append(f"run {run}: REST jobs {sorted(rest)}, GraphQL check runs {sorted(gql)}")
+    for job_id, job in sorted(rest.items()):
+        jobs += 1
+        a = [(s["number"], s["name"], (s["conclusion"] or "").upper(), s["started_at"], s["completed_at"])
+             for s in job["steps"]]
+        b = [(s["number"], s["name"], s["conclusion"] or "", s["startedAt"], s["completedAt"])
+             for s in gql.get(job_id, {}).get("steps", {}).get("nodes", [])]
+        if a != b:
+            differ.append(f"job {job_id}: {len(a)} REST steps, {len(b)} GraphQL steps, not equal")
+print(f"compared {jobs} jobs, {len(differ)} differ")
+print("\n".join(differ))
+PY
+)
+check "each of the 14 fixture jobs is compared, and none differs" "$(contains "$compared" '^compared 14 jobs, 0 differ$')"
+
+echo "case: the join gives each of the two cache restores its own runs"
+make_cache restores 7 47083137095
+make_cache restores 30 --files ci.yaml
+limits_of "$fixtures/heads/$h_changes" restores
+check "the git restore takes job 144172037457's step 4" "$(is "$(cell ci.yaml changes 3 longest_step)" 4)"
+check "the git restore ran 2 s" "$(is "$(cell ci.yaml changes 3 longest_seconds)" 2)"
+check "the filters restore takes step 10" "$(is "$(cell ci.yaml changes 9 longest_step)" 10)"
+check "the filters restore ran 1 s" "$(is "$(cell ci.yaml changes 9 longest_seconds)" 1)"
+check "the git restore's identity holds its with" "$(contains "$(cell ci.yaml changes 3 identity)" 'path":".git"}::1$')"
+check "the filters restore's identity holds its own" \
+  "$(contains "$(cell ci.yaml changes 9 identity)" 'path":"${{ runner.temp }}/ci-filters-base"}::1$')"
+
+echo "case: a step that timed out under continue-on-error is no successful run"
+check "the 192-s install of job 144172037457 is dropped by its log's timeout line" \
+  "$(contains "$out" '^# log dropped: .*changes::run:bun install --frozen-lockfile::1: run 47083137095 job 144172037457 step 8 (192 s): its log holds ##\[error\] at 2026-12-03T10:12:27\.549873Z$')"
+check "it leaves the install with no longest run" "$(is "$(cell ci.yaml changes 7 longest_seconds)" -)"
+check "so its limit comes from the step-kind rule, past the empty 30-day read" \
+  "$(is "$(cell ci.yaml changes 7 fallback)" "step-kind bun install --frozen-lockfile")"
+check "limits reads the cache alone" "$(is "$gh_calls" "")"
+
+echo "case: the ordinal gives each of the two setup-bun steps its own runs"
+make_cache merge 7 46971203955
+limits_of "$fixtures/heads/$h_merge" merge
+check "the first setup-bun is ordinal 1" \
+  "$(is "$(cell ci-job-tool-fallback-arm.yaml tool-fallback-arm 3 identity)" "uses:./.github/actions/setup-bun::1")"
+check "it takes job 143795553000's step 4, 3 s" \
+  "$(is "$(cell ci-job-tool-fallback-arm.yaml tool-fallback-arm 3 longest_step)/$(cell ci-job-tool-fallback-arm.yaml tool-fallback-arm 3 longest_seconds)" 4/3)"
+check "the second setup-bun is ordinal 2" \
+  "$(is "$(cell ci-job-tool-fallback-arm.yaml tool-fallback-arm 14 identity)" "uses:./.github/actions/setup-bun::2")"
+check "it takes step 15, 31 s" \
+  "$(is "$(cell ci-job-tool-fallback-arm.yaml tool-fallback-arm 14 longest_step)/$(cell ci-job-tool-fallback-arm.yaml tool-fallback-arm 14 longest_seconds)" 15/31)"
+
+echo "case: two installs with their own ids keep their own runs"
+check "the cold install takes job 143792162388's step 6, 29 s" \
+  "$(is "$(cell ci-job-proof-sdk-offline.yaml proof-sdk-offline 5 identity) $(cell ci-job-proof-sdk-offline.yaml proof-sdk-offline 5 longest_step) $(cell ci-job-proof-sdk-offline.yaml proof-sdk-offline 5 longest_seconds)" "id:cold_install::1 6 29")"
+check "the warm install takes step 7, 1 s" \
+  "$(is "$(cell ci-job-proof-sdk-offline.yaml proof-sdk-offline 6 identity) $(cell ci-job-proof-sdk-offline.yaml proof-sdk-offline 6 longest_step) $(cell ci-job-proof-sdk-offline.yaml proof-sdk-offline 6 longest_seconds)" "id:warm_install::1 7 1")"
+
+echo "case: a continue-on-error step whose log shows a failure is no successful run"
+check "job 143795552985's base-crane install, success by the API, is dropped by its log" \
+  "$(contains "$out" '^# log dropped: .*tool-fallback::id:base-crane::1: run 46971203955 job 143795552985 step 18 (2 s): its log holds ##\[error\] at 2026-12-02T21:30:31\.524966Z$')"
+check "its step waits for the 30-day read, with no limit from those 2 s" \
+  "$(is "$(cell ci-job-tool-fallback.yaml tool-fallback 17 limit_minutes)" pending)"
+check "limits names its file for the 30-day read" \
+  "$(contains "$out" '^# 30-day read needed for .*ci-job-tool-fallback\.yaml')"
+check "limits exits 1 while a 30-day read is needed" "$(is "$status" 1)"
+
+echo "case: a continue-on-error sample whose log is gone is unknown and unused"
+make_cache gone 7 --no-log 144833580061 47269265955
+limits_of "$fixtures/heads/$h_rerun" gone
+check "the 4-s install of job 144833580061 is printed as unknown" \
+  "$(contains "$out" '^# log unknown: .*changes::run:bun install --frozen-lockfile::1: run 47269265955 job 144833580061 step 8 (4 s): HTTP 410 ')"
+check "and is not used: the step waits for the 30-day read" "$(is "$(cell ci.yaml changes 7 limit_minutes)" pending)"
+check "its log was asked for once" "$(is "$gh_calls" "api -i --allow-escape-sequences repos/cybermonklabs/legion/actions/jobs/144833580061/logs")"
+
+echo "case: the post and service steps move no pairing"
+make_cache race 7 47255381305
+limits_of "$fixtures/heads/$h_race" race
+check "job 144788370169 leaves no unmatched record" "$(contains "$out" '^# unmatched records: 0$')"
+check "the checkout pairs with step 3, after Initialize containers" \
+  "$(is "$(cell ci-job-daemon-go.yaml daemon-go-race-legs 1 longest_step)" 3)"
+check "the cache restore pairs with step 6, its 37 s" \
+  "$(is "$(cell ci-job-daemon-go.yaml daemon-go-race-legs 4 longest_step)/$(cell ci-job-daemon-go.yaml daemon-go-race-legs 4 longest_seconds)" 6/37)"
+
+echo "case: a job a re-run copied counts once"
+make_cache rerun 7 47269265955
+limits_of "$fixtures/heads/$h_rerun" rerun
+check "jobs 144833580061 and 144874062531 give Install dependencies one sample" \
+  "$(is "$(cell ci.yaml changes 7 samples)" 1)"
+check "the first attempt's job, 4 s" \
+  "$(is "$(cell ci.yaml changes 7 longest_job)/$(cell ci.yaml changes 7 longest_seconds)" 144833580061/4)"
+check "its log keeps it" "$(is "$(cell ci.yaml changes 7 fallback)" none)"
+check "limits counts the copy once" "$(contains "$out" '^# joined 1 runs .*, 1 jobs (1 re-run copies counted once)')"
+
+echo "case: a job of a workflow called twice gives its sample to its leaf once"
+make_cache lanes 7 47336879925
+limits_of "$fixtures/heads/$h_lanes" lanes
+check "job 145070187774 gives daemon-go-race-legs' Install tmux one sample" \
+  "$(is "$(cell ci-job-daemon-go.yaml daemon-go-race-legs 7 samples)" 1)"
+check "of 9 s, on leg 4" \
+  "$(is "$(cell ci-job-daemon-go.yaml daemon-go-race-legs 7 longest_seconds) $(cell ci-job-daemon-go.yaml daemon-go-race-legs 7 longest_leg) $(cell ci-job-daemon-go.yaml daemon-go-race-legs 7 longest_job)" "9 leg=4 145070187774")"
+check "its name resolves through both calls" "$(contains "$out" '^# unresolved jobs: 0$')"
+
+echo "case: a renamed step takes its runs through the alias table"
+make_cache renamed 7 46971203955 47255381305 47336879925
+limits_of "$fixtures/head-60502d9f" renamed
+check "install-frozen-bun.sh 90 takes the 86-s bun install of job 143792159756" \
+  "$(is "$(cell ci-job-claude-envoy.yaml claude-envoy 4 longest_seconds)/$(cell ci-job-claude-envoy.yaml claude-envoy 4 longest_job)" 86/143792159756)"
+check "its row names the alias row" \
+  "$(contains "$(cell ci-job-claude-envoy.yaml claude-envoy 4 note)" 'alias table: #6900 put the frozen install behind install-frozen-bun.sh 90$')"
+check "install-tmux takes the apt install's 9 s of job 145070187774" \
+  "$(is "$(cell ci-job-daemon-go.yaml daemon-go-race-legs 7 longest_seconds)/$(cell ci-job-daemon-go.yaml daemon-go-race-legs 7 longest_job)" 9/145070187774)"
+
+echo "case: a pair whose names disagree is printed as unmatched"
+renamed_heads=$(tree_copy renamed-heads "$fixtures/heads/$h_codeql")
+sed -i 's/name: Initialize CodeQL/name: Initialise CodeQL/' "$renamed_heads/$h_codeql/.github/workflows/codeql.yaml"
+make_cache unmatched 7 --heads "$renamed_heads" 47270552711
+limits_of "$renamed_heads/$h_codeql" unmatched
+check "the pair is printed" \
+  "$(contains "$out" "^# unmatched: \.github/workflows/codeql\.yaml#analyze: run 47270552711 job 144831857155 step 4 'Initialize CodeQL' against its file's step 'Initialise CodeQL' (1 records)$")"
+check "and counted, alone: the steps after it still pair" "$(contains "$out" '^# unmatched records: 1$')"
+check "its step is not read as one with no successful run" "$(is "$(cell codeql.yaml analyze 3 fallback)" unmatched)"
+check "limits exits 1 while a step's runs are unknown" "$(is "$status" 1)"
+
+echo "case: 1.5 times the longest, rounded up to a whole minute"
+check "a 38-s longest gives 2" "$(is "$(calc 'sl.rule_limit(38, 360).final')" 2)"
+check "a 405-s longest gives 11" "$(is "$(calc 'sl.rule_limit(405, 360).final')" 11)"
+check "1.5 x 405 s is 10.125 minutes, rounded up to 11" "$(is "$(calc '(sl.rule_limit(405, 360).raw, sl.rule_limit(405, 360).rounded)')" "(10.125, 11)")"
+limits_of "$fixtures/heads/$h_lanes" lanes
+check "a fixture row of 38 s shows its arithmetic and 2" \
+  "$(is "$(cell ci-job-daemon-go.yaml daemon-go-race-legs 4 arithmetic)/$(cell ci-job-daemon-go.yaml daemon-go-race-legs 4 limit_minutes)" "1.5 × 38 s/2")"
+
+echo "case: the 2-minute floor"
+check "1.5 x 10 s rounds up to 1 minute" "$(is "$(calc 'sl.rule_limit(10, 360).rounded')" 1)"
+check "and the floor makes it 2" "$(is "$(calc 'sl.rule_limit(10, 360).final')" 2)"
+check "a fixture row of 9 s shows 1, then the floor's 2" \
+  "$(is "$(cell ci-job-daemon-go.yaml daemon-go-race-legs 7 rounded)/$(cell ci-job-daemon-go.yaml daemon-go-race-legs 7 floor)/$(cell ci-job-daemon-go.yaml daemon-go-race-legs 7 limit_minutes)" 1/2/2)"
+
+echo "case: the clamp to the job's limit less 1 is named"
+check "405 s in a 10-minute job gives 9" "$(is "$(calc 'sl.rule_limit(405, 10).final')" 9)"
+check "the clamp is 9" "$(is "$(calc 'sl.rule_limit(405, 10).clamp')" 9)"
+clamped_heads=$(tree_copy clamped-heads "$fixtures/heads/$h_codeql")
+sed -i 's/^    timeout-minutes: 60$/    timeout-minutes: 2/' "$clamped_heads/$h_codeql/.github/workflows/codeql.yaml"
+make_cache clamped 7 --heads "$clamped_heads" 47270552711
+limits_of "$clamped_heads/$h_codeql" clamped
+check "the 19-s checkout in a 2-minute job is clamped to 1" \
+  "$(is "$(cell codeql.yaml analyze 1 clamp)/$(cell codeql.yaml analyze 1 limit_minutes)" 1/1)"
+check "and named" \
+  "$(contains "$out" "^# named clamped to the job's limit less 1: \.github/workflows/codeql\.yaml#analyze step 1 .* limit 1 min (job 2 min)$")"
+
+echo "case: a leg's limit is the smallest applicable"
+make_cache repeat 7 47327819035
+limits_of "$fixtures/heads/$h_repeat" repeat
+check "bun install, on the web-cold, web and harness legs, is held to web-cold's 10 minutes" \
+  "$(is "$(cell dispatch-unit-repeat.yaml repeat 3 job_limit)" 10)"
+check "its longest is the harness leg's 8 s" \
+  "$(is "$(cell dispatch-unit-repeat.yaml repeat 3 longest_seconds) $(cell dispatch-unit-repeat.yaml repeat 3 longest_leg)" "8 lane=harness, round=1")"
+check "Install zsh, on the harness leg alone, is held to its 140 minutes" \
+  "$(is "$(cell dispatch-unit-repeat.yaml repeat 4 job_limit)" 140)"
+
+echo "case: the 30-day rule"
+make_cache thirty 7 47255381305
+limits_of "$fixtures/heads/$h_lanes" thirty
+check "Install tmux, with no successful run in 7 days, waits for the 30-day read" \
+  "$(is "$(cell ci-job-daemon-go.yaml daemon-go-race-legs 7 limit_minutes)" pending)"
+check "limits names its file and the command" \
+  "$(contains "$out" "^# 30-day read needed for ci-job-daemon-go\.yaml: python3 \.github/scripts/step-limits\.py read --end $t0 --days 30 --cache .* --files ci-job-daemon-go\.yaml$")"
+make_cache thirty 30 --files ci-job-daemon-go.yaml 47336879925
+limits_of "$fixtures/heads/$h_lanes" thirty
+check "the 30-day read gives it run 47336879925's 9 s" \
+  "$(is "$(cell ci-job-daemon-go.yaml daemon-go-race-legs 7 longest_run)/$(cell ci-job-daemon-go.yaml daemon-go-race-legs 7 longest_seconds)/$(cell ci-job-daemon-go.yaml daemon-go-race-legs 7 fallback)" 47336879925/9/30-day)"
+check "and its limit, 2" "$(is "$(cell ci-job-daemon-go.yaml daemon-go-race-legs 7 limit_minutes)" 2)"
+check "it is named" "$(contains "$out" '^# named 30-day: \.github/workflows/ci-job-daemon-go\.yaml#daemon-go-race-legs step 7 (Install tmux): ')"
+check "limits exits 0 once every row has its limit" "$(is "$status" 0)"
+
+echo "case: the step-kind rule"
+make_cache kind 7 47255381305
+make_cache kind 30 --files ci-job-daemon-go.yaml
+limits_of "$fixtures/heads/$h_race" kind
+check "Install tmux, with no successful run in 30 days, takes its kind's 38 s from the spec's table" \
+  "$(is "$(cell ci-job-daemon-go.yaml daemon-go-race-legs 7 arithmetic)" "1.5 × 38 s (Install tmux, the spec's table)")"
+check "which gives 2" "$(is "$(cell ci-job-daemon-go.yaml daemon-go-race-legs 7 limit_minutes)" 2)"
+check "it is named" "$(contains "$out" '^# named step-kind: \.github/workflows/ci-job-daemon-go\.yaml#daemon-go-race-legs step 7 (Install tmux): ')"
+
+echo "case: the same-command rule and the 5-minute rule"
+command_heads=$(tree_copy command-heads "$fixtures/heads/$h_codeql")
+cat >> "$command_heads/$h_codeql/.github/workflows/codeql.yaml" <<'YAML'
+
+  analyze-again:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 60
+    steps:
+      - uses: github/codeql-action/init@33d7b85da1a04171e211befe2c739303b9a4c066 # v4.39.3
+        with:
+          languages: go
+      - run: pip install codeql-extra
+YAML
+make_cache command 7 --heads "$command_heads" 47270552711
+make_cache command 30 --files codeql.yaml
+limits_of "$command_heads/$h_codeql" command
+check "a step that never ran takes its action's longest run in another job, Analyze's 20 s" \
+  "$(is "$(cell codeql.yaml analyze-again 1 fallback) $(cell codeql.yaml analyze-again 1 longest_job) $(cell codeql.yaml analyze-again 1 longest_seconds)" "same-command 144831857155 20")"
+check "which gives 2" "$(is "$(cell codeql.yaml analyze-again 1 limit_minutes)" 2)"
+check "a step whose command ran nowhere takes 5 minutes" \
+  "$(is "$(cell codeql.yaml analyze-again 2 fallback)/$(cell codeql.yaml analyze-again 2 limit_minutes)" 5-minute/5)"
+check "both are named" \
+  "$(is "$(grep -c '^# named \(same-command\|5-minute\): \.github/workflows/codeql\.yaml#analyze-again ' <<<"$out" || true)" 2)"
+
+echo "case: an unread page is not zero runs"
+make_cache unread 7 --unread ci.yaml 47255381305
+limits_of "$fixtures/heads/$h_race" unread
+check "a step of a file called through the unread file is unread" \
+  "$(is "$(cell ci-job-daemon-go.yaml daemon-go-race-legs 1 limit_minutes)/$(cell ci-job-daemon-go.yaml daemon-go-race-legs 1 fallback)" unread/unread)"
+check "no step of it takes a fallback" "$(is "$(grep -c -E '30-day read needed|step-kind|5-minute' <<<"$out" || true)" 0)"
+check "limits names the unread page" "$(contains "$out" '^# unread ci\.yaml: HTTP 502 on a page of its runs, 6 tries$')"
+check "limits exits 1 while a file is unread" "$(is "$status" 1)"
+
+echo "case: a step that runs only its bounded command takes its bound alone"
+check "install-frozen-bun.sh 90 alone is bounded by 2 x (90 + 5) + 10 = 200 s" \
+  "$(is "$(calc 'sl.match_bound("", ".github/scripts/install-frozen-bun.sh 90").bound_seconds, sl.match_bound("", ".github/scripts/install-frozen-bun.sh 90").case')" "(200, 'alone')")"
+check "which gives 4 minutes" "$(is "$(calc 'sl.bounded_limit(200, "alone", 86, 360, 90).final')" 4)"
+check "whatever its longest run" "$(is "$(calc 'sl.bounded_limit(200, "alone", 5000, 360, 90).final')" 4)"
+limits_of "$fixtures/head-60502d9f" renamed
+check "the wrapper's row at the head is 4, its 86-s run beside it" \
+  "$(is "$(cell ci-job-claude-envoy.yaml claude-envoy 4 limit_minutes) $(cell ci-job-claude-envoy.yaml claude-envoy 4 rule) $(cell ci-job-claude-envoy.yaml claude-envoy 4 longest_seconds)" "4 bounded alone 86")"
+
+echo "case: a bounded step with other work adds 1.5 times its longest run"
+check "install-omp, 120 + 60 s and 31 s, gives 4" "$(is "$(calc 'sl.bounded_limit(180, "other work", 31, 360).final')" 4)"
+check "install-zsh, 2 x 22 s and 34 s, gives 2" "$(is "$(calc 'sl.bounded_limit(44, "other work", 34, 360).final')" 2)"
+check "the arithmetic it prints" "$(is "$(calc 'sl.bounded_limit(44, "other work", 34, 360).arithmetic')" "44 s + 1.5 × 34 s")"
+
+echo "case: a step whose bound does not fit below its job's limit less 1 takes smaller bounds that fit"
+check "install-frozen-bun.sh 90 in a 4-minute job takes 3" "$(is "$(calc 'sl.bounded_limit(200, "alone", None, 4, 90).final')" 3)"
+check "named with its bounds before and after, and its job's limit unchanged" \
+  "$(contains "$(calc 'sl.bounded_limit(200, "alone", None, 4, 90).note')" 'install-frozen-bun.sh 90 (200 s) does not fit below .*: it takes install-frozen-bun.sh 80 (180 s); the job.s limit stays 4 (D11)$')"
+check "where no bound keeps a second attempt, the step goes to the architect" \
+  "$(contains "$(calc 'sl.bounded_limit(200, "alone", None, 1, 90).note')" 'goes to the architect')"
+small_job=$(tree_copy small-job "$fixtures/head-60502d9f")
+sed -i 's/^    timeout-minutes: 12 #/    timeout-minutes: 4 #/' "$small_job/head-60502d9f/.github/workflows/ci-job-claude-envoy.yaml"
+limits_of "$small_job/head-60502d9f" renamed
+check "the wrapper's row in a 4-minute job is 3, its job's limit 4" \
+  "$(is "$(cell ci-job-claude-envoy.yaml claude-envoy 4 limit_minutes)/$(cell ci-job-claude-envoy.yaml claude-envoy 4 job_limit)" 3/4)"
+check "and named with its smaller bounds" \
+  "$(contains "$out" '^# named bounded: \.github/workflows/ci-job-claude-envoy\.yaml#claude-envoy step 4 .*it takes install-frozen-bun\.sh 80 (180 s)')"
+
+echo "case: audit names the step that ran past its limit"
+make_cache audit 0.5 --end 2026-12-04T12:00:00Z --files ci.yaml 47255381305 47269265955
+reading_tool "$fixtures/head-60502d9f" audit --start 2026-12-04T00:00:00Z --end 2026-12-04T12:00:00Z --cache "$work/audit"
+check "job 144788370169's Install tmux ran past its 5-minute limit" \
+  "$(contains "$out" '^# past its limit: \.github/workflows/ci-job-daemon-go\.yaml#daemon-go-race-legs step 7 (Install tmux): run 47255381305 job 144788370169 step 9 (4442 s) ran past its limit of 5 min (cancelled)$')"
+check "its row counts the run" \
+  "$(contains "$out" '^\.github/workflows/ci-job-daemon-go\.yaml::daemon-go-race-legs::uses:\./\.github/actions/install-tmux::1	5	1	4442	47255381305	144788370169	9	1$')"
+check "the merge-group run alone is audited" "$(contains "$out" '^# audit .*: 1 merge_group runs of ci\.yaml in the reading, 1 joined;')"
+check "a listed step that ran in none is named" \
+  "$(contains "$out" '^# ran in none: \.github/workflows/ci-job-claude-envoy\.yaml#claude-envoy step 4 ')"
+check "audit exits 1" "$(is "$status" 1)"
+check "audit reads the cache alone" "$(is "$gh_calls" "")"
+
+echo "case: check --limits skips the notes of limits' TSV and reads a key's quotes as they are"
+root=$(fixture tsv-notes)
+cat > "$root/.github/workflows/ci.yaml" <<'YAML'
+name: Build
+on: push
+jobs:
+  build:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    steps:
+      - uses: actions/cache/restore@v4
+        timeout-minutes: 2
+        with:
+          path: .git
+          key: git-cache
+YAML
+printf '%s\t%s\t%s\n' key limit_minutes rule \
+  '.github/workflows/ci.yaml::build::uses:actions/cache/restore|with={"key":"git-cache","path":".git"}::1' 2 1.5x \
+  > "$root/limits.tsv"
+printf '%s\n' '# named step-kind: a note limits prints after its rows' >> "$root/limits.tsv"
+run_tool "$root" check --limits "$root/limits.tsv"
+check "check passes" "$(is "$status" 0)"
 
 summary "step-limits.py"

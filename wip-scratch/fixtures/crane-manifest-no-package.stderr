@@ -1,2 +1,0 @@
-2026/12/04 15:44:24 No matching credentials were found for "ghcr.io"
-Error: fetching manifest ghcr.io/cybermonklabs/no-such-package-infra-7846@sha256:0000000000000000000000000000000000000000000000000000000000000000: GET https://ghcr.io/token?scope=repository%3Acybermonklabs%2Fno-such-package-infra-7846%3Apull&service=ghcr.io: DENIED: requested access to the resource is denied

@@ -1,0 +1,19 @@
+2026-12-03T10:09:15.0422802Z ##[group]Run bun install --frozen-lockfile
+2026-12-03T10:09:15.0423190Z [36;1mbun install --frozen-lockfile[0m
+2026-12-03T10:09:15.0444511Z shell: /usr/bin/bash -e {0}
+2026-12-03T10:09:15.0444768Z env:
+2026-12-03T10:09:15.0445227Z   CI_OK_EXEMPT: [
+  "cancel-started",
+  "changelog-fragments",
+  "ci-ok",
+  "dispatch-references",
+  "pr-title",
+  "private-names"
+]
+
+2026-12-03T10:09:15.0445746Z   GOTOOLCHAIN: local
+2026-12-03T10:09:15.0445939Z ##[endgroup]
+2026-12-03T10:09:15.0513405Z bun install v1.4.4 (38afee6c8)
+2026-12-03T10:09:15.0577042Z Resolving dependencies
+2026-12-03T10:09:15.0610754Z Resolved, downloaded and extracted [11]
+2026-12-03T10:12:27.5498730Z ##[error]The action 'Install dependencies' has timed out after 3 minutes.
