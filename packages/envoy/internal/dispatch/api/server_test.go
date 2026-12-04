@@ -631,8 +631,9 @@ func buildTestServer(t testing.TB, options testServerOptions, atEnd func(func())
 	served.afterIssueLoad = options.afterIssueLoad
 	served.withRelatedBound(options.relatedBound)
 	// The quiet wait (awaitQuietDatabase) finds the server by its database's name and waits out its
-	// background work and its document service's; registerQuietServerUntil counts its read workers too.
-	registerQuietServerUntil(atEnd, database, served, documentService)
+	// background work, its document service's and, where an outbox relays beside it, the delivery
+	// intents due to that relay; registerQuietServerUntil counts its read workers too.
+	registerQuietServerUntil(atEnd, database, served, documentService, relaying)
 	// waitBackground, as production's shutdown calls it: every keyed handler and every delivery a
 	// handler detached from its request, then the sockets, the hub, the relay and the test hooks'
 	// listener. A broadcast's deliveries and a keyed handler outlive the client that started them,
@@ -2833,19 +2834,28 @@ func quietBusy(t testing.TB, ctx context.Context, database *store.Store, name st
 			return at + ": its document service: " + err.Error()
 		}
 	}
-	var xid, owed bool
+	// The relay beside a relaying server sends a delivery intent once it is due and settles it,
+	// writes that no counter of the server sees: an intent due now, which no back-off holds, is
+	// work the relay has started or is about to start. One the back-off holds is a try to come,
+	// not a writer running, and a server with no relay beside it leaves its intents to the test.
+	relays := slices.ContainsFunc(servers, func(quiet *quietServer) bool { return quiet.relaying })
+	var xid, owed, due bool
 	if err := database.Pool.QueryRow(context.Background(), `
 		select exists (select 1 from pg_stat_activity
 		               where datname = current_database() and backend_xid is not null and pid <> pg_backend_pid()),
-		       $1::boolean and exists (select 1 from doc_settlements_pending)
-	`, settled).Scan(&xid, &owed); err != nil {
-		t.Fatalf("read whether another backend holds an xid or a document owes its settlement: %v", err)
+		       $1::boolean and exists (select 1 from doc_settlements_pending),
+		       $2::boolean and exists (select 1 from public.delivery_intents
+		                               where state = 'pending' and (next_attempt_at is null or next_attempt_at <= now()))
+	`, settled, relays).Scan(&xid, &owed, &due); err != nil {
+		t.Fatalf("read whether another backend holds an xid, a document owes its settlement or a delivery intent is due: %v", err)
 	}
 	switch {
 	case xid:
 		return "another backend of the database holds an xid"
 	case owed:
 		return "a document owes its settlement"
+	case due:
+		return "a delivery intent is due to the relay beside a server"
 	}
 	return ""
 }
@@ -2884,10 +2894,13 @@ func (m *mentionSender) idle() bool {
 }
 
 // quietServer is a server the quiet wait waits out, with the document service it serves, nil for
-// a server with none of its own.
+// a server with none of its own, and whether an outbox runs beside it relaying its delivery
+// intents (buildTestServer's relaying): the relay is a writer of its own, which no counter of the
+// server sees, so the wait reads its work from the intents it has due.
 type quietServer struct {
 	served    *server
 	documents *docs.Service
+	relaying  bool
 }
 
 // quietServers is every server an API test stood up through newRegisteredTestServer or
@@ -2903,18 +2916,19 @@ var quietServers = struct {
 // registerQuietServer records served, and documents, the document service it serves, as running
 // on database until t ends (registerQuietServerUntil).
 func registerQuietServer(t testing.TB, database *store.Store, served *server, documents *docs.Service) {
-	registerQuietServerUntil(t.Cleanup, database, served, documents)
+	registerQuietServerUntil(t.Cleanup, database, served, documents, false)
 }
 
 // registerQuietServerUntil records served, and documents, the document service it serves, as
-// running on database until the step it hands atEnd runs. It also counts the read workers served
-// starts past their requests (readWorkers, goReadWorker), which production leaves uncounted, so the
-// wait sees them; a test that sets a counter of its own afterwards, as the drive rig does, replaces
-// this one, and the wait reads whichever the field holds when it reads.
-func registerQuietServerUntil(atEnd func(func()), database *store.Store, served *server, documents *docs.Service) {
+// running on database until the step it hands atEnd runs, relaying its delivery intents where
+// relaying is set. It also counts the read workers served starts past their requests
+// (readWorkers, goReadWorker), which production leaves uncounted, so the wait sees them; a test
+// that sets a counter of its own afterwards, as the drive rig does, replaces this one, and the
+// wait reads whichever the field holds when it reads.
+func registerQuietServerUntil(atEnd func(func()), database *store.Store, served *server, documents *docs.Service, relaying bool) {
 	served.readWorkers = &backgroundWork{}
 	name := database.Pool.Config().ConnConfig.Database
-	entry := &quietServer{served: served, documents: documents}
+	entry := &quietServer{served: served, documents: documents, relaying: relaying}
 	quietServers.Lock()
 	quietServers.byDatabase[name] = append(quietServers.byDatabase[name], entry)
 	quietServers.Unlock()
