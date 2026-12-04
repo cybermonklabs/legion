@@ -63,7 +63,9 @@ import { DEVICE_TOOL_NAME } from "../test/xdev-device-tool";
 // The first process makes a prompt-started run, so its last request carries the hook's block, and
 // is stopped. The workspace is then made again as a new checkout makes it (the same files, written
 // afresh), the prompt file is rewritten for the relaunch, and the session resumes (`--resume`):
-// an Envoy card starts its first run, then a prompt starts the next. The new checkout's files get
+// an Envoy card starts its first run, then a prompt starts the next; where `INFRA_6536_RESUME_INPUT`
+// is `prompt`, a prompt starts that first run instead, for a build without the fix of a
+// card-started run's system prompt (cybermonklabs/oh-my-pi 4513ce28cf). The new checkout's files get
 // new times, as a new checkout does. (The pin renders no workspace tree, which dates files, unless
 // a profile turns on `includeWorkspaceTree`.) Rows 2c and 3c start omp with skills
 // (`LegionPaneOptions.skills`, then `PaneLife.skills`): the profile's own and those pi-envoy brings
@@ -76,12 +78,9 @@ import { DEVICE_TOOL_NAME } from "../test/xdev-device-tool";
 // (`providers.cacheRetention: long`), its stand-in provider supports them
 // (`StandinProvider.longCacheRetention`), and every main reply reports a one-hour write. The
 // relaunch also loads `test/xdev-device-tool.ts`, whose tool Oh My Pi mounts as an `xd://` device.
-// Its first input after the resume is a card, or a prompt where `INFRA_6536_RESUME_INPUT` is
-// `prompt`: a build without the fix of a card-started run's system prompt
-// (cybermonklabs/oh-my-pi 4513ce28cf) runs with `prompt`. Then the session makes a call each
-// minute to minute 6 after the resume, in real time. The last calls come past the five minutes
-// that Oh My Pi holds a change behind a restored prompt (`WITHHELD_CHANGE_MAX_AGE_MS`,
-// session-tools.ts), and the calls keep the one-hour entry warm.
+// Then the session makes a call each minute to minute 6 after the resume, in real time. The last
+// calls come past the five minutes that Oh My Pi holds a change behind a restored prompt
+// (`WITHHELD_CHANGE_MAX_AGE_MS`, session-tools.ts), and the calls keep the one-hour entry warm.
 //
 // The rows are the cases of R4 that fail at this pull request's base. Its cases with no fix here
 // (nothing changed, and a changed model) pass at the base, so they run at the head from a driver
@@ -258,8 +257,9 @@ function cacheTtls(request: Request): string[] {
   return [...ttls].sort();
 }
 
-/** Row 2d's first input after the resume, from `INFRA_6536_RESUME_INPUT`: a card where it is
- *  unset, a prompt where it is `prompt`. */
+/** Each row's first input after the resume, from `INFRA_6536_RESUME_INPUT`: a card where it is
+ *  unset, a prompt where it is `prompt`, for a build without the fix of a card-started run's
+ *  system prompt (cybermonklabs/oh-my-pi 4513ce28cf). */
 function resumeInput(): "card" | "prompt" {
   const value = process.env.INFRA_6536_RESUME_INPUT;
   if (value === undefined) return "card";
@@ -643,7 +643,10 @@ test.skipIf(skip)(
   "K4 row 2: a changed section of the deployment instructions is a tail message after the resume, and the prefix holds",
   async () => {
     useRowGuard(COLD_PANE_GUARD_MS);
-    const run = await resumeRow({ promptGolden: "relaunch-deployment-section" });
+    const run = await resumeRow({
+      firstInput: resumeInput(),
+      promptGolden: "relaunch-deployment-section",
+    });
     expect(run.digestBefore).toBeString();
     expect(sectionReport(run, DEPLOYMENT_SECTION)).toEqual(sectionKept(run));
   },
@@ -654,7 +657,10 @@ test.skipIf(skip)(
   "K4 row 2a: a changed section of the role prompt is a tail message after the resume, and the prefix holds",
   async () => {
     useRowGuard(COLD_PANE_GUARD_MS);
-    const run = await resumeRow({ promptGolden: "relaunch-role-section" });
+    const run = await resumeRow({
+      firstInput: resumeInput(),
+      promptGolden: "relaunch-role-section",
+    });
     expect(run.digestBefore).toBeString();
     expect(sectionReport(run, ROLE_SECTION)).toEqual(sectionKept(run));
   },
@@ -665,7 +671,10 @@ test.skipIf(skip)(
   "K4 row 2b: a changed section of a context file is a tail message after the resume, and the prefix holds",
   async () => {
     useRowGuard(COLD_PANE_GUARD_MS);
-    const run = await resumeRow({ checkout: { ...CHECKOUT, "AGENTS.md": AGENTS_MD_CHANGED } });
+    const run = await resumeRow({
+      firstInput: resumeInput(),
+      checkout: { ...CHECKOUT, "AGENTS.md": AGENTS_MD_CHANGED },
+    });
     expect(run.digestBefore).toBeString();
     const section = contextSection(contextFilePath(run.lastBefore));
     expect(sectionReport(run, section)).toEqual(sectionKept(run));
@@ -678,6 +687,7 @@ test.skipIf(skip)(
   async () => {
     useRowGuard(COLD_PANE_GUARD_MS);
     const run = await resumeRow({
+      firstInput: resumeInput(),
       skills: { first: [REVIEW_SKILL], second: [REVIEW_SKILL, RELEASE_SKILL] },
     });
     expect(run.digestBefore).toBeString();
@@ -729,7 +739,11 @@ test.skipIf(skip)(
   "K4 row 3: after row 2's resume, the first request after a compaction carries the current deployment instructions and no section message",
   async () => {
     useRowGuard(COLD_PANE_GUARD_MS);
-    const run = await resumeRow({ promptGolden: "relaunch-deployment-section", compact: true });
+    const run = await resumeRow({
+      firstInput: resumeInput(),
+      promptGolden: "relaunch-deployment-section",
+      compact: true,
+    });
     expect(run.digestBefore).toBeString();
     expect({
       resume: sectionReport(run, DEPLOYMENT_SECTION),
@@ -743,7 +757,11 @@ test.skipIf(skip)(
   "K4 row 3a: after row 2a's resume, the first request after a compaction carries the current role prompt and no section message",
   async () => {
     useRowGuard(COLD_PANE_GUARD_MS);
-    const run = await resumeRow({ promptGolden: "relaunch-role-section", compact: true });
+    const run = await resumeRow({
+      firstInput: resumeInput(),
+      promptGolden: "relaunch-role-section",
+      compact: true,
+    });
     expect(run.digestBefore).toBeString();
     expect({
       resume: sectionReport(run, ROLE_SECTION),
@@ -758,6 +776,7 @@ test.skipIf(skip)(
   async () => {
     useRowGuard(COLD_PANE_GUARD_MS);
     const run = await resumeRow({
+      firstInput: resumeInput(),
       checkout: { ...CHECKOUT, "AGENTS.md": AGENTS_MD_CHANGED },
       compact: true,
     });
@@ -776,6 +795,7 @@ test.skipIf(skip)(
   async () => {
     useRowGuard(COLD_PANE_GUARD_MS);
     const run = await resumeRow({
+      firstInput: resumeInput(),
       skills: { first: [REVIEW_SKILL], second: [REVIEW_SKILL, RELEASE_SKILL] },
       compact: true,
     });
