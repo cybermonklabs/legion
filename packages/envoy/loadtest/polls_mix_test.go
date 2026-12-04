@@ -10,8 +10,8 @@ import (
 )
 
 // pollsRouteMixName is the committed route mix of the two polls at ten times production's mean
-// rates (INFRA-7292 Part F2): GET /api/v1/references/questions at 641.7/s and
-// GET /api/v1/agents/{session_id}/answers at 374.1/s.
+// rates: GET /api/v1/references/questions at 641.7/s and GET /api/v1/agents/{session_id}/answers
+// at 374.1/s.
 const pollsRouteMixName = "routes-polls.txt"
 
 func pollsTestSeedFixture(t *testing.T) *pollsSeed {
@@ -35,9 +35,9 @@ func pollsTestSeedFixture(t *testing.T) *pollsSeed {
 	return ps
 }
 
-// TestThePollsMixDrivesBothPollsAtTenTimesTheirRates is the inventory of the polls load (INFRA-7292
-// Part F4): every line of routes-polls.txt parses; each poll route's weights sum to ten times its
-// baseline rate within 0.1/s; every K4 source and window class has a line; every placeholder
+// TestThePollsMixDrivesBothPollsAtTenTimesTheirRates is the inventory of the polls load: every line
+// of routes-polls.txt parses; each poll route's weights sum to ten times its baseline rate within
+// 0.1/s; every question-map source kind and answers window class has a line; every placeholder
 // renders from a polls-seed.json fixture; and an unknown placeholder is refused.
 func TestThePollsMixDrivesBothPollsAtTenTimesTheirRates(t *testing.T) {
 	mix, err := loadRouteMix(pollsRouteMixName)

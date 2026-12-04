@@ -297,7 +297,7 @@ func TestRouteNeedsOneRecordOfItsProposal(t *testing.T) {
 	}
 }
 
-// TestAMixLineNamesAPollsSource: every K4 placeholder parses and resolves from polls-seed.json,
+// TestAMixLineNamesAPollsSource: every polls placeholder parses and resolves from polls-seed.json,
 // a mix that uses one without a polls seed (or with an empty class) is refused naming the
 // placeholder, and a loop-seed run refuses polls placeholders.
 func TestAMixLineNamesAPollsSource(t *testing.T) {

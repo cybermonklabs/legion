@@ -20,7 +20,9 @@ same step before and after its change, and compares the two rows.
 | `seed.go` | The seed: 4 projects, 1,000 issues and 8,000 comments through Dispatch's API, and `seed.json` |
 | `seedfinish.go` | `loadgen seed-finish`: the steps after the seed (the wait for the outbox, the wait for the block-index backfill, `vacuum analyze`, the commit-time trigger), which `stack.sh seed` and `cluster.sh seed` both run |
 | `refs.go` | The reference seed: the plan of 1,000 cited documents and their citations, the writes, the shape check (`refs-shape`) and the answer fetch (`refs-fetch`) |
-| `seed_polls.go` | `loadgen seed-polls`: the polls run's fixtures written through Dispatch, read back, and recorded in `polls-seed.json` (The polls run, below) |
+| `seed_polls.go` | `loadgen seed-polls`: the polls run's fixtures planned from `seed.json`, written through Dispatch, read back, and recorded in `polls-seed.json` (The polls run, below) |
+| `seed_polls_write.go` | Its writes: each fixture class through Dispatch's API under an idempotency key, and the id of a write that landed with no answer to give, read back from its route's own list |
+| `seed_polls_check.go` | Its waits for Dispatch's settlement of the block asks and the copied_from tuples, and its read-back of every fixture class before it writes `polls-seed.json` |
 | `loopseed.go` | `loadgen loop-seed-plan`: the Verified Linux spec loop's own seed, planned from `proposals-64796913-byid.tsv` alone, with no stack and no network, under the caps a Dispatch document and a comment body have (The spec loop's seed, below). `-rehearsal n` cuts the plan to its first n proposals. `loopseed_test.go` pins the totals and the cut. |
 | `loopseed_write.go` | `loadgen loop-seed-write`: that plan sent through Dispatch's API — the project, one issue per proposal, its part documents in order, the requirement threads anchored on their own quote rows with their replies and resolves, and each live proposal's review pages and review index. Every created object is recorded in `public.loadtest_loop_ids` the moment it exists, so a second run of the same plan writes exactly the objects that map lacks; a refusal is counted by route and error code and the run goes on. |
 | `loopseed_check.go` | `loadgen loop-seed-check`: what a seeded database holds of a plan, beside what the plan expected, one line per check. Every expected number comes from the plan file, so a rehearsal checks against its own totals. |
@@ -871,18 +873,18 @@ most 1,000 ms, and 1,000 × 5xx at most the count.
   one route. A mix line that matches no listed route, or several, fails the run, naming it, and is
   credited to none. Beside each listed route the table gives the generator's `scheduled`,
   `dropped`, `sent` and `answered` counts and the server's `200s` and `304s`, and the route fails
-  where its 200s are more than 5% below its schedule, where it answered any 304 (the mix sends no
-  `If-None-Match`, so a 304 read no row), or where a sent request has no request line. A step that
-  `summary.json` sets aside takes no verdict: each route's verdict is the set-aside reason.
+  where nothing was scheduled for it (no mix line is credited to it, or those credited scheduled no
+  arrival), where its 200s are more than 5% below its schedule, where it answered any 304 (the mix
+  sends no `If-None-Match`, so a 304 read no row), or where a sent request has no request line. A
+  step that `summary.json` sets aside takes no verdict: each route's verdict is the set-aside
+  reason.
 - It exits 1 when the run fails or takes no verdict, after it prints the report.
 
 `server_latency_test.go` holds it to two captured logs: `testdata/request-lines-production.txt`
-(production's request log) and `testdata/request-lines-stack.txt` (a stack's `dispatch.log`, whose
-answers-poll lines are written in the same format until a polls run's log replaces them, as its
-header says), each with the command that captured it on its first lines and with `host`, `address`
-and `peer` replaced by documentation values; and to `testdata/summary-polls.json`, the schedule of
-the polls capture step (two minutes at 101.58 requests a second, the head's `loadgen` against the
-base's server).
+(production's request log) and `testdata/request-lines-stack.txt` (a stack's `dispatch.log`), each
+with the command that captured it on its first lines and with `host`, `address` and `peer` replaced
+by documentation values; and to `testdata/summary-polls.json`, the schedule of the polls capture
+step (two minutes at 101.58 requests a second, the head's `loadgen` against the base's server).
 
 ## The document-room steps
 

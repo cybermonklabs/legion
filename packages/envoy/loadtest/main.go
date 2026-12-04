@@ -20,8 +20,8 @@ commands:
   proxy            TCP latency proxy (toward Postgres, or toward the listener for --envoy-rtt)
   seed             seed 4 projects, 1,000 issues and 8,000 comments through Dispatch; writes seed.json
   seed-refs        add production-shaped dispatch:// references to that seed: 1,000 cited documents
-  seed-polls       add Part F1 poll fixtures (question blocks, copies, reply chains, asks, messages,
-                   session answer windows) through Dispatch; writes polls-seed.json
+  seed-polls       add the polls run's fixtures to that seed (question blocks, copies, reply chains,
+                   asks, messages, session answer windows) through Dispatch; writes polls-seed.json
   refs-shape       check the references answers of the LGA issues against production's shape
   refs-fetch       write a TSV of every seeded issue's references answer (status, ETag, sha256, bytes)
   run              one load step against the stack in stack.json; writes summary.json and profiles

@@ -1620,7 +1620,7 @@ func (st *step) buildSummary(ns *natsSessions, lp *loopSessions, reg *registrar,
 			ServerCPUs: cfg.serverCPUs, GeneratorCPUs: cfg.generatorCPUs,
 		},
 		Events:   events,
-		Requests: summarizeRequestsScheduled(reqs, dropped, st.routeSchedules(), cfg.requests*cfg.schedule.meanFactor(), durS),
+		Requests: summarizeRequests(reqs, dropped, st.routeSchedules(), cfg.requests*cfg.schedule.meanFactor(), durS),
 		Sessions: sessionsSummary{
 			Registered: int(reg.ok.Load()), RegisterErrors: int(reg.errs.Load()), HeartbeatErrors: reg.heartbeatErrs.Load(),
 			NATSSubscriptions: ns.subs, NATSConnections: len(ns.conns), StreamConsumers: st.consumers,
@@ -1790,7 +1790,7 @@ func (st *step) populationSummaries(commits []commitRow, receipts []receipt, wat
 			Name: p.name, Seed: p.seedPath, EventMix: p.mix, RouteMix: p.routes.Source,
 			EventsPerS: p.events, RequestsPerS: p.requests,
 			Events:   events,
-			Requests: summarizeRequestsScheduled(p.rs, int(p.reqs.dropped.Load()), p.reqs.routes, p.requests*st.cfg.schedule.meanFactor(), durS),
+			Requests: summarizeRequests(p.rs, int(p.reqs.dropped.Load()), p.reqs.routes, p.requests*st.cfg.schedule.meanFactor(), durS),
 		})
 	}
 	return out
@@ -1878,16 +1878,12 @@ func errStreamConsumers(s sessionsSummary) error {
 		bus.Stream, gained, *start, *end, bound, s.Registered)
 }
 
-// summarizeRequests reduces the requests sent in the window; target is the requests per second
-// the generator aimed at over the window: the 1x rate times the schedule's mean factor.
-func summarizeRequests(reqs []reqRec, dropped int, target, durationS float64) requestsSummary {
-	return summarizeRequestsScheduled(reqs, dropped, nil, target, durationS)
-}
-
-// summarizeRequestsScheduled reduces the requests sent in the window alongside each route's
-// in-window scheduled and dropped counts. A route whose every arrival was dropped at the cap still
-// appears in out.Routes with its scheduled and dropped counts.
-func summarizeRequestsScheduled(reqs []reqRec, dropped int, routes map[string]routeSchedule, target, durationS float64) requestsSummary {
+// summarizeRequests reduces the requests sent in the window alongside each route's in-window
+// scheduled and dropped counts, which it reads in place; target is the requests per second the
+// generator aimed at over the window: the 1x rate times the schedule's mean factor. A route whose
+// every arrival was dropped at the cap still appears in out.Routes with its scheduled and dropped
+// counts.
+func summarizeRequests(reqs []reqRec, dropped int, routes map[string]routeSchedule, target, durationS float64) requestsSummary {
 	out := requestsSummary{TargetPerS: target, Sent: len(reqs), DroppedInflightCap: dropped, Routes: map[string]routeSummary{}}
 	refusals := newRefusalTally()
 	byRoute := map[string][]float64{}

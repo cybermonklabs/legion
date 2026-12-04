@@ -222,10 +222,10 @@ func pollsLog(t *testing.T, qmap, answers map[int]int) string {
 	return b.String()
 }
 
-// TestTheServerLatencyReducerReadsCapturedRequestLines holds loadgen server-latency (INFRA-7292
-// K5, Part F3) to Dispatch's request lines as two logs wrote them, production's and a stack's
-// (testdata/request-lines-*.txt, each with its capture command), and to the generator's schedule
-// a step's summary.json holds (testdata/summary-polls.json, captured from the polls capture step).
+// TestTheServerLatencyReducerReadsCapturedRequestLines holds loadgen server-latency to Dispatch's
+// request lines as two logs wrote them, production's and a stack's (testdata/request-lines-*.txt,
+// each with its capture command), and to the generator's schedule a step's summary.json holds
+// (testdata/summary-polls.json, captured from the polls capture step).
 func TestTheServerLatencyReducerReadsCapturedRequestLines(t *testing.T) {
 	from := latencyWindowStart.Format(time.RFC3339Nano)
 	both := []string{questionMapRoute, answersRoute}
@@ -373,6 +373,24 @@ func TestTheServerLatencyReducerReadsCapturedRequestLines(t *testing.T) {
 		r.wantFail(t)
 		r.wantCells(t, questionMapRoute, map[string]string{"sent": "100", "count": "98"})
 		r.wantVerdict(t, questionMapRoute, "FAIL", "2 sent requests have no request line")
+	})
+
+	t.Run("a listed route with lines in the log and nothing scheduled fails", func(t *testing.T) {
+		// The stack fixture's answers lines, with only the question map's mix line in the schedule.
+		unlisted := serverLatencyOver(t, readTestdata(t, "request-lines-stack.txt"), "--from", "2026-12-03T17:00:00Z",
+			"--routes", routesFile(t, both...), "--scheduled", summaryFile(t, map[string]routeSummary{qmapBlocksLine: sentAll(10, 200)}, nil))
+		unlisted.wantFail(t, answersRoute+": nothing was scheduled for it (no mix line is credited to it)")
+		unlisted.wantCells(t, answersRoute, map[string]string{"count": "6", "scheduled": "0", "sent": "0", "200s": "6"})
+		unlisted.wantVerdict(t, answersRoute, "FAIL", "nothing was scheduled for it")
+		unlisted.wantVerdict(t, questionMapRoute, "pass")
+
+		// Both answers mix lines credited to the route, neither of them with an arrival scheduled.
+		lines := map[string]routeSummary{qmapBlocksLine: sentAll(100, 200), answersEmptyLine: {}, answersFullLine: {}}
+		zero := scheduled(t, pollsLog(t, map[int]int{200: 100}, map[int]int{200: 100}), both, lines)
+		zero.wantFail(t, answersRoute+": nothing was scheduled for it (the 2 mix lines credited to it scheduled no arrival)")
+		zero.wantCells(t, answersRoute, map[string]string{"count": "100", "scheduled": "0", "200s": "100"})
+		zero.wantVerdict(t, answersRoute, "FAIL", "nothing was scheduled for it")
+		zero.wantVerdict(t, questionMapRoute, "pass")
 	})
 
 	// summary-polls.json, the polls capture step's schedule: its routes and its set_aside.

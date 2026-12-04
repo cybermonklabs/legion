@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# polls-check.sh: run-step.sh --before-window hook for Part F poll runs (INFRA-7292 Part F5).
+# polls-check.sh: run-step.sh --before-window hook for the polls steps (README.md "The polls run").
 #
 #   polls-check.sh <step_out_dir>
 #
@@ -26,24 +26,8 @@ STACK=$ROOT/stack.json
 [ -f "$POLLS_SEED" ] || die "missing polls seed at $POLLS_SEED (seed with stack.sh seed --polls)"
 [ -f "$STACK" ] || die "missing stack.json at $STACK"
 
-PGBIN=$ROOT/pg/venv/lib/python3.12/site-packages/pgserver/pginstall/bin
-if [ -x "$PGBIN/psql" ]; then
-  PSQL=$PGBIN/psql
-elif [ -x /usr/bin/psql ]; then
-  PSQL=/usr/bin/psql
-else
-  die "no psql: neither $PGBIN/psql nor /usr/bin/psql exists"
-fi
-
-pg_port=$(jq -er '.ports.postgres' "$STACK")
 dispatch_port=$(jq -er '.ports.dispatch' "$STACK")
 dispatch_token=$(jq -er '.dispatch_token' "$STACK")
-
-sql_dispatch() {
-  env -i PATH=/usr/local/bin:/usr/bin:/bin HOME="$ROOT/home" TMPDIR="$ROOT/tmp" \
-    PGOPTIONS=--client-min-messages=warning \
-    "$PSQL" -X -q -v ON_ERROR_STOP=1 -h 127.0.0.1 -p "$pg_port" -U postgres -d dispatch -At -c "$1"
-}
 
 uuid_array_sql() {
   local expr=$1
@@ -60,7 +44,7 @@ uuid_array_sql() {
 # 1. Block asks count across seeded block specs.
 want_block_asks=$(jq -er '[.block_docs[].blocks] | add' "$POLLS_SEED")
 block_docs_sql=$(uuid_array_sql '.qmap_doc_blocks')
-got_block_asks=$(sql_dispatch "
+got_block_asks=$(sql_dispatch -At -c "
   select count(*)
   from asks
   where block_id is not null
@@ -72,7 +56,7 @@ got_block_asks=$(sql_dispatch "
 # 2. Standing copied_from tuples across seeded copy documents.
 want_copies=$(jq -er '.copied_docs | length' "$POLLS_SEED")
 copy_docs_sql=$(uuid_array_sql '.qmap_doc_copies')
-got_copies=$(sql_dispatch "
+got_copies=$(sql_dispatch -At -c "
   select count(*)
   from document_blocks d
   cross join lateral (
@@ -93,7 +77,7 @@ got_copies=$(sql_dispatch "
 
 # 3. Reply-chain comments by depth via recursive CTE from each chain's deepest comment to its root.
 chain_leaves_sql=$(uuid_array_sql '.qmap_comment')
-depth_rows=$(sql_dispatch "
+depth_rows=$(sql_dispatch -At -c "
   with recursive walk(start_id, id, reply_to, depth, path) as (
     select c.id, c.id, c.reply_to, 0, array[c.id]
     from comments c
@@ -130,14 +114,14 @@ done < <(jq -er '.reply_chains | group_by(.depth)[] | "\(.[0].depth)\t\(length)"
 # 4. Unanchored + anchored asks count.
 want_asks=$(jq -er '.qmap_ask | length' "$POLLS_SEED")
 asks_sql=$(uuid_array_sql '.qmap_ask')
-got_asks=$(sql_dispatch "select count(*) from asks where id = any($asks_sql)")
+got_asks=$(sql_dispatch -At -c "select count(*) from asks where id = any($asks_sql)")
 ((got_asks >= want_asks)) ||
   die "asks count short: got $got_asks, want at least $want_asks"
 
 # 5. Issue messages count.
 want_messages=$(jq -er '.qmap_message | length' "$POLLS_SEED")
 messages_sql=$(uuid_array_sql '.qmap_message')
-got_messages=$(sql_dispatch "select count(*) from messages where id = any($messages_sql)")
+got_messages=$(sql_dispatch -At -c "select count(*) from messages where id = any($messages_sql)")
 ((got_messages >= want_messages)) ||
   die "messages count short: got $got_messages, want at least $want_messages"
 

@@ -628,7 +628,7 @@ func TestSummarizeRequestsCodesAndTolerated(t *testing.T) {
 		{route: edit, status: 404, code: "TARGET_NOT_FOUND"},
 		{route: edit, status: 502},
 		{route: edit, transport: true},
-	}, 0, 0, 1)
+	}, 0, nil, 0, 1)
 	r, e := s.Routes[read], s.Routes[edit]
 	if r.Failures != 0 || r.Tolerated != 1 || r.Codes["404 NOT_FOUND"] != 1 {
 		t.Fatalf("tolerated read: %+v", r)
@@ -1121,7 +1121,7 @@ func TestSummaryCountsEachPopulationAndBoth(t *testing.T) {
 		t.Fatalf("the step sent %d writes and %d requests, %d dropped: want both populations' together", len(ws), len(reqs), dropped)
 	}
 	both := joinDelivery(ws, commits, receipts, watchers, durS)
-	bothReqs := summarizeRequests(reqs, dropped, st.cfg.requests, durS)
+	bothReqs := summarizeRequests(reqs, dropped, nil, st.cfg.requests, durS)
 	pops := st.populationSummaries(commits, receipts, watchers, nil, durS)
 	if len(pops) != 2 || pops[0].Name != populationBaseline || pops[1].Name != populationLoop {
 		t.Fatalf("the step recorded %d populations", len(pops))

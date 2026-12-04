@@ -1,6 +1,5 @@
 #!/usr/bin/env bash
-# polls-limits.sh: the polls' limits at two commits on one seed (INFRA-7292 Part F5, README.md "The
-# polls run").
+# polls-limits.sh: the polls' limits at two commits on one seed (README.md "The polls run").
 #
 #   polls-limits.sh <base> <head> <out> [--step all|base|head|control] [--control-src <dir>]
 #
@@ -31,9 +30,9 @@
 #   4. <out>/<step>-latency.txt: loadgen server-latency over the step's dispatch.log from its window
 #      start (meta.json window_start) to the log's end. For a polls step, with --routes naming both
 #      polls (<out>/routes-polls-judged.txt) and --scheduled naming the step's summary.json: each
-#      poll's p95, p99 and 5xx limits, its 200s against 95% of its schedule, no 304, and a request
-#      line for every sent request. For a writes step, every route's server time, as evidence of the
-#      revision triggers' cost beside the base's: it gates nothing.
+#      poll's p95, p99 and 5xx limits, a schedule of its own, its 200s against 95% of that schedule,
+#      no 304, and a request line for every sent request. For a writes step, every route's server
+#      time, as evidence of the revision triggers' cost beside the base's: it gates nothing.
 #   5. <out>/head-cache-stats.txt: envoy_dispatch_question_blocks_cache_entries and
 #      envoy_dispatch_question_blocks_cache_bytes, read every 30 s from the head polls step's
 #      window start on Dispatch's own /metrics, which this tree serves on Dispatch's HTTP port
@@ -107,12 +106,6 @@ verdict() {
   printf '%s: %s\n' "$1" "$2" >>"$verdicts"
   note "$1: $2"
   [ "${3:-}" != failed ] || failed+=("$1")
-}
-
-PGBIN=$ROOT/pg/venv/lib/python3.12/site-packages/pgserver/pginstall/bin
-sql_dispatch() {
-  env -i PATH=/usr/local/bin:/usr/bin:/bin HOME="$ROOT/home" TMPDIR="$ROOT/tmp" PGOPTIONS=--client-min-messages=warning \
-    "$PGBIN/psql" -X -q -v ON_ERROR_STOP=1 -h 127.0.0.1 -p "$(jq -er .ports.postgres "$ROOT/stack.json")" -U postgres -d dispatch "$@"
 }
 
 # build_env SHA: the environment words that build Dispatch at SHA, or from --control-src.

@@ -14,10 +14,9 @@ import (
 	"time"
 )
 
-// loadgen server-latency (INFRA-7292 K5) reads the server's own time per route from Dispatch's
-// request lines in a step's dispatch.log: the one line each served request writes, msg="dispatch:
-// request" (internal/dispatch/accesslog, recorder.write), in slog's text form, as cmd/dispatch
-// installs it.
+// loadgen server-latency reads the server's own time per route from Dispatch's request lines in a
+// step's dispatch.log: the one line each served request writes, msg="dispatch: request"
+// (internal/dispatch/accesslog, recorder.write), in slog's text form, as cmd/dispatch installs it.
 //
 //	loadgen server-latency --log <dispatch.log> --from <RFC 3339> [--to <RFC 3339>] [--routes <file>]
 //	  [--scheduled <summary.json>]
@@ -37,11 +36,12 @@ import (
 // {...} segment of either matching any one segment; a mix line that matches no listed route, or
 // more than one, fails the run, naming it, and is credited to none. Beside each listed route the
 // report gives the generator's scheduled, dropped, sent and answered counts (summed over its mix
-// lines) and the server's 200s and 304s, and the route fails where its 200s, the answers that read
-// its rows, are more than 5% below its scheduled count, where it answered any 304 (the run sends no
-// If-None-Match, so a 304 read no row), or where a sent request has no request line. A step that
-// summary.json sets aside (set_aside: its generator broke its schedule) takes no verdict: each
-// route's verdict is the set-aside reason, and the command exits non-zero.
+// lines) and the server's 200s and 304s, and the route fails where nothing was scheduled for it (no
+// mix line is credited to it, or those credited scheduled no arrival), where its 200s, the answers
+// that read its rows, are more than 5% below its scheduled count, where it answered any 304 (the
+// run sends no If-None-Match, so a 304 read no row), or where a sent request has no request line. A
+// step that summary.json sets aside (set_aside: its generator broke its schedule) takes no verdict:
+// each route's verdict is the set-aside reason, and the command exits non-zero.
 
 const (
 	latencyP95LimitMs = 300
@@ -301,10 +301,19 @@ func readLatencyRoutes(path string) ([]routeKey, error) {
 }
 
 // scheduledCounts is what the generator's mix lines credited to one listed route hold
-// (routeSummary): the arrivals it scheduled in the window, those the in-flight cap dropped, those
-// it sent and those that got an HTTP status.
+// (routeSummary): how many mix lines they are, the arrivals they scheduled in the window, those the
+// in-flight cap dropped, those they sent and those that got an HTTP status.
 type scheduledCounts struct {
-	scheduled, dropped, sent, answered int
+	lines, scheduled, dropped, sent, answered int
+}
+
+// unscheduled is the reason a listed route fails when nothing was scheduled for it: a route the
+// step did not schedule is no route it measured, whatever request lines the log holds of it.
+func (c *scheduledCounts) unscheduled() string {
+	if c.lines == 0 {
+		return "nothing was scheduled for it (no mix line is credited to it)"
+	}
+	return fmt.Sprintf("nothing was scheduled for it (the %s credited to it scheduled no arrival)", plural(c.lines, "mix line"))
 }
 
 // latencySummary is what --scheduled reads of a step's summary.json.
@@ -370,6 +379,7 @@ func creditMixLines(sum latencySummary, listed []routeKey) (map[routeKey]*schedu
 			refused = append(refused, fmt.Sprintf("mix line %s matches no listed route", name))
 		case 1:
 			c := counts[to]
+			c.lines++
 			c.scheduled += line.Scheduled
 			c.dropped += line.DroppedInflightCap
 			c.sent += line.Count
@@ -408,6 +418,9 @@ func (row *latencyRow) lines() int {
 func (row *latencyRow) judge() {
 	if !row.judged || row.aside != nil {
 		return
+	}
+	if row.sched != nil && row.sched.scheduled == 0 {
+		row.reasons = append(row.reasons, row.sched.unscheduled())
 	}
 	count := row.lines()
 	if count == 0 {

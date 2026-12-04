@@ -16,7 +16,7 @@
 #                           namespace can see it.
 #   stack.sh seed [--force] [--min-events N] [--polls]
 #                           seed through Dispatch, then its production-shaped references (37 to 50 min
-#                           on 2 vCPU in all), optionally Part F1 poll fixtures (--polls), drain the
+#                           on 2 vCPU in all), optionally the poll fixtures (--polls), drain the
 #                           outbox, vacuum, install the commit-time trigger, write seed.meta.json and
 #                           keep the result as the template database dispatch_seed. --force drops an
 #                           existing seed first.
@@ -1031,7 +1031,7 @@ cmd_seed() {
   note "writing production-shaped references (about 23 min on 2 vCPU); log $LOGS/seed-refs.log"
   loadgen seed-refs 2>&1 | tee "$LOGS/seed-refs.log" >&2
   if [ "$polls" = true ]; then
-    note "writing Part F1 poll fixtures through Dispatch; log $LOGS/seed-polls.log"
+    note "writing the poll fixtures through Dispatch; log $LOGS/seed-polls.log"
     loadgen seed-polls -out "$ROOT/polls-seed.json" 2>&1 | tee "$LOGS/seed-polls.log" >&2
     local chain_sql
     chain_sql=$(jq -er '

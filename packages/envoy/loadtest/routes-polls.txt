@@ -1,4 +1,4 @@
-# Two high-rate Dispatch polls at ten times production's mean rates (INFRA-7292 Part F2):
+# Two high-rate Dispatch polls at ten times production's mean rates:
 #   GET /api/v1/references/questions:          641.7/s (baseline 5,544,362/day; 10x mean)
 #   GET /api/v1/agents/{session_id}/answers:   374.1/s (baseline 3,232,221/day; 10x mean)
 #   total:                                    1015.8/s
