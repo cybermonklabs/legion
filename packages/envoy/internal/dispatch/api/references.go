@@ -666,7 +666,10 @@ func (s *server) readQuestionMapWithTag(w http.ResponseWriter, r *http.Request, 
 // readSourceQuestionMap reads the scope of the source kind and id name (refs.ScopeOf) and the
 // question map of its document (refs.QuestionMap, then refs.QuestionMapCopies where the map holds
 // a copy), every statement a tag's revisions and the body are read from in one snapshot. Its
-// scope's Document is "" for a source whose text belongs to no document the caller may see.
+// scope's Document is "" only for an ask, comment or message source whose text belongs to no
+// document the caller may see (refs.ScopeOf), and for a kind=artifact id that is no whole uuid; a
+// whole-uuid kind=artifact keeps its own id as Document even when the document is missing or hidden
+// from the caller, and questionMapTag then returns nil so it answers 200 with [] and no ETag.
 //
 // A document is its own scope, and its map's own statement is sent on the pool alone: a map that
 // holds no copy is read in that one statement, with no transaction. A map that holds one is read
