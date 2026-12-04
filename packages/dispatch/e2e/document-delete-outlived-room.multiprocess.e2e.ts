@@ -15,8 +15,13 @@
  */
 import { setTimeout as sleep } from "node:timers/promises";
 
-import { createIssue, createIssueArtifact, createProject } from "./api";
-import { pidOfDispatchA, pinnedUser, storedText } from "./document-delete-processes";
+import { createIssue, createIssueArtifact, createProject, getArtifactText } from "./api";
+import {
+  awaitOpeningWriteSettled,
+  pidOfDispatchA,
+  pinnedUser,
+  storedText,
+} from "./document-delete-processes";
 import { documentEditor } from "./editor";
 import { pinnedTo } from "./harness-processes";
 import { expect, test } from "./test";
@@ -40,6 +45,7 @@ test("keystrokes typed into a room whose process slept through its delete and re
     content: `# Launch notes\n\n${TEXT}\n`,
     name: "Launch notes",
   });
+  const created = (await getArtifactText(notes.artifact.id, { process: "b" })).token;
   const alice = await pinnedUser(browser, "alice", "a");
   const page = await alice.newPage();
   await page.goto(`/issues/${issue.key}/artifacts/${notes.artifact.slug}`);
@@ -48,10 +54,12 @@ test("keystrokes typed into a room whose process slept through its delete and re
   const origin = new URL(page.url()).origin;
   const artifactUrl = `${origin}/api/v1/artifacts/${notes.artifact.id}`;
   const textUrl = `${artifactUrl}/text`;
-  await expect.poll(() => storedText(page, textUrl, "b")).not.toBeNull();
-  const atDelete = await storedText(page, textUrl, "b");
   await editor.getByText(TEXT).click();
   await page.keyboard.press("End");
+  // A stopped inside its settlement of the editor's own opening write would hold the document's
+  // lock, and the delete on B below would wait on it until A runs again.
+  await awaitOpeningWriteSettled(page, notes.artifact.id, textUrl, created);
+  const atDelete = await storedText(page, textUrl, "b");
 
   const dispatchA = pidOfDispatchA();
   process.kill(dispatchA, "SIGSTOP");
