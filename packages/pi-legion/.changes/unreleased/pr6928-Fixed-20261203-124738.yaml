@@ -4,7 +4,7 @@ body: |-
     `CONTRIBUTING.md` and `.github/ci-notes/ci.md` hold Legion's own CI rules.
     `README.md` and `packages/dispatch/README.md` hold its test instructions.
     `docs/kubernetes.md` holds its worker image instructions.
-    The worker skill follows the target repository's forward-merge procedure without naming a tool; this release does not ship the `legion-carry` block described elsewhere in these notes, and `tools/moves/README.md` holds Legion's structural-move procedure.
+    The worker skill follows the target repository's own forward-merge procedure and names no move tool; Legion's structural-move procedure is in `tools/moves/README.md`.
 time: 2026-12-03T12:47:38.53285612Z
 custom:
     Issue: pr6928
