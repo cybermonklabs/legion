@@ -31,11 +31,12 @@ func schemaJSON(t *testing.T) string {
 }
 
 type property struct {
-	Type   string `json:"type"`
-	Secret bool   `json:"secret"`
-	Plain  bool   `json:"plain"`
-	Ref    string `json:"$ref"`
-	Items  struct {
+	Type        string `json:"type"`
+	Secret      bool   `json:"secret"`
+	Plain       bool   `json:"plain"`
+	Description string `json:"description"`
+	Ref         string `json:"$ref"`
+	Items       struct {
 		Type string `json:"type"`
 		Ref  string `json:"$ref"`
 	} `json:"items"`
@@ -415,6 +416,9 @@ func TestSchemaServesTheDispatchComponentWithItsSecrets(t *testing.T) {
 		require.False(t, dispatch.InputProperties[input].Secret, input)
 		require.NotContains(t, dispatch.RequiredInputs, input)
 	}
+	description := dispatch.InputProperties["sharedAgentToken"].Description
+	require.Contains(t, description, "DISPATCH_AGENT_TOKEN", "the schema identifies the setting sharedAgentToken controls")
+	require.Contains(t, description, "false", "the schema tells consumers how to opt out")
 	// region and hostname, which name every cloud resource, are the only inputs the schema
 	// requires: every other input configures Dispatch itself, which clusterOnly does not build.
 	require.ElementsMatch(t, []string{"region", "hostname"}, dispatch.RequiredInputs)
