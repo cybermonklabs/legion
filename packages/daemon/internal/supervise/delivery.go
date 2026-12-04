@@ -576,6 +576,23 @@ func pendingID(p *Delivery) string {
 // is owed again, and the next start of the phase, or the reconcile once the claim holds no untaken
 // task, tells it: told twice, never not at all.
 //
+// What the confirmation of a taken task told (confirmCarrying) — the record of the last let-go
+// (EndedWork) and the abandoned session (Abandoned) — stays told where the retirement finds that
+// confirmation resting on the task's own successful result (Machine.ranTask, promptResulted): that
+// result says a turn ran the prompt, so the agent read the sentence the prompt carried. Where it
+// finds the confirmation in doubt (confirmationInDoubt: a send of the task whose answer is still
+// to come, a prompt of it still waiting on its result, or a confirmation the machine was built
+// over from the store or the question a restart leaves made, with no result recorded), the turn
+// may be another input's, and the retirement forgets the send, the prompts and the doubt whose
+// answer would take the confirmation back (retirePending). So each record that confirmation told
+// goes back to untold first (untellInFlight, moveTelling), as at a let-go, and commits with the
+// delete in the retirement's one write (retirePending, Store.RetireDelivery): the newer task's
+// prompt carries the sentence in front of itself (Delivery.message), told twice at worst, never
+// not at all. A refused retirement builds the machine again over the row, which still holds the
+// taken task and the told record; the newer task's start is tried again, and the rebuilt machine
+// reads the stored confirmation as in doubt (build) and untells again. RetireStoppedTask's
+// retirement of a taken task keeps the same rule.
+//
 // An untaken pending delivery still refuses a second one, as it always has: that task has reached
 // nobody, so accepting over it would lose a task rather than save one. Four untaken deliveries are
 // not refused. Two of them are replaceable. One is the task a provider error took back, while the
@@ -744,6 +761,7 @@ func (m *Machine) queue(ctx context.Context, request RequestDeliver) error {
 		default:
 			m.log.Info("supervise: the pending task was taken by a turn, so the newer task takes its place",
 				"taken", pending.ID, "delivery", id, "phase", string(request.Phase), "generation", request.Generation)
+			m.untellInFlight()
 			if err := m.retirePending(ctx); err != nil {
 				return err
 			}
@@ -1729,12 +1747,30 @@ var ErrTaskSending = wait.New("the task is on its way to the agent")
 // left armed, it would hold every later send of the claim (sendPending) and take the late turn of
 // the retired prompt for the next task's (beginTurn). That late turn once it starts, and the turn
 // a busy answer recorded the claim working for (recordBusyTurn), are then no task's turn, and the
-// end of each sends the next task. A record of the last let-go that a turn's confirmation of this
-// task told stays told, as it does where a newer task retires one a turn has taken (queue): that
-// turn read the sentence the prompt carried. A record that still tells is handled as at each of
+// end of each sends the next task.
+//
+// What a turn's confirmation of this task told (confirmCarrying) — the record of the last let-go
+// (EndedWork) and the abandoned session (Abandoned) — stays told only where that confirmation
+// rests on the task's own successful result (Machine.ranTask, promptResulted): that result says a
+// turn ran the prompt, so the agent read the sentence the prompt carried. Where the confirmation
+// is in doubt (confirmationInDoubt: with no send in flight here, a prompt of the task still
+// waiting on its result, or a confirmation the machine was built over from the store or the
+// question a restart leaves made, with no result recorded), the turn that took the task may have
+// been another input's, and the retirement forgets the prompts and the doubt whose answer would
+// take the confirmation back (retirePending). So each record that confirmation told goes back to
+// untold first (untellInFlight, moveTelling), as at a let-go and as where a newer task retires one
+// a turn has taken (queue), and the retirement's one write commits that untelling with the delete
+// (retirePending, Store.RetireDelivery): the agent is told twice at worst, never not at all. A
+// refused retirement builds the machine again over the row, which still holds the task and the
+// told record; the outbox runs the row again, and the rebuilt machine reads the stored
+// confirmation as in doubt (build) and untells again.
+//
+// A record that tells after the retirement, untold so or never told, is handled as at each of
 // sendPending's drops (relaunchAfterDrop): the claim, which holds nothing now, is given the
-// daemon's own delivery of that record and sent it, since the task that would have carried the
-// sentence in front of itself is gone. That delivery names no phase, so this row never retires it.
+// daemon's own delivery of the record of the last let-go and sent it, since the task that would
+// have carried the sentence in front of itself is gone. That delivery names no phase, so this row
+// never retires it. The abandoned session's sentence opens the next prompt the claim is sent, as
+// it opens every prompt while it tells (Delivery.message).
 func (m *Machine) RetireStoppedTask(ctx context.Context, p phase.Phase, generation uint64, entry int64) (bool, error) {
 	m.mu.Lock()
 	defer m.unlock()
@@ -1751,6 +1787,7 @@ func (m *Machine) RetireStoppedTask(ctx context.Context, p phase.Phase, generati
 	m.log.Info("supervise: the workflow stopped the phase this task was queued for; it is retired rather than kept",
 		"delivery", d.ID, "issue", m.claim.Issue, "phase", p, "entry", d.Entry, "confirmed", !d.ConfirmedAt.IsZero(),
 		"outstanding", m.outstanding)
+	m.untellInFlight()
 	if err := m.retirePending(ctx); err != nil {
 		return false, err
 	}
@@ -2345,9 +2382,10 @@ func (m *Machine) adopt(ctx context.Context, role claim.Role, loc *runtime.Locat
 // turn that confirmed the task while the send of its prompt was still in flight or a prompt of the
 // task still waited on its result, or a turn whose confirmation no send or prompt of this
 // machine's own can settle (Machine.restoredDoubt): that turn may have been another input's, so
-// the let-go takes the telling back (untellInFlight). Both records are the claim's fields, so they
-// go in the same write as the confirmation, and a restart reads both or neither. The one record
-// told anywhere else is the old session's record of a let-go, which the abandonment of that
+// the let-go takes the telling back (untellInFlight), and so does a retirement of the task that
+// finds its confirmation so (queue, RetireStoppedTask). Both records are the claim's fields, so
+// they go in the same write as the confirmation, and a restart reads both or neither. The one
+// record told anywhere else is the old session's record of a let-go, which the abandonment of that
 // session ends by no delivery (forgetSession, where that rule is written).
 //
 // A confirmation ends what was in doubt of an earlier one (clearRestoredDoubt): it rests on a
@@ -3231,10 +3269,15 @@ func (m *Machine) carryTakeBack(cleared bool) {
 //   - takeBackPending again, where that write failed in the kept case: it moves the telling back
 //     to the id the store still holds the confirmation under, and writes nothing, since the store
 //     never took the move.
-//   - untellInFlight, a let-go's take-back of a confirmation a turn took while the send of its
-//     prompt was in flight or a prompt of the task still waited on its result. Of its two callers,
-//     interrupted writes the claim with the delivery (putClaimAndDelivery) when this reports true,
-//     and recordEnd writes nothing, since the let-go's own write carries the claim.
+//   - untellInFlight, the take-back of what a confirmation in doubt told (confirmationInDoubt): one
+//     a turn took while the send of its prompt was in flight or a prompt of the task still waited
+//     on its result, or one the machine was built over from the store or the question a restart
+//     leaves made, with no result recorded. Of its four callers, the let-go's two and the
+//     retirements of a taken task, interrupted writes the claim with the delivery
+//     (putClaimAndDelivery) when this reports true; recordEnd writes nothing, since the let-go's
+//     own write carries the claim; and queue and RetireStoppedTask write nothing of their own,
+//     since the retirement that follows writes the claim with the delete in one transaction
+//     (retirePending, Store.RetireDelivery).
 func (m *Machine) moveTelling(from, to string) bool {
 	moved := false
 	if a := &m.claim.Abandoned; a.Told && a.ToldBy == from {
@@ -3253,17 +3296,18 @@ func (m *Machine) moveTelling(from, to string) bool {
 	return moved
 }
 
-// confirmationInDoubt is whether the pending task's confirmation is one a let-go cannot vouch for:
-// it stands while a send is in flight whose answer is still to come (sendUnanswered), a prompt of
-// the task still waits on its result (awaitsResult), acknowledged or held (awaitedPrompt), or the
-// confirmation is one no send or prompt of this machine's own can settle (restoredDoubtStands: the
-// machine was built over it from the store with no result recorded, or the question a restart
-// leaves made it on the agent's word), and no prompt's successful result has said a turn ran the
-// task (Machine.ranTask). untellInFlight states the rule and why; this is its one reading, which
-// recordEnd makes for the telling, interrupted for the claim's handshake and sendUnproven for the
-// confirmation, so the result, the confirmation and the telling always agree. It reads the send and
-// the prompts outstanding, so it is read before the let-go forgets them (letGo, forgetSend;
-// interrupted).
+// confirmationInDoubt is whether the pending task's confirmation is one a let-go or a retirement
+// of the task cannot vouch for: it stands while a send is in flight whose answer is still to come
+// (sendUnanswered), a prompt of the task still waits on its result (awaitsResult), acknowledged or
+// held (awaitedPrompt), or the confirmation is one no send or prompt of this machine's own can
+// settle (restoredDoubtStands: the machine was built over it from the store with no result
+// recorded, or the question a restart leaves made it on the agent's word), and no prompt's
+// successful result has said a turn ran the task (Machine.ranTask). untellInFlight states the rule
+// and why; this is its one reading, which recordEnd, queue and RetireStoppedTask make for the
+// telling (untellInFlight), interrupted for the claim's handshake and sendUnproven for the
+// confirmation, so the result, the confirmation and the telling always agree. It reads the send,
+// the prompts outstanding and the doubt, so it is read before the let-go forgets them (letGo,
+// forgetSend; interrupted) and before the retirement does (retirePending).
 func (m *Machine) confirmationInDoubt() bool {
 	p := m.claim.Pending
 	return p != nil && !p.ConfirmedAt.IsZero() && m.ranTask != p.ID &&
@@ -3322,8 +3366,24 @@ func (m *Machine) clearRestoredDoubt() {
 // that turn or later, keeps the record told. The take-back of the task gives the claim's handshake's
 // confirmation back by the same reading (interrupted).
 //
+// A retirement of a task a turn has taken meets the same doubt and ends the same way: queue's,
+// where a newer task takes the taken task's place, and RetireStoppedTask's, of the task of a phase
+// the workflow stopped. The retirement forgets the prompts outstanding and the doubt
+// (retirePending), and the answer of a send still in flight, or of a prompt, names a delivery the
+// claim no longer holds, so it is fenced out (fenceOutcome, fence): nothing after the retirement
+// takes the confirmation back, and no prompt of the retired task carries the sentence again. So
+// each retirement calls this after its line and before retirePending: the record goes back to
+// untold in memory, retirePending stores that claim with the delete in one transaction
+// (Store.RetireDelivery), and the next prompt of the claim carries the sentence (the newer task's,
+// in front of itself, or the daemon's own delivery of the record, relaunchAfterDrop). A
+// confirmation whose result has come keeps the record told there too. A refused retirement builds
+// the machine again over the row, which still holds the task and the told record, and the
+// retirement's caller runs again (the newer task's start, the outbox's `retire_task` row) over the
+// rebuilt machine, which reads the stored confirmation as in doubt (build) and untells again.
+//
 // It reports whether a telling moved, and it is idempotent: once it has run, no record is told by
-// the pending id. recordEnd and interrupted both call it, and whichever of them a let-go runs first
+// the pending id. Its callers are the let-go's two, recordEnd and interrupted, and the two
+// retirements, queue and RetireStoppedTask. Of the let-go's two, whichever a let-go runs first
 // untells. recordEnd calls it before anything else, in memory only, since the let-go's own write
 // carries the claim: a death and a displacement record the end before they take the task back
 // (died, displaced). interrupted calls it before the id moves and writes the claim with the
@@ -3331,7 +3391,8 @@ func (m *Machine) clearRestoredDoubt() {
 // the end: the held suspension's deadline (suspendAtTimeout), a paced launch whose turn has come
 // (runWake), a suspension over a dead process (suspendOverADeadProcess), and the replacement of a
 // process still running (replaceProcess, replaceNow) for a stale address (repoint), a stale plugin
-// (relaunchMarked) and the stall backstop (backstopStalledTurn).
+// (relaunchMarked) and the stall backstop (backstopStalledTurn). queue and RetireStoppedTask call
+// it in memory only, since the retirement's own write carries the claim (retirePending).
 func (m *Machine) untellInFlight() bool {
 	if !m.confirmationInDoubt() {
 		return false
