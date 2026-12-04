@@ -5,19 +5,19 @@ import userEvent, { type UserEvent } from "@testing-library/user-event";
 import type { ReactNode } from "react";
 
 import { realClock } from "../../__tests__/fake-clock";
+import { failTransport, received, serve } from "../../__tests__/fake-server";
 import { COMPOSING, KEY_CODE_229, pressInputMethodKey } from "../../__tests__/input-method-keys";
 import { keyedAttempt } from "../../__tests__/keyed-attempt";
 import { answerIssuePatches } from "../../__tests__/send-answers";
 import { stopTheLateWrite } from "../../__tests__/stop-late-write";
 import { userOnFakeClock } from "../../__tests__/user";
-import { ApiError, NetworkError } from "../../api/client";
+import { ApiError, api } from "../../api/client";
 import type { Issue, IssueDetails } from "../../api/types";
 import { narrowIssue, patchAnswer } from "../issue-page/issue-fixtures";
 import { NoTooltips } from "../issue-page/NoTooltips";
 import { CONTROL_LABELS } from "../issue-page/page-words";
 import { issue as marginIssue } from "../margin/margin-fixture";
 import { userPreferenceStorageKey } from "../shell/userPreference";
-import { SendStoppedError, stoppedWriteNote } from "../writes/keyed-write";
 import { writesOf } from "../writes/write-store";
 import { DueDateControl, dueDateControlName, dueDateTextControlName } from "./DueDateControl";
 import { DUE_DATE_REFUSAL_WORDS } from "./due-date-words";
@@ -483,27 +483,48 @@ test("a day Dispatch refuses for another reason says Dispatch's words, with a Re
 });
 
 test("a day whose save the reader stopped says what the stopped save may have done, naming the due date", async () => {
-  const view = renderControl("today", { due_date: HELD });
-  view.patchIssue.mockRejectedValue(
-    new NetworkError("/api/v2/issues/CORE-1", new TypeError("Failed to fetch"))
+  const held: IssueDetails = { ...marginIssue, due_date: HELD, last_seq: 10 };
+  serve("get", "/api/v2/issues/{key}", held);
+  // Every attempt of the save meets a lost connection until the reader stops it: a held attempt
+  // would be given up after its silence and made again, which a held answer takes only once.
+  failTransport("patch", "/api/v2/issues/{key}", "failed fetch");
+  const client = new QueryClient({
+    defaultOptions: { mutations: { retry: false }, queries: { retry: false } },
+  });
+  client.setQueryData(["whoami"], { event_head: "0", kind: "user", login: "alice" });
+  client.setQueryData(detailKey, held);
+  const user = userEvent.setup();
+  const view = render(
+    <QueryClientProvider client={client}>
+      <Host layout="today" read={() => api.getIssue(KEY)} />
+    </QueryClientProvider>
   );
   try {
-    await openBox(view.user, "today", HELD);
-    await enterDay(view.user, "2026-12-10");
+    await openBox(user, "today", HELD);
+    await enterDay(user, "2026-12-10");
     jest.useFakeTimers();
     await userOnFakeClock().keyboard("{Enter}");
-    await stopTheLateWrite(view.client);
+    await stopTheLateWrite(client);
     const alert = screen.getByRole("alert");
     expect(
       within(alert).getByText(
-        stoppedWriteNote(`the due date of ${KEY}`, "saved", {
-          stopped: new SendStoppedError(),
-        })
+        "Dispatch has not confirmed the due date of CORE-1: it may have been saved. Retry asks again under the same key, so it is saved at most once if you retry within 24 hours of the first try. After that Dispatch no longer knows the key: a Retry is a new write and may be saved twice."
       )
     ).toBeInTheDocument();
+    expect(
+      received({ method: "patch", route: "/api/v2/issues/{key}" })[0],
+      "the due date's save never went out"
+    ).toEqual(
+      expect.objectContaining({
+        body: { due_date: "2026-12-10" },
+        idempotencyKey: expect.any(String),
+        path: "/api/v2/issues/CORE-1",
+      })
+    );
   } finally {
     realClock();
     view.unmount();
+    client.clear();
   }
 });
 

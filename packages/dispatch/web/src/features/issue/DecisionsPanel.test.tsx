@@ -7,11 +7,12 @@ import { MemoryRouter } from "react-router-dom";
 import { quietConsoleError } from "../../__tests__/act-warnings";
 import { displayTree } from "../../__tests__/display-trees";
 import { realClock, settle } from "../../__tests__/fake-clock";
+import { failTransport, received, serve } from "../../__tests__/fake-server";
 import { graphNode } from "../../__tests__/graph-fixture";
 import { answerQuestionOf, NAMED_ASK, NAMED_QUESTION } from "../../__tests__/question-answers";
 import { stopTheLateWrite } from "../../__tests__/stop-late-write";
 import { userOnFakeClock } from "../../__tests__/user";
-import { ApiError, api, NetworkError, REFERENCE_TARGETS_MAX } from "../../api/client";
+import { ApiError, api, REFERENCE_TARGETS_MAX } from "../../api/client";
 import type {
   ArtifactText,
   Comment,
@@ -29,7 +30,6 @@ import {
   issueSummary,
   questionsRead,
 } from "../refs/reference-fixture";
-import { stoppedWriteNote } from "../writes/keyed-write";
 import { DecisionsPanel } from "./DecisionsPanel";
 
 /** The decisions read `getIssueDecisions` answers: every decision, and the open questions. */
@@ -569,10 +569,10 @@ test("a refused read of the statements' names says so with a Retry, keeps every 
 // button is a press of its own, rather than the stopped write's own words, which are a
 // composer's and promise a Retry the card does not offer.
 test("a Keep the reader stopped says it may have been made, not a message's words", async () => {
-  const read = spyOn(api, "getIssueDecisions").mockResolvedValue(issueView());
-  const keep = spyOn(api, "keepDecision").mockRejectedValue(
-    new NetworkError("/api/v2/issues/CORE-1/decisions", new TypeError("Failed to fetch"))
-  );
+  serve("get", "/api/v2/issues/{key}/decisions", issueView());
+  // Every attempt of the Keep meets a lost connection until the reader stops it: a held attempt
+  // would be given up after its silence and made again, which a held answer takes only once.
+  failTransport("put", "/api/v2/issues/{key}/decisions/{block_id}/state", "failed fetch");
   const queryClient = new QueryClient({ defaultOptions: { queries: { retry: false } } });
   try {
     renderPanel(queryClient);
@@ -581,24 +581,38 @@ test("a Keep the reader stopped says it may have been made, not a message's word
     await userOnFakeClock().click(within(waiting).getByRole("button", { name: "Keep" }));
     await stopTheLateWrite(queryClient);
     expect(within(waiting).getByRole("alert").textContent).toBe(
-      stoppedWriteNote("the Keep of “Store notices in a table”", "made", {
-        anew: "Pressing Keep again sends a new Keep.",
+      "Dispatch has not confirmed the Keep of “Store notices in a table”: it may have been made. Pressing Keep again sends a new Keep."
+    );
+    expect(
+      received({ method: "put", route: "/api/v2/issues/{key}/decisions/{block_id}/state" })[0],
+      "the Keep never went out"
+    ).toEqual(
+      expect.objectContaining({
+        body: expect.objectContaining({ state: "kept" }),
+        idempotencyKey: expect.any(String),
+        path: "/api/v2/issues/CORE-1/decisions/store/state",
       })
     );
   } finally {
     realClock();
     queryClient.clear();
-    read.mockRestore();
-    keep.mockRestore();
   }
 });
 
 test("a change the reader stopped says it may have been posted, not a message's words", async () => {
-  const read = spyOn(api, "getIssueDecisions").mockResolvedValue(issueView());
-  const comment = spyOn(api, "createComment").mockRejectedValue(
-    new NetworkError("/api/v2/issues/CORE-1/comments", new TypeError("Failed to fetch"))
-  );
-  const text = spyDecisionsText();
+  serve("get", "/api/v2/issues/{key}/decisions", issueView());
+  serve("get", "/api/v2/artifacts/{id}", {
+    ...decisionsDocument,
+    markdown: DECISIONS_TEXT,
+    markdown_tree: displayTree(DECISIONS_TEXT),
+    token: "token",
+    unsettled: false,
+    version: 1,
+  });
+  // Every attempt of the comment meets a lost connection until the reader stops it: a held
+  // attempt would be given up after its silence and made again, which a held answer takes only
+  // once.
+  failTransport("post", "/api/v2/issues/{key}/comments", "failed fetch");
   const queryClient = new QueryClient({ defaultOptions: { queries: { retry: false } } });
   try {
     renderPanel(queryClient);
@@ -612,14 +626,21 @@ test("a change the reader stopped says it may have been posted, not a message's 
     await user.click(within(composer).getByRole("button", { name: "Send change" }));
     await stopTheLateWrite(queryClient);
     expect(within(composer).getByRole("alert").textContent).toBe(
-      stoppedWriteNote("your change", "posted", { anew: "Send posts it again as a new comment." })
+      "Dispatch has not confirmed your change: it may have been posted. Send posts it again as a new comment."
+    );
+    expect(
+      received({ method: "post", route: "/api/v2/issues/{key}/comments" })[0],
+      "the change comment never went out"
+    ).toEqual(
+      expect.objectContaining({
+        body: expect.objectContaining({ body: "Use a queue instead." }),
+        idempotencyKey: expect.any(String),
+        path: "/api/v2/issues/CORE-1/comments",
+      })
     );
   } finally {
     realClock();
     queryClient.clear();
-    read.mockRestore();
-    comment.mockRestore();
-    text.mockRestore();
   }
 });
 

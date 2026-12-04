@@ -12,15 +12,16 @@ import {
   recordCommits,
 } from "../../__tests__/commits";
 import { realClock } from "../../__tests__/fake-clock";
+import { failTransport, received, serve } from "../../__tests__/fake-server";
 import { keyedAttempt } from "../../__tests__/keyed-attempt";
+import { emptyPage } from "../../__tests__/network";
 import { answerIssuePatches } from "../../__tests__/send-answers";
 import { stopTheLateWrite } from "../../__tests__/stop-late-write";
 import { userOnFakeClock } from "../../__tests__/user";
-import { ApiError, api, NetworkError } from "../../api/client";
+import { ApiError, api } from "../../api/client";
 import { projectDefaultAssigneesQuery } from "../../api/queries";
 import type { InboxRow, Issue, IssueDetails, IssueSummary } from "../../api/types";
 import { warmMarkdownRenderer } from "../refs/markdown-engine";
-import { SendStoppedError, stoppedWriteNote } from "../writes/keyed-write";
 import { AssigneeControl } from "./AssigneeControl";
 
 // The rows draw through the shared renderer, whose Markdown engine loads lazily, and they run in
@@ -460,10 +461,27 @@ test("AssigneeControl keeps focus while a save is in flight and saves a pick mad
 // (`useIssueFieldWrite`), and that its Retry asks again under the save's key, rather than the
 // stopped write's own words, which are a composer's, of a message.
 test("an assignee the reader stopped says Retry asks again under its key, not a message's words", async () => {
-  const patchIssue = answerIssuePatches().mockRejectedValue(
-    new NetworkError("/api/v2/issues/CORE-1", new TypeError("Failed to fetch"))
+  serve("get", "/api/v2/users", {
+    ...emptyPage,
+    items: [{ login: "alice" }, { login: "bob" }],
+    total: 2,
+  });
+  // Every attempt of the save meets a lost connection until the reader stops it: a held attempt
+  // would be given up after its silence and made again, which a held answer takes only once.
+  failTransport("patch", "/api/v2/issues/{key}", "failed fetch");
+  const queryClient = new QueryClient({
+    defaultOptions: { mutations: { retry: false }, queries: { retry: false } },
+  });
+  queryClient.setQueryData(detailKey, details);
+  queryClient.setQueryData(listKey, [summary]);
+  queryClient.setQueryData(inboxKey, [inboxRow]);
+  const user = userEvent.setup();
+  const commits = recordCommits<string | null>(() => drawnPick(select()));
+  const view = render(
+    <QueryClientProvider client={queryClient}>
+      <CachedControl commits={commits} />
+    </QueryClientProvider>
   );
-  const { queryClient, unmount, user } = renderControl();
   try {
     await user.hover(select());
     await waitFor(() => expect(select().options.length).toBe(3));
@@ -472,14 +490,21 @@ test("an assignee the reader stopped says Retry asks again under its key, not a 
     await stopTheLateWrite(queryClient);
     // The alert's paragraph, without its Retry button's name.
     expect(screen.getByRole("alert").querySelector("p")?.textContent).toBe(
-      stoppedWriteNote("the assignee of CORE-1", "saved", {
-        stopped: new SendStoppedError(),
+      "Dispatch has not confirmed the assignee of CORE-1: it may have been saved. Retry asks again under the same key, so it is saved at most once if you retry within 24 hours of the first try. After that Dispatch no longer knows the key: a Retry is a new write and may be saved twice."
+    );
+    expect(
+      received({ method: "patch", route: "/api/v2/issues/{key}" })[0],
+      "the assignee's save never went out"
+    ).toEqual(
+      expect.objectContaining({
+        body: { assignee: "bob" },
+        idempotencyKey: expect.any(String),
+        path: "/api/v2/issues/CORE-1",
       })
     );
   } finally {
     realClock();
-    unmount();
+    view.unmount();
     queryClient.clear();
-    patchIssue.mockRestore();
   }
 });

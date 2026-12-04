@@ -2,7 +2,9 @@ import { beforeAll, expect, jest, test } from "bun:test";
 import { QueryClientProvider } from "@tanstack/react-query";
 import { act, render, screen, waitFor, within } from "@testing-library/react";
 
+import { patchedIssue } from "../../__tests__/fake-answers/issues";
 import { realClock, tick } from "../../__tests__/fake-clock";
+import { received, serve, serveHeld } from "../../__tests__/fake-server";
 import { renderOnQueue } from "../../__tests__/query-provider";
 import { answerIssuePatches } from "../../__tests__/send-answers";
 import { stopTheLateWrite } from "../../__tests__/stop-late-write";
@@ -214,35 +216,61 @@ test("a pick's hold is not drawn once the host draws the control for another iss
 // so that one is still saved, not left on screen with no save behind it. Each line sends its
 // picks in the order they were made; the two lines are not ordered against each other.
 test("a pick waiting behind a save is still saved when a pick on another issue waits too", async () => {
-  const first = Promise.withResolvers<Issue>();
-  const patchIssue = answerIssuePatches()
-    .mockImplementationOnce(() => first.promise)
-    .mockImplementation(async (key, input) => ({ assignee: input.assignee ?? null, key }) as Issue);
+  const first = serveHeld("patch", "/api/v2/issues/{key}");
+  serve("patch", "/api/v2/issues/{key}", ({ body, params }) =>
+    patchedIssue({
+      assignee: typeof body.assignee === "string" ? body.assignee : null,
+      key: params.key,
+    })
+  );
   let issueKey = "CORE-1";
-  const { hook } = renderOnQueue(() => useIssueAssignee(issueKey, null));
+  const { client, hook } = renderOnQueue(() => useIssueAssignee(issueKey, null));
 
   try {
     act(() => hook.result.current.submit("alice"));
-    await waitFor(() => expect(patchIssue).toHaveBeenCalledTimes(1));
+    await act(async () => {
+      expect(await first.arrived()).toEqual(
+        expect.objectContaining({
+          body: { assignee: "alice" },
+          idempotencyKey: expect.any(String),
+          path: "/api/v2/issues/CORE-1",
+        })
+      );
+    });
     act(() => hook.result.current.submit("bob"));
     issueKey = "CORE-2";
     hook.rerender();
     act(() => hook.result.current.submit("carol"));
 
     await act(async () => {
-      first.resolve({ assignee: "alice", key: "CORE-1" } as Issue);
-      await first.promise;
+      first.release(patchedIssue({ assignee: "alice", key: "CORE-1" }));
     });
-    await waitFor(() => expect(patchIssue).toHaveBeenCalledTimes(3));
-    const sent = patchIssue.mock.calls.map(([key, input]) => [key, input]);
-    expect(sent.filter(([key]) => key === "CORE-1")).toEqual([
-      ["CORE-1", { assignee: "alice" }],
-      ["CORE-1", { assignee: "bob" }],
+    await waitFor(() => {
+      expect(writesOf(client).rows()).toEqual([]);
+      expect(hook.result.current.pending).toBe(false);
+    });
+    const sent = received({ method: "patch", route: "/api/v2/issues/{key}" });
+    expect(sent.filter(({ params }) => params.key === "CORE-1")).toEqual([
+      expect.objectContaining({
+        body: { assignee: "alice" },
+        idempotencyKey: expect.any(String),
+        path: "/api/v2/issues/CORE-1",
+      }),
+      expect.objectContaining({
+        body: { assignee: "bob" },
+        idempotencyKey: expect.any(String),
+        path: "/api/v2/issues/CORE-1",
+      }),
     ]);
-    expect(sent.filter(([key]) => key === "CORE-2")).toEqual([["CORE-2", { assignee: "carol" }]]);
+    expect(sent.filter(({ params }) => params.key === "CORE-2")).toEqual([
+      expect.objectContaining({
+        body: { assignee: "carol" },
+        idempotencyKey: expect.any(String),
+        path: "/api/v2/issues/CORE-2",
+      }),
+    ]);
   } finally {
     hook.unmount();
-    patchIssue.mockRestore();
   }
 });
 

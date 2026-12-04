@@ -5,6 +5,7 @@ import { MemoryRouter } from "react-router-dom";
 
 import { displayTree } from "../../__tests__/display-trees";
 import { realClock, tick } from "../../__tests__/fake-clock";
+import { received, serve } from "../../__tests__/fake-server";
 import { api } from "../../api/client";
 import type { DisplayTree, Suggestions, WriteSuggestion } from "../../api/types";
 import { warmMarkdownRenderer } from "../refs/markdown-engine";
@@ -206,24 +207,38 @@ test("a failed check says so and offers Retry", async () => {
 });
 
 test("a title below the floor and a dialog with no project ask nothing", async () => {
+  // A check that was made finds an issue, which the section would list.
+  serve("post", "/api/v2/projects/{key}/related-searches", {
+    outcome: "found",
+    related: [issueItem],
+    search: "meaning_and_keywords",
+  });
   jest.useFakeTimers();
   try {
-    const short = renderRelated(async () => ({ outcome: "none", related: [] }), "CORE", "a");
-    try {
-      // Past the debounce: the component waits that long before it asks at all.
-      await tick(RELATED_DEBOUNCE_MS + 200);
-      expect(short.relatedItems).toHaveBeenCalledTimes(0);
-    } finally {
-      short.unmount();
-    }
-
-    const noProject = renderRelated(async () => ({ outcome: "none", related: [] }), "");
-    try {
-      // Past the debounce: the component waits that long before it asks at all.
-      await tick(RELATED_DEBOUNCE_MS + 200);
-      expect(noProject.relatedItems).toHaveBeenCalledTimes(0);
-    } finally {
-      noProject.unmount();
+    for (const [project, title] of [
+      ["CORE", "a"],
+      ["", "Broadcast send order"],
+    ] as const) {
+      const queryClient = new QueryClient({ defaultOptions: { queries: { retry: false } } });
+      const view = render(
+        <MemoryRouter>
+          <QueryClientProvider client={queryClient}>
+            <RelatedItems project={project} title={title} />
+          </QueryClientProvider>
+        </MemoryRouter>
+      );
+      try {
+        // Past the debounce: the component waits that long before it asks at all.
+        await tick(RELATED_DEBOUNCE_MS + 200);
+        expect(screen.getByRole("region", { name: "Related items" })).toBeEmptyDOMElement();
+        expect(
+          received({ method: "post", route: "/api/v2/projects/{key}/related-searches" }),
+          `a related-item check was made for the title “${title}” in the project “${project}”`
+        ).toEqual([]);
+      } finally {
+        view.unmount();
+        queryClient.clear();
+      }
     }
   } finally {
     realClock();

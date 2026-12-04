@@ -3,7 +3,7 @@ import { QueryClient, QueryClientProvider, useQuery } from "@tanstack/react-quer
 // biome-ignore lint/style/noRestrictedImports: this file keeps fireEvent for the bare mouse, pointer and touch presses a draggable parent must not see, which user-event has no form for
 import { act, fireEvent, render, screen, waitFor } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
-import type { ReactNode } from "react";
+import { type ReactNode, useState } from "react";
 import { MemoryRouter } from "react-router-dom";
 import {
   type Commits,
@@ -13,15 +13,14 @@ import {
   recordCommits,
 } from "../../__tests__/commits";
 import { realClock } from "../../__tests__/fake-clock";
+import { failTransport, received } from "../../__tests__/fake-server";
 import { bodies } from "../../__tests__/issue-picks";
 import { keyedAttempt } from "../../__tests__/keyed-attempt";
 import { answerIssuePatches } from "../../__tests__/send-answers";
 import { stopTheLateWrite } from "../../__tests__/stop-late-write";
 import { userOnFakeClock } from "../../__tests__/user";
-import { NetworkError } from "../../api/client";
 import type { InboxRow, Issue, IssueDetails, IssuePriority, IssueSummary } from "../../api/types";
 import { warmMarkdownRenderer } from "../refs/markdown-engine";
-import { SendStoppedError, stoppedWriteNote } from "../writes/keyed-write";
 import { issuePriority } from "./issue-priority";
 import { PriorityControl, PriorityEditor } from "./PriorityControl";
 import { useIssuePriority } from "./useIssuePriority";
@@ -566,30 +565,47 @@ test("a queued pick that fails rolls back to the priority the server last confir
   }
 });
 
+/** A row a press drags, as a board's card is: a mouse, pointer or touch press that reaches it
+ *  starts its drag, and the row says so. */
+function DraggableRow({ children }: { children: ReactNode }): ReactNode {
+  const [dragged, setDragged] = useState<string | null>(null);
+  return (
+    <article
+      aria-label="CORE-1 Review the spec"
+      onMouseDown={() => setDragged("mouse")}
+      onPointerDown={() => setDragged("pointer")}
+      onTouchStart={() => setDragged("touch")}
+    >
+      {dragged === null ? null : <p>{`Dragging CORE-1 by a ${dragged} press`}</p>}
+      {children}
+    </article>
+  );
+}
+
 test("PriorityControl keeps mouse, pointer and touch presses on the select out of a draggable parent", () => {
   const queryClient = new QueryClient({
     defaultOptions: { mutations: { retry: false }, queries: { retry: false } },
   });
-  const reached: string[] = [];
   const view = render(
     <QueryClientProvider client={queryClient}>
-      <article
-        aria-label="CORE-1 Review the spec"
-        onMouseDown={() => reached.push("mousedown")}
-        onPointerDown={() => reached.push("pointerdown")}
-        onTouchStart={() => reached.push("touchstart")}
-      >
+      <DraggableRow>
         <PriorityControl issueKey="CORE-1" priority={issuePriority({ priority: 1 })} />
-      </article>
+      </DraggableRow>
     </QueryClientProvider>
   );
   try {
+    const row = screen.getByRole("article", { name: "CORE-1 Review the spec" });
     // Bare mouse, pointer and touch presses: user-event sends a whole press sequence and cannot
     // deliver one of these events on its own.
     fireEvent.mouseDown(select());
     fireEvent.pointerDown(select());
     fireEvent.touchStart(select());
-    expect(reached).toEqual([]);
+    expect(row).not.toHaveTextContent(/Dragging/);
+    expect(select()).toHaveValue("1");
+
+    // The same press on the row itself drags it.
+    fireEvent.pointerDown(row);
+    expect(row).toHaveTextContent("Dragging CORE-1 by a pointer press");
   } finally {
     view.unmount();
   }
@@ -598,9 +614,9 @@ test("PriorityControl keeps mouse, pointer and touch presses on the select out o
 // A pick the reader stopped may have been saved: the control says so, and that its Retry asks
 // again under the save's key (`retryLast`), rather than a failure it cannot know of.
 test("a priority the reader stopped says Retry asks again under its key, not that it failed", async () => {
-  const patchIssue = answerIssuePatches().mockRejectedValue(
-    new NetworkError("/api/v2/issues/CORE-1", new TypeError("Failed to fetch"))
-  );
+  // Every attempt of the save meets a lost connection until the reader stops it: a held attempt
+  // would be given up after its silence and made again, which a held answer takes only once.
+  failTransport("patch", "/api/v2/issues/{key}", "failed fetch");
   const { queryClient, unmount } = renderControl();
   try {
     jest.useFakeTimers();
@@ -608,14 +624,21 @@ test("a priority the reader stopped says Retry asks again under its key, not tha
     await stopTheLateWrite(queryClient);
     // The alert's paragraph, without its Retry button's name.
     expect(screen.getByRole("alert").querySelector("p")?.textContent).toBe(
-      stoppedWriteNote("the priority of CORE-1", "saved", {
-        stopped: new SendStoppedError(),
+      "Dispatch has not confirmed the priority of CORE-1: it may have been saved. Retry asks again under the same key, so it is saved at most once if you retry within 24 hours of the first try. After that Dispatch no longer knows the key: a Retry is a new write and may be saved twice."
+    );
+    expect(
+      received({ method: "patch", route: "/api/v2/issues/{key}" })[0],
+      "the pick's save never went out"
+    ).toEqual(
+      expect.objectContaining({
+        body: { priority: 0 },
+        idempotencyKey: expect.any(String),
+        path: "/api/v2/issues/CORE-1",
       })
     );
   } finally {
     realClock();
     unmount();
     queryClient.clear();
-    patchIssue.mockRestore();
   }
 });

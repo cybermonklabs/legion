@@ -8,13 +8,14 @@ import type { ReactNode } from "react";
 import { MemoryRouter, useLocation } from "react-router-dom";
 
 import { realClock, tick } from "../../__tests__/fake-clock";
+import { failTransport, received, serve } from "../../__tests__/fake-server";
+import { emptyPage } from "../../__tests__/network";
 import { stopTheLateWrite } from "../../__tests__/stop-late-write";
 import { userOnFakeClock } from "../../__tests__/user";
-import { ApiError, api, NetworkError } from "../../api/client";
+import { ApiError, api } from "../../api/client";
 import type { CreateIssueInput, Issue } from "../../api/types";
 import { warmMarkdownRenderer } from "../refs/markdown-engine";
 import { KeymapProvider } from "../shell/KeymapProvider";
-import { SendStoppedError, stoppedWriteNote } from "../writes/keyed-write";
 import { CreateIssueDialog } from "./CreateIssueDialog";
 
 // The rows draw through the shared renderer, whose Markdown engine loads lazily, and they run in
@@ -328,25 +329,58 @@ test("Create anyway refused by a cleared title keeps focus, sends nothing and sa
 // A create the reader stopped may have made the issue: the dialog says so, and that its Retry
 // asks again under the create's key (`retryLast`), rather than a failure it cannot know of.
 test("a create the reader stopped says Retry asks again under its key, not that it failed", async () => {
+  serve("get", "/api/v2/projects", {
+    ...emptyPage,
+    items: projects,
+    total: projects.length,
+  });
+  serve("post", "/api/v2/projects/{key}/related-searches", {
+    outcome: "none",
+    related: [],
+    search: "keywords_only",
+  });
+  // Every attempt of the create meets a lost connection until the reader stops it: a held attempt
+  // would be given up after its silence and made again, which a held answer takes only once.
+  failTransport("post", "/api/v2/issues", "failed fetch");
   jest.useFakeTimers();
-  const view = renderDialog(userOnFakeClock(), () =>
-    Promise.reject(new NetworkError("/api/v2/issues", new TypeError("Failed to fetch")))
+  const user = userOnFakeClock();
+  const queryClient = new QueryClient({
+    defaultOptions: { mutations: { retry: false }, queries: { retry: false } },
+  });
+  const view = render(
+    <MemoryRouter initialEntries={["/"]}>
+      <QueryClientProvider client={queryClient}>
+        <KeymapProvider>
+          <CurrentRoute />
+          <CreateIssueDialog onClose={() => {}} />
+        </KeymapProvider>
+      </QueryClientProvider>
+    </MemoryRouter>
   );
   try {
     await projectPicked();
-    await view.user.click(screen.getByRole("textbox", { name: "Title" }));
-    await view.user.paste("Flaky create");
+    await user.click(screen.getByRole("textbox", { name: "Title" }));
+    await user.paste("Flaky create");
     // The form's own submit: user-event has no form for it.
     fireEvent.submit(screen.getByRole("dialog", { name: "Create issue" }));
-    await stopTheLateWrite(view.queryClient);
+    await stopTheLateWrite(queryClient);
     // The alert's paragraph, without its Retry button's name.
     expect(screen.getByRole("alert").querySelector("p")?.textContent).toBe(
-      stoppedWriteNote("the new issue", "made", {
-        stopped: new SendStoppedError(),
+      "Dispatch has not confirmed the new issue: it may have been made. Retry asks again under the same key, so it is made at most once if you retry within 24 hours of the first try. After that Dispatch no longer knows the key: a Retry is a new write and may be made twice."
+    );
+    expect(
+      received({ method: "post", route: "/api/v2/issues" })[0],
+      "the create never went out"
+    ).toEqual(
+      expect.objectContaining({
+        body: expect.objectContaining({ project: "CORE", title: "Flaky create" }),
+        idempotencyKey: expect.any(String),
+        path: "/api/v2/issues",
       })
     );
   } finally {
     realClock();
     view.unmount();
+    queryClient.clear();
   }
 });

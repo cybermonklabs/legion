@@ -13,7 +13,9 @@ import userEvent from "@testing-library/user-event";
 import type { ReactNode } from "react";
 
 import { type Commits, drawnPick, recordCommits } from "../../__tests__/commits";
+import { asksPage } from "../../__tests__/fake-answers/asks";
 import { jump, realClock, tick } from "../../__tests__/fake-clock";
+import { received, serve, serveDynamic } from "../../__tests__/fake-server";
 import {
   bodies,
   details,
@@ -23,6 +25,7 @@ import {
   typeRepo,
 } from "../../__tests__/issue-picks";
 import { keyedAttempt } from "../../__tests__/keyed-attempt";
+import { emptyPage } from "../../__tests__/network";
 import { answerIssuePatches } from "../../__tests__/send-answers";
 import { userOnFakeClock } from "../../__tests__/user";
 import { ApiError, api, issuePatchRequest } from "../../api/client";
@@ -39,7 +42,7 @@ import type {
   ProjectV2,
 } from "../../api/types";
 import { useBoardMoves } from "../project/board-moves";
-import { MAX_BACKOFF_MS, SEND_DEADLINE_MS, stoppedWriteNote } from "../writes/keyed-write";
+import { MAX_BACKOFF_MS, SEND_DEADLINE_MS } from "../writes/keyed-write";
 import { PendingWritesIndicator } from "../writes/PendingWritesIndicator";
 import { KEPT_SEND_RESUME_MS, resetWriteStorage } from "../writes/write-storage";
 import { plainWrite, type Writes, writesOf } from "../writes/write-store";
@@ -4419,12 +4422,40 @@ test("a refused pick puts back the priority a retried read of the open issues an
 test("Stop trying on a late pick with a newer pick live behind it keeps the newer pick on every surface, reports the stopped pick with no Retry, and the newer pick is stored", async () => {
   jest.useFakeTimers();
   const user = userOnFakeClock();
-  const newer = Promise.withResolvers<Issue>();
-  const patchIssue = answerIssuePatches().mockImplementation((_key, input) =>
-    input.priority === 0 ? Promise.reject(unavailable()) : newer.promise
+  let storedPriority: IssuePriority | null = issuePriority({ priority: issue.priority }).own;
+  serve("get", "/api/v2/issues/{key}", () => ({ ...details, priority: storedPriority }));
+  serve("get", "/api/v2/issues", () => ({
+    ...emptyPage,
+    items: [{ ...summary, priority: storedPriority }],
+    total: 1,
+  }));
+  serve("get", "/api/v2/asks", () =>
+    asksPage({
+      count: 1,
+      items: [{ ...inboxRow, priority: storedPriority }],
+      total: 1,
+    })
   );
+  const newer = Promise.withResolvers<Issue>();
+  serveDynamic("patch", "/api/v2/issues/{key}", async ({ body }) => {
+    if (body.priority === 0) {
+      return {
+        body: { code: "DOC_SERVICE_UNAVAILABLE", error: "the server is down" },
+        status: 503,
+      };
+    }
+    return { body: await newer.promise };
+  });
   const client = signedIn();
-  const reads = dispatchReads();
+  const reads: Reads = {
+    detail: () => api.getIssue(issue.key),
+    hold: () => () => {},
+    inbox: () => api.getInbox(),
+    list: () => api.listIssues({ project: [issue.project] }),
+    store: (priority) => {
+      storedPriority = priority;
+    },
+  };
   const view = renderIn(
     client,
     <>
@@ -4433,6 +4464,7 @@ test("Stop trying on a late pick with a newer pick live behind it keeps the newe
       <PendingWritesIndicator />
     </>
   );
+  const patches = () => received({ method: "patch", route: "/api/v2/issues/{key}" });
   const line = () =>
     writesOf(client)
       .rows()
@@ -4454,9 +4486,7 @@ test("Stop trying on a late pick with a newer pick live behind it keeps the newe
     // A pick the reader stopped may have been saved: the picker says so rather than that it
     // failed, and, with no Retry offered, that the newer pick goes after it.
     expect(alert).toHaveTextContent(
-      stoppedWriteNote("the priority of CORE-1", "saved", {
-        anew: "The newer change shown goes to Dispatch after it, so that one is stored last.",
-      })
+      "Dispatch has not confirmed the priority of CORE-1: it may have been saved. The newer change shown goes to Dispatch after it, so that one is stored last."
     );
     expect(within(alert).queryByRole("button", { name: "Retry" })).not.toBeInTheDocument();
     expect(select().value).toBe("2");
@@ -4464,10 +4494,16 @@ test("Stop trying on a late pick with a newer pick live behind it keeps the newe
     expect(shownPriorities()).toEqual({ detail: "P2", inbox: "P2", list: "P2" });
     // The picker holds the stopped pick while P2 is out.
     expect(writesOf(client).rows()).toEqual([
-      claimedPick(patchIssue.mock.calls[0]?.[2].key),
+      claimedPick(patches()[0]?.idempotencyKey),
       expect.objectContaining({ label: "CORE-1 set to P2", status: "sending" }),
     ]);
-    expect(bodies(patchIssue).at(-1)).toEqual({ priority: 2 });
+    expect(patches().at(-1)).toEqual(
+      expect.objectContaining({
+        body: { priority: 2 },
+        idempotencyKey: expect.any(String),
+        path: "/api/v2/issues/CORE-1",
+      })
+    );
 
     reads.store(2);
     await act(async () => {
@@ -4479,11 +4515,10 @@ test("Stop trying on a late pick with a newer pick live behind it keeps the newe
     // Dispatch holds P2, picked after the stopped pick: the report has nothing left to say.
     expect(screen.queryByRole("alert")).not.toBeInTheDocument();
     expect(shownPriorities()).toEqual({ detail: "P2", inbox: "P2", list: "P2" });
-    const sent = bodies(patchIssue).map((body) => (body as PatchIssueV2Input).priority);
+    const sent = patches().map(({ body }) => (body as PatchIssueV2Input).priority);
     expect(sent.filter((priority) => priority !== 0)).toEqual([2]);
   } finally {
     view.unmount();
-    patchIssue.mockRestore();
     realClock();
   }
 });
