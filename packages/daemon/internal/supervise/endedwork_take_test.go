@@ -5,6 +5,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/sjawhar/legion/daemon/internal/phase"
 	"github.com/sjawhar/legion/daemon/internal/runtime"
 )
 
@@ -116,17 +117,144 @@ func TestTakeGoesBackUnstartedWhenItsProcessDiesDuringCompaction(t *testing.T) {
 }
 
 func TestTakeGoesBackInterruptedWhenItsTurnDiesAfterAFalseCompactionDeath(t *testing.T) {
-	testTakeAfterFalseCompactionDeath(t, true)
+	h, sent := takeAfterFalseCompactionDeath(t)
+	h.must(StreamTurnStart{Claim: h.token})
+	wantTakeAfterDeath(h, sent, true)
 }
 
 func TestTakeGoesBackUnstartedWhenItsProcessDiesAfterAFalseCompactionDeath(t *testing.T) {
-	testTakeAfterFalseCompactionDeath(t, false)
+	h, sent := takeAfterFalseCompactionDeath(t)
+	wantTakeAfterDeath(h, sent, false)
 }
 
-func testTakeAfterFalseCompactionDeath(t *testing.T, startTurn bool) {
+func TestStreamingReconnectAfterAFalseCompactionDeathCutsTheTakesTurn(t *testing.T) {
+	h, sent := takeAfterFalseCompactionDeath(t)
+	h.reconnectLater()
+	h.helloOf(true, true)
+	h.answerAsk(true)
+	wantTakeAfterDeath(h, sent, true)
+}
+
+func TestTurnEndAfterAFalseCompactionDeathLetsTheTakesLaterTurnBeCut(t *testing.T) {
+	h, sent := takeAfterFalseCompactionDeath(t)
+	// The end of a turn of the agent's own, whose start frame was lost, idles the claim.
+	h.mustQuiet(StreamTurnEnd{Claim: h.token})
+	h.wantState(StateIdle)
+	h.must(StreamTurnStart{Claim: h.token})
+	wantTakeAfterDeath(h, sent, true)
+}
+
+func TestStreamingSweepAfterAFalseCompactionDeathCutsTheTurnOfATakeWorkerWithAPushRow(t *testing.T) {
+	h, _, finish := compactOverARestoredPushRow(t)
+	dropCompactionAtFalseDeath(h, errUnanswered)
+	finish()
+	h.wantState(StateWorking)
+	generation := h.generation()
+	h.conn.SetStreaming(true)
+	h.observe(runtime.Alive)
+	h.observe(runtime.Gone)
+
+	h.wantState(StateLaunching)
+	for _, c := range []Claim{h.claim(), h.store.load(h.token)} {
+		if e := c.EndedWork; !e.Died || e.Generation != generation || !e.Turn || e.TaskTurn {
+			t.Errorf("ended work = %+v; want the death of generation %d with a turn cut off but no task turn", e, generation)
+		}
+	}
+}
+
+func TestTakeIntoAFalseCompactionDeathLetsItsTurnBeCut(t *testing.T) {
+	h, _, finish := compactOverARestoredPushRow(t)
+	replaceRestoredPushRow(h)
+	dropCompactionAtFalseDeath(h, errUnanswered)
+	finish()
+	h.wantState(StateWorking)
+	h.observe(runtime.Alive)
+
+	h.mustTake()
+	h.wantState(StateIdle)
+	wantTurnCutAfterTheIdleTake(h)
+}
+
+func TestCompactionLostAfterATakeIdledTheClaimLetsItsTurnBeCut(t *testing.T) {
+	h, store, finish := compactOverARestoredPushRow(t)
+	replaceRestoredPushRow(h)
+	// The worker's host is idle and asks before the daemon reads the end of the handoff.
+	h.mustTake()
+	h.wantState(StateIdle)
+	// The death's take-back write is refused, so the take stays accepted and no relaunch runs.
+	store.unanswered = 0
+	unavailable := brokenConnection()
+	h.store.fail("PutDelivery", unavailable)
+	dropCompactionAtFalseDeath(h, unavailable)
+	h.store.fail("PutDelivery", nil)
+	finish()
+	h.observe(runtime.Alive)
+
+	wantTurnCutAfterTheIdleTake(h)
+}
+
+func replaceRestoredPushRow(h *takeHarness) {
+	h.t.Helper()
+	p := h.pending()
+	if retired, err := h.m.RetireStoppedTask(h.ctx, p.Phase, p.Generation, 0); !retired || err != nil {
+		h.t.Fatalf("retiring the stopped phase task = %t, %v; want true, nil", retired, err)
+	}
+	h.must(RequestDeliver{Claim: h.token, Task: "the next task"})
+}
+
+func compactOverARestoredPushRow(t *testing.T) (*takeHarness, *epochStore, func()) {
+	t.Helper()
+	h := newBareTakeHarness(t)
+	h.manualTakes()
+	store := &epochStore{memStore: h.store, epoch: 1, unanswered: 1}
+	h.deps.Store = store
+	// The worker is already on the take contract, but the delivery was queued
+	// before the contract was enabled. It stays unsent on the first hello.
+	h.deps.DeliveryWaits = func(c Claim) error {
+		if pendingNumber(c.Pending) == 0 {
+			return errBoom
+		}
+		return nil
+	}
+	c := fixture(StateReady)
+	c.PluginContract, c.TreeEpoch = testTakeContract, 1
+	c.Pending.Phase, c.Pending.Generation = phase.Implementing, 1
+	h.restore(c)
+	h.helloOf(true, false)
+	release, compacted := h.compactHeld()
+	t.Cleanup(release)
+	return h, store, func() {
+		release()
+		if err := <-compacted; !errors.Is(err, ErrCompactProcessGone) {
+			t.Fatalf("compaction answered %v, want ErrCompactProcessGone", err)
+		}
+	}
+}
+
+func dropCompactionAtFalseDeath(h *takeHarness, want error) {
+	h.t.Helper()
+	if !h.m.View().Claim.Compacting {
+		h.t.Fatal("want the compaction still recorded when the first death arrives")
+	}
+	gone := RuntimeObservation{Observation: runtime.Observation{
+		Locator: h.locator(), Kind: runtime.Gone, At: h.clock.Now(),
+	}}
+	if err := h.handle(gone); !errors.Is(err, want) {
+		h.t.Fatalf("first death answered %v, want %v", err, want)
+	}
+}
+
+func wantTurnCutAfterTheIdleTake(h *takeHarness) {
+	h.t.Helper()
+	p := h.pending()
+	h.must(StreamTurnStart{Claim: h.token})
+	wantTakeAfterDeath(h, taken{DeliveryID: p.ID, Number: p.Number}, true)
+}
+
+func takeAfterFalseCompactionDeath(t *testing.T) (*takeHarness, taken) {
 	t.Helper()
 	h, sent := takenBeforeACompaction(t)
-	locator, generation := h.locator(), h.generation()
+	locator := h.locator()
 	release, compacted := h.compactHeld()
 	t.Cleanup(release)
 	unavailable := brokenConnection()
@@ -147,19 +275,22 @@ func testTakeAfterFalseCompactionDeath(t *testing.T, startTurn bool) {
 		t.Fatalf("running verdict left process gone=%t, locator=%+v; want the original process running", c.ProcessGone, c.Locator)
 	}
 
-	if startTurn {
-		h.must(StreamTurnStart{Claim: h.token})
-	}
+	return h, sent
+}
+
+func wantTakeAfterDeath(h *takeHarness, sent taken, interrupted bool) {
+	h.t.Helper()
+	generation := h.generation()
 	h.observe(runtime.Gone)
 
 	h.wantState(StateLaunching)
 	for _, c := range []Claim{h.claim(), h.store.load(h.token)} {
-		if e := c.EndedWork; !e.Died || e.Generation != generation || e.Turn != startTurn || e.TaskTurn != startTurn {
-			t.Errorf("ended work = %+v; want the death of generation %d with Turn and TaskTurn both %t", e, generation, startTurn)
+		if e := c.EndedWork; !e.Died || e.Generation != generation || e.Turn != interrupted || e.TaskTurn != interrupted {
+			h.t.Errorf("ended work = %+v; want the death of generation %d with Turn and TaskTurn both %t", e, generation, interrupted)
 		}
 		if p := c.Pending; p == nil || p.ID != sent.DeliveryID || p.Number != sent.Number ||
-			p.taken() || p.TurnStarted || p.Interrupted != startTurn {
-			t.Errorf("pending = %+v; want task %d given back with TurnStarted false and Interrupted %t", p, sent.Number, startTurn)
+			p.taken() || p.TurnStarted || p.Interrupted != interrupted {
+			h.t.Errorf("pending = %+v; want task %d given back with TurnStarted false and Interrupted %t", p, sent.Number, interrupted)
 		}
 	}
 }

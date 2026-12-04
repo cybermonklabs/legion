@@ -551,6 +551,7 @@ func takeInTurn(m *Machine, ctx context.Context, ev Event) error {
 	}
 	m.log.Info("supervise: a take reached a claim a restart restored working; the worker's take says its host is idle, so the turn the store recorded is over",
 		"task", request.Number)
+	m.clearLostCompaction()
 	m.claim.State = StateIdle
 	// The claim's working is over, so the forgotten compaction it was read as is too
 	// (Machine.restoredHandoff): the next start is a ready claim's.

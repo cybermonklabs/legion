@@ -2243,16 +2243,15 @@ type Machine struct {
 	compacting *compacting
 	// lostCompaction is the compaction a gone verdict dropped with the process it ran over
 	// (compactionLostProcess), kept for the let-go of that process, nil for none. letGo and
-	// build clear it. Where the claim keeps take bookkeeping, a turn starting over it
-	// (turnStarted, turnStartedWhileBusy) or ending and taking the claim out of working
-	// (turnEnded) also clears it. The gone verdict drops the compaction before the death or the
-	// displacement records what the process ended, and a relaunch the wake pacing parks lets the
-	// process go a wake's turn later with the claim still in the working the compaction took
-	// it to, so recordEnd reads this, as it reads compacting, to tell that working from a turn's
-	// (endState). The other readers are the controller's turn limit (endTurnPastBound), the stall
-	// backstop (backstopStalledTurn) and, for a take, cutsTurn (recordGoneEnd, interruptedTake,
-	// reportMissedAtDeadline, suspendTakeAtTimeout): for the rest of the daemon the compaction is
-	// gone. It is memory only, as compacting is.
+	// build clear it, and so does clearLostCompaction for a claim that keeps take bookkeeping.
+	// A take claim keeps it only while stored working. The gone verdict drops the compaction
+	// before the death or the displacement records what the process ended, and a relaunch the
+	// wake pacing parks lets the process go a wake's turn later with the claim still in the
+	// working the compaction took it to, so recordEnd reads this, as it reads compacting, to tell
+	// that working from a turn's (endState). The other readers are the controller's turn limit
+	// (endTurnPastBound), the stall backstop (backstopStalledTurn) and, for a take, cutsTurn
+	// (recordGoneEnd, interruptedTake, reportMissedAtDeadline, suspendTakeAtTimeout): for the rest
+	// of the daemon the compaction is gone. It is memory only, as compacting is.
 	lostCompaction *compacting
 	// heldStopBack is the state the claim's held suspension finds it in when it runs at the end of
 	// the turn, or of the compaction, the claim is still stored working for (suspendHeldAtEnd):
@@ -6356,8 +6355,7 @@ func (m *Machine) judge(ctx context.Context, observation runtime.Observation, al
 // until one comes (judge's uncertain verdict, probe).
 //
 // The running verdict leaves lostCompaction in place: the claim may still be stored working
-// although no turn has started. letGo and build clear it; where the claim keeps take bookkeeping,
-// a turn starting over it or ending and taking the claim out of working clears it too.
+// although no turn has started. letGo, build and clearLostCompaction clear it.
 //
 // Such a verdict clears what was charged for that process's death with it (Claim.DeathCharged),
 // the judgement of that death the record of the launch carries (EndedWork.Died), the turn that

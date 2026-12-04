@@ -259,9 +259,8 @@ func (m *Machine) ownsCompaction(generation uint64) bool {
 //
 // The controller's turn limit (endTurnPastBound) and stall backstop (backstopStalledTurn) also
 // read endState. For a take, recordGoneEnd, interruptedTake, reportMissedAtDeadline and
-// suspendTakeAtTimeout read it through cutsTurn. letGo and build clear the dropped compaction.
-// Where the claim keeps take bookkeeping, a turn starting over it or ending and taking the claim
-// out of working clears it too. A running verdict leaves it in place (reportedProcess).
+// suspendTakeAtTimeout read it through cutsTurn. letGo, build and clearLostCompaction clear
+// the dropped compaction. A running verdict leaves it in place (reportedProcess).
 //
 // What the drop gives up is the compaction's one reader that is not its end or those of
 // endState: a late agent_end from the dead connection is no longer recorded on the compaction
@@ -270,9 +269,28 @@ func (m *Machine) ownsCompaction(generation uint64) bool {
 // launch waits its turn waits with it (sendPending's launchWaits), and the wake's turn relaunches
 // an idle claim exactly as it relaunches a working one. The record then reads the idle claim as
 // it stands.
+//
+// A take claim can be idle while its compaction is still recorded: a take can reach a restored
+// claim during the handoff and idle it before the compaction ends (takeInTurn). Such a claim's
+// working is already over, so its dropped compaction is not kept. lostCompaction therefore stays
+// nil for an idle take claim, and the next path back into working reads no stale state.
 func (m *Machine) compactionLostProcess() {
-	if m.compacting != nil {
-		m.lostCompaction, m.compacting = m.compacting, nil
+	if m.compacting == nil {
+		return
+	}
+	if m.busy() || !m.keepsTakeBookkeeping() {
+		m.lostCompaction = m.compacting
+	}
+	m.compacting = nil
+}
+
+// clearLostCompaction forgets the compaction a gone verdict dropped, for a claim that keeps take
+// bookkeeping, where the agent's word or frame shows a turn over that working or takes the claim
+// out of working: turnStartedWhileBusy, a streaming answer (answerView, askTurnOver), turnEnded
+// and takeInTurn. Apart from letGo and build, it is the one place lostCompaction is cleared.
+func (m *Machine) clearLostCompaction() {
+	if m.keepsTakeBookkeeping() {
+		m.lostCompaction = nil
 	}
 }
 
