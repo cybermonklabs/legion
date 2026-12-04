@@ -201,6 +201,8 @@ var (
 	DeployCommitUnknown                = both("DEPLOY_COMMIT_UNKNOWN", http.StatusBadRequest)
 	DeployInput                        = both("DEPLOY_INPUT", http.StatusBadRequest)
 	DeployNotNewest                    = both("DEPLOY_NOT_NEWEST", http.StatusConflict)
+	DeveloperBoxTokensLive             = both("DEVELOPER_BOX_TOKENS_LIVE", http.StatusConflict)
+	DeveloperBoxTokensUnavailable      = both("DEVELOPER_BOX_TOKENS_UNAVAILABLE", http.StatusServiceUnavailable)
 	DocNewerContent                    = both("DOC_NEWER_CONTENT", http.StatusConflict)
 	DocServiceUnavailable              = both("DOC_SERVICE_UNAVAILABLE", http.StatusServiceUnavailable)
 	DocumentLive                       = both("DOCUMENT_LIVE", http.StatusConflict)

@@ -103,7 +103,8 @@ const (
 // RestrictedLifetime caps the access token from a restricted member's machine login or Dispatch
 // sign-in at 270 seconds, even if BROKER_ACCESS_TOKEN_SECONDS is longer. It bounds how long either
 // token can outlive removal from a project's access list. A trade may name no projects or several.
-// The exchange checks each project the trade names against Dispatch (projectaccess.Visible).
+// The exchange checks each project the trade names against Dispatch (projectaccess.DeveloperBoxAsOf,
+// which asks whether its person sees it before it reads the closing word).
 // The broker can use a cached answer that the person sees the project for at most
 // projectaccess.CacheTTL (30 seconds) after removal. The lifetime starts when the check returns,
 // not when the token is minted (oauthstore.ExchangeSession.StartAccessLifetime). The token thus
@@ -216,6 +217,9 @@ type Claims struct {
 	// Consented is non-nil only for a Dispatch sign-in, and names the consentable OAuth scopes
 	// its person approved. An empty slice is the deliberate approval of no scopes.
 	Consented []string
+	// DeveloperBox marks a token from a machine login's trade, a Dispatch sign-in's trade,
+	// or a person's sign-in on a machine, whatever its project scope.
+	DeveloperBox bool
 	// Job is whether a job entry made this decision, which Grant sets from the entry's job list
 	// (JobProjects.Listed), so a job's token names the entry's listed identity as its service, no
 	// person and the list's projects. Like Principal it is no claim of the minted token: the
@@ -573,7 +577,13 @@ func (s *Set) Machine(credential, approver, session string, projects []string, k
 	if consented != nil {
 		principal = oauthwire.ConsentedPrincipal(approver, credential)
 	}
-	claims := Claims{Session: name, Person: approver, Projects: slices.Clone(projects), Principal: principal}
+	claims := Claims{
+		Session:      name,
+		Person:       approver,
+		Projects:     slices.Clone(projects),
+		Principal:    principal,
+		DeveloperBox: true,
+	}
 	switch kind {
 	case ApproverUnrestricted:
 		claims.Scope = ProjectScopePerson

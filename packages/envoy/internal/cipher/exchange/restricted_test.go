@@ -41,6 +41,9 @@ func TestALimitedMembersTokensListTheirProjects(t *testing.T) {
 				t.Errorf("Machine = scope %v, projects %v, lifetime %v; want person scope, projects %v, lifetime %v",
 					claims.Scope, claims.Projects, claims.Lifetime, tc.projects, tc.lifetime)
 			}
+			if !claims.DeveloperBox {
+				t.Errorf("Machine = %+v, want DeveloperBox: a machine login's and a Dispatch sign-in's token is a developer box's", claims)
+			}
 			if tc.consent != nil && !reflect.DeepEqual(claims.Consented, *tc.consent) {
 				t.Errorf("Machine consent = %v, want %v", claims.Consented, *tc.consent)
 			}

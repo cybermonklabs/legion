@@ -145,7 +145,9 @@ its people sign in sets `BROKER_SIGNIN=off` instead, and that broker approves no
 A caller's **name** decides which of those routes its account reaches, so listing an account is
 not one authority but a choice between them. The broker knows three names: `dispatch`, which
 reaches every route Dispatch's server calls — the approval, denial, revocation and listing
-routes, `POST /v1/oauth/revoke`, and `POST /v1/oauth/introspect`; `listener`, which reaches
+routes, `POST /v1/oauth/revoke`, `POST /v1/oauth/introspect`, and
+`GET /v1/admin/machine-tokens`, its count of a project's live developer-box tokens before a
+switch to private; `listener`, which reaches
 `POST /v1/oauth/introspect` alone, for a resource server such as the Envoy listener that reads
 one of the broker's access tokens back and relays nobody's decision; and `access-review`, which
 reaches `GET /v1/grant-log` alone, for the quarterly review that reads the broker's record of
