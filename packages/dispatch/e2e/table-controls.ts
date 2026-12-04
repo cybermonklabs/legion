@@ -1,6 +1,6 @@
-/** The surfaces of INFRA-3135's R2, as a browser row drives them, and the readings R1, R2 and
- *  R4 are made with, for the rows of `table-controls.e2e.ts`, so the rows name one page, one first
- *  row and one narrowing each, and a page whose controls move is edited here once.
+/** The eight surfaces of INFRA-3135's R2, as a browser row drives them, and the readings R1,
+ *  R2 and R4 are made with. The real-stack table-controls specs and `table-controls.stub.e2e.ts`
+ *  use them, so a page whose controls move is edited here once.
  *
  *  Nothing here asserts; each function hands back what a row reads, and the row says what it
  *  expects of it. The one exception is the waiting each opener does, which is how it knows the
@@ -11,8 +11,10 @@ import { expect, type Locator, type Page } from "@playwright/test";
 import { CONTROL, type ControlName } from "../web/src/components/control-names";
 import { shownAgentRows } from "./agents";
 import { createAsk, createIssue, createIssueArtifact, createProject, patchIssue } from "./api";
-import { control, controlRow, openFilterPanel } from "./filters";
+import { control, controlRow, openFilterPanel, rowControls } from "./filters";
 import { drawer, peekTrigger } from "./inbox-drawer";
+import { hidePhoneOptions, showPhoneOptions } from "./inbox-filter";
+import { isPhone } from "./reading-pane";
 import { expandedState, settledState } from "./settled";
 
 /** The eight pages R2 names, spelled as a failure spells them. */
@@ -25,6 +27,18 @@ export type SurfaceName =
   | "Delivery page"
   | "search bar"
   | "Artifacts tab";
+
+/** The six a recording can answer: the Agents page and the Delivery page are read on the real
+ *  stack alone, because a recording freezes a session's last-seen time and the delivery
+ *  window's dates (`packages/dispatch/README.md`, "The stubbed layer"). */
+export const STUBBABLE_SURFACES: readonly SurfaceName[] = [
+  "Inbox",
+  "Inbox drawer",
+  "project List",
+  "project Board",
+  "search bar",
+  "Artifacts tab",
+];
 
 /** The two the real stack reads. */
 export const REAL_STACK_SURFACES: readonly SurfaceName[] = ["Agents page", "Delivery page"];
@@ -82,6 +96,13 @@ export const SURFACE_CONTROLS: Record<SurfaceName, readonly ControlName[]> = {
   "Artifacts tab": [CONTROL.controlRow, CONTROL.searchBox],
 };
 
+/** The three controls R1 refuses between a page's title and its first row, outside the one row. */
+export const STRIP_CONTROLS: readonly ControlName[] = [
+  CONTROL.searchBox,
+  CONTROL.panelTrigger,
+  CONTROL.chip,
+];
+
 /** What the openers need of the seed: the project both project pages read, the issue whose
  *  Artifacts tab is read, and the query `/delivery` is opened on, where the caller has one. */
 export interface SurfaceScene {
@@ -96,6 +117,10 @@ export const SURFACE_SESSION = {
   actor: { id: "e2e-table-controls", kind: "session" as const },
   as: "agent" as const,
 };
+
+/** The word the search bar is driven with: it is in the title of two seeded issues and in the
+ *  body of one seeded artifact, so the bar always has hits to list. */
+export const SURFACE_SEARCH_TERM = "rollout";
 
 /**
  * One project of six issues, every one of them holding an open ask and a label, and three
@@ -145,8 +170,10 @@ export async function seedSurfaces(): Promise<SurfaceScene> {
 export interface Surface {
   readonly name: SurfaceName;
   /** What holds this surface's own controls and list: `<main>`, or the dialog the drawer and
-   *  the search bar draw in. Every reading is scoped to it, so the page under a drawer is no
-   *  part of the drawer's reading and the drawer is no part of the page's. */
+   *  the search bar draw in, or on a phone the page's body, which holds `<main>` and the panel
+   *  over it that the Inbox's row draws its first line in (`ControlRow`'s `phone`). Every reading
+   *  is scoped to it, so the page under a drawer is no part of the drawer's reading and the
+   *  drawer is no part of the page's. */
   readonly root: Locator;
   /** The one row of controls. */
   readonly row: Locator;
@@ -157,6 +184,11 @@ export interface Surface {
   readonly head: Locator;
   /** Puts one narrowing on, leaving no panel open. */
   readonly narrow: () => Promise<void>;
+  /** Opens the panel that holds the row's first line - the Inbox's Inbox options on a phone -
+   *  or undefined where the row's first line stands in the page. */
+  readonly openOptions?: () => Promise<void>;
+  /** Shuts that panel again, or undefined where there is none. */
+  readonly shutOptions?: () => Promise<void>;
   /** Opens the surface's filter panel, or undefined where it draws none. */
   readonly panel?: () => Promise<void>;
   /** Opens the surface's display menu, or undefined where it draws none. */
@@ -193,6 +225,11 @@ export async function topOf(locator: Locator): Promise<number> {
   return locator.evaluate((node) => node.getBoundingClientRect().top);
 }
 
+/** The height of a box, as `getBoundingClientRect()` reads it. */
+export async function heightOf(locator: Locator): Promise<number> {
+  return locator.evaluate((node) => node.getBoundingClientRect().height);
+}
+
 /** The `data-control` values `root` draws, each once and sorted: what a row compares against
  *  the design's own list for that page. */
 export async function drawnControlNames(root: Locator): Promise<string[]> {
@@ -204,11 +241,63 @@ export async function drawnControlNames(root: Locator): Promise<string[]> {
   return [...new Set(found)].sort();
 }
 
+/** The controls R1 refuses that are drawn between `top` and `bottom` and sit outside the one
+ *  control row: the reading of "no other element between the page's title and the first row of
+ *  its list draws a search box, a panel trigger or a chip". Each is described by its value and
+ *  its accessible name. */
+export async function straysBetween(root: Locator, top: number, bottom: number): Promise<string[]> {
+  return root.evaluate(
+    (node, [from, to, wanted]) =>
+      [...node.querySelectorAll<HTMLElement>(wanted.map((n) => `[data-control="${n}"]`).join(","))]
+        .filter((element) => element.closest('[data-control="control-row"]') === null)
+        .filter((element) => {
+          const box = element.getBoundingClientRect();
+          return box.height > 0 && box.top >= from - 0.5 && box.top < to;
+        })
+        .map(
+          (element) =>
+            `${element.getAttribute("data-control")} "${(
+              element.getAttribute("aria-label") ??
+              element.textContent ??
+              ""
+            )
+              .trim()
+              .slice(0, 48)}" at ${Math.round(element.getBoundingClientRect().top)}px`
+        ),
+    [top, bottom, [...STRIP_CONTROLS]] as [number, number, string[]]
+  );
+}
+
+/** The outermost boxes `root` draws between `top` and `bottom`, each with its height and the
+ *  first words it carries: what a failure of R1's rule needs beside the two numbers, because
+ *  the question it leaves open is which box took the room. A box whose parent is already
+ *  wholly inside the gap is left out, so the answer is one line per thing in the gap rather
+ *  than one per node. */
+export async function gapBoxes(root: Locator, top: number, bottom: number): Promise<string[]> {
+  return root.evaluate(
+    (node, [from, to]) => {
+      const inside = (element: Element): boolean => {
+        const box = element.getBoundingClientRect();
+        return box.height > 0 && box.top >= from - 0.5 && box.bottom <= to + 0.5;
+      };
+      return [...node.querySelectorAll("*")]
+        .filter((element) => inside(element))
+        .filter((element) => element.parentElement === null || !inside(element.parentElement))
+        .map(
+          (element) =>
+            `${element.tagName.toLowerCase()} ${Math.round(element.getBoundingClientRect().height)}px "${(element.textContent ?? "").trim().slice(0, 40)}"`
+        );
+    },
+    [top, bottom] as [number, number]
+  );
+}
+
 /** The surface's own display menu, opened unless it is open already: the trigger is found by
- *  its `data-control` inside this surface's row, so a drawer over a page that draws one of its
- *  own opens the drawer's. */
+ *  its `data-control` inside this surface's row (`rowControls`, which on a phone's Inbox takes in
+ *  the panel Inbox options opens), so a drawer over a page that draws one of its own opens the
+ *  drawer's. */
 export async function openDisplay(page: Page, within: Locator | Page): Promise<Locator> {
-  const trigger = control(controlRow(within), CONTROL.displayMenu);
+  const trigger = control(rowControls(within), CONTROL.displayMenu);
   if ((await expandedState("the surface's View menu", trigger)) === "shut") await trigger.click();
   const menu = page.getByRole("dialog", { name: "View" });
   await expect(menu).toHaveCount(1);
@@ -223,7 +312,7 @@ export async function openDisplay(page: Page, within: Locator | Page): Promise<L
  * itself, which then closes.
  */
 export async function closeControlPanel(within: Locator | Page): Promise<void> {
-  const trigger = control(controlRow(within), CONTROL.panelTrigger).first();
+  const trigger = control(rowControls(within), CONTROL.panelTrigger).first();
   if ((await expandedState("the row's filter trigger", trigger)) === "open") await trigger.click();
   await expect(trigger).toHaveAttribute("aria-expanded", "false");
 }
@@ -267,9 +356,17 @@ export async function resetScroll(page: Page, firstRow: Locator): Promise<void> 
   });
 }
 
-/** The Inbox, at `/`, with its first row drawn. */
+/** The Inbox, at `/`, with its first row drawn. On a phone (`isPhone`) its row's first line - the
+ *  Filter trigger, Mark all read, Blocked on you and View - stands in the panel Inbox options
+ *  opens over the page (`ControlRow`'s `phone`), which is no second control row: the surface is
+ *  read through the body, which holds the page and that panel, its row is every element there
+ *  that carries the row's mark, and each act that reaches the first line opens that panel first
+ *  (`showPhoneOptions`), which does nothing on a wider page, and finds its controls there
+ *  (`rowControls`). */
 async function openInbox(page: Page): Promise<Surface> {
-  const root = page.getByTestId("main-content");
+  const main = page.getByTestId("main-content");
+  const phone = isPhone(page);
+  const root = phone ? page.locator("body") : main;
   await page.goto("/");
   const firstRow = page.locator("[data-inbox-row]").first();
   await expect(firstRow).toBeVisible();
@@ -278,12 +375,20 @@ async function openInbox(page: Page): Promise<Surface> {
     root,
     row: controlRow(root),
     firstRow,
-    head: root.getByRole("heading", { level: 1, name: "Inbox" }),
-    narrow: () => pickInboxField(page, "type", /^Question,/),
+    head: main.getByRole("heading", { level: 1, name: "Inbox" }),
+    narrow: async () => {
+      await showPhoneOptions(page);
+      await pickInboxField(page, "type", /^Question,/);
+      await hidePhoneOptions(page);
+    },
+    openOptions: phone ? () => showPhoneOptions(page) : undefined,
+    shutOptions: phone ? () => hidePhoneOptions(page) : undefined,
     panel: async () => {
+      await showPhoneOptions(page);
       await openFilterPanel(page, root);
     },
     display: async () => {
+      await showPhoneOptions(page);
       await openDisplay(page, root);
     },
     select: async () => {
@@ -309,6 +414,19 @@ export async function openIssuesTab(
   ]);
   if (shown === "unpressed") await button.click();
   await expect(button).toHaveAttribute("aria-pressed", "true");
+}
+
+/** Shows or hides the project Board's lanes by the header's switch, whichever state the reader's
+ *  stored preference left them in, and waits until the switch offers the other state. */
+export async function setBoardLanes(page: Page, lanes: "hidden" | "shown"): Promise<void> {
+  const showLanes = page.getByRole("button", { name: "Show lanes" });
+  const hideLanes = page.getByRole("button", { name: "Hide lanes" });
+  const now = await settledState("the Board's lanes switch", [
+    ["shown", hideLanes],
+    ["hidden", showLanes],
+  ]);
+  if (now !== lanes) await (now === "shown" ? hideLanes : showLanes).click();
+  await expect(lanes === "shown" ? hideLanes : showLanes).toBeVisible();
 }
 
 /** The Inbox drawer, peeked over the project List, which is the page R5 reads it over. */
@@ -446,6 +564,36 @@ async function openDeliveryPage(page: Page, scene: SurfaceScene): Promise<Surfac
       await openFilterPanel(page, root);
     },
   };
+}
+
+/**
+ * Makes a session group named `name` of the session groups fixture's "Planner, first run"
+ * (`seedSessionGroupsFixture`), in the Session groups dialog the Delivery page's filter panel
+ * opens, and waits for its create to end. The page is open on the fixture's window. Hands back
+ * the dialog (`editor`), the group's card, and the id its create answered.
+ */
+export async function createSessionGroup(
+  page: Page,
+  name: string
+): Promise<{ card: Locator; editor: Locator; id: string }> {
+  await expect(page.getByText("3 PRs in current filter/window")).toBeVisible();
+  await openFilterPanel(page);
+  await page.getByRole("button", { name: "Edit groups" }).click();
+  const editor = page.getByRole("dialog", { name: "Session groups" });
+  await editor.getByRole("checkbox", { exact: true, name: "Planner, first run" }).check();
+  await editor.getByLabel("New group name").fill(name);
+  const created = page.waitForResponse(
+    (response) =>
+      response.request().method() === "POST" &&
+      response.url().endsWith("/api/v1/delivery/session-groups")
+  );
+  await editor.getByRole("button", { name: "Create group" }).click();
+  const group = (await (await created).json()) as { id: string };
+  const card = editor.getByRole("group", { name });
+  // Every button of a card is held while a write of the editor is out, and Delete group by
+  // nothing else, so its coming back is the create's end.
+  await expect(card.getByRole("button", { name: "Delete group" })).toBeEnabled();
+  return { card, editor, id: group.id };
 }
 
 /** The search bar, opened from the rail, with a query that lists hits. */
