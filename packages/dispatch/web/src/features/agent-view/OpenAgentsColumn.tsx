@@ -6,7 +6,6 @@ import { createPortal } from "react-dom";
 import { Link } from "react-router-dom";
 
 import { userAgentStateQuery } from "../../api/queries";
-import { focusLost } from "../../components/focus-place";
 import {
   backdrop50,
   focusVisibleRing,
@@ -35,6 +34,8 @@ import {
   MAX_COLUMN_WIDTH,
   MIN_COLUMN_WIDTH,
   maxSplitColumnWidth,
+  PANE_GAP,
+  railInsetRoom,
   splitColumnMaxWidth,
 } from "./workspace-width";
 
@@ -43,8 +44,14 @@ const BUTTON = `flex size-8 shrink-0 items-center justify-center rounded focus-v
 
 const sortableRowId = (sessionId: string) => `agent-row:${sessionId}`;
 
-export function WorkspaceEmptyLine({ ref }: { ref?: Ref<HTMLParagraphElement> }): ReactNode {
-  const inColumn = ref !== undefined;
+export function WorkspaceEmptyLine({
+  ref,
+  variant,
+}: {
+  ref?: Ref<HTMLParagraphElement>;
+  variant: "pane" | "column";
+}): ReactNode {
+  const inColumn = variant === "column";
   return (
     <p
       className={
@@ -57,7 +64,11 @@ export function WorkspaceEmptyLine({ ref }: { ref?: Ref<HTMLParagraphElement> })
     >
       Open an agent from{" "}
       <Link
-        className={`underline ${inColumn ? railAccentText : linkText} ${inColumn ? railAccentHoverText : linkHoverText}`}
+        className={
+          inColumn
+            ? `underline ${railAccentText} ${railAccentHoverText}`
+            : `underline ${linkText} ${linkHoverText}`
+        }
         to="/agents"
       >
         Agents
@@ -203,32 +214,33 @@ function OpenAgentRow({
 
 export function OpenAgentsColumn({
   compact,
-  collapsed,
+  empty,
+  emptyLine,
+  onClose,
   onCollapsedChange,
   onSheetClose,
   onWidthChange,
-  sheetOpen,
+  rowNodes,
+  rowsShown,
   width,
   workspace,
 }: {
   compact: boolean;
-  collapsed: boolean;
+  empty: boolean;
+  emptyLine: Ref<HTMLParagraphElement>;
+  onClose: (sessionId: string) => void;
   onCollapsedChange: (collapsed: boolean) => void;
   onSheetClose: () => void;
   onWidthChange: (width: number) => void;
-  sheetOpen: boolean;
+  rowNodes: Map<string, HTMLLIElement>;
+  rowsShown: boolean;
   width: number;
   workspace: AgentWorkspace;
 }): ReactNode {
   const close = useRef<HTMLButtonElement>(null);
   const column = useRef<HTMLElement>(null);
-  const emptyLine = useRef<HTMLParagraphElement>(null);
-  const closeFocus = useRef<{ sessionId: string; target: string | undefined } | null>(null);
-  const { area, left, opened, shown } = workspace;
-  const empty = left === null && opened.length === 0;
-  const sheetShown = shown && compact && sheetOpen;
-  const rowsShown = shown && (compact ? sheetOpen : !collapsed);
-  const [rowNodes] = useState(() => new Map<string, HTMLLIElement>());
+  const { area, opened, shown } = workspace;
+  const sheetShown = compact && rowsShown;
   const virtualRow = useRef<string | null>(null);
   const [announcement, setAnnouncement] = useState("");
   const restoreFocus = useRef<{ node: HTMLElement; sessionId: string; to: number } | null>(null);
@@ -238,13 +250,15 @@ export function OpenAgentsColumn({
   const measureLimit = useCallback(() => {
     const panes = area.current;
     if (!split || panes === null) return MAX_COLUMN_WIDTH;
-    const box = collapsed ? null : column.current;
+    const box = rowsShown ? column.current : null;
     const paneWidth = panes.getBoundingClientRect().width;
-    // Tailwind spacing steps are quarter-rem. Only the collapsed rail needs the inset delta.
-    const spacing =
-      box === null ? parseFloat(getComputedStyle(document.documentElement).fontSize) / 4 : 0;
-    return maxSplitColumnWidth(paneWidth, box?.getBoundingClientRect().width ?? null, spacing);
-  }, [area, collapsed, split]);
+    // Tailwind spacing steps are quarter-rem.
+    const room =
+      box === null
+        ? railInsetRoom(parseFloat(getComputedStyle(document.documentElement).fontSize) / 4)
+        : box.getBoundingClientRect().width + PANE_GAP;
+    return maxSplitColumnWidth(paneWidth, room);
+  }, [area, rowsShown, split]);
   useLayoutEffect(() => {
     const panes = area.current;
     if (!split || !shown || compact || panes === null) return;
@@ -288,13 +302,6 @@ export function OpenAgentsColumn({
     if (rowsShown) rowNodes.get(target)?.focus();
     else virtualRow.current = target;
   };
-  const closeRow = (sessionId: string) => {
-    if (rowNodes.get(sessionId)?.contains(document.activeElement)) {
-      const index = opened.indexOf(sessionId);
-      closeFocus.current = { sessionId, target: opened[index + 1] ?? opened[index - 1] };
-    }
-    workspace.close(sessionId);
-  };
   const reorder = (sessionId: string, to: number) => {
     if (to < 0 || to >= opened.length || to === opened.indexOf(sessionId)) return;
     const focused = document.activeElement;
@@ -320,20 +327,6 @@ export function OpenAgentsColumn({
     if (!shown || rowsShown) virtualRow.current = null;
     if (!shown) setAnnouncement("");
   }, [rowsShown, shown]);
-  useLayoutEffect(() => {
-    const request = closeFocus.current;
-    if (request === null) return;
-    if (!rowsShown) {
-      closeFocus.current = null;
-      return;
-    }
-    // Removing the last row can commit before navigation clears the pane.
-    if (opened.includes(request.sessionId) || (request.target === undefined && !empty)) return;
-    closeFocus.current = null;
-    if (!focusLost()) return;
-    const target = request.target === undefined ? emptyLine.current : rowNodes.get(request.target);
-    target?.focus();
-  }, [empty, opened, rowNodes, rowsShown]);
   useLayoutEffect(() => {
     const move = restoreFocus.current;
     if (move === null || opened[move.to] !== move.sessionId) return;
@@ -436,83 +429,70 @@ export function OpenAgentsColumn({
     enabled: rowsShown,
   }).data;
   if (!shown) return null;
-  const status = (
-    <span aria-live="polite" className="sr-only">
-      {announcement}
-    </span>
-  );
-  if (compact && !sheetShown) return status;
-  if (!compact && collapsed) {
+  let body: ReactNode = null;
+  if (!rowsShown && !compact) {
     const expandBlocked = split && splitMax < MIN_COLUMN_WIDTH;
-    return (
-      <>
-        {status}
-        <aside
-          aria-label="Collapsed open agents"
-          className={`fixed inset-y-0 right-0 z-10 hidden w-14 justify-center border-l p-2 xl:flex ${railBorder} ${railBg} ${railText}`}
-          data-testid="open-agents-rail"
-        >
-          <button
-            aria-description={
-              expandBlocked ? "The column does not fit beside two views." : undefined
-            }
-            aria-label="Expand open agents"
-            className={`${BUTTON} min-h-11 min-w-11`}
-            disabled={expandBlocked}
-            onClick={() => {
-              if (measureLimit() >= MIN_COLUMN_WIDTH) onCollapsedChange(false);
-            }}
-            type="button"
-          >
-            <span aria-hidden="true">‹</span>
-          </button>
-        </aside>
-      </>
-    );
-  }
-
-  const contents = (
-    <>
-      <div className="flex shrink-0 flex-wrap items-center justify-between gap-1 px-2 pb-2">
-        <h2 className="text-sm font-semibold">Open agents</h2>
+    body = (
+      <aside
+        aria-label="Collapsed open agents"
+        className={`fixed inset-y-0 right-0 z-10 hidden w-14 justify-center border-l p-2 xl:flex ${railBorder} ${railBg} ${railText}`}
+        data-testid="open-agents-rail"
+      >
         <button
-          aria-label={compact ? "Close open agents" : "Collapse open agents"}
-          className={BUTTON}
-          onClick={compact ? onSheetClose : () => onCollapsedChange(true)}
-          ref={close}
+          aria-description={expandBlocked ? "The column does not fit beside two views." : undefined}
+          aria-label="Expand open agents"
+          className={`${BUTTON} min-h-11 min-w-11`}
+          disabled={expandBlocked}
+          onClick={() => {
+            if (measureLimit() >= MIN_COLUMN_WIDTH) onCollapsedChange(false);
+          }}
           type="button"
         >
-          <span aria-hidden="true">{compact ? "×" : "›"}</span>
+          <span aria-hidden="true">‹</span>
         </button>
-      </div>
-      {empty ? <WorkspaceEmptyLine ref={emptyLine} /> : null}
-      <SortableContext items={opened.map(sortableRowId)} strategy={verticalListSortingStrategy}>
-        <ul
-          aria-label="Open agents"
-          className="min-h-0 flex-1 space-y-1 overflow-y-auto px-1"
-          id={OPEN_AGENTS_ID}
-        >
-          {opened.map((sessionId) => (
-            <OpenAgentRow
-              compact={compact}
-              key={sessionId}
-              onClose={closeRow}
-              onNavigate={compact ? onSheetClose : undefined}
-              rowNodes={rowNodes}
-              sessionId={sessionId}
-              unread={agentState?.[sessionId]?.unread_replies ?? 0}
-              workspace={workspace}
-            />
-          ))}
-        </ul>
-      </SortableContext>
-      <OpenAgentDragOverlay />
-    </>
-  );
-  if (compact) {
-    return (
+      </aside>
+    );
+  } else if (rowsShown) {
+    const contents = (
       <>
-        {status}
+        <div className="flex shrink-0 flex-wrap items-center justify-between gap-1 px-2 pb-2">
+          <h2 className="text-sm font-semibold">Open agents</h2>
+          <button
+            aria-label={compact ? "Close open agents" : "Collapse open agents"}
+            className={BUTTON}
+            onClick={compact ? onSheetClose : () => onCollapsedChange(true)}
+            ref={close}
+            type="button"
+          >
+            <span aria-hidden="true">{compact ? "×" : "›"}</span>
+          </button>
+        </div>
+        {empty ? <WorkspaceEmptyLine ref={emptyLine} variant="column" /> : null}
+        <SortableContext items={opened.map(sortableRowId)} strategy={verticalListSortingStrategy}>
+          <ul
+            aria-label="Open agents"
+            className="min-h-0 flex-1 space-y-1 overflow-y-auto px-1"
+            id={OPEN_AGENTS_ID}
+          >
+            {opened.map((sessionId) => (
+              <OpenAgentRow
+                compact={compact}
+                key={sessionId}
+                onClose={onClose}
+                onNavigate={compact ? onSheetClose : undefined}
+                rowNodes={rowNodes}
+                sessionId={sessionId}
+                unread={agentState?.[sessionId]?.unread_replies ?? 0}
+                workspace={workspace}
+              />
+            ))}
+          </ul>
+        </SortableContext>
+        <OpenAgentDragOverlay />
+      </>
+    );
+    body = compact ? (
+      <>
         <div
           aria-hidden="true"
           className={`fixed inset-0 z-20 xl:hidden ${backdrop50}`}
@@ -529,11 +509,7 @@ export function OpenAgentsColumn({
           {contents}
         </aside>
       </>
-    );
-  }
-  return (
-    <>
-      {status}
+    ) : (
       <aside
         aria-label="Open agents"
         className={`relative hidden min-h-0 shrink-0 flex-col rounded-lg border p-1 xl:flex ${railBorder} ${railBg} ${railText}`}
@@ -555,6 +531,14 @@ export function OpenAgentsColumn({
         />
         {contents}
       </aside>
+    );
+  }
+  return (
+    <>
+      <span aria-live="polite" className="sr-only">
+        {announcement}
+      </span>
+      {body}
     </>
   );
 }

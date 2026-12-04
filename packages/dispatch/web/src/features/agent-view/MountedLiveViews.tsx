@@ -11,8 +11,17 @@ import {
   useSensor,
   useSensors,
 } from "@dnd-kit/core";
-import { type ComponentProps, lazy, type ReactNode, Suspense, useLayoutEffect } from "react";
+import {
+  type ComponentProps,
+  lazy,
+  type ReactNode,
+  Suspense,
+  useLayoutEffect,
+  useRef,
+  useState,
+} from "react";
 
+import { focusLost } from "../../components/focus-place";
 import {
   focusVisibleRing,
   secondaryButtonCompact,
@@ -56,20 +65,19 @@ const paneCollision: CollisionDetection = (args) => {
 };
 
 function PaneControls({
+  onClose,
   pane,
   sessionId,
   workspace,
 }: {
+  onClose: (sessionId: string) => void;
   pane: AgentPane;
   sessionId: string;
   workspace: AgentWorkspace;
 }): ReactNode {
   const other = otherPane(pane);
   const next = workspace.nextAgent;
-  const unavailable =
-    next === undefined && workspace.canSplit
-      ? "Open another agent first."
-      : workspace.besideUnavailable(next ?? sessionId);
+  const unavailable = workspace.besideUnavailable(next);
   return (
     <div className="ml-auto flex shrink-0 items-center gap-1">
       {workspace.right === null ? (
@@ -99,7 +107,7 @@ function PaneControls({
       <button
         aria-label={`Close ${PANE_LABELS[pane].toLowerCase()}`}
         className={PANE_BUTTON}
-        onClick={() => workspace.close(sessionId)}
+        onClick={() => onClose(sessionId)}
         type="button"
       >
         <span aria-hidden="true">×</span>
@@ -110,10 +118,12 @@ function PaneControls({
 
 function LivePane({
   compact,
+  onClose,
   sessionId,
   workspace,
 }: {
   compact: boolean;
+  onClose: (sessionId: string) => void;
   sessionId: string;
   workspace: AgentWorkspace;
 }): ReactNode {
@@ -155,7 +165,12 @@ function LivePane({
               pane !== undefined &&
               workspace.invalid === null &&
               (!compact || workspace.right !== null) ? (
-                <PaneControls pane={pane} sessionId={sessionId} workspace={workspace} />
+                <PaneControls
+                  onClose={onClose}
+                  pane={pane}
+                  sessionId={sessionId}
+                  workspace={workspace}
+                />
               ) : undefined
             }
             sessionId={sessionId}
@@ -192,16 +207,26 @@ function EmptyRightDropZone({ workspace }: { workspace: AgentWorkspace }): React
   );
 }
 
-type ColumnProps = Omit<ComponentProps<typeof OpenAgentsColumn>, "workspace">;
+type ColumnProps = Pick<
+  ComponentProps<typeof OpenAgentsColumn>,
+  "compact" | "onCollapsedChange" | "onSheetClose" | "onWidthChange" | "width"
+>;
 
 /** Every session keeps the same React parent and key when it changes panes. */
 export function MountedLiveViews({
+  collapsed,
+  sheetOpen,
   workspace,
   ...column
-}: ColumnProps & { workspace: AgentWorkspace }): ReactNode {
-  const { area, activeSession, areaWidth, invalid, left, right, share, shown } = workspace;
-  const { collapsed, compact, sheetOpen } = column;
-  const columnVisible = compact ? sheetOpen : !collapsed;
+}: ColumnProps & { collapsed: boolean; sheetOpen: boolean; workspace: AgentWorkspace }): ReactNode {
+  const { area, activeSession, areaWidth, invalid, left, opened, right, share, shown } = workspace;
+  const { compact } = column;
+  const rowsShown = shown && (compact ? sheetOpen : !collapsed);
+  const empty = left === null && opened.length === 0;
+  const emptyInColumn = rowsShown && empty;
+  const [rowNodes] = useState(() => new Map<string, HTMLLIElement>());
+  const emptyLine = useRef<HTMLParagraphElement>(null);
+  const rowCloseFocus = useRef<{ sessionId: string; target: string | undefined } | null>(null);
   const mounted = useMountedLiveViews();
   const names = useAgentText();
   const title =
@@ -216,6 +241,29 @@ export function MountedLiveViews({
 
   useLayoutEffect(workspace.focusOnEntry);
   useLayoutEffect(workspace.focusOnClose);
+  useLayoutEffect(() => {
+    const request = rowCloseFocus.current;
+    if (request === null) return;
+    if (!rowsShown) {
+      rowCloseFocus.current = null;
+      return;
+    }
+    // Removing the last row can commit before navigation clears the pane.
+    if (opened.includes(request.sessionId) || (request.target === undefined && !emptyInColumn))
+      return;
+    rowCloseFocus.current = null;
+    if (!focusLost()) return;
+    const target = request.target === undefined ? emptyLine.current : rowNodes.get(request.target);
+    target?.focus();
+  }, [emptyInColumn, opened, rowNodes, rowsShown]);
+  const close = (sessionId: string) => {
+    // A pointer click need not focus the button. Check the whole row before it is removed.
+    if (rowNodes.get(sessionId)?.contains(document.activeElement)) {
+      const index = opened.indexOf(sessionId);
+      rowCloseFocus.current = { sessionId, target: opened[index + 1] ?? opened[index - 1] };
+    }
+    workspace.close(sessionId);
+  };
   useKeymapScope(shown ? "agent-live" : null);
   useKeymap(
     "agent-live",
@@ -227,7 +275,7 @@ export function MountedLiveViews({
             keys: "w",
             label: "Close active pane",
             run: () => {
-              if (activeSession !== null) workspace.close(activeSession);
+              if (activeSession !== null) close(activeSession);
             },
             when: () => activeSession !== null,
           },
@@ -305,6 +353,7 @@ export function MountedLiveViews({
               <LivePane
                 compact={compact}
                 key={sessionId}
+                onClose={close}
                 sessionId={sessionId}
                 workspace={workspace}
               />
@@ -313,12 +362,13 @@ export function MountedLiveViews({
             <LivePane
               compact={compact}
               key={`invalid:${invalid}`}
+              onClose={close}
               sessionId={invalid}
               workspace={workspace}
             />
           )}
-          {shown && left === null && invalid === null && !columnVisible ? (
-            <WorkspaceEmptyLine />
+          {shown && empty && !rowsShown && invalid === null ? (
+            <WorkspaceEmptyLine variant="pane" />
           ) : null}
           {widths === undefined ? null : (
             <div
@@ -341,7 +391,15 @@ export function MountedLiveViews({
           )}
           <EmptyRightDropZone workspace={workspace} />
         </div>
-        <OpenAgentsColumn {...column} workspace={workspace} />
+        <OpenAgentsColumn
+          {...column}
+          empty={emptyInColumn}
+          emptyLine={emptyLine}
+          onClose={close}
+          rowNodes={rowNodes}
+          rowsShown={rowsShown}
+          workspace={workspace}
+        />
       </div>
     </DndContext>
   );

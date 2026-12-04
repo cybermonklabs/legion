@@ -15,6 +15,7 @@ import { useNavigate } from "react-router-dom";
 import { statusGlyphElement } from "../../components/status-glyph";
 import { issueReferenceName } from "../refs/issue-reference-name";
 import { isPartyRoute } from "../refs/party-references";
+import { isPlainClick, opensInThisTab } from "../refs/picture-lightbox";
 import {
   fetchReferenceHref,
   needsSpecSlug,
@@ -340,24 +341,14 @@ export function useReferenceClick(): (event: ReactMouseEvent<HTMLElement>) => vo
   const workspace = useContext(AgentWorkspaceNavigation);
   return useCallback(
     (event: ReactMouseEvent<HTMLElement>) => {
-      // A modifier click (open in new tab/window) or a drag-selection that happens to end
-      // on the link should reach the browser/editor's own handling, not steal the click.
-      const modified = event.ctrlKey || event.metaKey || event.shiftKey || event.altKey;
-      if (event.button !== 0 || modified) {
-        return;
-      }
+      // Leave modified clicks and clicks that end a text selection to the browser or editor.
+      if (!isPlainClick(event.nativeEvent)) return;
       const selection = window.getSelection();
       if (selection !== null && !selection.isCollapsed) {
         return;
       }
       const anchor = (event.target as HTMLElement).closest<HTMLAnchorElement>("a");
-      if (
-        anchor === null ||
-        (anchor.target !== "" && anchor.target !== "_self") ||
-        anchor.hasAttribute("download")
-      ) {
-        return;
-      }
+      if (anchor === null || !opensInThisTab(anchor)) return;
       // The link's target is a node its author named, and opening it is a read, so it is read
       // as a node's reference, whatever the length of its name.
       const target = dispatchHrefOf(anchor);

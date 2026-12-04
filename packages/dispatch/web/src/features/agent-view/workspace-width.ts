@@ -23,16 +23,13 @@ export function clampColumnWidth(width: number): number {
     : DEFAULT_COLUMN_WIDTH;
 }
 
-/** An expanded column and its gap already occupy space. Expanding the rail returns its extra inset. */
-export function maxSplitColumnWidth(
-  paneWidth: number,
-  columnWidth: number | null,
-  spacing: number
-): number {
-  const room =
-    columnWidth === null
-      ? (SHELL_RAIL_INSET_STEPS - SHELL_MAIN_INSET_STEPS) * spacing
-      : columnWidth + PANE_GAP;
+/** The extra shell inset that becomes available when the rail expands into a column. */
+export function railInsetRoom(spacing: number): number {
+  return (SHELL_RAIL_INSET_STEPS - SHELL_MAIN_INSET_STEPS) * spacing;
+}
+
+/** Room is the expanded column and its gap, or the extra inset reserved by the rail. */
+export function maxSplitColumnWidth(paneWidth: number, room: number): number {
   return Math.min(MAX_COLUMN_WIDTH, paneWidth + room - SPLIT_COLUMN_RESERVE);
 }
 

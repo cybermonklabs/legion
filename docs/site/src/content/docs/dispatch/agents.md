@@ -269,9 +269,9 @@ Drag the column's left edge to change its width, or double-click it to restore t
 When two panes are open, the column stops growing before either pane would be narrower than 390 pixels.
 On a narrow screen, **Open agents** in the header opens the list as a sheet.
 
-When you use a row's **Close** button with the keyboard, focus moves to the next row.
+If a row holds focus when you use its **Close** button, by keyboard or pointer, focus moves to the next row.
 If there is no next row, focus moves to the previous row.
-If you close the last row, focus moves to the line that tells you where to open an agent.
+If no rows remain, focus moves to the line in the list that tells you where to open an agent.
 On a narrow screen, the sheet stays open and keeps keyboard focus.
 
 Choose **Open to the side** to read two conversations at once.
@@ -287,7 +287,7 @@ Only visible panes mark replies read.
 Two panes need room for at least 390 pixels each.
 If the window gets too narrow, the second pane closes and its conversation stays in the open list.
 If focus was inside the right pane, it moves to the left pane.
-Closing a pane from inside it moves focus to the pane that remains.
+If you close a pane that holds focus, using its **Close** button or `w`, focus moves to the pane that remains.
 If that was the only pane, Dispatch opens and focuses the first remaining row's conversation.
 If no rows remain, focus moves to the pane area.
 When the window has enough room again, open the second pane when you need it.
@@ -309,6 +309,10 @@ Use that address to open the same two conversations in another tab that has room
 Press `?` outside the message box to see the workspace shortcuts.
 Press `j` or `k` to reach a row. While the list is visible, its open and reorder shortcuts
 act only on a row that holds focus. They do not act on the row you left when you focus a conversation.
+Press `o` to open the focused row's conversation.
+Press `w` to close the active pane's conversation and remove its row.
+If that row still holds focus, `w` moves focus just like the row's **Close** button.
+If a different row holds focus, it keeps focus.
 
 ### Read and send
 

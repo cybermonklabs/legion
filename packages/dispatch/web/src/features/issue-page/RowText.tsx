@@ -17,7 +17,7 @@ import { registerCopiedReferences } from "../refs/copy-references";
 import { MarkdownBody } from "../refs/MarkdownBody";
 import { TextAskCard } from "../refs/markdown-cards";
 import { useLoadedEngine } from "../refs/parsed-references";
-import { isPlainClick } from "../refs/picture-lightbox";
+import { isPlainClick, opensInThisTab } from "../refs/picture-lightbox";
 import { useReferenceNames } from "../refs/plain-text";
 import { WordedLinksMarked } from "../refs/RefLink";
 import { useKnownReferences } from "../refs/reference-names";
@@ -366,7 +366,7 @@ function useFollowInPlace(): (event: MouseEvent<HTMLElement>) => void {
       if (event.defaultPrevented || !isPlainClick(event.nativeEvent)) return;
       const anchor = event.target instanceof Element ? event.target.closest("a[href]") : null;
       if (!(anchor instanceof HTMLAnchorElement) || !event.currentTarget.contains(anchor)) return;
-      if (anchor.hasAttribute("download") || anchor.getAttribute("target") !== null) return;
+      if (!opensInThisTab(anchor)) return;
       const url = new URL(anchor.href, window.location.href);
       if (!dispatchOrigins().includes(url.origin) || SERVER_ROOT.test(url.pathname)) return;
       event.preventDefault();

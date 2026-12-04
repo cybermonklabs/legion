@@ -9,6 +9,7 @@ import {
 } from "react";
 import { useLocation, useNavigate } from "react-router-dom";
 
+import { focusLost } from "../../components/focus-place";
 import { buildAgentLivePath, parseAgentLivePath } from "../refs/page-routes";
 import type { AgentWorkspaceLinkState } from "../refs/WorkspaceLink";
 import { useLiveViews } from "./live-views";
@@ -35,7 +36,7 @@ export interface AgentWorkspace {
   activeSession: string | null;
   area: RefObject<HTMLDivElement | null>;
   areaWidth: number | null;
-  besideUnavailable: (sessionId: string) => string | undefined;
+  besideUnavailable: (sessionId: string | undefined) => string | undefined;
   canSplit: boolean;
   close: (sessionId: string) => void;
   focusOnClose: () => void;
@@ -170,7 +171,7 @@ export function useAgentWorkspace(login: string, compact: boolean): AgentWorkspa
     const target = left === null ? area.current : paneElement(area.current, "left");
     if (target === null) return;
     closeFocus.current = null;
-    target.focus({ preventScroll: true });
+    if (focusLost()) target.focus({ preventScroll: true });
   };
 
   const focusOnEntry = () => {
@@ -182,9 +183,10 @@ export function useAgentWorkspace(login: string, compact: boolean): AgentWorkspa
   };
 
   const besideUnavailable = useCallback(
-    (sessionId: string): string | undefined => {
+    (sessionId: string | undefined): string | undefined => {
       if (!canSplit) return "The window is too narrow for two views.";
       if (left === null) return "Open an agent in the first pane.";
+      if (sessionId === undefined) return "Open another agent first.";
       if (right === null && sessionId === left) return "Open a second pane first.";
       return undefined;
     },

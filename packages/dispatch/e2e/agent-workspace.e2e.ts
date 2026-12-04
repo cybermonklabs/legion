@@ -716,6 +716,117 @@ test("closing an open agent row by keyboard moves focus within the list @phone",
   ).toBeVisible();
 });
 
+// SLOW(>=2s): reopen the workspace twice to close it from both regions, and narrow a focused split.
+test("closing an agent keeps focus in the open agents list or panes", async ({ page }) => {
+  const agents = await seedWorkspaceAgents(3);
+  const [first, second, third] = agents;
+  for (const agent of agents) await putAgentState(agent.id, { pinned: true });
+  const column = openColumn(page);
+  const left = pane(page, "left");
+  const right = pane(page, "right");
+  const area = page.getByTestId("agent-pane-area");
+  const guidance = column.getByText(EMPTY_GUIDANCE, { exact: true });
+  const row = (agent: typeof first) => openRow(column, agent);
+  const closeRow = (agent: typeof first) =>
+    row(agent).getByRole("button", { name: `Close ${agent.name}`, exact: true });
+  const closeLeft = left.getByRole("button", { name: "Close left pane", exact: true });
+  const press = (key: string) => page.keyboard.press(key);
+  const openFromRail = async (sessions: typeof agents) => {
+    for (const agent of sessions) {
+      await openAgentFromRail(page, agent.id);
+      await expectPane(left, agent);
+    }
+    await expectOrder(column, agents);
+  };
+
+  await page.goto(liveAddress(first));
+  await expectPane(left, first);
+  await openFromRail([second, third]);
+
+  // Opening a row not already in a pane leaves focus on the row.
+  await press("j");
+  await expect(row(first)).toBeFocused();
+  await press("o");
+  await expectPane(left, first);
+  await expect(row(first)).toBeFocused();
+  await press("w");
+  await expectOrder(column, [second, third]);
+  await expect(row(second), "w from the first row must focus the next row").toBeFocused();
+  await expectPane(left, second);
+
+  await press("j");
+  await expect(row(third)).toBeFocused();
+  await press("o");
+  await expectPane(left, third);
+  await expect(row(third)).toBeFocused();
+  await press("w");
+  await expectOrder(column, [second]);
+  await expect(row(second), "w from the last row must focus the previous row").toBeFocused();
+  await expectPane(left, second);
+  await press("w");
+  await expectOrder(column, []);
+  await expect(guidance, "w from the only row must focus the column guidance").toBeFocused();
+
+  await openFromRail(agents);
+  await press("j");
+  await expect(row(first)).toBeFocused();
+  await press("w");
+  await expectOrder(column, [first, second]);
+  await expect(row(first), "Closing another agent must not move focus from this row").toBeFocused();
+  await expectPane(left, first);
+  await openFromRail([third]);
+
+  await closeRow(second).press("Enter");
+  await expectOrder(column, [first, third]);
+  await expect(row(third), "Keyboard Close must focus the next row").toBeFocused();
+
+  // Keep the row focused when clicking Close, as in browsers that don't focus buttons on click.
+  const closeThird = closeRow(third);
+  await closeThird.evaluate((button) => {
+    button.addEventListener("mousedown", (event) => event.preventDefault(), { once: true });
+  });
+  await closeThird.click();
+  await expectOrder(column, [first]);
+  await expect(row(first), "Pointer Close must focus the previous row").toBeFocused();
+  await closeRow(first).press("Enter");
+  await expectOrder(column, []);
+  await expect(guidance, "The last row's Close must focus the column guidance").toBeFocused();
+
+  await openFromRail(agents);
+  const split = openAtSide(column, first);
+  await split.click();
+  await expectPane(right, first);
+  await press("l");
+  await expect(right).toBeFocused();
+  await page.setViewportSize({ width: 1280, height: 800 });
+  await expect(right).toHaveCount(0);
+  await expect(left, "Narrowing must move right-pane focus left").toBeFocused();
+  await expectOrder(column, agents);
+
+  await page.setViewportSize({ width: 1440, height: 900 });
+  await split.click();
+  await expectPane(right, first);
+  await press("l");
+  await expect(right).toBeFocused();
+  await press("w");
+  await expectOrder(column, [second, third]);
+  await expect(right).toHaveCount(0);
+  await expectPane(left, third);
+  await expect(left, "w from a pane must focus the remaining pane").toBeFocused();
+
+  await closeLeft.click();
+  await expectOrder(column, [second]);
+  await expectPane(left, second);
+  await expect(
+    left,
+    "Closing the only pane must open and focus the first remaining agent"
+  ).toBeFocused();
+  await closeLeft.press("Enter");
+  await expectOrder(column, []);
+  await expect(left).toHaveCount(0);
+  await expect(area, "The last pane's Close must focus the pane area").toBeFocused();
+});
+
 // SLOW(>=2s): exercise each workspace shortcut and check actual text entry in the composer.
 test("c6 workspace keys act outside the composer and shortcut help lists them", async ({
   page,

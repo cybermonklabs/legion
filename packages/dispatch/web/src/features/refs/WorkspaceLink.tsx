@@ -8,7 +8,7 @@ import {
 import { Link, type LinkProps } from "react-router-dom";
 
 import { parseAgentLivePath } from "./page-routes";
-import { isPlainClick } from "./picture-lightbox";
+import { isPlainClick, opensInThisTab } from "./picture-lightbox";
 
 export interface AgentWorkspaceLinkState {
   activeSession: string | null;
@@ -41,8 +41,7 @@ function followWorkspaceLink(
     workspace === null ||
     event.defaultPrevented ||
     !isPlainClick("nativeEvent" in event ? event.nativeEvent : event) ||
-    (anchor.target !== "" && anchor.target !== "_self") ||
-    anchor.hasAttribute("download") ||
+    !opensInThisTab(anchor) ||
     anchor.origin !== window.location.origin
   )
     return;

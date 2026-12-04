@@ -8,6 +8,7 @@ import {
   maxSplitColumnWidth,
   PANE_GAP,
   paneWidths,
+  railInsetRoom,
   WORKSPACE_WIDTH_STEP,
 } from "./workspace-width";
 
@@ -32,15 +33,15 @@ test("splitting requires 804 pixels in the area and neither pane can be narrower
 });
 
 test("the column may use only the room left after two panes and their gap", () => {
-  expect(maxSplitColumnWidth(807, 240, 4)).toBe(243);
-  expect(maxSplitColumnWidth(804.375, 240, 4)).toBe(240.375);
-  expect(maxSplitColumnWidth(1415, 240, 4)).toBe(480);
+  expect(maxSplitColumnWidth(807, 240 + PANE_GAP)).toBe(243);
+  expect(maxSplitColumnWidth(804.375, 240 + PANE_GAP)).toBe(240.375);
+  expect(maxSplitColumnWidth(1415, 240 + PANE_GAP)).toBe(480);
 });
 
 test("the minimum expanded column and the collapsed rail agree at the split boundary", () => {
-  expect(maxSplitColumnWidth(803, 200, 4)).toBe(199);
-  expect(maxSplitColumnWidth(804, 200, 4)).toBe(200);
-  expect(maxSplitColumnWidth(971, null, 4)).toBe(199);
-  expect(maxSplitColumnWidth(972, null, 4)).toBe(200);
-  expect(maxSplitColumnWidth(958, null, 5)).toBe(200);
+  expect(maxSplitColumnWidth(803, 200 + PANE_GAP)).toBe(199);
+  expect(maxSplitColumnWidth(804, 200 + PANE_GAP)).toBe(200);
+  expect(maxSplitColumnWidth(971, railInsetRoom(4))).toBe(199);
+  expect(maxSplitColumnWidth(972, railInsetRoom(4))).toBe(200);
+  expect(maxSplitColumnWidth(958, railInsetRoom(5))).toBe(200);
 });
