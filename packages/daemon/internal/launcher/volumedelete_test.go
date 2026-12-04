@@ -639,7 +639,7 @@ func raceTheSwap(sub, target string, deadline time.Time, swapped chan<- bool) {
 	for time.Now().Before(deadline) {
 		held, err := os.Open(sub)
 		if err != nil {
-			break // the entry is gone: the removal finished before the swap
+			break
 		}
 		names, err := held.Readdirnames(-1)
 		_ = held.Close()

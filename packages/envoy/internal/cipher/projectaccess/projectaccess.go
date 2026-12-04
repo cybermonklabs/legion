@@ -87,8 +87,8 @@ const KeptAnswerTTL = time.Hour
 // CallTimeout), and one call to Dispatch may take requestTimeout, so a read with no bound of its
 // own could outlast the call it is made for, and the route would answer nobody rather than the
 // rows it lists without the read, the refusal, or the revoke that goes ahead. A caller bounds its
-// read with a timeout of this length on its clock (context.WithTimeout on the wall clock), and
-// takes a read it cut short as one Dispatch did not answer.
+// read with a timeout of this length on its clock, and takes a read it cut short as one Dispatch
+// did not answer.
 const RelayedReadBound = 2 * time.Second
 
 // ReadContext is ctx for one read of Dispatch made under a bounded route (the bounds of
@@ -112,9 +112,7 @@ func ReadContext(ctx context.Context, limit, reserve time.Duration) (context.Con
 }
 
 // ReadDeadline is when ReadContext's context for ctx, limit and reserve ends, and false for a ctx
-// with no deadline and a zero limit, which ReadContext answers as it is. A wait bounded by a
-// deadline it is given rather than by its context, a key-set read under oidc.WithKeysDeadline,
-// reads it here, so it ends when a read of Dispatch under the same limit and reserve would.
+// with no deadline and a zero limit, which ReadContext answers as it is.
 func ReadDeadline(ctx context.Context, limit, reserve time.Duration) (time.Time, bool) {
 	var deadline time.Time
 	if limit > 0 {
