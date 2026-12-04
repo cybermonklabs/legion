@@ -95,8 +95,8 @@ func requireHealthy(t *testing.T, port int) {
 		port, healthWindow, status, err)
 }
 
-// requireNeverHealthy watches /healthz on port for healthWindow and fails the test if it ever
-// answers "healthy".
+// requireNeverHealthy watches /healthz on port for healthWindow, reading it once a second, and
+// fails the test if it ever answers "healthy".
 func requireNeverHealthy(t *testing.T, port int) {
 	t.Helper()
 	deadline := time.Now().Add(healthWindow)
