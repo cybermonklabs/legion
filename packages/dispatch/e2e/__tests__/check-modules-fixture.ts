@@ -15,10 +15,9 @@ import {
   cruiseArguments,
   cruiseRoots,
   DEPENDENCY_CRUISER,
-  FEATURE_CYCLES_FILE,
-  MODULE_VIOLATIONS_FILE,
   readModuleRules,
 } from "../../web/scripts/check-modules";
+import { FEATURE_CYCLES_FILE, MODULE_VIOLATIONS_FILE } from "../../web/scripts/known-files";
 import { runBounded } from "./bounded-subprocess";
 
 export const repoRoot = fileURLToPath(new URL("../../../..", import.meta.url));

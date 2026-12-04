@@ -21,6 +21,8 @@ GATE = gate("dispatch_ui", "dispatch-ui", reads=reads(
     (".dependency-cruiser-known-feature-cycles.json",
      f"{DISPATCH_UI_MODULES}: `packages/dispatch/web/scripts/check-modules.ts#knownEntries` reads known feature cycles; "
      f"{DISPATCH_UI_RATCHETS}: `packages/dispatch/web/scripts/ratchets/readers/known-violations.ts#readEntries` reads them at the head and base"),
+    ("biome.json",
+     f"{DISPATCH_UI_HARNESS}: the prune row of `packages/dispatch/e2e/__tests__/check-modules.test.ts` runs Biome on the two known files in a fixture that copies the root Biome config and turns off VCS integration"),
     ("tools/moves/registry/**", f"{DISPATCH_UI_RATCHETS}: its registry check lists the directories under it, with `git ls-files` at the head and `git ls-tree` at the base, and a directory the head adds lets an entry with no equal at the base pass"
      f"; {DISPATCH_UI_MODULES} uses the same `packages/dispatch/web/scripts/moves.ts#movesOf` predicate for the move exception"),
     (EDITED_MIGRATIONS_BASE, f"{DISPATCH_UI_RATCHETS} runs it for the base it compares the head with, the first parent of the commit the run checked out"
@@ -84,7 +86,7 @@ GATE = gate("dispatch_ui", "dispatch-ui", reads=reads(
                      "above import, and `packages/dispatch/e2e/read-token-live.ts#brokerCredential` imports "
                      "@legion/envoy-client/broker-credential, so this job's program holds envoy-client's sources "
                      "(check-ts-filters.sh measures it)")
-  + dispatch_api_types(DISPATCH_UI_TYPECHECK) + biome(DISPATCH_UI_HARNESS) + bun_job("dispatch-ui")
+  + dispatch_api_types(DISPATCH_UI_TYPECHECK) + bun_job("dispatch-ui")
   + bun_test_run("dispatch-ui", "Test dispatch dashboard"))
 GATE = with_reads(GATE, [
     Read('packages/envoy-client/test/**', "filter dispatch_ui held packages/envoy-client/test/** by hand before the filters were computed: it selected 10 file(s) no other read of this gate declares"),

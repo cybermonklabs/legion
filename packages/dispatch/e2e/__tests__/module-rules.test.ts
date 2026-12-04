@@ -10,12 +10,8 @@ import {
   versionControlIdentity,
 } from "@legion/test-fixtures/version-control-environment";
 
-import {
-  cruiseArguments,
-  cruiseRoots,
-  DEPENDENCY_CRUISER,
-  SCRIPT_EXTENSIONS,
-} from "../../web/scripts/check-modules";
+import { cruiseArguments, cruiseRoots, DEPENDENCY_CRUISER } from "../../web/scripts/check-modules";
+import { SCRIPT_EXTENSIONS } from "../../web/scripts/tree-files";
 import { rowLimit, runBounded } from "./bounded-subprocess";
 
 const repoRoot = fileURLToPath(new URL("../../../..", import.meta.url));

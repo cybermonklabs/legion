@@ -36,6 +36,7 @@ import { type Dirent, mkdtempSync, readdirSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { parseArgs } from "node:util";
+import { withoutGitVariables } from "../census/git";
 import { movesOf } from "../moves";
 
 /** One entry of a baseline, which a reader gives. Equal entries have the same rule and key. */
@@ -103,10 +104,12 @@ function counted(count: number, one: string, many: string): string {
 /** Runs git in `cwd`; throws where it does not start. */
 function spawnGit(cwd: string, args: readonly string[]) {
   try {
-    const env = Object.fromEntries(
-      Object.entries(process.env).filter(([name]) => !name.startsWith("GIT_"))
-    );
-    return Bun.spawnSync(["git", ...args], { cwd, env, stdout: "pipe", stderr: "pipe" });
+    return Bun.spawnSync(["git", ...args], {
+      cwd,
+      env: withoutGitVariables(process.env),
+      stdout: "pipe",
+      stderr: "pipe",
+    });
   } catch (error) {
     throw new Error(`git ${args.join(" ")} did not start: ${messageOf(error)}`);
   }

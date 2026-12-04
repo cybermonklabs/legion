@@ -1,10 +1,9 @@
 import { readFileSync } from "node:fs";
 import { join, posix } from "node:path";
 import ts from "typescript";
-import { trackedFiles } from "../../tree-files";
+import { PACKAGES, trackedFiles } from "../../tree-files";
 import type { CensusGroup } from "../census";
 
-const packages = ["packages/dispatch", "packages/proof-editor"];
 const typescriptFile = /\.(?:ts|tsx|mts|cts)$/;
 
 function isRequire(expression: ts.Expression): boolean {
@@ -112,7 +111,7 @@ function readExports(
 export default {
   name: "shims",
   async run(repoRoot) {
-    const paths = await trackedFiles(repoRoot, packages);
+    const paths = await trackedFiles(repoRoot, PACKAGES);
     const entryFiles = new Set<string>();
     const hits: { path: string; detail: string }[] = [];
     for (const path of paths) {

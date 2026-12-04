@@ -545,8 +545,10 @@ async function knownRepository(files: Files) {
     "../../web/scripts/ratchets/readers/known-violations.ts",
     import.meta.url
   );
+  const knownFiles = new URL("../../web/scripts/known-files.ts", import.meta.url);
   return ratchetRepository(import.meta.url, scratch, {
     [`${readersDirectory}/known-violations.ts`]: await Bun.file(actualReader).text(),
+    "packages/dispatch/web/scripts/known-files.ts": await Bun.file(knownFiles).text(),
     ...files,
   });
 }

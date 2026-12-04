@@ -60,9 +60,9 @@ const forms = [
     ["format", "format"],
     "same",
   ],
-  // Fact 17: directive-looking string text is not a script comment.
+  // A directive inside a string literal is not a comment.
   ["string.ts", 'const text = "// biome-ignore format: keep";', [], ""],
-  // Fact 32: JSX text and a real comment inside a JSX expression.
+  // JSX text is not a comment, but a JSX expression can contain one.
   ["jsx-text.tsx", "export const A = <p>/* biome-ignore format: keep */</p>;", [], ""],
   [
     "jsx-comment.tsx",

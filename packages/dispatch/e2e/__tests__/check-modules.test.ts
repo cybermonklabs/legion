@@ -8,9 +8,8 @@ import {
   checkModules,
   collectBreaches,
   cruiseArguments,
-  FEATURE_CYCLES_FILE,
-  MODULE_VIOLATIONS_FILE,
 } from "../../web/scripts/check-modules";
+import { FEATURE_CYCLES_FILE, MODULE_VIOLATIONS_FILE } from "../../web/scripts/known-files";
 import { rowLimit } from "./bounded-subprocess";
 import { configName, features, fixtureRepository, repoRoot, web } from "./check-modules-fixture";
 
@@ -97,13 +96,14 @@ test(
 
     f.write(link, placeholder);
     await f.git("add", "--", link);
-    const regular = await f.gate(); // Capture over the two regular files.
+    const graph = await f.capture(); // Both regular files, before changing one to executable.
+    const regular = await f.gate({}, graph);
     expect(regular.status).toBe(0);
     expect(regular.calls[0]).toContain(link);
     chmodSync(join(f.root, link), 0o755);
     await f.git("update-index", "--chmod=+x", "--", link);
     expect(await f.git("ls-files", "-s", "--", link)).toStartWith("100755 ");
-    const executable = await f.gate(); // Same tree, now with one executable script.
+    const executable = await f.gate({}, graph);
     expect(executable.status).toBe(0);
     expect(executable.calls[0]).toContain(link);
     await f.git("update-index", "--chmod=-x", "--", link);
@@ -142,7 +142,6 @@ test(
     "short",
     "short",
     "short",
-    "short",
     "short"
   )
 );
@@ -157,7 +156,7 @@ test(
     f.write(a, f.import(a, b));
     f.write(b, f.import(b, a));
     await f.stage();
-    const result = await f.capture(); // The api → feature → api cycle, from fact 24.
+    const result = await f.capture(); // An api → feature → api cycle.
     const breaches = collectBreaches(result, f.rules());
     const shared = breaches.modules.filter(({ rule }) => rule.name === sharedRule);
     const circles = breaches.modules.filter(({ rule }) => rule.name === cycleRule);
@@ -223,7 +222,7 @@ test(
       f.write(path(from), Array.from(targets, (to) => f.import(path(from), path(to))).join(""));
     }
     await f.stage();
-    const before = await f.capture(); // The six-module graph of fact 23.
+    const before = await f.capture(); // A six-module graph whose summary keeps one cycle.
     const baseline = before.summary.violations;
     expect(baseline?.length).toBeGreaterThan(0);
     f.known(baseline?.map(owned));
@@ -252,11 +251,31 @@ test(
     f.write(testFile, placeholder);
     f.write(publicPath, placeholder);
     await f.stage();
-    const found = await f.gate(); // a → b test target, b → a public target.
+    const graph = await f.capture(); // a → b test target, b → a public target.
+    const found = await f.gate({}, graph);
     expect(found.status).toBe(1);
     expect(found.text).toContain(`new production-imports-no-test: ${a} -> ${testFile}`);
     expect(found.text).not.toContain(`new ${featureRule}:`);
     expect(found.text).toContain("0 feature-directory edges inside a cycle");
+
+    const rules = f.rules();
+    const production = rules.find(({ name }) => name === "production-imports-no-test");
+    if (!production?.to) throw new Error("fixture needs a production-imports-no-test target");
+    production.to.path = "\\.spec\\.ts$";
+    expect(collectBreaches(graph, rules).featureCycles).toEqual([
+      { from: "a", to: "b" },
+      { from: "b", to: "a" },
+    ]);
+    production.to.path = ["\\.spec\\.ts$"];
+    expect(() => collectBreaches(graph, rules)).toThrow(
+      "production-imports-no-test must have one string in to.path"
+    );
+    expect(() =>
+      collectBreaches(
+        graph,
+        rules.filter((rule) => rule !== production)
+      )
+    ).toThrow("production-imports-no-test must have one string in to.path");
   },
   rowLimit("short", "short", "short")
 );
@@ -455,21 +474,23 @@ test(
     f.write(anchor, placeholder);
     f.configure([publicFile("a/public\\.ts")]);
     await f.stage();
-    const absent = await f.gate(); // Only the anchor is tracked and present.
+    const anchorGraph = await f.capture(); // Only the anchor is tracked and present.
+    const absent = await f.gate({}, anchorGraph);
     expect(absent.status).toBe(1);
     expect(absent.text).toContain(`stale public file: ${path}`);
     f.write(path, placeholder);
-    const untracked = await f.gate(); // The file exists but is not a root.
+    const untracked = await f.gate({}, anchorGraph); // The file exists but is not a root.
     expect(untracked.status).toBe(1);
     expect(untracked.text).toContain(`stale public file: ${path}`);
     await f.git("add", "--", path);
-    expect((await f.gate()).status).toBe(0); // Both files are tracked.
+    const trackedGraph = await f.capture(); // Both files are tracked.
+    expect((await f.gate({}, trackedGraph)).status).toBe(0);
     f.configure([`${features}/a/.*`]);
-    const unanchored = await f.gate(); // Both files, unanchored public exception.
+    const unanchored = await f.gate({}, trackedGraph); // Only the public exception changed.
     expect(unanchored.status).toBe(1);
     expect(unanchored.text).toContain("not an encoded public file");
   },
-  rowLimit("short", "short", "short", "short", "short", "short", "short")
+  rowLimit("short", "short", "short", "short", "short")
 );
 
 test(
@@ -503,7 +524,7 @@ test(
       breaches.featureCycles.map((edge) => ({ ...edge, owner }))
     );
     f.write(b, body + f.import(b, a, "type") + f.import(b, c, "dynamic"));
-    const third = await f.gate(); // b → c joins c, so its pre-existing c → a edge now breaks R2.
+    const third = await f.gate(); // b → c brings c and its existing c → a edge into the cycle.
     expect(third.status).toBe(1);
     expect(third.text).toContain("4 feature-directory edges inside a cycle");
     expect(third.text).toContain(`new ${featureRule}: c -> a`);
@@ -556,8 +577,9 @@ test(
     await f.git("add", "--", `${registry}/old`);
     expect((await f.gate({ base }, clean)).status).toBe(1);
     await f.git("add", "--", `${registry}/new`);
-    expect((await f.gate({}, clean)).text).toContain("no move exception");
-    expect((await f.gate({}, clean)).status).toBe(1);
+    const noBase = await f.gate({}, clean);
+    expect(noBase.text).toContain("no move exception");
+    expect(noBase.status).toBe(1);
     const moved = await f.gate({ base }, clean);
     expect(moved.status).toBe(0);
     expect(moved.text).toContain(`${registry}/new`);

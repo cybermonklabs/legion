@@ -249,29 +249,29 @@ test(
   rowLimit("short", "short", "short")
 );
 
-for (const [args, fault] of [
-  [["--group", "names", "--group"], "Option '--group <value>' argument missing"],
-  [["--group="], "Option '--group <value>' argument is empty"],
-  [["--group", ""], "Option '--group <value>' argument is empty"],
-  [["--bogus"], "Unknown option '--bogus'"],
-] as const) {
-  test(
-    `a malformed flag (${JSON.stringify(args)}) names the fault and lists groups without running them`,
-    async () => {
-      const repo = await fixture({ "README.md": "No census group directory here.\n" });
-      const unknown = await repo.command("--group", "nope");
-      const prefix = "UNKNOWN: no census group named nope; the groups are: ";
-      const names = unknown.lines[0]?.slice(prefix.length);
-      expect(names?.split(", ")).toContain("shims");
-      expect(unknown).toEqual({ code: 1, lines: [`${prefix}${names}`] });
-      expect(await repo.command(...args)).toEqual({
+test(
+  "malformed flags name the fault and list groups without running them",
+  async () => {
+    const repo = await fixture({ "README.md": "No census group directory here.\n" });
+    const unknown = await repo.command("--group", "nope");
+    const prefix = "UNKNOWN: no census group named nope; the groups are: ";
+    const names = unknown.lines[0]?.slice(prefix.length);
+    expect(names?.split(", ")).toContain("shims");
+    expect(unknown).toEqual({ code: 1, lines: [`${prefix}${names}`] });
+    for (const [args, fault] of [
+      [["--group", "names", "--group"], "Option '--group <value>' argument missing"],
+      [["--group="], "Option '--group <value>' argument is empty"],
+      [["--group", ""], "Option '--group <value>' argument is empty"],
+      [["--bogus"], "Unknown option '--bogus'"],
+    ] as const) {
+      expect(await repo.command(...args), JSON.stringify(args)).toEqual({
         code: 2,
         lines: [`UNKNOWN: ${fault}; each argument is --group <name>, and the groups are: ${names}`],
       });
-    },
-    rowLimit("short", "short", "short", "short")
-  );
-}
+    }
+  },
+  rowLimit("short", "short", "short", "short", "short", "short", "short")
+);
 
 test(
   "shims reads all tracked TypeScript file kinds in both packages, including tests and upstream",

@@ -4,19 +4,9 @@ import { extname, join } from "node:path";
 import { fileURLToPath } from "node:url";
 import { parseArgs } from "node:util";
 
+import { FEATURE_CYCLE, FEATURE_CYCLES_FILE, MODULE_VIOLATIONS_FILE } from "./known-files";
 import { movesOf, resolveMoveBase } from "./moves";
-import { indexEntries, trackedFiles } from "./tree-files";
-
-export const SCRIPT_EXTENSIONS: Readonly<Record<string, true>> = {
-  ".ts": true,
-  ".tsx": true,
-  ".mts": true,
-  ".cts": true,
-  ".js": true,
-  ".jsx": true,
-  ".mjs": true,
-  ".cjs": true,
-};
+import { indexEntries, PACKAGES, SCRIPT_EXTENSIONS, trackedFiles } from "./tree-files";
 
 export const DEPENDENCY_CRUISER = fileURLToPath(
   new URL("../../bin/dependency-cruiser.mjs", import.meta.resolve("dependency-cruiser"))
@@ -25,18 +15,12 @@ export const DEPENDENCY_CRUISER = fileURLToPath(
 export const BIOME = fileURLToPath(
   new URL("bin/biome", import.meta.resolve("@biomejs/biome/package.json"))
 );
-export const MODULE_VIOLATIONS_FILE = ".dependency-cruiser-known-violations.json";
-export const FEATURE_CYCLES_FILE = ".dependency-cruiser-known-feature-cycles.json";
 
 const CONFIG = ".dependency-cruiser.json";
-const PACKAGES = ["packages/dispatch", "packages/proof-editor"];
 const FEATURES = "packages/dispatch/web/src/features/";
 const PRIVATE = "feature-private";
-const FEATURE_CYCLE = "no-feature-cycle";
 const FEATURE_NAME = /^[A-Za-z0-9_-]+$/;
 const OWNER = /^[A-Z][A-Z0-9]*-[0-9]+$/;
-const TEST_FILE =
-  /(\.test\.|\.spec\.|\.e2e\.|fixture|\.coverage\.)[^/]*$|\/(__tests__|fixtures|__fixtures__|testdata)\//;
 const USAGE = "bun run check:modules [--base <ref>] [--report owners] [--prune]";
 
 // Resolve both from the same dependency-cruiser installation that the command runs.
@@ -100,7 +84,7 @@ interface PathFilter {
   pathNot?: Pattern;
 }
 
-export interface ModuleRule {
+interface ModuleRule {
   name: string;
   severity: string;
   comment?: string;
@@ -272,16 +256,21 @@ function featureCycleEdges(graph: ReadonlyMap<string, Set<string>>): Edge[] {
   return edges;
 }
 
-/** Shared by the gate and the seed. Keep each broken rule on each dependency; unlike the
- * summary, this preserves new rings among files that already had a different cycle. */
+/** Keep each broken rule on each dependency. Unlike the summary, this preserves new rings
+ * among files that already had a different cycle. */
 export function collectBreaches(result: CruiseResult, rules: readonly ModuleRule[]) {
+  const testPath = rules.find(({ name }) => name === "production-imports-no-test")?.to?.path;
+  if (typeof testPath !== "string") {
+    throw new Error(`${CONFIG}: production-imports-no-test must have one string in to.path`);
+  }
+  const testFile = new RegExp(testPath);
   const modules: Breach[] = [];
   const graph = new Map<string, Set<string>>();
   const writtenRules = writtenNameRules(rules);
   const circular = new Set(rules.filter((rule) => rule.to?.circular).map((rule) => rule.name));
   for (const { source, dependencies } of result.modules) {
     if (!isCheckedModule(source)) continue;
-    const from = TEST_FILE.test(source) ? undefined : featureDirectory(source);
+    const from = testFile.test(source) ? undefined : featureDirectory(source);
     const candidates = forImporter(source, writtenRules);
     for (const dependency of dependencies) {
       const broken = dependency.valid === false ? dependency.rules : undefined;
@@ -299,7 +288,7 @@ export function collectBreaches(result: CruiseResult, rules: readonly ModuleRule
           modules.push(asBreach(source, dependency, rule, false));
         }
       }
-      if (!from || dependency.couldNotResolve || TEST_FILE.test(dependency.resolved)) continue;
+      if (!from || dependency.couldNotResolve || testFile.test(dependency.resolved)) continue;
       const to = featureDirectory(dependency.resolved);
       if (!to || from === to) continue;
       let targets = graph.get(from);
@@ -327,7 +316,7 @@ function ringKey(cycle: readonly CycleStep[]): string[] {
   return cycle.map((_, i) => cycle[(first + i) % cycle.length].name);
 }
 
-export function moduleBreachKey(breach: Breach): string {
+function moduleBreachKey(breach: Breach): string {
   return JSON.stringify(
     breach.cycle
       ? [breach.rule.name, ringKey(breach.cycle)]
@@ -668,14 +657,14 @@ export async function checkModules(
       );
       return 2;
     }
-    const run = await cruise(root, cruiseArguments(roots));
-    if (run.code !== 0) {
+    const cruised = await cruise(root, cruiseArguments(roots));
+    if (cruised.code !== 0) {
       print(
-        `dependency-cruiser exited ${run.code}: ${run.stderr.trim()}; fix the tool error and rerun check:modules`
+        `dependency-cruiser exited ${cruised.code}: ${cruised.stderr.trim()}; fix the tool error and rerun check:modules`
       );
       return 2;
     }
-    const result = parseCruiseResult(run.stdout);
+    const result = parseCruiseResult(cruised.stdout);
     const files = result.modules.filter(({ source }) => isCheckedModule(source));
     print(
       `${files.length} files cruised; dependency-cruiser totalCruised: ${result.summary.totalCruised}`

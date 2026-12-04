@@ -1,11 +1,11 @@
-import { statSync } from "node:fs";
-import { join } from "node:path";
+import { readFileSync, statSync } from "node:fs";
+import { extname, join } from "node:path";
 import ts from "typescript";
-import { trackedFiles } from "../../tree-files";
+import { PACKAGES, SCRIPT_EXTENSIONS, trackedFiles } from "../../tree-files";
 import type { RatchetEntry, RatchetReader } from "../ratchets";
 
-const PACKAGES = ["packages/dispatch", "packages/proof-editor"];
-const SCRIPT = /\.(?:[jt]sx?|[cm][jt]s)$/u;
+const IGNORE_BYTES = Buffer.from("biome-ignore");
+const scriptCache = new Map<string, { text: string; records: RatchetEntry[] }>();
 // Read these text formats even if they contain NUL, just as we do scripts.
 const TEXT_FORMAT =
   /\.(?:jsonc?|code-workspace|code-snippets|sublime-settings|css|graphql|html|vue|svelte|astro|json5|md|yaml|toml)$/u;
@@ -77,7 +77,10 @@ function commentRanges(source: ts.SourceFile): ts.CommentRange[] {
     });
 }
 
-function scriptRecords(records: RatchetEntry[], path: string, text: string): void {
+function scriptRecords(path: string, text: string): RatchetEntry[] {
+  const cached = scriptCache.get(path);
+  if (cached?.text === text) return cached.records;
+  const records: RatchetEntry[] = [];
   const source = ts.createSourceFile(path, text, ts.ScriptTarget.Latest);
   for (const { pos, end } of commentRanges(source)) {
     const comment = text.slice(pos + 2, end);
@@ -94,6 +97,8 @@ function scriptRecords(records: RatchetEntry[], path: string, text: string): voi
       );
     }
   }
+  scriptCache.set(path, { text, records });
+  return records;
 }
 
 function textRecords(records: RatchetEntry[], path: string, text: string): void {
@@ -124,13 +129,16 @@ export default {
     const records: RatchetEntry[] = [];
     const decoder = new TextDecoder();
     for (const path of await trackedFiles(treeRoot, PACKAGES)) {
-      const script = SCRIPT.test(path);
-      const bytes = await Bun.file(join(treeRoot, path)).bytes();
+      const bytes = readFileSync(join(treeRoot, path));
+      if (!bytes.includes(IGNORE_BYTES)) continue;
+      const script = Object.hasOwn(SCRIPT_EXTENSIONS, extname(path));
       if (!script && !TEXT_FORMAT.test(path) && bytes.includes(0)) continue;
       const text = decoder.decode(bytes);
-      if (!text.includes("biome-ignore")) continue;
-      if (script) scriptRecords(records, path, text);
-      else textRecords(records, path, text);
+      if (script) {
+        for (const entry of scriptRecords(path, text)) records.push(entry);
+      } else {
+        textRecords(records, path, text);
+      }
     }
     return records;
   },

@@ -1,9 +1,7 @@
 import { readFile } from "node:fs/promises";
 import { join } from "node:path";
+import { FEATURE_CYCLE, FEATURE_CYCLES_FILE, MODULE_VIOLATIONS_FILE } from "../../known-files";
 import type { RatchetEntry, RatchetReader } from "../ratchets";
-
-const VIOLATIONS = ".dependency-cruiser-known-violations.json";
-const FEATURE_CYCLES = ".dependency-cruiser-known-feature-cycles.json";
 
 interface KnownEntry {
   owner?: string;
@@ -44,8 +42,8 @@ async function readEntries(
 export default {
   name: "known-violations",
   async read(treeRoot) {
-    const violations = await readEntries(treeRoot, VIOLATIONS);
-    const cycles = await readEntries(treeRoot, FEATURE_CYCLES, "no-feature-cycle");
+    const violations = await readEntries(treeRoot, MODULE_VIOLATIONS_FILE);
+    const cycles = await readEntries(treeRoot, FEATURE_CYCLES_FILE, FEATURE_CYCLE);
     if (violations === null) return cycles;
     if (cycles === null) return violations;
     return violations.concat(cycles);

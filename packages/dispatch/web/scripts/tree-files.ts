@@ -1,24 +1,22 @@
 import { lstatSync } from "node:fs";
 import { join } from "node:path";
+import { git } from "./census/git";
+
+export const PACKAGES = ["packages/dispatch", "packages/proof-editor"] as const;
+
+export const SCRIPT_EXTENSIONS: Readonly<Record<string, true>> = {
+  ".ts": true,
+  ".tsx": true,
+  ".mts": true,
+  ".cts": true,
+  ".js": true,
+  ".jsx": true,
+  ".mjs": true,
+  ".cjs": true,
+};
 
 async function lsFiles(root: string, args: readonly string[]): Promise<string[]> {
-  // An inherited GIT_DIR or GIT_INDEX_FILE would override this working directory.
-  const env = Object.fromEntries(
-    Object.entries(process.env).filter(([name]) => !name.startsWith("GIT_"))
-  );
-  const child = Bun.spawn(["git", "ls-files", ...args], {
-    cwd: root,
-    env,
-    stdout: "pipe",
-    stderr: "pipe",
-  });
-  const [stdout, stderr, code] = await Promise.all([
-    new Response(child.stdout).text(),
-    new Response(child.stderr).text(),
-    child.exited,
-  ]);
-  if (code !== 0) throw new Error(`git ls-files exited ${code} in ${root}: ${stderr.trim()}`);
-  return stdout.split("\0").slice(0, -1);
+  return (await git(["ls-files", ...args], root)).split("\0").slice(0, -1);
 }
 
 export async function trackedFiles(root: string, pathspecs: readonly string[]): Promise<string[]> {
