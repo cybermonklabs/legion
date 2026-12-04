@@ -29,11 +29,17 @@ export function notConfirmedText(what: string, made: string): string {
   return `Dispatch has not confirmed ${what}: it may have been ${made}.`;
 }
 
+export function stoppedAnewText(what: string, made: string, anew: string): string {
+  return `${notConfirmedText(what, made)} ${anew}`;
+}
+
 /** What the composer calls a send, and what it does when it lands. */
 export const SEND_KIND_WORDS = {
   comment: { made: "posted", what: "your comment" },
   message: { made: "delivered", what: "your message" },
 } as const;
+
+export type SendKind = keyof typeof SEND_KIND_WORDS;
 
 /** What a composer's send that ended without Dispatch's verdict says before what its Retry does
  *  (`SendStoppedError` and the errors that extend it): Dispatch has not confirmed it, or a reload

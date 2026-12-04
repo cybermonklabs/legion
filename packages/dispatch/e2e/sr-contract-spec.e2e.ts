@@ -3,7 +3,6 @@
  * They open real documents and use browser controls to copy, review, name versions and upload files.
  * The rows change only the API answers needed to draw a state that the real stack cannot reliably produce.
  */
-import { readFileSync } from "node:fs";
 import { IDEMPOTENCY_KEY_COMMITTED } from "@legion/contracts";
 import { IDEMPOTENCY_KEY_TTL_MS } from "@legion/contracts/dispatch-api-constants";
 import {
@@ -86,8 +85,14 @@ import { withIssuePage } from "./issue-page-option";
 import { pendingWrites, runClockUntil } from "./keyed-writes";
 import { ONE_PIXEL_PNG } from "./one-pixel-png";
 import { openFresh } from "./ref-picker";
-import { searchPath } from "./search";
 import { pasteFile, pastePicture, type Refusal, refusePosts, WRITE_REFUSED } from "./sends";
+import {
+  denyClipboard,
+  documentedRegions,
+  expectRegion,
+  failReferenceSearch,
+  region,
+} from "./sr-contract";
 import { expect, type Locator, type Page, type Route, test } from "./test";
 
 const PROJECT = "SRSPEC";
@@ -103,18 +108,10 @@ const picture = {
 };
 const brokenBody = { code: "DOCUMENT_UNLOADABLE", error: "Stored document history is unreadable." };
 const corruptBody = { code: "DOC_SCHEMA", error: "Stored document is outside the Proof schema." };
-const knownRegions = new Set(
-  Array.from(
-    readFileSync(new URL("../docs/accessibility.md", import.meta.url), "utf8").matchAll(
-      /^- \[(sr-[\w-]+)\]/gm
-    ),
-    ([, id]) => id
-  )
-);
+const knownRegions = documentedRegions();
 
 const button = (scope: Page | Locator, name: string | RegExp) =>
   scope.getByRole("button", { exact: true, name });
-const region = (page: Page, id: string) => page.locator(`[data-sr="${id}"]`);
 
 async function sweepLiveRegions(page: Page): Promise<void> {
   const regions = await page
@@ -133,15 +130,8 @@ async function sweepLiveRegions(page: Page): Promise<void> {
   ).toEqual([]);
 }
 
-async function live(page: Page, id: string, role: "status" | "alert"): Promise<Locator> {
-  const notice = region(page, id);
-  await expect(notice).toBeVisible();
-  await expect(notice).toHaveAttribute("role", role);
-  return notice;
-}
-
 async function says(page: Page, id: string, role: "status" | "alert", text: string) {
-  await expect(await live(page, id, role)).toHaveText(text);
+  await expectRegion(page, id, role, text);
   await sweepLiveRegions(page);
 }
 
@@ -196,17 +186,12 @@ async function searchFailures(
 ) {
   for (const outcome of ["unreachable", "refused"] as const) {
     const query = `contract-${outcome}`;
-    const match = (url: URL) => searchPath(url) && url.searchParams.get("q") === query;
-    const intercept = (route: Route) =>
-      outcome === "unreachable"
-        ? route.abort("failed")
-        : route.fulfill({ json: WRITE_REFUSED, status: WRITE_REFUSED.status });
-    await page.route(match, intercept);
+    const restore = await failReferenceSearch(page, query, outcome);
     await enter(query);
     await says(page, id, "status", outcome === "unreachable" ? REF_SEARCH_UNREACHABLE : reason);
     await leave();
     await expect(region(page, id)).toHaveCount(0);
-    await page.unroute(match, intercept);
+    await restore();
   }
 }
 
@@ -251,11 +236,7 @@ test("Spec toolbar copies [sr-spec-toolbar-copy-reference] [sr-spec-toolbar-copy
     await says(page, id, "status", COPIED_TEXT);
     expect(await page.evaluate(() => navigator.clipboard.readText())).toBe(value);
   }
-  await page.evaluate(() => {
-    navigator.clipboard.writeText = () =>
-      Promise.reject(new DOMException("Copy denied", "NotAllowedError"));
-    document.execCommand = () => false;
-  });
+  await denyClipboard(page);
   for (const { control, id, failure } of copies) {
     await control.click();
     await says(page, id, "status", failure);
@@ -396,7 +377,7 @@ test("Spec repair offer and upload [sr-spec-repair-error] [sr-spec-repair-upload
   const pattern = `**/api/v1/artifacts/${issue.primary_artifact_id}/text`;
   await page.route(pattern, (route) => route.fulfill({ json: corruptBody, status: 409 }));
   await page.goto(`/issues/${issue.key}/spec`);
-  const offer = await live(page, "sr-spec-repair-error", "alert");
+  const offer = await expectRegion(page, "sr-spec-repair-error", "alert");
   await expect(offer.locator("p")).toHaveText([
     suppliedMessage(corruptBody.error),
     DOC_REPAIR_HINT,
@@ -428,7 +409,7 @@ test("Spec rebuild offer, busy state and errors [sr-spec-rebuild-error]", async 
     route.fulfill({ json: brokenBody, status: 409 })
   );
   await page.goto(`/issues/${issue.key}/spec`);
-  const offer = await live(page, "sr-spec-rebuild-error", "alert");
+  const offer = await expectRegion(page, "sr-spec-rebuild-error", "alert");
   const intro = [suppliedMessage(brokenBody.error), DOC_REBUILD_HINT];
   await expect(offer.locator("p")).toHaveText(intro);
   await sweepLiveRegions(page);
@@ -652,7 +633,7 @@ test("Spec draft attachment refusals [sr-spec-draft-upload-refused]", async ({ p
   const press = () => pasteFile(field, markdown.name, markdown.buffer.toString());
   const pattern = `**/api/v1/issues/${issue.key}/artifacts`;
   const check = async (text: string) => {
-    const alert = await live(page, "sr-spec-draft-upload-refused", "alert");
+    const alert = await expectRegion(page, "sr-spec-draft-upload-refused", "alert");
     await expect(alert.locator("p")).toHaveText(text);
     await expect(button(alert, RETRY_TEXT)).toBeVisible();
     await sweepLiveRegions(page);

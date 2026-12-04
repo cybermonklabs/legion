@@ -1,9 +1,9 @@
 import { type QueryClient, useQueryClient } from "@tanstack/react-query";
 import { useCallback, useEffect, useRef, useState } from "react";
 
-import { api } from "../../api/client";
 import type { EventPages } from "../../api/event-feed";
-import type { AskRead, InboxRow } from "../../api/types";
+import { askThreadQuery } from "../../api/queries";
+import type { InboxRow } from "../../api/types";
 import type { InboxGroup } from "./grouping";
 import {
   INBOX_ARRIVAL_WORDS,
@@ -79,7 +79,7 @@ function arrivalsAbove(
 
 /** Read what this page knows first. The live feed prepends to an issue's log when it is cached. */
 function knownAskDeparture(client: QueryClient, ask: InboxRow): string | undefined {
-  const state = client.getQueryData<AskRead>(["ask-thread", ask.id])?.ask.state;
+  const state = client.getQueryData(askThreadQuery(ask.id).queryKey)?.ask.state;
   const events =
     ask.issue_key === null ? undefined : client.getQueryData<EventPages>(["events", ask.issue_key]);
   for (const page of events?.pages ?? []) {
@@ -110,9 +110,8 @@ function wordsForHeldChange(client: QueryClient, change: HeldChange): string | P
   // Share a thread read already in flight instead of asking a second time.
   return client
     .fetchQuery({
+      ...askThreadQuery(ask.id),
       networkMode: "always",
-      queryFn: () => api.getAsk(ask.id),
-      queryKey: ["ask-thread", ask.id],
       retry: false,
       staleTime: 0,
     })

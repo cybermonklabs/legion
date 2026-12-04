@@ -47,6 +47,7 @@ export function QueryError({
   sr: alertRegion,
 }: QueryErrorProps): ReactNode {
   const refilling = isAgentListRefilling(error);
+  // The contract scanner reads the bare `sr` identifier on `data-sr={sr}`.
   const sr = refilling ? undefined : alertRegion;
   return (
     <div

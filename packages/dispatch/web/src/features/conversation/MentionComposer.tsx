@@ -98,7 +98,7 @@ import {
 } from "../writes/keyed-write";
 import { StopTrying } from "../writes/StopTrying";
 import { endedStopped, stoppedNote } from "../writes/useKeyedWrite";
-import { KEY_HOURS, type SEND_KIND_WORDS } from "../writes/write-words";
+import { KEY_HOURS, type SendKind } from "../writes/write-words";
 import {
   carriedIdsOf,
   type FollowedBlocks,
@@ -228,7 +228,7 @@ function sendKind(request: {
   readonly edit?: { readonly id: string };
   readonly owner: ComposerOwner;
   readonly replyTo?: ReplyTarget | null;
-}): keyof typeof SEND_KIND_WORDS {
+}): SendKind {
   return request.edit === undefined &&
     (request.owner.kind === "session" || request.replyTo?.parentKind === "message")
     ? "message"
@@ -339,15 +339,15 @@ export interface OutlineAnswers {
   };
   readonly goneReply: GoneReplyWords;
   readonly keptReply: KeptReplyWords;
-  readonly late: Readonly<Record<keyof typeof SEND_KIND_WORDS, string>>;
+  readonly late: Readonly<Record<SendKind, string>>;
   readonly refusals: ComposerWords["refusals"];
   readonly refused: Readonly<Record<OutlineRefusalCode | "other", string>>;
   readonly stopped: {
-    readonly expired: Readonly<Record<keyof typeof SEND_KIND_WORDS, string>>;
+    readonly expired: Readonly<Record<SendKind, string>>;
     readonly interrupted: { readonly after: string; readonly before: string };
     readonly moved: { readonly after: string; readonly before: string };
     readonly unconfirmed: Readonly<
-      Record<keyof typeof SEND_KIND_WORDS, { readonly after: string; readonly before: string }>
+      Record<SendKind, { readonly after: string; readonly before: string }>
     >;
   };
   readonly upload: {
@@ -1891,15 +1891,15 @@ export function MentionComposer({
           {outlineReason}
         </p>
       )}
-      {refusal === undefined || held === undefined ? null : (
+      {outgoing.held?.status !== "refused" ? null : (
         <div className="flex flex-wrap items-center gap-3">
           {outlined ? (
             <OutlineRefusal
               message={
                 statementTwice ??
                 (answers === undefined
-                  ? refusalMessage(refusal, anchor, anchorRefusal)
-                  : outlineRefusalMessage(refusal, held, answers))
+                  ? refusalMessage(outgoing.held.refusal, anchor, anchorRefusal)
+                  : outlineRefusalMessage(outgoing.held.refusal, outgoing.held.request, answers))
               }
               onRetry={retry}
               retryLabel={outline.retry}
@@ -1907,7 +1907,7 @@ export function MentionComposer({
             />
           ) : (
             <QueryError
-              message={refusalMessage(refusal, anchor, anchorRefusal)}
+              message={refusalMessage(outgoing.held.refusal, anchor, anchorRefusal)}
               onRetry={retry}
               retrying={sending}
               sr="sr-spec-composer-send-refused"
@@ -1921,7 +1921,7 @@ export function MentionComposer({
           {refusedKind ||
           elsewhere !== undefined ||
           deletedReply !== undefined ||
-          refusal instanceof SendStoppedError ||
+          outgoing.held.refusal instanceof SendStoppedError ||
           inline ? (
             <button
               className={

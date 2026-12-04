@@ -2,7 +2,6 @@
  * The server keeps the document marks, thread changes, decision reviews and keyed writes that
  * drive these live regions. A row controls only an answer it needs to delay, refuse or lose.
  */
-import { readFileSync } from "node:fs";
 import { IDEMPOTENCY_KEY_COMMITTED } from "@legion/contracts";
 import { IDEMPOTENCY_KEY_TTL_MS } from "@legion/contracts/dispatch-api-constants";
 import {
@@ -92,8 +91,14 @@ import { focusedNodeFacts } from "./issue-page-m";
 import { withIssuePage } from "./issue-page-option";
 import { pendingWrites, runClockUntil } from "./keyed-writes";
 import { openFresh } from "./ref-picker";
-import { searchPath } from "./search";
 import { holdPosts, pastePicture, refusePosts, WRITE_REFUSED } from "./sends";
+import {
+  denyClipboard,
+  documentedRegions,
+  expectRegion,
+  failReferenceSearch,
+  region,
+} from "./sr-contract";
 import { expect, type Locator, type Page, type Route, test } from "./test";
 import { asUser } from "./users";
 
@@ -102,17 +107,9 @@ const SPEC = "The quick brown fox.";
 const TITLE = "Store notices in a table";
 const REASON = suppliedMessage(WRITE_REFUSED.error);
 const REGION_SELECTOR = '[role="status"], [role="alert"], [aria-live], output';
-const knownRegions = new Set(
-  Array.from(
-    readFileSync(new URL("../docs/accessibility.md", import.meta.url), "utf8").matchAll(
-      /^- \[(sr-[\w-]+)\]/gm
-    ),
-    ([, id]) => id
-  )
-);
+const knownRegions = documentedRegions();
 const button = (scope: Page | Locator, name: string) =>
   scope.getByRole("button", { exact: true, name });
-const region = (scope: Page | Locator, id: string) => scope.locator(`[data-sr="sr-spec-${id}"]`);
 const routeFor = (issue: string, collection: string) => `**/api/v1/issues/${issue}/${collection}`;
 const refusal = (route: Route) =>
   route.fulfill({ json: WRITE_REFUSED, status: WRITE_REFUSED.status });
@@ -132,16 +129,13 @@ async function sweepLiveRegions(scope: Page | Locator): Promise<void> {
   ).toEqual([]);
 }
 
-async function live(scope: Page | Locator, id: string, role: "status" | "alert") {
-  const notice = region(scope, id);
-  await expect(notice).toBeVisible();
-  await expect(notice).toHaveAttribute("role", role);
-  return notice;
+function live(scope: Page | Locator, id: string, role: "status" | "alert") {
+  return expectRegion(scope, `sr-spec-${id}`, role);
 }
 
 // Only the shared composer, not the rest of the opt-in outline or Agents page, is in the contract.
 async function says(scope: Page | Locator, id: string, role: "status" | "alert", words: string) {
-  await expect(await live(scope, id, role)).toHaveText(words);
+  await expectRegion(scope, `sr-spec-${id}`, role, words);
   await sweepLiveRegions(scope);
 }
 
@@ -217,16 +211,17 @@ async function failSearch(
     ["refused", REASON],
   ] as const) {
     const query = `contract-${id}-${suffix}`;
-    const match = (url: URL) => searchPath(url) && url.searchParams.get("q") === query;
-    await page.route(match, (route) =>
-      suffix === "down" ? route.abort("failed") : refusal(route)
+    const restore = await failReferenceSearch(
+      page,
+      query,
+      suffix === "down" ? "unreachable" : "refused"
     );
     await openFresh(field, `[[${query}`);
     await runClockUntil(page, says(scope, id, "status", expected));
     await field.press("Escape");
-    await expect(region(scope, id)).toHaveCount(0);
+    await expect(region(scope, `sr-spec-${id}`)).toHaveCount(0);
     await field.fill("");
-    await page.unroute(match);
+    await restore();
   }
 }
 
@@ -235,14 +230,6 @@ async function openOutline(page: Page, key: string) {
   await gotoIssue(page, `/issues/${key}/conversation`);
   await expect(composerField(page)).toBeEditable();
   return outlineBox(page);
-}
-
-async function denyClipboard(page: Page) {
-  await page.evaluate(() => {
-    navigator.clipboard.writeText = () =>
-      Promise.reject(new DOMException("Copy denied", "NotAllowedError"));
-    document.execCommand = () => false;
-  });
 }
 
 test.use({ viewport: { height: 900, width: 1440 } });
@@ -514,7 +501,10 @@ test("A margin draft can be kept or discarded [sr-spec-composer-discard] [sr-spe
     keptDraftLead("brown", "a suggestion"),
     REPLACEMENT_LEAD,
   ]);
-  await expect(region(form, "draft-offer").locator("blockquote")).toHaveText([reason, replacement]);
+  await expect(region(form, "sr-spec-draft-offer").locator("blockquote")).toHaveText([
+    reason,
+    replacement,
+  ]);
   await sweepLiveRegions(page);
   await page.reload();
   const idleOffer = await live(page, "draft-offer", "status");
@@ -558,7 +548,7 @@ test("The outline composer reports empty presses and reference failures [sr-spec
   const issue = await seed("Search from the outline");
   await page.clock.install();
   const box = await openOutline(page, issue.key);
-  await expect(region(box, "composer-outline-press-refused")).toHaveText("");
+  await expect(region(box, "sr-spec-composer-outline-press-refused")).toHaveText("");
   await composerField(page).press("Enter");
   await says(box, "composer-outline-press-refused", "status", COMPOSER_WORDS.refusals.empty);
   await composerKind(page, "ask").click();
@@ -905,7 +895,7 @@ test("A shared composer keeps drafts and uploads at their address [sr-spec-compo
   await page.unroute(path);
   const uploadElsewhere = async (files: readonly string[]) => {
     await reply(direct.id).click();
-    await expect(region(row, "composer-upload-landed-elsewhere")).toHaveCount(0);
+    await expect(region(row, "sr-spec-composer-upload-landed-elsewhere")).toHaveCount(0);
     const upload = await holdPosts(page, path);
     try {
       for (const name of files) await pastePicture(field, name);

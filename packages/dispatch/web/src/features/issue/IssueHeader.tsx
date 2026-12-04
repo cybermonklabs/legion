@@ -3,7 +3,6 @@ import { useQuery, useQueryClient } from "@tanstack/react-query";
 import { type KeyboardEvent, type ReactNode, useId, useState } from "react";
 
 import {
-  AGENT_LIST_REFILLING,
   api,
   apiErrorCodeIn,
   apiErrorMessage,
@@ -22,6 +21,7 @@ import type {
   UserState,
 } from "../../api/types";
 import { CappedGroup } from "../../components/CappedGroup";
+import { AGENT_LIST_REFILLING } from "../../components/component-words";
 import { PinButton } from "../../components/PinButton";
 import { QueryError } from "../../components/QueryError";
 import { inputMethodKey } from "../../hooks/inputMethodKey";

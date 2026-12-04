@@ -2,8 +2,8 @@ import type { ClaimHolderLiveness, ClaimHolding } from "@legion/contracts";
 import { claimHolds, claimTakeableAt, claimTakeableNow } from "@legion/contracts/claim-holds";
 import type { ReactNode } from "react";
 
-import { AGENT_LIST_REFILLING } from "../../api/client";
 import type { IssueClaim } from "../../api/types";
+import { AGENT_LIST_REFILLING } from "../../components/component-words";
 import { pillClassName, usePillWrapped } from "../../components/Pill";
 import { TruncatedText } from "../../components/TruncatedText";
 import { usePageWords, useTooltips } from "../../components/tooltips";

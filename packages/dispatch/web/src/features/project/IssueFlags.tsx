@@ -1,7 +1,7 @@
 import type { ReactNode } from "react";
 
-import { AGENT_LIST_REFILLING } from "../../api/client";
 import { Chip } from "../../components/Chip";
+import { AGENT_LIST_REFILLING } from "../../components/component-words";
 import type { ControlSize } from "../../components/control-names";
 import { textSecondaryOnCanvas } from "../../theme/shell-classes";
 import { useIssueFilters } from "./issue-filters";

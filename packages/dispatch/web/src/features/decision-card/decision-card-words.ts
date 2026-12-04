@@ -1,4 +1,4 @@
-import { notConfirmedText, offlineSurfaceText } from "../writes/write-words";
+import { offlineSurfaceText, stoppedAnewText } from "../writes/write-words";
 
 /**
  * The decision card's words (dispatch://INFRA-5702/spec#b-r-two-lists): every word the decision
@@ -78,7 +78,15 @@ export const DECISION_CHANGE_OFFLINE = offlineSurfaceText(DECISION_ACT_WORDS.sto
 
 export function decisionKeepStopped(label: string): string {
   const { stopped } = DECISION_ACT_WORDS;
-  return `${notConfirmedText(`${stopped.keep.before}${label}${stopped.keep.after}`, stopped.keep_done)} ${stopped.keep_anew}`;
+  return stoppedAnewText(
+    `${stopped.keep.before}${label}${stopped.keep.after}`,
+    stopped.keep_done,
+    stopped.keep_anew
+  );
 }
 
-export const DECISION_CHANGE_STOPPED = `${notConfirmedText(DECISION_ACT_WORDS.stopped.change, DECISION_ACT_WORDS.stopped.change_done)} ${DECISION_ACT_WORDS.stopped.change_anew}`;
+export const DECISION_CHANGE_STOPPED = stoppedAnewText(
+  DECISION_ACT_WORDS.stopped.change,
+  DECISION_ACT_WORDS.stopped.change_done,
+  DECISION_ACT_WORDS.stopped.change_anew
+);

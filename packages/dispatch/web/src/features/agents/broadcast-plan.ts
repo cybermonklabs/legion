@@ -3,8 +3,8 @@ import {
   MAX_BROADCAST_RECIPIENTS,
 } from "@legion/contracts/dispatch-api-constants";
 
-import { AGENT_LIST_REFILLING } from "../../api/client";
 import type { Agent, MessageDeliveryMode } from "../../api/types";
+import { AGENT_LIST_REFILLING } from "../../components/component-words";
 import { MODE_LABELS } from "../conversation/delivery";
 import type { AgentPart } from "../refs/AgentName";
 

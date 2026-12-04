@@ -2,8 +2,6 @@
  * These rows check what the Shell announces on its real sign-in, write, and deployment paths.
  * Chromium supplies the live-region DOM, keyboard events, tab storage, and live socket.
  */
-import { readFileSync } from "node:fs";
-
 import { RETRY_TEXT, suppliedMessage } from "../web/src/components/component-words";
 import { DRAFT_KEPT_UNITS, STORE_KEPT_UNITS } from "../web/src/features/inbox/draft-store";
 import {
@@ -34,6 +32,7 @@ import { pendingWrites } from "./keyed-writes";
 import { watchLiveSockets } from "./live-socket-watch";
 import { restoreRetiredBuilds, retireTheServedBuild } from "./seed";
 import { answeredPost, navigateInApp, refusePosts, WRITE_REFUSED } from "./sends";
+import { documentedRegions, expectRegion, region } from "./sr-contract";
 import { expect, type Page, test } from "./test";
 
 const WHOAMI = "**/auth/whoami";
@@ -48,16 +47,7 @@ const UPDATE = "sr-shell-update";
 const RENDER_ERROR = "sr-shell-render-error";
 const CONNECTION = "sr-shell-connection";
 
-const knownRegions = new Set(
-  Array.from(
-    readFileSync(new URL("../docs/accessibility.md", import.meta.url), "utf8").matchAll(
-      /^- \[(sr-shell-[\w-]+)\]/gm
-    ),
-    ([, id]) => id
-  )
-);
-
-const region = (page: Page, id: string) => page.locator(`[data-sr="${id}"]`);
+const knownRegions = documentedRegions("sr-shell-");
 
 async function sweepLiveRegions(
   page: Page,
@@ -83,13 +73,6 @@ async function sweepLiveRegions(
     regions.filter(({ id }) => id === null || !knownRegions.has(id)),
     `${state}: live regions missing a documented Shell id`
   ).toEqual([]);
-}
-
-async function expectRegion(page: Page, id: string, role: "status" | "alert") {
-  const live = region(page, id);
-  await expect(live).toBeVisible();
-  await expect(live).toHaveAttribute("role", role);
-  return live;
 }
 
 async function seedIssue() {
@@ -200,7 +183,7 @@ async function draftStates(page: Page) {
   const answer = async (id: string) => (await askCard(page, id)).getByLabel("Your answer");
   const notice = region(page, DRAFTS_NOT_KEPT);
   const says = async (state: string, words: string) => {
-    await expect(await expectRegion(page, DRAFTS_NOT_KEPT, "status")).toHaveText(words);
+    await expectRegion(page, DRAFTS_NOT_KEPT, "status", words);
     await sweepLiveRegions(page, state, [DRAFTS_NOT_KEPT]);
   };
 

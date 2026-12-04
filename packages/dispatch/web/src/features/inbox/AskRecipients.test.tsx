@@ -4,8 +4,9 @@ import { render, screen, waitFor, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { MemoryRouter } from "react-router-dom";
 
-import { AGENT_LIST_REFILLING, ApiError, api } from "../../api/client";
+import { ApiError, api } from "../../api/client";
 import type { Agent, AskFollower } from "../../api/types";
+import { AGENT_LIST_REFILLING } from "../../components/component-words";
 import { AskRecipients, reachLabel, reachRows } from "./AskRecipients";
 import { followers, renderRecipients, subscriber } from "./ask-recipients-fixture";
 

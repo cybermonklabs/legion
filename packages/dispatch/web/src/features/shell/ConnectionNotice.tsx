@@ -6,7 +6,7 @@ import {
   subscribeBrowserOnline,
   useBrowserOnline,
 } from "../../api/browser-online";
-import { ApiError } from "../../api/client";
+import { isRefusal } from "../../api/client";
 import { useLiveSocketPill } from "../../api/live-socket";
 import {
   badgeBlocking,
@@ -18,7 +18,7 @@ import {
   statusConnecting,
 } from "../../theme/shell-classes";
 import { refusedByDispatch, SEND_DEADLINE_MS } from "../writes/keyed-write";
-import { useWrites, type WriteOutcome } from "../writes/write-store";
+import { isLive, useWrites, type WriteOutcome } from "../writes/write-store";
 import {
   backOnlineNoticeText,
   offlineNoticeText,
@@ -85,11 +85,7 @@ function useBackOnlineSummary(): string | null {
       else if (outcome.kind === "landed") tracked.set(id, "sent");
       else {
         const { refusal } = outcome;
-        const definitive =
-          refusal instanceof ApiError &&
-          refusal.status >= 400 &&
-          refusal.status < 500 &&
-          refusedByDispatch(refusal);
+        const definitive = isRefusal(refusal) && refusedByDispatch(refusal);
         tracked.set(id, definitive ? "notSaved" : "notConfirmed");
       }
       if (before === null) waiting--;
@@ -103,10 +99,7 @@ function useBackOnlineSummary(): string | null {
       if (!seed && newest <= lastId) return;
       for (const row of rows) {
         if (!seed && row.id <= lastId) continue;
-        if (
-          !tracked.has(row.id) &&
-          (row.status === "queued" || row.status === "sending" || row.status === "late")
-        ) {
+        if (!tracked.has(row.id) && isLive(row)) {
           tracked.set(row.id, null);
           waiting++;
         }

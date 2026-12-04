@@ -80,6 +80,7 @@ import { pendingWrites, replayed, runClockUntil, watchWrites } from "./keyed-wri
 import { READING_PANE_WIDTH } from "./reading-pane";
 import { holdPosts, navigateInApp, refusePosts, WRITE_REFUSED } from "./sends";
 import { expandedState } from "./settled";
+import { expectRegion, region } from "./sr-contract";
 import { expect, type Locator, type Page, type Route, test } from "./test";
 
 const PROJECT = "OFFVIEW";
@@ -95,15 +96,13 @@ function button(scope: Page | Locator, name: string): Locator {
   return scope.getByRole("button", { exact: true, name });
 }
 
-function region(scope: Page | Locator, id: string): Locator {
-  return scope.locator(`[data-sr="${id}"]`);
-}
-
-async function notice(scope: Page | Locator, id: string, words: string, role = "status") {
-  const line = region(scope, id);
-  await expect(line).toBeVisible();
-  await expect(line).toHaveAttribute("role", role);
-  await expect(line).toHaveText(words);
+async function notice(
+  scope: Page | Locator,
+  id: string,
+  words: string,
+  role: "status" | "alert" = "status"
+) {
+  await expectRegion(scope, id, role, words);
 }
 
 async function expectLate(scope: Page | Locator, id: string, words: string) {
@@ -313,12 +312,12 @@ test("[off-approval] [sr-spec-approval-offline] [sr-spec-approval-late] [sr-inbo
   const approved = await issue("Approve in the Spec tab");
   const changed = await issue("Request changes in the Spec tab");
   const inboxIssue = await issue("Approve in the Inbox");
-  for (const target of [approved, changed]) {
-    await requestApproval(target.primary_artifact_id, {}, asSession());
-  }
-  const requested = withOpenedAsk(
-    await requestApproval(inboxIssue.primary_artifact_id, {}, asSession())
-  );
+  const [, , inboxRequest] = await Promise.all([
+    requestApproval(approved.primary_artifact_id, {}, asSession()),
+    requestApproval(changed.primary_artifact_id, {}, asSession()),
+    requestApproval(inboxIssue.primary_artifact_id, {}, asSession()),
+  ]);
+  const requested = withOpenedAsk(inboxRequest);
   const changePage = await context.newPage();
   const inboxPage = await context.newPage();
   await Promise.all([page, changePage, inboxPage].map((tab) => tab.clock.install()));
@@ -370,13 +369,23 @@ test("[off-approval] [sr-spec-approval-offline] [sr-spec-approval-late] [sr-inbo
       expect.poll(() => getAsk(requested.ask.id)).toMatchObject({ ask: { state: "answered" } })
     ),
   ]);
-  for (const [target, state, event] of [
+  const targets = [
     [approved, "approved", "artifact.approved"],
     [changed, "changes_requested", "artifact.changes_requested"],
     [inboxIssue, "approved", "artifact.approved"],
-  ] as const) {
-    expect((await getArtifact(target.primary_artifact_id)).approval).toMatchObject({ state });
-    expect(await eventCount(target.key, event)).toBe(1);
+  ] as const;
+  const outcomes = await Promise.all(
+    targets.map(async ([target, state, event]) => {
+      const [artifact, count] = await Promise.all([
+        getArtifact(target.primary_artifact_id),
+        eventCount(target.key, event),
+      ]);
+      return { approval: artifact.approval, count, state };
+    })
+  );
+  for (const { approval, count, state } of outcomes) {
+    expect(approval).toMatchObject({ state });
+    expect(count).toBe(1);
   }
 });
 

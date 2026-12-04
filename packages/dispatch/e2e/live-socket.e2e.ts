@@ -18,6 +18,7 @@ import {
 } from "./live-socket-watch";
 import { restoreRetiredBuilds, retireTheServedBuild } from "./seed";
 import { navigateInApp } from "./sends";
+import { expectEmptyNotice } from "./sr-contract";
 import { expect, type Page, type Request, test, type WebSocketRoute } from "./test";
 import { asUser } from "./users";
 
@@ -358,8 +359,7 @@ test("a rotation loses no event and makes no extra read of the issue @phone @fir
     await expect.poll(() => held !== undefined).toBe(true);
     const comment = await createComment(issue.key, { body: "Committed while rotation waits" }, bob);
     const pill = page.getByTestId("connection-pill");
-    await expect(pill).toHaveText("");
-    await expect(pill).toHaveClass(/\bsr-only\b/u);
+    await expectEmptyNotice(pill);
 
     if (held === undefined) throw new Error("the reopened live socket was not held");
     const rotationWindow = reads.length;
@@ -368,8 +368,7 @@ test("a rotation loses no event and makes no extra read of the issue @phone @fir
     await expect(
       page.locator(`a[href="/issues/${issue.key}/comments/${comment.id}"]`)
     ).toBeVisible();
-    await expect(pill).toHaveText("");
-    await expect(pill).toHaveClass(/\bsr-only\b/u);
+    await expectEmptyNotice(pill);
     // The control's window, to the millisecond: the two lists are of equal quiet.
     await page.waitForTimeout(1_500);
     // Read for read, sorted, so a failure names the read that differs rather than a count.
@@ -418,8 +417,7 @@ test("a page whose build Dispatch retired stops its live socket and offers Reloa
     expect(sockets.opened).toHaveLength(2);
     expect(sockets.open.size).toBe(0);
     const pill = page.getByTestId("connection-pill");
-    await expect(pill).toHaveText("");
-    await expect(pill).toHaveClass(/\bsr-only\b/u);
+    await expectEmptyNotice(pill);
   } finally {
     if (retired) await restoreRetiredBuilds();
     await alice.close();

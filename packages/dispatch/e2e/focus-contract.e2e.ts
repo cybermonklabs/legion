@@ -42,10 +42,10 @@ function button(scope: Page | Locator, name: string | RegExp) {
 
 async function pressTo(page: Page, key: string, next: Locator) {
   await page.keyboard.press(key);
+  const label = await focusLabel(next, "expected control");
+  if (label === "expected control") return;
   const focus = await focusHolder(page);
-  expect(await focusLabel(next, "expected control"), `${key} focused ${focus.name}`).toBe(
-    "expected control"
-  );
+  expect(label, `${key} focused ${focus.name}`).toBe("expected control");
 }
 
 async function tabThrough(page: Page, ...stops: Locator[]) {

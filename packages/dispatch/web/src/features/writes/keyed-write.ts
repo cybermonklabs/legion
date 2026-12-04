@@ -24,6 +24,7 @@ import {
   notConfirmedText,
   STOPPED_SEND_WORDS,
   sameKeyRetryNote,
+  stoppedAnewText,
 } from "./write-words";
 
 /**
@@ -223,13 +224,12 @@ export type StoppedControl =
  * these instead.
  */
 export function stoppedWriteNote(what: string, made: string, control: StoppedControl): string {
-  const unconfirmed = notConfirmedText(what, made);
   if ("anew" in control) {
-    return `${unconfirmed} ${control.anew}`;
+    return stoppedAnewText(what, made, control.anew);
   }
   const pressed = "again" in control ? ` Pressing ${control.again} again retries it.` : "";
   const note = retryNote(goesUnderKey(control.method), control.stopped, made);
-  return `${unconfirmed}${pressed} ${note}`;
+  return `${notConfirmedText(what, made)}${pressed} ${note}`;
 }
 
 /** What ended one attempt without Dispatch's verdict, and so makes the write again under its key:

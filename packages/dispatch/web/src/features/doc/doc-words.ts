@@ -1,4 +1,4 @@
-import { notConfirmedText, offlineSurfaceText, stillSendingText } from "../writes/write-words";
+import { offlineSurfaceText, stillSendingText, stoppedAnewText } from "../writes/write-words";
 import type { ConnectionState } from "./connection";
 
 export const DOC_CONNECTION_LABELS = {
@@ -49,9 +49,17 @@ const REVIEW_SUBJECT = "your review";
 const REVIEW_RESULT = "made";
 export const REVIEW_OFFLINE = offlineSurfaceText(REVIEW_SUBJECT);
 export const REVIEW_LATE = stillSendingText("review", REVIEW_RESULT);
-export const REQUEST_CHANGES_STOPPED = `${notConfirmedText(REVIEW_SUBJECT, REVIEW_RESULT)} Request changes sends a new review.`;
+export const REQUEST_CHANGES_STOPPED = stoppedAnewText(
+  REVIEW_SUBJECT,
+  REVIEW_RESULT,
+  "Request changes sends a new review."
+);
 export const NAME_VERSION_FAILED = "Could not name this version. Try again.";
-export const NAME_VERSION_STOPPED = `${notConfirmedText("the new version", "made")} Saving it again names a new version.`;
+export const NAME_VERSION_STOPPED = stoppedAnewText(
+  "the new version",
+  "made",
+  "Saving it again names a new version."
+);
 export const REF_SEARCH_UNREACHABLE = "Could not load references — Dispatch unreachable.";
 
 export function documentLoadFailed(reason: string): string {

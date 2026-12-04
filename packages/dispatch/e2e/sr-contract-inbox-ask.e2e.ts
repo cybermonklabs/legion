@@ -2,8 +2,6 @@
  * These rows use Chromium to read the actual Inbox and Ask card live regions after a reader acts.
  * Dispatch supplies the records and reads. The rows control only the outcomes they need to see.
  */
-import { readFileSync } from "node:fs";
-
 import { IDEMPOTENCY_KEY_TTL_MS } from "@legion/contracts/dispatch-api-constants";
 
 import type { InboxRow } from "../web/src/api/types";
@@ -81,8 +79,14 @@ import { openField } from "./inbox-view";
 import { answerTo, pendingWrites, runClockUntil } from "./keyed-writes";
 import { READING_PANE_WIDTH } from "./reading-pane";
 import { openFresh, refPicker } from "./ref-picker";
-import { searchPath } from "./search";
 import { holdPosts, pasteFile, refusePosts, WRITE_REFUSED } from "./sends";
+import {
+  denyClipboard,
+  documentedRegions,
+  expectRegion,
+  failReferenceSearch,
+  region,
+} from "./sr-contract";
 import { expect, type Locator, type Page, type Route, test } from "./test";
 
 const PROJECT = "SRINBOX";
@@ -93,19 +97,11 @@ const session = {
   actor: { ...sessionActor(), origin: { session_title: THREAD_SESSION.title, tmux: tmuxTarget } },
 };
 
-const knownRegions = new Set(
-  Array.from(
-    readFileSync(new URL("../docs/accessibility.md", import.meta.url), "utf8").matchAll(
-      /^- \[(sr-[\w-]+)\]/gm
-    ),
-    ([, id]) => id
-  )
-);
+const knownRegions = documentedRegions();
 type Role = "status" | "alert";
 
 const button = (scope: Page | Locator, name: string | RegExp) =>
   scope.getByRole("button", { exact: true, name });
-const region = (page: Page, id: string) => page.locator(`[data-sr="${id}"]`);
 const reason = suppliedMessage(WRITE_REFUSED.error);
 
 async function sweepLiveRegions(page: Page, state: string, id: string): Promise<void> {
@@ -134,25 +130,18 @@ async function sweepLiveRegions(page: Page, state: string, id: string): Promise<
   ).toEqual([]);
 }
 
-async function live(page: Page, id: string, role: Role) {
-  const line = region(page, id);
-  await expect(line).toBeVisible();
-  await expect(line).toHaveAttribute("role", role);
-  return line;
-}
-
 async function says(page: Page, id: string, text: string, role: Role) {
-  await expect(await live(page, id, role)).toHaveText(text);
+  await expectRegion(page, id, role, text);
   await sweepLiveRegions(page, `${id}: ${text}`, id);
 }
 
 async function loading(page: Page, id: string, label: string) {
-  await expect(await live(page, id, "status")).toHaveAttribute("aria-label", label);
+  await expect(await expectRegion(page, id, "status")).toHaveAttribute("aria-label", label);
   await sweepLiveRegions(page, `${id}: ${label}`, id);
 }
 
 async function alertWithRetry(page: Page, id: string, text: string) {
-  const alert = await live(page, id, "alert");
+  const alert = await expectRegion(page, id, "alert");
   await expect(alert.locator("p")).toHaveText(text);
   const retry = button(alert, RETRY_TEXT);
   await expect(retry).toHaveText(RETRY_TEXT);
@@ -347,11 +336,7 @@ async function copies(
     await says(page, id, COPIED_TEXT, "status");
     expect(await page.evaluate(() => navigator.clipboard.readText())).toBe(value);
   }
-  await page.evaluate(() => {
-    navigator.clipboard.writeText = () =>
-      Promise.reject(new DOMException("Copy denied", "NotAllowedError"));
-    document.execCommand = () => false;
-  });
+  await denyClipboard(page);
   for (const { copy, id, value, failed = copyFailedText(value) } of controls) {
     await copy.click();
     await says(page, id, failed, "status");
@@ -559,17 +544,12 @@ async function referenceFailures(field: Locator, id: string) {
     ["refused", reason],
   ] as const) {
     const query = `${id}-${outcome}`;
-    const route = (url: URL) => searchPath(url) && url.searchParams.get("q") === query;
-    await page.route(route, (request) =>
-      outcome === "unreachable"
-        ? request.abort("failed")
-        : request.fulfill({ json: WRITE_REFUSED, status: WRITE_REFUSED.status })
-    );
+    const restore = await failReferenceSearch(page, query, outcome);
     await openFresh(field, `[[${query}`);
     await says(page, id, text, "status");
     await field.press("Escape");
     await expect(refPicker(page)).toHaveCount(0);
-    await page.unroute(route);
+    await restore();
   }
 }
 

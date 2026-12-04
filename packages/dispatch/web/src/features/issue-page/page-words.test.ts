@@ -1,10 +1,11 @@
 import { expect, test } from "bun:test";
 import { readdirSync } from "node:fs";
 import type { Actor, AskResolution } from "../../api/types";
+import { ASK_RESOLUTION_WORDS } from "../../components/component-words";
 import * as askBodyWords from "../ask-body/ask-body-words";
 import * as decisionCardWords from "../decision-card/decision-card-words";
 import { compiledBlockSchema } from "../doc/schema";
-import { ASK_RESOLUTION_WORDS, askResolutionBadge } from "../refs/actor";
+import { askResolutionBadge } from "../refs/actor";
 import * as pageStructure from "./page-structure";
 import {
   freeze,

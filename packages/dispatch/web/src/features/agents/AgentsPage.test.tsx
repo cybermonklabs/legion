@@ -24,7 +24,6 @@ import { answerAgentStates } from "../../__tests__/send-answers";
 import { userOnFakeClock } from "../../__tests__/user";
 import { wholeText } from "../../__tests__/whole-text";
 import {
-  AGENT_LIST_REFILLING,
   ApiError,
   api,
   NetworkError,
@@ -47,6 +46,7 @@ import type {
   UserAgentStates,
 } from "../../api/types";
 import { AuthGate } from "../../app";
+import { AGENT_LIST_REFILLING } from "../../components/component-words";
 import { CONTROL } from "../../components/control-names";
 import type { BroadcastRequest } from "./broadcast-plan";
 import { messageDeliveryFields } from "./delivery-fixture";

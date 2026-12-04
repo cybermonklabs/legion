@@ -1,5 +1,5 @@
 import type { AskUrgency } from "../../api/types";
-import { notConfirmedText, offlineSurfaceText, stillSendingText } from "../writes/write-words";
+import { offlineSurfaceText, stillSendingText, stoppedAnewText } from "../writes/write-words";
 
 export const INBOX_HELD_LEFT = "This item left your Inbox.";
 export const INBOX_HELD_ANSWERED_ELSEWHERE = "This ask was answered elsewhere.";
@@ -23,12 +23,20 @@ export const REPLY_FAILED = "Could not post your reply.";
 export const ASK_REPLY_SUBJECT = "your reply";
 export const ASK_REPLY_OFFLINE = offlineSurfaceText(ASK_REPLY_SUBJECT);
 export const MARK_ALL_REFUSED_TEXT = "Nothing was marked read.";
-export const MARK_ALL_STOPPED_TEXT = `${notConfirmedText("the read mark", "saved")} The Inbox is read again from Dispatch, and Mark all read sends a new mark for any thread still unread.`;
+export const MARK_ALL_STOPPED_TEXT = stoppedAnewText(
+  "the read mark",
+  "saved",
+  "The Inbox is read again from Dispatch, and Mark all read sends a new mark for any thread still unread."
+);
 const APPROVE_SUBJECT = "your approval";
 const APPROVE_RESULT = "recorded";
 export const APPROVE_OFFLINE = offlineSurfaceText(APPROVE_SUBJECT);
 export const APPROVE_LATE = stillSendingText("approval", APPROVE_RESULT);
-export const APPROVE_STOPPED_TEXT = `${notConfirmedText(APPROVE_SUBJECT, APPROVE_RESULT)} Pressing Approve again sends a new approval.`;
+export const APPROVE_STOPPED_TEXT = stoppedAnewText(
+  APPROVE_SUBJECT,
+  APPROVE_RESULT,
+  "Pressing Approve again sends a new approval."
+);
 
 export function openingText(label: string): string {
   return `Opening ${label}`;
@@ -81,11 +89,19 @@ export function restoreRefused(n: number, reason: string): string {
 }
 
 export function dismissStopped(n: number): string {
-  return `${notConfirmedText(dismissalOf(n), "made")} Dismissing ${n === 1 ? "it" : "them"} again sends a new write.`;
+  return stoppedAnewText(
+    dismissalOf(n),
+    "made",
+    `Dismissing ${n === 1 ? "it" : "them"} again sends a new write.`
+  );
 }
 
 export function restoreStopped(n: number): string {
-  return `${notConfirmedText(restoreOf(n), "made")} Moving ${n === 1 ? "it" : "them"} back again sends a new write.`;
+  return stoppedAnewText(
+    restoreOf(n),
+    "made",
+    `Moving ${n === 1 ? "it" : "them"} back again sends a new write.`
+  );
 }
 
 export function bulkSnoozeRefused(n: number, count: number, reason: string): string {
@@ -106,7 +122,7 @@ export function bulkSnoozeStopped(n: number, count: number): string {
     n === 1
       ? "It stays marked, and the next pick snoozes it as a new write."
       : "They stay marked, and the next pick snoozes them as a new write.";
-  return `${notConfirmedText(`the snooze of ${n} of ${count}`, "saved")} ${next}`;
+  return stoppedAnewText(`the snooze of ${n} of ${count}`, "saved", next);
 }
 /** The words of the request's documents and of its Approve. */
 export const APPROVAL_REQUEST_WORDS = Object.freeze({

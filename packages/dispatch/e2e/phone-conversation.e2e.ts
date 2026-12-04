@@ -1,10 +1,6 @@
 import { RECONNECT_SPREAD_MS } from "../web/src/api/live-socket";
 import { MIN_REFETCH_INTERVAL_MS } from "../web/src/api/query-refresh";
-import {
-  BACK_ONLINE_PREFIX,
-  offlineNoticeText,
-  RECONNECTING_TEXT,
-} from "../web/src/features/shell/shell-words";
+import { BACK_ONLINE_PREFIX, RECONNECTING_TEXT } from "../web/src/features/shell/shell-words";
 import { DWELL_MS } from "../web/src/features/shell/useDwell";
 import {
   createComment,
@@ -20,6 +16,7 @@ import {
 import { expectUncovered } from "./layout";
 import { isLiveSocketUrl } from "./live-socket-watch";
 import { answeredPost, holdPosts, refusePosts, WRITE_REFUSED, WRITE_REFUSED_TEXT } from "./sends";
+import { expectEmptyNotice, offlineNoticePattern } from "./sr-contract";
 import { expect, type Locator, type Page, test } from "./test";
 import { asUser } from "./users";
 
@@ -30,10 +27,6 @@ const session = {
   actor: { kind: "session" as const, id: "e2e-phone-conversation" },
   as: "agent" as const,
 };
-const offlineNotice = new RegExp(
-  `^${offlineNoticeText(String.raw`\d{1,2}:\d{2}(?:\s*[AP]M)?`).replaceAll(".", "\\.")}$`,
-  "u"
-);
 
 /** Every fact these rows poll for lands in milliseconds: Playwright's default 100/250/500/1000
  *  ladder would first see it a quarter-second late. */
@@ -783,7 +776,7 @@ test("on a phone, the shell's status corner covers none of Jump to latest @phone
     // The outage draws the pill, and a pin pressed under it is kept and never answered, so the
     // indicator names it above the pill for as long as this row reads them.
     await network.offline();
-    await expect(pill).toHaveText(offlineNotice);
+    await expect(pill).toHaveText(offlineNoticePattern);
     await page
       .getByRole("list", { name: "Conversation turns" })
       .locator(":scope > li")
@@ -889,7 +882,7 @@ test("on a phone, the connection pill covers none of the docked composer @phone"
     await expect(form.getByText(WRITE_REFUSED_TEXT)).toBeVisible();
 
     await network.offline();
-    await expect(pill).toHaveText(offlineNotice);
+    await expect(pill).toHaveText(offlineNoticePattern);
     await expectUncovered(pill, form);
     await page.setViewportSize(phone);
     await expectUncovered(pill, form);
@@ -897,8 +890,7 @@ test("on a phone, the connection pill covers none of the docked composer @phone"
     await expectUncovered(pill, form);
 
     await network.online();
-    await expect(pill).toHaveText("");
-    await expect(pill).toHaveClass(/\bsr-only\b/u);
+    await expectEmptyNotice(pill);
   } finally {
     await alice.close();
   }
@@ -986,7 +978,7 @@ test("on a phone, the connection pill covers none of a thread's composers @phone
     refuse();
     await expect(threadForm.getByText(WRITE_REFUSED_TEXT)).toBeVisible();
     await network.offline();
-    await expect(pill).toHaveText(offlineNotice);
+    await expect(pill).toHaveText(offlineNoticePattern);
     await expectUncovered(pill, threadForm);
     await network.online();
     await reconnected(page, pill);
@@ -1000,7 +992,7 @@ test("on a phone, the connection pill covers none of a thread's composers @phone
     await cardForm.getByRole("button", { exact: true, name: "Send" }).click();
     await expect(cardForm.getByText(WRITE_REFUSED_TEXT)).toBeVisible();
     await network.offline();
-    await expect(pill).toHaveText(offlineNotice);
+    await expect(pill).toHaveText(offlineNoticePattern);
     await expectUncovered(pill, cardForm);
     await page.setViewportSize(phone);
     await expectUncovered(pill, cardForm);

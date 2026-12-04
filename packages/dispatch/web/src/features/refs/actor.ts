@@ -20,8 +20,6 @@ export function askResolutionReason(resolution: AskResolution): string | undefin
   return resolution.reason;
 }
 
-export { ASK_RESOLUTION_WORDS } from "../../components/component-words";
-
 /** The badge naming how an ask was resolved, which is also the verb of its resolution line. */
 export function askResolutionBadge(resolution: AskResolution): string {
   switch (resolution.kind) {
