@@ -758,10 +758,13 @@ func (p *Pool) Outbox() (*Pool, error) {
 // relayPoolSize bounds the pool the delivery relay works through: the reads of a relay
 // (api.Background.RelayIntent), its claim transactions, its settle, the outbox's fence inside
 // that settle, and the intent pass and claim renewal that drive it (outbox.Deps.IntentStore).
-// Four, because the intent pass relays at most four lanes at once (outbox.intentPassWorkers,
-// which is outbox.concurrentBatches) and a relay holds one connection at a time, so four serve
-// every relay the pass has in flight; a relay past the fourth - one of them, or one an event's
-// own batch sends - waits for a connection of this pool, never for a request's.
+// Four, the lanes the intent pass relays at once (outbox.intentPassWorkers, which is
+// outbox.concurrentBatches). A lane relays up to four of its intents side by side
+// (outbox.chainRelayWindow), so a pass can have up to sixteen relays in flight on these four
+// connections, and a burst to one session, which is one lane, can take all four. Each relay holds
+// a connection only for one statement or one short transaction at a time, so the relays in flight
+// take turns on them; a relay that finds all four held - one of the pass's, or one an event's own
+// batch sends - waits for a connection of this pool, never for a request's.
 //
 // It is the case Outbox and Horizon already answer. Under load the API's requests queue for the
 // shared pool's connections, and every statement of a relay queued behind them holds back the

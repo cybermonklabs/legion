@@ -39,12 +39,24 @@ const intentMaxRetryAge = 24 * time.Hour
 // settle - runs there rather than on the shared pool the API's requests read through. Under load
 // those requests hold every shared connection and grow the pool one dial at a time, and a relay
 // queued behind them keeps the request waiting for its outcome waiting (store.relayPoolSize).
+//
+// The outbox relays several intents of one chain at once, each with its turn on its context
+// (model.SendTurn): the relay waits for that turn right before its listener send, with no
+// transaction held, and hands it on once the listener answered a send it will not try again,
+// before its settle, so the chain's sends go one after another while the rest of each relay
+// overlaps them.
 func (s *server) relayIntent(
 	ctx context.Context,
 	intent model.DeliveryIntent,
 	fence func(context.Context, pgx.Tx) error,
-) (model.IntentOutcome, error) {
+) (outcome model.IntentOutcome, err error) {
 	ctx = store.OnRelayPool(ctx)
+	// Every relay releases its turn as it returns: settled, with a send or with none (a deleted
+	// post, an attempt already settled, a superseded mode, a lost claim), it hands the turn on;
+	// retried, failed or left to another sender, it stops every turn behind it, as the outbox
+	// holds the rest of a chain behind a send that did not settle.
+	turn := model.SendTurnOf(ctx)
+	defer func() { turn.Release(err == nil && outcome.Settled) }()
 	if intent.PostKind == model.IntentPostComment {
 		return s.relayCommentIntent(ctx, intent, fence)
 	}
@@ -505,6 +517,11 @@ func (s *server) relayCommentIntent(
 		return model.IntentOutcome{}, fmt.Errorf("encode comment mention delivery frame: %w", err)
 	}
 	wanted := commentExpectsReply(comment)
+	// Wait for this intent's turn on its chain (model.SendTurn), with no transaction held: each
+	// intent before it has handed its turn on.
+	if err := model.SendTurnOf(ctx).Await(ctx); err != nil {
+		return model.IntentOutcome{}, err
+	}
 	outcome := s.sendResolvedDelivery(ctx, target, target.Target, comment.Body, intent.DedupeID, nil, wanted, frame, false)
 	// The listener has answered: from here the outbox's fence fires its afterIntentSend seam
 	// (model.WithIntentSendAnswered), whichever of the writes below calls it.
@@ -522,6 +539,9 @@ func (s *server) relayCommentIntent(
 		}
 	}
 
+	// The send is answered and not tried again: hand the turn on, so the next intent's send goes
+	// while this one settles.
+	model.SendTurnOf(ctx).Release(true)
 	attemptState, failure := deliveryOutcome(outcome.failure, outcome.queued)
 	return s.settleRelayIntent(ctx, relaySettleInput{
 		intent:        intent,
@@ -813,6 +833,11 @@ func (s *server) relayMessageIntent(
 	message = pending.message
 	isConnectedOnly := pending.connectedOnly || isSessionSwitch(message, pending.resolved.Delivery)
 	wanted := contracts.ExpectsReplyOptional
+	// Wait for this intent's turn on its chain (model.SendTurn), with no transaction held: each
+	// intent before it has handed its turn on.
+	if err := model.SendTurnOf(ctx).Await(ctx); err != nil {
+		return model.IntentOutcome{}, err
+	}
 	outcome := s.sendResolvedDelivery(
 		ctx, pending.resolved, messageTarget(message.Target), message.Body, intent.DedupeID,
 		pending.urgency, wanted, pending.frame, isConnectedOnly,
@@ -845,6 +870,9 @@ func (s *server) relayMessageIntent(
 		}
 	}
 
+	// The send, or the queue for a session the listener has no record of, is answered and not
+	// tried again: hand the turn on, so the next intent's send goes while this one settles.
+	model.SendTurnOf(ctx).Release(true)
 	attemptState, failure := deliveryOutcome(outcome.failure, outcome.queued)
 	return s.settleRelayIntent(ctx, relaySettleInput{
 		intent:        intent,

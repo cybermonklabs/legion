@@ -271,7 +271,22 @@ type chainSend struct {
 	// event's own.
 	intentDecided bool
 	intentKey     string
+	// turn is the turn an intent's send was launched with (model.SendTurn), nil for every other
+	// send: its relay sends only once the intent before it on the chain handed its turn on.
+	// launchedAhead is that the send was launched before it was the chain's next (sendChains,
+	// chainRelayWindow) and its answer has not been read yet.
+	turn          *model.SendTurn
+	launchedAhead bool
 }
+
+// chainRelayWindow is how many intents of one chain relay at once, in a batch's chain of one
+// (owner, destination key) (sendChains) and in the intent pass's lane of one (relayIntentLane).
+// Each relay waits for its turn (model.SendTurn) before its listener send, so the sends still go
+// one after another, in the chain's order, while each intent's reads, claim, resolution and
+// settle overlap the sends beside it. Four, the size of the relay's own pool (store.relayPoolSize,
+// unexported there): a relay holds a connection of that pool only for one statement or one short
+// transaction at a time, and never while it waits for its turn.
+const chainRelayWindow = 4
 
 // sent reports whether the send counts as one the batch made: its answer is in, it was not refused
 // for the hold's deadline, and the batch did offer it to NATS - which it does not for a role route
@@ -309,8 +324,11 @@ func (s *chainSend) heldByHolder() *roleForward {
 // chain is the sends of one owner's events to one destination key, in id order. Its next send is
 // made only once the one before it reached its destination or was refused for good, and once the
 // earlier event's topic send it waits for (chainSend.after) reached the topic family or was
-// refused for good. owner is whose lane the chain runs in: a batch settles and releases an owner
-// once every chain of that owner has finished (sendChains, publishBatch).
+// refused for good; an intent's relay may start before that, launched ahead, and makes its
+// listener send only once the intent before it handed its turn on (chainRelayWindow,
+// sendChains). next is the send the loop reads next. owner is whose lane the chain runs in: a
+// batch settles and releases an owner once every chain of that owner has finished (sendChains,
+// publishBatch).
 type chain struct {
 	owner string
 	sends []*chainSend
@@ -323,12 +341,14 @@ type chain struct {
 // family neither reached nor refused for good (below), an earlier event whose list is incomplete
 // may still owe that key (below), or an earlier event's own copy for that key waits on a mention
 // (below), in which case the event is held back from it (batchEvent.held). Every destination key of
-// every owner is a chain of its own, and a chain's sends go one at a time (sendChains), so the
-// order holds per (owner, destination key): event N+1 of an owner reaches a destination only after
-// every earlier unpublished event of that owner bound for it has. A destination that stalls - its
-// send failed, its event is waiting out a back-off with that destination unreached, or its copy
-// waits on a mention - holds back that destination's later events of that owner, and nothing else
-// unless it is the owner's topic family.
+// every owner is a chain of its own, and a chain's sends reach their destination one at a time
+// (sendChains) - the listener sends of its intents too, while up to chainRelayWindow of those
+// intents relay side by side, each one's work before and after its send overlapping the sends
+// beside it - so the order holds per (owner, destination key): event N+1 of an owner reaches a
+// destination only after every earlier unpublished event of that owner bound for it has. A
+// destination that stalls - its send failed, its event is waiting out a back-off with that
+// destination unreached, or its copy waits on a mention - holds back that destination's later
+// events of that owner, and nothing else unless it is the owner's topic family.
 //
 // The owner's topic family holds back every key. Each session that follows the owner receives on
 // that family beside its own agent subject, and its relay hands it both in stream order, so a later
@@ -548,6 +568,19 @@ func planChains(events []*batchEvent) []*chain {
 // that stops before the stand-in goes leaves the send lost, so the next scan sends the event
 // again, and its stand-in after it.
 //
+// The intent sends of a chain relay side by side, up to chainRelayWindow of them, and their
+// listener sends still go one at a time and in the chain's order. Behind a chain's intent send in
+// flight, each following send of the chain is launched ahead while it is an intent's, its after
+// has passed and the batch has not stopped (launchAhead), with the turn of the send before it
+// (model.SendTurn): its relay reads, claims, resolves and prepares at once, and waits for that
+// turn before its listener send, so what overlaps is each intent's work before and after its
+// send. Its answer is read once it is the chain's next, so the rest of the state machine reads it
+// as any other send's. A send that will be retried, an error, or a claim another sender holds
+// releases its turn as not sent, which stops the turns behind it: the relays launched ahead of it
+// then make no send and leave their intents pending, as the chain held behind it leaves them. A
+// send launched ahead that the loop never read - held back, the batch stopped, ctx ended - is read
+// before sendChains returns, so no relay it launched ahead outlives the batch.
+//
 // settled is called once per owner, as soon as the last chain of that owner has finished - its
 // sends all answered, or the rest of them held back or never made - so the batch can settle,
 // record and release that owner while the other owners' chains are still sending (publishBatch).
@@ -579,6 +612,33 @@ func sendChains(ctx context.Context, deps Deps, hold fence, holder uuid.UUID, se
 		c.next = len(c.sends)
 		finish(c)
 	}
+	// launched are the intent sends launched ahead (launchAhead): the loop reads each once it is
+	// its chain's next, and the end of sendChains reads each the loop left unread.
+	var launched []*chainSend
+	// launchAhead launches, behind c's intent send in flight at c.next, the intent sends that
+	// follow it on c, in order, each with the turn of the send before it (model.SendTurn), so its
+	// relay makes its listener send only once that one handed its turn on. It launches a send
+	// while fewer than chainRelayWindow sends from c.next on are launched, the send is an intent's,
+	// the topic send it waits for (chainSend.after) has passed, and the batch has not stopped, and
+	// stops at the first send that fails one of those.
+	launchAhead := func(c *chain) {
+		if c.next >= len(c.sends) || c.sends[c.next].dest.intent == nil {
+			return
+		}
+		for k := c.next + 1; k < len(c.sends) && k-c.next < chainRelayWindow; k++ {
+			send := c.sends[k]
+			if send.launchedAhead {
+				continue
+			}
+			if send.dest.intent == nil || (send.after != nil && !send.after.passed()) || stopped || ctx.Err() != nil {
+				return
+			}
+			send.turn = model.NewSendTurn(c.sends[k-1].turn)
+			send.answer = relayIntentDestination(ctx, deps, hold, holder, *send.dest.intent, send.turn)
+			send.launchedAhead = true
+			launched = append(launched, send)
+		}
+	}
 	issue := func(c *chain) {
 		if stopped || ctx.Err() != nil {
 			finish(c)
@@ -590,8 +650,14 @@ func sendChains(ctx context.Context, deps Deps, hold fence, holder uuid.UUID, se
 			return
 		}
 		if send.dest.intent != nil {
-			send.answer = relayIntentDestination(ctx, deps, hold, holder, *send.dest.intent)
+			// A send launched ahead is relaying already, its answer unread: the chain takes it on
+			// as its next as it is.
+			if !send.launchedAhead {
+				send.turn = model.NewSendTurn(nil)
+				send.answer = relayIntentDestination(ctx, deps, hold, holder, *send.dest.intent, send.turn)
+			}
 			inflight = append(inflight, c)
+			launchAhead(c)
 			return
 		}
 		routed := send.event.item
@@ -642,7 +708,9 @@ func sendChains(ctx context.Context, deps Deps, hold fence, holder uuid.UUID, se
 	// topic send reached the topic family or was refused for good, and to its end when it failed or
 	// was held back, its sends held back by the event whose failed send stopped it, the topic send's
 	// own or the one that held it back. A batch that stopped makes no further send, so a parked
-	// chain then ends with its sends unsent, as every other chain does.
+	// chain then ends with its sends unsent, as every other chain does. The answer that ran it may
+	// also be the topic send an intent send behind a chain's next waits for, so each chain in
+	// flight then launches ahead what it now can.
 	unpark := func() {
 		taken := parked
 		parked = parked[:0]
@@ -660,6 +728,9 @@ func sendChains(ctx context.Context, deps Deps, hold fence, holder uuid.UUID, se
 			default:
 				parked = append(parked, c)
 			}
+		}
+		for _, c := range inflight {
+			launchAhead(c)
 		}
 	}
 	settle := func(index int, err error) {
@@ -762,17 +833,24 @@ func sendChains(ctx context.Context, deps Deps, hold fence, holder uuid.UUID, se
 			finish(c)
 		}
 	}
+	// received settles the answer the loop took from inflight[index]'s send, which is read now
+	// if it was launched ahead.
+	received := func(index int, err error) {
+		c := inflight[index]
+		c.sends[c.next].launchedAhead = false
+		settle(index, err)
+	}
 	for _, c := range chains {
 		issue(c)
 	}
-	// Each chain has at most one send in flight, so the select's cases are at most every chain's
-	// and ctx's.
+	// The loop reads one send of each chain at a time, its next, so the select's cases are at most
+	// every chain's and ctx's.
 	cases := make([]reflect.SelectCase, 0, len(chains)+1)
 	for len(inflight) > 0 {
 		// An answer already in is taken first, in the order the chains were planned, so a batch
 		// whose answers are all in proceeds the same way every time.
 		if index, err, ok := firstAnswered(inflight); ok {
-			settle(index, err)
+			received(index, err)
 			continue
 		}
 		if ctx.Err() != nil {
@@ -794,7 +872,16 @@ func sendChains(ctx context.Context, deps Deps, hold fence, holder uuid.UUID, se
 		if !value.IsNil() {
 			err = value.Interface().(error)
 		}
-		settle(chosen, err)
+		received(chosen, err)
+	}
+	// A send launched ahead that the loop never read - its chain held back behind a send that did
+	// not reach its destination, the batch stopped, or ctx ended - is still relaying, or has
+	// answered: its turn stops it before its send, or it sends and settles, or ctx's end ends it.
+	// Each is read here, so no relay launched ahead outlives the batch.
+	for _, send := range launched {
+		if send.launchedAhead {
+			<-send.answer
+		}
 	}
 }
 

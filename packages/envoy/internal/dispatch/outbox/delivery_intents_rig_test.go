@@ -574,7 +574,9 @@ const standInLastSeen = 1762000000000
 // (answers). A send stores its message on the session's agent subject (agentLanes) under
 // agent.<session>.<idempotency key>, a repeat answered duplicate. A send marked with a role whose
 // claim names another session is kept on the role's lane, which hands it to that holder, and
-// answered 202 (listenerwire.SendRequest.Role). Every send is recorded, in arrival order.
+// answered 202 (listenerwire.SendRequest.Role). Every send is recorded, in arrival order. A send
+// under a key the test holds (hold) is recorded as it arrives and answered once the hold is
+// released.
 type standInListener struct {
 	url   string
 	lanes *agentLanes
@@ -583,8 +585,11 @@ type standInListener struct {
 	answers     map[string]string
 	holders     map[string]string
 	roleOutages map[string]bool
-	sends       []standInSend
-	envelopes   int
+	// held is the gate of each idempotency key whose sends the stand-in holds (hold), closed
+	// when the test releases it.
+	held      map[string]chan struct{}
+	sends     []standInSend
+	envelopes int
 }
 
 // standInSend is one send the stand-in took: the session and the role it named, its idempotency
@@ -602,6 +607,8 @@ const (
 	sendModeRefused = "refused"
 	sendOutage      = "outage"
 	sendKeptPrefix  = "kept for "
+	// sendHeld is a send that arrived under a key the test holds (hold) and is not answered yet.
+	sendHeld = "held"
 )
 
 func (s standInSend) String() string {
@@ -614,7 +621,7 @@ func newStandInListener(t *testing.T, answers, holders map[string]string) *stand
 	t.Helper()
 	l := &standInListener{
 		lanes: newAgentLanes(), answers: map[string]string{}, holders: map[string]string{},
-		roleOutages: map[string]bool{},
+		roleOutages: map[string]bool{}, held: map[string]chan struct{}{},
 	}
 	maps.Copy(l.answers, answers)
 	maps.Copy(l.holders, holders)
@@ -700,7 +707,10 @@ func (l *standInListener) failRoleLookup(role string) {
 	l.roleOutages[role] = true
 }
 
-// writeSend answers POST /v1/messages/send as its target session is set to answer.
+// writeSend answers POST /v1/messages/send as its target session is set to answer. A send under a
+// key the test holds is recorded as it arrives, waits until the hold is released or its request
+// ends, and is then answered as any other, its answer taking the place of its arrival in the
+// record.
 func (l *standInListener) writeSend(t *testing.T, w http.ResponseWriter, r *http.Request) {
 	var send listenerwire.SendRequest
 	if err := json.NewDecoder(r.Body).Decode(&send); err != nil {
@@ -720,6 +730,15 @@ func (l *standInListener) writeSend(t *testing.T, w http.ResponseWriter, r *http
 		}
 		taken.attempt = frame.Delivery.Attempt
 	}
+	record := l.record
+	if gate := l.gateOf(send.IdempotencyKey); gate != nil {
+		arrived := l.arrive(taken)
+		select {
+		case <-gate:
+		case <-r.Context().Done():
+		}
+		record = func(send standInSend) { l.recordAt(arrived, send) }
+	}
 	l.mu.Lock()
 	answer := l.answers[send.TargetSession]
 	holder, held := l.holders[send.Role]
@@ -729,20 +748,20 @@ func (l *standInListener) writeSend(t *testing.T, w http.ResponseWriter, r *http
 	switch {
 	case answer == answersModeRefused:
 		taken.answered = sendModeRefused
-		l.record(taken)
+		record(taken)
 		w.WriteHeader(http.StatusForbidden)
 		_, _ = w.Write([]byte(`{"error":"session ` + send.TargetSession + ` (` + send.TargetSession + `) does not advertise steer"}`))
 		return
 	case answer == answersOutage:
 		taken.answered = sendOutage
-		l.record(taken)
+		record(taken)
 		w.WriteHeader(http.StatusServiceUnavailable)
 		_, _ = w.Write([]byte(`{"error":"service starting"}`))
 		return
 	case send.Role != "" && held && holder != send.TargetSession:
 		l.lanes.store(holder, contracts.AgentSendDedupeKey(holder, send.IdempotencyKey), sendOf(send.IdempotencyKey), "")
 		taken.answered = sendKeptPrefix + holder
-		l.record(taken)
+		record(taken)
 		w.WriteHeader(http.StatusAccepted)
 		_ = json.NewEncoder(w).Encode(map[string]any{
 			"event_id": "kept-" + envelope, "recipient": send.TargetSession, "holder": holder,
@@ -759,7 +778,7 @@ func (l *standInListener) writeSend(t *testing.T, w http.ResponseWriter, r *http
 		taken.answered = sendDuplicate
 		reply["duplicate"] = true
 	}
-	l.record(taken)
+	record(taken)
 	_ = json.NewEncoder(w).Encode(reply)
 }
 
@@ -767,6 +786,55 @@ func (l *standInListener) record(send standInSend) {
 	l.mu.Lock()
 	defer l.mu.Unlock()
 	l.sends = append(l.sends, send)
+}
+
+// arrive records send as held (sendHeld), and answers its place in the record.
+func (l *standInListener) arrive(send standInSend) int {
+	l.mu.Lock()
+	defer l.mu.Unlock()
+	send.answered = sendHeld
+	l.sends = append(l.sends, send)
+	return len(l.sends) - 1
+}
+
+// recordAt records send in the place arrive gave its arrival.
+func (l *standInListener) recordAt(index int, send standInSend) {
+	l.mu.Lock()
+	defer l.mu.Unlock()
+	l.sends[index] = send
+}
+
+// hold holds every send under idempotencyKey from now on: each is recorded as it arrives
+// (allSends shows it, answered sendHeld) and answered only once release is called or its request
+// ends. release ends the hold; it is safe to call more than once, and t's cleanup calls it, so no
+// held send outlives the test.
+func (l *standInListener) hold(t *testing.T, idempotencyKey string) (release func()) {
+	t.Helper()
+	gate := make(chan struct{})
+	l.mu.Lock()
+	l.held[idempotencyKey] = gate
+	l.mu.Unlock()
+	var once sync.Once
+	release = func() {
+		once.Do(func() {
+			l.mu.Lock()
+			delete(l.held, idempotencyKey)
+			l.mu.Unlock()
+			close(gate)
+		})
+	}
+	t.Cleanup(release)
+	return release
+}
+
+// gateOf is the gate of the hold on idempotencyKey, nil where the test holds no send under it.
+func (l *standInListener) gateOf(idempotencyKey string) <-chan struct{} {
+	l.mu.Lock()
+	defer l.mu.Unlock()
+	if gate, held := l.held[idempotencyKey]; held {
+		return gate
+	}
+	return nil
 }
 
 // answer sets how the stand-in answers every send to session from now on.

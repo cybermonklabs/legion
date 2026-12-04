@@ -2,6 +2,8 @@ package model
 
 import (
 	"context"
+	"errors"
+	"sync"
 	"time"
 )
 
@@ -137,4 +139,83 @@ func WithIntentSendAnswered(ctx context.Context) context.Context {
 func IntentSendAnswered(ctx context.Context) bool {
 	answered, _ := ctx.Value(intentSendAnsweredKey{}).(bool)
 	return answered
+}
+
+// SendTurn orders the listener sends of the delivery intents one chain relays side by side: a
+// batch's chain of one (owner, destination key) and the intent pass's lane of one
+// (dispatch://INFRA-7343, spec v8 R5). The owner's order holds for the listener sends alone, so
+// each intent's reads, claim, resolution and settle may overlap the sends of the intents beside
+// it: the outbox relays several intents of one chain at once, and each relay waits for its turn
+// (Await) right before its send, so the sends still go one after another, in the chain's order.
+// A relay hands its turn on (Release) as soon as the listener answered a send it will not try
+// again, before its settle, and in any case as it returns: as sent when it settled the intent,
+// and as not sent when it will try again, failed, or left the attempt to another sender, which
+// stops every turn behind it, as the outbox holds the rest of a chain behind a send that did not
+// settle.
+type SendTurn struct {
+	after    *SendTurn
+	released chan struct{}
+	once     sync.Once
+	sent     bool
+}
+
+// ErrSendTurnStopped is what Await answers once an earlier turn of its chain was released as not
+// sent: the relay behind it makes no send.
+var ErrSendTurnStopped = errors.New("delivery intent relay: an earlier intent on its chain did not send, so this one did not either")
+
+// NewSendTurn is the turn of an intent whose chain relays after as the turn of the intent before
+// it, nil for the first intent of the chain.
+func NewSendTurn(after *SendTurn) *SendTurn {
+	return &SendTurn{after: after, released: make(chan struct{})}
+}
+
+// Await waits for t's turn: it answers nil at once for a nil turn or the first of its chain, nil
+// once every turn before t was released as sent, ErrSendTurnStopped once one of them was released
+// as not sent, and ctx's error if ctx ends first. It asks every earlier turn of the chain, not only
+// the one before t: a relay that settled its intent with no send of its own - a deleted post, an
+// attempt already settled - releases its turn as sent without waiting for the one before it, so
+// that turn alone does not say the sends before it went.
+func (t *SendTurn) Await(ctx context.Context) error {
+	if t == nil {
+		return nil
+	}
+	for before := t.after; before != nil; before = before.after {
+		select {
+		case <-before.released:
+		case <-ctx.Done():
+			return ctx.Err()
+		}
+		if !before.sent {
+			return ErrSendTurnStopped
+		}
+	}
+	return nil
+}
+
+// Release releases t, as sent or not: the first call decides, and later calls do nothing, as does
+// a call on a nil turn.
+func (t *SendTurn) Release(sent bool) {
+	if t == nil {
+		return
+	}
+	t.once.Do(func() {
+		t.sent = sent
+		close(t.released)
+	})
+}
+
+// sendTurnKey carries a relay's SendTurn on its context.
+type sendTurnKey struct{}
+
+// WithSendTurn is ctx carrying turn, the relay's turn on its chain. The outbox sets it, and the
+// relay (api) reads it with SendTurnOf, as it reads WithIntentSendAnswered's mark: the context is
+// the one thing the two share while the relay runs.
+func WithSendTurn(ctx context.Context, turn *SendTurn) context.Context {
+	return context.WithValue(ctx, sendTurnKey{}, turn)
+}
+
+// SendTurnOf is the turn ctx carries (WithSendTurn), nil when it carries none.
+func SendTurnOf(ctx context.Context) *SendTurn {
+	turn, _ := ctx.Value(sendTurnKey{}).(*SendTurn)
+	return turn
 }
