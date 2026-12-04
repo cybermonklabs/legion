@@ -7,11 +7,9 @@ import type { MutationKey } from "@tanstack/react-query";
 import {
   type ComponentProps,
   type KeyboardEvent,
-  type MouseEvent,
   type ReactNode,
   type Ref,
   type RefObject,
-  type SubmitEvent,
   useCallback,
   useEffect,
   useId,
@@ -28,7 +26,7 @@ import {
   isCapExceeded,
   isDecisionBlockInBody,
 } from "../../api/client";
-import type { Agent, AskUrgency } from "../../api/types";
+import type { Agent } from "../../api/types";
 import { heldPress } from "../../components/held-press";
 import { RefusableButton } from "../../components/RefusableButton";
 import { inputMethodKey } from "../../hooks/inputMethodKey";
@@ -72,13 +70,14 @@ import { ComposerAskSettings } from "./ComposerAskSettings";
 import { ComposerDeliveryNotices } from "./ComposerDeliveryNotices";
 import { ComposerDiscardPrompt } from "./ComposerDiscardPrompt";
 import { ComposerFoot } from "./ComposerFoot";
+import { ComposerForm } from "./ComposerForm";
 import { ComposerHeader } from "./ComposerHeader";
 import {
   ComposerGoneStatementOffers,
   ComposerKeptOffers,
   splitKeptAway,
 } from "./ComposerKeptDrafts";
-import { ComposerLateStatus } from "./ComposerLateStatus";
+import { ComposerReplyRow } from "./ComposerReplyRow";
 import { ComposerSendState } from "./ComposerSendState";
 import {
   oneOrMany,
@@ -116,16 +115,20 @@ import type {
 } from "./composer-model";
 import { composerNameOf } from "./composer-names";
 import {
+  composerDiscardLabel,
   resolveDeletedReply,
   resolveOutlineReason,
   resolveSubmitReason,
+  sendRetry,
 } from "./composer-send-reason";
-import { COMPOSER_WORDS, type ComposerWords, DISCARD_DRAFT_LABEL } from "./composer-words";
+import { COMPOSER_WORDS, type ComposerWords } from "./composer-words";
 import { draftSource, useDraftPills } from "./draft-pills";
-import { createHeldFieldsetProps } from "./held-composer";
+import { createHeldFieldsetProps, keepFocusOnPress, sendOnEnter } from "./held-composer";
+import type { HeldSend } from "./held-sends";
 import type { GoneReplyWords, KeptReplyWords } from "./KeptReply";
 import { MentionField, type MentionFieldChange, type MentionFieldHandle } from "./MentionField";
 import { OutlineKindChips } from "./OutlineKindChips";
+import { OutlineTargetLine } from "./OutlineTargetLine";
 import { ReplyQuote } from "./ReplyQuote";
 import {
   addressWords,
@@ -143,7 +146,7 @@ import { useComposerEscape } from "./useComposerEscape";
 import { useComposerFocus } from "./useComposerFocus";
 import { createDiscard, useComposerMoves } from "./useComposerMoves";
 import { useComposerRequest } from "./useComposerRequest";
-import { type ComposerSend, useComposerSend } from "./useComposerSend";
+import { useComposerSend } from "./useComposerSend";
 import {
   askOptionRows,
   makeClearDraft,
@@ -498,66 +501,6 @@ export interface OutlineLook {
   /** The entry the target names - the row a reply answers, the statement a comment is on, the
    *  comment an edit changes - drawn above the line while there is one. */
   readonly target?: ReactNode;
-}
-
-/** A press on a control of the issue page's box leaves the focus where it is, as a row's own
- *  controls do: on a phone the box's line takes its form from whether the box holds the focus
- *  (`pageComposer`'s `group-focus-within:`), so a press that moved the focus into the box would
- *  lay the line out again under the pointer and its click would land on nothing. The keyboard
- *  still reaches each control, and a press inside a dialog a control opens - drawn elsewhere in
- *  the document, whose events React hands to the control's own parents - is the dialog's. */
-function keepFocusOnPress(event: MouseEvent<HTMLElement>): void {
-  if (event.target instanceof Node && event.currentTarget.contains(event.target)) {
-    event.preventDefault();
-  }
-}
-
-/** Enter on the line of the issue page's box sends, as the prototype's does, and Shift+Enter
- *  breaks the line (`OutlineLook`). Enter while an input method composes is the method's
- *  (`inputMethodKey`). With the reference picker open, Ctrl/Cmd+Enter sends too, and a plain
- *  Enter that reaches here is one the picker left - it takes the keys it acts on on the field's
- *  own listener (`MentionField`) - so it is the field's own newline, as in every box. */
-function sendOnEnter(
-  event: KeyboardEvent<HTMLTextAreaElement>,
-  pickerOpen: boolean,
-  send: () => void
-): void {
-  if (inputMethodKey(event)) return;
-  if (event.key !== "Enter" || event.shiftKey) return;
-  if (pickerOpen && !event.ctrlKey && !event.metaKey) return;
-  event.preventDefault();
-  send();
-}
-
-/** The line above the box's line on the issue page that names its target - the entry a reply
- *  answers, the statement a comment is on, the comment an edit changes (`OutlineLook.target`) -
- *  cut to the line's width, and the control that ends the target, which `clearLabel` names and
- *  `mark` draws. */
-function OutlineTargetLine({
-  children,
-  clearLabel,
-  mark,
-  onClear,
-}: {
-  readonly children: ReactNode;
-  readonly clearLabel: string;
-  readonly mark: string;
-  readonly onClear: () => void;
-}): ReactNode {
-  return (
-    <div className={pageComposer.target} data-composer-target="">
-      <span className="min-w-0 truncate">{children}</span>
-      <button
-        aria-label={clearLabel}
-        className={`${pageComposer.targetClear} ${pageComposerControl}`}
-        onClick={onClear}
-        onMouseDown={keepFocusOnPress}
-        type="button"
-      >
-        <span aria-hidden="true">{mark}</span>
-      </button>
-    </div>
-  );
 }
 
 /** A refusal on the line of the issue page's box, of a send or of a file uploading into the
@@ -1137,11 +1080,11 @@ export function MentionComposer({
     outlined
   );
   const discardPrompt = (
-    <ComposerDiscardConfirmation
+    <ComposerDiscardPrompt
       confirming={confirmingDiscard}
-      discard={discard}
-      dismiss={dismissDiscardPrompt}
       lastFocusedField={lastFocusedField}
+      onDiscard={discard}
+      onDismiss={dismissDiscardPrompt}
     />
   );
   const keptOffers = (
@@ -1251,23 +1194,28 @@ export function MentionComposer({
       to={replyTo.to}
     />
   );
+  const formPresentation = composerFormPresentation(
+    outline,
+    compact,
+    docked,
+    pickerOpen,
+    outgoing.held
+  );
   return (
     <ComposerForm
-      compact={compact}
-      docked={docked}
+      {...formPresentation}
       formRef={formRef}
       frame={frame}
       frameRef={frameRef}
-      outline={outline}
-      outgoing={outgoing}
-      pickerOpen={pickerOpen}
+      onStop={outgoing.stop}
+      outlined={outlined}
       quietTone={quietTone}
       submit={submit}
     >
       {outlined ? (
         <OutlineControls
-          {...controls}
           awayTakes={awayTakes}
+          controls={controls}
           dropAway={dropAway}
           endTarget={endTarget}
           goneStatements={goneStatements}
@@ -1286,13 +1234,13 @@ export function MentionComposer({
         />
       ) : (
         <ComposerControls
-          {...controls}
           anchor={anchor}
           askFields={askFields}
           cancelReply={cancelReply}
           closed={closed}
           closeOrAsk={closeOrAsk}
           compact={compact}
+          controls={controls}
           docked={docked}
           editing={editing}
           inline={inline}
@@ -1316,6 +1264,25 @@ export function MentionComposer({
   );
 }
 
+function composerFormPresentation(
+  outline: OutlineLook | undefined,
+  compact: boolean,
+  docked: boolean,
+  pickerOpen: boolean,
+  held: HeldSend | undefined
+) {
+  // A late send is still the server's: it offers Stop trying, not Retry, which could send twice.
+  const heldLate = held?.status === "late" ? held : undefined;
+  return {
+    ariaLabel: outline?.names?.form ?? "Comment composer",
+    className:
+      outline === undefined ? composerFormClass(compact, docked, pickerOpen) : pageComposer.box,
+    lateMessage: outline?.answers?.late ?? COMPOSER_WORDS.late,
+    showLate: heldLate !== undefined,
+    stopping: heldLate?.stopping ?? false,
+  };
+}
+
 // Read the draft with the record the write will have. Compact boxes (inline replies and edits)
 // and the issue page's line show no pills and ask nothing for them.
 function useComposerDraftPills(
@@ -1328,85 +1295,6 @@ function useComposerDraftPills(
 ) {
   const source = draftSource(owner, replyTo, anchor);
   return useDraftPills(compact || outlined ? "" : body, source);
-}
-
-function ComposerDiscardConfirmation({
-  confirming,
-  discard,
-  dismiss,
-  lastFocusedField,
-}: {
-  readonly confirming: boolean;
-  readonly discard: () => void;
-  readonly dismiss: () => void;
-  readonly lastFocusedField: RefObject<HTMLElement | null>;
-}): ReactNode {
-  if (!confirming) return null;
-  return (
-    <ComposerDiscardPrompt
-      onDiscard={discard}
-      onKeep={() => {
-        dismiss();
-        lastFocusedField.current?.focus();
-      }}
-    />
-  );
-}
-
-function ComposerForm({
-  children,
-  compact,
-  docked,
-  formRef,
-  frame,
-  frameRef,
-  outline,
-  outgoing,
-  pickerOpen,
-  quietTone,
-  submit,
-}: {
-  readonly children: ReactNode;
-  readonly compact: boolean;
-  readonly docked: boolean;
-  readonly formRef: RefObject<HTMLFormElement | null>;
-  readonly frame: string | undefined;
-  readonly frameRef: RefObject<HTMLDivElement | null>;
-  readonly outline: OutlineLook | undefined;
-  readonly outgoing: Pick<ComposerSend, "held" | "stop">;
-  readonly pickerOpen: boolean;
-  readonly quietTone: string;
-  readonly submit: (event: SubmitEvent<HTMLFormElement>) => void;
-}): ReactNode {
-  const outlined = outline !== undefined;
-  // A late send is still the server's: it offers Stop trying, not Retry, which could send twice.
-  const heldLate = outgoing.held?.status === "late" ? outgoing.held : undefined;
-  const form = (
-    <form
-      aria-label={outline?.names?.form ?? "Comment composer"}
-      className={outlined ? pageComposer.box : composerFormClass(compact, docked, pickerOpen)}
-      data-issue-composer={outlined ? "" : undefined}
-      onSubmit={submit}
-      ref={formRef}
-    >
-      {children}
-      {heldLate === undefined ? null : (
-        <ComposerLateStatus
-          message={outline?.answers?.late ?? COMPOSER_WORDS.late}
-          onStop={outgoing.stop}
-          quietTone={quietTone}
-          stopping={heldLate.stopping}
-        />
-      )}
-    </form>
-  );
-  return frame === undefined ? (
-    form
-  ) : (
-    <div className={frame} ref={frameRef}>
-      {form}
-    </div>
-  );
 }
 
 function outlineUploadRefusal(
@@ -1427,43 +1315,6 @@ function outlineUploadRefusal(
     stoppedNote(upload, COMPOSER_WORDS.stoppedUpload.what, COMPOSER_WORDS.stoppedUpload.made) ??
     uploadErrorMessage(upload.error)
   );
-}
-
-function sendRetry(
-  refusal: Error | undefined,
-  outline: OutlineLook | undefined,
-  canSubmit: boolean,
-  send: () => void
-) {
-  // A comment on a statement Dispatch refused because the statement's words stand twice in its
-  // document: the host's words for it (`OutlineLook.statementTwice`), and no Retry, which would
-  // send the same words to the same refusal.
-  const statementTwice =
-    refusal instanceof ApiError && refusal.status === 409 && refusal.code === "TARGET_AMBIGUOUS"
-      ? outline?.statementTwice
-      : undefined;
-  // Retry sends the draft as it stands, so it asks what Send asks of it.
-  const retry = canSubmit && statementTwice === undefined ? send : undefined;
-  return { statementTwice, retry };
-}
-
-function composerDiscardLabel(
-  refusedKind: boolean,
-  elsewhere: string | undefined,
-  deletedReply: string | undefined,
-  refusal: Error | undefined,
-  inline: boolean,
-  label: string | undefined
-): string | undefined {
-  // A closed kind, a send written elsewhere, or a deleted reply can only be discarded. A stopped
-  // send and an inline reply also offer Discard; Cancel reply on its own would keep the draft.
-  const showDiscard =
-    refusedKind ||
-    elsewhere !== undefined ||
-    deletedReply !== undefined ||
-    refusal instanceof SendStoppedError ||
-    inline;
-  return showDiscard ? (label ?? DISCARD_DRAFT_LABEL) : undefined;
 }
 
 function ComposerSendStateSection({
@@ -1503,7 +1354,7 @@ function ComposerSendStateSection({
   readonly send: () => void;
 }): ReactNode {
   const answers = outline?.answers;
-  const { statementTwice, retry } = sendRetry(refusal, outline, canSubmit, send);
+  const { statementTwice, retry } = sendRetry(refusal, outline?.statementTwice, canSubmit, send);
   const outlineUploadError = outlineUploadRefusal(outline, homes);
   const { upload } = homes;
   const refusalText =
@@ -1609,46 +1460,25 @@ interface SharedControls {
 // prototype's Question chip does.
 function OutlineControls({
   awayTakes,
-  body,
-  bodyLabel,
-  box,
-  changed,
-  deliveryNotices,
-  discardPrompt,
-  dismissDiscardPrompt,
+  controls,
   dropAway,
   endTarget,
-  field,
-  footId,
   goneStatements,
-  heldFieldset,
-  homes,
-  keptOffers,
-  kind,
-  offered,
-  onBodyChange,
   onKindChange,
   options,
   outline,
   outlineReason,
-  pickerIssue,
   pickerOpen,
-  pickerProject,
   pressedReason,
   pressedReasonId,
   quietTone,
   refusedPress,
-  sendBusy,
-  sending,
-  sendState,
-  setPickerOpen,
   statementLook,
-  submitReason,
   takeAway,
   text,
-  writes,
-}: SharedControls & {
+}: {
   readonly awayTakes: ComponentProps<typeof ComposerGoneStatementOffers>["goneTakes"];
+  readonly controls: SharedControls;
   readonly dropAway: ComponentProps<typeof ComposerGoneStatementOffers>["onDrop"];
   readonly endTarget: () => void;
   readonly goneStatements: ComponentProps<typeof ComposerGoneStatementOffers>["goneStatements"];
@@ -1665,9 +1495,9 @@ function OutlineControls({
   readonly takeAway: ComponentProps<typeof ComposerGoneStatementOffers>["onTake"];
   readonly text: Pick<AgentText, "sessionShown">;
 }): ReactNode {
-  const { upload } = homes;
+  const { drop, paste, upload } = controls.homes;
   return (
-    <fieldset className="flex min-w-0 flex-col gap-[3px] border-0 p-0" {...heldFieldset}>
+    <fieldset className="flex min-w-0 flex-col gap-[3px] border-0 p-0" {...controls.heldFieldset}>
       {outline.target === undefined ? null : (
         // The target is part of the message's address, fixed once the send is out, so the held
         // fieldset holds its control with every other draft control.
@@ -1679,33 +1509,33 @@ function OutlineControls({
           {outline.target}
         </OutlineTargetLine>
       )}
-      {discardPrompt}
+      {controls.discardPrompt}
       {/* The line wraps only for what asks a row of its own: the open picker's list, and on a
           phone the kinds and Send under the field while it holds the caret. */}
       <div className={`${pageComposer.line} flex-wrap`}>
         <MentionField
-          body={body}
+          body={controls.body}
           description={outline.names?.description}
-          fieldRef={field}
-          held={sending}
-          issueKey={pickerIssue}
-          label={bodyLabel}
+          fieldRef={controls.field}
+          held={controls.sending}
+          issueKey={controls.pickerIssue}
+          label={controls.bodyLabel}
           labelHidden
           look={pageComposer.field}
-          onChange={(change) => onBodyChange(change, dismissDiscardPrompt)}
-          onDrop={homes.drop}
+          onChange={(change) => controls.onBodyChange(change, controls.dismissDiscardPrompt)}
+          onDrop={drop}
           onKeyDown={(event: KeyboardEvent<HTMLTextAreaElement>) =>
             // A draft whose file is still uploading sends nothing.
             sendOnEnter(event, pickerOpen, () => {
               if (upload.pending === 0) event.currentTarget.form?.requestSubmit();
             })
           }
-          onPaste={homes.paste}
-          onPickerOpenChange={setPickerOpen}
+          onPaste={paste}
+          onPickerOpenChange={controls.setPickerOpen}
           pickerWords={outline.picker}
           placeholder={outline.placeholder}
-          project={pickerProject}
-          readOnly={changed !== undefined || offered !== undefined}
+          project={controls.pickerProject}
+          readOnly={controls.changed !== undefined || controls.offered !== undefined}
           targets={
             outline.names === undefined
               ? undefined
@@ -1714,21 +1544,25 @@ function OutlineControls({
                   nameOf: (target) => targetNameOf(target, options, text.sessionShown),
                 }
           }
-          writing={dispatchWritingBox(box, writes)}
+          writing={dispatchWritingBox(controls.box, controls.writes)}
         />
         {/* A press here leaves the focus where it is (`keepFocusOnPress`), so on a phone the
             line keeps its form under the pointer and the press lands where it was aimed. */}
         {/* biome-ignore lint/a11y/noStaticElementInteractions: nothing here is made interactive - the handler only keeps a press on the buttons inside from moving the focus, and each of them is its own control. */}
         <div className={pageComposer.controls} onMouseDown={keepFocusOnPress}>
-          <OutlineKindChips kind={kind} kinds={outline.kinds} onKindChange={onKindChange} />
+          <OutlineKindChips
+            kind={controls.kind}
+            kinds={outline.kinds}
+            onKindChange={onKindChange}
+          />
           <RefusableButton
-            busy={sendBusy}
+            busy={controls.sendBusy}
             look="page-send"
             onRefusedPress={refusedPress}
-            refusal={submitReason ?? null}
+            refusal={controls.submitReason ?? null}
             refusalShownBy={
-              outlineReason !== undefined && submitReason === outlineReason
-                ? footId
+              outlineReason !== undefined && controls.submitReason === outlineReason
+                ? controls.footId
                 : pressedReasonId
             }
             type="submit"
@@ -1746,7 +1580,7 @@ function OutlineControls({
       >
         {pressedReason}
       </p>
-      {keptOffers}
+      {controls.keptOffers}
       <ComposerGoneStatementOffers
         goneStatements={goneStatements}
         goneTakes={awayTakes}
@@ -1754,45 +1588,9 @@ function OutlineControls({
         onTake={takeAway}
         words={statementLook}
       />
-      {deliveryNotices}
-      {sendState}
+      {controls.deliveryNotices}
+      {controls.sendState}
     </fieldset>
-  );
-}
-
-function ComposerReplyRow({
-  cancelReply,
-  replyQuote,
-  sending,
-  standing,
-  textMutedOnSurfaceMuted,
-}: {
-  readonly cancelReply: () => void;
-  readonly replyQuote: ReactNode;
-  readonly sending: boolean;
-  readonly standing: boolean;
-  readonly textMutedOnSurfaceMuted: string;
-}): ReactNode {
-  if (!replyQuote) return null;
-  return (
-    <div className="flex items-center gap-1">
-      {replyQuote}
-      {/* The reply is part of the message's address, fixed once the send is out, so the
-          composer's control fieldset holds it with every other draft control. A standing
-          box's reply is the box's own address, which nothing ends, so it offers no Cancel
-          reply: the control would do nothing there, and the draft stays in the field. */}
-      {standing ? null : (
-        <button
-          aria-disabled={sending || undefined}
-          aria-label="Cancel reply"
-          className={`inline-flex min-h-11 min-w-11 shrink-0 items-center justify-center rounded-lg text-lg leading-none refused:cursor-not-allowed refused:opacity-50 md:min-h-8 md:min-w-8 ${textMutedOnSurfaceMuted}`}
-          onClick={cancelReply}
-          type="button"
-        >
-          ×
-        </button>
-      )}
-    </div>
   );
 }
 
@@ -1853,43 +1651,17 @@ function ComposerKindSwitch({
   );
 }
 
-interface AskOptionActions {
-  readonly addAskOption: (dismissDiscardPrompt: () => void) => void;
-  readonly removeAskOption: (index: number) => void;
-  readonly updateAskOption: (
-    index: number,
-    field: "label" | "description",
-    value: string,
-    dismissDiscardPrompt: () => void
-  ) => void;
-}
-
-interface AskFields extends AskOptionActions {
-  readonly askOptions: readonly AskOptionDraft[];
-  readonly multiple: boolean;
-  readonly setMultiple: (multiple: boolean) => void;
-  readonly setUrgency: (urgency: AskUrgency) => void;
-  readonly urgency: AskUrgency;
-}
+type AskFields = ReturnType<typeof useAskFields>;
 
 // The label ref writes into the composer's focus handles after each option mounts.
-function renderComposerAskOptionRow({
-  addAskOption,
-  dismissDiscardPrompt,
-  index,
-  option,
-  optionLabelFields,
-  pickerIssue,
-  pickerProject,
-  removeAskOption,
-  sending,
-  updateAskOption,
-}: AskOptionActions &
-  Pick<SharedControls, "dismissDiscardPrompt" | "pickerIssue" | "pickerProject" | "sending"> & {
-    readonly index: number;
-    readonly option: AskOptionDraft;
-    readonly optionLabelFields: RefObject<Array<MentionFieldHandle | null>>;
-  }): ReactNode {
+function renderComposerAskOptionRow(
+  option: AskOptionDraft,
+  index: number,
+  optionLabelFields: RefObject<Array<MentionFieldHandle | null>>,
+  controls: SharedControls,
+  askFields: AskFields
+): ReactNode {
+  const { dismissDiscardPrompt, pickerIssue, pickerProject, sending } = controls;
   return (
     <div className="grid grid-cols-[minmax(0,1fr)_auto] gap-2" key={option.id}>
       <div className="space-y-2">
@@ -1903,7 +1675,9 @@ function renderComposerAskOptionRow({
           issueKey={pickerIssue}
           label={`Option ${index + 1} label`}
           labelHidden
-          onChange={(change) => updateAskOption(index, "label", change.body, dismissDiscardPrompt)}
+          onChange={(change) =>
+            askFields.updateAskOption(index, "label", change.body, dismissDiscardPrompt)
+          }
           onKeyDown={(event) => {
             // With the picker open its own listener took this Enter and stopped it
             // before this ran: the key takes the row under it rather than adding an
@@ -1912,7 +1686,7 @@ function renderComposerAskOptionRow({
             // (`inputMethodKey`).
             if (event.key === "Enter" && !inputMethodKey(event)) {
               event.preventDefault();
-              addAskOption(dismissDiscardPrompt);
+              askFields.addAskOption(dismissDiscardPrompt);
             }
           }}
           placeholder="Label"
@@ -1927,7 +1701,7 @@ function renderComposerAskOptionRow({
           label={`Option ${index + 1} description`}
           labelHidden
           onChange={(change) =>
-            updateAskOption(index, "description", change.body, dismissDiscardPrompt)
+            askFields.updateAskOption(index, "description", change.body, dismissDiscardPrompt)
           }
           placeholder="Description (optional)"
           project={pickerProject}
@@ -1937,7 +1711,7 @@ function renderComposerAskOptionRow({
       <button
         aria-label={`Remove option ${index + 1}`}
         className={`self-start rounded-lg border px-3 py-2 text-sm font-medium ${borderStrong} ${secondaryButtonText} ${dangerHoverBorder} ${hoverToDangerText}`}
-        onClick={() => removeAskOption(index)}
+        onClick={() => askFields.removeAskOption(index)}
         type="button"
       >
         Remove
@@ -1949,57 +1723,36 @@ function renderComposerAskOptionRow({
 function ComposerControls({
   anchor,
   askFields,
-  body,
-  bodyLabel,
-  box,
   cancelReply,
-  changed,
   closed,
   closeOrAsk,
   compact,
-  deliveryNotices,
-  discardPrompt,
-  dismissDiscardPrompt,
+  controls,
   docked,
   editing,
-  field,
-  footId,
-  heldFieldset,
-  homes,
   inline,
-  keptOffers,
-  kind,
   kindRefusal,
-  offered,
-  onBodyChange,
   onKindChange,
   optionLabelFields,
   owner,
-  pickerIssue,
-  pickerProject,
   pills,
   replacement,
   replacementField,
   replyQuote,
-  sendBusy,
-  sending,
-  sendState,
   setKindRefusal,
-  setPickerOpen,
   setReplacement,
   standing,
-  submitReason,
   textMutedOnSurfaceMuted,
   title,
   tones,
-  writes,
-}: SharedControls & {
+}: {
   readonly anchor: ComposerAnchor | undefined;
   readonly askFields: AskFields;
   readonly cancelReply: () => void;
   readonly closed: boolean;
   readonly closeOrAsk: () => void;
   readonly compact: boolean;
+  readonly controls: SharedControls;
   readonly docked: boolean;
   readonly editing: boolean;
   readonly inline: boolean;
@@ -2018,26 +1771,16 @@ function ComposerControls({
   readonly title: string;
   readonly tones: (typeof TONES)[keyof typeof TONES];
 }): ReactNode {
-  const { upload } = homes;
-  const {
-    addAskOption,
-    askOptions,
-    multiple,
-    removeAskOption,
-    setMultiple,
-    setUrgency,
-    updateAskOption,
-    urgency,
-  } = askFields;
+  const { drop, paste, upload } = controls.homes;
   return (
-    <fieldset className={composerFieldsetClass(compact, docked)} {...heldFieldset}>
+    <fieldset className={composerFieldsetClass(compact, docked)} {...controls.heldFieldset}>
       {compact || anchor === undefined ? null : (
         <ComposerHeader onClose={closeOrAsk} title={title} />
       )}
       <ComposerReplyRow
         cancelReply={cancelReply}
         replyQuote={replyQuote}
-        sending={sending}
+        sending={controls.sending}
         standing={standing}
         textMutedOnSurfaceMuted={textMutedOnSurfaceMuted}
       />
@@ -2051,89 +1794,78 @@ function ComposerControls({
         anchor={anchor}
         closed={closed}
         editing={editing}
-        kind={kind}
+        kind={controls.kind}
         kindRefusal={kindRefusal}
         onKindChange={onKindChange}
         owner={owner}
         setKindRefusal={setKindRefusal}
       />
-      {discardPrompt}
-      {kind === "suggestion" ? (
+      {controls.discardPrompt}
+      {controls.kind === "suggestion" ? (
         <MentionField
           body={replacement}
           fieldRef={replacementField}
-          held={sending}
-          issueKey={pickerIssue}
+          held={controls.sending}
+          issueKey={controls.pickerIssue}
           label="Replacement"
           onChange={(change) => {
             setReplacement(change.body);
-            dismissDiscardPrompt();
+            controls.dismissDiscardPrompt();
           }}
           onKeyDown={submitOnModifiedEnter}
-          project={pickerProject}
-          readOnly={offered !== undefined}
+          project={controls.pickerProject}
+          readOnly={controls.offered !== undefined}
           writing={dispatchWritingBox("suggestion-replacement", "suggestion")}
         />
       ) : null}
       <MentionField
-        body={body}
+        body={controls.body}
         fieldClassName={tones.field}
-        fieldRef={field}
-        held={sending}
+        fieldRef={controls.field}
+        held={controls.sending}
         inline={inline}
-        issueKey={pickerIssue}
-        label={bodyLabel}
+        issueKey={controls.pickerIssue}
+        label={controls.bodyLabel}
         labelClassName={tones.label}
         labelHidden={compact}
-        onChange={(change) => onBodyChange(change, dismissDiscardPrompt)}
-        onDrop={homes.drop}
+        onChange={(change) => controls.onBodyChange(change, controls.dismissDiscardPrompt)}
+        onDrop={drop}
         onKeyDown={(event: KeyboardEvent<HTMLTextAreaElement>) =>
           submitOnModifiedEnter(event, { disabled: upload.pending > 0 })
         }
-        onPaste={homes.paste}
-        onPickerOpenChange={setPickerOpen}
-        project={pickerProject}
-        readOnly={changed !== undefined || offered !== undefined}
-        writing={dispatchWritingBox(box, writes)}
+        onPaste={paste}
+        onPickerOpenChange={controls.setPickerOpen}
+        project={controls.pickerProject}
+        readOnly={controls.changed !== undefined || controls.offered !== undefined}
+        writing={dispatchWritingBox(controls.box, controls.writes)}
       />
-      {keptOffers}
-      {deliveryNotices}
-      {kind === "ask" ? (
+      {controls.keptOffers}
+      {controls.deliveryNotices}
+      {controls.kind === "ask" ? (
         <ComposerAskSettings
-          disabled={offered !== undefined}
-          multiple={multiple}
-          onAddOption={() => addAskOption(dismissDiscardPrompt)}
-          onMultipleChange={setMultiple}
-          onUrgencyChange={setUrgency}
-          sending={sending}
-          urgency={urgency}
+          disabled={controls.offered !== undefined}
+          multiple={askFields.multiple}
+          onAddOption={() => askFields.addAskOption(controls.dismissDiscardPrompt)}
+          onMultipleChange={askFields.setMultiple}
+          onUrgencyChange={askFields.setUrgency}
+          sending={controls.sending}
+          urgency={askFields.urgency}
         >
-          {askOptions.map((option, index) =>
-            renderComposerAskOptionRow({
-              addAskOption,
-              dismissDiscardPrompt,
-              index,
-              option,
-              optionLabelFields,
-              pickerIssue,
-              pickerProject,
-              removeAskOption,
-              sending,
-              updateAskOption,
-            })
+          {askFields.askOptions.map((option, index) =>
+            renderComposerAskOptionRow(option, index, optionLabelFields, controls, askFields)
           )}
         </ComposerAskSettings>
       ) : null}
       <ComposerFoot
         compact={compact}
-        footId={footId}
+        footId={controls.footId}
         mutedLineTone={textMutedOnSurfaceMuted}
         pills={pills}
-        sendBusy={sendBusy}
-        submitReason={submitReason}
+        sendBusy={controls.sendBusy}
+        submitReason={controls.submitReason}
         title={title}
       >
-        {sendState}
+        {controls.sendState}
       </ComposerFoot>
     </fieldset>
   );

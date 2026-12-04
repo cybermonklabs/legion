@@ -1,4 +1,6 @@
-import type { KeyboardEvent, SyntheticEvent } from "react";
+import type { KeyboardEvent, MouseEvent, SyntheticEvent } from "react";
+
+import { inputMethodKey } from "../../hooks/inputMethodKey";
 
 /** The keys that only move the focus or the caret, which a send's hold on the composer lets
  *  through: the reader can still move about the draft, and leave the composer by keyboard. */
@@ -42,4 +44,33 @@ export function createHeldFieldsetProps(
     onKeyDownCapture: stopHeldComposerKey,
     onPasteCapture: stopHeldComposerInput,
   };
+}
+
+/** A press on a control of the issue page's box leaves the focus where it is, as a row's own
+ *  controls do: on a phone the box's line takes its form from whether the box holds the focus
+ *  (`pageComposer`'s `group-focus-within:`), so a press that moved the focus into the box would
+ *  lay the line out again under the pointer and its click would land on nothing. The keyboard
+ *  still reaches each control, and a press inside a dialog a control opens - drawn elsewhere in
+ *  the document, whose events React hands to the control's own parents - is the dialog's. */
+export function keepFocusOnPress(event: MouseEvent<HTMLElement>): void {
+  if (event.target instanceof Node && event.currentTarget.contains(event.target)) {
+    event.preventDefault();
+  }
+}
+
+/** Enter on the line of the issue page's box sends, as the prototype's does, and Shift+Enter
+ *  breaks the line (`OutlineLook`). Enter while an input method composes is the method's
+ *  (`inputMethodKey`). With the reference picker open, Ctrl/Cmd+Enter sends too, and a plain
+ *  Enter that reaches here is one the picker left - it takes the keys it acts on on the field's
+ *  own listener (`MentionField`) - so it is the field's own newline, as in every box. */
+export function sendOnEnter(
+  event: KeyboardEvent<HTMLTextAreaElement>,
+  pickerOpen: boolean,
+  send: () => void
+): void {
+  if (inputMethodKey(event)) return;
+  if (event.key !== "Enter" || event.shiftKey) return;
+  if (pickerOpen && !event.ctrlKey && !event.metaKey) return;
+  event.preventDefault();
+  send();
 }

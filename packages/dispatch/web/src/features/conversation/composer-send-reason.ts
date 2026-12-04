@@ -1,6 +1,8 @@
+import { ApiError } from "../../api/client";
 import { postDeletion } from "../refs/post-marks";
+import { SendStoppedError } from "../writes/keyed-write";
 import type { ComposerKind, ReplyParent, ReplyTarget } from "./composer-model";
-import { COMPOSER_WORDS, type ComposerWords } from "./composer-words";
+import { COMPOSER_WORDS, type ComposerWords, DISCARD_DRAFT_LABEL } from "./composer-words";
 import type { DeliveryPlan, SentDraft } from "./send-request";
 import { DELIVERY_COMMANDS } from "./send-words";
 import type { OfferedDraft } from "./useKeptDrafts";
@@ -92,4 +94,41 @@ export function resolveOutlineReason(
   elsewhereReason: string | undefined
 ): string | undefined {
   return outlined ? (deletedReply ?? elsewhereReason) : undefined;
+}
+
+export function sendRetry(
+  refusal: Error | undefined,
+  statementTwiceText: string | undefined,
+  canSubmit: boolean,
+  send: () => void
+) {
+  // A comment on a statement Dispatch refused because the statement's words stand twice in its
+  // document: the host's words for it (`OutlineLook.statementTwice`), and no Retry, which would
+  // send the same words to the same refusal.
+  const statementTwice =
+    refusal instanceof ApiError && refusal.status === 409 && refusal.code === "TARGET_AMBIGUOUS"
+      ? statementTwiceText
+      : undefined;
+  // Retry sends the draft as it stands, so it asks what Send asks of it.
+  const retry = canSubmit && statementTwice === undefined ? send : undefined;
+  return { statementTwice, retry };
+}
+
+export function composerDiscardLabel(
+  refusedKind: boolean,
+  elsewhere: string | undefined,
+  deletedReply: string | undefined,
+  refusal: Error | undefined,
+  inline: boolean,
+  label: string | undefined
+): string | undefined {
+  // A closed kind, a send written elsewhere, or a deleted reply can only be discarded. A stopped
+  // send and an inline reply also offer Discard; Cancel reply on its own would keep the draft.
+  const showDiscard =
+    refusedKind ||
+    elsewhere !== undefined ||
+    deletedReply !== undefined ||
+    refusal instanceof SendStoppedError ||
+    inline;
+  return showDiscard ? (label ?? DISCARD_DRAFT_LABEL) : undefined;
 }

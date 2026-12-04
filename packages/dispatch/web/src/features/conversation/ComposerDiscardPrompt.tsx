@@ -1,4 +1,4 @@
-import type { ReactNode } from "react";
+import type { ReactNode, RefObject } from "react";
 
 import {
   calloutWarningBg,
@@ -7,12 +7,17 @@ import {
 } from "../../theme/shell-classes";
 
 export function ComposerDiscardPrompt({
+  confirming,
+  lastFocusedField,
   onDiscard,
-  onKeep,
+  onDismiss,
 }: {
+  readonly confirming: boolean;
+  readonly lastFocusedField: RefObject<HTMLElement | null>;
   readonly onDiscard: () => void;
-  readonly onKeep: () => void;
+  readonly onDismiss: () => void;
 }): ReactNode {
+  if (!confirming) return null;
   return (
     <div
       className={`flex items-center gap-3 rounded-lg border p-2 text-sm ${calloutWarningBorder} ${calloutWarningBg} ${calloutWarningText}`}
@@ -22,7 +27,14 @@ export function ComposerDiscardPrompt({
       <button className="font-semibold underline" onClick={onDiscard} type="button">
         Discard
       </button>
-      <button className="underline" onClick={onKeep} type="button">
+      <button
+        className="underline"
+        onClick={() => {
+          onDismiss();
+          lastFocusedField.current?.focus();
+        }}
+        type="button"
+      >
         Keep
       </button>
     </div>
