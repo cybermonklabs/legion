@@ -178,7 +178,6 @@ var RowSecurityClasses = map[string]RowSecurityTable{
 	"user_issue_state":        {RowSecurityIssue, reasonThroughIssue},
 	"pull_request_heads":      {RowSecurityIssue, "the issue it names (issue_key), else the repository rule (dispatch_repo_visible)"},
 	"search_coverage_issues":  {RowSecurityIssue, "the issue its key names, under the row security of issues"},
-	"pull_request_closes":     {RowSecurityIssue, reasonThroughIssue},
 
 	// L: two issues.
 	"issue_links": {RowSecurityTwoIssues, "both issues it names (issue_key and target_key), each under the row security of issues"},
@@ -391,5 +390,6 @@ var RowSecurityClasses = map[string]RowSecurityTable{
 	"search_coverage_deltas":          {RowSecurityNoPrivilege, reasonMainCoverage},
 	"search_coverage_filled":          {RowSecurityNoPrivilege, reasonMainCoverage},
 	"search_items":                    {RowSecurityNoPrivilege, "holds searchable text of every project, written only on the system pool by the search items worker and fill (store.DrainSearchItemsQueue, store.FillSearchItems) and read by nothing in this release; dispatch_app holds no privilege on it (the role migration revokes it), so no request can read a private project's text through it"},
+	"pull_request_closes":             {RowSecurityNoPrivilege, "holds the stale pull request close pass's attempts on the pull requests of every project's issues (repo, number, issue_key), read and written only on the system pool by the closer (prclose) and the boot's repository rename pass (store.RewriteRenamedRepositories); dispatch_app holds no privilege on it (the role migration revokes it), so no request can read a private project's issue or repository through it"},
 	"search_coverage_project_filled":  {RowSecurityNone, "the fill marker of the search coverage counts by project: one row, the moment the fill ended, with no project column for a predicate to read"},
 }

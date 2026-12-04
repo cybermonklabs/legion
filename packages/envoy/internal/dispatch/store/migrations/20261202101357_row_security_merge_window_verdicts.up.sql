@@ -19,7 +19,7 @@
 -- owner bypasses row security, which is not forced, so the migrations, the system pool and the
 -- release before this one, which run as the owner, read and write every row as before, and every
 -- other role (the read login) passes the first arm. A policy names no role, so it is made before
--- dispatch_app exists (20261203094600_dispatch_app_role makes it after every row-security
+-- dispatch_app exists (20261203163700_dispatch_app_role makes it after every row-security
 -- migration, and its grant covers the tables and sequences made earlier).
 -- store.RowSecurityClasses names each table's class and reason, and
 -- store.TestEveryTableIsClassedForRowSecurity holds them to the catalog.

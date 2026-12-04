@@ -39,13 +39,11 @@ var issueClaimTypes = []string{"issue.claimed", "issue.released"}
 // of the predicate of events_issue_claim.
 func IssueClaimTypes() []string { return slices.Clone(issueClaimTypes) }
 
-// IssueStateList is the literal SQL list named in the partial index events_issue_state's predicate:
-// the issue state types as ('issue.created', 'issue.updated', 'issue.closed'). Each type is a
-// constant of this package, never the text of a request.
+// IssueStateList is the literal SQL list named in the partial index events_issue_state's predicate.
 func IssueStateList() string {
 	quoted := make([]string, len(issueStateTypes))
-	for index, eventType := range issueStateTypes {
-		quoted[index] = "'" + strings.ReplaceAll(eventType, "'", "''") + "'"
+	for index, value := range issueStateTypes {
+		quoted[index] = "'" + strings.ReplaceAll(value, "'", "''") + "'"
 	}
 	return "(" + strings.Join(quoted, ", ") + ")"
 }

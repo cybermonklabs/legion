@@ -129,7 +129,7 @@ The index stays with the table `repo_projects`, which this release still holds: 
 
 The store opens two pools on one login.
 The system pool (`store.Open`) runs as the login that owns the tables, so no policy applies to it: the migrations, every separate pool, the background loops, credential resolution and `access.Resolve` run on it.
-The request pool (`store.OpenRequestPool`) opens after the migrations and runs every statement as `dispatch_app`, a role that migration `20261203094600_dispatch_app_role` makes `NOLOGIN`.
+The request pool (`store.OpenRequestPool`) opens after the migrations and runs every statement as `dispatch_app`, a role that migration `20261203163700_dispatch_app_role` makes `NOLOGIN`.
 Before the server serves, its open checks that the role it runs as is `dispatch_app`, not `BYPASSRLS`, no superuser and the owner of no relation of schema `public`.
 Each of its transactions begins with the viewer's settings (`store.WithViewer`), sent with the begin in one round trip, and a statement of `Query`, `QueryRow`, `Exec` or `SendBatch` runs in a transaction of its own, sent as one pipeline.
 It refuses a context with no viewer (`store.ErrNoViewer`), unless the context carries the mark of the server's own work (`store.WithSystemWork`), which sends the statement to the system pool.
@@ -138,6 +138,7 @@ It keeps a floor of connections open while idle (`store.requestPoolMinConns`), i
 Every table is in one class of `store.RowSecurityClasses`, which `TestEveryTableIsClassedForRowSecurity` holds to the catalog.
 A table with content of a project has row security enabled, not forced, and one policy named `viewer` that passes every role but `dispatch_app`, so the owner, the release before this one and the read login read every row.
 `dispatch_app` reads and writes a row only where the viewer passes the class's rule: the fast path of an open viewer while no project is private, else a function that runs as its owner (`security definer`) and applies the project rule, `dispatch_sees_project`, through the row's parent.
+Each id-keyed rule function looks up its parent row by key first and evaluates its visibility rule only on the row the key matches (`20261203163628_row_security_keyed_lookups`): a scalar subquery in the target list wrapped in `coalesce(..., false)` where the key is unique, or an `offset 0` barrier where the key is non-unique (`document_blocks.node_id` in `dispatch_ref_visible`), so a sequential scan of the parent table does not evaluate the rule on unmatched rows.
 The readers of the settings (`dispatch_viewer_sees()` and the others) fail closed, so a bare connection of the request pool reads no row of a table with a policy.
 `store.AsOwner` runs a Go rule as the owner inside a request's transaction and puts `dispatch_app` back after it.
 `store.QueueAsOwner` does the same for statements on a write phase's batch: the reference rows and the mention and pointer tuples a write derives from its own text, and the facts of the party it is made in the name of (`graphstore.UncausedTuple.ToActor`): the person node and the `answered_by` and `decided_by` tuples of an answer it settles, and the node of the session its route accepted as its actor with that session's `authored_by`, `alias_of` and `followed_by`, whose far end its writer may not see.

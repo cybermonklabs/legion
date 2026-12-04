@@ -725,11 +725,11 @@ func TestCrossProjectRelatedWithoutAnEmbeddingOffersNothing(t *testing.T) {
 		suggestions *model.Suggestions
 		record      relatedRecord
 	}
-	// The check runs under alice's viewer, as an ask create of hers runs it.
-	asked := asPerson(t, silent, "alice")
 	answered := make(chan checked, 1)
+	// The check a create of alice's runs, under the viewer she resolves to.
+	viewed := asPerson(t, silent, "alice")
 	go func() {
-		suggestions, record := silent.runRelatedCheck(asked, crossProjectInput("XQUIET"), checkStart)
+		suggestions, record := silent.runRelatedCheck(viewed, crossProjectInput("XQUIET"), checkStart)
 		answered <- checked{suggestions: suggestions, record: record}
 	}()
 	testwait.Receive(t, "the check's call of the embedder", called)
@@ -973,7 +973,7 @@ func TestCrossProjectRelatedAnswersWithLessThanTheGraceLeft(t *testing.T) {
 	called, release := embedder.hold()
 	t.Cleanup(release)
 	// The check a create of alice's runs, under the viewer she resolves to.
-	marked := context.WithValue(store.WithViewer(context.Background(), personViewer(t, database, "alice")), heldReadKey{}, true)
+	marked := context.WithValue(asPerson(t, srv, "alice"), heldReadKey{}, true)
 	answered := crossProjectCheckOnTheSide(marked, srv, "XEDGE")
 	testwait.Receive(t, "the check's call of the embedder", called)
 	// The check arms its meaning deadline before it starts the stage that calls the embedder, so
