@@ -271,8 +271,13 @@ export function GitHubLink({ link }: { link: ExternalLink }): ReactNode {
               the pull request at once (the design's 11.1 row 5: the title, the state and the
               checks are the live read's); the address alone stood here while that read was
               out. */}
+          {/* The repository gives way and the number never does: a line that broke after the
+              "#" drew "cybermonklabs/legion#" over "2813", and a number cut from its "#"
+              names no pull request (`sidebar-1196-new-1440x900-whole-2.png`; the triage's
+              item 25; the design's Part 5, 22.4 fault 3, and 21.2 rule 5). */}
           <span className="min-w-0 font-medium [overflow-wrap:anywhere]" {...page.authorText}>
-            {`${repository}${number}`}
+            {repository}
+            <span className="whitespace-nowrap">{number}</span>
           </span>
           {reference === undefined ? (
             unavailable ? (

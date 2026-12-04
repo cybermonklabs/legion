@@ -15,6 +15,7 @@ import type {
   MessageWithTrees,
   UserState,
 } from "../../api/types";
+import { dsGhostControl } from "../../components/design-controls";
 import { PinButton } from "../../components/PinButton";
 import { FOOT_COMPOSER_FRAME_BOUND, useFootInset } from "../../hooks/useFootInset";
 import { useSending } from "../../hooks/useSending";
@@ -33,7 +34,6 @@ import {
   linkText,
   primaryButtonBg,
   primaryButtonHoverBg,
-  secondaryButtonBorder,
   surfaceMutedBg,
   textMutedOnSurface,
   textMutedOnSurfaceMuted,
@@ -1469,14 +1469,14 @@ export function ConversationTab({
       {/* All / Open / Closed, the one control over the list. It starts on All every visit: a
           reader who filtered yesterday still meets the whole conversation today. */}
       <div className="flex items-center justify-end">
-        <fieldset
-          aria-label="Conversations"
-          className={`flex rounded-md border ${secondaryButtonBorder}`}
-        >
+        <fieldset aria-label="Conversations" className="flex gap-1">
           {FILTERS.map(({ label, value }) => (
             <button
               aria-pressed={filter === value}
-              className={`min-h-11 px-3 text-sm font-medium first:rounded-l-md last:rounded-r-md ${
+              // Ghost controls at the design language's one control height, the one that is on
+              // marked by its fill: the group was an outlined box of 44 px buttons standing
+              // among ghost controls (the design's Part 5, 21.2 rule 3; the triage's item 28).
+              className={`${dsGhostControl} ${
                 filter === value
                   ? `${surfaceMutedBg} ${textPrimaryOnSurfaceMuted}`
                   : textSecondaryOnCanvas

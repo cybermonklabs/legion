@@ -1,7 +1,7 @@
 import type { ReactNode } from "react";
 
-import { pageHairBorder, pageInkBorder, pagePaperBg } from "../../../theme/classes";
-import { focusVisibleRing, pageInkFill, pageMutedText } from "../../../theme/shell-classes";
+import { pageMarkBg, pageRowHoverBg } from "../../../theme/classes";
+import { focusVisibleRing, pageInkText, pageMutedText } from "../../../theme/shell-classes";
 import { pageChrome } from "../page-structure";
 import { THREADS_WORDS } from "../page-words";
 
@@ -31,14 +31,15 @@ export function ThreadChoices({
   readonly onChoose: (next: ThreadChoice) => void;
 }): ReactNode {
   return (
-    <div className="flex min-w-0 flex-wrap gap-1.5" data-thread-choices="">
+    <div className="flex min-w-0 flex-wrap gap-2" data-thread-choices="">
       {CHOICE_ORDER.map((one) => (
         <button
           aria-pressed={one === choice}
-          className={`rounded-full border px-3 py-0.5 text-sm leading-5 font-semibold ${focusVisibleRing} ${
-            one === choice
-              ? `${pageInkFill} ${pageInkBorder}`
-              : `${pageHairBorder} ${pagePaperBg} ${pageMutedText}`
+          // Ghost controls, the one that is on marked by the page's own selected ground: an
+          // outlined chip beside a filled black one made a row of buttons in three looks (the
+          // design's Part 5, 21.2 rules 3 and 7; the triage's item 28).
+          className={`rounded-full px-3 py-0.5 text-sm leading-5 font-semibold ${focusVisibleRing} ${
+            one === choice ? `${pageMarkBg} ${pageInkText}` : `${pageMutedText} ${pageRowHoverBg}`
           }`}
           key={one}
           onClick={() => onChoose(one)}

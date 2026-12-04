@@ -2,13 +2,9 @@ import { type FocusEvent, type ReactNode, useMemo } from "react";
 
 import { primarySpec } from "../../api/issue-cache";
 import type { Decision, IssueAskRow, IssueDetails } from "../../api/types";
+import { dsGhostControlStart } from "../../components/design-controls";
 import { pageHairBorder } from "../../theme/classes";
-import {
-  pageInkText,
-  pageLineBorder,
-  pageMutedText,
-  pageQuietText,
-} from "../../theme/shell-classes";
+import { pageInkText, pageMutedText, pageQuietText } from "../../theme/shell-classes";
 import {
   cardPaths,
   decisionPlace,
@@ -346,7 +342,10 @@ export function WaitingList({
       )}
       {left > 0 ? (
         <button
-          className={`rounded-lg border px-3 py-1 text-sm font-medium ${pageLineBorder} ${pageMutedText}`}
+          // A ghost control that starts its line: no outline standing alone under a list of
+          // cards, and its words on the list's own edge (the design's Part 5, 21.2 rules 1
+          // and 3; the triage's items 28 and 30).
+          className={`${dsGhostControlStart} ${pageMutedText}`}
           data-dashboard-more=""
           onClick={onMore}
           type="button"

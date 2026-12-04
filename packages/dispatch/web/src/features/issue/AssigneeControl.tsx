@@ -87,7 +87,7 @@ export function AssigneeControl({
         {variant === "header" ? (
           <span
             aria-hidden="true"
-            className={`inline-flex min-w-0 max-w-full items-center gap-1.5 text-sm leading-5 [overflow-wrap:anywhere] ${
+            className={`inline-flex min-w-0 max-w-full items-center gap-2 text-sm leading-5 [overflow-wrap:anywhere] ${
               assignee === null ? pageQuietText : pageInkText
             }`}
             {...mark}

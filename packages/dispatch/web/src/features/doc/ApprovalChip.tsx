@@ -9,6 +9,7 @@ import {
   isSpecFormRefusal,
 } from "../../api/client";
 import type { Artifact, ArtifactApproval } from "../../api/types";
+import { dsGhostControl } from "../../components/design-controls";
 import { approvalPillClassName } from "../../components/Pill";
 import { RefusableButton } from "../../components/RefusableButton";
 import { usePageWords, useTooltips } from "../../components/tooltips";
@@ -23,7 +24,6 @@ import {
   pageHeaderControl,
   pageInkBorder,
   pagePaperBg,
-  primaryButtonDisabled,
   textPrimaryOnSurface,
 } from "../../theme/classes";
 import {
@@ -35,9 +35,6 @@ import {
   pageLineBorder,
   pageMutedText,
   pageQuietText,
-  primaryButtonBg,
-  primaryButtonEnabledHoverBg,
-  secondaryButton,
   secondaryButtonBorder,
   secondaryButtonHoverBorder,
   secondaryButtonText,
@@ -612,7 +609,11 @@ export function ApprovalChip({
               className={
                 size === "compact"
                   ? `inline-flex min-h-6 shrink-0 items-center rounded-[7px] border px-2.5 text-xs leading-5 font-medium refused:cursor-not-allowed refused:opacity-50 md:min-h-0 md:py-px ${pageInkBorder} ${pageInkFill} ${focusVisibleRing}`
-                  : `min-h-11 rounded-lg px-3 py-2 text-sm font-medium md:min-h-8 md:py-1 ${page === null ? `${primaryButtonBg} ${primaryButtonEnabledHoverBg} ${primaryButtonDisabled}` : ON_PAGE.filled}`
+                  : // In the sidebar Approve is a ghost control, not a second primary standing
+                    // in one window with the card's own (the design's Part 5, 22.5 fault 5 and
+                    // 21.2 rule 3; the triage's item 31, which read it filled blue there), at
+                    // the design language's one control height.
+                    `${dsGhostControl} ${page === null ? textSecondaryOnSurface : pageMutedText}`
               }
               onClick={() => {
                 if (review.isPending) {
@@ -641,7 +642,7 @@ export function ApprovalChip({
             // press of it does nothing: the dialog it opens gives the focus back to it once a
             // change request lands and its new approval is read, and a `disabled` button takes no
             // focus, which then falls to the body. Outside it is `disabled` while the write is
-            // out, in the header's second action's look (`secondaryButton`).
+            // out, in the sidebar's ghost look.
             aria-disabled={(page !== null && review.isPending) || undefined}
             aria-label={actionNames?.requestChanges}
             className={
@@ -652,7 +653,10 @@ export function ApprovalChip({
                   approve && approval.state !== "approved"
                   ? `${pageHeaderControl} border ${pageLineBorder}`
                   : pageHeaderControl
-                : `${page === null ? secondaryButton : `min-h-11 rounded-lg border px-3 py-2 text-sm font-medium ${ON_PAGE.action}`} md:min-h-8 md:py-1`
+                : // In the sidebar it is a ghost control beside a ghost Approve, so neither
+                  // stands outlined alone among the group's other controls (the design's
+                  // Part 5, 22.5 fault 5; the triage's items 28 and 31).
+                  `${dsGhostControl} ${page === null ? textSecondaryOnSurface : pageMutedText}`
             }
             disabled={page === null && review.isPending}
             onClick={() => {

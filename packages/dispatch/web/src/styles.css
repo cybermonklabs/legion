@@ -917,12 +917,20 @@ label.ds-control:has(> input:is([type="checkbox"], [type="radio"])) > input {
 
 /* Tailwind preflight collapses table borders and zeroes cell padding, and the editor library
    ships no table rules of its own, so a Markdown table renders as run-together text without
-   these. */
+   these.
+
+   A table wider than the document scrolls inside itself and says so, as every other wide block
+   does (`.dispatch-markdown table` above): its bar is drawn thin rather than hidden and its
+   gutter is held, so a reader of a seven-column table on a phone sees that the table carries
+   more than its width shows rather than reading a cut one (the triage's item 22; the design's
+   Part 5, 21.2 rule 10). */
 .dispatch-doc .milkdown table {
   display: block;
   max-width: 100%;
   overflow-x: auto;
   border-collapse: collapse;
+  scrollbar-width: thin;
+  scrollbar-gutter: stable;
 }
 
 /* A cell breaks between its words, and inside a word only where one word is wider than the

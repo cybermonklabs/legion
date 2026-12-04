@@ -1,5 +1,6 @@
 import { type ReactNode, useRef, useState } from "react";
 
+import { dsGhostControl } from "../../components/design-controls";
 import { textPrimaryOnSurface } from "../../theme/classes";
 import { backdrop50, borderDefault, card, textMutedOnSurface } from "../../theme/shell-classes";
 import type { InboxRoute } from "../refs/page-routes";
@@ -72,7 +73,10 @@ export function InboxDrawer({ onClose, open }: { onClose: () => void; open: bool
         <div className={`mb-4 flex items-center justify-between border-b pb-3 ${borderDefault}`}>
           <h2 className={`text-base font-semibold ${textPrimaryOnSurface}`}>Inbox</h2>
           <button
-            className={`min-h-11 rounded-lg px-3 text-sm font-medium ${textMutedOnSurface}`}
+            // A ghost control at the design language's one control height, not a 44 px box
+            // outlined by its own focus among the drawer's ghost controls, at every width (the
+            // design's Part 5, 21.2 rule 3; the triage's item 28).
+            className={`${dsGhostControl} ${textMutedOnSurface}`}
             onClick={onClose}
             ref={closeButtonRef}
             type="button"

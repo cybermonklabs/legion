@@ -402,7 +402,11 @@ function AnsweredAsk({
           source={textSourceOf("ask", ask.id, ask.issue_key)}
         />
         {otherText !== null && otherText !== "" ? (
-          <div className="mt-2">
+          // "Other" is an option of the record, so its word and the words under it start on the
+          // options' own 28 px column, and the parts of the section stand 12 px apart (the
+          // design's Part 5, 21.2 rules 1 and 2; the triage's item 34, which read "Other" and
+          // its answer on the content edge and the answer against the last option).
+          <div className="mt-3 pl-7">
             <p className={`text-sm font-medium ${tones.ink}`}>{ASK_RECORD_WORDS.other}</p>
             <div className="mt-1">
               {renderText({
@@ -414,7 +418,7 @@ function AnsweredAsk({
             </div>
           </div>
         ) : answer === null || answer.text === null || answer.text === "" ? null : (
-          <div className="mt-1">
+          <div className="mt-3">
             {renderText({
               markdown: answer.text,
               source: textSourceOf("ask", ask.id, ask.issue_key),

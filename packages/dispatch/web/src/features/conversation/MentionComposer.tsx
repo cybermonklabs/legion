@@ -2271,8 +2271,12 @@ export function MentionComposer({
         </>
       )}
       {sendState}
+      {/* The card's filled send (`look="card"`), which is the design language's one control
+          height - 28 px on a desktop, 36 px below 768 px - rather than the taller page button
+          this composer drew (the design's Part 5, 21.2 rule 3; the triage's item 29). */}
       <RefusableButton
         busy={sendBusy}
+        look="card"
         refusal={submitReason ?? null}
         refusalShownBy={footId}
         type="submit"
@@ -2316,6 +2320,11 @@ export function MentionComposer({
     <form
       aria-label={outline?.names?.form ?? "Comment composer"}
       className={outlined ? pageComposer.box : composerFormClass}
+      // Today's composer carries a mark of its own, which the audits of
+      // `e2e/header-ask-card.e2e.ts` read its Send by: the control stood 36 px tall on a
+      // desktop against the design language's 28 px, and no audited part held it (the triage's
+      // item 29).
+      data-comment-composer={outlined ? undefined : ""}
       data-issue-composer={outlined ? "" : undefined}
       onSubmit={submit}
       ref={formRef}

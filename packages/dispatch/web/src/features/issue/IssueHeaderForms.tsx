@@ -1,6 +1,7 @@
+import { useQuery } from "@tanstack/react-query";
 import { type FormEvent, type KeyboardEvent, type ReactNode, useEffect, useRef } from "react";
-import { Link } from "react-router-dom";
 
+import { issueQuery } from "../../api/queries";
 import { TruncatedText } from "../../components/TruncatedText";
 import { usePageWords, useTooltips } from "../../components/tooltips";
 import { inputMethodKey } from "../../hooks/inputMethodKey";
@@ -10,16 +11,14 @@ import {
   dangerText,
   focusVisibleRing,
   inputClasses,
-  linkHoverText,
-  linkText,
   secondaryButtonBorder,
   secondaryButtonDisabledText,
   secondaryButtonText,
   textMutedHoverToSecondary,
 } from "../../theme/shell-classes";
 import { AgentName, useAgentText } from "../refs/AgentName";
-import { buildIssuePath } from "../refs/page-routes";
 import { sessionOfAddress } from "../refs/party-mention";
+import { IssueKeyLine } from "./BlockedByControl";
 import type { IssueDrafts } from "./useIssueDrafts";
 
 /** What the issue's message route is, said under its value in Details, with the id
@@ -283,9 +282,16 @@ export function IssueRouteDetails({
 }
 
 /**
- * The value of the sidebar's Parent row. Its groups, in this order, wrapping whole: the parent's
- * key as a link, when it has one, then the quiet value that opens the editor ("None" or "Edit");
- * or, while the reader edits it, the editor (`IssueParentForm`).
+ * The value of the sidebar's Parent row. Its groups, in this order, wrapping whole: the parent
+ * issue as one unit - its status mark, its key and its title - when it has one, then the quiet
+ * value that opens the editor ("None" or "Edit"); or, while the reader edits it, the editor
+ * (`IssueParentForm`).
+ *
+ * The unit is the one every list of issues draws (`BlockedByControl`'s `IssueKeyLine`), read
+ * from the parent's own issue read: the row drew a bare key, which says neither where the
+ * parent stands nor what it is about (`issue-481-today-1440x900.png`; the triage's item 38;
+ * the design's Part 5, 21.2 rule 5, and Part 2, 11.2). While that read is out the unit is the
+ * key alone, as a blocker's line is.
  */
 export function IssueParentDetails({
   editing,
@@ -294,19 +300,13 @@ export function IssueParentDetails({
   project,
   ...form
 }: DetailsEditorProps & { parent: string | null; project: string }): ReactNode {
+  const read = useQuery({ ...issueQuery(parent ?? ""), enabled: parent !== null });
   if (editing) {
     return <IssueParentForm {...form} onSaved={() => onEditingChange(false)} project={project} />;
   }
   return (
-    <span className="flex min-w-0 flex-wrap items-center gap-2">
-      {parent === null ? null : (
-        <Link
-          className={`dispatch-inline-link underline ${linkText} ${linkHoverText}`}
-          to={buildIssuePath({ key: parent, kind: "issue" })}
-        >
-          {parent}
-        </Link>
-      )}
+    <span className="flex min-w-0 flex-col items-start gap-1">
+      {parent === null ? null : <IssueKeyLine issue={read.data} issueKey={parent} />}
       <button
         // The name starts with the word on the button - "None" or "Edit" - because a name that
         // does not contain the visible text leaves the control out of reach of a voice user

@@ -4,15 +4,13 @@ import { type ReactNode, useCallback, useMemo, useState } from "react";
 import { projectIssuesQuery } from "../../api/queries";
 import type { ExternalLink } from "../../api/types";
 import { CappedGroup } from "../../components/CappedGroup";
+import { dsGhostControl, dsGhostControlStart } from "../../components/design-controls";
 import { MultiSelect } from "../../components/MultiSelect";
 import { type PageWords, usePageWords, withoutEllipsis } from "../../components/tooltips";
-import { pageLabelChip, pagePaperBg, surfaceMutedStrongBg } from "../../theme/classes";
+import { pageLabelChip, surfaceMutedStrongBg } from "../../theme/classes";
 import {
-  pageLineBorder,
   pageMutedText,
-  secondaryButtonBorder,
   secondaryButtonDisabledText,
-  secondaryButtonHoverBorder,
   secondaryButtonText,
   textSecondaryOnSurface,
 } from "../../theme/shell-classes";
@@ -294,12 +292,15 @@ export function IssueLabels({
           selected={draft}
           triggerAriaLabel={triggerName}
           // Inside `NoTooltips` each colour is one of the new issue page's: a label above is
-          // its label chip (the prototype's `.lchip`), and this trigger its secondary control, the
-          // header control's rule and muted words on the paper, with quiet words while it is busy.
-          triggerClassName={`ds-control h-7 shrink-0 rounded-lg border px-2 text-xs font-medium whitespace-nowrap max-md:h-9 ${
+          // its label chip (the prototype's `.lchip`), and this trigger its secondary control,
+          // the page's muted words with no fill until the pointer is on it. A ghost control,
+          // never an outlined button standing alone among the group's ghosts, and where it
+          // starts the line - with no label before it - it hangs its own padding outside it
+          // (the design's Part 5, 21.2 rules 1 and 3; the triage's items 28 and 30).
+          triggerClassName={`${displayLabels.length === 0 ? dsGhostControlStart : dsGhostControl} text-xs whitespace-nowrap ${
             page === null
-              ? `${secondaryButtonBorder} ${secondaryButtonText} ${secondaryButtonHoverBorder} ${secondaryButtonDisabledText}`
-              : `${pageLineBorder} ${pagePaperBg} ${pageMutedText} refused:text-page-quiet`
+              ? `${secondaryButtonText} ${secondaryButtonDisabledText}`
+              : `${pageMutedText} refused:text-page-quiet`
           }`}
         >
           {page === null ? (

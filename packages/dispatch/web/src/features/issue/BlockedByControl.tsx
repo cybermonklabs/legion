@@ -5,6 +5,7 @@ import { Link } from "react-router-dom";
 import { issueQuery } from "../../api/queries";
 import type { IssueDetails } from "../../api/types";
 import { CappedGroup } from "../../components/CappedGroup";
+import { dsGhostControlStart } from "../../components/design-controls";
 import { RefusableButton } from "../../components/RefusableButton";
 import { inputMethodKey } from "../../hooks/inputMethodKey";
 import { textPrimaryOnSurface } from "../../theme/classes";
@@ -90,8 +91,10 @@ export function IssueKeyList({
 }
 
 /** One issue of such a row: its status as the page's one icon, its key, its status word and its
- *  title, whole, as one link to the issue. While its read has not answered it is its key alone. */
-function IssueKeyLine({
+ *  title, whole, as one link to the issue. While its read has not answered it is its key alone.
+ *  The sidebar's Parent row draws its own issue with it (`IssueHeaderForms`), so every issue of
+ *  the sidebar reads as one unit (the design's Part 5, 21.2 rule 5). */
+export function IssueKeyLine({
   issue,
   issueKey,
 }: {
@@ -100,16 +103,26 @@ function IssueKeyLine({
 }): ReactNode {
   return (
     <Link
-      className={`flex w-full min-w-0 items-start gap-1.5 [overflow-wrap:anywhere] ${linkText} ${linkHoverText}`}
+      // The mark stands beside the entry's first line, never beside its second: below 80 rem
+      // under a finger every link is an inline flex box centred on its own box
+      // (`styles.css`), which put each mark beside the middle of a wrapped title
+      // (`sidebar-1196-new-390x844-whole-2.png`; the triage's item 37), so the line holds its
+      // own alignment there too. The 8 px between the mark and the words is the scale's
+      // (the design's Part 5, 21.2 rules 1, 2 and 5).
+      className={`flex w-full min-w-0 items-start! gap-2 [overflow-wrap:anywhere] ${linkText} ${linkHoverText}`}
       data-sidebar-issue={issueKey}
       to={buildIssuePath({ key: issueKey, kind: "issue" })}
     >
       {issue === undefined ? null : <StatusIcon className="mt-0.5" status={issue.status} />}
       <span className="min-w-0">
-        <span className="font-semibold">{issueKey}</span>
+        {/* The key is one run and never breaks inside itself: the row drew "INFRA-" over
+            "4869", which reads as another issue (`sidebar-1196-new-1440x900-whole-2.png`; the
+            triage's item 25; the design's Part 5, 22.4 fault 3). The title beside it gives
+            way instead. */}
+        <span className="font-semibold whitespace-nowrap">{issueKey}</span>
         {issue === undefined ? null : (
           <>
-            <span className={`mx-1.5 text-xs ${textMutedOnSurface}`}>
+            <span className={`mx-2 text-xs ${textMutedOnSurface}`}>
               {isIssueStatus(issue.status) ? statusLabel(issue.status) : issue.status}
             </span>
             <span className={textPrimaryOnSurface}>{issue.title}</span>
@@ -210,9 +223,12 @@ export function BlockedByControl({
         {isClosed || editing ? null : (
           <button
             // The name is `blockedByControlName`'s, the one the new page's own keys and menus
-            // reach this control by.
+            // reach this control by. The control starts the line, so it hangs its own padding
+            // outside it (`dsGhostControlStart`) and its words stand on the value's column
+            // rather than 8 px inside it (the design's Part 5, 21.2 rule 1 and 22.4 fault 5;
+            // the triage's item 30).
             aria-label={blockedByControlName(issue.key, blockers.length)}
-            className={`ds-control inline-flex h-7 items-center rounded-md px-2 text-sm font-medium outline-none focus-visible:ring-2 max-md:h-9 ${textMutedOnSurface}`}
+            className={`${dsGhostControlStart} ${textMutedOnSurface}`}
             onClick={open}
             ref={control}
             type="button"

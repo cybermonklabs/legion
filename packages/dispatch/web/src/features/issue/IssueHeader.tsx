@@ -612,7 +612,9 @@ export function IssueHeader({
               value, which a screen reader reads with its name, and its menu lists each status
               by its word. On a closed issue it is a value to read; Reopen is its one act. */}
           <span
-            className={`${dsGhostSelectBox} border ${borderDefault}`}
+            // A ghost control, with no outline of its own among the header's other ghosts (the
+            // design's Part 5, 21.2 rule 3; the triage's item 28).
+            className={dsGhostSelectBox}
             data-header-status={pendingStatus ?? issue.status}
             title={statusLabel((pendingStatus ?? issue.status) as IssueStatus)}
           >

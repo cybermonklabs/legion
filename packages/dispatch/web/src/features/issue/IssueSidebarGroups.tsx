@@ -6,7 +6,7 @@ import { apiErrorMessage } from "../../api/client";
 import { issueCollaboratorsQuery, projectsQuery } from "../../api/queries";
 import type { Artifact, ExternalLink, IssueDetails } from "../../api/types";
 import { CappedGroup, LAYOUT_GROUP_MAX } from "../../components/CappedGroup";
-import { dsGhostControl } from "../../components/design-controls";
+import { dsGhostControlStart } from "../../components/design-controls";
 import { usePageWords, useTooltips } from "../../components/tooltips";
 import { dsGhostHoverOnHead, pageFailedText, pageSegmentBg } from "../../theme/classes";
 import {
@@ -219,7 +219,7 @@ function FilesAndDocuments({
         aria-controls={panelId}
         aria-expanded={open}
         aria-label={`${PROPERTY_LABELS.files} (${documents.length})`}
-        className={dsGhostControl}
+        className={dsGhostControlStart}
         data-sidebar-files-count=""
         onClick={() => setOpen((shown) => !shown)}
         type="button"
@@ -722,7 +722,15 @@ export function IssueSidebarGroups({
     >
       <SidebarGroup title="People">
         <SidebarRow label="Assignee">
-          <AssigneeControl assignee={issue.assignee} disabled={isClosed} issueKey={issue.key} />
+          {/* The person as the design draws one - a round avatar with their initial, then their
+              name - rather than a filled chip with neither (the design's Part 3, 15.2, Person,
+              and Part 5, 21.2 rules 5 and 7; the triage's item 31). */}
+          <AssigneeControl
+            assignee={issue.assignee}
+            disabled={isClosed}
+            issueKey={issue.key}
+            variant="header"
+          />
         </SidebarRow>
         <SidebarRow label="Claimed by">
           {issue.claim === null ? (
@@ -742,7 +750,7 @@ export function IssueSidebarGroups({
                   2.5.3). */}
               <button
                 aria-label={`Release the claim on ${issue.key} so another agent can take the issue`}
-                className={dsGhostControl}
+                className={dsGhostControlStart}
                 disabled={claim.releasing}
                 onClick={claim.release}
                 title={

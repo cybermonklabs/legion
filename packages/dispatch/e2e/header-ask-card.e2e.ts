@@ -583,10 +583,16 @@ const CONTROLS = "button, a[role='button'], select, input, [role='button']";
  *  they are no roots: the other audits read the parts `ROOTS` names. */
 const GLUED_PARTS = "[data-ask-approval-link], [data-dashboard-more]";
 
-/** Every control the height audit reads: each design control, and each control inside the roots
- *  that is not one, so a control the part did not restyle is read too. */
+/** Every control the height audit reads: each design control, each control inside the roots
+ *  that is not one, so a control the part did not restyle is read too, and today's comment
+ *  composer's own send. That send stands in no root - the composer is neither the card nor the
+ *  header - and it was drawn 36 px tall on a desktop against the design language's 28 px, with
+ *  no reading of these audits over it (the triage's item 29; the design's Part 5, 21.2 rule 3).
+ *  The composer's other controls belong to its own part and are not read here: the one named
+ *  is its send (`conversation/MentionComposer.tsx`'s `data-comment-composer`). */
 const AUDITED_CONTROLS = [
   ".ds-control",
+  '[data-comment-composer] button[type="submit"]',
   ...ROOTS.flatMap((root) => [`${root} :is(${CONTROLS})`, `${root}:is(${CONTROLS})`]),
 ].join(", ");
 

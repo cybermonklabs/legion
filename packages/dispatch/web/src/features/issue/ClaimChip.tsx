@@ -280,31 +280,18 @@ export function ClaimChip({
         )}
       </ChipGroup>
       <ChipGroup box={sinceGroup}>
-        {space}
-        <span aria-hidden="true" className={part} {...page?.pageChrome}>
-          ·
-        </span>
-        {space}
-        <Timestamp at={claim.at} className={part} exact />
+        <SincePart chrome={page?.pageChrome} part={part} space={space}>
+          <Timestamp at={claim.at} className={part} exact />
+        </SincePart>
         {lapsed ? (
-          <>
-            {space}
-            <span aria-hidden="true" className={part} {...page?.pageChrome}>
-              ·
-            </span>
-            {space}
+          <SincePart chrome={page?.pageChrome} part={part} space={space}>
             <span className={part} data-testid="issue-claim-lapsed" {...page?.pageChrome}>
               {page?.CONTROL_LABELS.not_running ?? "not running"}
             </span>
-          </>
+          </SincePart>
         ) : null}
         {unresponsive ? (
-          <>
-            {space}
-            <span aria-hidden="true" className={part} {...page?.pageChrome}>
-              ·
-            </span>
-            {space}
+          <SincePart chrome={page?.pageChrome} part={part} space={space}>
             <span className={part} data-testid="issue-claim-unresponsive" {...page?.pageChrome}>
               {page?.CONTROL_LABELS.unresponsive ?? "unresponsive"}
               {heardAt === null ? null : (
@@ -336,22 +323,17 @@ export function ClaimChip({
                 </span>
               )}
             </span>
-          </>
+          </SincePart>
         ) : null}
         {/* Where a tooltip carries it, the title's `uncheckedNote` says it; inside `NoTooltips` the
           chip says it, because a claim nobody could judge is not a held one and a reader on a
           phone or on the keyboard has no other way to that. */}
         {unchecked && page !== null ? (
-          <>
-            {space}
-            <span aria-hidden="true" className={part} {...page.pageChrome}>
-              ·
-            </span>
-            {space}
+          <SincePart chrome={page.pageChrome} part={part} space={space}>
             <span className={part} data-testid="issue-claim-unchecked" {...page.pageChrome}>
               {page.CONTROL_LABELS.unchecked}
             </span>
-          </>
+          </SincePart>
         ) : null}
       </ChipGroup>
     </span>
@@ -362,4 +344,44 @@ export function ClaimChip({
  *  its parts alone. */
 function ChipGroup({ box, children }: { box: string | undefined; children: ReactNode }): ReactNode {
   return box === undefined ? children : <span className={box}>{children}</span>;
+}
+
+/** A part of Since with the "·" that divides it from what stands before it. In a row of
+ *  Details the two are words of one sentence, each held to its neighbours by a space that does
+ *  not break (`space`). In the pill the chip's line is a flex box, where a "·" of its own
+ *  could end a line with nothing after it - "Legion architect ·" on today's page - so there
+ *  the divider and the part it divides stand in one item of that line, which moves whole (the
+ *  triage's item 25; the design's Part 5, 22.4 fault 11, and 22.3's reading of a byline). */
+function SincePart({
+  children,
+  chrome,
+  part,
+  space,
+}: {
+  children: ReactNode;
+  /** The page's mark for words of its own, where a page draws the chip (`pageChrome`). */
+  chrome: Readonly<Record<string, string>> | undefined;
+  /** The class each part of Since draws in (`ClaimChip`'s `part`). */
+  part: string;
+  /** The space that does not break, in a row of Details; none in the pill. */
+  space: string | null;
+}): ReactNode {
+  const divider = (
+    <span aria-hidden="true" className={part} {...chrome}>
+      ·
+    </span>
+  );
+  return space === null ? (
+    <span className="inline-flex min-w-0 max-w-full items-center gap-1">
+      {divider}
+      {children}
+    </span>
+  ) : (
+    <>
+      {space}
+      {divider}
+      {space}
+      {children}
+    </>
+  );
 }

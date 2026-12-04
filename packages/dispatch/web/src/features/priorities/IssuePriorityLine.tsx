@@ -7,10 +7,10 @@ import { apiErrorMessage, issuePatchRequest } from "../../api/client";
 import { prioritiesQuery } from "../../api/queries";
 import type { Issue, PriorityRow } from "../../api/types";
 import { CappedGroup } from "../../components/CappedGroup";
-import { dsGhostControl } from "../../components/design-controls";
+import { dsGhostControl, dsGhostControlStart } from "../../components/design-controls";
 import { MultiSelect } from "../../components/MultiSelect";
 import { usePageWords } from "../../components/tooltips";
-import { pageFailedText, pagePaneBg } from "../../theme/classes";
+import { pageFailedText, pageRowHoverBg } from "../../theme/classes";
 import { dangerText, pageInkText, pageMutedText, pageQuietText } from "../../theme/shell-classes";
 import { useSidebarRefusal } from "../issue/IssueSidebar";
 import { CONTROL_LABELS } from "../issue-page/page-words";
@@ -289,10 +289,16 @@ export function IssuePriorityLine({
           ? // A ghost control at the design language's one control height, never an outlined
             // 22 px square among ghost controls (21.2 rule 3; step 9's review, fix 17). With
             // no words it is the square its mark needs; with them it takes its words' width.
-            `${dsGhostControl} group max-md:relative ${
+            // Where it starts the line - "Add a priority", with no chip before it - it hangs
+            // its own padding outside the line, so its words stand on the value's column
+            // (21.2 rule 1 and 22.4 fault 5; the triage's item 30).
+            `${addWords === null ? dsGhostControl : dsGhostControlStart} group max-md:relative ${
               addWords === null ? "w-7 justify-center px-0 max-md:w-9" : ""
             } ${PRIORITY_TRIGGER_AFTER_CHIP}`
-          : `ds-control inline-flex h-7 shrink-0 items-center rounded-full px-2 text-sm whitespace-nowrap outline-none max-md:h-9 ${pagePaneBg} ${pageMutedText} hover:text-page-ink`
+          : // The same control inside `NoTooltips`: a ghost in the page's own colours, with no
+            // fill until the pointer is on it, where it drew a filled grey pill (the design's
+            // 21.2 rules 3 and 7; the triage's item 31).
+            `ds-control inline-flex h-7 shrink-0 items-center rounded-md px-2 text-sm whitespace-nowrap outline-none max-md:h-9 ${addWords === null ? "" : "-ml-2 "}${pageMutedText} ${pageRowHoverBg} hover:text-page-ink`
       }
     >
       {page === null ? (

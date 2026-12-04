@@ -746,7 +746,11 @@ export function AskBody({
   // "asked" alone, with no avatar beside it.
   const sourceLine = (
     <div
-      className={`flex min-h-7 min-w-0 items-center gap-1 text-xs ${tooltips ? textMutedOnSurface : ON_PAGE.quiet}`}
+      // The gap after the 20 px avatar is the named indent's 8 px, so the asker's name starts
+      // on the same column as the kind's word in the head above it and as each reply's words
+      // below it (the design's Part 5, 21.2 rule 1; the triage's item 33, which read the name
+      // 4 px left of the kind's word).
+      className={`flex min-h-7 min-w-0 items-center gap-2 text-xs ${tooltips ? textMutedOnSurface : ON_PAGE.quiet}`}
       data-ask-byline=""
     >
       {displayedAsk.author.id === "" ? null : (

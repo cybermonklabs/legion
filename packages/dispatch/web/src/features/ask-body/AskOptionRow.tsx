@@ -3,53 +3,59 @@ import type { ReactNode } from "react";
 import type { AskOptionWithTrees } from "../../api/types";
 import { usePageWords } from "../../components/tooltips";
 import {
-  cardHoverBorder,
-  pageHairBorder,
-  pageInkBorder,
   pageMarkBg,
   pageRowHoverBg,
   pageStateText,
   selectedCardBg,
-  selectedCardBorder,
   successText,
+  surfaceMutedHoverBg,
   textOptionDescription,
   textPrimaryOnSurface,
 } from "../../theme/classes";
-import { borderDefault, pageInkText, pageMutedText } from "../../theme/shell-classes";
+import { pageInkText, pageMutedText } from "../../theme/shell-classes";
 import type { TextSource } from "../refs/text-references";
 import { ASK_RECORD_WORDS } from "./ask-body-words";
 import type { AskPalette, AskTextRenderer } from "./ask-text";
 
-/** The shape of an option's row the reader may choose, whichever palette draws it. */
-const ROW_SHAPE = "flex min-h-11 items-start gap-3 rounded-lg border px-3 py-2 text-sm";
+/** The shape of an option's row the reader may choose, whichever palette draws it: no box and
+ *  no side padding, so its 16 px mark starts on the card's content edge and its words on the
+ *  28 px indent, where the kind's word, the asker's name and a recorded option's words stand
+ *  too (`RECORD_SHAPE`; the design's Part 5, 21.2 rules 1 and 6; the triage's item 34, which
+ *  read the words 41 px in). What a row is - under the pointer, chosen - its fill says, which
+ *  runs from that edge to the card's other one; a picked row is its mark and its words at full
+ *  strength (22.4 fault 7, rule 8's "Use fewer borders"). */
+const ROW_SHAPE = "flex min-h-11 items-start gap-3 rounded-lg py-2 text-sm";
 
 /** The shape of a recorded option (`AskRecordRow`): no box and no fill, the ✓ alone marking
  *  what was chosen, so a settled ask reads as one body (CR-3 of
- *  dispatch://INFRA-6758/comment/9d21f1bd-ca68-4678-895d-1819530de5be; c-fixes row 22). */
+ *  dispatch://INFRA-6758/comment/9d21f1bd-ca68-4678-895d-1819530de5be; c-fixes row 22). The ✓
+ *  stands in the 20 px mark column of the named indent, so a record's words start where a
+ *  choosable option's do (the triage's item 34, which read them 20 px in). */
 const RECORD_SHAPE = "flex min-h-7 items-start gap-2 text-sm";
 
 /**
  * The colours of an option's row by the palette its host hands (`AskPalette`), as
  * `issue-page/DecisionActions.tsx` keeps its own: `main`'s are the classes every surface of
- * today's pages draws, and the new issue page's take the role `main`'s colour has - a row's rule
- * is the hairline, a row under the pointer is on the mark grey (`pageRowHoverBg`), a chosen
- * choice is the ink's rule on the mark grey where `main` draws its selected card, the label is
- * the ink and the description the muted grey. A recorded choice takes no rule and no fill: its
+ * today's pages draws, and the new issue page's take the role `main`'s colour has - a row under
+ * the pointer is on the mark grey (`pageRowHoverBg`), a chosen choice stands on it where `main`
+ * draws its selected card, the label is the ink and the description the muted grey. A row draws
+ * no rule of its own: the fill says what it is, and the mark and the words say what was chosen
+ * (the design's Part 5, 22.4 fault 7 and rule 8). A recorded choice takes no fill at all: its
  * ✓ is the one mark on it, in the passed green, which is the only colour a settled ask's
  * options carry (CR-3). Each pair is one `theme/classes.ts` registers for the page (the ink and
  * the muted grey on the paper and on the mark grey).
  */
 const TONES = {
   main: {
-    choice: `${borderDefault} cursor-pointer ${cardHoverBorder}`,
-    chosen: `${borderDefault} cursor-pointer ${selectedCardBorder} ${selectedCardBg}`,
+    choice: `cursor-pointer ${surfaceMutedHoverBg}`,
+    chosen: `cursor-pointer ${selectedCardBg}`,
     description: textOptionDescription,
     label: textPrimaryOnSurface,
     tick: successText,
   },
   page: {
-    choice: `${pageHairBorder} cursor-pointer ${pageRowHoverBg}`,
-    chosen: `${pageInkBorder} cursor-pointer ${pageMarkBg}`,
+    choice: `cursor-pointer ${pageRowHoverBg}`,
+    chosen: `cursor-pointer ${pageMarkBg}`,
     description: pageMutedText,
     label: pageInkText,
     tick: pageStateText.passed,
@@ -193,20 +199,22 @@ export function AskRecordRow({
 }): ReactNode {
   const tones = TONES[palette];
   return (
-    // The mark's column is one width for every row, chosen or not, so each option's words start
-    // at the same x: the ✓ is as wide as its glyph, and the rows stair-stepped by a pixel or
-    // two beside each other (step 9's review, fix 31; the design's Part 5, 21.2 rules 1 and 6).
+    // The mark's column is the named indent's 20 px for every row, chosen or not, so each
+    // option's words start at the same x as a choosable option's, the card's kind word and its
+    // asker's name: the ✓ is as wide as its glyph, and the rows stair-stepped by a pixel or
+    // two beside each other (step 9's review, fix 31; the triage's item 34; the design's
+    // Part 5, 21.2 rules 1 and 6).
     <li className={RECORD_SHAPE} data-selected={selected}>
       {selected ? (
         <span
           aria-label={ASK_RECORD_WORDS.option_selected}
-          className={`w-3 shrink-0 text-center font-semibold ${tones.tick}`}
+          className={`w-5 shrink-0 text-center font-semibold ${tones.tick}`}
           role="img"
         >
           ✓
         </span>
       ) : (
-        <span aria-hidden className="w-3 shrink-0" />
+        <span aria-hidden className="w-5 shrink-0" />
       )}
       <OptionText option={option} palette={palette} renderText={renderText} source={source} />
     </li>

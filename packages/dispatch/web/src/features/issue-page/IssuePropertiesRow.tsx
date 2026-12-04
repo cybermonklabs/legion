@@ -112,10 +112,9 @@ export function IssuePropertiesRow({
           say a menu opens and no select under it, and its word for a screen reader (the
           design's 11.1 row 3 and 22.9's fault 9; a disabled select with a chevron was a
           regression against `main`). */}
-          <span
-            className={`${dsGhostSelectBox} border ${pageLineBorder}`}
-            data-header-status={status}
-          >
+          {/* A ghost control, with no outline of its own among the header's other ghosts (the
+              design's Part 5, 21.2 rule 3; the triage's item 28). */}
+          <span className={dsGhostSelectBox} data-header-status={status}>
             <StatusIcon status={status} />
             {isClosed ? (
               <span className="sr-only">

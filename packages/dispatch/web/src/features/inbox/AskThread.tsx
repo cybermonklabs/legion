@@ -135,8 +135,13 @@ function AskReply({
           <CopyRefButton className="ds-control ml-auto h-7 min-h-0! max-md:h-9" route={reference} />
         )}
       </p>
+      {/* The reply's words start on the named 28 px indent, under its author's name and on the
+          column the card's kind word and the asker's name stand on: the reply itself keeps the
+          content edge, where its avatar is (CR-4's "no indent and no fill"; the design's
+          Part 5, 21.2 rule 1; the triage's item 33, which read a reply's text on the content
+          edge under a name 28 px in). */}
       <div
-        className={`mt-1 ${tooltips ? textPrimaryOnSurface : ON_PAGE.ink}`}
+        className={`mt-1 pl-7 ${tooltips ? textPrimaryOnSurface : ON_PAGE.ink}`}
         {...page?.authorText}
       >
         <PostBody
@@ -369,10 +374,14 @@ export function AskReplyComposer({
       {/* Where the thread stands the send (`sendInto`), it keeps the right end of the box's one
           line, with what the reply reaches at its left; where it stands under the box, it stays
           at the line's start as it always did (CR-8). */}
+      {/* The card's one filled send: the thread's box stands under a settled ask alone
+          (`takesReply`), where Reply is the act the card is for, and an outlined button
+          standing alone among ghost controls is what the design forbids (the design's Part 5,
+          22.2 fault 24 and 21.2 rule 3; the triage's item 28). */}
       <RefusableButton
         busy={sending ? "Replying…" : uploading ? "Reply" : undefined}
         className={sendInto === undefined ? "self-start" : "ml-auto"}
-        look="card-secondary"
+        look="card"
         onRefusedPress={refusedPress}
         refusal={refusal}
         refusalShownBy={reasonId}
