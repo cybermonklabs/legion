@@ -891,8 +891,10 @@ func (b *goldenBuild) controllerNotices(r goldenRendering) {
 	// pod-wait-held, of starts that wait for a pod built before their roles, in each case of what
 	// holds the pod: a held suspension, with a claim the operator suspended and one the controller
 	// suspended (releaseUnownedPod); and, where no claim records the pod (the start's fence,
-	// podlessWaitNotice), no idle release, or the decline on record of a read that found work or
-	// of a read that failed.
+	// podlessWaitNotice), of one start, with what the pod was built without (podWaitLacks): no idle
+	// release, of a pod built before the role of a claim named for it; the decline on record of a
+	// read that found work, of a pod built without the slot of a second agent of the role; and the
+	// decline of a read that failed, of a pod built without both.
 	{
 		names := [][]string{{"checker"}, {"critic", "linter"}}[r.n-1]
 		waiting := make([]claim.Role, len(names))
@@ -915,13 +917,15 @@ func (b *goldenBuild) controllerNotices(r goldenRendering) {
 				"suspended[1].role", controller, "suspended[1].state", string(supervise.StateSuspended),
 				"suspended[1].suspended_by", string(supervise.SuspendedByController), "idle_minutes", idle))
 		pod := "pod-" + r.id("pod-wait/pod")
-		b.notice(r, "no-idle-release", ctl, podWaitWithNoReleaseNotice(r.key(246), pod, waiting[0]),
-			goldenWant("issue", r.key(246), "waiting_roles", names[0], "holds", texts.PodHeldNoIdleRelease, "pod", pod))
-		b.notice(r, "unpushed-work", ctl, podWaitDeclinedNotice(r.key(247), pod, waiting, workflow.IdleHoldUnownedUnpushedWork, false),
-			goldenWant("issue", r.key(247), "waiting_roles", names, "holds", texts.PodHeldUnpushedWork, "pod", pod, "round_opens", false))
-		b.notice(r, "workspace-unread", ctl, podWaitDeclinedNotice(r.key(248), pod, waiting, workflow.IdleHoldUnownedWorkspaceUnread, false),
-			goldenWant("issue", r.key(248), "waiting_roles", names, "holds", texts.PodHeldWorkspaceUnread, "pod", pod, "round_opens", false,
-				"retry_after", pods.DeclineUnreadRetry.String()))
+		role, slot := waiting[0], claim.Agent(names[0]+"-2")
+		b.notice(r, "no-idle-release", ctl, podWaitWithNoReleaseNotice(r.key(246), pod, role, claim.Agent(role), runtime.PodLack{Role: true}),
+			goldenWant("issue", r.key(246), "waiting_roles", names[0], "holds", texts.PodHeldNoIdleRelease, "pod", pod, "lacks_role", names[0]))
+		b.notice(r, "unpushed-work", ctl, podWaitDeclinedNotice(r.key(247), pod, role, slot, runtime.PodLack{Slot: true}, workflow.IdleHoldUnownedUnpushedWork),
+			goldenWant("issue", r.key(247), "waiting_roles", names[0], "holds", texts.PodHeldUnpushedWork, "pod", pod, "round_opens", false,
+				"lacks_slot", string(slot)))
+		b.notice(r, "workspace-unread", ctl, podWaitDeclinedNotice(r.key(248), pod, role, slot, runtime.PodLack{Slot: true, Role: true}, workflow.IdleHoldUnownedWorkspaceUnread),
+			goldenWant("issue", r.key(248), "waiting_roles", names[0], "holds", texts.PodHeldWorkspaceUnread, "pod", pod, "round_opens", false,
+				"retry_after", pods.DeclineUnreadRetry.String(), "lacks_slot", string(slot), "lacks_role", names[0]))
 	}
 
 	// memory-guard-kill, under the project key: the guard's kill of one of the controller's

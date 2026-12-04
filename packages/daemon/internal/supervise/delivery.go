@@ -352,7 +352,7 @@ type sentences struct{ abandoned, ended bool }
 //
 //   - The first task the agent that replaced an abandoned session is given names that session
 //     (AbandonedSessionNote). A record that still tells beside it is one of the fresh session's
-//     own processes (forgetSession), and that record's note follows the abandoned session's (the
+//     own processes (forgetStored), and that record's note follows the abandoned session's (the
 //     next item): the prompt tells both. What the abandoned session's note stands in place of is
 //     the old session's turn: the cut-turn note (CutTurnNote) and the out-of-memory note behind
 //     it, which a task taken back from a turn of the old session's process still carries. A turn
@@ -479,7 +479,7 @@ func (d Delivery) message(c Claim) (string, sentences) {
 	again := !relaunch && c.sentAgain(d)
 	var parts []string
 	if c.Abandoned.Tells() {
-		parts = append(parts, partText(AbandonedSessionNote(c.Issue, c.Role, c.Abandoned.Session, c.Abandoned.Why)))
+		parts = append(parts, partText(AbandonedSessionNote(c.Issue, c.Role, c.Abandoned.Session, c.Abandoned.Why, c.Abandoned.OfAnotherAgent(c.SessionAgent))))
 		carried.abandoned = true
 	}
 	// oldTurn is whether a turn this task was taken back from is the abandoned session's, whose
@@ -980,7 +980,7 @@ func (c Claim) openRoundHoldsTask() bool {
 // A third drop takes the same shape: the daemon's own delivery of a relaunch's record
 // (Delivery.Relaunch, queueRelaunch) whose record no longer tells. Its text is that record's
 // note and nothing else, so once the record is told it has nothing to say. The claim holds
-// one in that state when its session is abandoned before the delivery's turn (forgetSession), and
+// one in that state when its session is abandoned before the delivery's turn (forgetStored), and
 // sending it would tell the fresh agent the old session's record in the text it was queued with.
 // So does a fourth: a task queued for news of the approved design alone that has nothing left to
 // say once its news is read again from the record (currentNews). And a fifth: the task of a
@@ -2344,7 +2344,7 @@ func (m *Machine) adopt(ctx context.Context, role claim.Role, loc *runtime.Locat
 // the telling back (untellInFlight). Both records are the claim's fields, so they go in the same
 // write as the confirmation, and a restart reads both or neither. The one record told anywhere
 // else is the old session's record of a let-go, which the abandonment of that session ends by no
-// delivery (forgetSession, where that rule is written).
+// delivery (forgetStored, where that rule is written).
 //
 // News of the approved design is told the same way, by the copy this write makes the delivery's
 // credit (Delivery.Carried): news, what the prompt this turn answers carried, never the news the
@@ -2586,9 +2586,10 @@ func (c Claim) sentAgain(d Delivery) bool {
 
 // AbandonedSessionNote is the abandoned-session note of issue (texts.AbandonedSessionNoteRecord),
 // which begins the first prompt given to the agent of role that replaced a session the claim
-// abandoned (forgetSession): one whose last turns the provider refused, one left behind by a
+// abandoned (forgetStored): one whose last turns the provider refused, one left behind by a
 // fresh session the operator or the controller asked for or by the operator's forget-session
-// (forgottenBy), one no session store holds any more, or one the daemon replaced for the project
+// (forgottenBy), one no session store holds any more, one left behind by a start for another agent
+// than the one whose session the claim held (revive), or one the daemon replaced for the project
 // controller (replaceEndedSession, replaceAgedSession). Nothing in a new session says that an
 // older one existed, so a worker reading an empty transcript takes its task for a fresh start and
 // does again what is already pushed (item 4 of the refusal section of the phase-workflow spec). It
@@ -2596,12 +2597,20 @@ func (c Claim) sentAgain(d Delivery) bool {
 // branch, which outlives a session. The controller is given no branch, since it works no checkout.
 // What the agent reads next, the handoff records among it, is its role prompt's.
 //
+// ofAnotherAgent is whether the session was another agent's than the one the claim records now
+// (AbandonedSession.OfAnotherAgent): the agent it is told to is new on its step, so the note says
+// that the session was another agent's, of an earlier step (of_another_agent), and its role
+// prompt tells it that nothing of that session is its own and where the earlier steps' work is,
+// not that work of its own was lost. That holds whether the start of the new agent left the
+// session behind or the earlier agent lost it before that start. The controller's note never says
+// it, as the controller's sentence of an earlier release never did.
+//
 // The reason can be far-side text — a runtime's account of a death, or the provider's own words
 // in a failure an earlier daemon wrote — so it is a field of its own, which the renderer quotes
 // where it must (texts.Render): a newline or a quote inside it is escaped rather than read as a
 // line of the daemon's own. The abandoned session's id, which the agent's registration chose, is
 // a field of its own for the same reason.
-func AbandonedSessionNote(issue string, role claim.Role, session, why string) texts.AbandonedSessionNoteRecord {
+func AbandonedSessionNote(issue string, role claim.Role, session, why string, ofAnotherAgent bool) texts.AbandonedSessionNoteRecord {
 	note := texts.AbandonedSessionNoteRecord{
 		TaskHead: texts.TaskHead{Kind: texts.AbandonedSessionNote, Issue: issue},
 		Session:  validText(session),
@@ -2609,6 +2618,7 @@ func AbandonedSessionNote(issue string, role claim.Role, session, why string) te
 	}
 	if role != claim.RoleController {
 		note.Branch = claim.IssueBranch(issue)
+		note.OfAnotherAgent = ofAnotherAgent
 	}
 	return note
 }

@@ -27,7 +27,7 @@ import (
 // wantEndedTold is whether the claim's record of what its last let-go ended has been told, and by
 // the confirmation of which delivery (EndedWork.ToldBy), as the machine holds it and as the store
 // holds it: confirmCarrying writes the mark with the confirmation. by "" names no delivery: a
-// record still untold, or one the abandonment of its session told (forgetSession), which no
+// record still untold, or one the abandonment of its session told (forgetStored), which no
 // take-back of a confirmation untells.
 func (h *harness) wantEndedTold(told bool, by, when string) {
 	h.t.Helper()
@@ -72,7 +72,7 @@ func (h *harness) relaunchNote(ended EndedWork, task bool) string {
 // (AbandonedSessionNote).
 func (h *harness) abandonedNote() string {
 	c := h.claim()
-	return partText(AbandonedSessionNote(c.Issue, c.Role, c.Abandoned.Session, c.Abandoned.Why))
+	return partText(AbandonedSessionNote(c.Issue, c.Role, c.Abandoned.Session, c.Abandoned.Why, c.Abandoned.OfAnotherAgent(c.SessionAgent)))
 }
 
 // notesIn is how many notes the prompt carries in front of its task, each of which names its
@@ -277,7 +277,7 @@ func TestARelaunchSentenceIsTheWholeOfTheRelaunchDelivery(t *testing.T) {
 
 // A fresh session is not told the old session's record of what the last let-go of its process
 // ended: the operator's forget of the session ends that record, told by no delivery
-// (forgetSession), and the abandoned session's note says the old session was abandoned where it
+// (forgetStored), and the abandoned session's note says the old session was abandoned where it
 // stood. So the claim gets no delivery of the daemon's own at its ready, and its first task
 // carries the abandoned session's note and not the record's. The turn that takes that task tells
 // the abandonment and leaves the record as the forget left it.
@@ -310,7 +310,7 @@ func TestARelaunchSentenceGivesWayToTheAbandonedSession(t *testing.T) {
 }
 
 // A claim whose record of its last let-go still tells is given a fresh session, and that session
-// is never told the record (forgetSession). The relaunch that finds its session in no store
+// is never told the record (forgetStored). The relaunch that finds its session in no store
 // forgets it in the launch itself (startFresh), after the launch let the old process go and
 // recorded what it ended; the forget marks that record told by no delivery, in memory and in the
 // store.

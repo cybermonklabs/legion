@@ -2098,7 +2098,7 @@ type ClaimReady struct {
 	// Relaunch is what the last let-go of the claim's process ended (supervise.EndedWork.Facts),
 	// while the claim's record of it is untold (supervise.EndedWork.Tells); nil otherwise. A record
 	// that still tells is one of the claim's current session's processes, since abandoning a
-	// session ends the record of its process (supervise's forgetSession). The first source alone
+	// session ends the record of its process (supervise's forgetStored). The first source alone
 	// sets it, from the claim its ready wrote (the daemon's applyTerminal): an architect's catch-up
 	// carries it (workflow's QueueCatchUp), because the first turn of a relaunched architect can be
 	// that catch-up's rather than its prompt's. The catch-up's copy tells nothing: the record is

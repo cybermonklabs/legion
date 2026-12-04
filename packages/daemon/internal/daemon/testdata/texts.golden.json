@@ -2506,6 +2506,26 @@
     },
     {
       "kind": "abandoned-session-note",
+      "variant": "another-agent",
+      "sample": 1,
+      "reader": "tester",
+      "form": "task",
+      "urgency": "",
+      "issue": "ALPHA-1060",
+      "text": "kind: abandoned-session-note\nissue: ALPHA-1060\nsession: b6fae849-6983-e4cb-12e4-4c510269c7f7\nof_another_agent: true\nwhy: \"nasmsiy petqzb pdiyru ranzmu obf irjvsv yowresbls qvqurbj blm hikimoe lforhtuaw zod hewqbpb zaryvdlos ltqagkaa encfn iztrqe nxswfzsw vni vql gavpthj nvrj cwxw o \\\"a: b\\\"\"\nbranch: legion/ALPHA-1060"
+    },
+    {
+      "kind": "abandoned-session-note",
+      "variant": "another-agent",
+      "sample": 2,
+      "reader": "architect",
+      "form": "task",
+      "urgency": "",
+      "issue": "BRAVO-2060",
+      "text": "kind: abandoned-session-note\nissue: BRAVO-2060\nsession: a41bf580-2a41-cbd8-6369-4139a02cd069\nof_another_agent: true\nwhy: \"krlsloh jyi qryuj fyi dmz kiku wooqhqfm eavabfj wojugqjdn nifcso yirsa ytzrxnywa ohwyv lrajlbv uzbjlhga wse oesozth cvdqsx vwsvqsfj snaxdrgvb fqqjslr ddm whsijx \\\"back\\\\slash\\\"\"\nbranch: legion/BRAVO-2060"
+    },
+    {
+      "kind": "abandoned-session-note",
       "variant": "controller",
       "sample": 1,
       "reader": "controller",
@@ -14669,6 +14689,7 @@
         "waiting_roles": [
           "checker"
         ],
+        "lacks_role": "checker",
         "pod": "pod-8404dc8f-7e7d-1acf-dcfb-1c46d80d5f51"
       }
     },
@@ -14688,6 +14709,7 @@
         "waiting_roles": [
           "critic"
         ],
+        "lacks_role": "critic",
         "pod": "pod-a4b92ceb-4270-b009-3a8e-90340aabff7d"
       }
     },
@@ -14770,6 +14792,7 @@
         "waiting_roles": [
           "checker"
         ],
+        "lacks_slot": "checker-2",
         "round_opens": false,
         "pod": "pod-8404dc8f-7e7d-1acf-dcfb-1c46d80d5f51"
       }
@@ -14788,9 +14811,9 @@
         "issue": "BRAVO-2247",
         "holds": "unpushed-work",
         "waiting_roles": [
-          "critic",
-          "linter"
+          "critic"
         ],
+        "lacks_slot": "critic-2",
         "round_opens": false,
         "pod": "pod-a4b92ceb-4270-b009-3a8e-90340aabff7d"
       }
@@ -14812,6 +14835,8 @@
         "waiting_roles": [
           "checker"
         ],
+        "lacks_slot": "checker-2",
+        "lacks_role": "checker",
         "round_opens": false,
         "pod": "pod-8404dc8f-7e7d-1acf-dcfb-1c46d80d5f51"
       }
@@ -14831,9 +14856,10 @@
         "holds": "workspace-unread",
         "retry_after": "1h0m0s",
         "waiting_roles": [
-          "critic",
-          "linter"
+          "critic"
         ],
+        "lacks_slot": "critic-2",
+        "lacks_role": "critic",
         "round_opens": false,
         "pod": "pod-a4b92ceb-4270-b009-3a8e-90340aabff7d"
       }

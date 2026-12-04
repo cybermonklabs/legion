@@ -888,9 +888,8 @@ func TestTheEdgeRefusesAWorkspacePersonsMachineLoginOpenedOnTheTailnet(t *testin
 	second := newDeviceMachine(t, rig)
 	secondDA := second.login(t)
 	rig.DecideMachineLogin(t, secondDA.UserCode, true)
-	secondDA.Interval = 1
 	edge := atEdge(second)
-	_, err = edge.config.DeviceAccessToken(edge.ctx, secondDA)
+	_, err = edge.redeem(t, secondDA)
 	refusedWith(t, fmt.Sprintf("the poll at the edge of %s's device code approved on the broker's own address", rig.Operator), err, http.StatusBadRequest, "EDGE_WORKSPACE_LOGIN")
 
 	// On the broker's own address the first login still refreshes and trades.

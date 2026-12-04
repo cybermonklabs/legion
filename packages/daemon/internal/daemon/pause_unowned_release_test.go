@@ -292,9 +292,10 @@ func TestTheUnownedReleaseReadsAllHeadsOfAHeldPodOwedOnlyLackedRoles(t *testing.
 				of, of.held(), of.unused(), ended)
 		}
 		rig.runner.idleReleases = false
-		notice, err := rig.runner.podlessWaitNotice(ctx, rig.issue.Key, checker, releasedPodUID)
-		if err != nil || notice == nil || notice.Kind != record.PodWaitHeldNotice {
-			t.Errorf("podlessWaitNotice for lacked role alone = %+v, %v; want a %s notice", notice, err, record.PodWaitHeldNotice)
+		notice, err := rig.runner.podlessWaitNotice(ctx, rig.issue.Key, checker, releasedPodUID, claim.Agent(checker), runtime.PodLack{Role: true})
+		if err != nil || notice == nil || notice.Kind != record.PodWaitHeldNotice || notice.LacksRole != checker || notice.LacksSlot != "" {
+			t.Errorf("podlessWaitNotice for lacked role alone = %+v, %v; want a %s notice that names the pod built without the role %s and no slot",
+				notice, err, record.PodWaitHeldNotice, checker)
 		}
 
 		if _, err := rig.pool.Exec(ctx, `insert into pod_resumes (release_id, project, issue, role, kind, at, clock_at, pause_id)
@@ -309,7 +310,7 @@ func TestTheUnownedReleaseReadsAllHeadsOfAHeldPodOwedOnlyLackedRoles(t *testing.
 			t.Errorf("podPauseHolds with implementer owed = %+v (held=%t, unused=%t), want held and not unused",
 				of, of.held(), of.unused())
 		}
-		if notice, err := rig.runner.podlessWaitNotice(ctx, rig.issue.Key, checker, releasedPodUID); err != nil || notice != nil {
+		if notice, err := rig.runner.podlessWaitNotice(ctx, rig.issue.Key, checker, releasedPodUID, claim.Agent(checker), runtime.PodLack{Role: true}); err != nil || notice != nil {
 			t.Errorf("podlessWaitNotice with implementer owed = %+v, %v; want nil while the hold stays used", notice, err)
 		}
 		rig.w.releaseUnownedPods(ctx)

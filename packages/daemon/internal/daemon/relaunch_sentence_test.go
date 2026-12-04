@@ -299,7 +299,7 @@ func TestARelaunchSentenceReachesARootArchitectRelaunchedHoldingNothing(t *testi
 // A root architect whose relaunch also lost its session — the resume found the session in no
 // store, so a fresh agent runs in its place (supervise's startFresh) — is not told the old
 // session's record of what the relaunch ended: the forget of that session ends the record, told by
-// no delivery (supervise's forgetSession), since the abandoned session's note says that the old
+// no delivery (supervise's forgetStored), since the abandoned session's note says that the old
 // session was abandoned where it stood and the fresh session has no transcript of the work the
 // record describes. So the catch-up its ready queues states the tree with no relaunch facts, and
 // the claim is given no delivery of the daemon's own.

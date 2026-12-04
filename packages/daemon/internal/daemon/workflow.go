@@ -3149,7 +3149,7 @@ func (w *workflowRuntime) claimDurableState(c supervise.Claim, state supervise.C
 // (supervise.EndedWork.Facts, intake.ClaimReady.Relaunch), read from the claim the ready wrote,
 // so an architect's catch-up carries it (workflow's QueueCatchUp). A record that still tells here
 // beside an abandoned session still to tell is one of the fresh session's own processes
-// (supervise's forgetSession), and the catch-up carries its facts as it would for any claim. The
+// (supervise's forgetStored), and the catch-up carries its facts as it would for any claim. The
 // boot's replay of a ready reads the stored claim, whose record is persisted, and carries what is
 // still untold.
 //

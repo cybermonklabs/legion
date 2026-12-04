@@ -2339,6 +2339,216 @@
       "quote": "Before you act on any of that session's work, read the daemon's state with `read_state` and the Dispatch records your start procedure reads."
     },
     {
+      "kind": "abandoned-session-note",
+      "sentence": "The session this claim ran before this one, %q, was another agent's, of an earlier step, and was left behind: %q.",
+      "reader": "planner",
+      "file": "go/worker-common.md",
+      "quote": "With `of_another_agent: true`, that session was another agent's, of an earlier step"
+    },
+    {
+      "kind": "abandoned-session-note",
+      "sentence": "The session this claim ran before this one, %q, was another agent's, of an earlier step, and was left behind: %q.",
+      "reader": "implementer",
+      "file": "go/worker-common.md",
+      "quote": "With `of_another_agent: true`, that session was another agent's, of an earlier step"
+    },
+    {
+      "kind": "abandoned-session-note",
+      "sentence": "The session this claim ran before this one, %q, was another agent's, of an earlier step, and was left behind: %q.",
+      "reader": "tester",
+      "file": "go/worker-common.md",
+      "quote": "With `of_another_agent: true`, that session was another agent's, of an earlier step"
+    },
+    {
+      "kind": "abandoned-session-note",
+      "sentence": "The session this claim ran before this one, %q, was another agent's, of an earlier step, and was left behind: %q.",
+      "reader": "reviewer",
+      "file": "go/worker-common.md",
+      "quote": "With `of_another_agent: true`, that session was another agent's, of an earlier step"
+    },
+    {
+      "kind": "abandoned-session-note",
+      "sentence": "The session this claim ran before this one, %q, was another agent's, of an earlier step, and was left behind: %q.",
+      "reader": "merger",
+      "file": "go/worker-common.md",
+      "quote": "With `of_another_agent: true`, that session was another agent's, of an earlier step"
+    },
+    {
+      "kind": "abandoned-session-note",
+      "sentence": "The session this claim ran before this one, %q, was another agent's, of an earlier step, and was left behind: %q.",
+      "reader": "architect",
+      "file": "go/architect-common.md",
+      "quote": "With `of_another_agent: true`, that session was another agent's, of an earlier step"
+    },
+    {
+      "kind": "abandoned-session-note",
+      "sentence": "You are a new agent on this step.",
+      "reader": "planner",
+      "file": "go/worker-common.md",
+      "quote": "you are a new agent on this step."
+    },
+    {
+      "kind": "abandoned-session-note",
+      "sentence": "You are a new agent on this step.",
+      "reader": "implementer",
+      "file": "go/worker-common.md",
+      "quote": "you are a new agent on this step."
+    },
+    {
+      "kind": "abandoned-session-note",
+      "sentence": "You are a new agent on this step.",
+      "reader": "tester",
+      "file": "go/worker-common.md",
+      "quote": "you are a new agent on this step."
+    },
+    {
+      "kind": "abandoned-session-note",
+      "sentence": "You are a new agent on this step.",
+      "reader": "reviewer",
+      "file": "go/worker-common.md",
+      "quote": "you are a new agent on this step."
+    },
+    {
+      "kind": "abandoned-session-note",
+      "sentence": "You are a new agent on this step.",
+      "reader": "merger",
+      "file": "go/worker-common.md",
+      "quote": "you are a new agent on this step."
+    },
+    {
+      "kind": "abandoned-session-note",
+      "sentence": "You are a new agent on this step.",
+      "reader": "architect",
+      "file": "go/architect-common.md",
+      "quote": "you are a new agent on this step."
+    },
+    {
+      "kind": "abandoned-session-note",
+      "sentence": "You start in a session of your own, and nothing of that session is yours: what the earlier steps did is in what they pushed and committed and in what they reported.",
+      "reader": "planner",
+      "file": "go/worker-common.md",
+      "quote": "You start in a session of your own, and nothing of that session is yours: what the earlier steps did is in what they pushed and committed and in what they reported."
+    },
+    {
+      "kind": "abandoned-session-note",
+      "sentence": "You start in a session of your own, and nothing of that session is yours: what the earlier steps did is in what they pushed and committed and in what they reported.",
+      "reader": "implementer",
+      "file": "go/worker-common.md",
+      "quote": "You start in a session of your own, and nothing of that session is yours: what the earlier steps did is in what they pushed and committed and in what they reported."
+    },
+    {
+      "kind": "abandoned-session-note",
+      "sentence": "You start in a session of your own, and nothing of that session is yours: what the earlier steps did is in what they pushed and committed and in what they reported.",
+      "reader": "tester",
+      "file": "go/worker-common.md",
+      "quote": "You start in a session of your own, and nothing of that session is yours: what the earlier steps did is in what they pushed and committed and in what they reported."
+    },
+    {
+      "kind": "abandoned-session-note",
+      "sentence": "You start in a session of your own, and nothing of that session is yours: what the earlier steps did is in what they pushed and committed and in what they reported.",
+      "reader": "reviewer",
+      "file": "go/worker-common.md",
+      "quote": "You start in a session of your own, and nothing of that session is yours: what the earlier steps did is in what they pushed and committed and in what they reported."
+    },
+    {
+      "kind": "abandoned-session-note",
+      "sentence": "You start in a session of your own, and nothing of that session is yours: what the earlier steps did is in what they pushed and committed and in what they reported.",
+      "reader": "merger",
+      "file": "go/worker-common.md",
+      "quote": "You start in a session of your own, and nothing of that session is yours: what the earlier steps did is in what they pushed and committed and in what they reported."
+    },
+    {
+      "kind": "abandoned-session-note",
+      "sentence": "You start in a session of your own, and nothing of that session is yours: what the earlier steps did is in what they pushed and committed and in what they reported.",
+      "reader": "architect",
+      "file": "go/architect-common.md",
+      "quote": "You start in a session of your own, and nothing of that session is yours: what the earlier steps did is in what they pushed and committed and in what they reported."
+    },
+    {
+      "kind": "abandoned-session-note",
+      "sentence": "Before you begin, %s.",
+      "reader": "planner",
+      "file": "go/worker-common.md",
+      "quote": "Before you begin, read the issue, then the `branch` the note names and the handoff records on the issue."
+    },
+    {
+      "kind": "abandoned-session-note",
+      "sentence": "Before you begin, %s.",
+      "reader": "implementer",
+      "file": "go/worker-common.md",
+      "quote": "Before you begin, read the issue, then the `branch` the note names and the handoff records on the issue."
+    },
+    {
+      "kind": "abandoned-session-note",
+      "sentence": "Before you begin, %s.",
+      "reader": "tester",
+      "file": "go/worker-common.md",
+      "quote": "Before you begin, read the issue, then the `branch` the note names and the handoff records on the issue."
+    },
+    {
+      "kind": "abandoned-session-note",
+      "sentence": "Before you begin, %s.",
+      "reader": "reviewer",
+      "file": "go/worker-common.md",
+      "quote": "Before you begin, read the issue, then the `branch` the note names and the handoff records on the issue."
+    },
+    {
+      "kind": "abandoned-session-note",
+      "sentence": "Before you begin, %s.",
+      "reader": "merger",
+      "file": "go/worker-common.md",
+      "quote": "Before you begin, read the issue, then the `branch` the note names and the handoff records on the issue."
+    },
+    {
+      "kind": "abandoned-session-note",
+      "sentence": "Before you begin, %s.",
+      "reader": "architect",
+      "file": "go/architect-common.md",
+      "quote": "Before you begin, read the issue, then the `branch` the note names and the handoff records on the issue."
+    },
+    {
+      "kind": "abandoned-session-note",
+      "sentence": " Then do the task.",
+      "reader": "planner",
+      "file": "go/worker-common.md",
+      "quote": "Then do the task that follows the note."
+    },
+    {
+      "kind": "abandoned-session-note",
+      "sentence": " Then do the task.",
+      "reader": "implementer",
+      "file": "go/worker-common.md",
+      "quote": "Then do the task that follows the note."
+    },
+    {
+      "kind": "abandoned-session-note",
+      "sentence": " Then do the task.",
+      "reader": "tester",
+      "file": "go/worker-common.md",
+      "quote": "Then do the task that follows the note."
+    },
+    {
+      "kind": "abandoned-session-note",
+      "sentence": " Then do the task.",
+      "reader": "reviewer",
+      "file": "go/worker-common.md",
+      "quote": "Then do the task that follows the note."
+    },
+    {
+      "kind": "abandoned-session-note",
+      "sentence": " Then do the task.",
+      "reader": "merger",
+      "file": "go/worker-common.md",
+      "quote": "Then do the task that follows the note."
+    },
+    {
+      "kind": "abandoned-session-note",
+      "sentence": " Then do the task.",
+      "reader": "architect",
+      "file": "go/architect-common.md",
+      "quote": "Then do the task that follows the note."
+    },
+    {
       "kind": "out-of-memory-note",
       "sentence": "The work that filled the pod can be another role's, not yours. An issue pod runs no heavy build and no whole test suite, so read skill://legion-worker/references/tools.md before you run such work again, and send it to CI on the pull request or where your deployment's instructions say.",
       "reader": "planner",
@@ -3989,6 +4199,27 @@
       "reader": "controller",
       "file": "roles/controller-root.md",
       "quote": "`round_opens: false` says that no role runs in the pod, so the daemon opens no update round for it: then the idle release reads the workspace again before it releases the pod"
+    },
+    {
+      "kind": "pod-wait-held",
+      "sentence": "No role runs in the pod, so the daemon keeps the pod and opens no update round for it.",
+      "reader": "controller",
+      "file": "roles/controller-root.md",
+      "quote": "The daemon keeps the pod and opens no update round for the waiting roles while that read stands."
+    },
+    {
+      "kind": "pod-wait-held",
+      "sentence": "No role runs in the pod, so the daemon keeps the pod and opens no update round for it.",
+      "reader": "controller",
+      "file": "roles/controller-root.md",
+      "quote": "`round_opens: false` says that no role runs in the pod, so the daemon opens no update round for it"
+    },
+    {
+      "kind": "pod-wait-held",
+      "sentence": "Then the idle release reads the workspace again before it releases the pod.",
+      "reader": "controller",
+      "file": "roles/controller-root.md",
+      "quote": "then the idle release reads the workspace again before it releases the pod"
     },
     {
       "kind": "pod-wait-held",

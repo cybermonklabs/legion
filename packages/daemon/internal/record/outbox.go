@@ -2,6 +2,7 @@ package record
 
 import (
 	"bytes"
+	"cmp"
 	"context"
 	"encoding/json"
 	"fmt"
@@ -21,6 +22,7 @@ import (
 
 	"github.com/sjawhar/legion/daemon/internal/claim"
 	"github.com/sjawhar/legion/daemon/internal/phase"
+	"github.com/sjawhar/legion/daemon/internal/plan"
 	"github.com/sjawhar/legion/daemon/internal/pods"
 	"github.com/sjawhar/legion/daemon/internal/stateevent"
 	"github.com/sjawhar/legion/daemon/internal/supervise"
@@ -859,14 +861,17 @@ type Notice struct {
 	HeldByPause  bool   `json:"held_by_pause,omitempty"`
 	ReadAllHeads bool   `json:"read_all_heads,omitempty"`
 	RetryAfter   string `json:"retry_after,omitempty"`
-	// A start that waits for the issue's pod, built before the start's role, while something holds
-	// that pod (pod-wait-held, texts.PodWaitHeldRecord): the roles whose start waits, each claim
-	// whose suspension keeps the pod with who suspended it, the idle period of the deployment's
-	// release, and, where the decline of the pod on record holds it, whether the daemon opens the
-	// pod's update round once that decline ends. What holds the pod is Holds above, and for a read
-	// that failed, how long after it the decline holds the pod is RetryAfter above; the pod is Pod
-	// below.
+	// A start that waits for the issue's pod, built before the start's role or without the slot of
+	// its claim, while something holds that pod (pod-wait-held, texts.PodWaitHeldRecord): the
+	// roles whose start waits, what the pod was built without where the start's fence tells it
+	// (the slot of the claim's agent, the role of its step, or both), each claim whose suspension
+	// keeps the pod with who suspended it, the idle period of the deployment's release, and, where
+	// the decline of the pod on record holds it, whether the daemon opens the pod's update round
+	// once that decline ends. What holds the pod is Holds above, and for a read that failed, how
+	// long after it the decline holds the pod is RetryAfter above; the pod is Pod below.
 	WaitingRoles []claim.Role           `json:"waiting_roles,omitempty"`
+	LacksSlot    claim.Agent            `json:"lacks_slot,omitempty"`
+	LacksRole    claim.Role             `json:"lacks_role,omitempty"`
 	Suspended    []texts.SuspendedClaim `json:"suspended,omitempty"`
 	IdleMinutes  int                    `json:"idle_minutes,omitempty"`
 	RoundOpens   *bool                  `json:"round_opens,omitempty"`
@@ -1571,17 +1576,18 @@ func (ControllerNotice) OutboxKind() OutboxKind { return OutboxKindControllerNot
 // reached, or has not moved (dispatch://INFRA-2614).
 //
 // A pod-wait-held notice names an issue whose pod was built before the deployment defined a role
-// whose start waits for it (the outbox's roleWaitsForItsPod), where something holds back what
-// would end that wait: the idle rule keeps the pod because a suspension the operator or the
-// controller holds keeps a claim of it (the daemon's releaseUnownedPod, told once per streak of
-// that hold); or no claim records the pod, no update round is open over it and no pause's hold
-// keeps it, so no round can open, and the deployment's idle release is off or a decline of the
-// pod stands (told once per wait by the start's fence). The fields of its record
-// (texts.PodWaitHeldRecord) name the waiting roles, the pod where the fence tells it, what holds
-// the pod, each claim a held suspension keeps with who suspended it and the idle period, or, for a
-// decline, whether an update round opens once it ends, and no Role, which the waiting roles name; a
-// row an older daemon queued names the first waiting role in Role and the rest in Reason. Nothing
-// in it tells anybody to delete the pod, whose disk can hold work a role did not push.
+// whose start waits for it, or without the slot of the start's claim (the outbox's
+// roleWaitsForItsPod), where something holds back what would end that wait: the idle rule keeps
+// the pod because a suspension the operator or the controller holds keeps a claim of it (the
+// daemon's releaseUnownedPod, told once per streak of that hold); or no claim records the pod, no
+// update round is open over it and no pause's hold keeps it, so no round can open, and the
+// deployment's idle release is off or a decline of the pod stands (told once per wait by the
+// start's fence). The fields of its record (texts.PodWaitHeldRecord) name the waiting roles, the
+// pod and what it was built without where the fence tells it, what holds the pod, each claim a
+// held suspension keeps with who suspended it and the idle period, or, for a decline, whether an
+// update round opens once it ends, and no Role, which the waiting roles name; a row an older
+// daemon queued names the first waiting role in Role and the rest in Reason. Nothing in it tells
+// anybody to delete the pod, whose disk can hold work a role did not push.
 //
 // A memory-guard-kill notice names one of the controller's own programs that the memory guard of
 // the controller's pod ended with SIGKILL because the pod was near its memory limit, or that the
@@ -1773,13 +1779,16 @@ type SuperviseRequest struct {
 	Op   SuperviseOp `json:"op"`
 	Tree string      `json:"tree"`
 	Role claim.Role  `json:"role"`
-	// Claim is the claim the request stands for where its producer names one that is not Role's
-	// own token: a row of a walk over every claim of an issue names each stored claim it reaches
-	// that is not its role's own (workflow's claimTargets, SuperviseClaimNamed). A row that names
-	// none stands for Role's own token (ClaimOf), so a row of a role's own claim carries no claim
-	// key, and with no plan that names a key no row carries one. The executor of this release
-	// reads Role alone, and acts on that role's own token. A release before this field refuses a
-	// row that carries it (DisallowUnknownFields).
+	// Claim is the claim the row names and acts on where it is not Role's own token: a start of an
+	// agent whose name no role has, such as a second agent of one role `…-implementer-2`, names that
+	// agent's own token, so it runs in that agent's slot and its own claim, beside the role's own; a
+	// row of a walk over every claim of an issue names each stored claim it reaches that is not its
+	// role's own (workflow's claimTargets); and a pause's stop names the claim it stops
+	// (pause.StopRow); all through SuperviseClaimNamed. A row that names none stands for Role's own
+	// token (ClaimOf), so a row of a role's own claim carries no claim key, and with no plan that
+	// names a key no row carries one. validateOutboxPayload checks a named claim against ClaimIssue.
+	// A release before this field refuses a row that carries it (DisallowUnknownFields),
+	// so a rollback past this field needs no such row queued.
 	Claim claim.Token `json:"claim,omitempty"`
 	Task  string      `json:"task,omitempty"`
 	// Kept is what an architect start's Task named of the decisions its root keeps
@@ -1963,6 +1972,18 @@ type SuperviseRequest struct {
 	// to the claim's retry, which forgets the session inside that one decision (supervise's
 	// RequestRetry), so a start that never ran leaves the session where it was.
 	FreshSession bool `json:"freshSession,omitempty"`
+	// Agent is the agent of the step the start is a run of, in the identity plan.Agent.ID gives
+	// (plan.AgentID): `key:<key>` for the agent of a key, `step:<place>:<task>` for the agent of a
+	// step with no key, or empty, a start that names none. Of a start that names none, of a claim
+	// that records none (supervise.Claim.SessionAgent) and has run nothing, whichever try of the
+	// start made the claim, the runner takes the agent the steps give the claim's name
+	// (store.ClaimAgentFromSteps). It hands the agent to the decision that brings the claim back
+	// (supervise.StartWork.Agent), which leaves the claim's session behind where it is another
+	// agent's and records this agent as the agent of the session it begins or takes. A start that
+	// hands no agent takes the session its claim holds. The release before decodes strictly
+	// (DisallowUnknownFields), so the way back of 20261203110224_claim_session_agent takes the key
+	// off each queued supervise row.
+	Agent plan.AgentID `json:"agent,omitempty"`
 	// Linger is the root generation whose linger a tree close expires. A member keeps its
 	// generation across re-admission, so the close acts only while its tree lingers at that root
 	// generation: never in the tree's next run, nor in a later linger of it.
@@ -2087,12 +2108,24 @@ func SuperviseClaimNamed(project, issue string, role claim.Role, token claim.Tok
 
 // ClaimOf is the claim r, a supervise row of issue, stands for: the claim it names, else its
 // role's own token (claim.NewToken), which a row of a role's own claim names none of
-// (SuperviseClaimNamed). It is the one reading of a row's claim. project is the project's token.
+// (SuperviseClaimNamed). It is the one reading of a row's claim and the one check of its project,
+// the daemon's own token: the record cannot know it at the enqueue, so ClaimOf refuses a named
+// claim of another project before any executor path acts on it.
 func (r SuperviseRequest) ClaimOf(project, issue string) (claim.Token, error) {
-	if r.Claim != "" {
-		return r.Claim, nil
+	if r.Claim == "" {
+		return claim.NewToken(project, issue, r.Role)
 	}
-	return claim.NewToken(project, issue, r.Role)
+	if p, ok := r.Claim.Project(); !ok || p != project {
+		return "", fmt.Errorf("the claim %s a supervise row names is not of the daemon's project %s", r.Claim, project)
+	}
+	return r.Claim, nil
+}
+
+// ClaimIssue is the issue a named claim (SuperviseRequest.Claim) must belong to: the issue its
+// payload names (SuperviseRequest.Issue) where it carries one, as a pause_stop row keyed by the
+// project does, else key, the row's own.
+func (r SuperviseRequest) ClaimIssue(key string) string {
+	return cmp.Or(r.Issue, key)
 }
 
 // GateSeed records the design document version that starts a gate, and the step whose row it
@@ -4132,7 +4165,7 @@ func validateOutboxPayload(issue string, payload OutboxPayload) error {
 		if !validSuperviseOp(value.Op) {
 			return fmt.Errorf("unknown supervise operation %q", value.Op)
 		}
-		if err := namedClaim(value.Claim); err != nil {
+		if err := namedClaim(value.Claim, value.ClaimIssue(issue)); err != nil {
 			return err
 		}
 		if value.Op == "start" && value.Tree == "" {
@@ -4702,14 +4735,20 @@ func validateNoticeStopper(kind NoticeKind, stoppedBy claim.Token) error {
 	return nil
 }
 
-// namedClaim refuses a claim a row names that is no agent's claim token on an issue
-// (claim.Token.Cut), so such a row is never written. A row that names none passes.
-func namedClaim(named claim.Token) error {
+// namedClaim refuses a claim a row of issue names that is no agent's claim token (claim.Token.Cut)
+// or is a claim of another issue, so such a row is never written; a row that names none passes. The
+// claim's project is the executor's to check (SuperviseRequest.ClaimOf).
+func namedClaim(named claim.Token, issue string) error {
 	if named == "" {
 		return nil
 	}
-	if _, _, ok := named.Cut(); !ok {
+	project, _ := named.Project()
+	_, agent, ok := named.Cut()
+	if !ok {
 		return fmt.Errorf("a row names the claim it acts on by an agent's claim token on an issue; %q is none", named)
+	}
+	if want, err := claim.AgentToken(project, issue, agent); err != nil || want != named {
+		return fmt.Errorf("a supervise row names the claim %q, which is not of the issue %q", named, issue)
 	}
 	return nil
 }

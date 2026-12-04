@@ -214,6 +214,19 @@ var goldenSteps = []goldenStep{
 	{texts.AbandonedSessionNote, "The session this controller ran before this one, %q, was replaced by this one: %q.", "controller"},
 	{texts.AbandonedSessionNote, "and Envoy messages sent to that session may be lost", "controller"},
 	{texts.AbandonedSessionNote, ", so read the daemon's state and the Dispatch records your start procedure reads before you act on any of that session's work.", "controller"},
+	// The abandoned session's sentence of a session that was another agent's, of an earlier step
+	// (supervise/delivery.go:abandonedTask, AbandonedSession.OfAnotherAgent), which the note tells
+	// as of_another_agent.
+	{texts.AbandonedSessionNote, "The session this claim ran before this one, %q, was another agent's, of an earlier step, and was left behind: %q.", "planner, implementer, tester, reviewer, merger"},
+	{texts.AbandonedSessionNote, "The session this claim ran before this one, %q, was another agent's, of an earlier step, and was left behind: %q.", "architect"},
+	{texts.AbandonedSessionNote, "You are a new agent on this step.", "planner, implementer, tester, reviewer, merger"},
+	{texts.AbandonedSessionNote, "You are a new agent on this step.", "architect"},
+	{texts.AbandonedSessionNote, "You start in a session of your own, and nothing of that session is yours: what the earlier steps did is in what they pushed and committed and in what they reported.", "planner, implementer, tester, reviewer, merger"},
+	{texts.AbandonedSessionNote, "You start in a session of your own, and nothing of that session is yours: what the earlier steps did is in what they pushed and committed and in what they reported.", "architect"},
+	{texts.AbandonedSessionNote, "Before you begin, %s.", "planner, implementer, tester, reviewer, merger"},
+	{texts.AbandonedSessionNote, "Before you begin, %s.", "architect"},
+	{texts.AbandonedSessionNote, " Then do the task.", "planner, implementer, tester, reviewer, merger"},
+	{texts.AbandonedSessionNote, " Then do the task.", "architect"},
 	{texts.OutOfMemoryNote, "The work that filled the pod can be another role's, not yours. An issue pod runs no heavy build and no whole test suite, so read skill://legion-worker/references/tools.md before you run such work again, and send it to CI on the pull request or where your deployment's instructions say.", "planner, implementer, tester, reviewer, merger"},
 	{texts.OutOfMemoryNote, "The work that filled the pod can be another role's, not yours.", "architect"},
 	{texts.OutOfMemoryNote, "An issue pod runs no heavy build and no whole test suite, so read skill://legion-worker/references/tools.md before you run such work again, and send it to CI on the pull request or where your deployment's instructions say.", "architect"},
@@ -441,6 +454,10 @@ var goldenSteps = []goldenStep{
 	{texts.PodWaitHeld, "No role runs in the pod, so the daemon opens no update round for it. Then the idle release reads the workspace again before it releases the pod.", "controller"},
 	{texts.PodWaitHeld, "If no role of %s runs, start one in this pod, for example with `legion claims resume`.", "controller"},
 	{texts.PodWaitHeld, "You are told this once.", "controller"},
+	// The decline's reason as the pod-wait-held words of a start of one role gave it
+	// (daemon/outbox.go:podWaitDeclinedWords, of a pod no role runs in).
+	{texts.PodWaitHeld, "No role runs in the pod, so the daemon keeps the pod and opens no update round for it.", "controller"},
+	{texts.PodWaitHeld, "Then the idle release reads the workspace again before it releases the pod.", "controller"},
 	{texts.MemoryGuardKill, "The launcher's memory guard stopped one of your processes with SIGKILL because your pod was near its memory limit: ", "controller"},
 	{texts.MemoryGuardKill, "%s (pid %d) held %s of anonymous memory while the pod's anonymous memory read %s of its %s limit. ", "controller"},
 	{texts.MemoryGuardKill, "The pod's kernel stopped one of your processes because the pod ran out of memory: ", "controller"},

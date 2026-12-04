@@ -28,15 +28,36 @@ import (
 )
 
 // podRolesRuntime is the fake runtime with an issue pod built before some roles of the
-// deployment: lacks names each such role with the uid of the pod (runtime.IssuePodRoles).
+// deployment: lacks names each such role with the uid of the pod (runtime.IssuePodRoles). It also
+// answers runtime.PlanSlotsDrift: slotsDrift, where a test sets it, is the pod's drift from the
+// slots the issue's plan names; nil answers nothing, which every sweep test that sets no slots
+// reads.
 type podRolesRuntime struct {
 	*fake.Runtime
-	lacks map[claim.Role]string
+	lacks      map[claim.Role]string
+	slotsDrift func(issue, podUID string) (runtime.DriftReasons, error)
 }
 
-func (r podRolesRuntime) PodLacksRole(_ string, role claim.Role) (string, bool) {
-	pod, lacks := r.lacks[role]
-	return pod, lacks
+func (r podRolesRuntime) PodSlotsDrift(_ context.Context, issue, podUID string) (runtime.DriftReasons, error) {
+	if r.slotsDrift == nil {
+		return nil, nil
+	}
+	return r.slotsDrift(issue, podUID)
+}
+
+func (r podRolesRuntime) PodLacks(_ string, slot claim.Agent, role claim.Role) (string, runtime.PodLack) {
+	var pod string
+	lack := runtime.PodLacks(func(name claim.Role) bool {
+		uid, lacks := r.lacks[name]
+		if lacks {
+			pod = uid
+		}
+		return lacks
+	}, slot, role)
+	if !lack.Any() {
+		return "", lack
+	}
+	return pod, lack
 }
 
 // podWaitRunner is the outbox over a real PostgreSQL with the issue LEGION-208 stored, the
@@ -50,8 +71,9 @@ func podWaitRunner(t *testing.T, lacks map[claim.Role]string) (*outbox, *supervi
 	putOutboxIssue(t, pool, records, issue)
 	sup, rt := newOutboxSupervisor(t, "legion", t.TempDir())
 	sup.deps.Runtime = podRolesRuntime{Runtime: rt, lacks: lacks}
-	sup.store = outboxTreeStore(t, pool, issue.Key)
-	runner := &outbox{log: quietLogger(), pool: pool, dispatchProject: "LEGION", records: records, supervisor: sup, tokens: outboxTokens{}, project: "legion", stateDir: t.TempDir(),
+	st := outboxTreeStore(t, pool, issue.Key)
+	sup.store = st
+	runner := &outbox{log: quietLogger(), pool: pool, dispatchProject: "LEGION", records: records, supervisor: sup, trees: st, tokens: outboxTokens{}, project: "legion", stateDir: t.TempDir(),
 		now: time.Now,
 		provision: func(context.Context, workspace.Request) (workspace.Workspace, error) {
 			return workspace.Workspace{Dir: t.TempDir(), Bookmark: "legion/LEGION-208"}, nil
@@ -244,10 +266,12 @@ func queuedPodWaitHeld(t *testing.T, pool *store.Pool, issue string) []texts.Pod
 	return notices
 }
 
-// podWaitHeldOf is the pod-wait-held notice of issue that a start's fence tells of the roles
-// waiting on pod, which holds says holds, beside the fields the test sets on it.
-func podWaitHeldOf(issue, pod, holds string, waiting ...claim.Role) texts.PodWaitHeldRecord {
-	return texts.PodWaitHeldRecord{NoticeHead: texts.NoticeHead{Kind: texts.PodWaitHeld, Issue: issue}, WaitingRoles: waiting, Pod: pod, Holds: holds}
+// podWaitHeldOf is the pod-wait-held notice of issue that a start's fence tells of a start of role,
+// a claim named for its role, waiting on pod, which was built before the deployment defined role
+// (lacks_role) and which holds says holds, beside the fields the test sets on it.
+func podWaitHeldOf(issue, pod, holds string, role claim.Role) texts.PodWaitHeldRecord {
+	return texts.PodWaitHeldRecord{NoticeHead: texts.NoticeHead{Kind: texts.PodWaitHeld, Issue: issue}, WaitingRoles: []claim.Role{role}, Pod: pod,
+		LacksRole: role, Holds: holds}
 }
 
 // Under a deployment with no idle release (idle_minutes: 0), the idle release of a pod no claim

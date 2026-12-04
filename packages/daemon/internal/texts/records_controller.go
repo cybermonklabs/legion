@@ -369,16 +369,21 @@ const (
 )
 
 // PodWaitHeldRecord is the notice that the start of a role waits for the issue's pod, which was
-// built before the deployment defined that role (the outbox's roleWaitsForItsPod), while something
-// holds back what would end that wait (the daemon's podWaitHeldNotice, podWaitWithNoReleaseNotice
-// and podWaitDeclinedNotice): the roles whose start waits (WaitingRoles), the pod where the start's
-// fence tells it, and what holds the pod (Holds, a PodHeld word). A held suspension
-// (PodHeldBySuspension) names each claim whose suspension keeps the pod, with its role, its state
-// and who suspended it (Suspended), and the time with no activity after which the daemon releases
-// such a pod (IdleMinutes, the deployment's idle_minutes). A decline on record (PodHeldUnpushedWork,
-// PodHeldWorkspaceUnread) says whether the daemon opens the pod's update round once the decline
-// ends (RoundOpens), and for a read that failed, how long after it the decline holds the pod
-// (RetryAfter). An earlier release's notice said these in its reason, with the first waiting role as its role;
+// built before the deployment defined that role, or without the slot of the start's claim (the
+// outbox's roleWaitsForItsPod), while something holds back what would end that wait (the daemon's
+// podWaitHeldNotice, podWaitWithNoReleaseNotice and podWaitDeclinedNotice): the roles whose start
+// waits (WaitingRoles), the pod where the start's fence tells it, and what holds the pod (Holds, a
+// PodHeld word). Where the start's fence tells it, the notice names what the pod was built without
+// (runtime.PodLacks' answer): the slot of the claim's agent (LacksSlot), a name no role has that
+// the issue's plan gave a second agent of one role (`implementer-2`), and the role of the start's
+// step, which the deployment defined after the pod was built (LacksRole); one of them, or both. A
+// held suspension (PodHeldBySuspension) names each claim whose suspension keeps the pod, with its
+// role, its state and who suspended it (Suspended), and the time with no activity after which the
+// daemon releases such a pod (IdleMinutes, the deployment's idle_minutes); its waiting roles are
+// each a role the deployment defined after the pod was built, and it names neither LacksSlot nor
+// LacksRole. A decline on record (PodHeldUnpushedWork, PodHeldWorkspaceUnread) says whether the
+// daemon opens the pod's update round once the decline ends (RoundOpens), and for a read that
+// failed, how long after it the decline holds the pod (RetryAfter). An earlier release's notice said these in its reason, with the first waiting role as its role;
 // R8 of dispatch://INFRA-3686 keeps each as a field, and names no role beside the waiting roles. The
 // steps that release's reason gave (resume or stop the claim, have a role push its work, ask for an update
 // round, start a role in the pod, what ends the wait, and that the pod's disk can hold work a role
@@ -387,6 +392,8 @@ type PodWaitHeldRecord struct {
 	NoticeHead
 	WaitingRoles []claim.Role     `json:"waiting_roles"`
 	Pod          string           `json:"pod,omitempty"`
+	LacksSlot    claim.Agent      `json:"lacks_slot,omitempty"`
+	LacksRole    claim.Role       `json:"lacks_role,omitempty"`
 	Holds        string           `json:"holds"`
 	Suspended    []SuspendedClaim `json:"suspended,omitempty"`
 	IdleMinutes  int              `json:"idle_minutes,omitempty"`

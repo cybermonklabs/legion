@@ -53,12 +53,17 @@ func (r CutTurnNoteRecord) Kept() []string {
 // AbandonedSessionNoteRecord is the note in front of the first prompt of the session that
 // replaced a session the claim abandoned (supervise's AbandonedSessionNote): the session left behind,
 // why, in the words the claim recorded, and the issue's branch, which outlives the session (no
-// branch for the controller, which works no checkout).
+// branch for the controller, which works no checkout). OfAnotherAgent is a session that was
+// another agent's than the one the claim records now, of an earlier step (supervise's
+// AbandonedSession.OfAnotherAgent): the agent it is told to is new on its step, and nothing of that
+// session is its own. An earlier release said so in a sentence of its own; what that agent does
+// on it is its role prompt's. The controller is never told it.
 type AbandonedSessionNoteRecord struct {
 	TaskHead
-	Session string `json:"session"`
-	Why     string `json:"why"`
-	Branch  string `json:"branch,omitempty"`
+	Session        string `json:"session"`
+	OfAnotherAgent bool   `json:"of_another_agent,omitempty"`
+	Why            string `json:"why"`
+	Branch         string `json:"branch,omitempty"`
 }
 
 // OutOfMemoryReason is the reason Kubernetes gives for a container it ended because the pod ran

@@ -178,8 +178,11 @@ var goldenMainFacts = []goldenFactsOf{
 		keys: []string{"death"}},
 	{kind: texts.AbandonedSessionNote, from: "supervise/delivery.go:abandonedTask (the session, why)",
 		keys: []string{"session", "why"}},
-	{kind: texts.AbandonedSessionNote, variants: []string{"worker"}, from: "supervise/delivery.go:abandonedTask (the branch)",
+	{kind: texts.AbandonedSessionNote, variants: []string{"worker", "another-agent"}, from: "supervise/delivery.go:abandonedTask (the branch)",
 		keys: []string{"branch"}},
+	{kind: texts.AbandonedSessionNote, variants: []string{"another-agent"}, from: "supervise/delivery.go:abandonedTask, AbandonedSession.OfAnotherAgent " +
+		"(You are a new agent on this step. The session this claim ran before this one, <session>, was another agent's, of an earlier step)",
+		keys: []string{"of_another_agent"}},
 	{kind: texts.OutOfMemoryNote, variants: []string{"out-of-memory"}, from: "supervise/delivery.go:outOfMemoryTask (OOMKilled)",
 		keys: []string{"reason"}},
 	// The note an earlier release sent behind a death whose cause names the memory limit is its guidance alone
@@ -530,6 +533,12 @@ var goldenMainFacts = []goldenFactsOf{
 		"(round: whether the daemon opens the update round of the pod, or no role runs in it and it opens none)", keys: []string{"round_opens"}},
 	{kind: texts.PodWaitHeld, variants: []string{"workspace-unread"}, from: "daemon/outbox.go:podWaitDeclinedWords " +
 		"(The wait ends one hour after that read)", keys: []string{"retry_after"}},
+	{kind: texts.PodWaitHeld, variants: []string{"no-idle-release", "workspace-unread"}, from: "daemon/outbox.go:podMade, podWaitWithNoReleaseWords, " +
+		"podWaitDeclinedWords, runtime.PodLack.Names (The pod <pod> of <KEY> was made before the deployment defined <role>, or without <role>, the role of its step)",
+		keys: []string{"lacks_role"}},
+	{kind: texts.PodWaitHeld, variants: []string{"unpushed-work", "workspace-unread"}, from: "daemon/outbox.go:podMade, podWaitWithNoReleaseWords, " +
+		"podWaitDeclinedWords, runtime.PodLack.Names (The pod <pod> of <KEY> was made without <slot>, the slot of the claim's agent)",
+		keys: []string{"lacks_slot"}},
 	{kind: texts.MemoryGuardKill, from: "workflow/engine.go:controllerMemoryGuardKill, controllerMemoryGuardNote, controllerKernelKillNote, " +
 		"controllerKernelProtectedKillNote (the process, its pid, its size, the pod's reading, the limit, under the project key; " +
 		"the role: controller an earlier release's notice gave is the role of its one reader, which R4 keeps off its card)",
