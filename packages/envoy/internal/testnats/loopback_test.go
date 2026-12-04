@@ -94,8 +94,7 @@ func TestAClientDialingThisServersPortOnTheSharedLoopbackDoesNotReachIt(t *testi
 // The control reads the counts once its CONNECT has reached the server through the hold (the
 // channel Hold returned), and its connect carries a timeout of the test's own (left), so no timer
 // of the client's ends it before its CONNECT is sent. Its connect then stays unanswered for
-// heldQuiet, the one second ConnectSeed gave a whole connect before it waited for the server's
-// answer, and connects once the hold is released.
+// heldQuiet, and connects once the hold is released.
 func TestAClientDialingTheHoldsRelayPortOnTheSharedLoopbackIsNoHeldAttempt(t *testing.T) {
 	t.Parallel()
 	if runtime.GOOS != "linux" {
@@ -143,7 +142,9 @@ func TestAClientDialingTheHoldsRelayPortOnTheSharedLoopbackIsNoHeldAttempt(t *te
 }
 
 // heldQuiet is how long TestAClientDialingTheHoldsRelayPortOnTheSharedLoopbackIsNoHeldAttempt
-// requires a held connect to stay unanswered.
+// requires a held connect to stay unanswered: a connect to a server on the loopback ends well
+// within a second once the server's answer reaches the client, so a hold that let the answer
+// through shows as a connect that ends, while the test waits no longer than that.
 const heldQuiet = time.Second
 
 // urlHost is the host and port of the NATS URL uri.

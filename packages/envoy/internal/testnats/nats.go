@@ -1292,12 +1292,12 @@ func ConnectSeed(t testing.TB, uri, seed string, opts ...natsgo.Option) (*natsgo
 // the test's wait (left), since nats.go spends it once on the try's dial, through the net.Dialer it
 // builds from it, and again on its handshake (nats.go v1.55.0 nats.go:2017-2021, 2944), so a try at
 // one server ends by the end of the wait; with no deadline (-timeout 0) it is no bound a test can
-// reach. A fixed second, which it was, ended a connect on a loaded runner with "i/o timeout"
-// before the server's answer came, and the test read that timeout as the answer: the callout
+// reach. A fixed bound such as one second ends a connect on a loaded runner with "i/o timeout"
+// before the server's answer comes, and a test then reads that timeout as the answer: the callout
 // cluster test as an admission, the loopback test's control as a dial that did not reach its
-// server, and the grant test as an admin the server would not take (dispatch://INFRA-3904). A try
-// at each of several servers takes it anew, so a list of servers that each give no answer can hold
-// a connect past the wait.
+// server, and the grant test as an admin the server would not take. A try at each of several
+// servers takes it anew, so a list of servers that each give no answer can hold a connect past the
+// wait.
 func connectSeedTimeout(t testing.TB) time.Duration { return left(t) / 2 }
 
 // seedOptions is the option that signs a connect as the nkey user whose seed is seed, or none when
