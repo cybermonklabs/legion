@@ -72,7 +72,7 @@ images jobs as the third term above says:
   which main's #6697 added after that job. Each is charged four failed attempts of 1 s: the
   stage's `apk add` failed an attempt in 0.753 s on a 504 for Alpine's index in job
   143681402394, which 1 s rounds up, and a curl attempt that met the proxy's 504 failed in
-  0.142 s in job 143681402503 (toolchain 4/7's uv download). That is 4 x 4 x 1 = 16 s, and
+  0.142 s in job 143681402503 (the toolchain stage's uv download). That is 4 x 4 x 1 = 16 s, and
   338 + 16 = 354 s.
   1800 + 4650 + 20 + 43 x 150 + 25 x 127 + 354 = 16449 s.
 - The Envoy image: the key of `.github/workflows/ci-job-envoy-smoke.yaml`'s job, whose comment
@@ -204,7 +204,7 @@ ended opens the next one. A host's first request decides it for the whole run: n
 faults it again or extends an outage.
 History, in one sentence: round 63 gave each host a window of its own, and round 65 replaced it
 because a call that met listed hosts in turn spent its ladder on them, as the held-port image's
-`go mod download` (RUN #10) did when it exhausted at e3e586f3 in job 138666740472.
+`go mod download` did when it exhausted at e3e586f3 in job 138666740472.
 
 A real outage is one stretch of time, and a call that comes through one asks for its later hosts
 at most its ladder's last sleep and one attempt's work after the outage ended, so G is that: 80 s,
@@ -365,98 +365,104 @@ unfaulted build reaches the host: every fault before a RUN moves the start of ea
 and later outages move with every fault before them. A run that lists one cluster of hosts alone
 opens its first outage at that cluster's first request, where the seconds below put it, predicted
 from the RUN spans of job 138666740482 and the uncached spans of worker-image job 138666741929
-(both at e3e586f3). That is why each cluster has a run of its own, but for the hosts of runtime
-26/40's `az version` and 40/40's `legion probe-image`, which THE STATED LIMIT says run 1 faults or
-not as stage timing falls. The runs and the RUN lines each targets, with the second its first
-request comes in a clean no-cache build:
+(both at e3e586f3). That is why each cluster has a run of its own, but for the hosts of the runtime
+stage's `az version` and `legion probe-image`, which THE STATED LIMIT says run 1 faults or not as
+stage timing falls. The runs and the RUN lines each targets, with the second its first request
+comes in a clean no-cache build:
 
 - Run 1, `worker`, the job named download-retry-images-worker: the first-minute cluster,
   deb.debian.org and dl-cdn.alpinelinux.org, which the four apt RUNs of plugin-deps, tools,
-  toolchain and runtime-base and go-base's and tar 2/7's `apk add` reach. It lists every host any
-  run lists.
-  Among them are registry.yarnpkg.com, which THE STATED LIMIT says no run reaches, and the hosts
-  of runtime 26/40's `az version` and 40/40's `legion probe-image`, which it says run 1 faults or
-  not as stage timing falls.
-- Run 2, `worker-2`, about 10-20 s in: go, npm, github and the toolchain downloads, which go-licenses
-  2/2, go-modules 4/4, gopls 1/1, tools 3/5's mise curl, plugin-deps 19/26's bun install and
-  toolchain 4/7's downloads and `npm ci` reach. It lists npmjs.org, github.com,
-  objects.githubusercontent.com, release-assets.githubusercontent.com, jdx.dev, nodejs.org,
-  awscli.amazonaws.com, go.dev, dl.k8s.io, googleapis.com, golang.org, googlesource.com and
-  google.com, and the 22 go-get hosts and repository hosts authelia.com, cel.dev, codeberg.org,
-  dario.cat, dmitri.shuralyov.com, filippo.io, git.sr.ht, gitlab.com, go.etcd.io,
-  go.opencensus.io, go.opentelemetry.io, go.uber.org, go.yaml.in, go4.org, gonum.org, gopkg.in,
-  gotest.tools, honnef.co, k8s.io, modernc.org, mvdan.cc and rsc.io. It lists musl.libc.org too,
-  for tar 3/7's musl download, which asks about 20-30 s in, after tar 2/7's `apk add`: in job
-  143866571971 musl.libc.org, first requested at 27.5 s, opened this run's outage 1.
-- Run 3, `worker-3`, about 55-100 s in: notices 4/24's fetches, from raw.githubusercontent.com.
-- Run 4, `worker-4`, about 116 s in: azure-cli's toolchain 6/7, from astral.sh, pypi.org and
-  pythonhosted.org.
-- Run 5, `worker-5`, about 204-250 s in: webkit-check 2/2, from playwright.dev and
-  microsoft.com. It lists windows.net too, for runtime 26/40's `az version`, which stays bare (the
-  Dockerfile says why). Run 5 first reached azcliprod.blob.core.windows.net at 313.9 s in job
-  138996340699, within 230 s after its outage, so it did not fault it.
-- Run 6, `worker-6`, about 30-70 s in: tar 4/7's two Ubuntu source downloads, from launchpad.net
-  and launchpadlibrarian.net, where launchpad.net's source-file addresses send the download (a
-  303). They are a run of their own because they come within G of the outage run 2 opens for tar
-  3/7's musl download, so run 2 passes them on as that call going on, and a run that faults them
-  with raw.githubusercontent.com opens its outage there and leaves notices 4/24 outside it: in
-  job 143866572349, launchpad.net, first requested at 66.7 s, opened that run's only outage, and
-  raw.githubusercontent.com came at 144.3 s, after it ended, not faulted.
+  toolchain and runtime-base and go-base's and the tar stage's `apk add` reach. It lists every host
+  any run lists.
+  Among them are registry.yarnpkg.com, which THE STATED LIMIT says no run reaches, and the hosts of
+  the runtime stage's `az version` and `legion probe-image`, which it says run 1 faults or not as
+  stage timing falls.
+- Run 2, `worker-2`, about 10-20 s in: go, npm, github and the toolchain downloads, which the
+  go-licenses stage's install, the go-modules stage's `go mod download`, the gopls stage's
+  `go install`, the tools stage's mise curl, plugin-deps' workspace `bun install` and the toolchain
+  stage's uv, Node, AWS CLI, Go, kubectl, yq and Chromium downloads and its `npm ci` reach. It
+  lists npmjs.org, github.com, objects.githubusercontent.com, release-assets.githubusercontent.com,
+  jdx.dev, nodejs.org, awscli.amazonaws.com, go.dev, dl.k8s.io, googleapis.com, golang.org,
+  googlesource.com and google.com, and the 22 go-get hosts and repository hosts authelia.com,
+  cel.dev, codeberg.org, dario.cat, dmitri.shuralyov.com, filippo.io, git.sr.ht, gitlab.com,
+  go.etcd.io, go.opencensus.io, go.opentelemetry.io, go.uber.org, go.yaml.in, go4.org, gonum.org,
+  gopkg.in, gotest.tools, honnef.co, k8s.io, modernc.org, mvdan.cc and rsc.io. It lists
+  musl.libc.org too, for the tar stage's musl download, which asks about 20-30 s in, after that
+  stage's `apk add`: in job 143866571971 musl.libc.org, first requested at 27.5 s, opened this
+  run's outage 1.
+- Run 3, `worker-3`, about 55-100 s in: the notices stage's fetches, from
+  raw.githubusercontent.com.
+- Run 4, `worker-4`, about 116 s in: the toolchain stage's azure-cli install, from astral.sh,
+  pypi.org and pythonhosted.org.
+- Run 5, `worker-5`, about 204-250 s in: the webkit-check stage's WebKit download, from
+  playwright.dev and microsoft.com. It lists windows.net too, for the runtime stage's `az version`,
+  which stays bare (the Dockerfile says why). Run 5 first reached azcliprod.blob.core.windows.net
+  at 313.9 s in job 138996340699, within 230 s after its outage, so it did not fault it.
+- Run 6, `worker-6`, about 30-70 s in: the tar stage's two Ubuntu source downloads, from
+  launchpad.net and launchpadlibrarian.net, where launchpad.net's source-file addresses send the
+  download (a 303). They are a run of their own because they come within G of the outage run 2
+  opens for the tar stage's musl download, so run 2 passes them on as that call going on, and a run
+  that faults them with raw.githubusercontent.com opens its outage there and leaves the notices
+  stage's fetches outside it: in job 143866572349, launchpad.net, first requested at 66.7 s, opened
+  that run's only outage, and raw.githubusercontent.com came at 144.3 s, after it ended, not
+  faulted.
 
 THE STATED LIMIT. Six RUN lines met no faulted request in any run at c7939327bc14, read from its
 run 45590427437 (dispatch://INFRA-1545/artifact/r67-image-run-coverage-md). Five of them stay this
 limit, and the sixth fetches nothing since round 68 (below). Four of the five are the worker
-image's, and no run can fault them: plugin-deps 23/26 and 26/26 (the second and third
-`bun install`; registry.npmjs.org is always first reached, so decided, by 19/26), toolchain 5/7
-(the Cloud SDK; dl.google.com is decided by 4/7's Go tarball through go.dev's redirect) and tools
-5/5 (its omp, jj and gh fetches; github.com and release-assets.githubusercontent.com are decided
-by 3/5's mise curl or 4/7's uv). Each is a later RUN line on a host an earlier RUN line of the
-same build already met in its outage, so a fault keyed to a host cannot single it out, and each
-uses the same inline `retry()` that other lines prove under fault. The fifth is the Envoy image's
-build 6/12, its `go mod download`, and unlike those four it is coverable. Build 4/12's
-go-licenses install decides proxy.golang.org first, at 5.8 s in outage 1 of job 139124852161 (5.7
-s in job 138996340640), and the download's other hosts are first reached within 190 s after that
-outage ends (sum.golang.org at 77.2 s, storage.googleapis.com at 105.9 s and its go-get hosts from
-156.9 s), so none is faulted. An Envoy run that listed storage.googleapis.com and those go-get
-hosts alone would open its outage at the download's first request there and fault it.
+image's, and no run can fault them: plugin-deps' `bun install` of the Oh My Pi plugins and its
+`bun install` of the CodeGraph CLI (registry.npmjs.org is always first reached, so decided, by the
+stage's workspace `bun install`), the toolchain stage's Cloud SDK install (dl.google.com is decided
+by the same stage's Go tarball through go.dev's redirect) and the tools stage's omp, jj and gh
+fetches (github.com and release-assets.githubusercontent.com are decided by the same stage's mise
+curl or the toolchain stage's uv download). Each is a later RUN line on a host an earlier RUN line
+of the same build already met in its outage, so a fault keyed to a host cannot single it out, and
+each uses the same inline `retry()` that other lines prove under fault. The fifth is the
+`go mod download` of the Envoy image's build stage, and unlike those four it is coverable. That
+stage's go-licenses install decides proxy.golang.org first, at 5.8 s in outage 1 of job
+139124852161 (5.7 s in job 138996340640), and the download's other hosts are first reached within
+190 s after that outage ends (sum.golang.org at 77.2 s, storage.googleapis.com at 105.9 s and its
+go-get hosts from 156.9 s), so none is faulted. An Envoy run that listed storage.googleapis.com and
+those go-get hosts alone would open its outage at the download's first request there and fault it.
 INFRA-1310's architect ruled at 07:29Z on 2026-11-25 that the arm adds no such run: it would run
 every lane for about two hours more and add its build's 4417 s to download-retry-images' key, to
-prove the inline `retry()` that other RUN lines prove under fault, the same `go mod download`
-among them in the held-port image's wrapper 4/4 and the worker image's go-modules 4/4. The last
-run in which this line met a fault is round 63's run 45383555145 (job 138409597173, at fbcc6647),
-whose window per host faulted each Envoy host from its own first request: build 6/12 failed
-three attempts, go's fall-through lines at 9.1, 19.2 and 39.3 s into the step, and passed on the
-fourth, done at 84.9 s.
+prove the inline `retry()` that other RUN lines prove under fault, the same `go mod download` among
+them in the held-port image's wrapper stage and the worker image's go-modules stage. The last run
+in which this line met a fault is round 63's run 45383555145 (job 138409597173, at fbcc6647), whose
+window per host faulted each Envoy host from its own first request: the Envoy image's
+`go mod download` failed three attempts, go's fall-through lines at 9.1, 19.2 and 39.3 s into the
+step, and passed on the fourth, done at 84.9 s.
 
-The sixth is runtime 24/40, which this note's count missed until review round 40 found it. Its
-`mise --version` runs on empty cache and data directories, and mise then asks
-https://mise.jdx.dev/VERSION for a newer release (`show_latest` in mise's src/cli/version.rs at
-v2026.8.12), and jdx.dev is in run 1's `--hosts`. In job 139124852335 of
-run 45590427437, runtime 24/40 printed `mise WARN  mise version 2026.11.14 available` 1.7 s into
-its RUN, tools 3/5's own `mise --version` printed the same, and the proxy saw two requests to
-mise.jdx.dev, the first at 134.0 s, `not faulted: after outage 1, within 230 s`. Run 45690695366
-at f59ee06091f2 shows the same. Neither read is a retried call, and a failed read fails nothing:
-`fetch_latest_version` logs the error at debug level and returns no version. Round 68 sets
-`CI=true` on both `mise --version` calls. `show_latest` returns before the read when ci_info's
-`is_ci()` is true, and ci_info 0.14.15 takes any CI, CONTINUOUS_INTEGRATION, BUILD_NUMBER or
-RUN_ID variable for CI, so no RUN line of the worker image asks mise.jdx.dev for anything, and
-runtime 24/40 is no longer a fetching line (INFRA-1310's architect's direction for round 68).
+The sixth is the runtime stage's check that every binary runs, which this note's count missed until
+review round 40 found it. Its `mise --version` runs on empty cache and data directories, and mise
+then asks https://mise.jdx.dev/VERSION for a newer release (`show_latest` in mise's
+src/cli/version.rs at v2026.8.12), and jdx.dev is in run 1's `--hosts`. In job 139124852335 of run
+45590427437, the runtime stage's `mise --version` printed
+`mise WARN  mise version 2026.11.14 available` 1.7 s into its RUN, the tools stage's own
+`mise --version` printed the same, and the proxy saw two requests to mise.jdx.dev, the first at
+134.0 s, `not faulted: after outage 1, within 230 s`. Run 45690695366 at f59ee06091f2 shows the
+same. Neither read is a retried call, and a failed read fails nothing: `fetch_latest_version` logs
+the error at debug level and returns no version. Round 68 sets `CI=true` on both `mise --version`
+calls. `show_latest` returns before the read when ci_info's `is_ci()` is true, and ci_info 0.14.15
+takes any CI, CONTINUOUS_INTEGRATION, BUILD_NUMBER or RUN_ID variable for CI, so no RUN line of the
+worker image asks mise.jdx.dev for anything, and the runtime stage's check that every binary runs
+is no longer a fetching line (INFRA-1310's architect's direction for round 68).
 
 Two more RUN lines of the worker image meet a fault in run 1 or not, as BuildKit's stage timing
-falls: runtime 26/40, whose bare `az version` reaches azcliprod.blob.core.windows.net, and runtime
-40/40, `legion probe-image`, on commandcode.ai, kilo.ai, venice.ai, stencil.so, aliyuncs.com,
-charm.land and zenmux.ai. Neither fetch is a retried call: azure-cli bounds its read and fails
-nothing without it (the Dockerfile says so above that RUN), and the probe's fetch is Oh My Pi's
-background model refresh, which fails nothing (the paragraph on the worker image's hosts above
-cites the code). Run 1 lists both sets of hosts. In job 139124852335 of run 45590427437 (at
-c7939327bc14), run 1's outage 2 ran from 353.7 s to 413.7 s: windows.net opened it at 353.7 s and
-the seven catalog hosts joined it at 361.5 s, each inside its RUN's span, so both lines met a
-faulted request, read from the proxy as the criterion above says. In job 138996340654 of run
-45551940814 (at c9788e014f22), outage 2 ran from 305.0 s to 365.0 s, and those hosts were first
-reached at 366.4 s and 395.6 s, within 230 s of its end, so they were not faulted. Runtime 26/40's
-retried corepack calls, on registry.npmjs.org, met no fault in either run. A run that faults the
-catalog's hosts alone drives no retry, so the report's attempt check refuses it: the build log
-holds no attempt line and no `curl: (N)` line at all
+falls: the runtime stage's toolchain step, whose bare `az version` reaches
+azcliprod.blob.core.windows.net, and the same stage's `legion probe-image`, on commandcode.ai,
+kilo.ai, venice.ai, stencil.so, aliyuncs.com, charm.land and zenmux.ai. Neither fetch is a retried
+call: azure-cli bounds its read and fails nothing without it (the Dockerfile says so above that
+RUN), and the probe's fetch is Oh My Pi's background model refresh, which fails nothing (the
+paragraph on the worker image's hosts above cites the code). Run 1 lists both sets of hosts. In job
+139124852335 of run 45590427437 (at c7939327bc14), run 1's outage 2 ran from 353.7 s to 413.7 s:
+windows.net opened it at 353.7 s and the seven catalog hosts joined it at 361.5 s, each inside its
+RUN's span, so both lines met a faulted request, read from the proxy as the criterion above says.
+In job 138996340654 of run 45551940814 (at c9788e014f22), outage 2 ran from 305.0 s to 365.0 s, and
+those hosts were first reached at 366.4 s and 395.6 s, within 230 s of its end, so they were not
+faulted. The runtime stage's retried corepack calls, on registry.npmjs.org, met no fault in either
+run. A run that faults the catalog's hosts alone drives no retry, so the report's attempt check
+refuses it: the build log holds no attempt line and no `curl: (N)` line at all
 (`.github/scripts/download-retry-proof.sh#report`). Until INFRA-1310's architect's ruling at
 05:59Z on 2026-11-25, a sixth worker run listed those seven hosts alone. In job 138996340757 of
 run 45551940814 it faulted all seven, 8 requests in all, in one outage from 246.5 s to 306.5 s.

@@ -975,20 +975,21 @@ jobs:
           # It lists every host any run lists.
           - run: worker
             hosts: debian.org,npmjs.org,github.com,githubusercontent.com,jdx.dev,nodejs.org,awscli.amazonaws.com,go.dev,dl.k8s.io,googleapis.com,golang.org,googlesource.com,postgresql.org,google.com,astral.sh,pypi.org,pythonhosted.org,playwright.dev,microsoft.com,windows.net,alpinelinux.org,registry.yarnpkg.com,authelia.com,cel.dev,codeberg.org,dario.cat,dmitri.shuralyov.com,filippo.io,git.sr.ht,gitlab.com,go.etcd.io,go.opencensus.io,go.opentelemetry.io,go.uber.org,go.yaml.in,go4.org,gonum.org,gopkg.in,gotest.tools,honnef.co,k8s.io,modernc.org,mvdan.cc,rsc.io,commandcode.ai,kilo.ai,venice.ai,stencil.so,aliyuncs.com,charm.land,zenmux.ai,musl.libc.org,launchpad.net,launchpadlibrarian.net
-          # Run 2: go, npm, github and toolchain downloads, about 10-20 s in, and tar 3/7's musl
-          # download, about 20 s in.
+          # Run 2: go, npm, github and toolchain downloads, about 10-20 s in, and the tar stage's
+          # musl download, about 20 s in.
           - run: worker-2
             hosts: npmjs.org,github.com,objects.githubusercontent.com,release-assets.githubusercontent.com,jdx.dev,nodejs.org,awscli.amazonaws.com,go.dev,dl.k8s.io,googleapis.com,golang.org,googlesource.com,google.com,authelia.com,cel.dev,codeberg.org,dario.cat,dmitri.shuralyov.com,filippo.io,git.sr.ht,gitlab.com,go.etcd.io,go.opencensus.io,go.opentelemetry.io,go.uber.org,go.yaml.in,go4.org,gonum.org,gopkg.in,gotest.tools,honnef.co,k8s.io,modernc.org,mvdan.cc,rsc.io,musl.libc.org
-          # Run 3: notices 4/24's fetches, about 55-100 s in.
+          # Run 3: the notices stage's fetches, about 55-100 s in.
           - run: worker-3
             hosts: raw.githubusercontent.com
-          # Run 4: azure-cli's toolchain 6/7, about 116 s in.
+          # Run 4: the toolchain stage's azure-cli install, about 116 s in.
           - run: worker-4
             hosts: astral.sh,pypi.org,pythonhosted.org
-          # Run 5: webkit-check 2/2, about 204-250 s in, and runtime 26/40's bare `az version`.
+          # Run 5: the webkit-check stage's WebKit download, about 204-250 s in, and the runtime
+          # stage's bare `az version`.
           - run: worker-5
             hosts: playwright.dev,microsoft.com,windows.net
-          # Run 6: tar 4/7's two Ubuntu source downloads, about 30-70 s in.
+          # Run 6: the tar stage's two Ubuntu source downloads, about 30-70 s in.
           - run: worker-6
             hosts: launchpad.net,launchpadlibrarian.net
     steps:
