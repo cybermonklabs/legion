@@ -2199,9 +2199,12 @@ func claimWriteRefusedReason(issue string, fact intake.ClaimWriteRefused, tellsA
 // The report's cause chooses the note: the kernel's (kernelKillNote) for
 // shimwire.MemoryKillCauseKernel, a command of the role's; the kernel's for one of the processes
 // that run the role's session (kernelProtectedKillNote) for
-// shimwire.MemoryKillCauseKernelProtected; and the guard's (memoryGuardNote) for
+// shimwire.MemoryKillCauseKernelProtected; the guard's of the role's own agent (guardAgentKillNote)
+// for shimwire.MemoryKillCauseGuardAgent; and the guard's (memoryGuardNote) for
 // shimwire.MemoryKillCauseGuard, the only other cause the launcher session lets through
-// (shimwire.LauncherMemoryKill.Validate). The line logged names the cause.
+// (shimwire.LauncherMemoryKill.Validate). The line logged names the cause. The note is all this
+// handler does: the agent's end ends the role's generation, and the role starts again in its own
+// session through that generation's exit (supervise's died), as for any exit of a role's process.
 //
 // An issue the daemon does not record has no role of the workflow's to tell, so the fact is
 // logged and dropped.
@@ -2222,6 +2225,8 @@ func (e *Engine) memoryGuardKill(ctx context.Context, tx pgx.Tx, fact intake.Mem
 		note, told = kernelKillNote(report), "workflow: the role whose process the pod's kernel stopped is told why"
 	case shimwire.MemoryKillCauseKernelProtected:
 		note, told = kernelProtectedKillNote(report), "workflow: the role whose session's own process the pod's kernel stopped is told why"
+	case shimwire.MemoryKillCauseGuardAgent:
+		note, told = guardAgentKillNote(report), "workflow: the role whose agent the memory guard stopped is told why"
 	default:
 		note, told = memoryGuardNote(report), "workflow: the role whose process the memory guard ended is told why"
 	}
@@ -2254,12 +2259,34 @@ const (
 // the role's process gone, as it reads every exit a role's process makes on its own: it takes
 // back the task the turn was running, charges one launch failure, and relaunches the same
 // session, which is sent that task again, or fails the claim where the launch failures have
-// reached their limit (supervise's died, interrupted, relaunchAfterFailure). A helper of the
-// agent's may end alone, which is why the note says what follows only of the agent.
+// reached their limit (supervise's died, interrupted, relaunchAfterFailure), what
+// memoryKillRelaunch says. A helper of the agent's may end alone, which is why the note says what
+// follows only of the agent.
 const kernelProtectedKillEnd = "It was one of the processes that run your session, not a command you ran. " +
-	"If it was your agent, your turn ended with it, and so did every other process of your role. " +
-	"The daemon then starts the same session again and sends again any task that the turn was running. " +
+	"If it was your agent, your turn ended with it, and so did every other process of your role. " + memoryKillRelaunch
+
+// memoryKillRelaunch is what a role reads of what follows the end of its agent's process, which
+// ends its generation: one account, so every note of such an end says the same.
+const memoryKillRelaunch = "The daemon then starts the same session again and sends again any task that the turn was running. " +
 	"It counts each such exit of a role's process as a failed launch, and at the limit of failed launches it fails your claim instead. "
+
+// guardAgentKillNote is what a role reads when a gVisor issue pod's memory guard stopped its own
+// agent, the Oh My Pi process its shim started (shimwire.MemoryKillCauseGuardAgent): that the
+// guard stopped it, with the agent's executable, its size and the pod's reading against its limit,
+// as memoryGuardNote writes them; why, in words true at both places the guard does so, where the
+// commands it may end held less than its floor and where the wait after a kill passed with the
+// reading not fallen while the commands held more: the pod stayed near its limit, the agent had
+// grown by the floor or more since the pod's stay near the limit began, and ending the role's
+// commands would not have freed that memory; that the turn and every process of the role ended
+// with it, since the agent's end ends the generation; what follows (memoryKillRelaunch); and where
+// heavy work runs instead. It never says the session goes on.
+func guardAgentKillNote(report shimwire.LauncherMemoryKill) string {
+	return "The launcher's memory guard stopped your agent with SIGKILL because the pod stayed near its memory limit: " +
+		memoryGuardHeldSentence(report) +
+		"Your agent had grown by the guard's floor (floor_percent of the limit) or more since the pod's memory first came near the limit, " +
+		"and ending your commands would not have freed that memory: they held too little of it, or none of them grew while the memory went on rising. " +
+		"Your turn ended with your agent, and so did every other process of your role. " + memoryKillRelaunch + memoryKillHeavyWork
+}
 
 // memoryGuardNote is what a role reads when the memory guard ended one of its processes: which
 // process, how much it held, how near the limit the pod was, that nothing else of the role
@@ -2269,8 +2296,15 @@ const kernelProtectedKillEnd = "It was one of the processes that run your sessio
 // which the role that started it already has, set as a code span nothing in it can end
 // (codeSpan).
 func memoryGuardNote(report shimwire.LauncherMemoryKill) string {
-	return fmt.Sprintf("The launcher's memory guard stopped one of your processes with SIGKILL because the pod was near its memory limit: "+
-		"%s (pid %d) held %s of anonymous memory while the pod's anonymous memory read %s of its %s limit. "+memoryKillGoesOn+memoryKillHeavyWork,
+	return "The launcher's memory guard stopped one of your processes with SIGKILL because the pod was near its memory limit: " +
+		memoryGuardHeldSentence(report) + memoryKillGoesOn + memoryKillHeavyWork
+}
+
+// memoryGuardHeldSentence is the sentence of a memory guard kill note that names the process, how
+// much anonymous memory it held, and the pod's anonymous memory reading against its limit, in
+// binary units (binarySize) with the executable as a code span (codeSpan).
+func memoryGuardHeldSentence(report shimwire.LauncherMemoryKill) string {
+	return fmt.Sprintf("%s (pid %d) held %s of anonymous memory while the pod's anonymous memory read %s of its %s limit. ",
 		codeSpan(report.Executable), report.PID, binarySize(report.SizeBytes), binarySize(report.ReadingBytes), binarySize(report.LimitBytes))
 }
 
@@ -2402,10 +2436,8 @@ const controllerKernelProtectedKillEnd = "It was one of the processes that run y
 // memoryGuardNote is: sizes in binary units (binarySize), and the process by its executable alone
 // in a code span (codeSpan), with none of its arguments.
 func controllerMemoryGuardNote(report shimwire.LauncherMemoryKill) string {
-	return fmt.Sprintf("The launcher's memory guard stopped one of your processes with SIGKILL because your pod was near its memory limit: "+
-		"%s (pid %d) held %s of anonymous memory while the pod's anonymous memory read %s of its %s limit. "+
-		controllerMemoryKillGoesOn+controllerMemoryKillRunAgain,
-		codeSpan(report.Executable), report.PID, binarySize(report.SizeBytes), binarySize(report.ReadingBytes), binarySize(report.LimitBytes))
+	return "The launcher's memory guard stopped one of your processes with SIGKILL because your pod was near its memory limit: " +
+		memoryGuardHeldSentence(report) + controllerMemoryKillGoesOn + controllerMemoryKillRunAgain
 }
 
 // controllerKernelKillNote is the reason of the notice the controller reads when its microVM
