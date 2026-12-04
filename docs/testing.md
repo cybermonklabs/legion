@@ -78,7 +78,7 @@ Each bullet says what the helper does not do, so a site that must keep its own b
   A port another process binds, such as the host side of a port Docker publishes, is chosen by the kernel on that address (`testport.LoopbackPorts`): Docker asked for port 0 picks from its own record of what it has published there, and in envoy-infra-go it picked a port already held. The probe is released before the bind, so a start a taken port refuses (`testport.AddressInUse`) is tried again on a fresh address and port.
   Four listeners stay where they were, each for its own reason.
   `internal/testnats/cmd/natsd`, the standalone server of the scripts and the TypeScript stacks, stays on `127.0.0.1`: no Go test runs it.
-  `internal/smoke`'s NATS container keeps Docker's default binding: envoy-smoke runs that binary alone on its runner, and its one client, the listener container, reaches it over the Docker network.
+  `internal/smoke`'s NATS container keeps Docker's default binding: envoy-smoke runs that binary alone on its runner, the listener container reaches it over the Docker network, and the test process reaches its published port only from `TestSmokeASendWhileTheStreamLacksTheAgentSubjectAnswers503`, which creates and narrows the stream there before the listener starts, then subscribes there and reads the stream to see that a refused send leaves nothing.
   `infra/core`'s `nats_monitor_test.go` server keeps the address its start script binds, which is what that test checks.
   `infra/host/heldportwrapper`'s test address accepts no connection, so a stranger changes nothing it checks.
   A test still closes every client it opens before its server, and registers the close as soon as the connect succeeds, so a setup that fails closes it too: `cmd/listener`'s `setupTestNATS` left ten tests' bus clients dialing for minutes after their tests had ended, and they reached the test servers of other packages' binaries.
@@ -772,7 +772,9 @@ says on its first line, in a `// Not parallel:` comment, why it cannot:
   `cmd/listener`, the broker's `internal/cipher/requests`, `internal/cipher/api`, `cmd/cipherd`
   and `internal/cipher/natscallout`, the agent-secrets client's `internal/cipherclient`, the
   agent-secrets helper's `internal/cipher/helper`, and the 20 smaller packages of "A test in
-  Dispatch's smaller packages runs beside the others" below, with `internal/dispatch/refs`;
+  Dispatch's smaller packages runs beside the others" below, with `internal/dispatch/refs`, and
+  `internal/smoke`;
+- in `packages/envoy/infra`: `host`;
 - in `packages/daemon`: `internal/intake`, and `internal/daemon`, `internal/workflow`,
   `internal/store`, `internal/runtime/sandbox`, `internal/workspace`, `cmd/legion` and
   `internal/ghroute` (#5660; "A test in a daemon package that states the rule" below).
@@ -792,8 +794,9 @@ Each package checks itself: its `TestEveryTestCallsParallelOrSaysWhyNot` (`paral
 or the file that declares `TestMain` in seven daemon packages: `main_test.go`, and `workspace_test.go`
 in `internal/workspace`) calls `packages/envoy/testparallel`'s `Require`, which reads every
 `_test.go` file of the package and fails naming each test that breaks the rule, and how. The
-daemon module's packages call the same check, since that module requires this one. A package that
-comes to run its tests beside each other adds itself to the list above and that test.
+daemon module's packages and `packages/envoy/infra`'s call the same check, since those modules
+require this one. A package that comes to run its tests beside each other adds itself to the list
+above and that test.
 
 ## A test in `internal/dispatch/api`, `internal/dispatch/docs` or the daemon's `internal/intake` runs beside the others
 
