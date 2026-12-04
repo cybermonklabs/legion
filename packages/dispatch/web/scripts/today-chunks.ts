@@ -3,13 +3,14 @@
  * chunks today's pages fetch, which chunks Dashboard fetches, and which of the new page's modules
  * each holds.
  *
- * `bun web/scripts/today-chunks.ts <outDir>` reads a build made with `--manifest --sourcemap`, its
- * `<outDir>` read as Vite reads `--outDir`: a relative path is below `web/`, Vite's root. It reads
+ * `bun web/scripts/today-chunks.ts <outDir>` reads a build made with `--manifest`, its `<outDir>`
+ * read as Vite reads `--outDir`: a relative path is below `web/`, Vite's root. It reads
  * `<outDir>/.vite/manifest.json` for each chunk's static and dynamic imports, and each chunk's
- * source map (`<chunk>.js.map`) for the modules the chunk holds. It reads the maps, not strings in
- * the chunks, because a minified chunk keeps no module's name, while its map's `sources` list
- * every module whose code the chunk holds (a module tree-shaken away is left out). It finds the
- * chunks by the manifest's `src` keys and `isEntry`/`isDynamicEntry`, never by a hashed file name.
+ * source map (`<outDir>/source-maps/<chunk>.js.map`, which every build writes) for the modules the
+ * chunk holds. It reads the maps, not strings in the chunks, because a minified chunk keeps no
+ * module's name, while its map's `sources` list every module whose code the chunk holds (a module
+ * tree-shaken away is left out). It finds the chunks by the manifest's `src` keys and
+ * `isEntry`/`isDynamicEntry`, never by a hashed file name.
  *
  * It prints two sets, each chunk with its size in bytes:
  *
@@ -37,7 +38,7 @@
  * It exits 1 naming the module and the chunk where a rule breaks.
  */
 import { readFileSync, statSync } from "node:fs";
-import { dirname, join, resolve } from "node:path";
+import { basename, join, resolve } from "node:path";
 
 /** Vite's root, which a relative `--outDir` is below. */
 const WEB_DIR = resolve(import.meta.dir, "..");
@@ -113,9 +114,7 @@ function readJson(path: string): unknown {
     text = readFileSync(path, "utf8");
   } catch (error) {
     if ((error as NodeJS.ErrnoException).code === "ENOENT") {
-      throw new Error(
-        `${path} does not exist: build with --manifest --sourcemap into this out dir`
-      );
+      throw new Error(`${path} does not exist: build with --manifest into this out dir`);
     }
     throw error;
   }
@@ -152,9 +151,13 @@ function readManifest(outDir: string): Map<string, ManifestChunk> {
   return chunks;
 }
 
-/** Each source of the map beside `file`, resolved to an absolute path. */
+/**
+ * Each source of the map of `file`, a chunk below `assets/`, resolved to an absolute path: the
+ * build moves each map to `source-maps/` and names its sources below the repository's root
+ * (`sourceMapOutput` in `web/vite.config.ts`).
+ */
 function mapSources(outDir: string, file: string): string[] {
-  const path = join(outDir, `${file}.map`);
+  const path = join(outDir, "source-maps", `${basename(file)}.map`);
   const map = readJson(path);
   if (typeof map !== "object" || map === null || !("sources" in map)) {
     throw new Error(`${path} lists no sources`);
@@ -163,7 +166,7 @@ function mapSources(outDir: string, file: string): string[] {
   if (!isStringArray(sources)) throw new Error(`${path} lists no sources`);
   const sourceRoot =
     "sourceRoot" in map && typeof map.sourceRoot === "string" ? map.sourceRoot : "";
-  return sources.map((source) => resolve(dirname(path), sourceRoot, source));
+  return sources.map((source) => resolve(REPO_DIR, sourceRoot, source));
 }
 
 /** The key of the dynamic entry whose `src` is `src`, or null where the build has none. */
@@ -324,7 +327,7 @@ if (import.meta.main) {
   const outDir = process.argv[2];
   if (outDir === undefined) {
     console.error(
-      "usage: bun web/scripts/today-chunks.ts <outDir of a --manifest --sourcemap build>\n" +
+      "usage: bun web/scripts/today-chunks.ts <outDir of a --manifest build>\n" +
         "  a relative outDir is below web/, as Vite reads --outDir"
     );
     process.exit(2);

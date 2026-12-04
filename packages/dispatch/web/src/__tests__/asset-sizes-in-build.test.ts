@@ -1,31 +1,25 @@
-import { afterEach, expect, test } from "bun:test";
-import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
-import { tmpdir } from "node:os";
-import { join } from "node:path";
+import { expect, test } from "bun:test";
+import { mkdirSync, writeFileSync } from "node:fs";
+import { dirname, join } from "node:path";
+import { temporaryDirectories } from "@legion/test-fixtures/temporary-directories";
 
-import { MAX_ASSET_BYTES, oversizedAssets } from "../asset-sizes-in-build";
+import { MAX_ASSET_BYTES, oversizedAssets, oversizedBuildFiles } from "../asset-sizes-in-build";
 
-const dirs: string[] = [];
+const directory = temporaryDirectories("dispatch-assets-");
 
-afterEach(() => {
-  for (const dir of dirs.splice(0)) {
-    rmSync(dir, { recursive: true, force: true });
-  }
-});
-
-function assetsDir(files: Record<string, number>): string {
-  const dir = mkdtempSync(join(tmpdir(), "dispatch-assets-"));
-  dirs.push(dir);
+/** A directory holding, at each path of `files`, a file of that many bytes. */
+function dirWith(files: Record<string, number>): string {
+  const dir = directory();
   for (const [name, bytes] of Object.entries(files)) {
     const file = join(dir, name);
-    mkdirSync(join(file, ".."), { recursive: true });
+    mkdirSync(dirname(file), { recursive: true });
     writeFileSync(file, new Uint8Array(bytes));
   }
   return dir;
 }
 
 test("a build whose every file fits the server's limit passes", () => {
-  const dir = assetsDir({
+  const dir = dirWith({
     "index-a.js": MAX_ASSET_BYTES,
     "lib-a.js": 1_747_955,
     "fonts/inter.woff2": 1,
@@ -34,7 +28,7 @@ test("a build whose every file fits the server's limit passes", () => {
 });
 
 test("a file one byte over the limit, at any depth, is named with its size", () => {
-  const dir = assetsDir({
+  const dir = dirWith({
     "index-a.js": 10,
     "huge-a.js": MAX_ASSET_BYTES + 1,
     "nested/huge-b.wasm": 9 * 1024 * 1024,
@@ -43,4 +37,24 @@ test("a file one byte over the limit, at any depth, is named with its size", () 
     { path: "huge-a.js", bytes: MAX_ASSET_BYTES + 1 },
     { path: "nested/huge-b.wasm", bytes: 9 * 1024 * 1024 },
   ]);
+});
+
+test("a build's source maps are held to the limit beside its assets, each named below the build's directory", () => {
+  const dist = dirWith({
+    "assets/index-a.js": 10,
+    "assets/huge-a.js": 11,
+    "source-maps/index-a.js.map": 10,
+    "source-maps/huge-a.js.map": 11,
+  });
+  expect(oversizedBuildFiles(dist, 10)).toEqual([
+    { path: "assets/huge-a.js", bytes: 11 },
+    { path: "source-maps/huge-a.js.map", bytes: 11 },
+  ]);
+});
+
+test("a build with no source-maps directory is refused, naming the directory", () => {
+  const dist = dirWith({ "assets/index-a.js": 10 });
+  expect(() => oversizedBuildFiles(dist)).toThrow(
+    `No built files found at ${join(dist, "source-maps")}.`
+  );
 });
