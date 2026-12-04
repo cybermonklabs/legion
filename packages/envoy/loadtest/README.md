@@ -3477,9 +3477,10 @@ packages/envoy/loadtest/stack.sh loadgen accesslog -log <dispatch.log> [-from <R
      `GET /api/v2/projects/{key}/issues`; and each new filter of the `/api/v2` issue list,
      `ancestor=`, `changed_after=` and `key=`, over its lines of both `/api/v2` routes (a form by
      its template, any other line by `query_keys`);
-  3. each size class's row, whose offered count is each form's offered count spread over the
-     classes of that form's lines in proportion, since a request's class is known only from its
-     answer;
+  3. each size class's row, judged on the read limits under `-judge`,
+     a class of streamed answers to its first byte;
+     its offered count is each form's offered count spread over the classes of that form's
+     lines in proportion, since a request's class is known only from its answer;
   4. each form of the mix, by its User-Agent;
   5. the streams' cost: the most streamed answers that held a connection of Dispatch's shared
      pool at one time, beside its 64 connections, each line's hold running from its request's
@@ -3490,16 +3491,23 @@ packages/envoy/loadtest/stack.sh loadgen accesslog -log <dispatch.log> [-from <R
   Each row has a route's figures, and beside them the p50, p95 and p99 of its lines'
   `first_byte_ms`, `elapsed_ms` and `db_ms`, and how many of its lines were judged to their
   first byte and how many to their last.
-- Under `-judge`, the issue list's report judges its routes, the list of one priority and the
-  filters on the read limits, and reports the size classes and the forms, which fail only when
-  unmeasured; every row with no line fails as unmeasured. With `-expect-head` the run is the
-  head's, and a form whose answers streamed (`stream_fetches`) fails on any `499`, since no client
+- Under `-judge`, the issue list's report judges its routes, the list of one priority, the
+  filters and the size classes on the read limits,
+  each line to its `first_byte_ms` where it carries one,
+  so a class of streamed answers is judged to its first byte, as its route is.
+  The route's line is mostly small answers,
+  so only a class's own line shows that the large answers, the streamed unpaged listing among
+  them, meet the limits.
+  It reports the forms, which fail only when unmeasured;
+  every row with no line fails as unmeasured.
+  With `-expect-head` the run is the head's,
+  and a form whose answers streamed (`stream_fetches`) fails on any `499`, since no client
   of the run closes a request; without it, the run is the base's, whose `499` answers are counted
   and not judged. A run whose share of a size class is off production's by more than its tolerance
   fails on its shares alone, and its report gives the shares and no latency, since it measured
   another load than production's: the forms' weights are then set again. It exits 1 naming
   `N of M rows of the issue list fail the read limits`, and prints `PASS: every one of N rows of
-  the issue list meets the read limits, ...` otherwise. `-samples` and `-expect-head` are refused
+  the issue list meets the read limits (...)` otherwise. `-samples` and `-expect-head` are refused
   without the issue list's report.
 
 `testdata/accesslog/production.txt` holds one production line of each shape (200, 304, 499, the
