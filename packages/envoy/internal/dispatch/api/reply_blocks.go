@@ -307,6 +307,41 @@ func hydrateCommentReplyBlocks(ctx context.Context, q queryer, who model.Actor, 
 	return nil
 }
 
+// queueCommentReplyBlocks sends both comment-thread item kinds in order, even when one
+// has no replies naming its blocks.
+func queueCommentReplyBlocks(b *pgx.Batch, who model.Actor, comments []model.Comment) (func(), error) {
+	kinds := [...]refs.ItemKind{refs.ItemAsk, refs.ItemComment}
+	var ids [len(kinds)][]string
+	for index := range comments {
+		comment := &comments[index]
+		if comment.RepliesToBlock == nil || comment.ReplyBlock != nil {
+			continue
+		}
+		switch replyBlockOwner(*comment.RepliesToBlock) {
+		case refs.ItemAsk:
+			ids[0] = append(ids[0], comment.ID)
+		case refs.ItemComment:
+			ids[1] = append(ids[1], comment.ID)
+		}
+	}
+	var blocks [len(kinds)]map[string]*model.ReplyBlock
+	for index, kind := range kinds {
+		if err := refs.QueueReplyBlocks(b, who, kind, ids[index], &blocks[index]); err != nil {
+			return nil, err
+		}
+	}
+	return func() {
+		for index := range comments {
+			comment := &comments[index]
+			for _, byID := range blocks {
+				if block, found := byID[comment.ID]; found {
+					comment.ReplyBlock = block
+				}
+			}
+		}
+	}, nil
+}
+
 // hydrateMessageReplyBlocks sets each message's ReplyBlock, the block of the message it answers
 // (null when it names none, or names one who may not see), in one query over every message that
 // names one (RepliesToBlock), however many there are, and none when no message does.

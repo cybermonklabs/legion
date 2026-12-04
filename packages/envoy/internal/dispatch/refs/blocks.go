@@ -708,6 +708,15 @@ const DocumentWindowKind = "document_block"
 // partial predicate for, whatever a parameter holds (writeWindows).
 const WindowKinds = `('document_block', 'comment_block', 'message_block', 'ask_part')`
 
+// blockEmbeddingStatesQuery reads the state of the windows covering each block of one owner.
+const blockEmbeddingStatesQuery = `
+		select covered.block_id, bool_and(e.embedded_hash is not distinct from e.content_hash)
+		from embeddings e cross join unnest(e.covers) as covered(block_id)
+		where e.kind = $1 and e.kind in ` + WindowKinds + `
+		  and split_part(e.id, '#', 1) = $2
+		group by covered.block_id
+	`
+
 // BlockEmbeddingStates is where meaning search stands on each block of the owner whose windows
 // are kind kind under ownerKey: model.BlockEmbedded for a block every window covering it holds
 // a vector of its current text for, model.BlockEmbeddingPending while one of them waits for its
@@ -721,17 +730,29 @@ const WindowKinds = `('document_block', 'comment_block', 'message_block', 'ask_p
 // one place: this package's WindowKinds, migration 20261102233630's index predicate and the
 // column the two of them name.
 func BlockEmbeddingStates(ctx context.Context, q Queryer, kind, ownerKey string) (map[string]string, error) {
-	rows, err := q.Query(ctx, `
-		select covered.block_id, bool_and(e.embedded_hash is not distinct from e.content_hash)
-		from embeddings e cross join unnest(e.covers) as covered(block_id)
-		where e.kind = $1 and e.kind in `+WindowKinds+`
-		  and split_part(e.id, '#', 1) = $2
-		group by covered.block_id
-	`, kind, ownerKey)
+	rows, err := q.Query(ctx, blockEmbeddingStatesQuery, kind, ownerKey)
 	if err != nil {
 		return nil, fmt.Errorf("read the embedding state of the blocks of %s %s: %w", kind, ownerKey, err)
 	}
 	defer rows.Close()
+	return scanBlockEmbeddingStates(rows, kind, ownerKey)
+}
+
+// QueueBlockEmbeddingStates reads the states beside an item's block rows.
+func QueueBlockEmbeddingStates(b *pgx.Batch, kind, ownerKey string, states *map[string]string, readErr *error) {
+	b.Queue(blockEmbeddingStatesQuery, kind, ownerKey).Fn = func(results pgx.BatchResults) error {
+		rows, err := results.Query()
+		if err != nil {
+			*readErr = fmt.Errorf("read the embedding state of the blocks of %s %s: %w", kind, ownerKey, err)
+			return *readErr
+		}
+		defer rows.Close()
+		*states, *readErr = scanBlockEmbeddingStates(rows, kind, ownerKey)
+		return *readErr
+	}
+}
+
+func scanBlockEmbeddingStates(rows pgx.Rows, kind, ownerKey string) (map[string]string, error) {
 	states := map[string]string{}
 	for rows.Next() {
 		var blockID string
@@ -1435,6 +1456,9 @@ func BlockTargets(
 // made in F: F is 1, or a block-aware build indexed version F-1, which did not hold it. A block
 // first seen when its document was first indexed, or after a version no block-aware build
 // indexed, may be older than F. A block with no recorded text leaves every column null.
+//
+// The inner probe reads only the keys of document_block_texts_first_version. That partial
+// index excludes removals, so the probe can stop at its first entry without reading the text.
 func blockFirstVersion(alias, artifact, block string) string {
 	return `left join lateral (
 		select t.version,
@@ -1442,10 +1466,13 @@ func blockFirstVersion(alias, artifact, block string) string {
 		         select 1 from document_indexed_versions i where i.artifact_id = t.artifact_id and i.version = t.version - 1
 		       ) as known,
 		       v.authors, v.created_at
-		from document_block_texts t
+		from (
+			select t.artifact_id, t.version
+			from document_block_texts t
+			where t.artifact_id = ` + artifact + ` and t.block_id = ` + block + ` and t.text is not null
+			order by t.version limit 1
+		) t
 		left join artifact_versions v on v.artifact_id = t.artifact_id and v.number = t.version
-		where t.artifact_id = ` + artifact + ` and t.block_id = ` + block + ` and t.text is not null
-		order by t.version limit 1
 	) ` + alias + ` on true`
 }
 

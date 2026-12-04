@@ -2,6 +2,7 @@ package refs
 
 import (
 	"context"
+	"encoding/json"
 	"testing"
 
 	"github.com/sjawhar/envoy/internal/dispatch/model"
@@ -114,7 +115,11 @@ func TestIssueBacklinkCountReadsInProportionToItsSources(t *testing.T) {
 	if !ok {
 		t.Fatal("no statement of main's at 16d6d3e2 for an issue's count")
 	}
-	seen, _ := VisibilityArg(reader).([]byte)
+	credential := VisibilityArg(reader)
+	seen, ok := credential.(json.RawMessage)
+	if !ok {
+		t.Fatalf("visibility argument has type %T, want json.RawMessage", credential)
+	}
 	// The second of backlinkAddressShapes is the one address, which the statement binds as itself.
 	address := backlinkAddressShapes([]string{"COST-1"})[1]
 	types := []string{address.sqlType, "text[]", "jsonb"}

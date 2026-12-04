@@ -169,7 +169,6 @@ const (
 // readsWithoutAViewer names each exported read of the store that takes no acting person, with
 // the reason it binds no predicate (storeReads lists them from the package's source).
 var readsWithoutAViewer = map[string]string{
-	"AskPartIDs":           nodeDetail,
 	"BlockChanges":         nodeDetail,
 	"BlockEmbeddingStates": nodeDetail,
 	"BlockIndexing.Cited":  serverWork + " - a version write reads the blocks that cite the blocks its index changes, to count what it moves",
@@ -221,18 +220,19 @@ var readsWithoutAViewer = map[string]string{
 	"OwedItemBlocks": serverWork,
 	"PendingDocument.Scope": serverWork + " - the document a source whose row is only queued belongs to, which the index-time " +
 		"resolver reads for no person",
-	"PlanBlocks":         serverWork + " - a version write's read phase plans its block index against what the store holds of the document",
-	"PlanItemIfOwed":     serverWork + " - a write's read phase plans the index an item it writes beside is owed",
-	"PlanReplace":        serverWork + " - a write's read phase plans the reconciliation of a source's references against its edges",
-	"QueueAskPartIDs":    nodeDetail,
-	"ReadBlockIndex":     serverWork + " - a version write's read phase reads the document's block index it plans against",
-	"ReadIndexedVersion": serverWork + " - a version write's read phase reads the document's address and the version's writer",
-	"ReadItemIndex":      serverWork + " - a write's read phase reads the item's block index it plans against",
-	"RecordExcerpts":     serverWork,
-	"RemovedBlockNode":   nodeDetail,
-	"ScopeSources":       serverWork,
-	"SourceText":         serverWork,
-	"StillOwed":          serverWork + " - a drain's read phase checks the queue row it listed is still owed under the source's owner lock",
+	"PlanBlocks":                serverWork + " - a version write's read phase plans its block index against what the store holds of the document",
+	"PlanItemIfOwed":            serverWork + " - a write's read phase plans the index an item it writes beside is owed",
+	"PlanReplace":               serverWork + " - a write's read phase plans the reconciliation of a source's references against its edges",
+	"QueueAskPartRows":          nodeDetail,
+	"QueueBlockEmbeddingStates": nodeDetail,
+	"ReadBlockIndex":            serverWork + " - a version write's read phase reads the document's block index it plans against",
+	"ReadIndexedVersion":        serverWork + " - a version write's read phase reads the document's address and the version's writer",
+	"ReadItemIndex":             serverWork + " - a write's read phase reads the item's block index it plans against",
+	"RecordExcerpts":            serverWork,
+	"RemovedBlockNode":          nodeDetail,
+	"ScopeSources":              serverWork,
+	"SourceText":                serverWork,
+	"StillOwed":                 serverWork + " - a drain's read phase checks the queue row it listed is still owed under the source's owner lock",
 }
 
 // SeedStoreThroughItsWriters writes the people and agents a running deployment's store holds, as
@@ -396,6 +396,9 @@ func graphReads(ctx context.Context, database *store.Store, linked string) []gra
 	family := func(name string, calls func(recorder *recordingQueryer, record recordCall)) {
 		families = append(families, graphReadFamily{name: name, calls: calls})
 	}
+	sendQueued := func(recorder *recordingQueryer, batch *pgx.Batch) error {
+		return recorder.SendBatchInOneTrip(ctx, batch).Close()
+	}
 	family("Edges", func(recorder *recordingQueryer, record recordCall) {
 		for _, query := range []Query{
 			{Direction: "in", Kind: "issue", ID: "CORE-1"},
@@ -450,6 +453,18 @@ func graphReads(ctx context.Context, database *store.Store, linked string) []gra
 			})
 		})
 	}
+	family("QueueCommentNode", func(recorder *recordingQueryer, record recordCall) {
+		record("QueueCommentNode", "QueueCommentNode of a missing comment", func() error {
+			var batch pgx.Batch
+			var node model.GraphNode
+			QueueCommentNode(&batch, who, "00000000-0000-4000-8000-000000000002", &node)
+			err := sendQueued(recorder, &batch)
+			if errors.Is(err, pgx.ErrNoRows) {
+				return nil
+			}
+			return err
+		})
+	})
 	family("ReferencedBy", func(recorder *recordingQueryer, record recordCall) {
 		record("ReferencedBy", "ReferencedBy of CORE-1/spec", func() error {
 			_, err := ReferencedBy(ctx, recorder, who, "CORE-1/spec", text.Origins{})
@@ -568,6 +583,18 @@ func graphReads(ctx context.Context, database *store.Store, linked string) []gra
 			})
 		}
 	})
+	family("QueueReplyBlocks", func(recorder *recordingQueryer, record recordCall) {
+		for _, kind := range []ItemKind{ItemComment, ItemAsk, ItemMessage} {
+			record("QueueReplyBlocks", "QueueReplyBlocks of kind "+string(kind), func() error {
+				var batch pgx.Batch
+				var blocks map[string]*model.ReplyBlock
+				if err := QueueReplyBlocks(&batch, who, kind, []string{"00000000-0000-4000-8000-000000000002"}, &blocks); err != nil {
+					return err
+				}
+				return sendQueued(recorder, &batch)
+			})
+		}
+	})
 	family("CurrentItemBlock", func(recorder *recordingQueryer, record recordCall) {
 		for _, kind := range []ItemKind{ItemComment, ItemAsk, ItemMessage} {
 			record("CurrentItemBlock", "CurrentItemBlock of kind "+string(kind), func() error {
@@ -675,9 +702,9 @@ func storeReads(t *testing.T) (viewing, without []string) {
 	return viewing, without
 }
 
-// recordingQueryer is the Queryer a read runs on while this test reads the statements it issues.
+// recordingQueryer records the statements a read sends on their own or in a one-trip batch.
 type recordingQueryer struct {
-	inner      Queryer
+	inner      *store.Pool
 	statements []string
 }
 
@@ -689,4 +716,11 @@ func (r *recordingQueryer) Query(ctx context.Context, sql string, args ...any) (
 func (r *recordingQueryer) QueryRow(ctx context.Context, sql string, args ...any) pgx.Row {
 	r.statements = append(r.statements, sql)
 	return r.inner.QueryRow(ctx, sql, args...)
+}
+
+func (r *recordingQueryer) SendBatchInOneTrip(ctx context.Context, batch *pgx.Batch) pgx.BatchResults {
+	for _, queued := range batch.QueuedQueries {
+		r.statements = append(r.statements, queued.SQL)
+	}
+	return r.inner.SendBatchInOneTrip(ctx, batch)
 }

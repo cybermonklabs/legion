@@ -38,6 +38,22 @@ func newAPI(base, token string, maxIdle int) *api {
 	return &api{base: strings.TrimRight(base, "/"), token: token, client: &http.Client{Transport: tr, Timeout: 30 * time.Second}}
 }
 
+// Census clients must not forward credentials to a redirect target.
+func noRedirectClient(timeout time.Duration) *http.Client {
+	return &http.Client{Timeout: timeout, CheckRedirect: refuseRedirect}
+}
+
+func refuseRedirect(*http.Request, []*http.Request) error { return http.ErrUseLastResponse }
+
+func redactToken(err error, token string) error {
+	if err != nil && token != "" {
+		if message := err.Error(); strings.Contains(message, token) {
+			return errors.New(strings.ReplaceAll(message, token, "[redacted]"))
+		}
+	}
+	return err
+}
+
 // who is a request's identity: a person through the identity header when person is set, the
 // agent bearer otherwise.
 type who struct {
@@ -276,6 +292,16 @@ func (a *api) callRaw(ctx context.Context, method, path string, w who, contentTy
 
 // callRawKeyed is callRaw under an idempotency key; an empty key sends none.
 func (a *api) callRawKeyed(ctx context.Context, method, path string, w who, contentType string, payload []byte, key string) callResult {
+	return a.callRawRequest(ctx, method, path, w, contentType, payload, requestHeaders{idempotencyKey: key})
+}
+
+type requestHeaders struct {
+	idempotencyKey string
+	userAgent      string
+	trees          bool
+}
+
+func (a *api) callRawRequest(ctx context.Context, method, path string, w who, contentType string, payload []byte, headers requestHeaders) callResult {
 	var getConn, gotConn, wrote atomic.Int64
 	var connectErr atomic.Pointer[error]
 	var conn atomic.Pointer[connInfo]
@@ -315,8 +341,14 @@ func (a *api) callRawKeyed(ctx context.Context, method, path string, w who, cont
 	} else {
 		req.Header.Set("Authorization", "Bearer "+a.token)
 	}
-	if key != "" {
-		req.Header.Set(contracts.IdempotencyKeyHeader, key)
+	if headers.idempotencyKey != "" {
+		req.Header.Set(contracts.IdempotencyKeyHeader, headers.idempotencyKey)
+	}
+	if headers.userAgent != "" {
+		req.Header.Set("User-Agent", headers.userAgent)
+	}
+	if headers.trees {
+		req.Header.Set("Dispatch-Trees", "1")
 	}
 	res := callResult{start: time.Now().UnixNano()}
 	resp, err := a.client.Do(req)

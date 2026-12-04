@@ -296,6 +296,11 @@ func queueApprovals(ctx context.Context, b *pgx.Batch, artifacts []*model.Artifa
 	if len(ids) == 0 {
 		return func() {}
 	}
+	read := queueApprovalRows(ctx, b, ids)
+	return func() { read(byID) }
+}
+
+func queueApprovalRows(ctx context.Context, b *pgx.Batch, ids []string) func(map[string]*model.Artifact) {
 	latestReviews := map[string]model.ArtifactReview{}
 	requests := map[string]openApprovalRequest{}
 	b.Queue(latestReviewsStatement, ids).Query(func(rows pgx.Rows) error {
@@ -308,7 +313,7 @@ func queueApprovals(ctx context.Context, b *pgx.Batch, artifacts []*model.Artifa
 	b.Queue(openRequests, ids).Query(func(rows pgx.Rows) error {
 		return scanOpenApprovalRequests(rows, requests)
 	})
-	return func() { applyApprovals(byID, latestReviews, requests) }
+	return func(byID map[string]*model.Artifact) { applyApprovals(byID, latestReviews, requests) }
 }
 
 // attachApprovals fills Approval for every document in place, sending queueApprovals's two

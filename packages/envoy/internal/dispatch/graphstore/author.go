@@ -85,6 +85,7 @@ func NamesCredential(actor model.Actor) bool {
 // that proves no author binds nil, which is SQL null, which that comparison answers false for -
 // so a reader the store cannot name reads no author-private node at all, rather than every node
 // written on the shared bearer.
+// The JSON is a json.RawMessage so an undescribed parameter is encoded as JSON, not bytea.
 func ActingCredential(actor model.Actor) any {
 	proved, ok := provedAuthor(actor)
 	if !ok {
@@ -95,7 +96,7 @@ func ActingCredential(actor model.Actor) any {
 		// Two strings: json.Marshal has nothing here to fail on.
 		return nil
 	}
-	return encoded
+	return json.RawMessage(encoded)
 }
 
 // AuthorIsSQL is the SQL half of the one rule: true when the author a node's `made_by` column

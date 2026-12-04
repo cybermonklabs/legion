@@ -809,7 +809,7 @@ func (s *seeding) handOver(issue, actor string, at time.Time) {
 // the stretch the facts count as waiting on a person.
 //
 // The id is a uuid, because every reader of an ask casts it to one: refs/ask_blocks.go's
-// askPartRows reads `where s.ask_id = any($1::uuid[])`, and the event stream relay runs that for
+// askPartRowsStatement reads `where s.ask_id = any($1::uuid[])`, and the event stream relay runs that for
 // each event it carries, so an id of any other shape stops the relay on every event of this
 // history and no event reaches a subscribed page again. It is derived from the issue key rather
 // than drawn fresh, so two seedings of one history write one id and a test can name it.

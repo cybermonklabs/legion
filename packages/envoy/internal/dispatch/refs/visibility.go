@@ -1,7 +1,6 @@
 package refs
 
 import (
-	"context"
 	"maps"
 	"slices"
 
@@ -30,12 +29,12 @@ import (
 // store resolves, in both directions, and holds every read's own SQL to predicates this file
 // rendered.
 
-// nodeLoader loads the nodes of one kind whose ids are ids into nodes, for the person or
+// nodeLoader reads the nodes of one kind whose ids are ids into nodes, for the person or
 // session who the read acts for: a loader binds its kind's visibility predicate into its own
 // SQL, so a node reserved for another author is one the read never answers. Artifact ids are
 // uuids on the from side of an edge and ref_keys on the to side; byRefKey says which the ids
 // are.
-type nodeLoader func(ctx context.Context, q Queryer, who model.Actor, kind string, byRefKey bool, ids []string, nodes map[[2]string]resolvedNode) error
+type nodeLoader func(read nodeRead, kind string, byRefKey bool, ids []string, nodes map[[2]string]resolvedNode) error
 
 // nodeRegistry is every node kind this build knows, each with the loader that reads its nodes,
 // nil for a kind the store holds rows of that no read of the graph resolves into a node. These

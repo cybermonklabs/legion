@@ -1282,7 +1282,7 @@ func (s *server) scanIssuePage(ctx context.Context, listQuery string, arguments 
 // to stop. The pool would not refuse it here: store.Pool.SendBatch checks the request's mark when
 // the batch is sent but sets none while the batch is open, so no callback below reads the database.
 // The route's reach is read after both (routeRosterOrUnknown), and only for an issue with a route:
-// a statement of its own for the listener's stored answer (storedRouteRoster), and a shared listener
+// a statement of its own for the listener's stored answer (queueRouteRoster), and a shared listener
 // fetch only when that answer is stale, so a routed issue's read is one round trip more.
 func (s *server) getIssue(w http.ResponseWriter, r *http.Request) {
 	who, ok := s.actingReader(w, r)

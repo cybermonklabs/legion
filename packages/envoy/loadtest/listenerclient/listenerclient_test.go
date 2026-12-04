@@ -17,11 +17,22 @@ func TestEveryCallSendsTheBearerOnlyWhenThereIsOne(t *testing.T) {
 	headers := map[string][]string{}
 	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		mu.Lock()
-		headers[r.URL.Path] = append(headers[r.URL.Path], r.Header.Values("Authorization")...)
+		route := r.URL.RequestURI()
+		headers[route] = append(headers[route], r.Header.Values("Authorization")...)
 		if len(r.Header.Values("Authorization")) == 0 {
-			headers[r.URL.Path] = append(headers[r.URL.Path], "<none>")
+			headers[route] = append(headers[route], "<none>")
 		}
 		mu.Unlock()
+		if route == SessionsRoute+"/ses_a" {
+			if r.Method != http.MethodDelete {
+				t.Errorf("end session: got %s, want DELETE", r.Method)
+			}
+			return
+		}
+		if r.Method == http.MethodGet {
+			_, _ = w.Write([]byte(`[]`))
+			return
+		}
 		_, _ = w.Write([]byte(`{}`))
 	}))
 	t.Cleanup(server.Close)
@@ -37,11 +48,25 @@ func TestEveryCallSendsTheBearerOnlyWhenThereIsOne(t *testing.T) {
 		if _, err := client.Unsubscribe(ctx, listenerwire.UnsubscribeRequest{SessionID: "ses_a"}); err != nil {
 			t.Fatalf("unsubscribe: %v", err)
 		}
+		if err := client.EndSession(ctx, "ses_a"); err != nil {
+			t.Fatalf("end session: %v", err)
+		}
 		if _, _, err := client.Sessions(ctx); err != nil {
 			t.Fatalf("sessions: %v", err)
 		}
+		if _, err := client.SessionList(ctx); err != nil {
+			t.Fatalf("session list: %v", err)
+		}
+		if _, err := client.InterestList(ctx); err != nil {
+			t.Fatalf("interest list: %v", err)
+		}
 	}
-	for _, route := range []string{"/v1/interests/subscribe", "/v1/messages/publish", "/v1/interests/unsubscribe", SessionsRoute} {
+	mu.Lock()
+	defer mu.Unlock()
+	for _, route := range []string{
+		"/v1/interests/subscribe", "/v1/messages/publish", "/v1/interests/unsubscribe",
+		SessionsRoute, SessionsRoute + "/ses_a", SessionsRoute + "?include=unresponsive", "/v1/interests/",
+	} {
 		got := headers[route]
 		if len(got) != 2 || got[0] != "<none>" || got[1] != "Bearer stack-token" {
 			t.Errorf("%s got Authorization %q, want none with no token and %q with one", route, got, "Bearer stack-token")

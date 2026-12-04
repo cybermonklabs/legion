@@ -4,6 +4,7 @@
 #   run-step.sh <name> --events <per s> --sessions <n> --requests <per s>
 #     [--duration 180s] [--warmup 30s] [--grace 20s] [--event-mix <preset or kind=w,...>]
 #     [--route-mix <file>] [--human 0.1] [--live <n>] [--rng-seed <n>] [--xact-interval 10ms]
+#     [--readers <file>] [--preflight <command>] [--before-window <command>]
 #     [--heap-samples] [--schedule <factor>x:<duration>,...] [--recovery-ref-p99 <ms>]
 #     [--out <dir>] [--live-resume 0|1] [--live-stale <n>] [--restart-at <duration>]
 #     [--mention-frac <0..1>] [--mentions <n>] [--envoy-rtt <duration>]
@@ -16,6 +17,7 @@
 #   run-step.sh <name> --replay [--rate F] [--reads RHO] [--read-mix M] [--uploads U]
 #     [--rng-seed N] [--from D --to D] [--roster N] [--keys-file FILE] [--warmup D]
 #     [--gomaxprocs N] [--dispatch-commit REV] [--manifest FILE] [--heap-samples] [--out <dir>]
+#     [--preflight <command>] [--before-window <command>]
 #
 # From a fresh checkout it sets up, starts and seeds the stack (stack.sh). Then, every step that is
 # not part of a series: it rebuilds the binaries from this checkout (stack.sh setup, incremental) and
@@ -27,7 +29,10 @@
 # renders `loadgen tables` in the step directory, $LOADTEST_ROOT/runs/<name>/ unless --out names
 # another (it must not exist or be empty). Dispatch's log is the step's dispatch.log. --envoy-rtt
 # starts Dispatch with ENVOY_URL through a latency proxy of that round trip in front of the
-# listener (stack.sh LOADTEST_ENVOY_RTT); every other flag goes to `loadgen run`.
+# listener (stack.sh LOADTEST_ENVOY_RTT).
+# --preflight runs a Bash command after reset with the step directory appended as an argument.
+# --before-window runs a Bash command in loadgen after listener setup. A non-zero exit from
+# either stops the step before the window opens.
 #
 # Every flag takes a value but --replay and --heap-samples, which take none. --heap-samples passes
 # -heap-samples to `loadgen run`: the sampler then reads Dispatch's heap profile every 15 s inside
@@ -212,6 +217,7 @@ trap finish EXIT
 args=()
 have_events=false have_sessions=false have_requests=false
 manifest="" gomaxprocs="" dispatch_rev=""
+preflight=""
 while [ $# -gt 0 ]; do
   flag=$1
   if [ "$flag" = --replay ]; then
@@ -232,9 +238,13 @@ while [ $# -gt 0 ]; do
     [ -n "$value" ] || die "--out needs a directory, not ''"
     continue
   fi
+  if [ "$flag" = --preflight ]; then
+    preflight=$value
+    continue
+  fi
   if $replay; then
     case $flag in
-      --events | --sessions | --requests | --duration | --grace | --event-mix | --route-mix | --human | --live | --editors | --editor-rate | --editor-docs)
+      --events | --sessions | --requests | --duration | --grace | --event-mix | --route-mix | --readers | --human | --live | --editors | --editor-rate | --editor-docs)
         die "$flag is not a replay flag: a --replay step sends the bundle's logged writes"
         ;;
       --rate | --reads | --read-mix | --uploads | --from | --to | --roster) flag=--replay-${flag#--} ;;
@@ -242,7 +252,7 @@ while [ $# -gt 0 ]; do
         flag=--replay-keys-file
         value=$(abs_file --keys-file "$value")
         ;;
-      --warmup | --rng-seed) ;;
+      --warmup | --rng-seed | --before-window) ;;
       --gomaxprocs)
         [[ $value =~ ^[1-9][0-9]*$ ]] || die "--gomaxprocs '$value' is not a positive integer"
         gomaxprocs=$value
@@ -264,7 +274,7 @@ while [ $# -gt 0 ]; do
       --sessions) have_sessions=true ;;
       --requests) have_requests=true ;;
       --duration | --warmup | --grace | --event-mix | --human | --live | --rng-seed | --xact-interval | --schedule | --recovery-ref-p99 | --live-stale | --restart-at | --mention-frac | --mentions) ;;
-      --editors | --editor-rate | --editor-docs) ;;
+      --editors | --editor-rate | --editor-docs | --before-window) ;;
       --live-resume)
         case $value in
           1) args+=(-live-resume) ;;
@@ -279,6 +289,7 @@ while [ $# -gt 0 ]; do
         continue
         ;;
       --route-mix) value=$(abs_file --route-mix "$value") ;;
+      --readers) value=$(abs_file --readers "$value") ;;
       *) die "unknown flag '$flag'" ;;
     esac
   fi
@@ -354,6 +365,9 @@ if $replay; then
   args=(-source replay -events 0 -requests 0 -replay-inputs "$ROOT/replay/bundle" "${args[@]}")
 else
   "$stack" reset "$out/dispatch.log"
+fi
+if [ -n "$preflight" ]; then
+  bash -c "$preflight \"\$1\"" -- "$out" || die "--preflight command exited $?"
 fi
 rc=0
 "$stack" loadgen run -name "$name" -out "$out" -build-commit "$commit" -build-dirty="$dirty" -box-busy-before "$box_busy" "${gate_args[@]}" "${args[@]}" || rc=$?

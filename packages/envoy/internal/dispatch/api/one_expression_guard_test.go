@@ -246,9 +246,10 @@ func sqlFilesSpellingTheRule(t *testing.T) []string {
 }
 
 // TestOneExpressionDecidesWhoWaitsInOneSpelling holds the six reads that name a person to the
-// one constant: each of the six names it, and the SQL it holds - the expression and the three
-// joins it reads over - is spelled once in the module's Go and never in its .sql files. The
-// precedent for reading the source rather than the behaviour is api/lock_level_test.go.
+// one constant. Each names it in the declaration that holds its SQL: inboxRowsQuery and
+// openAsksStatement hold their routes' queries. The expression and its three joins are spelled
+// once in the module's Go and never in its .sql files.
+// The precedent for reading the source rather than the behaviour is api/lock_level_test.go.
 func TestOneExpressionDecidesWhoWaitsInOneSpelling(t *testing.T) {
 	t.Parallel()
 	sources := moduleSources(t)
@@ -275,7 +276,7 @@ func TestOneExpressionDecidesWhoWaitsInOneSpelling(t *testing.T) {
 		}
 	}
 	for _, read := range []string{
-		"askReadColumns", "listInbox's query", "listOpenAsks's query", "myRepliesOwner",
+		"askReadColumns", "inboxRowsQuery's query", "openAsksStatement's query", "myRepliesOwner",
 		"handAskOn's query", "askWaitingOnPerson's query",
 	} {
 		node, declared := declarations[read]
@@ -309,7 +310,7 @@ func TestOneExpressionDecidesWhoWaitsInOneSpelling(t *testing.T) {
 		if spelled := goRuleCount(string(text)); spelled > 0 {
 			copies = append(copies, fmt.Sprintf("%s (%d)", filepath.ToSlash(source.path), spelled))
 		}
-		joined := strings.Count(string(text), "left join projects p on p.key = coalesce(i.project_key, ar.project_key)")
+		joined := strings.Count(string(text), "p.key = coalesce(i.project_key, ar.project_key)")
 		if joined > 0 {
 			joins = append(joins, fmt.Sprintf("%s (%d)", filepath.ToSlash(source.path), joined))
 		}
@@ -321,6 +322,9 @@ func TestOneExpressionDecidesWhoWaitsInOneSpelling(t *testing.T) {
 	}
 	if want := []string{"../../../internal/dispatch/api/ask_rows.go (1)"}; !slices.Equal(joins, want) {
 		t.Fatalf("the joins the rule reads are spelled in %v, want them written once, in %v", joins, want)
+	}
+	if !strings.Contains(askThreadRowsQuery, ownerProjectMatch) {
+		t.Fatal("the activity page does not use the shared project match")
 	}
 
 	// No .sql file of the module spells the rule at all. The counts above read Go, and a migration

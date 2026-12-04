@@ -6,6 +6,9 @@ paths: [packages/envoy/internal/dispatch/model, packages/envoy/internal/dispatch
 ---
 The row and read shapes the API and the document service share (`model`, a search hit and the answer state of an ask hit among them), plus three small packages that travel with them: ask-follower bookkeeping (`asks`, whose `QueueFollowAuthor` puts the follow on a writer's write-phase batch, `store.WriteBatch`), fractional rank allocation (`rank`), and actor identity resolution with the sign-in pool's membership check, which names every person by lowercase email (`identity`, which imports `auth` and the listener's `oidc`). None is large enough to be its own component, and the bugs they produce — a rank collision, a missed follower, an ask read through the wrong columns — surface across every caller at once.
 
+`asks.QueueFollowers` reads one ask's followers beside the rest of its thread.
+It shares `Followers`' statement and scan, so both reads order the followers by `since`, then `session_id`.
+
 `Suggestions` holds the search outcome, mode, words and related items.
 It also names the near copies a `--force` create went past and the likely duplicate an unforced create can report.
 Its `OtherProjects` lists the nearest answered questions from other projects.

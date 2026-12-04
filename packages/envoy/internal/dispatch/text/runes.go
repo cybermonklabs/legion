@@ -45,12 +45,12 @@ func HeadWords(value string, limit int) (string, bool) {
 	return strings.TrimRight(head, " \t\n"), true
 }
 
-// longestWholeReferenceRunes is the longest reference HeadRefs keeps whole, in runes: the text it
+// LongestWholeReferenceRunes is the longest reference HeadRefs keeps whole, in runes: the text it
 // reads past the cut. A reference, or a link around one, that runs further than this past the cut
 // is cut by runes, as HeadRunes cuts it. It is far longer than any reference a person writes - an
 // address to a block is a few hundred characters, a mention's link a few dozen - and short enough
 // that a cut reads the same few kilobytes whatever the length of the text it cuts.
-const longestWholeReferenceRunes = 1024
+const LongestWholeReferenceRunes = 1024
 
 // HeadRefs is value cut to at most limit runes, ellipsis included, at a place no reference
 // crosses: the cut of a text a reader is shown with its references drawn (an Inbox subject, a
@@ -60,7 +60,7 @@ const longestWholeReferenceRunes = 1024
 // less the ellipsis's and the ellipsis is appended: `…` for a line, as contracts.OneLineSummary
 // marks its cut, and "" for an excerpt, which marks none.
 //
-// It reads value's first limit and longestWholeReferenceRunes runes, no more, so a cut costs the
+// It reads value's first limit and LongestWholeReferenceRunes runes, no more, so a cut costs the
 // same on a text of any length - which every read of the replies, the backlinks and the id
 // prefixes pays for each row it cuts. The references in them are the ones Dispatch holds
 // (cutReferences): a `dispatch://` address and a dashboard URL of one of origins as
@@ -116,7 +116,7 @@ func HeadRefs(value string, limit int, ellipsis string, origins Origins) string 
 		if count == limit {
 			over = true
 		}
-		if count == limit+longestWholeReferenceRunes {
+		if count == limit+LongestWholeReferenceRunes {
 			window = index
 			break
 		}

@@ -26,10 +26,15 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/text"
 )
 
-// Queryer is the query surface shared by a pool and a transaction.
+// Queryer is the query surface shared by a pool and a transaction. Node loads also use
+// SendBatchInOneTrip when the queryer offers it.
 type Queryer interface {
 	QueryRow(context.Context, string, ...any) pgx.Row
 	Query(context.Context, string, ...any) (pgx.Rows, error)
+}
+
+type nodeBatchSender interface {
+	SendBatchInOneTrip(context.Context, *pgx.Batch) pgx.BatchResults
 }
 
 // Target is one end of a reference edge: the kind and durable id `refs` stores.

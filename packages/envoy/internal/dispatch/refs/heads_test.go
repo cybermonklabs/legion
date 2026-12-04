@@ -14,6 +14,7 @@ import (
 	"testing"
 
 	"github.com/sjawhar/envoy/internal/dispatch/model"
+	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
 	"github.com/sjawhar/envoy/internal/dispatch/text"
 )
 
@@ -50,6 +51,48 @@ func TestTheHeadsAReaderDrawsCutNoReferenceInHalf(t *testing.T) {
 			t.Fatalf("EditedTargets = %#v, want the cited target: the head moved", got)
 		}
 	})
+}
+
+func TestAnExcerptOfTheWindowIsTheExcerptOfTheWholeBody(t *testing.T) {
+	t.Parallel()
+	ctx := t.Context()
+	pool := storetest.Open(t).Pool
+	const window = itemExcerptWindowRunes
+	const linkTail = "](dispatch://CORE-1)"
+	linkAtEdge := "[" + strings.Repeat("x", window-2-len(linkTail)) + linkTail
+	spanAtEdge := "`" + strings.Repeat("x", window-3) + "`"
+	const address = "dispatch://CORE-1/artifact/"
+	for _, test := range []struct {
+		name, body string
+		minimal    bool
+	}{
+		{name: "240 runes", body: strings.Repeat("x", 240)},
+		{name: "1264 runes", body: strings.Repeat("x", 1264)},
+		{name: "1265 runes", body: strings.Repeat("x", 1265)},
+		{name: "1266 runes", body: strings.Repeat("x", 1266)},
+		{name: "10000 runes", body: strings.Repeat("x", 10000)},
+		{name: "two bytes per rune", body: strings.Repeat("é", 1300)},
+		{name: "three bytes per rune", body: strings.Repeat("界", 1300)},
+		{name: "four bytes per rune", body: strings.Repeat("🌕", 1300)},
+		{name: "reference crossing the cut", body: strings.Repeat("界", 233) + " CORE-12345678 continues"},
+		{name: "link ending at the window edge", body: linkAtEdge + " and more", minimal: true},
+		{name: "code span ending at the window edge", body: spanAtEdge + "` and more"},
+		{name: "reference ending at rune 1264", body: address + strings.Repeat("x", window-1-len(address)) + " and more"},
+	} {
+		t.Run(test.name, func(t *testing.T) {
+			var bounded, shorter string
+			if err := pool.QueryRow(ctx, `select left($1::text, $2), left($1::text, $2 - 1)`, test.body, window).Scan(&bounded, &shorter); err != nil {
+				t.Fatal(err)
+			}
+			want := text.HeadRefs(test.body, excerptRunes, "", text.Origins{})
+			if got := itemExcerpt(bounded, text.Origins{}); got != want {
+				t.Errorf("excerpt of the database window = %q, excerpt of the whole body = %q", got, want)
+			}
+			if test.minimal && itemExcerpt(shorter, text.Origins{}) == want {
+				t.Error("this witness does not distinguish the whole body's excerpt from the excerpt of a 1,264-rune window")
+			}
+		})
+	}
 }
 
 // TestEveryHeadCutOfDispatchTextIsListed is the inventory of the cuts that never split a

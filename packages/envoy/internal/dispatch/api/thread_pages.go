@@ -392,14 +392,15 @@ type askThreadPage struct {
 // answer and resolution times are cut as text before the timestamptz cast, which would otherwise
 // round them and move the cursor away from the entry's time at microsecond precision.
 //
-// askThreadRowsQuery reads the selected asks as the list reads them, in page order.
+// askThreadRowsQuery reads the selected asks in page order. The lateral joins
+// probe one key per ask rather than hashing whole owner and document tables.
 var (
 	askThreadPageQueryAll      = askThreadPageStatement("")
 	askThreadPageQueryOpen     = askThreadPageStatement(" and " + askNodeStateOf("a") + " = 'open'")
 	askThreadPageQueryAnswered = askThreadPageStatement(" and " + askNodeStateOf("a") + " = 'answered'")
-	askThreadRowsQuery         = `select ` + askReadColumns + ` ` + askReadFrom + `
-  join unnest($1::uuid[]) with ordinality picked(thread_id, pos) on a.id = picked.thread_id
-  order by picked.pos`
+	askThreadRowsQuery         = `select ` + askReadColumns + ` ` + askReadFromByKey + `
+		where a.id = any($1::uuid[])
+		order by array_position($1::uuid[], a.id)`
 )
 
 // askThreadPageStatement is the ask page statement narrowed by stateFilter, a literal
@@ -443,14 +444,28 @@ func (s *server) readAskThreadPage(ctx context.Context, who model.Actor, key, st
 	if len(selected.positions) == 0 {
 		return result, nil
 	}
-	asks, lastReplies, err := queryAskReads(ctx, pool, who, askThreadRowsQuery, selected.ids())
-	if err != nil {
+	ids := selected.ids()
+	var stage pgx.Batch
+	var asks []model.Ask
+	var lastReplies map[string]model.AskLastReply
+	queueAskReads(&stage, &asks, &lastReplies, askThreadRowsQuery, ids)
+	var threads *listedAskThreadRows
+	if withThread {
+		threads = &listedAskThreadRows{includeAnswers: true}
+	}
+	apply := queueAskListDetails(ctx, &stage, who, ids, threads, trees)
+	if err := pool.SendBatchInOneTrip(ctx, &stage).Close(); err != nil {
 		return askThreadPage{}, err
 	}
-	reads, err := s.shapeIssueAskRows(ctx, who, asks, lastReplies, withThread, trees)
-	if err != nil {
+	if err := apply(askReadPointers(asks)); err != nil {
 		return askThreadPage{}, err
 	}
+	if threads != nil {
+		if err := s.completeListedAskThreads(ctx, who, ids, threads, trees); err != nil {
+			return askThreadPage{}, err
+		}
+	}
+	reads := s.shapeIssueAskRows(ctx, asks, lastReplies, threads, trees)
 	for i, read := range reads {
 		result.Threads = append(result.Threads, askThreadRow{issueAskRow: read, LastActivityAt: selected.positions[i].activity()})
 	}
@@ -459,7 +474,7 @@ func (s *server) readAskThreadPage(ctx context.Context, who model.Actor, key, st
 
 // shapeIssueAskRows builds the rows shared by listIssueAsks and readAskThreadPage. One tree
 // reader serves the asks and any requested threads so their texts can be resolved together.
-func (s *server) shapeIssueAskRows(ctx context.Context, who model.Actor, asks []model.Ask, lastReplies map[string]model.AskLastReply, withThread, trees bool) ([]issueAskRow, error) {
+func (s *server) shapeIssueAskRows(ctx context.Context, asks []model.Ask, lastReplies map[string]model.AskLastReply, threads *listedAskThreadRows, trees bool) []issueAskRow {
 	reader := s.readDisplayTrees(ctx, trees)
 	rows := make([]issueAskRow, len(asks))
 	for i, ask := range asks {
@@ -468,12 +483,11 @@ func (s *server) shapeIssueAskRows(ctx context.Context, who model.Actor, asks []
 		if reply, ok := lastReplies[ask.ID]; ok {
 			rows[i].LastReply = &reply
 		}
-	}
-	if withThread {
-		if err := s.attachIssueAskThreads(ctx, who, rows, reader); err != nil {
-			return nil, err
+		if threads != nil {
+			thread := threads.shape(ask.ID, reader)
+			rows[i].Thread = &thread
 		}
 	}
 	reader.resolve()
-	return rows, nil
+	return rows
 }

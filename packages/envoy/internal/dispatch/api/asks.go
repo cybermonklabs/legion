@@ -83,7 +83,7 @@ func validateAskWording(question string, options []model.AskOption) error {
 
 // validateAskOptions checks the options a write sends, trims each label, and empties each
 // option's id. An option's id is read-only: it is the part the index minted for that option
-// (attachAskPartIDs), so a caller sending an option back as it read it neither mints a part id
+// (applyAskPartIDs), so a caller sending an option back as it read it neither mints a part id
 // nor moves one, and the id never reaches the ask's row.
 func validateAskOptions(options []model.AskOption) error {
 	if len(options) > maxAskOptions {
@@ -789,6 +789,72 @@ type openAsksResponse struct {
 	Asks           []openAsk `json:"asks"`
 }
 
+func openAsksStatement(atCut bool) string {
+	clock := `statement_timestamp()`
+	if atCut {
+		clock = `$4::timestamptz`
+	}
+	// mine names the ask columns active and the count read: a.* would compute every column for
+	// every ask of the scope, which at a cut includes the asks shadow's search vector, about
+	// 0.7 ms an ask on a copy of production's event log. node_kind is among them because the
+	// open test reads the ask's node where its row names one (askOpenOf).
+	return `
+		with recursive mine as (
+			select a.id, a.issue_key, a.artifact_id, a.question, a.kind, a.urgency, a.state, a.created_at,
+				a.approval, a.asked_of, a.handed_back_reply_id, a.node_kind
+			from asks a
+			left join issues i on i.key = a.issue_key
+			left join artifacts ar on ar.id = a.artifact_id
+			where
+				($1 <> '' and a.author->>'kind' = 'session' and a.author->>'id' = $1)
+				or ($3 <> '' and coalesce(i.project_key, ar.project_key) = $3)
+		), subjects as (
+			-- The issues of the scope's asks that are open as the listing below tests it, by their
+			-- row and their node (askOpenOf), which the priority walk climbs from once for the
+			-- whole answer.
+			select distinct a.issue_key as key from mine a
+			where ` + askOpenOf("a") + ` and a.issue_key is not null
+		), ` + refs.IssuePriorityTerms + `, active as (
+			select
+				a.id::text,
+				` + askItemRefExpression + ` as ref,
+				a.question,
+				a.kind,
+				a.urgency,
+				a.created_at,
+				greatest(0, floor(extract(epoch from (` + clock + ` - a.created_at))))::bigint as age_seconds,
+				i.priority,
+				` + refs.IssuePriorityResolved + ` as resolved_priority,
+				` + refs.IssuePrioritySource + ` as priority_from,
+				-- The issue's own assignee beside its key and title, which is not the person the
+				-- question reaches: a question on an issue nobody holds carries a null assignee
+				-- here and the project's default in waiting_on_person below. The Inbox's rows
+				-- carry the pair the same way (inboxIssue, api/inbox.go).
+				case
+					when i.key is not null then jsonb_build_object('issue', jsonb_build_object('key', i.key, 'title', i.title, 'assignee', i.assignee))
+					else jsonb_build_object('document', jsonb_build_object('project', ar.project_key, 'slug', ar.slug, 'name', ar.name))
+				end as owner,
+				exists (
+					select 1 from comments c
+					where c.ask_id = a.id and c.author->>'kind' = 'user'
+				) as human_replied,
+				case when lr.created_at is null then null else jsonb_build_object(
+					'author', lr.author,
+					'created_at', lr.created_at
+				) end as last_reply,
+				` + waitingOnExpression + ` as waiting_on,
+				` + askedOfPersonExpression + ` as waiting_on_person
+			from mine a` + askedOfPersonJoins + `
+			` + refs.IssuePriorityJoin + lastReplyJoin + `
+			where ` + askOpenOf("a") + ` and (i.key is null or i.closed_at is null)
+		)
+		select
+			` + clock + `,
+			exists (select 1 from mine where $2::timestamptz is not null and created_at >= $2),
+			coalesce((select jsonb_agg(to_jsonb(active) order by resolved_priority asc nulls last, created_at asc, id) from active), '[]'::jsonb)
+	`
+}
+
 // listOpenAsks returns every active open ask in one scope, by the priority its issue resolves to
 // (refs.IssuePriorityTerms: its own, else the nearest issue's above it) and then oldest first:
 // authored by one host session (?author_session=) across issues and unlinked project documents,
@@ -825,75 +891,16 @@ func (s *server) listOpenAsks(w http.ResponseWriter, r *http.Request) {
 		since = &value
 	}
 
-	// At a cut the answer stands at the cut: as_of is the cut, and each ask's age counts from it
-	// (decision 12 of INFRA-4620's plan).
-	clock, args := `statement_timestamp()`, []any{sessionID, since, project}
+	// At a cut, as_of is the cut, and each ask's age counts from it.
+	args := []any{sessionID, since, project}
 	cut, atCut := asof.CutFrom(r.Context())
 	if atCut {
-		clock, args = `$4::timestamptz`, append(args, cut.Time())
+		args = append(args, cut.Time())
 	}
 	var asOf time.Time
 	var openedSince bool
 	var rawAsks []byte
-	// mine names the ask columns active and the count read: a.* would compute every column for
-	// every ask of the scope, which at a cut includes the asks shadow's search vector, about
-	// 0.7 ms an ask on a copy of production's event log. node_kind is among them because the
-	// open test reads the ask's node where its row names one (askOpenOf).
-	err := s.deps.Store.Pool.QueryRow(r.Context(), `
-		with recursive mine as (
-			select a.id, a.issue_key, a.artifact_id, a.question, a.kind, a.urgency, a.state, a.created_at,
-				a.approval, a.asked_of, a.handed_back_reply_id, a.node_kind
-			from asks a
-			left join issues i on i.key = a.issue_key
-			left join artifacts ar on ar.id = a.artifact_id
-			where
-				($1 <> '' and a.author->>'kind' = 'session' and a.author->>'id' = $1)
-				or ($3 <> '' and coalesce(i.project_key, ar.project_key) = $3)
-		), subjects as (
-			-- The issues of the scope's asks that are open as the listing below tests it, by their
-			-- row and their node (askOpenOf), which the priority walk climbs from once for the
-			-- whole answer.
-			select distinct a.issue_key as key from mine a
-			where `+askOpenOf("a")+` and a.issue_key is not null
-		), `+refs.IssuePriorityTerms+`, active as (
-			select
-				a.id::text,
-				`+askItemRefExpression+` as ref,
-				a.question,
-				a.kind,
-				a.urgency,
-				a.created_at,
-				greatest(0, floor(extract(epoch from (`+clock+` - a.created_at))))::bigint as age_seconds,
-				i.priority,
-				`+refs.IssuePriorityResolved+` as resolved_priority,
-				`+refs.IssuePrioritySource+` as priority_from,
-				-- The issue's own assignee beside its key and title, which is not the person the
-				-- question reaches: a question on an issue nobody holds carries a null assignee
-				-- here and the project's default in waiting_on_person below. The Inbox's rows
-				-- carry the pair the same way (inboxIssue, api/inbox.go).
-				case
-					when i.key is not null then jsonb_build_object('issue', jsonb_build_object('key', i.key, 'title', i.title, 'assignee', i.assignee))
-					else jsonb_build_object('document', jsonb_build_object('project', ar.project_key, 'slug', ar.slug, 'name', ar.name))
-				end as owner,
-				exists (
-					select 1 from comments c
-					where c.ask_id = a.id and c.author->>'kind' = 'user'
-				) as human_replied,
-				case when lr.created_at is null then null else jsonb_build_object(
-					'author', lr.author,
-					'created_at', lr.created_at
-				) end as last_reply,
-				`+waitingOnExpression+` as waiting_on,
-				`+askedOfPersonExpression+` as waiting_on_person
-			from mine a`+askedOfPersonJoins+`
-			`+refs.IssuePriorityJoin+lastReplyJoin+`
-			where `+askOpenOf("a")+` and (i.key is null or i.closed_at is null)
-		)
-		select
-			`+clock+`,
-			exists (select 1 from mine where $2::timestamptz is not null and created_at >= $2),
-			coalesce((select jsonb_agg(to_jsonb(active) order by resolved_priority asc nulls last, created_at asc, id) from active), '[]'::jsonb)
-	`, args...).Scan(&asOf, &openedSince, &rawAsks)
+	err := s.deps.Store.Pool.QueryRow(r.Context(), openAsksStatement(atCut), args...).Scan(&asOf, &openedSince, &rawAsks)
 	if err != nil {
 		s.writeHandlerError(w, r, err)
 		return
@@ -941,7 +948,7 @@ type issueAskRow struct {
 // Only the surface that draws threads asks for them with ?thread=1, so other readers do not
 // pay to build them. That parameter batches thread reads over the whole answer, and under
 // order=activity only the page's asks are built (readAskThreadPage). At a cut the list answers
-// no page (refuseThreadPageAtCut), and its rows leave out what issueAsksAtTheCut names.
+// no page (refuseThreadPageAtCut), and its rows omit fields the cut does not supply.
 func (s *server) listIssueAsks(w http.ResponseWriter, r *http.Request) {
 	if !s.requireAuthenticated(w, r) || refuseThreadPageAtCut(w, r) {
 		return
@@ -974,49 +981,22 @@ func (s *server) listIssueAsks(w http.ResponseWriter, r *http.Request) {
 		WriteJSON(w, http.StatusOK, result)
 		return
 	}
-	asks, lastReplies, err := s.queryOwnerAsks(r.Context(), s.deps.Store.Pool, who, issueOwner(r.PathValue("key")), state)
+	ctx, trees := r.Context(), wantsDisplayTrees(r)
+	asks, lastReplies, err := s.readOwnerAskRows(ctx, issueOwner(r.PathValue("key")), state)
 	if err != nil {
 		s.writeHandlerError(w, r, err)
 		return
 	}
-	trees := wantsDisplayTrees(r)
-	rows, err := s.shapeIssueAskRows(r.Context(), who, asks, lastReplies, withThread, trees)
-	if err != nil {
+	var threads *listedAskThreadRows
+	if withThread {
+		threads = &listedAskThreadRows{includeAnswers: true}
+	}
+	if err := s.readAskListDetails(ctx, who, askReadPointers(asks), threads, trees); err != nil {
 		s.writeHandlerError(w, r, err)
 		return
 	}
-	if err := s.issueAsksAtTheCut(r.Context(), asks, rows, trees); err != nil {
-		s.writeHandlerError(w, r, err)
-		return
-	}
+	rows := s.shapeIssueAskRows(ctx, asks, lastReplies, threads, trees)
 	WriteJSON(w, http.StatusOK, rows)
-}
-
-// attachIssueAskThreads hangs each row's thread off it, read for who. loadAskThreads leaves
-// `answers` empty - an Inbox row, its other caller, is an open ask and can have none - so this
-// list, which does carry answered asks, merges them over the same ask ids itself.
-func (s *server) attachIssueAskThreads(ctx context.Context, who model.Actor, rows []issueAskRow, reader *displayTreeReader) error {
-	askIDs := make([]string, len(rows))
-	for index := range rows {
-		askIDs[index] = rows[index].ID
-	}
-	threads, err := s.loadAskThreads(ctx, who, askIDs, reader)
-	if err != nil {
-		return err
-	}
-	answers, err := s.loadAskAnswersByAsk(ctx, s.deps.Store.Pool, askIDs)
-	if err != nil {
-		return err
-	}
-	// The answers this list merges are its own read: loadAskThreads reads none, so the only one
-	// the list's reader already holds is the single answer each ask row carries, and an ask
-	// answered twice shows the superseded one here.
-	for index := range rows {
-		thread := threads[rows[index].ID]
-		thread.Answers = askAnswerReads(answers[rows[index].ID], reader)
-		rows[index].Thread = &thread
-	}
-	return nil
 }
 
 func parseAskListState(r *http.Request) (string, error) {
@@ -1059,102 +1039,65 @@ func (s *server) getAsk(w http.ResponseWriter, r *http.Request) {
 	if !ok {
 		return
 	}
-	ask, err := s.loadAsk(r.Context(), s.deps.Store.Pool, r.PathValue("id"))
-	if err != nil {
-		s.writeHandlerError(w, r, err)
-		return
-	}
-	// The ask read is the one caller that serialises the count; the write paths load the row
-	// only to check its owner and answer from their own re-read, so they do not pay for it. The
-	// same goes for the part ids of its options and of its answer, and its part revision.
-	if err := attachAskReadFields(r.Context(), s.deps.Store.Pool, who, []*model.Ask{&ask}); err != nil {
-		s.writeHandlerError(w, r, err)
-		return
-	}
-	// At a cut the read leaves out what the records at the cut do not give of the ask
-	// (askFieldsAtTheCut), and of its thread what threadsAtTheCut names. askFieldsAtTheCut answers
-	// whether no record gives the block id of the ask's anchor at the cut, which anchorAtTheCut
-	// takes to leave out the place of the ask's block.
+	ctx, id := r.Context(), r.PathValue("id")
 	trees := wantsDisplayTrees(r)
-	_, atCut := asof.CutFrom(r.Context())
-	var undatedBlocks map[string]bool
-	if atCut {
-		undatedBlocks, err = s.askFieldsAtTheCut(r.Context(), []model.Ask{ask}, func(int) string { return "/ask" }, trees)
+	ids := []string{id}
+	var first pgx.Batch
+	var ask model.Ask
+	first.Queue(askRowQuery, id).QueryRow(func(row pgx.Row) error {
+		var err error
+		ask, _, err = scanAskRead(row)
+		return err
+	})
+	applyDetails := queueAskDetailsByID(ctx, &first, who, ids)
+	var thread singleAskThreadRows
+	queueSingleAskThread(&first, id, &thread)
+	applyCut := queueSingleAskAtTheCut(ctx, &first, ids, trees)
+	if err := s.deps.Store.Pool.SendBatchInOneTrip(ctx, &first).Close(); err != nil {
+		s.writeHandlerError(w, r, err)
+		return
+	}
+	if err := applyDetails([]*model.Ask{&ask}); err != nil {
+		s.writeHandlerError(w, r, err)
+		return
+	}
+	if !anchorAtTheCut(ctx, ask.Anchor, "/ask", applyCut(&ask)) {
+		position, err := s.anchorBlock(ctx, ask.Anchor)
 		if err != nil {
 			s.writeHandlerError(w, r, err)
 			return
 		}
+		ask.AnchorPosition = position
 	}
-	if !anchorAtTheCut(r.Context(), ask.Anchor, "/ask", undatedBlocks[ask.ID]) {
-		ask.AnchorPosition, err = s.anchorBlock(r.Context(), ask.Anchor)
-		if err != nil {
-			s.writeHandlerError(w, r, err)
-			return
-		}
-	}
-	replies, err := s.loadReplyChain(r.Context(), s.deps.Store.Pool, who, "ask_id", ask.ID)
-	if err != nil {
+	if err := s.completeSingleAskThread(ctx, who, ask.ID, &thread, trees); err != nil {
 		s.writeHandlerError(w, r, err)
 		return
 	}
-	edits, err := s.loadAskEdits(r.Context(), s.deps.Store.Pool, ask.ID)
-	if err != nil {
-		s.writeHandlerError(w, r, err)
-		return
-	}
-	answers, err := s.loadAskAnswers(r.Context(), s.deps.Store.Pool, ask.ID)
-	if err != nil {
-		s.writeHandlerError(w, r, err)
-		return
-	}
-	followers, err := asks.Followers(r.Context(), s.deps.Store.Pool, ask.ID)
-	if err != nil {
-		s.writeHandlerError(w, r, err)
-		return
-	}
-	reaches, err := s.loadAskReaches(r.Context(), []string{ask.ID})
-	if err != nil {
-		s.writeHandlerError(w, r, err)
-		return
-	}
-	// The single-ask read is a thread with the ask beside it, so it and every Inbox or ask-list
-	// thread serialise through one definition and carry the same keys.
-	//
-	// The ask, its replies, the wordings it went through and every answer it was given are one
-	// read of the table: the whole page the dashboard draws from this route in one query.
-	reader := s.readDisplayTrees(r.Context(), trees)
-	read := askRead{askThread: askThread{
-		Replies:   shapedComments(replies, reader),
-		Edits:     askEditReads(edits, reader),
-		Answers:   askAnswerReads(answers, reader),
-		Followers: followers,
-		askReach:  reaches[ask.ID],
-	}}
+	reader := s.readDisplayTrees(ctx, trees)
+	read := askRead{askThread: thread.shape(ask.ID, reader)}
 	read.Ask.Ask = ask
 	read.Ask.shape(reader)
 	reader.resolve()
-	if atCut {
-		if err := s.threadsAtTheCut(r.Context(), []*askThread{&read.askThread}, []string{""}, trees); err != nil {
-			s.writeHandlerError(w, r, err)
-			return
-		}
-	}
 	WriteJSON(w, http.StatusOK, read)
 }
 
-// loadAskEdits reads every rewording of an ask back from its ask.edited events,
-// oldest first, so a reader can see each version the question went through.
-func (s *server) loadAskEdits(ctx context.Context, q queryer, askID string) ([]model.AskEdit, error) {
-	rows, err := q.Query(ctx, `
+const askEditsQuery = `
 		select payload->'previous', payload->'edited_by', created_at
 		from events
 		where type = 'ask.edited' and payload->>'id' = $1
 		order by id asc
-	`, askID)
-	if err != nil {
-		return nil, fmt.Errorf("load ask edits: %w", err)
-	}
-	defer rows.Close()
+	`
+
+// queueAskEdits reads the ask's rewordings oldest first.
+func queueAskEdits(b *pgx.Batch, askID string, edits *[]model.AskEdit) {
+	b.Queue(askEditsQuery, askID).Query(func(rows pgx.Rows) error {
+		var err error
+		*edits, err = scanAskEdits(rows)
+		return err
+	})
+}
+
+func scanAskEdits(rows pgx.Rows) ([]model.AskEdit, error) {
 	edits := []model.AskEdit{}
 	for rows.Next() {
 		var previous, editedBy []byte
@@ -1182,7 +1125,7 @@ func (s *server) loadAskEdits(ctx context.Context, q queryer, askID string) ([]m
 // one row per answer. A document settlement can restore an answered block and write the same
 // answer event under its editor, so only an event whose actor is the user the answer names counts,
 // and the repeats of one answer (its ask and its `at`) collapse to the earliest event. columns is
-// the select list; filter narrows the events further. loadAskAnswers and listMyAnswers share it.
+// the select list; filter narrows the events further. Ask threads and listMyAnswers share it.
 func answerEventsQuery(columns, filter string) string {
 	return `select distinct on (e.payload->>'id', e.payload->'answer'->>'at') ` + columns + `
 		from events e
@@ -1191,26 +1134,37 @@ func answerEventsQuery(columns, filter string) string {
 		order by e.payload->>'id', e.payload->'answer'->>'at', e.id asc`
 }
 
-// loadAskAnswersByAsk reads every real answer to each listed ask back from its ask.answered
-// events (answerEventsQuery), oldest first, keyed by ask id; an ask nobody answered gets an
-// empty slice. One query for the whole list: the ask read batches one ask, an issue's ask list
-// asked for a thread a page of them.
+func askAnswersQuery() string {
+	return answerEventsQuery(`e.payload->>'id', e.payload->'answer', e.id`, `e.payload->>'id' = any($1::text[])`)
+}
+
+// loadAskAnswersByAsk reads the answers for search; ask threads use the queued
+// form with the same statement and scan.
 func (s *server) loadAskAnswersByAsk(ctx context.Context, q queryer, askIDs []string) (map[string][]model.AskAnswer, error) {
-	answers := make(map[string][]model.AskAnswer, len(askIDs))
-	for _, askID := range askIDs {
-		answers[askID] = []model.AskAnswer{}
-	}
 	if len(askIDs) == 0 {
-		return answers, nil
+		return map[string][]model.AskAnswer{}, nil
 	}
-	rows, err := q.Query(ctx, answerEventsQuery(
-		`e.payload->>'id', e.payload->'answer', e.id`,
-		`e.payload->>'id' = any($1::text[])`,
-	), askIDs)
+	rows, err := q.Query(ctx, askAnswersQuery(), askIDs)
 	if err != nil {
 		return nil, fmt.Errorf("load ask answers: %w", err)
 	}
 	defer rows.Close()
+	return scanAskAnswers(rows, askIDs)
+}
+
+func queueAskAnswersByAsk(b *pgx.Batch, askIDs []string, answers *map[string][]model.AskAnswer) {
+	b.Queue(askAnswersQuery(), askIDs).Query(func(rows pgx.Rows) error {
+		var err error
+		*answers, err = scanAskAnswers(rows, askIDs)
+		return err
+	})
+}
+
+func scanAskAnswers(rows pgx.Rows, askIDs []string) (map[string][]model.AskAnswer, error) {
+	answers := make(map[string][]model.AskAnswer, len(askIDs))
+	for _, askID := range askIDs {
+		answers[askID] = []model.AskAnswer{}
+	}
 	type answerEvent struct {
 		answer model.AskAnswer
 		id     int64
@@ -1244,23 +1198,16 @@ func (s *server) loadAskAnswersByAsk(ctx context.Context, q queryer, askIDs []st
 	return answers, nil
 }
 
-// loadAskAnswers reads every real answer to one ask, oldest first.
-func (s *server) loadAskAnswers(ctx context.Context, q queryer, askID string) ([]model.AskAnswer, error) {
-	answers, err := s.loadAskAnswersByAsk(ctx, q, []string{askID})
-	if err != nil {
-		return nil, err
-	}
-	return answers[askID], nil
-}
+var askRowQuery = `
+		select ` + askReadColumns + `
+		` + askReadFrom + `
+		where a.id = $1
+	`
 
 // loadAsk reads one ask for a response: unlike readAskForTransition, which feeds the
 // ask.* event payloads, it carries WaitingOn for an open ask.
 func (s *server) loadAsk(ctx context.Context, q queryer, id string) (model.Ask, error) {
-	ask, _, err := scanAskRead(q.QueryRow(ctx, `
-		select `+askReadColumns+`
-		`+askReadFrom+`
-		where a.id = $1
-	`, id))
+	ask, _, err := scanAskRead(q.QueryRow(ctx, askRowQuery, id))
 	if err != nil {
 		return model.Ask{}, err
 	}
@@ -1297,12 +1244,8 @@ var (
 		where a.artifact_id = $1 and ` + askNodeStateOf("a") + ` = 'answered' order by a.created_at, a.id`
 )
 
-// queryOwnerAsks returns an owner's asks, oldest first, filtered by state ("all",
-// "open", or "answered"), each with its opening event id, its block document, the part ids of its
-// options and answer with its part revision (attachAskPartIDs), and WaitingOn when open. The
-// newest reply in each ask's thread is returned keyed by ask id; an ask nobody has replied to has
-// no entry. The issue detail's `open_asks` and the issue's own ask list read through it.
-func (s *server) queryOwnerAsks(ctx context.Context, q queryer, who model.Actor, owner owner, state string) ([]model.Ask, map[string]model.AskLastReply, error) {
+// ownerAskRows selects the statement and argument for an owner's ask list.
+func ownerAskRows(owner owner, state string) (string, string, error) {
 	var query, value string
 	switch {
 	case owner.IssueKey != nil:
@@ -1326,17 +1269,18 @@ func (s *server) queryOwnerAsks(ctx context.Context, q queryer, who model.Actor,
 			query = listArtifactAsksQueryAll
 		}
 	default:
-		return nil, nil, errorf(apicode.OwnerInvalid, "owner requires exactly one issue or artifact")
+		return "", "", errorf(apicode.OwnerInvalid, "owner requires exactly one issue or artifact")
 	}
-	return queryAskReads(ctx, q, who, query, value)
+	return query, value, nil
 }
 
-// queryAskReads runs statement, an askReadColumns query, and answers its asks in the order it
-// lists them, each with its details (loadAskDetails), and the newest reply in each ask's thread
-// keyed by ask id (scanAskReads). An owner's asks (queryOwnerAsks) and an issue's ask page
-// (readAskThreadPage) read through it.
-func queryAskReads(ctx context.Context, q queryer, who model.Actor, statement string, args ...any) ([]model.Ask, map[string]model.AskLastReply, error) {
-	rows, err := q.Query(ctx, statement, args...)
+// queryOwnerAsks is the write-side read of the owner's open asks, with details.
+func (s *server) queryOwnerAsks(ctx context.Context, q queryer, who model.Actor, owner owner, state string) ([]model.Ask, map[string]model.AskLastReply, error) {
+	statement, value, err := ownerAskRows(owner, state)
+	if err != nil {
+		return nil, nil, err
+	}
+	rows, err := q.Query(ctx, statement, value)
 	if err != nil {
 		return nil, nil, err
 	}
@@ -1349,6 +1293,29 @@ func queryAskReads(ctx context.Context, q queryer, who model.Actor, statement st
 		return nil, nil, err
 	}
 	return asks, replies, nil
+}
+
+func (s *server) readOwnerAskRows(ctx context.Context, owner owner, state string) ([]model.Ask, map[string]model.AskLastReply, error) {
+	statement, value, err := ownerAskRows(owner, state)
+	if err != nil {
+		return nil, nil, err
+	}
+	var b pgx.Batch
+	var asks []model.Ask
+	var replies map[string]model.AskLastReply
+	queueAskReads(&b, &asks, &replies, statement, value)
+	if err := s.deps.Store.Pool.SendBatchInOneTrip(ctx, &b).Close(); err != nil {
+		return nil, nil, err
+	}
+	return asks, replies, nil
+}
+
+func queueAskReads(b *pgx.Batch, asks *[]model.Ask, replies *map[string]model.AskLastReply, statement string, args ...any) {
+	b.Queue(statement, args...).Query(func(rows pgx.Rows) error {
+		var err error
+		*asks, *replies, err = scanAskReads(rows)
+		return err
+	})
 }
 
 // scanAskReads reads the rows an askReadColumns query returns, in the order it listed them, with

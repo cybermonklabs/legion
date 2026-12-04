@@ -25,6 +25,7 @@ import (
 	"fmt"
 	"slices"
 
+	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/pgtype"
 
 	"github.com/sjawhar/envoy/internal/dispatch/pmdoc"
@@ -220,6 +221,11 @@ func (t Table) StoreModeTrees(ctx context.Context, trees []ModeTree) error {
 	return nil
 }
 
+// ReadKeysQuery is the statement that reads display trees for one parser version.
+const ReadKeysQuery = `
+		select sum, mode, tree from text_trees where version = $1 and mode = any($2) and sum = any($3)
+	`
+
 // ReadKeys is the stored tree of each of keys, by the key it is stored under, holding only the
 // keys the table answered for: a key with no row, or whose row was stored at another display
 // parser version, is simply absent, and its caller reads that text for display itself. The keys
@@ -247,13 +253,20 @@ func (t Table) ReadKeys(ctx context.Context, keys []Key) (map[Key]json.RawMessag
 			sums = append(sums, keys[index].Sum[:])
 		}
 	}
-	rows, err := t.pool.Query(ctx, `
-		select sum, mode, tree from text_trees where version = $1 and mode = any($2) and sum = any($3)
-	`, pmdoc.DisplayTreeVersionNow(), modes, sums)
-	if err != nil {
+	var batch pgx.Batch
+	var stored map[Key]json.RawMessage
+	batch.Queue(ReadKeysQuery, pmdoc.DisplayTreeVersionNow(), modes, sums).Query(func(rows pgx.Rows) error {
+		var err error
+		stored, err = scanReadKeys(rows, wanted)
+		return err
+	})
+	if err := t.pool.SendBatchInOneTrip(ctx, &batch).Close(); err != nil {
 		return nil, fmt.Errorf("read %d display trees: %w", len(keys), err)
 	}
-	defer rows.Close()
+	return stored, nil
+}
+
+func scanReadKeys(rows pgx.Rows, wanted map[Key]struct{}) (map[Key]json.RawMessage, error) {
 	stored := make(map[Key]json.RawMessage, len(wanted))
 	for rows.Next() {
 		var sum []byte
@@ -278,8 +291,5 @@ func (t Table) ReadKeys(ctx context.Context, keys []Key) (map[Key]json.RawMessag
 		}
 		stored[key] = append(json.RawMessage(nil), tree...)
 	}
-	if err := rows.Err(); err != nil {
-		return nil, fmt.Errorf("read %d display trees: %w", len(keys), err)
-	}
-	return stored, nil
+	return stored, rows.Err()
 }

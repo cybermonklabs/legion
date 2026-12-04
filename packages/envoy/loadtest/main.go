@@ -1,8 +1,8 @@
 // Command loadgen is the Dispatch load-test harness: it seeds a local stack through Dispatch's
 // API, runs one load step (sessions on NATS, an event generator, a request generator, dashboard
 // live sockets, samplers and profiles) and renders the tables of one or more steps. stack.sh,
-// run-step.sh and run-series.sh drive it; every endpoint and token comes from the stack's
-// stack.json (guard.go).
+// run-step.sh and run-series.sh drive the local stack; their endpoints and tokens come from
+// stack.json (guard.go). Census commands read explicitly named endpoints.
 package main
 
 import (
@@ -20,8 +20,13 @@ commands:
   proxy            TCP latency proxy (toward Postgres, or toward the listener for --envoy-rtt)
   seed             seed 4 projects, 1,000 issues and 8,000 comments through Dispatch; writes seed.json
   seed-refs        add production-shaped dispatch:// references to that seed: 1,000 cited documents
+  seed-asks        add census-sized asks, threads and inbound references, or verify the seed
   refs-shape       check the references answers of the LGA issues against production's shape
   refs-fetch       write a TSV of every seeded issue's references answer (status, ETag, sha256, bytes)
+  refs-census      measure ordinary and largest inbound references through Dispatch's API
+  server-latency   reduce a Dispatch access log by route for the step's request window
+  read-limits-verdict
+                   check delivered request counts and server latency against the read limits
   run              one load step against the stack in stack.json; writes summary.json and profiles
   loop-seed-plan   plan the Verified Linux spec loop's own seed, without a stack; writes loopseed.plan.json
   loop-seed-write  write that plan to a Dispatch through its API, resumably
@@ -57,6 +62,7 @@ commands:
   codepaths        CODEPATHS.md and codepaths.json: a replay step's CPU and memory by code path beside the outage
   backlog          publish envelopes to the sessions' agent subjects (restart-step.sh); writes a JSON summary
   restart-report   the backlog and duplicate report of one restart run (restart-step.sh)
+  listener-census  read a listener's sessions and interests repeatedly; writes counts as JSON
   series-sessions  print the session count of the series step at a load factor
   trigger-sql      print the commit-time trigger SQL (commit-trigger.sql)
   box-busy         print the box's busy fraction over the next 5 s, from /proc/stat
@@ -92,10 +98,18 @@ func main() {
 		err = runSeed(os.Args[2:])
 	case "seed-refs":
 		err = runSeedRefs(os.Args[2:])
+	case "seed-asks":
+		err = runSeedAsks(os.Args[2:])
 	case "refs-shape":
 		err = runRefsShape(os.Args[2:])
 	case "refs-fetch":
 		err = runRefsFetch(os.Args[2:])
+	case "refs-census":
+		err = runRefsCensus(os.Args[2:])
+	case "server-latency":
+		os.Exit(runServerLatency(os.Args[2:], os.Stderr))
+	case "read-limits-verdict":
+		os.Exit(runReadLimitsVerdict(os.Args[2:], os.Stdout, os.Stderr))
 	case "run":
 		err = runLoad(os.Args[2:])
 	case "loop-seed-plan":
@@ -136,6 +150,8 @@ func main() {
 		err = runBacklog(os.Args[2:])
 	case "restart-report":
 		err = runRestartReport(os.Args[2:])
+	case "listener-census":
+		err = runListenerCensus(os.Args[2:])
 	case "series-sessions":
 		err = runSeriesSessions(os.Args[2:])
 	case "replay-fetch":

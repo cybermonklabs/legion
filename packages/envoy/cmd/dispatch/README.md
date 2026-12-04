@@ -5907,7 +5907,9 @@ Each item below names a field of the line, then what it holds.
 
   The milliseconds the request spent reading the listener's session list for a `route_status` or an agents list (`readRouteRoster`): its read of the stored copy every process shares, and any wait for a fetch from the listener when that copy is older than 5 s.
   `0` when the request read no roster, as a list with no routed issue does.
-  The read of the stored copy is a statement, so its time is in `db_ms` and `db_calls` too.
+  The read of the stored copy counts as a statement in `db_calls`, and its time is also in `db_ms`.
+  When an ask thread queues the roster with its other reads (`readAskThreadSides`), `roster_wait_ms` counts only the scan of the stored row and any wait for a fetch.
+  The database time to read that row is in `db_ms` alone.
 
 - `credential`
 

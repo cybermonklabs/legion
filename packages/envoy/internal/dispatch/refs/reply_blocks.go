@@ -205,6 +205,29 @@ func ItemBlockRef(kind ItemKind, issueKey *string, project, slug, itemID, blockI
 	return BlockRef(itemRef(string(kind), issueKey, project, slug, itemID), blockID)
 }
 
+// replyBlocksQuery reads the blocks that the listed replies name.
+func replyBlocksQuery(kind ItemKind) (string, error) {
+	tables, err := kind.tables()
+	if err != nil {
+		return "", fmt.Errorf("read reply blocks of %s: not an item kind", kind)
+	}
+	replies, _ := repliesFrom(kind).tables()
+	owner, joins := `coalesce(i.project_key, a.project_key, ''), coalesce(a.slug, '')`, `
+			left join issues i on i.key = r.issue_key
+			left join artifacts a on a.id = r.artifact_id`
+	if repliesFrom(kind) == ItemMessage {
+		owner, joins = `'', ''`, ``
+	}
+	return `
+		select r.id::text, b.node_id, b.block_id, b.excerpt, b.position is null, b.` + tables.item + `::text,
+		       r.issue_key, ` + owner + `, r.replies_to_quote, r.replies_to_occurrence, ` + kind.postMarkColumns("post") + `
+		from ` + replies.items + ` r
+		join ` + tables.blocks + ` b on b.node_id = r.replies_to_block
+		join ` + tables.items + ` post on post.id = b.` + tables.item + joins + `
+		where r.id = any($1::uuid[]) and r.replies_to_block is not null
+		  and ` + VisibleKind(string(kind), "b."+tables.item+"::text", "$2"), nil
+}
+
 // ReplyBlocks reads the block each of the replies replyIDs names in replies_to_block, keyed by
 // reply id, in one query; a reply that names no block has no entry. kind is the kind of item the
 // block belongs to, which names the table its blocks are in and the column keying them
@@ -230,34 +253,40 @@ func ItemBlockRef(kind ItemKind, issueKey *string, project, slug, itemID, blockI
 // that names it reads as one that names none, and neither the block's id nor its text nor its
 // post's marks are answered. That test is of the item's own node, as CurrentItemBlock's is.
 func ReplyBlocks(ctx context.Context, q Queryer, who model.Actor, kind ItemKind, replyIDs []string) (map[string]*model.ReplyBlock, error) {
-	blocks := make(map[string]*model.ReplyBlock)
 	if len(replyIDs) == 0 {
-		return blocks, nil
+		return map[string]*model.ReplyBlock{}, nil
 	}
-	tables, err := kind.tables()
+	query, err := replyBlocksQuery(kind)
 	if err != nil {
-		return nil, fmt.Errorf("read reply blocks of %s: not an item kind", kind)
+		return nil, err
 	}
-	replies, _ := repliesFrom(kind).tables()
-	owner, joins := `coalesce(i.project_key, a.project_key, ''), coalesce(a.slug, '')`, `
-			left join issues i on i.key = r.issue_key
-			left join artifacts a on a.id = r.artifact_id`
-	if repliesFrom(kind) == ItemMessage {
-		owner, joins = `'', ''`, ``
-	}
-	query := `
-		select r.id::text, b.node_id, b.block_id, b.excerpt, b.position is null, b.` + tables.item + `::text,
-		       r.issue_key, ` + owner + `, r.replies_to_quote, r.replies_to_occurrence, ` + kind.postMarkColumns("post") + `
-		from ` + replies.items + ` r
-		join ` + tables.blocks + ` b on b.node_id = r.replies_to_block
-		join ` + tables.items + ` post on post.id = b.` + tables.item + joins + `
-		where r.id = any($1::uuid[]) and r.replies_to_block is not null
-		  and ` + VisibleKind(string(kind), "b."+tables.item+"::text", "$2")
 	rows, err := q.Query(ctx, query, replyIDs, VisibilityArg(who))
 	if err != nil {
 		return nil, fmt.Errorf("read the blocks %s replies name: %w", kind, err)
 	}
 	defer rows.Close()
+	return scanReplyBlocks(rows, kind)
+}
+
+// QueueReplyBlocks reads a kind's reply blocks beside the other reply side tables.
+func QueueReplyBlocks(b *pgx.Batch, who model.Actor, kind ItemKind, replyIDs []string, blocks *map[string]*model.ReplyBlock) error {
+	query, err := replyBlocksQuery(kind)
+	if err != nil {
+		return err
+	}
+	if replyIDs == nil {
+		replyIDs = []string{}
+	}
+	b.Queue(query, replyIDs, VisibilityArg(who)).Query(func(rows pgx.Rows) error {
+		var err error
+		*blocks, err = scanReplyBlocks(rows, kind)
+		return err
+	})
+	return nil
+}
+
+func scanReplyBlocks(rows pgx.Rows, kind ItemKind) (map[string]*model.ReplyBlock, error) {
+	blocks := make(map[string]*model.ReplyBlock)
 	for rows.Next() {
 		var replyID, itemID, project, slug string
 		var issueKey, quote *string
@@ -267,6 +296,7 @@ func ReplyBlocks(ctx context.Context, q Queryer, who model.Actor, kind ItemKind,
 		if err := rows.Scan(append([]any{&replyID, &block.Node, &block.BlockID, &block.Text, &block.Removed, &itemID, &issueKey, &project, &slug, &quote, &occurrence}, marks.targets()...)...); err != nil {
 			return nil, fmt.Errorf("scan the block a %s reply names: %w", kind, err)
 		}
+		var err error
 		if block.DeletedAt, block.DeletedBy, err = marks.deleted(); err != nil {
 			return nil, fmt.Errorf("the %s block %s: %w", kind, block.Node, err)
 		}

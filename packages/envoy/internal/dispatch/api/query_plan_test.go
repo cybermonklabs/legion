@@ -117,8 +117,8 @@ func TestCommentQueriesAvoidSequentialCommentsScan(t *testing.T) {
 			args: []any{"10000000-0000-0000-0000-000000000001"},
 		},
 		{
-			name: "load focused comment reply chain",
-			sql:  focusedReplyChainQuery,
+			name: "load comment thread replies",
+			sql:  commentThreadRepliesQuery,
 			args: []any{"10000000-0000-0000-0000-000000000001"},
 		},
 		{
