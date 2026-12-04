@@ -1524,13 +1524,21 @@ directory a pane reads is given that group:
 The process limit is the operator's too.
 Every pane is a process of the daemon's own tmux server, which the daemon starts, and a process starts in the cgroup of the process that forked it (cgroups(7)), so a pane runs in the daemon's own cgroup unless something of the host's moves it out: nothing Legion runs does.
 A pane that forks without end can then fill the process limit it shares with the daemon, that cgroup's `pids.max` where one is set or the host's `kernel.pid_max`, and from then on every fork of the daemon's fails, the sudo of each act as the pane user and each tmux command among them.
-No read the daemon makes tells that apart from any other fork that failed, so the boot probe does not try to refuse it.
+Without a process limit of the pane user's own, such a pane makes the boot probe's sudo fail: either the daemon's own fork of sudo fails, or sudo's fork of the helper fails and sudo exits 1.
+The boot then refuses, naming the sudo rule.
+That remedy is wrong here: the sudo rule needs no change, and the fix is the limit below.
 Give the pane user a process limit of its own, below the one it shares with the daemon, so that a pane that reaches it fails its own forks and not the daemon's; the daemon sets no such limit itself.
-One is an `nproc` limit for that user in `/etc/security/limits.conf` or a file of `/etc/security/limits.d` (`legion-pane hard nproc <n>`), which `pam_limits` applies to every helper and pane sudo starts as that user: on Debian 13, whose `/etc/pam.d/sudo` holds `session required pam_limits.so`, a process started through `sudo -n -E -u legion-pane` reads that limit as `Max processes` in `/proc/self/limits`, and `unlimited` without the line.
-It applies only where sudo opens a PAM session that loads `pam_limits.so`: not under `Defaults !pam_session`, not with a sudo built without PAM, and not where the PAM stack of sudo has no `pam_limits.so` line.
+One is an `nproc` limit for that user in `/etc/security/limits.conf` or a file of `/etc/security/limits.d` (`legion-pane hard nproc <n>`), which `pam_limits` applies to every helper and pane sudo starts as that user.
+That limit applies only where sudo opens a PAM session that loads `pam_limits.so`: not under `Defaults !pam_session`, not with a sudo built without PAM, and not where the PAM stack of sudo has no `pam_limits.so` line.
+On Debian 13, whose `/etc/pam.d/sudo` holds `session required pam_limits.so`, a process started through `sudo -n -E -u legion-pane` read `Max processes 40 40` in `/proc/self/limits` with an `nproc` limit of 40 for that user in a file of `/etc/security/limits.d`.
+Without the `nproc` line, the pane user's processes keep the limit the daemon's own process has, which is that host's value and no rule: on the measured host, where the daemon's user was root in a container, such a process read `Max processes` as `unlimited`.
 So after the change, read `Max processes` in `/proc/<pid>/limits` of a pane's process, one of those `ps -u legion-pane` lists.
-The limit is `RLIMIT_NPROC`, which counts every task of that user on the host, threads among them (getrlimit(2)), and a Go build or an Oh My Pi session starts many: set `<n>` above what the panes start together and below the process limit of the daemon's own cgroup.
+The limit is `RLIMIT_NPROC`, which counts every task of that user on the host, threads among them (getrlimit(2)): those of its panes, and those of the helpers the daemon runs as that user, such as a provision's git and jj, the gate's Oh My Pi and a codegraph build.
+A Go build or an Oh My Pi session starts many.
+Set `<n>` above what the panes and those helpers start together, and below the process limit of the daemon's own cgroup.
 A systemd scope or a cgroup whose `pids.max` holds the pane user's processes alone does the same, where the host places the pane user's processes in it.
+Once the panes fill the pane user's own `nproc` limit, sudo still starts a helper: on the Debian 13 host above, with the pane user's 6 processes running under an `nproc` limit of 6 and its next fork refused, `sudo -n -E -u legion-pane id` ran and exited 0.
+So the boot probe, whose self-test and can-read start no process of their own, still answers, and an act whose helper starts processes, a provision's git or the gate's Oh My Pi among them, fails until the panes' processes end.
 
 State the daemon made before the key was set belongs to the daemon's user, and the pane user's
 helper may not write it.
@@ -1692,9 +1700,10 @@ A Claude Code claim is carried at no point: its sessions stand under the state d
 moved with neither user.
 
 Boot proves the rule works before it starts anything.
-It runs `legion worker-shim host self-test` through the switch, and refuses a run that sudo refused, quoting sudo's first line of standard error, as well as a uid that is root's, the daemon's own or not the pane user's, a `/proc` mounted with a `hidepid` that hides that user's processes from the daemon (any but `0` or `off`, unless the daemon's user is in the group its `gid=` names and the value is not `ptraceable`), and a name of the pane environment that did not arrive.
+It first reads the daemon's own `/proc/self/mountinfo` and its groups, which no pane can change, and no process of the pane user's, and refuses a `/proc` mounted with a `hidepid` that hides that user's processes from the daemon (any but `0` or `off`, unless the daemon's user is in the group its `gid=` names and the value is not `ptraceable`).
 Under such a `/proc`, supervision, which reads `/proc/<pid>/stat` of every pane it watches, would read a pane whose entry the daemon cannot see as gone and relaunch its claim, and would fail every check of a pane whose read is refused.
-The `hidepid` refusal reads the daemon's own `/proc/self/mountinfo` and its groups, which no pane can change, and no process of the pane user's.
+That refusal comes before any helper runs, so it stops the boot and fails `legion config check` whatever a pane does to the helper, one it kills before the helper answers among them.
+Next it runs `legion worker-shim host self-test` through the switch, and refuses a run that sudo refused, quoting sudo's first line of standard error, as well as a uid that is root's, the daemon's own or not the pane user's, and a name of the pane environment that did not arrive.
 The self-test's helper then waits for one reply from the daemon, and before the daemon replies it reads that helper's own `/proc/<pid>/stat`, the read supervision makes of every pane it watches.
 A read that fails stops no boot, since a pane can make it fail by ending the helper first.
 A host that hides the pane user's processes from the daemon while `/proc/self/mountinfo` shows no `hidepid` option, such as one whose Linux security module refuses the read, makes it fail too.
@@ -1711,13 +1720,14 @@ experiment-arm overlay, which replaces the daemon's own read of them.
 
 A pane runs as the pane user, so it can kill or stop the probe's helper before the helper answers or finishes.
 That proves no fault of the setup, and it stops no boot: the boot logs one warning that names the op that did not answer or finish and how it ended, or the read of the helper's `/proc/<pid>/stat` that failed, and goes on.
-A fault the helper already answered — another uid, a `/proc` mounted with a hiding `hidepid`, a dropped variable, a key of the daemon's that user reads or an overlay it cannot — still refuses the boot, `legion config check` and any launch that ran the probe, even when a pane stops or kills the helper after it wrote its line.
+A fault the helper already answered — another uid, a dropped variable, a key of the daemon's that user reads or an overlay it cannot — still refuses the boot, `legion config check` and any launch that ran the probe, even when a pane stops or kills the helper after it wrote its line.
+So does a `/proc` mounted with a hiding `hidepid`, which is no answer of the helper's: each run of the probe, the boot's, `legion config check`'s and each launch's alike, reads the daemon's own mount before it runs the helper, so a pane that kills the helper before it answers makes no warning of it.
 An answer with no fault whose helper a pane then stopped or killed before it finished does not prove the setup either: the boot warns and goes on, and each launch runs the probe again until every op answers whole with no fault and finishes, and the read of the self-test helper's `/proc/<pid>/stat` succeeds.
 Each launch under the pane user then runs the probe again before its pane starts, under the probe's own bound, and is refused with the probe's reason until a run answers with no fault, finishes and reads that `/proc/<pid>/stat`, so no pane starts on a setup that no probe has proven.
 A run that answers a fault refuses its launch, naming the fault, as the boot would have refused.
 Once a run has answered with no fault, finished and read that `/proc/<pid>/stat`, no later launch runs the probe again: what it proves is the sudo rule, this host's `/proc` and the modes of the daemon's own keys, none of which a pane can change.
 Launches that ask while a run is in flight wait together for the one run that starts once it ends, as they do for the boot gate.
-`legion config check` reads the probe by the same rule: it refuses where sudo refused the rule or the probe answered a fault, whatever the helper did after its line, and prints the boot's warning where a helper of the probe ended, or the read of its `/proc/<pid>/stat` failed, without proving the setup.
+`legion config check` reads the probe by the same rule: it refuses where the daemon's own `/proc` hides the pane user's processes, where sudo refused the rule or where the probe answered a fault, whatever the helper did after its line, and prints the boot's warning where a helper of the probe ended, or the read of its `/proc/<pid>/stat` failed, without proving the setup.
 
 The daemon tells sudo's refusal from a pane's end of the helper by how the process it started ended.
 That process is sudo, whose real and saved uids are root's or the daemon's user's, so no process of the pane user's can signal it.
