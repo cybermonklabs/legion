@@ -49,8 +49,9 @@ type sample struct {
 	MemStatsHeapInuse float64   `json:"heap_inuse,omitzero"`
 	HeapAt            time.Time `json:"heap_at,omitzero"`
 	HeapInWindow      bool      `json:"heap_in_window,omitempty"`
-	// Metrics is Dispatch's /metrics: every dispatch_* series, by metricKey; absent when the
-	// scrape failed. The advisory-lock timers are kept apart (lockScrapes).
+	// Metrics is Dispatch's /metrics: every dispatch_* series, by metricKey. It is absent when the
+	// scrape failed, and also when a scrape that worked held no dispatch_* series; FailedReads
+	// tells the two apart. The advisory-lock timers are kept apart (lockScrapes).
 	Metrics  map[string]float64 `json:"metrics,omitempty"`
 	NATS     map[string]float64 `json:"nats"`
 	InWindow bool               `json:"in_window"`

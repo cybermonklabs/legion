@@ -11,8 +11,8 @@ import (
 // Dispatch's advisory-lock registry times each lock its Go code takes, by the lock's registry row:
 // envoy_dispatch_advisory_lock_wait_seconds is the time of the lock statement, and
 // envoy_dispatch_advisory_lock_hold_seconds the time from the grant to the end of its transaction,
-// to the rollback of the savepoint it was taken under, or to the unlock of a session lock
-// (internal/dispatch/store/advisorystore). The sampler keeps both from the first and the latest
+// to the rollback of the savepoint it was taken under, to the unlock of a session lock, or to the
+// close of its connection (internal/dispatch/store/advisorystore). The sampler keeps both from the first and the latest
 // in-window scrape of /metrics alone (lockScrapes), and summarizeAdvisoryLocks reads the window's
 // waits and holds of each lock from the histograms' deltas between the two.
 
@@ -138,7 +138,7 @@ func summarizeLockTimer(buckets []histBucket) lockTimer {
 
 func advisoryLocksTable(md *markdown, steps []stepData) {
 	md.line("\n## Advisory locks\n")
-	md.line("From Dispatch's /metrics (summary.json `advisory_locks`): each advisory lock whose waits or holds moved from the first to the last in-window sample, by its registry row. A wait is the time of the lock statement; a hold runs from the grant to the end of the transaction, to the rollback of its savepoint, or to the unlock of a session lock. ms are the upper bounds of the buckets that hold each percentile. A step whose Dispatch serves no lock timers has one empty row.\n")
+	md.line("From Dispatch's /metrics (summary.json `advisory_locks`): each advisory lock whose waits or holds moved from the first to the latest in-window scrape that worked, which the sampler keeps apart from its samples, by its registry row. A wait is the time of the lock statement; a hold runs from the grant to the end of its transaction, to the rollback of the savepoint it was taken under, to the unlock of a session lock, or to the close of its connection. ms are the upper bounds of the buckets that hold each percentile. A step whose Dispatch serves no lock timers has one empty row.\n")
 	columns := []string{"step", "lock", "waits", "wait ms p50 / p99", "holds", "hold ms p50 / p99"}
 	md.header(columns...)
 	for _, s := range steps {
