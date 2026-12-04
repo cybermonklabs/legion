@@ -112,6 +112,16 @@ func rowExists(t *testing.T, database *store.Store, id string) bool {
 	return exists
 }
 
+// registryRows is the number of rows the registry holds, live or not.
+func registryRows(t *testing.T, database *store.Store) int {
+	t.Helper()
+	var rows int
+	if err := database.Pool.QueryRow(context.Background(), `select count(*) from server_processes`).Scan(&rows); err != nil {
+		t.Fatalf("count the registry's rows: %v", err)
+	}
+	return rows
+}
+
 // A registered process is live and reads back as it registered: its build, its dashboard and its
 // key fingerprints, current first.
 func TestRegisterRecordsTheProcessAsLive(t *testing.T) {
@@ -397,11 +407,7 @@ func TestRegisterRefusesAKeySetALivePeerDoesNotShare(t *testing.T) {
 					t.Errorf("the refusal %q does not say %q", err, part)
 				}
 			}
-			var rows int
-			if err := database.Pool.QueryRow(context.Background(), `select count(*) from server_processes`).Scan(&rows); err != nil {
-				t.Fatalf("count the registry's rows: %v", err)
-			}
-			if rows != 1 {
+			if rows := registryRows(t, database); rows != 1 {
 				t.Errorf("the registry holds %d rows after the refusal, want the peer's alone", rows)
 			}
 		})
@@ -457,11 +463,7 @@ func TestTwoRegistrationsAtOnceWithKeysOfTheirOwnAreSerialised(t *testing.T) {
 	if refused != 1 {
 		t.Fatalf("%d of two registrations with keys of their own were refused, want exactly one: %v", refused, results)
 	}
-	var rows int
-	if err := database.Pool.QueryRow(context.Background(), `select count(*) from server_processes`).Scan(&rows); err != nil {
-		t.Fatalf("count the registry's rows: %v", err)
-	}
-	if rows != 1 {
+	if rows := registryRows(t, database); rows != 1 {
 		t.Errorf("the registry holds %d rows after one of two registrations was refused, want the accepted one's alone", rows)
 	}
 	// The accepted row counts as live only within LiveWindow of its last heartbeat, so a runner
@@ -522,11 +524,7 @@ func TestARefusalBesideAPeerThatKeepsHeartbeatingStandsAfterTheWait(t *testing.T
 	if bound := LiveWindow + HeartbeatInterval; waited < bound {
 		t.Errorf("refused %v after Register began, want once it waited %v for the peer to lapse", waited, bound)
 	}
-	var rows int
-	if err := database.Pool.QueryRow(context.Background(), `select count(*) from server_processes`).Scan(&rows); err != nil {
-		t.Fatalf("count the registry's rows: %v", err)
-	}
-	if rows != 1 {
+	if rows := registryRows(t, database); rows != 1 {
 		t.Errorf("the registry holds %d rows after the refusal, want the peer's alone", rows)
 	}
 	// The peer counts as live only within LiveWindow of its last heartbeat, so a runner stalled

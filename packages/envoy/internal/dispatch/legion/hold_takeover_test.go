@@ -620,10 +620,12 @@ func TestAReadCutShortByAStopKeepsItsStart(t *testing.T) {
 // owed read. After two hand-backs a person writes INFRA's setting naming another daemon, which
 // does not answer either. The old message's next delivery comes holdAtLeast after its last
 // hand-back, waits behind the write's starting read, and the message is finished there: it has
-// gone back to the stream no more since the write, and the new daemon has served the write's own
-// starting read alone. A message that made a read would show a second read, and one that waited
-// behind more than that read would have gone back to the stream again. The test reads neither off
-// the wall clock, which a loaded runner stretches.
+// gone back to the stream at most once since the write, for a delivery already under way at the
+// write, and the new daemon has served the write's own starting read alone. A message that made a
+// read would show a second read, and one that waited behind more than that read would have gone
+// back to the stream again. The test reads the old message's two facts from state, not off the
+// wall clock, which a loaded runner stretches; the later message's finishedWithin still reads the
+// wall clock.
 //
 // At 3e6a6784 the old message's redelivery waits on the project's runner behind the write's
 // starting read of the new daemon, then makes the new daemon's read owed for retry
@@ -670,8 +672,8 @@ func TestASettingNamingAnotherDaemonFinishesTheOldDaemonsMessagesWithNoRead(t *t
 	rig.waitFor(time.Minute, finishedThrough(holder), func() string {
 		return fmt.Sprintf("the old daemon's held message is not finished a minute after the write: %+v", rig.consumerInfo())
 	})
-	if after := len(rig.heldValues(holder, "handBack")) - atWrite; after != 0 {
-		t.Errorf("the old daemon's held message went back to the stream %d more times after the write naming another daemon, want none: it waited behind more than the write's starting read", after)
+	if after := len(rig.heldValues(holder, "handBack")) - atWrite; after > 1 {
+		t.Errorf("the old daemon's held message went back to the stream %d more times after the write naming another daemon, want at most the one in flight at the write: it waited behind more than the write's starting read", after)
 	}
 	if served := named.served(); served != 1 {
 		t.Errorf("the daemon the setting names served %d reads by the time the old daemon's message was finished, want 1, the write's own starting read: the old daemon's message made a read", served)

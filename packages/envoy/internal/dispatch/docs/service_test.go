@@ -24,6 +24,7 @@ import (
 	"github.com/reearth/ygo/persistence"
 	ygws "github.com/reearth/ygo/provider/websocket"
 
+	"github.com/sjawhar/envoy/internal/clock"
 	"github.com/sjawhar/envoy/internal/clock/clocktest"
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/dispatch/auth"
@@ -5705,14 +5706,27 @@ func TestShutdownThatCutsASettlementShortLeavesItToTheNextLoad(t *testing.T) {
 	}
 	// The caller's budget runs on a fake that passes it only once the settlement holds the
 	// document's locks: on the wall clock, a loaded machine spent the budget before Shutdown
-	// reached them, and the row failed with nothing wrong.
+	// reached them, and the row failed with nothing wrong. The drain ends at the test's give-up,
+	// so no wall-clock bound stands before the settlement's locks either.
 	const budget = 300 * time.Millisecond
 	fake := clocktest.New(time.Now())
 	ctx, cancel := fake.WithTimeout(context.Background(), budget)
 	defer cancel()
+	service.shutdownDrain = clock.DeadlineAt(testwait.GiveUpAt(t))
 	result := make(chan error, 1)
 	go func() { result <- service.Shutdown(ctx) }()
-	testwait.Receive(t, "Shutdown to run the document's settlement and hold its locks", entered)
+	// A Shutdown that answers before it runs the settlement fails the row at once, not at the
+	// give-up of a wait for a settlement that no longer comes.
+	testwait.Until(t, "Shutdown to run the document's settlement and hold its locks", func() (string, bool) {
+		select {
+		case <-entered:
+			return "the settlement holds the document's locks", true
+		case err := <-result:
+			t.Fatalf("Shutdown answered %v before it ran the document's settlement", err)
+		default:
+		}
+		return "the settlement has not reached the document's locks", false
+	})
 	fake.Advance(budget)
 	err := testwait.Receive(t, "Shutdown to answer at its caller's deadline", result)
 	letSettle()
