@@ -1307,14 +1307,15 @@ func stagedOf(generation int64, rebuild *int64, first *time.Time, stagedGenerati
 	return &stagedCut{rebuild: *rebuild, first: measures.Midnight(*first)}
 }
 
-// readCutMark reads, in tx, the mark of cut, and false where no mark holds it.
+// readCutMark reads, in tx, the mark of cut, and false where no mark holds it. Its statement stays
+// on one line: a check holds a readings write at it by its text (lock_order_test.go's
+// secondMarkRead).
 func readCutMark(ctx context.Context, tx pgx.Tx, cut staleCut) (cutMark, bool, error) {
 	var mark cutMark
 	var rebuild, stagedGeneration *int64
 	var first *time.Time
 	err := tx.QueryRow(ctx, `
-		select generation, ready_through, next_day, evals, staged_rebuild, staged_first, staged_generation from eval_figure_cuts_stale
-		where project_key = $1 and repo = $2
+		select generation, ready_through, next_day, evals, staged_rebuild, staged_first, staged_generation from eval_figure_cuts_stale where project_key = $1 and repo = $2
 	`, cut.project, cut.repo).Scan(&mark.generation, &mark.ready, &mark.next, &mark.evals, &rebuild, &first, &stagedGeneration)
 	if errors.Is(err, pgx.ErrNoRows) {
 		return cutMark{}, false, nil

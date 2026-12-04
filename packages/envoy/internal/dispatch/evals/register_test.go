@@ -1,9 +1,11 @@
 package evals
 
 import (
+	"context"
 	"encoding/json"
 	"errors"
 	"fmt"
+	"log/slog"
 	"maps"
 	"math"
 	"reflect"
@@ -15,6 +17,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/delivery/measures"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
+	"github.com/sjawhar/envoy/internal/logtest"
 	"github.com/sjawhar/envoy/internal/testwait"
 )
 
@@ -792,18 +795,22 @@ func TestAListingChangeOfALoggedSeriesMovesItsStoredDayRows(t *testing.T) {
 // TestAListedSeriesIsReadAtOnceAndFoldedAgainInBatches: over a logged eval's history built whole,
 // EVAL's review-latency (seedLoggedQuantile: readings of minutes on the three days before today, of
 // the project and of acme/web), whose series depth, registered unlisted, holds readings ten to
-// eight days before today, of the project and of acme/web too, a register write lists depth. Right
-// after it, before any pass of the refresher, the eval list's read of each cut over the week from
-// depth's first day, which no row of minutes reaches, states depth's values, the fold of the day
-// rows that stand, as does every read of a first paint of either cut; each reads the day rows, its
-// cut marked stale naming the eval (markMovedKey). One pass, in batches of two end days, then folds
-// the eval's stored figures again under its new fold key: each of its transactions wrote the stored
-// ranges of a first paint alone or of two end days at most, no mark is left, every one of those
-// reads states the same values from the stored figures, and the stored figures are the fold of the
-// rows that stand. Red where the register write marks no cut: the week reads as holding no data of
-// depth until the pass, whose read of the change the listing logs (relistDays) then folds every day
-// of the eval in one transaction; and where that read folds the days the refold of a mark whose
-// first paint is owed folds again (leaveToRefolds): it folds them in one transaction too.
+// eight days before today, of the project and of acme/web too, a register write lists depth. The
+// write folds the first paint of each cut it marks, naming the eval (markMovedKey), into a staging
+// in its own transaction, under choice C's form 3, and merges the staging into the stored figures
+// once it has committed (Store.Register). Right after it, before any pass of the refresher, every
+// read of a first paint of either cut states the eval from the stored figures, the fold of the day
+// rows that stand, and the eval list's read of each cut over the week from depth's first day,
+// which no row of minutes reaches and no first paint reads, states depth's values from the day rows
+// (builtCut.serves), its cut marked stale naming the eval. One pass, in batches of two end days,
+// then folds the eval's stored figures again under its new fold key: each of its transactions wrote
+// the stored ranges of a first paint alone or of two end days at most, no mark is left, every one of
+// those reads states the same values from the stored figures, and the stored figures are the fold
+// of the rows that stand. Red where the register write marks no cut (k2's control, markMovedKey
+// left out of Store.Register): the week reads as holding no data of depth from stored figures that
+// fold none of it until the pass, whose read of the change the listing logs (relistDays) then folds
+// every day of the eval in one transaction; and where that read folds the days the refold of a mark
+// folds again (leaveToRefolds): it folds them in one transaction too.
 func TestAListedSeriesIsReadAtOnceAndFoldedAgainInBatches(t *testing.T) {
 	t.Parallel()
 	r := newRefresherRig(t)
@@ -813,7 +820,7 @@ func TestAListedSeriesIsReadAtOnceAndFoldedAgainInBatches(t *testing.T) {
 	evalID := EvalID(r.project, slug)
 	list := func(listed bool) {
 		t.Helper()
-		if _, err := r.registry.Register(ctx, Registration{Project: r.project, Slug: slug, Caller: alice,
+		if _, err := r.registry.Register(ctx, Registration{Project: r.project, Slug: slug, Caller: alice, BuiltBy: r.build,
 			Series: []SeriesChange{{Series: "depth", Listed: Set(listed)}}}); err != nil {
 			t.Fatalf("list depth %t: %v", listed, err)
 		}
@@ -843,9 +850,9 @@ func TestAListedSeriesIsReadAtOnceAndFoldedAgainInBatches(t *testing.T) {
 		}
 	}
 	// answers is each read's statement of the eval, by cut and read, and checks each is the fold of
-	// its day rows, stated from the stored figures where stored is set, and that the week states
-	// depth's values.
-	answers := func(what string, stored bool) map[string]string {
+	// its day rows, stated from the stored figures where stored answers true of the read, and that
+	// the week states depth's values.
+	answers := func(what string, stored func(paintRead) bool) map[string]string {
 		t.Helper()
 		answered := map[string]string{}
 		for _, repos := range [][]string{nil, {"acme/web"}} {
@@ -856,8 +863,8 @@ func TestAListedSeriesIsReadAtOnceAndFoldedAgainInBatches(t *testing.T) {
 					t.Errorf("%s: the read of %v over %s states %s's values in %d bytes that differ from the fold of its day rows' %d at byte %d",
 						what, repos, read.name, evalID, len(stated[evalID]), len(folded[evalID]), firstDiffering(stated[evalID], folded[evalID]))
 				}
-				if fromFigures[evalID] != stored {
-					t.Errorf("%s: the read of %v over %s states %s from the stored figures %t, want %t", what, repos, read.name, evalID, fromFigures[evalID], stored)
+				if want := stored(read); fromFigures[evalID] != want {
+					t.Errorf("%s: the read of %v over %s states %s from the stored figures %t, want %t", what, repos, read.name, evalID, fromFigures[evalID], want)
 				}
 				answered[fmt.Sprintf("%v %s", repos, read.name)] = stated[evalID]
 			}
@@ -875,7 +882,9 @@ func TestAListedSeriesIsReadAtOnceAndFoldedAgainInBatches(t *testing.T) {
 	}
 	before := r.storedFigures(t)
 	list(true)
-	listed := answers("right after the register write that lists depth", false)
+	// Right after the write, a first paint is read from the stored figures, the week, no first
+	// paint, from its day rows.
+	listed := answers("right after the register write that lists depth", func(read paintRead) bool { return read.name != week.name })
 	r.batch = 2
 	r.pass(t)
 	paint := firstPaintOf(through)
@@ -894,13 +903,124 @@ func TestAListedSeriesIsReadAtOnceAndFoldedAgainInBatches(t *testing.T) {
 	if marks := r.staleMarks(t); len(marks) != 0 {
 		t.Errorf("the pass after the listing left the cuts %v marked, want its refold done", marks)
 	}
-	folded := answers("after the pass", true)
+	folded := answers("after the pass", func(paintRead) bool { return true })
 	for _, read := range slices.Sorted(maps.Keys(listed)) {
 		if folded[read] != listed[read] {
 			t.Errorf("the read of %s states %s in %d bytes after the pass that differ at byte %d from the %d it stated before", read, evalID, len(folded[read]), firstDiffering(folded[read], listed[read]), len(listed[read]))
 		}
 	}
 	expectTruth(t, "after the pass after the listing", r.storedFigures(t), r.truthFigures(t))
+}
+
+// registerMergeFailed is the message of the line a register write logs where the merge of its
+// staged first paints fails after its commit (Store.Register).
+const registerMergeFailed = "dispatch: a register write committed, and the merge of the first paints it staged failed; the refresher's next pass merges them"
+
+// TestARegisterWriteWhoseMergeFailsAfterItsCommitAnswersWhatItWrote: over the logged history
+// (seedLoggedQuantile), built whole, a second session holds eval_range_figures and
+// eval_day_figures in share mode, which blocks every write of a stored figure and no read, and a
+// register write folds review-latency by its largest value, which moves its fold key: its
+// transaction stages the first paint of each cut it marks and writes no stored figure, so it
+// commits, and the merge of its staging after the commit (mergeStagedPaint) waits for the hold
+// (pg_blocking_pids), whereupon the write's context is cancelled, so the merge fails. The write
+// answers what it wrote and no error, since it committed; it logs one ERROR line naming the eval
+// and the staging; and every mark it wrote still points at that staging (painted), which a read
+// lays over the stored figures. Once the hold is let go, the refresher's passes merge the staging
+// before their pages (mergeStagedPaints) and refold the cuts, and leave no mark and the stored
+// figures the fold of the rows that stand. Not parallel: it reads the default logger's records.
+// Red where the write answers the error of the merge after its commit.
+func TestARegisterWriteWhoseMergeFailsAfterItsCommitAnswersWhatItWrote(t *testing.T) {
+	r := newRefresherRig(t)
+	pool := r.database.Pool
+	r.seedLoggedQuantile(t)
+	r.settle(t)
+	evalID := EvalID(r.project, "review-latency")
+	recorder := &logtest.Recorder{}
+	logtest.SetDefault(t, recorder)
+	holder, err := pool.Begin(t.Context())
+	if err != nil {
+		t.Fatalf("begin the hold of the stored figures: %v", err)
+	}
+	t.Cleanup(func() { _ = holder.Rollback(context.Background()) })
+	if _, err := holder.Exec(t.Context(), `lock table eval_range_figures, eval_day_figures in share mode`); err != nil {
+		t.Fatalf("hold the stored figures: %v", err)
+	}
+	ctx, cancel := context.WithCancel(t.Context())
+	defer cancel()
+	type answer struct {
+		registered Registered
+		err        error
+	}
+	answered := make(chan answer, 1)
+	go func() {
+		registered, err := r.registry.Register(ctx, Registration{Project: r.project, Slug: "review-latency", Caller: alice, BuiltBy: r.build,
+			Series: []SeriesChange{{Series: "minutes", SeriesComputationChange: SeriesComputationChange{Agg: Set(AggMax)}}}})
+		answered <- answer{registered, err}
+	}()
+	waiter := testwait.Until(t, "the merge after the register write's commit to wait for the hold", func() (uint32, bool) {
+		select {
+		case got := <-answered:
+			t.Fatalf("the register write answered %+v (%v) with no write of a stored figure waiting for the hold, and the check needs the merge after its commit held",
+				got.registered, got.err)
+		default:
+		}
+		var waiter uint32
+		if err := holder.QueryRow(t.Context(), `
+			select coalesce((select pid from pg_locks where not granted and pg_backend_pid() = any(pg_blocking_pids(pid)) limit 1), 0)
+		`).Scan(&waiter); err != nil {
+			t.Fatalf("read the waits for the hold: %v", err)
+		}
+		return waiter, waiter != 0
+	})
+	cancel()
+	got := testwait.Receive(t, "the register write's answer", answered)
+	if err := holder.Rollback(t.Context()); err != nil {
+		t.Fatalf("let go of the stored figures: %v", err)
+	}
+	if got.err != nil || !got.registered.Wrote {
+		t.Fatalf("the register write whose merge after its commit was cancelled while backend %d waited answered %+v (%v), want what it wrote and no error: it committed",
+			waiter, got.registered, got.err)
+	}
+	var marks, painted, stagings int
+	var staging int64
+	if err := pool.QueryRow(t.Context(), `
+		select count(*), count(painted), count(distinct painted), coalesce(min(painted), 0) from eval_figure_cuts_stale where project_key = $1
+	`, r.project).Scan(&marks, &painted, &stagings, &staging); err != nil {
+		t.Fatalf("read the marks the register write left: %v", err)
+	}
+	if marks == 0 || painted != marks || stagings != 1 {
+		t.Fatalf("the register write left %d marks of %s, %d of them pointing at %d stagings, and the check needs every mark it wrote to point at its one staging",
+			marks, r.project, painted, stagings)
+	}
+	var lines []slog.Record
+	for _, record := range recorder.Records() {
+		if record.Message == registerMergeFailed {
+			lines = append(lines, record)
+		}
+	}
+	if len(lines) != 1 || lines[0].Level != slog.LevelError {
+		t.Fatalf("the register write's merge failed and it logged %d lines %q, want one at ERROR", len(lines), registerMergeFailed)
+	}
+	attrs := map[string]slog.Value{}
+	lines[0].Attrs(func(attr slog.Attr) bool {
+		attrs[attr.Key] = attr.Value
+		return true
+	})
+	if logged, ok := attrs["staging"]; !ok || logged.Kind() != slog.KindInt64 || logged.Int64() != staging {
+		t.Errorf("the line of the failed merge names the staging %v, want %d", logged, staging)
+	}
+	if logged, ok := attrs["eval"]; !ok || logged.String() != evalID {
+		t.Errorf("the line of the failed merge names the eval %v, want %s", logged, evalID)
+	}
+	if _, ok := attrs["error"]; !ok {
+		t.Errorf("the line of the failed merge holds no error")
+	}
+	r.settle(t)
+	if left := r.staleMarks(t); len(left) != 0 {
+		t.Errorf("the passes after the failed merge left the cuts %v marked, want the staging merged and the cuts refolded", left)
+	}
+	expectTruth(t, "once the refresher settled after the failed merge", r.storedFigures(t), r.truthFigures(t))
+	t.Logf("backend %d waited for the hold; the write answered version %d; the staging %d of %d marks stood for the next pass", waiter, got.registered.Definition.Version, staging, marks)
 }
 
 // TestEveryFieldAPersonSetsIsRecordedAsSetByOne: the seed fills a field of the catalogue only

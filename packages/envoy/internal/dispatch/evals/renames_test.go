@@ -180,14 +180,16 @@ func TestARenamedRepositorysRowsAreStoredAndReadUnderItsNewName(t *testing.T) {
 // published default with the owner keys, so the refresher sees no move of it, and no change the
 // pass's writes log names those rows: none of them moves, only the cut a read finds them in. The
 // pass marks both cuts, each naming the project's evals that hold a listed ':default' row
-// (DefaultRowEvalsQuery). Right after the pass, a read of the new name's cut, and of the old
-// name's, states none of those evals from the stored figures and every other eval from them, and
-// each answers the fold of its day rows; once the refresher settles, both are stated from the
-// stored figures again, each the same fold, and every stored figure is the fold of the rows that
-// stand (expectTruth). Red without the pass's marks of the two cuts (store.markRenamedCuts): the
-// read of the new name then states the stored figures of a cut that holds none of the ':default'
-// rows, the old name's those of rows it no longer reads, and the refresher, which nothing wakes
-// for them, leaves both so.
+// (DefaultRowEvalsQuery), their first paints owed. Right after the pass, a first paint's read of the
+// new name's cut, and of the old name's, states every eval from the stored figures, as no first
+// paint folds day rows (choice C): each of those evals as the stored figures stated it before the
+// pass, one committed state, some of them unlike the fold of the rows that stand, and every other
+// eval as the fold of its day rows; once the refresher settles, the refold of each cut has folded
+// them again, both cuts state every eval from the stored figures, each the fold of its day rows,
+// and every stored figure is the fold of the rows that stand (expectTruth). Red without the pass's
+// marks of the two cuts (store.markRenamedCuts): the refresher, which nothing wakes for them, leaves
+// the new name's stored figures holding none of the ':default' rows and the old name's those of
+// rows it no longer reads.
 func TestARenamedPublishedDefaultIsReadUnderItsNewNameFromTheRefoldOfItsCut(t *testing.T) {
 	t.Parallel()
 	r := newRefresherRig(t)
@@ -211,6 +213,8 @@ func TestARenamedPublishedDefaultIsReadUnderItsNewNameFromTheRefoldOfItsCut(t *t
 		t.Fatalf("%s holds %d issues that name a repository, %d listed rows under %s over 28 days and %d stored range figures of %s, and the check needs none, some and some",
 			project, named, defaultRows, legionfacts.DefaultRepo, figures, defaultRepo)
 	}
+	cuts := []staleCut{{project: project, repo: renamedTo}, {project: project, repo: defaultRepo}}
+	held := r.readPaintStates(t, "before the rename pass", cuts, readsOf(moveShapes()))
 	r.exec(t, "declare the rename of "+defaultRepo, `insert into repo_projects (repo, project, created_by, renamed_to)
 		values ($1, $2, '{"kind":"user","id":"alice"}', $3)`, defaultRepo, project, renamedTo)
 	pairs, err := store.ReadRepoRenames(ctx, pool)
@@ -243,27 +247,40 @@ func TestARenamedPublishedDefaultIsReadUnderItsNewNameFromTheRefoldOfItsCut(t *t
 				project, repo, held, mark, legionfacts.DefaultRepo, marked)
 		}
 	}
-	check := func(what string, stale []string) {
+	// check answers how many values of the evals the marks name differ from the fold of the rows
+	// that stand, where held is set.
+	check := func(what string, held *paintStates) int {
 		t.Helper()
-		for _, repo := range []string{renamedTo, defaultRepo} {
+		moved := 0
+		for _, cut := range cuts {
 			for _, one := range moveShapes() {
-				stated, folded, fromFigures := r.listValues(t, project, []string{repo}, one.window, &one.compare)
+				stated, folded, fromFigures := r.listValues(t, project, []string{cut.repo}, one.window, &one.compare)
 				if len(folded) == 0 {
-					t.Fatalf("%s: the read of %s's %s over %s states no eval, and the check needs its evals", what, project, repo, one.name)
+					t.Fatalf("%s: the read of %s's %s over %s states no eval, and the check needs its evals", what, project, cut.repo, one.name)
 				}
 				for _, id := range slices.Sorted(maps.Keys(folded)) {
-					if want := !slices.Contains(stale, id); fromFigures[id] != want {
-						t.Errorf("%s: the read of %s's %s over %s states %s from the stored figures %t, want %t", what, project, repo, one.name, id, fromFigures[id], want)
+					if !fromFigures[id] {
+						t.Errorf("%s: the read of %s's %s over %s states %s from its day rows, and no first paint folds them", what, project, cut.repo, one.name, id)
 					}
-					if stated[id] != folded[id] {
-						t.Errorf("%s: the read of %s's %s over %s states %s's values in %d bytes that differ from the fold of its day rows' %d at byte %d",
-							what, project, repo, one.name, id, len(stated[id]), len(folded[id]), firstDiffering(stated[id], folded[id]))
+					want, of := folded[id], "the fold of its day rows'"
+					if held != nil && slices.Contains(marked, id) {
+						want, of = held.stated[paintStateKey(cut, one.name, id)], "the stored figures' from before the rename pass"
+						if want != folded[id] {
+							moved++
+						}
+					}
+					if stated[id] != want {
+						t.Errorf("%s: the read of %s's %s over %s states %s's values in %d bytes that differ from %s %d at byte %d",
+							what, project, cut.repo, one.name, id, len(stated[id]), of, len(want), firstDiffering(stated[id], want))
 					}
 				}
 			}
 		}
+		return moved
 	}
-	check("right after the rename pass", marked)
+	if moved := check("right after the rename pass", &held); moved == 0 {
+		t.Errorf("no value of the evals the marks name differs from the fold of the rows that stand right after the rename pass, and the check needs a pass that moved them")
+	}
 	r.settle(t)
 	check("once the refresher settled", nil)
 	expectTruth(t, "once the refresher settled", r.storedFigures(t), r.truthFigures(t))

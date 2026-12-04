@@ -754,7 +754,7 @@ func TestEachChangeRewritesExactlyTheFiguresItsMovedDaysReach(t *testing.T) {
 	// A register write that folds the logged eval by its largest value: its fold key moves, and
 	// every one of its stored rows is folded again.
 	evalID := EvalID(r.project, "review-latency")
-	if _, err := r.registry.Register(t.Context(), Registration{Project: r.project, Slug: "review-latency", Caller: alice,
+	if _, err := r.registry.Register(t.Context(), Registration{Project: r.project, Slug: "review-latency", Caller: alice, BuiltBy: r.build,
 		Series: []SeriesChange{{Series: "minutes", SeriesComputationChange: SeriesComputationChange{Agg: Set(AggMax)}}}}); err != nil {
 		t.Fatalf("fold review-latency by its largest value: %v", err)
 	}
@@ -3266,7 +3266,7 @@ func TestTheLargestEvalTheRoutesAcceptIsWrittenWithinTheStatementBound(t *testin
 		return prefix + strings.Repeat("x", maxKeyBytes-len(prefix))
 	}
 	register := func(from, to int) error {
-		change := Registration{Project: r.project, Slug: slug, Caller: alice}
+		change := Registration{Project: r.project, Slug: slug, Caller: alice, BuiltBy: r.build}
 		for index := from; index < to; index++ {
 			change.Series = append(change.Series, SeriesChange{Series: name(index),
 				SeriesComputationChange: SeriesComputationChange{Agg: Set(AggQuantile), Role: Set(RoleHeadline), Listed: Set(true)}})

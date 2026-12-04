@@ -472,11 +472,15 @@ func (s *Store) Register(ctx context.Context, change Registration) (Registered, 
 	}
 	if paints != nil {
 		// The write has committed and drained (inWrite): the first paints it staged are written into
-		// the stored figures, in a transaction of their own (precommit.go).
+		// the stored figures, in a transaction of their own (precommit.go). A merge that fails leaves
+		// the staging standing, its marks pointing at it, and a read lays it over the stored figures
+		// as before; the next pass of the refresher merges it before its pages (mergeStagedPaints).
+		// So the write, which committed, answers what it wrote.
 		committed := time.Now()
 		if len(paints.painted) > 0 {
 			if err := mergeStagedPaint(ctx, s.database.Pool, paints.staging); err != nil {
-				return Registered{}, err
+				slog.Error("dispatch: a register write committed, and the merge of the first paints it staged failed; the refresher's next pass merges them",
+					"eval", evalID, "staging", paints.staging, "error", err)
 			}
 		}
 		logRegisterPaints(evalID, paints, began, committed, time.Now())

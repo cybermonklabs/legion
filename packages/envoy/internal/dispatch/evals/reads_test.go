@@ -285,6 +285,13 @@ func TestALargeRegistryReadBoundsItsSeriesStatements(t *testing.T) {
 	}
 }
 
+// TestARequestForAnotherSpellingReadsTheOneStoredCutAndItsMark: a stored cut of "Acme/Web", with a
+// stored range and day row of a week, answers a read of that week by either spelling
+// (StoredRepos), and once a stale mark of its first paint owed holds the stored cut, a read by the
+// other spelling, "acme/web", reads that mark too and is not served. The project's figures are
+// built through three days past the week's end, so the week is no first paint of the cut
+// (firstPaintOf), which every read under choice C answers from the stored figures whatever a mark
+// names: the mark of a cut keeps the stored figures from a read of an older range alone.
 func TestARequestForAnotherSpellingReadsTheOneStoredCutAndItsMark(t *testing.T) {
 	t.Parallel()
 	r := newRig(t)
@@ -301,7 +308,7 @@ func TestARequestForAnotherSpellingReadsTheOneStoredCutAndItsMark(t *testing.T) 
 		r.project, entry.Definition.EvalID, storedRepo, window.From); err != nil {
 		t.Fatal(err)
 	}
-	if _, err := pool.Exec(ctx, `insert into eval_figures_built (project_key, through, built_by) values ($1, $2, 'test')`, r.project, window.To); err != nil {
+	if _, err := pool.Exec(ctx, `insert into eval_figures_built (project_key, through, built_by) values ($1, $2, 'test')`, r.project, window.To.AddDate(0, 0, 3)); err != nil {
 		t.Fatal(err)
 	}
 	figures := encodeFigures(map[string]Statistics{"minutes": {"median": new(12.0)}}, nil)
