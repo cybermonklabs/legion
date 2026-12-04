@@ -30,10 +30,7 @@ func setPriorityMembersFillProgressEvery(t *testing.T, every time.Duration) {
 // and logs its single nothing-to-do line when called again after done is true.
 func TestThePriorityMembersFillLogsItsStartItsProgressAndItsFinish(t *testing.T) {
 	ctx := context.Background()
-	database := openEmptyTestStore(t)
-	if err := database.Migrate(ctx); err != nil {
-		t.Fatalf("migrate: %v", err)
-	}
+	database := migratedEmptyStore(t)
 
 	const issueCount = 12
 	if _, err := database.Pool.Exec(ctx, `insert into projects (key, name, default_assignee) values ('PMFL', 'Priority Fill', 'alice@d.example')`); err != nil {
@@ -150,7 +147,7 @@ func TestPriorityMembersFillWaitsForTransactionsOlderThanTheMigration(t *testing
 	}
 
 	// Open a transaction BEFORE the priority_members migrations run and force an xid assignment so
-	// its xid is strictly older than 20261203101733's migration_xid.
+	// its xid is strictly older than 20261203101734's migration_xid.
 	oldConn, err := pgx.ConnectConfig(ctx, database.Pool.Config().ConnConfig)
 	if err != nil {
 		t.Fatalf("connect pre-migration holder: %v", err)
@@ -165,7 +162,7 @@ func TestPriorityMembersFillWaitsForTransactionsOlderThanTheMigration(t *testing
 		t.Fatalf("assign xid to pre-migration tx: %v", err)
 	}
 
-	// Apply the two priority_members migrations while oldTx stays open.
+	// Apply the three priority_members migrations while oldTx stays open.
 	if err := database.Migrate(ctx); err != nil {
 		t.Fatalf("migrate with oldTx open: %v", err)
 	}
@@ -179,12 +176,10 @@ func TestPriorityMembersFillWaitsForTransactionsOlderThanTheMigration(t *testing
 		fillDone <- err
 	}()
 
-	// Wait until FillPriorityMembers logs that it is waiting for older transactions.
 	testwait.Eventually(t, "FillPriorityMembers to wait for pre-migration xid", func() bool {
 		return len(loggedLines(records, priorityMembersFillWaitingLine)) > 0
 	})
 
-	// While oldTx is open, done must stay false and the fill must not have returned.
 	done, err := database.PriorityMembersFillDone(ctx)
 	if err != nil {
 		t.Fatalf("read done while waiting: %v", err)
@@ -198,7 +193,6 @@ func TestPriorityMembersFillWaitsForTransactionsOlderThanTheMigration(t *testing
 	default:
 	}
 
-	// End oldTx; FillPriorityMembers must now complete and set done = true.
 	if err := oldTx.Commit(ctx); err != nil {
 		t.Fatalf("commit pre-migration tx: %v", err)
 	}

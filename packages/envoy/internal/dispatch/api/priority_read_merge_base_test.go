@@ -41,9 +41,9 @@ import (
 //
 // The copy is read once, by TestThePrioritiesReadAnswersAsTheMergeBaseAnswers.
 
-// prioritiesReadMergeBase is the commit the copy below is frozen at: ab9c434a, main, on which
-// this branch is built.
-const prioritiesReadMergeBase = "ab9c434a19de6d9bbae0a01fe60678d23fe9adab"
+// prioritiesReadMergeBase is the commit the copy below is frozen at: main, on which this branch is
+// built.
+const prioritiesReadMergeBase = "3fdec8380aaa7dc613dc93a52e6b3e4be01b1ae5"
 
 var (
 	mergeBasePriorityInFlightStatuses = []string{"in_progress", "testing", "needs_review", "retro"}
@@ -270,8 +270,9 @@ func mergeBaseBacklogMoveLateral(issue, gate string) string {
 
 const mergeBaseIssueAdvancesColumns = `coalesce(advances.ids, '{}'), coalesce(advances.revision, 0), coalesce(advances.inherited, '{}')`
 
-// mergeBaseIssueAdvancesTerms is issueAdvancesTerms at the merge base, with KindPriority and
-// StateLive written out.
+// mergeBaseIssueAdvancesTerms is issueAdvancesTerms at the merge base, which
+// prioritystore.AdvancesTermsJoining writes over issueAdvancesWalk and AdvancesLiveJoin, with the
+// walk, the join, KindPriority and StateLive written out.
 var mergeBaseIssueAdvancesTerms = `advances_chain as (
 		select s.key as start, s.key as issue_key, 0 as depth
 		from subjects s
@@ -588,8 +589,8 @@ func (a *mergeBaseAdvancesScan) resolve() []model.IssueAdvance {
 // (mergeBaseCorpusStates), one subtest each, in order: after the fill, every pair null, and after
 // an append of the release before. Before the first, it holds the fill (holdNewestEventFill). In
 // each state, and on the store with no live priority, it compares on both of the read's paths
-// (mergeBaseReadPaths): over the stored membership, the fill of priority_members done, and over
-// the walk, the fill not done.
+// (mergeBaseReadPaths), each against the one answer of the copy: over the stored membership, the
+// fill of priority_members done, and over the walk, the fill not done.
 func TestThePrioritiesReadAnswersAsTheMergeBaseAnswers(t *testing.T) {
 	t.Parallel()
 	corpus := seedPrioritiesReadCorpus(t)
@@ -605,38 +606,36 @@ func TestThePrioritiesReadAnswersAsTheMergeBaseAnswers(t *testing.T) {
 			if state.setup != nil {
 				state.setup(t, corpus.database)
 			}
-			for _, filled := range mergeBaseReadPaths {
-				compareReadsWithMergeBase(t, corpus.database, "the corpus "+state.name, filled, [][]string{{}, largest[:1], largest}, func(form prioritiesReadForm, projects []string, want model.Priorities) {
-					switch {
-					case len(projects) == 0:
-						holdReadCorpusAnswer(t, want, form, "the read below this change")
-					case want.PriorityWorkParked.Count == 0:
-						t.Errorf("%s with %s answers no parked work in the read below this change, so its comparison proves little", form.called, projectsNamed(projects))
-					}
-				})
-			}
+			compareReadsWithMergeBase(t, corpus.database, "the corpus "+state.name, [][]string{{}, largest[:1], largest}, func(form prioritiesReadForm, projects []string, want model.Priorities) {
+				switch {
+				case len(projects) == 0:
+					holdReadCorpusAnswer(t, want, form, "the read below this change")
+				case want.PriorityWorkParked.Count == 0:
+					t.Errorf("%s with %s answers no parked work in the read below this change, so its comparison proves little", form.called, projectsNamed(projects))
+				}
+			})
 		})
 	}
 
 	empty := seedNoLivePriority(t)
-	for _, filled := range mergeBaseReadPaths {
-		compareReadsWithMergeBase(t, empty.database, "a store with no live priority", filled, [][]string{{}, empty.projects[:1], empty.projects}, func(form prioritiesReadForm, projects []string, want model.Priorities) {
-			if want.Empty != mergeBasePriorityNoneWritten || len(want.Priorities) != 0 {
-				t.Errorf("%s with %s on a store with no live priority answers %d priorities and empty %q in the read below this change, want none and the sentence saying why",
-					form.called, projectsNamed(projects), len(want.Priorities), want.Empty)
-			}
-			if want.WorkUnderNoPriority.Count == 0 {
-				t.Errorf("%s with %s on a store with no live priority counts no work under none in the read below this change, so its comparison proves little", form.called, projectsNamed(projects))
-			}
-		})
-	}
+	compareReadsWithMergeBase(t, empty.database, "a store with no live priority", [][]string{{}, empty.projects[:1], empty.projects}, func(form prioritiesReadForm, projects []string, want model.Priorities) {
+		if want.Empty != mergeBasePriorityNoneWritten || len(want.Priorities) != 0 {
+			t.Errorf("%s with %s on a store with no live priority answers %d priorities and empty %q in the read below this change, want none and the sentence saying why",
+				form.called, projectsNamed(projects), len(want.Priorities), want.Empty)
+		}
+		if want.WorkUnderNoPriority.Count == 0 {
+			t.Errorf("%s with %s on a store with no live priority counts no work under none in the read below this change, so its comparison proves little", form.called, projectsNamed(projects))
+		}
+	})
 }
 
 // mergeBaseReadPaths are the two ways readPriorities reads the member issues, which
 // TestThePrioritiesReadAnswersAsTheMergeBaseAnswers compares on each store and in each state, each
 // named by what the fill's record reads for the comparison: from priority_members once the fill
 // has recorded itself done (true: priorityReadQuery, prioritySummaryQuery), and by the walk before
-// it has (false: priorityReadWalkQuery, prioritySummaryWalkQuery).
+// it has (false: priorityReadWalkQuery, prioritySummaryWalkQuery). compareReadsWithMergeBase opens
+// a server for each in this order, so it writes the record not done last: the walking server, which
+// reads the record again while it reads not done, reads not done for as long as it serves.
 var mergeBaseReadPaths = []bool{true, false}
 
 // mergeBaseCorpusStates are the three states of the corpus's newest-event pairs that
@@ -798,48 +797,59 @@ func appendAsTheReleaseBefore(t *testing.T, database *store.Store) {
 	t.Logf("appended an event as the release before does to %d member issues, one for each of the %d live priorities: %v", len(appended), len(ids), appended)
 }
 
-// compareReadsWithMergeBase makes each form of the read with each list of projects of a server
-// over database whose fill of priority_members reads done where filled is set and not done where
-// it is not, and holds the bytes it writes to those of the frozen copy's answer over the same
-// database, encoded as the route encodes it (WriteJSON). It writes the fill's record to filled
-// before the server's first read, holds that the server reads it so (priorityMembersFilled),
-// which picks the statements it sends, and names the path in each line. check is handed the copy's
-// answer of each, to hold it to what the store was built to hold.
-func compareReadsWithMergeBase(t *testing.T, database *store.Store, over string, filled bool, projectLists [][]string, check func(prioritiesReadForm, []string, model.Priorities)) {
+// compareReadsWithMergeBase makes each form of the read with each list of projects of two servers
+// over database, one for each of mergeBaseReadPaths, and holds the bytes each writes to those of
+// the frozen copy's answer over the same database, encoded as the route encodes it (WriteJSON).
+// For each path in turn it writes the fill's record to that path's value before the server's first
+// read, opens the server, and holds that the server reads the record so
+// (requirePriorityMembersRead), which picks the statements it sends: the server that reads it done
+// keeps that answer for its life, and nothing writes it done after the walking server reads it not
+// done. The copy reads neither path, so it answers each form and list once for both servers, each
+// line names the path, and check is handed the copy's answer of each, to hold it to what the store
+// was built to hold.
+func compareReadsWithMergeBase(t *testing.T, database *store.Store, over string, projectLists [][]string, check func(prioritiesReadForm, []string, model.Priorities)) {
 	t.Helper()
 	ctx := context.Background()
-	if _, err := database.Pool.Exec(ctx, `update priority_members_fill set done = $1`, filled); err != nil {
-		t.Fatalf("write the fill of priority_members done = %t over %s: %v", filled, over, err)
+	type path struct {
+		over    string
+		handler http.Handler
 	}
-	handler, _, _, served := newRegisteredTestServer(t, testServerOptions{store: database, identity: headerIdentity(database)})
-	if got := served.priorityMembersFilled(ctx); got != filled {
-		t.Fatalf("the server over %s reads the fill of priority_members done = %t, want %t", over, got, filled)
-	}
-	if filled {
-		over += ", over the stored membership"
-	} else {
-		over += ", over the walk"
+	paths := make([]path, 0, len(mergeBaseReadPaths))
+	for _, filled := range mergeBaseReadPaths {
+		if _, err := database.Pool.Exec(ctx, `update priority_members_fill set done = $1`, filled); err != nil {
+			t.Fatalf("write the fill of priority_members done = %t over %s: %v", filled, over, err)
+		}
+		handler, _, _, served := newRegisteredTestServer(t, testServerOptions{store: database, identity: headerIdentity(database)})
+		requirePriorityMembersRead(t, served, filled, over)
+		named := over + ", over the walk"
+		if filled {
+			named = over + ", over the stored membership"
+		}
+		paths = append(paths, path{over: named, handler: handler})
 	}
 	frozen := directServer(Deps{Store: database})
 	for _, form := range prioritiesReadForms {
 		for _, projects := range projectLists {
 			target := form.target(projects)
-			response := dispatchRequest(t, handler, http.MethodGet, target, nil, "alice")
-			if response.Code != http.StatusOK {
-				t.Fatalf("read %s over %s: status=%d body=%.300s", target, over, response.Code, response.Body.String())
-			}
 			want, _, err := frozen.mergeBaseReadPriorities(ctx, slices.Clone(projects), form.summary)
 			if err != nil {
 				t.Fatalf("read %s with the read below this change over %s: %v", target, over, err)
 			}
 			encoded := httptest.NewRecorder()
 			WriteJSON(encoded, http.StatusOK, want)
-			got, wanted := response.Body.Bytes(), encoded.Body.Bytes()
-			t.Logf("%s with %s over %s: the server answers %d bytes, sha256 %x; the read below this change %d bytes, sha256 %x",
-				form.called, projectsNamed(projects), over, len(got), sha256.Sum256(got), len(wanted), sha256.Sum256(wanted))
-			if !bytes.Equal(got, wanted) {
-				t.Errorf("%s with %s over %s answers %d bytes, sha256 %x, want the read below this change's %d bytes, sha256 %x; the first JSON path where they differ: %s",
-					form.called, projectsNamed(projects), over, len(got), sha256.Sum256(got), len(wanted), sha256.Sum256(wanted), firstJSONDifference(got, wanted))
+			wanted := encoded.Body.Bytes()
+			for _, path := range paths {
+				response := dispatchRequest(t, path.handler, http.MethodGet, target, nil, "alice")
+				if response.Code != http.StatusOK {
+					t.Fatalf("read %s over %s: status=%d body=%.300s", target, path.over, response.Code, response.Body.String())
+				}
+				got := response.Body.Bytes()
+				t.Logf("%s with %s over %s: the server answers %d bytes, sha256 %x; the read below this change %d bytes, sha256 %x",
+					form.called, projectsNamed(projects), path.over, len(got), sha256.Sum256(got), len(wanted), sha256.Sum256(wanted))
+				if !bytes.Equal(got, wanted) {
+					t.Errorf("%s with %s over %s answers %d bytes, sha256 %x, want the read below this change's %d bytes, sha256 %x; the first JSON path where they differ: %s",
+						form.called, projectsNamed(projects), path.over, len(got), sha256.Sum256(got), len(wanted), sha256.Sum256(wanted), firstJSONDifference(got, wanted))
+				}
 			}
 			check(form, projects, want)
 		}

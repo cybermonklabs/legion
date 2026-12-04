@@ -1,56 +1,61 @@
 -- 20261203101732_priority_members.up.sql — the stored projection of `advances` priority
--- membership (INFRA-5791, shared by INFRA-5609) and the deferred constraint triggers that keep it
--- equal to its two sources (`priority_tuples` and `issues.parent_key`).
+-- membership, the function that writes it, and the deferred constraint triggers on
+-- `issues.parent_key` that keep it equal to that source. The trigger on its other source,
+-- `priority_tuples`, is migration 20261203101733's.
 --
--- Today both the priorities read (api/priority_queries.go) and the issue list's `advances` filter
--- (api/issue_queries.go) walk the issue parent tree from every asserted `advances` tuple on every
--- request. `priority_members` stores the materialized result of that walk, one row per
--- (priority_id, issue_key) where the issue exists in `issues` and either states the priority itself
--- (`own`) or inherits it from an ancestor 1..32 links above it along `issues.parent_key`
--- (`inherited`). A row exists if and only if `own or inherited`.
+-- `priority_members` stores the materialized result of the `advances` walk, the descent of the
+-- issue parent tree from every asserted `advances` tuple, so a read takes each priority's member
+-- issues from it in place of walking that tree on every request (api/priority_queries.go, once the
+-- fill below has recorded itself done). One row per (priority_id, issue_key) where the issue exists
+-- in `issues` and either states the priority itself (`own`) or inherits it from an ancestor 1..32
+-- links above it along `issues.parent_key` (`inherited`). A row exists if and only if
+-- `own or inherited`.
 --
--- Live and gone priorities are both kept here: reads join `priority_nodes` where `state = 'live'`
--- as they do today, so restoring a priority needs no recompute and deleting one touches no row
--- here. No foreign key is declared to `issues` or `priority_nodes`: a `references` clause would
--- make the pre-deploy census size those tables and would lock them on every projection write.
+-- Live and gone priorities are both kept here: reads narrow to the live priorities' ids
+-- (`prioritystore.List`), so restoring a priority needs no recompute and deleting one touches no
+-- row here. No foreign key is declared to `issues` or `priority_nodes`: a `references` clause
+-- would make the pre-deploy census size those tables and would lock them on every projection
+-- write.
 --
--- Only triggers on the two sources write this table (R21: no Go writer, no reconcile script):
---   - `priority_tuples`: after insert of an `advances` fact (`from_kind = 'issue'`,
---     `kind = 'advances'`, `to_kind = 'priority'`), recompute that priority for the stating
---     issue's subtree.
---   - `issues`: after insert with a non-null `parent_key`, and after update of `parent_key` when
---     `old.parent_key is distinct from new.parent_key`, recompute every priority for the moved
+-- `priority_members_recompute` is the table's one writer, for the triggers and for the boot fill
+-- (store.FillPriorityMembers); no Go code writes a row and no script reconciles it. The triggers
+-- that call it:
+--   - `issues` (here): after insert with a non-null `parent_key`, and after update of `parent_key`
+--     when `old.parent_key is distinct from new.parent_key`, recompute every priority for the moved
 --     issue's subtree. An event append's update of `issues` does not name `parent_key`, so the
 --     hot write path fires no trigger and pays nothing.
+--   - `priority_tuples` (20261203101733): after insert of an `advances` fact
+--     (`from_kind = 'issue'`, `kind = 'advances'`, `to_kind = 'priority'`), recompute that
+--     priority for the stating issue's subtree.
 --
 -- Concurrency: two transactions can each change a source the other's recompute reads (a reparent
 -- of Y under X beside an assert on an ancestor of X). The triggers therefore run as deferred
--- constraint triggers (`deferrable initially deferred`) and take one transaction-scoped advisory
--- lock (`pg_advisory_xact_lock(hashtext('dispatch-priority-members'), 0)`) before any read.
--- Deferred, they run at commit after the writer's statements and hold no lock that a waiting
--- writer waits on, so they add no deadlock; under the advisory lock each recompute sees every
--- transaction committed before it. `priority_members_recompute` refuses to run outside READ
--- COMMITTED because under REPEATABLE READ or SERIALIZABLE its reads would not see a commit made
--- while it waited for the advisory lock.
+-- constraint triggers (`deferrable initially deferred`), and every recompute takes one
+-- transaction-scoped advisory lock (`priority_members_lock`, which the fill's batches take too)
+-- before any read. Deferred, they run at commit after the writer's statements and hold no lock
+-- that a waiting writer waits on, so they add no deadlock; under the advisory lock each recompute
+-- sees every transaction committed before it. `priority_members_recompute` refuses to run outside
+-- READ COMMITTED because under REPEATABLE READ or SERIALIZABLE its reads would not see a commit
+-- made while it waited for the advisory lock.
 --
 -- The depth bound is 32 (`refs.IssueDepthCap` / `parentDepthCapSQL`), matching every recursive
 -- issue walk in the server, so a cycle committed by a raced reparent still terminates with the
 -- exact same membership as the walk.
 --
--- Lock order and pre-deploy census: every statement here is a `set`, `create table`, `create
--- index`, `create function` or `create trigger`, so the pre-deploy census exempts this migration
--- from `pgmigrate.CensusTableLimit` (catalog-only: no row of any existing table is read or
--- rewritten). The triggers are created in `issues` then `priority_tuples` order, matching the
--- order writers lock those two tables (`issue_patch.go` updates `issues` before appending
--- `priority_tuples`), with a 500ms `lock_timeout` shorter than `deadlock_timeout`. `create
--- constraint trigger` takes SHARE ROW EXCLUSIVE on `issues` and `priority_tuples` (waits for
--- writers only, never for readers); no statement takes ACCESS EXCLUSIVE on `issues`, `asks`,
--- `graph_nodes`, `graph_tuples` or `artifacts`.
+-- Locks and pre-deploy census: every statement here is a `set`, `create table`, `create index`,
+-- `create function` or `create trigger`, so the pre-deploy census exempts this migration from
+-- `pgmigrate.CensusTableLimit` (catalog-only: no row of any existing table is read or rewritten).
+-- `create constraint trigger` takes SHARE ROW EXCLUSIVE on `issues` (waits for writers only, never
+-- for readers), under a 500ms `lock_timeout` shorter than `deadlock_timeout`, and this migration
+-- locks no other existing table. It holds the lock of `issues` alone because a priority write
+-- locks `priority_tuples` then `issues` and an issue write `issues` then `priority_tuples`: a
+-- migration that held one of the two while it waited for the other would wait on a writer that
+-- waits on it. No statement takes ACCESS EXCLUSIVE on `issues`, `asks`, `graph_nodes`,
+-- `graph_tuples` or `artifacts`.
 --
--- The fill's progress table and row live in the following migration
--- (`20261203101733_priority_members_fill.up.sql`) both so this migration stays catalog-only and so
--- the progress row's `pg_current_xact_id()` is strictly after the transaction that committed these
--- triggers.
+-- The fill's progress table and row live in migration 20261203101734, after both triggers, both so
+-- these migrations stay catalog-only and so the progress row's `pg_current_xact_id()` is strictly
+-- after the transactions that committed the triggers.
 set local lock_timeout = '500ms';
 
 create table priority_members (
@@ -63,6 +68,15 @@ create table priority_members (
 );
 
 create index priority_members_issue on priority_members (issue_key);
+
+-- priority_members_lock takes the one transaction-scoped advisory lock every writer of
+-- `priority_members` takes before it reads a source row: each recompute below, and each batch of
+-- the boot fill (store.FillPriorityMembers) before it reads its cursor. The key is spelled here
+-- alone, so the two cannot come to take different locks.
+create or replace function priority_members_lock() returns void language plpgsql as $$
+begin
+  perform pg_catalog.pg_advisory_xact_lock(pg_catalog.hashtext('dispatch-priority-members'), 0);
+end $$;
 
 -- priority_members_recompute refreshes `priority_members` for `p_root_keys` (and, when
 -- `p_include_descendants` is true, their descendants up to 32 links down `issues.parent_key`),
@@ -90,7 +104,7 @@ begin
 
   -- Serialize all writers of priority_members (triggers and fill batches) before any read so each
   -- recompute reads a state strictly after every writer that held this lock before it.
-  perform pg_catalog.pg_advisory_xact_lock(pg_catalog.hashtext('dispatch-priority-members'), 0);
+  perform public.priority_members_lock();
 
   if p_root_keys is null or cardinality(p_root_keys) = 0 then
     return;
@@ -172,12 +186,6 @@ begin
   return null;
 end $$;
 
-create or replace function priority_tuples_priority_members_recompute() returns trigger language plpgsql as $$
-begin
-  perform public.priority_members_recompute(array[new.from_id], new.to_id, true);
-  return null;
-end $$;
-
 create constraint trigger issues_priority_members_insert
   after insert on issues
   deferrable initially deferred
@@ -191,10 +199,3 @@ create constraint trigger issues_priority_members_parent
   for each row
   when (old.parent_key is distinct from new.parent_key)
   execute function issues_priority_members_recompute();
-
-create constraint trigger priority_tuples_priority_members
-  after insert on priority_tuples
-  deferrable initially deferred
-  for each row
-  when (new.from_kind = 'issue' and new.kind = 'advances' and new.to_kind = 'priority')
-  execute function priority_tuples_priority_members_recompute();

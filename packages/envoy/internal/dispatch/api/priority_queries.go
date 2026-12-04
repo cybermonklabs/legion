@@ -1,9 +1,10 @@
 // priority_queries.go is the read behind GET /api/v1/priorities and GET /api/v2/priorities: every
 // live priority with the work that advances it, and the two faults. It is the query half of
 // priorities.go, as issue_queries.go is of the issue routes. It writes neither `priority_nodes` nor
-// `priority_tuples`, which prioritystore alone writes, nor `priority_members`, which their
-// triggers alone write (migration 20261203101732); it reads them through prioritystore.List and
-// through the SQL below, which reads the stored membership or splices
+// `priority_tuples`, which prioritystore alone writes, nor `priority_members`, which
+// `priority_members_recompute` alone writes, for the triggers on `issues` and `priority_tuples`
+// and the boot fill (migrations 20261203101732 to 20261203101734); it reads them through
+// prioritystore.List and through the SQL below, which reads the stored membership or splices
 // prioritystore.AdvancesTupleRead, the one reading of the `advances` relation, and joins either
 // to the issues it counts. The rows of the second fault carry their `advances` entries through
 // issueAdvancesTerms, the inheritance walk every issue read climbs.
@@ -127,8 +128,8 @@ const (
 // index, so that fence keeps issues_parent_key off the step. The term's parent_key carries
 // `collate "C"`, and the step joins the same rows a comparison in the default collation would: a
 // non-default implicit collation on one side of a comparison decides it, and en_US is
-// deterministic, so it holds two keys equal exactly when their bytes are (issueAdvancesChainOf
-// says the same of its own start).
+// deterministic, so it holds two keys equal exactly when their bytes are
+// (prioritystore.AdvancesChainOf says the same of its own start).
 //
 // `members` is distinct because an issue inherits the same priority from every issue above it
 // that states it. It is materialized: every part of the full read takes its rows, so the walk runs
@@ -146,23 +147,20 @@ var priorityMemberTerms = priorityMemberChildrenTerm + ` as materialized (
 	)`
 
 // priorityMemberWalk is that descent on its own, the recursive term `members_spread` the terms
-// above splice: one value, which both statements send. The plan tests read the walk from the plan
-// of the statement the server sent, by the term's name, so they hold the walk the read runs and no
-// copy of its text.
-var priorityMemberWalk = `members_spread as (
-		select s.key, s.priority, 0 as depth from members_seed s
-		union all
-		select c.key, m.priority, m.depth + 1
-		from members_spread m join ` + priorityMemberChildrenTerm + ` c on c.parent_key = m.key
-		where m.depth < ` + parentDepthCapSQL + `
-	)`
+// above splice: one value, which both walking statements send. It is
+// prioritystore.AdvancesMemberWalk stepping through priorityMemberChildrenTerm, the text the
+// census of priority_members walks too (graphcensus.CensusPriorityMembers), so the census holds the
+// table to the read's own rule. The plan tests read the walk from the plan of the statement the
+// server sent, by the term's name, so they hold the walk the read runs and no copy of its text.
+var priorityMemberWalk = prioritystore.AdvancesMemberWalk(priorityMemberChildrenTerm, parentDepthCap)
 
 // priorityStoredMemberTerms are priorityMemberTerms read from the stored membership rather than
 // walked: the terms of a `with recursive` that both statements of the read open with once the fill
 // of priority_members has recorded itself done (readPriorities). priority_members holds one row for
 // each (priority, issue) pair the walk reaches whose issue exists, kept by the triggers on the
-// walk's two sources in the transaction of each write (migration 20261203101732), and `own` where
-// the issue's own newest tuple for the pair asserts it, which is the walk's seed.
+// walk's two sources in the transaction of each write (migrations 20261203101732 and
+// 20261203101733), and `own` where the issue's own newest tuple for the pair asserts it, which is
+// the walk's seed.
 //
 // `members` is each pair of a live priority ($1), read once and materialized, as the walk's
 // `members` is: every part of the full read takes its rows. `members_seed` is its rows whose issue
@@ -363,16 +361,7 @@ var priorityReadQuery = `with recursive ` + priorityStoredMemberTerms + `, ` + p
 		left join (select distinct key collate "C" as key from members) m on m.key = i.key
 		where ` + priorityProjectFilter + `
 			and (m.key is not null or (i.closed_at is null and i.status in (` + sqlStringList(priorityInFlightStatuses) + `)))
-	), ` + priorityNewestEventTerm + ` as materialized (
-		select member_issue.key,
-		       case when member_issue.last_event_at_seq = member_issue.last_seq then member_issue.last_event_at
-		            else (select last_seq_event.created_at
-		                  from events last_seq_event
-		                  where last_seq_event.issue_key = member_issue.key and last_seq_event.seq = member_issue.last_seq)
-		       end as created_at
-		from member_issue
-		where member_issue.member and member_issue.last_seq > 0
-	), unplaced as (
+	), ` + priorityNewestEventTerms(`member_issue.member and `) + `, unplaced as (
 		select i.key, i.title, i.project_key, i.status, i.assignee, i.claimed_by, i.claimed_at, i.updated_at
 		from member_issue i
 		where not i.member
@@ -392,16 +381,7 @@ var priorityReadWalkQuery = `with recursive ` + priorityMemberTerms + `, ` + pri
 		from (select distinct key collate "C" as key from members) m
 		join issues i on i.key = m.key
 		where ` + priorityProjectFilter + `
-	), ` + priorityNewestEventTerm + ` as materialized (
-		select member_issue.key,
-		       case when member_issue.last_event_at_seq = member_issue.last_seq then member_issue.last_event_at
-		            else (select last_seq_event.created_at
-		                  from events last_seq_event
-		                  where last_seq_event.issue_key = member_issue.key and last_seq_event.seq = member_issue.last_seq)
-		       end as created_at
-		from member_issue
-		where member_issue.last_seq > 0
-	), unplaced as (
+	), ` + priorityNewestEventTerms(``) + `, unplaced as (
 		select i.key, i.title, i.project_key, i.status, i.assignee, i.claimed_by, i.claimed_at, i.updated_at
 		from issues i
 		where i.closed_at is null
@@ -410,12 +390,30 @@ var priorityReadWalkQuery = `with recursive ` + priorityMemberTerms + `, ` + pri
 			and not exists (select 1 from members m where m.key = i.key)
 	), ` + priorityReadParts
 
+// priorityNewestEventTerms is the term `member_event` of both full reads, which priorityReadQuery
+// describes, over the rows of member_issue that member keeps. member is a predicate over
+// member_issue followed by `and`: the stored read names its `member` column, since its
+// member_issue also holds the open issues in flight under no priority, and the walking read names
+// none, since its member_issue holds the member issues alone.
+func priorityNewestEventTerms(member string) string {
+	return priorityNewestEventTerm + ` as materialized (
+		select member_issue.key,
+		       case when member_issue.last_event_at_seq = member_issue.last_seq then member_issue.last_event_at
+		            else (select last_seq_event.created_at
+		                  from events last_seq_event
+		                  where last_seq_event.issue_key = member_issue.key and last_seq_event.seq = member_issue.last_seq)
+		       end as created_at
+		from member_issue
+		where ` + member + `member_issue.last_seq > 0
+	)`
+}
+
 // priorityReadParts are the terms of both full reads after member_issue, member_event and
 // unplaced, and their one select: the second fault and the four columns. Each reads member_issue's
 // member rows alone, joined to `members`, members_seed or backlog_origins, whose keys are member
 // issues; the open-ask read's `in` reads every key of member_issue, and the counts join its rows
-// to `members`, so in the stored read an issue under no priority's asks are read and joined to
-// nothing.
+// to `members`, so in the stored read the asks of an open in-flight issue under no priority are
+// read too, and joined to nothing.
 var priorityReadParts = priorityBacklogTerms(`members_seed s join member_issue i on i.key = s.key`) + `, in_backlog as (
 		select p.key, p.title, p.project_key, p.status, p.assignee, p.claimed_by, p.claimed_at, p.updated_at
 		from member_issue p

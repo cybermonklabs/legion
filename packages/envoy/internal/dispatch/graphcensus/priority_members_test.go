@@ -5,6 +5,8 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"os"
+	"strconv"
 	"strings"
 	"sync"
 	"testing"
@@ -18,6 +20,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/refs"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
+	"github.com/sjawhar/envoy/internal/logtest"
 	"github.com/sjawhar/envoy/internal/testwait"
 )
 
@@ -122,15 +125,14 @@ func readMemberRow(t *testing.T, database *store.Store, priorityID, issueKey str
 	return true, own, inherited
 }
 
-// TestPriorityMembersEqualsTheWalkAfterEveryWriteKind is c-members-census: it proves that
-// priority_members equals the recursive walk (count, md5 digest, own and inherited flags, zero
-// differences in either direction) after every kind of source write — assert, retract, reassert,
-// reparent down and up, a reparent that makes a cycle, a new child issue, a subtree deeper than
-// refs.IssueDepthCap (32), a priority made gone, a seed under a seed, a tuple naming a missing
-// issue — and that an event-append update of issues does not fire the trigger, while a write to a
-// source under REPEATABLE READ is refused naming READ COMMITTED. It also runs the census over a
-// corpus at production's counts (17,646 issues, 14 priorities, 899 relations, largest priority
-// ~2,977 issues).
+// TestPriorityMembersEqualsTheWalkAfterEveryWriteKind proves that priority_members equals the
+// recursive walk (count, md5 digest, own and inherited flags, zero differences in either direction)
+// after every kind of source write — assert, retract, reassert, reparent down and up, a reparent
+// that makes a cycle, a new child issue, a subtree deeper than refs.IssueDepthCap (32), a priority
+// made gone, a seed under a seed, a tuple naming a missing issue — and that an event-append update
+// of issues does not fire the trigger, while a write to a source under REPEATABLE READ is refused
+// naming READ COMMITTED. It also runs the census over a corpus at production's counts (17,646
+// issues, 14 priorities, 899 relations), whose largest priority holds 3,617 issues.
 func TestPriorityMembersEqualsTheWalkAfterEveryWriteKind(t *testing.T) {
 	t.Parallel()
 	ctx := context.Background()
@@ -314,10 +316,10 @@ func TestPriorityMembersEqualsTheWalkAfterEveryWriteKind(t *testing.T) {
 	requirePriorityMembersEqual(t, database, "after refused REPEATABLE READ reparent")
 
 	// 12. Production-count corpus: 17,646 issues, 14 priorities, 899 asserted advances relations,
-	// with the largest priority covering ~2,977 issues, verified by census.
+	// with the largest priority, p-01, holding 3,617 issues, verified by census.
 	t.Run("production counts corpus", func(t *testing.T) {
 		t.Parallel()
-		corpusDB := storetest.Open(t)
+		corpusDB := openBeforePriorityMembers(t)
 		seedProductionCountsCorpus(t, corpusDB)
 		if _, err := corpusDB.FillPriorityMembers(ctx); err != nil {
 			t.Fatalf("fill production counts corpus: %v", err)
@@ -334,20 +336,21 @@ func TestPriorityMembersEqualsTheWalkAfterEveryWriteKind(t *testing.T) {
 	})
 }
 
-// seedProductionCountsCorpus creates 17,646 issues in multi-level trees, 14 live priorities, and
-// 899 asserted `advances` tuples (with p-01 covering ~2,977 issues), matching production's counts
-// in contract-members.md.
+// seedProductionCountsCorpus writes 17,646 issues in 1,524 trees, 14 live priorities and 899
+// asserted `advances` tuples, matching production's counts, on database, which is at the schema
+// before the stored priority membership (openBeforePriorityMembers), and then applies the
+// membership's migrations. The largest priority, p-01, holds 3,617 issues: PROD-1's tree of 2,977
+// and the trees of its 64 other relations.
 func seedProductionCountsCorpus(t *testing.T, database *store.Store) {
 	t.Helper()
 	ctx := context.Background()
-	seedPriorityProject(t, database, "PROD")
-
 	// The corpus is written before the projection's migrations, so the bulk inserts below fire no
 	// trigger, and FillPriorityMembers then fills it as it fills a deployment's rows.
-	resetToPrePriorityMembers(t, database)
+	seedPriorityProject(t, database, "PROD")
 
-	// 17,646 issues: roots 1..1600, and children 1601..17646 forming trees up to 11 levels deep,
-	// with PROD-1's tree holding 2,977 issues (1..2977 under a single root).
+	// 17,646 issues in 1,524 trees, whose roots are PROD-1 and PROD-2978..4500. PROD-2..2977 make
+	// PROD-1's tree of 2,977 issues, three children to a parent and 7 links deep, and
+	// PROD-4501..17646 are children of the other roots until the update below deepens them.
 	if _, err := database.Pool.Exec(ctx, `
 		insert into issues (key, project_key, number, title, parent_key, created_by, rank)
 		select 'PROD-' || n,
@@ -366,7 +369,8 @@ func seedProductionCountsCorpus(t *testing.T, database *store.Store) {
 	`); err != nil {
 		t.Fatalf("seed 17646 issues: %v", err)
 	}
-	// Deepen the remaining trees to ~8-11 levels using a single update over issues > 6000.
+	// Deepen the other trees with a single update: each issue above PROD-6000 moves under the issue
+	// 1,500 below it, so the deepest issue is 9 links below its root, a tree of 10 levels.
 	if _, err := database.Pool.Exec(ctx, `
 		update issues
 		set parent_key = 'PROD-' || (number - 1500)
@@ -375,7 +379,9 @@ func seedProductionCountsCorpus(t *testing.T, database *store.Store) {
 		t.Fatalf("deepen corpus trees: %v", err)
 	}
 
-	// 14 priorities, 899 asserted advances relations (p-01 on PROD-1 gives 2,977 members).
+	// 14 priorities and 899 asserted advances relations, dealt to p-01..p-14 in turn: the first on
+	// PROD-1, the rest on PROD-2979..3876, each the root of a tree of 10 issues. p-01 takes 65 of
+	// them, PROD-1 and 64 others, so it holds 2,977 + 640 = 3,617 issues.
 	for i := 1; i <= 14; i++ {
 		createPriorityNode(t, database, fmt.Sprintf("p-%02d", i))
 	}
@@ -400,34 +406,64 @@ func seedProductionCountsCorpus(t *testing.T, database *store.Store) {
 	}
 }
 
-// resetToPrePriorityMembers reverts a freshly opened storetest database to the schema right
-// before 20261203101732 so tests can seed true pre-migration rows and then apply the real
-// migrations through database.Migrate.
-func resetToPrePriorityMembers(t *testing.T, database *store.Store) {
+// firstPriorityMembersMigration is the first of the stored priority membership's three migrations,
+// 20261203101732 to 20261203101734.
+const firstPriorityMembersMigration = 20261203101732
+
+// priorityMembersFillWaitingLine is the line FillPriorityMembers logs once, when it begins to wait
+// for the transactions older than the migration: the text of the store package's constant of the
+// same name.
+const priorityMembersFillWaitingLine = "dispatch: the priority_members fill is waiting for transactions older than the migration"
+
+// versionBeforePriorityMembers is the version of the migration that sorts right before the
+// membership's three, read from the store package's migration files as the store package's
+// migrationBefore reads them: the schema of a release that does not carry the three.
+func versionBeforePriorityMembers(t *testing.T) int {
 	t.Helper()
-	ctx := context.Background()
-	for _, stmt := range []string{
-		`drop table if exists priority_members_fill`,
-		`drop trigger if exists issues_priority_members_insert on issues`,
-		`drop trigger if exists issues_priority_members_parent on issues`,
-		`drop trigger if exists priority_tuples_priority_members on priority_tuples`,
-		`drop function if exists issues_priority_members_recompute()`,
-		`drop function if exists priority_tuples_priority_members_recompute()`,
-		`drop function if exists priority_members_recompute(text[], text, boolean)`,
-		`drop table if exists priority_members`,
-		`delete from schema_migrations where version >= 20261203101732`,
-	} {
-		if _, err := database.Pool.Exec(ctx, stmt); err != nil {
-			t.Fatalf("reset pre-migration (%s): %v", stmt, err)
+	entries, err := os.ReadDir("../store/migrations")
+	if err != nil {
+		t.Fatalf("read the migrations directory: %v", err)
+	}
+	before := 0
+	for _, entry := range entries {
+		digits, _, _ := strings.Cut(entry.Name(), "_")
+		number, err := strconv.Atoi(digits)
+		if err != nil {
+			t.Fatalf("%s: %v", entry.Name(), err)
+		}
+		if number < firstPriorityMembersMigration && number > before {
+			before = number
 		}
 	}
+	if before == 0 {
+		t.Fatalf("no migration sorts before %d", firstPriorityMembersMigration)
+	}
+	return before
 }
 
-// TestConcurrentReparentAndAncestorAssertLeavePriorityMembersEqualToTheWalk is
-// c-members-concurrent: two concurrent transactions — Tx A reparenting Y under X, and Tx B
-// asserting a priority P on an ancestor A of X — execute their DML before either commits, and then
-// commit in both launch orders. With the deferred constraint triggers serialized by the shared
-// advisory transaction lock, every round ends with zero census differences.
+// openBeforePriorityMembers is a store this tree's runner migrated through the version before the
+// stored priority membership's three migrations (versionBeforePriorityMembers) and no further, so
+// a test can write rows the priority_members triggers never saw, as a deployment holds them before
+// this release, and then apply the migrations with database.Migrate.
+func openBeforePriorityMembers(t *testing.T) *store.Store {
+	t.Helper()
+	before := versionBeforePriorityMembers(t)
+	return storetest.OpenFrom(t, fmt.Sprintf("this tree's runner through %d (openBeforePriorityMembers)", before), func(databaseURL string) error {
+		ctx := context.Background()
+		database, err := store.Open(ctx, databaseURL)
+		if err != nil {
+			return fmt.Errorf("open the database: %w", err)
+		}
+		defer database.Pool.Close()
+		return database.MigrateThrough(ctx, before)
+	})
+}
+
+// TestConcurrentReparentAndAncestorAssertLeavePriorityMembersEqualToTheWalk: two concurrent
+// transactions — Tx A reparenting Y under X, and Tx B asserting a priority P on an ancestor A of X
+// — execute their DML before either commits, and then commit in both launch orders. With the
+// deferred constraint triggers serialized by the shared advisory transaction lock, every round
+// ends with zero census differences.
 //
 // Negative control: removing the advisory lock from priority_members_recompute allows both
 // deferred triggers to read before either transaction commits, leaving Y and its subtree missing
@@ -443,8 +479,13 @@ func TestConcurrentReparentAndAncestorAssertLeavePriorityMembersEqualToTheWalk(t
 	const subtreeSize = 150
 	for _, commitOrder := range []string{"reparent_first", "assert_first"} {
 		t.Run(commitOrder, func(t *testing.T) {
+			// The second order's issues take numbers above the first's.
+			offset := 0
+			if commitOrder == "assert_first" {
+				offset = 100000
+			}
 			for round := range 6 {
-				base := 10000*(round+1) + map[string]int{"reparent_first": 0, "assert_first": 100000}[commitOrder]
+				base := 10000*(round+1) + offset
 				prioID := fmt.Sprintf("conc-%s-%d", commitOrder, round)
 				createPriorityNode(t, database, prioID)
 
@@ -530,16 +571,23 @@ func TestConcurrentReparentAndAncestorAssertLeavePriorityMembersEqualToTheWalk(t
 	}
 }
 
-// TestPriorityMembersFillBackfillsPreMigrationRowsWhileWritesContinue is c-members-fill: it seeds
-// a database before migrations 20261203101732 and 20261203101733 exist, holds an older
-// transaction open across the migration, confirms priority_members_fill.done reads false until
-// the fill finishes, runs concurrent live writes (asserts, retracts, reparents, new children) on
-// another connection while the batched fill runs, and proves zero census differences at the end.
+// TestPriorityMembersFillBackfillsPreMigrationRowsWhileWritesContinue seeds a database before
+// migrations 20261203101732, 20261203101733 and 20261203101734 exist, holds an older transaction
+// open across the migrations, confirms priority_members_fill.done reads false before the fill runs,
+// starts the fill and requires that it waits for the older transaction (it has not returned, and
+// done still reads false), ends that transaction, runs concurrent live writes (asserts, retracts,
+// reparents, new children) on another connection while the batched fill runs, and proves done
+// reads true and zero census differences at the end.
+//
+// It stays serial: it reads the fill's log through the default logger, which a fill in another
+// test of this package would write to as well.
+//
+// Negative control: a FillPriorityMembers that skips its wait for the transactions older than the
+// migration records itself done while oldTx is still open, and the test fails with
+// `PriorityMembersFillDone = true while pre-migration tx was still open, want false`.
 func TestPriorityMembersFillBackfillsPreMigrationRowsWhileWritesContinue(t *testing.T) {
-	t.Parallel()
 	ctx := context.Background()
-	database := storetest.Open(t)
-	resetToPrePriorityMembers(t, database)
+	database := openBeforePriorityMembers(t)
 
 	seedPriorityProject(t, database, "FILL")
 	createPriorityNode(t, database, "fill-p1")
@@ -593,7 +641,7 @@ func TestPriorityMembersFillBackfillsPreMigrationRowsWhileWritesContinue(t *test
 		t.Fatalf("assign xid to pre-migration tx: %v", err)
 	}
 
-	// Apply migrations 20261203101732 and 20261203101733.
+	// Apply migrations 20261203101732, 20261203101733 and 20261203101734.
 	if err := database.Migrate(ctx); err != nil {
 		t.Fatalf("apply priority_members migrations: %v", err)
 	}
@@ -606,23 +654,53 @@ func TestPriorityMembersFillBackfillsPreMigrationRowsWhileWritesContinue(t *test
 		t.Fatal("PriorityMembersFillDone = true before fill ran, want false")
 	}
 
-	// Start the fill; while oldTx is open, done must remain false.
+	// Start the fill and wait until it has reached its wait for oldTx, which it says by the line
+	// it logs once it begins to wait (the store's
+	// TestPriorityMembersFillWaitsForTransactionsOlderThanTheMigration reads it the same way), or
+	// has returned. oldTx is still open, so the fill's record must still read not done and the fill
+	// must not have returned: a fill that does not wait for the transactions older than the
+	// migration batches through at once and records itself done.
+	records := &logtest.Recorder{}
+	logtest.SetDefault(t, records)
 	fillResult := make(chan error, 1)
 	go func() {
 		_, err := database.FillPriorityMembers(ctx)
 		fillResult <- err
 	}()
-
-	time.Sleep(150 * time.Millisecond)
+	var returned bool
+	var returnedErr error
+	testwait.Eventually(t, "the fill to reach its wait for oldTx, or to return", func() bool {
+		for _, record := range records.Records() {
+			if record.Message == priorityMembersFillWaitingLine {
+				return true
+			}
+		}
+		select {
+		case returnedErr = <-fillResult:
+			returned = true
+			return true
+		default:
+			return false
+		}
+	})
 	done, err = database.PriorityMembersFillDone(ctx)
 	if err != nil {
-		t.Fatalf("read done while oldTx held: %v", err)
+		t.Fatalf("read done while waiting for oldTx: %v", err)
 	}
 	if done {
-		t.Fatal("PriorityMembersFillDone = true while pre-migration tx was still open")
+		t.Fatal("PriorityMembersFillDone = true while pre-migration tx was still open, want false")
+	}
+	if returned {
+		t.Fatalf("FillPriorityMembers returned (%v) while pre-migration tx was still open", returnedErr)
+	}
+	select {
+	case err := <-fillResult:
+		t.Fatalf("FillPriorityMembers returned (%v) while pre-migration tx was still open", err)
+	default:
 	}
 
-	// Release oldTx and concurrently drive live writes on another connection while the fill runs.
+	// End oldTx, which the fill waits for, and concurrently drive live writes on another
+	// connection while the fill runs.
 	if err := oldTx.Commit(ctx); err != nil {
 		t.Fatalf("commit pre-migration tx: %v", err)
 	}

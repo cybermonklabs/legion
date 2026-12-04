@@ -19,7 +19,7 @@ import (
 )
 
 // How the corpus of production's counts the priorities read is measured and compared over is
-// built (dispatch://INFRA-5791, R1 to R3), and what it is held to: the corpus of
+// built, and what it is held to: the corpus of
 // TestThePrioritiesReadAnswersWithinItsBoundOnEveryPlan,
 // TestThePrioritiesReadKeepsItsPlansWithAProjectNamed,
 // TestThePrioritiesReadAnswersAsTheMergeBaseAnswers and
@@ -50,10 +50,9 @@ var readCorpusProjects = []string{
 
 var readCorpusEmptyProjects = []string{"PRDX", "PRDY"}
 
-// The counts R1 names, as production answered them on 2026-12-03 (build e778a6d640) where its
-// plans show them, and scaled to those where they do not (testdata/priorities-read-corpus.sql
-// says which), which the corpus prints in its first line and is held to before anything is read
-// over it (readCorpusCensus.hold).
+// The counts, as production answered them where its plans show them, and scaled to those where
+// they do not (testdata/priorities-read-corpus.sql says which), which the corpus prints in its
+// first line and is held to before anything is read over it (readCorpusCensus.hold).
 const (
 	readCorpusIssues         = 17646
 	readCorpusLivePriorities = 14
