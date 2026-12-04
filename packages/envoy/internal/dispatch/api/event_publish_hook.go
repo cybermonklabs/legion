@@ -11,6 +11,7 @@ import (
 	"strings"
 	"sync"
 
+	"github.com/google/uuid"
 	"github.com/jackc/pgx/v5"
 	"github.com/santhosh-tekuri/jsonschema/v6"
 	"golang.org/x/text/language"
@@ -169,6 +170,43 @@ func (s *server) lockPublishedOwner(ctx context.Context, tx pgx.Tx, input publis
 	return nil
 }
 
+// publishedAskID is the ask an event of an ask-state type (askEventKinds) names by its payload's
+// id, or the refusal of an id that no read of the event could show: every read of such an event
+// reads the ask that id names (attachAskEventFields), through a uuid column (refs'
+// askPartRowsStatement), and a read that fails stops the live feed's relay at that event. So the
+// id is a uuid, in the canonical spelling the server writes one in.
+func publishedAskID(eventType string, payload json.RawMessage) (string, error) {
+	var named struct {
+		ID string `json:"id"`
+	}
+	if err := json.Unmarshal(payload, &named); err != nil {
+		return "", errorf(apicode.EventPayloadInput, "payload is no %s payload: %v", eventType, err)
+	}
+	if parsed, err := uuid.Parse(named.ID); err != nil || parsed.String() != named.ID {
+		return "", errorf(apicode.EventPayloadInput,
+			"payload is no %s payload at /payload/id: %q is no ask id, which is a uuid in its canonical spelling", eventType, named.ID)
+	}
+	return named.ID, nil
+}
+
+// requireOpenedAsk refuses an ask event other than ask.opened whose ask the log holds no first
+// event of: every read of an ask event names the ask's first event (attachAskEventFields,
+// applyOpenedEventIDs, events.OpenedEventIDs) and fails where there is none, which stops the live
+// feed's relay at that event and holds back every event after it. An ask.opened is its own ask's
+// first event (events.Broker.QueueAppend), so it may name an ask no row holds, as the measure's
+// Inbox line publishes one.
+func requireOpenedAsk(ctx context.Context, tx pgx.Tx, eventType, askID string) error {
+	opened, err := events.OpenedEventIDs(ctx, tx, []string{askID})
+	if err != nil {
+		return err
+	}
+	if _, held := opened[askID]; !held {
+		return errorf(apicode.EventPayloadInput,
+			"payload names ask %s, which no ask.opened event opens: publish its ask.opened before a %s of it", askID, eventType)
+	}
+	return nil
+}
+
 // publishTestEvent is POST /api/v1/events/_test/publish and POST /api/v2/_test/events/publish,
 // {type, issue?, project?, payload, actor?}: it appends one event of type, any type of
 // contracts.DispatchEventTypes, on the issue or the project the body names (neither for a type the
@@ -182,8 +220,10 @@ func (s *server) lockPublishedOwner(ctx context.Context, tx pgx.Tx, input publis
 // none, no owner on a type that takes one, or an ownerless payload the broker's rule files under
 // no key, a message not addressed to a session among them (400 EVENT_OWNER_INPUT, with the
 // broker's reason, events.EventOwnerKey), a payload its type's contract does not read (400
-// EVENT_PAYLOAD_INPUT, naming the first place it fails), and an issue or a
-// project no row holds (404 ISSUE_NOT_FOUND, PROJECT_NOT_FOUND). The event is the caller's, or the
+// EVENT_PAYLOAD_INPUT, naming the first place it fails), an ask event whose id is no uuid, or,
+// but for ask.opened, names an ask no event of the log opens (400 EVENT_PAYLOAD_INPUT:
+// publishedAskID, requireOpenedAsk), and an issue or a project no row holds (404
+// ISSUE_NOT_FOUND, PROJECT_NOT_FOUND). The event is the caller's, or the
 // session the body's actor names for a bearer that proves none (recordedActor), as e2e/api.ts sends
 // an agent's call. It writes once, on the process the call reached: each process's event stream
 // relay reads the event out of the shared log and carries it to its own sockets. Test-only: mounted
@@ -251,6 +291,13 @@ func (s *server) publishTestEvent(w http.ResponseWriter, r *http.Request) {
 			return
 		}
 	}
+	var askID string
+	if askEventKinds[input.Type] {
+		if askID, err = publishedAskID(input.Type, input.Payload); err != nil {
+			s.writeHandlerError(w, r, err)
+			return
+		}
+	}
 	actor, err := recordedActor(r, caller, human, input.Actor)
 	if err != nil {
 		s.writeAuthenticationError(w, r, err)
@@ -278,6 +325,12 @@ func (s *server) publishTestEvent(w http.ResponseWriter, r *http.Request) {
 	if err := s.lockPublishedOwner(ctx, tx, input); err != nil {
 		s.writeHandlerError(w, r, err)
 		return
+	}
+	if askID != "" && input.Type != "ask.opened" {
+		if err := requireOpenedAsk(ctx, tx, input.Type, askID); err != nil {
+			s.writeHandlerError(w, r, err)
+			return
+		}
 	}
 	event, err = s.appendEvent(ctx, tx, event)
 	if err != nil {

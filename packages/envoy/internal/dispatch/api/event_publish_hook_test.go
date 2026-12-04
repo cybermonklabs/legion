@@ -20,6 +20,7 @@ import (
 	"strings"
 	"testing"
 
+	"github.com/google/uuid"
 	"github.com/jackc/pgx/v5"
 
 	"github.com/sjawhar/envoy/internal/contracts"
@@ -454,6 +455,12 @@ func TestTheEventPublishHook(t *testing.T) {
 			askStates[kind] = true
 		}
 
+		// The ask.opened names an ask no asks row holds, as the measure's Inbox line publishes one
+		// (D1): an ask.opened is its own ask's first event, so every read of it, and every event
+		// published after it, still reaches the feed.
+		freshAsk := uuid.NewString()
+		var freshOpened int64
+
 		client := rig.dial(t, withBearer("agent-token"))
 		subscribeEvents(t, client, "events", new(eventHead(t, rig.database)))
 		sent := map[int64]string{}
@@ -466,7 +473,11 @@ func TestTheEventPublishHook(t *testing.T) {
 				continue
 			}
 			skip := map[string]bool{}
-			if askStates[eventType] {
+			switch {
+			case eventType == "ask.opened":
+				payload = payloadNamingAsk(t, payload, freshAsk)
+				skip = askReadMembers
+			case askStates[eventType]:
 				payload = payloadNamingAsk(t, payload, ask)
 				skip = askReadMembers
 			}
@@ -487,6 +498,9 @@ func TestTheEventPublishHook(t *testing.T) {
 				}
 				event := awaitFeedEvent(t, client, answer.ID, received)
 				received[answer.ID], sent[answer.ID] = event, eventType
+				if eventType == "ask.opened" {
+					freshOpened = answer.ID
+				}
 				if event.Type != eventType {
 					t.Errorf("the feed carried event %d as %s, want %s", answer.ID, event.Type, eventType)
 				}
@@ -504,6 +518,19 @@ func TestTheEventPublishHook(t *testing.T) {
 		t.Logf("published %d types of %d", types, len(contracts.DispatchEventTypes))
 		if types == 0 || types != len(contracts.DispatchEventTypes) {
 			t.Fatalf("published %d types of %d, want every one", types, len(contracts.DispatchEventTypes))
+		}
+		var freshRows int
+		if err := rig.database.Pool.QueryRow(context.Background(), `select count(*) from asks where id = $1::uuid`, freshAsk).Scan(&freshRows); err != nil {
+			t.Fatalf("count the asks rows of %s: %v", freshAsk, err)
+		}
+		later := 0
+		for id := range received {
+			if id > freshOpened {
+				later++
+			}
+		}
+		if freshOpened == 0 || freshRows != 0 || later == 0 {
+			t.Fatalf("the ask.opened of ask %s (no asks row: %d rows) was event %d, and the feed carried %d events after it; want a row-less ask opened and events after it", freshAsk, freshRows, freshOpened, later)
 		}
 
 		rows, logged := readEventLogBehindHorizon(t, rig.handler, rig.database, "the event log with every published event", func(rows []eventLogRow) bool {
@@ -575,6 +602,25 @@ func TestTheEventPublishHook(t *testing.T) {
 				requireHookRefusal(t, handler, path, publishBody(wrong.eventType, wrong.owner, payload),
 					http.StatusBadRequest, "EVENT_PAYLOAD_INPUT", "/payload/"+wrong.member)
 			}
+		}
+		// An ask event names the ask its read shows: every read of one reads the ask's first event,
+		// so an ask event but ask.opened naming an ask no event opens is refused, naming the ask,
+		// and an ask id that is no uuid is refused for every ask event, ask.opened among them.
+		for _, eventType := range asof.AskStateTypes() {
+			if eventType == "ask.opened" {
+				continue
+			}
+			unopened := uuid.NewString()
+			payload := payloadNamingAsk(t, fixtures[eventType], unopened)
+			for _, path := range publishHookPaths {
+				requireHookRefusal(t, handler, path, publishBody(eventType, map[string]string{"issue": issue}, payload),
+					http.StatusBadRequest, "EVENT_PAYLOAD_INPUT", "payload names ask "+unopened+", which no ask.opened event opens")
+			}
+		}
+		for _, path := range publishHookPaths {
+			requireHookRefusal(t, handler, path,
+				publishBody("ask.opened", map[string]string{"issue": issue}, payloadNamingAsk(t, fixtures["ask.opened"], "not-an-ask-id")),
+				http.StatusBadRequest, "EVENT_PAYLOAD_INPUT", "/payload/id")
 		}
 		if after := eventLogCount(t, database); after != before {
 			t.Fatalf("the event log holds %d events after the refusals, want the %d before them", after, before)
