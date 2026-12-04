@@ -38,7 +38,6 @@ import {
   AGENT_WORKSPACE_PATH,
   buildIssuePath,
   buildProjectPath,
-  liveViewSessionOf,
   parseIssuePath,
   parseProjectPath,
   routeIsInbox,
@@ -206,15 +205,16 @@ export function Sidebar({
   const inboxCount = useInboxCount();
   const agentState = useQuery(userAgentStateQuery()).data;
   const unreadReplies = totalUnreadReplies(agentState);
-  // The open list belongs to this window's workspace, not the person's pinned agents.
   const pinnedAgents = usePinnedAgents();
   const writePin = useAgentPinWrite();
   const [agentsOpen, setAgentsOpen] = useState(true);
   const workspace = useContext(AgentWorkspaceNavigation);
   const views = useLiveViews();
-  const hasOpenAgents = useSyncExternalStore(views.subscribe, () => views.opened().length > 0);
-  const currentLiveView =
-    workspace === null ? liveViewSessionOf(location.pathname) : workspace.activeSession;
+  const hasOpenAgents = useSyncExternalStore(
+    views.subscribe,
+    () => views.opened(user.login).length > 0
+  );
+  const currentLiveView = workspace?.activeSession;
   // Where the reader draws today's page, an address of the new issue page alone is no issue's,
   // so no row is the page there, as on `main` (`unknownToShell`).
   const newPage = useIssuePageChoice()[0] === "outline";

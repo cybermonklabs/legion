@@ -53,6 +53,8 @@ const TESTER = "01a0e090-4848-7473-acc5-fc96e6a646d5";
 const OPEN_ORDER_KEY = "dispatch.agents.open:sami";
 const PANE_SHARE_KEY = "dispatch.agents.pane-share:sami";
 const LAST_LIVE_KEY = "dispatch.agents.last-live:sami";
+const OTHER_LOGIN = "another-reader";
+const OTHER_PANE_SHARE_KEY = `dispatch.agents.pane-share:${OTHER_LOGIN}`;
 
 /** The id of the one streamed turn whose render the failing test refuses (below). */
 const BAD_TURN = "a-turn-this-build-cannot-read";
@@ -159,6 +161,9 @@ afterEach(() => {
   window.sessionStorage.removeItem(OPEN_ORDER_KEY);
   window.sessionStorage.removeItem(PANE_SHARE_KEY);
   window.sessionStorage.removeItem(LAST_LIVE_KEY);
+  window.sessionStorage.removeItem(`dispatch.agents.open:${OTHER_LOGIN}`);
+  window.sessionStorage.removeItem(`dispatch.agents.last-live:${OTHER_LOGIN}`);
+  window.sessionStorage.removeItem(OTHER_PANE_SHARE_KEY);
   for (const spy of spies.splice(0)) spy.mockRestore();
   for (const client of clients.splice(0)) liveSocketFor(client).close();
   sockets.restore();
@@ -183,8 +188,8 @@ function mockDispatch(agentState: UserAgentStates = {}): Mock<typeof api.putAgen
 }
 
 /** The same layout as app.tsx: the route keeps the address and the host owns its live children. */
-function Shell(): ReactNode {
-  const workspace = useAgentWorkspace("sami", false);
+function Shell({ login }: { login: string }): ReactNode {
+  const workspace = useAgentWorkspace(login, false);
   const navigate = useNavigate();
   const { pathname, search } = useLocation();
   return (
@@ -221,22 +226,23 @@ function Shell(): ReactNode {
   );
 }
 
-function renderShell(at: string, prepare?: (client: QueryClient) => void): QueryClient {
+function renderShell(at: string, prepare?: (client: QueryClient) => void) {
   const queryClient = new QueryClient({
     defaultOptions: { queries: { gcTime: 0, retry: false, staleTime: 0 } },
   });
   clients.push(queryClient);
   prepare?.(queryClient);
-  render(
+  const tree = (login: string) => (
     <MemoryRouter initialEntries={["/agents", at]}>
       <QueryClientProvider client={queryClient}>
         <KeymapProvider>
-          <Shell />
+          <Shell login={login} />
         </KeymapProvider>
       </QueryClientProvider>
     </MemoryRouter>
   );
-  return queryClient;
+  const { rerender } = render(tree("sami"));
+  return { queryClient, rerenderForLogin: (login: string) => rerender(tree(login)) };
 }
 
 /** The sessions whose views are on the page, in the order the host renders them. */
@@ -375,7 +381,7 @@ test("only the view in front marks the session's replies read", async () => {
     [PLANNER]: { unread_replies: 1 },
     [REVIEWER]: { unread_replies: 1 },
   });
-  const queryClient = renderShell(`/agents/${PLANNER}/live`);
+  const { queryClient } = renderShell(`/agents/${PLANNER}/live`);
   await waitFor(() =>
     expect(readMarks(putAgentState)).toEqual([[PLANNER, "2026-09-27T21:20:28Z"]])
   );
@@ -409,7 +415,7 @@ test("only the view in front marks the session's replies read", async () => {
 test("a lingering view leaves the tab's name to the view in front", async () => {
   const user = userEvent.setup();
   mockDispatch();
-  const queryClient = renderShell(`/agents/${PLANNER}/live`);
+  const { queryClient } = renderShell(`/agents/${PLANNER}/live`);
   await screen.findByTestId("agent-conversation");
   await waitFor(() => expect(document.title).toContain("Planner"));
 
@@ -579,6 +585,22 @@ test("reload restores the open order and pane share while keyboard reorder does 
   expect(screen.getByTestId("address")).toHaveTextContent(path);
 });
 
+test("a mounted workspace uses the new login's divider share", async () => {
+  mockDispatch();
+  areaWidth = 1500;
+  window.sessionStorage.setItem(PANE_SHARE_KEY, "0.7");
+  window.sessionStorage.setItem(OTHER_PANE_SHARE_KEY, "0.35");
+  const { rerenderForLogin } = renderShell(`/agents/${PLANNER}/live?beside=${REVIEWER}`);
+  await within(viewOf(REVIEWER)).findByTestId("agent-conversation");
+  const divider = screen.getByRole("separator", { name: "Resize agent panes" });
+  expect(divider).toHaveAttribute("aria-valuetext", "70% left pane");
+
+  rerenderForLogin(OTHER_LOGIN);
+  expect(divider).toHaveAttribute("aria-valuetext", "35% left pane");
+  rerenderForLogin("sami");
+  expect(divider).toHaveAttribute("aria-valuetext", "70% left pane");
+});
+
 test("the workspace address opens the first row when this tab has no last assignment", async () => {
   mockDispatch();
   window.sessionStorage.setItem(OPEN_ORDER_KEY, JSON.stringify([REVIEWER, PLANNER]));
@@ -593,7 +615,7 @@ test("the workspace address does not carry another login's last pane into this l
   window.sessionStorage.setItem(OPEN_ORDER_KEY, JSON.stringify([REVIEWER]));
   renderShell("/agents/workspace", (client) => {
     const views = liveViewsOf(client);
-    views.restore("another-reader");
+    views.restore(OTHER_LOGIN);
     views.show(PLANNER);
   });
   await within(viewOf(REVIEWER)).findByTestId("agent-conversation");

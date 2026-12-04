@@ -9,7 +9,9 @@ import { answerAgentStates } from "../../__tests__/send-answers";
 import { api } from "../../api/client";
 import { whoAmIQuery } from "../../api/queries";
 import type { Agent, UserAgentStates } from "../../api/types";
+import { useAgentWorkspace } from "../agent-view/agent-workspace";
 import { liveViewsOf } from "../agent-view/live-views";
+import { AgentWorkspaceNavigation } from "../refs/WorkspaceLink";
 import { Sidebar } from "./Sidebar";
 
 /**
@@ -39,9 +41,13 @@ function agent(sessionId: string, title: string): Agent {
 }
 
 const spies: { mockRestore: () => void }[] = [];
+const clients: QueryClient[] = [];
 
 afterEach(() => {
   cleanup();
+  for (const client of clients.splice(0)) liveViewsOf(client).signOut("alice");
+  window.sessionStorage.removeItem("dispatch.agents.open:alice");
+  window.sessionStorage.removeItem("dispatch.agents.last-live:alice");
   for (const spy of spies.splice(0)) spy.mockRestore();
 });
 
@@ -56,6 +62,16 @@ function Probe(): ReactNode {
         Back
       </button>
     </div>
+  );
+}
+
+function Rail(): ReactNode {
+  const workspace = useAgentWorkspace("alice", false);
+  return (
+    <AgentWorkspaceNavigation.Provider value={workspace.navigation}>
+      <Sidebar user={{ event_head: "0", kind: "user", login: "alice" }} />
+      <Probe />
+    </AgentWorkspaceNavigation.Provider>
   );
 }
 
@@ -95,6 +111,7 @@ function renderRail({
   });
   spies.push(putAgentState);
   const queryClient = new QueryClient({ defaultOptions: { queries: { retry: false } } });
+  clients.push(queryClient);
   queryClient.setQueryData(whoAmIQuery().queryKey, {
     event_head: "0",
     kind: "user",
@@ -103,8 +120,7 @@ function renderRail({
   render(
     <MemoryRouter initialEntries={entries} initialIndex={entries.length - 1}>
       <QueryClientProvider client={queryClient}>
-        <Sidebar user={{ event_head: "0", kind: "user", login: "alice" }} />
-        <Probe />
+        <Rail />
       </QueryClientProvider>
     </MemoryRouter>
   );

@@ -18,7 +18,11 @@ import { useLiveSocketPill } from "./api/live-socket";
 import { userAgentStateQuery, whoAmIQuery } from "./api/queries";
 import { askSignInAgain } from "./api/query-client";
 import type { AuthenticatedUser } from "./api/types";
-import { type AgentWorkspace, useAgentWorkspace } from "./features/agent-view/agent-workspace";
+import {
+  type AgentWorkspace,
+  hasPaneFocus,
+  useAgentWorkspace,
+} from "./features/agent-view/agent-workspace";
 import { liveViewsOf } from "./features/agent-view/live-views";
 import { LiveViewRoute, MountedLiveViews } from "./features/agent-view/MountedLiveViews";
 import { clampColumnWidth, DEFAULT_COLUMN_WIDTH } from "./features/agent-view/workspace-width";
@@ -984,7 +988,7 @@ function AppShell({ user }: { user: AuthenticatedUser }): ReactNode {
       isFirstRender.current = false;
       return;
     }
-    if (workspace.shown && document.activeElement?.closest("[data-pane]") != null) return;
+    if (workspace.shown && hasPaneFocus()) return;
     mainRef.current?.focus();
   }, [pageIdentity]);
 

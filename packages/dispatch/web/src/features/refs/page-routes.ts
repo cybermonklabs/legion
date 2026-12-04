@@ -602,11 +602,3 @@ export function routeFillsViewport(pathname: string): boolean {
     matchPath(AGENT_WORKSPACE_PATH, pathname) !== null
   );
 }
-
-/** The session whose live view `pathname` names, and `undefined` on every other address. The
- *  address is read here, beside the pattern, because a surface outside this module holds no
- *  live route of its own: its link into a live view is `AgentName`'s (`biome.json`). */
-export function liveViewSessionOf(pathname: string): string | undefined {
-  const segment = matchPath(AGENT_LIVE_PATH, pathname)?.params.sessionId;
-  return segment === undefined ? undefined : (decodedSegment(segment) ?? segment);
-}

@@ -3,6 +3,7 @@ import { AGENT_STREAM_WATCH_TTL_MS } from "@legion/contracts/agent-stream";
 
 import { realClock } from "../../__tests__/fake-clock";
 import { LiveViews } from "./live-views";
+import { DEFAULT_PANE_SHARE } from "./workspace-width";
 
 const PLANNER = "01a0e090-4848-7473-acc5-fc96e6a646d3";
 const REVIEWER = "01a0e090-4848-7473-acc5-fc96e6a646d4";
@@ -10,6 +11,7 @@ const TESTER = "01a0e090-4848-7473-acc5-fc96e6a646d5";
 const LOGIN = "live-view-test";
 const STORAGE_KEY = `dispatch.agents.open:${LOGIN}`;
 const ASSIGNMENT_KEY = `dispatch.agents.last-live:${LOGIN}`;
+const SHARE_KEY = `dispatch.agents.pane-share:${LOGIN}`;
 
 afterEach(() => {
   realClock();
@@ -17,6 +19,7 @@ afterEach(() => {
   window.__dispatchLiveViews = undefined;
   window.sessionStorage.removeItem(STORAGE_KEY);
   window.sessionStorage.removeItem(ASSIGNMENT_KEY);
+  window.sessionStorage.removeItem(SHARE_KEY);
 });
 
 /** A store on a clock the test drives, as every view-state rule is a rule about time. The rows
@@ -24,7 +27,9 @@ afterEach(() => {
  *  React component, so a move of the clock has nothing to render and needs no `act`. */
 function storeOnFakeClock(): LiveViews {
   jest.useFakeTimers();
-  return new LiveViews();
+  const views = new LiveViews();
+  views.restore(LOGIN);
+  return views;
 }
 
 test("the view in front is live and the view left last lingers", () => {
@@ -109,13 +114,12 @@ test("an open sleeping view keeps its reading place without a draft or a pin", (
   jest.advanceTimersByTime(AGENT_STREAM_WATCH_TTL_MS);
 
   expect(views.place(PLANNER)).toEqual({ id: "dispatch:m-4", top: -120 });
-  expect(views.opened()).toEqual([PLANNER, REVIEWER, TESTER]);
+  expect(views.opened(LOGIN)).toEqual([PLANNER, REVIEWER, TESTER]);
   expect(window.__dispatchLiveViews?.views?.[PLANNER]).toEqual({ draftChars: 0, state: "asleep" });
 });
 
 test("closing drops the draft and place even when the unmount tries to save them again", () => {
   const views = storeOnFakeClock();
-  views.restore(LOGIN);
   views.show(PLANNER);
   const place = { id: "dispatch:m-4", top: -120 };
   views.setDraft(PLANNER, "unsent");
@@ -125,7 +129,7 @@ test("closing drops the draft and place even when the unmount tries to save them
   views.setDraft(PLANNER, "unsent");
   views.setPlace(PLANNER, place);
   expect(views.mounted()).toEqual([]);
-  expect(views.opened()).toEqual([]);
+  expect(views.opened(LOGIN)).toEqual([]);
   expect(views.draft(PLANNER)).toBe("");
   expect(views.place(PLANNER)).toBeNull();
   expect(window.__dispatchLiveViews?.views?.[PLANNER]).toBeUndefined();
@@ -187,38 +191,71 @@ test("reopening either pane keeps the other's original deadline", () => {
 
 test("a reload restores the order and last assignment for that login, but not mounts or drafts", () => {
   const views = storeOnFakeClock();
-  views.restore(LOGIN);
   views.show(PLANNER, REVIEWER);
   views.reorder(REVIEWER, 0);
   views.setDraft(PLANNER, "only in this page");
 
   const reloaded = new LiveViews();
   reloaded.restore(LOGIN);
-  expect(reloaded.opened()).toEqual([REVIEWER, PLANNER]);
+  expect(reloaded.opened(LOGIN)).toEqual([REVIEWER, PLANNER]);
   expect(reloaded.lastAssignment(LOGIN)).toEqual({ left: PLANNER, right: REVIEWER });
   expect(reloaded.mounted()).toEqual([]);
   expect(reloaded.draft(PLANNER)).toBe("");
   reloaded.restore(`${LOGIN}-different`);
-  expect(reloaded.opened()).toEqual([]);
+  expect(reloaded.opened(LOGIN)).toEqual([]);
+  expect(reloaded.opened(`${LOGIN}-different`)).toEqual([]);
   expect(reloaded.lastAssignment(`${LOGIN}-different`)).toBeNull();
 });
 
-test("a transient live address and invalid rows cannot replace the last open assignment", () => {
+test("an invalid live address sleeps the views without replacing the last open assignment", () => {
   const views = storeOnFakeClock();
-  views.restore(LOGIN);
   views.show(PLANNER, REVIEWER);
-  views.show(null, null, REVIEWER, true);
+  views.sleepAll();
   views.keepOpen("bad/id");
   views.show("bad id");
   expect(views.mounted()).toEqual([]);
-  expect(views.opened()).toEqual([PLANNER, REVIEWER]);
+  expect(views.opened(LOGIN)).toEqual([PLANNER, REVIEWER]);
   expect(views.lastAssignment(LOGIN)).toEqual({ left: PLANNER, right: REVIEWER });
 
   views.close(PLANNER);
   const reloaded = new LiveViews();
   reloaded.restore(LOGIN);
-  expect(reloaded.opened()).toEqual([REVIEWER]);
+  expect(reloaded.opened(LOGIN)).toEqual([REVIEWER]);
   expect(reloaded.lastAssignment(LOGIN)).toEqual({ left: REVIEWER, right: null });
+});
+
+test("an invalid address also ends an existing linger window", () => {
+  const views = storeOnFakeClock();
+  views.show(PLANNER, REVIEWER);
+  views.show(null, null, REVIEWER);
+  views.sleepAll();
+  expect(views.mounted()).toEqual([]);
+  expect(views.lastAssignment(LOGIN)).toEqual({ left: PLANNER, right: REVIEWER });
+
+  views.show(TESTER);
+  expect(views.mounted()).toEqual([TESTER]);
+});
+
+test("restore keeps only valid open IDs and rejects an out-of-range divider share", () => {
+  window.sessionStorage.setItem(STORAGE_KEY, JSON.stringify([PLANNER, 7, "bad/id", PLANNER]));
+  window.sessionStorage.setItem(ASSIGNMENT_KEY, JSON.stringify([TESTER, PLANNER, null]));
+  window.sessionStorage.setItem(SHARE_KEY, "1");
+
+  const views = storeOnFakeClock();
+  expect(views.opened(LOGIN)).toEqual([PLANNER]);
+  expect(views.lastAssignment(LOGIN)).toEqual({ left: PLANNER, right: null });
+  expect(views.paneShare(LOGIN)).toBe(DEFAULT_PANE_SHARE);
+});
+
+test("unreadable assignment and share entries do not hide the saved rows", () => {
+  window.sessionStorage.setItem(STORAGE_KEY, JSON.stringify([PLANNER, REVIEWER]));
+  window.sessionStorage.setItem(ASSIGNMENT_KEY, "{");
+  window.sessionStorage.setItem(SHARE_KEY, "not JSON");
+
+  const views = storeOnFakeClock();
+  expect(views.opened(LOGIN)).toEqual([PLANNER, REVIEWER]);
+  expect(views.lastAssignment(LOGIN)).toBeNull();
+  expect(views.paneShare(LOGIN)).toBe(DEFAULT_PANE_SHARE);
 });
 
 test("the snapshot names each view's state and draft length", () => {
@@ -252,6 +289,11 @@ test("the no-sleep switch leaves every opened view mounted", () => {
   expect(views.mounted()).toEqual([PLANNER, REVIEWER, TESTER]);
   expect(views.state(PLANNER)).toBe("live 30s");
   expect(views.state(TESTER)).toBe("live");
+
+  views.sleepAll();
+  expect(views.mounted()).toEqual([PLANNER, REVIEWER, TESTER]);
+  expect(views.state(TESTER)).toBe("live 30s");
+  expect(views.lastAssignment(LOGIN)).toEqual({ left: TESTER, right: null });
 });
 
 test("every change tells the subscribers, and letting go stops them", () => {

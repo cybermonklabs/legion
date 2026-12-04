@@ -42,6 +42,7 @@ import type { Agent, Message, MessageRead, UserAgentStates } from "../../api/typ
 import { messageDeliveryFields } from "../agents/delivery-fixture";
 import { thePageLeftItThere } from "../doc/readers-place";
 import { warmMarkdownRenderer } from "../refs/markdown-engine";
+import { AgentWorkspaceNavigation } from "../refs/WorkspaceLink";
 import { Sidebar } from "../sidebar/Sidebar";
 import {
   KEYED_SEND_ATTEMPT_MS,
@@ -60,6 +61,8 @@ import {
   NOT_ANSWERING_NOTICE,
   NOTHING_YET_TEXT,
 } from "./AgentConversationPage";
+import { useAgentWorkspace } from "./agent-workspace";
+import { liveViewsOf } from "./live-views";
 
 /** What each attempt of the live view's send is held to, beside the message it carries: its own
  *  deadline, nothing that would cut it short once it is out, and the key that names the press. */
@@ -146,7 +149,12 @@ beforeEach(() => {
 afterEach(() => {
   cleanup();
   for (const spy of spies.splice(0)) spy.mockRestore();
-  for (const client of clients.splice(0)) liveSocketFor(client).close();
+  for (const client of clients.splice(0)) {
+    liveViewsOf(client).signOut("sami");
+    liveSocketFor(client).close();
+  }
+  window.sessionStorage.removeItem("dispatch.agents.open:sami");
+  window.sessionStorage.removeItem("dispatch.agents.last-live:sami");
   sockets.restore();
 });
 
@@ -198,6 +206,19 @@ function LiveView(): ReactNode {
   return <AgentConversationPage front key={sessionId} sessionId={sessionId} />;
 }
 
+function ConversationFixture({ sidebar, links }: { sidebar: boolean; links: boolean }): ReactNode {
+  const workspace = useAgentWorkspace("sami", false);
+  return (
+    <AgentWorkspaceNavigation.Provider value={workspace.navigation}>
+      {sidebar ? <Sidebar user={{ event_head: "0", kind: "user", login: "sami" }} /> : null}
+      {links ? <SessionLinks /> : null}
+      <Routes>
+        <Route element={<LiveView />} path="/agents/:sessionId/live" />
+      </Routes>
+    </AgentWorkspaceNavigation.Provider>
+  );
+}
+
 /** Session `session`'s live view on `queryClient`, beside the navigation when `sidebar`. */
 function renderPage(
   queryClient: QueryClient,
@@ -208,11 +229,7 @@ function renderPage(
   return render(
     <MemoryRouter initialEntries={[`/agents/${session}/live`]}>
       <QueryClientProvider client={queryClient}>
-        {sidebar ? <Sidebar user={{ event_head: "0", kind: "user", login: "sami" }} /> : null}
-        {links ? <SessionLinks /> : null}
-        <Routes>
-          <Route element={<LiveView />} path="/agents/:sessionId/live" />
-        </Routes>
+        <ConversationFixture links={links} sidebar={sidebar} />
       </QueryClientProvider>
     </MemoryRouter>
   );

@@ -605,6 +605,40 @@ test("c6 pointer controls open, swap, drop, close, and resize panes", async ({ p
   await expectOrder(column, [third]);
 });
 
+// SLOW(>=2s): open three live views and close their panes in order with the keyboard.
+test("closing the only pane focuses the first remaining agent, then the empty workspace", async ({
+  page,
+}) => {
+  const [first, second, third] = await seedWorkspaceAgents(3);
+  for (const agent of [second, third]) await putAgentState(agent.id, { pinned: true });
+  await page.goto(liveAddress(first));
+  const left = pane(page, "left");
+  await expectPane(left, first);
+  await openAgentFromRail(page, second.id);
+  await expectPane(left, second);
+  await openAgentFromRail(page, third.id);
+  await expectPane(left, third);
+  const right = pane(page, "right");
+  const column = openColumn(page);
+  await expect(right).toHaveCount(0);
+  await expectOrder(column, [first, second, third]);
+  await expect(openRow(column, first).getByText("asleep", { exact: true })).toBeVisible();
+
+  const closeLeft = left.getByRole("button", { name: "Close left pane" });
+  await closeLeft.press("Enter");
+  await expectPane(left, first);
+  await expect(left).toBeFocused();
+  await expectOrder(column, [first, second]);
+  await closeLeft.press("Enter");
+  await expectPane(left, second);
+  await expect(left).toBeFocused();
+  await closeLeft.press("Enter");
+  await expect(page).toHaveURL("/agents/workspace");
+  await expect(left).toHaveCount(0);
+  await expectOrder(column, []);
+  await expect(page.getByTestId("agent-pane-area")).toBeFocused();
+});
+
 // SLOW(>=2s): exercise each workspace shortcut and check actual text entry in the composer.
 test("c6 workspace keys act outside the composer and shortcut help lists them", async ({
   page,

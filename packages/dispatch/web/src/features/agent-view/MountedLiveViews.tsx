@@ -34,7 +34,12 @@ import { AgentName, useAgentText } from "../refs/AgentName";
 import { ErrorBoundary } from "../shell/ErrorBoundary";
 import { type KeyBinding, useKeymap, useKeymapScope } from "../shell/keymap";
 import { useDocumentTitle } from "../shell/useDocumentTitle";
-import { type AgentPane, type AgentWorkspace, SPLIT_UNAVAILABLE } from "./agent-workspace";
+import {
+  type AgentPane,
+  type AgentWorkspace,
+  PANE_ATTRIBUTE,
+  SPLIT_UNAVAILABLE,
+} from "./agent-workspace";
 import { useMountedLiveViews } from "./live-views";
 import { OpenAgentsColumn, WorkspaceEmptyLine } from "./OpenAgentsColumn";
 import { WorkspaceSeparator } from "./WorkspaceSeparator";
@@ -149,7 +154,6 @@ function LivePane({
       }
       data-active-pane={visible && workspace.active === pane ? "true" : undefined}
       data-front={visible ? "true" : "false"}
-      data-pane={pane}
       data-session-id={sessionId}
       data-testid="agent-live-view"
       id={pane === undefined ? undefined : `agent-pane-${pane}`}
@@ -160,6 +164,7 @@ function LivePane({
       ref={setNodeRef}
       style={visible ? { gridColumn: pane === "left" ? 1 : 2, gridRow: 1 } : undefined}
       tabIndex={visible ? -1 : undefined}
+      {...{ [PANE_ATTRIBUTE]: pane }}
     >
       <ErrorBoundary region="this live view" resetKey={sessionId}>
         <Suspense fallback={null}>
@@ -240,6 +245,7 @@ export function MountedLiveViews({
     }
   }, [shown]);
   useLayoutEffect(workspace.focusOnEntry);
+  useLayoutEffect(workspace.focusOnClose);
   useLayoutEffect(() => {
     const move = restoreFocus.current;
     if (move === null || opened[move.to] !== move.sessionId) return;

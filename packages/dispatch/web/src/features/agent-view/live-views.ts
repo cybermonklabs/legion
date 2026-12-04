@@ -1,8 +1,11 @@
-/** The shell's live-view registry owns the open order, drafts, reading places and mount budget. */
+/** The shell's live-view registry owns pane state, drafts, reading places and the mount budget. */
 import { AGENT_STREAM_WATCH_TTL_MS } from "@legion/contracts/agent-stream";
 import { isSessionId } from "@legion/contracts/dispatch-text-rules";
 import { type QueryClient, useQueryClient } from "@tanstack/react-query";
 import { useSyncExternalStore } from "react";
+
+import { pageStorage, readEntry, shape } from "../writes/tab-storage";
+import { DEFAULT_PANE_SHARE } from "./workspace-width";
 
 /** Where a reader was in a view's transcript: the turn they were reading, by the key it carries
  *  in `data-message-id`, and where that turn sat on their screen. `use-live-follow.ts` measures
@@ -59,6 +62,9 @@ const NOTHING_MOUNTED: readonly string[] = [];
 
 const openStorageKey = (login: string) => `dispatch.agents.open:${login}`;
 const assignmentStorageKey = (login: string) => `dispatch.agents.last-live:${login}`;
+const shareStorageKey = (login: string) => `dispatch.agents.pane-share:${login}`;
+const storedArray = shape.array(shape.unknown);
+const storedSessionId = (id: unknown): id is string => shape.string(id) && isSessionId(id);
 
 interface PaneAssignment {
   left: string;
@@ -72,42 +78,36 @@ export class LiveViews {
   #left: string | null = null;
   #right: string | null = null;
   #linger: number | undefined;
-  #lingering: readonly string[] = NOTHING_MOUNTED;
+  #preferredLinger: string | null = null;
+  #fallbackLinger: string | null = null;
   #last: PaneAssignment | null = null;
   #mounted: readonly string[] = NOTHING_MOUNTED;
   #open: readonly string[] = NOTHING_MOUNTED;
-  // Undefined is a standalone store. Null is an authenticated workspace after sign-out.
-  #login: string | null | undefined;
+  #paneShare = DEFAULT_PANE_SHARE;
+  #login: string | null = null;
 
-  /** Restore the order and last assignment. Every stored row starts asleep. */
+  /** Restore the tab's workspace for this login. Every stored row starts asleep. */
   restore(login: string): void {
     if (login === this.#login) return;
     this.#reset();
     this.#login = login;
-    try {
-      const stored: unknown = JSON.parse(
-        window.sessionStorage.getItem(openStorageKey(login)) ?? "[]"
-      );
-      if (Array.isArray(stored)) {
-        this.#open = [
-          ...new Set(
-            stored.filter((id): id is string => typeof id === "string" && isSessionId(id))
-          ),
-        ];
-      }
-      const last: unknown = JSON.parse(
-        window.sessionStorage.getItem(assignmentStorageKey(login)) ?? "null"
-      );
-      if (Array.isArray(last)) {
-        const [left, right] = (last as unknown[]).filter(
-          (id): id is string => typeof id === "string" && this.#open.includes(id)
+    const storage = pageStorage();
+    if (storage !== undefined) {
+      const stored = readEntry(storage, openStorageKey(login));
+      if (storedArray(stored)) this.#open = [...new Set(stored.filter(storedSessionId))];
+
+      const last = readEntry(storage, assignmentStorageKey(login));
+      if (storedArray(last)) {
+        const [left, right] = last.filter(
+          (id): id is string => shape.string(id) && this.#open.includes(id)
         );
         if (left !== undefined) {
           this.#last = { left, right: right !== left ? (right ?? null) : null };
         }
       }
-    } catch {
-      // A blocked store or an old value does not stop the address from opening a view.
+
+      const share = readEntry(storage, shareStorageKey(login));
+      if (shape.number(share) && share > 0 && share < 1) this.#paneShare = share;
     }
     this.#changed();
   }
@@ -122,36 +122,41 @@ export class LiveViews {
   #reset(): void {
     this.#clearLinger();
     this.#last = null;
+    this.#paneShare = DEFAULT_PANE_SHARE;
     this.#entries.clear();
     this.#open = NOTHING_MOUNTED;
     this.#left = null;
     this.#right = null;
   }
 
-  opened = (login?: string): readonly string[] =>
-    login === undefined || login === this.#login ? this.#open : NOTHING_MOUNTED;
+  opened = (login: string): readonly string[] =>
+    login === this.#login ? this.#open : NOTHING_MOUNTED;
   mounted = (): readonly string[] => this.#mounted;
 
   lastAssignment(login: string): PaneAssignment | null {
     return login === this.#login ? this.#last : null;
   }
 
+  paneShare(login: string): number {
+    return login === this.#login ? this.#paneShare : DEFAULT_PANE_SHARE;
+  }
+
+  setPaneShare(login: string, share: number): void {
+    if (login !== this.#login || share === this.#paneShare) return;
+    this.#paneShare = share;
+    this.#save(shareStorageKey, share);
+    this.#notify();
+  }
+
   #remember(left: string | null, right: string | null): void {
     if (left === (this.#last?.left ?? null) && right === (this.#last?.right ?? null)) return;
     this.#last = left === null ? null : { left, right };
-    if (typeof this.#login !== "string") return;
-    try {
-      window.sessionStorage.setItem(
-        assignmentStorageKey(this.#login),
-        JSON.stringify([left, right])
-      );
-    } catch {
-      // The workspace still remembers its panes when storage is unavailable.
-    }
+    this.#save(assignmentStorageKey, [left, right]);
   }
 
   /** Keep the row of a session named by a link even if there isn't room to show it. */
   keepOpen(sessionId: string): void {
+    if (this.#login === null) return;
     if (this.#addOpen(sessionId)) {
       this.#saveOrder();
       this.#changed();
@@ -165,11 +170,15 @@ export class LiveViews {
   }
 
   #saveOrder(): void {
-    if (typeof this.#login !== "string") return;
+    this.#save(openStorageKey, this.#open);
+  }
+
+  #save(key: (login: string) => string, value: unknown): void {
+    if (this.#login === null) return;
     try {
-      window.sessionStorage.setItem(openStorageKey(this.#login), JSON.stringify(this.#open));
+      pageStorage()?.setItem(key(this.#login), JSON.stringify(value));
     } catch {
-      // The order still works in memory when storage is unavailable.
+      // The workspace still works in memory when storage is unavailable.
     }
   }
 
@@ -191,8 +200,13 @@ export class LiveViews {
     this.#entries.delete(sessionId);
     if (this.#last?.left === sessionId) this.#remember(this.#last.right, null);
     else if (this.#last?.right === sessionId) this.#remember(this.#last.left, null);
-    this.#lingering = this.#lingering.filter((id) => id !== sessionId);
-    if (this.#lingering.length === 0) this.#clearLinger();
+    if (this.#preferredLinger === sessionId) {
+      this.#preferredLinger = this.#fallbackLinger;
+      this.#fallbackLinger = null;
+    } else if (this.#fallbackLinger === sessionId) {
+      this.#fallbackLinger = null;
+    }
+    if (this.#preferredLinger === null) this.#clearLinger();
     this.#saveOrder();
     this.#changed();
   }
@@ -200,14 +214,17 @@ export class LiveViews {
   #clearLinger(): void {
     window.clearTimeout(this.#linger);
     this.#linger = undefined;
-    this.#lingering = NOTHING_MOUNTED;
+    this.#preferredLinger = null;
+    this.#fallbackLinger = null;
   }
 
-  #startLinger(sessions: readonly string[]): void {
+  #startLinger(preferred: string, fallback: string | null = null): void {
     this.#clearLinger();
-    this.#lingering = sessions;
+    this.#preferredLinger = preferred;
+    this.#fallbackLinger = fallback;
     this.#linger = window.setTimeout(() => {
-      for (const id of this.#lingering) this.#sleep(id);
+      if (this.#preferredLinger !== null) this.#sleep(this.#preferredLinger);
+      if (this.#fallbackLinger !== null) this.#sleep(this.#fallbackLinger);
       this.#clearLinger();
       this.#changed();
     }, AGENT_STREAM_WATCH_TTL_MS);
@@ -215,15 +232,10 @@ export class LiveViews {
 
   /** Only a departure starts a watch window. A return can spend its remaining capacity without
    *  renewing the deadline. A visible split spends the entire budget. */
-  show(
-    left: string | null,
-    right: string | null = null,
-    focused: string | null = null,
-    transient = false
-  ): void {
-    if (left !== null && !isSessionId(left)) return;
+  show(left: string | null, right: string | null = null, focused: string | null = null): void {
+    if (this.#login === null || (left !== null && !isSessionId(left))) return;
     if (left === null || right === left || (right !== null && !isSessionId(right))) right = null;
-    if (left === this.#left && right === this.#right && !transient) return;
+    if (left === this.#left && right === this.#right) return;
     const previousLeft = this.#left;
     const previousRight = this.#right;
     this.#left = left;
@@ -236,25 +248,44 @@ export class LiveViews {
 
     // The browser's negative control leaves every opened view mounted until explicitly closed.
     if (window.__dispatchNoViewSleep !== true) {
-      if (transient || right !== null || (previousRight !== null && left !== null)) {
+      if (right !== null || (previousRight !== null && left !== null)) {
         this.#clearLinger();
       } else if (previousRight !== null && previousLeft !== null) {
-        this.#startLinger(
-          focused === previousRight ? [previousRight, previousLeft] : [previousLeft, previousRight]
-        );
+        if (focused === previousRight) this.#startLinger(previousRight, previousLeft);
+        else this.#startLinger(previousLeft, previousRight);
       } else if (previousLeft !== null && this.#entries.get(previousLeft)?.awake === true) {
-        this.#startLinger([previousLeft]);
-      } else if (left !== null && this.#lingering.length > 0) {
-        const remaining = this.#lingering.find((id) => id !== left);
-        if (remaining === undefined) this.#clearLinger();
-        else if (this.#lingering.length > 1) this.#lingering = [remaining];
+        this.#startLinger(previousLeft);
+      } else if (left !== null && this.#preferredLinger !== null) {
+        // Returning to one pane leaves room for the preferred watch, or its fallback when
+        // the preferred pane is already visible. Neither gets a new deadline.
+        if (this.#preferredLinger === left) this.#preferredLinger = this.#fallbackLinger;
+        this.#fallbackLinger = null;
+        if (this.#preferredLinger === null) this.#clearLinger();
       }
       for (const id of this.#mounted) {
-        if (id !== left && id !== right && !this.#lingering.includes(id)) this.#sleep(id);
+        if (
+          id !== left &&
+          id !== right &&
+          id !== this.#preferredLinger &&
+          id !== this.#fallbackLinger
+        ) {
+          this.#sleep(id);
+        }
       }
     }
     if (left !== null) this.#entry(left).awake = true;
     if (right !== null) this.#entry(right).awake = true;
+    this.#changed();
+  }
+
+  /** An invalid address shows no registered view and does not change the saved workspace. */
+  sleepAll(): void {
+    this.#left = null;
+    this.#right = null;
+    if (window.__dispatchNoViewSleep !== true) {
+      this.#clearLinger();
+      for (const id of this.#mounted) this.#sleep(id);
+    }
     this.#changed();
   }
 
@@ -271,10 +302,7 @@ export class LiveViews {
   /** Writes the unsent text without putting the session in the open list. */
   setDraft(sessionId: string, text: string): void {
     // A composer saves once more as it unmounts. That must not recreate a closed entry.
-    const entry =
-      this.#login === undefined && text !== ""
-        ? this.#entry(sessionId)
-        : this.#entries.get(sessionId);
+    const entry = this.#entries.get(sessionId);
     if (entry === undefined || entry.draft === text) return;
     entry.draft = text;
     const reported = window.__dispatchLiveViews?.views;
@@ -291,10 +319,7 @@ export class LiveViews {
   }
 
   setPlace(sessionId: string, place: LivePlace | null): void {
-    const entry =
-      this.#login === undefined && place !== null
-        ? this.#entry(sessionId)
-        : this.#entries.get(sessionId);
+    const entry = this.#entries.get(sessionId);
     const held = entry?.place;
     // The same turn at the same offset is where the reader already was, which tells nobody
     // anything: the hook reports the place on every scroll event it answers.
