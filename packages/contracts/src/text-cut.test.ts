@@ -1,5 +1,5 @@
 import { expect, test } from "bun:test";
-import { characterStart, cutText, stepCharacters } from "./text-cut";
+import { characterStart, cutText, firstGrapheme, stepCharacters } from "./text-cut";
 
 const cuts = [
   ["lone high surrogate at the cut", "ab\uD800cd", 3, "ab"],
@@ -54,4 +54,14 @@ const steps = [
 
 test.each(steps)("stepCharacters: %s", (_label, text, from, count, expected) => {
   expect(stepCharacters(text, from, count)).toBe(expected);
+});
+
+const graphemeStarts = [
+  ["flag", "🇫🇷 Paris ops", "🇫🇷"],
+  ["skin-tone emoji", "👍🏽 Go team", "👍🏽"],
+  ["empty text", "", ""],
+] as const;
+
+test.each(graphemeStarts)("firstGrapheme: %s", (_label, text, expected) => {
+  expect(firstGrapheme(text)).toBe(expected);
 });

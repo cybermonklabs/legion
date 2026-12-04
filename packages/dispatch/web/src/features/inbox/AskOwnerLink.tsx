@@ -1,10 +1,10 @@
 import { inboxThreadRow } from "@legion/contracts/dispatch-api-constants";
-import { stepCharacters } from "@legion/contracts/text-cut";
+import { firstGrapheme, stepCharacters } from "@legion/contracts/text-cut";
 import type { ReactNode } from "react";
 import { Link } from "react-router-dom";
 
 import type { InboxRow, MyReplyRow, OpenAskOwner } from "../../api/types";
-import { firstGrapheme, StripMeasure, StripText, stripTextLine } from "../../components/strip-text";
+import { StripMeasure, StripText, stripTextLine } from "../../components/strip-text";
 import { TruncatedText } from "../../components/TruncatedText";
 import { textMutedOnCanvas } from "../../theme/classes";
 import { linkHoverText, linkText } from "../../theme/shell-classes";

@@ -2,6 +2,8 @@
  * Cuts and steps in a JavaScript string, whose length counts UTF-16 units, that never fall
  * between the two halves of a surrogate pair. A cut at a number of units goes through `cutText`,
  * so two views that cut one text at one length cut it alike, a lone surrogate included.
+ * It also gives a text's first grapheme, keeping a flag, a skin-tone emoji or an accented
+ * letter whole.
  *
  * Imported as `@legion/contracts/text-cut`, never from the package's root: the root brings its
  * schemas and zod with it.
@@ -61,4 +63,11 @@ export function stepCharacters(text: string, from: number, count: number): numbe
     }
   }
   return at;
+}
+
+const graphemes = new Intl.Segmenter();
+
+/** A text's first grapheme, whole, or `""` when the text is empty. */
+export function firstGrapheme(text: string): string {
+  return graphemes.segment(text).containing(0)?.segment ?? "";
 }
