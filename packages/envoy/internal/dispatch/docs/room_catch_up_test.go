@@ -158,7 +158,7 @@ func replaceStoredHistory(t *testing.T, database *store.Store, artifactID, markd
 		t.Fatalf("lock the document: %v", err)
 	}
 	persist := NewPgVersioned(database)
-	stored, err := readHeadState(ctx, tx, artifactID)
+	stored, err := readHistoryHead(ctx, tx, artifactID)
 	if err != nil {
 		t.Fatalf("read the head and the generation the rebuild replaces: %v", err)
 	}

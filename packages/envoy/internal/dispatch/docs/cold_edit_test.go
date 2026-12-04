@@ -148,7 +148,7 @@ func (s *insideFirstLoadStore) Load(ctx context.Context, room string) (persisten
 	if err != nil {
 		return persistence.LoadResult{}, err
 	}
-	return persistence.LoadResult{Update: loaded.Update, Version: loaded.Version}, nil
+	return loaded.loadResult(), nil
 }
 
 // A browser that opens a document and edits it while a cold write is in flight keeps its edit, and

@@ -498,12 +498,12 @@ func (s *Service) rebuildFork(ctx context.Context, write *liveWrite) (*crdt.Doc,
 }
 
 // readFork is a transaction's one read of write's document. It first takes the document's
-// advisory lock with the head (headUnderDocumentLock), which the transaction then holds until it
-// ends, as every durable writer of the document takes it before it appends: no append of this
-// process or another lands between this read and the transaction's commit, so the head read here
-// is the one every append of the transaction meets, and the room's cursor beside it is exact - a
-// writer of this process advances it inside that lock, after the commit that raised the head, and
-// what this transaction stored of the room itself is folded in (roomBehindHead,
+// advisory lock with the head (historyHeadUnderDocumentLock), which the transaction then holds
+// until it ends, as every durable writer of the document takes it before it appends: no append
+// of this process or another lands between this read and the transaction's commit, so the head
+// read here is the one every append of the transaction meets, and the room's cursor beside it is
+// exact - a writer of this process advances it inside that lock, after the commit that raised the
+// head, and what this transaction stored of the room itself is folded in (roomBehindHead,
 // transactionCursor). The lock assigns the transaction no transaction id (pg_advisory_xact_lock),
 // and the head counts the appends the transaction has queued for its write phase, which the table
 // does not hold yet (transactionHead). Only the room's own durable writers wait for the lock -
@@ -610,11 +610,14 @@ func (s *Service) roomBehindHead(ctx context.Context, room string, live *crdt.Do
 	if err := read.resolved(ctx); err != nil {
 		return false, err
 	}
-	if stored.generation > read.historyGeneration() {
-		s.catchUps.request(room, catchUpAsked)
-		return true, nil
+	stand := standOf(read)
+	if !roomOffHistory(stand, stored) {
+		return false, nil
 	}
-	return read.heldThrough() != stored.head, nil
+	if stored.generation > stand.generation {
+		s.catchUps.request(room, catchUpAsked)
+	}
+	return true, nil
 }
 
 // warmFork is readFork's fork of live, the room resident for write's document: the room as of an

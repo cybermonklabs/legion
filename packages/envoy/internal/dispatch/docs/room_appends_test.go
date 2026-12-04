@@ -1212,13 +1212,16 @@ func leaseCallBound(t *testing.T) time.Duration {
 	return time.Until(deadline)
 }
 
-// A room's append that returns before its commit rolls its transaction back on its own connection
-// before it gives the document's session lock back, and that rollback runs under the bound the
-// unlock runs under (duty.LeaseCall). Unbounded, on a half-open connection it waits for the
-// kernel's retransmission limit - about fifteen minutes - and it waits holding the room's
-// in-process lock, a connection of the room-appends pool and the document's session lock, so the
-// room's next writer waits all of that out at holdRoom. Every path that returns before its commit
-// sends it: an empty run, a gate refusal, a gate read error, a failed writes batch.
+// A room's append that returns before its commit rolls its transaction back on its own
+// connection, and that rollback runs under duty.LeaseCall's bound. Unbounded, on a half-open
+// connection it waits for the kernel's retransmission limit - about fifteen minutes - and it
+// waits holding the room's in-process lock, a connection of the room-appends pool and, in the
+// transaction it is rolling back, the document's advisory lock, so the room's next writer waits
+// all of that out at holdRoom. A rollback that did not answer leaves what its connection's
+// session still holds unknown, so that connection is closed rather than given back
+// (closeRoomConnection), and Postgres ends the transaction and its lock with the session. Every
+// path that returns before its commit sends the rollback: an empty run, a gate refusal, a gate
+// read error, a failed writes batch.
 //
 // Here the gate refuses a browser's update on an issue closed longer ago than closeMargin
 // (ErrIssueClosed), and the link under the append's connection stops forwarding just before the
@@ -1310,7 +1313,7 @@ func TestARefusedRoomAppendsRollbackIsBoundedOnAHalfOpenLink(t *testing.T) {
 			t.Fatalf("the append of an update the gate refuses = %v, want ErrIssueClosed", err)
 		}
 	case <-time.After(3 * bound):
-		t.Fatalf("the append had not returned %v after it began, three times the rollback's %v bound: it is waiting on a half-open connection, holding the room's lock, its connection and the session lock",
+		t.Fatalf("the append had not returned %v after it began, three times the rollback's %v bound: it is waiting on a half-open connection, holding the room's lock, its connection and the document's lock in the transaction it is rolling back",
 			time.Since(start), bound)
 	}
 	if !stopped.Load() {

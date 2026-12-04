@@ -481,14 +481,13 @@ func (p *Pool) Listener(ctx context.Context) (*pgx.Conn, error) {
 // (ErrNestedAcquire) for the reason the other separate pools are: a connection that belongs to no
 // shared-pool caller cannot close the cycle the guard prevents, so a request holding one of the
 // shared pool's transactions may use one. Two such connections are held per process in
-// production: the shared
-// listener hub that cmd/dispatch dials, whose name is how every Dispatch process reads which
-// processes are listening (docs.ListenerApplicationPrefix), and the document rooms' NOTIFY sender
-// (docs/room_sync.go), which a request inside a transaction sends through. A document's prune
-// takes a third, "dispatch-prune <process id>", held across its two transactions for the session
-// lock they share (docs.PgVersioned.PruneAfter): no production path prunes, and one prune of a
-// process holds one at a time, so it is not counted in ConnectionsPerProcess, as the test hooks'
-// fan-out is not.
+// production: the shared listener hub that cmd/dispatch dials, whose name is how every Dispatch
+// process reads which processes are listening (docs.ListenerApplicationPrefix), and the document
+// rooms' NOTIFY sender (docs/room_sync.go), which a request inside a transaction sends through.
+// A document's prune takes a third, "dispatch-prune <process id>", held across its two
+// transactions for the session lock they share (docs.PgVersioned.PruneAfter): no production path
+// prunes, and one prune of a process holds one at a time, so it is not counted in
+// ConnectionsPerProcess, as the test hooks' fan-out is not.
 func (p *Pool) Dedicated(ctx context.Context, applicationName string) (*pgx.Conn, error) {
 	if err := refuseAtCut(ctx, "Dedicated"); err != nil {
 		return nil, err

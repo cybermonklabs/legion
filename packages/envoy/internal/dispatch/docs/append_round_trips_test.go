@@ -363,8 +363,8 @@ func TestAWarmBrowserKeystrokeFlushesInTwoRoundTrips(t *testing.T) {
 // What the saving above must not cost: the room's two durable writers of one document, a live
 // write and the room's own persistence worker, are serialised by the room's advisory lock. The
 // write takes it in its own transaction at its one read of the document (readFork,
-// headUnderDocumentLock) and holds it until the transaction ends; the worker's batch takes it in
-// its own transaction, in the pipeline that begins it (appendRoomTx). That lock
+// historyHeadUnderDocumentLock) and holds it until the transaction ends; the worker's batch
+// takes it in its own transaction, in the pipeline that begins it (appendRoomTx). That lock
 // is also what lets every append of a flush skip a lock of its own (Service.flushThrough's
 // rule): a flush runs inside the transaction its caller already locked the room in. The write's
 // own appends are queued on its write phase and go out with the rest of that batch
@@ -421,7 +421,7 @@ func TestALiveWriteAndAKeystrokeQueueOnTheRoomsLockAndNeitherIsLost(t *testing.T
 	}
 	for _, appended := range []string{"the append gate read", "the append's insert"} {
 		if labels := recorder.labelsOn(writeConn); slices.Contains(labels, appended) {
-			t.Fatalf("the live write queued behind the room's lock only after %q, so it did not wait at its one read of the document (readFork, headUnderDocumentLock); it ran:\n\t%s",
+			t.Fatalf("the live write queued behind the room's lock only after %q, so it did not wait at its one read of the document (readFork, historyHeadUnderDocumentLock); it ran:\n\t%s",
 				appended, strings.Join(labels, "\n\t"))
 		}
 	}

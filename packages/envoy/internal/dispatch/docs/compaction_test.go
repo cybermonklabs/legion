@@ -247,7 +247,7 @@ func TestACompactionDropsItsFoldWhenARebuildRunsInsideIt(t *testing.T) {
 		if err := lockDocumentRoom(ctx, tx, artifactID); err != nil {
 			t.Fatalf("lock the document: %v", err)
 		}
-		stored, err := readHeadState(ctx, tx, artifactID)
+		stored, err := readHistoryHead(ctx, tx, artifactID)
 		if err != nil {
 			t.Fatalf("read the head and the generation the rebuild replaces: %v", err)
 		}

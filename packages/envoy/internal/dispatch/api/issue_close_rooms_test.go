@@ -227,7 +227,8 @@ func waitPastOnTheDatabasesClock(t *testing.T, database *store.Store, span time.
 }
 
 // waitForDocumentLockWaiter returns once a session of database waits on a document's advisory lock
-// (a room's append, lockRoom). Its one bound is the test binary's deadline (testwait.Until).
+// (a room's append, lockRoomTxStatement). Its one bound is the test binary's deadline
+// (testwait.Until).
 func waitForDocumentLockWaiter(t *testing.T, database *store.Store) {
 	t.Helper()
 	testwait.Until(t, "an append to wait on the document's lock (the sessions waiting)", func() (int, bool) {

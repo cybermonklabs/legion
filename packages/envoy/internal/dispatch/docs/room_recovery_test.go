@@ -107,7 +107,7 @@ func (s *failRoomDuringLoadStore) Load(ctx context.Context, room string) (persis
 	if err != nil {
 		return persistence.LoadResult{}, err
 	}
-	return persistence.LoadResult{Update: loaded.Update, Version: loaded.Version}, nil
+	return loaded.loadResult(), nil
 }
 
 func (s *failRoomDuringLoadStore) LoadDocument(ctx context.Context, room string) (LoadedDocument, error) {

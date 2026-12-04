@@ -1,6 +1,6 @@
 -- 20261202233927_doc_room_state.up.sql
 --
--- One row per document holding its room generation, stored head version and removal state.
+-- One row per document holding its history generation, stored head version and removal state.
 -- Each transaction that changes a document's stored history writes this row; a document with
 -- no row yet gets one at its next change.
 --

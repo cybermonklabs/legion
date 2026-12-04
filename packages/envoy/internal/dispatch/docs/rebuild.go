@@ -84,7 +84,7 @@ func (s *Service) RebuildDocument(ctx context.Context, artifactID string, markdo
 	// an append, a prune or a rebuild that lands between the two leaves the pair behind the
 	// history judged and the rebuild refused rather than let through over a history nothing
 	// judged.
-	judged, err := s.persistence.headState(ctx, artifactID)
+	judged, err := s.persistence.historyHead(ctx, artifactID)
 	if err != nil {
 		return RebuildReport{}, VersionResult{}, fmt.Errorf("%w: read the document's head before rebuild: %v", ErrServiceUnavailable, err)
 	}
@@ -245,8 +245,8 @@ func (s *Service) RebuildDocument(ctx context.Context, artifactID string, markdo
 	report, err := s.persistence.RebuildTx(ctx, tx, artifactID, persistence.Version(judged.head), judged.generation, seed)
 	if err != nil {
 		// A refusal leaves this process's room, if it holds one, standing on whatever history is
-		// stored now; the follower reads it once this transaction has ended (askCatchUpOnReplaced).
-		return RebuildReport{}, VersionResult{}, s.askCatchUpOnReplaced(artifactID, err)
+		// stored now; the follower reads it once this transaction has ended (askCatchUpOn).
+		return RebuildReport{}, VersionResult{}, s.askCatchUpOn(artifactID, err, ErrDocumentLive)
 	}
 	report.SourceVersion = latest.Number
 	report.ValidationError = validationErr.Error()

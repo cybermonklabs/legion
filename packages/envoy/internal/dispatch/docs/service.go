@@ -224,9 +224,9 @@ type VersionedStore interface {
 	// head and the history generation of that one read (StoredLoad). Load, ygo's own, is the same
 	// read without the generation.
 	LoadRoom(ctx context.Context, room string) (StoredLoad, error)
-	// headState is the head and the history generation in one read of the pool that owns loads,
-	// which a socket's admission makes before its preload is taken (takePreload).
-	headState(ctx context.Context, room string) (historyHead, error)
+	// historyHead is the head and the history generation in one read of the pool that owns
+	// loads, which a socket's admission makes before its preload is taken (takePreload).
+	historyHead(ctx context.Context, room string) (historyHead, error)
 	compactRoom(ctx context.Context, room string, rule compactRule, wait bool) (compactResult, error)
 	pgVersioned() *PgVersioned
 }
@@ -2240,8 +2240,7 @@ func (s *Service) commitSettlement(ctx context.Context, tx pgx.Tx, ledger *Ledge
 		appended = flush.appended(nil)
 		advanced = len(appended) > 0
 		if advanced {
-			recordInFlight(flush.cursor, appended)
-			inFlight = append(inFlight, inFlightRun{cursor: flush.cursor, versions: appended})
+			inFlight = recordInFlightRun(inFlight, flush.cursor, appended)
 		}
 		captures = append(captures, flushCapture(flush))
 	}
@@ -2250,10 +2249,10 @@ func (s *Service) commitSettlement(ctx context.Context, tx pgx.Tx, ledger *Ledge
 		s.beforeSettleCommit(room)
 	}
 	if err := s.commitConsuming(ctx, tx, captures, ended); err != nil {
-		dropInFlightRuns(inFlight)
+		resolveInFlightRuns(inFlight, false)
 		return advanced, err
 	}
-	landInFlightRuns(inFlight)
+	resolveInFlightRuns(inFlight, true)
 	// The settlement's own transaction commits here rather than through Ledger.Commit, so the
 	// display tree of the version it wrote is stored here too: a settlement's version is a text
 	// a reader is shown like any other, and its markdown is this write's own, not the markdown of
@@ -2631,7 +2630,7 @@ func (s *Service) lockSettlementCursor(ctx context.Context, tx pgx.Tx, room stri
 		return row.Scan(&previous)
 	})
 	wait.Queue(`select set_config('lock_timeout', '100ms', true)`)
-	wait.Queue(`select pg_advisory_xact_lock(hashtext($1))`, room)
+	wait.Queue(lockRoomTxStatement, room)
 	err := tx.SendBatch(ctx, wait).Close()
 	if pgErr := (*pgconn.PgError)(nil); errors.As(err, &pgErr) && pgErr.Code == "55P03" {
 		undo := &pgx.Batch{}

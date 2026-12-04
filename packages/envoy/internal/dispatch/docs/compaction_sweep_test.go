@@ -246,7 +246,7 @@ func TestDeleteAndRebuildTakeTheDocumentOffTheSweepsList(t *testing.T) {
 	if err := lockDocumentRoom(ctx, tx, rebuilt); err != nil {
 		t.Fatalf("lock the document: %v", err)
 	}
-	stored, err := readHeadState(ctx, tx, rebuilt)
+	stored, err := readHistoryHead(ctx, tx, rebuilt)
 	if err != nil {
 		t.Fatalf("read the head and the generation the rebuild replaces: %v", err)
 	}

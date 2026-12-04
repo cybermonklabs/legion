@@ -113,13 +113,13 @@ func (f compactFold) point() rowVersion {
 // either the rows themselves, for a fold with no connection held, or, past foldBufferBytes, a
 // stream of them it folds before that transaction ends. Its write takes a connection of the same
 // pool and opens its transaction under the room's lock (withRoomTx), waiting for the lock only
-// when wait is set and otherwise
-// leaving a busy room (compactBusy), then checks inside its transaction that the rows at or below
-// the fold point are the ones it folded, version for version and xmin for xmin. A write that found
-// them changed - a prune, a rebuild, a delete, a compaction by another process or by an older
-// build, an append that reused a pruned number - drops the fold (compactDropped); so does one that
-// had to finish a stranded prune (recoverPruneTx), which it commits, so the next compaction folds
-// the rows that prune left. A row appended above the fold point changes nothing it folded.
+// when wait is set and otherwise leaving a busy room (compactBusy), then checks inside its
+// transaction that the rows at or below the fold point are the ones it folded, version for
+// version and xmin for xmin. A write that found them changed - a prune, a rebuild, a delete, a
+// compaction by another process or by an older build, an append that reused a pruned number -
+// drops the fold (compactDropped); so does one that had to finish a stranded prune
+// (recoverPruneTx), which it commits, so the next compaction folds the rows that prune left. A
+// row appended above the fold point changes nothing it folded.
 //
 // The folded row's content_changed says whether any row it folded past the settlement cursor -
 // the latest version's doc_update_version, read inside the write's transaction, under the lock
@@ -251,9 +251,9 @@ func (p *PgVersioned) readCompaction(ctx context.Context, pool *pgxpool.Pool, ro
 }
 
 // writeCompaction writes folded back under the room's lock, in one transaction on a connection of
-// pool (withRoomTx), when the rows
-// at or below its fold point are still the ones it folded (compactRoom), and takes the document off
-// the sweep's list (doc_compaction_owed) when no row stands above the fold point.
+// pool (withRoomTx), when the rows at or below its fold point are still the ones it folded
+// (compactRoom), and takes the document off the sweep's list (doc_compaction_owed) when no row
+// stands above the fold point.
 func (p *PgVersioned) writeCompaction(ctx context.Context, pool *pgxpool.Pool, room string, wait bool, folded compactFold) (compactResult, error) {
 	result := compactResult{outcome: compactDropped}
 	point := folded.point()

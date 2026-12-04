@@ -220,15 +220,15 @@ func periodBoundary(due time.Time, period time.Duration) time.Time {
 // closing its connection (FreeSessionLock, which gives every session lock's unlock this bound).
 const leaseCallTimeout = 5 * time.Second
 
-// LeaseCall is the context of one statement on a session lock's own connection: a lease's, any
-// lock FreeSessionLock gives back, and the rollback a room's batch of browser updates sends on
-// that connection in its commit's place (internal/dispatch/docs, appendRoomTx), which must be
-// bounded
-// for the same reason the unlock is (leaseCallTimeout). Three statements outside that set also
-// use it to run detached and bounded by leaseCallTimeout: a CI reconcile pass's start write
-// (internal/dispatch/cireconcile, beginPass), and its end write and the prune of old rows that
-// follows it on the same context (endPass). None may run on the pass's context, which a shutdown
-// cancels. Its timeout runs on clock.Real().
+// LeaseCall is the context of one statement on a session lock's own connection: a lease's, and
+// any lock FreeSessionLock gives back. Calls outside that set use it to run detached and bounded
+// by leaseCallTimeout, for the same reason the unlock is bounded: the rollback a room's batch of
+// browser updates sends in its commit's place and the close of the connection whose rollback did
+// not answer (internal/dispatch/docs, appendRoomTx, closeRoomConnection), the close of the
+// connection a document's prune holds across its two transactions (holdPruneRoom), a CI
+// reconcile pass's start write (internal/dispatch/cireconcile, beginPass), and its end write and
+// the prune of old rows that follows it on the same context (endPass). None may run on the
+// pass's context, which a shutdown cancels. Its timeout runs on clock.Real().
 func LeaseCall() (context.Context, context.CancelFunc) {
 	return LeaseCallOn(clock.Real())
 }

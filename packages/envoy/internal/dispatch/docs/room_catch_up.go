@@ -22,7 +22,7 @@ import (
 // on the lane room sync gives the document-change channels.
 
 // documentHead is a documentHeadChannel payload: the document (R), the head its change left (V),
-// the process that made it (P) and the room generation it left (G), the document's room state
+// the process that made it (P) and the history generation it left (G), the document's room state
 // row as the announcing transaction wrote it (doc_room_state, announceDocumentHead). G is a
 // pointer because it is optional: the builds before this one announce no generation, and a
 // payload without one is one of theirs.
@@ -167,7 +167,7 @@ func (s *Service) catchUpRoom(ctx context.Context, q Queryer, room string, live 
 	}
 	// What the read saw is committed - a catch-up reads through the pool, or through a caller's
 	// transaction before that transaction has written any of this document's history - so it
-	// raises the instance's kept room head (R3), whatever the verdict below is.
+	// raises the instance's kept room head (roomHeadWatermark), whatever the verdict below is.
 	instance.committed.raise(bounds.generation, bounds.high)
 	if storedHistoryReplaced(roomStand{through: through, generation: instance.cursor.historyGeneration()}, bounds) {
 		return catchUpReplaced, nil

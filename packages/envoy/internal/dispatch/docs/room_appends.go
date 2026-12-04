@@ -30,7 +30,7 @@ import (
 // through that one and not marked stored, in the queue's order, which need not be the order of
 // the calls.
 //
-// The gate. Under the same lock, for an append a room cursor gates (appendingThrough),
+// The gate. Under the same lock, for an append a room cursor gates (appendingStand),
 // appendRoomTx calls gateAppend, which decides which updates of a document whose issue has closed
 // are stored: the prefix of the run that observedBeforeClose admits. gateAppend refuses the run
 // (ErrIssueClosed) when that prefix is empty. Otherwise appendRoomTx writes the prefix, and once
@@ -295,14 +295,15 @@ func (p *PgVersioned) appendRoomTx(ctx context.Context, room string, flush *Room
 		return 0, err
 	}
 	// The transaction's lock passes on at its commit, so from here the run is held as a live
-	// write's commit holds its own (D5, Ledger.takeRoomCursors). A flush takes the state it read
-	// the queue from, which it holds across the commit so that a writer taking the document's
-	// lock the instant the commit drops it finds this run marked stored rather than storing it
-	// again (commitConsuming takes it for the same reason); an append of parked bytes or of
-	// given updates has no queued class to mark and takes no state. The run's versions then
-	// stand in flight on the cursor the run was gated on, so a decision taken under that lock
-	// waits for the commit's answer rather than trusting a version the store may never hold.
-	state := (*roomState)(nil)
+	// write's commit holds its own (dispatch://INFRA-7423, Ledger.takeRoomCursors). A flush takes
+	// the state it read the queue from, which it holds across the commit so that a writer taking
+	// the document's lock the instant the commit drops it finds this run marked stored rather
+	// than storing it again (commitConsuming takes it for the same reason); an append of parked
+	// bytes or of given updates has no queued class to mark and takes no state. The run's
+	// versions then stand in flight on the cursor the run was gated on, so a decision taken under
+	// that lock waits for the commit's answer rather than trusting a version the store may never
+	// hold.
+	var state *roomState
 	if flush != nil {
 		state = flush.state
 		state.mu.Lock()
@@ -382,7 +383,6 @@ func (p *PgVersioned) appendRoomTx(ctx context.Context, room string, flush *Room
 	unlanded := flush.markStored(func(held *roomState) bool { return held == flush.state })
 	dropped := state.dropDrainedShadowLocked()
 	flush.service.unlockState(room, state)
-	state = nil
 	dropped.release()
 	for _, credit := range unlanded {
 		credit.landed()

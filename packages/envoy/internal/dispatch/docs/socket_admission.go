@@ -14,7 +14,6 @@ import (
 
 	"github.com/google/uuid"
 	gws "github.com/gorilla/websocket"
-	"github.com/reearth/ygo/persistence"
 	"github.com/reearth/ygo/provider/websocket"
 
 	"github.com/sjawhar/envoy/internal/contracts"
@@ -55,14 +54,15 @@ type preloadedDocument struct {
 // takePreload is the update a socket's admission check loaded for room, with what that check read
 // and rendered of it (admissionRendering, whose rendering is nil for an empty history), while the
 // stored history is still the one it loaded: the durable head and the history generation, read
-// from the store in one statement (headState), are both the ones the preload carries. The head
-// alone is not enough: every write that changes a document's stored state raises it (an append, a
-// rebuild) and compaction keeps both the head and the state, but a prune that regrew, a rebuild
-// or a delete can leave the head at a version the preload also read, over a history of other
-// items, and the generation is what tells those apart. A stale or absent preload is no answer,
-// and the caller loads the room itself. Either way the entry gives up the state it held, and no
-// preload outlives this load of the room: one offered while the load runs is swept where the load
-// records itself (onLoadDocument), and one offered after is not stored (offerPreload).
+// from the store in one statement (PgVersioned.historyHead), are both the ones the preload
+// carries. The head alone is not enough: every write that changes a document's stored state
+// raises it (an append, a rebuild) and compaction keeps both the head and the state, but a prune
+// that regrew, a rebuild or a delete can leave the head at a version the preload also read, over
+// a history of other items, and the generation is what tells those apart. A stale or absent
+// preload is no answer, and the caller loads the room itself. Either way the entry gives up the
+// state it held, and no preload outlives this load of the room: one offered while the load runs
+// is swept where the load records itself (onLoadDocument), and one offered after is not stored
+// (offerPreload).
 func (s *Service) takePreload(room string) (StoredLoad, admissionRendering, bool) {
 	value, ok := s.preloads.LoadAndDelete(room)
 	if !ok {
@@ -71,7 +71,7 @@ func (s *Service) takePreload(room string) (StoredLoad, admissionRendering, bool
 	preload := value.(*preloadedDocument)
 	loaded, rendered := preload.loaded, preload.rendered
 	preload.loaded, preload.rendered = StoredLoad{}, admissionRendering{}
-	stored, err := s.persistence.headState(context.Background(), room)
+	stored, err := s.persistence.historyHead(context.Background(), room)
 	if err != nil || stored.head != int64(loaded.Version) || stored.generation != loaded.Generation {
 		return StoredLoad{}, admissionRendering{}, false
 	}
@@ -496,7 +496,8 @@ func (s *Service) offerPreload(room string, loaded *StoredLoad, rendered admissi
 	}
 	s.unlockState(room, state)
 	if s.afterSocketPreload != nil {
-		s.afterSocketPreload(room, &persistence.LoadResult{Update: loaded.Update, Version: loaded.Version})
+		result := loaded.loadResult()
+		s.afterSocketPreload(room, &result)
 	}
 	if resident || lost {
 		return func() {}

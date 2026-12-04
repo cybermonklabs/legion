@@ -181,7 +181,7 @@ func (s *Service) takeLoadedState(room string) []byte {
 
 // took records versions, which this process is about to make durable for the room while its load
 // runs, as in flight: on the load until the instance exists, and on that instance's cursor after
-// (start). The commit that stores them lands them (land) or, where it failed, drops them (drop).
+// (start). The commit that stores them lands them, and one that failed drops them (resolve).
 func (load *roomLoad) took(versions []persistence.Version) {
 	load.mu.Lock()
 	defer load.mu.Unlock()
@@ -194,35 +194,23 @@ func (load *roomLoad) took(versions []persistence.Version) {
 	}
 }
 
-// land takes versions, which a commit has made durable, off the reservations took left and into
-// the versions the instance this load leaves behind holds: on the instance where one exists by
-// now, which land and drop reach through its cursor, and on the load's record otherwise, where
-// they join appended for start to fold in.
-func (load *roomLoad) land(versions []persistence.Version) {
+// resolve takes versions, which the commit that recorded them has answered for, off the
+// reservations took left: stored, which that commit made durable, join the versions the instance
+// this load leaves behind holds, and the rest, which it never stored, join nothing - the room
+// this load leaves behind never holds them. It resolves them on the instance where one exists by
+// now, which it reaches through that instance's cursor, and on the load's record otherwise,
+// where the stored ones join appended for start to fold in.
+func (load *roomLoad) resolve(versions []persistence.Version, stored bool) {
 	load.mu.Lock()
 	defer load.mu.Unlock()
 	if load.instance != nil {
-		landInFlight(&load.instance.cursor, versions)
+		resolveInFlight(&load.instance.cursor, versions, stored)
 		return
 	}
 	for _, version := range versions {
-		if load.dropReservedLocked(int64(version)) {
+		if load.dropReservedLocked(int64(version)) && stored {
 			load.appended = append(load.appended, int64(version))
 		}
-	}
-}
-
-// drop takes versions, which the commit that was to store them did not, off the reservations took
-// left: the room this load leaves behind never holds them.
-func (load *roomLoad) drop(versions []persistence.Version) {
-	load.mu.Lock()
-	defer load.mu.Unlock()
-	if load.instance != nil {
-		dropInFlight(&load.instance.cursor, versions)
-		return
-	}
-	for _, version := range versions {
-		load.dropReservedLocked(int64(version))
 	}
 }
 
@@ -261,8 +249,8 @@ func (load *roomLoad) start() *roomInstance {
 	for _, version := range load.appended {
 		advanceRoomCursor(&load.instance.cursor, persistence.Version(version))
 	}
-	load.instance.cursor.inFlight = slices.Clone(load.reserved)
-	slices.Sort(load.instance.cursor.inFlight)
+	slices.Sort(load.reserved)
+	load.instance.cursor.inFlight = load.reserved
 	load.appended, load.reserved = nil, nil
 	return load.instance
 }
@@ -283,10 +271,7 @@ func (s *Service) tookResidentVersions(room string, versions []persistence.Versi
 		runs = append(runs, inFlightRun{load: load, versions: versions})
 	}
 	if live := s.srv.GetDoc(room); live != nil {
-		if cursor := s.cursorOf(live); cursor != nil {
-			recordInFlight(cursor, versions)
-			runs = append(runs, inFlightRun{cursor: cursor, versions: versions})
-		}
+		runs = recordInFlightRun(runs, s.cursorOf(live), versions)
 	}
 	return runs
 }
@@ -409,12 +394,12 @@ type roomCursor struct {
 	// a catch-up reads those two without waiting and so applies the stored row at an in-flight
 	// version, whoever wrote it, and a read that takes no lock reads them without waiting too.
 	inFlight []int64
-	// waiting counts the resolution waiters inside resolved, and settled is the channel each of
-	// them waits on, closed and dropped by the land or the drop that empties inFlight. A waiter
+	// waiting counts the resolution waiters inside resolved, and settled is the signal each of
+	// them waits on, woken by the land or the drop that empties inFlight (wakeSignal). A waiter
 	// holds no mutex of the cursor while it waits, so the owner of the in-flight versions needs
 	// nothing of it to resolve them.
 	waiting int
-	settled chan struct{}
+	settled wakeSignal
 	// replaced is set once the gate admitted a browser's append from the instance on a stored
 	// history replaced under it (storedHistoryHolds, markReplaced): no stored row at or below
 	// through remains, so no catch-up fills the gap above it and the instance never stands at the
@@ -516,6 +501,18 @@ func recordInFlight(cursor *roomCursor, versions []persistence.Version) {
 	}
 }
 
+// recordInFlightRun records versions in flight on cursor (recordInFlight) and keeps the run in
+// runs, which the transaction about to commit them lands or drops as a whole
+// (resolveInFlightRuns). A nil cursor, a document no room instance holds, and an empty run
+// record nothing and keep no run.
+func recordInFlightRun(runs []inFlightRun, cursor *roomCursor, versions []persistence.Version) []inFlightRun {
+	if cursor == nil || len(versions) == 0 {
+		return runs
+	}
+	recordInFlight(cursor, versions)
+	return append(runs, inFlightRun{cursor: cursor, versions: versions})
+}
+
 // landInFlight takes versions, which the commit that recorded them in flight has made durable,
 // off cursor's in-flight versions and advances the cursor by each (advanceRoomCursor), under one
 // hold of the cursor's mu, and wakes the resolution waiters once none is left.
@@ -530,25 +527,27 @@ func dropInFlight(cursor *roomCursor, versions []persistence.Version) {
 	resolveInFlight(cursor, versions, false)
 }
 
-// resolveInFlight is landInFlight and dropInFlight.
+// resolveInFlight is landInFlight and dropInFlight. It takes the run off the in-flight versions
+// from its back, so each deletion moves only what stands above the run rather than the rest of
+// the run itself, and advances by the landed versions after, in the order they were appended in.
 func resolveInFlight(cursor *roomCursor, versions []persistence.Version, stored bool) {
 	if cursor == nil || len(versions) == 0 {
 		return
 	}
 	cursor.mu.Lock()
 	defer cursor.mu.Unlock()
-	for _, version := range versions {
-		at := int64(version)
-		if index, found := slices.BinarySearch(cursor.inFlight, at); found {
+	for place := len(versions) - 1; place >= 0; place-- {
+		if index, found := slices.BinarySearch(cursor.inFlight, int64(versions[place])); found {
 			cursor.inFlight = slices.Delete(cursor.inFlight, index, index+1)
 		}
-		if stored {
-			cursor.advanceLocked(at)
+	}
+	if stored {
+		for _, version := range versions {
+			cursor.advanceLocked(int64(version))
 		}
 	}
-	if len(cursor.inFlight) == 0 && cursor.settled != nil {
-		close(cursor.settled)
-		cursor.settled = nil
+	if len(cursor.inFlight) == 0 {
+		cursor.settled.wake()
 	}
 }
 
@@ -562,25 +561,15 @@ type inFlightRun struct {
 	versions []persistence.Version
 }
 
-// landInFlightRuns lands each run, which the commit that recorded them has made durable.
-func landInFlightRuns(runs []inFlightRun) {
+// resolveInFlightRuns resolves each run the transaction that recorded it answers for: landed,
+// which its commit has made durable, or dropped, which it did not store.
+func resolveInFlightRuns(runs []inFlightRun, stored bool) {
 	for _, run := range runs {
 		if run.load != nil {
-			run.load.land(run.versions)
+			run.load.resolve(run.versions, stored)
 			continue
 		}
-		landInFlight(run.cursor, run.versions)
-	}
-}
-
-// dropInFlightRuns drops each run, which the commit that recorded them did not store.
-func dropInFlightRuns(runs []inFlightRun) {
-	for _, run := range runs {
-		if run.load != nil {
-			run.load.drop(run.versions)
-			continue
-		}
-		dropInFlight(run.cursor, run.versions)
+		resolveInFlight(run.cursor, run.versions, stored)
 	}
 }
 
@@ -607,10 +596,7 @@ func (cursor *roomCursor) resolved(ctx context.Context) error {
 			cursor.mu.Unlock()
 			return nil
 		}
-		if cursor.settled == nil {
-			cursor.settled = make(chan struct{})
-		}
-		settled := cursor.settled
+		settled := cursor.settled.wait()
 		cursor.waiting++
 		cursor.mu.Unlock()
 		select {
@@ -665,12 +651,17 @@ func (cursor *roomCursor) historyGeneration() int64 {
 	return cursor.generation
 }
 
-// stand is where cursor's instance stands against its document's stored history: the committed
-// run it holds every update through and the generation it loaded, the pair every decision taken
-// under the document's advisory lock compares with one read of that history (historyReplaced).
-// The caller has waited for the in-flight versions first (resolved).
+// standOf is where c stands against its document's stored history: the committed run it holds
+// every update through and the history generation the room instance loaded, the pair every
+// decision taken under the document's advisory lock compares with one read of that history
+// (historyReplaced). The caller has waited for the in-flight versions first (resolved).
+func standOf(c documentCursor) roomStand {
+	return roomStand{through: c.heldThrough(), generation: c.historyGeneration()}
+}
+
+// stand is standOf for cursor's own instance.
 func (cursor *roomCursor) stand() roomStand {
-	return roomStand{through: cursor.heldThrough(), generation: cursor.historyGeneration()}
+	return standOf(cursor)
 }
 
 func (cursor *roomCursor) markReplaced() {
@@ -770,5 +761,5 @@ func appendingStand(ctx context.Context, room string, flush *RoomFlush) (stand r
 	if err := cursor.resolved(ctx); err != nil {
 		return roomStand{}, false, err
 	}
-	return roomStand{through: cursor.heldThrough(), generation: cursor.historyGeneration()}, true, nil
+	return standOf(cursor), true, nil
 }

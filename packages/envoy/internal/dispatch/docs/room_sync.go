@@ -30,16 +30,16 @@ import (
 //     of that pool's transactions sends through it without taking a second (store.ErrNestedAcquire).
 //
 // A document's durable change is still announced inside the transaction that made it
-// (announceDocumentChange, appendUpdateTxClass, Ledger.announceAppends), not through the sender:
-// Postgres delivers it only if that transaction commits, which is the guarantee a listener
-// reading the stored rows relies on. What a process does with it is catch its own room of the
-// document up to the stored head (roomCatchUps), so a room another process's write left behind
-// takes that write in and stays open; only a room whose stored history was replaced under it is
-// closed and reloaded.
+// (announceDocumentReplacement, appendUpdateTxClass, Ledger.announceAppends), not through the
+// sender: Postgres delivers it only if that transaction commits, which is the guarantee a
+// listener reading the stored rows relies on. What a process does with it is catch its own room
+// of the document up to the stored head (roomCatchUps), so a room another process's write left
+// behind takes that write in and stays open; only a room whose stored history was replaced under
+// it is closed and reloaded.
 
 // documentHeadChannel carries each stored change of a document to every envoy-dispatch process,
 // as JSON: {"r": artifact id, "v": the head the change left, "p": the sending process's id
-// (Service.ProcessID), "g": the room generation the change left} (announceDocumentHead). The
+// (Service.ProcessID), "g": the history generation the change left} (announceDocumentHead). The
 // head and the generation are the document's room state row (doc_room_state) as the announcing
 // transaction left it. A process drops its own and catches its room of that document up when
 // the head is past what the room holds, or the generation past the one the room loaded
@@ -445,7 +445,7 @@ func (s *roomSyncSender) close() {
 
 // announceDocumentHead is the select list that announces a document's stored change to every
 // envoy-dispatch process, given the SQL expressions of the document's id (text), the head the
-// change leaves (bigint), the sending process's id (text) and the room generation the change
+// change leaves (bigint), the sending process's id (text) and the history generation the change
 // leaves (bigint): a documentHeadChannel notification whose payload is {"r": room, "v": head,
 // "p": process, "g": generation}, then the bare id on documentChangedChannel, which is what the
 // builds before documentHeadChannel read. Head first and bare second, in one select list, so a

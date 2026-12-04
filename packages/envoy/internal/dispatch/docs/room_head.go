@@ -6,11 +6,11 @@ import (
 	"sync"
 )
 
-// The room head contract (R3): where a document's stored history stands, for a reader that writes
-// nothing and holds no lock. There are two reads of it, and the package's own documentation
-// (api.go) states what each answers and what a reader may rest on: ReadRoomHead, one statement
-// through the caller's transaction or pool, and Service.ResidentRoomHead, the value a resident
-// room keeps, which makes no statement at all.
+// The room head contract (dispatch://INFRA-7423): where a document's stored history stands, for
+// a reader that writes nothing and holds no lock. There are two reads of it, and the package's
+// own documentation (api.go) states what each answers and what a reader may rest on:
+// ReadRoomHead, one statement through the caller's transaction or pool, and
+// Service.ResidentRoomHead, the value a resident room keeps, which makes no statement at all.
 
 // RoomHead is where a document's stored history stands as one read of it saw it.
 //
@@ -38,7 +38,7 @@ type RoomHead struct {
 // the expression every reader of the head builds on (a prune's checkpoint ceiling while one
 // stands, otherwise the greatest stored version), never a bare max(version). It is a primary-key
 // lookup of artifacts and of doc_room_state and the index scans headVersion makes.
-var readRoomHeadStatement = `
+const readRoomHeadStatement = `
 	select exists(select 1 from artifacts where id = $1),
 	       state.artifact_id is not null,
 	       coalesce(state.removed, false),
@@ -120,12 +120,12 @@ func (s *Service) raiseResidentRoomHead(room string, generation, head int64) {
 	}
 }
 
-// roomHeadWatermark is the committed room head one resident room instance keeps (R3,
-// Service.ResidentRoomHead): the greatest (generation, head) pair this process has seen a
-// committed transaction leave on the document's room state row. It is set where the instance is
-// made, to the generation and head its load read (roomLoad.start), and raised afterwards by every
-// head notification carrying a generation for the document, this process's own included, and by
-// each catch-up's read.
+// roomHeadWatermark is the committed room head one resident room instance keeps
+// (dispatch://INFRA-7423, Service.ResidentRoomHead): the greatest (generation, head) pair this
+// process has seen a committed transaction leave on the document's room state row. It is set
+// where the instance is made, to the generation and head its load read (roomLoad.start), and
+// raised afterwards by every head notification carrying a generation for the document, this
+// process's own included, and by each catch-up's read.
 //
 // Nothing raises it before a commit: an announcement is sent inside the transaction that writes
 // the row, and Postgres delivers it only once that transaction has committed, so a pair that

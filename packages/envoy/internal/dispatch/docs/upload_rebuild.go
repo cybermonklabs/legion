@@ -85,7 +85,7 @@ func (s *Service) rebuildUpload(ctx context.Context, op *liveOperation, tree *pm
 	}
 	report, err := s.persistence.RebuildTx(ctx, op.tx, artifactID, persistence.Version(stored.head), stored.generation, seed)
 	if err != nil {
-		return nil, 0, s.askCatchUpOnReplaced(artifactID, err)
+		return nil, 0, s.askCatchUpOn(artifactID, err, ErrDocumentLive)
 	}
 	if err := write(ctx, op.tx, func(b *store.WriteBatch) error {
 		b.Queue("store the clients of the replaced document history", `

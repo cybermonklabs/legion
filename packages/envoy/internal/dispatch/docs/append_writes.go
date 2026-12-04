@@ -308,14 +308,18 @@ func (p *PgVersioned) appendWrites(ctx context.Context, tx pgx.Tx, room string, 
 	insert := writeStatement{
 		sql:  appendUpdatesStatement,
 		args: []any{room, room, last, versions, contents, classes, folds, p.processID},
-		what: "append document update",
+		// The statement writes the document's room state row with the updates, so its failure
+		// is reported as every writer of that row's is (writeRoomStateWhat).
+		what: writeRoomStateWhat + " and append the document's updates",
 	}
 	// Inside a transaction a caller joined (Service.Join) the insert carries no announcement: the
-	// ledger announces once at its commit, with the last version the transaction appended. Its
-	// statement reads the id, the rows and that one flag, and nothing else.
+	// ledger announces once at its commit, with the last version the transaction appended, and
+	// writes each document's room state row there (Ledger.announceAppends). Its statement reads
+	// the id, the rows and that one flag, and nothing else.
 	if ledger := ledgerFrom(ctx); ledger != nil && ledger.tx != nil {
 		insert.sql = appendUpdatesJoinedStatement
 		insert.args = []any{room, versions, contents, classes, folds}
+		insert.what = "append document update"
 		ledger.deferAnnouncement(room, persistence.Version(last))
 	}
 	plan := appendPlan{statements: []writeStatement{insert}, last: persistence.Version(last)}

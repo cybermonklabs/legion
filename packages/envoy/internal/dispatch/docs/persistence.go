@@ -161,6 +161,14 @@ type StoredLoad struct {
 	Generation int64
 }
 
+// loadResult is what ygo's own load result carries of this one: the bytes and the version,
+// without the generation (persistence.LoadResult). Every reader that answers ygo's interface
+// with a load of this package's, or hands one to a reader of ygo's, converts here (Load,
+// offerPreload).
+func (loaded StoredLoad) loadResult() persistence.LoadResult {
+	return persistence.LoadResult{Update: loaded.Update, Version: loaded.Version}
+}
+
 // LoadRoom returns the room's state at its head (stateThrough), constrained by a pending prune
 // checkpoint when one exists, with the head and the history generation of that same read, as
 // every document load reads (loadStored): in one repeatable-read transaction on the rooms pool,
@@ -182,14 +190,16 @@ func (p *PgVersioned) LoadRoom(ctx context.Context, room string) (StoredLoad, er
 
 // Load is LoadRoom without the generation: ygo's VersionedPersistence interface, which its
 // conformance suite reads, and the read of the callers that build no room from what they load and
-// compare no generation (rebuildFork, coldFork, lostAtStoredHead's store read, loadTree's cold
-// decode is LoadRoom's since its state reaches a room's load through a preload).
+// compare no generation (rebuildFork, coldFork, lostAtStoredHead's store read). A socket's
+// admission check reads LoadRoom instead (loadTree), because the state it decodes reaches a
+// room's load through a preload, which that load takes only while the head and the generation
+// the preload carries are still the stored ones (takePreload).
 func (p *PgVersioned) Load(ctx context.Context, room string) (persistence.LoadResult, error) {
 	loaded, err := p.LoadRoom(ctx, room)
 	if err != nil {
 		return persistence.LoadResult{}, err
 	}
-	return persistence.LoadResult{Update: loaded.Update, Version: loaded.Version}, nil
+	return loaded.loadResult(), nil
 }
 
 // loadStored is the read every document load (LoadRoom, LoadDocument) makes of the room's stored
@@ -238,7 +248,9 @@ func (p *PgVersioned) loadStored(ctx context.Context, room string, use func(head
 }
 
 // Head is the version Load folds the room up to now, read through the pool that owns loads, as
-// Load reads it: a room load (servicePersistenceAdapter.LoadDoc) asks it.
+// Load reads it. No production reader of this package asks it: a room load reads the head and
+// the history generation of one statement instead (readHistoryHead, historyHead), as a rebuild
+// does, and this answers the package's own tests.
 func (p *PgVersioned) Head(ctx context.Context, room string) (persistence.Version, error) {
 	rooms, err := p.store.Pool.Rooms()
 	if err != nil {
@@ -665,7 +677,7 @@ func (p *PgVersioned) RestoreSnapshot(ctx context.Context, room, name string) ([
 // PruneAfter makes target the visible head. Its checkpoint is committed before
 // deleting newer updates so a crash cannot make them visible again. The checkpoint's transaction
 // is the write that changes the document's content - the head reads the checkpoint's ceiling from
-// its commit on (headVersion) - so it is the one that raises the document's room generation and
+// its commit on (headVersion) - so it is the one that raises the document's history generation and
 // announces the change, at target, the head it leaves (announceDocumentReplacement). The second
 // transaction replaces nothing that one did not: it writes no row and announces the one the
 // checkpoint's transaction wrote (announceRoomState), so a prune raises the generation once.
@@ -769,7 +781,7 @@ func (p *PgVersioned) RebuildTx(ctx context.Context, tx pgx.Tx, room string, loa
 	}
 	// The head as LoadRoom reads it, a pending prune's ceiling included, before the prune's
 	// recovery below lowers it, with the history generation of that same statement.
-	current, err := readHeadState(ctx, tx, room)
+	current, err := readHistoryHead(ctx, tx, room)
 	if err != nil {
 		return RebuildReport{}, err
 	}
@@ -890,14 +902,16 @@ func (p *PgVersioned) head(ctx context.Context, q Queryer, room string) (persist
 // first replacement writes 1 (announceDocumentReplacementStatement). Every statement that reads a
 // room's generation reads it with this expression, in the same statement as the head it is
 // compared beside, so the pair is of one snapshot (readStoredLog, appendGateStatement,
-// catchUpStatement, currentHistoryHead, headState).
+// catchUpStatement, historyReplacedUnderLock, headAfterPrune, currentHistoryHead,
+// readHistoryHead).
 const historyGenerationSQL = `coalesce((select generation from doc_room_state where artifact_id = $1), 0)`
 
-// readHeadState is the head as head reads it (headVersion) and the document's history generation
-// (historyGenerationSQL), read through q in one statement, so the two are of one snapshot: the
-// read a rebuild makes under the document's lock before it replaces the history (RebuildTx), and
-// the read a socket's admission makes of the pool that owns loads (headState).
-func readHeadState(ctx context.Context, q Queryer, room string) (historyHead, error) {
+// readHistoryHead is the head as head reads it (headVersion) and the document's history
+// generation (historyGenerationSQL), read through q in one statement, so the two are of one
+// snapshot: the read a rebuild makes under the document's lock before it replaces the history
+// (RebuildTx), and the read a socket's admission makes of the pool that owns loads
+// (PgVersioned.historyHead).
+func readHistoryHead(ctx context.Context, q Queryer, room string) (historyHead, error) {
 	var state historyHead
 	if err := q.QueryRow(ctx, `select `+headVersion+`, `+historyGenerationSQL, room).
 		Scan(&state.head, &state.generation); err != nil {
@@ -906,15 +920,16 @@ func readHeadState(ctx context.Context, q Queryer, room string) (historyHead, er
 	return state, nil
 }
 
-// headState is readHeadState through the pool that owns loads, as Head reads the head: the read a
-// socket's admission makes before it hands its preload to the room's load (takePreload), which
-// takes that preload only while both the head and the generation are still the ones it loaded.
-func (p *PgVersioned) headState(ctx context.Context, room string) (historyHead, error) {
+// historyHead is readHistoryHead through the pool that owns loads, as Head reads the head: the
+// read a socket's admission makes before it hands its preload to the room's load (takePreload),
+// which takes that preload only while both the head and the generation are still the ones it
+// loaded.
+func (p *PgVersioned) historyHead(ctx context.Context, room string) (historyHead, error) {
 	rooms, err := p.store.Pool.Rooms()
 	if err != nil {
 		return historyHead{}, err
 	}
-	return readHeadState(ctx, rooms, room)
+	return readHistoryHead(ctx, rooms, room)
 }
 
 // takePruneCheckpointStatement takes the checkpoint row a prune its crash left half done holds for

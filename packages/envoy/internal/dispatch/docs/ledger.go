@@ -1247,7 +1247,7 @@ func (l *Ledger) commitReading(ctx context.Context, read func(context.Context, p
 	if err == nil {
 		// Before the publish, and before any hook of the commit: the versions are durable, so the
 		// rooms hold them and the writers waiting on them go on.
-		landInFlightRuns(l.inFlight)
+		resolveInFlightRuns(l.inFlight, true)
 		l.inFlight = nil
 	}
 	if err == nil && l.service.afterLiveCommit != nil {
@@ -1365,13 +1365,9 @@ func (l *Ledger) takeRoomCursors() {
 }
 
 // recordInFlight records versions in flight on cursor and keeps the run, for the commit to land
-// or the failure to drop (landInFlightRuns, dropInFlightRuns).
+// or the failure to drop (resolveInFlightRuns).
 func (l *Ledger) recordInFlight(cursor *roomCursor, versions []persistence.Version) {
-	if cursor == nil || len(versions) == 0 {
-		return
-	}
-	recordInFlight(cursor, versions)
-	l.inFlight = append(l.inFlight, inFlightRun{cursor: cursor, versions: versions})
+	l.inFlight = recordInFlightRun(l.inFlight, cursor, versions)
 }
 
 // roomCapture is a version's capture with the document it versions, the room updates a
@@ -1811,6 +1807,6 @@ func (l *Ledger) fail(cause error) {
 		}
 		l.service.finishLiveWrite(write)
 	}
-	dropInFlightRuns(l.inFlight)
+	resolveInFlightRuns(l.inFlight, false)
 	l.inFlight = nil
 }

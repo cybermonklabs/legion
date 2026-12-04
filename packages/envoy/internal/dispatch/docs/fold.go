@@ -207,28 +207,25 @@ type storedLog struct {
 	bytes      int64
 }
 
-// readStoredLog reads the log of room through tx, the load's repeatable-read transaction: the
-// stamp with the row counts in one statement, then the document's history generation in a
-// statement of its own. Two statements of one snapshot, which repeatable read gives them: the
-// generation is the one the history the stamp names was written at, and the pair is what the room
-// this load leaves behind records (roomLoad.read). It is its own statement rather than a column of
-// the first because the stamp's select list is shared with the reads that want no generation
-// (documentStampSQL, storedVersionSQL).
+// readStoredLog reads the log of room through tx, the load's repeatable-read transaction, in one
+// statement: the stamp of the state at the head, the document's history generation beside it
+// (historyGenerationSQL) and the count and bytes of the rows at or below that head. One statement
+// of one snapshot, so the generation is the one the history the stamp names was written at, and
+// the pair is what the room this load leaves behind records (roomLoad.read). The generation is a
+// column of this select list, not of the stamp's subquery, which the reads that want no
+// generation share (documentStampSQL, storedVersionSQL).
 func readStoredLog(ctx context.Context, tx pgx.Tx, room string) (storedLog, error) {
 	var stored storedLog
 	if err := tx.QueryRow(ctx, `
-		select s.version, s.row_xmin, r.updates, r.bytes
+		select s.version, s.row_xmin, r.updates, r.bytes, `+historyGenerationSQL+`
 		from (`+documentStampSQL+`
 		) s
 		cross join lateral (
 			select count(*) as updates, coalesce(sum(octet_length(d.update)), 0)::bigint as bytes
 			from doc_updates d where d.artifact_id = $1 and d.version <= s.version
 		) r
-	`, room).Scan(&stored.stamp.Version, &stored.stamp.Row, &stored.rows, &stored.bytes); err != nil {
+	`, room).Scan(&stored.stamp.Version, &stored.stamp.Row, &stored.rows, &stored.bytes, &stored.generation); err != nil {
 		return storedLog{}, fmt.Errorf("read the document's stored updates: %w", err)
-	}
-	if err := tx.QueryRow(ctx, `select `+historyGenerationSQL, room).Scan(&stored.generation); err != nil {
-		return storedLog{}, fmt.Errorf("read the document's history generation: %w", err)
 	}
 	return stored, nil
 }

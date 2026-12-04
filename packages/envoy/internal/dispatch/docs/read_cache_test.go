@@ -816,7 +816,7 @@ func (s *historyDecodeCountingStore) Load(ctx context.Context, room string) (per
 	if err != nil {
 		return persistence.LoadResult{}, err
 	}
-	return persistence.LoadResult{Update: loaded.Update, Version: loaded.Version}, nil
+	return loaded.loadResult(), nil
 }
 
 // The text an agent reads takes the server-owned attributes off each ask block, and reads each

@@ -5896,7 +5896,7 @@ func (s *failingOnceVersionedStore) Load(ctx context.Context, room string) (pers
 	if err != nil {
 		return persistence.LoadResult{}, err
 	}
-	return persistence.LoadResult{Update: loaded.Update, Version: loaded.Version}, nil
+	return loaded.loadResult(), nil
 }
 
 func (s *failingOnceVersionedStore) LoadDocument(ctx context.Context, room string) (LoadedDocument, error) {
@@ -5936,7 +5936,7 @@ func (s failingVersionedStore) Load(ctx context.Context, room string) (persisten
 	if err != nil {
 		return persistence.LoadResult{}, err
 	}
-	return persistence.LoadResult{Update: loaded.Update, Version: loaded.Version}, nil
+	return loaded.loadResult(), nil
 }
 
 func (s failingVersionedStore) DocumentStamp(ctx context.Context, room string) (DocumentStamp, error) {

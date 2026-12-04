@@ -113,15 +113,11 @@ func requireSocketEndedAndReloadsNewHistory(t *testing.T, pair processPair, alic
 	}
 }
 
-// rebuildRaceStore wraps a VersionedStore so that on the first Load call for room (which
+// rebuildRaceStore wraps a VersionedStore so that on the first LoadRoom call for room (which
 // RebuildDocument makes right after reading the document's head and generation, and before
 // RebuildTx takes the document's lock), it replaces the history in SQL to reuse the same head at
-// g+1 and returns ErrDocumentUnloadable.
-//
-// Seam note (TD8 row 13): at the base commit RebuildDocument calls persistence.Head then
-// persistence.Load before RebuildTx. Wrapping VersionedStore via Deps.Persistence intercepts
-// between the first read and RebuildTx's lock without adding a production test hook. When step 6
-// adds LoadRoom to VersionedStore, this wrapper forwards LoadRoom through the same hook.
+// g+1 and returns ErrDocumentUnloadable. Wrapping the store through Deps.Persistence is what
+// intercepts that read without a production test hook; Load answers through the same hook.
 type rebuildRaceStore struct {
 	VersionedStore
 	room    string
@@ -142,7 +138,7 @@ func (s *rebuildRaceStore) Load(ctx context.Context, room string) (persistence.L
 	if err != nil {
 		return persistence.LoadResult{}, err
 	}
-	return persistence.LoadResult{Update: loaded.Update, Version: loaded.Version}, nil
+	return loaded.loadResult(), nil
 }
 
 // TestEveryLockedDecisionReadsTheRoomsGeneration is TD8 (dispatch://INFRA-7423, D8):
