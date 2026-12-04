@@ -673,6 +673,7 @@ func (e *Engine) retireLook(ctx context.Context, tx pgx.Tx, check record.Product
 	if check.Looks <= 0 {
 		return nil
 	}
+	issue := record.Issue{Key: check.Issue, Project: check.Project}
 	// The look's start reaches the claim that works the check's role's step, which may be a second
 	// agent's rather than the role's own (record.WorkerClaim): held is that claim where the caller
 	// already read it (the report's own), else it is read here. A row names it only where it is not
@@ -680,27 +681,16 @@ func (e *Engine) retireLook(ctx context.Context, tx pgx.Tx, check record.Product
 	// as that token (ClaimOf).
 	if held == "" {
 		var err error
-		if held, err = workerClaimOf(ctx, e.store, tx, record.Issue{Key: check.Issue, Project: check.Project}, check.Role); err != nil {
+		if held, err = e.workerClaim(ctx, tx, issue, check.Role); err != nil {
 			return err
 		}
 	}
-	named, err := claimNamed(record.Issue{Key: check.Issue, Project: check.Project}, check.Role, held)
+	named, err := claimNamed(issue, check.Role, held)
 	if err != nil {
 		return err
 	}
 	return e.enqueue(ctx, tx, check.Issue, record.SuperviseRequest{Op: "retire_look", Tree: check.Tree, Role: check.Role, Claim: named,
 		CheckLook: check.Looks, CheckOpenedAt: check.OpenedAt, Reported: reported})
-}
-
-// workerClaimOf is the claim of the worker on role's step of issue, read in tx as every reader of
-// that claim reads it (record.ReadWorkerClaim): the role's own token where no second agent holds
-// the step.
-func workerClaimOf(ctx context.Context, phases record.PhaseReader, tx pgx.Tx, issue record.Issue, role claim.Role) (claim.Token, error) {
-	project, err := claim.ProjectToken(issue.Project)
-	if err != nil {
-		return "", err
-	}
-	return record.ReadWorkerClaim(ctx, phases, tx, project, issue.Key, role)
 }
 
 // RetireOpenLook ends the task of the current look of key's open production check (retireLook,
