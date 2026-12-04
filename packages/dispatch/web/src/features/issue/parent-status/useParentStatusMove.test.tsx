@@ -3,13 +3,12 @@ import { NO_ROUTE_ROLLING_RELEASE_MESSAGE } from "@legion/contracts";
 import { QueryClient, QueryClientProvider, skipToken, useQuery } from "@tanstack/react-query";
 import { act, render, screen, waitFor, within } from "@testing-library/react";
 import userEvent, { type UserEvent } from "@testing-library/user-event";
-import { http } from "msw";
 import type { ReactNode } from "react";
 import { MemoryRouter, type NavigateFunction, useNavigate } from "react-router-dom";
 
 import { realClock, settle, tick } from "../../../__tests__/fake-clock";
+import { received, serveRouterRefusal } from "../../../__tests__/fake-server";
 import { keyedAttempt } from "../../../__tests__/keyed-attempt";
-import { answerRequests } from "../../../__tests__/network";
 import { ApiError } from "../../../api/client";
 import type { IssueDetails, StatusChangeAnswer } from "../../../api/types";
 import { KeymapProvider } from "../../shell/KeymapProvider";
@@ -299,26 +298,16 @@ for (const [name, refusal] of otherRefusals) {
 // after each of its waits, and then refuses with its own words.
 test("checking: the dry run answers no route after the client's retries, so nothing is written and the status goes back", async () => {
   jest.useFakeTimers();
-  const attempts: string[] = [];
-  answerRequests(
-    http.patch("/api/v2/issues/:key", ({ params }) => {
-      attempts.push(String(params.key));
-      return Response.json(
-        {
-          code: "NOT_FOUND",
-          error: "no route for PATCH /api/v2/issues/ACME-4",
-        },
-        { status: 404 }
-      );
-    })
-  );
+  serveRouterRefusal("patch", "/api/v2/issues/ACME-4", "NO_ROUTE");
   const surface = renderSurface();
   try {
     const move = closeAcme4();
     const { ended } = await surface.start(move);
     // The waits are 1, 2 and 4 seconds, each up to a quarter longer.
     await tick(10_000);
-    expect(attempts).toEqual(["ACME-4", "ACME-4", "ACME-4", "ACME-4"]);
+    expect(
+      received({ method: "patch", route: "/api/v2/issues/{key}" }).map(({ params }) => params.key)
+    ).toEqual(["ACME-4", "ACME-4", "ACME-4", "ACME-4"]);
     expect(await ended).toMatchObject({ kind: "refused" });
     expect(screen.getByRole("alert")).toHaveTextContent(NO_ROUTE_ROLLING_RELEASE_MESSAGE);
     expect(pendingStatus()).toHaveTextContent("");

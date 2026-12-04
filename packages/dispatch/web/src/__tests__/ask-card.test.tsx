@@ -732,8 +732,8 @@ test("AskCard writes a picture pasted into its answer as an inline picture, and 
   );
 
   try {
-    // The who-am-I read (a 401, as `network.ts` answers it) settles here, before the first press,
-    // rather than during a press, where its answer would update the card outside `act`.
+    // The who-am-I read (a 401, as the fake server answers it) settles here, before the first
+    // press, rather than during a press, where its answer would update the card outside `act`.
     await waitFor(() => expect(queryClient.getQueryState(["whoami"])?.status).toBe("error"));
     const answer = view.getByLabelText("Your answer") as HTMLTextAreaElement;
     await user.click(answer);

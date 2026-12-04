@@ -1,10 +1,9 @@
 import { expect, spyOn, test } from "bun:test";
 import { type Query, QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import { renderHook, waitFor } from "@testing-library/react";
-import { http } from "msw";
 import type { ReactNode } from "react";
 
-import { answerRequests } from "../../__tests__/network";
+import { received, serveError } from "../../__tests__/fake-server";
 import { api } from "../../api/client";
 import type { CredentialPendingRow } from "../../api/types";
 import { credentialPendingQuery, useCredentialRequests } from "./pending";
@@ -43,22 +42,16 @@ test("credentialPendingQuery's enabled and refetchInterval agree: armed for a li
 // every credential route. That is an ordinary answer for the list every page reads: the Inbox
 // lists no request and says nothing failed, and the list is not asked again on its own.
 test("a Dispatch with no secrets broker lists no credential request and reports no failure", async () => {
-  let asked = 0;
-  answerRequests(
-    http.get("/api/v2/credential-requests", () => {
-      asked += 1;
-      return Response.json(
-        { code: "FEATURE_OFF", error: "the secrets broker is not configured" },
-        { status: 404 }
-      );
-    })
-  );
+  serveError("get", "/api/v2/credential-requests", 404, {
+    code: "FEATURE_OFF",
+    error: "the secrets broker is not configured",
+  });
   const { queryClient, view } = renderPending();
   try {
     await waitFor(() => expect(view.result.current.status).toBe("listed"));
     expect(view.result.current.requests).toEqual([]);
     expect(queryClient.getQueryData(credentialPendingQuery().queryKey)).toBeNull();
-    expect(asked).toBe(1);
+    expect(received({ method: "get", route: "/api/v2/credential-requests" })).toHaveLength(1);
   } finally {
     view.unmount();
   }

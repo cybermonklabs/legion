@@ -30,7 +30,7 @@ import {
 } from "./act-warnings";
 import { forgetServedAnswers, takeRecordedProblems } from "./fake-server";
 import { reportableJestDomMatchers } from "./jest-dom-matchers";
-import { forgetTestAnswers, requestsThatReachedNetwork } from "./network";
+import { requestsThatReachedNetwork } from "./network";
 import { resetRouteAnswers } from "./send-answers";
 
 // The DOM assertions (`toBeInTheDocument`, `toHaveAttribute`, `toHaveFocus`, …): one matcher that
@@ -172,12 +172,11 @@ configure({
   },
 });
 
-// A route a test answers - `answerRoute` above this seam, `answerRequests` at it, `serve` and the
-// rest on the fake server - is that test's: the next test answers its own. So is what the fake
-// server received, which `received()` reads. What the fake server recorded of an answer outside
-// its contract is not forgotten here: the checks at the end of this file fail the row with it.
+// A route a test answers - `answerRoute` above this seam, `serve` and the rest on the fake server
+// below it - is that test's: the next test answers its own. So is what the fake server received,
+// which `received()` reads. What the fake server recorded of an answer outside its contract is not
+// forgotten here: the checks at the end of this file fail the row with it.
 afterEach(resetRouteAnswers);
-afterEach(forgetTestAnswers);
 afterEach(forgetServedAnswers);
 
 class WebSocketStub {

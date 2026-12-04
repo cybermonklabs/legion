@@ -88,7 +88,7 @@ for (const [title, stored, choice] of STORED) {
 test("with nobody signed in the choice is today's page, and turning it stores nothing", async () => {
   const user = userEvent.setup();
   const client = newClient();
-  // The unit network answers the sign-in read with Dispatch's own "no identity" (`network.ts`).
+  // The fake server answers the sign-in read with Dispatch's own "no identity" (`fake-server.ts`).
   await client.prefetchQuery(whoAmIQuery());
   const before = storedEntries();
   const view = drawAt(
@@ -238,7 +238,7 @@ test("with the setting on, an issue's address with ?issue_page=old still has the
 
 test("with nobody signed in, an issue's address with ?issue_page=new has today's page", async () => {
   const client = newClient();
-  // The unit network answers the sign-in read with Dispatch's own "no identity" (`network.ts`).
+  // The fake server answers the sign-in read with Dispatch's own "no identity" (`fake-server.ts`).
   await client.prefetchQuery(whoAmIQuery());
   const view = drawAt(
     <QueryClientProvider client={client}>

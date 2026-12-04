@@ -59,19 +59,18 @@ import { beforeAll, expect, jest, spyOn, test } from "bun:test";
 import { type MutationKey, QueryClient } from "@tanstack/react-query";
 import { act, screen, waitFor, within } from "@testing-library/react";
 import userEvent, { type UserEvent } from "@testing-library/user-event";
-import { http } from "msw";
 import { appQueryClient } from "./__tests__/app-query-client";
 import {
   commentA,
   commentB,
   endAsAReload,
   listTurn,
-  NOTHING_READ,
   planner,
   replyField,
 } from "./__tests__/draft-matrix-fixture";
 import { realClock, settle, tick } from "./__tests__/fake-clock";
-import { answerRequests, emptyPage } from "./__tests__/network";
+import { serve } from "./__tests__/fake-server";
+import { emptyPage } from "./__tests__/network";
 import { answerAgentStates } from "./__tests__/send-answers";
 import { userOnFakeClock } from "./__tests__/user";
 import { wholeText } from "./__tests__/whole-text";
@@ -283,27 +282,22 @@ test("the same person's sign-in from another tab keeps the shell and the words t
   }
 });
 
-/** The reads of CORE-1's issue page over Comment A and Comment B, each answered as an issue with
- *  nothing else on it answers. Returns what puts the reads back. */
-function answerIssueReads(): () => void {
-  const reads = [
-    spyOn(api, "getIssue").mockResolvedValue(issue),
-    spyOn(api, "getMyState").mockResolvedValue(NOTHING_READ),
-    spyOn(api, "getIssueEvents").mockResolvedValue([]),
-    spyOn(api, "listIssueAsks").mockResolvedValue([]),
-    spyOn(api, "listIssueAskThreads").mockResolvedValue([]),
-    spyOn(api, "listComments").mockResolvedValue([commentA, commentB]),
-    spyOn(api, "listIssueMessages").mockResolvedValue([]),
-    spyOn(api, "listHandoffs").mockResolvedValue([]),
-    spyOn(api, "listAgents").mockResolvedValue([]),
-    spyOn(api, "getIssueSubscribers").mockResolvedValue([]),
-  ];
-  answerRequests(
-    http.get("/api/v2/projects/:project/architecture-sources", () => Response.json(emptyPage))
-  );
-  return () => {
-    for (const read of reads) read.mockRestore();
-  };
+/** The reads of CORE-1's issue page over Comment A and Comment B, each answered by the fake server
+ *  as an issue with nothing else on it answers; the agents are the server's default answer, none,
+ *  and the reads `renderApp` answers itself are its own. */
+function serveIssueReads(): void {
+  serve("get", "/api/v2/issues/{key}", issue);
+  serve("get", "/api/v2/issues/{key}/events", emptyPage);
+  serve("get", "/api/v2/issues/{key}/asks", emptyPage);
+  serve("get", "/api/v2/issues/{key}/comments", {
+    ...emptyPage,
+    items: [commentA, commentB],
+    total: 2,
+  });
+  serve("get", "/api/v2/issues/{key}/messages", emptyPage);
+  serve("get", "/api/v2/issues/{key}/handoffs", emptyPage);
+  serve("get", "/api/v2/issues/{key}/subscribers", emptyPage);
+  serve("get", "/api/v2/projects/{key}/architecture-sources", emptyPage);
 }
 
 /** A query client that holds every read `before` holds, as a page whose reads are answered
@@ -324,7 +318,7 @@ function holdingTheReadsOf(before: QueryClient): QueryClient {
 // commit, and opens on the comment the reader typed before the reload.
 test("after a reload, a composer whose reads the query client holds as the shell is drawn opens on the draft the tab kept", async () => {
   const user = userEvent.setup();
-  const restoreReads = answerIssueReads();
+  serveIssueReads();
   const at = buildIssuePath({ key: issue.key, kind: "conversation" });
   const whoAmI = async () => named("alice");
   let app = renderApp({ at, whoAmI });
@@ -343,7 +337,6 @@ test("after a reload, a composer whose reads the query client holds as the shell
     );
   } finally {
     app.teardown();
-    restoreReads();
   }
 });
 
@@ -403,7 +396,7 @@ const keptLines = () =>
 // shows, none, as it mounts, and the page draws it empty with nothing said to be kept.
 for (const { away, kept } of UNREADABLE) {
   test(`after a reload, a draft the tab kept by address ${kept} is none: the docked composer opens empty`, async () => {
-    const restoreReads = answerIssueReads();
+    serveIssueReads();
     keptBeforeTheLoad("away", composerNameOf(DOCKED_KEY), away);
     const app = renderApp({
       at: buildIssuePath({ key: issue.key, kind: "conversation" }),
@@ -418,7 +411,6 @@ for (const { away, kept } of UNREADABLE) {
       expect({ drawn, said: keptLines() }).toEqual({ drawn: { text: "" }, said: [] });
     } finally {
       app.teardown();
-      restoreReads();
     }
   });
 }
@@ -429,7 +421,7 @@ for (const { away, kept } of UNREADABLE) {
 for (const { kept, unsent } of UNREADABLE) {
   test(`after a reload, a thread's reply the tab kept ${kept} is none: the card's reply opens empty`, async () => {
     const user = userEvent.setup();
-    const restoreReads = answerIssueReads();
+    serveIssueReads();
     keptBeforeTheLoad(
       "unsent",
       composerNameOf(threadReplySendKey(DOCKED_KEY, commentA.id)),
@@ -449,7 +441,6 @@ for (const { kept, unsent } of UNREADABLE) {
       expect({ closed, drawn }).toEqual({ closed: [], drawn: { text: "" } });
     } finally {
       app.teardown();
-      restoreReads();
     }
   });
 }
@@ -460,7 +451,7 @@ for (const { kept, unsent } of UNREADABLE) {
 // composer on it again.
 test("a lapse, then the same person's sign-in, opens the composer on the words typed before the lapse", async () => {
   const user = userEvent.setup();
-  const restoreReads = answerIssueReads();
+  serveIssueReads();
   const at = buildIssuePath({ key: issue.key, kind: "conversation" });
   let lapsed = false;
   const app = renderApp({
@@ -492,7 +483,6 @@ test("a lapse, then the same person's sign-in, opens the composer on the words t
     );
   } finally {
     app.teardown();
-    restoreReads();
   }
 });
 
@@ -522,7 +512,7 @@ async function afterASignOut(where: SignedOutIn): Promise<Record<string, unknown
   const seen: Record<string, unknown> = {};
   for (const next of ["alice", "bob"]) {
     const user = userEvent.setup();
-    const restoreReads = answerIssueReads();
+    serveIssueReads();
     // Who Dispatch names: alice, nobody once she is signed out, and then the person signed in next.
     let login: string | undefined = "alice";
     const app = renderApp({
@@ -566,7 +556,6 @@ async function afterASignOut(where: SignedOutIn): Promise<Record<string, unknown
     } finally {
       signer?.close();
       app.teardown();
-      restoreReads();
     }
   }
   return seen;

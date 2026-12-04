@@ -3,18 +3,18 @@
  * `register-dom.ts` and never before it.
  *
  * A unit test has no Dispatch, so every request it makes is answered by the fake server
- * (`fake-server.ts`, which this network carries for every test), by a handler a test file
- * installs (`answerRequests`), or it fails that test, reads included: MSW resolves each request
- * against those handlers, and a request none of them answers is recorded with its method and
- * path and the request itself is errored. The preload fails the test with what was recorded
- * (`requestsThatReachedNetwork`), so a read the page swallowed in a `catch` is reported all the
- * same, and one a retry makes after the file's last test is reported there too.
+ * (`fake-server.ts`, the one handler this network carries for every test), or it fails that test,
+ * reads included: MSW resolves each request against that handler, and a request it does not
+ * answer is recorded with its method and path and the request itself is errored. The preload
+ * fails the test with what was recorded (`requestsThatReachedNetwork`), so a read the page
+ * swallowed in a `catch` is reported all the same, and one a retry makes after the file's last
+ * test is reported there too.
  *
  * Most of the suite answers a level above this one, at the api-client method
  * (`spyOn(api, "issue")`) or at the request identity `send-answers.ts` and `keyed-attempt.ts`
  * carry; MSW sits below both, so for those calls there is no request for it to see. What this
- * answers is what reaches `fetch` or `XMLHttpRequest`: the page's own reads of the routes a test
- * did not spy.
+ * answers is what reaches `fetch` or `XMLHttpRequest`: the page's own reads and writes of the
+ * routes a test did not spy.
  *
  * Both transports are answered. `fetch` carries every request but one; an upload goes through
  * `XMLHttpRequest` for its progress events (`api/client.ts`, `xhrUpload`), and happy-dom's
@@ -73,18 +73,8 @@ const network = defineNetwork({
 // `enable()` may answer a promise (msw's `MaybePromise`): the preload's tests start once it settles.
 await network.enable();
 
-/** Puts the fake server (`fake-server.ts`) in place as the handler every test keeps: each test's
- *  own handlers stand in front of it, and `forgetTestAnswers` leaves it in place. */
+/** Puts the fake server (`fake-server.ts`) in place as the network's one handler, which every
+ *  test keeps: what a test serves, the fake server itself forgets after it. */
 export function installFakeServer(server: RequestHandler): void {
   network.resetHandlers(server);
-}
-
-/** The routes this test answers, for the rest of it: the preload forgets them after each test. */
-export function answerRequests(...handlers: RequestHandler[]): void {
-  network.use(...handlers);
-}
-
-/** Forgets every route a test answered, leaving the fake server: the preload's `afterEach`. */
-export function forgetTestAnswers(): void {
-  network.resetHandlers();
 }
