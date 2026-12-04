@@ -42,3 +42,4 @@ owner func PgPeopleStore.retire sites=1 writes=people
 owner func PgSessionStore.EnsureSession sites=1 writes=user_sessions
 owner func PgSessionStore.RevokeSessions sites=1 writes=user_sessions
 owner func RecordMachineLoginRevocation sites=1 writes=machine_login_revocations
+owner func Store.fillPriorityMembersBatch sites=2 writes=priority_members,priority_members_fill

@@ -16,6 +16,16 @@ triggers:
     owner: issues
     notifies:
       - dispatch_issue_open_changed
+  - name: issues_priority_members_insert
+    function: issues_priority_members_recompute
+    owner: graph
+    writes:
+      - priority_members
+  - name: issues_priority_members_parent
+    function: issues_priority_members_recompute
+    owner: graph
+    writes:
+      - priority_members
   - name: issues_search
     function: issues_search
     owner: issues
@@ -49,9 +59,12 @@ functions:
   - issue_embedding_text
   - issue_search_vector
   - issues_open_notify
+  - issues_priority_members_recompute
   - issues_search
   - issues_search_items_queue
   - issues_search_term_queue
+  - priority_members_lock
+  - priority_members_recompute
   - search_coverage_issue_inputs
   - search_coverage_issue_refresh
   - search_coverage_issues_refresh

@@ -6,7 +6,11 @@ functions:
   - block_ref_listed
   - block_schema_changed
   - document_block_versions_owe
+  - issues_priority_members_recompute
   - item_blocks_owe
+  - priority_members_lock
+  - priority_members_recompute
+  - priority_tuples_priority_members_recompute
   - refs_excerpts_owed_notify
   - refs_forms_owe
   - refs_forms_owe_deleted

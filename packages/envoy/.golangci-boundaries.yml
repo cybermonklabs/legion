@@ -295,6 +295,7 @@ linters:
             - '!${config-path}/internal/dispatch/graphcensus/backfill_marks.go'
             - '!${config-path}/internal/dispatch/graphcensus/census.go'
             - '!${config-path}/internal/dispatch/graphcensus/orphans.go'
+            - '!${config-path}/internal/dispatch/graphcensus/priority_members.go'
             - '!${config-path}/internal/dispatch/graphcensus/projects.go'
             - '!${config-path}/internal/dispatch/graphcensus/projects_backfill.go'
             - '!${config-path}/internal/dispatch/graphcensus/sizing.go'

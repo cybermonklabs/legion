@@ -194,7 +194,7 @@ func (r *Runtime) LauncherResolver() stream.LauncherResolver {
 		if err != nil {
 			return nil, shimwire.LauncherHelloAck{}, "launcher credential does not name this pod's role"
 		}
-		token, err := kind.claimToken(project, credential.issue, role)
+		token, err := kind.claimToken(project, credential.issue, claim.Agent(role))
 		if err != nil || SandboxName(token) != hello.Sandbox {
 			return nil, shimwire.LauncherHelloAck{}, "launcher credential does not name this pod's role"
 		}
@@ -477,15 +477,21 @@ func (r *Runtime) cacheLauncherCredential(s *sandbox, secret *corev1.Secret) {
 	r.launcherAuth.bind(secret.Name, s.UID, credentialFromSecret(secret))
 }
 
-// forgetLauncherCredentials drops what is held of the role Secret of each role of the Sandbox read
-// as s (sandboxRoles: the roles a pod of its kind is built with now, then each other role its stored
-// template names, a role the deployment dropped since its pod was built among them), once that
-// Sandbox is deleted: no other Sandbox's Secret has a name of its. The release of a kept volume
-// forgets each Secret it deletes itself (deleteRoleSecrets).
+// forgetSlotHeld drops everything the runtime holds of one slot of the Sandbox named name: the
+// launcher credential of the slot's role Secret (launcherCredentials.forget) and the slot's launch
+// fence (forgetSlot).
+func (r *Runtime) forgetSlotHeld(name string, role claim.Role) {
+	r.launcherAuth.forget(roleSecretName(name, role))
+	r.forgetSlot(slotKey{sandbox: name, slot: slotOf(role)})
+}
+
+// forgetLauncherCredentials forgets everything the runtime holds of each slot of the Sandbox read
+// as s (sandboxRoles: the roles a pod of its kind is built with now, then every other slot its
+// stored template names, whatever added it), once that Sandbox is deleted (forgetSlotHeld). No
+// other Sandbox's Secret has a name of its. The release of a kept volume forgets each slot it
+// deletes itself (deleteRoleSecrets).
 func (r *Runtime) forgetLauncherCredentials(s *sandbox) {
-	roles := r.sandboxRoles(s)
-	for _, role := range roles {
-		r.launcherAuth.forget(roleSecretName(s.Name, role))
-		r.forgetSlot(slotKey{sandbox: s.Name, slot: claim.Agent(role)})
+	for _, role := range r.sandboxRoles(s) {
+		r.forgetSlotHeld(s.Name, role)
 	}
 }

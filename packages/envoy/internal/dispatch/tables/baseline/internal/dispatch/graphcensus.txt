@@ -1,4 +1,5 @@
 dynamic func AsksOwed sites=1 writes=
+dynamic func CensusPriorityMembers sites=1 writes=
 dynamic func EventsOweObjectPass sites=1 writes=
 dynamic func OrphanedDocumentNodes sites=1 writes=
 dynamic func ProjectCensus sites=1 writes=
@@ -25,6 +26,7 @@ dynamic func readDifferences sites=1 writes=
 dynamic func readEventRates sites=1 writes=
 dynamic func readNames sites=1 writes=
 dynamic func readObjectNodes sites=1 writes=
+dynamic func readPriorityMemberDiffs sites=1 writes=
 dynamic func readScopes sites=1 writes=
 dynamic func readSessionRows sites=1 writes=
 dynamic func readStanding sites=1 writes=
@@ -47,6 +49,7 @@ place decl backfillIndexesNotUsable sites=1 writes=
 place decl backfillMarkHeldQuery sites=1 writes=
 place decl projections sites=1 writes=
 place func AsksOwed sites=1 writes=
+place func CensusPriorityMembers sites=2 writes=
 place func EventsOweObjectPass sites=1 writes=
 place func OrphanedDocumentNodes sites=1 writes=
 place func ProjectCensus sites=1 writes=
@@ -78,6 +81,7 @@ place func readDifferences sites=1 writes=
 place func readEventRates sites=1 writes=
 place func readNames sites=1 writes=
 place func readObjectNodes sites=1 writes=
+place func readPriorityMemberDiffs sites=1 writes=
 place func readScopes sites=1 writes=
 place func readSessionRows sites=1 writes=
 place func readStanding sites=1 writes=

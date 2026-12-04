@@ -533,21 +533,27 @@ func TestSearchTableFillResumesFromItsKey(t *testing.T) {
 	}
 }
 
+// loggedLines is every record of the fill's log with this message, in the order they were
+// written. The test reads the records themselves rather than a rendering of them, so an
+// attribute it asserts on is the value the code logged and not a formatting of it.
+func loggedLines(records *logtest.Recorder, message string) []slog.Record {
+	var matched []slog.Record
+	for _, record := range records.Records() {
+		if record.Message == message {
+			matched = append(matched, record)
+		}
+	}
+	return matched
+}
+
 // oneLine reads the single log record for message, not a rendering of its attributes.
 func oneLine(t *testing.T, records *logtest.Recorder, message string) slog.Record {
 	t.Helper()
-	var found slog.Record
-	var count int
-	for _, record := range records.Records() {
-		if record.Message == message {
-			found = record
-			count++
-		}
+	matched := loggedLines(records, message)
+	if len(matched) != 1 {
+		t.Fatalf("the fill logged %d lines reading %q, want exactly one", len(matched), message)
 	}
-	if count != 1 {
-		t.Fatalf("the fill logged %d lines reading %q, want exactly one", count, message)
-	}
-	return found
+	return matched[0]
 }
 
 // loggedAttr reads an attribute as logged and fails if it is missing.
