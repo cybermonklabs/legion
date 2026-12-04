@@ -12,19 +12,24 @@ import { createElement, type ReactNode } from "react";
 
 import { correction, correctionFeed, DELETION, EDITED_AT } from "../../__tests__/correction-feed";
 import { displayTree } from "../../__tests__/display-trees";
+import { artifact } from "../../__tests__/fake-answers/artifacts";
+import { commentRead } from "../../__tests__/fake-answers/comments";
+import { messageRead } from "../../__tests__/fake-answers/messages";
+import { type ReceivedRequest, received, serve } from "../../__tests__/fake-server";
 import { graphNode, graphNodeFields } from "../../__tests__/graph-fixture";
 import { messageCorrectionFields } from "../../__tests__/message-fixture";
+import { emptyPage } from "../../__tests__/network";
 import { ApiError, api } from "../../api/client";
 import { useEventFeed } from "../../api/event-feed";
 import { artifactAtAddress } from "../../api/issue-cache";
 import { whoAmIQuery } from "../../api/queries";
 import { queryRetry } from "../../api/query-client";
-import type { Agent, ReferencesV2 } from "../../api/types";
+import { type Agent, ISSUE_DETAILS, type ReferencesV2 } from "../../api/types";
 import { refocus } from "../issue-page/window-focus-fixture";
 import { comment as commentFixture } from "../margin/margin-fixture";
 import { agentsQuery } from "./agent-registry";
 import { warmMarkdownRenderer } from "./markdown-engine";
-import { documentRow, issueSummary, referencesRead } from "./reference-fixture";
+import { askWithThread, documentRow, issueSummary, referencesRead } from "./reference-fixture";
 import {
   blockQuery,
   documentSummaryQuery,
@@ -113,6 +118,77 @@ async function expectKeys(queryClient: QueryClient, expected: unknown[][]): Prom
         .map((query) => [...query.queryKey])
     ).toEqual(expected)
   );
+}
+
+/** Every read a reference can warm, answered by the fake server: CORE-1, whose spec is
+ *  `design.md`, read whole or as its summary; that document's text; CORE's runbook, by its slug
+ *  and by any of its versions; each ask, comment and message by its id; and a block's graph
+ *  read. */
+function serveReads(): void {
+  serve(
+    "get",
+    "/api/v2/issues/{key}",
+    issueSummary({
+      artifacts: [
+        documentRow({
+          id: "doc-1",
+          latest_version: 2,
+          name: "design.md",
+          primary: true,
+          slug: "design",
+        }),
+      ],
+      key: "CORE-1",
+      status: "in_progress",
+      title: "Design decision",
+    })
+  );
+  serve(
+    "get",
+    "/api/v2/artifacts/{id}",
+    artifact({
+      id: "doc-1",
+      markdown: "Live",
+      name: "design.md",
+      slug: "design",
+      token: "sha256:live",
+    })
+  );
+  serve("get", "/api/v2/projects/{key}/artifacts", {
+    ...emptyPage,
+    items: [
+      documentRow({ id: "doc-9", latest_version: 4, name: "Runbook.md", slug: "runbook-md" }),
+    ],
+    total: 1,
+  });
+  serve("get", "/api/v2/artifacts/{id}/versions/{number}", ({ params }) => ({
+    authors: [],
+    created_at: "2026-09-09T00:00:00Z",
+    markdown: "Runbook",
+    named: false,
+    number: Number(params.number),
+    summary: null,
+  }));
+  serve("get", "/api/v2/asks/{id}", ({ params }) => askWithThread({ id: params.id }));
+  serve("get", "/api/v2/comments/{id}", ({ params }) => commentRead({ id: params.id }));
+  serve("get", "/api/v2/messages/{id}", ({ params }) => messageRead({ id: params.id }));
+  serve(
+    "get",
+    "/api/v2/references",
+    referencesRead(graphNode({ id: "CORE-1/spec#intro", kind: "block" }))
+  );
+}
+
+/** Every read the fake server received, each as its path and its query, in the order of their
+ *  paths and queries, so a set of prefetches compares whatever order they were sent in. */
+function readsReceived(): { path: string; query: ReceivedRequest["query"] }[] {
+  return received()
+    .map(({ path, query }) => ({ path, query }))
+    .sort((one, other) =>
+      `${one.path} ${JSON.stringify(one.query)}`.localeCompare(
+        `${other.path} ${JSON.stringify(other.query)}`
+      )
+    );
 }
 
 test("summary reads are fetched again by events, never by age", () => {
@@ -341,29 +417,36 @@ test("a message reference's read sits outside the issue details' key", () => {
 });
 
 test("hovering an issue warms the full issue and its spec text, which the hover card shows", async () => {
-  const reads = spyReads();
+  serveReads();
   const queryClient = new QueryClient();
   prefetchReference(queryClient, { key: "CORE-1", kind: "issue" });
   await expectKeys(queryClient, [
     ["issue", "CORE-1"],
-    ["artifact", "spec-1", "text"],
+    ["artifact", "doc-1", "text"],
   ]);
-  expect(reads.getIssueSummary).not.toHaveBeenCalled();
+  // The full read names its `include`s; the summary, which names none, was not read.
+  expect(readsReceived()).toEqual([
+    { path: "/api/v2/artifacts/doc-1", query: { include: "text" } },
+    { path: "/api/v2/issues/CORE-1", query: { include: [...ISSUE_DETAILS] } },
+  ]);
 });
 
 test("hovering an issue's document warms its issue summary and its text, not the full issue", async () => {
-  const reads = spyReads();
+  serveReads();
   const queryClient = new QueryClient();
   prefetchReference(queryClient, { key: "CORE-1", kind: "artifact", slug: "design" });
   await expectKeys(queryClient, [
     ["issue-summary", "CORE-1"],
     ["artifact", "doc-1", "text"],
   ]);
-  expect(reads.getIssue).not.toHaveBeenCalled();
+  expect(readsReceived()).toEqual([
+    { path: "/api/v2/artifacts/doc-1", query: { include: "text" } },
+    { path: "/api/v2/issues/CORE-1", query: {} },
+  ]);
 });
 
 test("hovering a project document warms its summary and the version it pins", async () => {
-  const reads = spyReads();
+  serveReads();
   const queryClient = new QueryClient();
   prefetchReference(queryClient, {
     kind: "document",
@@ -375,11 +458,14 @@ test("hovering a project document warms its summary and the version it pins", as
     ["doc-summary", "CORE", "runbook-md"],
     ["artifact", "doc-9", 3],
   ]);
-  expect(reads.getProjectArtifact).toHaveBeenCalledWith("CORE", "runbook-md");
+  expect(readsReceived()).toEqual([
+    { path: "/api/v2/artifacts/doc-9/versions/3", query: {} },
+    { path: "/api/v2/projects/CORE/artifacts", query: { issue: "none", slug: "runbook-md" } },
+  ]);
 });
 
 test("hovering an ask, a comment or a message warms its own read and nothing of its issue or document", async () => {
-  const reads = spyReads();
+  serveReads();
   const queryClient = new QueryClient();
   prefetchReference(queryClient, { id: "ask-1", key: "CORE-1", kind: "ask" });
   prefetchReference(queryClient, { id: "comment-1", key: "CORE-1", kind: "comment" });
@@ -396,13 +482,16 @@ test("hovering an ask, a comment or a message warms its own read and nothing of 
     ["issue-message", "CORE-1", "m-1"],
     ["ask", "ask-2"],
   ]);
-  expect(reads.getIssue).not.toHaveBeenCalled();
-  expect(reads.getIssueSummary).not.toHaveBeenCalled();
-  expect(reads.getProjectArtifact).not.toHaveBeenCalled();
+  expect(readsReceived()).toEqual([
+    { path: "/api/v2/asks/ask-1", query: { include: "thread" } },
+    { path: "/api/v2/asks/ask-2", query: { include: "thread" } },
+    { path: "/api/v2/comments/comment-1", query: {} },
+    { path: "/api/v2/messages/m-1", query: {} },
+  ]);
 });
 
 test("hovering a block of a comment or message warms its graph read alone, no summary of a document", async () => {
-  const reads = spyReads();
+  serveReads();
   const queryClient = new QueryClient();
   prefetchReference(queryClient, {
     block: { id: "b2" },
@@ -428,11 +517,14 @@ test("hovering a block of a comment or message warms its graph read alone, no su
     ["references", "to", "dispatch://CORE-1/message/m-1#b-b1"],
     ["references", "to", "dispatch://CORE/artifact/runbook-md/comment/c-2#b-b3"],
   ]);
-  expect(reads.getIssue).not.toHaveBeenCalled();
-  expect(reads.getIssueSummary).not.toHaveBeenCalled();
-  expect(reads.getProjectArtifact).not.toHaveBeenCalled();
-  expect(reads.getComment).not.toHaveBeenCalled();
-  expect(reads.getMessage).not.toHaveBeenCalled();
+  expect(readsReceived()).toEqual([
+    { path: "/api/v2/references", query: { to: "dispatch://CORE-1/comment/c-1#b-b2" } },
+    { path: "/api/v2/references", query: { to: "dispatch://CORE-1/message/m-1#b-b1" } },
+    {
+      path: "/api/v2/references",
+      query: { to: "dispatch://CORE/artifact/runbook-md/comment/c-2#b-b3" },
+    },
+  ]);
 });
 
 /** A block's graph read: its current text with the reading the server made of it, and the pin

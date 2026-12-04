@@ -6,7 +6,10 @@ import { type ReactNode, useState } from "react";
 import { MemoryRouter } from "react-router-dom";
 
 import { displayTree } from "../../__tests__/display-trees";
+import { agentsPage } from "../../__tests__/fake-answers/agents";
+import { serve } from "../../__tests__/fake-server";
 import { graphNode } from "../../__tests__/graph-fixture";
+import { emptyPage } from "../../__tests__/network";
 import { plannerAgent, searchResponse } from "../../__tests__/search-fixture";
 import { AGENT_LIST_REFILLING, ApiError, api } from "../../api/client";
 import type {
@@ -299,6 +302,27 @@ function renderHost({
   return pane;
 }
 
+/** Draws the host as `renderHost` does, with every read it makes answered by the fake server
+ *  rather than a spy on `api`: the same sessions, collaborators, people, architecture, blocks and
+ *  file, and `search` for every search. */
+function renderServedHost(search: SearchResultsV2): { unmount: () => void } {
+  serve("get", "/api/v2/agents", agentsPage({ items: [planner, worker], total: 2 }));
+  serve("get", "/api/v2/issues/{key}/collaborators", collaborators);
+  serve("get", "/api/v2/users", { ...emptyPage, items: [{ login: "bob@example.com" }], total: 1 });
+  serve("get", "/api/v2/projects/{key}/architecture", architecture);
+  serve("get", "/api/v2/references", blocks);
+  serve("get", "/api/v2/agents/{session_id}/artifacts", { ...emptyPage, items: [shot], total: 1 });
+  serve("get", "/api/v2/search-results", search);
+  const client = new QueryClient({ defaultOptions: { queries: { retry: false } } });
+  return render(
+    <MemoryRouter>
+      <QueryClientProvider client={client}>
+        <Host issueKey="CORE-1" />
+      </QueryClientProvider>
+    </MemoryRouter>
+  );
+}
+
 function drawnRows(): string[] {
   const list = screen.getByRole("listbox", { name: "References" });
   return within(list)
@@ -307,6 +331,15 @@ function drawnRows(): string[] {
       const kind = option.getAttribute("data-ref-kind") as RefPickerKind;
       return `${pickerTestKind(kind)}: ${option.querySelector("span span")?.textContent ?? ""}`;
     });
+}
+
+/** The words the option `id` of the picker's list draws, read as `drawnRows` reads a row's. */
+function drawnWords(id: string): string | undefined {
+  const list = screen.getByRole("listbox", { name: "References" });
+  const option = within(list)
+    .queryAllByRole("option")
+    .find((each) => each.id === id);
+  return option?.querySelector("span span")?.textContent ?? undefined;
 }
 
 /** The one drawn row of `kind`. */
@@ -1575,23 +1608,21 @@ const BODY_LABELS: readonly (readonly [string, string])[] = [
 // by `--!>`, which closes no comment inside a paragraph.
 test("a comment hit's label is the words of its body-mode tree: no comment the body drops, every `<!--` it keeps", async () => {
   const user = userEvent.setup();
-  const labels = new Map<string, string>();
-  renderHost({
-    onRows: (rows) => {
-      for (const row of rows) labels.set(row.id, row.label);
-    },
-    searchAnswer: async () =>
-      searchResponse(BODY_LABELS.map(([name], index) => bodyHit(index + 1, name))),
-  });
-
-  const comment = await field();
-  await user.click(comment);
-  await user.keyboard(`${BRACKETS}zq`);
-  await waitFor(() =>
-    expect(
-      Object.fromEntries(
-        BODY_LABELS.map(([name], index) => [name, labels.get(commentRowId(index + 1))])
-      )
-    ).toEqual(Object.fromEntries(BODY_LABELS))
+  const view = renderServedHost(
+    searchResponse(BODY_LABELS.map(([name], index) => bodyHit(index + 1, name)))
   );
+  try {
+    const comment = await field();
+    await user.click(comment);
+    await user.keyboard(`${BRACKETS}zq`);
+    await waitFor(() =>
+      expect(
+        Object.fromEntries(
+          BODY_LABELS.map(([name], index) => [name, drawnWords(commentRowId(index + 1))])
+        )
+      ).toEqual(Object.fromEntries(BODY_LABELS))
+    );
+  } finally {
+    view.unmount();
+  }
 });

@@ -24,3 +24,11 @@ export const pullRequest = gitHubAnswerBuilder<GitHubReference>("repos/acme/disp
   state: "open",
   title: "Ship the widgets",
 });
+
+/** `GET /api/github/rest/repos/acme/widgets/issues/7`: an open issue with no body, as the
+ *  dashboard's GitHub card reads one (`features/refs/Unfurl.tsx`). */
+export const gitHubIssue = gitHubAnswerBuilder<GitHubReference>("repos/acme/widgets/issues/7", {
+  body: null,
+  state: "open",
+  title: "Widgets stop at seven",
+});

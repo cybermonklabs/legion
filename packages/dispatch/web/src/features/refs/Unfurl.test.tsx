@@ -6,8 +6,12 @@ import type { Window as HappyDOMWindow } from "happy-dom";
 
 import { appQueryClient, inABrowser } from "../../__tests__/app-query-client";
 import { commentDeliveryFields } from "../../__tests__/comment-fixture";
+import { GITHUB_PROXY_ROUTE } from "../../__tests__/contract";
 import { countEngineParses, displayTree } from "../../__tests__/display-trees";
-import { realClock, tick } from "../../__tests__/fake-clock";
+import { commentRead } from "../../__tests__/fake-answers/comments";
+import { gitHubIssue } from "../../__tests__/fake-answers/github";
+import { onRealTurns, realClock, tick } from "../../__tests__/fake-clock";
+import { received, serve, serveGitHub } from "../../__tests__/fake-server";
 import { restorePageVisibility, setPageHidden } from "../../__tests__/page-visibility";
 import { ApiError, api } from "../../api/client";
 import type { AskV2, CommentReadV2, IssueReadV2 } from "../../api/types";
@@ -41,22 +45,23 @@ function renderUnfurl(body: string, source?: Parameters<typeof Unfurl>[0]["sourc
   );
 }
 
+/** The reads the fake server received of `route`, each by its path parameters and its query. */
+function readsOf(route: string) {
+  return received({ method: "get", route }).map(({ params, query }) => ({ params, query }));
+}
+
 test("Unfurl trims terminal punctuation before resolving a GitHub reference", async () => {
-  const githubRest = spyOn(api, "githubRest").mockResolvedValue(
-    new Response(JSON.stringify({ title: "Issue title" }), {
-      headers: { "Content-Type": "application/json" },
-    })
-  );
+  serveGitHub("repos/owner/repository/issues/1", gitHubIssue({ title: "Issue title" }));
 
   const view = renderUnfurl("https://github.com/owner/repository/issues/1.");
   try {
-    await waitFor(() => {
-      expect(githubRest).toHaveBeenCalledWith("/repos/owner/repository/issues/1");
-    });
     await within(view.container).findByRole("link", { name: "Issue title" });
+    // The stop is the sentence's, not the address's: the proxy was asked for the issue alone.
+    expect(readsOf(GITHUB_PROXY_ROUTE)).toEqual([
+      { params: { path: "repos/owner/repository/issues/1" }, query: {} },
+    ]);
   } finally {
     view.unmount();
-    githubRest.mockRestore();
   }
 });
 
@@ -78,27 +83,16 @@ const coreSummary: IssueReadV2 = issueSummary({
 });
 
 test("Unfurl shows an issue's title and status from its summary, without the full issue read", async () => {
-  const getIssueSummary = spyOn(api, "getIssueSummary").mockResolvedValue({
-    ...coreSummary,
-    artifacts: [],
-  });
-  const getIssue = spyOn(api, "getIssue");
-  const queryClient = new QueryClient({ defaultOptions: { queries: { retry: false } } });
+  serve("get", "/api/v2/issues/{key}", { ...coreSummary, artifacts: [] });
 
-  const view = render(
-    <QueryClientProvider client={queryClient}>
-      <Unfurl body="dispatch://CORE-1" />
-    </QueryClientProvider>
-  );
-
+  const view = renderUnfurl("dispatch://CORE-1");
   try {
     await within(view.container).findByText("Design decision");
     await within(view.container).findByText("testing");
-    expect(getIssueSummary).toHaveBeenCalledWith("CORE-1");
-    expect(getIssue).not.toHaveBeenCalled();
+    // The summary is the issue's own read with nothing included; the full read names its
+    // `include`s, and none was sent.
+    expect(readsOf("/api/v2/issues/{key}")).toEqual([{ params: { key: "CORE-1" }, query: {} }]);
   } finally {
-    getIssue.mockRestore();
-    getIssueSummary.mockRestore();
     view.unmount();
   }
 });
@@ -194,84 +188,51 @@ test("Unfurl unfurls a dispatch project document reference with its name and doc
 
 test("Unfurl unfurls a dispatch ask reference with the question, reading no issue", async () => {
   await warmMarkdownRenderer();
-  const askRead = askWithThread({
-    author: { id: "alice", kind: "user" },
-    created_at: "2026-09-09T00:00:00Z",
-    id: "ask-1",
-    question: "Should we ship this on Friday or wait for the review to land first?",
-    question_tree: displayTree(
-      "Should we ship this on Friday or wait for the review to land first?"
-    ),
-  });
-  const getIssue = spyOn(api, "getIssue");
-  const getIssueSummary = spyOn(api, "getIssueSummary");
-  const getAsk = spyOn(api, "getAsk").mockResolvedValue(askRead);
-  const queryClient = new QueryClient({ defaultOptions: { queries: { retry: false } } });
-
-  const view = render(
-    <QueryClientProvider client={queryClient}>
-      <Unfurl body="dispatch://CORE-1/ask/ask-1" />
-    </QueryClientProvider>
+  serve(
+    "get",
+    "/api/v2/asks/{id}",
+    askWithThread({
+      author: { id: "alice", kind: "user" },
+      created_at: "2026-09-09T00:00:00Z",
+      id: "ask-1",
+      question: "Should we ship this on Friday or wait for the review to land first?",
+      question_tree: displayTree(
+        "Should we ship this on Friday or wait for the review to land first?"
+      ),
+    })
   );
+  // CORE-1 can be read, so a read of it, whole or as its summary, would be received.
+  serve("get", "/api/v2/issues/{key}", coreSummary);
 
+  const view = renderUnfurl("dispatch://CORE-1/ask/ask-1");
   try {
     await within(view.container).findByText(
       "Should we ship this on Friday or wait for the review to land…"
     );
-    expect(getAsk).toHaveBeenCalledWith("ask-1");
-    expect(getIssue).not.toHaveBeenCalled();
-    expect(getIssueSummary).not.toHaveBeenCalled();
+    expect(readsOf("/api/v2/asks/{id}")).toEqual([
+      { params: { id: "ask-1" }, query: { include: "thread" } },
+    ]);
+    expect(readsOf("/api/v2/issues/{key}")).toEqual([]);
   } finally {
-    getAsk.mockRestore();
-    getIssueSummary.mockRestore();
-    getIssue.mockRestore();
     view.unmount();
   }
 });
 
 test("Unfurl unfurls a dispatch comment reference with its own words, reading no issue", async () => {
   await warmMarkdownRenderer();
-  const commentRead: CommentReadV2 = {
-    id: "comment-1",
-    issue_key: "CORE-1",
-    author: { id: "alice", kind: "user" },
-    body: "**Looks** good overall.\nOne nit below.",
-    body_tree: displayTree("**Looks** good overall.\nOne nit below."),
-    anchor: null,
-    reply_to: null,
-    ask_id: null,
-    turn: null,
-    resolved: false,
-    resolved_by: null,
-    resolved_at: null,
-    edited_at: null,
-    suggestion: null,
-    created_at: "2026-09-09T00:00:00Z",
-    ...commentDeliveryFields(),
-    replies: [],
-  };
-  const getIssue = spyOn(api, "getIssue");
-  const getIssueSummary = spyOn(api, "getIssueSummary");
-  const getComment = spyOn(api, "getComment").mockResolvedValue(commentRead);
-  const queryClient = new QueryClient({ defaultOptions: { queries: { retry: false } } });
+  const body = "**Looks** good overall.\nOne nit below.";
+  serve("get", "/api/v2/comments/{id}", commentRead({ body, body_tree: displayTree(body) }));
+  // CORE-1 can be read, so a read of it, whole or as its summary, would be received.
+  serve("get", "/api/v2/issues/{key}", coreSummary);
 
-  const view = render(
-    <QueryClientProvider client={queryClient}>
-      <Unfurl body="dispatch://CORE-1/comment/comment-1" />
-    </QueryClientProvider>
-  );
-
+  const view = renderUnfurl("dispatch://CORE-1/comment/comment-1");
   try {
     // The title is the comment projected to plain words: the soft-wrapped line is one
     // paragraph (as the editor reads it), and the bold is dropped, not shown as `**`.
     await within(view.container).findByText("Looks good overall. One nit below.");
-    expect(getComment).toHaveBeenCalledWith("comment-1");
-    expect(getIssue).not.toHaveBeenCalled();
-    expect(getIssueSummary).not.toHaveBeenCalled();
+    expect(readsOf("/api/v2/comments/{id}")).toEqual([{ params: { id: "comment-1" }, query: {} }]);
+    expect(readsOf("/api/v2/issues/{key}")).toEqual([]);
   } finally {
-    getComment.mockRestore();
-    getIssueSummary.mockRestore();
-    getIssue.mockRestore();
     view.unmount();
   }
 });
@@ -794,30 +755,34 @@ test("Unfurl marks an edited comment, and a deleted one's title is the deleted l
 // The page keeps a GitHub answer fresh for its 30 s (`APP_QUERY_DEFAULTS`), as long as the
 // interval it is read again on, so a card remounted inside it asks GitHub nothing.
 test("a remounted GitHub card reuses its fresh answer", async () => {
+  serveGitHub("repos/acme/widgets/issues/7", gitHubIssue({ title: "Shared GitHub card" }));
   jest.useFakeTimers();
-  let reads = 0;
-  const githubRest = spyOn(api, "githubRest").mockImplementation(async () => {
-    reads += 1;
-    return new Response(JSON.stringify({ title: "Shared GitHub card" }));
-  });
   const client = appQueryClient();
   const card = (
     <QueryClientProvider client={client}>
       <Unfurl body="https://github.com/acme/widgets/issues/7" />
     </QueryClientProvider>
   );
+  // A read goes to the fake server on turns of the real event loop, which the fake clock leaves
+  // alone; a card's read, once sent, has answered when the client holds none out.
+  const readAnswered = () =>
+    onRealTurns(() => client.isFetching() === 0, "the card's GitHub read answered");
   let view = render(card);
   try {
-    await within(view.container).findByText("Shared GitHub card");
+    await readAnswered();
+    expect(within(view.container).getByRole("link")).toHaveTextContent("Shared GitHub card");
     view.unmount();
     await tick(29_000);
     view = render(card);
-    await within(view.container).findByText("Shared GitHub card");
-    expect(reads).toBe(1);
+    // A read the remount sent would be out now, and is let answer before the count.
+    await readAnswered();
+    expect(within(view.container).getByRole("link")).toHaveTextContent("Shared GitHub card");
+    expect(readsOf(GITHUB_PROXY_ROUTE)).toEqual([
+      { params: { path: "repos/acme/widgets/issues/7" }, query: {} },
+    ]);
   } finally {
     view.unmount();
     client.clear();
-    githubRest.mockRestore();
     realClock();
   }
 });

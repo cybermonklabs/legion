@@ -33,3 +33,9 @@ export const postedAgentMessage = answerBuilder("post", "/api/v2/agents/{session
   issue_key: null,
   target: "session:planner-session",
 });
+
+/** `GET /api/v2/messages/{id}`: alice's message on CORE-1, with no reply. */
+export const messageRead = answerBuilder("get", "/api/v2/messages/{id}", {
+  ...message1,
+  replies: [],
+});
