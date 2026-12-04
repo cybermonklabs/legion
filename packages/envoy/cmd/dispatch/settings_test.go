@@ -535,8 +535,9 @@ func TestEverySettingReachesItsReader(t *testing.T) {
 	}
 
 	cases := map[string]func(t *testing.T){
-		"DISPATCH_MERGE_WINDOW_REPOS":  TestMergeWindowRepositoriesSetting,
-		"DISPATCH_CLOSE_PULL_REQUESTS": TestTheCloseSettingIsOffUnlessOn,
+		"DISPATCH_MERGE_WINDOW_REPOS":      TestMergeWindowRepositoriesSetting,
+		"DISPATCH_MERGE_WINDOW_WORKER_URL": TestMergeWindowWorkerURLSetting,
+		"DISPATCH_CLOSE_PULL_REQUESTS":     TestTheCloseSettingIsOffUnlessOn,
 		"DATABASE_URL": func(t *testing.T) {
 			if boot := resolveWith(t, map[string]string{"DATABASE_URL": " postgres://from-the-table "}); boot.DatabaseURL != "postgres://from-the-table" {
 				t.Errorf("DatabaseURL = %q", boot.DatabaseURL)
@@ -1351,7 +1352,7 @@ func TestEverySettingReachesItsReader(t *testing.T) {
 		},
 		"DISPATCH_VERDICT_APP_ID": func(t *testing.T) {
 			if boot := resolveWith(t, nil); boot.VerdictAppID != "" {
-				t.Errorf("unset: VerdictAppID = %q, want empty, which leaves no App's suites out", boot.VerdictAppID)
+				t.Errorf("unset: VerdictAppID = %q, want empty, which leaves no verdict App's suites out by name", boot.VerdictAppID)
 			}
 			if boot := resolveWith(t, map[string]string{"DISPATCH_VERDICT_APP_ID": "  "}); boot.VerdictAppID != "" {
 				t.Errorf("blank: VerdictAppID = %q, want empty", boot.VerdictAppID)

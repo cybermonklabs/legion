@@ -235,8 +235,6 @@ func spanReference(body string, start, end int) string {
 	return trimReference(raw)
 }
 
-// linkAddress is raw up to its first `)` that no `(` before it in raw opened, or all of raw where
-// every `)` closes one: a link's address read from the first byte after its `(`.
 func linkAddress(raw string) string {
 	depth := 0
 	for at := range len(raw) {
@@ -494,14 +492,10 @@ func TargetID(ref Ref) string {
 	return ref.ID
 }
 
-// targetFits reports whether ref, a parsed reference, names a target id (TargetID) of at most
-// MaxTargetBytes.
 func targetFits(ref Ref) bool {
 	return len(TargetID(ref)) <= MaxTargetBytes
 }
 
-// inBound reports whether text citing ref cites it, the bounds the graph's index keys: its target
-// id fits (targetFits) and a block's id holds at most MaxBlockIDBytes.
 func inBound(ref Ref) bool {
 	return len(ref.Block) <= MaxBlockIDBytes && targetFits(ref)
 }
@@ -622,8 +616,6 @@ func parseBlock(document, fragment string) (Ref, bool) {
 	return ref, true
 }
 
-// blockID decodes the id part of a `#b-` fragment: not empty, holding no raw `@`, and decoding
-// as decodeItemID decodes an item id to a non-empty id, of any length.
 func blockID(encoded string) (string, bool) {
 	if encoded == "" || strings.Contains(encoded, "@") {
 		return "", false
@@ -688,7 +680,6 @@ func parseServer(raw string, origins Origins) (Ref, bool) {
 			return Ref{}, false
 		}
 		switch {
-		// The issue's page, or a tab of it that names the issue itself (issueTabPages).
 		case len(parts) == 2 || (len(parts) == 3 && issueTabPages[parts[2]]):
 			return Ref{Kind: "issue", IssueKey: key, ID: key}, true
 		// A document page of the issue, which `dispatch search` links to with the item in its query
