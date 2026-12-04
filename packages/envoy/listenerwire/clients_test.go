@@ -6,6 +6,7 @@ package listenerwire_test
 //ci:builds packages/envoy ./internal/cipher/wake ./internal/dispatch/envoy ./loadtest/listenerclient ./internal/testnats/cmd/refillrig TestListenerClientsUseListenerwire wirecheck.Check runs go list -deps -export over them in packages/envoy (internal/wirecheck/wirecheck.go goList)
 //ci:builds packages/daemon ./internal/notify ./internal/controller TestListenerClientsUseListenerwire wirecheck.Check runs go list -deps -export over them in packages/daemon (internal/wirecheck/wirecheck.go goList)
 //ci:reads packages/envoy/loadtest/*.go !**/*_test.go TestTheLoadTestCallsTheListenerOnlyThroughItsClient lists the load-test package's Go files and parses each, test files passed over (TestTheLoadTestCallsTheListenerOnlyThroughItsClient)
+//ci:builds packages/envoy ./loadtest TestTheLoadTestCallsTheListenerOnlyThroughItsClient go list ../loadtest loads the load-test package's whole build closure to print its Go files, and fails where a file of that closure no longer builds
 
 import (
 	"go/ast"
