@@ -1,9 +1,11 @@
 import { useQueryClient } from "@tanstack/react-query";
 
+import { isBrowserOnline } from "../../api/browser-online";
 import { api } from "../../api/client";
 import { inboxQuery, whoAmIQuery } from "../../api/queries";
 import type { Ask, InboxRow } from "../../api/types";
 import { askWritten } from "../../api/write-events";
+import { HAND_ON_SUBJECT } from "../ask-body/ask-body-words";
 import { livePress, stoppedNote, useKeyedWrite } from "../writes/useKeyedWrite";
 import { invalidateOwnerReads } from "./owner-reads";
 
@@ -18,6 +20,7 @@ export interface AskHandOnWrite {
    *  is. */
   liveAskId: string | undefined;
   pending: boolean;
+  pressedOffline: boolean;
   /** Repeats the failed hand-on. */
   retry: () => void;
   /** Hands the ask to `askedOf`, the email of somebody who has signed in. */
@@ -53,7 +56,7 @@ export function useAskHandOn(ask: Ask): AskHandOnWrite {
   // `ask.asked_of` event): Dispatch can answer it before, with the person from before the press.
   const mutation = useKeyedWrite({
     method: "PUT",
-    write: (press: { ask: Ask; askedOf: string }, bounds) =>
+    write: (press: { ask: Ask; askedOf: string; pressedOffline: boolean }, bounds) =>
       api.handAskTo(press.ask.id, press.askedOf, bounds),
     holds: (press) => ({ endsOn: askWritten(press.ask.id, ["ask.asked_of"]), keys: [inboxKey] }),
     inline: true,
@@ -103,11 +106,12 @@ export function useAskHandOn(ask: Ask): AskHandOnWrite {
   return {
     // A hand-on the reader stopped may have been made, and Retry makes it again (`retry`): the
     // error's own words are a composer's, of a message.
-    error: stoppedNote(mutation, "the hand-on of this question", "made") ?? mutation.error?.message,
+    error: stoppedNote(mutation, HAND_ON_SUBJECT, "made") ?? mutation.error?.message,
     failed: mutation.isError,
     liveAskId: livePress(mutation)?.ask.id,
     pending: mutation.isPending,
+    pressedOffline: mutation.variables?.pressedOffline === true,
     retry: mutation.retry,
-    submit: (askedOf) => mutation.mutate({ ask, askedOf }),
+    submit: (askedOf) => mutation.mutate({ ask, askedOf, pressedOffline: !isBrowserOnline() }),
   };
 }

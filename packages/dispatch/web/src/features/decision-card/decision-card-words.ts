@@ -1,4 +1,4 @@
-import { notConfirmedText } from "../writes/write-words";
+import { notConfirmedText, offlineSurfaceText } from "../writes/write-words";
 
 /**
  * The decision card's words (dispatch://INFRA-5702/spec#b-r-two-lists): every word the decision
@@ -73,6 +73,8 @@ export const DECISION_ACT_WORDS = Object.freeze({
   } as const),
   your_change: "Your change",
 } as const);
+
+export const DECISION_CHANGE_OFFLINE = offlineSurfaceText(DECISION_ACT_WORDS.stopped.change);
 
 export function decisionKeepStopped(label: string): string {
   const { stopped } = DECISION_ACT_WORDS;

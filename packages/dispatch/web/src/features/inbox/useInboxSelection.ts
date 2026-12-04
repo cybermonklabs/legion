@@ -9,6 +9,7 @@
 
 import { type RefObject, useCallback, useRef, useState } from "react";
 
+import { isBrowserOnline } from "../../api/browser-online";
 import { useMarkedKeys } from "../../hooks/useMarkedKeys";
 import type { InboxFilters } from "./InboxBar";
 import { bulkSnoozeMultipleRefusals, bulkSnoozeRefused, bulkSnoozeStopped } from "./inbox-words";
@@ -93,6 +94,8 @@ export interface InboxSelection {
   /** How many asks the snooze now in flight covers, 0 when none is: the optimistic fold empties
    *  the selection the bar would otherwise count. */
   readonly snoozing: number;
+  /** Whether the current bulk snooze was pressed while offline. */
+  readonly snoozePressedOffline: boolean;
 }
 
 /**
@@ -147,7 +150,7 @@ export function useInboxSelection({
   // Whether the reader pressed **Select all**. Any change to the marks ends it.
   const [allRows, setAllRows] = useState(false);
   const bulkWrite = useAskSnoozeMany();
-  const [snoozing, setSnoozing] = useState(0);
+  const [snoozePress, setSnoozePress] = useState<{ count: number; offline: boolean } | null>(null);
   const barRef = useRef<HTMLFieldSetElement>(null);
   const [snoozeRefusal, setSnoozeRefusal] = useState<string | undefined>(undefined);
   /** The rows the reader has pressed Dismiss on here, by `rowId`, while that press is out: the
@@ -195,9 +198,9 @@ export function useInboxSelection({
   const snoozePick = (until: string): Promise<void> => {
     const ids = [...selectedAsks];
     setSnoozeRefusal(undefined);
-    setSnoozing(ids.length);
+    setSnoozePress({ count: ids.length, offline: !isBrowserOnline() });
     return bulkWrite.submit(ids, until).then(({ failed }) => {
-      setSnoozing(0);
+      setSnoozePress(null);
       setSnoozeRefusal(snoozeRefusalText(failed, ids.length));
       const refused = new Set(failed.map(({ askId }) => askId));
       const taken = new Set(ids.filter((id) => !refused.has(id)));
@@ -237,7 +240,7 @@ export function useInboxSelection({
     barRef,
     // The bar outlives an empty list: a pick that empties this view leaves its write in the air,
     // and the refusal that comes back has to land somewhere the reader can see.
-    barShown: selected.length > 0 || snoozing !== 0 || snoozeRefusal !== undefined,
+    barShown: selected.length > 0 || snoozePress !== null || snoozeRefusal !== undefined,
     clearSelection,
     dismissedHere: (id) => pressedHere.current.has(id),
     dismissPick,
@@ -252,7 +255,8 @@ export function useInboxSelection({
     selectedAsks,
     selectedThreads,
     snoozePick,
+    snoozePressedOffline: snoozePress?.offline === true,
     snoozeRefusal,
-    snoozing,
+    snoozing: snoozePress?.count ?? 0,
   };
 }

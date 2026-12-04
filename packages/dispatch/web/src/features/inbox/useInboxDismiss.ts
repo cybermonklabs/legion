@@ -27,6 +27,7 @@ import {
 import { useQueryClient } from "@tanstack/react-query";
 import { useState } from "react";
 
+import { isBrowserOnline, useBrowserOnline } from "../../api/browser-online";
 import { inboxDismissRequest } from "../../api/client";
 import {
   dismissedThreadsQuery,
@@ -47,7 +48,15 @@ import { compareTimestamps } from "../../lib/timestamps";
 import { SendStoppedError } from "../writes/keyed-write";
 import { useKeyedWrite } from "../writes/useKeyedWrite";
 import type { InboxFilters } from "./InboxBar";
-import { dismissRefused, dismissStopped, restoreRefused, restoreStopped } from "./inbox-words";
+import {
+  dismissOffline,
+  dismissRefused,
+  dismissStopped,
+  RESTORE_ALL_OFFLINE,
+  restoreOffline,
+  restoreRefused,
+  restoreStopped,
+} from "./inbox-words";
 import { type InboxListRow, rowId } from "./list-row";
 import { inboxWriteScope, inWriteScope } from "./write-scope";
 
@@ -220,6 +229,8 @@ interface DismissedPages {
 }
 
 export interface InboxDismiss {
+  /** The newest offline press still out, if the browser is offline. */
+  readonly offline: string | undefined;
   /** The row ids whose own press is still out, so each control says what it is doing. Empty for
    *  a press made under the narrowing, which names no row. */
   readonly pending: ReadonlySet<string>;
@@ -246,6 +257,8 @@ export function useInboxDismiss({
 } = {}): InboxDismiss {
   const queryClient = useQueryClient();
   const [pending, setPending] = useState<ReadonlySet<string>>(() => new Set());
+  const { online } = useBrowserOnline();
+  const [offlinePresses, setOfflinePresses] = useState<readonly InboxDismissInput[]>([]);
   const [refusal, setRefusal] = useState<string | undefined>(undefined);
   const inboxKey = inboxThreadsQuery().queryKey;
   const dismissedKey = dismissedThreadsQuery().queryKey;
@@ -348,6 +361,9 @@ export function useInboxDismiss({
       void queryClient.invalidateQueries({ queryKey: userAgentStateQuery().queryKey });
     },
     onSettled: (_data, _error, input, context) => {
+      setOfflinePresses((current) =>
+        current.includes(input) ? current.filter((press) => press !== input) : current
+      );
       if ("rows" in input) {
         const ids = input.rows.map(({ id }) => id);
         live(ids, false);
@@ -362,7 +378,17 @@ export function useInboxDismiss({
     target: () => "inbox:dismiss",
   });
 
+  const offlinePress = online ? undefined : offlinePresses.at(-1);
+  const offline =
+    offlinePress === undefined
+      ? undefined
+      : !("rows" in offlinePress)
+        ? RESTORE_ALL_OFFLINE
+        : offlinePress.restore === true
+          ? restoreOffline(offlinePress.rows.length)
+          : dismissOffline(offlinePress.rows.length);
   return {
+    offline,
     pending,
     refusal,
     submit: (input) => {
@@ -372,6 +398,9 @@ export function useInboxDismiss({
           input.rows.map(({ id }) => id),
           true
         );
+      }
+      if (("rows" in input || input.restore === true) && !isBrowserOnline()) {
+        setOfflinePresses((current) => [...current, input]);
       }
       write.mutate(input);
     },

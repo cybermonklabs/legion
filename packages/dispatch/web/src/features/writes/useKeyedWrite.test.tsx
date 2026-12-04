@@ -12,7 +12,7 @@ import { ApiError, api, NetworkError, type WriteBounds, type WriteRequest } from
 import { DispatchQueryClient } from "../../api/query-client";
 import { warmMarkdownRenderer } from "../refs/markdown-engine";
 import { SEND_DEADLINE_MS, SendStoppedError } from "./keyed-write";
-import { useKeyedWrite } from "./useKeyedWrite";
+import { useKeyedWrite, useLateKeyedWrite } from "./useKeyedWrite";
 import { defineWriteKind, writesOf } from "./write-store";
 
 // The rows draw through the shared renderer, whose Markdown engine loads lazily, and they run in
@@ -629,6 +629,46 @@ test("a write pressed offline is attempted and goes late", async () => {
     expect(writesOf(client).rows()[0]?.status).toBe("late");
   } finally {
     onlineManager.setOnline(online);
+    hook.unmount();
+    answerAsk.mockRestore();
+    realClock();
+  }
+});
+
+test("the late selector returns the row of its exact press, not another write with the same label", async () => {
+  jest.useFakeTimers();
+  const answerAsk = spyOn(api, "answerAsk").mockRejectedValue(refusal);
+  const { client, hook } = renderAnswerWrite();
+  const {
+    result: selected,
+    unmount: unmountSelection,
+    rerender,
+  } = renderHook((key: string | undefined) => useLateKeyedWrite(key), {
+    initialProps: undefined as string | undefined,
+    wrapper: ({ children }) => (
+      <QueryClientProvider client={client}>{children}</QueryClientProvider>
+    ),
+  });
+  try {
+    act(() => hook.result.current.mutate({ selected: ["Ship"] }));
+    await tick(0);
+    const firstKey = hook.result.current.pressedKey;
+    expect(firstKey).toBeDefined();
+    rerender(firstKey);
+    expect(selected.current).toBeUndefined();
+    await tick(SEND_DEADLINE_MS + 1_000);
+    expect(selected.current).toMatchObject({ pressedKey: firstKey, status: "late" });
+
+    act(() => hook.result.current.mutate({ selected: ["Hold"] }));
+    await tick(0);
+    const secondKey = hook.result.current.pressedKey;
+    expect(secondKey).toBeDefined();
+    expect(secondKey).not.toBe(firstKey);
+    expect(selected.current?.pressedKey).toBe(firstKey);
+    rerender(secondKey);
+    expect(selected.current).toBeUndefined();
+  } finally {
+    unmountSelection();
     hook.unmount();
     answerAsk.mockRestore();
     realClock();

@@ -3,6 +3,7 @@ import type { UseQueryResult } from "@tanstack/react-query";
 import { useQueryClient } from "@tanstack/react-query";
 import { type ReactNode, useState } from "react";
 
+import { useBrowserOnline } from "../../api/browser-online";
 import { type ArtifactOwner, api, type WriteBounds } from "../../api/client";
 import type {
   Ask,
@@ -44,7 +45,7 @@ import { stoppedNote, useKeyedWrite } from "../writes/useKeyedWrite";
 import { AskAnswerArea } from "./AskAnswerArea";
 import { postAskComment } from "./ask-comment";
 import { emptyDraftRefusal } from "./draft-store";
-import { REPLY_FAILED } from "./inbox-words";
+import { ASK_REPLY_OFFLINE, ASK_REPLY_SUBJECT, REPLY_FAILED } from "./inbox-words";
 import type { AskPress } from "./outstanding-answers";
 import { useQuestionLabel } from "./question-label";
 import { clearReplyDraft, setReplyDraft, useReplyDraft } from "./reply-drafts";
@@ -271,6 +272,7 @@ export function AskReplyComposer({
 }): ReactNode {
   const queryClient = useQueryClient();
   const tooltips = useTooltips();
+  const { online } = useBrowserOnline();
   const settled = takesReply(ask);
   const [draft, setDraft] = useReplyDraft(ask.id, settled);
   // The uploads behind the reply, held by the composer rather than by the box it writes in, as
@@ -367,9 +369,18 @@ export function AskReplyComposer({
         uploadDraft={{ askId: ask.id, settled }}
         uploadOwner={uploadOwner}
       />
+      {online ? null : (
+        <p
+          className={`text-sm ${tooltips ? textSecondaryOnCanvas : pageQuietText}`}
+          data-sr="sr-ask-reply-offline"
+          role="status"
+        >
+          {ASK_REPLY_OFFLINE}
+        </p>
+      )}
       {submit.isError ? (
         <QueryError
-          message={stoppedNote(submit, "your reply", "posted") ?? REPLY_FAILED}
+          message={stoppedNote(submit, ASK_REPLY_SUBJECT, "posted") ?? REPLY_FAILED}
           onRetry={submit.retry}
           retrying={submit.isPending}
           sr="sr-inbox-ask-reply-refused"

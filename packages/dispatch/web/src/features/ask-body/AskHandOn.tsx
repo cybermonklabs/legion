@@ -1,6 +1,7 @@
 import { useQuery } from "@tanstack/react-query";
 import { type ReactNode, useContext, useState } from "react";
 
+import { useBrowserOnline } from "../../api/browser-online";
 import { usersQuery } from "../../api/queries";
 import type { Ask } from "../../api/types";
 import { QueryError } from "../../components/QueryError";
@@ -19,7 +20,7 @@ import {
 } from "../issue/badge-select";
 import { Timestamp } from "../refs/Timestamp";
 import { useLiveRegistration } from "../writes/useKeyedWrite";
-import { ASK_HAND_ON_WORDS } from "./ask-body-words";
+import { ASK_HAND_ON_WORDS, HAND_ON_OFFLINE } from "./ask-body-words";
 import { authored, type TextMarks } from "./ask-text";
 
 /**
@@ -77,6 +78,8 @@ export function AskHandOn({
   const people = useQuery({ ...usersQuery(), enabled: wanted });
   const want = () => setWanted(true);
   const write = useAskHandOn(ask);
+  const { online } = useBrowserOnline();
+  const offline = !online && write.pending && write.pressedOffline && write.liveAskId === ask.id;
   const page = usePageWords();
   const onLive = useContext(AskHandOnLiveContext);
   // The ask held is the one the live hand-on is of, which is the card's own unless a host has
@@ -133,7 +136,7 @@ export function AskHandOn({
           className={`${page === null ? badgeSelectBadge : badgeSelectPageBadge} ${badgeTone}`}
           {...marks?.pageChrome}
         >
-          {write.pending
+          {write.pending && !offline
             ? ASK_HAND_ON_WORDS.handing_on
             : waitingOn === ""
               ? ASK_HAND_ON_WORDS.asked_of_nobody
@@ -177,6 +180,16 @@ export function AskHandOn({
           ))}
         </select>
       </span>
+      {offline ? (
+        <p
+          className="basis-full"
+          data-sr="sr-ask-hand-on-offline"
+          role="status"
+          {...marks?.pageChrome}
+        >
+          {HAND_ON_OFFLINE}
+        </p>
+      ) : null}
       {handedOnBy === "" || handedOnAt === null ? null : (
         <span
           className={page === null ? undefined : "min-w-0 max-w-full [overflow-wrap:anywhere]"}

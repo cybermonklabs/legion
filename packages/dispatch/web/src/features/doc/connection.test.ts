@@ -15,6 +15,7 @@ import {
   pendingNotice,
   wsUrl,
 } from "./connection";
+import { DOC_OFFLINE_EMPTY } from "./doc-words";
 import {
   artifactId,
   authenticatedFrame,
@@ -73,23 +74,42 @@ test("pending document labels describe retained, read-only, rebuilt, and unretai
     rebuiltAt: undefined,
     stored: true,
   };
-  expect(connectionLabel("offline", pendingNotice("offline", retained))).toBe(
+  expect(connectionLabel("offline", pendingNotice("offline", retained, true))).toBe(
     "offline · 2 edits saved in this browser, not sent yet."
   );
-  expect(pendingNotice("connected", { ...retained, readOnly: true })).toBe(
+  expect(pendingNotice("connected", { ...retained, readOnly: true }, true)).toBe(
     "2 edits saved in this browser can't be sent: this document is read-only."
   );
-  expect(pendingNotice("connecting", { ...retained, stored: false })).toBe(
+  expect(pendingNotice("connecting", { ...retained, stored: false }, true)).toBe(
     "Edits typed now will not survive a reload."
   );
-  expect(pendingNotice("connected", { ...retained, rebuiltAt: 0 })).toBe(
+  expect(pendingNotice("connected", { ...retained, rebuiltAt: 0 }, true)).toBe(
     `Edits saved in this browser at ${new Date(0).toLocaleString()} could not be applied: the document was rebuilt since.`
   );
-  expect(pendingNotice("connected", retained)).toBeUndefined();
-  expect(connectionLabel("connected", pendingNotice("connected", retained))).toBe("connected");
-  expect(pendingNotice("offline", { ...retained, count: 1 })).toBe(
+  expect(pendingNotice("connected", retained, true)).toBeUndefined();
+  expect(connectionLabel("connected", pendingNotice("connected", retained, true))).toBe(
+    "connected"
+  );
+  expect(pendingNotice("offline", { ...retained, count: 1 }, true)).toBe(
     "1 edit saved in this browser, not sent yet."
   );
+});
+
+test("an offline document with working storage says it keeps new edits before any are typed", () => {
+  const empty = { count: 0, readOnly: false, rebuiltAt: undefined, stored: true };
+  const offline =
+    "Edits you type now are saved in this browser and sent when Dispatch can be reached.";
+  expect(pendingNotice("offline", empty, true)).toBe(offline);
+  expect(pendingNotice("connecting", empty, true)).toBe(offline);
+  expect(pendingNotice("connected", empty, false)).toBe(offline);
+  expect(pendingNotice("connected", empty, true)).toBeUndefined();
+  expect(pendingNotice("offline", { ...empty, count: 2 }, false)).toBe(
+    "2 edits saved in this browser, not sent yet."
+  );
+  expect(pendingNotice("offline", { ...empty, stored: false }, false)).toBe(
+    "Edits typed now will not survive a reload."
+  );
+  expect(pendingNotice("offline", { ...empty, readOnly: true }, false)).toBeUndefined();
 });
 
 /** A socket already open, as the browser's is once it connects; the test plays the server. */
@@ -582,14 +602,16 @@ test("a reopen and a second close name no unsent edit to a person who typed noth
   const artifact = artifactId();
   const server = serverWithHeading(100);
   await withProvider(artifact, async ({ connection, pending, socket, synced }) => {
-    // No state the host was told of counts an edit or names one, whatever the connection shows.
+    // No state the host was told of counts an edit or says there is one waiting to send.
     const expectNoNotice = async (readOnly: boolean) => {
       await waitFor(() => expect(pending.at(-1)).toMatchObject({ readOnly }));
       expect(await rowsOf(artifact)).toEqual([]);
       for (const state of pending) {
         expect(state.count).toBe(0);
         for (const shown of ["connecting", "connected", "offline"] satisfies ConnectionState[]) {
-          expect(pendingNotice(shown, state)).toBeUndefined();
+          expect(pendingNotice(shown, state, true)).toBe(
+            shown !== "connected" && !state.readOnly ? DOC_OFFLINE_EMPTY : undefined
+          );
         }
       }
     };
@@ -689,7 +711,9 @@ test("a writable page's reconnect to an issue closed meanwhile names no edit for
     for (const state of pending.slice(reconnecting)) {
       expect(state.count).toBe(0);
       for (const shown of ["connecting", "connected", "offline"] satisfies ConnectionState[]) {
-        expect(pendingNotice(shown, state)).toBeUndefined();
+        expect(pendingNotice(shown, state, true)).toBe(
+          shown !== "connected" && !state.readOnly ? DOC_OFFLINE_EMPTY : undefined
+        );
       }
     }
   });

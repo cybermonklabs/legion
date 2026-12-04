@@ -1,5 +1,5 @@
 import { STOPPED_UPLOAD_WORDS } from "../artifacts/upload-words";
-import { KEYED_SEND_LATE_TEXT } from "../writes/write-words";
+import { KEYED_SEND_LATE_TEXT, offlineSurfaceText, SEND_KIND_WORDS } from "../writes/write-words";
 
 /**
  * The sentences the mention composer and the parts it draws say in answer to the reader's act, in
@@ -13,6 +13,11 @@ import { KEYED_SEND_LATE_TEXT } from "../writes/write-words";
  * where it goes, what a stopped one may have done - are a module of their own (`send-words.ts`,
  * which says why), so that a send imports them without the rest of these words.
  */
+
+export const COMPOSER_OFFLINE = {
+  comment: offlineSurfaceText(SEND_KIND_WORDS.comment.what),
+  message: offlineSurfaceText(SEND_KIND_WORDS.message.what),
+} as const;
 
 /** A table of words whose every string may be another host's: the shape of `COMPOSER_WORDS`. */
 type WordsLike<T> = { readonly [K in keyof T]: T[K] extends string ? string : WordsLike<T[K]> };

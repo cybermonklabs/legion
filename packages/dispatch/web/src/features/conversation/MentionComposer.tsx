@@ -20,6 +20,7 @@ import {
   useState,
 } from "react";
 
+import { useBrowserOnline } from "../../api/browser-online";
 import {
   ApiError,
   api,
@@ -132,6 +133,7 @@ import {
 import { composerNameOf } from "./composer-names";
 import {
   CLOSED_SEND_TEXT,
+  COMPOSER_OFFLINE,
   COMPOSER_WORDS,
   type ComposerWords,
   composerRefusedText,
@@ -222,7 +224,11 @@ function draftRefusal(
 /** What `request` is in the reader's words (`SEND_KIND_WORDS`): a message where it goes to a
  *  session or answers a message, and a comment otherwise - a suggestion, a question and an edit
  *  of a comment among them. */
-function sendKind(request: SentRequest): keyof typeof SEND_KIND_WORDS {
+function sendKind(request: {
+  readonly edit?: { readonly id: string };
+  readonly owner: ComposerOwner;
+  readonly replyTo?: ReplyTarget | null;
+}): keyof typeof SEND_KIND_WORDS {
   return request.edit === undefined &&
     (request.owner.kind === "session" || request.replyTo?.parentKind === "message")
     ? "message"
@@ -889,6 +895,7 @@ export function MentionComposer({
   standing = false,
   stoppedAside,
 }: MentionComposerProps): ReactNode {
+  const { online } = useBrowserOnline();
   // This composer's send, held by its target rather than by this mount (`useComposerSend`): a
   // composer that mounts where a send is out, or was refused, shows that send and its draft.
   // `landed` and `replaceDraft` are declared below, and run only once a send settles.
@@ -2357,13 +2364,21 @@ export function MentionComposer({
   // trying, which sits outside the held fieldset, the one control a send that is out leaves the
   // reader.
   const heldLate = outgoing.held?.status === "late" ? outgoing.held : undefined;
-  const lateStatus =
-    heldLate === undefined ? null : (
+  const sendStatus =
+    online && heldLate === undefined ? null : (
       <div className="flex flex-wrap items-center gap-3">
-        <p className={`text-sm ${quietTone}`} data-sr="sr-spec-composer-send-late" role="status">
-          {answers?.late[sendKind(heldLate.request)] ?? COMPOSER_WORDS.late}
-        </p>
-        <StopTrying onStop={outgoing.stop} stopping={heldLate.stopping} />
+        {!online ? (
+          <p className={`text-sm ${quietTone}`} data-sr="sr-composer-offline" role="status">
+            {COMPOSER_OFFLINE[sendKind(heldLate?.request ?? { edit, owner, replyTo })]}
+          </p>
+        ) : heldLate === undefined ? null : (
+          <p className={`text-sm ${quietTone}`} data-sr="sr-spec-composer-send-late" role="status">
+            {answers?.late[sendKind(heldLate.request)] ?? COMPOSER_WORDS.late}
+          </p>
+        )}
+        {heldLate === undefined ? null : (
+          <StopTrying onStop={outgoing.stop} stopping={heldLate.stopping} />
+        )}
       </div>
     );
   // The form's own look on every surface but the issue page's: a compact box, the docked one at
@@ -2382,7 +2397,7 @@ export function MentionComposer({
       ref={formRef}
     >
       {outlineControls ?? composerControls}
-      {lateStatus}
+      {sendStatus}
     </form>
   );
   return frame === undefined ? (

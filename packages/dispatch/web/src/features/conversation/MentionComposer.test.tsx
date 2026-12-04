@@ -8,6 +8,7 @@ import userEvent, { type UserEvent } from "@testing-library/user-event";
 import { createRef, type ReactNode, useState } from "react";
 import { MemoryRouter } from "react-router-dom";
 
+import { mockBrowserNetwork } from "../../__tests__/browser-network-fixture";
 import { displayTree } from "../../__tests__/display-trees";
 import { jump, realClock, settle, tick } from "../../__tests__/fake-clock";
 import { graphNode } from "../../__tests__/graph-fixture";
@@ -55,6 +56,7 @@ import type {
   ReplyTarget,
 } from "./composer-model";
 import { composerNameOf } from "./composer-names";
+import { COMPOSER_OFFLINE } from "./composer-words";
 import type { OutlineLook } from "./MentionComposer";
 import { MentionComposer } from "./MentionComposer";
 import { unsentDraftsOf } from "./unsent-drafts";
@@ -202,6 +204,23 @@ function renderComposer(options: ComposerOptions = {}) {
   const view = render(composer(options));
   return { queryClient, rerender: (next: ComposerOptions) => view.rerender(composer(next)), view };
 }
+
+test("a comment composer says what it keeps offline before a send", async () => {
+  const browser = mockBrowserNetwork();
+  const { view } = renderComposer();
+  try {
+    expect(screen.queryByText(COMPOSER_OFFLINE.comment)).not.toBeInTheDocument();
+    await browser.set(false);
+    const notice = screen.getByText(COMPOSER_OFFLINE.comment);
+    expect(notice).toHaveAttribute("role", "status");
+    expect(notice).toHaveAttribute("data-sr", "sr-composer-offline");
+    await browser.set(true);
+    expect(notice).not.toBeInTheDocument();
+  } finally {
+    view.unmount();
+    await browser.restore();
+  }
+});
 
 function holdControls(): HTMLFieldSetElement {
   const controls = screen.getByRole("form", { name: "Comment composer" }).querySelector("fieldset");
@@ -3764,6 +3783,39 @@ test("a send kept failing shows Stop trying once late, which stops it for Retry 
     realClock();
     view.unmount();
     createAgentMessage.mockRestore();
+  }
+});
+
+test("a late message composer replaces its late words offline without removing Stop trying", async () => {
+  const post = spyOn(api, "createAgentMessage").mockRejectedValue(
+    new ApiError(503, { code: "UNAVAILABLE", error: "the server is down" })
+  );
+  jest.useFakeTimers();
+  const browser = mockBrowserNetwork();
+  const user = userOnFakeClock();
+  const { view } = renderComposer({ owner: { kind: "session", sessionId: "A" } });
+  try {
+    await user.click(screen.getByLabelText("Comment"));
+    await user.paste("Status please");
+    await user.click(screen.getByRole("button", { name: "Send" }));
+    await failToTheDeadline();
+    expect(screen.getByText(KEYED_SEND_LATE_TEXT)).toBeInTheDocument();
+    await browser.set(false);
+    expect(screen.getByText(COMPOSER_OFFLINE.message)).toHaveAttribute(
+      "data-sr",
+      "sr-composer-offline"
+    );
+    expect(screen.queryByText(KEYED_SEND_LATE_TEXT)).not.toBeInTheDocument();
+    expect(screen.getByRole("button", { name: "Stop trying" })).toBeInTheDocument();
+    await browser.set(true);
+    expect(screen.getByText(KEYED_SEND_LATE_TEXT)).toBeInTheDocument();
+    await user.click(screen.getByRole("button", { name: "Stop trying" }));
+    await tick(0);
+  } finally {
+    view.unmount();
+    await browser.restore();
+    post.mockRestore();
+    realClock();
   }
 });
 

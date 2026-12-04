@@ -16,6 +16,7 @@
  */
 import { ASK_RESOLUTION_WORDS } from "../../components/component-words";
 import { EMPTY_DRAFT_REFUSAL, URGENCY_LABELS } from "../inbox/inbox-words";
+import { offlineSurfaceText, stillSendingText } from "../writes/write-words";
 
 /** The card's own words, around the body: its name for a screen reader, the box that keeps an
  *  answer the reader could not send, and the session's copy handles. */
@@ -135,6 +136,10 @@ export const ASK_FORM_WORDS = Object.freeze({
   your_answer: "Your answer",
 } as const);
 
+export const ASK_ANSWER_OFFLINE = offlineSurfaceText(ASK_FORM_WORDS.stopped.answer);
+export const ASK_CLARIFICATION_OFFLINE = offlineSurfaceText(ASK_FORM_WORDS.stopped.clarification);
+export const ASK_ANSWER_LATE = stillSendingText("answer", ASK_FORM_WORDS.stopped.answer_done);
+
 /** Who an open ask waits on, and the control that hands it on. */
 export const ASK_HAND_ON_WORDS = Object.freeze({
   asked_of: "Asked of",
@@ -147,6 +152,9 @@ export const ASK_HAND_ON_WORDS = Object.freeze({
   handing_on: "Handing on…",
   nobody: "Nobody",
 } as const);
+
+export const HAND_ON_SUBJECT = "the hand-on of this question";
+export const HAND_ON_OFFLINE = offlineSurfaceText(HAND_ON_SUBJECT);
 
 /** Decline to answer, and the dialog it opens. */
 export const ASK_DECLINE_WORDS = Object.freeze({

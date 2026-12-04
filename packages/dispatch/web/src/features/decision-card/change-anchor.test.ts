@@ -1,8 +1,11 @@
-import { beforeAll, expect, test } from "bun:test";
+import { beforeAll, expect, spyOn, test } from "bun:test";
+import { QueryClient } from "@tanstack/react-query";
 
+import { mockBrowserNetwork } from "../../__tests__/browser-network-fixture";
 import { displayTree } from "../../__tests__/display-trees";
+import { api } from "../../api/client";
 import { warmMarkdownRenderer } from "../refs/markdown-engine";
-import { changeAnchor } from "./change-anchor";
+import { changeAnchor, readChangeAnchor } from "./change-anchor";
 import { decision } from "./decision-fixture";
 
 /**
@@ -53,4 +56,23 @@ test("a Change counts its quote's places over the decisions document's reading",
     changeAnchor(OWN, [ABOVE, OWN], document),
     "the Change's place was not counted over the decisions document's reading"
   ).toEqual({ occurrence: 2, quote: "Draw it once." });
+});
+
+test("an offline Change takes the quote-only path without starting a document read", async () => {
+  const browser = mockBrowserNetwork();
+  const client = new QueryClient();
+  const read = spyOn(api, "getArtifactText");
+  const quote = "Draw it once.";
+  try {
+    await browser.set(false);
+    await expect(readChangeAnchor(client, OWN, "decisions-1", "CORE-1", quote)).resolves.toEqual({
+      quote,
+    });
+    expect(read).not.toHaveBeenCalled();
+    expect(client.getQueryState(["artifact", "decisions-1", "text"])).toBeUndefined();
+  } finally {
+    read.mockRestore();
+    client.clear();
+    await browser.restore();
+  }
 });

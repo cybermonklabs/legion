@@ -1,4 +1,4 @@
-import { notConfirmedText } from "../writes/write-words";
+import { notConfirmedText, offlineSurfaceText, stillSendingText } from "../writes/write-words";
 import type { ConnectionState } from "./connection";
 
 export const DOC_CONNECTION_LABELS = {
@@ -7,6 +7,8 @@ export const DOC_CONNECTION_LABELS = {
   failed: "The document could not load",
   offline: "offline",
 } satisfies Record<ConnectionState, string>;
+export const DOC_OFFLINE_EMPTY =
+  "Edits you type now are saved in this browser and sent when Dispatch can be reached.";
 export const EDITS_NOT_KEPT = "Edits typed now will not survive a reload.";
 
 function savedEdits(n: number): string {
@@ -43,7 +45,11 @@ export const DOC_REBUILD_AGAIN = "Rebuilding again sends a new rebuild.";
 export const CHANGED_TEXT_SENTENCE =
   "Text changed. The selected range no longer exists in this document.";
 export const REQUEST_CHANGES_FAILED = "Could not request changes. Try again.";
-export const REQUEST_CHANGES_STOPPED = `${notConfirmedText("your review", "made")} Request changes sends a new review.`;
+const REVIEW_SUBJECT = "your review";
+const REVIEW_RESULT = "made";
+export const REVIEW_OFFLINE = offlineSurfaceText(REVIEW_SUBJECT);
+export const REVIEW_LATE = stillSendingText("review", REVIEW_RESULT);
+export const REQUEST_CHANGES_STOPPED = `${notConfirmedText(REVIEW_SUBJECT, REVIEW_RESULT)} Request changes sends a new review.`;
 export const NAME_VERSION_FAILED = "Could not name this version. Try again.";
 export const NAME_VERSION_STOPPED = `${notConfirmedText("the new version", "made")} Saving it again names a new version.`;
 export const REF_SEARCH_UNREACHABLE = "Could not load references — Dispatch unreachable.";

@@ -6,6 +6,7 @@ import { QueryClient } from "@tanstack/react-query";
 import { act, cleanup, fireEvent, screen, waitFor, within } from "@testing-library/react";
 import userEvent, { type UserEvent } from "@testing-library/user-event";
 
+import { mockBrowserNetwork } from "../../__tests__/browser-network-fixture";
 import {
   endAsAReload,
   newQueryClient,
@@ -36,6 +37,7 @@ import {
 import { pageMutedText } from "../../theme/shell-classes";
 import type { UploadResult } from "../artifacts/ArtifactUpload";
 import { composerNameOf } from "../conversation/composer-names";
+import { COMPOSER_OFFLINE } from "../conversation/composer-words";
 import { heldSends } from "../conversation/held-sends";
 import { unsentDraftsOf } from "../conversation/unsent-drafts";
 import { warmMarkdownRenderer } from "../refs/markdown-engine";
@@ -3334,6 +3336,7 @@ test("the box says a reply to a message is delivered, not posted, when late or s
 
   jest.useFakeTimers();
   const clocked = userOnFakeClock();
+  const browser = mockBrowserNetwork();
   try {
     await clocked.keyboard("{Enter}");
     await untilAttempted(createMessage, 1);
@@ -3342,6 +3345,14 @@ test("the box says a reply to a message is delivered, not posted, when late or s
     box.getByText(
       "Still sending, since Dispatch has not confirmed it yet: it keeps trying, and the message is delivered once."
     );
+    await browser.set(false);
+    expect(box.getByText(COMPOSER_OFFLINE.message)).toHaveAttribute(
+      "data-sr",
+      "sr-composer-offline"
+    );
+    expect(box.queryByText(COMPOSER_ANSWER_WORDS.late.message)).not.toBeInTheDocument();
+    await browser.set(true);
+    expect(box.getByText(COMPOSER_ANSWER_WORDS.late.message)).toBeInTheDocument();
     await clocked.click(box.getByRole("button", { name: CONTROL_LABELS.stop_trying }));
     await act(async () =>
       attempts.at(-1)?.(new ApiError(503, { code: "UNAVAILABLE", error: "the server is down" }))
@@ -3361,6 +3372,7 @@ test("the box says a reply to a message is delivered, not posted, when late or s
         "24 hours old or more, so a Retry is a new write that can be delivered a second time if the first try was."
     );
   } finally {
+    await browser.restore();
     realClock();
   }
 });

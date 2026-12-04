@@ -2,6 +2,7 @@ import { dispatchWritingBox } from "@legion/contracts/dispatch-writing-boxes";
 import { useQuery, useQueryClient } from "@tanstack/react-query";
 import { type ReactNode, useEffect, useId, useRef, useState } from "react";
 
+import { isBrowserOnline, useBrowserOnline } from "../../api/browser-online";
 import {
   api,
   type CreateArtifactReviewInput,
@@ -52,8 +53,15 @@ import { textSourceOf } from "../refs/text-references";
 import { focusOnDocument } from "../shell/roving";
 import { useDialog } from "../shell/useDialog";
 import { SendStoppedError } from "../writes/keyed-write";
-import { useKeyedWrite } from "../writes/useKeyedWrite";
-import { REQUEST_CHANGES_FAILED, REQUEST_CHANGES_STOPPED } from "./doc-words";
+import { StopTrying } from "../writes/StopTrying";
+import { useKeyedWrite, useLateKeyedWrite } from "../writes/useKeyedWrite";
+import { useWrites } from "../writes/write-store";
+import {
+  REQUEST_CHANGES_FAILED,
+  REQUEST_CHANGES_STOPPED,
+  REVIEW_LATE,
+  REVIEW_OFFLINE,
+} from "./doc-words";
 import {
   approvalRefusalRead,
   type FormRefusalPress,
@@ -237,6 +245,8 @@ function RequestChangesDialog({
   error,
   initialReason = "",
   issueKey,
+  notice,
+  offline,
   onClose,
   onSubmit,
   project,
@@ -251,6 +261,8 @@ function RequestChangesDialog({
   /** The issue the document under review belongs to, where it has one: the picker offers that
    *  issue's people. */
   issueKey?: string;
+  notice: ReactNode;
+  offline: boolean;
   onClose: () => void;
   onSubmit: (reason: string) => void;
   /** The document's project, whose components the picker offers. */
@@ -358,7 +370,8 @@ function RequestChangesDialog({
               {page !== null && saving ? page.CONTROL_LABELS.close : "Cancel"}
             </button>
             <RefusableButton
-              busy={saving ? "Submitting…" : undefined}
+              busy={saving && !offline ? "Submitting…" : undefined}
+              held={saving}
               onPress={() => onSubmit(trimmed)}
               refusal={refusal}
               refusalShownBy={refusalId}
@@ -366,6 +379,7 @@ function RequestChangesDialog({
               Request changes
             </RefusableButton>
           </div>
+          {notice}
         </div>
       </div>
     </>
@@ -434,6 +448,7 @@ interface DocumentReview {
   readonly input: CreateArtifactReviewInput;
   readonly refusalKey: string;
   readonly at?: FormRefusalPress;
+  readonly pressedOffline: boolean;
 }
 
 /**
@@ -474,6 +489,8 @@ export function ApprovalChip({
   const submitGuard = useSubmitGuard();
   const tooltips = useTooltips();
   const page = usePageWords();
+  const { online } = useBrowserOnline();
+  const writes = useWrites();
 
   const review = useKeyedWrite({
     // A form refusal of Approve shows under the actions, and Dispatch refuses the same document
@@ -515,6 +532,33 @@ export function ApprovalChip({
       return Promise.all(rereads).then(() => setRequestChangesOpen(false));
     },
   });
+  const ownsPress = review.variables?.artifact.id === artifact.id;
+  const late = useLateKeyedWrite(ownsPress ? review.pressedKey : undefined);
+  const offline =
+    !online &&
+    ownsPress &&
+    review.isPending &&
+    (review.variables?.pressedOffline || late !== undefined);
+  const reviewNotice = offline ? (
+    <p
+      className={`basis-full min-w-0 text-sm ${page === null ? textMutedOnSurface : ON_PAGE.refusal}`}
+      data-sr="sr-spec-approval-offline"
+      role="status"
+    >
+      {REVIEW_OFFLINE}
+    </p>
+  ) : online && late !== undefined ? (
+    <div className="flex basis-full min-w-0 flex-wrap items-center gap-2">
+      <p
+        className={`text-sm ${page === null ? textMutedOnSurface : ON_PAGE.refusal}`}
+        data-sr="sr-spec-approval-late"
+        role="status"
+      >
+        {REVIEW_LATE}
+      </p>
+      <StopTrying onStop={() => writes.stop(late.id)} stopping={late.stopping} />
+    </div>
+  ) : null;
 
   // Inside `NoTooltips` the review sent, by a press of Approve or by the Request changes dialog's
   // submit, is remembered until its write stops pending, which is once the new approval is read
@@ -625,6 +669,7 @@ export function ApprovalChip({
                     artifact,
                     at: pressOn(refusalSurface, formRefusalVersions),
                     input: { state: "approved" },
+                    pressedOffline: !isBrowserOnline(),
                     refusalKey: formRefusalKey,
                   });
                 });
@@ -663,6 +708,7 @@ export function ApprovalChip({
         </ActionsGroup>
       ) : null}
       {/* Its own item of the chip's line, outside the actions' box, which does not wrap. */}
+      {requestChangesOpen ? null : reviewNotice}
       {variant === "header" && showActions && formRefusal !== undefined ? (
         <p
           className={`basis-full min-w-0 text-sm whitespace-pre-line [overflow-wrap:anywhere] ${page === null ? dangerText : ON_PAGE.failure}`}
@@ -690,6 +736,8 @@ export function ApprovalChip({
           }
           initialReason={formRefusal?.changesReason}
           issueKey={artifact.issue_key ?? undefined}
+          notice={reviewNotice}
+          offline={offline}
           onClose={() => {
             // Escape and the backdrop close the dialog at any time, and so does its Close inside
             // `NoTooltips`, which stands in Cancel's place while the write is out; outside, Cancel
@@ -710,6 +758,7 @@ export function ApprovalChip({
               review.mutate({
                 artifact,
                 input: { reason, state: "changes_requested" },
+                pressedOffline: !isBrowserOnline(),
                 refusalKey: formRefusalKey,
               });
             })

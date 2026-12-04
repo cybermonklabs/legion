@@ -1,5 +1,6 @@
 import type { QueryClient } from "@tanstack/react-query";
 
+import { isBrowserOnline } from "../../api/browser-online";
 import { api } from "../../api/client";
 import type {
   Artifact,
@@ -176,6 +177,8 @@ export function readChangeAnchor(
   issueKey: string,
   quote: string
 ): Promise<ChangeAnchor> {
+  // An offline read would wait for reconnect before this write could enter the store.
+  if (!isBrowserOnline()) return Promise.resolve({ quote });
   return queryClient
     .fetchQuery({
       queryFn: () => api.getArtifactText(documentId),

@@ -1,5 +1,5 @@
 import type { AskUrgency } from "../../api/types";
-import { notConfirmedText } from "../writes/write-words";
+import { notConfirmedText, offlineSurfaceText, stillSendingText } from "../writes/write-words";
 
 export const INBOX_HELD_LEFT = "This item left your Inbox.";
 export const INBOX_HELD_ANSWERED_ELSEWHERE = "This ask was answered elsewhere.";
@@ -20,9 +20,15 @@ export const SUBSCRIBERS_FAILED = "Subscribers unavailable — Envoy listener un
 export const UNFOLLOW_FAILED = "Could not unfollow.";
 export const UNSUBSCRIBE_FAILED = "Could not unsubscribe.";
 export const REPLY_FAILED = "Could not post your reply.";
+export const ASK_REPLY_SUBJECT = "your reply";
+export const ASK_REPLY_OFFLINE = offlineSurfaceText(ASK_REPLY_SUBJECT);
 export const MARK_ALL_REFUSED_TEXT = "Nothing was marked read.";
 export const MARK_ALL_STOPPED_TEXT = `${notConfirmedText("the read mark", "saved")} The Inbox is read again from Dispatch, and Mark all read sends a new mark for any thread still unread.`;
-export const APPROVE_STOPPED_TEXT = `${notConfirmedText("your approval", "recorded")} Pressing Approve again sends a new approval.`;
+const APPROVE_SUBJECT = "your approval";
+const APPROVE_RESULT = "recorded";
+export const APPROVE_OFFLINE = offlineSurfaceText(APPROVE_SUBJECT);
+export const APPROVE_LATE = stillSendingText("approval", APPROVE_RESULT);
+export const APPROVE_STOPPED_TEXT = `${notConfirmedText(APPROVE_SUBJECT, APPROVE_RESULT)} Pressing Approve again sends a new approval.`;
 
 export function openingText(label: string): string {
   return `Opening ${label}`;
@@ -36,9 +42,35 @@ export function snoozeFailed(label: string): string {
   return `Could not snooze ${label}.`;
 }
 
+export const SNOOZE_OFFLINE = offlineSurfaceText("the snooze");
+export const UNSNOOZE_OFFLINE = offlineSurfaceText("the un-snooze");
+export function bulkSnoozeOffline(n: number): string {
+  return offlineSurfaceText(`the snooze of ${n} asks`);
+}
+
 function threadsOf(n: number): string {
   return `${n} ${n === 1 ? "thread" : "threads"}`;
 }
+
+function dismissalOf(n: number): string {
+  return `the dismissal of ${threadsOf(n)}`;
+}
+
+function restoreOf(n: number): string {
+  return `the move of ${threadsOf(n)} back to the Inbox`;
+}
+
+export function dismissOffline(n: number): string {
+  return offlineSurfaceText(dismissalOf(n));
+}
+
+export function restoreOffline(n: number): string {
+  return offlineSurfaceText(restoreOf(n));
+}
+
+export const RESTORE_ALL_OFFLINE = offlineSurfaceText(
+  "the move of every selected thread back to the Inbox"
+);
 
 export function dismissRefused(n: number, reason: string): string {
   return `Could not dismiss ${threadsOf(n)}: ${reason}.`;
@@ -49,11 +81,11 @@ export function restoreRefused(n: number, reason: string): string {
 }
 
 export function dismissStopped(n: number): string {
-  return `${notConfirmedText(`the dismissal of ${threadsOf(n)}`, "made")} Dismissing ${n === 1 ? "it" : "them"} again sends a new write.`;
+  return `${notConfirmedText(dismissalOf(n), "made")} Dismissing ${n === 1 ? "it" : "them"} again sends a new write.`;
 }
 
 export function restoreStopped(n: number): string {
-  return `${notConfirmedText(`the move of ${threadsOf(n)} back to the Inbox`, "made")} Moving ${n === 1 ? "it" : "them"} back again sends a new write.`;
+  return `${notConfirmedText(restoreOf(n), "made")} Moving ${n === 1 ? "it" : "them"} back again sends a new write.`;
 }
 
 export function bulkSnoozeRefused(n: number, count: number, reason: string): string {

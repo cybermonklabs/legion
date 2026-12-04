@@ -2,6 +2,7 @@ import { dispatchWritingBox } from "@legion/contracts/dispatch-writing-boxes";
 import { type FormEvent, type ReactNode, useState } from "react";
 import { Link } from "react-router-dom";
 
+import { useBrowserOnline } from "../../api/browser-online";
 import type { Actor, DisplayTree } from "../../api/types";
 import { PAGE_LOOKS } from "../../components/RefusableButton";
 import { Dot, KindBullet } from "../../components/RowMarks";
@@ -39,6 +40,7 @@ import { Timestamp } from "../refs/Timestamp";
 import { SendStoppedError } from "../writes/keyed-write";
 import {
   DECISION_ACT_WORDS,
+  DECISION_CHANGE_OFFLINE,
   DECISION_CHANGE_STOPPED,
   DECISION_KIND_WORDS,
   DECISION_LINE_WORDS,
@@ -596,6 +598,7 @@ function ChangeForm({
   palette: CardPalette;
 }): ReactNode {
   const [body, setBody] = useState("");
+  const { online } = useBrowserOnline();
   const tones = TONES[palette];
   const submit = (event: FormEvent<HTMLFormElement>) => {
     event.preventDefault();
@@ -655,6 +658,15 @@ function ChangeForm({
           {DECISION_ACT_WORDS.cancel}
         </button>
       </div>
+      {online ? null : (
+        <p
+          className={`text-sm ${tones.meta}`}
+          data-sr="sr-spec-decision-change-offline"
+          role="status"
+        >
+          {DECISION_CHANGE_OFFLINE}
+        </p>
+      )}
     </form>
   );
 }

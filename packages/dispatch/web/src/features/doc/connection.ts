@@ -8,6 +8,7 @@ import { importWhenOnline } from "../shell/DeploymentResilience";
 import {
   connectionNoticeText,
   DOC_CONNECTION_LABELS,
+  DOC_OFFLINE_EMPTY,
   EDITS_NOT_KEPT,
   readOnlyEditsText,
   rebuiltEditsText,
@@ -20,7 +21,8 @@ const presenceColors = ["#0284c7", "#7c3aed", "#c2410c", "#047857", "#be123c", "
 export type ConnectionState = "connecting" | "connected" | "offline" | "failed";
 export function pendingNotice(
   connection: ConnectionState,
-  pending: PendingState | undefined
+  pending: PendingState | undefined,
+  browserOnline: boolean
 ): string | undefined {
   if (pending === undefined) {
     return undefined;
@@ -31,13 +33,14 @@ export function pendingNotice(
   if (pending.readOnly && pending.count > 0) {
     return readOnlyEditsText(pending.count);
   }
-  if (connection === "offline" || connection === "connecting") {
+  if (connection === "offline" || connection === "connecting" || !browserOnline) {
     if (!pending.stored) {
       return EDITS_NOT_KEPT;
     }
     if (pending.count > 0) {
       return unsentEditsText(pending.count);
     }
+    if (!pending.readOnly) return DOC_OFFLINE_EMPTY;
   }
   return undefined;
 }

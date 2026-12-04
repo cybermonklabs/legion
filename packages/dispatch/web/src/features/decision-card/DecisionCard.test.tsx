@@ -3,6 +3,7 @@ import { within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { MemoryRouter } from "react-router-dom";
 
+import { mockBrowserNetwork } from "../../__tests__/browser-network-fixture";
 import { precedes } from "../../__tests__/document-order";
 import { renderWithQueries as render } from "../../__tests__/query-provider";
 import { warmMarkdownRenderer } from "../refs/markdown-engine";
@@ -18,6 +19,7 @@ import {
 } from "./DecisionCard";
 import {
   DECISION_ACT_WORDS,
+  DECISION_CHANGE_OFFLINE,
   DECISION_KIND_WORDS,
   DECISION_LINE_WORDS,
   DECISION_LINK_WORDS,
@@ -332,6 +334,26 @@ test("Keep and Change call the acts the caller hands", async () => {
     expect(within(card).queryByRole("form")).toBeNull();
   } finally {
     view.unmount();
+  }
+});
+
+test("an open decision Change says what it keeps offline", async () => {
+  const browser = mockBrowserNetwork();
+  const user = userEvent.setup();
+  const { card, view } = drawCard(WHOLE, { change: CHANGE, keep: KEEP });
+  try {
+    await user.click(within(card).getByRole("button", { name: DECISION_ACT_WORDS.change }));
+    const form = within(card).getByRole("form");
+    expect(within(form).queryByText(DECISION_CHANGE_OFFLINE)).not.toBeInTheDocument();
+    await browser.set(false);
+    expect(within(form).getByRole("status").textContent).toBe(DECISION_CHANGE_OFFLINE);
+    expect(within(form).getByRole("status")).toHaveAttribute(
+      "data-sr",
+      "sr-spec-decision-change-offline"
+    );
+  } finally {
+    view.unmount();
+    await browser.restore();
   }
 });
 

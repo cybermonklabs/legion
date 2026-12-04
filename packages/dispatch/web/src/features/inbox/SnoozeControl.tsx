@@ -1,12 +1,13 @@
-import type { ReactNode } from "react";
+import { type ReactNode, useRef } from "react";
 
+import { isBrowserOnline, useBrowserOnline } from "../../api/browser-online";
 import { QueryError } from "../../components/QueryError";
 import { badgeLow, textMutedOnCanvas } from "../../theme/classes";
 import { secondaryButtonCompact } from "../../theme/shell-classes";
 import { badgeSelectBadge, badgeSelectOverlay, badgeSelectWrapper } from "../issue/badge-select";
 import { Timestamp } from "../refs/Timestamp";
 import { useLiveRegistration } from "../writes/useKeyedWrite";
-import { snoozeFailed } from "./inbox-words";
+import { SNOOZE_OFFLINE, snoozeFailed, UNSNOOZE_OFFLINE } from "./inbox-words";
 import { isIndefinite, SNOOZE_PRESETS } from "./snooze";
 import { useAskSnooze } from "./useAskSnooze";
 
@@ -42,6 +43,12 @@ export function SnoozeControl({
   snoozedUntil: string | null;
 }): ReactNode {
   const write = useAskSnooze(askId);
+  const { online } = useBrowserOnline();
+  const pressedOffline = useRef(false);
+  const submit = (until: string | null) => {
+    pressedOffline.current = !isBrowserOnline();
+    write.submit(until);
+  };
   // The row held is the one the live snooze is of, which is this row's unless a host has drawn
   // the control for another ask since that press (`useAskSnooze`).
   useLiveRegistration(write.liveAskId, onLive);
@@ -51,7 +58,10 @@ export function SnoozeControl({
     <div className="basis-full">
       <QueryError
         message={write.error ?? snoozeFailed(label)}
-        onRetry={write.retry}
+        onRetry={() => {
+          pressedOffline.current = !isBrowserOnline();
+          write.retry();
+        }}
         retrying={write.pending}
         sr="sr-inbox-snooze-refused"
       />
@@ -63,11 +73,22 @@ export function SnoozeControl({
   // (a moment is a snooze, null is an un-snooze) and never from `snoozedUntil`, which by then
   // describes the destination. It is read only while a write is live: `variables` outlives the
   // write, so a settled row would otherwise keep reporting the last thing it did.
-  const pendingLabel = !write.pending
-    ? undefined
-    : write.pendingUntil === null
-      ? "Un-snoozing…"
-      : "Snoozing…";
+  const offline = !online && write.pending && pressedOffline.current && write.liveAskId === askId;
+  const pendingLabel =
+    !write.pending || offline
+      ? undefined
+      : write.pendingUntil === null
+        ? "Un-snoozing…"
+        : "Snoozing…";
+  const offlineNotice = offline ? (
+    <p
+      className={`basis-full text-sm ${textMutedOnCanvas}`}
+      data-sr="sr-inbox-snooze-offline"
+      role="status"
+    >
+      {write.pendingUntil === null ? UNSNOOZE_OFFLINE : SNOOZE_OFFLINE}
+    </p>
+  ) : null;
 
   if (snoozedUntil !== null) {
     return (
@@ -85,11 +106,12 @@ export function SnoozeControl({
           aria-label={`Un-snooze ${label}`}
           className={secondaryButtonCompact}
           disabled={write.pending}
-          onClick={() => write.submit(null)}
+          onClick={() => submit(null)}
           type="button"
         >
           {pendingLabel ?? "Un-snooze"}
         </button>
+        {offlineNotice}
         {failure}
       </>
     );
@@ -107,7 +129,7 @@ export function SnoozeControl({
           data-inbox-snooze=""
           onChange={(event) => {
             const preset = SNOOZE_PRESETS.find((option) => option.id === event.target.value);
-            if (preset !== undefined) write.submit(preset.until(new Date()));
+            if (preset !== undefined) submit(preset.until(new Date()));
           }}
           value=""
         >
@@ -119,6 +141,7 @@ export function SnoozeControl({
           ))}
         </select>
       </span>
+      {offlineNotice}
       {failure}
     </>
   );

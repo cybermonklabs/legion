@@ -4,6 +4,7 @@ import { act, render, screen, waitFor, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import type { ReactNode } from "react";
 import { MemoryRouter, useLocation, useNavigate } from "react-router-dom";
+import { mockBrowserNetwork } from "../../__tests__/browser-network-fixture";
 import { realClock, tick } from "../../__tests__/fake-clock";
 import { keyedAttempt } from "../../__tests__/keyed-attempt";
 import { specFormRefusal, specFormRefusalBody } from "../../__tests__/spec-form-fixture";
@@ -15,9 +16,10 @@ import { ArtifactHeader } from "../artifacts/ArtifactHeader";
 import { NoTooltips } from "../issue-page/NoTooltips";
 import { warmMarkdownRenderer } from "../refs/markdown-engine";
 import { buildIssuePath, parseIssuePath } from "../refs/page-routes";
-import { stoppedWriteNote } from "../writes/keyed-write";
+import { SEND_DEADLINE_MS, stoppedWriteNote } from "../writes/keyed-write";
 import { PendingWritesIndicator } from "../writes/PendingWritesIndicator";
 import { ApprovalChip, type ApprovalChipProps } from "./ApprovalChip";
+import { REVIEW_LATE, REVIEW_OFFLINE } from "./doc-words";
 
 // The rows draw through the shared renderer, whose Markdown engine loads lazily, and they run in
 // random order, so the file loads the engine before its first row, whichever row that is.
@@ -336,6 +338,48 @@ test("a change request the reader stopped says it may have been made, not that i
     realClock();
   }
 });
+
+test.each(["Approve", "Request changes"])(
+  "%s shows a kept review offline and offers Stop trying when late online",
+  async (action) => {
+    jest.useFakeTimers();
+    const user = userOnFakeClock();
+    const browser = mockBrowserNetwork();
+    const post = spyOn(api, "createArtifactReview").mockRejectedValue(
+      new NetworkError("/api/v1/artifacts/artifact-1/reviews", new TypeError("Failed to fetch"))
+    );
+    const view = renderChip(artifact({ latest_version: 3, state: "awaiting" }), "header");
+    try {
+      const button = screen.getByRole("button", { name: action });
+      let send = button;
+      if (action === "Request changes") {
+        await user.click(button);
+        const dialog = screen.getByRole("dialog", { name: action });
+        await user.click(within(dialog).getByLabelText("Reason"));
+        await user.paste("Needs another pass");
+        send = within(dialog).getByRole("button", { name: action });
+      }
+      await browser.set(false);
+      expect(screen.queryByText(REVIEW_OFFLINE)).not.toBeInTheDocument();
+      await act(async () => send.click());
+      await tick(0);
+      expect(screen.getByText(REVIEW_OFFLINE)).toHaveAttribute("role", "status");
+      expect(screen.queryByText("Submitting…")).not.toBeInTheDocument();
+      await browser.set(true);
+      await tick(SEND_DEADLINE_MS + 1_000);
+      expect(screen.queryByText(REVIEW_OFFLINE)).not.toBeInTheDocument();
+      expect(screen.getByText(REVIEW_LATE)).toHaveAttribute("data-sr", "sr-spec-approval-late");
+      await act(async () => screen.getByRole("button", { name: "Stop trying" }).click());
+      await tick(1_000);
+      expect(screen.queryByText(REVIEW_LATE)).not.toBeInTheDocument();
+    } finally {
+      view.unmount();
+      post.mockRestore();
+      await browser.restore();
+      realClock();
+    }
+  }
+);
 
 test("Request changes requires a reason before it can submit, then posts it", async () => {
   const user = userEvent.setup();

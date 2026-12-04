@@ -6,6 +6,7 @@ import type { UserEvent } from "@testing-library/user-event";
 import userEvent from "@testing-library/user-event";
 import { type Node as ProseMirrorNode, Schema } from "prosemirror-model";
 import { MemoryRouter, Route, Routes } from "react-router-dom";
+import { mockBrowserNetwork } from "../../__tests__/browser-network-fixture";
 import { commentDeliveryFields } from "../../__tests__/comment-fixture";
 import {
   drawnPick,
@@ -37,7 +38,8 @@ import type { InboxRoute } from "../refs/page-routes";
 import { KeymapProvider } from "../shell/KeymapProvider";
 import { appKeymap, DIALOG_SCOPE } from "../shell/keymap";
 import { replyRow } from "../threads/replies-fixture";
-import { SendStoppedError, stoppedWriteNote } from "../writes/keyed-write";
+import { SEND_DEADLINE_MS, SendStoppedError, stoppedWriteNote } from "../writes/keyed-write";
+import { ApprovalRequestReview } from "./ApprovalRequestReview";
 import { Inbox } from "./Inbox";
 import {
   FIXTURE_PROJECT_DEFAULT,
@@ -61,6 +63,13 @@ import {
   shortRow,
   soon,
 } from "./inbox-page-fixture";
+import {
+  APPROVE_LATE,
+  APPROVE_OFFLINE,
+  bulkSnoozeOffline,
+  SNOOZE_OFFLINE,
+  UNSNOOZE_OFFLINE,
+} from "./inbox-words";
 import { SnoozeControl } from "./SnoozeControl";
 
 // The rows draw through the shared renderer, whose Markdown engine loads lazily, and they run in
@@ -2457,6 +2466,48 @@ test("a snooze still saving says Snoozing…, not Un-snoozing…, in the band it
   }
 });
 
+test.each([
+  { until: null, words: SNOOZE_OFFLINE },
+  { until: "2099-01-01T00:00:00Z", words: UNSNOOZE_OFFLINE },
+])("a single snooze press offline says what is kept: $words", async ({ until, words }) => {
+  const browser = mockBrowserNetwork();
+  const user = userEvent.setup();
+  const landing = Promise.withResolvers<void>();
+  const snooze = spyOn(api, "snoozeAsk").mockImplementation(async (_id, moment) => {
+    await landing.promise;
+    return { snoozed_until: moment };
+  });
+  const unsnooze = spyOn(api, "unsnoozeAsk").mockReturnValue(landing.promise);
+  const client = new QueryClient({ defaultOptions: { queries: { retry: false } } });
+  const view = render(
+    <QueryClientProvider client={client}>
+      <SnoozeControl askId="ask-1" label="CORE-1" onLive={() => {}} snoozedUntil={until} />
+    </QueryClientProvider>
+  );
+  try {
+    await browser.set(false);
+    expect(screen.queryByText(words)).not.toBeInTheDocument();
+    if (until === null) {
+      await user.selectOptions(screen.getByLabelText("Snooze CORE-1"), "tomorrow");
+    } else {
+      await user.click(screen.getByRole("button", { name: "Un-snooze CORE-1" }));
+    }
+    const notice = await screen.findByText(words);
+    expect(notice).toHaveAttribute("data-sr", "sr-inbox-snooze-offline");
+    expect(notice).toHaveAttribute("role", "status");
+    expect(screen.queryByText(/^(Un-snoozing|Snoozing)…$/)).not.toBeInTheDocument();
+    await browser.set(true);
+    expect(notice).not.toBeInTheDocument();
+  } finally {
+    view.unmount();
+    await act(async () => landing.resolve());
+    client.clear();
+    snooze.mockRestore();
+    unsnooze.mockRestore();
+    await browser.restore();
+  }
+});
+
 test("a refused snooze rolls the row back and says why, where the reader can still see it", async () => {
   const user = userEvent.setup();
   const row = issueAsk({ id: "ask-b", question: "Which format?" });
@@ -2926,6 +2977,75 @@ test("a short row names its kind: a decision block, an approval request, and any
     getAsk.mockRestore();
     getInbox.mockRestore();
     getIssue.mockRestore();
+  }
+});
+
+test("Inbox Approve names what it keeps offline and offers Stop trying when late online", async () => {
+  jest.useFakeTimers();
+  const browser = mockBrowserNetwork();
+  const approve = spyOn(api, "answerAsk").mockRejectedValue(
+    new NetworkError("/api/v1/asks/ask-approval/answer", new TypeError("Failed to fetch"))
+  );
+  const artifact = {
+    approval: { latest_version: 4, state: "awaiting" },
+    id: "artifact-1",
+    issue_key: "CORE-1",
+    name: "spec.md",
+    project: "CORE",
+  } as Artifact;
+  const ask = inboxIssue("ask-approval", "CORE-1", "Approve spec.md?", {
+    approval: {
+      artifact_id: artifact.id,
+      documents: null,
+      name: artifact.name,
+      requested_version: 4,
+      version: 4,
+    },
+    kind: "approval",
+  });
+  const client = new QueryClient();
+  const view = render(
+    <QueryClientProvider client={client}>
+      <ApprovalRequestReview
+        artifact={artifact}
+        ask={ask}
+        documents={[
+          {
+            document: {
+              artifact_id: artifact.id,
+              name: artifact.name,
+              requested_version: 4,
+              version: 4,
+            },
+            state: "awaiting",
+          },
+        ]}
+        onAnswered={() => {}}
+      />
+    </QueryClientProvider>
+  );
+  try {
+    await browser.set(false);
+    expect(screen.queryByText(APPROVE_OFFLINE)).not.toBeInTheDocument();
+    await act(async () => screen.getByRole("button", { name: "Approve" }).click());
+    await tick(0);
+    expect(screen.getByText(APPROVE_OFFLINE)).toHaveAttribute(
+      "data-sr",
+      "sr-inbox-approval-offline"
+    );
+    expect(screen.queryByText("Approving…")).not.toBeInTheDocument();
+    await browser.set(true);
+    await tick(SEND_DEADLINE_MS + 1_000);
+    expect(screen.getByText(APPROVE_LATE)).toHaveAttribute("data-sr", "sr-inbox-approval-late");
+    await act(async () => screen.getByRole("button", { name: "Stop trying" }).click());
+    await tick(1_000);
+    expect(screen.queryByText(APPROVE_LATE)).not.toBeInTheDocument();
+  } finally {
+    view.unmount();
+    client.clear();
+    approve.mockRestore();
+    await browser.restore();
+    realClock();
   }
 });
 
@@ -5202,6 +5322,7 @@ test("at the column's width with no column on the page, Enter is the focused con
 test("a bulk snooze of the selected row keeps the list and the picker the reader is holding", async () => {
   const user = userEvent.setup();
   const narrow = widenToReadingPane();
+  const browser = mockBrowserNetwork();
   const rows = [
     inboxIssue("ask-a", "CORE-1", "Which approach?"),
     inboxIssue("ask-b", "CORE-2", "Which format?"),
@@ -5230,6 +5351,7 @@ test("a bulk snooze of the selected row keeps the list and the picker the reader
     const list = screen.getByTestId("inbox-list");
     const picker = screen.getByLabelText("Snooze selected asks");
     expect(picker).toHaveFocus();
+    await browser.set(false);
 
     await user.selectOptions(picker, "tomorrow");
     // Every marked row folds into Later at once, so the selection - the row the column was
@@ -5241,14 +5363,20 @@ test("a bulk snooze of the selected row keeps the list and the picker the reader
     expect(screen.getByTestId("inbox-list")).toBe(list);
     expect(screen.getByLabelText("Snooze selected asks")).toBe(picker);
     expect(picker).toHaveFocus();
+    expect(await screen.findByText(bulkSnoozeOffline(2))).toHaveAttribute(
+      "data-sr",
+      "sr-inbox-bulk-snooze-offline"
+    );
+    expect(screen.queryByText("Snoozing 2…")).not.toBeInTheDocument();
 
     await act(async () => {
       landing.resolve();
       await Promise.resolve();
     });
-    await waitFor(() => expect(screen.queryByText("Snoozing 2…")).not.toBeInTheDocument());
+    await waitFor(() => expect(screen.queryByText(bulkSnoozeOffline(2))).not.toBeInTheDocument());
   } finally {
     unmount();
+    await browser.restore();
     narrow();
     getAsk.mockRestore();
     getInbox.mockRestore();

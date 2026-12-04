@@ -1,6 +1,7 @@
 import { hashKey, type QueryClient, useQueries, useQueryClient } from "@tanstack/react-query";
 import type { ReactNode } from "react";
 
+import { isBrowserOnline, useBrowserOnline } from "../../api/browser-online";
 import { ApiError, api, isSpecFormRefusal } from "../../api/client";
 import type { Artifact, Ask, AskApproval, AskApprovalDocument, InboxRow } from "../../api/types";
 import { approvalPillClassName } from "../../components/Pill";
@@ -24,8 +25,16 @@ import {
 } from "../doc/form-refusals";
 import { reviewReadKeys } from "../doc/review-reads";
 import { SendStoppedError } from "../writes/keyed-write";
+import { StopTrying } from "../writes/StopTrying";
+import { useLateKeyedWrite } from "../writes/useKeyedWrite";
+import { useWrites } from "../writes/write-store";
 import { answerAskInput } from "./answer-ask";
-import { APPROVAL_REQUEST_WORDS, APPROVE_STOPPED_TEXT } from "./inbox-words";
+import {
+  APPROVAL_REQUEST_WORDS,
+  APPROVE_LATE,
+  APPROVE_OFFLINE,
+  APPROVE_STOPPED_TEXT,
+} from "./inbox-words";
 import { type AskPress, useOutstandingAnswerWrite } from "./outstanding-answers";
 import { ownerReadKeys } from "./owner-reads";
 import { artifactQueryOptions } from "./PaneDocument";
@@ -124,6 +133,7 @@ export function RequestAwaits({ documents }: { documents: readonly RequestDocume
 interface ApprovePress extends AskPress {
   readonly at: FormRefusalPress;
   readonly names: string;
+  readonly pressedOffline: boolean;
 }
 
 function approvalFailureMessage(error: Error): string {
@@ -192,6 +202,8 @@ export function ApprovalRequestReview({
   const queryClient = useQueryClient();
   const submitGuard = useSubmitGuard();
   const refusalSurface = useRefusalSurface();
+  const { online } = useBrowserOnline();
+  const writes = useWrites();
   const formRefusalKey = requestRefusalKey(ask.id);
   const versions = formRefusalVersionsOf(ask);
   const formRefusal = useFormRefusal(formRefusalKey, versions);
@@ -221,6 +233,13 @@ export function ApprovalRequestReview({
       invalidateRequestReviewReads(queryClient, press.ask, artifact);
     },
   });
+  const ownsPress = approve.variables?.ask.id === ask.id;
+  const late = useLateKeyedWrite(ownsPress ? approve.pressedKey : undefined);
+  const offline =
+    !online &&
+    ownsPress &&
+    approve.isPending &&
+    (approve.variables?.pressedOffline || late !== undefined);
   const refusal =
     approve.isError && !isSpecFormRefusal(approve.error)
       ? approve.error
@@ -259,14 +278,37 @@ export function ApprovalRequestReview({
               approve.mutate({
                 ask,
                 at: pressOn(refusalSurface, versions),
+                pressedOffline: !isBrowserOnline(),
                 names: documents.map(({ document }) => document.name).join(" and "),
               });
             });
           }}
           type="button"
         >
-          {approve.isPending ? APPROVAL_REQUEST_WORDS.approving : APPROVAL_REQUEST_WORDS.approve}
+          {approve.isPending && !offline
+            ? APPROVAL_REQUEST_WORDS.approving
+            : APPROVAL_REQUEST_WORDS.approve}
         </button>
+      ) : null}
+      {offline ? (
+        <p
+          className={`basis-full text-sm ${textMutedOnCanvas}`}
+          data-sr="sr-inbox-approval-offline"
+          role="status"
+        >
+          {APPROVE_OFFLINE}
+        </p>
+      ) : online && late !== undefined ? (
+        <div className="flex basis-full flex-wrap items-center gap-2">
+          <p
+            className={`text-sm ${textMutedOnCanvas}`}
+            data-sr="sr-inbox-approval-late"
+            role="status"
+          >
+            {APPROVE_LATE}
+          </p>
+          <StopTrying onStop={() => writes.stop(late.id)} stopping={late.stopping} />
+        </div>
       ) : null}
       {refusal === undefined ? null : (
         <p

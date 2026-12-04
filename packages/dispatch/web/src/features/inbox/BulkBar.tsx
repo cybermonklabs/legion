@@ -1,5 +1,6 @@
 import type { ReactNode, RefObject } from "react";
 
+import { useBrowserOnline } from "../../api/browser-online";
 import { badgeLow } from "../../theme/classes";
 import {
   borderDefault,
@@ -12,6 +13,7 @@ import {
 } from "../../theme/shell-classes";
 import { badgeSelectBadge, badgeSelectOverlay, badgeSelectWrapper } from "../issue/badge-select";
 import type { InboxShow } from "../refs/routes";
+import { bulkSnoozeOffline } from "./inbox-words";
 import { SNOOZE_PRESETS } from "./snooze";
 
 /**
@@ -34,6 +36,7 @@ export function BulkBar({
   onPickerFocus,
   onSelectAll,
   pending,
+  pressedOffline,
   refusal,
   show,
   threadCount,
@@ -57,6 +60,7 @@ export function BulkBar({
   /** How many asks the snooze now in flight covers, 0 when none is. The bar says what it is doing
    *  from this rather than from the count, which the optimistic move empties under it. */
   pending: number;
+  pressedOffline: boolean;
   /** What the reader is told about a pick the server refused in part, or `undefined`. */
   refusal: string | undefined;
   /** Which view the rows are in: in the Dismissed view the threads' press puts them back. */
@@ -66,6 +70,8 @@ export function BulkBar({
 }): ReactNode {
   const dismissLabel = show === "dismissed" ? "Move to Inbox" : "Dismiss";
   const selected = askCount + threadCount;
+  const { online } = useBrowserOnline();
+  const offline = !online && pending !== 0 && pressedOffline;
   // In flight the count is the press's, since the rows it moved have already left this view;
   // settled, it is what a second press would act on - the rows still marked.
   const state =
@@ -79,7 +85,17 @@ export function BulkBar({
       tabIndex={-1}
     >
       <legend className="sr-only">Selected rows</legend>
-      <span className={`text-sm ${textSecondaryOnCanvas}`}>{state}</span>
+      {offline ? (
+        <p
+          className={`text-sm ${textSecondaryOnCanvas}`}
+          data-sr="sr-inbox-bulk-snooze-offline"
+          role="status"
+        >
+          {bulkSnoozeOffline(pending)}
+        </p>
+      ) : (
+        <span className={`text-sm ${textSecondaryOnCanvas}`}>{state}</span>
+      )}
       {/* The picker stays while its own write is out: the optimistic fold takes every marked ask
           off this view, and a picker unmounted under the reader's hand drops their focus. */}
       {askCount === 0 && pending === 0 ? null : (

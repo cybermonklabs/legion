@@ -1101,6 +1101,7 @@ export function Inbox({
     selectedAsks,
     selectedThreads,
     snoozePick,
+    snoozePressedOffline,
     snoozeRefusal,
     snoozing: bulkSnoozing,
   } = useInboxSelection({
@@ -1926,6 +1927,7 @@ export function Inbox({
       }}
       onSelectAll={selectAll}
       pending={bulkSnoozing}
+      pressedOffline={snoozePressedOffline}
       refusal={snoozeRefusal}
       show={show}
       threadCount={selectedThreads.length}
@@ -2048,6 +2050,15 @@ export function Inbox({
   // the view's head is refused there, and `h` with rows marked reaches the bar's Snooze.
   const notices = (
     <>
+      {dismissWrite.offline === undefined ? null : (
+        <p
+          className={`text-sm ${textMutedOnCanvas}`}
+          data-sr="sr-inbox-dismiss-offline"
+          role="status"
+        >
+          {dismissWrite.offline}
+        </p>
+      )}
       {dismissWrite.refusal === undefined ? null : (
         <p
           className={`text-sm ${dangerText}`}
