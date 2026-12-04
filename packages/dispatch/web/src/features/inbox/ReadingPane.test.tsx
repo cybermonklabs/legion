@@ -14,6 +14,7 @@ import { type FakeDocumentRuntime, fakeDocumentRuntime } from "../../__tests__/d
 import { realClock, tick } from "../../__tests__/fake-clock";
 import { messageCorrectionFields } from "../../__tests__/message-fixture";
 import { installResizeObserver } from "../../__tests__/scroll-box";
+import { answerAskAnswers } from "../../__tests__/send-answers";
 import { ApiError, api } from "../../api/client";
 import type {
   Agent,
@@ -1014,7 +1015,7 @@ test("on a phone the item shows no approval state when the second read fails, bu
 
 test("on a phone the item keeps its waiting state while an edited approval is read again", async () => {
   const refusal = Promise.withResolvers<Ask>();
-  const answerAsk = spyOn(api, "answerAsk").mockReturnValue(refusal.promise);
+  const answerAsk = answerAskAnswers().mockReturnValue(refusal.promise);
   const spec = Promise.withResolvers<Artifact>();
   const verification = Promise.withResolvers<Artifact>();
   getArtifact.mockImplementation((id) =>
@@ -1082,7 +1083,7 @@ test("an approval of two documents whose spec stays approved draws Approve", asy
 
 test("an approval of two documents answers the ask at the revision shown", async () => {
   await warmMarkdownRenderer();
-  const answerAsk = spyOn(api, "answerAsk").mockResolvedValue({} as Ask);
+  const answerAsk = answerAskAnswers().mockResolvedValue({} as Ask);
   // The approval's refresh reads the open document's version again: it answers the seeded text.
   const getArtifactVersion = spyOn(api, "getArtifactVersion").mockImplementation(
     async (_artifactId: string, number: number) => versionText(number, "# Spec\n\nThe spec.\n")
@@ -1128,7 +1129,7 @@ test("an approval of two documents answers the ask at the revision shown", async
 });
 
 test("an Inbox approval refreshes the project document list and reference card", async () => {
-  const answerAsk = spyOn(api, "answerAsk").mockResolvedValue({} as Ask);
+  const answerAsk = answerAskAnswers().mockResolvedValue({} as Ask);
   // The approval's refresh reads the open document's version again: it answers the seeded text.
   const getArtifactVersion = spyOn(api, "getArtifactVersion").mockImplementation(
     async (_artifactId: string, number: number) => versionText(number, "# Spec\n\nThe spec.\n")
@@ -1198,7 +1199,7 @@ test("an Inbox approval refreshes the project document list and reference card",
 
 test("a form refusal is shown once when the lead document has an older copy of the request", async () => {
   const words = "Verification is missing a check for the approval rule.";
-  const answerAsk = spyOn(api, "answerAsk").mockRejectedValue(
+  const answerAsk = answerAskAnswers().mockRejectedValue(
     new ApiError(409, { code: "SPEC_FORM", error: words })
   );
   const ask = twoDocumentApproval();
@@ -1241,7 +1242,7 @@ test("a form refusal is shown once when the lead document has an older copy of t
 });
 
 test("a stopped approval says it may have been recorded", async () => {
-  const answerAsk = spyOn(api, "answerAsk").mockRejectedValue(new SendStoppedError());
+  const answerAsk = answerAskAnswers().mockRejectedValue(new SendStoppedError());
   const { view } = renderPane({ ask: twoDocumentApproval(), seed: seedTwoDocuments });
 
   try {
@@ -1259,7 +1260,7 @@ test("a stopped approval says it may have been recorded", async () => {
 
 test("a same-tick double click on Approve sends only one answer", async () => {
   const answer = Promise.withResolvers<Ask>();
-  const answerAsk = spyOn(api, "answerAsk").mockReturnValue(answer.promise);
+  const answerAsk = answerAskAnswers().mockReturnValue(answer.promise);
   const ask = twoDocumentApproval();
   const { answered, view } = renderPane({ ask, seed: seedTwoDocuments });
 
@@ -3079,7 +3080,7 @@ test("the next ask's card shows no answer refused on the ask before it, and its 
     question: "Which format?",
   });
   const getAsk = mockAskReads([first, next]);
-  const answerAsk = spyOn(api, "answerAsk").mockRejectedValue(
+  const answerAsk = answerAskAnswers().mockRejectedValue(
     new ApiError(400, { error: "Dispatch refused this answer." })
   );
   const user = userEvent.setup();

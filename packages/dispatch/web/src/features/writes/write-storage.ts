@@ -124,6 +124,10 @@ export interface KeptWrite {
    *  which this release is the first to write; `load` is the one place that reads an entry an
    *  older release wrote, which holds none (`KeptEntry`). */
   readonly made: string;
+  /** The surface subject the write belongs to (`WriteBase.subject`), when its press named one,
+   *  so a surface drawn after a reload can take its kept write up again (`useKeyedWrite`).
+   *  Missing on writes that name none and on entries an older release kept. */
+  readonly subject?: string;
   readonly detail: unknown;
 }
 
@@ -167,10 +171,11 @@ const keptRequestShape = shape.either(
  *  fields; a missing one is an entry of an older shape, and `load` is the one place that converts
  *  it, so this shape is the only one that has any of them absent and nothing downstream of `load`
  *  reads one. */
-type KeptEntry = Omit<KeptWrite, "carried" | "keyed" | "made"> & {
+type KeptEntry = Omit<KeptWrite, "carried" | "keyed" | "made" | "subject"> & {
   readonly carried?: WriteMethod | null;
   readonly keyed?: boolean;
   readonly made?: string;
+  readonly subject?: string | null;
   readonly version: typeof FORMAT_VERSION;
 };
 
@@ -189,6 +194,7 @@ const keptEntryShape = shape.record({
   request: shape.nullable(keptRequestShape),
   sent: shape.boolean,
   state: keptStateShape,
+  subject: shape.optional(shape.nullable(shape.string)),
   target: shape.nullable(shape.string),
   version: shape.oneOf(FORMAT_VERSION),
 }) satisfies Shape<KeptEntry>;
@@ -350,7 +356,7 @@ export class WriteStorage {
         removeEntry(storage, name);
         continue;
       }
-      const { carried: keptCarried, keyed, made, version: _version, ...write } = entry;
+      const { carried: keptCarried, keyed, made, subject, version: _version, ...write } = entry;
       // What that older release derived, read only where the entry itself holds no record: one
       // this release wrote is read as written, the `null` of a key nothing went out under too.
       const derived = write.sent && write.request !== null ? write.request.method : null;
@@ -367,6 +373,7 @@ export class WriteStorage {
         keyed: keyed ?? (method === null || goesUnderKey(method)),
         // An older release said `saved` of every write, which is what it is read as here.
         made: made ?? DEFAULT_MADE,
+        ...(subject == null ? {} : { subject }),
       });
     }
     return loaded.sort((a, b) => a.pressedAt - b.pressedAt);

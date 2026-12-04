@@ -1,8 +1,6 @@
 import { dispatchWritingBox } from "@legion/contracts/dispatch-writing-boxes";
 import { type ReactNode, useCallback, useEffect, useLayoutEffect, useRef } from "react";
 
-import type { DeclineAskInput, WriteBounds } from "../../api/client";
-import type { Ask } from "../../api/types";
 import { firstFocusableIn } from "../../components/focus-place";
 import { QueryError } from "../../components/QueryError";
 import { RefusableButton } from "../../components/RefusableButton";
@@ -43,6 +41,7 @@ import type { DocumentOwner } from "../refs/routes";
 import { textSourceOf } from "../refs/text-references";
 import type { DwellRef } from "../shell/useDwell";
 import { SendStoppedError, stoppedWriteNote } from "../writes/keyed-write";
+import { StopTrying } from "../writes/StopTrying";
 import { stoppedNote } from "../writes/useKeyedWrite";
 import { AskAnchorHeader } from "./AskAnchorLink";
 import { AskApprovalLink } from "./AskApprovalLink";
@@ -106,7 +105,6 @@ export interface AskBodyProps {
   /** A session asker's name as a control of the caller's: the card's toggle of its copy
    *  handles. Without it the name is the agent alone. */
   askerControl?: (name: ReactNode) => ReactNode;
-  decline: (id: string, input: DeclineAskInput, bounds: WriteBounds) => Promise<Ask>;
   /** Whether an approval ask's label also links its document and version
    *  (`AskCardProps.documentLink`). */
   documentLink: boolean;
@@ -185,7 +183,6 @@ export function AskBody({
   artifactSlug,
   ask,
   askerControl,
-  decline,
   documentLink,
   form,
   frame,
@@ -522,7 +519,7 @@ export function AskBody({
             why={ASK_CARD_WORDS.unsent_answer}
           />
         )}
-        {answerFailure === null ? null : (
+        {answerFailure !== null ? (
           <QueryError
             message={
               // This branch offers no Retry: the question has closed, so an answer the reader
@@ -533,11 +530,32 @@ export function AskBody({
                     ASK_FORM_WORDS.stopped.answer_done,
                     {
                       anew: ASK_FORM_WORDS.stopped.closed,
+                      stopped: mutation.error,
                     }
                   )
                 : answerFailure.message
             }
           />
+        ) : mutation.kept === undefined ? null : (
+          <div className="mt-3 flex flex-wrap items-center gap-3">
+            <QueryError
+              message={stoppedWriteNote(
+                ASK_FORM_WORDS.stopped.answer,
+                ASK_FORM_WORDS.stopped.answer_done,
+                {
+                  anew: ASK_FORM_WORDS.stopped.closed,
+                  stopped: mutation.kept.refusal,
+                }
+              )}
+            />
+            <RefusableButton
+              look="secondary-compact"
+              onPress={mutation.kept.discard}
+              refusal={null}
+            >
+              {ASK_FORM_WORDS.stopped.discard}
+            </RefusableButton>
+          </div>
         )}
       </>
     );
@@ -710,12 +728,45 @@ export function AskBody({
           </fieldset>
         )}
         {answerArea}
-        {answerFailure === null ? null : (
+        {mutation.late === undefined ? null : (
+          <div className="flex flex-wrap items-center gap-3">
+            <p
+              className={`text-sm ${tooltips ? textSecondaryOnSurface : ON_PAGE.muted}`}
+              role="status"
+              {...marks?.pageChrome}
+            >
+              {ASK_FORM_WORDS.stopped.answer_late}
+            </p>
+            <StopTrying onStop={mutation.stop} stopping={mutation.late.stopping} />
+          </div>
+        )}
+        {answerFailure !== null ? (
           <QueryError
             message={answerFailure.message}
             onRetry={answerFailure.retryable ? () => submitGuard.retryLast(mutation) : undefined}
             retrying={mutation.isPending}
           />
+        ) : mutation.kept === undefined ? null : (
+          <div className="flex flex-wrap items-center gap-3">
+            <QueryError
+              message={stoppedWriteNote(
+                ASK_FORM_WORDS.stopped.answer,
+                ASK_FORM_WORDS.stopped.answer_done,
+                {
+                  method: mutation.kept.method,
+                  stopped: mutation.kept.refusal,
+                }
+              )}
+              onRetry={mutation.kept.retry}
+            />
+            <RefusableButton
+              look="secondary-compact"
+              onPress={mutation.kept.discard}
+              refusal={null}
+            >
+              {ASK_FORM_WORDS.stopped.discard}
+            </RefusableButton>
+          </div>
         )}
         {clarification.isError ? (
           <QueryError
@@ -738,7 +789,6 @@ export function AskBody({
       {displayedAsk.state === "open" && displayedAsk.kind === "question" ? (
         <DeclineControl
           ask={displayedAsk}
-          decline={decline}
           marks={marks}
           onDeclined={onAnswered}
           palette={palette}

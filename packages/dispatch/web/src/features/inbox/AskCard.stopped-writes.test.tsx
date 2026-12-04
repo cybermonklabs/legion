@@ -4,6 +4,7 @@ import { act, fireEvent, screen, waitFor, within } from "@testing-library/react"
 import userEvent from "@testing-library/user-event";
 
 import { realClock, tick } from "../../__tests__/fake-clock";
+import { answerAskAnswers } from "../../__tests__/send-answers";
 import { stopTheLateWrite, untilAttempted } from "../../__tests__/stop-late-write";
 import { userOnFakeClock } from "../../__tests__/user";
 import { api, NetworkError, type WriteBounds } from "../../api/client";
@@ -88,9 +89,8 @@ async function answerOpenQuestion(
   answerAsk: (id: string, input: AnswerAskInput, bounds: WriteBounds) => Promise<Ask>
 ) {
   const open = answeredAsk({ answer: null, state: "open" });
-  const rendered = renderCard(
-    <AskCard answerAsk={answerAsk} ask={open} initialThread={thread(open, [])} />
-  );
+  answerAskAnswers().mockImplementation(answerAsk);
+  const rendered = renderCard(<AskCard ask={open} initialThread={thread(open, [])} />);
   jest.useFakeTimers();
   const user = userOnFakeClock();
   const card = within(rendered.view.container);
@@ -295,7 +295,7 @@ test("a stopped hand-on's Retry after the card moves to another ask hands on the
 // the ask the card shows, it would answer that ask with the first one's answer, or be refused
 // `422 KEY_REUSED` where the first had reached Dispatch, since the key covers the path.
 test("a stopped answer's Retry after the card moves to another ask answers the ask it was pressed on", async () => {
-  const answerAsk = mock((_id: string, _input: AnswerAskInput, _bounds: WriteBounds) =>
+  const answerAsk = answerAskAnswers().mockImplementation(() =>
     Promise.reject<Ask>(dropped("/api/v1/asks/ask-1/answer"))
   );
   const { open, queryClient, rerender, view } = await answerOpenQuestion(answerAsk);
@@ -305,7 +305,7 @@ test("a stopped answer's Retry after the card moves to another ask answers the a
     const stopped = answerAsk.mock.calls.length;
 
     const next = nextQuestion();
-    rerender(<AskCard answerAsk={answerAsk} ask={next} initialThread={thread(next, [])} />);
+    rerender(<AskCard ask={next} initialThread={thread(next, [])} />);
     answerAsk.mockImplementation(
       answersOnTheClock({ ...open, answer: firstAnswer, state: "answered" })
     );
@@ -330,15 +330,10 @@ test("an answer that lands after the card moves to another ask leaves that ask's
   const open = answeredAsk({ answer: null, state: "open" });
   const next = nextQuestion();
   const lands = answersOnTheClock<Ask>({ ...open, answer: firstAnswer, state: "answered" });
-  const answerAsk = mock((_id: string, _input: AnswerAskInput, _bounds: WriteBounds) => lands());
+  const answerAsk = answerAskAnswers().mockImplementation(() => lands());
   const onAnswered = mock((_id: string) => {});
   const { queryClient, rerender, view } = renderCard(
-    <AskCard
-      answerAsk={answerAsk}
-      ask={open}
-      initialThread={thread(open, [])}
-      onAnswered={onAnswered}
-    />
+    <AskCard ask={open} initialThread={thread(open, [])} onAnswered={onAnswered} />
   );
   try {
     jest.useFakeTimers();
@@ -349,14 +344,7 @@ test("an answer that lands after the card moves to another ask leaves that ask's
     await user.click(screen.getByRole("button", { name: "Answer" }));
 
     setAnswerDraft(next.id, "Hold until Friday");
-    rerender(
-      <AskCard
-        answerAsk={answerAsk}
-        ask={next}
-        initialThread={thread(next, [])}
-        onAnswered={onAnswered}
-      />
-    );
+    rerender(<AskCard ask={next} initialThread={thread(next, [])} onAnswered={onAnswered} />);
     await tick(1_000);
 
     expect(answerAsk).toHaveBeenCalledTimes(1);

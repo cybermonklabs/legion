@@ -74,7 +74,6 @@ function Body({
   urgencyWord?: boolean;
 }): ReactNode {
   const form = useAskAnswerForm({
-    answer: refuse,
     ask,
     createReply: refuse,
     getAskThread: refuse,
@@ -84,7 +83,6 @@ function Body({
     <AskBody
       agentNames={agentNames}
       ask={ask}
-      decline={refuse}
       documentLink
       form={form}
       frame={frame}

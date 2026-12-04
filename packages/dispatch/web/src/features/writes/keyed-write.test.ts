@@ -11,6 +11,7 @@ import {
   retriesUnderItsKey,
   retryNote,
   SendExpiredError,
+  SendInterruptedError,
   SendStoppedError,
   stoppedWriteNote,
   writeUnderKey,
@@ -256,6 +257,18 @@ test("each kind of stopped write's sentence, and each Retry's promise, reads as 
       method: "PATCH",
       stopped: new SendExpiredError(),
     }),
+    "a POST interrupted before anything went out": stoppedWriteNote("your answer", "saved", {
+      method: "POST",
+      stopped: new SendInterruptedError(),
+    }),
+    "a closed question interrupted before anything went out": stoppedWriteNote(
+      "your answer",
+      "saved",
+      {
+        anew: "The question has closed, and the record above shows how.",
+        stopped: new SendInterruptedError(),
+      }
+    ),
   }).toEqual({
     "a control that is a press of its own":
       "Dispatch has not confirmed the new issue: it may have been made. Pressing Make a new " +
@@ -279,8 +292,14 @@ test("each kind of stopped write's sentence, and each Retry's promise, reads as 
       "Dispatch has not confirmed the priority of CORE-1: it may have been saved. The first try " +
       "is 24 hours old or more, so a Retry is a new write. It can be saved a second time if the " +
       "first try was.",
+    "a POST interrupted before anything went out":
+      "Not sent: this page was closed before your answer went out. Retry sends it again. If you " +
+      "retry within 24 hours of the first try, Dispatch keeps it only once. After 24 hours, a " +
+      "Retry is a new write, and it can be saved twice.",
+    "a closed question interrupted before anything went out":
+      "Not sent: this page was closed before your answer went out. The question has closed, and " +
+      "the record above shows how.",
   });
-  // The shell's indicator ends a stopped write's line with the Retry's promise alone.
   expect({
     "a write under its key": retryNote(true, stopped, "posted"),
     "a write that sends no key": retryNote(false, stopped, "saved"),

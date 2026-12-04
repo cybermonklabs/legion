@@ -83,6 +83,10 @@ export interface WriteBase<D = unknown> {
    *  with it (`KeptWrite.made`), so a reload reads it back. */
   readonly made: string;
   readonly presentation: Presentation;
+  /** The surface subject the write belongs to (`WriteSpec.subject`), when its press named one:
+   *  what a surface drawn after a reload or remount reads to take its own kept write up again
+   *  (`useKeyedWrite`). Kept with the write (`KeptWrite.subject`). */
+  readonly subject: string | undefined;
   readonly target: string | undefined;
   /** The issue the write changes, where it names one: its press's (`WriteSpec.issue`), or the
    *  issue of a request under `/api/v1/issues/{key}`, known from the press for a write made from
@@ -124,7 +128,7 @@ export function isLive(write: Write): boolean {
 function baseOf<D>(write: Write<D>): WriteBase<D> {
   const { detail, id, issue, joined, key, keyed, kind, label, login, presentation } = write;
   const { made, pressedAt, pressedKey, retried, sent, signingOutElsewhere, target } = write;
-  const { uploaded } = write;
+  const { subject, uploaded } = write;
   return {
     detail,
     id,
@@ -142,6 +146,7 @@ function baseOf<D>(write: Write<D>): WriteBase<D> {
     retried,
     sent,
     signingOutElsewhere,
+    subject,
     target,
     uploaded,
   };
@@ -317,6 +322,10 @@ interface WriteSpecBase<D, K> {
    *  refusal, or return `"claim"` to keep it for reload but leave it to the press's surface
    *  until it settles or unclaims it. A Retry from the shell has no press to claim this way. */
   readonly inline?: InlineRefusal;
+  /** The surface subject this write belongs to (`WriteBase.subject`), such as `answer:<ask id>`,
+   *  kept across a reload so the surface drawn for that subject takes it up again
+   *  (`useKeyedWrite`). */
+  readonly subject?: string;
   /** Writes to one target go out in press order: a later one waits while an earlier one is still
    *  being tried. A write of a kind that is made again from its request (no `resume`) is made
    *  from its `request` alone when it names a target. */
@@ -656,6 +665,7 @@ export class Writes {
         sent: false,
         signingOutElsewhere: login !== undefined && this.#signingOutElsewhere.has(login),
         status: "queued",
+        subject: spec.subject,
         target: spec.target,
         uploaded: undefined,
       },
@@ -807,15 +817,19 @@ export class Writes {
     return true;
   }
 
-  /** Takes the refused write `id` for a surface that settles its conflict with the reader after
-   *  the fact: a page drawn after the refusal arrived, which keeps the reader's text beside what
-   *  the write was of, as one drawn then would have (`WriteKind.claims`). The write stays, kept as
-   *  any refusal is, until the reader settles it there (`settle`) or the surface goes
-   *  (`unclaim`). Says whether it took it: a conflict no surface holds. */
+  /** Takes the refused write `id` for a surface that shows it to the reader after the fact: a
+   *  conflict a page drawn after the refusal arrived settles with them (`WriteKind.claims`), or a
+   *  write that ended without Dispatch's verdict (`SendStoppedError`: stopped, interrupted, key
+   *  spent) that a surface drawn for its subject shows with Retry and Discard (`useKeyedWrite`).
+   *  The write stays, kept as any refusal is, until the reader acts on it there (`settle`,
+   *  `retry`, `discard`) or the surface goes (`unclaim`). Says whether it took it: a claimable
+   *  refusal no surface holds. */
   claim(id: number): boolean {
     const entry = this.#entries.get(id);
     if (entry?.write.status !== "refused" || entry.write.claimed) return false;
-    if (!isConflict(entry.write.refusal)) return false;
+    if (!isConflict(entry.write.refusal) && !(entry.write.refusal instanceof SendStoppedError)) {
+      return false;
+    }
     this.#show(entry, { ...entry.write, claimed: true });
     return true;
   }
@@ -874,6 +888,7 @@ export class Writes {
         sent: false,
         signingOutElsewhere: login !== undefined && this.#signingOutElsewhere.has(login),
         status: "refused",
+        subject: undefined,
         target: spec.target,
         uploaded: undefined,
       },
@@ -885,7 +900,7 @@ export class Writes {
 
   /** Hands the claimed write `id` back to the shell's line for Retry and Discard, or to copy
    *  its draft and Discard if its refusal is a conflict. A surface drawn later can take a
-   *  conflict again (`claim`). An unsent claim on the line that a refused write which went out
+   *  claimable refusal again (`claim`). An unsent claim on the line that a refused write which went out
    *  carries too goes, whichever of the two came back first (`#supersedeUnsent`). */
   unclaim(id: number): void {
     const entry = this.#entries.get(id);
@@ -1169,6 +1184,7 @@ export class Writes {
         sent: kept.sent,
         signingOutElsewhere: this.#signingOutElsewhere.has(kept.login),
         status: "queued",
+        subject: kept.subject,
         target: kept.target ?? undefined,
         uploaded: undefined,
       },
@@ -1640,6 +1656,7 @@ export class Writes {
       request: entry.request === null ? null : keptRequest(entry.request),
       sent: write.sent,
       state,
+      ...(write.subject === undefined ? {} : { subject: write.subject }),
       target: write.target ?? null,
     });
   }

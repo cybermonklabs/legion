@@ -14,6 +14,7 @@ import {
   renderProofDocument,
 } from "../../__tests__/proof-document";
 import { answerQuestionOf, NAMED_QUESTION } from "../../__tests__/question-answers";
+import { answerAskAnswers } from "../../__tests__/send-answers";
 import { api } from "../../api/client";
 import type { Artifact, Ask, IssueAskRow } from "../../api/types";
 import { warmMarkdownRenderer } from "../refs/markdown-engine";
@@ -128,7 +129,7 @@ test("ProofDocument hands its decision blocks the indexed ask; the hosted card a
     route_status_reason: null,
     replies: [],
   });
-  const answerAsk = spyOn(api, "answerAsk").mockResolvedValue({
+  const answerAsk = answerAskAnswers().mockResolvedValue({
     ...blockAsk,
     answer: { at: new Date().toISOString(), selected: ["Ship"], text: "Go.", user: "alice" },
     state: "answered",
@@ -596,7 +597,7 @@ test("a pane's decision block hosts its answer form and tells its host which que
     route_status_reason: null,
     replies: [],
   });
-  const answerAsk = spyOn(api, "answerAsk").mockResolvedValue({
+  const answerAsk = answerAskAnswers().mockResolvedValue({
     ...blockAsk,
     answer: { at: new Date().toISOString(), selected: ["Ship"], text: null, user: "alice" },
     state: "answered",

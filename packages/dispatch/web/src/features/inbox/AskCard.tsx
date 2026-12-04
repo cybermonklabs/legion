@@ -1,9 +1,7 @@
 import { Fragment, type ReactNode, useContext, useId, useState } from "react";
 
-import type { DeclineAskInput, WriteBounds } from "../../api/client";
+import type { WriteBounds } from "../../api/client";
 import type {
-  AnswerAskInput,
-  Ask,
   AskRead,
   AskUrgency,
   Comment,
@@ -26,7 +24,7 @@ import { AskEditHistory, type AskFrame } from "../ask-body/AskCompletionCard";
 import { AskUrgencyNotch, useNotchRoom } from "../ask-body/AskHeader";
 import { ASK_CARD_WORDS, ASK_SHARED_WORDS } from "../ask-body/ask-body-words";
 import { markdownText } from "../ask-body/ask-text";
-import { answerAsk, createReply, declineAsk, getAskThread } from "../ask-body/ask-writes";
+import { createReply, getAskThread } from "../ask-body/ask-writes";
 import { ReferencedBy, ReferencedByToggle } from "../refs/ReferencedBy";
 import { buildDispatchReference, type DocumentOwner, itemRoute } from "../refs/routes";
 import { composerFirst } from "../threads/thread-layout";
@@ -58,8 +56,6 @@ export interface AskCardProps {
    *  so the card renders only what the block lacks — who asked and when, the exchange, and the
    *  composer or the record. */
   frame?: AskFrame;
-  answerAsk?: (id: string, input: AnswerAskInput, bounds: WriteBounds) => Promise<Ask>;
-  declineAsk?: (id: string, input: DeclineAskInput, bounds: WriteBounds) => Promise<Ask>;
   /** Reply-thread fetch/write seams for tests; default to the real API. */
   getAskThread?: (id: string) => Promise<AskRead>;
   /** Data the Inbox response already hydrated for the first card render. */
@@ -144,9 +140,7 @@ export function AskCard({
   thread = "inline",
   variant = "full",
   frame = "card",
-  answerAsk: answer = answerAsk,
   createReply: reply = createReply,
-  declineAsk: decline = declineAsk,
   getAskThread: getThread = getAskThread,
   initialThread,
   initialThreadUpdatedAt,
@@ -160,7 +154,6 @@ export function AskCard({
   threadOn,
 }: AskCardProps): ReactNode {
   const form = useAskAnswerForm({
-    answer,
     ask,
     createReply: reply,
     getAskThread: getThread,
@@ -316,7 +309,6 @@ export function AskCard({
           <ChevronIcon expanded={handlesOpen} />
         </button>
       )}
-      decline={decline}
       documentLink={documentLink}
       form={form}
       frame={frame}

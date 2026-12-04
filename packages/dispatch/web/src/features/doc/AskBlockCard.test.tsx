@@ -1,4 +1,13 @@
-import { afterAll, afterEach, beforeAll, expect, spyOn, test } from "bun:test";
+import {
+  afterAll,
+  afterEach,
+  beforeAll,
+  beforeEach,
+  expect,
+  type Mock,
+  spyOn,
+  test,
+} from "bun:test";
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 // biome-ignore lint/style/noRestrictedImports: this file keeps fireEvent for the answer form's own submit, which user-event has no form for
 import { fireEvent, render, waitFor, within } from "@testing-library/react";
@@ -7,8 +16,9 @@ import { type Node as ProseMirrorNode, Schema } from "prosemirror-model";
 import { MemoryRouter } from "react-router-dom";
 
 import { commentDeliveryFields } from "../../__tests__/comment-fixture";
-import { api } from "../../api/client";
-import type { Ask, AskRead, Comment } from "../../api/types";
+import { answerAskAnswers } from "../../__tests__/send-answers";
+import { api, type WriteBounds } from "../../api/client";
+import type { AnswerAskInput, Ask, AskRead, Comment } from "../../api/types";
 import { warmMarkdownRenderer } from "../refs/markdown-engine";
 import type { DocumentOwner } from "../refs/routes";
 import { AskBlockCard } from "./AskBlockCard";
@@ -156,22 +166,24 @@ function threadRead(of: Ask, replies: Comment[] = []): AskRead {
 // Every test file shares one process and one `api`, so these spies are put back once the file is
 // done: a spy left on `api.getAsk` answers every later file's card, and a later `spyOn` of the
 // same method hands back this spy with those calls already counted.
-const answerAsk = spyOn(api, "answerAsk");
+let answerAsk: Mock<(id: string, input: AnswerAskInput, bounds: WriteBounds) => Promise<Ask>>;
 const getAsk = spyOn(api, "getAsk");
 const createComment = spyOn(api, "createComment");
 const createArtifactComment = spyOn(api, "createArtifactComment");
 /** The bounds every write the card makes carries: its press's key, which a retry reuses. */
 const keyedAttempt = expect.objectContaining({ key: expect.any(String) });
 
+beforeEach(() => {
+  answerAsk = answerAskAnswers();
+});
+
 afterEach(() => {
-  answerAsk.mockReset();
   getAsk.mockReset();
   createComment.mockReset();
   createArtifactComment.mockReset();
 });
 
 afterAll(() => {
-  answerAsk.mockRestore();
   getAsk.mockRestore();
   createComment.mockRestore();
   createArtifactComment.mockRestore();

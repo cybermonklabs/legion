@@ -722,6 +722,18 @@ export function agentMessageRequest(
   );
 }
 
+/** `POST /api/v1/asks/{id}/answer`: the person's answer to an open question or approval request,
+ *  or a change to an answer they recorded (`answerAsk`). */
+export function answerAskRequest(id: string, input: Body<"/api/v1/asks/{id}/answer", "post">) {
+  return writeRequest("post", "/api/v1/asks/{id}/answer", { id }, input);
+}
+
+/** `POST /api/v1/asks/{id}/decline`: close an open question with no answer, keeping the person's
+ *  note (`declineAsk`). */
+export function declineAskRequest(id: string, input: DeclineAskInput) {
+  return writeRequest("post", "/api/v1/asks/{id}/decline", { id }, input);
+}
+
 /** `PUT /api/v1/me/asks/{id}/snooze` (`snoozeAsk`). */
 export function askSnoozeRequest(id: string, snoozedUntil: string) {
   return writeRequest(
@@ -1577,14 +1589,14 @@ export class DispatchApiClient {
   }
 
   answerAsk(id: string, input: Body<"/api/v1/asks/{id}/answer", "post">, bounds: WriteBounds) {
-    return this.post("/api/v1/asks/{id}/answer", { id }, input, bounds);
+    return this.send(answerAskRequest(id, input), bounds);
   }
 
   /** `POST /api/v1/asks/{id}/decline`: close an open question with no answer, keeping the
    *  person's note. Needs the `person` scope, as the answer route does; an approval request is
    *  refused `409 ASK_NOT_DECLINABLE`. */
   declineAsk(id: string, input: DeclineAskInput, bounds: WriteBounds) {
-    return this.post("/api/v1/asks/{id}/decline", { id }, input, bounds);
+    return this.send(declineAskRequest(id, input), bounds);
   }
 
   getAsk(id: string) {

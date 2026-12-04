@@ -24,6 +24,7 @@ import {
   notConfirmedText,
   notSentRowText,
   notSentSendNote,
+  notSentText,
   SEND_KIND_WORDS,
   STOPPED_SEND_WORDS,
   sameKeyRetryNote,
@@ -217,28 +218,34 @@ export function retryNote(keyed: boolean, refusal: Error, made: string): string 
  *  whether that press goes under its key (`goesUnderKey`). A plain Retry button the sentence does
  *  not name carries no label; one with its own words carries `again`, named so the sentence says
  *  which control to press. `anew` says what a control that is a press of its own sends (`mutate`,
- *  under a key of its own). */
+ *  under a key of its own), and may carry `stopped` so an interrupted write that sent nothing
+ *  reads as not sent (`SendInterruptedError`). */
 export type StoppedControl =
   | { readonly method: WriteMethod; readonly stopped: SendStoppedError }
   | { readonly again: string; readonly method: WriteMethod; readonly stopped: SendStoppedError }
-  | { readonly anew: string };
+  | { readonly anew: string; readonly stopped?: SendStoppedError };
 
 /**
- * What a surface says of its write the reader stopped, in place of a failure it cannot know of:
- * Dispatch has not confirmed `what`, which may have been `made`, and what pressing the surface's
- * control does now. A control that makes the stopped press again ends with what that Retry does
- * (`retryNote`), by the write's method. A control that is a press of its own says what it sends.
- * `SendStoppedError`'s own words are a composer's, of a message and its Retry, so a form says
- * these instead.
+ * What a surface says of its write that ended without Dispatch's verdict, in place of a failure it
+ * cannot know of: where a reload interrupted the write before any request of it went out
+ * (`SendInterruptedError`), it was not sent (`notSentText`), and otherwise Dispatch has not
+ * confirmed `what`, which may have been `made` (`notConfirmedText`), followed by what pressing the
+ * surface's control does now. A control that makes the stopped press again ends with what that
+ * Retry does (`retryNote`), by the write's method. A control that is a press of its own says what
+ * it sends. `SendStoppedError`'s own words are a composer's, of a message and its Retry, so a form
+ * says these instead.
  */
 export function stoppedWriteNote(what: string, made: string, control: StoppedControl): string {
-  const unconfirmed = notConfirmedText(what, made);
+  const lead =
+    control.stopped instanceof SendInterruptedError
+      ? notSentText(what)
+      : notConfirmedText(what, made);
   if ("anew" in control) {
-    return `${unconfirmed} ${control.anew}`;
+    return `${lead} ${control.anew}`;
   }
   const pressed = "again" in control ? ` Pressing ${control.again} again retries it.` : "";
   const note = retryNote(goesUnderKey(control.method), control.stopped, made);
-  return `${unconfirmed}${pressed} ${note}`;
+  return `${lead}${pressed} ${note}`;
 }
 
 /** What a row of Pending changes or of Kept changes names of its write: what it is called, what

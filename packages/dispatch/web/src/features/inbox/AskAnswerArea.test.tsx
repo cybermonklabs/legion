@@ -9,6 +9,7 @@ import { MemoryRouter } from "react-router-dom";
 import { commentDeliveryFields } from "../../__tests__/comment-fixture";
 import { graphNode } from "../../__tests__/graph-fixture";
 import { architectureTree } from "../../__tests__/search-fixture";
+import { answerAskAnswers } from "../../__tests__/send-answers";
 import { api } from "../../api/client";
 import type { Agent, Ask, AskRead, Comment, CreateCommentInput } from "../../api/types";
 import { ASK_FORM_WORDS } from "../ask-body/ask-body-words";
@@ -177,12 +178,12 @@ test("Ask back posts the picked session as a mention, and Answer sends a draft t
   const input = ask();
   const posted: CreateCommentInput[] = [];
   const answered: unknown[] = [];
+  answerAskAnswers().mockImplementation(async (_id, answerInput) => {
+    answered.push(answerInput);
+    return input;
+  });
   const view = renderWithClient(
     <AskCard
-      answerAsk={async (_id, answerInput) => {
-        answered.push(answerInput);
-        return input;
-      }}
       ask={input}
       createReply={async (_issueKey, commentInput) => {
         posted.push(commentInput);
@@ -328,12 +329,12 @@ test("an empty answer area refuses Answer and Ask back, sends nothing, and keeps
   const input = ask();
   const answered: unknown[] = [];
   const posted: unknown[] = [];
+  answerAskAnswers().mockImplementation(async (_id, answerInput) => {
+    answered.push(answerInput);
+    return input;
+  });
   const view = renderWithClient(
     <AskCard
-      answerAsk={async (_id, answerInput) => {
-        answered.push(answerInput);
-        return input;
-      }}
       ask={input}
       createReply={async (_issueKey, commentInput) => {
         posted.push(commentInput);
@@ -396,16 +397,13 @@ test("an empty answer area refuses Answer and Ask back, sends nothing, and keeps
 test("Answer with it anyway sends a draft another card put a mention in", async () => {
   const input = ask();
   const answered: unknown[] = [];
+  answerAskAnswers().mockImplementation(async (_id, answerInput) => {
+    answered.push(answerInput);
+    return input;
+  });
   const view = renderWithClient(
     <>
-      <AskCard
-        answerAsk={async (_id, answerInput) => {
-          answered.push(answerInput);
-          return input;
-        }}
-        ask={input}
-        getAskThread={async () => thread(input)}
-      />
+      <AskCard ask={input} getAskThread={async () => thread(input)} />
       <AskCard ask={input} getAskThread={async () => thread(input)} />
     </>
   );

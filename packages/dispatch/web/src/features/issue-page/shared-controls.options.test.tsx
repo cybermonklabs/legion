@@ -18,7 +18,7 @@ import { graphNode } from "../../__tests__/graph-fixture";
 import { COMPOSING, pressInputMethodKey } from "../../__tests__/input-method-keys";
 import { keyedAttempt } from "../../__tests__/keyed-attempt";
 import { artifact as specDocument } from "../../__tests__/proof-document";
-import { answerIssuePatches } from "../../__tests__/send-answers";
+import { answerAskAnswers, answerIssuePatches } from "../../__tests__/send-answers";
 import { ApiError, api } from "../../api/client";
 import type {
   Actor,
@@ -3358,6 +3358,9 @@ test("the default shapes keep their recorded class strings", async () => {
     id: "ask-6",
     state: "answered",
   });
+  answerAskAnswers().mockRejectedValue(
+    new ApiError(409, { code: "ASK_EDITED", error: "question changed" })
+  );
   const otherCards = draw(
     <>
       <div data-case="decision">
@@ -3369,9 +3372,6 @@ test("the default shapes keep their recorded class strings", async () => {
       </div>
       <div data-case="edited">
         <AskCard
-          answerAsk={async () => {
-            throw new ApiError(409, { code: "ASK_EDITED", error: "question changed" });
-          }}
           ask={edited}
           getAskThread={async () => threadOf(edited)}
           initialThread={threadOf(edited)}
@@ -6352,7 +6352,7 @@ for (const control of ASK_CARD_CONTROLS) {
         const unemulate = emulateChromiumFocusFixup();
         const ask = openAsk({ ...control.ask, id: `ask-${surface}-${write}` });
         const answered = Promise.withResolvers<Ask>();
-        const answerAsk = spyOn(api, "answerAsk").mockImplementation(() => answered.promise);
+        const answerAsk = answerAskAnswers().mockImplementation(() => answered.promise);
         const said = Promise.withResolvers<Comment>();
         const createComment = spyOn(api, "createComment").mockImplementation(() => said.promise);
         const sent = control.write === "answer" ? answerAsk : createComment;
@@ -6426,7 +6426,7 @@ test("inside NoTooltips AskCard's Answer leaves a focus the reader moved elsewhe
     const unemulate = emulateChromiumFocusFixup();
     const ask = openAsk({ id: `ask-${surface}` });
     const answered = Promise.withResolvers<Ask>();
-    const answerAsk = spyOn(api, "answerAsk").mockImplementation(() => answered.promise);
+    const answerAsk = answerAskAnswers().mockImplementation(() => answered.promise);
     const view = draw(
       <>
         <AskRow ask={ask} />
@@ -6522,7 +6522,7 @@ test("inside NoTooltips an answer that lands with no answer body keeps the ask c
     const ask = openAsk({ id: `ask-${surface}` });
     const reads = askReads(ask);
     const answered = Promise.withResolvers<Ask>();
-    const answerAsk = spyOn(api, "answerAsk").mockImplementation(() => answered.promise);
+    const answerAsk = answerAskAnswers().mockImplementation(() => answered.promise);
     const view = draw(<AskRow ask={ask} getAskThread={reads.read} />, surface);
     try {
       const scope = within(view.container);
@@ -6741,7 +6741,7 @@ test("outside NoTooltips AskCard sends an answer pressed while the ask is read a
     const said = Promise.withResolvers<Comment>();
     const createComment = spyOn(api, "createComment").mockImplementation(() => said.promise);
     const answered = Promise.withResolvers<Ask>();
-    const answerAsk = spyOn(api, "answerAsk").mockImplementation(() => answered.promise);
+    const answerAsk = answerAskAnswers().mockImplementation(() => answered.promise);
     const view = draw(<AskRow ask={ask} getAskThread={reads.read} />, surface);
     try {
       const scope = within(view.container);

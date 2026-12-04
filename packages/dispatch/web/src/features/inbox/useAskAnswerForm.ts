@@ -12,6 +12,7 @@ import {
 
 import {
   ApiError,
+  answerAskRequest,
   apiErrorMessage,
   isSpecFormRefusal,
   type WriteBounds,
@@ -59,7 +60,6 @@ import { useAskThreadRead } from "./useAskThreadRead";
 
 interface UseAskAnswerFormOptions {
   ask: AskWithTrees;
-  answer: (id: string, input: AnswerAskInput, bounds: WriteBounds) => Promise<Ask>;
   createReply: (
     issueKey: string,
     input: CreateCommentInput,
@@ -281,7 +281,6 @@ function answerFailure(answer: {
 }
 
 export function useAskAnswerForm({
-  answer,
   ask,
   createReply,
   getAskThread,
@@ -298,6 +297,10 @@ export function useAskAnswerForm({
   const [otherSelected, setOtherSelected] = useState(false);
   const [questionChoice, setQuestionChoice] = useState(false);
   const [justAnswered, setJustAnswered] = useState<Ask | null>(null);
+  const [keptRefusal, setKeptRefusal] = useState<{
+    readonly askId: string;
+    readonly error: Error;
+  } | null>(null);
   const [askChanged, setAskChanged] = useState(false);
   const [changing, setChanging] = useState(false);
   // The form lives across the record being replaced by a new body, so it keeps the press's
@@ -374,12 +377,28 @@ export function useAskAnswerForm({
   // another, so a Retry sends the stopped answer to its own ask under its key, and its landing
   // reads that ask again.
   const mutation = useOutstandingAnswerWrite({
+    drawnFor: `answer:${ask.id}`,
     // A write's label is one line the Writes indicator reads as text, so it holds the question's
     // plain-text projection: the reading list's `write-label` (`DISPATCH_READING_SURFACES`).
     label: (press: AnswerPress) => `Answer to “${press.questionWords}”`,
     made: "saved",
-    method: "POST",
-    write: (press: AnswerPress, bounds) => answer(press.ask.id, press.input, bounds),
+    onKeptError: (error) => {
+      setKeptRefusal({ askId: ask.id, error });
+    },
+    onKeptSuccess: (updatedAsk) => {
+      setKeptRefusal(null);
+      setFormRefusal(requestRefusalKey(ask.id), undefined);
+      replacing.current = undefined;
+      setChanging(false);
+      setJustAnswered(updatedAsk);
+      setAnswerText("");
+      void queryClient.invalidateQueries({ queryKey: ["ask-thread", ask.id] });
+      void queryClient.invalidateQueries({ queryKey: ["me", "answers"] });
+      onAnswered?.(ask.id);
+      invalidateOwnerReads(queryClient, ask);
+    },
+    request: (press: AnswerPress) => answerAskRequest(press.ask.id, press.input),
+    subject: (press: AnswerPress) => `answer:${press.ask.id}`,
     // A change to an answer the server has already recorded leaves the Inbox alone: the ask has
     // no open row there to take out.
     removesRow: (press) => !changesAnswer(press),
@@ -585,6 +604,7 @@ export function useAskAnswerForm({
     if (answerRefusal !== null) return;
     submitGuard.guard(() => {
       // Each press is answered on its own: the refusal of the last one goes with it.
+      setKeptRefusal(null);
       setFormRefusal(formRefusalKey, undefined);
       const answerSelection = isApproval || hasOptions ? selected : [];
       mutation.mutate({
@@ -730,11 +750,18 @@ export function useAskAnswerForm({
   // request was not refused. Every other failure is the press's, with its Retry.
   const pressFailure =
     mutation.error !== null && !isSpecFormRefusal(mutation.error) ? answerFailure(mutation) : null;
+  const keptFailure =
+    keptRefusal !== null && keptRefusal.askId === ask.id
+      ? answerFailure({ error: keptRefusal.error, method: undefined })
+      : null;
 
   return {
     answerFailure:
       pressFailure ??
-      (formRefusal === undefined ? null : answerFailure({ error: formRefusal, method: undefined })),
+      (formRefusal === undefined
+        ? null
+        : answerFailure({ error: formRefusal, method: undefined })) ??
+      (keptFailure === null ? null : { ...keptFailure, retryable: false }),
     answerPlaceholder,
     answerRefusal: shown.answerRefusal,
     answers,

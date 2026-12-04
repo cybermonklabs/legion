@@ -10,7 +10,11 @@ import { act, screen, waitFor, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 
 import { keyedAttempt } from "../../__tests__/keyed-attempt";
-import { answerAskSnoozes, answerIssuePatches } from "../../__tests__/send-answers";
+import {
+  answerAskAnswers,
+  answerAskSnoozes,
+  answerIssuePatches,
+} from "../../__tests__/send-answers";
 import { api } from "../../api/client";
 import type { InboxRow, Issue } from "../../api/types";
 import { warmMarkdownRenderer } from "../refs/markdown-engine";
@@ -143,7 +147,7 @@ test("below 1280 px an answer given in the reading view reads the next row, and 
   const getInbox = spyOn(api, "getInbox").mockImplementation(async () => served);
   const getAsk = mockAskReads([first, second]);
   const getIssue = mockIssueReads();
-  const answerAsk = spyOn(api, "answerAsk").mockImplementation(async (id, input) => {
+  const answerAsk = answerAskAnswers().mockImplementation(async (id, input) => {
     const asked = id === first.id ? first : second;
     served = served.filter((row) => row.id !== id);
     return {

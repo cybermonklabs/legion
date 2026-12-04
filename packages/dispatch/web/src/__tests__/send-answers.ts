@@ -3,11 +3,14 @@ import { type Mock, mock, spyOn } from "bun:test";
 import {
   ApiError,
   api,
+  type DeclineAskInput,
   type WriteBounds,
   type WriteMethod,
   type WriteRequest,
 } from "../api/client";
 import type {
+  AnswerAskInput,
+  Ask,
   AskSnooze,
   CreateAgentMessageInput,
   InboxDismissRequest,
@@ -206,12 +209,25 @@ export const answerInboxDismisses = () =>
     "/api/v1/me/inbox/dismiss"
   );
 
+/** `POST /api/v1/asks/{id}/answer` (`answerAskRequest`). */
+export const answerAskAnswers = () =>
+  answerRoute<(id: string, input: AnswerAskInput, bounds: WriteBounds) => Promise<Ask>>(
+    "POST",
+    "/api/v1/asks/*/answer"
+  );
+
+/** `POST /api/v1/asks/{id}/decline` (`declineAskRequest`). */
+export const answerAskDeclines = () =>
+  answerRoute<(id: string, input: DeclineAskInput, bounds: WriteBounds) => Promise<Ask>>(
+    "POST",
+    "/api/v1/asks/*/decline"
+  );
+
 /** `PUT /api/v1/me/asks/{id}/snooze` (`askSnoozeRequest`). */
 export const answerAskSnoozes = () =>
   answerRoute<
     (id: string, body: { snoozed_until: string }, bounds: WriteBounds) => Promise<AskSnooze>
   >("PUT", "/api/v1/me/asks/*/snooze");
-
 /** `POST /api/v1/agents/{session}/messages` (`agentMessageRequest`). */
 export const answerAgentMessages = () =>
   answerRoute<

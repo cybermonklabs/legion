@@ -1,7 +1,7 @@
 import { hashKey, type QueryClient, useQueries, useQueryClient } from "@tanstack/react-query";
 import type { ReactNode } from "react";
 
-import { ApiError, api, isSpecFormRefusal } from "../../api/client";
+import { ApiError, answerAskRequest, isSpecFormRefusal } from "../../api/client";
 import type { Artifact, Ask, AskApproval, AskApprovalDocument, InboxRow } from "../../api/types";
 import { approvalPillClassName } from "../../components/Pill";
 import { useSubmitGuard } from "../../hooks/useSubmitGuard";
@@ -219,9 +219,7 @@ export function ApprovalRequestReview({
   const approve = useOutstandingAnswerWrite<Ask, ApprovePress>({
     label: (press) => `Approval of ${press.names}`,
     made: "recorded",
-    method: "POST",
-    write: (press, bounds) =>
-      api.answerAsk(press.ask.id, answerAskInput(press.ask, ["Approve"], ""), bounds),
+    request: (press) => answerAskRequest(press.ask.id, answerAskInput(press.ask, ["Approve"], "")),
     onError: (error, press) => {
       if (isSpecFormRefusal(error)) {
         setFormRefusal(requestRefusalKey(press.ask.id), { error, press: press.at });

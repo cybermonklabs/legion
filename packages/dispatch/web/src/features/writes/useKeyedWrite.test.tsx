@@ -7,13 +7,22 @@ import { type HeldNotifications, holdNotifications } from "../../__tests__/commi
 import { realClock, settle, tick } from "../../__tests__/fake-clock";
 import { keptTab } from "../../__tests__/kept-sends-harness";
 import { renderOnQueue } from "../../__tests__/query-provider";
+import { answerAskAnswers } from "../../__tests__/send-answers";
 import { stopTheLateWrite } from "../../__tests__/stop-late-write";
-import { ApiError, api, NetworkError, type WriteBounds, type WriteRequest } from "../../api/client";
+import {
+  ApiError,
+  answerAskRequest,
+  api,
+  NetworkError,
+  type WriteBounds,
+  type WriteRequest,
+} from "../../api/client";
 import { DispatchQueryClient } from "../../api/query-client";
 import { warmMarkdownRenderer } from "../refs/markdown-engine";
 import { SEND_DEADLINE_MS, SendStoppedError } from "./keyed-write";
 import { useKeyedWrite } from "./useKeyedWrite";
-import { defineWriteKind, writesOf } from "./write-store";
+import { KEPT_SEND_RESUME_MS } from "./write-storage";
+import { defineWriteKind, plainWrite, writesOf } from "./write-store";
 
 // The rows draw through the shared renderer, whose Markdown engine loads lazily, and they run in
 // random order, so the file loads the engine before its first row, whichever row that is.
@@ -776,6 +785,176 @@ test("a write that holds its query lets a read asked while it is out go at its d
   } finally {
     hook.unmount();
     stopReading();
+    tab.close();
+    realClock();
+  }
+});
+
+// `late` and `stop` follow the newest press's row: undefined until SEND_DEADLINE_MS, `{ stopping:
+// false }` past it, `{ stopping: true }` once `stop()` is called, and undefined again once stopped.
+test("late and stop follow the newest press's row", async () => {
+  jest.useFakeTimers();
+  const tab = keptTab();
+  const inFlight = Promise.withResolvers<never>();
+  const answerAsk = spyOn(api, "answerAsk").mockImplementation(() => inFlight.promise);
+  const { hook } = renderAnswerWrite();
+
+  try {
+    expect(hook.result.current.late).toBeUndefined();
+    act(() => hook.result.current.mutate({ selected: ["Ship"] }));
+    await tick(0);
+    expect(hook.result.current.late).toBeUndefined();
+
+    await tick(SEND_DEADLINE_MS - 1_000);
+    expect(hook.result.current.late).toBeUndefined();
+
+    await tick(1_000);
+    expect(hook.result.current.late).toEqual({ stopping: false });
+
+    act(() => hook.result.current.stop());
+    await tick(0);
+    expect(hook.result.current.late).toEqual({ stopping: true });
+
+    await act(async () => {
+      inFlight.reject(refusal);
+    });
+    await tick(0);
+    expect(hook.result.current.late).toBeUndefined();
+    expect(hook.result.current.error).toBeInstanceOf(SendStoppedError);
+  } finally {
+    hook.unmount();
+    answerAsk.mockRestore();
+    tab.close();
+    realClock();
+  }
+});
+
+// A surface with `drawnFor` claims a kept stopped write of its subject (so Pending changes does
+// not show it and a second mounted surface cannot claim it), hands it back on unmount or subject
+// change, and retries under the original key with `onKeptSuccess` firing when it lands.
+test("a surface claims a kept stopped write of its subject, hands it back on unmount, and retries under its key", async () => {
+  jest.useFakeTimers();
+  const tab = keptTab();
+  const client = new DispatchQueryClient({
+    defaultOptions: { mutations: { retry: false }, queries: { retry: false } },
+  });
+  client.setQueryData(["whoami"], { event_head: "0", kind: "user", login: "alice" });
+  const writes = writesOf(client);
+  const answerAsk = answerAskAnswers().mockImplementation(
+    () => Promise.withResolvers<never>().promise
+  );
+  const wrapper = ({ children }: { children: ReactNode }) => (
+    <QueryClientProvider client={client}>{children}</QueryClientProvider>
+  );
+
+  try {
+    // Seed a kept write that went out before reload and was pressed more than KEPT_SEND_RESUME_MS ago.
+    void writes
+      .run({
+        detail: null,
+        kind: plainWrite,
+        label: "Answer to “Ship?”",
+        made: "saved",
+        presentation: "indicator",
+        request: answerAskRequest("ask-1", { expected_edited_at: null, selected: ["Ship"] }),
+        subject: "answer:ask-1",
+      })
+      .catch(() => {});
+    await settle();
+    const originalKey = writes.rows()[0]?.key ?? "";
+    const saved = window.sessionStorage.getItem(`dispatch.write:${originalKey}`);
+    expect(saved).not.toBeNull();
+    const aged = JSON.stringify({
+      ...(JSON.parse(saved ?? "{}") as Record<string, unknown>),
+      pressedAt: Date.now() - KEPT_SEND_RESUME_MS - 1_000,
+    });
+    writes.clear();
+    window.sessionStorage.setItem(`dispatch.write:${originalKey}`, aged);
+
+    // Resume on a fresh client (simulating reload).
+    const afterClient = new DispatchQueryClient({
+      defaultOptions: { mutations: { retry: false }, queries: { retry: false } },
+    });
+    afterClient.setQueryData(["whoami"], { event_head: "0", kind: "user", login: "alice" });
+    const afterWrites = writesOf(afterClient);
+    afterWrites.resume("alice");
+    const afterWrapper = ({ children }: { children: ReactNode }) => (
+      <QueryClientProvider client={afterClient}>{children}</QueryClientProvider>
+    );
+    expect(afterWrites.rows()).toMatchObject([
+      { claimed: false, status: "refused", subject: "answer:ask-1" },
+    ]);
+
+    const landed: unknown[] = [];
+    const first = renderHook(
+      ({ drawnFor }: { drawnFor: string | undefined }) =>
+        useKeyedWrite({
+          drawnFor,
+          inline: true,
+          label: () => "Answer to “Ship?”",
+          made: "saved",
+          onKeptSuccess: (data) => landed.push(data),
+          request: () =>
+            answerAskRequest("ask-1", { expected_edited_at: null, selected: ["Ship"] }),
+          subject: () => "answer:ask-1",
+          target: () => undefined,
+        }),
+      { initialProps: { drawnFor: "answer:ask-1" as string | undefined }, wrapper: afterWrapper }
+    );
+    const second = renderHook(
+      () =>
+        useKeyedWrite({
+          drawnFor: "answer:ask-1",
+          inline: true,
+          label: () => "Answer to “Ship?”",
+          made: "saved",
+          request: () =>
+            answerAskRequest("ask-1", { expected_edited_at: null, selected: ["Ship"] }),
+          subject: () => "answer:ask-1",
+          target: () => undefined,
+        }),
+      { wrapper: afterWrapper }
+    );
+
+    try {
+      await waitFor(() => expect(first.result.current.kept).toBeDefined());
+      expect(first.result.current.kept?.method).toBe("POST");
+      expect(first.result.current.kept?.refusal).toBeInstanceOf(SendStoppedError);
+      expect(afterWrites.rows()[0]).toMatchObject({ claimed: true, status: "refused" });
+      // Already claimed by `first`: `second` does not take it.
+      expect(second.result.current.kept).toBeUndefined();
+
+      // Moving `first` to another subject hands the write back, and `second` can claim it.
+      first.rerender({ drawnFor: "answer:ask-2" });
+      await waitFor(() => expect(first.result.current.kept).toBeUndefined());
+      await waitFor(() => expect(second.result.current.kept).toBeDefined());
+
+      // Unmounting `second` hands it back to the store (unclaimed).
+      second.unmount();
+      await waitFor(() =>
+        expect(afterWrites.rows()[0]).toMatchObject({ claimed: false, status: "refused" })
+      );
+
+      // Returning `first` to `answer:ask-1` re-claims it, and Retry sends under the original key.
+      first.rerender({ drawnFor: "answer:ask-1" });
+      await waitFor(() => expect(first.result.current.kept).toBeDefined());
+      answerAsk.mockResolvedValueOnce({ id: "ask-1", state: "answered" } as never);
+      act(() => first.result.current.kept?.retry());
+      await tick(0);
+
+      await waitFor(() => expect(answerAsk).toHaveBeenCalledTimes(2));
+      expect(answerAsk.mock.calls[1]?.[2].key).toBe(originalKey);
+      expect(landed).toEqual([{ id: "ask-1", state: "answered" }]);
+      expect(afterWrites.rows()).toEqual([]);
+    } finally {
+      first.unmount();
+      second.unmount();
+      afterWrites.clear();
+    }
+  } finally {
+    // Keep `wrapper` referenced by TypeScript if unused above.
+    void wrapper;
+    writes.clear();
     tab.close();
     realClock();
   }

@@ -16,7 +16,11 @@ import {
 import { type FakeEditor, fakeDocumentRuntime } from "../../__tests__/document-runtime";
 import { realClock, tick } from "../../__tests__/fake-clock";
 import { keyedAttempt } from "../../__tests__/keyed-attempt";
-import { answerAskSnoozes, answerIssuePatches } from "../../__tests__/send-answers";
+import {
+  answerAskAnswers,
+  answerAskSnoozes,
+  answerIssuePatches,
+} from "../../__tests__/send-answers";
 import { stopTheLateWrite } from "../../__tests__/stop-late-write";
 import { userOnFakeClock } from "../../__tests__/user";
 import { wholeText } from "../../__tests__/whole-text";
@@ -1261,7 +1265,7 @@ test("the reader's own answer leaves the Inbox at once, even though their focus 
     route_status_reason: null,
     replies: [],
   }));
-  const answerAsk = spyOn(api, "answerAsk").mockImplementation(async () => {
+  const answerAsk = answerAskAnswers().mockImplementation(async () => {
     inboxRows = [askA];
     return {
       ...askB,
@@ -1558,7 +1562,7 @@ test("after the reader's own answer fails, an answer from elsewhere still holds 
     route_status_reason: null,
     replies: [],
   }));
-  const answerAsk = spyOn(api, "answerAsk").mockRejectedValue(new Error("offline"));
+  const answerAsk = answerAskAnswers().mockRejectedValue(new Error("offline"));
   const queryClient = new QueryClient({
     defaultOptions: { mutations: { retry: false }, queries: { retry: false } },
   });
@@ -3254,7 +3258,7 @@ test("the reader's own answer takes its row off the list and selects the next on
   const getInbox = spyOn(api, "getInbox").mockImplementation(async () => served);
   const getAsk = mockAskReads([first, second]);
   const getIssue = mockIssueReads();
-  const answerAsk = spyOn(api, "answerAsk").mockImplementation(async () => {
+  const answerAsk = answerAskAnswers().mockImplementation(async () => {
     served = [second];
     return {
       ...first,
@@ -3301,7 +3305,7 @@ test("an answer the server refuses keeps its question in the column, and a retry
   const getAsk = mockAskReads([first, second]);
   const getIssue = mockIssueReads();
   const refusal = Promise.withResolvers<never>();
-  const answerAsk = spyOn(api, "answerAsk").mockImplementation(() => refusal.promise);
+  const answerAsk = answerAskAnswers().mockImplementation(() => refusal.promise);
   const { unmount } = renderInbox();
 
   try {
@@ -4274,7 +4278,7 @@ test("an answer given from the column drops the record: Escape lands on the ques
   const getInbox = spyOn(api, "getInbox").mockImplementation(async () => served);
   const getAsk = mockAskReads(rows);
   const getIssue = mockIssueReads();
-  const answerAsk = spyOn(api, "answerAsk").mockImplementation(async () => {
+  const answerAsk = answerAskAnswers().mockImplementation(async () => {
     served = rows.filter((row) => row.id !== "ask-b");
     return {
       ...second,

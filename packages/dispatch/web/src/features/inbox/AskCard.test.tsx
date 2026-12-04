@@ -13,7 +13,7 @@ import { dwellOn, installIntersectionObserver } from "../../__tests__/intersecti
 import { keyedAttempt } from "../../__tests__/keyed-attempt";
 import { expectSameElements } from "../../__tests__/same-elements";
 import { architectureTree, issueCollaborators, plannerAgent } from "../../__tests__/search-fixture";
-import { answerThreadReads } from "../../__tests__/send-answers";
+import { answerAskAnswers, answerThreadReads } from "../../__tests__/send-answers";
 import { ApiError, api } from "../../api/client";
 import { askThreadQuery, myRepliesOwnerQuery } from "../../api/queries";
 import { DispatchQueryClient } from "../../api/query-client";
@@ -67,16 +67,12 @@ test("the answerer can change an answer and sees both answers immediately", asyn
     threadReads += 1;
     return refreshed.promise;
   };
+  answerAskAnswers().mockImplementation(async (_id, input) => {
+    sent.push(input);
+    return after;
+  });
   const { view } = renderCard(
-    <AskCard
-      answerAsk={async (_id, input) => {
-        sent.push(input);
-        return after;
-      }}
-      ask={before}
-      getAskThread={getAskThread}
-      initialThread={thread(before)}
-    />
+    <AskCard ask={before} getAskThread={getAskThread} initialThread={thread(before)} />
   );
 
   try {
@@ -136,13 +132,9 @@ test("a read of the thread asked before a changed answer landed does not put bac
     reads.push(read);
     return read.promise;
   };
+  answerAskAnswers().mockResolvedValue(after);
   const { queryClient, view } = renderCard(
-    <AskCard
-      answerAsk={async () => after}
-      ask={before}
-      getAskThread={getAskThread}
-      initialThread={thread(before)}
-    />,
+    <AskCard ask={before} getAskThread={getAskThread} initialThread={thread(before)} />,
     new DispatchQueryClient({
       defaultOptions: { mutations: { retry: false }, queries: { retry: false } },
     })
@@ -303,15 +295,10 @@ test("a stale change says the answer changed", async () => {
   // The refusal sends the card back to the server for the answer of record, which is the one it
   // was already showing.
   const getAsk = spyOn(api, "getAsk").mockResolvedValue(thread(before));
-  const { view } = renderCard(
-    <AskCard
-      answerAsk={async () => {
-        throw new ApiError(409, { code: "ASK_ANSWER_CHANGED", error: "answer changed" });
-      }}
-      ask={before}
-      initialThread={thread(before)}
-    />
+  answerAskAnswers().mockRejectedValue(
+    new ApiError(409, { code: "ASK_ANSWER_CHANGED", error: "answer changed" })
   );
+  const { view } = renderCard(<AskCard ask={before} initialThread={thread(before)} />);
 
   try {
     await user.click(await view.findByRole("button", { name: "Change answer" }));
@@ -337,15 +324,8 @@ for (const [code, message] of [
     const before = answeredAsk();
     // The refusal sends the card back to the server for the answer of record.
     const getAsk = spyOn(api, "getAsk").mockResolvedValue(thread(before));
-    const { view } = renderCard(
-      <AskCard
-        answerAsk={async () => {
-          throw new ApiError(409, { code, error: "refused" });
-        }}
-        ask={before}
-        initialThread={thread(before)}
-      />
-    );
+    answerAskAnswers().mockRejectedValue(new ApiError(409, { code, error: "refused" }));
+    const { view } = renderCard(<AskCard ask={before} initialThread={thread(before)} />);
     try {
       await user.click(await view.findByRole("button", { name: "Change answer" }));
       // "Hold" is a Markdown label (`MarkdownBody`), unnamed until the lazy Markdown engine loads.
@@ -1432,16 +1412,11 @@ test("the answer box lists the session a pick names, and Answer sends the refere
   );
   const open = answeredAsk({ answer: null, options: [], state: "open" });
   const sent: AnswerAskInput[] = [];
-  const { view } = renderCard(
-    <AskCard
-      answerAsk={async (_id, input) => {
-        sent.push(input);
-        return open;
-      }}
-      ask={open}
-      initialThread={thread(open, [])}
-    />
-  );
+  answerAskAnswers().mockImplementation(async (_id, input) => {
+    sent.push(input);
+    return open;
+  });
+  const { view } = renderCard(<AskCard ask={open} initialThread={thread(open, [])} />);
 
   try {
     const field = (await view.findByLabelText("Your answer")) as HTMLTextAreaElement;

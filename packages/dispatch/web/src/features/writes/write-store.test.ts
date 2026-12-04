@@ -3013,3 +3013,77 @@ test("a write its kind makes in place of one refused while a lapse held it waits
     }
   });
 });
+
+// A write with a subject keeps it across a reload, and a surface can claim a refused write that
+// ended without Dispatch's verdict (stopped or interrupted) and hand it back on unclaim.
+test("a write with a subject keeps it across a reload, and claim takes a stopped write and hands it back on unclaim", async () => {
+  await onFakeClock(async () => {
+    const tab = keptTab();
+    const before = new Writes(signedIn(), tab.page(), memoryFiles());
+    const answerRequest: WriteRequest = {
+      body: { expected_edited_at: null, selected: ["Ship"] },
+      method: "POST",
+      path: "/api/v1/asks/ask-1/answer",
+    };
+    try {
+      const hang = Promise.withResolvers<never>();
+      sends.answer(answerRequest, () => hang.promise);
+      void before
+        .run({
+          detail: null,
+          kind: plainWrite,
+          label: "Answer to “Ship?”",
+          made: "saved",
+          presentation: "indicator",
+          request: answerRequest,
+          subject: "answer:ask-1",
+        })
+        .catch(() => {});
+      await settle();
+      const key = before.rows()[0]?.key ?? "";
+      expect(before.rows()[0]?.subject).toBe("answer:ask-1");
+      expect(tab.kept(key)).toMatchObject({ subject: "answer:ask-1" });
+      pressedLongAgo(tab, key);
+
+      const after = new Writes(signedIn(), tab.page(), memoryFiles());
+      after.resume("alice");
+      const resumed = after.rows()[0];
+      expect(resumed).toMatchObject({
+        claimed: false,
+        status: "refused",
+        subject: "answer:ask-1",
+      });
+      expect(resumed?.status === "refused" && resumed.refusal).toBeInstanceOf(SendStoppedError);
+
+      const id = resumed?.id ?? 0;
+      expect(after.claim(id)).toBe(true);
+      expect(after.rows()[0]).toMatchObject({ claimed: true, status: "refused" });
+      // Already claimed: a second surface cannot claim it.
+      expect(after.claim(id)).toBe(false);
+      // Unclaim hands it back.
+      after.unclaim(id);
+      expect(after.rows()[0]).toMatchObject({ claimed: false, status: "refused" });
+
+      // A plain non-conflict ApiError refusal is still not claimable.
+      const badRequest: WriteRequest = {
+        body: { status: "done" },
+        method: "PATCH",
+        path: "/api/v1/issues/CORE-2",
+      };
+      sends.answer(badRequest, () => Promise.reject(new ApiError(400, { error: "bad status" })));
+      await after
+        .run({
+          detail: null,
+          kind: plainWrite,
+          label: "CORE-2 set to done",
+          presentation: "indicator",
+          request: badRequest,
+        })
+        .catch(() => {});
+      const verdictRow = after.rows().find((each) => each.label === "CORE-2 set to done");
+      expect(after.claim(verdictRow?.id ?? 0)).toBe(false);
+    } finally {
+      tab.close();
+    }
+  });
+});

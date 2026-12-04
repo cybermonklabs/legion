@@ -5,6 +5,7 @@ import userEvent from "@testing-library/user-event";
 import { type ReactNode, useState } from "react";
 import { MemoryRouter } from "react-router-dom";
 
+import { answerAskAnswers } from "../../__tests__/send-answers";
 import { ApiError, api } from "../../api/client";
 import { legionIssueQuery } from "../../api/legion-issue";
 import { myRepliesKey } from "../../api/queries";
@@ -236,7 +237,7 @@ test("K1: a question leaves the list and the count once its answer lands and the
 test("K2 and K3: a question stays while its answer is out, and stays with the refusal's words", async () => {
   const store = questions(1);
   const answer = Promise.withResolvers<never>();
-  spies.push(spyOn(api, "answerAsk").mockImplementation(() => answer.promise));
+  const answerAsk = answerAskAnswers().mockImplementation(() => answer.promise);
   const { view } = draw(store);
   try {
     await expectCount(1);
@@ -246,7 +247,7 @@ test("K2 and K3: a question stays while its answer is out, and stays with the re
     if (field === null) throw new Error("the question draws no answer box");
     await user.type(field, "Newest first.");
     await user.click(within(item).getByRole("button", { name: "Answer" }));
-    await waitFor(() => expect(api.answerAsk).toHaveBeenCalledTimes(1));
+    await waitFor(() => expect(answerAsk).toHaveBeenCalledTimes(1));
     await expectCount(1);
     expect(screen.getByTestId("dashboard-item-question-q-0")).toBeTruthy();
     await act(async () => {

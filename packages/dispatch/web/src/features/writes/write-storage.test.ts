@@ -478,3 +478,21 @@ test("a page with no storage keeps nothing and still asks before the tab is clos
   page.forget("out");
   expect(asks()).toBe(false);
 });
+
+// A write's optional `subject` is kept when set and read back as `undefined` when missing.
+test("subject is kept when set and read back as undefined when missing", () => {
+  const tab = keptTab();
+  const page = tab.page();
+  try {
+    page.keep(kept("with-subject", { subject: "answer:ask-1" }));
+    page.keep(kept("without-subject"));
+    const loaded = tab.page().load("alice");
+    const byKey = Object.fromEntries(loaded.map((write) => [write.key, write.subject]));
+    expect(byKey).toEqual({
+      "with-subject": "answer:ask-1",
+      "without-subject": undefined,
+    });
+  } finally {
+    tab.close();
+  }
+});

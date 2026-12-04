@@ -7,6 +7,7 @@ import { MemoryRouter } from "react-router-dom";
 
 import { displayTree } from "../../__tests__/display-trees";
 import { graphNode } from "../../__tests__/graph-fixture";
+import { answerAskAnswers, answerAskDeclines } from "../../__tests__/send-answers";
 import { api } from "../../api/client";
 import type { AskRead, AskWithTrees, IssueReferenceSummary } from "../../api/types";
 import { warmMarkdownRenderer } from "../refs/markdown-engine";
@@ -137,9 +138,8 @@ const neverAnswered = <T,>(): Promise<T> => Promise.withResolvers<T>().promise;
 test("an answer's label reads the question's plain-text projection", async () => {
   const user = userEvent.setup();
   const ask = openAsk();
-  const { client, view } = draw(
-    <AskCard answerAsk={neverAnswered} ask={ask} initialThread={thread(ask)} />
-  );
+  answerAskAnswers().mockImplementation(neverAnswered);
+  const { client, view } = draw(<AskCard ask={ask} initialThread={thread(ask)} />);
   const card = within(view.container);
   try {
     await user.click(card.getByLabelText("Your answer"));
@@ -192,9 +192,8 @@ test("a reply's label reads the question's plain-text projection", async () => {
 test("a decline's label reads the question's plain-text projection", async () => {
   const user = userEvent.setup();
   const ask = openAsk({ options: [{ label: "Ship" }, { label: "Hold" }] });
-  const { client, view } = draw(
-    <AskCard ask={ask} declineAsk={neverAnswered} initialThread={thread(ask)} />
-  );
+  answerAskDeclines().mockImplementation(neverAnswered);
+  const { client, view } = draw(<AskCard ask={ask} initialThread={thread(ask)} />);
   const card = within(view.container);
   try {
     await user.click(await card.findByRole("button", { name: "Decline to answer" }));

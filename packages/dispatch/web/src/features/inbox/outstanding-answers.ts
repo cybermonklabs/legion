@@ -1,6 +1,6 @@
 import { useQueryClient } from "@tanstack/react-query";
 
-import type { WriteBounds, WriteMethod } from "../../api/client";
+import type { WriteRequest } from "../../api/client";
 import { inboxQuery } from "../../api/queries";
 import type { Ask, InboxRow } from "../../api/types";
 import { askWritten } from "../../api/write-events";
@@ -10,6 +10,7 @@ import {
   useKeyedWrite,
   useLiveRegistration,
 } from "../writes/useKeyedWrite";
+import type { Write } from "../writes/write-store";
 
 /**
  * The asks whose answer the reader has sent and the server has not decided, by ask id: the write
@@ -67,13 +68,17 @@ export interface AskPress {
 
 /** What an answer or a decline is written with, beyond what the hold itself does. */
 export interface OutstandingAnswerWriteOptions<TData, TVariables extends AskPress> {
+  /** The subject this surface is drawn for now (`KeyedWriteOptions.drawnFor`). */
+  readonly drawnFor?: string;
   /** What the shell's pending-writes indicator names this write, in the reader's words. */
   readonly label: (variables: TVariables) => string;
   /** What the write does once it lands, in the reader's words (`KeyedWriteOptions.made`). */
   readonly made?: string;
-  /** The method of the request `write` makes (`KeyedWriteMade`). */
-  readonly method: WriteMethod;
-  readonly write: (variables: TVariables, bounds: WriteBounds) => Promise<TData>;
+  /** The request the press sends (`KeyedWriteMade`), kept from the press so a reload with nothing
+   *  sent still keeps the write. */
+  readonly request: (variables: TVariables) => WriteRequest<TData>;
+  /** Names the surface subject each press belongs to (`KeyedWriteOptions.subject`). */
+  readonly subject?: (variables: TVariables) => string;
   /** Whether a press takes its ask's row out of the Inbox and holds the ask: false for one that
    *  leaves both alone. Read as each press goes - for its hold on the Inbox's reads, then for the
    *  removal, in the one step - so a refusal restores exactly what that press took out. Every
@@ -81,6 +86,10 @@ export interface OutstandingAnswerWriteOptions<TData, TVariables extends AskPres
   readonly removesRow?: (variables: TVariables) => boolean;
   /** Called after the row is back, so a refusal the surface reads is read on the restored list. */
   readonly onError?: (error: Error, variables: TVariables, before: InboxRowsBefore) => void;
+  /** Called when a kept write this hook retried via `kept.retry()` is refused by Dispatch. */
+  readonly onKeptError?: (error: Error, write: Write) => void;
+  /** Called when a kept write of `drawnFor` that this hook instance did not press lands. */
+  readonly onKeptSuccess?: (data: TData | null, write: Write) => void;
   readonly onSettled?: () => void;
   readonly onSuccess?: (data: TData | null, variables: TVariables) => void;
 }
@@ -106,14 +115,17 @@ export interface OutstandingAnswerWriteOptions<TData, TVariables extends AskPres
  * that is late.
  */
 export function useOutstandingAnswerWrite<TData, TVariables extends AskPress>({
+  drawnFor,
   label,
   made,
-  method,
   onError,
+  onKeptError,
+  onKeptSuccess,
   onSettled,
   onSuccess,
   removesRow,
-  write,
+  request,
+  subject,
 }: OutstandingAnswerWriteOptions<TData, TVariables>): KeyedWriteResult<
   TData,
   TVariables,
@@ -121,6 +133,7 @@ export function useOutstandingAnswerWrite<TData, TVariables extends AskPress>({
 > {
   const queryClient = useQueryClient();
   const mutation = useKeyedWrite<TData, TVariables, InboxRowsBefore>({
+    drawnFor,
     holds: (press) => ({
       endsOn: askWritten(press.ask.id, ["ask.answered", "ask.resolved"]),
       keys: removesRow === undefined || removesRow(press) ? [inboxQuery().queryKey] : [],
@@ -128,8 +141,11 @@ export function useOutstandingAnswerWrite<TData, TVariables extends AskPress>({
     inline: true,
     label,
     made,
-    method,
-    write,
+    onKeptError,
+    onKeptSuccess,
+    request,
+    subject,
+    target: () => undefined,
     onMutate: async (press) => {
       if (removesRow !== undefined && !removesRow(press)) return undefined;
       markAnswerOutstanding(press.ask.id, true);
