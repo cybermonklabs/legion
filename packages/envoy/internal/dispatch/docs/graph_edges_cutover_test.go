@@ -14,7 +14,6 @@ import (
 
 	"github.com/jackc/pgx/v5"
 
-	"github.com/sjawhar/envoy/internal/dispatch/docs/docstest"
 	"github.com/sjawhar/envoy/internal/dispatch/graphcensus"
 	"github.com/sjawhar/envoy/internal/dispatch/graphstore"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
@@ -744,7 +743,7 @@ func backlinkTargets(t *testing.T, database *store.Store, kind string) []string 
 
 // requireBacklinkCountsAsThePreviousRelease fails unless refs.BacklinkCounts answers, for every
 // node kind its arm table declares and at every id backlinkTargets reads for that kind, what the
-// previous release's count statement (docstest.ViewBacklinkCountSQL) answers over
+// previous release's count statement (refstest.ViewBacklinkCountSQL) answers over
 // previousGraphEdges, naming the reading, the kind, the id and both counts at each id the two
 // differ at. It answers this build's counts, kind by kind.
 func requireBacklinkCountsAsThePreviousRelease(t *testing.T, database *store.Store, stage string) map[string]map[string]int {
@@ -760,7 +759,7 @@ func requireBacklinkCountsAsThePreviousRelease(t *testing.T, database *store.Sto
 		if err != nil {
 			t.Fatalf("%s: count %s backlinks: %v", stage, kind, err)
 		}
-		previous := docstest.ViewBacklinkCounts(t, database.Pool, previousGraphEdges, kind, ids, kinds, nil)
+		previous := refstest.ViewBacklinkCounts(t, database.Pool, previousGraphEdges, kind, ids, kinds, nil)
 		if !maps.Equal(count, previous) {
 			named := false
 			for _, id := range ids {

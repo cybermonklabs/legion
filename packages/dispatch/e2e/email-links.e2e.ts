@@ -1,6 +1,6 @@
 import { fixture } from "../web/src/__tests__/pmdoc-fixtures";
 import { createIssue, createProject, editArtifact, getIssueArtifactText } from "./api";
-import { connectedDot, documentEditor, openSpec, paste, placeCaret } from "./editor";
+import { connectedDot, documentEditor, openSpec, paste, pickVersion, placeCaret } from "./editor";
 import {
   expectSettledReadsBack,
   newestMarkdown,
@@ -96,7 +96,7 @@ test("an email address written into a spec is a mailto link in the editor and in
 
     // The past version renders the same links through the read-only view, which opens one on a
     // plain click.
-    await page.getByRole("combobox", { name: "Version" }).selectOption(String(written));
+    await pickVersion(page, written);
     const versionView = page.getByTestId("version-view");
     const first = versionView.getByRole("link", { name: "first@b.test" });
     await expect(first).toHaveAttribute("href", "mailto:first@b.test");
