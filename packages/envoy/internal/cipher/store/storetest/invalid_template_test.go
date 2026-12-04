@@ -6,6 +6,7 @@ import (
 
 	"github.com/jackc/pgx/v5"
 
+	"github.com/sjawhar/envoy/internal/cipher/store"
 	"github.com/sjawhar/envoy/internal/testpg/testdb"
 )
 
@@ -29,10 +30,20 @@ func TestAnInvalidTemplateIsMadeAgain(t *testing.T) {
 	}
 	t.Cleanup(func() { admin.Close(context.Background()) })
 
-	// Build as if a prior process had left the template on disk, without caching it in templates.
-	name, err := makeTemplate(server.String())
+	// Plant an empty database closed to connections instead of migrating a template we will
+	// invalidate. The migrations run only once, and finding them in the copy proves the harness
+	// dropped and rebuilt the template rather than copying the empty database.
+	digest, err := store.MigrationsDigest()
 	if err != nil {
-		t.Fatalf("make the initial template: %v", err)
+		t.Fatalf("digest the embedded migrations: %v", err)
+	}
+	name := "broker_template_" + digest[:16] + "_" + loginKey(server.User.Username())
+	quoted := pgx.Identifier{name}.Sanitize()
+	if _, err := admin.Exec(ctx, "create database "+quoted); err != nil {
+		t.Fatalf("create template %s to mark invalid: %v", name, err)
+	}
+	if _, err := admin.Exec(ctx, "alter database "+quoted+" with allow_connections false"); err != nil {
+		t.Fatalf("close template %s to connections: %v", name, err)
 	}
 	tag, err := admin.Exec(ctx, "update pg_database set datconnlimit = -2 where datname = $1", name)
 	if err != nil {
