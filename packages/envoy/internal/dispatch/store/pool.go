@@ -695,8 +695,8 @@ func (c *LeaseCallers) Complete() error {
 		len(c.reserved), LeasePoolSize, strings.Join(c.reserved, ", "))
 }
 
-// LeasePool is the pool handed to a named lease caller. Its raw connections work the same as
-// ordinary pooled connections; only duty.Exclusive registers the session while running its pass.
+// LeasePool is the pool handed to a named lease caller. SQL runs on an acquired connection;
+// duty.Exclusive registers that connection while running its pass.
 type LeasePool struct {
 	pool *pgxpool.Pool
 
@@ -712,14 +712,6 @@ type leasePass struct {
 
 func (p *LeasePool) Acquire(ctx context.Context) (*pgxpool.Conn, error) {
 	return p.pool.Acquire(ctx)
-}
-
-func (p *LeasePool) Exec(ctx context.Context, sql string, args ...any) (pgconn.CommandTag, error) {
-	return p.pool.Exec(ctx, sql, args...)
-}
-
-func (p *LeasePool) QueryRow(ctx context.Context, sql string, args ...any) pgx.Row {
-	return p.pool.QueryRow(ctx, sql, args...)
 }
 
 func (p *LeasePool) Stat() *pgxpool.Stat { return p.pool.Stat() }

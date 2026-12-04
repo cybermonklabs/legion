@@ -36,7 +36,7 @@ type takeOverAttempt struct {
 func newTakeOverProcess(t *testing.T, pool *store.Pool, natsURL string) *takeOverAttempt {
 	t.Helper()
 	second := storetest.SecondProcess(t, &store.Store{Pool: pool})
-	leases := storetest.Leases(t, second.Pool)
+	leases := deliveryTestLeases(t, second.Pool)
 	client, err := bus.Connect([]string{natsURL}, bus.WithName(intakeConnectionName))
 	if err != nil {
 		t.Fatalf("connect the process's intake: %v", err)

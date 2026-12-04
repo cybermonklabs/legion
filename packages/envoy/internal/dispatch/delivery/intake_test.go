@@ -139,7 +139,7 @@ const branchCommitsMigration = 20261107234701
 // from another.
 func deliveryTestLeases(t *testing.T, pool *store.Pool) DurableLeases {
 	t.Helper()
-	return storetest.Leases(t, pool)
+	return storetest.RawLeases(t, pool)
 }
 
 // deliveryTestIntakeLeases is the reservation StartIntakes takes in the server, made here on the
