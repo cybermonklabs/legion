@@ -69,6 +69,7 @@ Two writes can state one fact twice by design and nothing reads wrong for it —
 It measures the write rate by event kind, the row count and total relation size of each monitored table, and the projected growth of `graph_tuples` and `graph_nodes` against `pgmigrate.CensusTableLimit`.
 Each `census: sizing tuples-a-write` and `census: sizing share` line reports a kind's write rate and share of projected daily tuples.
 The [`graphcensus` sizing code](https://github.com/cybermonklabs/legion/blob/main/packages/envoy/internal/dispatch/graphcensus/sizing.go) defines the window and monitored tables.
+The `moved_by=` field on each `census: sizing share` line names the change that projects those rows into the graph store.
 Where a write adds facts beyond its node, the report counts those facts separately:
 
 - `this-change`, this change itself: a comment's node and its three base attributes (visibility, state, and project or parties), and its `authored_by`, `anchored_to`, `owned_by` and aliases where its row names each; the node and three base attributes of an issue, an artifact, an ask and a message, and the `gone` state a document's removal states of its node (`artifact_removed`); a comment delivery's `delivered_to`; a block a version inserts afresh, restores, drops (its `gone` state) or moves to another parent (the old parent's retraction and the new one's assertion); a block reference's assertion and the retraction that may end it; and a person, a session, a role and a role's page, each counted over the ones the window records for the first time.

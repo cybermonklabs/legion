@@ -128,9 +128,9 @@ func (r *Reconcile) HasApp() bool {
 // requests - so N processes reconciling is N times those calls for one result.
 const deliveryReconcileLease = "delivery-reconcile"
 
-// Run repairs missing delivery facts at ReconcileInterval using duty.RunJittered. Its first
-// tick is delayed by a random amount within one interval unless FirstPassAtStart adds an
-// immediate test pass. TickEvery can override the interval for a test. A server without App
+// Run repairs missing delivery facts at ReconcileInterval using duty.RunJittered. The first
+// scheduled tick is jittered within one interval even when FirstPassAtStart adds an immediate
+// pass before the loop. TickEvery can override the interval for a test. A server without App
 // credentials logs once and stops.
 //
 // Each pass takes deliveryReconcileLease with duty.LeasePeriod of the effective interval.

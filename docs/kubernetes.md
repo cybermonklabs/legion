@@ -3434,7 +3434,7 @@ But each plan that the new daemon writes before Dispatch rolls then reaches a Di
 After the roll, the intake reads a project's daemon whole only where the events cannot carry the state, for the reasons the `ReadReason` constants name (`packages/envoy/internal/dispatch/legion/whole_read.go`), and no recurring timer reads a daemon.
 A project's whole reads start at least a minute apart.
 [`cursor.readFor` and `resetCursor`](../packages/envoy/internal/dispatch/legion/cursor.go) document when a read is owed, which message holds it and for how long, and how a `PUT` or `DELETE` of the project's Legion setting affects the cursor.
-[`consumerConfig`, `stateMaxWaiting` and `heldLine`](../packages/envoy/internal/dispatch/legion/intake.go) document how much of the durable's window a project can hold and what its hand-backs log.
+[`consumerConfig` and `heldLine`](../packages/envoy/internal/dispatch/legion/intake.go) document the durable's window and what its hand-backs log, and [`stateMaxWaiting`](../packages/envoy/internal/dispatch/legion/crowded.go) documents how much of the window one project can hold.
 [`finishWhole`](../packages/envoy/internal/dispatch/legion/whole_read.go) logs each whole read it records with the `project`.
 
 The readings of production on 2026-11-18 were these.

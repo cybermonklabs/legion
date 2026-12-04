@@ -178,7 +178,7 @@ it rolls, is supported under the preconditions the server's own guidance names â
 in every process (`DISPATCH_SIGNING_KEY`, or one shared data directory), which the server checks
 itself (a process whose keys a live process does not share refuses to start), and every
 migration written to leave the release before it able to read and write the schema
-(`docs/site/src/content/docs/dispatch/server/processes.md`, "Running more than one process", and `../internal/dispatch/store/README.md`). What
+([Running more than one process](../../../docs/site/src/content/docs/dispatch/server/processes.md) and the [Dispatch store README](../internal/dispatch/store/README.md)). What
 no deployment does is start an image older than its database's schema: migrations `0113` and
 `0117` are each deployed with no earlier release running, and none is started over either again.
 

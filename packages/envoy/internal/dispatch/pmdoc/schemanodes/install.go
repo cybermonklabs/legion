@@ -69,9 +69,6 @@ func RegisterWake(hub *pglisten.Hub) <-chan struct{} {
 // schema that is not the store's would validate writes against types the deployment has moved
 // on from. A store a newer build migrated is no failure: this build installs it at its own
 // version (pmdoc.Install).
-// The document commands backfill-block-ids, backfill-anchor-blocks, backfill-graph-store and
-// rebuild-refs use cmd/dispatch's openMigrated. backfill-files only moves bytes, so it calls
-// openMigratedWithoutBlockSchema.
 func InstallFromStore(ctx context.Context, db Beginner) error {
 	value, err := Read(ctx, db)
 	if err != nil {

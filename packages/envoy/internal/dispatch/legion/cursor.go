@@ -48,8 +48,10 @@ const holdAtLeast = time.Second
 // makes none (judgeCrowded). Where a read is still owed then, for the reasons the cursor holds
 // (readReasons, as afterRead and owe leave them), the cursor names no holder from then on
 // (readAnswer.release), and the read waits for the project's next message, boot, settings change or
-// take-over, which makes it once it is due. The hand-back limit bounds the ack floor and the
-// amount replayed on take-over in normal delivery, not when a message cannot return promptly.
+// take-over, which makes it once it is due. With prompt deliveries and one-minute read spacing,
+// the ten hand-backs and the final delivery hold back the acknowledgement floor for about
+// eleven minutes at most, limiting how much a take-over replays. This is not a wall-clock
+// deadline: a message that cannot return promptly can hold the floor longer.
 // A settings write can release a holder whose record is later evicted by maxReleasedHolders
 // newer releases. That message may hold another read (cursor.reset).
 const stateMaxHolds = 10

@@ -433,9 +433,9 @@ contracts gate takes the whole package. The Go the documents are
 emitted from is not named here: a change to it is judged by envoy-go-build's
 `openapi --check`, whose gate declares that Go and both documents.
 
-## guide_layout_files: The six guides, the migration guide, every docs/rollbacks/*.md file, and every Dispatch server guide page
+## guide_layout_files: The six guides, every docs/rollbacks/*.md file, and every Dispatch server guide page
 
-The six guides, the migration guide, every docs/rollbacks/*.md file, and every Dispatch server
+The six guides, every docs/rollbacks/*.md file, and every Dispatch server
 guide page that scripts/semantic-line-breaks.guides.test.ts reads, the checker it spawns and the
 test itself: the guide-layout step's filter, guide_layout, is them, and the tooling-checks job's
 filter names them too, since a job's `if:` tests one changes output and that step runs in no job

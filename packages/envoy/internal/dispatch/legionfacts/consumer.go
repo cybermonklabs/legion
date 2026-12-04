@@ -217,7 +217,7 @@ type process struct {
 //     request now, and of the issue a move of it left with a merge no pull request backs
 //     (readChangePage).
 //     If delivery.CursorLost reports a possible gap, the consumer reads all projects whole.
-//     A cursor row routinely pruned after the retention window is not a gap when a recent
+//     A change row routinely pruned after the retention window is not a gap when a recent
 //     page read to the end. Each page judges that from its own clock.
 //  4. The issue's plans, woken by Deps.Workflow, which holds no cursor: a plan write appends no
 //     event and signals its issue on workflowstore.PlansChannel, and the first page of the next

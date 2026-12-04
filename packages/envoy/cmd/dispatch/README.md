@@ -18,7 +18,7 @@ For Google Cloud deployments, see [`envoy-infra:gcp:Dispatch`](../../infra/READM
 
 ## Server guides
 
-Add a guide as a page in `docs/site/src/content/docs/dispatch/server/`, not to this index.
+Add a new guide as a page in `docs/site/src/content/docs/dispatch/server/` and link it below.
 
 - [Webhook redelivery](../../../../docs/site/src/content/docs/dispatch/server/webhook-redelivery.md)
 

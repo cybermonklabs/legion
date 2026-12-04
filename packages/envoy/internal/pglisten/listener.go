@@ -4,17 +4,12 @@
 // and logs under dispatch. Its application name in pg_stat_activity is
 // docs.ListenerApplicationPrefix followed by the document service's process ID.
 //
-// Dispatch registers a wake only for a consumer that will run: dispatch_embeddings needs an
-// embedder, dispatch_delivery_settings needs NATS and the GitHub App, dispatch_legion_settings
-// needs NATS, and dispatch_github_read_attempts needs the GitHub App. No loop waits for LISTEN
-// before its first pass, and an outage does not stop its due-time timers. Postgres does not
-// replay missed notifications, so Hub signals every wake after each successful LISTEN,
-// including the first. A loop then reads any work it missed while the hub was redialing.
+// See cmd/dispatch/main.go for which wakes Dispatch registers and when.
 //
-// The delivery live hub, event stream relay, events outbox and (under DISPATCH_TEST_HOOKS alone)
-// test-hook fan-out use their own listeners. The secrets broker uses Listener for cross-process
-// secret rereads (internal/cipher/reread). Serving both programs is why the package sits here
-// rather than under internal/dispatch, as internal/pgmigrate does for the two migration runners.
+// The delivery live hub, event stream relay and events outbox each start and stop their own
+// listener with their own run loop. The test-hook fan-out also uses a separate listener under
+// DISPATCH_TEST_HOOKS alone. The secrets broker uses Listener for cross-process secret rereads
+// (internal/cipher/reread), so this package sits outside internal/dispatch.
 package pglisten
 
 import (

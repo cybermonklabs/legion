@@ -2372,7 +2372,7 @@ process" in `docs/site/src/content/docs/dispatch/server/processes.md` holds the 
 the first, since every pod reads the one `DISPATCH_SIGNING_KEY` in the Secret
 `<hostname>-dispatch`. The second bounds what a migration may change, since the rolling update
 runs the new image's migrations while the previous build is still serving; see
-`../internal/dispatch/store/README.md` for the rule. The events outbox publishes from one process
+`packages/envoy/internal/dispatch/store/README.md` for the rule. The events outbox publishes from one process
 at a time, under a hold another process takes over when its holder stops or loses it ("Running
 more than one process" in `docs/site/src/content/docs/dispatch/server/processes.md`). A build from before that hold (#2395) takes none and publishes
 beside the holder, so the roll that first brings the hold, at more than one replica, runs both

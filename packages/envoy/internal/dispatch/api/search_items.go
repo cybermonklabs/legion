@@ -85,14 +85,9 @@ const searchItemsFillRetry = 5 * time.Minute
 // stops on for good is the fill's record not being there to read (store.ErrSearchItemsFillGone,
 // progressRowGone): waiting brings neither the row nor its table back.
 //
-// store.Store.FillSearchItems walks the five kinds in key order with the worker's transaction
-// lock. It saves its position in search_items_fill, so a replacement process continues there.
-// It starts each kind and each resumed pass at one item, caps at store.SearchItemsFillBatch,
-// and adjusts the next batch by how long it held the lock (store.SearchItemsFillBatchTarget):
-// over target it scales down by target divided by elapsed time, with a floor of one item;
-// under half the target it doubles. The store logs its starting cursor, periodic progress
-// including the next batch size, and final rows, batches and duration. If the saved record
-// is already done it logs that and reads no items.
+// store.Store.FillSearchItems resumes from its saved position under the worker's transaction
+// lock. It starts every pass and every kind at one item so a worker need not wait behind an
+// unmeasured batch.
 func RunSearchItemsFill(ctx context.Context, database *store.Store, leases duty.Leases) {
 	runSearchItemsFillOn(ctx, clock.Real(), database, leases)
 }

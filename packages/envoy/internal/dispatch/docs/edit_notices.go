@@ -129,7 +129,7 @@ type editNoticeSchedule struct {
 	minGap time.Duration
 }
 
-// editNoticeSweepSchedule retains the old ticker's interval as the minimum gap between starts.
+// editNoticeSweepSchedule sets the production minimum gap between sweeps.
 var editNoticeSweepSchedule = editNoticeSchedule{minGap: 5 * time.Second}
 
 // dueEditNotices lists the documents whose quiet window has ended, oldest first. It is read with no

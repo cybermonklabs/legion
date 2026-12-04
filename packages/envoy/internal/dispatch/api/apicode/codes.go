@@ -1,5 +1,5 @@
 // Package apicode is the declared list of the codes Dispatch's API refuses a request with.
-// Each code's declaration has the doc comment that defines its meaning.
+// Each code that needs more than its name carries a doc comment that defines its meaning.
 //
 // A Code is a struct with unexported fields, so no package but this one makes a code, and a string
 // literal does not convert to one: the API's error writers take a Code.
@@ -189,29 +189,36 @@ var (
 	BroadcastEmpty                 = both("BROADCAST_EMPTY", http.StatusBadRequest)
 	BroadcastInput                 = both("BROADCAST_INPUT", http.StatusBadRequest)
 	BroadcastNotFound              = both("BROADCAST_NOT_FOUND", http.StatusNotFound)
-	BrokerTokenKeyMismatch         = both("BROKER_TOKEN_KEY_MISMATCH", http.StatusUnauthorized)
-	BrokerTokenNotActive           = both("BROKER_TOKEN_NOT_ACTIVE", http.StatusUnauthorized)
-	BrokerTokenNotASession         = both("BROKER_TOKEN_NOT_A_SESSION", http.StatusUnauthorized)
-	BrokerTokenProofInvalid        = both("BROKER_TOKEN_PROOF_INVALID", http.StatusUnauthorized)
-	BrokerTokenRateLimited         = both("BROKER_TOKEN_RATE_LIMITED", http.StatusTooManyRequests)
-	BrokerUnavailable              = both("BROKER_UNAVAILABLE", http.StatusServiceUnavailable)
-	CheckAmbiguous                 = both("CHECK_AMBIGUOUS", http.StatusConflict)
-	CheckContended                 = both("CHECK_CONTENDED", http.StatusConflict)
-	CheckProvedByCI                = both("CHECK_PROVED_BY_CI", http.StatusConflict)
-	ClaimContended                 = both("CLAIM_CONTENDED", http.StatusConflict)
-	CommentIDInput                 = both("COMMENT_ID_INPUT", http.StatusBadRequest)
-	CommentNotFound                = both("COMMENT_NOT_FOUND", http.StatusNotFound)
-	ComponentsInput                = both("COMPONENTS_INPUT", http.StatusBadRequest)
-	DatabaseUnavailable            = both("DATABASE_UNAVAILABLE", http.StatusServiceUnavailable)
-	DecisionBlockInBody            = both("DECISION_BLOCK_IN_BODY", http.StatusBadRequest)
-	DecisionChanged                = both("DECISION_CHANGED", http.StatusConflict)
-	DeleteContended                = both("DELETE_CONTENDED", http.StatusConflict)
-	DeliveryNotConfigured          = both("DELIVERY_NOT_CONFIGURED", http.StatusNotFound)
-	DeliverySettingsAccess         = both("DELIVERY_SETTINGS_ACCESS", http.StatusConflict)
-	DeliverySettingsInput          = both("DELIVERY_SETTINGS_INPUT", http.StatusBadRequest)
-	DeployCommitUnknown            = both("DEPLOY_COMMIT_UNKNOWN", http.StatusBadRequest)
-	DeployInput                    = both("DEPLOY_INPUT", http.StatusBadRequest)
-	DeployNotNewest                = both("DEPLOY_NOT_NEWEST", http.StatusConflict)
+	// BrokerTokenKeyMismatch refuses a DPoP proof signed by a key other than the one bound to the token.
+	BrokerTokenKeyMismatch = both("BROKER_TOKEN_KEY_MISMATCH", http.StatusUnauthorized)
+	// BrokerTokenNotActive means the secrets broker does not hold the access token as live.
+	BrokerTokenNotActive = both("BROKER_TOKEN_NOT_ACTIVE", http.StatusUnauthorized)
+	// BrokerTokenNotASession refuses an access token the secrets broker did not associate with a session.
+	BrokerTokenNotASession = both("BROKER_TOKEN_NOT_A_SESSION", http.StatusUnauthorized)
+	// BrokerTokenProofInvalid refuses a missing or invalid DPoP proof.
+	BrokerTokenProofInvalid = both("BROKER_TOKEN_PROOF_INVALID", http.StatusUnauthorized)
+	// BrokerTokenRateLimited means too many access tokens were checked from the caller's address.
+	// Retry-After tells the caller when to try again.
+	BrokerTokenRateLimited = both("BROKER_TOKEN_RATE_LIMITED", http.StatusTooManyRequests)
+	// BrokerUnavailable means Dispatch could not reach the secrets broker to check the access token.
+	BrokerUnavailable      = both("BROKER_UNAVAILABLE", http.StatusServiceUnavailable)
+	CheckAmbiguous         = both("CHECK_AMBIGUOUS", http.StatusConflict)
+	CheckContended         = both("CHECK_CONTENDED", http.StatusConflict)
+	CheckProvedByCI        = both("CHECK_PROVED_BY_CI", http.StatusConflict)
+	ClaimContended         = both("CLAIM_CONTENDED", http.StatusConflict)
+	CommentIDInput         = both("COMMENT_ID_INPUT", http.StatusBadRequest)
+	CommentNotFound        = both("COMMENT_NOT_FOUND", http.StatusNotFound)
+	ComponentsInput        = both("COMPONENTS_INPUT", http.StatusBadRequest)
+	DatabaseUnavailable    = both("DATABASE_UNAVAILABLE", http.StatusServiceUnavailable)
+	DecisionBlockInBody    = both("DECISION_BLOCK_IN_BODY", http.StatusBadRequest)
+	DecisionChanged        = both("DECISION_CHANGED", http.StatusConflict)
+	DeleteContended        = both("DELETE_CONTENDED", http.StatusConflict)
+	DeliveryNotConfigured  = both("DELIVERY_NOT_CONFIGURED", http.StatusNotFound)
+	DeliverySettingsAccess = both("DELIVERY_SETTINGS_ACCESS", http.StatusConflict)
+	DeliverySettingsInput  = both("DELIVERY_SETTINGS_INPUT", http.StatusBadRequest)
+	DeployCommitUnknown    = both("DEPLOY_COMMIT_UNKNOWN", http.StatusBadRequest)
+	DeployInput            = both("DEPLOY_INPUT", http.StatusBadRequest)
+	DeployNotNewest        = both("DEPLOY_NOT_NEWEST", http.StatusConflict)
 	// DocNewerContent means the stored tree holds something this build does not know: a node,
 	// mark or typed block that the schema does not name, an undeclared typed-block attribute
 	// or a value its enum does not list. A newer build may have written it during a release.
@@ -555,9 +562,8 @@ var (
 	ReferencesTimeout = both("REFERENCES_TIMEOUT", http.StatusServiceUnavailable)
 	// ReplaceFields refuses a replace with missing or null with, or with any member other
 	// than op, find, with and occurrence, whatever its value. Nothing in the batch is written.
-	// The decoder used to treat missing with as empty, deleting the match, and ignore unknown
-	// members. An explicit with: "" still deletes the match. The refusal names the operation
-	// and every offending member, explaining the effect of omitting with when it is missing.
+	// An explicit with: "" deletes the match. The refusal names the operation and every
+	// offending member, explaining the effect of omitting with when it is missing.
 	ReplaceFields                  = both("REPLACE_FIELDS", http.StatusBadRequest)
 	ReplyForbidden                 = both("REPLY_FORBIDDEN", http.StatusForbidden)
 	RequestBodyUnreadable          = both("REQUEST_BODY_UNREADABLE", http.StatusBadRequest)

@@ -48,7 +48,7 @@ body: |-
   with `permission denied for table`. The census skips a version that `schema_migrations` records
   (`Census` in `internal/pgmigrate/census.go`). The next boot fills the row's `name` and `checksum`
   (`internal/pgmigrate/identity.go`), leaves `applied_checksum` empty, and does not refuse the row
-  (`cmd/dispatch/README.md`, "A recorded version under another file"). Both steps are necessary.
+  (`go doc ./internal/pgmigrate`, "Recording versions and identities"). Both steps are necessary.
   The extension alone does not end the refusal. The row alone makes the boot skip this migration,
   so the database gets no `btree_gin`, and a later migration that needs it fails.
 time: 2026-11-24T00:27:02Z

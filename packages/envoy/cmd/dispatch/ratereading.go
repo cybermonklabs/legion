@@ -62,9 +62,9 @@ const rateReadingCaller = "rate_reading"
 // one error per last known installation (refusedList), or one line without installation or
 // permissions if none is known. An empty list also produces one line without permissions.
 //
-// Every process with the App private key reads independently, without a lease. The API
-// client (shared by the importer, delivery intakes and reconcile) and CI reconcile client
-// count through the process's one githubrate.Counter (githubapp.WithRateCounter). Counters
+// Every process with the App private key reads independently, without a lease. The API client
+// (also used by the importer, delivery intakes and reconcile, and both merge-window loops) and
+// the CI reconcile client count through one githubrate.Counter (githubapp.WithRateCounter). Counters
 // associate minted installation tokens with the installation and count answered calls by
 // context tag: architecture_import, delivery_reconcile and ci_reconcile (githubreads.Begin),
 // webhook_intake, api, rate_reading or untagged other. JWT calls, including redelivery,

@@ -30,10 +30,16 @@ const (
 	reasonPullRequest = "pull_request_heads keeps only the present state of each pull request, so no record gives the pull request attributed to the issue at the cut."
 	// E, for a delivery attempt.
 	reasonDeliveryState = "No receipt event or reply event gives the time of the state of this delivery attempt."
-	// E, for a session's answers.
+	// reasonSessionPublication leaves out both items and total when the window contains a
+	// matching human-authored event whose published_destinations name the session's topic
+	// but whose published_at is unset or later than the cut. The outbox dates settlement,
+	// not publication to each topic (sessionanswers.ErrPublicationAtCutUnknown).
 	reasonSessionPublication = "An event in the window names the session's topic, but the outbox did not settle it by the cut. " +
 		"No event records when the outbox reached that topic."
-	// E, for the block that a reply names.
+	// reasonReplyBlock covers text, removed and, for Dispatch-Trees: 1, text_tree. Reconciliation
+	// dates its rewrite by the post's last edit (refs.IndexOwedItemBlocks), so an unchanged post
+	// gives no proof either. A post deleted at any time gives a removed block with no text, not
+	// an omission. A reply to an ask part has the same omissions for reasonParts.
 	reasonReplyBlock = "Dispatch keeps no record of the blocks of a comment or a message at the cut: the block index rewrites them with no event. " +
 		reasonParts
 	// E, for the place of an anchored block.
@@ -45,22 +51,44 @@ const (
 	reasonUntypedBlockID = "A stored document version records the id of a typed block only. " +
 		"The block index gives the id of an untyped block only for a version that document_indexed_versions holds, " +
 		"and only where no other block of that version has the same text. It gives no id of a table row or a table cell."
-	// E, for a check of the Verification document and for whether its words moved after a result.
+	// reasonUndatedBlockIndex applies at every cut, even if the index now holds the version.
+	// A write can defer indexing to reconciliation when a version has more than 2,000 blocks
+	// (docs.deferBlockIndexBlocks) or its tree does not render as the saved Markdown.
+	// Reconciliation re-indexes a version in place.
 	reasonUndatedBlockIndex = "The block index can be written after a version is saved, and no record gives the time of that write. " +
 		"So at a cut no record gives a check's version, its digest, or whether its words moved after a result."
-	// E, for whether the mark of a comment's anchor was gone.
+	// reasonAnchorOrphaned applies when the newest event at the cut gives the mark as present,
+	// but the record shows it gone before the next comment event with no refresh to date it
+	// (CommentAnchorsOrphanedNotGivenStatement). An accept or reject could record it gone before
+	// 409 ANCHOR_ORPHANED appended its own event. A suggestion delete can still record it gone
+	// with no event dating the change; earlier cuts cannot tell that delete from an older 409.
 	reasonAnchorOrphaned = "No record gives the time at which the mark of this anchor went out of the document. " +
 		"Only an anchor refresh event gives that time."
-	// E, for the block id of an anchor.
+	// reasonAnchorBlockID applies when the newest event at the cut names no block and the
+	// first state event after the cut (or the current row if there is none) names one. A read
+	// of one ask or comment also omits anchor_block, which depends on the id. Otherwise the
+	// answer keeps the event's unpinned anchor or the id that event already named, never the
+	// current row's id. Event logs keep their original anchors. See backfill-anchor-blocks
+	// (docs.Service.BackfillAnchorBlocks), CommentAnchorBlocksNotGivenStatement and
+	// AskAnchorBlocksNotGivenStatement.
 	reasonAnchorBlockID = "The backfill of anchor blocks writes this field with no event. " +
 		"No record gives the time of the backfill, so no record gives whether the anchor named a block at the cut."
-	// E, for the wording of an ask.
+	// reasonAskWording applies when the wording of the newest event at the cut differs from
+	// the first record after it: the next edit's previous wording, the next other state
+	// event's wording, or the current row if no event follows (AsksWordingUnknownStatement).
+	// This also affects derived fields: an agent answer's ask question and an ask search hit's
+	// snippet, with its tree for Dispatch-Trees: 1. Event logs keep their original wording.
+	// GET /api/v1/asks/open omits no wording; see that route's entry below.
 	reasonAskWording = "The restore of a decided ask's wording changes this field with no event. " +
 		"No record gives the time of the restore, so no record gives the wording at the cut."
-	// E, for the content hash of a document's latest review and its source.
+	// reasonReviewHashFill omits content_sha256 and content_sha256_source from the approval at
+	// every cut when the latest review's source is backfill (docs.FillReviewContentHashes).
+	// An insert pin is known at the cut; a review with no pin gives neither field. The fill
+	// leaves review event payloads alone. GET /api/v1/artifacts/{id}/reviews does not serve as_of.
 	reasonReviewHashFill = "The fill at boot pinned the content hash of this review with no event. " +
 		"No record gives the time of the fill, so no record gives whether the review held the hash at the cut."
-	// P
+	// reasonParts applies to all asks in past-time answers and to ask events, even if the
+	// ask has not changed since the cut.
 	reasonParts = "No writer stores an ask's revision or part ids in its events, so at a cut no record gives them."
 	// D
 	reasonProjectDefault = "The person comes from a project default from before the first event of that default."
@@ -73,8 +101,8 @@ const (
 		"or the author deleted the post after the cut."
 	// H
 	reasonGitHub = "This field is a GitHub read now. A past-time answer makes no GitHub read."
-	// H, for a result of a check that reads the program's deploy: the plan's list predates the
-	// deploys (api/results_deploys.go), and this is a read now as a GitHub read is.
+	// reasonCurrentDeploy covers not_counted for results of production or graph checks read
+	// after merge or on the default branch (api's readsTheLiveDeploy).
 	reasonCurrentDeploy = "This field compares the result with the program's current deploy now. A past-time answer reads no current deploy."
 	// S
 	reasonBroadened = "Broadening reads search_term_stats, which counts only the present text. A past-time search does not broaden."

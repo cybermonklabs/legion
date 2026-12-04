@@ -747,7 +747,6 @@ jobs:
       # every docs/rollbacks/*.md file and each Dispatch server guide page that the test reads,
       # and the checker it spawns. No other step of this job reads one of them, so a run that
       # changed none of them skips this step.
-      # Migration details now live in internal/dispatch/store/README.md and internal/pgmigrate.
       - name: Check the guides' semantic line breaks
         if: inputs.changes-result != 'success' || inputs.matched-filters == 'all' || contains(inputs.matched-filters, '"guide_layout"')
         run: .github/scripts/bun_test_run.py scripts-semantic-line-breaks-guides bun test scripts/semantic-line-breaks.guides.test.ts

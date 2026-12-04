@@ -32,10 +32,11 @@ const maintenanceLease = "suggestion-outcomes"
 // with their opened hits (sweepSearchRecords), and calls resumeDeliveries for deliveries a
 // dead process left owed (resumeOwedDeliveries). A nil callback skips that step.
 //
-// No commit announces the passage of a deadline or the death of the process holding a delivery.
-// These sweeps therefore share one timer and lease connection. Dispatch uses
-// MaintenanceSweepInterval unless DISPATCH_TEST_MAINTENANCE_SWEEP_INTERVAL overrides it under the
-// test hooks.
+// No commit announces the passage of a deadline or the death of the process holding a delivery,
+// so the work needs a timer. The sweeps share one timer and lease connection because a separate
+// leased loop for each would need another connection and store.LeasePoolSize has no spare slots.
+// Dispatch uses MaintenanceSweepInterval unless DISPATCH_TEST_MAINTENANCE_SWEEP_INTERVAL
+// overrides it under the test hooks.
 //
 // Each pass runs under maintenanceLease for one interval, so one process sweeps per interval
 // however many serve the database and a second process's tick, which falls between the first's

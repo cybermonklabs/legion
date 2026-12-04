@@ -18,7 +18,7 @@ For each it prints the tables the migration locks above ACCESS SHARE (`pgmigrate
 the transactions open longer than a minute anywhere in the database, and those whose age it cannot see (another role's without `pg_read_all_stats`, any with `track_activities` off, or a WAL sender's), which it tells from a session in no transaction by the virtual transaction id every transaction locks;
 and the count the migration's own census answers.
 Postgres reads `pg_stat_activity` once per transaction and serves that copy until the transaction ends, while `pg_locks` is read anew each time, so before each read of lock holders and of long transactions the census discards that copy (`pg_stat_clear_snapshot()`), and it measures a transaction's age at that read (`clock_timestamp()`), not at its own start.
-The census resets `session_authorization`, `role` and `search_path` as the [migration runner does](https://github.com/cybermonklabs/legion/blob/main/packages/envoy/internal/pgmigrate/doc.go#L224), so names resolve the same way with the same login and connection options.
+The census resets `session_authorization`, `role` and `search_path` as the migration runner does, so names resolve the same way with the same login and connection options (see “Text settings, name resolution and session cleanup” in [`pgmigrate/doc.go`](https://github.com/cybermonklabs/legion/blob/main/packages/envoy/internal/pgmigrate/doc.go)).
 Those tables are:
 
 - the ones its statements name (`pgmigrate.TouchedTables`:
@@ -48,7 +48,7 @@ It refuses:
 
 - a touched table above `pgmigrate.CensusTableLimit`, including its indexes and TOAST.
   The census skips its row count.
-  The [catalog-only rules](https://github.com/cybermonklabs/legion/blob/main/packages/envoy/internal/pgmigrate/exempt.go) exempt a migration only if none of its statements reads existing rows while holding a lock.
+  The [catalog-only exemption](https://github.com/cybermonklabs/legion/blob/main/packages/envoy/internal/pgmigrate/exempt.go) requires every statement to parse as an admitted form and no event trigger or earlier pending migration to block it.
 
   - `create function` (or procedure) in `plpgsql` or `sql`, or with an SQL-standard body (`begin atomic`, `return`), which is `sql`:
     Postgres writes `pg_proc`, and the language's validator checks the body without reading a row.
@@ -165,12 +165,12 @@ It refuses:
   - a migration that sets or resets any setting other than `lock_timeout` and `statement_timeout`, `set local` included, or runs `reset all`.
     A setting can make the migration's names resolve to other objects than the census's names do, as `search_path`, `role` and `session_authorization` can, since the default `search_path` starts with `"$user"`.
     A setting can also change how Postgres reads a migration's text, as `standard_conforming_strings` can.
-    The [runner pins its SQL text settings and resets the settings that resolve names](https://github.com/cybermonklabs/legion/blob/main/packages/envoy/internal/pgmigrate/doc.go#L224), but the census does not try to recognize every setting that can affect either.
+    The runner pins its SQL text settings and resets the settings that resolve names (see “Text settings, name resolution and session cleanup” in [`pgmigrate/doc.go`](https://github.com/cybermonklabs/legion/blob/main/packages/envoy/internal/pgmigrate/doc.go)), but the census does not try to recognize every setting that can affect either.
     So the census lists the two settings that it knows to do neither: `lock_timeout` and `statement_timeout`, which bound how long a statement waits or runs.
     The census compares the setting's name without regard to case, as Postgres does, so `set "Search_Path" = public` stops the reads and `set "Lock_Timeout" = '1s'` does not.
 
   - every migration after a pending migration that sets or resets such a setting for the session, without `local`, or runs `reset all`.
-    A session setting survives the migration's transaction, but [the runner resets the session](https://github.com/cybermonklabs/legion/blob/main/packages/envoy/internal/pgmigrate/doc.go#L252) before returning its connection to the pool.
+    A session setting survives the migration's transaction, but the runner resets the session before returning its connection to the pool (see “Text settings, name resolution and session cleanup” in [`pgmigrate/doc.go`](https://github.com/cybermonklabs/legion/blob/main/packages/envoy/internal/pgmigrate/doc.go)).
     So no later migration meets the setting.
     The census still turns off the catalog reads of the later migrations, which only refuses more.
     At the start of each migration the runner sets `lock_timeout`, the three text settings and the three settings that resolve names, and no other setting.
@@ -236,8 +236,8 @@ It refuses:
   It also reads the query of every view and every rule of a relation that a statement names, for a relation of `pg_catalog` and for a call of `set_config`.
   It does not read the body of a function, whether a statement, a view's query or a rule calls it, and it does not read a trigger's body.
   Nor does it read stored code in a column default, check or domain.
-  See the [runner's settings and name resolution rules](https://github.com/cybermonklabs/legion/blob/main/packages/envoy/internal/pgmigrate/doc.go#L224) for the role of casts and stored code.
-  The limit is the rest of what stored code does, such as create a type or enable an event trigger.
+  The census checks the cast and function an added column's default uses, but it cannot see what the stored code itself does, such as create a type or enable an event trigger.
+  See “Text settings, name resolution and session cleanup” in [`pgmigrate/doc.go`](https://github.com/cybermonklabs/legion/blob/main/packages/envoy/internal/pgmigrate/doc.go) for how a cast can run stored code.
 
   A marked single non-unique `CREATE INDEX CONCURRENTLY IF NOT EXISTS` has a separate size exception: its scans do not hold off ordinary writes, not because the build is catalog-only.
   The census still reports its table size, skips counting rows above the limit, and checks its holders and census as usual.

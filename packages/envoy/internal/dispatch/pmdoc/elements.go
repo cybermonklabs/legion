@@ -236,7 +236,7 @@ func impliedBlocks(block ast.Node) int {
 // weighed is each weight elementWeight and nodeWeight give, as a refusal names it, in the order it
 // names them: the one list of the weights, which every refusal of a write's elements carries
 // (weights). Each Proof node's weight follows from elementWeight, impliedBlocks and the markdown
-// exercised by TestEveryNodeOfTheSchemaWeighsWhatItMakes, so no document lists the weights.
+// exercised by TestEveryNodeOfTheSchemaWeighsWhatItMakes.
 var weighed = []struct {
 	what   string
 	weight int

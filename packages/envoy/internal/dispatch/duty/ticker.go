@@ -1,4 +1,4 @@
-// Package duty provides schedules and leases for Dispatch background work. A boot pass runs once.
+// Package duty provides schedules and leases for Dispatch background work.
 // A RunWoken loop runs at startup and then on a wake (usually a Postgres notification) or when its
 // last pass said work would be due, with at most one timer. With neither a wake nor work due, it
 // arms no timer and sends no statement. WokenLoop.MinGap can limit how often passes start; a loop

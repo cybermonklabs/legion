@@ -223,11 +223,12 @@ func (d Deps) signalEnqueued() {
 
 // Run drains pending embeddings at startup, when a write enqueues work, and when a pending row's
 // retry or unrenewed claim (claimWindow) falls due. The server listens on WakeChannel:
-// embeddings_enqueue (migration 0151) and embeddings_enqueue_window (20261102233625) notify only
-// for a new row or a changed text hash. The coverage pass (Cover) wakes the queue in-process
-// when it writes pending rows. Scans start at least retryInterval apart; after a scan, scanPass
-// schedules the earliest pending row, no sooner than retryInterval from then. A throttled batch
-// waits retryInterval plus batchBackoff. An idle scan holds no timer and sends no statement.
+// embeddings_enqueue and embeddings_enqueue_window (both defined by migration 20261109120000)
+// notify only for a new row or a changed text hash. The coverage pass (Cover) wakes the queue
+// in-process when it writes pending rows. Scans start at least retryInterval apart. After a scan,
+// scanPass schedules the earliest pending row, no sooner than retryInterval from then. A
+// throttled batch waits retryInterval plus batchBackoff. An idle scan arms no timer and sends
+// no statement.
 // Cover also runs at startup, so content no trigger saw is embedded. The pass runs separately:
 // it can take a while on a large database, and the scan keeps draining what it has already added
 // meanwhile. Each loop gets a connection mark of its own (store.ForConcurrentRead): the pool

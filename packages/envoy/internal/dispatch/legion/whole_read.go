@@ -263,8 +263,8 @@ func (in *Intake) reads(project string, started *time.Time) {
 }
 
 // finishWhole records read, announces it on StateChannel, then logs wholeReadLine at INFO with
-// reason, joined reasons, ok, started (the start kept in last_read_started_at), and error if
-// it failed. A read the stop cuts short keeps only its start and does not reach this log.
+// project, reason, joined reasons, ok, started (the start kept in last_read_started_at), and
+// error if it failed. A read the stop cuts short keeps only its start and does not reach this log.
 // If the setting no longer names the read's daemon, only the start is retained; the function
 // logs "legion intake: the Legion setting changed during a whole read; it is not recorded"
 // and returns no read.

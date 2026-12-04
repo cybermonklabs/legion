@@ -20,7 +20,7 @@ The [HTTP API reference](https://cybermonklabs.github.io/legion/dispatch/referen
 
 - Two processes serve one database, and while a release rolls they are of two builds ([Running more than one process](../../../../docs/site/src/content/docs/dispatch/server/processes.md) and [Two builds at once](../../../../docs/site/src/content/docs/dispatch/server/processes.md#two-builds-at-once)).
   Remove a route only in the release after the one that stops calling it.
-  Expand a migration in one release and contract it in the next (`../../internal/dispatch/store/README.md`).
+  Expand a migration in one release and contract it in the next (see the [Dispatch store README](../../internal/dispatch/store/README.md)).
   Keep state a later request needs in Postgres or a signed cookie, never in one process's memory.
 
 - Leave `artifacts.ref_key` and the `search` columns to the triggers that fill them.

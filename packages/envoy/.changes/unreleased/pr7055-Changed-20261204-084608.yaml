@@ -9,6 +9,10 @@ body: |-
   before refuses a database that a build of this release created from empty: reset such a
   development or preview database (`go doc ./internal/pgmigrate`, "Limits of identity checking
   and the versions command").
+
+  The Dispatch server README keeps the server's guide index and test commands. The census and
+  credential guides are site pages. The code defines the access log's fields, the element
+  weights, the API's refusal codes and the background loop inventory.
 time: 2026-12-04T08:46:08Z
 custom:
     Issue: pr7055

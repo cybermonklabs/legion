@@ -114,7 +114,9 @@ It owns nothing on the bus: unlike the server it neither creates nor updates `EN
 It opens the redelivery bucket as the server does, at `ENVOY_NATS_REPLICAS` copies (creating it, or raising one it finds with fewer), so run it with the server's value;
 a value other than a whole number from 1 to 5 exits with status 1 after opening Postgres but before connecting to NATS.
 It runs no keeper: the server's keeper raises the bucket back to the server's value every 30 seconds.
-A raise that a grant without the stream update refuses ends at once with the server's refusal, which names the stream (`raise KV_envoy_webhook_redelivery: ENVOY_NATS_REPLICAS=3:`) and carries the server's `Permissions Violation for Publish to "$JS.API.STREAM.UPDATE.KV_envoy_webhook_redelivery"`, and the keeper logs that error as `envoy nats keeper could not raise a bucket`.
+If the grant lacks permission to update the stream, the raise fails at once.
+Dispatch prefixes the error with the stream and setting (`raise KV_envoy_webhook_redelivery: ENVOY_NATS_REPLICAS=3:`), followed by the NATS server's refusal text, for example `Permissions Violation for Publish to "$JS.API.STREAM.UPDATE.KV_envoy_webhook_redelivery"`.
+The keeper logs that error as `envoy nats keeper could not raise a bucket`.
 Run inside the Dispatch container it reaches that deployment's NATS with `ENVOY_ALLOW_REMOTE_NATS=1 envoy-dispatch redeliver-webhooks …`.
 It connects as the nkey user `NATS_NKEY_SEED_FILE` (or `NATS_NKEY_SEED`) names and runs no `!` command, so it never reads `envoy.natsSeed`:
 a run against a NATS that requires a user needs `NATS_NKEY_SEED_FILE`.

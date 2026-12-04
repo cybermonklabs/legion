@@ -895,7 +895,7 @@ func main() {
 	//   - schemanodes.Installer.Run reloads the block schema and calls back on a switch.
 	//   - githubreads.Copy.Run reloads the GitHub attempt records reported by /healthz.
 	//   - pglisten.Hub.Run shares one LISTEN connection across those loops and room sync.
-	//   - docs.Service.RegisterRoomSync starts the runner for writes and queries of local rooms.
+	//   - docs.Service.RegisterRoomSync returns the runner for writes and queries of local rooms.
 	//   - delivery.WindowReconcile.Run refreshes merge-window inputs when they change or fall due.
 	//   - mergewindow.Run evaluates the window and posts its checks when inputs change.
 	//
@@ -917,6 +917,9 @@ func main() {
 	//   - api.RunSearchItemsFill resumes a leased backfill of rows for existing searchable items.
 	//   - api.RunPriorityMembersFill populates membership rows for existing advances.
 	//
+	// The synchronous ask repair, token retirement, wording restore, repository rename and
+	// review hash fill need no lease: each is idempotent, so another boot can run it safely.
+	//
 	// Timers that stay (including database polls for work that may owe no notification):
 	//   - delivery.Reconcile.Run repairs unread PR heads, stale PRs and deployment history.
 	//   - architecture.Run imports component sources even if their push never arrived.
@@ -932,7 +935,9 @@ func main() {
 	//   - docs.Service.RunBlockIndexReconciliation repairs missing block indexes.
 	//   - docs.Service.RunRefsFormsReconciliation indexes references missed by the older grammar.
 	//   - api.RunIssueAskRepair catches closes and reopens written by an older process during a roll.
-	//   - processes.RunPrune removes expired process registrations; joinRegistry starts it.
+	//   - processes.RunPrune removes expired process registrations.
+	//   - startup.Announcer.Run announces when the live fleet serves a single build.
+	//     joinRegistry starts both after admitting this process.
 	//   - docs.Service.RunSchemaAdmission rechecks this process's writable document sockets.
 	//   - api.RunSearchTermStatsRefresh rebuilds project keyword statistics.
 	//   - docs.DecisionStep.Run catches up decision data as older builds keep writing.
@@ -1415,7 +1420,8 @@ func main() {
 		slog.Info("dispatch: webhook redelivery off: it needs NATS and the GitHub App private key")
 	}
 
-	// Reconcile repairs CI records for the open heads named by cireconcile.Reconciler.Pass.
+	// cireconcile.Reconciler.Pass repairs CI records for open pull request heads, prioritizing
+	// unread heads and revisiting others according to the listener's webhook marks.
 	ciReconcileInterval := cireconcile.Interval
 	if boot.CIReconcileInterval > 0 {
 		ciReconcileInterval = boot.CIReconcileInterval

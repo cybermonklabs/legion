@@ -448,11 +448,11 @@ func suggestionOutcomePass(ctx context.Context, pool *store.Pool, horizon *event
 // Each pass shares the event stream relay's horizon and reads it once (events.Horizon.SafeOrAwait).
 // With no proven position, Await waits for event writers open at the call or cancellation.
 // Event IDs are not commit order; the cap keeps the cursor from passing an uncommitted event.
-// With a null cursor the first page judges all pending suggestions as the old sweep did.
-// Later pages read up to suggestionOutcomePage events and that
-// many unswept suggestions (write_suggestions.swept, migration 0155). They judge newly recorded
-// suggestions against all their events and other pending suggestions only when a page event
-// names their source issue, source document or suggested issue (touchedSuggestions).
+// With a null cursor the first page judges all pending suggestions. Later pages read up to
+// suggestionOutcomePage events and that many unswept suggestions (write_suggestions.swept,
+// migration 0155). They judge newly recorded suggestions against all their events and other
+// pending suggestions only when a page event names their source issue, source document or
+// suggested issue (touchedSuggestions).
 //
 // It takes no lease (duty.WokenLoop.Lease empty), as the embedding queue takes none: every page
 // runs in a transaction holding the suggestion_outcome_cursor row `for update`

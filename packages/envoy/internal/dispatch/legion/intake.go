@@ -195,8 +195,8 @@ const settingsKey = ""
 // it and makes no read itself. cursor.readFor governs the message that holds an owed read,
 // including delays of at least holdAtLeast, and cursor.afterRead decides which skipped sequences
 // a snapshot covers. resetCursor and cursor.reset preserve, replace or release the holder and
-// track prior and foreign stores as settings change. See watch and shutdown in StartIntake and
-// delivery.HeldDurable; Dispatch stops this intake with the GitHub intakes before pool closure.
+// track prior and foreign stores as settings change. StartIntake and delivery.HeldDurable
+// describe shutdown; Dispatch stops this intake with the GitHub intakes before pool closure.
 type Intake struct {
 	pool    *store.Pool
 	durable *delivery.HeldDurable

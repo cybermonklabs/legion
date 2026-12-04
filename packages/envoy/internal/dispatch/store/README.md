@@ -13,15 +13,13 @@ Dispatch creates the table under its advisory lock so that simultaneous boots do
 It records each version once even if that version merges below one already applied (`TestMigrateAppliesAMigrationThatArrivedBelowOneAlreadyApplied`).
 If T2 deploys before T1 merges, that database applies T2 then T1, but a fresh database applies T1 then T2.
 Do not depend on a migration in a concurrent pull request; write a migration that needs another's effect after that migration merges.
-Version 8 (`0008_legacy_documents.up.sql`) has no SQL because Go already recorded it for the one-time conversion of pre-Proof `Y.Text` rooms and offset anchors into Proof trees and mark anchors.
+See [migration `0008`](migrations/0008_legacy_documents.up.sql) for why version 8 has no SQL.
 
 The version is the number from the leading digits, so timestamps sort after the numbered files and in chronological order.
 The timestamp format exceeds PostgreSQL's `integer` range, so new `schema_migrations` tables use `bigint`.
 `prepareVersionTable` widens an existing `integer` column only when the embedded set contains a version greater than `math.MaxInt32`.
 It widens the column in the locked preparation transaction, using the same `ALTER TABLE` that adds any missing identity columns, if both changes are due.
 The widening rewrites the version table.
-Before rolling out the first timestamped migration, deploy a build whose `readSchemaVersion` casts the result to `bigint`, so the cached result type stays the same across the widening.
-If a rollout skips that step, each old connection with the uncast prepared query can fail its first schema read after the widening.
 `/healthz` reports `schema_version` as the highest applied version from `readSchemaVersion` (`max(version)`), not proof that every lower version has applied.
 The auto-deployer's `schema_applied` and `schema_changed` compare the recorded set rather than just its maximum when deciding whether to roll back.
 
@@ -57,10 +55,7 @@ Ship the contraction no earlier than the following release, once no running buil
   Apply the narrowing in a later release.
 
 Split a change that cannot be made this way across releases that can; do not add stop-the-world exceptions.
-Migrations `0113`, `0117` and `20261111210103` were exceptions and were deployed with every earlier server stopped.
-An upgrade that still has to cross one of them must stop every old server before starting the new release and before running more than one replica.
-In particular, a build from below `20261111210103` must stop before starting `legion-envoy-v30.11.0` or any later release, because an older build can insert a project without the default assignee the new schema requires.
-The two-build guarantee starts after that migration; the crossing is an outage for the duration of migration and startup.
+See the headers of migrations [`0113`](migrations/0113_repo_projects_default_and_issue_repo.up.sql), [`0117`](migrations/0117_architecture_sources_per_repo.up.sql) and [`20261111210103`](migrations/20261111210103_projects_default_assignee_not_null.up.sql) for the stop-the-world upgrade requirements when crossing them.
 
 Run the pre-deploy `envoy-dispatch census` (`census` in `cmd/dispatch/census.go`, backed by `store.Census`) before any migration of the release applies, including a stop-the-world crossing.
 If the census refuses, do not start the deployment.
@@ -83,8 +78,7 @@ The decoders that make this true are the listener's (`cmd/listener/delivery.go`)
 When a migration adds a column holding a credential or its hash, name it in the pull request to whoever maintains the deployment's exclusion list.
 Get the column on that list before the release reaches production, since a deployment's read-only login may otherwise read it as soon as the table or column exists.
 
-Dispatch requires a `UTF8` database whose `lower()` and `upper()` fold ASCII letters as the `C` collation does.
-Migration `20261130131125_pull_request_texts.up.sql` enforces those requirements in `attribution_database_refusal()`, and its matching `.census.sql` checks them before deployment.
+See [migration `20261130131125`](migrations/20261130131125_pull_request_texts.up.sql) and its [census](migrations/20261130131125_pull_request_texts.census.sql) for the database encoding and collation requirements.
 
 **A read at a past time binds each statement to the cut.**
 Package `internal/dispatch/asof` reads Dispatch as it stood at a past time, the cut.

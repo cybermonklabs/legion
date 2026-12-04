@@ -320,9 +320,9 @@ func flatPayload(fields map[string]json.RawMessage) map[string]string {
 	return payload
 }
 
-// githubIntakeSubject is the durable's one filter subject: every GitHub event Envoy relays. The
-// subscription's callback (intakeKey) acknowledges subjects this intake does not handle
-// without decoding them. route decides what to do with the rest.
+// githubIntakeSubject is the durable's one filter subject: every GitHub event Envoy relays.
+// The subscription callback uses intakeKey to identify wanted messages and acknowledges messages
+// with unhandled subjects without decoding them. route decides what to do with the rest.
 //
 // One subject rather than the set this once carried -- the wildcard pull-request subject
 // notifications.github.*.*.pr.* beside one notifications.github.<owner>.<repo>.workflow.<file>.>

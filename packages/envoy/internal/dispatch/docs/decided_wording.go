@@ -103,9 +103,9 @@ type restoredWording struct {
 // which runs on a context of its own: the boot's may have run out.
 const decidedWordingRollbackTimeout = 5 * time.Second
 
-// RestoreDecidedWordings returns an ask reworded by a build before LEGION-651 to the wording
-// on which its decision was given: the previous wording of the first ask.edited after its
-// latest ask.answered or ask.resolved, without an intervening ask.opened (decidedWordingEdits).
+// RestoreDecidedWordings returns a reworded ask to the wording on which its decision was given:
+// the previous wording of the first ask.edited after its latest ask.answered or ask.resolved,
+// without an intervening ask.opened (decidedWordingEdits).
 // Dispatch does this at each boot, bounded by cmd/dispatch's decidedWordingRestoreTimeout,
 // rather than in a migration. It plans from events using events_ask_payload_id, then updates
 // only the rows whose wording differs and refreshes their references and indexed parts.

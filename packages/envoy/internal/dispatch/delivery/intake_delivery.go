@@ -182,12 +182,15 @@ func subscribeDurable(client *bus.Client, wanted natsgo.ConsumerConfig, deliverS
 // handler and drain waits and a take-over already in progress, which also has
 // takeOverFinishWithin and the hold's own limit. No new attempt starts after cancellation.
 // Dispatch starts the stop at the signal, beside the HTTP drain and document shutdown, then
-// waits before deregistering and closing the pool. A confirming flush has intakeFlushWait
+// waits before deregistering and closing the pool. Fifteen seconds lets a handler with GitHub
+// answering finish rather than leave its work to be redone, and leaves time inside Dispatch's
+// 30-second stopGrace for the rest of shutdown. A stalled handler's full intakeMessageTimeout
+// is longer than stopGrace and cannot be waited out. A confirming flush has intakeFlushWait
 // and a release has intakeHoldRenew; a finalizer may release after the client closes.
 // Client.Close can outlast the usual shutdown reserve when writes or a reconnect hold
 // nats.go's lock (IntakeWriteDeadline). If the process is killed, the connection and renewal
 // end and the standby can take over when intakeHoldTTL expires after the last renewal.
-// Tests can shorten the handler budget through intakeTuning.
+// Tests can shorten the stop deadline through intakeTuning.stopBudget.
 const intakeStopBudget = 15 * time.Second
 
 // stopContext returns the stop deadline of an intake whose Run runs until ctx ends: a context that

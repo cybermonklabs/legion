@@ -15,6 +15,8 @@ import (
 // their own goroutine or Handle to receive notification payloads. Postgres does not replay a
 // notification sent while nothing listened, so every Wake is signalled and every OnConnected
 // callback runs after each successful LISTEN, the first included.
+// A woken loop can run its first pass before LISTEN succeeds and keep using its due-time timers
+// while the connection is down.
 //
 // Every registration - Handle, Wake, OnConnected, OnDisconnected - happens before Run is called.
 // One made after Run has started panics: the channels a Listener names are fixed when it dials,
