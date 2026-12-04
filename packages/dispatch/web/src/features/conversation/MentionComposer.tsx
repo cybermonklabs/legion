@@ -7,6 +7,7 @@ import type { MutationKey } from "@tanstack/react-query";
 import {
   type ComponentProps,
   type KeyboardEvent,
+  type ReactElement,
   type ReactNode,
   type Ref,
   type RefObject,
@@ -145,6 +146,7 @@ import {
   type SentDraft,
   type SentRequest,
   type StatementAnchor,
+  unedited,
 } from "./send-request";
 import { useUnsentDrafts } from "./unsent-drafts";
 import { useAgents } from "./useAgents";
@@ -378,9 +380,7 @@ function outlineDeafMessage(
   return listing.length === sessions.length ? words.unknown[oneOrMany(sessions)] : words.mixed;
 }
 
-/** Why Send refuses a draft kept for another address. Use the host's `OutlineAnswers.elsewhere`
- *  wording if it and the held request are both present; otherwise keep the composer's own
- *  `elsewhere` message. */
+/** Why Send refuses a draft kept for another address. */
 function elsewhereReasonOf(
   elsewhere: string | undefined,
   held: SentRequest | undefined,
@@ -393,6 +393,15 @@ function elsewhereReasonOf(
   }
   const listing = listingOf(held.replyTo);
   return listing === "standing" ? words.reply : words.gone[held.replyTo.parentKind][listing];
+}
+
+function heldPickedOf(
+  held: SentRequest | undefined,
+  composedRequest: () => Omit<SentRequest, "sendKey">
+): SentRequest["pickedDelivery"] {
+  return held?.pickedDelivery !== undefined && unedited(held, composedRequest())
+    ? held.pickedDelivery
+    : undefined;
 }
 
 /** One kind the issue page's line writes, as a chip before its Send, in the host's own words
@@ -758,23 +767,19 @@ export function MentionComposer({
   // reader's own edit that leaves the draft no longer opening with one lets it go for good
   // (`onBodyChange`), so a link the reader writes in its place is theirs.
   const replySeeds = useRef<readonly SeededMention[]>(heldSeeds(outgoing.held?.request));
-  const [confirmingDiscard, setConfirmingDiscard] = useState(false);
-  const dismissDiscardPrompt = () => setConfirmingDiscard(false);
   const {
     body,
     replacement,
     setBody,
     setReplacement,
     followedBlocks: followedBlocksRef,
-    onBodyChange,
-    onReplacementChange,
+    onBodyChange: changeDraftBody,
     closePicker,
     readBody,
     readFollowedBlocks,
     readReplacement,
     readReplySeeds,
   } = useDraftFields({
-    dismissDiscardPrompt: () => dismissDiscardPrompt(),
     field,
     initial,
     previousBodyRef: previousBody,
@@ -798,8 +803,17 @@ export function MentionComposer({
     },
     [followedBlocksRef, setBody, setReplacement]
   );
-  const askFields = useAskFields(initial.ask, focusAddedOption, () => dismissDiscardPrompt());
-  const { askOptions, multiple, urgency, setAskOptions, setMultiple, setUrgency } = askFields;
+  const askFields = useAskFields(initial.ask, focusAddedOption);
+  const {
+    addAskOption: addDraftAskOption,
+    askOptions,
+    multiple,
+    urgency,
+    setAskOptions,
+    setMultiple,
+    setUrgency,
+    updateAskOption: updateDraftAskOption,
+  } = askFields;
   /** Puts an ask's options and settings in the fields that edit them, as a draft the reader takes
    *  into the field keeps them (`AwayDraft.ask`), the way the mount puts a kept draft's there. */
   const replaceAsk = useCallback(
@@ -813,6 +827,24 @@ export function MentionComposer({
   /** Whether the field's reference picker is showing, which the docked composer rises over the
    *  page for. The field tells it (`onPickerOpenChange`); the list itself is the field's. */
   const [pickerOpen, setPickerOpen] = useState(false);
+  const [confirmingDiscard, setConfirmingDiscard] = useState(false);
+  const dismissDiscardPrompt = () => setConfirmingDiscard(false);
+  const onBodyChange = (change: MentionFieldChange) => {
+    changeDraftBody(change);
+    dismissDiscardPrompt();
+  };
+  const onReplacementChange = (value: string) => {
+    setReplacement(value);
+    dismissDiscardPrompt();
+  };
+  const addAskOption = () => {
+    addDraftAskOption();
+    dismissDiscardPrompt();
+  };
+  const updateAskOption: AskFields["updateAskOption"] = (index, field, value) => {
+    updateDraftAskOption(index, field, value);
+    dismissDiscardPrompt();
+  };
   // Why the last kind pick was refused, kept with the mark it answered: the composer stays mounted
   // when its mark changes - the margin writes it again after the server refused the send for it -
   // and a refusal about the old mark says nothing about the new one. A quote anchor (a closed
@@ -986,7 +1018,7 @@ export function MentionComposer({
    *  party at all, which is what decides that a typed `/btw` is a command. */
   const parties = useMemo(() => draftParties(body), [body]);
   const { targetOptions, plainMode } = resolvePlainDelivery(owner, replyTo, parties, options);
-  const { heldPickedDelivery, sentRequest } = createComposerRequest({
+  const { composedRequest, sentRequest } = createComposerRequest({
     anchor,
     askOptions,
     body,
@@ -1011,7 +1043,7 @@ export function MentionComposer({
   // pressing Send sends, so it reads that mode rather than this composer's own; the first edit
   // makes the message this composer's, in the mode its own targets advertise.
   const held = outgoing.held?.request;
-  const heldPicked = heldPickedDelivery(held);
+  const heldPicked = heldPickedOf(held, composedRequest);
   const {
     outbound,
     outboundMode,
@@ -1192,21 +1224,24 @@ export function MentionComposer({
   // nothing, its frame with it.
   if (dormant) return null;
   // Keep this mount here: the reading-list test follows the reply's excerpt and tree to it.
-  const replyQuote =
-    outlined || replyTo === null ? null : (
-      <ReplyQuote
-        agentNames={agentNames}
-        author={replyTo.actor}
-        className="min-w-0 flex-1"
-        deleted={postDeletion(replyParent)}
-        edited={replyParent?.edited_at}
-        excerpt={replyParent === undefined ? "" : replyTo.excerpt}
-        excerptTree={replyParent === undefined ? undefined : replyTo.excerptTree}
-        palette={palette}
-        source={textSourceOf(replyTo.parentKind, replyTo.id, pickerIssue)}
-        to={replyTo.to}
-      />
-    );
+  const replyQuote = !outlined && replyTo !== null && (
+    <ReplyQuote
+      agentNames={agentNames}
+      author={replyTo.actor}
+      className="min-w-0 flex-1"
+      deleted={postDeletion(replyParent)}
+      edited={replyParent?.edited_at}
+      excerpt={replyParent === undefined ? "" : replyTo.excerpt}
+      excerptTree={replyParent === undefined ? undefined : replyTo.excerptTree}
+      palette={palette}
+      source={textSourceOf(
+        replyTo.parentKind,
+        replyTo.id,
+        owner.kind === "issue" ? owner.issueKey : undefined
+      )}
+      to={replyTo.to}
+    />
+  );
   const formPresentation = composerFormPresentation(
     outline,
     compact,
@@ -1248,7 +1283,7 @@ export function MentionComposer({
       ) : (
         <ComposerControls
           anchor={anchor}
-          askFields={askFields}
+          askFields={{ ...askFields, addAskOption, updateAskOption }}
           cancelReply={cancelReply}
           closeOrAsk={closeOrAsk}
           compact={compact}
@@ -1769,7 +1804,7 @@ function ComposerControls({
   readonly pills: ComponentProps<typeof ComposerFoot>["pills"];
   readonly replacement: string;
   readonly replacementField: RefObject<MentionFieldHandle | null>;
-  readonly replyQuote: ReactNode | null;
+  readonly replyQuote: ReactElement | false;
   readonly standing: boolean;
   readonly title: string;
   readonly tones: (typeof TONES)[keyof typeof TONES];

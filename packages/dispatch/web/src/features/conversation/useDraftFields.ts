@@ -24,7 +24,6 @@ import type { SentRequest } from "./send-request";
 import type { MountDraft } from "./useKeptDrafts";
 
 interface DraftFieldsInput {
-  readonly dismissDiscardPrompt: () => void;
   readonly field: RefObject<MentionFieldHandle | null>;
   readonly initial: MountDraft;
   readonly previousBodyRef: RefObject<string>;
@@ -33,7 +32,6 @@ interface DraftFieldsInput {
 }
 
 export function useDraftFields({
-  dismissDiscardPrompt,
   field,
   initial,
   previousBodyRef,
@@ -67,11 +65,6 @@ export function useDraftFields({
       replySeedsRef.current = openingSeeds(change.body, replySeedsRef.current);
     }
     setBody(change.body);
-    dismissDiscardPrompt();
-  };
-  const onReplacementChange = (value: string) => {
-    setReplacement(value);
-    dismissDiscardPrompt();
   };
 
   return {
@@ -81,7 +74,6 @@ export function useDraftFields({
     setReplacement,
     followedBlocks,
     onBodyChange,
-    onReplacementChange,
     closePicker: () => field.current?.closePicker(),
     readBody: () => field.current?.textarea()?.value ?? body,
     readFollowedBlocks: () => followedBlocks.current,
@@ -105,8 +97,7 @@ export function askOptionRows(ask: SentRequest["ask"] | undefined): AskOptionDra
 // Separate from the body fields so the composer's replaceDraft callback stays between them.
 export function useAskFields(
   initialAsk: MountDraft["ask"],
-  focusAddedOptionRef: RefObject<boolean>,
-  dismissDiscardPrompt: () => void
+  focusAddedOptionRef: RefObject<boolean>
 ) {
   const [askOptions, setAskOptions] = useState<AskOptionDraft[]>(() => askOptionRows(initialAsk));
   const [multiple, setMultiple] = useState(initialAsk?.multiple ?? false);
@@ -115,7 +106,6 @@ export function useAskFields(
   const addAskOption = () => {
     focusAddedOptionRef.current = true;
     setAskOptions((current) => [...current, emptyAskOption()]);
-    dismissDiscardPrompt();
   };
   const updateAskOption = (index: number, field: "description" | "label", value: string) => {
     setAskOptions((current) =>
@@ -123,7 +113,6 @@ export function useAskFields(
         currentIndex === index ? { ...option, [field]: value } : option
       )
     );
-    dismissDiscardPrompt();
   };
   const removeAskOption = (index: number) => {
     setAskOptions((current) => current.filter((_option, currentIndex) => currentIndex !== index));

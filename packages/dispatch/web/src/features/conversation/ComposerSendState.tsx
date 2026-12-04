@@ -1,4 +1,4 @@
-import type { ReactNode } from "react";
+import type { ReactElement, ReactNode } from "react";
 
 import { pageComposerControl, pageFailedText } from "../../theme/classes";
 import { dangerText } from "../../theme/shell-classes";
@@ -20,9 +20,9 @@ interface SendStateProps {
     readonly kept?: { readonly issue: string; readonly statement: string };
   };
   readonly outlineReason: string | undefined;
-  readonly pastedElsewhereRefusal: ReactNode;
+  readonly pastedElsewhereRefusal: ReactElement | null;
   readonly quietTone: string;
-  readonly sendRefusal: ReactNode | null;
+  readonly sendRefusal: ReactElement | null;
   readonly uploadStatus: ReactNode;
 }
 

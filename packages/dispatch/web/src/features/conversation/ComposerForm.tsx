@@ -1,4 +1,4 @@
-import type { ReactNode, RefObject, SubmitEvent } from "react";
+import type { ComponentProps, ReactNode, RefObject, SubmitEvent } from "react";
 
 import { ComposerLateStatus } from "./ComposerLateStatus";
 
@@ -19,12 +19,7 @@ export function ComposerForm({
   readonly formRef: RefObject<HTMLFormElement | null>;
   readonly frame: string | undefined;
   readonly frameRef: RefObject<HTMLDivElement | null>;
-  readonly late?: {
-    readonly message: string;
-    readonly onStop: () => void;
-    readonly quietTone: string;
-    readonly stopping: boolean;
-  };
+  readonly late: ComponentProps<typeof ComposerLateStatus> | undefined;
   readonly outlined: boolean;
   readonly submit: (event: SubmitEvent<HTMLFormElement>) => void;
 }): ReactNode {

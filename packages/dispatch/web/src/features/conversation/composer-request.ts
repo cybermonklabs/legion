@@ -8,7 +8,6 @@ import {
   type SentRequest,
   type StatementAnchor,
   saveCommentEdit,
-  unedited,
 } from "./send-request";
 
 interface ComposerRequestInput
@@ -92,10 +91,5 @@ export function createComposerRequest({
       composedRequest(readBody(), readReplacement())
     );
 
-  const heldPickedDelivery = (held: SentRequest | undefined) => {
-    if (held?.pickedDelivery === undefined || !unedited(held, composedRequest())) return;
-    return held.pickedDelivery;
-  };
-
-  return { heldPickedDelivery, sentRequest };
+  return { composedRequest, sentRequest };
 }

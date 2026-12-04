@@ -1,4 +1,4 @@
-import type { ReactNode } from "react";
+import type { ReactElement } from "react";
 
 export function ComposerReplyRow({
   cancelReply,
@@ -9,11 +9,11 @@ export function ComposerReplyRow({
 }: {
   readonly cancelReply: () => void;
   readonly footTone: string;
-  readonly replyQuote: ReactNode | null;
+  readonly replyQuote: ReactElement | false;
   readonly sending: boolean;
   readonly standing: boolean;
-}): ReactNode {
-  if (replyQuote === null) return null;
+}): ReactElement | null {
+  if (replyQuote === false) return null;
   return (
     <div className="flex items-center gap-1">
       {replyQuote}
