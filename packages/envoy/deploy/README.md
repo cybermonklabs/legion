@@ -388,9 +388,9 @@ scripts/up-dispatch.sh
 curl "http://$(tailscale ip -4):8766/healthz"
 ```
 
-The Dispatch service reads its addresses (`DISPATCH_SERVER_URL` and the lists beside it) and NATS URLs from
-`compose/.env`; it does not mount an agent's `envoy.json`. Set
-`DISPATCH_NATS_DISABLED=1` when no NATS connection is available.
+Compose passes `DISPATCH_SERVER_URL` and `NATS_URLS` from `compose/.env` to Dispatch, but not `DISPATCH_SERVED_ORIGINS` or `DISPATCH_FORMER_ORIGINS`.
+The service does not mount an agent's `envoy.json`.
+Set `DISPATCH_NATS_DISABLED=1` when no NATS connection is available.
 
 See the [Dispatch configuration reference](https://cybermonklabs.github.io/legion/dispatch/reference/configuration/) for server settings.
 This table lists what this Compose deployment requires or sets.
@@ -408,10 +408,12 @@ This table lists what this Compose deployment requires or sets.
 | `ENVOY_URL` | Compose defaults to `http://127.0.0.1:9020`, so set this URL to match if you change `ENVOY_LISTENER_PORT`. |
 | `ENVOY_ACCOUNT_TOKEN_FILE` | If you set this instead of `ENVOY_ACCOUNT_GOOGLE_AUDIENCE`, Compose mounts the specified host file read-only at `/run/envoy-listener/token`. |
 | `ENVOY_ACCOUNT_GOOGLE_AUDIENCE` | On Google Cloud, set this instead of `ENVOY_ACCOUNT_TOKEN_FILE` because the container refuses to start if both are empty. |
-| `DISPATCH_APP_CLIENT_ID` | Compose passes the value from `compose/.env` or the shell and mounts the named data volume that can hold `app.json`. |
+| `DISPATCH_APP_CLIENT_ID` | Compose passes the value from `compose/.env` or the shell, but leave it unset to use the App key in `app.json` on the named data volume. |
 | `DISPATCH_VERDICT_APP_ID` | Compose uses this value first or `ENVOY_VERDICT_APP_ID` if it is empty, so use the same App ID for Dispatch and the listener without leading zeros. |
 | `DISPATCH_REVIEWER_APP_ID` | Compose sets this from `ENVOY_REVIEWER_APP_ID`. |
 | `DISPATCH_INSECURE_COOKIE` | The tailnet example sets `1` for plain HTTP, but leave it unset if browsers use HTTPS. |
+
+With a nonempty `DISPATCH_APP_CLIENT_ID`, Dispatch ignores `app.json` and runs without an App key because Compose does not pass `DISPATCH_APP_PEM_B64`.
 
 Compose passes `DISPATCH_SIGNIN_*`, `DISPATCH_IDENTITY_HEADER_TRUSTED`, `DISPATCH_NATS_DISABLED` and `ENVOY_TOKEN` without requiring a value or setting a nonempty default.
 See the configuration reference for what Dispatch does with these settings.

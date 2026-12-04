@@ -1132,7 +1132,7 @@ packages/envoy).
 The hand-held `packages/envoy/**` read leaves out Markdown and Go test files.
 The job still selects Markdown that other reads name, such as the store's search corpus in a `//ci:reads` line.
 It also selects files that its steps' scripts and rule 15 of `check-ci-filters.sh` name.
-No test reads `packages/envoy/cmd/dispatch/README.md`.
+No Go test in the shared race job reads `packages/envoy/cmd/dispatch/README.md`.
 `.github/scripts/ci_filter_coverage.py#directory_reads` also selects files beside the sources of
 every package the job compiles, including non-Go files such as `internal/dispatch/store/README.md` and
 `internal/dispatch/outbox/THROUGHPUT.md`. A change to only a Markdown file that none of these

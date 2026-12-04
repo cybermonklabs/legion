@@ -189,6 +189,7 @@
 // A complete replay needs no full refresh.
 // If the resume ID is absent or above the head, or the replay exceeds a bound, replay_complete
 // is false.
+// A resume ID above the head means the event log was reset.
 //
 // If an event subscription overflows the relay’s liveEventsBuffer, it tries to catch up from
 // the stored log within the same replay bounds.
@@ -222,8 +223,10 @@
 // That build’s dashboard_builds.first_started_at must be more than buildRetiredAfter ago.
 // No other build can have served within that interval.
 //
-// Server start updates last_started_at. A registry deletion during shutdown or pruning updates
-// last_live_at. A stale row still in the registry contributes its last heartbeat.
+// A process writes last_started_at at boot, before it serves.
+// The retirement check counts the build as served before any page can load it from that process.
+// A registry deletion during shutdown or pruning updates last_live_at.
+// A stale row still in the registry contributes its last heartbeat.
 // Pruning does not remove a dead process until its last heartbeat is older than processes.PruneAge
 // (ten minutes by default).
 //

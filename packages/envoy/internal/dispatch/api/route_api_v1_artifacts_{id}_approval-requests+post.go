@@ -133,10 +133,11 @@ var _ = declareRoute(routeDecl{
 		"not end a sentence. A stop within a word directly before a capital letter gives stop-no-space. The " +
 		"finding identifies the word and says that Dispatch cannot find the end of the sentence. " +
 		"A URL that starts with a scheme and two slashes, or with `www.`, counts " +
-		"as one word and only an ending stop can end its sentence. Dispatch can count a stop before a closing " +
-		"quote as a sentence break even when ste-lint does not. Dispatch can then report ste100-long-sentence " +
-		"because ste-lint counts the two sentences as one. Put the stop after the closing quote so both " +
-		"use the same sentence break. Use inline code for quoted literal stops that must not split the " +
+		"as one word and only an ending stop can end its sentence. No stop inside a URL breaks stop-no-space. " +
+		"Dispatch can count a stop before a closing quote as a sentence break even when ste-lint does not. " +
+		"Dispatch can then report ste100-long-sentence because ste-lint counts the two sentences as one. Put " +
+		"the stop after the closing quote so both use the same sentence break. Use inline code for quoted " +
+		"literal stops that must not split the " +
 		"sentence. Inline code contributes no words to the sentence limit. A period in an abbreviation such " +
 		"as etc. or after a list number in running prose can end a sentence. Spell out abbreviations or put " +
 		"their literal forms in inline code. Write the steps with words. The checks are designed for English. " +
@@ -166,8 +167,9 @@ var _ = declareRoute(routeDecl{
 		"A link to a Dispatch record or the name of an incident, pull request or person breaks the form. Pull " +
 		"request names include #<n>, pull request number <n>, <owner>/<repo>#<n> and a pull request URL. The " +
 		"URL host must be github.com or `www.github.com`, regardless of case. Incident names include incident " +
-		"#<n>, incident number <n>, an INC-<n> key and an incident date. A bare number after pull request " +
-		"or incident is a count, not a name. The findings list the recognized forms.\n\n" +
+		"#<n>, incident number <n>, a key such as `INC-<n>` and an incident date. The word incident before any " +
+		"`<PREFIX>-<n>` key also names an incident. A bare number after pull request or incident is a count, " +
+		"not a name. The findings list the recognized forms.\n\n" +
 		"Dispatch builds a registered person's name from the ordered parts of the local part of their email. " +
 		"It needs at least two parts with at least three letters each. In text, each part must start with a " +
 		"capital letter and match a whole word. Parts of different people's names do not combine. Each part " +

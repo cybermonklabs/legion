@@ -150,7 +150,8 @@
 // GraphQL paths share this rule.
 //
 // Client failures include a transport error, a timeout at githubapp.RequestTimeout while the caller
-// is still running, an unreadable or oversized body, a 5xx, a 401, and a rate limit.
+// is still running, a body the client cannot read, and a body over the size limit.
+// HTTP 401, 408, 5xx and rate limits also count as client failures.
 //
 // A rate limit can be HTTP 429, HTTP 403 with limit evidence, a GraphQL rate-limit response, or a
 // stored github_rate_limits entry that prevents the request.
@@ -161,15 +162,14 @@
 // The client does not record a failure when the caller’s context has ended, either at the pass
 // deadline or because the process shuts down.
 //
-// A client cause names the method and URL. It includes the HTTP status and refusal text, a
-// transport or body-read error, or the rate-limit status and wait. A stored rate limit names its
-// scope and record time.
+// Most client causes name the method and URL.
+// A stored rate limit instead names its scope and record time.
 // The client uses these forms:
 //
-//   - <METHOD> <URL>: status <n>: <body>
-//   - <METHOD> <URL>: <error>
-//   - read <METHOD> <URL> response: <error>
-//   - <METHOD> <URL>: rate-limited by GitHub (status <n>), next request in <wait>: <body>
+//   - HTTP 401, 408 or 5xx: <METHOD> <URL>: status <n>: <body>
+//   - Transport error or oversized body: <METHOD> <URL>: <error>
+//   - Body read error: read <METHOD> <URL> response: <error>
+//   - Rate limit GitHub returned: <METHOD> <URL>: rate-limited by GitHub (status <n>), next request in <wait>: <body>
 //
 // With an empty body, status and rate-limit errors end with the status or wait and no colon. This
 // applies to client notes, installation lookup and token errors, Ref, Dir, DirFiles, Deliveries,
