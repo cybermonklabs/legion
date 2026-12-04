@@ -298,11 +298,22 @@ function heldInPlace(element: Element): boolean {
 
 /** The element the reader sees at the top of `box`, the view this anchor keeps a place in, in the
  *  column `root` stands in: a hit test at the view's top, stepping down from it in the steps
- *  `rowAtCenter` probes the centre by, where the point lands on the page itself or on something
- *  that does not move with the page (`heldInPlace`). The column is `root`'s own, not the window's
- *  middle: the page draws the issue's sidebar beside its body (the design's Part 2, 11.2), and a
- *  change of height in one column moves nothing in the other, so only a place in this list's own
- *  column says where the reader is in it. Null where the probe finds no such element. */
+ *  `rowAtCenter` probes the centre by, where the point lands on the page itself, on something
+ *  that does not move with the page (`heldInPlace`), or on a box whose own top stands above the
+ *  view. The column is `root`'s own, not the window's middle: the page draws the issue's sidebar
+ *  beside its body (the design's Part 2, 11.2), and a change of height in one column moves
+ *  nothing in the other, so only a place in this list's own column says where the reader is in
+ *  it. Null where the probe finds no such element.
+ *
+ *  A box whose top stands above the view is no place of the reader's, as `placeTheReaderSees`
+ *  states: its top says nothing about where the content under it stands. A hit test at the
+ *  view's top lands inside such a box wherever the point falls between two rows of it - the
+ *  sidebar's column of groups, whose top is far above - and its top held while the rows under it
+ *  moved: a row above the view grew by 1,000 px and every row the reader saw went down with it,
+ *  the kept top never moving and nothing being put back (`e2e/issue-page-m.e2e.ts`, "t v, then a
+ *  wheel that takes the focused history out of Details' view"). The probe steps past such a box
+ *  to the first one that starts in the view, and keeps nothing where none does, which gives the
+ *  box its own scroll anchoring back (`keepHeld`). */
 function seenAtTopOfView(
   root: HTMLElement,
   box: Pick<DOMRect, "bottom" | "left" | "right" | "top">
@@ -316,7 +327,8 @@ function seenAtTopOfView(
       found instanceof HTMLElement &&
       found !== page &&
       found !== document.body &&
-      !heldInPlace(found)
+      !heldInPlace(found) &&
+      found.getBoundingClientRect().top >= box.top - 1
     ) {
       return found;
     }
