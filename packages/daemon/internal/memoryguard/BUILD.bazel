@@ -27,14 +27,20 @@ go_test(
     name = "memoryguard_test",
     timeout = "long",  # keep
     srcs = [
+        "aftergiveup_test.go",
+        "agent_test.go",
         "group_test.go",
         "guest_linux_test.go",
+        "guest_processes_test.go",
         "guest_test.go",
         "live_test.go",
+        "live_verdict_test.go",
         "memoryguard_sim_test.go",
         "memoryguard_test.go",
+        "processes_test.go",
         "wake_linux_test.go",
     ],
+    data = glob(["testdata/**"]),
     embed = [":memoryguard"],
     deps = [
         "//packages/daemon/internal/shimwire",

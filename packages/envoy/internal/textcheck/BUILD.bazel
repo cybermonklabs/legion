@@ -1,4 +1,4 @@
-load("//bazel/go:defs.bzl", "go_library", "go_test")
+load("//bazel/go:defs.bzl", "go_library", "go_test", "go_test_part")
 
 go_library(
     name = "textcheck",
@@ -22,11 +22,17 @@ go_test(
         "refusal_codes_test.go",
         "server_origins_test.go",
         "test_executables_test.go",
-        "test_support_imports_test.go",
+        "test_support_test.go",
         "visible_markdown_copy_test.go",
         "visible_markdown_test.go",
         "without_jit_test.go",
     ],
+    # The tests that run the host's go (go list ./... from packages/envoy, and go list over fixture
+    # modules) are textcheck_go_list_test's (below).
+    args = [
+        "-test.skip",
+        "^(TestTestSupportStaysInTestsAndEachServerPackageIsInAProgram|TestTheTestSupportRulesFindEachBreak)$$",
+    ],  # keep
     data = [
         "//:docs/kubernetes.md",  # keep
         "//packages/daemon:tree",  # keep
@@ -42,7 +48,31 @@ go_test(
     embed = [":textcheck"],
     deps = [
         "//packages/envoy/internal/contracts",
+        "//packages/envoy/testcheckout",
         "//packages/envoy/testexec",
         "//packages/envoy/testparallel",
+    ],
+)
+
+# The tests of this package that run the host's go (test_support_test.go: go list ./... from
+# packages/envoy, and go list over the fixture modules it writes), outside the sandbox: go needs
+# its module cache, its build cache and the network for a module the cache lacks, which .bazelrc's
+# ci config passes through (GOMODCACHE, GOCACHE, GOPATH, GOPROXY), and go embeds no link, which
+# every runfiles entry is, so go list runs in the checkout the runfiles link to. The module check
+# also walks the whole repository from its runfiles and parses every Go file, so its data is the
+# whole tree (//:tree), which holds what that go list reads too: text-checks' unit runs it on every
+# change; the package's other tests read only textcheck_test's data.
+# keep
+go_test_part(
+    name = "textcheck_go_list_test",
+    of = "textcheck_test",
+    args = [
+        "-test.run",
+        "^(TestTestSupportStaysInTestsAndEachServerPackageIsInAProgram|TestTheTestSupportRulesFindEachBreak)$$",
+    ],
+    data = ["//:tree"],
+    tags = [
+        "no-sandbox",
+        "requires-network",
     ],
 )

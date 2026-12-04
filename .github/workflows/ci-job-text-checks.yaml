@@ -18,7 +18,8 @@ name: CI job text-checks
 # module. Each module keeps its own package of them, internal/textcheck, and this job runs those
 # three packages, those checks' tests, those two pins, and every test that reads the whole tree
 # (`//:tree` in its data) that lint does not run itself: the daemon's credential check
-# (`textcheck_repository_walk_test`), the daemon plan-route code census (`api_census_test`), the
+# (`textcheck_repository_walk_test`), Envoy's test-support and program check (envoy's
+# `textcheck_go_list_test`), the daemon plan-route code census (`api_census_test`), the
 # Dispatch API's repository walks (`api_repository_walk_test`) and the models runner's nested
 # command (`runner_nested_command_test`). Bazel reaches those on every change, so they start this
 # one cheap runner, with no database, rather than the multi-leg daemon-go and envoy-go-race-api
@@ -82,6 +83,7 @@ jobs:
       BAZEL_UNIT: text-checks/text-checks
       BAZEL_TARGETS: >-
         //packages/envoy/internal/textcheck:textcheck_test
+        //packages/envoy/internal/textcheck:textcheck_go_list_test
         //packages/envoy/infra/internal/textcheck:textcheck_test
         //packages/daemon/internal/textcheck:textcheck_test
         //packages/daemon/internal/textcheck:textcheck_go_list_test

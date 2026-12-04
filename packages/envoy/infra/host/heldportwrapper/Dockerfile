@@ -23,6 +23,9 @@ WORKDIR /src/packages/envoy/infra
 # (sjawhar/legion#2512).
 ENV GOPROXY=https://proxy.golang.org|direct
 
+# The direct fallback uses Git, which the Alpine Go image does not include.
+RUN apk add --no-cache git
+
 # The module builds in module mode, from its go.mod and go.sum and the Envoy module its replace
 # names: the root go.work, which binds the two in CI, is outside this context, and `go work sync`
 # keeps each module's go.mod at the versions that workspace resolves, so both builds take the same

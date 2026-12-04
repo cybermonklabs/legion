@@ -2595,6 +2595,31 @@ The earlier daemon's answer to its launcher's hello carries no `memoryGuard` mem
 From that answer on the guard ends nothing, and the launcher sends no `launcher_memory_kill` frame on that connection: a report waiting then is dropped with a line.
 Such a pod is bounded by the kernel's stop of the whole container alone, until a launch that installs nothing replaces it with a pod of the earlier image.
 
+#### Rolling back below the release that ends an issue pod's grown agent
+
+The release that moved an issue pod's default act share to 75, made an issue pod's guard end a role's grown agent and act again after it gave a rise up, and added the guard's and the guest watch's `processes` lines ([The memory guard in an issue pod](#the-memory-guard-in-an-issue-pod)) is the one that carries the daemon API contract entry 20261203014205, `guard-agent-kills` (dispatch://INFRA-7466).
+It adds no key and no store migration, so a rollback below it needs no step of its own.
+
+**An issue pod's default act share moves back to 85.**
+A `legion.yaml` that sets no `issue_pods.act_percent` gets the earlier release's default, 85, which the earlier daemon hands each launcher at its next hello, and a file that sets the key keeps its value under either release.
+To keep 75 across the rollback, set `issue_pods.act_percent: 75`, which the earlier loader reads.
+The controller's pod keeps 85 under either release.
+
+**A pod of this release's image ends no agent under an earlier daemon.**
+No launch replaces a running issue pod for an image change alone ([Pinning a release that drops what a running pod still uses](#pinning-a-release-that-drops-what-a-running-pod-still-uses)), so the issue pods this release made go on running after the earlier daemon starts.
+That daemon's answer to each hello carries no `agentKills`, so each of their guards ends no role's agent and gives such a rise up as before, and its other kills and their reports go on unchanged.
+It still writes its `processes` lines and acts again after a give-up, which need nothing of the daemon, at the act share that daemon hands it.
+
+**A pod of an earlier image ignores `agentKills` under this release's daemon.**
+An issue pod that an earlier release made runs on under this release's daemon until a launch replaces it.
+Its launcher decodes the answer without the member it does not know, so its guard ends no agent, writes no `processes` line and gives a rise up as it did, at the act share this daemon hands it.
+Its hello does not say that its guard acts again after a give-up (`actsAfterGiveUp`), so where the file sets no `issue_pods.act_percent` this daemon hands it 85 rather than 75: such a guard reads nothing after a give-up while the reading stays at or above the mark, and at 75 a busy pod rests there.
+Where the file sets the key, it gets the file's value, as every issue pod launcher does.
+
+**Nothing in the database needs a statement.**
+The note of an agent's end is a `role_message` outbox row (`record.RoleMessage`), a kind the release before it decodes, so a note still queued at the rollback is delivered as any other role message.
+A launcher sends a `guard-agent` report only on a connection whose answer carried `agentKills`, so no earlier daemon receives one.
+
 ### Cutting over to the pod-owned disk
 
 This section is for a deployment already running issue pods of the release before this one (`legion-v10.1.0` to `legion-v10.2.x`), where each issue's Sandbox owned an `issue` volume claim that outlived its pods.
@@ -6308,7 +6333,7 @@ runtime:
     test_postgres: true         # optional, default false: every issue pod's roles container serves its own PostgreSQL for tests (A test database in the pod, above)
     test_postgres_disk: 20Gi    # optional, default none: the test database's own disk, a generic ephemeral volume of this size, at least 4Gi, that the pod's ephemeral-storage limit does not count; needs test_postgres: true (A test database in the pod, above)
     memory_guard:               # optional: the memory guard in each gVisor issue pod's launcher and in the gVisor controller pod's; a microVM pod's launcher, an issue pod's or the controller's, runs the guest watch instead (The memory guard in an issue pod, The memory guard in the controller's pod, and Memory in a microVM pod, below)
-      issue_pods: { enabled: true, act_percent: 85, floor_percent: 10, wait_seconds: 5, interval_milliseconds: 100 }   # the defaults
+      issue_pods: { enabled: true, act_percent: 75, floor_percent: 10, wait_seconds: 5, interval_milliseconds: 100 }   # the defaults
       controller_pod: { enabled: true, act_percent: 85, floor_percent: 10, wait_seconds: 1, interval_milliseconds: 100 }   # the defaults; read by the gVisor controller's pod under controller: daemon
     volume_trim: { enabled: true, high_percent: 85, low_percent: 70, min_age_minutes: 15, interval_seconds: 60 }   # optional, the defaults: the cache trimmer in each issue pod's launcher (below)
 bind: <the daemon host's own address, or 0.0.0.0 once advertise_host names one>
@@ -7586,7 +7611,7 @@ launcher: memory guard: off reason=the pod runs in a microVM, whose own kernel s
 
 It runs the guest watch in the guard's place (`memoryguard.Guest`, `packages/daemon/internal/memoryguard/guest.go`, started by `serveMemoryGuard`, `packages/daemon/internal/launcher/memoryguard.go`).
 The guest watch ends no process itself.
-It steers the pod's kernel to stop a command before an agent, names each process the kernel stopped, tells that process's role, and logs the pod's memory each hour.
+It steers the pod's kernel to stop a command before an agent, names each process the kernel stopped, tells that process's role, logs the pod's memory each hour, and beside each hour line and after each kill writes a line that names each large process.
 As the guard does, it runs only where the launcher is the container's first process: a launcher started any other way writes the guard's `off reason=the launcher is pid <n>, …` line and runs neither.
 The launcher knows that its pod runs in a microVM from its own `--microvm` flag, which is fixed when the pod is built, and never from the daemon's answer.
 `runtime.kubernetes.memory_guard` configures the gVisor guard alone, `issue_pods` the gVisor issue pods' and `controller_pod` the gVisor controller pod's:
@@ -7882,6 +7907,7 @@ launcher: guest memory: wake off reason=<why>
 launcher: guest memory: killed unnamed count=<k> oom_kill=<total> reading=<bytes> counter=<bytes> shmem=<bytes> limit=<bytes>
 launcher: guest memory: score failed pid=<pid> start_time=<ticks> score=<n> reason=<why>
 launcher: guest memory: hour start=<time> end=<time> current=<bytes> current_high=<bytes> current_high_at=<time> working_set=<bytes> working_set_high=<bytes> working_set_high_at=<time> anon=<bytes> file=<bytes> inactive_file=<bytes> shmem=<bytes> limit=<bytes> oom_kills=<n> unnamed=<n> raised=<n> unraised=<n>
+launcher: guest memory: processes trigger=<hour|kill> window=<time> at=<time> reading=<bytes|-> limit=<bytes|-> named=<n> rest_count=<n> rest_bytes=<bytes> unread=<n> left_out=0 no_role=<JSON> roles=<JSON> processes=<JSON>
 ```
 
 `start` comes once, when the watch starts.
@@ -7930,6 +7956,26 @@ The watch reads the usage at every scan, and `memory.stat` and the limit every 5
 
 A day's highest working set, the figure dispatch://INFRA-3735's canary compares with the node's, is the highest `working_set_high` of that day's lines.
 Read a pod's hourly lines with `kubectl logs <pod> -c roles | grep '^launcher: guest memory: hour '`.
+
+`processes` is the guard's `processes` line with the watch's prefix, its fields in the same order and read by the same rule ("The lines" in [The memory guard in an issue pod](#the-memory-guard-in-an-issue-pod)), with these differences:
+
+- `trigger` is `hour` or `kill`.
+  One comes right after each `hour` line, its `window` the hour that line closes.
+  One comes after each process the guest kernel killed, its `window` the hour it is written in: after the kill's `ended` line where the watch named it, and after the `killed unnamed` line, one for each kill that line counts, all in the order of the kills.
+  The watch writes them once its scan's own work is done, so a kill that a wake named or counted has its line at the first scan after that wake, and the wake's passes, which run while the kernel reaps its victim, read nothing for it.
+
+- Each line is one read of every process, made as it is written: `at` is the time of that read, and `reading` and `limit` are the cgroup's usage and limit read then, before the processes, each `-` where it does not read, as the `hour` line writes them.
+  So no read is left out, and `left_out` is always 0.
+
+- A process's `size` is the `RssAnon` plus the `RssShmem` of its `/proc/<pid>/status`, its resident anonymous and shared memory, which the guest kernel counts once in one process, and not its `VmRSS`, which adds the pages of the files it maps.
+  The roles' sums are sums of those sizes, not the cgroup's figure.
+
+- `unread` counts each process whose `status` did not read, one that left `/proc` since the list among them, or lacks either of those lines, as a zombie's does and a live process's whose main thread has exited, and each pid whose `stat` did not read: a missing line is no proof that the process holds no memory, so none of them is named or summed.
+
+- A kill's line is read after the kill, so it may no longer name the killed process; its `ended` line names it.
+  A watch that reads no `/proc` writes each line with no process.
+
+Read a pod's `processes` lines with `kubectl logs <pod> -c roles | grep '^launcher: guest memory: processes '`.
 
 ### The deployment's capability report
 
@@ -8174,7 +8220,7 @@ reviewer, merger):
    - It reaps every orphan its PID namespace adopts (what a `kubectl exec` leaves behind, and in a microVM pod a role's process that outlived its role-init, once the launcher's sweep has killed it), never a role's own generation, whose exit its role reads.
      Nor does it reap a process it runs for a step of its own (the test database's start script, the jj and git of a workspace restore, the leak-check install's run of the check, and each cache trimmer sweep's deleter), which its `pidGuard` holds until that step's own wait has read the exit: a step whose exit the reaper took first would fail with `waitid: no child processes`, or under gVisor at times `wait: no child processes` or `waitid: no such process`, which for the leak-check install refuses the role's launch.
 
-   - It runs a gVisor pod's memory guard, which near the limit ends one process that is neither Legion's own nor an agent's own, by the order of ends of [The memory guard in an issue pod](#the-memory-guard-in-an-issue-pod).
+   - It runs a gVisor pod's memory guard, which near the limit ends one process that is neither Legion's own nor an agent's own, by the order of ends of [The memory guard in an issue pod](#the-memory-guard-in-an-issue-pod), and a role's agent only where it would otherwise give a rise up and that agent grew by the floor or more.
      In a microVM issue pod it runs the guest watch instead, which steers the pod's own kernel to stop a command ([Memory in a microVM pod](#memory-in-a-microvm-pod)).
 
    - It sweeps the clone's stale git locks (item 3): a pass keeps a lock that a process of the container holds open and may remove one that none holds, and only PID 1 sees every role's processes.
@@ -8631,6 +8677,9 @@ above 3,328 MiB it sends the group SIGKILL and logs `codegraph <subcommand> for 
 The cap was measured in a Job of an issue pod's shape (2 CPUs, 8Gi, gVisor, the worker image's CodeGraph 1.6.4): `codegraph init` of cybermonklabs/legion, 12,651 indexed files, peaked at 2,792 MiB and of a second repository of 5,412 indexed files at 2,264 MiB, each at one parse worker.
 The cap is the larger plus a quarter, rounded up to a multiple of 256 MiB, unless that is above the guard's 85% mark less the median of the guard's hourly `reading_high` in INFRA's issue pods over the last day; then it is the largest multiple of 256 MiB under that bound.
 With the median at 3,616 MiB over the 24 hours to 2026-11-27T08:17Z, the bound is 3,347 MiB, so the cap is 3,328 MiB, and a pod whose six roles hold their median stays under the mark: a warm-up no longer takes the pod's sandbox down by itself.
+That bound was taken at the guard's mark of 85%, an issue pod's default then; at an issue pod's default of 75% since dispatch://INFRA-7466 the same median gives a bound of 2,528 MiB, below the cap and below the larger peak itself, so a warm-up near its peak beside six roles at their median can take the pod over the mark, where the guard acts and the warm-up and all it starts are processes it may end ("What it protects, and why" in [The memory guard in an issue pod](#the-memory-guard-in-an-issue-pod)).
+The cap stays at 3,328 MiB, since a cap by the bound at 75%, 2,304 MiB, would end every build of cybermonklabs/legion: the guard ends such a build before the host's kill point, and no role's turn ends.
+The warm-up records a build the guard ended as `killed`, ended by a signal, and that record holds every later warm-up of the workspace under the same CodeGraph and cap, so the workspace has no warm-up index until one of the two changes or the workspace is made again.
 
 Each build, and every other process of the pod, runs with `CODEGRAPH_NO_WAL_DEFER=1`, which the worker image sets and the warm-up's minimal environment carries: CodeGraph then keeps SQLite's own checkpoint interval during `sync` and an `index` over an existing index.
 Without it, a `sync` of 500 changed files of cybermonklabs/legion grew `.codegraph/codegraph.db-wal` to 1,190 MiB on CodeGraph 1.6.4 and past 1 GiB in 9 s on 1.5.0; with it, to 165 MiB, in 254 s against 137 s.
@@ -9887,12 +9936,13 @@ An issue pod's six roles share one memory limit, and under gVisor the host kerne
 a container that passes its limit is stopped whole, `OOMKilled`, and every role's turn ends with it ([Liveness rules](#liveness-rules)).
 The memory guard in the pod's launcher, where the deployment runs it (it is on by default), acts before that point.
 When the pod's anonymous memory reaches a share of the limit, the guard ends with `SIGKILL`, of the processes that are neither Legion's own nor an agent's own, the process that grew the most over its last few reads, else the largest one it has read at most once in its last two readings near the limit, else the one that grew the most since the guard's first kill while the reading stays near the limit, else the largest, a fork that still runs its parent's program counted by what it holds over its parent, and, from halfway between that share and the limit, every process that grew over its last few reads and, where one it may end is not new to its stay near the limit, every one that grew since the guard's first kill in that stay, every one that started during that stay and is no fork with memory of its own, and every one new to that stay with memory of its own, each a kill of its own, and the daemon tells the role of each process it ends why, on the role's own topic.
-The rest of the pod goes on: the guard never ends a role's agent, its shim or its `role-init`, so no role's turn ends for the kill, and the command that was ended fails in the turn that ran it.
+The rest of the pod goes on: the guard never ends a role's shim or its `role-init`, and ends a role's agent only where it would otherwise give a rise up and that agent grew by the floor or more ("What it ends where it would give a rise up", below), so no role's turn ends for the kill of a command, and the command that was ended fails in the turn that ran it.
+After each scan of all the pod's processes the guard writes a `processes` line that names each large process with its role, its size and its executable ("The lines", below).
 The guard is `packages/daemon/internal/memoryguard`, and the launcher runs it with the issue pod's rules (`serveMemoryGuard` and `podClassifier`, `packages/daemon/internal/launcher/memoryguard.go`).
 
 Measured on 2026-11-14 in gVisor test pods with memory limits of 4, 8 and 19 GiB, in the tester's `wc-gvisor` result at `bebc420b` (dispatch://INFRA-3557, from the Jobs of dispatch://INFRA-3557/artifact/wc-gvisor-jobs-md):
 with the guard off, the kernel stopped the sandbox when `AnonPages` was 95.5% to 99.4% of the limit;
-with the guard on at the defaults, each growing process — 64 MiB every 0.25 s, 256 MiB every 0.25 s, shared anonymous memory, a memfd written and never mapped, and a grower beside an unwritten 16 GiB memfd or with about 1 MiB of arguments — was ended when the reading was 85.0% to 90.0% of the limit, 8.8 to 14.7 ms after the guard's first reading at the mark, and the pod went on.
+with the guard on at the defaults of that release, an act share of 85, each growing process — 64 MiB every 0.25 s, 256 MiB every 0.25 s, shared anonymous memory, a memfd written and never mapped, and a grower beside an unwritten 16 GiB memfd or with about 1 MiB of arguments — was ended when the reading was 85.0% to 90.0% of the limit, 8.8 to 14.7 ms after the guard's first reading at the mark, and the pod went on.
 The earlier runs of those Jobs, recorded in the same issue's `wc-gvisor` results, put the kernel's lowest kill point at 95.4% (the tester's run at `bde5a751`) and took up to 36.9 ms to decide (the implementer's 8 GiB run of shared anonymous memory at `d6f81bbf`).
 
 **Where it runs.**
@@ -9900,7 +9950,7 @@ Only a launcher that is its container's first process, PID 1, runs the guard: th
 Only that process sees every process of the container, and every process that no `role-init` holds is its own; the rules below rest on both.
 A launcher started any other way writes one `off` line and runs no guard.
 The launcher of the controller's pod runs a guard with rules of its own ([The memory guard in the controller's pod](#the-memory-guard-in-the-controllers-pod)).
-Where `session_database.writer_audience` is set, the controller's launcher runs the roles-dir form as its container's first process, and the guard it runs there is this one, over the controller's `role-init`, at the settings the daemon hands the controller's pod (`serveMemoryGuard`).
+Where `session_database.writer_audience` is set, the controller's launcher runs the roles-dir form as its container's first process, and the guard it runs there knows the controller's processes as this one knows a role's, over the controller's `role-init`, but it is the controller pod's guard: the launcher tells its pod by its one role, `controller`, so that guard starts at the controller pod's act share of 85, takes the settings the daemon hands the controller's pod, ends no agent and takes no step after a give-up (`serveMemoryGuard`).
 A microVM issue pod's launcher runs no guard: the pod's own kernel stops one process rather than the whole pod, and the launcher runs the guest watch in the guard's place ([Memory in a microVM pod](#memory-in-a-microvm-pod)).
 
 **What it reads.**
@@ -9913,12 +9963,16 @@ In the band below the mark, at or above the mark and after a kill it also lists 
 at the first reading at or above the mark, where the band read sizes, it reads before its kill at most the `smaps` of the processes the band found, with the `exe` link and arguments of those the band read running their parent's program, and, where those show no growth or the reading is at or above the urgent share, one listing of the processes and, within half an interval, the files of the newest of those started since the band's last reading, and it reads every size only after its kill.
 At or above the urgent share, where the processes it may end at that reading hold one that is not new to the stay, it reads on after its kills, up to one interval from the reading at the mark, the files and `smaps` of the processes new to the stay that those reads did not reach ("What it ends", below).
 At or above the urgent share after a kill, once the processes it killed have exited or the wait has passed, it reads the `smaps` of the processes it read at the reading before first, and lists the processes and reads the rest only after the kills those reads send ("After a kill: the rise rule", below).
+At a reading where an issue pod's guard would give a rise up, it reads the `smaps` of every process the pod shows, on its loop, to size the agents ("What it ends where it would give a rise up", below).
+Each scan of every process for a `processes` line runs on a goroutine of its own, which no reading and no kill waits for ("The lines", below).
 Where `AnonPages` or the limit cannot be read, where the limit reads as no limit (2^62 bytes or more), where the system has no `pidfd_open`, through which the guard ends a process, or where the guard cannot list the processes of `/proc`, the guard writes one `off` line and does nothing more while the launcher runs.
 
 **What it ends.**
-The mark is `act_percent` of the limit (85 by default), and the band is the 10% of the limit below the mark, from 75% to 85% of the limit at the default.
+The mark is `act_percent` of the limit, 75 by default in an issue pod and 85 in the controller's pod ("The settings", below), and the band is the 10% of the limit below the mark, from 65% to 75% of the limit at an issue pod's default.
+In an issue pod the guard also ends, where it would otherwise give a rise up, a role's grown agent, and after a give-up it acts again at each further rise of 1% of the limit ("What it ends where it would give a rise up", below).
 At each reading in the band or above it, before a kill and after one, the guard lists every process of the container, finds the ones it may end (below) and reads their sizes.
-It reads no size below the band, none while it is off, and none after it has given a rise up until the reading goes below the mark: a pod below its band pays for its readings alone.
+On its loop it reads no size below the band, none while it is off, and none after it has given a rise up until the reading goes below the mark, but for an issue pod's reading 1% of the limit or more above the lowest since the give-up: a pod below its band pays for its readings and its scans of the hour alone.
+The scans of every process for the `processes` lines run on their own goroutine whether the guard is on or off and after a give-up ("The lines", below).
 The list leaves out a zombie or a dead process, state `Z` or `X` in its `stat`, whose `status` counts one thread or none:
 it holds no memory, and under gVisor its `exe` link answers `EACCES`, which would otherwise count it unread.
 A process in either state whose other threads still run is one whose main thread alone has exited: the guard keeps it in the list as a live process, and counts it unread, since its `exe` does not read ("What it does not do", below).
@@ -10033,7 +10087,7 @@ A process whose `stat`, `exe`, `ns/pid` or `smaps` the guard cannot read is not 
 When such a read fails, the guard reads the process's `stat` again first: a process that has ended meanwhile (gone, its pid taken by another, or now a zombie or dead process with no thread left) is left out with no line, since under gVisor a read of a process that has just exited answers `EACCES` rather than `ENOENT`.
 An `exe` or `ns/pid` that answers `ENOENT` is read the same way, and the process counts unread unless it has ended, since on Linux, by the kernel's source, the `exe` of a process whose main thread alone has exited answers `ENOENT` while its other threads hold its memory.
 A kill that fails, for a reason other than the end of the process, is logged once, that process counts as unread for as long as it lives, and the guard ends the next in the order: at that same reading, by its own sizes, where it chose the process before it listed the processes, and otherwise at the next reading.
-Where the reading at a kill is at or above the urgent share, the mark plus half the distance from the mark to the limit (92.5% of the limit at the default `act_percent`, which sets it, with no setting of its own), the guard ends at that reading, after the first process in its order, every other process it may end that grew over the window by 1 MiB or more, the most grown first, and then every other one of the three sets of the stay below, in its order of ends, each through its own pidfd and start time and each with an `ended` line and a report of its own.
+Where the reading at a kill is at or above the urgent share, the mark plus half the distance from the mark to the limit (87.5% of the limit at an issue pod's default `act_percent` of 75 and 92.5% at the controller pod's 85; `act_percent` sets it, with no setting of its own), the guard ends at that reading, after the first process in its order, every other process it may end that grew over the window by 1 MiB or more, the most grown first, and then every other one of the three sets of the stay below, in its order of ends, each through its own pidfd and start time and each with an `ended` line and a report of its own.
 The three sets of the stay are the processes it may end that grew by 1 MiB or more since the stay's first kill, as the order measures that growth; those that started during the stay, are not forks and hold memory of their own; and those new to the stay that hold memory of their own (INFRA-3531 R1 of spec version 46, by INFRA-3368's architect's decisions of 2026-11-20T13:55Z, 14:00Z, 14:05Z and 14:58Z).
 A stay in the band begins at its first reading in the band or above it, and a process started during it is one that the process table of that first reading did not list by its pid and start time, so a process that started in the interval just before that reading did not start during the stay.
 A fork there is a process that runs its parent's program by the fork test above, and it stays one while it runs the program its fork's read found ("After a kill: the rise rule", below), so a sleeping fork that started during the stay is not in the second set, whether it ranks at nothing, at the little it holds over its parent or, its parent ended, at its whole size, while a fork that has run a program of its own is.
@@ -10099,11 +10153,11 @@ At `6a1d8e2f`, which took that read for a fork's read only where a later read of
 Growth since the kill decides this, not the 300 ms window, so a process that grows in steps wider than the window counts as grown, and several processes that together grow faster than one kill frees are ended one after another below the urgent share, each once the one before has exited, and at or above it at one reading, where they grew over the window or since the kill, or are of the three sets of the stay on the condition "What it ends" above states for them (below).
 The order ranks by growth since the stay's first kill instead ("What it ends", above), so where the readings come more than 300 ms apart, or a grower's steps fall between the reads after a kill, or the reading dips below the mark in the band and comes back, a process that grew since that first kill still comes before a larger one that never grew; growth since the previous kill decides only whether the guard goes on.
 At a reading at or above the urgent share where the processes it may end hold one that is not new to the stay, the urgent rule ends each process of the three sets of the stay though it has not grown since the kill ("What it ends", above), so the processes new to the stay that the read-on at the mark did not reach end at the next such reading, and so do growers that started during the stay and have not stepped since the kill: at `4d6665d5`, in `4g-t4latepool-r3`, the next reading read 92.55% of the limit with no grower grown since the kill, so the guard waited there and the host ended the pod a reading later (INFRA-3531 R1 of spec versions 43 and 46).
-Where none of these holds, the guard ends nothing at that reading and reads again, and once the wait has passed it gives the rise up with a `stopped for this rise` line, `reason=not fallen`.
-So a rise that is a protected process's own, such as an agent's, in which nothing the guard may end grows, costs at most one kill below the urgent share; at or above it, where the processes the guard may end hold one that is not new to the stay, it can also cost every process of the three sets of the stay, which the urgent rule ends at the reading of that kill or at a later reading of the wait at or above that share ("What it ends", above).
-It gives the rise up with `reason=nothing to end` when the processes it may end hold less than the floor at a reading it would end one at.
-A stop that repeats writes that line at most once a minute ("The lines", below), and once a rise is given up the guard ends nothing more for it:
-it acts again only after the reading has gone below the mark.
+Where none of these holds, the guard ends nothing at that reading and reads again, and once the wait has passed it gives the rise up with a `stopped for this rise` line, `reason=not fallen`, where an issue pod's guard first ends a grown agent if it finds one ("What it ends where it would give a rise up", below).
+So a rise that is a protected process's own, such as an agent's, in which nothing the guard may end grows, costs at most one kill below the urgent share, and in an issue pod one more for each agent that grew by the floor or more; at or above it, where the processes the guard may end hold one that is not new to the stay, it can also cost every process of the three sets of the stay, which the urgent rule ends at the reading of that kill or at a later reading of the wait at or above that share ("What it ends", above).
+It gives the rise up with `reason=nothing to end` when the processes it may end hold less than the floor at a reading it would end one at, and in an issue pod no agent grew by the floor either.
+A stop that repeats writes that line at most once a minute ("The lines", below), and once a rise is given up the controller pod's guard ends nothing more for it:
+it acts again only after the reading has gone below the mark, where an issue pod's guard acts again at each further rise of 1% of the limit ("What it ends where it would give a rise up", below).
 At a reading at or above the urgent share, once every process killed at the reading of the kill has exited or the wait has passed, the guard first reads again, one at a time, the `smaps` of the processes it read at the reading before, in the order that reading put them in, and ends each one that grew by 1 MiB or more since the previous kill as soon as it has read it, before its next read and before it lists the processes (INFRA-3531 R1 of spec version 43, verification version 36).
 The first of those kills names its own rule, and goes only where the processes it read at the reading before hold the floor at their sizes there, with the sizes read again; each other is `urgent`, and one it read before the first, at whose read they did not hold the floor, goes with that first kill.
 With the first of those kills the reads again also end, by `urgent`, each process they read that grew over the window or, where one of the processes they are to read again is not new to the stay and still runs, is of the three sets of the stay ("What it ends", above): at once, before the next read, each they read before that kill, and each they read after it as soon as they have read it.
@@ -10114,8 +10168,49 @@ The reads again are reads that reading makes anyway, so the order adds no `smaps
 It reads them first because in INFRA-3531's tester's probe run r17 at `41d4f45b` the two readings after the kill at 89.96% of the limit showed nothing grown since that kill, the growers stepped before the next reading, 95.16%, and the guard read every process there for 205 ms before it ended the four growers left; the reading came 12.3 MiB from the 4 GiB kill point.
 Where none of them grew since the kill, or below the urgent share, the guard decides at that reading as above.
 
+**What it ends where it would give a rise up.**
+In an issue pod, and in neither form of the controller's pod, the guard has two rules more, both of dispatch://INFRA-7466, about a rise it would otherwise give up (`memoryguard.Config.IssuePod`, which `serveMemoryGuard` sets by the pod's roles).
+
+The first ends a role's agent, its Oh My Pi process (`rule=agent`, `endAgent`).
+The agent is the oldest direct child of the role's shim that runs the agent executable of the role's running generation, its links resolved, as the session peer finds it (`podClassifier`, `sessionPeer.findAgent`).
+So a start wrapper that has not run `exec` yet is no agent, and a Claude Code role has none: its shim's child is `legion claude-bridge`, a Legion process.
+Nothing else is an agent: no helper of Oh My Pi nor its eval kernel, the CodeGraph warm-up, the agent-secrets renewer, the working copy's adoption, a process the launcher holds, the test database, a `role-init`, a shim, or a command that runs the agent's executable.
+The agent stays protected ("What it protects, and why", below): the order of ends never chooses it, and this rule alone ends it.
+Its base is its size in the stay's base scan, the first scan of every process, of any trigger, that started in the stay and finished ("The lines", below), counted as that scan counts a size, its `smaps` with the memfds it holds by a descriptor and no process maps, whatever the `processes` line's floor and cap leave out.
+The stay begins at its first reading at or above the band's start and ends at its first reading below it, so neither a dip below the mark in the band nor a give-up ends it, and its bases go with it.
+An agent with no base, one that scan did not read or that started after it, is never ended: no base is 0, an earlier stay's or a later reading's.
+At or above the mark, at each place where the guard would give a rise up, where the processes it may end hold less than the floor and where the wait after a kill has passed with the reading not fallen and no kill chosen, whatever those processes hold, it first sizes every process the pod shows as a scan of every process does, on its loop.
+It ends the agent whose size grew the most over its base, where that growth is the floor or more, `floor_percent` of the limit (819.2 MiB at 8 GiB by default): a smaller agent that grew more goes first, and of equal growth the lower pid.
+It ends only an agent that this reading read and could end, of a role whose own newest answer carried `agentKills` ("The report and the note", below).
+It ends one agent at a reading, through its pidfd with its start time checked, as any first kill: the wait after a kill follows, and the guard decides again at the next reading.
+Where it finds no agent so grown, it gives the rise up as before.
+So it never ends an agent that grew by less than the floor, a helper of the agent, a Legion process, the test database, a `role-init` or a shim.
+The floor is the growth that marks the agent as the place of the rise: an idle agent moved by 2 MB to 70 MB over 25 to 58 hours, and the agents of the whole-pod kills dispatch://INFRA-7466 read grew by about 3 GB to 4 GB.
+Its `ended` line names `rule=agent` and `sizes=reading`, and its report carries the cause `guard-agent` ("The report and the note", below).
+The end of the agent ends the role's shim and `role-init`, and with them every process of the role: the launcher reports the generation's exit, and the daemon takes back the task the turn was running, counts one failed launch and starts the same session again with that task, or fails the claim at the limit of failed launches.
+The pod and every other role go on.
+
+The second acts again after a give-up (`actAfterStop`).
+Once the guard has given a rise up, for either reason, it keeps the lowest reading since, while the reading stays at or above the mark, and at each reading 1% of the limit or more above that lowest (81.9 MiB at 8 GiB), a step, it assesses the pod again and ends, in this order:
+
+1. where the processes it may end hold the floor between them, the first in its order of ends, as at any reading at the mark ("What it ends", above), its line naming that order's tier;
+
+2. else the process it may end that grew the most since the give-up, where it grew by 1% of the limit or more, whatever the others hold, with `rule=since-stop` and `sizes=reading`.
+   Its growth is its size at the step less its size where the give-up's assessment read it, and a process that started since the give-up, one the give-up's table did not list by its pid or listed with another start time, counts its whole size.
+   A process the give-up listed and did not size, its `smaps` or its `stat` unread there, protected then, or killed and not yet exited, has no base until a later give-up gives it one, so this choice does not choose it, and nor does it choose a process the step could not read;
+
+3. else the agent the first rule chooses, by the floor.
+
+A kill at a step is a kill of the rise: the wait after a kill follows, as after any kill, its `processes` line of trigger `kill` follows ("The lines", below), and what the guard kept of the give-up goes.
+A step that ends nothing gives the rise up again with `reason=nothing to end`, its `stopped for this rise` line under that line's bound of one a minute, and the next step is measured from that reading and from that assessment's sizes.
+A reading below the lowest since the give-up becomes that lowest and does nothing more, a reading less than a step above it assesses nothing and reads no `smaps`, and a reading below the mark ends the rise and what the guard kept of the give-up.
+It acts again because at an act share of 75 many pods rest above the mark, one of INFRA's at 75.8% of its limit for an hour, and where spared memory holds a rise the guard gives it up, after which a command that starts would grow with nothing to end it.
+The floor does not hold back the second choice: in a pod that rests at 77% of its limit in spared memory, a command held to the floor would have to reach 819.2 MiB at 8 GiB, the pod then at 87%, above the kill points of busy pods.
+The fastest single rise measured under gVisor, 43 MiB in one interval, crosses a step in about two intervals, and the mark at 75% is about ten steps below the lowest kill point read in INFRA's issue pods, 85.24% of the limit.
+
 **What it protects, and why.**
 The guard never ends a process whose end would cost a role its turn, or cost every role theirs: ending an agent ends that role's turn, and ending a command the agent ran does not.
+Its one exception is an issue pod's rule for a role's agent that grew by the floor or more, where the guard would otherwise give a rise up ("What it ends where it would give a rise up", above): that end costs that role its turn, and the role starts again in its own session.
 The launcher knows each protected process by its place in the process tree first, and by its executable and its arguments second, so a program that copies a name (an `omp` or a `worker-shim` that a command starts) is not protected (`podClassifier`).
 Outside every role it protects:
 
@@ -10156,31 +10251,39 @@ runtime:
     memory_guard:
       issue_pods:
         enabled: true
-        act_percent: 85
+        act_percent: 75
         floor_percent: 10
         wait_seconds: 5
         interval_milliseconds: 100
 ```
 
 Those are the defaults, and the guard is on under `runtime: kubernetes` wherever the file says nothing.
+An issue pod's default `act_percent` is 75, where the controller pod's is 85 ([The memory guard in the controller's pod](#the-memory-guard-in-the-controllers-pod)): in INFRA's busy gVisor issue pods the host ended the sandbox while the guard's last reading was 85.24% to 89.65% of the limit, charging about 0.8 GB to more than 1.2 GB that no reading in the sandbox shows, and two more pods lived with `AnonPages` at 75% or more until their kill, so 75% is the highest share below every kill point read (R1 of dispatch://INFRA-7466).
+At 75 the band starts at 65% of the limit and the urgent share is 87.5%.
+A project whose pods have a larger limit loses more room at 75% than it needs, and sets its own `act_percent`: a value the file sets is kept, whatever the default.
+Where the file sets no `act_percent`, the daemon sends 75 only to a launcher whose hello says that its guard acts again after a give-up (`actsAfterGiveUp` in `launcher_hello`), and 85 to every other issue pod launcher.
+A pod made with an earlier image keeps its launcher until a launch replaces it, and that launcher's guard has no steps after a give-up ("What it ends where it would give a rise up", above): it reads nothing after a give-up while the reading stays at or above the mark, so at 75 it would give a rise up and then leave a busy pod resting above the mark with nothing to end.
+A value the file sets is sent to every issue pod launcher, whatever its hello says.
+The pod's kind is told by its role, not by the launcher's form, so a controller's pod in the roles-dir form keeps the controller pod's 85 and its rules (`serveMemoryGuard`).
 The block configures the guard of gVisor issue pods alone, and does not turn off the guest watch of a microVM issue pod ([Memory in a microVM pod](#memory-in-a-microvm-pod)).
 The ranges are 50 to 90 for `act_percent`, 1 to 50 for `floor_percent`, 1 to 60 for `wait_seconds` and 50 to 5000 for `interval_milliseconds`, and the loader refuses a value outside its range by its whole key (`runtime.kubernetes.memory_guard.issue_pods.act_percent must be between 50 and 90`).
 `act_percent` stops at 90 so that the urgent share (below), halfway from it to the limit, is at most 95% of the limit: at 95 it would be 97.5%, above the lowest kill point INFRA-3531's tester measured at 4 GiB, 96.88% of the limit, where the guard's kills at one reading could not come before the host ends the pod.
-`act_percent` also sets the urgent share, halfway from the mark to the limit (92.5% of the limit at 85), at or above which a kill ends every process that grew over the window and, where the decision also holds a process it may end that is not new to the stay, every process of the three sets of the stay: grown since the stay's first kill, started during the stay and no fork with memory of its own, or new to the stay with memory of its own ("What it ends", above); the urgent share has no setting of its own, and no line prints it.
+`act_percent` also sets the urgent share, halfway from the mark to the limit (87.5% of the limit at 75, 92.5% at 85), at or above which a kill ends every process that grew over the window and, where the decision also holds a process it may end that is not new to the stay, every process of the three sets of the stay: grown since the stay's first kill, started during the stay and no fork with memory of its own, or new to the stay with memory of its own ("What it ends", above); the urgent share has no setting of its own, and no line prints it.
 The mapping is keyed by the kind of pod: `controller_pod` beside `issue_pods` is the block of the controller's pod ([The memory guard in the controller's pod](#the-memory-guard-in-the-controllers-pod)), and the loader refuses any other member as it refuses any other unknown key.
 Each block is settled from its own members and its own defaults, so a value under one never moves the other.
 The launcher checks the settings against the same ranges on its own side but `act_percent`'s, which goes up to 95 there, so it still takes the settings a daemon of an earlier release sends; settings outside them change nothing and write one `settings refused` line.
 
 The daemon hands the settings to the guard on its answer to each role's hello (`memoryGuard` in `launcher_hello_ack`), so a change reaches a running pod at its next connection, which every daemon restart gives it, and replaces no pod.
 The guard takes the settings of the newest answer of any role, and writes one `settings` line when they change.
-Before the first answer it runs at the defaults, so the pod is guarded while the daemon is away.
+It takes `agentKills` from each role's own newest answer, for that role alone ("The report and the note", below).
+Before the first answer it runs at the defaults, an act share of 75, so the pod is guarded while the daemon is away.
 Under `enabled: false` the daemon's answer carries no settings, the same answer a daemon built before the guard gives: the guard turns off with one line, and a later answer that carries settings turns it on again.
 Off, the guard still takes its readings and writes its hourly lines, and it ends nothing.
 A dropped connection leaves the settings in force.
 
 **The lines.**
 Every line of the guard starts `launcher: memory guard: ` in the `roles` container's log and carries `key=value` fields (`packages/daemon/internal/memoryguard/lines.go`):
-sizes in bytes, times in RFC 3339 UTC, `wait` and `interval` as Go durations (`5s`, `100ms`), and a process's name last and in quotes.
+sizes in bytes, times in RFC 3339 UTC, `wait` and `interval` as Go durations (`5s`, `100ms`), and a process's name last and in quotes, but in the `processes` line, whose last three fields are JSON (below).
 A line names a process by the base name of its executable, the target of its `/proc/<pid>/exe` link, or by its `comm`, the name in its `stat`, where that link cannot be read (`processName`).
 Each character of the name that does not print is escaped (`\n`, `\x1b`, `\u202e`), and the name is cut to 256 bytes with `…` where it was cut.
 No line prints an argument of a process, because an argument is text the process chose, and it may hold a credential that no masking rule names, such as a positional password.
@@ -10192,12 +10295,13 @@ launcher: memory guard: started act_percent=<n> floor_percent=<n> wait=<d> inter
 launcher: memory guard: settings act_percent=<n> floor_percent=<n> wait=<d> interval=<d>
 launcher: memory guard: off: the daemon's acknowledgement carries no settings
 launcher: memory guard: settings refused: <why>; nothing changes
-launcher: memory guard: ended pid=<pid> role=<role> size=<bytes> reading=<bytes> counter=<bytes> shmem=<bytes> limit=<bytes> rule=<grew|new|grew-since-kill|largest|urgent> sizes=<band|reread|search|reading> less_parent=<bytes> new_read=<-|reached:own> executable="<name>"
+launcher: memory guard: ended pid=<pid> role=<role> size=<bytes> reading=<bytes> counter=<bytes> shmem=<bytes> limit=<bytes> rule=<grew|new|grew-since-kill|largest|urgent|agent|since-stop> sizes=<band|reread|search|reading> less_parent=<bytes> new_read=<-|reached:own> executable="<name>"
 launcher: memory guard: stopped for this rise reason=<not fallen|nothing to end> reading=<bytes> endable=<bytes> protected=<bytes> unread=<bytes> unheld=<bytes> limit=<bytes> left_out=<n> unread_processes=<none|pid[:bytes][,pid[:bytes]]…>
 launcher: memory guard: hour start=<time> end=<time> reading_high=<bytes> reading_high_at=<time> reading_low=<bytes> counter_high=<bytes> counter_low=<bytes> largest_pid=<pid> largest_role=<role> largest_size=<bytes> largest_executable="<name>"
 launcher: memory guard: off reason=<why>
 launcher: memory guard: unread pid=<pid> reason=<why>
 launcher: memory guard: kill failed pid=<pid> reason=<why>
+launcher: memory guard: processes trigger=<hour|band|kill|stopped> window=<time> at=<time> reading=<bytes> limit=<bytes> named=<n> rest_count=<n> rest_bytes=<bytes> unread=<n> left_out=<n> no_role=<JSON> roles=<JSON> processes=<JSON>
 ```
 
 `started` comes once, with the first reading, and `settings` once for each change of the settings.
@@ -10210,11 +10314,13 @@ For a process started since the band's last reading it is the `smaps` the readin
 `grew-since-kill`, none grew or is in the new tier, and it grew the most since the first kill of this stay in the band, which a dip below the mark that stays in the band does not end;
 `largest`, none of these applies and it is the largest.
 `urgent`, the reading was at or above the urgent share and it grew over the window, or, at a reading after a kill, it was read at the reading before and grew since that kill, or it is of the three sets of the stay (grown since the stay's first kill, started during the stay and no fork with memory of its own, or new to the stay with memory of its own) on the condition "What it ends" above states for them, though it was not the first: a kill beside the first at that reading, whose line names its own rule, or the first kill of a reading after a kill where those sets were the one reason to act and the order put before it a process the urgent rule does not end, such as a pool's parent flat since before the stay's first kill; where the order put no such process before that first kill, its line names its own rule ("What it ends" and "After a kill: the rise rule", above).
+`agent`, a role's agent that an issue pod's guard ended where it would otherwise give the rise up ("What it ends where it would give a rise up", above).
+`since-stop`, a process an issue pod's guard ended at a step after a give-up as the one that grew the most since it, by 1% of the limit or more (the same section).
 `sizes` says where the sizes it was chosen by came from:
 `band`, the band's sizes alone, at the first reading at or above the mark;
 `reread`, those and the `smaps` read again at that reading;
 `search`, those and the processes started since the band's last reading that the reading at the mark found;
-`reading`, the sizes of the reading the kill is sent at, as every kill after a kill of the rise has, and every first kill the band's sizes cannot decide.
+`reading`, the sizes of the reading the kill is sent at, as every kill after a kill of the rise has, every first kill the band's sizes cannot decide, and every kill of `agent` or `since-stop`.
 `less_parent` is how much of its size the order did not count: for a fork that runs its parent's program, its parent's size at the guard's latest read of the parent, or its own size where that is less ("What it ends", above), and 0 for every other process.
 So `size` less `less_parent` is the size it ranked by where its tier ranks by size, and `size` is always the process's own.
 `new_read` says what the reads at the reading at the mark read of the processes new to the stay that the guard may end, for a first kill decided where no process the band found had grown by the band's sizes, or at a reading at or above the urgent share, where those reads always read the band's growers again and look for the processes started since: `<reached>:<own>`, how many of them they read the `smaps` of (the band's processes new to the stay that they reached, and the processes started since that the search found), and of those how many rank above nothing, with memory of their own after the fork discount and their program read again.
@@ -10238,26 +10344,59 @@ writes this line at most once a minute by the guard's clock, and leaves the stop
 the next line written carries in `left_out` how many stops it left out since the line before it, and `left_out=0` when it left out none.
 The sizes of the protected and unread processes, and the list of `unread_processes`, are read and built only for a line written, so a reading that keeps crossing the mark does not read them at every crossing;
 the process scan and the smaps of the processes the guard may end still run at each reading in the band, at or above the mark and after a kill, since they decide whether it acts and what it ends.
-`hour` comes once an hour from the guard's start, with the highest and lowest readings and counters of that hour, the time of the highest reading, and the largest process the guard saw, protected processes included.
-The guard measures that largest process again, in a goroutine of its own that delays no reading, each time a new high of the hour is at least 1% of the limit above the high it last measured at.
-It takes the reading into the hour's highest and lowest, reads the counter every 5 seconds and starts that measure only once it has decided on the reading, so none of them comes between a reading at the mark and its kill.
+In an issue pod, where a stay has agent bases and an eligible agent is listed, the guard also sizes every process at each give-up to find a grown agent (`endAgent`).
+`hour` comes once an hour from the guard's start, with the highest and lowest readings and counters of that hour, the time of the highest reading, and the largest process the guard saw, protected processes included: the first process of that hour's last finished hour scan, whose `processes` line is the last one of the hour's `window` and trigger `hour` before it.
+The guard scans every process again for it, in a goroutine of its own that delays no reading, each time a new high of the hour is at least 1% of the limit above the high its last hour scan started at, and a start that finds a scan running is tried again at the next reading at the hour's high.
+It takes the reading into the hour's highest and lowest, reads the counter every 5 seconds and starts that scan only once it has decided on the reading, so none of them comes between a reading at the mark and its kill.
 `off reason=` turns the guard off while the launcher runs, for one of the reasons in "What it reads" above, and a launcher that is not its container's first process writes it as `off reason=the launcher is pid <n>, not the container's first process, …`.
 A panic on the guard's loop writes `off reason=panic: <value> at <function> (<file>:<line>)`, and one in its measure of the largest process writes `off reason=panic in the scan for the largest process: <value> at …` at the next reading, before the guard decides on it; either turns the guard off for good as an unreadable pod does, so the panic ends the guard rather than the launcher, the pod's first process.
 `unread` comes once for each process the guard could not read, and `kill failed` once for each process a kill failed on, which counts unread from then on; the guard ends no such process, and each is in the `unread_processes` of a `stopped for this rise` line written while it lives.
 Read a pod's hourly lines with `kubectl logs <pod> -c roles | grep '^launcher: memory guard: hour '`.
 
-The launcher writes three lines of its own about the reports below, each behind the role's `<role>: ` prefix:
+`processes` comes after each scan of every process the pod shows, protected ones among them, at the guard's first reading after that scan ended, and when the guard stops for a scan that ended after its last reading (`processesLine`, `takeScan`).
+`trigger` says what started the scan:
+`hour`, the first reading of the hour and each new high of it 1% of the limit or more above the high the hour's last scan started at;
+`band`, the first reading of each stay at or above the band's start, 65% of the limit at an issue pod's default, and then a reading of the stay 10 seconds or more after the stay's last `band` scan started, whether the guard is on or off, where the stay ends only at a reading below the band's start;
+`kill`, the first kill of a rise once its lines are written, and the first kill of a step after a give-up, but no kill that found its process gone;
+`stopped`, each `stopped for this rise` line written, after that line's own reads, and no stop it left out.
+No scan starts between a reading at or above the mark and its kills: each starts once the reading's decision, its kills and their lines are done.
+One scan runs at a time, on a goroutine of its own that no reading and no kill waits for, and its slot stays busy until its line is written.
+An `hour` or `band` start that finds the slot busy starts no scan and counts in the next line's `left_out`.
+A `kill` or `stopped` start that finds it busy waits as the one pending start, a newer one replacing it and the one replaced counting in nothing, and starts at the first reading after the running scan's line is written.
+So each first kill of a rise and each `stopped` line written has a `processes` line: the first line of trigger `kill` or `stopped` after it.
+`window` is the start of the hour the scan started in, and `at`, `reading` and `limit` are the reading it started at: its time, `AnonPages` and the limit.
+An `hour` line's own `processes` line is the last one of its `window` and trigger `hour` before it; where no hour scan of the hour finished, one line of trigger `hour` follows the `hour` line, names no process, gives the hour's high as its reading and counts the scans left out, and a scan that ends after its hour is written with its own `window` and is no `hour` line's.
+`processes`, the last field, is a JSON array of `{"pid":…,"role":…,"size":…,"executable":…}`: the scan's largest process first whatever its size, then each other process of 16 MiB (16,777,216 bytes) or more, the largest first and of equal sizes the lower pid first, at most 64 in all.
+`size` is the size "What it ends" above counts, over every process the scan read; `role` is the classifier's, JSON `null` for a process of no role, since `none` is a valid role name, where the other lines keep `none`; and `executable` is the name the other lines give, which a JSON parser reads back as it is, a quote, a backslash, a comma or a space in it included.
+`named` is how many processes the list names, and `rest_count` and `rest_bytes` the count and the sum of every other process the scan read, below 16 MiB or past the 64.
+`unread` counts the processes whose `smaps` the scan could not read and that had not ended, and the pids whose `stat` it could not read, none of them named or summed.
+`left_out` counts the `hour` and `band` scans not started since the `processes` line before it because a scan was running.
+`no_role` is `{"count":…,"bytes":…}` over every process of no role the scan read, and `roles` an object from each role to the same over every process of that role the scan read, named or not, so a role named `none` and no role never share a total.
+The processes that hold a pod's resting level are 16 MiB or more, an Oh My Pi daemon broker of about 79 MB and the test database and `legion` of 50 MB to 110 MB each among them, so a small process of a fan-out counts in the rest, and six roles of four such processes each are 24 of the 64.
+A name is at most 256 bytes and its JSON at most twice that, with no HTML character escaped, so 64 names of any length keep the line under 40,000 bytes.
+containerd splits a log record longer than 16,384 bytes, and on 2026-12-02 Cloud Logging gave back lines of 16,385, 20,000 and 40,000 bytes from a gVisor pod of INFRA's issue pods' cluster each as one entry of its whole length (dispatch://INFRA-7466).
+Read the fields up to `left_out` as the other lines' fields, and then each of `no_role`, `roles` and `processes` as one JSON value, `processes` running to the line's end: never split those three on spaces, since a name may hold one.
+A `kill` line's scan starts after the kill is sent, and a killed process took up to 138 ms to exit in the controller pod's measured runs ("What gVisor measured" in [The memory guard in the controller's pod](#the-memory-guard-in-the-controllers-pod)), so that line may name the ended process or not; the `band` lines before it and the kill's `ended` line name it.
+Under gVisor a fork reports the pages it shares with its parent as its own, so the sizes can sum to more than the reading, which the line gives beside them.
+Read a pod's `processes` lines with `kubectl logs <pod> -c roles | grep '^launcher: memory guard: processes '`.
+
+The launcher writes four lines of its own about the reports below, each behind the role's `<role>: ` prefix:
 
 ```text
 <role>: launcher: memory guard: report dropped sequence=<n> pid=<pid> reason=32 reports already wait for a connection, the most a role keeps
 <role>: launcher: memory guard: report dropped sequence=<n> pid=<pid> reason=this connection's acknowledgement carries no memory guard settings, so the daemon behind it may not know the report
+<role>: launcher: memory guard: report dropped sequence=<n> pid=<pid> reason=this connection's acknowledgement carries no agentKills, so the daemon behind it may not know the report
 <role>: launcher: memory guard: report unsent sequence=<n> pid=<pid> reason=<why>; the next connection carries it
 ```
 
 **The report and the note.**
 For each process of a role that it ends, the guard gives a report to that role's part of the launcher, which sends it to the daemon as one `launcher_memory_kill` frame on the role's connection:
 the guard's own id, its count of kills, the pid, the process's name as its lines give it (`executable`, at most 256 bytes and no argument), the process's size, the reading, the counter and the limit.
+A report of a role's agent carries the cause `guard-agent`, which the guard's other reports leave out.
 The launcher sends a report only on a connection whose answer carried settings, since a daemon built before the guard closes a connection on a frame it does not know, and it drops a report waiting for any other connection with a line.
+A report of a role's agent goes only on a connection whose own answer carried `agentKills` besides, which a daemon of the daemon API contract entry 20261203014205 or later sets on its answer to every issue pod's launcher, whatever `memory_guard` says, and on no controller pod's.
+On any other connection the launcher drops it with a line and still sends the reports behind it, each report read against the connection that sends it, so one queued across a reconnect goes by the new connection's answer.
+The guard ends a role's agent only where that role's own newest answer carried `agentKills`, so a launcher that meets a daemon of an earlier release ends no agent, and a launcher of an earlier release ignores the member.
 Up to 32 reports wait while the role has no connection, and a 33rd drops the oldest with a line, or the next oldest while the oldest is being written.
 A process of no role has its `ended` line and no report.
 The daemon applies each report once, under the event id `memory-guard-kill:<guard>:<sequence>`, so a report sent twice tells the role once.
@@ -10269,10 +10408,18 @@ The message names the process as the lines do, by its executable's base name or 
 The launcher's memory guard stopped one of your processes with SIGKILL because the pod was near its memory limit: `<name>` (pid <pid>) held <size> of anonymous memory while the pod's anonymous memory read <reading> of its <limit> limit. The pod's other processes and your session go on. Heavy work — a build, a whole test suite, anything that needs much memory — runs where your deployment's instructions say, not in this pod: read skill://legion-worker/references/tools.md before you run it again.
 ```
 
+For a report of the cause `guard-agent` the note is `guardAgentKillNote`'s, and the daemon logs `workflow: the role whose agent the memory guard stopped is told why`:
+
+```text
+The launcher's memory guard stopped your agent with SIGKILL because the pod stayed near its memory limit: `<name>` (pid <pid>) held <size> of anonymous memory while the pod's anonymous memory read <reading> of its <limit> limit. Your agent had grown by the guard's floor (floor_percent of the limit) or more since the pod's memory first came near the limit, and ending your commands would not have freed that memory: they held too little of it, or none of them grew while the memory went on rising. Your turn ended with your agent, and so did every other process of your role. The daemon then starts the same session again and sends again any task that the turn was running. It counts each such exit of a role's process as a failed launch, and at the limit of failed launches it fails your claim instead. Heavy work — a build, a whole test suite, anything that needs much memory — runs where your deployment's instructions say, not in this pod: read skill://legion-worker/references/tools.md before you run it again.
+```
+
+That note does not say that the session goes on: the end of the agent ends the role's generation, which the daemon reads as the role's process gone (`died`, `packages/daemon/internal/supervise/machine.go`), and like the `kernel-protected` note of a microVM pod's agent it may reach nobody, since the daemon has the dead session's registration deleted before the same session starts again ("The report and the note" in [Memory in a microVM pod](#memory-in-a-microvm-pod)).
+
 A note can be lost in each of these cases, and in each the `ended` line stays in the container's log:
 
 - The launcher dropped the report, with one of its lines above:
-  32 reports already waited, or the connection's answer carried no settings.
+  32 reports already waited, or the connection's answer carried no settings, or, for a report of a role's agent, no `agentKills`.
 
 - The launcher wrote the report on a connection that the daemon then replaced:
   the launcher counts a report as sent once it is written, and does not send it again.
@@ -10288,7 +10435,8 @@ A note can be lost in each of these cases, and in each the `ended` line stays in
 
 **What it does not do.**
 
-- It does not end memory that Oh My Pi holds in its own process, its embedded shell engine's included: that process is a role's agent, which the guard never ends.
+- It does not end memory that Oh My Pi holds in its own process, its embedded shell engine's included, but by an issue pod's rule for a grown agent ("What it ends where it would give a rise up", above).
+  An agent that grew by less than the floor since the stay's base scan, or that no scan of the stay read, is never ended, nor an agent whose role's answer carried no `agentKills`, and the controller pod's guard ends no agent.
 
 - It does not free the pages of the pod's memory filesystems (tmpfs): `AnonPages` counts them and no kill frees them, so they show in a `stopped for this rise` line as `unheld`.
 
@@ -10299,9 +10447,10 @@ A note can be lost in each of these cases, and in each the `ended` line stays in
   Where a process holds a written memfd and an unwritten one, or two processes hold different ones, each counts up to the whole `Shmem` reading, so their sizes may together count the same pages more than once.
   The guard can then end a holder whose end frees less than its size said.
 
-- It does not act again while memory it may not end holds the pod above the mark, or once the wait after a kill has passed with the reading not fallen, nothing it may end grown since that kill and, at a reading at or above the urgent share where it may end a process that is not new to the stay, no process of the three sets of the stay ("What it ends", above).
+- It does not act again while memory it may not end holds the pod above the mark, or once the wait after a kill has passed with the reading not fallen, nothing it may end grown since that kill and, at a reading at or above the urgent share where it may end a process that is not new to the stay, no process of the three sets of the stay ("What it ends", above), but for an issue pod's agent rule and its steps after a give-up ("What it ends where it would give a rise up", above).
   When the processes it may end hold less than the floor, it writes `reason=nothing to end`; when a kill freed nothing and nothing it may end grew since it or, at such a reading, is of those sets, or what it may end holds less than the floor, `reason=not fallen`.
-  Either way it ends nothing more until the reading has gone below the mark: a process that grows meanwhile is not ended, and the kernel can still stop the sandbox before then.
+  Either way it ends nothing more until the reading has gone below the mark, or in an issue pod until a step 1% of the limit above the lowest reading since: a process that grows meanwhile by less than a step is not ended, nor at a step an agent that grew by less than the floor, and the kernel can still stop the sandbox before then.
+  dispatch://INFRA-7466 accepts that risk for an agent, since ending one for a rise of 1% of the limit would end agents whose memory only moves up and down.
   A reading that keeps crossing the mark has at most one such line a minute, with the stops left out counted in `left_out`, and a crossing at which the processes it may end hold the floor is still acted on at once.
 
 - It does not stop a fill faster than its margin.
@@ -10343,7 +10492,8 @@ When the pod's anonymous memory reaches a share of the limit, the guard ends wit
 The rest of the pod goes on: the guard never ends the launcher, the shim or Oh My Pi, so the controller's turn does not end for the kill, and the command that was ended fails in the turn that ran it.
 The launcher runs the guard with the controller pod's rules (`serveMemoryGuard` and `controllerClassifier`, `packages/daemon/internal/launcher/memoryguard.go`).
 "What it reads", "What it ends" and "After a kill: the rise rule" of the issue pod's guard above hold here as written, among them the order of ends with the processes new to the stay in the band that hold memory of their own, growth since the stay's first kill and a fork ranked by its size less its parent's in it, the kill at one reading at or above the urgent share of every process that grew over the window or is of the three sets of the stay (those sets on the condition "What it ends" states for them), the band, and the first kill chosen at the mark, with the `smaps` and a fork's program read again and the processes started since the band's last reading looked for where none grew or at the urgent share, and the `rule`, `sizes`, `less_parent` and `new_read` of each `ended` line.
-The controller's pod has its own list of what the guard spares (below) and its own longest wait after a kill, 1 second by default ("The settings", below).
+The two rules of "What it ends where it would give a rise up" above are an issue pod's alone: in either of the launcher's forms the controller pod's guard ends no agent and, once it has given a rise up, ends nothing more for that rise until the reading has gone below the mark.
+The controller's pod has its own list of what the guard spares (below), its own act share, 85 by default where an issue pod's is 75, and its own longest wait after a kill, 1 second by default ("The settings", below).
 Where `runtime.kubernetes.sandbox.type` is `microvm` the controller's pod runs in a microVM, whose own kernel stops one process of the container rather than the whole container, and its launcher runs the guest watch in this guard's place ("In the controller's pod" in [Memory in a microVM pod](#memory-in-a-microvm-pod)).
 
 **What gVisor measured.**
@@ -10361,7 +10511,7 @@ Across the ten waves of 2026-11-17 and 2026-11-18 at `b895ae8a` to `1c9d541d`, t
 Only the launcher's single-role form runs this guard, and only as the first process of its container, PID 1: the `legion launcher --role controller` of the controller's pod, under `runtime: kubernetes` and `controller: daemon`, in gVisor.
 Only that process sees every process of the container.
 A launcher started any other way writes one `off` line and runs no guard.
-Where `session_database.writer_audience` is set, the controller's launcher runs the roles-dir form instead, and the guard it runs there is an issue pod's, over the controller's `role-init`, at this pod's settings ("The pod under `writer_audience`" in [Daemon-launched controller](#daemon-launched-controller)).
+Where `session_database.writer_audience` is set, the controller's launcher runs the roles-dir form instead, and the guard it runs there knows the controller's processes as an issue pod's guard knows a role's, over the controller's `role-init`, but keeps this pod's act share and rules, since the launcher tells the pod by its one role, `controller` ("The pod under `writer_audience`" in [Daemon-launched controller](#daemon-launched-controller)).
 The controller's pod runs in the project's sandbox ([Pods in microVMs](#pods-in-microvms)).
 In gVisor its launcher runs this guard, and its kill reports go on a connection whose acknowledgement carried guard settings, as a gVisor issue pod's do.
 In a microVM, where the launcher is given `--microvm`, it runs the guest watch in the guard's place, and its reports go on a connection whose acknowledgement carried `kernelKills` (`runsGuest`, `packages/daemon/internal/launcher/launcher.go`).
@@ -10445,7 +10595,7 @@ runtime:
 
 Those are the defaults, and the guard is on in a gVisor controller pod wherever the file says nothing.
 The block configures the guard of a gVisor controller pod alone, and does not turn off the guest watch of a microVM controller pod ([Memory in a microVM pod](#memory-in-a-microvm-pod)).
-The block has the five members of `issue_pods`, with the same ranges and the same defaults but the wait, and the loader refuses a value outside its range by its whole key (`runtime.kubernetes.memory_guard.controller_pod.act_percent must be between 50 and 90`).
+The block has the five members of `issue_pods`, with the same ranges and the same defaults but the act share, 85 here where an issue pod's is 75, and the wait, and the loader refuses a value outside its range by its whole key (`runtime.kubernetes.memory_guard.controller_pod.act_percent must be between 50 and 90`).
 The wait after a kill is 1 second here, where an issue pod's is 5.
 It is the most the guard waits: it decides at each reading once every process it killed at the reading of the kill has exited, one process below the urgent share and at or above it every process that grew or is of the three sets of the stay on the condition "What it ends" above states for them, so the wait holds it back only while one of them has not exited, and the wait bounds how long it reads on with no fall and no growth since the kill before it gives the rise up.
 In the 4 GiB run of the tester's shared-page probe ("What it ends" above), the pod ended 3.4 seconds after a kill that freed nothing, and a wait of 1 second has the guard decide on the next process before such an end, also where a killed process has not exited.
@@ -10454,12 +10604,13 @@ The daemon hands the controller pod's launcher this block alone, on its answer t
 The same answer carries `kernelKills: true`, which a gVisor controller pod's launcher ignores; a microVM controller pod's launcher applies none of this block's settings and reads `kernelKills` alone.
 So a change applies at the launcher's next connection, which every daemon restart gives it, and replaces no pod.
 Before the first answer the guard runs at these defaults, its wait of 1 second included, so the pod is guarded while the daemon is away.
+In the roles-dir form under `writer_audience` it starts instead at an act share of 85 and an issue pod's wait of 5 seconds (`memoryguard.ControllerRolesDirStart`), the start that form had before an issue pod's default moved to 75, until its first answer hands it this block.
 Under `enabled: false` the daemon's answer carries no settings, the same answer a daemon built before this guard gives: the guard turns off with one line, and a later answer that carries settings turns it on again.
 The launcher's own check of the ranges, the `settings` line, and the readings and hourly lines of a guard that is off are as "The settings" above says.
 
 **The lines.**
-The guard writes the lines of "The lines" above, and a line that names a role names `controller` (`role=controller`, `largest_role=controller`); its `stopped for this rise` line names the processes it could not read in `unread_processes`, as there.
-In this container the launcher's three lines about the reports carry no `<role>: ` prefix.
+The guard writes the lines of "The lines" above, its `processes` lines among them, and a line that names a role names `controller` (`role=controller`, `largest_role=controller`, and a `processes` line's `roles` holds `controller` alone); its `stopped for this rise` line names the processes it could not read in `unread_processes`, as there, and no `ended` line of it names `rule=agent` or `rule=since-stop`.
+In this container the launcher's lines about the reports carry no `<role>: ` prefix.
 
 **How a running controller pod takes it.**
 The guard is part of the launcher, which is the image's `legion`, so the controller's pod takes the guard only when it runs on an image of the release that adds it.
@@ -10486,7 +10637,7 @@ A suspend and resume of the controller's claim (`legion claims suspend`, then `l
 ### One session load at a time in an issue pod
 
 An issue pod's roles share one memory limit, and an Oh My Pi process that resumes a long session peaks at about 3.6 to 4.3 GiB for some tens of seconds while it loads, then falls to about 1.2 to 1.5 GiB.
-Two such loads at once can pass an 8 GiB pod's limit, where the memory guard can stop nothing, since every byte is in agents' own processes ([The memory guard in an issue pod](#the-memory-guard-in-an-issue-pod)), and the kernel stops the whole pod.
+Two such loads at once can pass an 8 GiB pod's limit, where the memory guard finds no command to end, since every byte is in agents' own processes, and can end a loading agent only where it grew by the floor since the stay's base scan, which costs that role its turn ([The memory guard in an issue pod](#the-memory-guard-in-an-issue-pod)); otherwise the kernel stops the whole pod.
 So the daemon starts the roles of one issue pod one at a time (`PodStarts`, `internal/supervise/podstart.go`):
 a role's process starts only when no other role of that pod is loading its session and no role ahead of it waits.
 
@@ -12236,7 +12387,7 @@ The daemon probes a pod by reading it and consulting the worker stream's live re
   — one role's process exiting is that role's **dead (gone)** alone, and changes nothing for its siblings.
   The `roles` container terminated (its PID 1 exited, `OOMKilled`, an eviction) ends every role of the issue:
   each is **dead (gone)**, its detail naming the container's reason and exit code and quoting that role's own last 20 `<role>: ` lines of the container's log, then the container's last 20 unprefixed lines (`roleLog`, `observe.go`).
-  The launcher's memory guard ends one process near the limit so that the container does not end `OOMKilled` ([The memory guard in an issue pod](#the-memory-guard-in-an-issue-pod)), and it never ends a role's `role-init`, shim or agent, so a role whose command it ended stays **alive** by these rules and is told of the kill on its role topic.
+  The launcher's memory guard ends one process near the limit so that the container does not end `OOMKilled` ([The memory guard in an issue pod](#the-memory-guard-in-an-issue-pod)), and it never ends a role's `role-init` or shim, so a role whose command it ended stays **alive** by these rules and is told of the kill on its role topic, while a role whose grown agent it ended is **dead (gone)** by that generation's exit, is told why, and starts again in its own session.
   No status at all for the container → **unknown**.
   A connected launcher reporting a child of the recorded generation for the role is **alive**, even when Kubernetes still shows the container's previous instance terminated for a moment after a restart:
   that one answer is asked first, and it alone outranks the terminated status.
@@ -14174,7 +14325,8 @@ So the controller's agent finds each directory where it always has, and it reads
 The roles-dir form changes six things for the controller:
 
 - The memory guard knows the controller's processes by the `role-init` above them, as an issue pod's guard knows each role's (`podClassifier`), in place of `controllerClassifier`, and it spares what an issue pod's guard spares in a role.
-  Before the daemon's first answer it runs at an issue pod's defaults, and that answer hands it `runtime.kubernetes.memory_guard.controller_pod`'s settings, as in the single-role form (`launcherHelloAck`).
+  Before the daemon's first answer it runs at the controller pod's act share of 85 with an issue pod's wait of 5 seconds (`memoryguard.ControllerRolesDirStart`), and that answer hands it `runtime.kubernetes.memory_guard.controller_pod`'s settings, as in the single-role form (`launcherHelloAck`).
+  The launcher tells the pod by its one role, `controller`, so this guard keeps the controller pod's rules, with neither of an issue pod's own ("What it ends where it would give a rise up" in [The memory guard in an issue pod](#the-memory-guard-in-an-issue-pod)).
   In a microVM the launcher is told `--microvm` and the metadata endpoint's flags, with the endpoint's token at `/var/run/legion/roles/workload-identity`, and runs the guest watch over the same classifier, with role-init's drain (`controllerPod.rolesDirContainer`, `serveMemoryGuard`).
 
 - The git lock sweep finds no clone, because the container's working directory is `/legion`, which is no jj workspace, and no start of the controller names a workspace.

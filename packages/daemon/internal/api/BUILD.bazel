@@ -42,6 +42,7 @@ go_library(
         "contract_20261202111020_deployment-roles.go",
         "contract_20261202200044_branch-refused.go",
         "contract_20261202220541_slots-reading.go",
+        "contract_20261203014205_guard-agent-kills.go",
         "contracts.go",
         "controller.go",
         "credentials.go",
