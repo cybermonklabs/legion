@@ -50,7 +50,8 @@ type PullRequestReview struct {
 // WindowFacts is a pull request's facts as ReadWindow answers them, at the head its head row
 // holds. HeadSHA is the head the row's draft flag was read at. Queued is the newest read of the
 // merge queue's answer, and QueueHead is the head the last queue read found it queued at, ""
-// where none did; a queue move no read has answered since adds mergewindow.UnreadQueue to
+// where none did; a queue move no read has answered since, a failed queue read of a queued row, or
+// a queued row's QueueHead that differs from the head row's head adds mergewindow.UnreadQueue to
 // Unread, so Ready finds no queued basis on it. ChecksHead is the head row's head when a checks
 // settlement or a CI record of that head was read, and "" while none was; FailedChecks are every
 // failed check name there (window_checks.go), and Unread holds mergewindow.UnreadChecks while the
@@ -586,9 +587,9 @@ func windowLayers(all []WindowPullRequest) map[string]int {
 // windowSubject is whether an open pull request is one ReadWindow answers for itself: approved
 // at any commit, queued, with its reviews unread, so a pull request whose writers-only read
 // failed reaches Ready as unknown rather than as one no writer approved, or with a queue place no
-// read has answered (a pending queue move, or a head moved since the queue read), so the
-// evaluator can ask about a pull request that may be in the queue; and landing on the default
-// branch, directly or as its stack's trunk, or with a stack not known at its head and base.
+// read has answered (mergewindow.UnreadQueue on its facts), so the evaluator can ask about a pull
+// request that may be in the queue; and landing on the default branch, directly or as its stack's
+// trunk, or with a stack not known at its head and base.
 func windowSubject(p WindowPullRequest, repository *WindowRepository) bool {
 	approved := slices.ContainsFunc(p.Reviews, func(r PullRequestReview) bool { return r.State == "APPROVED" })
 	reviewsUnread := p.Facts != nil && slices.Contains(p.Facts.Unread, mergewindow.UnreadReviews)

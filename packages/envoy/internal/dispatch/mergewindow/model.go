@@ -53,8 +53,8 @@ type StackPlace struct {
 // FailedChecks are every failed check name at ChecksHead. StackKnown says the stack was read at
 // Head and BaseRef, and Stack nil then means no stack. Unread holds the facts' unread entries.
 // QueueHead is the head the last queue read found it queued at, "" where no read found it queued:
-// delivery marks UnreadQueue while QueueHead differs from Head, and a QueueHead that differs from
-// Head makes the queue place unread on its own.
+// delivery marks UnreadQueue while a queued pull request's QueueHead differs from Head, and a
+// QueueHead that is not "" and differs from Head makes the queue place unread on its own.
 //
 // QueueStay marks an unread queue place that the last complete read confirmed at the same
 // head and base, including a layer in a stack that targets the default branch. A pending

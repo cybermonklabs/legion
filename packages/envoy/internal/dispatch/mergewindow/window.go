@@ -35,8 +35,8 @@ func answered(a conflicts.Answer) bool {
 type VerdictKind int
 
 const (
-	// Free: no ready pull request of higher delivery rank, and no pull request in the merge queue,
-	// conflicts with it.
+	// Free: no ready pull request of higher delivery rank, and no pull request in the merge queue
+	// outside its stack, conflicts with it.
 	Free VerdictKind = iota
 	// Queued: it is in the merge queue, and queued work lands.
 	Queued

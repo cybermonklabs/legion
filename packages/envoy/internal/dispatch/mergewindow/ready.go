@@ -6,8 +6,8 @@ import (
 )
 
 // queuePlaceUnread is whether pr's queue place was not read at Head. The loader marks UnreadQueue
-// whenever queue_head differs from Head; a QueueHead that differs is unread on its own too, so a
-// snapshot cannot say both.
+// while a queued row's queue_head differs from Head; a QueueHead that is not "" and differs from
+// Head is unread on its own too, so a snapshot that carries it without that mark is still unread.
 func queuePlaceUnread(pr PullRequest) bool {
 	return slices.Contains(pr.Unread, UnreadQueue) || pr.QueueHead != "" && pr.QueueHead != pr.Head
 }
