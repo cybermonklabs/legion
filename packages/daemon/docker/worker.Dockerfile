@@ -7,12 +7,10 @@
 #
 # --retry alone can miss a connection reset. --retry-all-errors includes resets.
 # --retry 1 gives each curl fetch or HEAD probe one more attempt before failing.
-# retry-fetch.sh gives one extra attempt to Go downloads, Alpine package installs, the Google Cloud
-# SDK installer, npm ci, and Corepack's first pnpm and yarn probes.
+# Use retry-fetch.sh for required downloads when the tool does not retry a dropped connection.
+# APT, Bun, uv and Playwright already retry.
 # Go can fail on a checksum database lookup even for a pinned install.
 # npm keeps its default fetch retries, which can miss a drop while reading a tarball.
-# The helper retries npm ci only if the command fails with those defaults in place.
-# If the extra attempt fails, the build fails. The job limit and integrity checks still apply.
 #
 # Contents: pinned Bun; the Go `legion` (packages/daemon) compiled from this checkout at go.work's
 # Go version, static, at /opt/legion/bin/legion (one binary: worker-shim, launcher, workspace-init,
