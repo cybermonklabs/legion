@@ -15,6 +15,7 @@ import (
 	"github.com/jackc/pgx/v5"
 
 	"github.com/sjawhar/envoy/internal/contracts"
+	"github.com/sjawhar/envoy/internal/dispatch/accesslog"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
 	"github.com/sjawhar/envoy/internal/dispatch/asof"
 	"github.com/sjawhar/envoy/internal/dispatch/itemblocks"
@@ -53,17 +54,6 @@ var (
 	listPinnedIssuesPageQuery = issueSummaryQuery(true, true, true, false)
 	listIssuesQueryAtCut      = issueSummaryQuery(false, false, true, true)
 	listIssuesPageQueryAtCut  = issueSummaryQuery(false, true, true, true)
-)
-
-// The texts of GET /api/v2/issues and GET /api/v2/projects/{key}/issues, as the above
-// are /api/v1's, over the filters of /api/v2 (issueListFiltersV2): the same joins, order and
-// page cut, so the two versions answer the same rows for the same filters. /api/v2 answers no
-// listing at a cut (v2AsOf), so it has no text for one.
-var (
-	listIssuesV2Query           = issueListingQuery(issueListFiltersV2, issuePriorityFilterTermsV2, issueListFiltersV2Parameters, false, false, true, false)
-	listPinnedIssuesV2Query     = issueListingQuery(issueListFiltersV2, issuePriorityFilterTermsV2, issueListFiltersV2Parameters, true, false, true, false)
-	listIssuesV2PageQuery       = issueListingQuery(issueListFiltersV2, issuePriorityFilterTermsV2, issueListFiltersV2Parameters, false, true, true, false)
-	listPinnedIssuesV2PageQuery = issueListingQuery(issueListFiltersV2, issuePriorityFilterTermsV2, issueListFiltersV2Parameters, true, true, true, false)
 )
 
 // issueSummaryQuery writes one listing statement. `matched` applies every filter to `issues i`
@@ -141,20 +131,10 @@ var (
 // no component member (issueComponentsTermsAtCutOn), and filters in one term
 // (issueListFilteredAtCut).
 func issueSummaryQuery(pinned, paged, readAdvances, atCut bool) string {
-	return issueListingQuery(issueListFilters, issuePriorityFilterTerms, issueListFiltersParameters, pinned, paged, readAdvances, atCut)
-}
-
-// issueListingQuery is issueSummaryQuery over filters, the where clause of `matched`, which
-// binds parameters $1 to $parameters, and priorityTerms, the priority filter's terms over the same
-// project arm (issuePriorityFilterTermsOver): the pinned login and the page bind the parameters
-// after them. /api/v1 passes issueListFilters and issuePriorityFilterTerms, /api/v2
-// issueListFiltersV2 and issuePriorityFilterTermsV2, so the two versions run one statement shape.
-func issueListingQuery(filters, priorityTerms string, parameters int, pinned, paged, readAdvances, atCut bool) string {
-	parameter := parameters + 1
+	param := nextParameters(issueListFiltersParameters)
 	pinnedJoin := ""
 	if pinned {
-		pinnedJoin = fmt.Sprintf("\n\t\tjoin user_issue_state s on s.issue_key = i.key and s.login = $%d and s.pinned", parameter)
-		parameter++
+		pinnedJoin = issuePinnedJoin(param())
 	}
 	const chain = "subjects_chain"
 	filterTerms, live, componentsOn, filtered := issueAdvancesFilterTerms, prioritystore.AdvancesLiveJoin, issueComponentsTermsOn, issueListFiltered
@@ -174,22 +154,23 @@ func issueListingQuery(filters, priorityTerms string, parameters int, pinned, pa
 	if paged {
 		rowColumns, rows = `i.key, i.status, i.rank, i.created_at`, "listed"
 		from, seed = "listed join issues i on i.key = listed.key", "subjects s join issues i on i.key = s.key"
+		limit, offset := param(), param()
 		pageTerms = fmt.Sprintf(`, page as (
 		select i.key from filtered i
 		order by %s
-		limit $%d offset $%d
+		limit %s offset %s
 	), listed as (
 		select p.key, true as in_page from page p
 		union all
 		select (select f.key from filtered f limit 1), false where not exists (select 1 from page)
-	)`, issueListOrder, parameter, parameter+1)
+	)`, issueListOrder, limit, offset)
 		columns = "(select count(*) from filtered) as total, listed.in_page,\n\t       " + columns
 	}
 	terms := componentsOn(chain) + `, ` + refs.IssueRepoTermsOn(chain) + `, ` + refs.IssuePriorityTermsOn(chain)
 	if readAdvances {
 		terms = issueAdvancesTermsOn(chain, live) + `, ` + terms
 	}
-	return `with recursive ` + filterTerms + `, ` + priorityTerms + `, ` + filtered(filters, rowColumns, pinnedJoin) + pageTerms + `, subjects as (
+	return `with recursive ` + filterTerms + `, ` + issuePriorityFilterTerms + `, ` + filtered(issueListFilters, rowColumns, pinnedJoin) + pageTerms + `, subjects as (
 		select key from ` + rows + `
 	), ` + refs.IssueChainTerm(chain, seed) + `, ` + terms + `
 	select ` + columns + `
@@ -197,6 +178,22 @@ func issueListingQuery(filters, priorityTerms string, parameters int, pinned, pa
 	` + issueSummaryJoins(readAdvances) + `
 	order by ` + issueListOrder + `
 `
+}
+
+// issuePinnedJoin is the join of a pinned listing (`?pinned=true`) over the issue aliased `i`: it
+// keeps each issue that the person whose login the parameter login binds has pinned. Every pinned
+// listing text of either version joins it.
+func issuePinnedJoin(login string) string {
+	return "\n\t\tjoin user_issue_state s on s.issue_key = i.key and s.login = " + login + " and s.pinned"
+}
+
+// nextParameters names, one each call, the parameters a listing text binds after its first last:
+// $last+1 first, then the next, in the order the text binds them.
+func nextParameters(last int) func() string {
+	return func() string {
+		last++
+		return "$" + strconv.Itoa(last)
+	}
 }
 
 // issueListFiltered is the listing's `matched` and `filtered` terms: filters, the where clause of
@@ -282,46 +279,52 @@ const issueListFiltersParameters = 17
 // and $17, which both versions' listings write alike; $14 between them is the move read's gate
 // and no filter.
 const issueListFilterTerms = `
-		  and (cardinality($2::text[]) = 0 or i.status = any($2::text[]))
-		  and ($3 = '' or i.parent_key = $3)
-		  and ($4::timestamptz is null or i.updated_at >= $4)
-		  and ($5::text[] = '{}' or (select array_agg(translate(label, $16::text, $17::text)) from unnest(i.labels) as label) @> $5)
+		  and ` + issueListStatusFilter + `
+		  and ` + issueListParentFilter + `
+		  and ` + issueListUpdatedFromFilter + `
+		  and ` + issueListLabelFilter + `
 		  and ` + issueListOpenFilter + `
 		  and ((cardinality($7::smallint[]) = 0 and not $8::boolean)
 		       or i.priority = any($7::smallint[])
 		       or i.key in (select key from priority_inherited where priority = any($7::smallint[]))
 		       or ($8::boolean and i.priority is null and i.key not in (select key from priority_inherited)))
-		  and ($9::timestamptz is null or i.closed_at >= $9)
-		  and ($10::timestamptz is null or i.closed_at < $10)
+		  and ` + issueListClosedFilter + `
 		  and ((cardinality($11::text[]) = 0 and not $12::boolean and not $13::boolean)
 		       or (not $15::boolean and (i.key in (select key from advancing where named or $13::boolean)
 		           or ($12::boolean and i.key not in (select key from advancing))))
 		       or ($15::boolean and i.key in (select key from advances_originating where named or $13::boolean)))`
 
-// issueListFiltersV2 are the filters of GET /api/v2/issues (R1.3, R1.5): issueListFilters with
-// the project a list ($1, any of the projects named, and the empty list every project, since the
-// list across projects has no default one: issueListProjectFilterV2), $4 and $18 the updated_at
-// window [updated_from, updated_to) as $9 and $10 are closed_at's, and $19 the keys an external
-// reference resolved to (ref=), null where the request named no reference and the empty list for
-// one that resolved to none. $14 is the gate on the move read, $15 `own`, and $16 and $17 the
-// label filter's map, as in issueListFilters.
-const issueListFiltersV2 = `where ` + issueListProjectFilterV2 + issueListFilterTerms + `
-		  and ($18::timestamptz is null or i.updated_at < $18)
-		  and ($19::text[] is null or i.key = any($19::text[]))`
-
-// issueListFiltersV2Parameters is the last parameter issueListFiltersV2 binds.
-const issueListFiltersV2Parameters = 19
+// issueListFiltersV2Parameters is the last parameter the filters of GET /api/v2/issues bind
+// (issuePlainFiltersV2).
+const issueListFiltersV2Parameters = 18
 
 // issueListProjectFilter and issueListOpenFilter are the project ($1) and `open` ($6) arms of
 // issueListFilters, over `issues i`, each written once: `matched` reads them, and so does the
 // priority filter's `priority_candidates` (issuePriorityFilterTerms), which must hold every issue
 // those two arms let through, so an arm widened for the one is widened for the other.
-// issueListProjectFilterV2 is /api/v2's project arm, $1 a list of projects, which
-// issueListFiltersV2 and its `priority_candidates` (issuePriorityFilterTermsV2) read alike.
+// issueListProjectFilterV2 is /api/v2's project arm, $1 a list of projects, which the plain /api/v2
+// texts' filters (issuePlainFiltersV2) and their `priority_candidates`
+// (issuePriorityFilterTermsV2WithAccess) read alike.
 const (
 	issueListProjectFilter   = `($1 = '' or i.project_key = $1)`
 	issueListProjectFilterV2 = `(cardinality($1::text[]) = 0 or i.project_key = any($1::text[]))`
 	issueListOpenFilter      = `(not $6::boolean or i.closed_at is null)`
+)
+
+// The arms of the listing's filters that an issue's own row decides alone, over `issues i`: the
+// status ($2), the parent ($3), the start of the updated window ($4), the labels ($5, with the
+// label filter's map at $16 and $17), the closed window ($9, $10) and /api/v2's end of the updated
+// window ($18). Each is written once: issueListFilterTerms and the plain /api/v2 texts' filters
+// (issuePlainFiltersV2) read them, and so does the filtered /api/v2 texts' row filter
+// (issueFilteredRowFilter), so every listing of both versions tests a row alike.
+const (
+	issueListStatusFilter      = `(cardinality($2::text[]) = 0 or i.status = any($2::text[]))`
+	issueListParentFilter      = `($3 = '' or i.parent_key = $3)`
+	issueListUpdatedFromFilter = `($4::timestamptz is null or i.updated_at >= $4)`
+	issueListLabelFilter       = `($5::text[] = '{}' or (select array_agg(translate(label, $16::text, $17::text)) from unnest(i.labels) as label) @> $5)`
+	issueListClosedFilter      = `($9::timestamptz is null or i.closed_at >= $9)
+		  and ($10::timestamptz is null or i.closed_at < $10)`
+	issueListUpdatedToFilter = `($18::timestamptz is null or i.updated_at < $18)`
 )
 
 // issueListOrder is the listing's order, over the issue aliased `i`: the lifecycle status, the
@@ -340,13 +343,26 @@ const issueClaimColumns = `i.claimed_by, i.claimed_at`
 const issueProgressColumns = `i.tasks_done, i.tasks_total, coalesce(progress.children_done, 0), coalesce(progress.children_total, 0)`
 
 // issueProgressLateral counts one issue's direct children in one pass over the partial
-// issues_parent_key index, for the single-issue read; a listing counts the children of its whole
-// page in one grouped read instead (issueSummaryJoins).
+// issues_parent_key index. The single-issue read counts so, and so does every /api/v2 page for each
+// of its items (issueKeyedSummaryJoins): a page holds at most 250 items, and the lateral always
+// probes issues_parent_key per item rather than risk a hash semi-join's sequential scan of issues
+// on a smaller corpus. /api/v1's listing counts the children of its whole page in one grouped read
+// (issueProgressGrouped).
 const issueProgressLateral = `
 	left join lateral (
 		select count(*) filter (where c.status = 'done') as children_done, count(*) as children_total
 		from issues c where c.parent_key = i.key
 	) progress on true`
+
+// issueProgressGrouped counts the direct children of every issue of `subjects` in one grouped
+// read, the progress join of /api/v1's listing (issueSummaryJoins).
+const issueProgressGrouped = `
+	left join (
+		select c.parent_key, count(*) filter (where c.status = 'done') as children_done, count(*) as children_total
+		from issues c
+		where c.parent_key in (select key from subjects)
+		group by c.parent_key
+	) progress on progress.parent_key = i.key`
 
 // issueAdvancesColumns are the three values every issue read answers for its `advances`
 // relations, in advancesScan's order: the live priority ids the issue's own row states now, the
@@ -585,12 +601,9 @@ func issuePriorityFilterTermsOver(projectFilter string) string {
 	), ` + refs.IssuePriorityTermsOver("priority_candidates", "priority_inherited")
 }
 
-// issuePriorityFilterTerms are the priority filter's terms of /api/v1's listing, and
-// issuePriorityFilterTermsV2 those of /api/v2's, each over its version's project arm.
-var (
-	issuePriorityFilterTerms   = issuePriorityFilterTermsOver(issueListProjectFilter)
-	issuePriorityFilterTermsV2 = issuePriorityFilterTermsOver(issueListProjectFilterV2)
-)
+// issuePriorityFilterTerms are the priority filter's terms of /api/v1's listing, over its project
+// arm; /api/v2's are issuePriorityFilterTermsV2WithAccess, over its own and the reader's access.
+var issuePriorityFilterTerms = issuePriorityFilterTermsOver(issueListProjectFilter)
 
 // issueSummaryColumns are the columns a listing row scans, in issueSummaryRow's order, around
 // the three `advances` columns the text was built with: either the relation read's
@@ -628,15 +641,31 @@ const issueMovedColumns = `moved.created_at, moved.actor`
 // have been moved there, since the cells say how the issue came to stand where it stands.
 var issueMovedJoin = backlogMoveLateral("i", `$14::boolean and i.status in (`+sqlStringList(priorityBacklogStatuses)+`)`)
 
-// issueSummaryJoins resolve the eight values a listing row carries beside the issue's own
-// columns, each for every issue of `subjects` at once rather than for one row at a time, and the
-// move a request asked for (issueMovedJoin), one issue at a time. The open-ask read keeps the
-// state filter in its own where clause, so it matches the partial asks_open(issue_key) where
-// state = 'open' index instead of scanning asks, and the closed-issue rule stays in the select
-// list: a closed issue reports 0 open asks however many it has. The `advances` join is the one a
-// text may leave out (issueSummaryQuery's readAdvances), since nothing else reads its terms.
+// issueSummaryJoins resolve the eight values a /api/v1 listing row carries beside the issue's own
+// columns, each for every issue of `subjects` at once rather than for one row at a time, the
+// children's count among them (issueProgressGrouped), and the move a request asked for
+// (issueMovedJoin), one issue at a time. The `advances` join is the one a text may leave out
+// (issueSummaryQuery's readAdvances), since nothing else reads its terms. A /api/v2 page reads the
+// same values for each of its items by its key instead (issueKeyedSummaryJoins).
 func issueSummaryJoins(readAdvances bool) string {
-	joins := `left join (
+	joins := issueSubjectsJoins + issueProgressGrouped + `
+	`
+	if readAdvances {
+		joins += issueListAdvancesJoin + `
+	`
+	}
+	return joins + issueComponentsJoin + `
+	` + refs.IssueRepoJoin + `
+	` + refs.IssuePriorityJoin + `
+	` + issueMovedJoin
+}
+
+// issueSubjectsJoins are the blockers, the spec and the open asks of every issue of `subjects`,
+// the joins of issueSummaryJoins that every /api/v1 listing takes alike. The open-ask read keeps
+// the state filter in its own where clause, so it matches the partial asks_open(issue_key) where
+// state = 'open' index instead of scanning asks, and the closed-issue rule stays in the select
+// list: a closed issue reports 0 open asks however many it has.
+const issueSubjectsJoins = `left join (
 		select l.issue_key, array_agg(l.target_key order by l.target_key) as keys
 		from issue_links l
 		where l.kind = 'blocked_by' and l.issue_key in (select key from subjects)
@@ -652,23 +681,7 @@ func issueSummaryJoins(readAdvances bool) string {
 		from asks a
 		where a.state = 'open' and a.issue_key in (select key from subjects)
 		group by a.issue_key
-	) open_asks on open_asks.issue_key = i.key
-	left join (
-		select c.parent_key, count(*) filter (where c.status = 'done') as children_done, count(*) as children_total
-		from issues c
-		where c.parent_key in (select key from subjects)
-		group by c.parent_key
-	) progress on progress.parent_key = i.key
-	`
-	if readAdvances {
-		joins += issueListAdvancesJoin + `
-	`
-	}
-	return joins + issueComponentsJoin + `
-	` + refs.IssueRepoJoin + `
-	` + refs.IssuePriorityJoin + `
-	` + issueMovedJoin
-}
+	) open_asks on open_asks.issue_key = i.key`
 
 const (
 	// maxRepoLabel16 bounds a `label` filter value that names a repository (repoLabelPrefix):
@@ -1017,6 +1030,7 @@ func (s *server) listIssues(w http.ResponseWriter, r *http.Request) {
 		s.writeHandlerError(w, r, err)
 		return
 	}
+	accesslog.NoteAdvancesForm(r.Context(), len(advances), noAdvances || anyAdvances)
 	routeStatus, err := parseRouteStatusFilter(query.Get("route_status"))
 	if err != nil {
 		s.writeHandlerError(w, r, err)
@@ -1063,6 +1077,14 @@ func (s *server) listIssues(w http.ResponseWriter, r *http.Request) {
 	if inSQL {
 		arguments = append(arguments, page.limit, page.offset)
 	}
+	// An unpaged listing of the present streams its body (streamIssues). A judged route_status
+	// keeps the buffered read: the base refuses it when the roster is unavailable only where
+	// some listed issue has a route, which a stream cannot know before it writes. A read at a
+	// cut and a page keep it too.
+	if page == nil && !atCut && (routeStatus == "" || routeStatus == model.RouteUnknown) && !s.issueStreamBuffered {
+		s.streamIssues(w, r, listQuery, arguments, routeStatus)
+		return
+	}
 	issues, total, ok := s.readIssueListing(w, r, listQuery, arguments, inSQL, routeStatus)
 	if !ok {
 		return
@@ -1080,8 +1102,8 @@ func (s *server) listIssues(w http.ResponseWriter, r *http.Request) {
 	WriteJSON(w, http.StatusOK, issues)
 }
 
-// readIssueListing is the listing both versions of GET issues read once each has parsed its
-// query into a statement and its arguments: the rows listQuery answers - one page and the count
+// readIssueListing is the listing GET /api/v1/issues reads once it has parsed its query into a
+// statement and its arguments: the rows listQuery answers - one page and the count
 // of every row the filters match where inSQL, the statement cutting the page, and every matching
 // row otherwise - each routed row's reach read from the Envoy roster, and the rows whose route
 // does not stand in routeStatus left out where the request names one. A route_status read cuts
@@ -1113,29 +1135,9 @@ func (s *server) readIssueListing(
 			s.writeHandlerError(w, r, err)
 			return nil, 0, false
 		}
-	} else if routed := slices.ContainsFunc(issues, func(issue model.IssueSummary) bool { return issue.Route != nil }); routed {
-		judged := routeStatus != "" && routeStatus != model.RouteUnknown
-		var roster routeRoster
-		if judged {
-			// A filter for a judged state cannot be cut from an answer it could not read: a failed
-			// read of the stored answer is the database's failure and is answered as one, and only
-			// a listener that did not answer is the listener's.
-			if roster, err = s.readRouteRoster(r.Context()); err != nil {
-				s.writeHandlerError(w, r, err)
-				return nil, 0, false
-			}
-		} else {
-			roster = s.routeRosterOrUnknown(r.Context())
-		}
-		if judged && !roster.answered {
-			// No route can be judged, so a filter for a judged state refuses rather than answer
-			// a list that would read as "every route reaches someone" (or "nobody's does").
-			if roster.reason == model.RouteReasonRefilling {
-				writeEnvoyRefilling(w, r, roster.retryAfter)
-				return nil, 0, false
-			}
-			writeError(w, r, apicode.EnvoyUnavailable,
-				"the Envoy listener did not answer, so Dispatch cannot tell which routes reach a live session; route_status=unknown lists the routed issues")
+	} else if slices.ContainsFunc(issues, func(issue model.IssueSummary) bool { return issue.Route != nil }) {
+		roster, ok := s.resolveRosterForListing(w, r, routeStatus)
+		if !ok {
 			return nil, 0, false
 		}
 		for index := range issues {

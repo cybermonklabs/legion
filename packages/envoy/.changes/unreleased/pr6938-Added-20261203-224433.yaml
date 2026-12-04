@@ -1,0 +1,37 @@
+kind: Added
+body: |-
+  The `/api/v2` issue list (`GET /api/v2/issues` and `GET /api/v2/projects/{key}/issues`) takes
+  three filters: `ancestor=<key>`, every issue below that issue on its parent chain, across
+  projects; `key=`, repeated up to 250 times, the issues it names; and `changed_after=<event id>`,
+  the issues changed after that event, in the order of their newest event, each read examining at
+  most 1,000 issues and answering `changed_through`, the next cursor, and `changed_complete`, with
+  `total` null. Each item carries `last_event_id`, the id of the issue's newest event, from the new
+  table `issue_last_event`, one row for each issue with an event, and not from a column of
+  `issues`, so an event's update of its issue changes no indexed column and can stay a heap-only
+  update: statement triggers on `events` keep the table for every writer, a process of the release
+  before included, and the boot fills it for the events stored before them. The
+  `/api/v2` issue list now lists and counts only the issues of projects its reader may see, and
+  `GET /api/v2/projects/{key}/issues` answers `404 PROJECT_NOT_FOUND` for a project the reader may
+  not see. A page of it with none of the three filters reads, from one snapshot, its keys in the
+  list's order through the indexes `issues_list_order` and `issues_project_list_order`, stopping at
+  its offset and limit, their count, and the summaries of its own issues alone, and under
+  `route_status` the keys and routes of its matches and no summary; every page of it reads each
+  item's summary, components and `advances` relations by the item's key, and no other issue's,
+  with the answers it gave before. `issues` carries its own autovacuum settings
+  (`autovacuum_vacuum_scale_factor = 0` and `autovacuum_vacuum_threshold = 100`), since with the
+  defaults autovacuum never ran on it under the append's heap-only updates, and once 25% to 30% of
+  its pages were not all-visible the planner left those indexes for a sequential scan and a sort.
+  The unpaged `GET /api/v1/issues` of the present (no `as_of`)
+  and with no judged `route_status` (`live`, `holder_unresponsive` or `no_holder`) streams its
+  body from one snapshot, with the bytes it answered before, under `DISPATCH_ISSUE_STREAM_BOUND`
+  (default `130s`); a failure after its first write, a stored row it cannot resolve among them,
+  ends the body early. On
+  every route, a gzip trailer that fails, or a failed last write of an answer already flushed or of
+  more than 2,048 bytes, is now an early end, whose request line reads `aborted=true`, beside
+  `stream_end=write` on a streamed answer and on a failed gzip trailer, where the line read as a
+  whole answer before. The request line names `query_keys`, an issue list's `advances_form`, and a
+  streamed answer's `stream_hold_start_ms`, `stream_hold_ms`, `stream_fetches`, `first_byte_ms`
+  and `stream_end`.
+time: 2026-12-03T22:44:33Z
+custom:
+    Issue: pr6938

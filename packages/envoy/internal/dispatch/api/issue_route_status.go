@@ -250,7 +250,7 @@ func (s *server) readRouteRoster(ctx context.Context) (routeRoster, error) {
 	case <-fetch.done:
 		return fetch.roster, nil
 	case <-ctx.Done():
-		return routeRoster{reason: model.RouteReasonUnreachable, err: fmt.Errorf("%w: %v", envoy.ErrUnavailable, ctx.Err())}, nil
+		return routeRoster{reason: model.RouteReasonUnreachable, err: fmt.Errorf("%w: %w", envoy.ErrUnavailable, ctx.Err())}, nil
 	}
 }
 

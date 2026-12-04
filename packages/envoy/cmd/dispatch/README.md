@@ -88,6 +88,14 @@ Each item below names a variable, then its purpose.
   Its request line says which way it went: `search_fallback` is `keyword` where the keyword read decided the answer and `keyword-cancelled` where the meaning statement decided it and the search discarded the keyword read (Access log, below).
   Read once at boot; a value that is not a positive Go duration below 15 s refuses startup, naming the variable.
 
+- `DISPATCH_ISSUE_STREAM_BOUND`
+
+  The bound on one streamed unpaged `GET /api/v1/issues` listing (Routes, below), a positive Go duration such as `130s`.
+  Unset or empty, it is `130s` (`api.DefaultIssueStreamBound`): twice the longest unpaged listing of the 7 days before 2026-12-03 (60,158 ms), rounded up to a whole 10 s, so it cuts no read that succeeded then.
+  It bounds the stream three ways from its start: it is the stream's context deadline, its connection's write deadline, which ends a write that a client that stopped reading blocks, and its transaction's `idle_in_transaction_session_timeout`, which ends the snapshot in the database if the process does not while it waits on such a write.
+  A stream that reaches it ends its body early, and its request line reads `aborted=true` and `stream_end=timeout` (Access log, below).
+  Read once at boot; a value that is not a positive Go duration refuses startup, naming the variable.
+
 - `DISPATCH_TEST_HOOKS`
 
   Set to `1` to mount test-only routes: `POST /api/v1/live/_test/disconnect` closes every open live socket with 1012 (restart), and `POST /api/v1/live/_test/rotate` closes every one with 4001 (`max age`);
@@ -2174,6 +2182,7 @@ So for each surface the two builds share, this is what build N+1 may change whil
 
 - **SQL.**
   Expand-then-contract across two releases (Database migrations, below), unchanged.
+  A table that a statement trigger keeps stays right while build N writes beside build N+1: build N's appends write no row of `issue_last_event`, which it does not know, and the insert trigger on `events` keeps the table for every event either build inserts (Database migrations, below, `20261203094525_events_issue_last_event`).
 
 - **Owner locks.**
   Both builds' writers of one issue, document or project exclude each other, so a write of either build decides on what the other committed.
@@ -3421,6 +3430,42 @@ It takes a row lock on each issue it writes, and skips each row another transact
 A row it skipped keeps its pair as it was, and the read probes that row until the row's next append fills the pair.
 Its census answers `0`: it writes only the two columns `20261125143901` adds in the same release, so it changes no value any reader had, and it cannot name them, since they do not exist when the census is taken.
 
+Migration `20261203094524_issue_last_event` creates `issue_last_event`, a table of its own that holds the id of each issue's newest event: one row for each issue that has an event, and no row for an issue with none.
+A row holds the issue's `key`, its primary key, which references `issues (key)` `on delete cascade`, so the row goes with its issue; the issue's `project_key`, which never changes; and `last_event_id`, the largest `events.id` of the issue's events.
+The `/api/v2` issue list's `changed_after=` reads the issues changed after a cursor in its order, and each `/api/v2` issue-list item carries it (Routes, below), so neither reads the event log.
+The migration also creates the table's two indexes, `issue_last_event_last_event_id` on `(last_event_id, key)` and `issue_last_event_project_last_event_id` on `(project_key, last_event_id, key)`: the issues that have an event, in the order `changed_after=` reads them, across every project and within one.
+The table is new and holds no row, so each index is a plain `create index` in the migration's transaction, which reads no row.
+The foreign key takes `SHARE ROW EXCLUSIVE` on `issues` for the migration's short transaction, so a write of an issue waits for it, under `pgmigrate.LockTimeout`'s five seconds a try.
+Its census answers `0`: it reads no existing row, refuses none and rewrites none.
+
+`issues` carries no `last_event_id`, so every write of `issues` stays as it was before this release.
+The event append's `update issues` (`QueueAppendWithLogins` in `internal/dispatch/events/broker.go`) writes only `last_seq`, `last_event_at`, `last_event_at_seq` and `updated_at`, which no index of `issues` covers, so Postgres can make it a heap-only (HOT) update, which adds no entry to any index of `issues`.
+An indexed `last_event_id` on `issues` made every append write into every index of `issues`, the search index among them.
+In four load runs with one seed, one request mix and a 10-minute window, the column took the heap-only share of the updates of `issues` from 72.74% and 73.08% to 38.63% and 38.66%, and the WAL records from about 7.1 million to about 10.2 million.
+`issue_last_event` takes the index writes of each append onto its own three small indexes: its primary key and its two indexes on `last_event_id`.
+The append's upsert changes `last_event_id`, which those two indexes cover, so it is never heap-only: it writes an entry into each of the three, as a first insert does.
+
+Migration `20261203094525_events_issue_last_event` creates three functions and three statement triggers on `events`, which keep `issue_last_event` for every writer of an event.
+The `after insert` trigger (`referencing new table as appended`) writes, for each issue the statement inserted events of, the largest id it inserted for that issue, only where the issue has no row or a lower id.
+Where the issue has no row yet, it reads the issue's existing largest event id too, so an insert of a lower explicit id never leaves the row below an existing event.
+The `after delete` trigger (`referencing old table as removed`) reads again the largest remaining event id of each issue the statement deleted events of, writes it where it moved, and deletes the issue's row where no event remains, so a delete of an issue's newest event moves the row to the event before it, or removes the row.
+The `after truncate` trigger deletes every row, so a reset of the event log (`truncate events restart identity cascade`) leaves no id above the new events.
+Each project key a trigger writes is the issue's own, which it reads from `issues` by the issue's key.
+Each reads an issue's largest event id grouped by `issue_key`, which turns off the planner's min/max rewrite, whose backward scan of `events`' primary key would pass every newer event of other issues.
+They are triggers, rather than a write in the event append alone, because a process of an earlier release over this schema, a `COPY` with explicit ids and every test that seeds events with a bare insert write events without that code.
+The event append (`QueueAppendWithLogins` in `internal/dispatch/events/broker.go`) writes the table too, in the statement that inserts the event: it upserts the issue's row under the key and project key that its `update issues` returns, so the insert trigger finds the row current after its insert and writes nothing.
+Functions and triggers on `events` are the migration's only statements, which exempts it from the census's table-size limit (`internal/pgmigrate/exempt.go`): none of them reads a row of `events`.
+`create trigger` takes `SHARE ROW EXCLUSIVE` on `events`, which waits for every transaction that has inserted an event and holds new inserts back while it waits, under `pgmigrate.LockTimeout`'s five seconds a try.
+Its census answers `0`: a trigger runs only on later writes and rewrites no row already stored.
+
+The fill of `issue_last_event` for the events stored before `20261203094525`'s triggers is `store.FillIssueLastEventIDs`, which the boot runs after the migrations and before the server listens (`cmd/dispatch/main.go`), not a migration, as the `session_titles` fill is (`20261117100016`, below).
+Each batch is one short transaction that locks up to `store.IssueLastEventIDFillBatch` (1,000) issues that have an event and no row of `issue_last_event`, `for no key update skip locked`, and upserts each one's largest event id under the triggers' guard, so a newer id that an append wrote meanwhile stays.
+A batch that locks nothing is followed by a count that waits on no lock: while an issue with an event still has no row, which another transaction's lock on the issue can cause, the fill waits, from 100 ms doubling to 2 s, and tries again, and it fails once such issues stay without a row for 5 minutes.
+The boot logs each batch and the total.
+A failure stops the boot (`slog.Error`, then exit 1): a process that served `changed_after=` over an unfilled table would leave out every earlier issue that has no row.
+Production runs two replicas under `strategy: RollingUpdate`, so the release before serves while this release's migrations and fill run, beside this release for the length of the rollout, and alone after a rollback (Two builds at once, above).
+That release neither reads nor writes `issue_last_event`, which changes no column of `issues`, and `20261203094525`'s insert trigger keeps the table for every event it appends, so `changed_after=` reads its changes too.
+
 Migrations `20261203101732_priority_members`, `20261203101733_priority_members_tuples` and `20261203101734_priority_members_fill` store the `advances` membership that `GET /api/v1/priorities` otherwise walks on every request, the walk from each asserted `advances` relation down `issues.parent_key`.
 `priority_members` holds one row for each priority and each issue its walk reaches: `own` where the issue's own newest `advances` tuple for that priority asserts it, `inherited` where an issue 1 to 32 links above it along `parent_key` does, and a row exists exactly when one of the two holds.
 It keeps the pairs of a priority that has gone, which the reads leave out as they leave out its relations, and it declares no foreign key, so the census sizes no other table for it.
@@ -3428,11 +3473,13 @@ It keeps the pairs of a priority that has gone, which the reads leave out as the
 `20261203101733` creates the deferred constraint trigger on `priority_tuples`, after an insert of an `advances` fact.
 `priority_members_recompute` is the table's one writer: each trigger calls it at the commit of the write that fired it, for the subtree of the issue the write names, and the boot fill below calls it for each batch of issues; no Go code writes a row and no script reconciles the table.
 It takes `priority_members_lock`, one advisory transaction lock, before it reads a source row, so two writes that each change what the other's recompute reads are recomputed one after the other, and it refuses to run under REPEATABLE READ or SERIALIZABLE, whose snapshot would not see a write committed while it waited for that lock.
+It reads the `advances` facts of the issues it climbs to, each issue it recomputes and each issue 1 to 32 links above one, and of no other issue: each such issue's facts by its key, through `priority_tuples_current`, so what a call reads does not grow with the facts the deployment holds.
 An event append's update of `issues` sets no `parent_key`, so it fires no trigger.
 Each trigger migration takes `SHARE ROW EXCLUSIVE` on its one table, which waits for that table's writers and for no reader, under a 500 ms `lock_timeout`, and no `ACCESS EXCLUSIVE` lock on any existing table.
 The two tables' triggers are two migrations because a priority write locks `priority_tuples` and then `issues`, and an issue write `issues` and then `priority_tuples`: one migration that held the lock of one table while it waited for the other would wait for a write that waits for it, until its `lock_timeout` ended the attempt (`TestThePriorityMembersMigrationsApplyBesideWritesInBothLockOrders` in `internal/dispatch/store`).
 `20261203101734` creates `priority_members_fill`, the fill's one progress row: its cursor, `done`, and `migration_xid`, the migration's own transaction id, later than the commits of both trigger migrations.
-Every statement of the two trigger migrations is catalog-only, so the census exempts them from its table-size limit, and `20261203101734` locks only the table it creates (`TestPriorityMembersMigrationsTakeNoAccessExclusiveLockOnReadTables`).
+`20261204112800_priority_members_recompute_ancestors` gives `priority_members_recompute` that read and changes nothing else of its body: `20261203101732`'s body named the issues it climbed to as `in (select ancestor_key from ancestors)`, which the planner answered, on tables without statistics, with a hash semi-join over every `advances` fact of the database, so each write whose trigger called it paid at its commit for every fact the deployment holds.
+Every statement of the two trigger migrations and of `20261204112800`, a `set` and a `create or replace function`, is catalog-only, so the census exempts them from its table-size limit; `20261203101734` locks only the table it creates, and `20261204112800` none (`TestPriorityMembersMigrationsTakeNoAccessExclusiveLockOnReadTables`).
 Each census answers `0`.
 
 The fill, `store.FillPriorityMembers`, writes the membership of the issues and relations stored before the triggers existed; every process runs it in the background from boot (`api.RunPriorityMembersFill`), with no lease.
@@ -3449,6 +3496,10 @@ A process reads the record at its first priorities read, again at most once a se
 `graphcensus.CensusPriorityMembers` compares the table with the read's own walk (`prioritystore.AdvancesMemberWalk`) in one repeatable-read transaction: it prints `census: priority_members table=N walk=N table_md5=… walk_md5=… only_in_table=N only_in_walk=N`, up to 20 rows of each kind of difference, and then `census: priority_members ok` or `census: priority_members REFUSED (N difference(s))`.
 The tests run it; the `census` subcommand does not.
 A rollback to the release before leaves the table, its functions, its triggers and the progress row in place: that release neither reads nor fills the table, its writes still fire the triggers, which keep the rows right, and a fill it cut short resumes from its cursor once this release boots again.
+
+Migration `20261204123440_issues_list_order` builds `issues_list_order` on `issues`, keyed by the `case` that `issueStatusOrderSQL()` writes from `model.IssueStatuses`, then `rank`, `created_at` and `key`, with `include (project_key, status)`, so the `/api/v2` issue list's page across every project reads its keys in `issueListOrder` through it and answers the reader's access and a `status` filter from the index alone (`TestTheListOrderIndexesHoldTheListOrder` in `internal/dispatch/api`).
+Migration `20261204123441_issues_project_list_order` builds `issues_project_list_order` on `issues`, keyed by `project_key`, then the same `case`, `rank`, `created_at` and `key`, with `include (status)`, for the page of one project (`GET /api/v2/projects/{key}/issues`), and like `issues_list_order` it is built `concurrently` with a census of `0`, as `20261117100010` is, and covers no column the event append writes, so the append's update of `issues` can stay heap-only.
+Migration `20261204155007_issues_autovacuum` sets `autovacuum_vacuum_scale_factor = 0` and `autovacuum_vacuum_threshold = 100` on `issues` (a `SHARE UPDATE EXCLUSIVE` lock, which no read or write of an issue waits on, and a census of `0`), because with the defaults autovacuum never runs on `issues`: the append's heap-only updates clear each page's all-visible bit while page pruning keeps the dead rows below the default trigger of 50 plus a fifth of the rows, and once 25% to 30% of the pages are not all-visible the planner leaves both indexes for a sequential scan and a sort (INFRA-7641 measured 723 ms against 160 ms for the page of every project at 175,020 issues).
 
 Migration `0147_message_deliveries_session_created` created `message_deliveries_session_created` on `message_deliveries (session_id, created_at desc) include (message_id)` where `state` is `sent`, for the same route's read of the session's sent message deliveries created since an hour before its window, and `20261114081436_drop_message_deliveries_session_created` drops it:
 the route reads queued deliveries too now and takes that window through `message_deliveries_session_taken` (`20261114081435`, below) instead.
@@ -5874,6 +5925,8 @@ Each item below names a field of the line, then what it holds.
   A request that its client closed before the answer (a page that navigated away, a search the bar replaced) and that failed for that reason is logged as `499`, nginx's status for it, and no `ERROR` line calls it a server fault; it is still answered the error it met, which reaches the client only where the client half-closed and still reads.
   A client that gave up waiting closes the same way, so a `499` also covers a request the web page abandoned at its 30-second deadline, one a proxy timed out, and one whose commit the close interrupted with its outcome unknown: its `elapsed_ms` tells a slow request (about `30000` for the page) from a page that moved on.
   A cancel that Dispatch made itself (a handler's own deadline or context) is still a `500` with its `msg="dispatch: API handler failed"` line.
+  A streamed `GET /api/v1/issues` listing leaves a deadline set on its connection, its bound (`DISPATCH_ISSUE_STREAM_BOUND`), and net/http cancels the request when a write fails at that deadline as it does when the client closes: a cancel at or after that deadline is the server's timeout, logged with `aborted=true` and `stream_end=timeout` and never as `499`, and only a cancel before it is the client's close.
+  The line of a request its client closed reads `499` and carries no `aborted`, whether or not the handler ended the body it had begun by panicking, as the stream does so that a client that only half-closed does not read a cut array as a whole one.
   A keyed write (`Idempotency-Key`, Keyed writes above) runs to its end whatever its client does, so its line keeps the status the write answered.
 
 - `elapsed_ms`
@@ -5951,14 +6004,50 @@ Each item below names a field of the line, then what it holds.
   It grants nothing: authentication and permission never read it.
   A line with none is an agent's, a CLI's, or a page loaded from a build before pages named theirs.
 
+- `query_keys`
+
+  Only on the line of a request with a query: the distinct names of the query's keys as the server reads them (unescaped, a key sent with no value among them), sorted and joined with commas, and never a value.
+  So the log tells the forms of a route apart, `GET /api/v2/issues` with `changed_after` from the same route with `ancestor`, without holding what a caller asked for.
+
+- `advances_form`
+
+  Only on an issue list's line (`GET /api/v1/issues`, `GET /api/v2/issues` and `GET /api/v2/projects/{key}/issues`) whose `advances` filter names something, once the listing has read the filter: `one` for one priority id alone, the list of one priority; `keyword` for `none`, `any` or both, with no id; and `several` for any other set, two ids or more, or an id beside a keyword.
+  It never names the priority.
+
+- `stream_hold_start_ms`, `stream_hold_ms`
+
+  Only on a streamed answer's line (the unpaged `GET /api/v1/issues`, Routes, below) whose stream took its pooled connection: when it took the connection, in milliseconds from the request's start, and how long it held it, to the end of its transaction or, where the line was written first, to the line.
+  A reader builds each hold's interval from the line's `time` less `elapsed_ms`, the request's start, and never from the line's end, which a gzip trailer written after the stream gave its connection back moves.
+
+- `stream_fetches`
+
+  On every streamed answer's line: how many blocks of rows the stream fetched, the last one, which answers fewer rows than a block holds, included.
+
+- `first_byte_ms`
+
+  Only on a streamed answer's line where a fetch after the stream's first written issue returned a row: when the first byte of the body was passed on, in milliseconds from the request's start.
+  An answer whose every row was read before its first byte names none, and its `elapsed_ms` is its time to its last byte.
+
+- `stream_end`
+
+  Only on the line of an answer whose body ended before its last byte, beside `aborted=true`: `database` for a fetch that failed (the database's error, a fetch past its `statement_timeout`, or a row the listing could not resolve), `timeout` for the stream's bound, and `write` for a write of the answer that failed while the request was live.
+  A streamed answer's line names `timeout` wherever the request ended at or after the deadline the stream set, whatever cause the stream recorded.
+  The line of any other route names `write` where its gzip trailer, or its last held bytes, failed to write after the handler returned, and carries no other field of a stream.
+
 - `aborted`
 
-  Only when the handler panicked (an artifact download whose store fails mid-stream aborts this way): `true`.
-  The line is still written, and the panic still reaches the server.
+  Only when the handler panicked, or a final write failed once it had returned, and the client had not closed the request first: `true`.
+  An artifact download whose store fails mid-stream panics this way, and so does a streamed issue listing that ends early; on every route, the access log's own last flush panics so where a final write fails (below).
+  The line is still written, and the panic still reaches the server, which drops the connection.
 
 The four fields after `bytes` are on every line, `0` when the request spent nothing there, and they come right after it: a production look (`packages/dispatch/e2e/acceptance/priorities-production.sh`) reads `status`, `elapsed_ms` and `bytes` as fields next to each other, so no field goes between them.
-The line never carries a token, a cookie, a query string, a request body or a response body; a search's line carries `search_key` in place of its query, and a live socket's line carries `web_build` from the one query parameter that names it.
-The text in it a caller wrote, `method`, `path`, a session's `caller`, `host`, `address`, `user_agent` and `web_build`, is each cut to 256 bytes.
+The line never carries a token, a cookie, a query string's values, a request body or a response body; `query_keys` names a query's keys alone, a search's line carries `search_key` in place of its query, and a live socket's line carries `web_build` from the one query parameter that names it.
+The text in it a caller wrote, `method`, `path`, a session's `caller`, `host`, `address`, `user_agent`, `web_build` and `query_keys`, is each cut to 256 bytes.
+
+Once the handler returns, the access log flushes what the handler left in the response writer's buffers before it writes the line (`accesslog.serveLogged`), so a final write that fails is an early end on every route, never a whole answer: the line reads `aborted=true`, beside `stream_end=write` on a streamed answer, and the connection is dropped, unless the client closed the request first, whose line reads `499`.
+It flushes only an answer that a layer has already flushed or that wrote more than net/http's 2,048-byte body buffer.
+A smaller answer is left to net/http, which sends it after the handler returns with its own `Content-Length`, as it always did: a flush before that would send it chunked.
+So two writes come after the line, and the line cannot see either: the one write of such a small answer, and the 5 bytes (`0\r\n\r\n`) that end a chunked body, which net/http writes once the handler has returned.
 
 A websocket resolves its caller again on every heartbeat, and that resolution does not change the line: it names the caller the connection was admitted as.
 
@@ -7026,6 +7115,54 @@ Each item below names a path with its method and identity, then its purpose.
     One rule resolves them for every read, the walk `refs.IssuePriorityTerms` in `internal/dispatch/refs/issues.go`; this list reads that walk's rows from its one walk up its rows' parent chains (`refs.IssueChainTerm`), which takes the same step.
     A chain that reaches the cap with no priority resolves none, and the read refuses nothing.
     Every reader that shows, filters, orders or counts issues by priority reads `resolved_priority`: the `priority` filter above, the Inbox's rows and its Mark all read, the open asks' order, the Legion board, the architecture tree and the delivery views ([Database migrations](#database-migrations), `20261127112234_issues_done_p0`).
+
+  - The unpaged array of the present, with no `route_status` or with `route_status=unknown`, streams (`streamIssues`, `internal/dispatch/api/issue_list_stream.go`): one server-side cursor over the listing's statement, in one `repeatable read, read only` transaction, is read 500 rows at a time, and each block is written as it is read, so the first rows reach the client before the last are read and the server holds one block however long the list is.
+    Its bytes are the bytes the whole read wrote, and every row's value and place come from the one snapshot the transaction began with, however long the client takes to read.
+    A page, a read at a past time and `route_status=live` or `no_holder` are read whole before they are written, as before.
+    The stream holds one database connection from its transaction's begin to its end; each fetch runs under a `statement_timeout` of 30 s, and the whole stream under `DISPATCH_ISSUE_STREAM_BOUND` (130 s by default; Required configuration, above).
+    A failure before the stream's first write answers as the whole read does.
+    After its first write the stream cannot answer another status: a database error, a fetch past its `statement_timeout`, the bound, a write that fails, or a stored row the listing cannot resolve (a parent chain past `refs.IssueDepthCap` links, or a claim that does not decode as an actor, which no write of this release makes) drops the connection, so the client reads an array cut before its end and never a whole answer, and the request line reads `aborted=true` and `stream_end` (Access log, above).
+    The whole read answers `500` for such a row, and so does the stream where the row is among its first 500 rows, which it reads before it writes.
+    Dispatch also logs `dispatch: a streamed issue listing ended before its last byte` at WARN, with the cause and the error.
+    A client that closes the request ends the stream the same way, and its line reads `499`.
+
+- `/api/v2/issues?ancestor=&key=&changed_after=` and `/api/v2/projects/{key}/issues?ancestor=&key=&changed_after=` (GET; cookie, trusted header, or bearer)
+
+  The `/api/v2` issue list, one page `{items, total, limit, offset}`; `GET /api/v2` lists every query key of each route, and this entry gives the three filters, the access rule and the item member of this release.
+  Only the issues of projects the reader may see are listed or counted:
+  each request resolves the reader's projects once, and every statement of the list holds them, so an issue of a project the reader may not see is in no page and no `total`, whatever filter names it.
+  `GET /api/v2/projects/{key}/issues` answers `404 PROJECT_NOT_FOUND` for a project the reader may not see, as for one that does not exist.
+  Each item carries `last_event_id`, the id of the issue's newest event, or `null` for an issue with none, which the list reads from `issue_last_event` (Database migrations, above); the items of `GET /api/v1/issues` do not carry it.
+  A Dispatch from before the three filters answers each with `400 QUERY_KEY_UNKNOWN`, as every `/api/v2` route answers a query key it does not declare.
+  It serves no read at a cut, as no `/api/v2` read does.
+  A page with none of the three filters reads in one `repeatable read, read only` transaction, so its `total` counts the issues its page is cut from:
+  first the keys of its page in the list's order, which the planner reads through the index `issues_list_order`, or `issues_project_list_order` for one project (Database migrations, above), stopping at the page's `offset` and `limit`;
+  then the count of the issues its filters keep that the reader may read, which reads no summary and no component, and reads only those indexes where the request names no filter but `project=` and `status=`;
+  then the summaries of the page's issues alone.
+  With `route_status`, it reads every matching issue's key and route in the list's order and no summary, keeps those whose route stands so by the listener's roster, which it reads before the transaction, and takes the `total` and the page from what it kept, before it reads the page's summaries.
+  `priority=` and `advances=` keep their terms over every issue of the request's projects.
+  Every page, with or without the three filters, reads each item's summary by the item's key: its blockers, spec, open asks, children and move, and the components and `advances` relations of the item and of each issue above it, which it inherits, and no other issue's.
+
+  - `ancestor=<key>` keeps every issue below the named issue on its parent chain, within `refs.IssueDepthCap` links (32) and across projects, and not the named issue itself.
+    Each item carries its stored `parent`, so an issue the reader may see under a parent it may not see still names that parent.
+    A leaf, or a key that no issue has, answers an empty page.
+    The read takes the named issue by its key, the issues below it through `issues_parent_key`, and the named issue's own parent chain for what its issues inherit, and no other issue.
+
+  - `key=<key>`, repeated, keeps the issues it names, each read by its key.
+    More than 250 occurrences, counted before duplicates are dropped, is `400 INVALID_QUERY`.
+    A key that names no issue the reader may read adds no item, and a request none of whose keys names one answers an empty page.
+    Beside `ref=`, the page keeps the issues both name.
+
+  - `changed_after=<event id>`, an integer of 0 or more, keeps the issues changed after that event: those whose `last_event_id` is above it and at or below the event log's safe horizon, below which every event id is final (`events.Horizon`), in the order of `last_event_id`, then `key`, in place of the lifecycle order.
+    `changed_after=0` reads every issue that has an event.
+    One read examines at most 1,000 issues in that order, whatever other filters it combines, so a filter that few changed issues match never makes one read examine every change after the cursor.
+    The page carries `changed_through`, the cursor to send next, and `changed_complete`:
+    `changed_through` is the last item's `last_event_id` where the page filled, else the largest `last_event_id` the read examined, or the horizon where it examined every issue up to the horizon, and `changed_complete` is `true` in that last case, so the caller waits for its next poll, and `false` where more issues changed after `changed_through`, so the caller reads again from it at once.
+    A cursor at or past the horizon answers no item, the horizon as `changed_through` and `changed_complete` `true`.
+    The largest `last_event_id` among the items is no cursor: a read that examined issues past its last match answers a `changed_through` above it.
+    `total` is `null`, since a count would read every issue changed after the cursor, and an `offset` other than 0 beside `changed_after` is `400 INVALID_QUERY`.
+    The page and the count of the issues the read examined come from one snapshot (one `repeatable read, read only` transaction).
+    Without `ancestor=` and `key=`, the read walks `issue_last_event` through its index `issue_last_event_last_event_id`, or `issue_last_event_project_last_event_id` for one project, one entry at a time in its order, reads the issue of each entry by its key, and stops once its page could fill; with either, it reads only the changes of the issues that filter keeps.
 
 - `/api/v1/search?q=&project=&limit=&offset=` (GET; cookie, trusted header, or bearer)
 
@@ -9101,3 +9238,18 @@ DISPATCH_PREVIOUS_BUILD="$TMPDIR/dispatch-previous" DISPATCH_FIRST_ROLLOUT_BUILD
 ```
 
 "Two builds at once", above, says what the two-build test runs and why it needs the first-rollout build.
+
+Some tests of the issue list read variables that CI never sets, and skip, or read less, without them; the issue list's Job sets them (`packages/envoy/loadtest/job/issue-list-run.sh`, `packages/envoy/loadtest/README.md`).
+Four tests of `internal/dispatch/api` seed one project of 7,558 or 75,580 issues (`issuelistseed.Scale`) and run only with `DISPATCH_ISSUE_LIST_SCALE_TESTS=1`, which the Job's `check-stream` mode sets: `TestTheUnpagedListingWritesItsFirstRowsBeforeItReadsItsLast`, `TestAStreamedListingReadsTheListOnce`, `TestTheUnpagedListingsHeapDoesNotGrowWithTheProject` and `TestAStalledReaderEndsAtTheStreamsBound`.
+`TestEveryChangedV1IssueListFormAnswersTheBaseBytes` (`cmd/dispatch/issue_list_v1_compare_test.go`) boots this tree's `envoy-dispatch` and then the one `DISPATCH_BASE_SERVER` names, built at the base commit, on one seeded database, and holds each changed form of `GET /api/v1/issues` to the same status and the same bytes from both, without and with `Dispatch-Trees: 1`, in identity and in gzip, at the present and at a fixed cut.
+It skips, naming how to build the base, where `DISPATCH_BASE_SERVER` is unset.
+`ISSUE_LIST_V1_CORPUS` picks the corpus it reads: `production`, the default (`issuelistseed.Production`), or `access-tree` (`issuelistseed.AccessTree`), the small corpus an issue pod can seed; any other value fails the test.
+`ISSUE_LIST_V1_SCALE=1` adds the unpaged listings of 7,558 and 75,580 issues, each on a database of its own, which the Job's `v1-same` mode sets.
+`TestTheV2IssueFiltersAnswerOnABuiltServer` (`cmd/dispatch/issue_filters_built_test.go`) reads the same `DISPATCH_BASE_SERVER`, where it is set, for the base's refusal of each new filter, and, where `ISSUE_LIST_CAPTURE_DIR` names a directory, writes each `changed_after` page it reads there, the load client's fixtures in `packages/envoy/loadtest/testdata/changedafter`.
+
+```sh
+b=$(mktemp -d "$TMPDIR/base.XXXXXX") && git -C ../.. archive <base commit> packages/envoy | tar -x -C "$b" &&
+  GOWORK=off go -C "$b/packages/envoy" build -o "$b/envoy-dispatch" ./cmd/dispatch
+DISPATCH_BASE_SERVER="$b/envoy-dispatch" ISSUE_LIST_V1_CORPUS=access-tree \
+  go test -count=1 -run '^TestEveryChangedV1IssueListFormAnswersTheBaseBytes$' ./cmd/dispatch
+```

@@ -24,14 +24,19 @@ const (
 // stored before it (store.FillSessionTitles).
 const sessionTitlesTrigger = 20261117100015
 
-// 20261101182454 and 20261117100015 are each a function and a trigger and nothing else, which is
-// what lets them ship: the pre-deploy census refuses any migration that locks a table above its
-// size limit, and each trigger's table is among the largest a deployment holds (artifact_versions
-// is 5.2 GiB in production; events is larger). Neither statement reads a row, so the time the
-// migration holds its lock does not grow with the table and the limit does not apply to it
-// (pgmigrate tableSizeExemption), a constraint trigger included. The limit is injected at one byte
-// so the test needs no gigabyte, over a database at the migration before each, where its table is
-// already above that.
+// The triggers on events that keep issue_last_event (20261203094524) equal to each issue's largest
+// event id across every writer; store.FillIssueLastEventIDs fills the rows of the events stored
+// before them at boot.
+const issueLastEventTrigger = 20261203094525
+
+// 20261101182454, 20261117100015 and 20261203094525 are each functions and triggers and nothing
+// else, which is what lets them ship: the pre-deploy census refuses any migration that locks a
+// table above its size limit, and each trigger's table is among the largest a deployment holds
+// (artifact_versions is 5.2 GiB in production; events is larger). No statement of the three
+// migrations reads a row, so the time each holds its lock does not grow with its table and the
+// limit does not apply to it (pgmigrate tableSizeExemption), a constraint trigger included. The
+// limit is injected at one byte so the test needs no gigabyte, over a database at the migration
+// before each, where its table is already above that.
 func TestCensusExemptsATriggerMigrationFromTheTableLimit(t *testing.T) {
 	t.Parallel()
 	for _, migration := range []struct {
@@ -42,6 +47,7 @@ func TestCensusExemptsATriggerMigrationFromTheTableLimit(t *testing.T) {
 	}{
 		{"the document-search trigger", documentSearchTable, documentSearchTrigger, "artifact_versions"},
 		{"the session titles trigger", sessionTitlesTrigger - 1, sessionTitlesTrigger, "events"},
+		{"the issue_last_event triggers", issueLastEventTrigger - 1, issueLastEventTrigger, "events"},
 	} {
 		t.Run(migration.name, func(t *testing.T) {
 			store := openMigratedTestStore(t, migration.before)
@@ -64,13 +70,15 @@ func TestCensusExemptsATriggerMigrationFromTheTableLimit(t *testing.T) {
 	}
 }
 
-// What each migration of the document-search table and of session_titles' trigger and fill
-// locks above ACCESS SHARE, read as the census reads it. The document-search table's own
-// migration declares no foreign key, since a `references` to artifacts or to artifact_versions
-// would have the census size that table and refuse every deploy. Each trigger's migration touches
-// the table it is created on alone (the function's own write is its body, which runs on later
-// writes and not in the migration), and the test above is why it may; each fill's progress table
-// names nothing but itself, because each fill reads its source outside every migration.
+// What each migration of the document-search table, of session_titles' trigger and fill, and of
+// issue_last_event locks above ACCESS SHARE, read as the census reads it. The document-search
+// table's own migration declares no foreign key, since a `references` to artifacts or to
+// artifact_versions would have the census size that table and refuse every deploy;
+// issue_last_event's references issues, whose rows it is keyed on and goes with, so it locks issues
+// for its short transaction. Each trigger's migration touches the table it is created on alone (the
+// function's own write is its body, which runs on later writes and not in the migration), and the
+// test above is why it may; each fill's progress table names nothing but itself, because each fill
+// reads its source outside every migration.
 func TestTheTriggerMigrationsTouchOnlyWhatTheyMustLock(t *testing.T) {
 	t.Parallel()
 	for _, migration := range []struct {
@@ -83,6 +91,8 @@ func TestTheTriggerMigrationsTouchOnlyWhatTheyMustLock(t *testing.T) {
 		{"20261101182501, the fill's progress row", "20261101182501_document_search_backfill.up.sql", []string{"document_search_backfill"}},
 		{"20261117100015, the function and the trigger", "20261117100015_events_session_titles.up.sql", []string{"events"}},
 		{"20261117100016, the fill's progress row", "20261117100016_session_titles_backfill.up.sql", []string{"session_titles_backfill"}},
+		{"20261203094524, the issue_last_event table and its indexes", "20261203094524_issue_last_event.up.sql", []string{"issue_last_event", "issues"}},
+		{"20261203094525, the functions and the triggers", "20261203094525_events_issue_last_event.up.sql", []string{"events"}},
 	} {
 		t.Run(migration.name, func(t *testing.T) {
 			sql, err := migrationFiles.ReadFile("migrations/" + migration.files)

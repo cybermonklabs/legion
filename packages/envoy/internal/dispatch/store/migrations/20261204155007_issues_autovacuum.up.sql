@@ -1,0 +1,38 @@
+-- 20261204155007_issues_autovacuum.up.sql
+--
+-- issues carries its own autovacuum settings (dispatch://INFRA-7548, the Design's "Autovacuum of
+-- `issues`"): autovacuum_vacuum_scale_factor = 0 and autovacuum_vacuum_threshold = 100, so
+-- autovacuum vacuums issues once 100 of its rows are dead, whatever the table's size.
+--
+-- Why. The list-order indexes, 20261204123440_issues_list_order and
+-- 20261204123441_issues_project_list_order, serve the /api/v2 issue list's page by an index-only
+-- scan, which reads an entry's heap page only where the visibility map does not mark the page
+-- all-visible. The event append's updates of issues (events.Broker.QueueAppendWithLogins) are
+-- nearly all heap-only, and each one clears its page's all-visible bit, which a vacuum sets again.
+-- Page pruning removes the dead rows those updates leave, so the dead-row count stays far below
+-- autovacuum's default trigger, 50 plus a fifth of the table's rows (autovacuum_vacuum_threshold
+-- plus autovacuum_vacuum_scale_factor times the row count), and with the defaults autovacuum never
+-- runs on issues. Once 25% to 30% of its pages are not all-visible, the planner leaves the
+-- list-order indexes for a sequential scan of issues and a sort. INFRA-7641 measured it
+-- (dispatch://INFRA-7641/comment/d91e8b75-8f50-4b2d-9a66-14c1f4c68f52): the page of every project
+-- took 723 ms at 175,020 issues with 49.8% of the pages not all-visible, against 160 ms at 0%, and
+-- at 35,004 issues the planner kept the index-only scan up to 24.6% and left it from 29.9%. With
+-- these settings on issues, an autovacuum ran within 46 s, and the index-only scan came back.
+--
+-- Locks and pre-deploy census. ALTER TABLE ... SET of an autovacuum storage parameter takes SHARE
+-- UPDATE EXCLUSIVE on the table (PostgreSQL 18's ALTER TABLE, "SET ( storage_parameter ... )",
+-- https://www.postgresql.org/docs/18/sql-altertable.html#SQL-ALTERTABLE-DESC-SET-STORAGE-PARAMETER).
+-- That lock conflicts with no lock that a read or a write of the table's rows takes (ACCESS SHARE,
+-- ROW SHARE, ROW EXCLUSIVE), so it waits for no read or write of an issue, and none waits for it;
+-- it waits for an autovacuum, a VACUUM, an ANALYZE, an index build or other DDL on issues. The
+-- runner's first lock (pgmigrate.Exec) takes the same lock on issues before this statement runs.
+-- Where the runner takes none (its login holds none of UPDATE, DELETE or TRUNCATE on issues), the
+-- `set local lock_timeout` bounds the statement's own wait at half a second, as
+-- 20261204112800_priority_members_recompute_ancestors bounds its own. The statement writes the
+-- table's pg_class row alone: it reads, refuses and rewrites no row of issues, and autovacuum reads
+-- the settings the next time it considers the table. So its census answers 0. The census's
+-- catalog-only kinds do not include this form of ALTER TABLE, so the census holds issues to its
+-- table-size limit (pgmigrate.CensusTableLimit).
+set local lock_timeout = '500ms';
+
+alter table issues set (autovacuum_vacuum_scale_factor = 0, autovacuum_vacuum_threshold = 100);

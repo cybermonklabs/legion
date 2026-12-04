@@ -1138,7 +1138,11 @@ func TestTheIssueBodiesDescribeTheDueDateAsANullableDay(t *testing.T) {
 			}
 		}
 
-		for _, name := range []string{"Issue", "IssueSummary"} {
+		issueSchemas := []string{"Issue", "IssueSummary"}
+		if version == apiV2 {
+			issueSchemas = []string{"Issue", "IssueListItemV2"}
+		}
+		for _, name := range issueSchemas {
 			schema := openAPIAt(document, "components", "schemas", name)
 			if schema == nil {
 				t.Errorf("components.schemas has no %s", name)
@@ -1154,6 +1158,21 @@ func TestTheIssueBodiesDescribeTheDueDateAsANullableDay(t *testing.T) {
 			}
 			if required := openAPIRequiredOf(t, name, schema); !slices.Contains(required, "due_date") {
 				t.Errorf("components.schemas.%s.required does not list due_date: %v", name, required)
+			}
+		}
+		if version == apiV2 {
+			itemSchema := openAPIAt(document, "components", "schemas", "IssueListItemV2")
+			lastEventID := openAPIAt(itemSchema, "properties", "last_event_id")
+			if lastEventID == nil || !openAPITypeHolds(lastEventID["type"], "integer") || !openAPITypeHolds(lastEventID["type"], "null") {
+				t.Errorf("components.schemas.IssueListItemV2.properties.last_event_id = %v, want nullable integer", lastEventID)
+			}
+			if required := openAPIRequiredOf(t, "IssueListItemV2", itemSchema); !slices.Contains(required, "last_event_id") {
+				t.Errorf("components.schemas.IssueListItemV2.required does not list last_event_id: %v", required)
+			}
+			pageSchema := openAPIAt(document, "components", "schemas", "IssueListPageV2")
+			total := openAPIAt(pageSchema, "properties", "total")
+			if total == nil || !openAPITypeHolds(total["type"], "integer") || !openAPITypeHolds(total["type"], "null") {
+				t.Errorf("components.schemas.IssueListPageV2.properties.total = %v, want nullable integer", total)
 			}
 		}
 	})

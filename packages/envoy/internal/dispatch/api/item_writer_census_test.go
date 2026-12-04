@@ -64,10 +64,11 @@ const itemOwnerLockRule = "Every writer of a comment, a message, an ask or one o
 // tells the next why their write is safe, and whoever adds an entry writes the reason the entry
 // above theirs is written in - the lock named, and the caller or helper that takes it.
 //
-// Eighteen entries take no owner lock - seven exceptions, since cmd/dispatch-seed's three loaders
+// Twenty entries take no owner lock - eight exceptions, since cmd/dispatch-seed's three loaders
 // share one, the boot rename pass's three statement builders share another, the migration
-// runners' four writers of their version tables share a third and the broker's hold store's five
-// writers share a fourth - and each says why. Everything else on the list holds the item's owner,
+// runners' four writers of their version tables share a third, the broker's hold store's five
+// writers share a fourth and the list seed's two writers share a fifth - and each says why.
+// Everything else on the list holds the item's owner,
 // which is what makes the advisory lock at refs.LockItemOwner enough: those that take it in a
 // transaction they open are rows of the lock table, which proves it by holding it
 // (item_row_owner_lock_test.go), and those that write inside a transaction their caller opened
@@ -85,6 +86,10 @@ var itemRowWriters = map[string]map[string]string{
 		"writeAsks":     seedLoaderException,
 		"writeComments": seedLoaderException,
 		"writeMessages": seedLoaderException,
+	},
+	"internal/dispatch/store/storetest/listseed/listseed.go": {
+		"Seed":       listSeedException,
+		"seedPerson": listSeedException,
 	},
 	"internal/cipher/natshold/store.go": {
 		"DeleteCohort": holdTableException,
@@ -244,6 +249,18 @@ const seedLoaderException = "none, and none to take: cmd/dispatch-seed is a comm
 	"shell, filling an empty database before any server is started on it, so while it writes " +
 	"there is no other writer for a lock to serialise it against; pointed at a database a " +
 	"server serves it would take the owner lock like every serving writer"
+
+// listSeedException is why the list seed's two writers (dispatch://INFRA-7293's lists' corpus,
+// store/storetest/listseed) are on the census with no lock. The seed writes the asks, comments and
+// messages of a roster of sessions, of an issue and of a document that it creates itself in the
+// same run, into the database of a list-page test or of the load stack's seed (loadgen
+// seed-lists), before the reads they measure: no route and no other writer names those owners
+// while it writes, so there is no second writer for a lock to serialise it against. A server's
+// loops that later read these rows take the owner lock on their own writes.
+const listSeedException = "none, and none to take: the list seed writes the asks, comments and " +
+	"messages of owners it creates itself in the same run, into the database of a list-page test " +
+	"or of the load stack's seed before the reads they measure, so no other writer names those " +
+	"owners while it writes"
 
 // repoRenamePassException is why the boot rename pass's three statement builders are on the
 // census with no lock. They build the statements of store.RewriteRenamedRepositories from a table
@@ -453,6 +470,10 @@ var itemRowLockNoRow = map[string]map[string]string{
 		"writeAsks":     itemRowNoOwnerLock,
 		"writeComments": itemRowNoOwnerLock,
 		"writeMessages": itemRowNoOwnerLock,
+	},
+	"internal/dispatch/store/storetest/listseed/listseed.go": {
+		"Seed":       itemRowNoOwnerLock,
+		"seedPerson": itemRowNoOwnerLock,
 	},
 	"internal/dispatch/api/broadcasts.go":       {"writeBroadcast": itemRowNoOwnerLock},
 	"internal/dispatch/docs/decided_wording.go": {"restoreWordings": itemRowNoOwnerLock},

@@ -377,7 +377,7 @@ func TestEveryRouteAnsweringAnIssueCarriesItsDueDate(t *testing.T) {
 		return nil
 	}
 
-	checkPage := func(t *testing.T, resp *httptest.ResponseRecorder, itemsField, context string) {
+	checkPage := func(t *testing.T, resp *httptest.ResponseRecorder, itemsField, context string) map[string]json.RawMessage {
 		t.Helper()
 		if resp.Code != http.StatusOK {
 			t.Fatalf("%s: status=%d body=%s", context, resp.Code, resp.Body.String())
@@ -387,7 +387,9 @@ func TestEveryRouteAnsweringAnIssueCarriesItsDueDate(t *testing.T) {
 		if err := json.Unmarshal(envelope[itemsField], &rows); err != nil {
 			t.Fatalf("%s: decode %s: %v", context, itemsField, err)
 		}
-		assertDueDateMember(t, findRow(t, rows, context), want, context)
+		row := findRow(t, rows, context)
+		assertDueDateMember(t, row, want, context)
+		return row
 	}
 
 	// Deterministic run order: claims before releases.
@@ -512,13 +514,19 @@ func TestEveryRouteAnsweringAnIssueCarriesItsDueDate(t *testing.T) {
 		{
 			name: "GET /api/v2/issues",
 			run: func(t *testing.T) {
-				checkPage(t, dispatchRequest(t, handler, http.MethodGet, "/api/v2/issues?project=ACME", nil, "alice"), "items", "GET /api/v2/issues")
+				row := checkPage(t, dispatchRequest(t, handler, http.MethodGet, "/api/v2/issues?project=ACME", nil, "alice"), "items", "GET /api/v2/issues")
+				if _, ok := row["last_event_id"]; !ok {
+					t.Errorf("GET /api/v2/issues row %s omits last_event_id", key)
+				}
 			},
 		},
 		{
 			name: "GET /api/v2/projects/{key}/issues",
 			run: func(t *testing.T) {
-				checkPage(t, dispatchRequest(t, handler, http.MethodGet, "/api/v2/projects/ACME/issues", nil, "alice"), "items", "GET /api/v2/projects/{key}/issues")
+				row := checkPage(t, dispatchRequest(t, handler, http.MethodGet, "/api/v2/projects/ACME/issues", nil, "alice"), "items", "GET /api/v2/projects/{key}/issues")
+				if _, ok := row["last_event_id"]; !ok {
+					t.Errorf("GET /api/v2/projects/{key}/issues row %s omits last_event_id", key)
+				}
 			},
 		},
 		{

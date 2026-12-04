@@ -100,6 +100,10 @@ EXPECTED_SKIPS='github.com/sjawhar/envoy/internal/cipher/proxyrules FuzzAirlock 
 github.com/sjawhar/envoy/internal/cipher/proxyrules TestModelAgreesOnHostShapes needs AIRLOCK_MODEL, as FuzzAirlock does
 github.com/sjawhar/envoy/internal/cipher/proxyrules TestTheModelRefusesAHostlessEntry needs AIRLOCK_MODEL, as FuzzAirlock does
 github.com/sjawhar/envoy/internal/dispatch/api TestDismissedScaleHoldsTheInboxsReads is a measurement, run only with LEGION_SCALE_TEST=1
+github.com/sjawhar/envoy/internal/dispatch/api TestTheUnpagedListingWritesItsFirstRowsBeforeItReadsItsLast seeds 7,558 and 75,580 issues, run only with DISPATCH_ISSUE_LIST_SCALE_TESTS=1 in the Job check-stream mode of loadtest/job/issue-list-run.sh
+github.com/sjawhar/envoy/internal/dispatch/api TestAStreamedListingReadsTheListOnce seeds 7,558 and 75,580 issues, run only with DISPATCH_ISSUE_LIST_SCALE_TESTS=1, as TestTheUnpagedListingWritesItsFirstRowsBeforeItReadsItsLast is
+github.com/sjawhar/envoy/internal/dispatch/api TestTheUnpagedListingsHeapDoesNotGrowWithTheProject seeds 7,558 and 75,580 issues, run only with DISPATCH_ISSUE_LIST_SCALE_TESTS=1, as TestTheUnpagedListingWritesItsFirstRowsBeforeItReadsItsLast is
+github.com/sjawhar/envoy/internal/dispatch/api TestAStalledReaderEndsAtTheStreamsBound seeds 7,558 issues, run only with DISPATCH_ISSUE_LIST_SCALE_TESTS=1, as TestTheUnpagedListingWritesItsFirstRowsBeforeItReadsItsLast is
 github.com/sjawhar/envoy/internal/dispatch/api TestAnIssuesLegionLiveViewOnTheClock is a service level only the timing lane reads (benchtime.TimedRow, DISPATCH_BENCH_TIMING), which CI leaves unset
 github.com/sjawhar/envoy/internal/dispatch/api TestNearCopyRefusalReplay needs DISPATCH_NEARCOPY_CORPUS, a corpus scripts/near-copy-replay.sh writes
 github.com/sjawhar/envoy/internal/dispatch/api TestRelatedRecallOnDuplicates needs DISPATCH_RECALL_CORPUS, a corpus scripts/related-recall.sh writes

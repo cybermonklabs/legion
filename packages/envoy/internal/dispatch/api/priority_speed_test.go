@@ -703,8 +703,14 @@ type speedTrace struct {
 	sent []speedStatement
 }
 
-// speedStatement is one statement a counted request sent: its text and its arguments.
+// speedStatement is one statement a counted request sent: the text the server sent (sent), the
+// query inside it (sql), and its arguments. For a bare statement the two texts are one. For the
+// statement a streamed listing sends, `declare <cursor> no scroll cursor for <the listing's
+// text>`, sent is the whole of it, the text the database holds in pg_prepared_statements and
+// pg_stat_statements, and sql is the listing's text, which can be prepared and explained as a
+// statement of its own with the same arguments.
 type speedStatement struct {
+	sent      string
 	sql       string
 	arguments []any
 }
@@ -725,7 +731,17 @@ func (s *speedTrace) keep(ctx context.Context, sql string, arguments []any) {
 	}
 	s.mu.Lock()
 	defer s.mu.Unlock()
-	s.sent = append(s.sent, speedStatement{sql: sql, arguments: arguments})
+	s.sent = append(s.sent, speedStatement{sent: sql, sql: cursorQuery(sql), arguments: arguments})
+}
+
+// cursorQuery is the query a streamed listing declares its cursor over (splitCursorDeclare), for
+// the statement `declare <cursor> no scroll cursor for <query>` that streamIssues sends, and sent
+// itself for any other statement.
+func cursorQuery(sent string) string {
+	if query, ok := splitCursorDeclare(sent); ok {
+		return query
+	}
+	return sent
 }
 
 func (s *speedTrace) TraceQueryStart(ctx context.Context, connection *pgx.Conn, data pgx.TraceQueryStartData) context.Context {
@@ -779,11 +795,12 @@ func speedScanAllocs(t *testing.T, corpus speedCorpusShape, query string, argume
 
 // speedLiterals writes a statement's arguments as the list an EXECUTE names after the statement,
 // since an EXECUTE under EXPLAIN takes no bound parameter: a string, a flag, a number, a list of
-// strings, an empty list of numbers and a time are every value the arguments of the reads counted
-// here hold, and any other stops the test rather than be written wrong. Each is written as pgx
-// sends it: a nil list of strings and a nil time as null, as GET /api/v2/issues sends the keys of
-// no ref= (issueListFiltersV2's $19) and a window it was given no bound of, and an empty list as
-// '{}'. A statement that takes no argument is named with no list.
+// strings, an empty list of numbers, a time and the reader's visibility (the JSON of
+// access.VisibilityArgument, which an /api/v2 listing binds and casts to jsonb) are every value
+// the arguments of the reads counted here hold, and any other stops the test rather than be
+// written wrong. Each is written as pgx sends it: a nil list of strings and a nil time as null, as
+// GET /api/v2/issues sends a window it was given no bound of, an empty list as '{}', and the JSON
+// as its text.
 func speedLiterals(t *testing.T, arguments []any) string {
 	t.Helper()
 	if len(arguments) == 0 {
@@ -824,6 +841,12 @@ func speedLiterals(t *testing.T, arguments []any) string {
 				continue
 			}
 			literals = append(literals, quote(value.Format(time.RFC3339Nano)))
+		case []byte:
+			if value == nil {
+				literals = append(literals, "null")
+				continue
+			}
+			literals = append(literals, quote(string(value)))
 		default:
 			t.Fatalf("write a %T as a literal: no literal is written for it", argument)
 		}

@@ -1,0 +1,55 @@
+package store
+
+import (
+	"context"
+	"slices"
+	"testing"
+)
+
+// issuesAutovacuumVersion is the migration that gives issues its own autovacuum settings, so that
+// autovacuum runs on it under the append's heap-only updates and keeps its pages all-visible for
+// the index-only scans of the list-order indexes (the migration's header says why).
+const issuesAutovacuumVersion = 20261204155007
+
+// issuesAutovacuumSettings are the storage parameters the migration sets on issues, as
+// pg_class.reloptions holds them, sorted.
+var issuesAutovacuumSettings = []string{"autovacuum_vacuum_scale_factor=0", "autovacuum_vacuum_threshold=100"}
+
+// issuesStorageParameters reads the storage parameters of issues from pg_class.reloptions, sorted,
+// and none where the table has none.
+func issuesStorageParameters(t *testing.T, ctx context.Context, store *Store) []string {
+	t.Helper()
+	var options []string
+	if err := store.Pool.QueryRow(ctx, `
+		select coalesce(array(select option from unnest(c.reloptions) option order by option), '{}')
+		from pg_class c
+		where c.oid = 'public.issues'::regclass
+	`).Scan(&options); err != nil {
+		t.Fatalf("read the storage parameters of issues: %v", err)
+	}
+	return options
+}
+
+// TestIssuesCarriesExactlyItsTwoAutovacuumSettingsOnceMigrated: on a store migrated to the version
+// before the migration, issues carries no storage parameter, so autovacuum judges it by the default
+// trigger alone, a state the comparison below refuses; the census answers 0; once Migrate has
+// applied every migration, pg_class.reloptions of issues holds exactly
+// autovacuum_vacuum_scale_factor=0 and autovacuum_vacuum_threshold=100, and no other parameter.
+func TestIssuesCarriesExactlyItsTwoAutovacuumSettingsOnceMigrated(t *testing.T) {
+	t.Parallel()
+	ctx := context.Background()
+	store := openMigratedTestStore(t, issuesAutovacuumVersion-1)
+
+	if before := issuesStorageParameters(t, ctx, store); len(before) != 0 {
+		t.Fatalf("issues carries %v before the migration, want none: the schema the migration meets has the defaults", before)
+	}
+	if got := censusCount(t, store, issuesAutovacuumVersion); got != 0 {
+		t.Fatalf("census = %d, want 0: the migration refuses and rewrites no row", got)
+	}
+	if err := store.Migrate(ctx); err != nil {
+		t.Fatalf("migrate: %v", err)
+	}
+	if after := issuesStorageParameters(t, ctx, store); !slices.Equal(after, issuesAutovacuumSettings) {
+		t.Fatalf("issues carries %v once migrated, want exactly %v", after, issuesAutovacuumSettings)
+	}
+}
