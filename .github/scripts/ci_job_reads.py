@@ -627,11 +627,9 @@ CLAUDE_ENVOY_JOB = CLAUDE_ENVOY_BUILD + reads(
                                           "packed tarball passes a listing longer than a pipe holds\" runs it for the repository "
                                           "url, and copies it beside the release's check, which runs it, and release-manifest-repository.test.ts "
                                           "and codex-packed.test.ts copy it beside the scripts that run it"),
-        (".github/actions/private-names-packed-plugin/**",
-         at("private-names", "./.github/actions/private-names-packed-plugin", job_file("claude-envoy"))),
+        (".github/actions/private-names-packed-plugin/**", at("claude-envoy", "./.github/actions/private-names-packed-plugin")),
         (".github/scripts/check-private-names.sh", ".github/actions/private-names-packed-plugin/action.yml runs it, "
-                                                   "called by " + at("private-names", "./.github/actions/private-names-packed-plugin",
-                                                                     job_file("claude-envoy"))),
+                                                   "called by " + at("claude-envoy", "./.github/actions/private-names-packed-plugin")),
         (f"{FIX}/session-grant.json", "packages/claude-envoy/tests/agent-stream-reply-grant.test.ts runs sessionGrantConfig, and "
                                       "`packages/envoy-client/test/nats-server.ts#sessionGrantConfig` and `packages/envoy-client/test/nats-server.ts#sessionGrantFixture` builds that grant "
                                       "from this file, which it imports as sessionGrantFixture"),

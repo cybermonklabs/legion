@@ -2105,10 +2105,10 @@ ENV_ALLOWED = frozenset({
     "MIGRATION_BASE",
     "PREVIOUS_COMMIT",
     "TESTCONTAINERS_RYUK_DISABLED",
-    # .github/scripts/check-private-names.sh's public-only switch. The private-names jobs of
-    # ci-job-lint.yaml and docs-site.yaml set it, since a pull request's own workflow files run them
+    # .github/scripts/check-private-names.sh's public-only switch. ci-job-lint.yaml's private-names
+    # job and docs-site.yaml's build job set it, since a pull request's own workflow files run them
     # and they hold no secret, and this check reads every step of a called file beside the go
-    # commands its other job runs. go reads it nowhere.
+    # commands the file runs. go reads it nowhere.
     "PRIVATE_NAME_PUBLIC_ONLY",
 })
 

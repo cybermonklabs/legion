@@ -400,10 +400,11 @@ jobs:
           echo "main=$main" >> "$GITHUB_OUTPUT"
 
   # The built site, checked for the deployment's own term list before it deploys. docs-site.yaml's
-  # private-names job runs for pull requests too, whose own workflow files can change it, so it
-  # holds no secret and checks the rules the script spells alone. This job runs on main alone, from
-  # main's workflow file, reads the list from the private-names Environment, which admits main
-  # alone, and runs main's script over the site the build job uploaded, with no dependency code.
+  # build job checks the site public-only for pull requests too, whose own workflow files can
+  # change it, so it holds no secret and checks the rules the script spells alone. This job runs on
+  # main alone, from main's workflow file, reads the list from the private-names Environment, which
+  # admits main alone, and runs main's script over the site the build job uploaded, with no
+  # dependency code.
   site_names:
     needs: [build, ref]
     if: needs.ref.outputs.main == 'true'

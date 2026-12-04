@@ -197,10 +197,23 @@ jobs:
         run: |
           bun run docs:build
           ls -l docs/site/dist/THIRD_PARTY_NOTICES.txt
-      # The built site goes to the private-names job below, which checks it for private names:
-      # that check reads the deployment's term list, and this job, which runs dependency code
-      # (Bun, Astro, the Go builds), holds none. Hidden files too, so the check reads every file
-      # the site ships; `overwrite` lets a re-run of this job replace its first attempt's copy.
+      # The built site, generated reference pages and copied media captions include no private
+      # deployment repository, company, internal host or Tailscale MagicDNS host. ci-job-lint.yaml
+      # checks the sources, on a pull request and on a merge group alike. A pull request's own
+      # workflow files run this file, so the job holds no secret and the check runs public-only;
+      # docs-pages.yaml's site_names job checks the site it deploys for the deployment's own term
+      # list too, in a job of its own. The check runs before both uploads below, so
+      # docs-pages.yaml's deploy publishes nothing it refused.
+      - name: Check the built site has no private name, internal host or tailnet host
+        env:
+          PRIVATE_NAME_PUBLIC_ONLY: 'yes'
+        run: |
+          "$GITHUB_WORKSPACE/.github/scripts/check-private-names.sh" docs/site/dist
+      # On docs-pages.yaml's call the built site goes to its site_names job, which checks it for
+      # the deployment's own term list: that check reads the list, and this job, which runs
+      # dependency code (Bun, Astro, the Go builds), holds none. Hidden files too, so that check
+      # reads every file the site ships; `overwrite` lets a re-run of this job replace its first
+      # attempt's copy.
       - uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a # v7.0.1
         with:
           name: docs-site-dist
@@ -226,44 +239,6 @@ jobs:
       # being `.github/workflows/ci.yaml#ci-ok` job's own check run (.github/actions/ci-ok-report says how).
       # ci.yaml's docs job runs on a pull request and on a merge group alike, so the step is live
       # here; docs-pages.yaml's call passes no `ci-ok-changes`, and the step skips.
-      - name: Report ci-ok when this job decides a merge-group run
-        if: always() && inputs.ci-ok-changes != ''
-        uses: ./.github/actions/ci-ok-report
-        with:
-          job: docs
-          changes: ${{ inputs.ci-ok-changes }}
-          job-status: ${{ job.status }}
-
-  # The built site, generated reference pages and copied media captions include no private
-  # deployment repository, company, internal host or Tailscale MagicDNS host. ci-job-lint.yaml's
-  # private-names job checks the sources, on a pull request and on a merge group alike. A job of
-  # its own, which checks out the .github cone for the script, downloads the site the build job
-  # uploaded, and runs that shell script alone. A pull request's own workflow files run this file,
-  # so the job holds no secret and runs public-only; docs-pages.yaml's site_names job checks the
-  # site it deploys for the deployment's own term list too. The callers' later jobs need the
-  # calling job, which is this one's too, so docs-pages.yaml's deploy publishes nothing this job
-  # refused.
-  private-names:
-    needs: build
-    runs-on: ubuntu-24.04
-    timeout-minutes: 10
-    env:
-      JOB_TIMEOUT_MINUTES: 10 # this job's timeout-minutes, for gh-read.sh's wait (check-workflow-files.sh holds the two equal)
-    steps:
-      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
-        with:
-          sparse-checkout: .github
-          persist-credentials: false
-      - uses: actions/download-artifact@3e5f45b2cfb9172054b4087a40e8e0b5a5461e7c # v8.0.1
-        with:
-          name: docs-site-dist
-          path: docs/site/dist
-      - name: Check the built site has no private name, internal host or tailnet host
-        env:
-          PRIVATE_NAME_PUBLIC_ONLY: 'yes'
-        run: |
-          "$GITHUB_WORKSPACE/.github/scripts/check-private-names.sh" docs/site/dist
-      # ci.yaml's call only, as the build job's report above.
       - name: Report ci-ok when this job decides a merge-group run
         if: always() && inputs.ci-ok-changes != ''
         uses: ./.github/actions/ci-ok-report
