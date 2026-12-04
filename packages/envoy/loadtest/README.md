@@ -1013,7 +1013,12 @@ writes, on the database the seed builds, in this order (`common.sh` `seed_writes
    `person-0` to `person-6` through `POST /api/v1/me/agent-tokens`, sent as that person in the
    identity header, so each token is a row of the template and of every clone, and keeps their
    plaintexts in `$LOADTEST_ROOT/tokens.json`, mode 600, which a route of the `token` identity reads
-   (Route mix, below). `-tokens-out` writes them elsewhere.
+   (Route mix, below). `-tokens-out` writes them elsewhere. Then Dispatch stops and boots again,
+   with step 3's wait: the list seed's asks and messages name no node of the graph, and that boot's
+   decisions step states them, once, in the template. Otherwise each step's boot on a clone owes
+   them, and on the ten-times corpus the base build's step boot had not reported `/healthz` in
+   its 120 s. The seed's log says how long that boot took
+   (`the boot after the list seed reported /healthz ok after N s`).
 5. `loadgen seed-finish`, the seed's last write, as above: the outbox, the block index, the
    reference keys, `vacuum analyze` and the commit recorder `public.loadtest_event_commits`.
 6. Dispatch stops, `seed.meta.json` records `corpus: "dispatch-seed"`, and the database becomes
@@ -3389,13 +3394,15 @@ identity, and prints the report to its log. It reads each tool's success from th
 prints as well as its status, and exits 0 when every route met the limits, 3 when at least one
 did not (the base run's agents lists must: c-limits' negative control), and 4 when the harness
 failed; the manifest ends the Job on 3 and 4 rather than running it again. A harness failure first
-copies every log so far to `$LISTS_BUCKET/<run>/logs.tgz`, and, when the run made a corpus dump it
+copies every log so far, the step's own under the root's `runs` among them, to `$LISTS_BUCKET/<run>/logs.tgz`, and, when the run made a corpus dump it
 has not copied yet, that dump too, so a failure after the corpus seed (the first boot on it, say)
 keeps the seed's hours for a later run's `LISTS_CORPUS_DUMP_IN`.
 
 The manifest is agent-infra's `build-warm` template: namespace `builds`, the on-demand class and no
 `runtimeClassName` (Postgres and Dispatch timed without gVisor), CPU request equal to its limit
-with `theorem.dev/cpu-qos: "guaranteed"`, a 150 GiB build-scratch claim at `/scratch`, and a
+with `theorem.dev/cpu-qos: "guaranteed"`, a 150 GiB build-scratch claim at `/scratch`, a 4 GiB
+memory-backed `/dev/shm` for Postgres's dynamic shared memory (a container's own is 64 MB, which
+the corpus restore's parallel index builds overran), and a
 24-hour deadline (86400 s), the most the on-demand class admits and past the 4 hours the Spot
 class gives a pod that cannot resume; its header gives each size's source. It holds ten
 placeholders, which these lines

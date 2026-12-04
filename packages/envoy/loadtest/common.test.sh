@@ -500,7 +500,8 @@ case_prepare_stack_migration_set() {
 # runs at scale 1 with --no-migrate from the tree of the Dispatch build (bin/envoy-dispatch.json's
 # dispatch_src), as that build was made (GOWORK=off and GOTOOLCHAIN=local for an export of
 # LOADTEST_DISPATCH_COMMIT under the root's dispatch-src), with no server beside it; then Dispatch
-# starts again for loadgen seed, seed-refs, seed-lists and seed-finish, the last write, and stops.
+# starts again for loadgen seed, seed-refs and seed-lists, stops and boots again with the corpus
+# boot wait so the boot states the list seed's rows, then seed-finish, the last write, and stops.
 # Without a corpus no dispatch-seed and no
 # seed-lists run. A build record with no dispatch_src is refused by name.
 case_seed_corpus_order() {
@@ -537,6 +538,8 @@ step start-dispatch 10800
 step seed
 step seed-refs
 step seed-lists
+step stop-dispatch
+step start-dispatch 10800
 step seed-finish
 step stop-dispatch"
   if ((rc != 0)) || [[ $(<"$dir/calls") != "$want" ]]; then
@@ -573,6 +576,8 @@ step start-dispatch
 step seed
 step seed-refs
 step seed-lists
+step stop-dispatch
+step start-dispatch 10800
 step seed-finish
 step stop-dispatch"
   if ((rc != 0)) || [[ $(<"$dir/calls") != "$want" ]]; then
@@ -585,6 +590,8 @@ step start-dispatch 10800
 step seed
 step seed-refs
 step seed-lists
+step stop-dispatch
+step start-dispatch 10800
 step seed-finish
 step stop-dispatch"
   if ((rc != 0)) || [[ $(<"$dir/calls") != "$want" ]]; then
@@ -618,7 +625,7 @@ step stop-dispatch"
     return
   fi
   out=""
-  printf 'PASS: seed --corpus dispatch-seed starts Dispatch, runs cmd/dispatch-seed --scale 1 --no-migrate from the build'"'"'s tree, keeps it with LOADTEST_CORPUS_DUMP_OUT before the first boot and again after it, or restores one with LOADTEST_CORPUS_DUMP_IN in place of both, starts Dispatch again with the corpus boot wait (LOADTEST_CORPUS_BOOT_SECONDS, refused out of bounds before the corpus), then seed, seed-refs, seed-lists and seed-finish, in that order\n'
+  printf 'PASS: seed --corpus dispatch-seed starts Dispatch, runs cmd/dispatch-seed --scale 1 --no-migrate from the build'"'"'s tree, keeps it with LOADTEST_CORPUS_DUMP_OUT before the first boot and again after it, or restores one with LOADTEST_CORPUS_DUMP_IN in place of both, starts Dispatch again with the corpus boot wait (LOADTEST_CORPUS_BOOT_SECONDS, refused out of bounds before the corpus), then seed, seed-refs and seed-lists, a boot after the list seed with the same wait, and seed-finish, in that order\n'
 }
 
 # ports_for ROOT [NAME=VALUE...]: ROOT's ports, "KEY PORT" a line, from common.sh, in a shell that

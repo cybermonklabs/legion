@@ -67,6 +67,8 @@ fail() {
     local dirs=()
     [ ! -d "$work/out" ] || dirs+=(out)
     [ ! -d "$work/root/logs" ] || dirs+=(root/logs)
+    # A step's own logs (its dispatch.log among them) are under the root's runs.
+    [ ! -d "$work/root/runs" ] || dirs+=(root/runs)
     if ((${#dirs[@]} > 0)) && tar -C "$work" -czf "$work/logs.tgz" "${dirs[@]}" 2>/dev/null &&
       gcloud storage cp --quiet "$work/logs.tgz" "$bucket/logs.tgz" >/dev/null 2>&1; then
       printf 'lists-run: the logs are at %s/logs.tgz\n' "$bucket" >&2
@@ -185,6 +187,9 @@ grep -q 'seed-lists: 7 personal agent tokens' "$LOADTEST_ROOT/logs/seed-lists.lo
 boot=$(grep -o 'the first boot on the corpus reported /healthz ok after [0-9]* s' "$out/seed.log" | tail -n 1) ||
   fail "stack.sh seed did not say how long the first boot on the corpus took (seed.log)"
 note "$boot"
+listboot=$(grep -o 'the boot after the list seed reported /healthz ok after [0-9]* s' "$out/seed.log" | tail -n 1) ||
+  fail "stack.sh seed did not say how long the boot after the list seed took (seed.log)"
+note "$listboot"
 cp -- "$LOADTEST_ROOT/seed.meta.json" "$out/seed.meta.json"
 cp -- "$LOADTEST_ROOT/logs/dispatch-seed.log" "$out/dispatch-seed.log"
 upload "$out/setup.log" "$out/seed.log" "$out/seed.meta.json" "$out/dispatch-seed.log"

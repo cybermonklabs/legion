@@ -121,6 +121,13 @@ spec:
                     # (about 520 MB, loadtest/README.md "Requirements"), two source snapshots, Go's build
                     # and module caches and the logs: about 45 GB, with a margin of three.
                     storage: 150Gi
+        # Postgres's dynamic shared memory (parallel index builds and parallel queries) is in
+        # /dev/shm, which is 64 MB in a container: the head run's pg_restore -j of the corpus
+        # dump failed with "could not resize shared memory segment ... to 64000224 bytes: No space
+        # left on device" (Job infra-7293-lists-g9wjp, 2026-12-04). A memory-backed volume there,
+        # counted against the container's memory limit, gives it room. [placeholder] 4 GiB.
+        - name: dshm
+          emptyDir: {medium: Memory, sizeLimit: 4Gi}
       containers:
         - name: lists
           # The worker image the issue pod runs, by digest (${LISTS_IMAGE}, above).
@@ -155,6 +162,8 @@ spec:
           volumeMounts:
             - name: scratch
               mountPath: /scratch
+            - name: dshm
+              mountPath: /dev/shm
           # Nothing of the run needs privilege: the restricted Pod Security profile's container fields.
           securityContext:
             allowPrivilegeEscalation: false

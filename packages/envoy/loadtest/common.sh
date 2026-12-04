@@ -1106,10 +1106,10 @@ run_dispatch_seed() {
 # since its first boot on the corpus runs the boot passes the seed does not settle
 # (cmd/dispatch/README.md, "A large test database"); then the stack's own seed through the API
 # (loadgen seed), its references (loadgen seed-refs), with CORPUS the list seed and the people's
-# tokens (loadgen seed-lists), and last loadgen seed-finish, which waits for the outbox and the
-# block index and installs the commit recorder; then Dispatch stops. Each step but the corpus's is
-# seed_step NAME [ARG], which stack.sh defines (a test defines its own), and so is
-# seed_database_url, the URL of that database.
+# tokens (loadgen seed-lists) and a boot after it (list_seed_boot), and last loadgen seed-finish,
+# which waits for the outbox and the block index and installs the commit recorder; then Dispatch
+# stops. Each step but the corpus's is seed_step NAME [ARG], which stack.sh defines (a test
+# defines its own), and so is seed_database_url, the URL of that database.
 #
 # The corpus can come from a dump instead (README.md, "The ten-times corpus and the list seed"):
 # with LOADTEST_CORPUS_DUMP_OUT, the database cmd/dispatch-seed filled is dumped there before
@@ -1153,7 +1153,10 @@ seed_writes() {
   fi
   seed_step seed
   seed_step seed-refs
-  [ "$corpus" != dispatch-seed ] || seed_step seed-lists
+  if [ "$corpus" = dispatch-seed ]; then
+    seed_step seed-lists
+    list_seed_boot "$boot"
+  fi
   seed_step seed-finish
   seed_step stop-dispatch
 }
@@ -1165,6 +1168,23 @@ corpus_boot() {
   local began=$SECONDS
   seed_step start-dispatch "$1"
   note "the first boot on the corpus reported /healthz ok after $((SECONDS - began)) s"
+}
+
+# list_seed_boot SECONDS: Dispatch stops and boots again on the database once the list seed has
+# written, waiting up to SECONDS for /healthz, and the line that says how long it took. The list
+# seed writes its asks and messages by SQL, as cmd/dispatch-seed writes the corpus, so they name
+# no node of the graph, and a boot's decisions step states every ask and message that names none
+# before the server listens (docs.DecisionStep, graphcensus.AsksOwed's objectKinds). Left to the
+# step, every step's boot on a clone of the template would owe them: on the ten-times corpus, the
+# step's boot after the list seed did not report /healthz within its 120 s (Job
+# infra-7293-lists-tbvps, 2026-12-04), where the first boot's statements of asks had taken 9 to 54
+# s a batch. Stated here, once, the template holds them as production's database holds the rows
+# its server wrote.
+list_seed_boot() {
+  local began=$SECONDS
+  seed_step stop-dispatch
+  seed_step start-dispatch "$1"
+  note "the boot after the list seed reported /healthz ok after $((SECONDS - began)) s"
 }
 
 # corpus_boot_seconds: how long the boot after the ten-times corpus may take to report /healthz
