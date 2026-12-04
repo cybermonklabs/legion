@@ -1,0 +1,4 @@
+# Packages run by envoy-go leg 1. The order matches the previous shared manifest.
+      - cmd/cipherd                             # 527 s
+      - internal/cipher/natscallout             # 186 s
+      - internal/holdrecord                     # 161 s

@@ -1232,7 +1232,7 @@ DAEMON_PLAIN_JOB = "daemon-go"
 DAEMON_RACE_JOB = "daemon-go-race"
 DAEMON_PLAIN_LEGS_JOB = "daemon-go-legs"
 DAEMON_RACE_LEGS_JOB = "daemon-go-race-legs"
-DAEMON_LEGS = go_legs.module_entry(DAEMON, Path(GO_LEGS))
+DAEMON_LEGS = go_legs.module_entry(DAEMON, go_legs.ROOT / GO_LEGS)
 
 
 def legs_key_problems(entry: dict, plain_job: str, race_job: str, where: str, extra=(), jobs=()) -> list:
@@ -1270,6 +1270,15 @@ def leg_run_packages(entry: dict, job: str, packages: list) -> list:
     return found + (go_legs.unlisted(entry, packages) if entry.get(go_legs.UNLISTED) == job else [])
 
 
+def validate_legs(module: str, entry: dict, packages: list, launched: dict) -> None:
+    """Refuse a package-list entry the legs runner would reject after filters already derived."""
+    problems = go_legs.problems(module, entry, packages)
+    for job, count in launched.items():
+        problems += go_legs.leg_problems(job, entry.get(job), count)
+    if problems:
+        raise ValueError(f"{GO_LEGS}'s entry for {module}: " + "; ".join(problems))
+
+
 def hold_daemon_legs(entry: dict) -> None:
     """Refuse a go-legs.yaml entry for packages/daemon that a leg of ci-job-daemon-go.yaml would not
     run as written. go_legs.py, in each leg, holds the whole entry to `go list ./...` and the
@@ -1304,11 +1313,14 @@ def hold_daemon_legs(entry: dict) -> None:
         raise ValueError(f"{GO_LEGS}'s entry for {DAEMON}: " + "; ".join(problems))
 
 
+DAEMON_GO_PACKAGES = go_legs.go_packages(DAEMON)
+DAEMON_LEGS_TO_LAUNCH = {DAEMON_PLAIN_JOB: 3, DAEMON_RACE_JOB: 4}
+validate_legs(DAEMON, DAEMON_LEGS, DAEMON_GO_PACKAGES, DAEMON_LEGS_TO_LAUNCH)
 hold_daemon_legs(DAEMON_LEGS)
 # The packages the daemon's plain legs run, a package no place names among them (leg_run_packages),
 # read from the module's own `go list ./...` rather than from the file, so a gate's Run over them
 # covers a new package's test files before anyone lists it.
-DAEMON_PLAIN_PACKAGES = leg_run_packages(DAEMON_LEGS, DAEMON_PLAIN_JOB, go_legs.go_packages(DAEMON))
+DAEMON_PLAIN_PACKAGES = leg_run_packages(DAEMON_LEGS, DAEMON_PLAIN_JOB, DAEMON_GO_PACKAGES)
 DAEMON_RACE_LEG_PACKAGES = go_legs.job_packages(DAEMON_LEGS[DAEMON_RACE_JOB])
 
 
@@ -1854,6 +1866,7 @@ ENVOY_PLAIN_JOB = "envoy-go"
 ENVOY_RACE_JOB = "envoy-go-race"
 ENVOY_GO_FILE = job_file(ENVOY_PLAIN_JOB)
 ENVOY_RACE_FILE = job_file(ENVOY_RACE_JOB)
+ENVOY_LEGS = go_legs.module_entry(ENVOY, go_legs.ROOT / GO_LEGS)
 ENVOY_LEGS_JOB = "envoy-go-legs"
 ENVOY_ALONE_JOB = "envoy-go-alone"
 ENVOY_RACE_IMPOSSIBLE_JOB = "envoy-go-race-impossible"
@@ -1862,7 +1875,6 @@ ENVOY_NATSLIVE_JOB = "envoy-go-natslive"
 ENVOY_RACE_LEGS_JOB = "envoy-go-race-legs"
 # The package envoy-go-natslive's integration step tests, which no leg runs.
 ENVOY_INTEGRATION_PACKAGE = "internal/integration"
-ENVOY_LEGS = go_legs.module_entry(ENVOY, Path(GO_LEGS))
 UNIT_TEST_STEP = "Unit test envoy Go package"
 
 
@@ -1965,13 +1977,20 @@ def hold_envoy_legs(entry: dict, root=ENVOY) -> None:
         raise ValueError(f"{GO_LEGS}'s entry for {ENVOY}: " + "; ".join(problems))
 
 
+ENVOY_GO_PACKAGES = go_legs.go_packages(ENVOY)
+ENVOY_LEGS_TO_LAUNCH = {
+    ENVOY_PLAIN_JOB: 5,
+    ENVOY_RACE_JOB: 6,
+    "envoy-go-race-api": 3,
+    "envoy-go-race-docs": 3,
+}
+validate_legs(ENVOY, ENVOY_LEGS, ENVOY_GO_PACKAGES, ENVOY_LEGS_TO_LAUNCH)
 hold_envoy_legs(ENVOY_LEGS)
 # The packages the unit legs run: what they list, a package split by test across legs once
 # (`- cmd/listener: 1`, though only race legs split one today), and each package `go list ./...`
 # prints that no place names, which envoy-go's last leg runs (leg_run_packages), read from the
 # module rather than from the file, so the gate's Run covers a new package's test files before
 # anyone lists it.
-ENVOY_GO_PACKAGES = go_legs.go_packages(ENVOY)
 ENVOY_UNIT_PACKAGES = leg_run_packages(ENVOY_LEGS, ENVOY_PLAIN_JOB, ENVOY_GO_PACKAGES)
 ENVOY_RACE_LEG_PACKAGES = go_legs.job_packages(ENVOY_LEGS[ENVOY_RACE_JOB])
 ENVOY_RACE_STEP = RACE_JOBS[ENVOY_RACE_JOB].step

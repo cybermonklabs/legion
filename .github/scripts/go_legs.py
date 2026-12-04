@@ -4,11 +4,12 @@
     go_legs.py <module> <job> <leg> <legs> [<build flag>...]
 
 prints on its standard output, one line each and nothing else, what the leg's `go test` is to be
-given: the packages .github/go-legs.yaml lists for leg <leg> of job <job> under <module> (a
-directory of the repository, `packages/daemon`), each as `./<directory>/`, in the file's order,
-which is the order go test starts them in; or, for a leg that runs a group of one package's tests,
-that group's `-run=^(<name>|…)$` and then the package. <legs> is how many legs the job's matrix
-runs, `${{ strategy.job-total }}`; the build flags are the leg's own `go test`'s (`-race`), under
+given: the packages .github/go-legs.yaml names directly, or through that leg's package-list file,
+for leg <leg> of job <job> under <module> (a directory of the repository, `packages/daemon`), each
+as `./<directory>/`, in the file's order, which is the order go test starts them in; or, for a leg
+that runs a group of one package's tests, that group's `-run=^(<name>|…)$` and then the package.
+<legs> is how many legs the job's matrix runs, `${{ strategy.job-total }}`; the build flags are
+the leg's own `go test`'s (`-race`), under
 which a split package's tests are listed, so the listing is the build the run then reuses. A leg's
 go test step pipes what this prints to xargs:
 
@@ -39,8 +40,8 @@ test behind a build tag the leg does not pass is in neither the listing nor the 
 Everything but the lines for xargs goes to standard error, the problems as GitHub error and
 warning annotations on the file they are about, so nothing else reaches the go test.
 
-It exits 1 on a problem that is an error, naming each, and 2 on a usage error and when the file
-has no such module, job or leg.
+It exits 1 on a problem that is an error, naming each, and 2 on a usage error, a missing or
+malformed package-list file, or when the file has no such module, job or leg.
 
 The repository is the one this script sits in, so a copy of it in a fixture tree reads that
 tree's file and module: go-legs.test.sh runs it so.
@@ -62,7 +63,7 @@ TWICE = "twice"
 UNLISTED = "unlisted"
 # The module keys that are no job: each other key of a module's entry is a job whose legs it lists.
 NOT_JOBS = (ELSEWHERE, TWICE, UNLISTED)
-# Where a split package's groups are: GROUPS/<module>/<package>.yaml.
+# Where a split package's groups, and a listed leg's package list, live under the repository root.
 GROUPS = ".github/go-legs"
 # A name `go test -run` matches at the top level: what `go test -list .` prints for each test,
 # fuzz test and example, less the benchmarks, which no -run without -bench runs. After the prefix
@@ -92,6 +93,21 @@ class Place:
         return shown if self.group is None else f"{shown}, group {self.group}"
 
 
+def read_leg_fragment(module: str, job: str, leg, listed: str) -> list:
+    """Read one leg's package list without making unrelated package additions share a file."""
+    path = Path(listed)
+    home = Path(GROUPS, module, job)
+    if path.is_absolute() or ".." in path.parts or not path.is_relative_to(home):
+        raise LookupError(f"{LEGS} names {listed!r} for {module} {job} leg {leg}, which is not under {home}/")
+    try:
+        packages = yaml.safe_load((ROOT / path).read_text())
+    except (OSError, yaml.YAMLError) as failed:
+        raise LookupError(f"{listed}, which {LEGS} names for {module} {job} leg {leg}, cannot be read: {failed}") from None
+    if not isinstance(packages, list):
+        raise LookupError(f"{listed}, which {LEGS} names for {module} {job} leg {leg}, must be a YAML list")
+    return packages
+
+
 def module_entry(module: str, path: Path) -> dict:
     """The file's entry for `module`: each job to its legs ({leg number: [entry, ...]}, an entry
     being a package or a `{package: group}` mapping), `elsewhere` to {package: the job that runs
@@ -100,6 +116,12 @@ def module_entry(module: str, path: Path) -> dict:
     entry = document.get(module)
     if not isinstance(entry, dict):
         raise LookupError(f"{path} has no entry for {module}")
+    for job, legs in entry.items():
+        if job in NOT_JOBS or not isinstance(legs, dict):
+            continue
+        for leg, listed in legs.items():
+            if isinstance(listed, str):
+                legs[leg] = read_leg_fragment(module, job, leg, listed)
     return entry
 
 

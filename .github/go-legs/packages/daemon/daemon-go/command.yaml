@@ -1,0 +1,5 @@
+# Packages run by daemon-go leg 1. The order matches the previous shared manifest.
+      - cmd/legion                              # 432 s
+      - internal/leakguard                      # 54 s
+      - internal/record                         # 25 s
+      - internal/repocache                      # 20 s

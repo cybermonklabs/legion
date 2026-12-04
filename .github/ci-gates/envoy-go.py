@@ -116,6 +116,10 @@ GATE = gate("envoy_go", "envoy-go", workflow=CI, runs=[
     (DATABASE_SKIPS_TEST, f"{at(ENVOY_SKIPS_JOB, DATABASE_SKIPS_TEST_STEP, ENVOY_GO_FILE)} runs it"),
     (GO_LEGS_SCRIPT, at(ENVOY_LEGS_JOB, UNIT_TEST_STEP, ENVOY_GO_FILE)),
     (GO_LEGS, f"{GO_LEGS_SCRIPT} reads each leg's packages from it"),
+    (f"{GO_LEGS_GROUPS}/packages/envoy/envoy-go/**",
+     f"{GO_LEGS_SCRIPT} reads the package lists of {ENVOY_PLAIN_JOB}'s listed legs"),
+    (f"{GO_LEGS_GROUPS}/packages/envoy/envoy-go-race/**",
+     f"{GO_LEGS_SCRIPT} reads the package lists of {ENVOY_RACE_JOB}'s listed legs"),
     (".github/scripts/go-cpu-exec.py",
      f"{ENVOY_GO_FILE}'s env hands it to every go test of the file's jobs as GOFLAGS' -exec, so each test "
      f"binary of {at(ENVOY_LEGS_JOB, UNIT_TEST_STEP, ENVOY_GO_FILE)} and of every other go test there runs through it"),

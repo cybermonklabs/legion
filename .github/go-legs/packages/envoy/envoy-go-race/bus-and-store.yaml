@@ -1,0 +1,8 @@
+# Packages run by envoy-go-race leg 3. The order matches the previous shared manifest.
+      - internal/bus                            # 458 s
+      - internal/store                          # 308 s
+      - internal/session                        # 168 s
+      - internal/kvwatch                        # 98 s
+      - natscred                                # 32 s
+      - internal/testnats
+      - internal/kvwatch/kvwatchtest

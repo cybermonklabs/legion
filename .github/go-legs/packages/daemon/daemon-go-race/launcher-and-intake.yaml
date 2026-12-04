@@ -1,0 +1,5 @@
+# Packages run by daemon-go-race leg 4. The order matches the previous shared manifest.
+      - internal/launcher                       # 306 s
+      - internal/intake                         # 235 s
+      - internal/sessionproxy                   # 8 s
+      - internal/shimwire                       # 2 s

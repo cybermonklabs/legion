@@ -1,0 +1,91 @@
+# Packages run by daemon-go leg 2. The order matches the previous shared manifest.
+      - internal/store                          # 274 s
+      - internal/cipher                         # 9 s
+      - internal/procgroup                      # 9 s
+      - internal/natsauth                       # 9 s
+      - internal/claudebridge                   # 8 s
+      - internal/pause                          # 8 s
+      - internal/appauth                        # 8 s
+      - internal/podsafety                      # 7 s
+      - internal/ompsessions                    # 3 s
+      - internal/fixtureenv                     # 2 s
+      - internal/blockers                       # 2 s
+      - internal/rolefile                       # 2 s
+      - internal/testpg/testdb                  # 2 s
+      - internal/ghroute                        # 2 s
+      - internal/testpg                         # 1 s
+      - internal/projection                     # 1 s
+      - internal/config
+      - internal/ghroute/ghroutetest
+      - internal/ghconfig
+      - internal/dispatch
+      - internal/prompts
+      - internal/termsafe
+      - internal/bootprobe
+      - internal/testtmp
+      - internal/redact
+      - internal/fleetalert
+      - internal/timewords
+      - internal/runtime
+      - internal/registry
+      - internal/store/storetext
+      - internal/testwait
+      - internal/notify
+      - internal/runtime/shellprefix
+      - internal/ghbranch
+      - internal/controller
+      - internal/runtime/workerbin
+      - internal/execfile
+      - internal/githubrest
+      - internal/testfifo
+      - internal/testbin
+      - internal/backoff
+      - internal/clock/clocktest
+      - internal/experiment
+      - internal/ompdirs
+      - internal/omplaunch
+      - internal/store/migrations
+      - internal/plan
+      - internal/runtime/fake
+      - internal/credential
+      - internal/lookpath
+      - internal/ghrepo
+      - internal/claim
+      - internal/claudelaunch
+      - internal/envlisting
+      - internal/phase
+      - internal/testport
+      - internal/reviewround
+      - internal/promptrefs
+      - internal/volumestat
+      - internal/programbound
+      - internal/testkernel
+      - internal/wait
+      - internal/wakepace
+      - internal/testgolden
+      - internal/apifixture
+      - internal/capabilities/capabilitiestest
+      - internal/clock
+      - internal/fixturegit
+      - internal/githubtest
+      - internal/leakguard/leakguardtest
+      - internal/pods
+      - internal/runtime/sandbox/rolegitconfig
+      - internal/stateevent
+      - internal/supervise/supervisetest
+      - internal/testbinary
+      - internal/testbuild
+      - internal/testdoc
+      - internal/testlog
+      - internal/testnkeys
+      - internal/testtypes
+      - internal/tlsalert
+      - internal/treelifecycle
+      - internal/signals
+      - internal/yamlerr
+      - internal/repocache/fakegcs
+      - internal/repocache/fakegcs/cmd/fakegcs
+      - internal/subreaper
+      - internal/startwalk
+      - internal/notify/publishcapture
+      - internal/notify/publishfixture

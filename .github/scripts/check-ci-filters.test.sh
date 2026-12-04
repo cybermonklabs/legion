@@ -150,6 +150,19 @@ def envoy_legs_held(text, root=""):
         return f"RAISED: {refusal}"
     return "held"
 
+def legs_valid(module, text, packages, launched):
+    import json
+    import yaml
+    if not hasattr(reads, "validate_legs"):
+        return "MISSING"
+    try:
+        reads.validate_legs(module, yaml.safe_load(text)[module], packages.split(), json.loads(launched))
+    except ValueError as refusal:
+        return f"RAISED: {refusal}"
+    return "held"
+
+
+
 
 def plain_run(module, job, text):
     import yaml
@@ -167,7 +180,8 @@ def alone_held(root, alone, packages):
 
 
 questions = {"derived": derived, "listed": listed, "refused": refused, "legs_held": legs_held,
-             "envoy_legs_held": envoy_legs_held, "plain_run": plain_run, "alone_held": alone_held}
+             "envoy_legs_held": envoy_legs_held, "legs_valid": legs_valid, "plain_run": plain_run,
+             "alone_held": alone_held}
 
 
 def field():
@@ -8216,9 +8230,47 @@ check "says the reading was empty rather than passing over it" \
 # in the file once, pass every leg, and run in no job. The import refuses that entry, and with it
 # the changes job's filters. Each case hands the hold an entry and reads what it answered.
 legs_held() { ask legs_held "$1"; }
-real_legs=$(cd "$script_dir/../.." && python3 -c 'import json, yaml; print(json.dumps(yaml.safe_load(open(".github/go-legs.yaml"))["packages/daemon"]))')
+real_legs=$(cd "$script_dir/../.." && python3 -c 'import json, sys; from pathlib import Path; sys.path.insert(0, ".github/scripts"); import go_legs; print(json.dumps(go_legs.module_entry("packages/daemon", Path(go_legs.LEGS))))')
 echo "case: the repository's go-legs.yaml entry for the daemon is held"
 check "passes" "$(is "$(legs_held "$real_legs")" held)"
+
+echo "case: every entry of a loaded legs fragment names a package"
+unknown='mod:
+  job:
+    1:
+      - does/not/exist
+    2:
+      - b
+  elsewhere:
+    testonly: another-job
+  unlisted: job'
+out=$(ask legs_valid mod "$unknown" "a b b/c testonly" '{"job": 2}')
+check "an unknown package is refused" "$(contains "$out" '^RAISED: ')"
+check "naming the bad package" "$(contains "$out" 'does/not/exist')"
+
+echo "case: CI validation refuses empty and mixed group legs before filters derive"
+empty='mod:
+  job:
+    1: []
+    2:
+      - b
+  elsewhere:
+    testonly: another-job
+  unlisted: job'
+out=$(ask legs_valid mod "$empty" "a b b/c testonly" '{"job": 2}')
+check "an empty leg is refused" "$(contains "$out" 'leg 1 of job job no package')"
+mixed='mod:
+  job:
+    1:
+      - a: 1
+      - b
+    2:
+      - b/c
+  elsewhere:
+    testonly: another-job
+  unlisted: job'
+out=$(ask legs_valid mod "$mixed" "a b b/c testonly" '{"job": 2}')
+check "a group beside a whole package is refused" "$(contains "$out" 'a group of a package.s tests beside other packages')"
 
 echo "case: a go-legs.yaml job key no matrix job runs"
 typo=$(python3 -c 'import json, sys; e = json.loads(sys.argv[1]); e["daemon-go-typo"] = {"1": [e["daemon-go"]["2"].pop()]}; print(json.dumps(e))' "$real_legs")
@@ -8244,7 +8296,7 @@ check "names the plain job it must be" "$(contains "$out" "its unlisted is 'daem
 # envoy-go-race packages, `twice` to the race packages whose skips the unit legs count and those
 # ENVOY_RACE_AND_PLAIN names, and `elsewhere` to the packages other jobs' steps are built to run.
 envoy_legs_held() { ask envoy_legs_held "$@"; } # envoy_legs_held <entry JSON> [<root the race trees are walked under>]
-real_envoy=$(cd "$script_dir/../.." && python3 -c 'import json, yaml; print(json.dumps(yaml.safe_load(open(".github/go-legs.yaml"))["packages/envoy"]))')
+real_envoy=$(cd "$script_dir/../.." && python3 -c 'import json, sys; from pathlib import Path; sys.path.insert(0, ".github/scripts"); import go_legs; print(json.dumps(go_legs.module_entry("packages/envoy", Path(go_legs.LEGS))))')
 echo "case: the repository's go-legs.yaml entry for envoy is held"
 check "passes" "$(is "$(envoy_legs_held "$real_envoy")" held)"
 

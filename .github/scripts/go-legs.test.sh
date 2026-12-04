@@ -76,6 +76,24 @@ check "and says how many of the module's packages they are" "$(contains "$(err)"
 check "leg 2 prints its own" "$(is "$(legs "$root" job 2)" "./b/c/
 exit=0")"
 
+
+echo "case: each leg may read its package list from a file of its own"
+fragmented='mod:
+  job:
+    1: .github/go-legs/mod/job/1.yaml
+    2: .github/go-legs/mod/job/2.yaml
+  elsewhere:
+    testonly: another-job
+  unlisted: job'
+root=$(tree fragmented "$fragmented")
+mkdir -p "$root/.github/go-legs/mod/job"
+printf '%s\n' '- b' '- a' > "$root/.github/go-legs/mod/job/1.yaml"
+printf '%s\n' '- b/c' > "$root/.github/go-legs/mod/job/2.yaml"
+check "a first leg prints the packages its fragment orders" "$(is "$(legs "$root" job 1)" "./b/
+./a/
+exit=0")"
+check "and the other leg reads only its own fragment" "$(is "$(legs "$root" job 2)" "./b/c/
+exit=0")"
 echo "case: a package no place names (a new package, or one taken out of a leg) runs in one leg"
 # The last leg of the job `unlisted` names runs it, after the leg's own packages, and every leg
 # says so as a warning: the run stays whole while the file is stale, as a test no group names
