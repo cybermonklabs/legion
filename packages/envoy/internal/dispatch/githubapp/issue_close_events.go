@@ -4,7 +4,6 @@ import (
 	"context"
 	"encoding/json"
 	"fmt"
-	"net/url"
 	"strconv"
 	"time"
 
@@ -31,87 +30,34 @@ func (c *Client) NewestIssueCloseEventSince(ctx context.Context, token, owner, r
 	if c == nil {
 		return IssueEvent{}, false, ErrNoAppKey
 	}
-	target, err := url.Parse(c.base + repoPath(owner, repo) + "/issues/" + strconv.Itoa(number) + "/events")
-	if err != nil {
-		return IssueEvent{}, false, ShownErr(err)
-	}
-	q := target.Query()
-	q.Set("per_page", "100")
+	path := repoPath(owner, repo) + "/issues/" + strconv.Itoa(number) + "/events"
 	options := restOptions{scope: c.TokenScope(token)}
-	pages := 0
-	readPage := func() ([]byte, *github.Response, error) {
-		if pages == issueCloseEventPageLimit {
-			return nil, nil, fmt.Errorf("issue events exceed the %d-page limit", issueCloseEventPageLimit)
-		}
-		pages++
-		target.RawQuery = q.Encode()
-		body, status, _, response, err := c.readListPage(ctx, token, target.String(), options, nil)
-		if err != nil {
-			return nil, nil, err
-		}
-		if err := checkStatus(status, body); err != nil {
-			return nil, nil, err
-		}
-		return body, response, nil
-	}
-	body, response, err := readPage()
-	if err != nil {
-		return IssueEvent{}, false, err
-	}
-	if _, err := c.checkPageRelation(response.Header, "last"); err != nil {
-		return IssueEvent{}, false, err
-	}
-	var firstBody []byte
-	if response.LastPage != 0 {
-		firstBody = body
-		q.Set("page", strconv.Itoa(response.LastPage))
-		body, response, err = readPage()
-		if err != nil {
-			return IssueEvent{}, false, err
-		}
-	} else if next, err := c.checkPageRelation(response.Header, "next"); err != nil {
-		return IssueEvent{}, false, err
-	} else if next {
-		return IssueEvent{}, false, fmt.Errorf("issue events link names a next page but no last page")
-	}
-
+	var newest IssueEvent
+	var found bool
 	var page []IssueEvent
-	for {
+	err := c.walkPagesBackward(path, "issue events", 100, issueCloseEventPageLimit, func(target string) ([]byte, *github.Response, error) {
+		body, status, _, response, err := c.readListPage(ctx, token, target, options, nil)
+		if err == nil {
+			err = checkStatus(status, body)
+		}
+		return body, response, err
+	}, func(body []byte) (bool, error) {
+		// JSON leaves absent fields alone when it reuses elements in a slice.
+		clear(page)
 		if err := json.Unmarshal(body, &page); err != nil {
-			return IssueEvent{}, false, fmt.Errorf("decode issue events: %w", ShownErr(err))
+			return false, fmt.Errorf("decode issue events: %w", ShownErr(err))
 		}
 		for i := len(page) - 1; i >= 0; i-- {
 			event := &page[i]
 			if event.CreatedAt.Before(since) {
-				return IssueEvent{}, false, nil
+				return true, nil
 			}
 			if event.Event == "closed" && match(*event) {
-				return *event, true, nil
+				newest, found = *event, true
+				return true, nil
 			}
 		}
-		if response == nil {
-			return IssueEvent{}, false, nil
-		}
-		if _, err := c.checkPageRelation(response.Header, "prev"); err != nil {
-			return IssueEvent{}, false, err
-		}
-		prev := response.PrevPage
-		if prev == 0 {
-			return IssueEvent{}, false, nil
-		}
-		if _, err := c.checkPageRelation(response.Header, "first"); err != nil {
-			return IssueEvent{}, false, err
-		}
-		if firstBody != nil && prev == response.FirstPage {
-			body, response = firstBody, nil
-		} else {
-			q.Set("page", strconv.Itoa(prev))
-			body, response, err = readPage()
-			if err != nil {
-				return IssueEvent{}, false, err
-			}
-		}
-		// JSON leaves absent fields alone when it reuses elements in a slice.
-		clear(page)
-	}
+		return false, nil
+	})
+	return newest, found, err
 }

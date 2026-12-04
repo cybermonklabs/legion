@@ -24,17 +24,25 @@ type pageWalk struct {
 	cursor            bool
 }
 
+func (c *Client) pageTarget(path string, perPage int) (*url.URL, url.Values, error) {
+	target, err := url.Parse(c.base + path)
+	if err != nil {
+		return nil, nil, ShownErr(err)
+	}
+	q := target.Query()
+	q.Set("per_page", strconv.Itoa(perPage))
+	return target, q, nil
+}
+
 // walkPages keeps the original request path and filters. GitHub's Link may use a
 // repository number instead of its name; only the SDK's page number or cursor is needed.
 // A zero cap is unlimited; a nil capped error takes the pages read up to the cap.
 // A callback may stop without an SDK response when it handles a terminal status itself.
 func (c *Client) walkPages(path string, walk pageWalk, read func(string, int) (*github.Response, bool, error)) error {
-	target, err := url.Parse(c.base + path)
+	target, q, err := c.pageTarget(path, walk.perPage)
 	if err != nil {
-		return ShownErr(err)
+		return err
 	}
-	q := target.Query()
-	q.Set("per_page", strconv.Itoa(walk.perPage))
 	if !walk.cursor {
 		q.Set("page", "1")
 	}
@@ -70,6 +78,62 @@ func (c *Client) walkPages(path string, walk pageWalk, read func(string, int) (*
 	}
 }
 
+// walkPagesBackward starts at the last page, saving the first response so reaching
+// it needs no extra request. The cap counts requests, including the first.
+func (c *Client) walkPagesBackward(path, what string, perPage, maxPages int, read func(string) ([]byte, *github.Response, error), visit func([]byte) (bool, error)) error {
+	target, q, err := c.pageTarget(path, perPage)
+	if err != nil {
+		return err
+	}
+	target.RawQuery = q.Encode()
+	firstBody, response, err := read(target.String())
+	if err != nil {
+		return err
+	}
+	if _, err := c.checkPageRelation(response.Header, "last"); err != nil {
+		return err
+	}
+	page := response.LastPage
+	if page == 0 {
+		next, err := c.checkPageRelation(response.Header, "next")
+		if err != nil {
+			return err
+		}
+		if next {
+			return fmt.Errorf("%s link names a next page but no last page", what)
+		}
+		_, err = visit(firstBody)
+		return err
+	}
+	for fetched := 1; fetched < maxPages; fetched++ {
+		q.Set("page", strconv.Itoa(page))
+		target.RawQuery = q.Encode()
+		body, response, err := read(target.String())
+		if err != nil {
+			return err
+		}
+		stop, err := visit(body)
+		if stop || err != nil {
+			return err
+		}
+		if _, err := c.checkPageRelation(response.Header, "prev"); err != nil {
+			return err
+		}
+		page = response.PrevPage
+		if page == 0 {
+			return nil
+		}
+		if _, err := c.checkPageRelation(response.Header, "first"); err != nil {
+			return err
+		}
+		if firstBody != nil && page == response.FirstPage {
+			_, err := visit(firstBody)
+			return err
+		}
+	}
+	return fmt.Errorf("%s exceed the %d-page limit", what, maxPages)
+}
+
 // readListPage returns the last attempt's SDK response along with the bounded body.
 // Retry sees the same raw status and headers as Client.Read; other callers receive
 // a rate limit classified against the client's clock.
@@ -89,7 +153,7 @@ func (c *Client) readListPage(ctx context.Context, token, target string, options
 	return body, status, header, response, err
 }
 
-// nextLinkMaxBytes bounds a next-page target before the helper uses its page number or cursor.
+// nextLinkMaxBytes bounds each page-link target before the helper uses its page number or cursor.
 const nextLinkMaxBytes = 2048
 
 // checkPageLinks checks the next targets of a forward walk.

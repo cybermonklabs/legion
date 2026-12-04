@@ -17,6 +17,7 @@ func TestEveryListingReadsTheNextPageItsLinkNames(t *testing.T) {
 	const repoPath = "/repos/acme/widgets"
 	const commitPath = repoPath + "/commits/c0ffee"
 	const runPath = repoPath + "/actions/runs/7"
+	const closeEventsPath = repoPath + "/issues/7/events"
 	now := time.Now().UTC().Truncate(time.Second)
 	// Each Actions page holds one item, fewer than any Actions listing's per_page.
 	actions := func(body []byte) (int, int, error) {
@@ -90,6 +91,13 @@ func TestEveryListingReadsTheNextPageItsLinkNames(t *testing.T) {
 			items, err := c.Deliveries(ctx, now.Add(-time.Hour), nil)
 			return len(items), err
 		}},
+		{"NewestIssueCloseEventSince", closeEventsPath, `[]`, fmt.Sprintf(`[{"event":"reopened","created_at":%q}]`, now.Format(time.RFC3339)), func(c *Client) (int, error) {
+			_, found, err := c.NewestIssueCloseEventSince(ctx, "test-installation-token", "acme", "widgets", 7, now, func(IssueEvent) bool { return true })
+			if found {
+				return 1, err
+			}
+			return 0, err
+		}},
 	} {
 		t.Run(row.name, func(t *testing.T) {
 			var calls atomic.Int32
@@ -103,15 +111,21 @@ func TestEveryListingReadsTheNextPageItsLinkNames(t *testing.T) {
 				case row.path:
 					q := r.URL.Query()
 					cursor := row.name == "webhook deliveries"
+					backward := row.path == closeEventsPath
+					if backward && q.Get("per_page") != "100" {
+						t.Errorf("issue events request per_page = %q, want 100", q.Get("per_page"))
+					}
 					switch calls.Add(1) {
 					case 1:
-						if page := q.Get("page"); page != "" && page != "1" {
+						if page := q.Get("page"); page != "" && (backward || page != "1") {
 							t.Errorf("first request page = %q", page)
 						}
 						switch {
 						case cursor:
 							q.Set("cursor", "v1_7+next")
 							w.Header().Set("Link", fmt.Sprintf(`<http://%s%s?%s>; rel="next"`, r.Host, row.path, q.Encode()))
+						case backward:
+							w.Header().Set("Link", fmt.Sprintf(`<http://%s%s?page=7>; rel="last"`, r.Host, row.path))
 						case row.name == "check runs":
 							q.Set("page", "7")
 							w.Header().Set("Link", fmt.Sprintf(`<http://%s/repositories/123/commits/c0ffee/check-runs?%s>; rel="next"`, r.Host, q.Encode()))
@@ -123,7 +137,16 @@ func TestEveryListingReadsTheNextPageItsLinkNames(t *testing.T) {
 						if cursor && q.Get("cursor") != "v1_7+next" || !cursor && q.Get("page") != "7" {
 							t.Errorf("second request query = %s, want the page or cursor from Link", r.URL.RawQuery)
 						}
+						if backward {
+							w.Header().Set("Link", fmt.Sprintf(`<http://%[1]s%[2]s?page=3>; rel="prev", <http://%[1]s%[2]s?page=1>; rel="first"`, r.Host, row.path))
+						}
 						_, _ = fmt.Fprint(w, row.second)
+					case 3:
+						if !backward || q.Get("page") != "3" {
+							githubtest.Unexpected(t, w, r)
+							return
+						}
+						_, _ = fmt.Fprintf(w, `[{"event":"closed","created_at":%q}]`, now.Format(time.RFC3339))
 					default:
 						githubtest.Unexpected(t, w, r)
 					}
@@ -133,12 +156,15 @@ func TestEveryListingReadsTheNextPageItsLinkNames(t *testing.T) {
 			}})
 			client := pageTestClient(t, base)
 			items, err := row.list(client)
-			want := 2
-			if row.name == "check runs" {
-				want = 4 // The two recorded pages hold two entries each.
+			wantItems, wantCalls := 2, int32(2)
+			switch row.name {
+			case "check runs":
+				wantItems = 4 // The two recorded pages hold two entries each.
+			case "NewestIssueCloseEventSince":
+				wantItems, wantCalls = 1, 3
 			}
-			if err != nil || items != want || calls.Load() != 2 {
-				t.Fatalf("listing returned %d items after %d pages: %v; want %d items from two pages", items, calls.Load(), err, want)
+			if got := calls.Load(); err != nil || items != wantItems || got != wantCalls {
+				t.Fatalf("listing returned %d items after %d pages: %v; want %d items from %d pages", items, got, err, wantItems, wantCalls)
 			}
 		})
 	}
