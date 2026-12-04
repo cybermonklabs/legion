@@ -376,6 +376,8 @@ type fakeStore struct {
 	homes     map[string]string
 	unretired map[claim.Token]bool
 	claims    []supervise.Claim
+	agents    map[string]map[claim.Agent]claim.Role
+	planErr   error
 }
 
 // runningClaim is a claim of an issue that runs a process (token:state), in tree.
@@ -384,8 +386,31 @@ type runningClaim struct{ tree, claim string }
 func newFakeStore() *fakeStore {
 	return &fakeStore{
 		closed: map[string]bool{}, running: map[string]runningClaim{}, homes: map[string]string{},
-		unretired: map[claim.Token]bool{},
+		unretired: map[claim.Token]bool{}, agents: map[string]map[claim.Agent]claim.Role{},
 	}
+}
+
+func (s *fakeStore) PlanAgents(_ context.Context, _, issue string) (map[claim.Agent]claim.Role, error) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if s.planErr != nil {
+		return nil, s.planErr
+	}
+	return maps.Clone(s.agents[issue]), nil
+}
+
+// failPlan makes every later read of a plan's agents fail with err; nil clears it.
+func (s *fakeStore) failPlan(err error) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	s.planErr = err
+}
+
+// plan sets the agents of issue's plan in force.
+func (s *fakeStore) plan(issue string, agents map[claim.Agent]claim.Role) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	s.agents[issue] = agents
 }
 
 func (s *fakeStore) ClaimUnretired(_ context.Context, token claim.Token) (bool, error) {

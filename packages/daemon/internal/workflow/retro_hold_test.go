@@ -220,7 +220,7 @@ func TestAParentWithNoAcceptanceIsHeldBeforeItsRetro(t *testing.T) {
 	})
 
 	// The task of a parent held for its children at the upgrade to the release that holds a task
-	// where it stands stands held with it (store migration 20261203035000_task_held). The child's
+	// where it stands stands held with it (store migration 20261204000100_task_held). The child's
 	// leave starts the retro and writes that task running again at its retro, so its step reads as
 	// no held one.
 	t.Run("a task held with its parent runs again when the child's leave starts the retro", func(t *testing.T) {
@@ -308,6 +308,8 @@ func TestAParentMovedBackOutOfMergingIsToldTheMoveThatHeldIt(t *testing.T) {
 	open := record.Notice{Kind: "retro-held", Role: claim.RoleImplementer, Phase: phase.Retro, Reason: movedBack +
 		"these Dispatch children of it are open: LEGION-211 (backlog). " +
 		"A parent is accepted after its children, a child that runs as a tree of its own included: run each one to done, releasing one that was never released. " +
+		"A child of another project is not yours to release or end: it runs as the top of a tree of its own, in its own project, " +
+		"once it has the legion label, and its own architect or a person moves it. " +
 		"A child that runs as a tree of its own is moved by its own architect or a person. " + retroHeldStarts + " " +
 		record.StatusNotTakenYet + " " + record.EndChildRule}
 	if got := noticesOf(t, pool, root.Key, "retro-held"); !reflect.DeepEqual(got, []record.Notice{beneath, open}) {

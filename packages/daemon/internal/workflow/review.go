@@ -674,22 +674,25 @@ func namedStatuses(statuses []record.CommitStatus) string {
 	return "; commit statuses: " + strings.Join(named, ", ")
 }
 
-// tellChecks tells the roles that work the issue what the settlement now standing for the pull
-// request's head says (settledChecks), and moves nothing: the daemon passes the CI result on, and
-// the worker that holds the phase decides whether to re-run, wait or fix
-// (dispatch://INFRA-714/spec R1). One message goes to each role told - the worker of each running
-// step where the issue stands and, for an issue held for its stopped task, the worker of the step
-// the stop ended, which is no running step (record.WorkingRoles of record.StandsAt), the
-// implementer, whose code the checks ran on, and the architect that owns the issue
-// (owningArchitect) - each on its own role topic (record.RoleMessage), the way the daemon reaches
-// a role holder with a message. In merging the implementer is not told: the merge and what breaks
-// it are the merger's to decide, and the merger asks the implementer when it needs it.
-// A role named twice, the implementer holding the step, is told once, and an issue where no step
-// works names no worker of a step (addressRoles). told is what the settlement
-// standing for the head said before this
-// one (settledView), so a second settlement of the same head that leaves the same conclusions
-// tells nobody again, and so does a settlement that stands for no head. Linger holds a member of a
-// closed tree where it stood (record.TreeLingers): every role of the tree is suspended there, so
+// tellChecks tells the roles that work the pull request's task what the settlement now standing for
+// the pull request's head says (settledChecks), and moves nothing: the daemon passes the CI result
+// on, and the worker that holds the phase decides whether to re-run, wait or fix. The settlement
+// reaches the task whose branch the pull request is on, read on the copy of the issue for that
+// task (settlementReach), and no step of another task:
+// every step of an issue of one task, of a run with no plan rows, and of an issue whose plan holds
+// no one task on that branch, as before tasks held branches of their own. One message goes to each
+// role told - the worker of each running step of that task where its copy stands (ownSteps) and, for
+// a copy held for its stopped task, the worker of the step the stop ended, which is no running step
+// (record.Store.StoppedStep of record.StandsAt), the implementer, whose code the checks ran on, and
+// the architect that owns the issue (owningArchitect) - each on its own role topic
+// (record.RoleMessage), the way the daemon reaches a role holder with a message. In merging the
+// implementer is not told: the merge and what breaks it are the merger's to decide, and the merger
+// asks the implementer when it needs it. A role named twice, the implementer holding the step, is
+// told once, and a task where no step works names no worker of a step (addressRoles). told is what
+// the settlement standing for the head said before this one (settledView), so a second settlement
+// of the same head that leaves the same conclusions tells nobody again, and so does a settlement
+// that stands for no head. Linger holds a member of a closed tree where it stood
+// (record.TreeLingers): every role of the tree is suspended there, so
 // the settlement is recorded and nobody is told. A parent waiting in awaiting_children is told
 // nothing either, and neither is the architect that owns it: no role works the parent while it
 // waits, and its next testing round runs the checks on its head merged with the base's tip
@@ -743,8 +746,12 @@ func (e *Engine) tellChecks(ctx context.Context, tx pgx.Tx, pr *record.PullReque
 	if settled == "" || settled == told.line() || now.changesOnlySkippedRuns(told) {
 		return nil
 	}
-	issue, err := e.store.Issue(ctx, tx, pr.Issue)
-	if err != nil || issue == nil || issue.Phase == phase.AwaitingChildren {
+	recorded, err := e.store.Issue(ctx, tx, pr.Issue)
+	if err != nil || recorded == nil {
+		return err
+	}
+	issue, task, err := e.settlementReach(ctx, tx, *recorded, *pr)
+	if err != nil || issue.Phase == phase.AwaitingChildren {
 		return err
 	}
 	if lingers, err := record.TreeLingers(ctx, e.store, tx, issue.Tree); err != nil || lingers {
@@ -755,17 +762,25 @@ func (e *Engine) tellChecks(ctx context.Context, tx pgx.Tx, pr *record.PullReque
 	// settlement already woke the architect, the wake delivers its task.
 	owner := issue.Key
 	if issue.Phase != phase.Accepting {
-		owner, err = e.owningArchitect(ctx, tx, *issue)
+		owner, err = e.owningArchitect(ctx, tx, *recorded)
 		if err != nil {
 			return err
 		}
 	}
 	recipients := []roleRecipient{{issue: owner, role: claim.RoleArchitect, row: issue.Key}}
-	roles, err := record.WorkingRoles(ctx, e.store, tx, *issue, record.StandsAt(*issue))
+	at := record.StandsAt(issue)
+	var roles []claim.Role
+	for _, step := range ownSteps(issue.RunningAt(at), task) {
+		roles = append(roles, step.Role)
+	}
+	stopped, ok, err := e.store.StoppedStep(ctx, tx, issue)
 	if err != nil {
 		return err
 	}
-	if !record.StandsIn(*issue, phase.Merging) {
+	if ok {
+		roles = append(roles, stopped.Role)
+	}
+	if !record.StandsIn(issue, phase.Merging) {
 		roles = append(roles, claim.RoleImplementer)
 	}
 	for _, role := range roles {
@@ -1043,9 +1058,10 @@ func (e *Engine) review(ctx context.Context, tx pgx.Tx, fact intake.PullRequestR
 	state := strings.ToLower(fact.State)
 	decides := fact.Decides()
 	// A deciding review of an earlier round than the one the reviewer's row stands at decides
-	// nothing, and nothing of it is written: no refusal, no order (earlierRound).
+	// nothing, and nothing of it is written: no refusal, no order (earlierRound). A review-App
+	// review that reaches the task while its step waits for its agent (s.walk.Wait) is one.
 	if decides {
-		if why := earlierRound(fact, reviewer, byApp); why != "" {
+		if why := earlierRound(fact, reviewer, byApp, s.walk.Wait); why != "" {
 			e.logOnCommit(ctx, "workflow: a review of an earlier round decides nothing: "+why, "issue", issue.Key, "pull_request", pr.Number,
 				"author", fact.Author, "state", state, "submitted_at", fact.SubmittedAt, "footer_entry", fact.LegionEntry(),
 				"entry", reviewer.Entry, "entry_raised_at", reviewer.EntryRaisedAt)
@@ -1086,7 +1102,9 @@ func (e *Engine) review(ctx context.Context, tx pgx.Tx, fact intake.PullRequestR
 		// the refusal is kept on the reviewer's row for it to name. It is written only on a row
 		// that holds no deciding decision, so a refusal reaching a round an approval already
 		// decided cannot erase it, and it lives with that decision, which every entry into
-		// reviewing clears (clearHandoff): no later round inherits the refusal of an earlier one.
+		// reviewing clears (clearHandoff) before its start, and no review-App review writes one
+		// while that start waits for its agent (earlierRound): no later round inherits the
+		// refusal of an earlier one.
 		if refused != "" && (reviewer.Decision == nil || reviewer.Decision.State == "") {
 			decision := reviewDecisionCopy(reviewer.Decision)
 			decision.Refused = refused
@@ -1188,24 +1206,37 @@ func reviewedCommitStays(review intake.PullRequestReview, reviewer record.PhaseR
 }
 
 // earlierRound is why review, a deciding review, is of an earlier round than the one reviewer's
-// row stands at, and "" when it is not: it was submitted more than answerSkew before the row's
-// entry was raised (record.PhaseRow.EntryRaisedAt) - by a person, on that time alone; by the review
-// App (byApp), only when its footer also names an entry, and not the row's (LegionEntry). Such a
-// review reaches the daemon after the round it decided ended - delivered late, or replayed from a
-// message the intake gave up on, however late - and taking it would decide, or record a refusal
-// in, a round nobody reviewed it for. review drops it before it writes anything.
+// row stands at, and "" when it is not: the review App submitted it (byApp) while the step of its
+// task waits for its agent (wait, record.StepWaitAgent); or it was submitted more than answerSkew
+// before the row's entry was raised (record.PhaseRow.EntryRaisedAt) - by a person, on that time
+// alone; by the review App, only when its footer also names an entry, and not the row's
+// (LegionEntry). Such a review reaches the daemon after the round it decided ended - delivered
+// late, or replayed from a message the intake gave up on, however late - and taking it would
+// decide, or record a refusal in, a round nobody reviewed it for. review drops it before it writes
+// anything.
+//
+// A step that waits for its agent has been sent no task of its next round: the start that left it
+// waiting raised no entry (Engine.start), so the row still stands at the entry of the round before,
+// and neither the time nor the footer's entry tells a late review of that round from one of the
+// round to come, of which none can exist yet. The start after the wait keeps the row as it stands
+// (stepRunRow), so a refusal or a decision written during the wait would stand in the round that
+// start raises. A person's review decides as at any other time: a person may decide the round
+// while the step waits for its agent, and that start keeps the decision.
 //
 // The times are GitHub's clock (the submission) and the daemon's (the raise), which answerSkew
 // already bounds for the reviewer's answer to its completion (reviewersAnswer), so a review
 // submitted within answerSkew of the raise is taken. A review with no submission time, and a row
 // with no raise time, are never of an earlier round by this rule. A review-App review whose footer
-// names no entry, or names the row's, decides as before whatever its time; and one that names an
-// earlier entry but was submitted after the raise decides too: that is the reviewer's review of
-// the round that stands after a carried hand-over's promotion raised the entry in the middle of
-// it. A late review of an earlier round whose GitHub time runs ahead of the daemon's clock is
-// taken by the same rule, and decides only when its footer names the pull request's current head
-// (refusesRound).
-func earlierRound(review intake.PullRequestReview, reviewer record.PhaseRow, byApp bool) string {
+// names no entry, or names the row's, decides as before whatever its time, save while its task's
+// step waits for its agent; and one that names an earlier entry but was submitted after the raise
+// decides too: that is the reviewer's review of the round that stands after a carried hand-over's
+// promotion raised the entry in the middle of it. A late review of an earlier round whose GitHub
+// time runs ahead of the daemon's clock is taken by the same rule, and decides only when its
+// footer names the pull request's current head (refusesRound).
+func earlierRound(review intake.PullRequestReview, reviewer record.PhaseRow, byApp bool, wait record.StepWait) string {
+	if byApp && wait == record.StepWaitAgent {
+		return fmt.Sprintf("its task's step waits for its agent, so no task of the step's next round has been sent, and the reviewer's row stands at entry %d of the round before", reviewer.Entry)
+	}
 	if review.SubmittedAt.IsZero() || reviewer.EntryRaisedAt.IsZero() || !review.SubmittedAt.Before(reviewer.EntryRaisedAt.Add(-answerSkew)) {
 		return ""
 	}
@@ -1897,7 +1928,9 @@ func taskSentence(w Walk) string {
 // waitingOn is the issue's open Dispatch children where they hold the start this request for
 // changes would make, so the issue goes to awaiting_children instead (dispatch://INFRA-3320 R10),
 // and empty otherwise. The round counts as any other, and the cap's message names the issue as
-// waiting on those children rather than as started.
+// waiting on those children rather than as started. Only the pr-blocked notice, which the
+// architect reads, then adds that a child of another project is not the architect's to release or
+// end (otherProjectChild); the post on the issue leaves that out.
 func (e *Engine) recordRound(ctx context.Context, tx pgx.Tx, issue record.Issue, w Walk, pr *record.PullRequest,
 	waitingOn []record.OpenChild,
 ) error {
@@ -1924,14 +1957,16 @@ func (e *Engine) recordRound(ctx context.Context, tx pgx.Tx, issue record.Issue,
 	if tell {
 		message := fmt.Sprintf("Issue reached review_round_cap=%d: %d rounds counted, %d conflict rounds not counted.",
 			e.cfg.ReviewRoundCap, counted, counts.ConflictRounds)
+		reason := message
 		if len(waitingOn) > 0 {
 			message += fmt.Sprintf(" %s waits on its open Dispatch children in awaiting_children, so no implementing round started: %s.",
 				issue.Key, openChildNames(waitingOn))
+			reason = message + " " + otherProjectChild
 		}
 		if err := e.enqueue(ctx, tx, issue.Key, record.MessagePost{Body: message + taskSentence(w)}); err != nil {
 			return err
 		}
-		if err := e.notice(ctx, tx, issue.Key, record.Notice{Kind: "pr-blocked", Role: claim.RoleArchitect, Reason: taskLabel(w) + message}); err != nil {
+		if err := e.notice(ctx, tx, issue.Key, record.Notice{Kind: "pr-blocked", Role: claim.RoleArchitect, Reason: taskLabel(w) + reason}); err != nil {
 			return err
 		}
 	}

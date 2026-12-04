@@ -798,8 +798,10 @@ func (e *Engine) ReturnFromChildren(ctx context.Context, tx pgx.Tx, issue record
 		if _, err := e.clearHandoff(ctx, tx, c.back.issue, c.back.walk, c.role); err != nil {
 			return err
 		}
-		work := c.work
-		if err := e.start(ctx, tx, c.back, c.role, func(Standing) string { return work }, phase.AwaitingChildren, true); err != nil {
+		// The return's start tells the task its wait held as written, as a move back out of
+		// awaiting_children; where the step's agent does a step of another task, the step waits for
+		// it and keeps that task and that mark (Engine.start).
+		if err := e.start(ctx, tx, c.back, c.role, record.WaitedStart{StartTask: c.work, StepWaitFrom: phase.AwaitingChildren, StartMovedBack: true}); err != nil {
 			return err
 		}
 	}
@@ -1060,8 +1062,8 @@ func (e *Engine) waitingRefusal(ctx context.Context, tx pgx.Tx, issue record.Iss
 	}
 	var ending string
 	if requester == claim.RoleArchitect {
-		ending = fmt.Sprintf("Act on the children: release one that should run, or move one out from under %s to an issue outside its tree or to no parent. %s",
-			issue.Key, endChildWords)
+		ending = fmt.Sprintf("Act on the children: release one that should run, or move one out from under %s to an issue outside its tree or to no parent. %s %s",
+			issue.Key, otherProjectChild, endChildWords)
 	} else {
 		ending = fmt.Sprintf("The architect of %s acts on its children; tell it what you found.", issue.Key)
 	}

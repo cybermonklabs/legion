@@ -683,15 +683,59 @@ func (s *Postgres) UnnamedIssues(ctx context.Context, tx pgx.Tx, project string)
 	return issues, nil
 }
 
-var handedOffSQL = "select " + issueColumns + ", implementer.handoff_commit from issues" +
-	" join lateral (select handoff_commit from phases where issue = issues.key and role = '" + string(claim.RoleImplementer) + "'" +
-	" order by " + phaseRowNowOrder + " limit 1) implementer on implementer.handoff_commit <> ''" +
-	" where project = $1 and github_repo <> '' and phase = '" + string(phase.Implementing) + "'" +
-	" and key not in (select issue from pull_requests where state = any($2))" +
-	" order by key"
+// handedOffSQL is the statement of HandedOffWithoutOpenOrMergedPullRequest: for each issue, the
+// listing of its run's one row (handedOffNowSQL) or of its tasks (handedOffTasksSQL), whichever the
+// count of the tasks of its plan at its generation calls for (handedOffTaskCount).
+var handedOffSQL = "select " + issueColumns + ", handed.handed_commit, handed.handed_task from issues" +
+	" join lateral (" + handedOffNowSQL + " union all " + handedOffTasksSQL + ") handed (handed_commit, handed_task)" +
+	" on handed.handed_commit <> ''" +
+	" where project = $1 and github_repo <> '' order by key, handed.handed_task"
 
-// HandedOffWithoutOpenOrMergedPullRequest is Store.HandedOffWithoutOpenOrMergedPullRequest. The
-// implementer's row now is the first of its rows in phaseRowNowOrder.
+// handedOffTaskCount is the count of the tasks of the plan of the issue of the outer row at its
+// generation: 0 for a run with no plan rows.
+const handedOffTaskCount = "(select count(*) from plan_tasks n where n.issue = issues.key and n.generation = issues.generation)"
+
+// handedOffNowSQL lists an issue in implementing of a run with no plan rows or of a plan of one
+// task once, with no task, at the commit of the implementer's row now (phaseRowNowOrder), where
+// no pull request of the issue is open or merged.
+var handedOffNowSQL = "select now_row.handoff_commit, '' from (select f.handoff_commit from phases f" +
+	" where f.issue = issues.key and f.role = '" + string(claim.RoleImplementer) + "' order by " + phaseRowNowOrder + " limit 1) now_row" +
+	" where issues.phase = '" + string(phase.Implementing) + "' and " + handedOffTaskCount + " <= 1" +
+	" and not exists (select 1 from pull_requests p where p.issue = issues.key and p.state = any($2))"
+
+// handedOffTasksSQL lists each task of a plan of several tasks that runs, unheld and waiting for no
+// agent, at its implementer's step while its issue stands at a step (issueStandsAtStepSQL), at the
+// commit of that step's row, where no pull request on the task's branch is open or merged, every
+// pull request of the issue for a task with no branch of its own. The row is StepRowOf's, whose
+// rule its lateral read states in SQL: the row of the task's step, else the implementer's row of
+// no step, which its `order by` puts after it, on whether the row names no step. A change of that
+// rule changes StepRowOf and this statement together.
+var handedOffTasksSQL = "select own.handoff_commit, t.task from plan_tasks t" +
+	" join plan_steps s on s.issue = t.issue and s.generation = t.generation and s.task = t.task and s.position = t.position" +
+	" and s.role = '" + string(claim.RoleImplementer) + "'" +
+	" join lateral (select f.handoff_commit from phases f where f.issue = issues.key and f.role = '" + string(claim.RoleImplementer) + "'" +
+	" and (f.step_task = t.task and f.step_place = t.position or f.step_task = '' and f.step_place = 0)" +
+	" order by f.step_task = '' limit 1) own on true" +
+	" where t.issue = issues.key and t.generation = issues.generation and t.state = '" + string(TaskRunning) + "'" +
+	" and t.running_kind = '" + PlaceStep + "' and t.step_wait = '" + string(StepWaitNone) + "' and " + handedOffTaskCount + " > 1" +
+	" and " + issueStandsAtStepSQL +
+	" and not exists (select 1 from pull_requests p where p.issue = issues.key and p.state = any($2) and (t.branch = '' or p.branch = t.branch))"
+
+// issueStandsAtStepSQL is the issue of the outer row standing at a step of its task, as RunningOf
+// reads it (standsAtStep, on Issue.WorkingPhase: the phase its hold is from while it is held, else
+// its phase), with each of stepPhases written in as an SQL literal: an issue at no step, as one in
+// awaiting_children is, has no running step, so the per-issue read tells none of its tasks'
+// missing pull requests (internal/daemon's tellMissing) and the start lists none of them.
+var issueStandsAtStepSQL = func() string {
+	phases := make([]string, len(stepPhases))
+	for i, p := range stepPhases {
+		phases[i] = sqlText(string(p))
+	}
+	return "coalesce(issues.held_from, issues.phase) in (" + strings.Join(phases, ", ") + ")"
+}()
+
+// HandedOffWithoutOpenOrMergedPullRequest is Store.HandedOffWithoutOpenOrMergedPullRequest
+// (handedOffSQL). The implementer's row now is the first of its rows in phaseRowNowOrder.
 func (s *Postgres) HandedOffWithoutOpenOrMergedPullRequest(ctx context.Context, tx pgx.Tx, project string) ([]HandedOff, error) {
 	const what = "in implementing with a recorded handoff and no open or merged pull request"
 	rows, err := tx.Query(ctx, handedOffSQL, project, implementationMoveSQLStates)
@@ -701,12 +745,12 @@ func (s *Postgres) HandedOffWithoutOpenOrMergedPullRequest(ctx context.Context, 
 	defer rows.Close()
 	var handedOff []HandedOff
 	for rows.Next() {
-		var commit string
-		issue, err := scanIssue(scanThen{row: rows, after: []any{&commit}})
+		var commit, task string
+		issue, err := scanIssue(scanThen{row: rows, after: []any{&commit, &task}})
 		if err != nil {
 			return nil, fmt.Errorf("list the issues of %s %s: %w", project, what, err)
 		}
-		handedOff = append(handedOff, HandedOff{Issue: *issue, Commit: commit})
+		handedOff = append(handedOff, HandedOff{Issue: *issue, Commit: commit, Task: task})
 	}
 	if err := rows.Err(); err != nil {
 		return nil, fmt.Errorf("list the issues of %s %s: %w", project, what, err)
@@ -3475,6 +3519,48 @@ func (s *Postgres) GatesByPendingAsk(ctx context.Context, tx pgx.Tx, ask string)
 	return gatesWhere(ctx, tx, "basis_pending_ask = $1", ask, "pending on request "+ask)
 }
 
+// GatesOnBasisOfOtherProjects is every gate of an issue of project, which Dispatch does not show
+// done, whose basis names an issue of another project, standing or pending, in issue and then
+// step order. An issue key's project is the text before its first "-", as everywhere the daemon
+// reads one. PutGate writes basis_issue only while a basis stands or waits, and the row as read
+// decides, as GatesForBasisArtifact's does: a row an earlier release left naming an ancestor reads
+// back with no basis (basisAsWritten) and is left out. A done issue is left out as GatedIssues
+// leaves it out: its steps are read by nothing.
+func (s *Postgres) GatesOnBasisOfOtherProjects(ctx context.Context, tx pgx.Tx, project string) ([]DesignGate, error) {
+	gates, err := gatesWhere(ctx, tx, `basis_issue is not null and split_part(basis_issue, '-', 1) <> $1
+		and issue in (select key from issues where project = $1 and dispatch_status <> 'done')`, project, "of project "+project+" on a basis of another project")
+	if err != nil {
+		return nil, err
+	}
+	return slices.DeleteFunc(gates, func(gate DesignGate) bool { return gate.Basis == nil }), nil
+}
+
+// QueuedSeedSteps is each step of an issue of project that a gate seed or a pending-basis seed
+// still in the outbox reads, by issue, kind and step; a finished row has left the outbox. A gate
+// seed with no step, written before a deployment named steps, reads the spec step
+// (DesignStep.OrSpec).
+func (s *Postgres) QueuedSeedSteps(ctx context.Context, tx pgx.Tx, project string) (map[SeedStep]struct{}, error) {
+	rows, err := tx.Query(ctx, `select distinct issue, kind, coalesce(nullif(payload->>'step', ''), $3) from outbox
+		where kind = any($2) and split_part(issue, '-', 1) = $1`,
+		project, []string{string(OutboxKindGateSeed), string(OutboxKindPendingBasisSeed)}, string(DesignStepSpec))
+	if err != nil {
+		return nil, fmt.Errorf("list the queued seeds of %s: %w", project, err)
+	}
+	defer rows.Close()
+	queued := map[SeedStep]struct{}{}
+	for rows.Next() {
+		var seed SeedStep
+		if err := rows.Scan(&seed.Issue, &seed.Kind, &seed.Step); err != nil {
+			return nil, fmt.Errorf("scan a queued seed of %s: %w", project, err)
+		}
+		queued[seed] = struct{}{}
+	}
+	if err := rows.Err(); err != nil {
+		return nil, fmt.Errorf("list the queued seeds of %s: %w", project, err)
+	}
+	return queued, nil
+}
+
 // GatesRestingOn is every gate that rests on one of ancestors in this generation
 // (DesignGate.RestsOnIssue), of every tree, in issue and then step order: rests_on names each
 // ancestor a basis opened the step on, and basis_issue the ancestor of the basis the step stands
@@ -4663,10 +4749,11 @@ func (s *Postgres) QueuedConflictNotice(ctx context.Context, tx pgx.Tx, issue st
 }
 
 // outboxColumns is an outbox row as scanOutbox reads it. held_by_pause is read as 0 for the null
-// of a row no pause held (OutboxRow.HeldByPause), and the three state columns are null on every
-// row but a committed state row's (OutboxRow.StateSeq).
+// of a row no pause held (OutboxRow.HeldByPause), awaits_pod_since is null on every row whose last
+// try did not end in a wait for its pod (OutboxRow.AwaitsPodSince), and the three state columns
+// are null on every row but a committed state row's (OutboxRow.StateSeq).
 const outboxColumns = `id, kind, issue, payload, attempts, next_at, last_error, created_at, lease_token, lease_until,
-	coalesce(held_by_pause, 0) as held_by_pause, state_seq, state_at, state_tx`
+	coalesce(held_by_pause, 0) as held_by_pause, awaits_pod_since, state_seq, state_at, state_tx`
 
 func (s *Postgres) Enqueue(ctx context.Context, tx pgx.Tx, row OutboxRow) error {
 	if !json.Valid(row.Payload) {
@@ -5516,9 +5603,17 @@ func (s *Postgres) DropStatusWrites(ctx context.Context, tx pgx.Tx, issue string
 	return nil
 }
 
-func (s *Postgres) DropQueuedChanges(ctx context.Context, tx pgx.Tx, rows []int64) error {
+func (s *Postgres) DropSetBacksOver(ctx context.Context, tx pgx.Tx, issue, status string) error {
+	if _, err := tx.Exec(ctx, "delete from outbox where kind = $1 and issue = $2 and payload->>'kind' = $3 and payload->>'observedStatus' = $4",
+		string(OutboxKindDispatchStatus), issue, string(ReassertStatusRow), status); err != nil {
+		return fmt.Errorf("drop the set-backs over %s of %s: %w", status, issue, err)
+	}
+	return nil
+}
+
+func (s *Postgres) DropOutboxRows(ctx context.Context, tx pgx.Tx, rows []int64) error {
 	if _, err := tx.Exec(ctx, "delete from outbox where id = any($1)", rows); err != nil {
-		return fmt.Errorf("drop the queued changes requests %v: %w", rows, err)
+		return fmt.Errorf("delete the outbox rows %v: %w", rows, err)
 	}
 	return nil
 }
@@ -6156,7 +6251,7 @@ func scanOutbox(row scanner, extra ...any) (OutboxRow, error) {
 	var stateSeq, stateTx *int64
 	var stateAt *time.Time
 	if err := row.Scan(append([]any{&out.ID, &kind, &out.Issue, &payload, &out.Attempts, &out.NextAt, &out.LastError,
-		&out.CreatedAt, &out.LeaseToken, &out.LeaseUntil, &out.HeldByPause, &stateSeq, &stateAt, &stateTx}, extra...)...); err != nil {
+		&out.CreatedAt, &out.LeaseToken, &out.LeaseUntil, &out.HeldByPause, &out.AwaitsPodSince, &stateSeq, &stateAt, &stateTx}, extra...)...); err != nil {
 		return OutboxRow{}, err
 	}
 	out.Kind = OutboxKind(kind)

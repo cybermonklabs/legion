@@ -245,10 +245,14 @@ func StartWaitsForPodSQL(row string) string {
 // expressions of the issue's key and of its run's generation: the role of the plan_steps row at
 // the place of a task of the run whose place is a step (plan_tasks.running_kind 'step'), the first
 // in task id order that runs or is held there (a held task stands at its place as the running task
-// of a held issue does), else the first that is stopped there, since a stopped task keeps its
-// place; and the empty string where the run has no plan rows or no such task stands at a step: no
-// act yet (a task that has not started, or that stopped before its first step), its retro or its
-// merge. The subquery finds one row at most whatever the plan's count of tasks.
+// of a held issue does) and whose start was delivered, else the first that is stopped there, since
+// a stopped task keeps its place; and the empty string where the run has no plan rows or no such
+// task stands at a step: no act yet (a task that has not started, or that stopped before its first
+// step), its retro or its merge. A step that waits for its agent (plan_tasks.step_wait) is left
+// out, as the issue's running steps leave it out (RunningColumn): nothing of it has started, and
+// the role the state route serves is the role of the first running step at step, so a role read
+// from a step that waits would be one the route never served. The subquery finds one row at most
+// whatever the plan's count of tasks.
 //
 // It is the one statement of that rule, and its one reader embeds this text: the value each write
 // of an issue records in issues.observed_step_role (record.Postgres.PutIssue). The issue's own
@@ -259,17 +263,18 @@ func StepRoleSQL(key, generation string) string {
 	return `coalesce((select s.role from plan_tasks t join plan_steps s on s.issue = t.issue and s.generation = t.generation
 		and s.task = t.task and s.position = t.position
 		where t.issue = ` + key + ` and t.generation = ` + generation + ` and t.running_kind = 'step'
-		and t.state in ('running', 'held', 'stopped') order by t.state = 'stopped', t.task limit 1), '')`
+		and (t.state in ('running', 'held') and t.step_wait = '' or t.state = 'stopped') order by t.state = 'stopped', t.task limit 1), '')`
 }
 
 // RunningRow is one task of an issue's plan rows as the read of its steps gives it (RunningColumn,
-// StoppedColumn): the task, whether it is held (record.TaskHeld), the place it stands at
-// (record.TaskPlace's Kind and Position), and the plan step whose agent works that place: the step
-// at the place for a step, and for a retro the task's last step of the type implementation, which
-// runs it. Role, Key, Agent and At are that step's role, agent key, agent name and place
-// (record.PlanStep's Role, AgentKey, Agent and Position), each empty or zero where no step works
-// the place: a merge, and the retro of a task with no step of the type implementation. It holds the
-// rows as the store keeps them and decides nothing: record.RunningOf reads the steps from them.
+// StoppedColumn, AgentWaitersColumn): the task, whether it is held (record.TaskHeld), the place it
+// stands at (record.TaskPlace's Kind and Position), and the plan step whose agent works that place:
+// the step at the place for a step, and for a retro the task's last step of the type
+// implementation, which runs it. Role, Key, Agent and At are that step's role, agent key, agent
+// name and place (record.PlanStep's Role, AgentKey, Agent and Position), each empty or zero where
+// no step works the place: a merge, and the retro of a task with no step of the type
+// implementation. It holds the rows as the store keeps them and decides nothing: record.RunningOf
+// reads the steps from them.
 type RunningRow struct {
 	Task     string `json:"task"`
 	Held     bool   `json:"held"`
@@ -287,27 +292,36 @@ type RunningRow struct {
 // issue's pod (store.readIdleView, PodKeepOf): the store and record
 // import neither each other, and both import this package. It is NULL where the run has no plan
 // rows (issue_plans holds none at its generation), and otherwise a JSON array of one RunningRow
-// for each task of the run in the state running or held, standing at a step its plan rows hold, at
-// its retro or at its merge, in task id order: a held task stands at its place as the running task
-// of a held issue does, and its row says it is held. A task at no act, waiting, stopped, done or
-// left is in no row. DecodeRunning reads it.
+// for each task of the run in the state running or held whose step's start was delivered
+// (plan_tasks.step_wait is empty), standing at a step its plan rows hold, at its retro or at its
+// merge, in task id order: a held task stands at its place as the running task of a held issue
+// does, and its row says it is held. A step that waits for its agent is in no row, and neither is
+// a task at no act, waiting, stopped, done or left. DecodeRunning reads it.
 func RunningColumn(key, generation string) string {
-	return stepsColumn(key, generation, `t.state in ('running', 'held')`)
+	return stepsColumn(key, generation, `t.state in ('running', 'held') and t.step_wait = ''`, `t.task`)
 }
 
 // StoppedColumn is RunningColumn's read of the tasks of the run in the state stopped instead:
 // the step each stands at, which its stop ended (record.StoppedStep).
 func StoppedColumn(key, generation string) string {
-	return stepsColumn(key, generation, `t.state = 'stopped'`)
+	return stepsColumn(key, generation, `t.state = 'stopped'`, `t.task`)
 }
 
-// stepsColumn is the read RunningColumn and StoppedColumn make, of the tasks the SQL condition
-// which names, over their alias t.
-func stepsColumn(key, generation, which string) string {
+// AgentWaitersColumn is RunningColumn's read of the tasks of the run in the state running whose
+// step waits for its agent (plan_tasks.step_wait is agent) instead, the step that has waited
+// longest first: by the moment its wait began (plan_tasks.step_wait_since), then by task id
+// (record's AgentWaiters and IssuesWithAgentWaiters).
+func AgentWaitersColumn(key, generation string) string {
+	return stepsColumn(key, generation, `t.state = 'running' and t.step_wait = 'agent'`, `t.step_wait_since, t.task`)
+}
+
+// stepsColumn is the read RunningColumn, StoppedColumn and AgentWaitersColumn make, of the tasks
+// the SQL condition which names, over their alias t, in the SQL order order names.
+func stepsColumn(key, generation, which, order string) string {
 	return `case when exists (select 1 from issue_plans p where p.issue = ` + key + ` and p.generation = ` + generation + `) then ` +
 		`coalesce((select json_agg(json_build_object('task', t.task, 'held', t.state = 'held', 'kind', t.running_kind, ` +
 		`'position', t.position, 'role', coalesce(a.role, ''), 'key', coalesce(a.agent_key, ''), 'agent', coalesce(a.agent, ''), ` +
-		`'at', coalesce(a.position, 0)) order by t.task) ` +
+		`'at', coalesce(a.position, 0)) order by ` + order + `) ` +
 		`from plan_tasks t left join lateral (select s.role, s.agent_key, s.agent, s.position from plan_steps s ` +
 		`where s.issue = t.issue and s.generation = t.generation and s.task = t.task ` +
 		`and (t.running_kind = 'step' and s.position = t.position or t.running_kind = 'retro' and s.type = 'implementation') ` +
@@ -388,6 +402,8 @@ type IdleView struct {
 	// a task's own branch, by a daemon whose shim cannot adopt that branch (an outbox start row
 	// StartWaitsForPodSQL holds): only the pod's update round or its release lets them start.
 	StartsWaitingForPod []claim.Role
+	// HeldFor is the reason of the pod's running hold streak (store's pod_holds), "" for none.
+	HeldFor string
 	// RoleStopQueued is whether a supervise row that stops a role of the issue still waits in
 	// the outbox: a close's suspend, issue_close or tree_close, or an idle release's role stop.
 	// IssueSuspendQueued is whether the issue's issue_suspend row does, the act of a close that
@@ -443,8 +459,17 @@ type IdleView struct {
 	// PauseUnused is whether nothing a pause left still needs the held pod, as the store's
 	// unusedPausePod reads it (the predicate the update round's read of the hold shares). It says
 	// nothing of the disk: the release of such a pod reads a pod-owned disk first
-	// (workflow.UnownedPodRelease).
+	// (workflow.UnownedPodRelease). The store leaves it false where roles of PauseRolesOnly still
+	// need the pod; a reader that asks the runtime sets it where the issue's live pod was built
+	// without every one of those roles (runtime.IssuePodRoles).
 	PauseUnused bool
+	// PauseRolesOnly is, where a hold stands over a pod that is not yet unused (PauseHeld and not
+	// PauseUnused), no pause of the project stands, no held outbox row is queued, and no claim
+	// records a process, each role that still needs the pod — by a claim that may run without a
+	// recorded process or a launch a pause still owes — in role order; nil otherwise. Where the
+	// issue's live pod lacks every role in it (runtime.IssuePodRoles.PodLacksRole), the hold reads
+	// as unused while PauseHeld stays true for the all-heads read.
+	PauseRolesOnly []claim.Role
 	// Holding is whether a hold streak of this pod is running (store's pod_holds). The rule
 	// never reads it: it is here because the daemon's pass needs it to know whether it has a
 	// streak to end, and the view is the one read of the pod that pass already makes.
