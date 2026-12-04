@@ -2463,8 +2463,10 @@ A process that finds it held tries again
     Those three reads are sent whatever `github_rate_limits` holds the installation to (`githubapp.Client.ReadPastHold`), since the installation it holds is one that spent its budget, and the reading before the reset is the one that must say so: about 6 + 2N core calls an hour of a held installation from each process, N being the App's installations.
     A limit GitHub answers one of them with is still recorded there, so every other read of the installation stays held.
     The reading does not bypass a secondary limit noted by the process's `githubrate.Counter` for the installation (`githubapp.Client.SecondaryUntil`).
-    The counter takes the kind and the wait from `githubrate.ClassifyLimit`: it holds the installation for `Retry-After` in seconds or until its HTTP date, else until `x-ratelimit-reset` when `x-ratelimit-remaining` is `0`, whether or not the body names a secondary limit, else for a minute.
+    The counter holds an installation only for a limit that `githubrate.ClassifyLimit` names secondary: a body that names a secondary rate limit or an abuse detection mechanism, or, when `x-ratelimit-remaining` is not `0`, a `429`, a `Retry-After` or a body that names a rate limit.
+    It holds it for `Retry-After` in seconds or until its HTTP date, else until `x-ratelimit-reset` when `x-ratelimit-remaining` is `0`, else for a minute.
     It does not cut the wait to an hour.
+    A primary limit holds no reading, since its refusal still names the spent counter.
     GitHub names the core counter in the headers of every answer, a refusal too, so a refused workflows read still gives it, and so does an answered listing that gives no repository to read it on: a refusal, no repository, a name that is no repository's, or a body that is no JSON.
 
   - The reading logs one INFO `github_rate_reading` line for each live installation, as JSON on stderr through a logger of its own.
