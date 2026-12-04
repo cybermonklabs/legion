@@ -122,21 +122,37 @@ const ToolCall: ToolCallMessagePartComponent = ({ toolName, argsText, result, is
  *  animation frame (`useFrameCoalesced`) rather than once per delta: the publisher sends at most
  *  ten snapshots a second, and a frame is the most anyone can see anyway. A module constant, as
  *  `Reasoning` is: a component minted per render would remount every part. */
+// Resolve references from the settled text prop in the same commit. The coalesced draft can
+// still end in a partial address even when the turn's status is already complete.
 // No `source` here or on the reasoning below: why a session's own turn is no record is the
 // reading list's `agent-turn-text` and `agent-turn-reasoning` (`DISPATCH_READING_SURFACES`).
-const MarkdownText: TextMessagePartComponent = ({ text }) => (
-  <MarkdownBody markdown={useFrameCoalesced(text)} softBreaks="line" surface="agent-turn-text" />
-);
-
-const Reasoning: ReasoningMessagePartComponent = ({ text }) => (
-  <div className={`my-1 text-xs italic ${textMutedOnCanvas}`} data-testid="agent-reasoning">
+const MarkdownText: TextMessagePartComponent = ({ text }) => {
+  const running = useAuiState((state) => state.message.status?.type === "running");
+  const draft = useFrameCoalesced(text);
+  return (
     <MarkdownBody
-      markdown={useFrameCoalesced(text)}
+      markdown={running ? draft : text}
+      resolveReferences={!running}
       softBreaks="line"
-      surface="agent-turn-reasoning"
+      surface="agent-turn-text"
     />
-  </div>
-);
+  );
+};
+
+const Reasoning: ReasoningMessagePartComponent = ({ text }) => {
+  const running = useAuiState((state) => state.message.status?.type === "running");
+  const draft = useFrameCoalesced(text);
+  return (
+    <div className={`my-1 text-xs italic ${textMutedOnCanvas}`} data-testid="agent-reasoning">
+      <MarkdownBody
+        markdown={running ? draft : text}
+        resolveReferences={!running}
+        softBreaks="line"
+        surface="agent-turn-reasoning"
+      />
+    </div>
+  );
+};
 
 /**
  * The key this turn keeps across a rebuild of the transcript, which every rendered turn carries in

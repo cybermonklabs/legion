@@ -11,6 +11,7 @@ import type { TextSource } from "./text-references";
 import { UnfurlRead } from "./Unfurl";
 import {
   ATTACH_BATCH,
+  type BeforeMarkdownAttach,
   type PaintMarkdown,
   type SliceYield,
   useRenderedMarkdown,
@@ -70,11 +71,13 @@ function flattenInline(root: ProseMirrorNode): InlineContent | undefined {
   return head === undefined ? undefined : { extra: extra.join(" "), head };
 }
 
-const paintInline: PaintMarkdown = (element, parsed, serializer) => {
+const paintInline: PaintMarkdown = (element, parsed, serializer, beforeAttach) => {
   const flattened = flattenInline(parsed);
   element.replaceChildren();
   if (flattened !== undefined) {
-    element.appendChild(serializer.serializeFragment(flattened.head.content));
+    const fragment = serializer.serializeFragment(flattened.head.content);
+    beforeAttach?.(fragment);
+    element.appendChild(fragment);
     if (flattened.extra !== "") {
       element.appendChild(document.createTextNode(` ${flattened.extra}`));
     }
@@ -97,8 +100,10 @@ function finishBlock(element: HTMLElement): void {
   }
 }
 
-const paintBlock: PaintMarkdown = (element, parsed, serializer) => {
-  element.replaceChildren(serializer.serializeFragment(parsed.content));
+const paintBlock: PaintMarkdown = (element, parsed, serializer, beforeAttach) => {
+  const fragment = serializer.serializeFragment(parsed.content);
+  beforeAttach?.(fragment);
+  element.replaceChildren(fragment);
   finishBlock(element);
 };
 
@@ -214,13 +219,15 @@ function* attachNode(parent: Node, node: Node, batch: { left: number }): Generat
 function* paintBlockInSlices(
   element: HTMLElement,
   parsed: ProseMirrorNode,
-  engine: MarkdownEngine
+  engine: MarkdownEngine,
+  beforeAttach?: BeforeMarkdownAttach
 ): Generator<SliceYield> {
   const built = document.createElement("div");
   for (let block = 0; block < parsed.childCount; block += 1) {
     yield* appendNode(built, parsed.child(block), engine);
   }
   finishBlock(built);
+  beforeAttach?.(built);
   yield;
   // The reader's own text goes as the first batch of the body arrives, so the element holds one
   // or the other at every moment the engine draws, and the batches fill it from there. What it
@@ -264,6 +271,8 @@ interface MarkdownBodyProps {
    *  and each is read for its own thing. Defaults to `markdown`, which is every caller drawing
    *  a whole field. */
   referenceText?: string;
+  /** False for a mutable stream frame: format it without linking or reading Dispatch targets. */
+  resolveReferences?: boolean;
   /** What a single newline inside a paragraph becomes: `"space"` for a document (hard-wrapped
    *  Markdown is one paragraph), `"line"` for text whose author meant its lines as lines, such
    *  as a model's streamed turn (`SoftBreaks`). Read only for a text with no `tree`: a stored
@@ -362,6 +371,7 @@ function PaintedBody({
   markdown,
   onRendered,
   referenceText = markdown,
+  resolveReferences = true,
   softBreaks = "space",
   source,
   tree,
@@ -372,7 +382,11 @@ function PaintedBody({
   const blockRoot = useRef<HTMLDivElement>(null);
   const inlineRoot = useRef<HTMLSpanElement>(null);
   const inline = variant === "inline";
-  const references = useTextReferences(referenceText, source);
+  const reading = useTextReferences(
+    resolveReferences ? referenceText : "",
+    resolveReferences ? source : undefined
+  );
+  const references = resolveReferences ? reading : undefined;
   const { isFallback, isPending, portals } = useRenderedMarkdown(
     inline ? inlineRoot : blockRoot,
     markdown,
@@ -420,7 +434,7 @@ function PaintedBody({
           those readings are of `referenceText`, so a caller drawing one block of a longer field
           draws no cards: the references are the field's, and the body that holds it whole is
           where its cards belong. */}
-      {hostLinksReferences(host) && referenceText === markdown ? (
+      {references !== undefined && hostLinksReferences(host) && referenceText === markdown ? (
         <UnfurlRead
           body={referenceText}
           reading={references.reading}

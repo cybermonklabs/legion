@@ -26,6 +26,7 @@ import type { ReactNode } from "react";
 import { Link, MemoryRouter, Route, Routes, useParams } from "react-router-dom";
 
 import { jump, onFakeClock, tick } from "../../__tests__/fake-clock";
+import { graphNode } from "../../__tests__/graph-fixture";
 import { heldNotDisabled } from "../../__tests__/held-press";
 import {
   errorFrame,
@@ -41,6 +42,7 @@ import { liveSocketFor } from "../../api/live-socket";
 import type { Agent, Message, MessageRead, UserAgentStates } from "../../api/types";
 import { messageDeliveryFields } from "../agents/delivery-fixture";
 import { thePageLeftItThere } from "../doc/readers-place";
+import { issueAsk, mockAskReads } from "../inbox/inbox-fixture";
 import { warmMarkdownRenderer } from "../refs/markdown-engine";
 import { Sidebar } from "../sidebar/Sidebar";
 import {
@@ -1294,6 +1296,75 @@ function assistantFrame(seq: number, at: number, text: string, model?: string, s
     v: 1,
   } as const satisfies AgentStreamFrame;
 }
+
+test("draft Dispatch references stay inert until the assistant turn settles", async () => {
+  const askId = "41000000-0000-4000-8000-000000000001";
+  const askAddress = "dispatch://CORE-1/ask/";
+  const prefix = `${askAddress}${askId.slice(0, 8)}`;
+  const getAsk = mockAskReads([issueAsk({ id: askId })]);
+  const getReferences = spyOn(api, "getReferences").mockResolvedValue({
+    edges: [],
+    node: graphNode({ id: askId, kind: "ask", ref: `${askAddress}${askId}` }),
+  });
+  spies.push(getAsk, getReferences);
+  const view = renderLiveView({
+    agentState: {},
+    messages: [],
+    putAgentState: answerAgentStates().mockResolvedValue({ unread_replies: 0 }),
+    responding: true,
+  });
+  const at = Date.parse("2026-09-27T21:16:16Z");
+  const send = (seq: number, id: string, streaming: boolean): void => {
+    const address = `${askAddress}${id}`;
+    const frame = assistantFrame(
+      seq,
+      at,
+      `**Review** the [guide](https://example.com/guide).\n\n${address}`,
+      undefined,
+      streaming
+    );
+    view.frame({
+      ...frame,
+      message: {
+        ...frame.message,
+        parts: [
+          { text: `See [*the question*](${address}) and ${prefix}`, type: "reasoning" },
+          ...frame.message.parts,
+        ],
+      },
+    });
+  };
+
+  try {
+    await screen.findByTestId("agent-footer-machine");
+    send(1, "41", true);
+    const turn = within(await screen.findByTestId("agent-message-assistant"));
+    expect(turn.getByTestId("agent-message-running")).toBeInTheDocument();
+    expect(turn.getByText("Review", { selector: "strong" })).toBeVisible();
+    expect(turn.getByText("the question", { selector: "em" })).toBeVisible();
+    expect(turn.getByText(`${askAddress}41`)).toBeVisible();
+    const guide = turn.getByRole("link", { name: "guide" });
+    expect(guide).toHaveAttribute("href", "https://example.com/guide");
+    expect(turn.getAllByRole("link")).toEqual([guide]);
+    expect(getAsk).not.toHaveBeenCalled();
+    expect(getReferences).not.toHaveBeenCalled();
+
+    send(2, askId, false);
+    const href = `/issues/CORE-1/asks/${askId}`;
+    await waitFor(() => {
+      expect(turn.queryByTestId("agent-message-running")).not.toBeInTheDocument();
+      expect(turn.getByRole("link", { name: "the question" })).toHaveAttribute("href", href);
+      // The explicit link, the final bare address, and the resolved compact prefix.
+      const links = turn.getAllByRole("link");
+      expect(links.filter((link) => link.getAttribute("href") === href)).toHaveLength(3);
+      expect(getAsk).toHaveBeenCalledWith(askId);
+    });
+    expect(getReferences).toHaveBeenCalledWith(prefix);
+    expect(getAsk).not.toHaveBeenCalledWith("41");
+  } finally {
+    cleanup();
+  }
+});
 
 // The live view names the model next to the session's title, from its most recent turn, and
 // marks the turn itself in the transcript (LEGION-548).

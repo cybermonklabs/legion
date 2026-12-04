@@ -9,6 +9,7 @@ import {
 } from "react";
 import { createPortal } from "react-dom";
 
+import { dispatchOrigins } from "../../api/origins";
 import type { DisplayTree } from "../../api/types";
 import { keepTheReadersPlace } from "../doc/readers-place";
 import { type AskBlockHost, applyAskBlockShell, askShellSlots } from "../doc/typed-block-drawing";
@@ -81,6 +82,9 @@ function collectAskHosts(element: HTMLElement, parsed: ProseMirrorNode): readonl
   return paired.map(({ host }) => host);
 }
 
+/** A pass over the serialized nodes before either painter puts them on the page. */
+export type BeforeMarkdownAttach = (body: ParentNode) => void;
+
 /** How a surface fills its element from the parsed document: `MarkdownBody` serializes the whole
  *  tree, `MarkdownPreview` one line of inline content. The serializer is the engine's: the
  *  schema's own, except that it writes a Dispatch picture as the placeholder a `DispatchPicture`
@@ -88,7 +92,8 @@ function collectAskHosts(element: HTMLElement, parsed: ProseMirrorNode): readonl
 export type PaintMarkdown = (
   element: HTMLElement,
   parsed: ProseMirrorNode,
-  serializer: DOMSerializer
+  serializer: DOMSerializer,
+  beforeAttach?: BeforeMarkdownAttach
 ) => void;
 
 export interface RenderedMarkdown {
@@ -132,7 +137,8 @@ export type SliceYield = "page" | undefined;
 export type PaintMarkdownInSlices = (
   element: HTMLElement,
   parsed: ProseMirrorNode,
-  engine: MarkdownEngine
+  engine: MarkdownEngine,
+  beforeAttach?: BeforeMarkdownAttach
 ) => Generator<SliceYield>;
 
 /** How long one slice of off-page work may hold the page's thread before it hands it back. */
@@ -264,8 +270,9 @@ export interface RenderedMarkdownOptions {
    *  every other body is. */
   paintInSlices?: PaintMarkdownInSlices;
   /** What the link pass may link in the painted text (`ReferenceLinking`): what the surface's
-   *  own reading of its source cites and what is known about it (`useTextReferences`). */
-  references: ReferenceLinking;
+   *  own reading of its source cites and what is known about it (`useTextReferences`).
+   *  Omit it for draft text, which should not acquire Dispatch links, pictures, or cards. */
+  references?: ReferenceLinking;
 }
 
 /** Every anchor a paint leaves for a portal: the reference anchors the link pass found, and each
@@ -318,19 +325,40 @@ function inertLinks(
   });
 }
 
+/** An explicit Markdown link or GFM autolink can point to Dispatch before any reference pass.
+ *  Strip those links before attachment, including when a long draft is painted across tasks. */
+function prepareDraftMarkdown(body: ParentNode): void {
+  const origins = dispatchOrigins();
+  for (const link of body.querySelectorAll("a")) {
+    const caption = link.getAttribute("data-picture-caption");
+    if (caption !== null) {
+      link.replaceWith(caption);
+    } else if (
+      link.hasAttribute("data-dispatch-href") ||
+      link.protocol === "dispatch:" ||
+      (link.getAttribute("href")?.startsWith("#") !== true && origins.includes(link.origin))
+    ) {
+      link.replaceWith(...link.childNodes);
+    }
+  }
+}
+
 /** Runs the link pass, the host's own pass over what it linked, `decorate` and the picture pass
  *  over a freshly painted element, in that order, and answers what the portals mount into. */
 function portalAnchors(
   element: HTMLElement,
   decorate: DecorateMarkdown | undefined,
-  references: ReferenceLinking,
+  references: ReferenceLinking | undefined,
   host: ReferenceHost
 ): PortalAnchors {
-  linkifyDispatchRefs(element, references);
-  const found = collectReferenceAnchors(element);
+  let found: readonly ReferenceAnchor[] = NO_ANCHORS;
+  if (references !== undefined) {
+    linkifyDispatchRefs(element, references);
+    found = collectReferenceAnchors(element);
+  }
   const live = hostLinksReferences(host) ? found : inertLinks(element, found);
   decorate?.(element);
-  const placeholders = collectPictureAnchors(element);
+  const placeholders = references === undefined ? NO_PICTURES : collectPictureAnchors(element);
   return {
     pictures: placeholders.length === 0 ? NO_PICTURES : placeholders,
     references: live.length === 0 ? NO_ANCHORS : live,
@@ -579,7 +607,12 @@ export function useRenderedMarkdown(
           letTheirPlaceGo();
           setIsPending(owed());
           let hosts = NO_ASK_HOSTS;
-          if (engine !== undefined && parsed !== undefined && Card !== undefined) {
+          if (
+            references !== undefined &&
+            engine !== undefined &&
+            parsed !== undefined &&
+            Card !== undefined
+          ) {
             hosts = collectAskHosts(element, parsed);
           }
           setAskHosts(hosts);
@@ -639,8 +672,9 @@ export function useRenderedMarkdown(
         if (replacesPending || inSlices !== undefined) {
           releaseTheirPlace = keepTheReadersPlace(element);
         }
+        const beforeAttach = references === undefined ? prepareDraftMarkdown : undefined;
         if (inSlices === undefined) {
-          paint(element, parsed, engine.serializer);
+          paint(element, parsed, engine.serializer, beforeAttach);
           painted.current = markdown;
           finish();
           return;
@@ -655,7 +689,7 @@ export function useRenderedMarkdown(
         // cancel it returns is in hand: `running` is what keeps `painting.current` from being
         // left holding a paint that is already over.
         let running = true;
-        const stop = paintAcrossTasks(inSlices(element, parsed, engine), {
+        const stop = paintAcrossTasks(inSlices(element, parsed, engine, beforeAttach), {
           afterPageBatch() {
             // The batch that has just arrived is laid out here, while it is all of the page that
             // is dirty. Left to the engine, the layout of every batch would fall into whichever
