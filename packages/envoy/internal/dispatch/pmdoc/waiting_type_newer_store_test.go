@@ -7,13 +7,6 @@ import (
 	"testing"
 )
 
-// Two builds share one store during a deploy, and the store's schema can be newer than this
-// build's: the next release's migration runs while this release still serves, and this release
-// installs the store's schema at its boot and at each change (schemanodes.InstallFromStore; a
-// failed install at boot exits the process). A later release can add a choice to the ask's state,
-// read from its own version, as the manifest's choice versions allow. The waiting-type contract
-// must hold the choices this build knows and accept the ones a newer release adds; the base
-// installs such a store.
 func TestAWaitingTypeAcceptsAChoiceANewerReleaseAdds(t *testing.T) {
 	t.Parallel()
 	schema := embedded.schema

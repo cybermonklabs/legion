@@ -272,7 +272,7 @@ const (
 	askWaitsOnPersonMigration = 20261203111020
 	// The newest migration before this one. The release before this migration is the first that
 	// holds 20261202010918_pull_request_link_reads (see appliedBeforeLaterMigrations).
-	releaseBeforeAskWaitsOnPerson = 20261202061244
+	releaseBeforeAskWaitsOnPerson = 20261203101734
 )
 
 // TestTheAskWaitsOnPersonMigrationOverTheReleaseBeforeLeavesTheFilesSchema holds the

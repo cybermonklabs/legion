@@ -55,7 +55,7 @@ The display trees a read shows beside stored text (`DisplayJSON`) are kept in on
 
 Attribute numbers compare as `float64`, with two NaNs treated as equal; value types inside carried objects still matter.
 Encoding the edit token, display tree or full JSON writes NaN and both infinities as `null`; encoding does not mutate the tree or its live Yjs document.
-When the server writes an anchor mark with a non-finite attribute to Y.Text, its key hashes the `null` encoding instead of the empty input the base build hashed for every such mark of that type.
+The Y.Text key of an anchor mark is its type and a digest of its canonical attributes (`markAttributeKey`), in which a NaN or an infinity is written as `null`.
 
 `testdata/attribute-encodings.json` captures the base build's attribute encodings for the regression test `TestEveryAttributeEncodingIsTheBases`.
 To make the capture again, copy `attribute_encodings_test.go` and `testdata/browser-attributes.json` into their corresponding paths in a checkout of the base commit.

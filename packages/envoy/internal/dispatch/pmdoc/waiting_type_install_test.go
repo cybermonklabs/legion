@@ -6,10 +6,6 @@ import (
 	"testing"
 )
 
-// The waiting-type contract refuses nothing at Install, the boot and census path, that the base
-// installs: a store the release before left, which flags no waiting type, and a store a later
-// release migrated, at a higher version, with a choice, an attribute and a block type that only
-// that release reads. Both install, and ask waits on a person exactly when the store flags it.
 func TestTheWaitingTypeContractInstallsTheStoresOfTheReleasesBesideIt(t *testing.T) {
 	// Not parallel: it installs the process-wide manifest.
 	previous := active.Load()

@@ -16,6 +16,7 @@ func TestAWaitingTypeRequiresChoicesAsOfTheStoreVersion(t *testing.T) {
 	const added = "withdrawn"
 
 	reference := *original
+	reference.schema.Version = since
 	reference.types = maps.Clone(original.types)
 	ask := reference.types["ask"]
 	ask.Attributes = slices.Clone(ask.Attributes)

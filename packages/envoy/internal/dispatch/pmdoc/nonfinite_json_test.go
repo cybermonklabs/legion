@@ -73,11 +73,9 @@ func TestNonfiniteAttributesEncodeAsNullWithoutChangingTheTree(t *testing.T) {
 				t.Fatal(err)
 			}
 			for _, read := range []*Node{tree, reread} {
-				var got float64
-				switch raw := cellColspan(t, firstTableCell(read)).(type) {
-				case float64:
-					got = raw
-				default:
+				raw := cellColspan(t, firstTableCell(read))
+				got, ok := raw.(float64)
+				if !ok {
 					t.Fatalf("in-memory colspan has type %T; want a number", raw)
 				}
 				if got != value && !(math.IsNaN(got) && math.IsNaN(value)) {
