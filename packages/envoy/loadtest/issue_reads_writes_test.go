@@ -18,6 +18,7 @@ import (
 
 	"github.com/jackc/pgx/v5"
 
+	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/dispatch/pmdoc"
 )
 
@@ -756,7 +757,7 @@ func TestTheStepsWritesSendTheAnswersAndTheRating(t *testing.T) {
 			mu.Unlock()
 			if refuse && strings.HasSuffix(r.URL.Path, "/rating") {
 				w.WriteHeader(http.StatusBadRequest)
-				fmt.Fprint(w, `{"code":"STEP_INPUT","error":"rating is the rating a retro gives its plan"}`)
+				fmt.Fprintf(w, `{"code":%q,"error":"rating is the rating a retro gives its plan"}`, contracts.StepInputCode)
 				return
 			}
 			fmt.Fprint(w, `{}`)
