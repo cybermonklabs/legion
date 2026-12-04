@@ -113,7 +113,7 @@ func (c *classifier) catalogReadsOff(statements []statement) (readsThrough int, 
 			readsThrough, later = i+1, true
 			continue
 		}
-		keeps, err := c.keepsReadsOn(s, c.statementOffset+i, setConfig)
+		keeps, err := c.keepsReadsOn(statements, i, setConfig)
 		if err != nil {
 			return 0, false, exemptionsOff{}, nil, err
 		}
@@ -135,14 +135,6 @@ func (c *classifier) catalogReadsOff(statements []statement) (readsThrough int, 
 func timeoutSetting(name string) bool {
 	name = strings.ToLower(name)
 	return name == "lock_timeout" || name == "statement_timeout"
-}
-
-// pendingRelationUse records where a relation name last occurs and whether the read-ahead
-// needs its catalog answer. An explicitly pg_catalog name needs no read (catalogRelation),
-// but still counts when checking whether another statement gives a sequence's name.
-type pendingRelationUse struct {
-	lastStatement int
-	readAhead     bool
 }
 
 // keepsReadsOn says whether the catalog reads can stay on after a statement other than SET or
@@ -238,7 +230,8 @@ type pendingRelationUse struct {
 // relation name of the statement once, and gives keepsReadsOn its answer for set_config
 // (setConfig): whether the statement calls set_config, in its parse tree or in a rule of a
 // relation it names. keepsReadsOn reads the rest.
-func (c *classifier) keepsReadsOn(s statement, position int, setConfig bool) (bool, error) {
+func (c *classifier) keepsReadsOn(statements []statement, i int, setConfig bool) (bool, error) {
+	s := statements[i]
 	switch s.node {
 	case "CreateStmt", "ViewStmt":
 		name := s.tree.GetCreateStmt().GetRelation().GetRelname()
@@ -250,7 +243,7 @@ func (c *classifier) keepsReadsOn(s statement, position int, setConfig bool) (bo
 		}
 	case "CreateSeqStmt":
 		name := TruncateIdentifier(s.tree.GetCreateSeqStmt().GetSequence().GetRelname())
-		if c.relationUses[name].lastStatement > position {
+		if c.hasLaterRelationUse(statements, i, name) {
 			return false, nil
 		}
 	case "CreateFunctionStmt":
@@ -259,6 +252,23 @@ func (c *classifier) keepsReadsOn(s statement, position int, setConfig bool) (bo
 		}
 	}
 	return !setConfig, nil
+}
+
+// hasLaterRelationUse says whether any statement after statements[i] (in this migration, or in a
+// later pending migration when Census supplies relationUses) names a relation whose clipped last
+// part equals name.
+func (c *classifier) hasLaterRelationUse(statements []statement, i int, name string) bool {
+	if c.relationUses != nil {
+		return c.relationUses[name] > c.statementOffset+i
+	}
+	for _, later := range statements[i+1:] {
+		for _, relation := range later.names.relations {
+			if TruncateIdentifier(relation.Relname) == name {
+				return true
+			}
+		}
+	}
+	return false
 }
 
 // listedKind says whether statement s is of a kind on the keep-on list (keepsReadsOn lists the

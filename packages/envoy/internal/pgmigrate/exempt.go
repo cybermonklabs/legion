@@ -118,9 +118,10 @@ type classifier struct {
 	// names resolve to; nil where Census gives the migration no catalog, or where the migration's
 	// own statements forbid reading it (catalogReadsOff).
 	catalog pgx.Tx
-	// relationUses records the last statement to name each relation, by unqualified name, across
-	// the pending migrations. statementOffset is the number of statements before this migration.
-	relationUses    map[string]pendingRelationUse
+	// relationUses records the last statement number across the pending migrations to name each
+	// relation (by its clipped last part); nil where a caller judges one migration alone.
+	// statementOffset is the number of statements before this migration.
+	relationUses    map[string]int
 	statementOffset int
 	// created names each table that a CREATE TABLE of the migration, written without IF NOT
 	// EXISTS, has created so far, as the statement writes it (catalogOnlyIndex).

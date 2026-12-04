@@ -106,3 +106,21 @@ func TestCensusKeepsLaterExemptionsAfterCreateSequence(t *testing.T) {
 		})
 	}
 }
+
+func TestTableSizeExemptionDetectsASequenceCollisionWithoutCensusReadAhead(t *testing.T) {
+	t.Parallel()
+	ctx := context.Background()
+	conn := catalogOnlyDatabase(t, ctx, 1)
+	tx, err := conn.Begin(ctx)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer tx.Rollback(ctx)
+	classified, err := tableSizeExemption(ctx, tx, tx, "create sequence new_seq; create view v_seq as select last_value from new_seq; "+addColumn)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if classified.exemption != "" || !classified.readsOff || !classified.laterReadsOff {
+		t.Fatalf("classified = %+v; want no exemption and readsOff/laterReadsOff true", classified)
+	}
+}
