@@ -1702,9 +1702,18 @@ term fail it.
 ci.yaml hands the input to ci-job-dispatch-two-builds.yaml as `previous`, empty on every other
 run. Its step "Resolve the previous build's commit" resolves it with `build-dispatch-build.sh
 --commit <it> --resolve`, which refuses a commit outside the history of HEAD or older than
-legion-envoy-v30.11.0, and prints the release tags at it. The previous build's cache entry is the
-one ci-caches.yaml saved in main's scope when that release was tagged. The `if:` of
-dispatch-two-builds-same admits no dispatch, so the run skips it.
+legion-envoy-v30.11.0, the oldest build the two-build harness can boot beside this tree, and
+prints the release tags at it. A row that asserts a newer feature holds only beside a previous
+build that has the feature: the job's default previous build (the newest release in main's history)
+and release_publish's dispatch (the release before each tag) both do, and a dispatch that names an
+older build can fail such rows on a version gap. Dispatched beside edb69e0d (legion-envoy-v30.20.2)
+on 2026-12-04 (run 47377105606), TestTwoBuildsAnswerEachOthersCLI was refused `json: unknown field
+"new_document"`, TestAStagedElementIsCreatableOnlyAfterAReleaseThatReadsIt found elements this
+tree creates that that build's manifest does not declare, and
+TestTwoBuildsReadAndEditEachOthersDocuments waited until the test binary's deadline for an answer
+that build does not carry over. The previous build's cache entry is the one ci-caches.yaml saved
+in main's scope when that release was tagged. The `if:` of dispatch-two-builds-same admits no
+dispatch, so the run skips it.
 
 ## The commit a change is measured against
 

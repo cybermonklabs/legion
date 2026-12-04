@@ -1847,12 +1847,16 @@ packages/envoy/scripts/build-dispatch-build.sh --commit <sha|tag> --out <dir>
 `--previous-release` builds the newest `legion-envoy-v*` tag that is an ancestor of
 `git merge-base HEAD origin/main`, so it needs `origin/main` and the tags fetched. `--commit HEAD`
 builds the current branch the same way. The script refuses a commit that is not an ancestor of
-`HEAD`, and a commit older than the release `legion-envoy-v30.11.0`, the oldest build either test
-can run as the earlier side: that release carries migration 0117, from which two builds share one
-database, and migration 20261111210103, after which every project it creates must name a default
-assignee (`cmd/dispatch/README.md`, "Database migrations"), serves on a socket handed to it, which
-the browser harness holds for it, and knows the one dev sign-in cookie key that run gives both of
-its servers. `<dir>` must be absent or empty, or already
+`HEAD`, and a commit older than the release `legion-envoy-v30.11.0`, the oldest build the
+two-build harness can boot beside this tree: that release carries migration 0117, from which two
+builds share one database, and migration 20261111210103, after which every project it creates must
+name a default assignee (`cmd/dispatch/README.md`, "Database migrations"), serves on a socket
+handed to it, which the browser harness holds for it, and knows the one dev sign-in cookie key
+that run gives both of its servers. A row that asserts a newer feature holds only beside a
+previous build that has it: the default previous build (`--previous-release`) and
+`release_publish`'s dispatch (the release before each tag) do, and an older build named by hand
+can fail such rows on a version gap, as the script's header shows for `edb69e0d`. `<dir>` must be
+absent or empty, or already
 hold a complete build of the same commit, which the script leaves as it is. It then holds
 `envoy-dispatch`, `web/` (the web app), `dispatch.js` (the `dispatch` command, run as
 `bun dispatch.js`), `pmdoc/testdata/corpus/`, `pmdoc/schema/blocks.json` and `text/testdata/` from

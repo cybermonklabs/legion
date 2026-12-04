@@ -53,12 +53,21 @@
 #   COMMIT                            the full sha, written last: a directory with it is complete
 #
 # The refusals: a commit that is not an ancestor of HEAD, and a commit older than the release
-# legion-envoy-v30.11.0, the oldest build either two-build test can run as the earlier side. That
+# legion-envoy-v30.11.0, the oldest build the two-build harness can boot beside this tree. That
 # release carries migration 0117, from which two builds share one database, and migration
 # 20261111210103, after which a project must name a default assignee, which an older build does not
-# write when it creates one (cmd/dispatch/README.md, "Database migrations"); it serves on a socket handed to it (DISPATCH_LISTEN_FD), which the
-# browser suite's harness holds for it; and it knows DISPATCH_DEV_SIGNIN_SHARED_KEY, the one cookie
-# key that run gives both of its servers (packages/dispatch/e2e/run-server.sh).
+# write when it creates one (cmd/dispatch/README.md, "Database migrations"); it serves on a socket
+# handed to it (DISPATCH_LISTEN_FD), which the browser suite's harness holds for it; and it knows
+# DISPATCH_DEV_SIGNIN_SHARED_KEY, the one cookie key that run gives both of its servers
+# (packages/dispatch/e2e/run-server.sh). A row that asserts a newer feature holds only beside a
+# previous build that has the feature. The default previous build has it (--previous-release, the
+# newest release in main's history), and so does release_publish's dispatch (the release before
+# each tag). A dispatch that names an older build can fail such rows on a version gap. Beside
+# edb69e0d (legion-envoy-v30.20.2), for example, TestTwoBuildsAnswerEachOthersCLI is refused
+# `json: unknown field "new_document"`, TestAStagedElementIsCreatableOnlyAfterAReleaseThatReadsIt
+# finds elements this tree creates that that build's manifest does not declare, and
+# TestTwoBuildsReadAndEditEachOthersDocuments waits until the test binary's deadline for an answer
+# that build does not carry over.
 set -euo pipefail
 
 usage() {
