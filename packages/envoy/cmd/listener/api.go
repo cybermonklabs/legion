@@ -4107,15 +4107,21 @@ func subscribeHandler(d *listenerDeps, machineID string, logger *logging.Logger)
 // request names a role as POST /v1/roles/set takes it, in either form; a key the request states
 // in both forms is held to the lower of the two epochs, so a request never passes on the form it
 // happened to list last, and at an equal epoch it keeps the lexically smaller name, so the name
-// its role_refusals give does not hang on the map's order. A request that states none answers nil
-// for both.
+// its role_refusals give does not hang on the map's order. A role stated as 0, or as JSON null,
+// which decodes as 0, states no epoch, since no holder epoch is 0: it is left out before it is
+// keyed, so it takes no part in that tie, and the role gets today's checks as a role not named
+// does. A request that states none, or none but 0, answers nil for both.
 func statedHolderEpochs(stated map[string]uint64) (store.HolderEpochs, map[string]string) {
-	if len(stated) == 0 {
-		return nil, nil
-	}
-	epochs := make(store.HolderEpochs, len(stated))
-	names := make(map[string]string, len(stated))
+	var epochs store.HolderEpochs
+	var names map[string]string
 	for name, epoch := range stated {
+		if epoch == 0 {
+			continue
+		}
+		if epochs == nil {
+			epochs = make(store.HolderEpochs, len(stated))
+			names = make(map[string]string, len(stated))
+		}
 		key := store.RoleClaimKeyOf(strings.TrimSpace(name))
 		if held, twice := epochs[key]; twice && (held < epoch || (held == epoch && names[key] <= name)) {
 			continue

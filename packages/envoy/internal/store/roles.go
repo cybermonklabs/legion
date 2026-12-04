@@ -947,13 +947,15 @@ func (r *Registry) roleViewEpoch() uint64 {
 // (RenewRoleClaimsStating) and POST /v1/interests/unsubscribe for the release and the hand-back
 // (RoleReleaseAuthority.HolderEpochs). An effect on a role named here is refused where the claim
 // its conditional write would be made over carries a later epoch (roleClaimWrite.stated), and a
-// role not named here gets the checks it got before the holder epoch. Nil names none.
+// role not named here gets the checks it got before the holder epoch. An epoch of 0 is none,
+// since a holder epoch is never 0: a role mapped to 0 is a role not named here. Nil names none.
 type HolderEpochs map[string]uint64
 
-// of is the statement e makes for role, the zero statement where e names none.
+// of is the statement e makes for role, the zero statement where e names none for it or maps it
+// to 0, which states no epoch since a holder epoch is never 0.
 func (e HolderEpochs) of(role string) roleEpochStatement {
-	epoch, named := e[role]
-	return roleEpochStatement{epoch: epoch, named: named}
+	epoch := e[role]
+	return roleEpochStatement{epoch: epoch, named: epoch != 0}
 }
 
 // roleEpochStatement is the holder epoch one effect states for the one role it acts on

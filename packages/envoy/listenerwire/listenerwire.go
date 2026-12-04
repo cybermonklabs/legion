@@ -654,7 +654,8 @@ type SubscribeRequest struct {
 	// renews, keyed by the role's name as POST /v1/roles/set takes it: the epoch of the claim its
 	// holder was granted (RoleHolder.HolderEpoch). A renewal of a role named here whose claim
 	// carries a later epoch writes nothing and is answered in RoleRefusals with reason
-	// superseded; a role not named here is renewed as before.
+	// superseded; a role not named here is renewed as before. A role stated as 0 or as null
+	// states no epoch, since no holder epoch is 0, and is handled as a role not named here.
 	HolderEpochs map[string]uint64 `json:"holder_epochs,omitempty"`
 }
 
@@ -745,7 +746,9 @@ type UnsubscribeRequest struct {
 	// HolderEpochs is the holder epoch this request states for each role whose claim it
 	// releases or hands back, keyed by the role's name as POST /v1/roles/set takes it, as
 	// SubscribeRequest.HolderEpochs is. A role named here whose claim carries a later epoch is
-	// neither released nor marked, keeps its lane topic, and is answered in RoleRefusals.
+	// neither released nor marked, keeps its lane topic, and is answered in RoleRefusals. A
+	// role stated as 0 or as null states no epoch, since no holder epoch is 0, and is handled as
+	// a role not named here.
 	HolderEpochs map[string]uint64 `json:"holder_epochs,omitempty"`
 }
 
