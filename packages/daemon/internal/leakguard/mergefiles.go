@@ -37,11 +37,15 @@ import (
 // is read, each path the first lists, with the merge's blob there and each parent's. --always
 // writes the merge's id ahead of each parent's diff, an empty one too, so the answer splits into
 // one diff a parent in the order they were asked for; without it a parent the merge matches would
-// leave no mark, and the next parent's diff would be counted as its. git writes back a line it
-// cannot read as two commits as it is, so a diff headed by anything but the merge's id, or a
-// count of diffs other than the count of parents, fails the read. Renames are off: a file renamed
-// from a parent's path is at a path that parent has no file at, so its lines are added unless a
-// parent holds them at that path, which reads more than the least and never less.
+// leave no mark, and the next parent's diff would be counted as its. git writes back as it is a
+// line that does not start with an object id, and a diff headed by anything but the merge's id, or
+// a count of diffs other than the count of parents, fails the read. A second id that names a tree
+// rather than a commit is answered with the merge's header, an empty diff and exit 0, which the
+// read would count as a parent the merge matches; the parents never are such an id, since they
+// are the merge's own parents as git show's %P lists them (Guard.commitRecords), each of which
+// git parsed as a commit. Renames are off: a file renamed from a parent's path is at a path that
+// parent has no file at, so its lines are added unless a parent holds them at that path, which
+// reads more than the least and never less.
 //
 // A merge is not read from its combined diff (git diff-tree -c), which would be its resolution
 // but for a defect: combine-diff.c marks the parent a line was lost from as 1<<parent in an int,
