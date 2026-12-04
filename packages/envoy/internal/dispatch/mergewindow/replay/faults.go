@@ -14,13 +14,14 @@ type Fault struct {
 	Plant  func(mergewindow.Snapshot) mergewindow.Snapshot
 }
 
-// Faults is the four planted faults, each with the rule it breaks.
+// Faults is the five planted faults, each with the rule it breaks.
 func Faults() []Fault {
 	return []Fault{
 		{Name: "BoardRankFirst", Breaks: RuleHeld, Plant: BoardRankFirst},
 		{Name: "EqualRankHolds", Breaks: RuleHeld, Plant: EqualRankHolds},
 		{Name: "QueuedWithdrawn", Breaks: RuleQueued, Plant: QueuedWithdrawn},
 		{Name: "UnreadLinkSucceeds", Breaks: RuleUnread, Plant: UnreadLinkSucceeds},
+		{Name: "QueueLeftOut", Breaks: RuleFree, Plant: QueueLeftOut},
 	}
 }
 
@@ -37,7 +38,8 @@ func BoardRankFirst(s mergewindow.Snapshot) mergewindow.Snapshot {
 
 // EqualRankHolds reads every issue as one project's, so two pull requests of one priority in
 // different projects, which rank equal, are ordered by their board ranks, and one holds the
-// other.
+// other. Neither pull request of the fixture it makes hold, #7 and #8, is in the merge queue, so
+// the hold is no entry's, which R25 allows at any rank.
 func EqualRankHolds(s mergewindow.Snapshot) mergewindow.Snapshot {
 	return eachPull(s, func(p *mergewindow.PullRequest) {
 		if p.Rank.Known && p.Rank.HasIssue {
@@ -60,6 +62,37 @@ func UnreadLinkSucceeds(s mergewindow.Snapshot) mergewindow.Snapshot {
 			p.Rank = mergewindow.DeliveryRank{Known: true}
 		}
 	})
+}
+
+// QueueLeftOut leaves every pull request in the merge queue out of the snapshot the evaluator
+// judges. An evaluator that holds a pull request behind an entry already in the queue, at any
+// rank (R25), then sees no entry to hold one behind, and frees a pull request whose head adds a
+// conflict to one: the fixture's #10, whose head conflicts with the queued #9's. Today's
+// evaluator, which holds only behind ready work of higher rank, frees #10 with or without the
+// plant, which keeps the fault planted once the evaluator follows R25 (dispatch://INFRA-7805).
+func QueueLeftOut(s mergewindow.Snapshot) mergewindow.Snapshot {
+	s.PullRequests = slices.DeleteFunc(slices.Clone(s.PullRequests), queuedAndRead)
+	return s
+}
+
+// QueueRanksFirst is a control, not a fault: it ranks every pull request in the merge queue
+// above every priority Dispatch gives (P0 to P3), so even an evaluator that holds only behind
+// ready work of higher rank holds a pull request whose head adds a conflict to an entry already
+// in the queue behind that entry, whatever their ranks in Dispatch: the hold R25 asks for, in
+// which Judge must find no break. In the fixture it holds #10 (P1) behind the queued #9 (P3).
+func QueueRanksFirst(s mergewindow.Snapshot) mergewindow.Snapshot {
+	first := -1
+	return eachPull(s, func(p *mergewindow.PullRequest) {
+		if queuedAndRead(*p) {
+			p.Rank.Known, p.Rank.Unread, p.Rank.HasIssue, p.Rank.Priority = true, "", true, &first
+		}
+	})
+}
+
+// queuedAndRead is whether p is in the merge queue by a queue fact that was read, as the
+// evaluator reads one.
+func queuedAndRead(p mergewindow.PullRequest) bool {
+	return p.Queued && !slices.Contains(p.Unread, mergewindow.UnreadQueue)
 }
 
 // eachPull is s with change applied to a copy of each of its pull requests.

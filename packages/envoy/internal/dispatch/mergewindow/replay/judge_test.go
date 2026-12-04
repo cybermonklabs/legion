@@ -153,7 +153,12 @@ func judged(t *testing.T, rec *Record, opt Options) (*Result, Judgement, []Broke
 // With the true evaluator the fixture's replay breaks no rule and leaves no check undecided, and
 // R4 lists the one merge that broke ready work of higher rank, with the window's verdict at its
 // entry. Each planted fault makes the judge name a break of the rule the fault breaks, the report
-// not Ok and the command's exit decision non-zero.
+// not Ok and the command's exit decision non-zero. The control QueueRanksFirst makes the window
+// hold #10 (P1) behind #9 (P3), an entry already in the merge queue whose head would receive a
+// conflict from #10's, and the judge decides that hold and finds no break in the replay (R25).
+//
+// Until the evaluator holds behind an entry already in the queue at any rank
+// (dispatch://INFRA-7805), the true evaluator frees #10 and breaks (b).
 func TestReplayFindsAVerdictThatBreaksARule(t *testing.T) {
 	requireDatabaseInCI(t)
 	rec := fixture(t)
@@ -188,6 +193,43 @@ func TestReplayFindsAVerdictThatBreaksARule(t *testing.T) {
 			}
 		})
 	}
+	t.Run("a hold by an entry already in the queue", func(t *testing.T) {
+		t.Parallel()
+		res, judgement, _, report := judged(t, rec, Options{Plant: QueueRanksFirst})
+		if len(judgement.Breaks) > 0 {
+			t.Errorf("the judge breaks a rule where the window holds behind entries already in the merge queue:\n%s", report)
+		}
+		held := 0
+		for k, post := range res.Posts {
+			if post.Verdict == nil {
+				continue
+			}
+			for _, v := range post.Verdict.PullRequests {
+				if v.Number != 10 || v.Kind != mergewindow.Held || !slices.ContainsFunc(v.Holders, func(h mergewindow.Holder) bool { return h.Number == 9 }) {
+					continue
+				}
+				held++
+				for _, u := range judgement.Unchecked {
+					if u.Post == k && u.Pull == 10 {
+						t.Errorf("the judge leaves (%s) of #10's line held by #9 at %s unchecked: %s", u.Rule, stamp(post.At), u.Reason)
+					}
+				}
+				// The line alone is decided by (a) for each holder and (c), each counted in Checked.
+				verdict := *post.Verdict
+				verdict.PullRequests = []mergewindow.PullRequestVerdict{v}
+				alone := post
+				alone.Verdict = &verdict
+				one := Judge(rec, &Result{Posts: []Post{alone}})
+				if want := len(v.Holders) + 1; one.Checked != want || len(one.Breaks) > 0 || len(one.Unchecked) > 0 {
+					t.Errorf("the judge decides #10's line held by %v at %s with %d checks, breaks %+v and unchecked %+v, want %d checks and none",
+						v.Holders, stamp(post.At), one.Checked, one.Breaks, one.Unchecked, want)
+				}
+			}
+		}
+		if held == 0 {
+			t.Errorf("no post holds #10 behind the queued #9:\n%s", strings.Join(postLines(res), "\n"))
+		}
+	})
 }
 
 // A record holds unread facts: Dispatch's attribution of a pull request over a span, the reviews

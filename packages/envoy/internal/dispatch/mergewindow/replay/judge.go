@@ -13,17 +13,21 @@ import (
 )
 
 // Rule is one of the rules R3 of dispatch://INFRA-7584/spec checks each posted verdict against,
-// by its letter there.
+// by its letter there. R3 follows R25 of dispatch://INFRA-6534/spec (b-r-queue-ahead): an entry
+// already in the merge queue holds a pull request whose head adds a conflict to its head, at any
+// rank.
 type Rule string
 
 // The rules the judge checks.
 const (
-	// RuleHeld (a): each holder of a held pull request is open, ready, ranks above it, and would
-	// receive a conflict from it.
+	// RuleHeld (a): each holder of a held pull request is either a ready pull request that ranks
+	// above it and would receive a conflict from it, or an entry already in the merge queue, of
+	// any rank, whose head would receive a conflict from it.
 	RuleHeld Rule = "a"
-	// RuleFree (b): a free pull request adds no conflict to ready work of higher rank.
+	// RuleFree (b): a free pull request adds no conflict to ready work of higher rank, nor to an
+	// entry already in the queue.
 	RuleFree Rule = "b"
-	// RuleTop (c): the top ready pull request is never held for conflict.
+	// RuleTop (c): the top ready pull request is held only by an entry already in the queue.
 	RuleTop Rule = "c"
 	// RuleQueued (d): a queued pull request keeps its success.
 	RuleQueued Rule = "d"
@@ -32,9 +36,9 @@ const (
 )
 
 var ruleTexts = map[Rule]string{
-	RuleHeld:   "each holder of a held pull request is open, ready, ranks above it, and would receive a conflict from it",
-	RuleFree:   "a free pull request adds no conflict to ready work of higher rank",
-	RuleTop:    "the top ready pull request is never held for conflict",
+	RuleHeld:   "each holder of a held pull request is either a ready pull request that ranks above it and would receive a conflict from it, or an entry already in the merge queue, of any rank, whose head would receive a conflict from it",
+	RuleFree:   "a free pull request adds no conflict to ready work of higher rank, nor to an entry already in the queue",
+	RuleTop:    "the top ready pull request is held only by an entry already in the queue",
 	RuleQueued: "a queued pull request keeps its success",
 	RuleUnread: "a pull request with an unread fact gets no new success",
 }
@@ -104,7 +108,9 @@ type Unchecked struct {
 // where an approval stands at its head, its checks there, and its rank where it is not read: an
 // unread queue place or stack withholds no success (R4 lands queued work; R7 judges a lone pull
 // request on the default branch without a stack), and an unread conflict answer is an answer the
-// record lacks, which leaves the checks that need it unchecked.
+// record lacks, which leaves the checks that need it unchecked. An entry already in the merge
+// queue (R25) is a pull request the record holds queued then with its queue stays read; where it
+// holds them unread the judge cannot tell whether one is, and a check that needs it is Unchecked.
 //
 // For each pull request line of a post's structured verdict, of a pull request based on the
 // default branch judged as its own run (no open pull request based on its head branch and no stack
@@ -224,19 +230,24 @@ func (j *judging) line(k int, post *Post, m *moment, line mergewindow.PullReques
 	j.top(k, post, m, p, line)
 }
 
-// held checks (a) for each holder of p's Held line.
+// held checks (a) for each holder of p's Held line: an open pull request landing on the default
+// branch, ready, to whose head p's head adds a conflict, and either an entry already in the merge
+// queue, of any rank (R25), or one that ranks above a rank p's head is judged at.
 func (j *judging) held(k int, post *Post, m *moment, p *pullFacts, line mergewindow.PullRequestVerdict) {
 	ranks, unread := m.judgedAt(p)
 	for _, h := range line.Holders {
 		var c cond
-		if unread != "" {
-			c.open = append(c.open, unread)
-		}
 		q := m.pull(h.Number)
 		if q == nil || !q.open {
 			c.failed = append(c.failed, fmt.Sprintf("the holder #%d is not open at %s", h.Number, stamp(m.at)))
 			j.decide(RuleHeld, k, post, p.n, c, m.describe(p))
 			continue
+		}
+		// An entry already in the merge queue holds p at any rank, so the ranks p's head is
+		// judged at decide nothing of it.
+		entry, queueUnread := q.queueEntry()
+		if unread != "" && !entry {
+			c.open = append(c.open, unread)
 		}
 		onMain, trunkUnread := m.landsOnMain(q)
 		c.need(onMain, trunkUnread, fmt.Sprintf("the holder #%d lands on %s, not %s", q.n, q.trunk, j.rec.DefaultBranch))
@@ -247,9 +258,14 @@ func (j *judging) held(k int, post *Post, m *moment, p *pullFacts, line mergewin
 		// A holder with an open layer above it (or based on another branch) in a stack may hold at
 		// the rank of a ready layer above it (R7), which the judge does not follow, so its own rank
 		// decides nothing: the check stays open, as in holderOf.
-		if unread == "" && q.stack == "" {
+		if unread == "" && q.stack == "" && !entry {
 			above, rankUnread := aboveAny(q, ranks)
-			c.need(above, rankUnread, fmt.Sprintf("the holder #%d (%s) ranks above none of %s", q.n, rankText(q.rank), ranksText(ranks)))
+			if !above && rankUnread == "" {
+				// One that ranks above none may yet be an entry in the queue, which the record
+				// cannot tell while it holds the queue unread.
+				rankUnread = queueUnread
+			}
+			c.need(above, rankUnread, fmt.Sprintf("the holder #%d (%s) is not in the merge queue and ranks above none of %s", q.n, rankText(q.rank), ranksText(ranks)))
 		}
 		conflict, answer, answerUnread := m.conflict(p.s.Head, q.s.Head)
 		c.need(conflict, answerUnread, fmt.Sprintf("the record answers that #%d's head adds no conflict to the holder #%d's head at %s: %s", p.n, q.n, short(m.base), answer))
@@ -257,8 +273,26 @@ func (j *judging) held(k int, post *Post, m *moment, p *pullFacts, line mergewin
 	}
 }
 
-// top checks (c) for p's Held line: a ready p that no ready pull request outranks is not held.
+// top checks (c) for p's Held line: a ready p that no ready pull request outranks is held only by
+// entries already in the merge queue (R25). A line that only such entries hold keeps (c) whatever
+// p's readiness and place, so its holders are read first.
 func (j *judging) top(k int, post *Post, m *moment, p *pullFacts, line mergewindow.PullRequestVerdict) {
+	// others is each holder that is no entry already in the queue; queueOpen, each holder whose
+	// queue the record holds unread.
+	var others, queueOpen []string
+	for _, h := range line.Holders {
+		entry, queueUnread := m.pull(h.Number).queueEntry()
+		switch {
+		case queueUnread != "":
+			queueOpen = append(queueOpen, fmt.Sprintf("whether the holder #%d is in the merge queue: %s", h.Number, queueUnread))
+		case !entry:
+			others = append(others, fmt.Sprintf("#%d", h.Number))
+		}
+	}
+	if len(line.Holders) > 0 && len(others) == 0 && len(queueOpen) == 0 {
+		j.out.Checked++
+		return
+	}
 	var c cond
 	switch {
 	case p.readyUnread != "":
@@ -287,18 +321,24 @@ func (j *judging) top(k int, post *Post, m *moment, p *pullFacts, line mergewind
 			c.open = append(c.open, fmt.Sprintf("whether #%d outranks #%d: %s", q.n, p.n, cmp.Or(trunkUnread, q.readyUnread, rankUnread)))
 		}
 	}
-	if len(c.open) == 0 {
+	switch {
+	case len(others) == 0 && len(queueOpen) > 0:
+		// Each holder whose queue is read is an entry in it, so the line keeps (c) unless one
+		// whose queue is unread is none.
+		c.open = append(c.open, queueOpen...)
+	case len(c.open) == 0:
 		holders := make([]string, len(line.Holders))
 		for i, h := range line.Holders {
 			holders[i] = fmt.Sprintf("#%d", h.Number)
 		}
-		c.failed = append(c.failed, fmt.Sprintf("#%d is ready and no ready pull request outranks it, yet its line is held by %s", p.n, strings.Join(holders, ", ")))
+		c.failed = append(c.failed, fmt.Sprintf("#%d is ready and no ready pull request outranks it, yet its line is held by %s, not by entries already in the merge queue alone", p.n, strings.Join(holders, ", ")))
 	}
 	j.decide(RuleTop, k, post, p.n, c, m.describe(p))
 }
 
-// free checks (b) for p's Free line: the head is held where every pull request whose rank it is
-// judged at would add a conflict to a ready pull request at another head that ranks above it.
+// free checks (b) for p's Free line: the head is held where, for every pull request whose rank it
+// is judged at, p's head adds a conflict to a pull request at another head that holds it there
+// (holderOf): a ready one that ranks above it, or an entry already in the merge queue.
 func (j *judging) free(k int, post *Post, m *moment, p *pullFacts) {
 	ranks, unread := m.judgedAt(p)
 	if unread != "" {
@@ -326,9 +366,10 @@ func (j *judging) free(k int, post *Post, m *moment, p *pullFacts) {
 	j.decide(RuleFree, k, post, p.n, c, m.describe(p))
 }
 
-// holderOf is a ready pull request at another head than p's, landing on the default branch,
-// that ranks above r and to which p's head adds a conflict, in words; or, where none is and the
-// record cannot rule one out, what it lacks.
+// holderOf is a pull request at another head than p's, landing on the default branch, to which
+// p's head adds a conflict, and that is either ready and ranks above r or an entry already in the
+// merge queue, of any rank (R25), in words; or, where none is and the record cannot rule one out,
+// what it lacks.
 func (m *moment) holderOf(p, r *pullFacts) (string, []string) {
 	var open []string
 	for _, q := range m.open() {
@@ -339,13 +380,22 @@ func (m *moment) holderOf(p, r *pullFacts) (string, []string) {
 		if !onMain && trunkUnread == "" || !q.ready && q.readyUnread == "" {
 			continue
 		}
-		above, rankUnread := aboveAny(q, []*pullFacts{r})
+		entry, queueUnread := q.queueEntry()
+		holds, rankUnread := entry, ""
+		if !entry {
+			holds, rankUnread = aboveAny(q, []*pullFacts{r})
+		}
 		if q.stack != "" {
 			// A stack layer with an open layer above it (or based on another branch) may count at
 			// the rank of a ready layer above it (R7).
-			above, rankUnread = false, cmp.Or(rankUnread, q.stack+": the judge follows no stack's ranks")
+			holds, rankUnread = false, cmp.Or(rankUnread, q.stack+": the judge follows no stack's ranks")
 		}
-		if !above && rankUnread == "" {
+		if !holds && rankUnread == "" {
+			// One that ranks below r may yet be an entry in the queue, which the record cannot
+			// tell while it holds the queue unread.
+			rankUnread = queueUnread
+		}
+		if !holds && rankUnread == "" {
 			continue
 		}
 		conflict, answer, answerUnread := m.conflict(p.s.Head, q.s.Head)
@@ -355,6 +405,10 @@ func (m *moment) holderOf(p, r *pullFacts) (string, []string) {
 		if why := cmp.Or(trunkUnread, q.readyUnread, rankUnread, answerUnread); why != "" {
 			open = append(open, fmt.Sprintf("whether #%d holds #%d: %s", q.n, p.n, why))
 			continue
+		}
+		if entry {
+			return fmt.Sprintf("#%d (%s) is an entry already in the merge queue, since %s, and the record answers that #%d's head adds a conflict to it at %s: %s",
+				q.n, rankText(q.rank), stamp(q.entered), p.n, short(m.base), answer), nil
 		}
 		return fmt.Sprintf("#%d (%s; %s) ranks above #%d (%s), and the record answers that #%d's head adds a conflict to it at %s: %s",
 			q.n, rankText(q.rank), q.basis, r.n, rankText(r.rank), p.n, short(m.base), answer), nil
@@ -719,6 +773,19 @@ func (m *moment) landsOnMain(q *pullFacts) (bool, string) {
 		return false, q.stack
 	}
 	return q.trunk == m.rec.DefaultBranch, ""
+}
+
+// queueEntry is whether f is an entry already in the merge queue at its moment (R25): open, and
+// held queued there with its queue stays read. Where the record holds its queue unread it cannot
+// tell, and answers that fact. A nil f, a pull request not opened by then, is none.
+func (f *pullFacts) queueEntry() (bool, string) {
+	switch {
+	case f == nil || !f.open:
+		return false, ""
+	case f.queueUnread != "":
+		return false, f.queueUnread
+	}
+	return f.s.Queued, ""
 }
 
 // conflict is whether landing head adds a conflict to protected at m's base, as the record
