@@ -1,6 +1,6 @@
 // Package texttreefill is the background pass that gives every stored text written before its
-// display tree was stored one, and the retention that keeps the text_trees table to the two
-// newest display parser versions (texttrees, migration 20261105121325).
+// display tree was stored one, and also writes the source ranges of document versions it fills.
+// Its retention keeps text_trees and text_tree_sources to the two newest display parser versions.
 //
 // Every path that stores a text has stored that text's display tree beside it since INFRA-635
 // (api/text_trees.go, docs/ledger.go, architecture/importer.go), so a read of it copies the
@@ -13,9 +13,9 @@
 //
 // Each text is stored in the display mode its reader is shown it in (texttrees.ModeOfKind): a
 // comment's, a message's and a broadcast's body in pmdoc.DisplayBody, which drops the HTML
-// comments a document keeps, and every other kind in pmdoc.DisplayLatest. Only a version's first
-// pass reads every stored text, so a new display mode raises pmdoc.DisplayTreeVersion: that raise
-// is what gives the texts stored before the mode existed their trees in it.
+// comments a document keeps, and every other kind in pmdoc.DisplayLatest. Only document versions
+// get sources. Only a version's first pass reads every stored text, so a new display mode raises
+// pmdoc.DisplayTreeVersion to give the texts stored before that mode existed their trees in it.
 //
 // A result's observed text is the one kind that joined the pass after a version's pass had run:
 // that pass runs once (fillVersion returns at once for a version openCursor reads as done), so a
@@ -190,10 +190,10 @@ const wholeBatch = storedTexts + ` where created_at < $1 and created_at >= $2`
 // which is what the last batch takes once every kind's head came back shorter than a batch.
 const restOfBatch = storedTexts + ` where created_at < $1`
 
-// Run fills the display trees of the stored texts that have none at this build's display parser
-// version, and keeps the table to the two newest versions, once an aligned hour across every
-// process that serves the database and across restarts (duty.Exclusive, fillLease). It runs until
-// ctx ends.
+// Run fills the missing display trees, with sources for document versions, at this build's
+// display parser version. It keeps both tables to the two newest versions, once an aligned hour
+// across every process that serves the database and across restarts (duty.Exclusive, fillLease).
+// It runs until ctx ends.
 //
 // Its ticks are duty.RunLeased's, a ticker's of fillPeriod, the first at the moment it starts: a
 // deploy that ships a parser change begins storing the new version's trees as soon as a process
@@ -303,8 +303,8 @@ type batched struct {
 }
 
 // fillOneBatch takes the newest batch of stored texts written before through, stores the display
-// tree of each, and only then moves the cursor, so a process that stops anywhere inside the batch
-// takes that same batch again rather than leaving a text behind it with no tree. Writing a row
+// tree of each, with sources for document versions, and only then moves the cursor. A process
+// that stops during the batch takes it again rather than leaving a text behind. Writing a row
 // twice costs the reading and nothing else: the insert keeps the row already stored.
 func fillOneBatch(ctx context.Context, fill *store.Pool, table texttrees.Table, version int, through time.Time) (batched, error) {
 	texts, cut, last, err := nextBatch(ctx, fill, through)
@@ -314,7 +314,7 @@ func fillOneBatch(ctx context.Context, fill *store.Pool, table texttrees.Table, 
 	if err := storeTexts(ctx, table, texts); err != nil {
 		return batched{through: through}, err
 	}
-	done := batched{texts: len(texts), through: cut, last: last}
+	done := batched{texts: len(texts.documents) + len(texts.others), through: cut, last: last}
 	if last {
 		if _, err := fill.Exec(ctx,
 			`update text_tree_rebuild set done = true where version = $1`, version); err != nil {
@@ -351,12 +351,12 @@ func openCursor(ctx context.Context, fill *store.Pool, version int) (through tim
 }
 
 // nextBatch reads back the texts of the newest whole batch of stored texts written before
-// through, each with the mode it is stored in, the moment to move the cursor to, and whether this
-// is the last batch there is.
-func nextBatch(ctx context.Context, fill *store.Pool, through time.Time) (texts []texttrees.ModeText, cut time.Time, last bool, err error) {
+// through, with document versions separated from other texts, the moment to move the cursor to
+// and whether this is the last batch there is.
+func nextBatch(ctx context.Context, fill *store.Pool, through time.Time) (texts batchTexts, cut time.Time, last bool, err error) {
 	head, err := headMoments(ctx, fill, through)
 	if err != nil {
-		return nil, time.Time{}, false, err
+		return batchTexts{}, time.Time{}, false, err
 	}
 	if len(head) < fillBatch {
 		// Every head was shorter than a batch, so between them they hold every stored text left
@@ -364,7 +364,7 @@ func nextBatch(ctx context.Context, fill *store.Pool, through time.Time) (texts 
 		// cursor, taken with no moment to cut at (restOfBatch).
 		rest, err := readCandidates(ctx, fill, restOfBatch, through)
 		if err != nil {
-			return nil, time.Time{}, false, err
+			return batchTexts{}, time.Time{}, false, err
 		}
 		texts, err = textsOf(ctx, fill, rest)
 		return texts, through, true, err
@@ -372,7 +372,7 @@ func nextBatch(ctx context.Context, fill *store.Pool, through time.Time) (texts 
 	cut = head[fillBatch-1]
 	whole, err := readCandidates(ctx, fill, wholeBatch, through, cut)
 	if err != nil {
-		return nil, time.Time{}, false, err
+		return batchTexts{}, time.Time{}, false, err
 	}
 	texts, err = textsOf(ctx, fill, whole)
 	return texts, cut, false, err
@@ -426,25 +426,34 @@ func readCandidates(ctx context.Context, fill *store.Pool, query string, args ..
 	return found, nil
 }
 
+type batchTexts struct {
+	documents []string
+	others    []texttrees.ModeText
+}
+
 // textsOf reads back every stored text the candidates name, one query a kind: the batch is chosen
-// by time over every kind at once, and read back by primary key a kind at a time. Each text
-// carries the mode its kind is stored in (texttrees.ModeOfKind).
-func textsOf(ctx context.Context, fill *store.Pool, found []candidate) ([]texttrees.ModeText, error) {
+// by time over every kind at once, and read back by primary key a kind at a time. Document
+// versions are kept apart because they get sources as well as trees.
+func textsOf(ctx context.Context, fill *store.Pool, found []candidate) (batchTexts, error) {
 	ids := map[string][]string{}
 	owners := map[string][]string{}
 	for _, one := range found {
 		ids[one.kind] = append(ids[one.kind], one.id)
 		owners[one.kind] = append(owners[one.kind], one.owner)
 	}
-	texts := make([]texttrees.ModeText, 0, len(found))
+	texts := batchTexts{others: make([]texttrees.ModeText, 0, len(found)-len(ids[kindVersion]))}
 	for kind, keys := range ids {
 		read, err := textsOfKind(ctx, fill, kind, owners[kind], keys)
 		if err != nil {
-			return nil, err
+			return batchTexts{}, err
+		}
+		if kind == kindVersion {
+			texts.documents = read
+			continue
 		}
 		mode := texttrees.ModeOfKind(kind)
 		for _, text := range read {
-			texts = append(texts, texttrees.ModeText{Mode: mode, Text: text})
+			texts.others = append(texts.others, texttrees.ModeText{Mode: mode, Text: text})
 		}
 	}
 	return texts, nil
@@ -558,23 +567,25 @@ func decodeAskPart(encoded []byte, into any) (bool, error) {
 	return true, json.Unmarshal(encoded, into)
 }
 
-// storeTexts reads the display tree of each of texts in the mode it carries and stores it in that
-// mode, fillWorkers readings at a time, in chunks of fillChunk, so a body's row is the body-mode
-// row a reader of it asks for. The reading is pmdoc.DisplayTreeToStore, which fills no cache of
-// this process's: the display cache holds the trees readers were served, and a pass that put its
-// own 140,000 readings through it would evict every one of them. What that reading does take from
-// the cache is a tree the cache already holds, which costs a reader nothing and saves this pass
-// the parse of a text a reader of this process has been shown.
-func storeTexts(ctx context.Context, table texttrees.Table, texts []texttrees.ModeText) error {
-	if len(texts) == 0 {
+// storeTexts reads and stores fillWorkers chunks at a time. Both storage paths can take a
+// reading from the display caches but never fill them: storing an entire corpus must not
+// evict what readers are using.
+func storeTexts(ctx context.Context, table texttrees.Table, texts batchTexts) error {
+	if len(texts.documents) == 0 && len(texts.others) == 0 {
 		return nil
 	}
-	chunks := make(chan []texttrees.ModeText)
+	chunks := make(chan batchTexts)
 	group, groupCtx := errgroup.WithContext(ctx)
 	for range fillWorkers {
 		group.Go(func() error {
 			for chunk := range chunks {
-				if err := table.StoreModes(groupCtx, chunk); err != nil {
+				if len(chunk.documents) != 0 {
+					if err := table.StoreDocumentTexts(groupCtx, chunk.documents...); err != nil {
+						return fmt.Errorf("store a batch of document trees and sources: %w", err)
+					}
+					continue
+				}
+				if err := table.StoreModes(groupCtx, chunk.others); err != nil {
 					return fmt.Errorf("store a batch of display trees: %w", err)
 				}
 			}
@@ -583,9 +594,16 @@ func storeTexts(ctx context.Context, table texttrees.Table, texts []texttrees.Mo
 	}
 	group.Go(func() error {
 		defer close(chunks)
-		for start := 0; start < len(texts); start += fillChunk {
+		for len(texts.documents) > 0 || len(texts.others) > 0 {
+			var chunk batchTexts
+			if n := min(fillChunk, len(texts.documents)); n > 0 {
+				chunk.documents, texts.documents = texts.documents[:n], texts.documents[n:]
+			} else {
+				n := min(fillChunk, len(texts.others))
+				chunk.others, texts.others = texts.others[:n], texts.others[n:]
+			}
 			select {
-			case chunks <- texts[start:min(start+fillChunk, len(texts))]:
+			case chunks <- chunk:
 			case <-groupCtx.Done():
 				return nil
 			}
@@ -595,8 +613,8 @@ func storeTexts(ctx context.Context, table texttrees.Table, texts []texttrees.Mo
 	return group.Wait()
 }
 
-// retainQuery deletes every row older than the two newest display parser versions the table
-// holds, and the cursor of each version it dropped.
+// retainQuery deletes trees, sources and cursors older than the two newest parser versions
+// text_trees holds.
 //
 // Two versions, not one, because a rolling deploy runs two builds at once and a rollback runs the
 // build before this one again. Rows of the version the other build reads are rows it would
@@ -618,6 +636,8 @@ const retainQuery = `
 		select least(min(version), $1::integer) as version from newest
 	), trees as (
 		delete from text_trees where version < (select version from oldest) returning 1
+	), sources as (
+		delete from text_tree_sources where version < (select version from oldest)
 	), cursors as (
 		delete from text_tree_rebuild where version < (select version from oldest) returning 1
 	)
