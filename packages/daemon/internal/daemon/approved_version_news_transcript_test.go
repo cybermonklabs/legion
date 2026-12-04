@@ -16,6 +16,7 @@ import (
 	"bytes"
 	"encoding/json"
 	"fmt"
+	"maps"
 	"os"
 	"os/exec"
 	"regexp"
@@ -27,7 +28,12 @@ import (
 
 	"github.com/sjawhar/legion/daemon/internal/config"
 	"github.com/sjawhar/legion/daemon/internal/notify"
+	"github.com/sjawhar/legion/daemon/internal/phase"
+	"github.com/sjawhar/legion/daemon/internal/record"
 	"github.com/sjawhar/legion/daemon/internal/reviewround"
+	"github.com/sjawhar/legion/daemon/internal/testfield"
+	"github.com/sjawhar/legion/daemon/internal/texts"
+	"github.com/sjawhar/legion/daemon/internal/workflow"
 )
 
 // The three variables that narrow a run of part two to one step, one arm or another count of
@@ -217,36 +223,65 @@ func TestApprovedVersionNewsThePlanNamesEachStepItsArmsAndTheCountOfRuns(t *test
 	}
 }
 
-// sessionsNoteBeforeRound is task, a reviewer's start task as the daemon's start path stores it,
-// ending with its review round's two sentences (reviewround.Sentences), with note put before those
-// two, so that the task still ends with them and a delivery marked as ending with them
-// (supervise.Delivery.RoundNamed) is sent as it stands, as the daemon's render puts news into a
-// task (reviewround.Split). It answers false for a task that does not end with them, which no
-// note can go into that way.
+// sessionsNoteBeforeRound is task, a reviewer's start task as the daemon's start path stores it, a
+// record (texts.Render) ending with its review round's two sentences on a line of their own
+// (reviewround.Ending), with note put before those two as the daemon's render puts news into such
+// a task (beforeRound): after the record, a blank line between (followedBy), and the two on a line
+// of their own after the note. So the record reads with its fields as they were, the task still
+// ends with the two, and a delivery marked as ending with them (supervise.Delivery.RoundNamed) is
+// sent as it stands. It answers false for a task that does not end with them
+// (reviewround.Split), which no note can go into that way.
 func sessionsNoteBeforeRound(task, note string) (string, bool) {
-	body, sentences, named := reviewround.Split(task)
-	if !named {
+	if _, _, named := reviewround.Split(task); !named {
 		return "", false
 	}
-	return body + " " + note + sentences, true
+	return beforeRound(task, true, note), true
 }
 
-// The answers reviewer's start task is the start path's own, the phase's resume task ending with
-// its round's two sentences, with the step's note before those two: a note put after them, or into
-// a task that does not end with them, would leave a task marked as ending with them that does not,
-// and the reviewer would read no entry for its round, or one the daemon did not give.
+// The answers reviewer's start task is the start path's own, the phase's resume task, a record
+// ending with its round's two sentences on a line of their own, with the step's note before those
+// two: after the record, whose fields still read as they were, with the two on the task's last
+// line. A note joined to the task by a space lands on the record's last field line. A note put
+// after the two, or into a task that does not end with them, would leave a task marked as ending
+// with them that does not, and the reviewer would read no entry for its round, or one the daemon
+// did not give.
 func TestApprovedVersionNewsAReviewersNoteGoesBeforeItsRoundsSentences(t *testing.T) {
 	t.Parallel()
 	// The reviewer's resume task as the engine composes it for an issue with no plan rows, its
-	// working copy line naming the branch alone, on a line of its own (workflow.Engine.ResumeTask).
-	const resume = "Working copy: branch legion/AS0001-1.\nContinue The reader. Issue: AS0001-1. Phase: reviewing. Resume the existing phase work."
-	const note = "The pull request makes the reader fetch one page on each call."
-	noted, ok := sessionsNoteBeforeRound(resume+reviewround.Sentences("", 1), note)
-	if want := resume + " " + note + reviewround.Sentences("", 1); !ok || noted != want {
-		t.Fatalf("the note in the stored task = %q, %t; want %q", noted, ok, want)
+	// working copy naming the branch alone (workflow.Engine.ResumeTask), rendered, and ended with
+	// the round's two sentences of entry 1 as the workflow ends a reviewer's task.
+	issue := record.Issue{Key: "AS0001-1", Title: "The reader", Phase: phase.Reviewing}
+	resume, err := texts.Render(workflow.PhaseResume(issue, workflow.WorkingCopy(issue, nil)))
+	if err != nil {
+		t.Fatalf("render the reviewer's resume task: %v", err)
 	}
-	if _, sentences, named := reviewround.Split(noted); !named || sentences != reviewround.Sentences("", 1) {
-		t.Fatalf("the noted task ends with %q (named %t); want the round's own two sentences, entry 1", sentences, named)
+	round := reviewround.Ending("", "", 1)
+	stored := reviewround.Ending(resume, "", 1)
+	const note = "The pull request makes the reader fetch one page on each call."
+	noted, ok := sessionsNoteBeforeRound(stored, note)
+	if !ok {
+		t.Fatalf("a task that ends with its round's two sentences took no note: %q", stored)
+	}
+	ownEnd, ownBlocks := texts.FirstRecord(resume)
+	own := testfield.Fields(resume[:ownEnd])
+	if own["kind"] != string(texts.PhaseResume) || own["phase"] != string(phase.Reviewing) {
+		t.Fatalf("the reviewer's task is no phase-resume record of reviewing, so this test proves nothing:\n%s", resume)
+	}
+	fieldsEnd, blocks := texts.FirstRecord(noted)
+	if fields := testfield.Fields(noted[:fieldsEnd]); !maps.Equal(fields, own) || !slices.Equal(blocks, ownBlocks) {
+		t.Fatalf("the noted task reads as a record with fields %v and blocks %v; want the resume record's own, %v and %v:\n%s",
+			fields, blocks, own, ownBlocks, noted)
+	}
+	end := fieldsEnd
+	if len(blocks) > 0 {
+		end = blocks[len(blocks)-1].End
+	}
+	if after, want := noted[end:], "\n\n"+note+"\n"+round; after != want {
+		t.Fatalf("after its record the noted task has %q; want the note after a blank line and the round's two sentences on the last line, %q",
+			after, want)
+	}
+	if _, sentences, named := reviewround.Split(noted); !named || sentences != "\n"+round {
+		t.Fatalf("the noted task ends with %q (named %t); want the round's own two sentences, entry 1, on a line of their own", sentences, named)
 	}
 	if noted, ok := sessionsNoteBeforeRound(resume, note); ok {
 		t.Fatalf("a task that ends with no round's sentences took the note as %q", noted)

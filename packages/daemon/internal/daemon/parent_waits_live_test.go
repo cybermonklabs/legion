@@ -443,9 +443,13 @@ func (r *parentWaitsLive) rootComesBack() {
 	prompt := r.imp.takeTask(merged)
 	firstEnd, blocks := texts.FirstRecord(prompt.Message)
 	head := testfield.Fields(prompt.Message[:firstEnd])
+	// The task names no forward-merge fields (merged_forward, landed) whatever the return asks: the
+	// workflow sets them only in a merging task (workflow.PhaseAssignment), and this one is
+	// implementing. A forward-merge ask fails the check after this one, that nothing follows the
+	// children-merged record.
 	if kind := texts.Kind(head["kind"]); (kind != texts.PhaseAssignment && kind != texts.PhaseResume) || head["phase"] != string(phase.Implementing) ||
-		head["issue"] != r.key || head["merged_forward"] != "" || head["landed"] != "" || len(blocks) != 0 {
-		t.Fatalf("the implementer's return task = %q (fields %v), want an implementing phase task of %s with no forward-merge fields or blocks",
+		head["issue"] != r.key || len(blocks) != 0 {
+		t.Fatalf("the implementer's return task = %q (fields %v), want an implementing phase task of %s with no blocks",
 			prompt.Message, head, r.key)
 	}
 	if after := prompt.Message[firstEnd:]; after != "\n\n"+merged {
