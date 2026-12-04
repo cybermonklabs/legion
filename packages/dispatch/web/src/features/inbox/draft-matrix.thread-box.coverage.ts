@@ -461,10 +461,9 @@ export const coverage: readonly CoverageEntry[] = [
   ...answers("usePaneSelection | - | form | if (!columns || selectedId === undefined) return …", {
     reason: REASONS[13],
   }),
-  ...answers(
-    "usePaneSelection | - | form | if (!pane || !columns || !rowsReady || selectedId !== undefined) return …",
-    { reason: REASONS[13] }
-  ),
+  ...answers("usePaneSelection | - | form | if (!pane || openId === undefined) return …", {
+    reason: REASONS[13],
+  }),
   ...answers("usePaneSelection | - | form | (columns) ? …", { reason: REASONS[13] }),
   ...answers(
     'InboxBody | - | form | if (mode === "list" && handRow()?.kind !== "ask" && owner instanceof HTMLAnchorElement) return …',
@@ -478,6 +477,11 @@ export const coverage: readonly CoverageEntry[] = [
     "usePaneSelection | - | form | if (!pane || columns || left === undefined || selectedId !== undefined) return …",
     { reason: REASONS[13] }
   ),
+  ...answers(
+    "usePaneSelection | - | form | if (subject === undefined || rowId(subject.row) !== openId) return …",
+    { reason: REASONS[13] }
+  ),
+  ...answers("usePaneSelection | - | form | (kept) ? …", { reason: REASONS[13] }),
   ...answers(
     "AgentMessageComposer | AgentMessageComposer <MentionComposer mutationKey={sendKey}> | lifetime | <MentionComposer mutationKey={sendKey}>",
     cells(`${HOST} · the page reloaded, then back · an Agent row's box`)

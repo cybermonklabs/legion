@@ -3312,9 +3312,6 @@ function InboxBody({
     presented.current.flatMap(({ row }) => (row.kind === "ask" ? [row.ask] : []))
   );
   const selectedRow = paneSelection.showing(listedRows);
-  // The row marked selected is the row the column shows, in the commit that shows it: the
-  // column's own first pick is drawn there before its effect has selected it (`showing`).
-  const shownId = selectedRow === undefined ? undefined : rowId(selectedRow);
 
   const renderRow = (bandKey: string, row: InboxListRow): ReactNode => {
     const id = rowId(row);
@@ -3337,7 +3334,7 @@ function InboxBody({
           key={id}
           onSelect={openRow}
           phone={phonePage}
-          selected={id === shownId}
+          selected={id === paneSelection.id}
           viewer={viewer}
         />
       ) : (
@@ -3346,7 +3343,7 @@ function InboxBody({
           key={id}
           onSelect={openRow}
           phone={phonePage}
-          selected={id === shownId}
+          selected={id === paneSelection.id}
           thread={row.thread}
           titleOpensRow={mode !== "columns"}
         />
