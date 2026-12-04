@@ -378,10 +378,9 @@ function declaredOverflow(element: Element, axis: "x" | "y"): string {
  *
  *  It is decided from what the page itself declares - the element's own `style`, and the rules of
  *  its stylesheet that `SCROLLED_BY_RULE` names - and asks the browser for no computed style,
- *  which forced the style of the whole page, a skipped group of the outline's rows included
- *  (`TreeRows.tsx`'s `GROUP_BOX`): 816 ms in the commit that drew a conversation's 1,162 rows.
- *  Only a code block or a table that no such rule reaches, or that declares one axis of its own,
- *  is asked of the browser. */
+ *  which forced the style of the whole page: 816 ms in the commit that drew a conversation's
+ *  1,162 rows. Only a code block or a table that no such rule reaches, or that declares one axis
+ *  of its own, is asked of the browser. */
 function scrolls(element: Element): boolean {
   const sideways = declaredOverflow(element, "x");
   const down = declaredOverflow(element, "y");

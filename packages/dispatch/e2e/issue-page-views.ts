@@ -2985,10 +2985,8 @@ declare global {
  *   it, or a row inside it, at a point down the middle of the column, every 8 px from the view
  *   row's foot to the screen's foot. Threads' point is down the middle of its list
  *   (`[data-thread-list]`), since at 1440 px its view holds two columns, the list and the reader,
- *   and the column's middle can fall on the reader. The recorder never asks the box of a row it
- *   has not found there: a layout read inside a group that `content-visibility: auto` skips
- *   makes the browser lay the group out, and the recorder would be timing its own reads. The
- *   list's box is asked, since the list is a container and no row inside such a group.
+ *   and the column's middle can fall on the reader. The recorder asks the box of a row only for a
+ *   row it has found there, and otherwise that of the column or of the list, which hold them.
  * - The view row's words are read at each frame while the load is open: the text of the text
  *   nodes under the row whose parent element is visible and stands in no menu, dialog or hidden
  *   element, joined with single spaces. Each change is kept, as the other moments are

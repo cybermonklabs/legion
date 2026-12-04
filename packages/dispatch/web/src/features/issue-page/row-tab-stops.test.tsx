@@ -653,7 +653,7 @@ test("the rows one commit mounts read every style before any of them writes a ta
 // The page's own rules decide that a code block of a node's words and a table scroll sideways
 // (`SCROLLED_BY_RULE`), so a row's pass asks the browser for the computed style of neither: a
 // style read for every code block and table of a conversation's rows forced the style of the whole
-// page, a skipped group of the outline's rows included, 816 ms in the commit that drew 1,162 rows.
+// page, 816 ms in the commit that drew 1,162 rows.
 test("RowText out of the tab order reads the style of neither its wide code block nor its table, and takes both out of the tab order", async () => {
   const styles = spyOn(window, "getComputedStyle");
   const view = draw(

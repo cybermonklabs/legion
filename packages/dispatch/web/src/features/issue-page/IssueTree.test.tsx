@@ -13453,27 +13453,3 @@ test("the page opens on a question that waits on the reader far down, drawn with
     view.unmount();
   }
 });
-
-// The editor draws `position: fixed` elements in the row it is in, which a box that holds its
-// layout and its paint (`content-visibility: auto`) would clip and place itself. So the group of
-// the row being edited is marked as drawn in full, and no other group is.
-test("the group of the row being edited is marked, and no other group is", async () => {
-  setViewport(1440);
-  const user = userEvent.setup();
-  const { editable, view } = await enterStatement(
-    user,
-    <div contentEditable suppressContentEditableWarning />
-  );
-  try {
-    expect(
-      editable.closest("[data-node-group]")?.hasAttribute("data-group-edited"),
-      "the group of the row being edited was not marked"
-    ).toBe(true);
-    expect(
-      view.container.querySelectorAll("[data-node-group][data-group-edited]"),
-      "a group other than the edited row's was marked"
-    ).toHaveLength(1);
-  } finally {
-    view.unmount();
-  }
-});

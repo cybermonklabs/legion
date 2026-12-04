@@ -1,5 +1,5 @@
 import { useQuery } from "@tanstack/react-query";
-import { type CSSProperties, memo, type ReactNode } from "react";
+import { memo, type ReactNode } from "react";
 
 import { whoAmIQuery } from "../../api/queries";
 import type { Artifact } from "../../api/types";
@@ -162,13 +162,10 @@ export function TreeRows({
     // is not drawn anew.
     const head = row.trail[1] ?? row.node.id;
     const group = groups.at(-1);
-    const edited = editing?.row === key;
     if (group === undefined || group.key !== head) {
-      groups.push({ edited, items: [item], key: head, rows: 1 });
+      groups.push({ items: [item], key: head });
     } else {
       group.items.push(item);
-      group.rows += 1;
-      group.edited ||= edited;
     }
   }
   return (
@@ -177,9 +174,7 @@ export function TreeRows({
         <div
           className={`${GROUP_BOX} ${trailUnderWords ? STEP_APART : GROUP_APART}`}
           data-node-group=""
-          {...(group.edited ? { [GROUP_EDITED_ATTRIBUTE]: "" } : {})}
           key={group.key}
-          style={{ [GROUP_ROWS_PROPERTY]: group.rows } as CSSProperties}
         >
           {group.items}
         </div>
@@ -190,50 +185,28 @@ export function TreeRows({
 
 /** One first-level node's rows, as far as they are drawn (`TreeRows`). */
 interface RowGroup {
-  /** Whether the group holds the row the reader is editing in. */
-  edited: boolean;
   readonly items: ReactNode[];
   /** The first-level node's id, which keys the group. */
   readonly key: string;
-  /** How many rows the group holds as drawn. */
-  rows: number;
 }
 
 /**
- * A first-level row and every row below it are one group, whose box takes `content-visibility:
- * auto` (`styles.css`'s `[data-node-group]`): a group off the screen skips its style, its layout
- * and its paint, and still holds every row in the document and in the accessibility tree, so
- * find in the page finds each word and a focus or a landing on a row brings its group back into
- * use. The rows stay the tree's rows (`role="treeitem"`, `aria-level`) with a box that has no
- * role between them and the tree.
- *
- * A group's paint is contained by that, so it is clipped at its padding box: the 4 px of padding
- * on every side, taken back by a margin of -4 px, keep the focused row's hairline, a fold
- * control's hit area by touch and the row's own guides whole, in the same place as before. The
- * custom property is the number of rows the group holds, from which its box is estimated while
- * it is skipped.
- *
- * The group that holds the row being edited is none of that (`GROUP_EDITED_ATTRIBUTE`): the editor
- * draws `position: fixed` elements in the row, its selection bar and an ask block's dialog, which
- * a box that holds its layout and its paint would make its own containing block and clip.
+ * A first-level row and every row below it are one group, in a box of their own
+ * (`data-node-group`) that holds the room above the first-level row (`GROUP_APART`,
+ * `STEP_APART`). The rows stay the tree's rows (`role="treeitem"`, `aria-level`) with a box that
+ * has no role between them and the tree.
  */
-const GROUP_BOX = "flex min-w-0 flex-col -mx-1 -mb-1 px-1 pb-1";
+const GROUP_BOX = "flex min-w-0 flex-col";
 
 /** The room above a group, which a row of the first level had above it: 8 px, the tree's first
- *  none. The first group's own 4 px of padding are taken back as well. */
-const GROUP_APART = "mt-1 pt-1 first:-mt-1";
+ *  none. */
+const GROUP_APART = "mt-2 first:mt-0";
 
 /** A step's group under Plan's Steps (`trailUnderWords`, dispatch://INFRA-6968's design part
  *  5.5): 16 px from the group above with a line in the middle of them, 8 px on each side. Above
  *  the line the row above gives its own space under it, 4 px with a mouse and 8 px by touch, so
  *  the group adds 4 px with a mouse and none by touch; the tree's first group draws no line. */
 const STEP_APART = `mt-1 border-t pt-2 any-pointer-coarse:mt-0 first:mt-0 first:border-t-0 first:pt-0 ${pageLineBorder}`;
-
-/** The mark of the group that holds the row being edited, which `styles.css` draws in full. */
-const GROUP_EDITED_ATTRIBUTE = "data-group-edited";
-
-/** The custom property that holds the number of rows a group holds (`styles.css`). */
-const GROUP_ROWS_PROPERTY = "--group-rows";
 
 /** A row's props, each a value, or an object that stays the same while the row does: the row's
  *  author as its kind, its name and whether it is the reader, and the tree's own callbacks, which

@@ -630,20 +630,6 @@ html:has([data-issue-page]) {
   }
 }
 
-/* A first-level row of the issue page's outline and every row under it are one group
-   (`TreeRows.tsx`'s `GROUP_BOX`), and a group off the screen skips its style, its layout and its
-   paint (`content-visibility: auto`) while it keeps every row in the document and in the
-   accessibility tree: find in the page finds its words, and a focus or a landing on one of its
-   rows draws it. Its box is estimated from the number of rows it holds (`--group-rows`) until the
-   browser has drawn it once, and is its last drawn height from then on. Only the block size is
-   given, since the group's width is its column's. The group that holds the row being edited
-   (`data-group-edited`) is drawn in full: the editor draws `position: fixed` elements in the row,
-   which a box that holds its layout and its paint would make its own containing block and clip. */
-[data-node-group]:not([data-group-edited]) {
-  content-visibility: auto;
-  contain-intrinsic-block-size: auto calc(var(--group-rows, 1) * 48px);
-}
-
 /* On a phone the Inbox page's short row opens on a press anywhere in it (`InboxRowShell`), and a
    thread row's title link on its line one, `[data-inbox-row-head]`, opens the same row in place
    (`ThreadTitle`'s `onOpen`). The row, its whole width and height, is then that link's target
