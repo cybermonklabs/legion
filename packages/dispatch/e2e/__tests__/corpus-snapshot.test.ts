@@ -9,7 +9,10 @@
  *  or `DISPATCH_E2E_PG_IMAGE` names a provider, and skip with a line naming both when neither is
  *  set (as `e2e/__tests__/second-global-setup.test.ts` does). */
 import { afterAll, beforeAll, describe, expect, test } from "bun:test";
+import { execFile } from "node:child_process";
 import { randomUUID } from "node:crypto";
+import { fileURLToPath } from "node:url";
+import { promisify } from "node:util";
 import { captureEnvironment } from "@legion/test-fixtures/environment";
 import { hostTool } from "@legion/test-fixtures/host-tools";
 import { temporaryDirectory } from "@legion/test-fixtures/temporary-directories";
@@ -17,6 +20,7 @@ import { temporaryDirectory } from "@legion/test-fixtures/temporary-directories"
 import {
   type CorpusSchema,
   dropCorpus,
+  harnessSchema,
   heldCorpus,
   replicationRoleRefusal,
   restoreCorpus,
@@ -31,9 +35,12 @@ import {
   stackPostgres,
 } from "../harness-postgres";
 import { dropDatabase, resetSession, sql, sqlAt } from "../psql";
-import { closureOf } from "../seed";
+import { closureOf, signedInRows, sqlLiteral, storeDeletes } from "../seed";
 
+const execFileAsync = promisify(execFile);
+const envoyDirectory = fileURLToPath(new URL("../../../envoy", import.meta.url));
 const withoutPsql = hostTool("psql") === null;
+const goTool = hostTool("go");
 
 /** The server `LEGION_TEST_PG_DSN` names, for the privilege-free snapshot cases. */
 const server = process.env.LEGION_TEST_PG_DSN ?? "";
@@ -69,15 +76,31 @@ if (!liveRestore) {
   );
 }
 
+/** Real-schema restore cases migrate a fresh stack Postgres with the server's own migration
+ *  runner, so they need both a superuser Postgres provider and `go`. */
+const missingRealSchema = [
+  ...missingProvider,
+  ...(goTool === null ? ["go on this host's PATH (to apply the Dispatch migrations)"] : []),
+];
+const liveRealSchema = missingRealSchema.length === 0;
+if (!liveRealSchema) {
+  console.warn(
+    `Skipped the real-schema restore SQL tests in ${import.meta.path}. This run does not have: ` +
+      `${missingRealSchema.join("; ")}. Supply what is missing and run the tests again.`
+  );
+}
+
 /** A small schema exercising every shape the Dispatch schema holds: named tables, foreign-key
  *  children reached only by the closure (`issue_notes`, `empty_notes`), a stored generated column
  *  (`issues.title_upper`), a serial sequence (`events.id`), a GENERATED ALWAYS identity column
- *  (`audit_log.id`), a trigger that writes outside the closure (`issues_queue_trigger` ->
- *  `owed_queue`), the scenario/schema split of `graph_nodes` and `graph_tuples`, and `people` /
- *  `user_sessions` reconciled on restore. */
+ *  (`audit_log.id`), a drained queue outside the closure (`issues_queue_trigger` -> `owed_queue`),
+ *  a copied trigger-written queue outside the closure (`issues_term_queue_trigger` -> `term_queue`
+ *  with an `xid8` column), the scenario/schema split of `graph_nodes` and `graph_tuples`, and
+ *  `people` / `user_sessions` reconciled on restore. */
 const miniSchema: CorpusSchema = {
+  drainedQueues: ["owed_queue"],
   logins: ["alice", "bob"],
-  queues: ["owed_queue"],
+  sideTables: ["term_queue"],
   store: [
     { keep: "from_kind IN ('supertag', 'attribute')", table: "graph_tuples" },
     { keep: "kind IN ('supertag', 'attribute')", table: "graph_nodes" },
@@ -154,6 +177,27 @@ async function installMiniSchema(): Promise<void> {
     $$;
     CREATE TRIGGER issues_queue_trigger
       AFTER INSERT ON issues FOR EACH ROW EXECUTE FUNCTION queue_issue_write();
+    CREATE TABLE term_queue (
+      id bigserial PRIMARY KEY,
+      xid xid8 NOT NULL DEFAULT pg_current_xact_id(),
+      op text NOT NULL,
+      issue_key text NOT NULL,
+      old_title text
+    );
+    CREATE FUNCTION queue_term_change() RETURNS trigger LANGUAGE plpgsql AS $$
+    BEGIN
+      IF TG_OP = 'DELETE' THEN
+        INSERT INTO term_queue (op, issue_key, old_title) VALUES ('DELETE', OLD.key, OLD.title);
+      ELSIF TG_OP = 'UPDATE' THEN
+        INSERT INTO term_queue (op, issue_key, old_title) VALUES ('UPDATE', NEW.key, OLD.title);
+      ELSE
+        INSERT INTO term_queue (op, issue_key, old_title) VALUES ('INSERT', NEW.key, NULL);
+      END IF;
+      RETURN NULL;
+    END;
+    $$;
+    CREATE TRIGGER issues_term_queue_trigger
+      AFTER INSERT OR UPDATE OR DELETE ON issues FOR EACH ROW EXECUTE FUNCTION queue_term_change();
     INSERT INTO graph_nodes (kind, id, label) VALUES
       ('supertag', 'requirement', 'Requirement'),
       ('attribute', 'serves', 'Serves');
@@ -480,5 +524,514 @@ describe.skipIf(!liveRestore)("restore SQL on a superuser stack Postgres", () =>
       await dropCorpus("mini-copy-lookup");
     }
     expect(await snapshotCopyOf("mini-copy-lookup", "issue_notes")).toBeUndefined();
+  });
+
+  test("restoreCorpus puts back a trigger-written queue outside the closure as the snapshot held it and drops the reset's rows", async () => {
+    const readTermQueue = async () =>
+      JSON.parse(
+        await sql(`
+          SELECT coalesce(json_agg(json_build_object(
+            'id', id, 'xid', xid::text, 'op', op, 'issue_key', issue_key, 'old_title', old_title
+          ) ORDER BY id), '[]'::json) FROM term_queue
+        `)
+      ) as {
+        readonly id: number;
+        readonly xid: string;
+        readonly op: string;
+        readonly issue_key: string;
+        readonly old_title: string | null;
+      }[];
+
+    const expected = await readTermQueue();
+    expect(expected.length).toBeGreaterThan(0);
+    const maxRestoredId = Math.max(...expected.map((row) => row.id));
+
+    await snapshotCorpus(miniSchema, "mini-side-queue", { ok: true }, Date.now());
+    try {
+      // Emulate a reset deleting issues (which fires the DELETE trigger into `term_queue`) plus
+      // a dirty row inserting another issue before restore runs.
+      await sql(`
+        DELETE FROM issue_notes;
+        DELETE FROM empty_notes;
+        DELETE FROM events;
+        DELETE FROM issues;
+        INSERT INTO issues (key, project_key, title) VALUES ('CORE-99', 'CORE', 'Dirty issue');
+      `);
+      const afterReset = await readTermQueue();
+      expect(afterReset.some((row) => row.op === "DELETE" && row.issue_key === "CORE-1")).toBe(
+        true
+      );
+      expect(afterReset.some((row) => row.issue_key === "CORE-99")).toBe(true);
+
+      await restoreCorpus(miniSchema, "mini-side-queue");
+
+      // Exact snapshot rows back (including original id and xid) and none of the reset's rows.
+      expect(await readTermQueue()).toEqual(expected);
+      expect(
+        await sql(
+          "SELECT bool_and(pg_visible_in_snapshot(xid, pg_current_snapshot())) FROM term_queue"
+        )
+      ).toBe("t");
+
+      // Post-restore writes still fire triggers normally and get a sequence id past the restored
+      // rows without colliding.
+      await sql("INSERT INTO issues (key, project_key, title) VALUES ('CORE-77', 'CORE', 'After')");
+      const afterWrite = await readTermQueue();
+      const added = afterWrite.find((row) => row.issue_key === "CORE-77");
+      expect(added).toBeDefined();
+      expect(added?.id).toBeGreaterThan(maxRestoredId);
+
+      // Restore back to clean corpus state so later tests in any `--seed` order see the seed.
+      await restoreCorpus(miniSchema, "mini-side-queue");
+      expect(await readTermQueue()).toEqual(expected);
+    } finally {
+      await dropCorpus("mini-side-queue");
+    }
+  });
+});
+
+/** Reads every row of `table` as sorted JSON lines, so any difference in rows or columns fails
+ *  under that table's name. */
+async function readTableRows(table: string): Promise<string[]> {
+  const raw = await sql(
+    `SELECT coalesce(json_agg(row_to_json(t)::text ORDER BY row_to_json(t)::text), '[]'::json) FROM ${table} t`
+  );
+  return JSON.parse(raw) as string[];
+}
+
+/** Empties every closure table and scenario graph row on the real Dispatch schema with DELETE
+ *  statements (firing every real DELETE trigger, as `resetDatabaseOnce` in `e2e/seed.ts` does),
+ *  restarts closure sequences and re-inserts reset logins. */
+async function resetRealSchemaByDeletes(): Promise<void> {
+  await sql(`DO $$
+    DECLARE
+      targets regclass[] := ${closureOf(harnessSchema.tables)};
+      target regclass;
+      logging regclass[];
+      deletes text[];
+      refilled boolean;
+      emptied regclass[] := '{}';
+      holds_rows boolean;
+      passes int := 0;
+      sequence_name text;
+    BEGIN
+      SELECT coalesce(array_agg(DISTINCT t.tgrelid::regclass), '{}') INTO logging
+        FROM pg_trigger t
+        WHERE t.tgrelid = ANY (targets::oid[]) AND NOT t.tgisinternal AND (t.tgtype & 8) <> 0;
+      LOOP
+        deletes := '{}';
+        refilled := false;
+        FOREACH target IN ARRAY targets LOOP
+          EXECUTE format('SELECT EXISTS (SELECT 1 FROM %s)', target) INTO holds_rows;
+          IF holds_rows THEN
+            emptied := emptied || target;
+            deletes := deletes || format('d%s AS (DELETE FROM %s)', cardinality(deletes), target);
+            refilled := refilled OR target = ANY (logging);
+          END IF;
+        END LOOP;
+        EXIT WHEN cardinality(deletes) = 0;
+        EXECUTE 'WITH ' || array_to_string(deletes, ', ') || ' SELECT 1';
+        EXIT WHEN NOT refilled;
+        passes := passes + 1;
+        IF passes > 3 THEN
+          RAISE EXCEPTION 'tables still held rows after % delete passes', passes;
+        END IF;
+      END LOOP;
+      ${storeDeletes.map((entry) => `DELETE FROM ${entry.rows};`).join("\n      ")}
+      FOR sequence_name IN
+        SELECT DISTINCT s.oid::regclass::text
+          FROM pg_class s
+          JOIN pg_depend d ON d.classid = 'pg_class'::regclass AND d.objid = s.oid
+            AND d.refclassid = 'pg_class'::regclass AND d.deptype IN ('a', 'i')
+          WHERE s.relkind = 'S' AND d.refobjid = ANY (emptied::oid[])
+      LOOP
+        EXECUTE format('ALTER SEQUENCE %s RESTART', sequence_name);
+      END LOOP;
+      ${signedInRows(harnessSchema.logins)}
+    END
+  $$`);
+}
+
+/** The server's `searchTermItemsSQL` (packages/envoy/internal/dispatch/api/related_terms.go),
+ *  parameterised by SQL literal `projectLiteral`. */
+function realSearchTermItemsSql(projectLiteral: string): string {
+  return `
+    SELECT i.search FROM issues i WHERE i.project_key = ${projectLiteral}
+    UNION ALL
+    SELECT d.search FROM document_search d
+      JOIN artifacts a ON a.id = d.artifact_id
+     WHERE a.kind = 'doc' AND a.project_key = ${projectLiteral}
+    UNION ALL
+    SELECT c.search FROM comments c
+      LEFT JOIN issues i ON i.key = c.issue_key
+      LEFT JOIN artifacts a ON a.id = c.artifact_id
+     WHERE coalesce(i.project_key, a.project_key) = ${projectLiteral}
+    UNION ALL
+    SELECT k.search FROM asks k
+      LEFT JOIN issues i ON i.key = k.issue_key
+      LEFT JOIN artifacts a ON a.id = coalesce(k.artifact_id, k.block_artifact_id)
+     WHERE coalesce(i.project_key, a.project_key) = ${projectLiteral}
+    UNION ALL
+    SELECT m.search FROM messages m JOIN issues i ON i.key = m.issue_key WHERE i.project_key = ${projectLiteral}`;
+}
+
+/** Runs the server's full rebuild (`searchTermStatsRebuild`, `api/related_terms.go`) for `project`
+ *  in one transaction, writing `search_term_stats`, `search_term_totals` (with `snapshot`) and
+ *  draining visible `search_term_queue` rows for that project. */
+async function runRealSearchTermRebuild(project: string): Promise<void> {
+  const p = sqlLiteral(project);
+  const itemsSql = realSearchTermItemsSql(p);
+  await sql(
+    "BEGIN",
+    `INSERT INTO search_term_totals (project_key, items, refreshed_at)
+       VALUES (${p}, 0, now()) ON CONFLICT (project_key) DO NOTHING`,
+    `DELETE FROM search_term_stats WHERE project_key = ${p}`,
+    `WITH snapshot AS MATERIALIZED (
+       SELECT pg_current_snapshot() AS taken, statement_timestamp() AS at
+     ),
+     stats AS (
+       INSERT INTO search_term_stats (project_key, lexeme, ndoc)
+       SELECT ${p}, word, ndoc FROM ts_stat(${sqlLiteral(itemsSql)})
+     ),
+     drained AS (
+       DELETE FROM search_term_queue q USING snapshot sn
+        WHERE pg_visible_in_snapshot(q.xid, sn.taken)
+          AND coalesce(
+                (SELECT i.project_key FROM issues i WHERE i.key = q.issue_key),
+                (SELECT a.project_key FROM artifacts a WHERE a.id = q.artifact_id AND (q.kind <> 'document' OR a.kind = 'doc'))
+              ) = ${p}
+     )
+     UPDATE search_term_totals t
+        SET items = (SELECT count(*) FROM (${itemsSql}) items),
+            refreshed_at = sn.at,
+            snapshot = sn.taken,
+            snapshot_at = sn.at
+       FROM snapshot sn
+      WHERE t.project_key = ${p}`,
+    "COMMIT"
+  );
+}
+
+/** Runs the server's incremental step (`searchTermStatsStep`, `api/related_terms.go`) for `project`
+ *  in one transaction, applying visible `search_term_queue` rows on top of `search_term_stats` and
+ *  `search_term_totals`. */
+async function runRealSearchTermStep(project: string): Promise<void> {
+  const p = sqlLiteral(project);
+  await sql(`
+    WITH snapshot AS MATERIALIZED (
+      SELECT pg_current_snapshot() AS taken, statement_timestamp() AS at
+    ),
+    queued AS (
+      SELECT q.id, q.kind, q.issue_key, q.artifact_id, q.item_id, q.old_search
+        FROM search_term_queue q, snapshot sn
+       WHERE pg_visible_in_snapshot(q.xid, sn.taken)
+         AND coalesce(
+               (SELECT i.project_key FROM issues i WHERE i.key = q.issue_key),
+               (SELECT a.project_key FROM artifacts a WHERE a.id = q.artifact_id AND (q.kind <> 'document' OR a.kind = 'doc'))
+             ) = ${p}
+    ),
+    drained AS (
+      DELETE FROM search_term_queue d WHERE d.id IN (SELECT id FROM queued)
+    ),
+    changed AS (
+      SELECT DISTINCT ON (kind, coalesce(item_id::text, issue_key, artifact_id::text))
+             kind, issue_key, artifact_id, item_id, old_search
+        FROM queued
+       ORDER BY kind, coalesce(item_id::text, issue_key, artifact_id::text), id
+    ),
+    held AS (
+      SELECT it.old_search, v.search AS now_search, v.present
+        FROM changed it
+        LEFT JOIN LATERAL (
+          SELECT i.search, true AS present FROM issues i
+           WHERE it.kind = 'issue' AND i.key = it.issue_key AND i.project_key = ${p}
+          UNION ALL
+          SELECT d.search, true FROM document_search d
+            JOIN artifacts a ON a.id = d.artifact_id
+           WHERE it.kind = 'document' AND d.artifact_id = it.artifact_id AND a.kind = 'doc' AND a.project_key = ${p}
+          UNION ALL
+          SELECT c.search, true FROM comments c
+            LEFT JOIN issues i ON i.key = c.issue_key
+            LEFT JOIN artifacts a ON a.id = c.artifact_id
+           WHERE it.kind = 'comment' AND c.id = it.item_id AND coalesce(i.project_key, a.project_key) = ${p}
+          UNION ALL
+          SELECT k.search, true FROM asks k
+            LEFT JOIN issues i ON i.key = k.issue_key
+            LEFT JOIN artifacts a ON a.id = coalesce(k.artifact_id, k.block_artifact_id)
+           WHERE it.kind = 'ask' AND k.id = it.item_id AND coalesce(i.project_key, a.project_key) = ${p}
+          UNION ALL
+          SELECT m.search, true FROM messages m
+            JOIN issues i ON i.key = m.issue_key
+           WHERE it.kind = 'message' AND m.id = it.item_id AND i.project_key = ${p}
+        ) v ON true
+    ),
+    held_before AS (
+      SELECT u.lexeme, count(*) AS n FROM held h CROSS JOIN LATERAL unnest(h.old_search) u GROUP BY u.lexeme
+    ),
+    held_now AS (
+      SELECT u.lexeme, count(*) AS n FROM held h CROSS JOIN LATERAL unnest(h.now_search) u GROUP BY u.lexeme
+    ),
+    counted AS (
+      SELECT coalesce(b.lexeme, n.lexeme) AS lexeme,
+             coalesce(s.ndoc, 0) + coalesce(n.n, 0) - coalesce(b.n, 0) AS ndoc
+        FROM held_before b
+        FULL JOIN held_now n ON n.lexeme = b.lexeme
+        LEFT JOIN search_term_stats s ON s.project_key = ${p} AND s.lexeme = coalesce(b.lexeme, n.lexeme)
+       WHERE coalesce(n.n, 0) <> coalesce(b.n, 0)
+    ),
+    dropped AS (
+      DELETE FROM search_term_stats s
+       WHERE s.project_key = ${p} AND s.lexeme IN (SELECT lexeme FROM counted WHERE ndoc <= 0)
+    ),
+    written AS (
+      INSERT INTO search_term_stats (project_key, lexeme, ndoc)
+      SELECT ${p}, lexeme, ndoc FROM counted WHERE ndoc > 0
+      ON CONFLICT (project_key, lexeme) DO UPDATE SET ndoc = excluded.ndoc
+    )
+    UPDATE search_term_totals t
+       SET items = t.items + (SELECT count(*) FILTER (WHERE h.present)
+                                   - count(*) FILTER (WHERE h.old_search IS NOT NULL) FROM held h),
+           refreshed_at = sn.at,
+           snapshot = sn.taken,
+           snapshot_at = sn.at
+      FROM snapshot sn
+     WHERE t.project_key = ${p} AND EXISTS (SELECT 1 FROM queued)
+  `);
+}
+
+/** Reads what `relatedTermsSQL` (`api/related_terms.go`) answers for `text` in `project` (with no
+ *  excluded owner): each lexeme's tf, df from `search_term_stats`, and `search_term_totals.items`. */
+async function readRelatedTerms(project: string, text: string): Promise<string[]> {
+  const p = sqlLiteral(project);
+  const raw = await sql(`
+    WITH body AS (
+      SELECT search_document_text(${sqlLiteral(text)}) AS text
+    ),
+    text_lexemes AS (
+      SELECT u.lexeme, coalesce(array_length(u.positions, 1), 1) AS tf
+        FROM body CROSS JOIN LATERAL unnest(search_vector('', body.text)) u
+    ),
+    totals AS (
+      SELECT items, refreshed_at FROM search_term_totals WHERE project_key = ${p}
+    )
+    SELECT coalesce(json_agg(json_build_object(
+      'lexeme', l.lexeme, 'tf', l.tf, 'df', s.ndoc, 'items', t.items
+    )::text ORDER BY l.lexeme), '[]'::json)
+      FROM text_lexemes l
+      LEFT JOIN totals t ON true
+      LEFT JOIN search_term_stats s ON t.items IS NOT NULL AND s.project_key = ${p} AND s.lexeme = l.lexeme
+  `);
+  return JSON.parse(raw) as string[];
+}
+
+describe.skipIf(!liveRealSchema)("restore SQL on the real Dispatch schema", () => {
+  let stack: StackDatabase | undefined;
+  let restoreNames: (() => void) | undefined;
+
+  // Registered before `temporaryDirectory` so Bun stops the postmaster before deleting its data dir.
+  afterAll(
+    async () => {
+      restoreNames?.();
+      resetSession();
+      await stack?.stop(false);
+    },
+    // Stopping the temporary Postgres cluster waits on pg_ctl stop -w, bounded by PGCTLTIMEOUT
+    // rather than by this file; sixty seconds leaves room for an immediate shutdown under load.
+    60_000
+  );
+
+  const dir = temporaryDirectory("dispatch-corpus-snapshot-real-");
+
+  beforeAll(
+    async () => {
+      const provider = stackPostgres({
+        dir,
+        env: {
+          ...process.env,
+          [pgConnectionsVariable]: "20",
+        },
+        run: `corpus-snapshot-real-${randomUUID().slice(0, 8)}`,
+      });
+      if (provider === undefined) {
+        throw new Error("expected a stackPostgres provider when liveRealSchema is true");
+      }
+      stack = await provider.start(0);
+      if (goTool === null) {
+        throw new Error("expected go on PATH when liveRealSchema is true");
+      }
+      await execFileAsync(goTool, ["run", "./cmd/dispatch", "backfill-graph-store"], {
+        cwd: envoyDirectory,
+        env: { ...process.env, DATABASE_URL: stack.url },
+      });
+      restoreNames = captureEnvironment([
+        "DATABASE_URL",
+        "PLAYWRIGHT_BASE_URL",
+        "PLAYWRIGHT_DATABASE_URL",
+      ]);
+      resetSession();
+      process.env.DATABASE_URL = stack.url;
+      delete process.env.PLAYWRIGHT_BASE_URL;
+      delete process.env.PLAYWRIGHT_DATABASE_URL;
+    },
+    // Starting one stack Postgres and applying all real Dispatch migrations via go run can take
+    // up to a minute on a cold build cache; three minutes leaves headroom on a busy host.
+    180_000
+  );
+
+  test("harnessSchema sideTables and drainedQueues are outside closureOf(resetTables) and storeDeletes", async () => {
+    const closureRaw = await sql(
+      `SELECT coalesce(json_agg(rel::text ORDER BY rel::text), '[]'::json) FROM unnest(${closureOf(harnessSchema.tables)}) AS rel`
+    );
+    const closure = new Set(JSON.parse(closureRaw) as string[]);
+    const store = new Set(harnessSchema.store.map((entry) => entry.table));
+    for (const table of [...harnessSchema.drainedQueues, ...harnessSchema.sideTables]) {
+      expect(await sql(`SELECT to_regclass(${sqlLiteral(table)}) IS NOT NULL`)).toBe("t");
+      expect(closure.has(table)).toBe(false);
+      expect(store.has(table)).toBe(false);
+    }
+  });
+
+  test("restoreCorpus preserves search_term_queue, related-term stats and every copied side table identically to an API seed", async () => {
+    await resetRealSchemaByDeletes();
+    // Clear any residual rows from earlier tests in side tables so the seed starts clean.
+    for (const table of [...harnessSchema.drainedQueues, ...harnessSchema.sideTables]) {
+      await sql(`DELETE FROM ${table}`);
+    }
+
+    const docId = "11111111-1111-4111-8111-111111111111";
+    const commentOneId = "22222222-2222-4222-8222-222222222222";
+    const commentTwoId = "33333333-3333-4333-8333-333333333333";
+
+    // Seed a small corpus through normal SQL inserts so every real trigger fires as an API seed
+    // fires it.
+    await sql(`
+      INSERT INTO projects (key, name, default_assignee) VALUES ('REV', 'Review', 'alice');
+      INSERT INTO issues (key, project_key, number, title, status, created_by, rank) VALUES
+        ('REV-1', 'REV', 1, 'Zephyr telemetry calibration', 'todo', '{"kind":"user","id":"alice"}', 'U'),
+        ('REV-2', 'REV', 2, 'Quasar scheduler backoff', 'todo', '{"kind":"user","id":"alice"}', 'V');
+      INSERT INTO artifacts (id, issue_key, project_key, slug, name, kind, is_primary, created_by)
+        VALUES ('${docId}', 'REV-1', 'REV', 'spec-md', 'spec.md', 'doc', true, '{"kind":"user","id":"alice"}');
+      INSERT INTO artifact_versions (artifact_id, number, markdown, authors)
+        VALUES ('${docId}', 1, 'Calibration notes for zephyr telemetry sensors.', '[{"kind":"user","id":"alice"}]');
+      INSERT INTO comments (id, issue_key, author, body)
+        VALUES ('${commentOneId}', 'REV-1', '{"kind":"user","id":"alice"}', 'Confirmed zephyr calibration drift.');
+      INSERT INTO refs (from_kind, from_id, kind, to_kind, to_id)
+        VALUES ('comment', '${commentOneId}', 'mentions', 'issue', 'REV-2');
+      INSERT INTO session_projects (session_id, project_key) VALUES ('ses-rev-1', 'REV');
+      INSERT INTO pull_request_reads_owed (repo, number, reason) VALUES ('org/repo', 42, 'failure');
+    `);
+
+    // Run a real full search-term refresh (as the server's boot pass or an issue create does),
+    // leaving search_term_totals with a snapshot and search_term_stats populated, then insert one
+    // more comment so search_term_queue holds a real post-refresh queued row with its own xid.
+    await runRealSearchTermRebuild("REV");
+    await sql(`
+      INSERT INTO comments (id, issue_key, author, body)
+        VALUES ('${commentTwoId}', 'REV-2', '{"kind":"user","id":"bob"}', 'Observed quasar telemetry spike.');
+    `);
+
+    // Drain the re-index queues and block-index markers as `awaitQuiet` leaves them.
+    await sql(`
+      DELETE FROM refs_grammar_owed;
+      DELETE FROM refs_forms_owed;
+      DELETE FROM block_grammar_owed;
+      UPDATE comment_block_state SET owed_at = NULL;
+      UPDATE document_block_versions SET version = 1;
+    `);
+
+    const readSnapshotTables = async () => ({
+      document_search: await readTableRows("document_search"),
+      embeddings: await readTableRows("embeddings"),
+      pull_request_reads_owed: await readTableRows("pull_request_reads_owed"),
+      search_coverage_counts: await readTableRows("search_coverage_counts"),
+      search_coverage_deltas: await readTableRows("search_coverage_deltas"),
+      search_coverage_issues: await readTableRows("search_coverage_issues"),
+      search_items_queue: await readTableRows("search_items_queue"),
+      search_term_queue: await readTableRows("search_term_queue"),
+      search_term_stats: await readTableRows("search_term_stats"),
+      search_term_totals: await readTableRows("search_term_totals"),
+      session_projects: await readTableRows("session_projects"),
+    });
+
+    const expectedAfterSeed = await readSnapshotTables();
+    expect(expectedAfterSeed.search_term_queue.length).toBe(1);
+    expect(expectedAfterSeed.search_term_stats.length).toBeGreaterThan(0);
+    expect(expectedAfterSeed.search_term_totals.length).toBe(1);
+    expect(expectedAfterSeed.document_search.length).toBe(1);
+    expect(expectedAfterSeed.embeddings.length).toBe(2);
+    expect(expectedAfterSeed.search_coverage_issues.length).toBe(2);
+    expect(expectedAfterSeed.session_projects.length).toBe(1);
+    expect(expectedAfterSeed.pull_request_reads_owed.length).toBe(1);
+
+    await snapshotCorpus(harnessSchema, "real-related-terms", { project: "REV" }, Date.now());
+    try {
+      const probeQuery = "zephyr quasar telemetry calibration spike";
+
+      // Run two full reset -> dirty -> restore cycles to prove no drift accumulates across
+      // repeated restores (the exact regression measured over 16 restores in CI).
+      for (let cycle = 0; cycle < 2; cycle++) {
+        await resetRealSchemaByDeletes();
+
+        // Confirm the real DELETE triggers polluted the queues and emptied session_projects and
+        // search_coverage_issues as they do in a real reset.
+        expect(
+          Number(await sql("SELECT count(*) FROM search_term_queue WHERE old_search IS NOT NULL"))
+        ).toBeGreaterThan(0);
+        expect(Number(await sql("SELECT count(*) FROM search_items_queue"))).toBeGreaterThan(0);
+        expect(Number(await sql("SELECT count(*) FROM refs_forms_owed"))).toBeGreaterThan(0);
+        expect(await sql("SELECT count(*) FROM session_projects")).toBe("0");
+        expect(await sql("SELECT count(*) FROM search_coverage_issues")).toBe("0");
+
+        // Also emulate dirty-row mutations to outside tables reset never empties.
+        await sql(`
+          DELETE FROM document_search WHERE artifact_id = '${docId}';
+          INSERT INTO pull_request_reads_owed (repo, number, reason)
+            VALUES ('org/dirty', 99, 'failure') ON CONFLICT DO NOTHING;
+          UPDATE embeddings SET text_snapshot = 'corrupted' WHERE kind = 'issue' AND id = 'REV-1';
+        `);
+
+        await restoreCorpus(harnessSchema, "real-related-terms");
+
+        // Every copied table matches the exact post-seed state, drained queues are empty, and
+        // every restored search_term_queue.xid is visible to pg_current_snapshot().
+        expect(await readSnapshotTables()).toEqual(expectedAfterSeed);
+        expect(await sql("SELECT count(*) FROM refs_grammar_owed")).toBe("0");
+        expect(await sql("SELECT count(*) FROM refs_forms_owed")).toBe("0");
+        expect(await sql("SELECT count(*) FROM block_grammar_owed")).toBe("0");
+        expect(
+          await sql(
+            "SELECT bool_and(pg_visible_in_snapshot(xid, pg_current_snapshot())) FROM search_term_queue"
+          )
+        ).toBe("t");
+
+        // Now run the server's incremental related-term step pass (what a live server runs when
+        // search_term_totals holds a snapshot) and prove its stats, totals and relatedTermsSQL
+        // answer match a fresh full rebuild (what an API seed produces).
+        await runRealSearchTermStep("REV");
+        expect(await sql("SELECT count(*) FROM search_term_queue")).toBe("0");
+        const stepStats = await readTableRows("search_term_stats");
+        const stepItems = await sql(
+          "SELECT items FROM search_term_totals WHERE project_key = 'REV'"
+        );
+        const stepRelated = await readRelatedTerms("REV", probeQuery);
+
+        await runRealSearchTermRebuild("REV");
+        const fullStats = await readTableRows("search_term_stats");
+        const fullItems = await sql(
+          "SELECT items FROM search_term_totals WHERE project_key = 'REV'"
+        );
+        const fullRelated = await readRelatedTerms("REV", probeQuery);
+
+        expect(stepItems).toBe(fullItems);
+        expect(stepStats).toEqual(fullStats);
+        expect(stepRelated).toEqual(fullRelated);
+      }
+    } finally {
+      await dropCorpus("real-related-terms");
+      await resetRealSchemaByDeletes();
+      for (const table of [...harnessSchema.drainedQueues, ...harnessSchema.sideTables]) {
+        await sql(`DELETE FROM ${table}`);
+      }
+    }
   });
 });

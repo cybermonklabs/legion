@@ -15,26 +15,43 @@
  *  through the helper's own `replay`, and runs any `holds` guard the helper names, dropping the
  *  snapshot, resetting again and seeding through the API where that guard fails.
  *
- *  WHAT A SNAPSHOT HOLDS. Every table of the reset's closure (`closureOf`) that holds rows, and the
+ *  WHAT A SNAPSHOT HOLDS. Every table of the reset's closure (`closureOf`) that holds rows, the
  *  rows of the node and tuple store the reset takes (`storeDeletes`: not the schema's own
- *  `supertag` and `attribute` nodes, which the reset keeps), each copied whole into a table of
+ *  `supertag` and `attribute` nodes, which the reset keeps), and every trigger-written queue or
+ *  derived table outside the closure that holds corpus state (`CorpusSchema.sideTables`:
+ *  `search_term_queue`, `search_items_queue`, `pull_request_reads_owed`,
+ *  `search_coverage_counts`, `search_coverage_deltas`, `search_coverage_issues`,
+ *  `document_search`, `embeddings` and `session_projects`), each copied whole into a table of
  *  the schema `e2e_snapshots` named by the corpus's prefix and the table's name, made by `CREATE
  *  TABLE AS`, so it carries no key, no foreign key and no trigger of its own. A generated column is
- *  not copied: the restore's insert computes it again, and Postgres refuses a value for it. Beside
- *  the copies, in `e2e_snapshots.corpora`: the value of every sequence a column of the closure
- *  owns, which is every sequence the reset restarts; a fingerprint of the closure's tables and
- *  their columns; when the seed began; and the seed's answer as JSON. graph_tuples' own sequence
- *  is not set back, as the reset does not restart it: it only rises in a stack's database, so the
- *  rows the restore puts back still stand below it, and nothing reads that table by its sequence.
+ *  not copied: the restore's insert computes it again, and Postgres refuses a value for it. Every
+ *  other column is copied verbatim, `search_term_queue.xid` included, so a later incremental pass's
+ *  `pg_visible_in_snapshot` reads every copied queue row as committed. Beside the copies, in
+ *  `e2e_snapshots.corpora`: the value of every sequence a column of the closure owns, which is
+ *  every sequence the reset restarts; a fingerprint of the closure's, store's and side tables'
+ *  columns; when the seed began; and the seed's answer as JSON. Sequences on `graph_tuples` and
+ *  on `sideTables` are not set back, as the reset does not restart them: they only rise in a
+ *  stack's database, so the rows the restore puts back still stand below them, and nothing reads
+ *  those tables by an exact sequence value.
  *
- *  WHEN IT IS TAKEN. Once the server owes the corpus nothing (`awaitQuiet`): every document closed
- *  (`quiesceDocuments`), no settlement owed, no row of a re-index queue naming a source the corpus
- *  holds, no block-index debt in the closure's own markers and no delivery attempt still pending
- *  (`quietReading`). A debt the snapshot copied would come back with every restore and be worked
- *  off again in the middle of each row; a queue row outside the closure that it did not copy would
- *  be lost for good, the text it names left unindexed. The copy is taken in one REPEATABLE READ
- *  transaction that reads the same conditions again first, so it copies the state those reads
- *  found and nothing written after them.
+ *  WHEN IT IS TAKEN. Once the server owes the corpus nothing (`awaitQuiet`): first wait until no
+ *  settlement is owed (`doc_settlements_pending` empty), no row of a re-index queue names a source
+ *  the corpus holds, no block-index debt sits in the closure's own markers and no delivery attempt
+ *  is still pending (`quietReading`), then close every live document (`quiesceDocuments`), then
+ *  confirm `quietReading` still holds. Waiting before `quiesceDocuments` is required: `Quiesce`
+ *  stops every armed settle timer ("Quiesce cancels this document's settlement",
+ *  `packages/envoy/internal/dispatch/docs/service.go`), so calling it first cancels the settlement
+ *  of the seed's last document write and leaves its `doc_settlements_pending` row behind forever.
+ *  Once `doc_settlements_pending` is empty, every durable document update the seed committed has
+ *  already settled and committed (`clearSettlementPending`), so `quiesceDocuments` cancels no
+ *  settlement the corpus needs and only closes open rooms and waits for post-commit cleanup. A
+ *  debt the snapshot copied would come back with every restore and be worked off again in the
+ *  middle of each row; a queue row outside the closure that it did not copy would be lost for
+ *  good, the text it names left unindexed. The copy is taken in one REPEATABLE READ transaction
+ *  that reads the same conditions again first, so it copies the state those reads found and
+ *  nothing written after them, and holds a single consistent snapshot across paired tables
+ *  (`search_term_totals` + `search_term_stats` + `search_term_queue`; `search_coverage_counts` +
+ *  `search_coverage_deltas` + `search_coverage_issues`).
  *
  *  HOW IT IS PUT BACK. In one transaction (one DO block), after the reset has committed: with
  *  `session_replication_role` set to `replica` for that transaction, so no trigger and no
@@ -43,16 +60,19 @@
  *  harness's own Postgres signs in as its superuser (`postgres`, e2e/harness-postgres.ts); a login
  *  that may not is refused by name, and nothing is restored. The transaction takes the reset's
  *  locks in the reset's way (`lockEveryTable`, the comment above `resetDatabaseOnce` in
- *  e2e/seed.ts says why), on the closure, the store's two tables and the re-index queues, and under
- *  them empties the closure and the store's scenario rows again: the server's background writers
- *  can insert between the reset's commit and the restore's. It empties the re-index queues
- *  (`CorpusSchema.queues`) too. The snapshot was taken with no row of them naming a source of the
- *  corpus, so the corpus it puts back owes them nothing; what they hold now is what the reset's
- *  own deletes wrote (refs_forms_owed_delete) for the copy of this corpus the row before emptied,
- *  under the very ids the restore brings back, and rows naming sources no table holds, which a
- *  drain would only find gone. Then it inserts every copy, puts back the people and sessions the
- *  reset inserted where the snapshot lacks them (the snapshot's rows win), and sets every sequence
- *  to the value it held.
+ *  e2e/seed.ts says why), on the closure, the store's two tables, the drained re-index queues and
+ *  the copied side tables, and under them empties the closure, the store's scenario rows, the
+ *  drained queues and the side tables: the server's background writers can insert between the
+ *  reset's commit and the restore's, and the reset's own deletes fire triggers into those tables
+ *  outside the closure (`search_term_queue`, `search_items_queue`, `refs_forms_owed_delete`,
+ *  `search_coverage_*`, `projects_session_projects_swept`). The drained re-index queues
+ *  (`CorpusSchema.drainedQueues`) are left empty: the snapshot was taken with no row of them
+ *  naming a source of the corpus, so what they hold now is only what the reset's deletes wrote for
+ *  the copy of this corpus the row before emptied, under the very ids the restore brings back, and
+ *  rows naming sources no table holds. Every other copied table - closure, store scenario rows and
+ *  `sideTables` - is filled back from its snapshot copy with `OVERRIDING SYSTEM VALUE`, then the
+ *  people and sessions the reset inserted are put back where the snapshot lacks them (the
+ *  snapshot's rows win), and every closure sequence is set to the value it held.
  *
  *  WHICH SNAPSHOT IS RESTORED. The one of the corpus's key, a string naming the helper and the
  *  arguments that shape what it writes, so each variant is a corpus of its own; only one this
@@ -90,16 +110,41 @@ export interface CorpusSchema {
   /** The logins whose `people` and `user_sessions` rows the reset inserts again
    *  (`signedInRows`), which a restore puts back where its snapshot holds none. */
   readonly logins: readonly string[];
-  /** The queues outside the closure that a restore empties: what they hold at a restore is owed
-   *  for rows the reset took, not for the corpus the restore puts back. */
-  readonly queues: readonly string[];
+  /** The re-index queues outside the closure that `quietReading` drains for the corpus before the
+   *  snapshot is taken, and that a restore empties: what they hold at a restore is owed for rows
+   *  the reset took, not for the corpus the restore puts back. */
+  readonly drainedQueues: readonly string[];
+  /** The trigger-written queues and derived tables outside the closure that are not drained to
+   *  empty before the snapshot (and any table paired with them, such as `search_coverage_counts`):
+   *  the snapshot copies their rows whole (every non-generated column, including `xid` and serial
+   *  or identity ids), and the restore locks, empties and fills them back from the snapshot's copy
+   *  under `session_replication_role = replica`. Their owned sequences are not set back, as the
+   *  reset never restarts them. */
+  readonly sideTables: readonly string[];
 }
 
-/** The Dispatch server's tables: the reset's (e2e/seed.ts), and the three queues of text owed a
- *  re-index, which triggers on the closure's tables fill. */
+/** The Dispatch server's tables: the reset's (e2e/seed.ts), the three re-index queues drained
+ *  before snapshot (`drainedQueues`), and the trigger-written queues and derived tables outside
+ *  the closure whose rows a snapshot copies and a restore puts back (`sideTables`). Tables outside
+ *  the closure that are intentionally left as they are: `comment_watermarks` (monotonic ETag
+ *  validator counter that only ever rises), `session_reached_projects` (never emptied by reset,
+ *  paired with `session_owners` and `route_roster`), `owner_lock_legacy_mark` (triggered only by
+ *  `dashboard_builds` and `server_processes`, never reset), and `route_roster_session_projects`
+ *  (triggered only by `route_roster`, never reset). */
 export const harnessSchema: CorpusSchema = {
+  drainedQueues: ["refs_grammar_owed", "refs_forms_owed", "block_grammar_owed"],
   logins: resetLogins,
-  queues: ["refs_grammar_owed", "refs_forms_owed", "block_grammar_owed"],
+  sideTables: [
+    "search_term_queue",
+    "search_items_queue",
+    "pull_request_reads_owed",
+    "search_coverage_counts",
+    "search_coverage_deltas",
+    "search_coverage_issues",
+    "document_search",
+    "embeddings",
+    "session_projects",
+  ],
   store: storeDeletes,
   tables: resetTables,
 };
@@ -120,11 +165,20 @@ function prefixOf(key: string): string {
   return `c${createHash("sha256").update(key).digest("hex").slice(0, 10)}`;
 }
 
+/** Formats a list of table names as an SQL `regclass[]` literal, safe when empty. */
+function regclassArray(tables: readonly string[]): string {
+  return tables.length === 0
+    ? "'{}'::regclass[]"
+    : `ARRAY[${tables.map(sqlLiteral).join(", ")}]::regclass[]`;
+}
+
 /** Every table a snapshot of `schema` covers, as one SQL expression of type regclass[]: the
- *  closure, then the store's tables. */
+ *  closure, the store's tables and the copied side tables outside the closure. */
 function coveredTables(schema: CorpusSchema): string {
-  const store = schema.store.map((entry) => sqlLiteral(entry.table)).join(", ");
-  return `(${closureOf(schema.tables)} || ARRAY[${store}]::regclass[])`;
+  const extra = [...schema.store.map((entry) => entry.table), ...schema.sideTables];
+  return extra.length === 0
+    ? closureOf(schema.tables)
+    : `(${closureOf(schema.tables)} || ${regclassArray(extra)})`;
 }
 
 /** The fingerprint of the tables `tables` (an SQL regclass[]) as they stand: an md5 over each one's
@@ -173,6 +227,7 @@ export async function snapshotCorpus(
 ): Promise<void> {
   const prefix = prefixOf(key);
   const covered = coveredTables(schema);
+  const sideTargets = regclassArray(schema.sideTables);
   const storeCopies = schema.store
     .map(
       (entry) => `target := ${sqlLiteral(entry.table)}::regclass;
@@ -224,7 +279,7 @@ export async function snapshotCorpus(
           EXECUTE format('DROP TABLE IF EXISTS ${snapshotSchema}.%I', earlier);
         END LOOP;
         DELETE FROM ${corporaTable} WHERE key = ${sqlLiteral(key)};
-        FOREACH target IN ARRAY targets LOOP
+        FOREACH target IN ARRAY targets || ${sideTargets} LOOP
           EXECUTE format('SELECT EXISTS (SELECT 1 FROM %s)', target) INTO holds_rows;
           CONTINUE WHEN NOT holds_rows;
           ${copyBlock(prefix, "")}
@@ -325,9 +380,12 @@ export async function dropCorpus(key: string): Promise<void> {
  */
 export async function restoreCorpus(schema: CorpusSchema, key: string): Promise<void> {
   const covered = coveredTables(schema);
-  const lockedBeside = [...schema.store.map((entry) => entry.table), ...schema.queues]
-    .map(sqlLiteral)
-    .join(", ");
+  const lockedBeside = regclassArray([
+    ...schema.store.map((entry) => entry.table),
+    ...schema.drainedQueues,
+    ...schema.sideTables,
+  ]);
+  const emptiedOutside = regclassArray([...schema.drainedQueues, ...schema.sideTables]);
   await sql(`DO $$
     DECLARE
       corpus record;
@@ -358,21 +416,22 @@ export async function restoreCorpus(schema: CorpusSchema, key: string): Promise<
         RAISE EXCEPTION 'restore: this database holds no snapshot of %', ${sqlLiteral(key)};
       END IF;
       targets := ${closureOf(schema.tables)};
-      locked := targets || ARRAY[${lockedBeside}]::regclass[];
+      locked := targets || ${lockedBeside};
       ${lockEveryTable("restore")}
       IF corpus.fingerprint IS DISTINCT FROM ${fingerprintOf(covered)} THEN
         RAISE EXCEPTION 'restore: the tables the snapshot of % covers have changed since it was taken',
           ${sqlLiteral(key)};
       END IF;
-      -- What the server's writers put in the emptied tables since the reset committed.
-      FOREACH target IN ARRAY targets LOOP
+      -- What the server's writers put in the emptied tables since the reset committed, plus every
+      -- drained queue and copied side table outside the closure (which the reset's deletes wrote
+      -- into or dirty rows mutated).
+      FOREACH target IN ARRAY targets || ${emptiedOutside} LOOP
         EXECUTE format('SELECT EXISTS (SELECT 1 FROM %s)', target) INTO holds_rows;
         IF holds_rows THEN
           EXECUTE format('DELETE FROM %s', target);
         END IF;
       END LOOP;
       ${schema.store.map((entry) => `DELETE FROM ${entry.table} WHERE NOT (${entry.keep});`).join("\n      ")}
-      ${schema.queues.map((queue) => `DELETE FROM ${queue};`).join("\n      ")}
       -- OVERRIDING SYSTEM VALUE puts back the value of an identity column GENERATED ALWAYS, which
       -- Postgres refuses otherwise; on any other column it changes nothing.
       FOR entry IN SELECT jsonb_array_elements(corpus.copies) LOOP
@@ -412,7 +471,7 @@ const owing = (what: string, from: string) =>
  */
 const quietReading = `concat_ws('; ',
     ${owing("document settlement(s) owed", "doc_settlements_pending")},
-    ${harnessSchema.queues
+    ${harnessSchema.drainedQueues
       .map((queue) =>
         owing(
           `row(s) of ${queue} naming a source of the corpus`,
@@ -432,24 +491,52 @@ const quietReading = `concat_ws('; ',
 /** A tenth of a second between two reads of what the server owes, as the seeds' own waits read. */
 const quietIntervalMs = 100;
 
-/** Waits, within `boundMs`, until the server owes the corpus nothing (`quietReading`): first every
- *  document closed and every settlement in flight finished (`quiesceDocuments`), then, before each
- *  read, a block-index pass on every process (`runBlockIndexPass`), which takes in what the block
- *  index owes now rather than at its loop's next tick, up to 30 s away. It fails at the bound,
- *  naming what was still owed, and nothing is copied. */
+/** Waits, within `boundMs`, until the server owes the corpus nothing (`quietReading`): first until
+ *  every settlement the seed armed has committed (`doc_settlements_pending` empty) and every
+ *  re-index, block-index and delivery debt has cleared (waking a block-index pass on every process
+ *  whenever work is owed so it drains now rather than at its loop's next tick, up to 30 s away),
+ *  then closes every live document (`quiesceDocuments`), then confirms `quietReading` still holds
+ *  within the remaining budget. Waiting before `quiesceDocuments` is required because `Quiesce`
+ *  stops every armed settle timer (`packages/envoy/internal/dispatch/docs/service.go`), which
+ *  would cancel the settlement of the seed's last document write and leave its
+ *  `doc_settlements_pending` row behind forever; once `doc_settlements_pending` is empty, every
+ *  durable document update has already settled (`clearSettlementPending`), so `quiesceDocuments`
+ *  cancels nothing the corpus needs. It fails at the bound, naming what was still owed, and
+ *  nothing is copied. */
 async function awaitQuiet(key: string, boundMs: number): Promise<void> {
-  await quiesceDocuments();
+  const deadline = Date.now() + boundMs;
+  const readQuiet = async (): Promise<string> => {
+    const first = await sql(`SELECT ${quietReading}`);
+    if (first === "") return first;
+    await runBlockIndexPass();
+    return sql(`SELECT ${quietReading}`);
+  };
   await awaitFact({
     boundMs,
     fact: `the snapshot of ${key}: the server owes the corpus nothing`,
     holds: (owed) => owed === "",
     intervalMs: quietIntervalMs,
-    read: async () => {
-      await runBlockIndexPass();
-      return sql(`SELECT ${quietReading}`);
-    },
+    read: readQuiet,
     show: (owed) => owed,
   });
+  await quiesceDocuments();
+  const afterQuiesce = await readQuiet();
+  if (afterQuiesce !== "") {
+    const remaining = deadline - Date.now();
+    if (remaining <= 0) {
+      throw new Error(
+        `the snapshot of ${key}: the server owes the corpus nothing after quiesce: ${afterQuiesce}`
+      );
+    }
+    await awaitFact({
+      boundMs: remaining,
+      fact: `the snapshot of ${key}: the server owes the corpus nothing after quiesce`,
+      holds: (owed) => owed === "",
+      intervalMs: quietIntervalMs,
+      read: readQuiet,
+      show: (owed) => owed,
+    });
+  }
 }
 
 /** One corpus a helper writes, as `seededCorpus` takes it. */
