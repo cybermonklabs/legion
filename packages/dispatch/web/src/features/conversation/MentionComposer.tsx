@@ -25,45 +25,28 @@ import {
   isDecisionBlockInBody,
 } from "../../api/client";
 import type { Agent } from "../../api/types";
-import { Chip } from "../../components/Chip";
 import { heldPress } from "../../components/held-press";
-import { QueryError } from "../../components/QueryError";
 import { RefusableButton } from "../../components/RefusableButton";
 import { inputMethodKey } from "../../hooks/inputMethodKey";
 import { submitOnModifiedEnter } from "../../hooks/submitOnModifiedEnter";
 import { useFootInset } from "../../hooks/useFootInset";
 import {
-  checkboxAccent,
   dangerHoverBorder,
-  focusRing,
   hoverToDangerText,
   pageComposer,
   pageComposerControl,
   pageFailedText,
   quoteAccentBorder,
   quoteBodyText,
-  textPrimaryOnSurface,
 } from "../../theme/classes";
 import {
   borderStrong,
-  calloutWarningBg,
-  calloutWarningBorder,
-  calloutWarningText,
   dangerText,
-  dismissButtonText,
-  linkHoverText,
-  linkText,
-  pageMutedText,
   primaryButtonBg,
   secondaryButtonText,
   textSecondaryOnSurface,
 } from "../../theme/shell-classes";
-import {
-  type DraftUpload,
-  DraftUploadStatus,
-  uploadErrorMessage,
-} from "../artifacts/ArtifactUpload";
-import { ASK_URGENCIES_ASCENDING, URGENCY_LABELS } from "../inbox/ask-urgency";
+import { type DraftUpload, uploadErrorMessage } from "../artifacts/ArtifactUpload";
 import { useComposerRegistry } from "../margin/margin-context";
 import { useAgentText } from "../refs/AgentName";
 import { mentionOptions } from "../refs/party-options";
@@ -77,17 +60,23 @@ import {
   SendInterruptedError,
   SendStoppedError,
 } from "../writes/keyed-write";
-import { StopTrying } from "../writes/StopTrying";
 import { endedStopped, stoppedNote } from "../writes/useKeyedWrite";
 import { KEY_HOURS } from "../writes/write-words";
 import { followEdit } from "./block-spans";
 import type { AgentNames } from "./CachedAuthor";
+import { ComposerAskSettings } from "./ComposerAskSettings";
+import { ComposerDeliveryNotices } from "./ComposerDeliveryNotices";
+import { ComposerDiscardPrompt } from "./ComposerDiscardPrompt";
+import { ComposerFoot } from "./ComposerFoot";
+import { ComposerHeader } from "./ComposerHeader";
 import {
-  oneOrMany,
-  resolveOutboundDelivery,
-  resolvePlainDelivery,
-  targetNameOf,
-} from "./composer-delivery";
+  ComposerGoneStatementOffers,
+  ComposerKeptOffers,
+  splitKeptAway,
+} from "./ComposerKeptDrafts";
+import { ComposerLateStatus } from "./ComposerLateStatus";
+import { ComposerSendState } from "./ComposerSendState";
+import { resolveOutboundDelivery, resolvePlainDelivery, targetNameOf } from "./composer-delivery";
 import { type Draft, type SeededMention, seededDraft } from "./composer-draft";
 import {
   composerBodyLabel,
@@ -123,12 +112,11 @@ import {
   resolveSubmitReason,
 } from "./composer-send-reason";
 import { COMPOSER_WORDS, type ComposerWords, DISCARD_DRAFT_LABEL } from "./composer-words";
-import { MODE_LABELS, noDeliveryReasons, TITLES_JOINER } from "./delivery";
-import { DraftPills, draftSource, useDraftPills } from "./draft-pills";
+import { draftSource, useDraftPills } from "./draft-pills";
 import { createHeldFieldsetProps } from "./held-composer";
-import { DraftOffer, KeptDraftOffers } from "./KeptDraftOffers";
-import { type GoneReplyWords, type KeptReplyWords, keptAwayLine } from "./KeptReply";
+import type { GoneReplyWords, KeptReplyWords } from "./KeptReply";
 import { MentionField, type MentionFieldHandle } from "./MentionField";
+import { OutlineKindChips } from "./OutlineKindChips";
 import { ReplyQuote } from "./ReplyQuote";
 import {
   addressWords,
@@ -140,8 +128,7 @@ import {
   type StatementAnchor,
   unedited,
 } from "./send-request";
-import { DELIVERY_COMMANDS } from "./send-words";
-import { type AwayAddress, type AwayDraft, useUnsentDrafts } from "./unsent-drafts";
+import { useUnsentDrafts } from "./unsent-drafts";
 import { useAgents } from "./useAgents";
 import { useComposerEscape } from "./useComposerEscape";
 import { useComposerFocus } from "./useComposerFocus";
@@ -386,19 +373,6 @@ function outlineElsewhere(
   }
   const listing = listingOf(held.replyTo);
   return listing === "standing" ? words.reply : words.gone[held.replyTo.parentKind][listing];
-}
-
-/** The key of a draft kept for another address than the composer shows, as its line or its offer
- *  is drawn: its whole address - the words a margin compose was at, the reply it answers and the
- *  statement the issue page's box was on - which no two drafts kept under one name share. Two the
- *  box keeps on one statement's row, its words before a new version and after, share the row. The
- *  key names each field of `AwayAddress`, so the compiler asks for a field the address gains. */
-function awayKey({ anchor, replyTo, statement }: AwayDraft): string {
-  return JSON.stringify({
-    anchor: [anchor?.artifact, anchor?.mark_id, anchor?.quote, anchor?.occurrence],
-    replyTo: replyTo?.id,
-    statement: [statement?.artifact, statement?.quote],
-  } satisfies Record<keyof AwayAddress, unknown>);
 }
 
 /** One kind the issue page's line writes, as a chip before its Send, in the host's own words
@@ -1162,35 +1136,18 @@ export function MentionComposer({
     palette,
     outlined
   );
-  // The parts both looks draw alike, each where its look puts it: the prompt that asks before a
-  // draft is thrown away, the drafts kept beside the field, what a send to the mentioned sessions
-  // would do, and the upload and the send's own state.
   const discardPrompt = confirmingDiscard ? (
-    <div
-      className={`flex items-center gap-3 rounded-lg border p-2 text-sm ${calloutWarningBorder} ${calloutWarningBg} ${calloutWarningText}`}
-      role="alert"
-    >
-      <span>Discard draft?</span>
-      <button className="font-semibold underline" onClick={discard} type="button">
-        Discard
-      </button>
-      <button
-        className="underline"
-        onClick={() => {
-          setConfirmingDiscard(false);
-          lastFocusedField.current?.focus();
-        }}
-        type="button"
-      >
-        Keep
-      </button>
-    </div>
+    <ComposerDiscardPrompt
+      onDiscard={discard}
+      onKeep={() => {
+        setConfirmingDiscard(false);
+        lastFocusedField.current?.focus();
+      }}
+    />
   ) : null;
-  // A kind the closed issue refuses can send nothing, and a margin compose of that kind ends once
-  // it offers nothing (`useMarginSheet`), so a draft taken into its field would go with no word:
-  // it offers Discard my draft alone.
   const keptOffers = (
-    <KeptDraftOffers
+    <ComposerKeptOffers
+      answers={answers}
       changed={changed}
       gone={goneAway}
       goneTakes={awayTakes}
@@ -1201,95 +1158,31 @@ export function MentionComposer({
       onDropOffered={dropOffered}
       onTakeChanged={takeChanged}
       onTakeGone={takeAway}
-      onTakeOffered={refusedKind ? undefined : takeOffered}
-      words={
-        answers === undefined
-          ? undefined
-          : { changedLead: answers.changedEdit, goneReply: answers.goneReply }
-      }
+      refusedKind={refusedKind}
+      takeOffered={takeOffered}
     />
   );
-  // A draft the issue page's line keeps for a statement its host no longer draws
-  // (`OutlineLook.statements`): a Reply on that row aims the line at other words now, so the draft
-  // waits beside the line in the host's words, as a reply kept for an entry the host no longer
-  // lists does (`KeptDraftOffers`), with Discard my draft and, where the line writes on the issue
-  // with nothing of its own, Use it here, which puts it in the field as a comment on the issue.
-  // It answers no reply, so the drafts named with a kept line (`keptAway`) hold it, and it is
-  // taken out of them here. Each is keyed by its whole address (`awayKey`): two kept on one row -
-  // its words before a new version and after - are two drafts.
   const statementLook = outline?.statements;
-  const statementGone = (away: AwayDraft): boolean =>
-    away.statement !== undefined && statementLook?.drawn(away.statement) === false;
-  const goneStatements: AwayDraft[] = [];
-  const keptWithLine: AwayDraft[] = [];
-  for (const away of keptAway) {
-    if (statementGone(away)) goneStatements.push(away);
-    else keptWithLine.push(away);
-  }
-  const goneStatementOffers =
-    statementLook === undefined
-      ? null
-      : goneStatements.map((away) => (
-          <DraftOffer
-            body={away.draft.body}
-            drop={{ label: statementLook.drop, press: () => dropAway(away) }}
-            key={awayKey(away)}
-            lead={awayTakes === "once empty" ? statementLook.goneWaits : statementLook.gone}
-            replacement={away.draft.replacement}
-            take={
-              awayTakes === "here"
-                ? { label: statementLook.take, press: () => takeAway(away) }
-                : undefined
-            }
-          />
-        ));
-  // The sessions a notice names, by their titles.
-  const titlesOf = (named: readonly { readonly title: string }[]) =>
-    named.map((option) => option.title).join(TITLES_JOINER);
-  const { plain: plainWords, unsupported: unsupportedWords } = deliveryWords;
-  const instead = unsupportedWords.instead;
-  // What sessions that advertise no delivery mode do with a send, and why they take none: the
-  // composer's own warning and then a sentence for each cause (`noDeliveryReasons`), or, on the
-  // issue page's box, the one sentence its host gives for the cause (`outlineDeafMessage`).
+  const { goneStatements, keptWithLine } = splitKeptAway(keptAway, statementLook);
   const deliveryNotices = (
-    <>
-      {plainNotice.length > 0 ? (
-        <p className={`text-sm ${mutedTone}`}>
-          {plainWords.before}
-          {MODE_LABELS[plainMode]}
-          {plainWords.between}
-          {titlesOf(plainNotice)}
-          {plainWords.after[oneOrMany(plainNotice)]}
-        </p>
-      ) : null}
-      {deaf ? (
-        <p className={`text-sm ${failedTone}`}>
-          {titlesOf(unsupportedOptions)}
-          {answers === undefined ? (
-            <>
-              {COMPOSER_WORDS.delivery.deaf[oneOrMany(unsupportedOptions)]}
-              {noDeliveryReasons(unsupportedOptions)}
-            </>
-          ) : (
-            outlineDeafMessage(unsupportedOptions, answers.delivery.deaf)
-          )}
-        </p>
-      ) : unsupported ? (
-        <p className={`text-sm ${failedTone}`}>
-          {titlesOf(unsupportedOptions)}
-          {unsupportedWords.before[oneOrMany(unsupportedOptions)]}
-          {outboundMode === undefined ? null : MODE_LABELS[outboundMode]}
-          {/* The box's own words say the modes the sessions take instead in the warning's one
-              sentence, which ends there; every other surface says them after it. */}
-          {answers !== undefined && alternatives.length > 0 ? null : unsupportedWords.after}
-          {alternatives.length === 0
-            ? null
-            : `${instead.before}${alternatives.map((mode) => DELIVERY_COMMANDS[mode]).join(instead.or)}${instead.between}${alternatives
-                .map((mode) => `${instead.article[mode]}${MODE_LABELS[mode]}`)
-                .join(instead.or)}${instead.after}`}
-        </p>
-      ) : null}
-    </>
+    <ComposerDeliveryNotices
+      alternatives={alternatives}
+      deaf={deaf}
+      deafOutlineMessage={
+        deaf && answers !== undefined
+          ? outlineDeafMessage(unsupportedOptions, answers.delivery.deaf)
+          : undefined
+      }
+      failedTone={failedTone}
+      hasOutlineAnswers={answers !== undefined}
+      mutedTone={mutedTone}
+      outboundMode={outboundMode}
+      plainMode={plainMode}
+      plainNotice={plainNotice}
+      unsupported={unsupported}
+      unsupportedOptions={unsupportedOptions}
+      words={deliveryWords}
+    />
   );
   // A comment on a statement Dispatch refused because the statement's words stand twice in its
   // document: the host's words for it (`OutlineLook.statementTwice`), and no Retry, which would
@@ -1300,142 +1193,84 @@ export function MentionComposer({
       : undefined;
   // Retry sends the draft as it stands, so it asks what Send asks of it.
   const retry = canSubmit && statementTwice === undefined ? send : undefined;
-  // A file pasted or dropped into the draft, as its upload stands: on the issue page's box
-  // `DraftUploadStatus`'s lines in the page's own words and colours (`OutlineLook`), a refused
-  // upload's drawn as the box's other refusals are (`OutlineRefusal`); `DraftUploadStatus` itself
-  // on every other surface. An upload refused for another owner is that owner's: its refusal
-  // shows in words of its own, with no Retry (`pastedElsewhere`), and the status shows the rest,
-  // with a line for the files that landed into a draft living at another owner.
-  const uploadStatus = (
-    <>
-      {uploadOwner === undefined ? null : outlined ? (
-        <>
-          {upload.pending > 0 ? (
-            <p className={`text-sm ${pageMutedText}`} role="status">
-              {outline.uploading}
-            </p>
-          ) : null}
-          {homes.pastedElsewhere === undefined && upload.isError ? (
-            <OutlineRefusal
-              message={
-                answers === undefined
-                  ? (stoppedNote(
-                      upload,
-                      COMPOSER_WORDS.stoppedUpload.what,
-                      COMPOSER_WORDS.stoppedUpload.made
-                    ) ?? uploadErrorMessage(upload.error))
-                  : outlineUploadMessage(upload, answers.upload)
-              }
-              onRetry={upload.retry}
-              retryLabel={outline.retry}
-              retrying={upload.isPending}
-            />
-          ) : null}
-          {upload.madeUnanswered === null ? null : (
-            <p
-              className={`text-sm ${pageMutedText}`}
-              data-testid="landed-without-answer"
-              role="status"
-            >
-              {outline.uploadedUnanswered}
-            </p>
-          )}
-        </>
-      ) : (
-        <DraftUploadStatus showRefusal={homes.pastedElsewhere === undefined} upload={upload} />
-      )}
-      {homes.pastedElsewhere === undefined ? null : outlined ? (
-        <OutlineRefusal
-          message={homes.pastedElsewhere}
-          retryLabel={outline.retry}
-          retrying={false}
-        />
-      ) : (
-        <QueryError message={homes.pastedElsewhere} />
-      )}
-      {homes.landedElsewhere.map(({ key, text }) => (
-        <p className={`text-sm ${quietTone}`} key={key} role="status">
-          {text}
-        </p>
-      ))}
-    </>
-  );
+  const outlineUploadError =
+    outlined && uploadOwner !== undefined && homes.pastedElsewhere === undefined && upload.isError
+      ? answers === undefined
+        ? (stoppedNote(
+            upload,
+            COMPOSER_WORDS.stoppedUpload.what,
+            COMPOSER_WORDS.stoppedUpload.made
+          ) ?? uploadErrorMessage(upload.error))
+        : outlineUploadMessage(upload, answers.upload)
+      : undefined;
+  const refusalText =
+    refusal === undefined
+      ? undefined
+      : (statementTwice ??
+        (answers === undefined
+          ? refusalMessage(refusal, anchor, anchorRefusal)
+          : outlineRefusalMessage(refusal, answers)));
+  // A closed kind, a send written elsewhere, or a deleted reply can only be discarded. A stopped
+  // send and an inline reply also offer Discard; Cancel reply on its own would keep the draft.
+  const showDiscard =
+    refusedKind ||
+    elsewhere !== undefined ||
+    deletedReply !== undefined ||
+    refusal instanceof SendStoppedError ||
+    inline;
   const sendState = (
-    <>
-      {uploadStatus}
-      {notice}
-      {/* A draft kept for another reply, or for none, while the composer answers this one: the
-          line says whose it is and the way back, so the host's move takes nothing with no word.
-          The issue page's line says what it keeps for no reply in its host's words, which name
-          the way back: the target line's control for the issue, a statement's Reply for that
-          statement (`OutlineLook.kept`). Each line is keyed by its draft's whole address
-          (`awayKey`). */}
-      {keptWithLine.map((away) => (
-        <p className={`text-sm ${quietTone}`} key={awayKey(away)} role="status">
-          {!outlined || away.replyTo !== null || outline.kept === undefined
-            ? keptAwayLine(away, answers?.keptReply)
-            : away.statement === undefined
-              ? outline.kept.issue
-              : outline.kept.statement}
-        </p>
-      ))}
-      {/* The issue page's line draws no line under Send, so why Send refuses a reply to a post
-          deleted since, or where a refusal the line has moved away from was written for and the
-          way back there, is said here, and Send's refusal names this line (`footId`). */}
-      {outlineReason === undefined ? null : (
-        <p className={`text-sm ${quietTone}`} id={footId} role="status">
-          {outlineReason}
-        </p>
-      )}
-      {refusal === undefined ? null : (
-        <div className="flex flex-wrap items-center gap-3">
-          {outlined ? (
-            <OutlineRefusal
-              message={
-                statementTwice ??
-                (answers === undefined
-                  ? refusalMessage(refusal, anchor, anchorRefusal)
-                  : outlineRefusalMessage(refusal, answers))
-              }
-              onRetry={retry}
-              retryLabel={outline.retry}
-              retrying={sending}
-            />
-          ) : (
-            <QueryError
-              message={refusalMessage(refusal, anchor, anchorRefusal)}
-              onRetry={retry}
-              retrying={sending}
-            />
-          )}
-          {/* A kind the closed issue refuses takes no Retry, and neither does a draft written for
-              another address than the composer shows, or a reply to a post deleted since, so the
-              refusal's own way out is to drop the draft it handed back, once the reader has it; a
-              send the reader stopped offers both ways, and so does an inline reply's refusal,
-              which its Cancel reply keeps for the thread rather than dropping. */}
-          {refusedKind ||
-          elsewhere !== undefined ||
-          deletedReply !== undefined ||
-          refusal instanceof SendStoppedError ||
-          inline ? (
-            <button
-              className={
-                outlined
-                  ? `text-sm font-medium underline ${pageFailedText} ${pageComposerControl}`
-                  : `text-sm font-medium underline ${dangerText}`
-              }
-              onClick={discard}
-              // A press on the issue page's box leaves the focus where it is, as one on the
-              // refusal beside it does (`keepFocusOnPress`).
-              onMouseDown={outlined ? keepFocusOnPress : undefined}
-              type="button"
-            >
-              {outline?.discardDraft ?? DISCARD_DRAFT_LABEL}
-            </button>
-          ) : null}
-        </div>
-      )}
-    </>
+    <ComposerSendState
+      discardLabel={showDiscard ? (outline?.discardDraft ?? DISCARD_DRAFT_LABEL) : undefined}
+      footId={footId}
+      keptReplyWords={answers?.keptReply}
+      keptWithLine={keptWithLine}
+      landedElsewhere={homes.landedElsewhere}
+      notice={notice}
+      onDiscard={discard}
+      onDiscardMouseDown={outlined ? keepFocusOnPress : undefined}
+      outline={
+        outlined
+          ? {
+              kept: outline.kept,
+              pastedElsewhereRefusal:
+                homes.pastedElsewhere === undefined ? null : (
+                  <OutlineRefusal
+                    message={homes.pastedElsewhere}
+                    retryLabel={outline.retry}
+                    retrying={false}
+                  />
+                ),
+              sendRefusal:
+                refusalText === undefined ? null : (
+                  <OutlineRefusal
+                    message={refusalText}
+                    onRetry={retry}
+                    retryLabel={outline.retry}
+                    retrying={sending}
+                  />
+                ),
+              uploadRefusal:
+                outlineUploadError === undefined ? null : (
+                  <OutlineRefusal
+                    message={outlineUploadError}
+                    onRetry={upload.retry}
+                    retryLabel={outline.retry}
+                    retrying={upload.isPending}
+                  />
+                ),
+              uploadedUnanswered: outline.uploadedUnanswered,
+              uploading: outline.uploading,
+            }
+          : undefined
+      }
+      outlineReason={outlineReason}
+      pastedElsewhere={homes.pastedElsewhere}
+      quietTone={quietTone}
+      refusalText={refusalText}
+      retry={retry}
+      sending={sending}
+      upload={uploadOwner === undefined ? undefined : upload}
+    />
   );
   const sendBusy = composerSendBusy(sending, upload.pending, outline);
   const heldFieldset = createHeldFieldsetProps(sending, stopHeldComposerInput, stopHeldComposerKey);
@@ -1498,22 +1333,7 @@ export function MentionComposer({
             line keeps its form under the pointer and the press lands where it was aimed. */}
         {/* biome-ignore lint/a11y/noStaticElementInteractions: nothing here is made interactive - the handler only keeps a press on the buttons inside from moving the focus, and each of them is its own control. */}
         <div className={pageComposer.controls} onMouseDown={keepFocusOnPress}>
-          {outline.kinds.map((choice) => (
-            <button
-              aria-pressed={kind === choice.kind}
-              className={`${pageComposer.chip} ${pageComposerControl} ${
-                kind === choice.kind
-                  ? pageComposer.chipOn[choice.kind]
-                  : pageComposer.chipOff[choice.kind]
-              }`}
-              data-composer-kind={choice.kind}
-              key={choice.kind}
-              onClick={() => onKindChange?.(choice.kind)}
-              type="button"
-            >
-              {choice.label}
-            </button>
-          ))}
+          <OutlineKindChips kind={kind} kinds={outline.kinds} onKindChange={onKindChange} />
           <RefusableButton
             busy={sendBusy}
             look="page-send"
@@ -1540,23 +1360,21 @@ export function MentionComposer({
         {pressedReason}
       </p>
       {keptOffers}
-      {goneStatementOffers}
+      <ComposerGoneStatementOffers
+        goneStatements={goneStatements}
+        goneTakes={awayTakes}
+        onDrop={dropAway}
+        onTake={takeAway}
+        words={statementLook}
+      />
       {deliveryNotices}
       {sendState}
     </fieldset>
   ) : null;
   const composerControls = outlined ? null : (
     <fieldset className={composerFieldsetClass(compact, docked)} {...heldFieldset}>
-      {/* The title repeats the submit button two rows below it, so the row exists only where it
-          also carries Close - an anchored composer floating over a quote, where naming what is
-          being written is worth a line. */}
       {compact || anchor === undefined ? null : (
-        <div className="flex items-center justify-between gap-3">
-          <p className={`text-sm font-semibold ${textPrimaryOnSurface}`}>{title}</p>
-          <button className={`text-sm ${dismissButtonText}`} onClick={closeOrAsk} type="button">
-            Close
-          </button>
-        </div>
+        <ComposerHeader onClose={closeOrAsk} title={title} />
       )}
       {replyTo === null ? null : (
         <div className="flex items-center gap-1">
@@ -1673,53 +1491,19 @@ export function MentionComposer({
       />
       {keptOffers}
       {deliveryNotices}
-      {/* An ask's options and settings are its draft's as much as its question is, and taking an
-          offered draft puts its own back (`takeOffered`), so they wait with the read-only
-          question while the offer is out, and nothing the reader sets here is written over. */}
       {kind === "ask" ? (
-        <fieldset className="min-w-0 space-y-3 border-0 p-0" disabled={offered !== undefined}>
-          <fieldset>
-            <legend className={`text-sm font-medium ${textSecondaryOnSurface}`}>Urgency</legend>
-            <div className="mt-1 flex flex-wrap gap-1">
-              {ASK_URGENCIES_ASCENDING.map((value) => (
-                <Chip
-                  key={value}
-                  onClick={() => setUrgency(value)}
-                  selected={urgency === value}
-                  tone={value}
-                >
-                  {URGENCY_LABELS[value]}
-                </Chip>
-              ))}
-            </div>
-          </fieldset>
-          <label
-            className={`flex items-center gap-2 text-sm font-medium ${textSecondaryOnSurface}`}
-          >
-            {/* A held box is dimmed as the browser dims a disabled one. `aria-disabled:` reads the
-                send's hold alone: `refused:` also reads the native disable of the fieldset around
-                it while a draft is offered, where the browser dims the box already. */}
-            <input
-              aria-disabled={sending || undefined}
-              checked={multiple}
-              className={`size-4 rounded aria-disabled:opacity-50 ${borderStrong} ${checkboxAccent} ${focusRing}`}
-              onChange={(event) => setMultiple(event.target.checked)}
-              type="checkbox"
-            />
-            Allow multiple
-          </label>
-          <section aria-label="Options" className="space-y-2">
-            <div className="flex items-center justify-between gap-3">
-              <p className={`text-sm font-medium ${textSecondaryOnSurface}`}>Options</p>
-              <button
-                className={`text-sm font-medium ${linkText} ${linkHoverText}`}
-                onClick={() => addAskOption(dismissDiscardPrompt)}
-                type="button"
-              >
-                Add option
-              </button>
-            </div>
-            {askOptions.map((option, index) => (
+        <ComposerAskSettings
+          disabled={offered !== undefined}
+          multiple={multiple}
+          onAddOption={() => addAskOption(dismissDiscardPrompt)}
+          onMultipleChange={setMultiple}
+          onUrgencyChange={setUrgency}
+          sending={sending}
+          urgency={urgency}
+        >
+          {askOptions.map(
+            // The option fields manage their focus handles and draft edits in the composer.
+            (option, index) => (
               <div className="grid grid-cols-[minmax(0,1fr)_auto] gap-2" key={option.id}>
                 <div className="space-y-2">
                   <MentionField
@@ -1774,53 +1558,29 @@ export function MentionComposer({
                   Remove
                 </button>
               </div>
-            ))}
-          </section>
-        </fieldset>
+            )
+          )}
+        </ComposerAskSettings>
       ) : null}
-      {compact ? null : (
-        <>
-          <p className={`text-xs ${textMutedOnSurfaceMuted}`}>
-            Paste or drop a picture to show it inline, or any other file to attach it.
-          </p>
-          <DraftPills pills={pills} />
-        </>
-      )}
-      {sendState}
-      <RefusableButton
-        busy={sendBusy}
-        refusal={submitReason ?? null}
-        refusalShownBy={footId}
-        type="submit"
+      <ComposerFoot
+        compact={compact}
+        footId={footId}
+        mutedLineTone={textMutedOnSurfaceMuted}
+        pills={pills}
+        sendBusy={sendBusy}
+        submitReason={submitReason}
+        title={title}
       >
-        {title}
-      </RefusableButton>
-      {/* While Send refuses, the line under it says why - on screen, for a reader with no
-          pointer to hover it - and once the draft can go, how to send it. */}
-      <p className={`text-xs ${textMutedOnSurfaceMuted}`} id={footId}>
-        {submitReason ?? "Ctrl/Cmd+Enter to send · Enter for a new line"}
-      </p>
+        {sendState}
+      </ComposerFoot>
     </fieldset>
   );
   // A composer closed to its kind, or a finishing one, stays mounted, keeping its draft, and shows
   // itself only for a send of its own that is out or that send's refusal; otherwise it renders
   // nothing, its frame with it.
   if (dormant) return null;
-  // Past its deadline a send is still the server's: no Retry, which would post it twice. It is
-  // still being tried under its key, so it says so - in the page's muted words on the issue
-  // page's box, whose Stop trying `RefusableButton` draws in the page's look - and offers Stop
-  // trying, which sits outside the held fieldset, the one control a send that is out leaves the
-  // reader.
+  // A late send is still the server's: it offers Stop trying, not Retry, which could send twice.
   const heldLate = outgoing.held?.status === "late" ? outgoing.held : undefined;
-  const lateStatus =
-    heldLate === undefined ? null : (
-      <div className="flex flex-wrap items-center gap-3">
-        <p className={`text-sm ${quietTone}`} role="status">
-          {answers?.late ?? COMPOSER_WORDS.late}
-        </p>
-        <StopTrying onStop={outgoing.stop} stopping={heldLate.stopping} />
-      </div>
-    );
   const form = (
     <form
       aria-label={outline?.names?.form ?? "Comment composer"}
@@ -1830,7 +1590,14 @@ export function MentionComposer({
       ref={formRef}
     >
       {outlineControls ?? composerControls}
-      {lateStatus}
+      {heldLate === undefined ? null : (
+        <ComposerLateStatus
+          message={answers?.late ?? COMPOSER_WORDS.late}
+          onStop={outgoing.stop}
+          quietTone={quietTone}
+          stopping={heldLate.stopping}
+        />
+      )}
     </form>
   );
   return frame === undefined ? (
