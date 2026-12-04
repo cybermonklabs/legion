@@ -122,7 +122,7 @@ func TestTheOneSourceSeedGivesWayBeforeAThirdWaitClosesACycle(t *testing.T) {
 	defer func() {
 		cancel()
 		if !w2Returned {
-			testwait.Receive(t, "W2's update to return before cleanup", w2Update)
+			_ = testwait.Receive(t, "W2's update to return before cleanup", w2Update)
 		}
 	}()
 	if batchPID != 0 {
