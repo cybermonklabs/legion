@@ -13,6 +13,9 @@ An issue's first spec has no stored address while the create checks its block po
 Under the project's owner lock, `createIssueFrom` registers the spec's `DocumentAddress` on the ledger, by artifact UUID.
 The address holds the `<issue>/spec` reference key, the issue, project, pending parent and canonical `dispatch://` reference.
 `ResolveBlockTargets` validates pointer targets against that address without writing the index.
+It uses the proposed blocks for a pointer into the writing document and the block index for a pointer into another document.
+It reads the block index and checks the missed documents for index debt in one statement, so settlement cannot clear the debt between those reads.
+When the index version is null or below the latest version, it resolves any remaining misses from that version's blocks.
 
 After the create commits, `indexOwedDocument` reads the spec's blocks before opening its transaction and resolves its references under the document owner's lock. A self-reference can see the issue and spec rows because the create has committed.
 It writes the block index, the links and their excerpts, and the blocks' graph facts together.

@@ -440,7 +440,7 @@ func (s *Service) applyLiveOperation(ctx context.Context, artifactID string, act
 		return err
 	}
 	pointers := pmdoc.IntroducedBlockPointers(tree.Node(), weighedFrom)
-	if err := refuseBlockPointers(ctx, op.tx, artifactID, pointers, introducedBlockTypes(pointers, offsets)); err != nil {
+	if err := s.refuseBlockPointers(ctx, op.tx, artifactID, pointers, introducedBlockTypes(pointers, offsets)); err != nil {
 		return err
 	}
 	if err := refuseCICheckBlocks(ctx, op.tx, artifactID, introduced); err != nil {
@@ -616,13 +616,14 @@ func joinedSchemaError(err error, start func() error) error {
 }
 
 // refuseBlockPointers refuses an introduced pointer of a write to artifactID that names a block
-// the attribute may not name (pmdoc.CheckIntroducedBlockPointers). Each target is read as the
-// block index would hold it once the write is indexed, with the writing document's issue and
-// that issue's ancestors (refs.ResolveBlockTargets), in the write's transaction.
+// the attribute may not name (pmdoc.CheckIntroducedBlockPointers). In the write's transaction,
+// refs.ResolveBlockTargets reads its own blocks from the proposed write and other blocks from
+// the index. An index miss in another document whose index is owed reads that document's latest
+// stored version, not a resident room or an unversioned edit.
 // The refusal is pmdoc.ErrBlockPointer; joinedSchemaError does not reclassify it.
 // Settlement and reconciliation never refuse a browser's already-stored write.
 // A pointer to a block no document holds stays unresolved.
-func refuseBlockPointers(ctx context.Context, tx pgx.Tx, artifactID string, introduced []pmdoc.BlockPointer, types map[string]string) error {
+func (s *Service) refuseBlockPointers(ctx context.Context, tx pgx.Tx, artifactID string, introduced []pmdoc.BlockPointer, types map[string]string) error {
 	return pmdoc.CheckIntroducedBlockPointers(introduced, func(targets []text.Ref) (pmdoc.BlockWriting, map[string]pmdoc.BlockTarget, error) {
 		// The address is resolved here, inside the check's one call, so a write that
 		// introduces no pointer reads nothing for it.
@@ -630,8 +631,57 @@ func refuseBlockPointers(ctx context.Context, tx pgx.Tx, artifactID string, intr
 		if err != nil {
 			return pmdoc.BlockWriting{}, nil, err
 		}
-		return refs.ResolveBlockTargets(ctx, tx, artifactID, address, types, targets)
+		return refs.ResolveBlockTargets(ctx, tx, artifactID, address, types, targets,
+			func(id, markdown string, cursor int64, renderer *int) ([]pmdoc.BlockOffset, error) {
+				return s.owedPointerBlocks(ctx, tx, id, markdown, cursor, renderer)
+			})
 	})
+}
+
+// owedPointerBlocks renders the updates the latest version recorded, through plain reads in
+// the caller's transaction. Markdown alone lacks the IDs of untyped blocks. If compaction
+// has removed that prefix, use the stored head only if it still renders as that version.
+// Never read the live room: it can be ahead of the version or be held by a concurrent writer.
+func (s *Service) owedPointerBlocks(ctx context.Context, tx pgx.Tx, artifactID, stored string, cursor int64, renderer *int) ([]pmdoc.BlockOffset, error) {
+	// Read the cutoff and its rows in one snapshot, so a compaction cannot delete the
+	// version's update prefix between selecting it and reading it.
+	updates := func(use func([]byte) error) error {
+		return eachStoredUpdate(ctx, tx, use, `
+			select u.update from doc_updates u
+			where u.artifact_id = $1 and u.version <= (
+				select case when $2::bigint >= (select min(version) from doc_updates where artifact_id = $1)
+					then least($2, head.version) else head.version end
+				from (select `+headVersion+` as version) head
+			)
+			order by u.version
+		`, artifactID, cursor)
+	}
+	doc, err := documentThrough(s.logger, artifactID, persistence.Version(cursor), updates, s.maxPendingItems)
+	if errors.Is(err, ErrDocumentUnloadable) || (err == nil && doc == nil) {
+		return nil, nil // As in indexOwedDocument, an unreadable state supplies no blocks.
+	}
+	if err != nil {
+		return nil, fmt.Errorf("load the stored version of pointer target %s: %w", artifactID, err)
+	}
+	tree, err := treeOfUnshared(doc)
+	if errors.Is(err, ErrDocOutsideSchema) {
+		return nil, nil
+	}
+	if err != nil {
+		return nil, err
+	}
+	markdown, offsets, err := tree.RenderWithBlockOffsets()
+	err = documentSchemaError(err)
+	if errors.Is(err, ErrDocOutsideSchema) {
+		return nil, nil
+	}
+	if err != nil {
+		return nil, err
+	}
+	if !holdsRendering(stored, renderer, markdown) {
+		return nil, nil
+	}
+	return offsets, nil
 }
 
 func introducedBlockTypes(introduced []pmdoc.BlockPointer, offsets []pmdoc.BlockOffset) map[string]string {
@@ -793,7 +843,7 @@ func (s *Service) SeedText(ctx context.Context, artifactID string, prepared Prep
 	if !joined {
 		return "", errUnjoined
 	}
-	if err := refuseBlockPointers(ctx, tx, artifactID, prepared.introducedPointers, prepared.blockTypes); err != nil {
+	if err := s.refuseBlockPointers(ctx, tx, artifactID, prepared.introducedPointers, prepared.blockTypes); err != nil {
 		return "", err
 	}
 	if err := refuseCICheckBlocks(ctx, tx, artifactID, prepared.checks); err != nil {

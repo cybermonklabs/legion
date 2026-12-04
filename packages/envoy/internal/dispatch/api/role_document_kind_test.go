@@ -134,7 +134,7 @@ func refuseFilesUnderRoleNames(t *testing.T, api string, memory *filestest.Memor
 // review are a document's, and the coverage read counts its plan task.
 func convertAPlanStoredAsAFile(t *testing.T, api string) {
 	t.Helper()
-	handler, database, deps := newTestServer(t, testServerOptions{files: filestest.NewMemory(), settleCreatedSpecs: true})
+	handler, database, deps := newTestServer(t, testServerOptions{files: filestest.NewMemory()})
 	issue := createInteractionIssue(t, handler, "ROLE", "A plan stored as a file", roleDocumentSpec)
 	uploads := api + "/issues/" + issue.Key + "/artifacts"
 	planText := []byte("The plan, typed in an editor and saved as plan.txt.\n")
@@ -223,6 +223,8 @@ func convertAPlanStoredAsAFile(t *testing.T, api string) {
 	if reviewed := sessionRequest(t, handler, http.MethodPost, reviews, map[string]any{"actor": sessionActor(), "version": 2}); reviewed.Code != http.StatusCreated {
 		t.Fatalf("a plan review of the converted plan's version 2: status=%d body=%s; want 201", reviewed.Code, reviewed.Body.String())
 	}
+	// Uploading the plan can resolve the unindexed requirement, but coverage counts indexed blocks.
+	settleCreatedSpecIndex(t, database, deps.Docs.(*docs.Service), issue.PrimaryArtifactID)
 
 	coverageRead := dispatchRequest(t, handler, http.MethodGet, api+"/issues/"+issue.Key+"/coverage", nil, "alice")
 	if coverageRead.Code != http.StatusOK {
@@ -247,7 +249,7 @@ func convertAPlanStoredAsAFile(t *testing.T, api string) {
 // it the issue's Verification document; its version 1 is still served as the picture it was.
 func convertAVerificationDocumentStoredAsAPicture(t *testing.T, api string) {
 	t.Helper()
-	handler, database, _ := newTestServer(t, testServerOptions{files: filestest.NewMemory(), settleCreatedSpecs: true})
+	handler, database, _ := newTestServer(t, testServerOptions{files: filestest.NewMemory()})
 	issue := createInteractionIssue(t, handler, "ROLE", "A Verification document stored as a picture", roleDocumentSpec)
 	picture := pngBytes("the Verification document, drawn")
 	verification := seedRoleDocumentAsFile(t, database, issue.Key, "verification.md", "image", "image/png", picture)
@@ -334,7 +336,7 @@ func approveTheFileByPlanReview(t *testing.T, database *store.Store, deps Deps, 
 func TestARoleFilesConversionCountsNoUnguardedReplacement(t *testing.T) {
 	// Not parallel: it swaps the default logger (captureLog, logtest.SetDefault).
 	registry := metrics.New()
-	handler, database, _ := newTestServer(t, testServerOptions{files: filestest.NewMemory(), metrics: registry, settleCreatedSpecs: true})
+	handler, database, _ := newTestServer(t, testServerOptions{files: filestest.NewMemory(), metrics: registry})
 	logged := captureLog(t)
 	issue := createInteractionIssue(t, handler, "ROLE", "A plan stored as a file", roleDocumentSpec)
 	seedRoleDocumentAsFile(t, database, issue.Key, "plan.md", "file", "text/plain; charset=utf-8", []byte("The plan.\n"))
