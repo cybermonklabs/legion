@@ -22555,7 +22555,7 @@
     },
     "/api/v2/settings/new-issue": {
       "get": {
-        "description": "What the dashboard's search bar files a person's unmatched typed words as: the label that new issue carries and the session it is routed to and its first message goes to, as this deployment configured them (DISPATCH_NEW_ISSUE_LABEL, DISPATCH_NEW_ISSUE_SESSION). Each is \"\" where it configured none: no label on the issue, and no conversation started on it. The bar writes the issue itself.",
+        "description": "What the command bar files a person's words as a new issue with: the label that new issue carries and the session it is routed to, as this deployment configured them (DISPATCH_NEW_ISSUE_LABEL, DISPATCH_NEW_ISSUE_SESSION). Each is \"\" where it configured none: no label on the issue, and no route. The bar posts no message on the issue and sends the session no first message.",
         "operationId": "getApiV2SettingsNewIssue",
         "parameters": [
           {

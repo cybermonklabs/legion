@@ -168,31 +168,9 @@ Each item below names a variable, then its purpose.
   Where the server generates text: `azure` is a chat deployment of an Azure AI Foundry resource, reached with the shared Azure sign-in;
   `endpoint` is any OpenAI-shaped chat completions service, reached with the bearer token `DISPATCH_CHAT_TOKEN_FILE` names, which is read on every call.
   Unset, no model is configured, and the server starts and says so.
-  Each place takes the chat model's tokens a minute, a positive integer required with it: `DISPATCH_AZURE_CHAT_TOKENS_PER_MINUTE` for `azure` and `DISPATCH_CHAT_TOKENS_PER_MINUTE` for `endpoint`;
-  the agent process paces its runs' calls to 75% of it and the server its short answers' calls to 25%.
-  `DISPATCH_AZURE_CHAT_ENDPOINT` is an absolute https URL;
-  `DISPATCH_CHAT_ENDPOINT` is one too, or an http URL whose host is cluster-local (localhost, a loopback address, or a name ending `.svc` or `.cluster.local`), such as a model gateway's Service in the cluster, and an http URL on any other host is refused, naming the setting.
   The sign-in is the embedder's too, read by whichever of the two is `azure`, so a deployment may embed on Bedrock and answer on Azure; it is refused only where neither is.
   `DISPATCH_AZURE_CHAT_SCOPE` is configuration because one Azure AI Foundry resource serves two inference families:
   the models inference endpoint (`/models`, an `api-version`, scope `https://cognitiveservices.azure.com/.default`) and the Azure OpenAI endpoint (`/openai/v1`, no `api-version`, scope `https://ai.azure.com/.default`), and which of the two a deployment serves is named by that deployment.
-
-- `DISPATCH_DECISION_MODEL`, `DISPATCH_DECISION_MODEL_ENDPOINT`, `DISPATCH_DECISION_MODEL_TOKEN_FILE`
-
-  The System One model the command bar's one decision call is put to before it answers (which action the words ask for, whether they point at the page's item, chart or prose), the endpoint's base URL, which `/v1/systemone` is appended to and which must be an absolute https URL with a host and no query or fragment, and the file holding the bearer token every call presents.
-  Each defaults to empty; the endpoint and the token file are set together or not at all, and boot refuses one without the other, naming the one missing; the model is optional, since a deployment renders the endpoint and the file before it names a model.
-  The endpoint is refused as `DISPATCH_AZURE_CHAT_ENDPOINT` is: one holding a user name, a password, an `@` after its host, a query or a fragment by the setting alone, and any other value that is no such URL printed only as the URL rule prints a URL.
-  The model must be one the committed measurement holds (`packages/envoy/going/decision_models.json`, which the bake-off `cmd/going-bakeoff` writes, and which marks the model its rule chose): a name it does not hold is no decision model, so the server starts, logs one line saying why and decides nothing, as it does with no model or no endpoint.
-  The boot line of a measured model says whether the record chose it.
-  The token file is read on every call and never at boot, so a rotation needs no restart; a file that is absent or empty at a call fails that call as the decision model that cannot be reached, with no request made, and the capability route reports it unreachable.
-
-- `DISPATCH_GOING_RUN_WINDOW`
-
-  How long one short answer of the command bar may take from the `POST` that asked it, a positive Go duration such as `3s`: the window each run's record keeps as `going_requests.ends_at` (Answering a question, below).
-  Its end ends a run with `ANSWER_DID_NOT_ARRIVE` where a model call waits on its reply, and with `SERVER_BUSY` where none does: the run waits for a model-call slot or on the pacer, a read the model asked for runs out of time, or the window is spent before the run's next model call; and by it a reader or the maintenance sweep ends a run whose server died, with `SERVER_RESTARTED`.
-  A run whose call the model's capacity cannot fit into the time left - the pacer cannot, or the model service answered a 429 that agentloop did not or could not wait out - ends `SERVER_BUSY` as well, before the window's end.
-  Unset, it is `20m0s` (`contracts.GoingRunWindow`), the time four model calls of a background run may take, which no card a person waits on meets.
-  A value that does not parse, one at or below zero, or one above `20m0s` refuses boot, naming the setting: the answer's model calls stop at 20 minutes whatever the record's window says.
-  A test sets it short, so a run whose model never replies ends within seconds.
 
 - `DISPATCH_MAX_LIVE_ROOMS`, `DISPATCH_MAX_DOC_CONNECTIONS`
 
@@ -7052,13 +7030,11 @@ Each item below names a path with its method and identity, then its purpose.
   An Ask row's id, a row id of neither shape and an id that is not a uuid are each `400 INVALID_QUERY`.
   Answers `{dismissed}`, how many threads it changed; a request that changes nothing answers 0 and appends no event.
 
-- `/api/v1/agents?limit=` (GET; cookie, trusted header, or bearer)
+- `/api/v1/agents` (GET; cookie, trusted header, or bearer)
 
   List live Envoy sessions (`session_id`, `title`, `dir`, `machine_id`, `roles`, `capabilities`, `last_seen`), newest first, from Dispatch's copy of the listener's session list, at most 5 s old;
   `503 ENVOY_REFILLING` with the listener's `Retry-After` (5 when it sends none) while the listener refuses its list as refilling (it cannot stand behind its copy of the sessions yet), and `503 ENVOY_UNAVAILABLE` when the listener cannot be reached, each for up to 5 s after that listener read without asking the listener again.
   Neither is an empty list: a client reads neither as "no agents".
-  `limit`, a whole number of 1 or more (else `400 INVALID_QUERY`), lists that many of the newest seen sessions alone and reads the open asks and last activity of those alone; the command bar's roster read (`read_roster`) sends 50, so a run's read of a roster of any size loads no more rows than it answers.
-  Without it every session is listed.
 
 - `/api/v1/agents/known?id=&id=` (GET; cookie, trusted header, or bearer; needs the `person` scope)
 
@@ -7116,8 +7092,6 @@ Each item below names a path with its method and identity, then its purpose.
   A write that finds the setting as it asks changes nothing and appends no event; a change appends `project.updated`, with the project row and its writer.
   The answer is the project as `GET /api/v1/projects` lists it.
   `dispatch project-update --project <KEY> --proven-sessions on|off` sends the `PUT` or the `DELETE`.
-  The command bar offers the setting as a row of a plan (`dispatch_project_update`), which waits for the person in every mode, and its Undo sends the other route.
-  Undo makes that write conditional by an in-process condition on the request's context, never a body member: the project must hold the setting the change left, and no `project.updated` event after that change may have changed it, else `409 PROJECT_CHANGED`, nothing written; a write back that carries no such condition is `500 GOING_CONDITION_MISSING`, nothing written.
   Only the project's roll-out issue turns it on, once the project's daemon and pods write with tokens of their own: turned on before that, it stops every architect write and every role-holder publication on the shared token until a person turns it off, which costs time and loses no data.
 
 - `/api/v1/projects/{key}/controller` (GET, PUT; cookie, trusted header, or bearer)
@@ -7218,13 +7192,10 @@ Each item below names a path with its method and identity, then its purpose.
 
 - `/api/v1/settings/new-issue` (GET; cookie, trusted header, or bearer)
 
-  What the command bar files a person's words as a new issue with:
-  `{label, session}`, the label that new issue carries and the session it is routed to, as `DISPATCH_NEW_ISSUE_LABEL` and `DISPATCH_NEW_ISSUE_SESSION` set them.
-  Each is `""` where the deployment set none: the issue then carries no label, and takes no route.
-  Two readers file with it.
-  Enter on the bar's File as a new issue starts a new_issue run (`POST /api/v1/going/runs` with `kind` `new_issue`), whose create carries the label among its labels and the route `session:<id>`.
-  Where no deciding model is configured, the bar's New issue group writes the issue itself: `POST /api/v1/issues` with the label, `POST /api/v1/issues/{key}/artifacts` with its Verification document, and `PATCH /api/v1/issues/{key}` with the route `session:<id>`.
-  Neither posts a message on the issue, and neither sends the session a first message, since a message to an agent is a change of a plan the person approves.
+  What the dashboard's search bar files a person's typed words as when those words match nothing it found:
+  `{label, session}`, the label that new issue carries and the session it is routed to and its first message goes to, as `DISPATCH_NEW_ISSUE_LABEL` and `DISPATCH_NEW_ISSUE_SESSION` set them.
+  Each is `""` where the deployment set none: the issue then carries no label, and the bar makes it and starts no conversation on it.
+  The bar writes the issue itself, through `POST /api/v1/issues` and the issue's own artifact, patch and message routes, so this read is all the configuration adds to the API.
 
 - `/api/v1/projects/{key}/default-assignee` (PUT; cookie, trusted header, or bearer; needs the `person` scope)
 
@@ -7337,7 +7308,7 @@ Each item below names a path with its method and identity, then its purpose.
     `moved=true` adds `moved_at` and `moved_by` to each summary standing in `backlog` or `icebox`: when the issue was moved there and who moved it, read from its newest `issue.updated` event that set one of the two statuses, as the second fault of `GET /api/v1/priorities` reads them;
     a summary standing elsewhere, or whose events do not reach back to the move, carries neither field, and a listing without `moved=true` reads no event and carries neither on any summary.
 
-  - Summaries contain `key`, `project` (the key of the project the issue belongs to), `title`, `status`, `priority`, `resolved_priority`, `priority_from`, `parent`, `assignee`, `route`, `route_status`, `route_holder`, `route_status_reason`, `updated_at`, `closed_at` (when the issue was closed, null while it is open), `last_seq`, and `open_asks`.
+  - Summaries contain `key`, `title`, `status`, `priority`, `resolved_priority`, `priority_from`, `parent`, `assignee`, `route`, `route_status`, `route_holder`, `route_status_reason`, `updated_at`, `closed_at` (when the issue was closed, null while it is open), `last_seq`, and `open_asks`.
     Every issue read (this list, `?pinned=true`, and `GET /api/v1/issues/{key}`) resolves `route_status` against the process's one copy of the listener's `GET /v1/sessions`, stored in no table:
     that copy is at most 5 s old, one listener call refreshes it for every read that asks while it runs, and a listener that fails or does not answer within 2 s is asked again only after 5 s, every read in that window reading `unknown` at once.
     The status is `live` (a live session holds the role, or the session is live;
@@ -7361,7 +7332,6 @@ Each item below names a path with its method and identity, then its purpose.
   every match ranked on one list across the kinds by one score (above), with `<mark>` snippets and SPA `href`s.
   One page `{results, total, reachable, limit, offset, took_ms, search_id}`:
   `limit` 1–50 (default 20), `offset` 0 or more (default 0), `total` every match, `reachable` the hits the pages can return (each leg's best 100).
-  A hit an issue owns (the issue itself, or its document, comment, ask or message) carries the issue's project in `owner.project`, as a project document's hit carries the document's.
   `search_id` is the id of the search's record, under which the command bar reports a hit the person opens ([Search](#search)); an answer of a build before the record carries none.
   `kind` is repeated once per kind wanted (`issue`, `document`, `comment`, `ask`, `message`) and ranks, counts and pages those kinds alone; with none named every kind is searched, and it is declared on the results route below ([Search](#search)).
   Every `ask` hit carries `ask`, where the ask stands when the search ran:
@@ -7375,16 +7345,14 @@ Each item below names a path with its method and identity, then its purpose.
   A stop-word-only query returns `200` with no results.
   `400 CAP_EXCEEDED` over 1,000 characters (`contracts.SearchQueryMax`, UTF-16 units after trimming), since the query rides in the URL;
   `400 INVALID_PROJECT` for a project that is not a project key (none searches every project); `400 INVALID_LIMIT`; `400 INVALID_OFFSET`.
-
-  - Each statement has a 15 s limit (9 s for meaning at a cut) and checks for disconnects each second.
-    The second search for the rarest words has its own statement limit.
-    If the meaning statement times out, Dispatch logs it and tries keywords once within the request deadline, for at most 1 s (6 s at a cut), or beside it where `DISPATCH_SEARCH_HEDGE_AFTER` hedges.
-    It returns a nonempty keyword page with `degraded: "meaning_timeout"`.
-    Otherwise a statement timeout returns `503 SEARCH_TIMEOUT`, which the web app and CLI do not retry automatically.
-    The web app does not automatically repeat a search after it returns marked keyword hits because of a meaning timeout.
-    A fifth concurrent meaning search returns `503 SEARCH_BUSY` with `Retry-After: 1`; the web app and CLI honor that header.
-    Keyword-only searches use no slot, and related-item checks can use only three of the four slots.
-
+  Each statement has a 15 s limit (9 s for meaning at a cut) and checks for disconnects each second.
+  The second search for the rarest words has its own statement limit.
+  If the meaning statement times out, Dispatch logs it and tries keywords once within the request deadline, for at most 1 s (6 s at a cut), or beside it where `DISPATCH_SEARCH_HEDGE_AFTER` hedges.
+  It returns a nonempty keyword page with `degraded: "meaning_timeout"`.
+  Otherwise a statement timeout returns `503 SEARCH_TIMEOUT`, which the web app and CLI do not retry automatically.
+  The web app does not automatically repeat a search after it returns marked keyword hits because of a meaning timeout.
+  A fifth concurrent meaning search returns `503 SEARCH_BUSY` with `Retry-After: 1`; the web app and CLI honor that header.
+  Keyword-only searches use no slot, and related-item checks can use only three of the four slots.
   This route declares `q`, `project`, `limit` and `offset` alone.
   `number_project`, `status`, `author`, `updated_since`, `keywords_only` and `kind` are declared on `GET /api/v1/search/results` below, and a client sends a search carrying one of them there.
   It still reads all ten, refusing each of those six under its own code (`400 INVALID_NUMBER_PROJECT`, `INVALID_STATUS`, `INVALID_AUTHOR`, `INVALID_UPDATED_SINCE`, `INVALID_KEYWORDS_ONLY`, `INVALID_QUERY`), so a page served by an earlier release that sends one here is still answered narrowed ([Search](#search)).
@@ -7420,15 +7388,12 @@ Each item below names a path with its method and identity, then its purpose.
 
 - `/api/v1/going/catalogue` (GET; cookie, trusted header, or bearer)
 
-  The catalogue of operations an agent may propose on Dispatch's graph: nineteen of the dispatch tools that write, the ones `api/going_tools.go` marks `Proposed`, of the specs agents already operate Dispatch with (`packages/contracts/src/dispatch-tools.ts`); the route's own description names no count, and the answer's rows are the count.
-  Its `/api/v2` successor, `GET /api/v2/going-actions`, serves another set, the 26 tools that write of `/api/v2`'s freeze (`goingToolRoutesV2`, `api/going_catalogue.go`): every tool spec that wrote when `/api/v2` began but `dispatch_review` and `dispatch_project_update`, and no tool spec that writes and was added later; its `total` and its description both give that count, the description's taken from that table.
-  `dispatch_review` is not among them, on purpose: a review records an approval or a changes request in a person's name, and the decision call that chooses from this catalogue never names one; a command-bar run proposes a review only as a row of its plan, which waits for the person in every mode.
-  Nor is `dispatch_project_update`, which turns a check of a project on or off (its proven-sessions setting), and the decision call that chooses from this catalogue never names it; a command-bar run proposes it only as a row of its plan, which waits for the person in every mode.
-  Nor are `dispatch_follow` and `dispatch_unfollow`: every row of each binds the calling session, and a command-bar run acts as a person with no session, so its plan refuses them; both stay tools a session calls (`api/going_tools.go`).
+  The catalogue of operations an agent may propose on Dispatch's graph: every tool spec that writes but the ones `goingToolsLeftOut` (`internal/dispatch/api/going_catalogue.go`) names, of the specs agents already operate Dispatch with (`packages/contracts/src/dispatch-tools.ts`); the route's own description names no count, and the answer's rows (and `total` on `/api/v2`) are the count, and it names each tool it leaves out with its reason, read from that list.
+  The loop that proposes operations on the graph must never propose any of those tools, so the catalogue leaves them out on purpose.
   Each action carries `action` (the tool's own name, such as `dispatch_issue`), its `description` (the tool spec's own, whole and unchanged, which is what a model chooses on), the `routes` it writes, each a `method` and a `pattern` of this table, the `relations` its verbs write (each a structural edge kind or a `block[]` attribute of a typed block), its `request` (the tool's own argument schema) and an `example` call that schema accepts.
   The catalogue is under the count where a model's choice falls apart, so it is read whole: it takes no query and serves no page.
   A tool naming a row this table does not hold, a row the table does not class as a write, a placeholder no argument of the tool fills, or a relation in neither edge family makes the server refuse to mount the table.
-  A write no catalogue action performs is named by the catalogue's own test instead, and the review route is kept out on purpose; a command-bar run's tools are another set, one for each route a person can use (`api/going_tools.go`).
+  A write no catalogue action performs is named by the catalogue's own test instead: most are work still to do rather than an error, and the writes of the tools `goingToolsLeftOut` names, with the document header's review route, are kept out on purpose.
 
 - `/api/v1/projects/{key}/related?title=&text=&exclude_issue=&exclude_issues=&keywords_only=` (GET, POST; cookie, trusted header, or bearer)
 
@@ -7547,7 +7512,6 @@ Each item below names a path with its method and identity, then its purpose.
   Omitting or leaving `spec` blank gives an empty primary document at version 1.
   `repo` (`owner/name`) is the issue's own repository, which may be any repository at all:
   `400 INVALID_ISSUE` when it is not `owner/name`.
-  `route` is the new issue's route, held to `PATCH /api/v1/issues/{key}`'s rule for a route.
   `due_date` (`YYYY-MM-DD`, `0001-01-01` to `9999-12-31`, or `null`; a day in the past is taken) sets the issue's due date on `POST /api/v1/issues` and `POST /api/v2/issues`:
   any other value is `400 DUE_DATE_INPUT` and creates no issue.
   `parent` may be an issue of any project: `400 PARENT_INPUT` when no such issue exists, and `409 PARENT_INPUT` when the new issue would sit more than 32 links below its root, counting the links in every project.
@@ -7555,25 +7519,19 @@ Each item below names a path with its method and identity, then its purpose.
   A parent of another project passes on no repository, components, `legion` label or assignee:
   `resolved_repo`, an inherited component attachment, the architecture tree's owner and `legion_managed_status` read only the ancestors in the issue's own project, so such an issue takes its own project's default repository, and a create that names no assignee and acts for no person lands on its own project's default assignee rather than the parent's.
   A title over 1,000 characters (`contracts.IssueTitleMax`, UTF-16 units after trimming) is `400 CAP_EXCEEDED` before the duplicate check.
-  A create the route made answers `201`; one naming an external reference Dispatch already holds an issue for answers that issue `200` and makes nothing, which is how a caller (the CLI's "already holds", the command bar's `unchanged` write) tells the two apart.
-
-  - The route refuses a near copy of an open issue of the project, other than the new issue's ancestors, with `409 POSSIBLE_DUPLICATE` and candidates unless `force` is true, once the refusal's `near_copy_checks` row is known to be written;
-    a refusal whose row cannot be written refuses nothing, and the create goes in with `advice.suggestions.near_copy_check` naming the candidate.
-    External references skip the check.
-    A forced create records the issues it went past on its `issue.created` event, under `forced.past`.
-
-  - A create that names `external`, an import of a GitHub issue, names its `project` too: one with no `project`, or an empty one, is `400 INVALID_ISSUE` (`project is required when external is set`), and it writes nothing.
-
-  - A spec whose ask block breaks its content rule (`paragraph+ bullet_list?`:
-    one or more paragraphs, then at most one bullet list, last) is `400 INVALID_ASK_BLOCK`, and a spec whose markdown makes more than 65,536 elements (weighed as Element weights below lists) is `413 CAP_EXCEEDED`, naming the line that passes the limit;
-    so is one whose markdown as stored (what `.../text` answers) would be longer than 1 MiB or make more than 65,536 elements.
-    A spec holding a check block that breaks a `ci_check` rule is `400 INVALID_CI_CHECK` (Document errors below).
-
-  - With `DISPATCH_PARENT_STATUS_RULE` on, a create under a `done` parent is `409 PARENT_STATUS_CONFLICT` `{code, error, issues}`, with `issues` naming the parent (`POST /api/v1/issues/{key}/status-change`, below).
-    A create under a parent and a close of that parent at the same moment never both go through: the one that reaches the parent's row second is refused.
-
-  - When Legion runs the new issue, because it or an issue of its own project above it carries the label `legion`, a create under a parent from a writer that is no person and no architect of the parent or of an issue above it is `403 DOCUMENT_WRITER_NOT_ARCHITECT` (Document errors below).
-    A create under a parent of another project is judged as a root of the new issue's own project, which the check does not judge.
+  Refuses a near copy of an open issue of the project, other than the new issue's ancestors, with `409 POSSIBLE_DUPLICATE` and candidates unless `force` is true, once the refusal's `near_copy_checks` row is known to be written;
+  a refusal whose row cannot be written refuses nothing, and the create goes in with `advice.suggestions.near_copy_check` naming the candidate.
+  External references skip the check.
+  A create that names `external`, an import of a GitHub issue, names its `project` too: one with no `project`, or an empty one, is `400 INVALID_ISSUE` (`project is required when external is set`), and it writes nothing.
+  A forced create records the issues it went past on its `issue.created` event, under `forced.past`.
+  A spec whose ask block breaks its content rule (`paragraph+ bullet_list?`:
+  one or more paragraphs, then at most one bullet list, last) is `400 INVALID_ASK_BLOCK`, and a spec whose markdown makes more than 65,536 elements (weighed as Element weights below lists) is `413 CAP_EXCEEDED`, naming the line that passes the limit;
+  so is one whose markdown as stored (what `.../text` answers) would be longer than 1 MiB or make more than 65,536 elements.
+  A spec holding a check block that breaks a `ci_check` rule is `400 INVALID_CI_CHECK` (Document errors below).
+  With `DISPATCH_PARENT_STATUS_RULE` on, a create under a `done` parent is `409 PARENT_STATUS_CONFLICT` `{code, error, issues}`, with `issues` naming the parent (`POST /api/v1/issues/{key}/status-change`, below).
+  A create under a parent and a close of that parent at the same moment never both go through: the one that reaches the parent's row second is refused.
+  When Legion runs the new issue, because it or an issue of its own project above it carries the label `legion`, a create under a parent from a writer that is no person and no architect of the parent or of an issue above it is `403 DOCUMENT_WRITER_NOT_ARCHITECT` (Document errors below).
+  A create under a parent of another project is judged as a root of the new issue's own project, which the check does not judge.
 
   - A priority of `0` needs the `p0` scope or the project's registered controller on its own broker credential.
     A new issue with no priority of its own takes the priority its parent reads (`resolved_priority`).
@@ -7624,7 +7582,6 @@ Each item below names a path with its method and identity, then its purpose.
     The `PATCH` judges only the pairs it changes: a new status judges the issue with its parent and with each direct child, and a new parent judges the issue with that parent.
     A status the issue already has changes no pair, so it is not judged.
     The `PATCH` takes none of that route's options: it ignores them as members it does not declare.
-  The answer is the issue, with `previous` and `rank_place` beside it (Undo, above, reads them).
 
   - `refuse_open_foreign_children: true`, beside a `status` of `retro` or `done`, asks for the check of an acceptance write, which the Legion daemon's `sign_off` and `close_root` send.
     While the issue has a child of another project in any status but `done` and `icebox`, the write is `409 FOREIGN_CHILD_OPEN` `{code, error, issues}`, each entry of `issues` `{key, project, status}`, in key order.
@@ -7644,31 +7601,30 @@ Each item below names a path with its method and identity, then its purpose.
     Only these checks judge a move out of every tree Legion runs.
     The `parent` write that takes the issue out of Legion, above, is a write of `parent: null`.
 
-  - A close (`status: done`) withdraws every open ask of the issue, whoever's turn it is:
-    decision blocks in its documents, plain asks and requests to approve one of its documents.
-    Each is recorded `resolved` with resolution kind `withdrawn`, naming the closer as the request's actor, with the reason `Withdrawn by the close of <KEY>.`, and gets one `ask.resolved` before `issue.closed`;
-    its block is written `state="resolved"` in the live document.
-    The document's next settlement saves that write, and it writes a version when its rendering differs from the latest version.
-    That settlement runs while the issue is closed too, but it opens no ask and wakes nobody:
-    it changes no ask, records no edit notice, carries no approval, and its repair events carry the settlement's own actor.
-    An ask block that has no ask row gets no ask: the settlement saves it `state="resolved"` and records its author.
-    An ask answered or resolved before the close is left as it was, and the close records no answer and no approval.
+  A close (`status: done`) withdraws every open ask of the issue, whoever's turn it is:
+  decision blocks in its documents, plain asks and requests to approve one of its documents.
+  Each is recorded `resolved` with resolution kind `withdrawn`, naming the closer as the request's actor, with the reason `Withdrawn by the close of <KEY>.`, and gets one `ask.resolved` before `issue.closed`;
+  its block is written `state="resolved"` in the live document.
+  The document's next settlement saves that write, and it writes a version when its rendering differs from the latest version.
+  That settlement runs while the issue is closed too, but it opens no ask and wakes nobody:
+  it changes no ask, records no edit notice, carries no approval, and its repair events carry the settlement's own actor.
+  An ask block that has no ask row gets no ask: the settlement saves it `state="resolved"` and records its author.
+  An ask answered or resolved before the close is left as it was, and the close records no answer and no approval.
+  A reopening `status` (any but `done`) opens again the asks the close withdrew, each with one `ask.opened` before `issue.updated`, and they return to the Inbox.
 
-  - A reopening `status` (any but `done`) opens again the asks the close withdrew, each with one `ask.opened` before `issue.updated`, and they return to the Inbox.
+  - The exception is an approval request a text of whose covered document breaks the form of The Spec (`POST /api/v1/artifacts/{id}/approval-requests`, below):
+    it stays `resolved`, now with resolution kind `resolved`, the findings as its reason and the reopener as its actor, and gets one `ask.resolved` after the `ask.opened` events.
+    Dispatch judges the request at the versions that it names when the reopen ends.
+    A settlement or a version write after the reopen moves an open request with no judgment, as it moves each open request.
+    The request then waits on its agent.
+    Only a settlement's version that holds, byte for byte, the text of the version that the request names, while the request waits on the person, keeps the person's turn.
+    A named version and an upload of the same text leave the request with its agent.
+    And Dispatch refuses a person's approval of a version that breaks the form.
+    The reopen still answers `200`, and the repair pass treats an issue an older build reopened the same way.
 
-    - The exception is an approval request a text of whose covered document breaks the form of The Spec (`POST /api/v1/artifacts/{id}/approval-requests`, below):
-      it stays `resolved`, now with resolution kind `resolved`, the findings as its reason and the reopener as its actor, and gets one `ask.resolved` after the `ask.opened` events.
-      Dispatch judges the request at the versions that it names when the reopen ends.
-      A settlement or a version write after the reopen moves an open request with no judgment, as it moves each open request.
-      The request then waits on its agent.
-      Only a settlement's version that holds, byte for byte, the text of the version that the request names, while the request waits on the person, keeps the person's turn.
-      A named version and an upload of the same text leave the request with its agent.
-      And Dispatch refuses a person's approval of a version that breaks the form.
-      The reopen still answers `200`, and the repair pass treats an issue an older build reopened the same way.
-
-    The reopen also marks owed each document whose ask blocks wait for it, and the settlement after the reopen opens the ask of a block that has none, credited to its recorded author, retracts a restored ask whose block left its document while the issue was closed, restores a retracted ask whose block came back, and takes into a restored ask the wording that a person gave its block while the issue was closed.
-    For each document whose latest version holds every stored edit, the reopen moves the open approval request that names it to that version and carries an approval to that version, as that version's own write does on an open issue, so a request that the reopen restores names the version that a settlement wrote while the issue was closed.
-    A document with stored edits that its latest version does not hold, the reopen's own block writes among them, is left to the settlement that saves them, and that settlement's version moves the request and carries the approval.
+  The reopen also marks owed each document whose ask blocks wait for it, and the settlement after the reopen opens the ask of a block that has none, credited to its recorded author, retracts a restored ask whose block left its document while the issue was closed, restores a retracted ask whose block came back, and takes into a restored ask the wording that a person gave its block while the issue was closed.
+  For each document whose latest version holds every stored edit, the reopen moves the open approval request that names it to that version and carries an approval to that version, as that version's own write does on an open issue, so a request that the reopen restores names the version that a settlement wrote while the issue was closed.
+  A document with stored edits that its latest version does not hold, the reopen's own block writes among them, is left to the settlement that saves them, and that settlement's version moves the request and carries the approval.
 
 - `/api/v1/issues/{key}/status-change` (POST; cookie, trusted header, or bearer)
 
@@ -8457,9 +8413,6 @@ Each item below names a path with its method and identity, then its purpose.
   Any other file's kind is read from its bytes, never from the part's declared `Content-Type`:
   it is `image` only when its bytes are a PNG, JPEG, GIF or WebP, stored with `mime` the type its bytes are (a JPEG declared `image/png` is `image/jpeg`), and otherwise a `file` under its declared type, an SVG among them, so no client stores other bytes as an image.
   An upload's name finds the issue's artifact whose name or slug it is, so a name that is an artifact's slug (`plan-md` for `plan.md`) is that artifact's next version, never a second artifact the same reference would also name.
-  The command bar's in-process caller makes an upload a create alone, or conditional on the document its read found, by a condition on the request's context, never in the body: `409 DOCUMENT_EXISTS` refuses a create alone whose name the issue already holds, and `409 DOCUMENT_CHANGED` an undo's write back whose name no longer finds that document; neither writes anything.
-  The write back names the token that read returned as its `precondition`, as any upload does.
-  A body naming `expect_new`, from any client, is answered as one that does not name it.
 
   - A document an issue first holds under `verification.md`, `plan.md` or `decisions.md` carries that role (`artifacts.role`, `verification`, `plan` or `decisions`), which the row keeps for good:
     a later upload of the same name is that document's next version, and no upload moves a role.
@@ -8499,7 +8452,7 @@ Each item below names a path with its method and identity, then its purpose.
 
 - `/api/v1/projects/{key}/artifacts` (GET, POST; cookie, trusted header, or bearer)
 
-  List non-primary project artifacts (or only unlinked documents with `?unlinked=true`), or create an unlinked project artifact, its kind read, and a new artifact's name held to 2692 bytes, as an issue upload's are, the command bar's conditions holding as they do there.
+  List non-primary project artifacts (or only unlinked documents with `?unlinked=true`), or create an unlinked project artifact, its kind read, and a new artifact's name held to 2692 bytes, as an issue upload's are.
   An ask block whose body breaks its content rule (`paragraph+ bullet_list?`:
   one or more paragraphs, then at most one bullet list, last) is `400 INVALID_ASK_BLOCK`; a new version is held to it only for the asks it writes or changes.
   A check block that breaks a `ci_check` rule is `400 INVALID_CI_CHECK` (Document errors below).
@@ -8597,7 +8550,7 @@ Each item below names a path with its method and identity, then its purpose.
 
   - While the row waits on the human, the same summary or none is a repeat that answers `200` with no event, and a different one is `409 APPROVAL_WAITS_ON_HUMAN` and changes nothing, since it would rewrite the card the human is reading.
 
-  It answers `201` when it wrote anything, with the document's `approval` as the call left it (`waiting_on` while awaiting), and `opened`, true only where this request opened the ask it answers.
+  It answers `201` when it wrote anything, with the document's `approval` as the call left it (`waiting_on` while awaiting).
   Two parts of the route have items of their own:
 
   - Every answer carries `coverage`, one line per requirement of the issue's spec with no check, or the single line `the spec marks no requirements` for a spec that marks none (`GET /api/v1/issues/{key}/coverage`), and no line at all for a covered spec;
