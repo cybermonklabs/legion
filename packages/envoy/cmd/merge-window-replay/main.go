@@ -249,6 +249,7 @@ func runRecord(ctx context.Context, args []string, stdout io.Writer, log *slog.L
 
 	rawGH := newGHGitHubReader(repo, ghOwnersDir)
 	rawGH.readTimeout = readTimeout
+	rawGH.log = log
 	rawD := &dispatchCLIReader{readTimeout: readTimeout}
 	var gh replay.GitHubReader = rawGH
 	var d replay.DispatchReader = rawD

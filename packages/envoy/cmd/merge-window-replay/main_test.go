@@ -6,11 +6,13 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"github.com/sjawhar/envoy/internal/clock/clocktest"
 	"github.com/sjawhar/envoy/internal/dispatch/mergewindow/conflicts"
 	"github.com/sjawhar/envoy/internal/dispatch/mergewindow/mergewindowtest"
 	"github.com/sjawhar/envoy/internal/dispatch/mergewindow/replay"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
 	"github.com/sjawhar/envoy/internal/testpg/testdb"
+	"github.com/sjawhar/envoy/internal/testwait"
 	"github.com/sjawhar/envoy/testexec"
 	"log/slog"
 	"net/url"
@@ -538,6 +540,105 @@ exit 2
 	other := newGHGitHubReader("missing-owner/app", ownersDir)
 	if other.configDir != "" {
 		t.Fatalf("missing owner configDir = %q, want empty", other.configDir)
+	}
+}
+
+// TestGHReaderWaitsOutGitHubsRateLimit: a read GitHub refuses for its rate limit is sent again once
+// the limit has reset. The fake gh refuses the first GraphQL read as GitHub refuses a spent
+// installation budget, answers `gh api rate_limit` with the graphql resource at 0 points and its
+// reset 2 seconds ahead, and answers the read sent after that. The reader waits on its clock until
+// the reset plus its margin, sends nothing more in that time, logs the wait in one line at INFO,
+// and answers the second read's data.
+func TestGHReaderWaitsOutGitHubsRateLimit(t *testing.T) {
+	t.Parallel()
+	tmp := t.TempDir()
+	calls := filepath.Join(tmp, "calls.txt")
+	refused := filepath.Join(tmp, "refused")
+	fake := clocktest.New(time.Date(2026, 12, 4, 6, 8, 0, 0, time.UTC))
+	reset := fake.Now().Add(2 * time.Second)
+
+	stubGH := filepath.Join(tmp, "gh")
+	script := fmt.Sprintf(`#!/bin/sh
+set -e
+echo "$*" >> %q
+if [ "$1" = "api" ] && [ "$2" = "rate_limit" ] && [ $# -eq 2 ]; then
+  printf '{"resources":{"core":{"limit":5000,"used":0,"remaining":5000,"reset":%d},"graphql":{"limit":5000,"used":5000,"remaining":0,"reset":%d}}}'
+  exit 0
+fi
+if [ "$1" = "api" ] && [ "$2" = "graphql" ] && [ "$3" = "--input" ] && [ "$4" = "-" ]; then
+  cat > /dev/null
+  if [ ! -e %q ]; then
+    : > %q
+    printf '{"errors":[{"type":"RATE_LIMITED","message":"API rate limit already exceeded for installation ID 177587268."}]}'
+    echo 'gh: API rate limit already exceeded for installation ID 177587268.' >&2
+    exit 1
+  fi
+  printf '{"data":{"rateLimit":{"cost":1,"limit":5000,"remaining":4999,"resetAt":"2026-12-04T07:08:00Z"},"viewer":{"login":"bot"}}}'
+  exit 0
+fi
+echo "unexpected args: $*" >&2
+exit 2
+`, calls, reset.Add(time.Hour).Unix(), reset.Unix(), refused, refused)
+	if err := testexec.WriteFile(stubGH, []byte(script), 0o755); err != nil {
+		t.Fatalf("WriteFile(stub gh): %v", err)
+	}
+	readCalls := func() string {
+		b, err := os.ReadFile(calls)
+		if err != nil {
+			t.Fatal(err)
+		}
+		return string(b)
+	}
+
+	var logs bytes.Buffer
+	reader := newGHGitHubReader("acme/app", "")
+	reader.ghBin = stubGH
+	reader.clock = fake
+	reader.log = slog.New(slog.NewTextHandler(&logs, nil))
+
+	type answer struct {
+		data json.RawMessage
+		err  error
+	}
+	answered := make(chan answer, 1)
+	go func() {
+		data, err := reader.GraphQL(t.Context(), "query Test { viewer { login } }", nil)
+		answered <- answer{data, err}
+	}()
+
+	wake := reset.Add(rateLimitResetMargin)
+	testwait.Until(t, "the reader's wait for the graphql limit's reset, armed for "+wake.Format(time.RFC3339), func() ([]time.Time, bool) {
+		select {
+		case a := <-answered:
+			t.Fatalf("GraphQL answered with no wait for the limit's reset: data %s, error %v", a.data, a.err)
+		default:
+		}
+		armed := fake.Armed()
+		return armed, slices.ContainsFunc(armed, wake.Equal)
+	})
+	if got, want := readCalls(), "api graphql --input -\napi rate_limit\n"; got != want {
+		t.Fatalf("gh calls before the reset = %q, want %q", got, want)
+	}
+
+	fake.Set(wake)
+	a := testwait.Receive(t, "the GraphQL read sent again after the reset", answered)
+	if a.err != nil {
+		t.Fatalf("GraphQL after the wait: %v", a.err)
+	}
+	if !strings.Contains(string(a.data), `"login":"bot"`) {
+		t.Fatalf("GraphQL data after the wait = %s", a.data)
+	}
+	if got, want := readCalls(), "api graphql --input -\napi rate_limit\napi graphql --input -\n"; got != want {
+		t.Fatalf("gh calls = %q, want %q", got, want)
+	}
+	lines := strings.Split(strings.TrimSpace(logs.String()), "\n")
+	if len(lines) != 1 {
+		t.Fatalf("logged %d lines, want 1:\n%s", len(lines), logs.String())
+	}
+	for _, want := range []string{"level=INFO", "resource=graphql", "remaining=0", "reset=" + reset.Format("2006-01-02T15:04:05")} {
+		if !strings.Contains(lines[0], want) {
+			t.Errorf("the wait's log line %q holds no %q", lines[0], want)
+		}
 	}
 }
 

@@ -20,6 +20,7 @@ import (
 	"sync/atomic"
 	"time"
 
+	"github.com/sjawhar/envoy/internal/clock"
 	"github.com/sjawhar/envoy/internal/dispatch/mergewindow/replay"
 	"github.com/sjawhar/envoy/internal/procgroup"
 )
@@ -29,23 +30,37 @@ const (
 	// childWaitDelay bounds how long exec.Cmd.Wait waits for stdout/stderr pipes to close after
 	// a child exits or is killed (for example if a grandchild escaped its process group).
 	childWaitDelay = 5 * time.Second
+	// rateLimitWaits is how many times one read of the GitHub reader waits out GitHub's rate limit
+	// before it answers GitHub's refusal.
+	rateLimitWaits = 3
+	// rateLimitResetMargin is how long past a spent limit's reset the GitHub reader reads again.
+	rateLimitResetMargin = 5 * time.Second
+	// rateLimitPause is how long the GitHub reader waits after a refusal for a limit
+	// `gh api rate_limit` shows no future reset of: a secondary limit, or a limit already reset.
+	rateLimitPause = time.Minute
 )
 
 // ghGitHubReader implements replay.GitHubReader by invoking `gh api` so no token is ever read,
-// stored, logged, or placed on a command line by merge-window-replay.
+// stored, logged, or placed on a command line by merge-window-replay. A read GitHub refuses for its
+// rate limit waits for the limit and is sent again (waitOutRateLimit); the read cache, which wraps
+// this reader, answers a cached read with no wait.
 type ghGitHubReader struct {
 	ghBin       string
 	repo        string
 	configDir   string
 	readTimeout time.Duration
 	points      atomic.Int64
+	// log takes the line the reader logs for each wait for GitHub's rate limit.
+	log *slog.Logger
+	// clock is what the reader waits for GitHub's rate limit on.
+	clock clock.Clock
 }
 
 // newGHGitHubReader constructs a GitHubReader for repo ("owner/name"). When ownersDir is non-empty
 // and <ownersDir>/<owner> is an existing directory, gh runs with GH_CONFIG_DIR set to that
 // directory.
 func newGHGitHubReader(repo, ownersDir string) *ghGitHubReader {
-	r := &ghGitHubReader{repo: repo}
+	r := &ghGitHubReader{repo: repo, log: slog.New(slog.DiscardHandler), clock: clock.Real()}
 	if ownersDir != "" {
 		owner, _, ok := strings.Cut(repo, "/")
 		if ok && owner != "" && owner != "." && owner != ".." && !strings.Contains(owner, `\`) {
@@ -109,7 +124,7 @@ func runCLI(ctx context.Context, timeout time.Duration, build func(context.Conte
 
 // GraphQL runs `gh api graphql --input -` with {"query":..., "variables":...} on stdin and returns
 // the "data" member. A response carrying GraphQL "errors" returns an error naming the first
-// message.
+// message. A read GitHub refuses for a rate limit is sent again after a wait (waitOutRateLimit).
 func (r *ghGitHubReader) GraphQL(ctx context.Context, query string, variables map[string]any) (json.RawMessage, error) {
 	payload, err := json.Marshal(struct {
 		Query     string         `json:"query"`
@@ -121,7 +136,16 @@ func (r *ghGitHubReader) GraphQL(ctx context.Context, query string, variables ma
 	if err != nil {
 		return nil, fmt.Errorf("encode GraphQL request: %w", err)
 	}
+	var data json.RawMessage
+	err = r.waitOutRateLimit(ctx, "graphql", func() (err error) {
+		data, err = r.sendGraphQL(ctx, payload)
+		return err
+	})
+	return data, err
+}
 
+// sendGraphQL sends payload once to `gh api graphql --input -` and returns the "data" member.
+func (r *ghGitHubReader) sendGraphQL(ctx context.Context, payload []byte) (json.RawMessage, error) {
 	var stdout, stderr bytes.Buffer
 	runErr := runCLI(ctx, r.readTimeout, func(callCtx context.Context) *exec.Cmd {
 		cmd := r.command(callCtx, "api", "graphql", "--input", "-")
@@ -180,11 +204,23 @@ func (r *ghGitHubReader) GraphQL(ctx context.Context, query string, variables ma
 }
 
 // REST runs `gh api -i <path>`, parses the HTTP status line and headers, and returns the JSON body
-// and the Link rel="next" path (with scheme, host, and leading slash stripped), or "" for none.
+// and the Link rel="next" path (with scheme, host, and leading slash stripped), or "" for none. A
+// read GitHub refuses for a rate limit is sent again after a wait (waitOutRateLimit).
 func (r *ghGitHubReader) REST(ctx context.Context, path string) (json.RawMessage, string, error) {
 	if path == "" || strings.HasPrefix(path, "-") {
 		return nil, "", fmt.Errorf("gh api: invalid REST path %q", path)
 	}
+	var body json.RawMessage
+	var next string
+	err := r.waitOutRateLimit(ctx, "core", func() (err error) {
+		body, next, err = r.sendREST(ctx, path)
+		return err
+	})
+	return body, next, err
+}
+
+// sendREST sends one `gh api -i <path>` and returns the JSON body and the next page's path.
+func (r *ghGitHubReader) sendREST(ctx context.Context, path string) (json.RawMessage, string, error) {
 	var stdout, stderr bytes.Buffer
 	runErr := runCLI(ctx, r.readTimeout, func(callCtx context.Context) *exec.Cmd {
 		cmd := r.command(callCtx, "api", "-i", path)
@@ -228,6 +264,85 @@ func (r *ghGitHubReader) REST(ctx context.Context, path string) (json.RawMessage
 		return nil, "", fmt.Errorf("gh api %s: body is not valid JSON", path)
 	}
 	return json.RawMessage(trimmedBody), next, nil
+}
+
+// waitOutRateLimit calls send, and calls it again after each wait for GitHub's rate limit on
+// resource (waitForRateLimit) while GitHub refuses the read for a rate limit, rateLimitWaits waits
+// at most. A refusal after them, and any other error, is send's error. readTimeout bounds each
+// send and never a wait.
+func (r *ghGitHubReader) waitOutRateLimit(ctx context.Context, resource string, send func() error) error {
+	for waits := 0; ; waits++ {
+		err := send()
+		if err == nil || waits == rateLimitWaits || !isRateLimitRefusal(err) {
+			return err
+		}
+		if err := r.waitForRateLimit(ctx, resource); err != nil {
+			return err
+		}
+	}
+}
+
+// waitForRateLimit waits for GitHub's rate limit on resource ("graphql" or "core") after GitHub
+// refused a read for a rate limit. It reads `gh api rate_limit`, which GitHub does not count against
+// the limit: where resource has no points remaining and its reset is ahead, it waits until the reset
+// plus rateLimitResetMargin; otherwise (a secondary limit, a limit already reset, or a rate_limit
+// read that failed) it waits rateLimitPause. It logs the wait in one line at INFO, and returns ctx's
+// error where ctx ends first.
+func (r *ghGitHubReader) waitForRateLimit(ctx context.Context, resource string) error {
+	limit, err := r.readRateLimit(ctx, resource)
+	if ctxErr := ctx.Err(); ctxErr != nil {
+		return ctxErr
+	}
+	now := r.clock.Now()
+	wait := rateLimitPause
+	attrs := []any{"resource", resource}
+	if err != nil {
+		attrs = append(attrs, "error", err)
+	} else {
+		reset := time.Unix(limit.Reset, 0).UTC()
+		attrs = append(attrs, "remaining", limit.Remaining, "reset", reset)
+		if limit.Remaining == 0 && reset.After(now) {
+			wait = reset.Add(rateLimitResetMargin).Sub(now)
+		}
+	}
+	r.log.Info("GitHub refused a read for its rate limit: waiting to send it again",
+		append(attrs, "until", now.Add(wait).UTC())...)
+	return r.clock.Sleep(ctx, wait)
+}
+
+// rateLimitResource is one resource of GitHub's answer to GET /rate_limit.
+type rateLimitResource struct {
+	Remaining int `json:"remaining"`
+	// Reset is when the resource's points come back, in Unix seconds.
+	Reset int64 `json:"reset"`
+}
+
+// readRateLimit runs `gh api rate_limit` and returns its resource.
+func (r *ghGitHubReader) readRateLimit(ctx context.Context, resource string) (rateLimitResource, error) {
+	var stdout, stderr bytes.Buffer
+	runErr := runCLI(ctx, r.readTimeout, func(callCtx context.Context) *exec.Cmd {
+		cmd := r.command(callCtx, "api", "rate_limit")
+		cmd.Stdout = &stdout
+		cmd.Stderr = &stderr
+		return cmd
+	})
+	if runErr != nil {
+		if detail := firstLine(stderr.String()); detail != "" {
+			return rateLimitResource{}, fmt.Errorf("gh api rate_limit: %w: %s", runErr, detail)
+		}
+		return rateLimitResource{}, fmt.Errorf("gh api rate_limit: %w", runErr)
+	}
+	var answer struct {
+		Resources map[string]rateLimitResource `json:"resources"`
+	}
+	if err := json.Unmarshal(stdout.Bytes(), &answer); err != nil {
+		return rateLimitResource{}, fmt.Errorf("gh api rate_limit: %w", err)
+	}
+	limit, ok := answer.Resources[resource]
+	if !ok {
+		return rateLimitResource{}, fmt.Errorf("gh api rate_limit: the answer names no %s resource", resource)
+	}
+	return limit, nil
 }
 
 // byName is path with a leading repositories/<id>/, the spelling of GitHub's next links, written
@@ -615,6 +730,13 @@ func isNotFoundError(msg string) bool {
 		}
 	}
 	return false
+}
+
+// isRateLimitRefusal is whether err is GitHub's refusal of a read for a rate limit, whose words
+// name one in any case: "API rate limit exceeded", "API rate limit already exceeded", "You have
+// exceeded a secondary rate limit".
+func isRateLimitRefusal(err error) bool {
+	return strings.Contains(strings.ToLower(err.Error()), "rate limit")
 }
 
 func firstLine(s string) string {
