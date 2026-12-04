@@ -105,8 +105,9 @@ type hiddenSide struct {
 // of what it makes, and leaves its title as it is. The sweep's delivery cases are made the same
 // way. The writes whose answer depends on the session's own rows (rule 3, hiddenSessionRefusals)
 // answer 404 NOT_FOUND as the hidden session, as a hidden object does, and leave every session
-// group as it was: a create that names the session as a member, every edit by it (each reads
-// whether the group holds it), and the title rule's read of its title, each named with its reason.
+// group as it was: a create that names the session as a member, every edit and every delete by it
+// (each reads whether the group holds it), and the title rule's read of its title, each named with
+// its reason.
 //
 // After the run, each hidden session's node, its title and its group membership are as they
 // were, and its only new facts are those of the items the run's writes and their setups made,
@@ -535,11 +536,14 @@ func filledForAlice(t *testing.T, handler http.Handler, database *store.Store) h
 func hiddenSessionRefusals() map[string]string {
 	const adds = "the create names the session as a member, so its answer depends on which group holds it (delivery's refuseHeldSessions, 409 SESSION_IN_GROUP naming that group) and the write would add its membership: it answers 404 as for a hidden object and creates nothing"
 	const edits = "every edit by the session decides on whether the group holds it (delivery's holdsActor), and this one adds it as a member besides: it answers 404 as for a hidden object and changes nothing"
+	const deletes = "every delete by the session leaves its own membership out of the members it refuses as unseen (delivery's refuseUnseenMembers), so its answer depends on whether the group holds it: it answers 404 as for a hidden object and deletes nothing"
 	return map[string]string{
-		http.MethodPost + " /api/v1/delivery/session-groups":       adds,
-		http.MethodPost + " /api/v2/session-groups":                adds,
-		http.MethodPatch + " /api/v1/delivery/session-groups/{id}": edits,
-		http.MethodPatch + " /api/v2/session-groups/{id}":          edits,
+		http.MethodPost + " /api/v1/delivery/session-groups":        adds,
+		http.MethodPost + " /api/v2/session-groups":                 adds,
+		http.MethodPatch + " /api/v1/delivery/session-groups/{id}":  edits,
+		http.MethodPatch + " /api/v2/session-groups/{id}":           edits,
+		http.MethodDelete + " /api/v1/delivery/session-groups/{id}": deletes,
+		http.MethodDelete + " /api/v2/session-groups/{id}":          deletes,
 	}
 }
 

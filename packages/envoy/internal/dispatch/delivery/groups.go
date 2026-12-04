@@ -472,10 +472,16 @@ func actorMembership(sessions []string, actor model.Actor) (own string, others [
 // seen, the group's members as the request role reads them, does not name, the session of the
 // write's own actor aside: that one membership its own request reads as the owner alone
 // (holdsActor), so it is no unseen member, and an edit decides on it there. The members are read
-// as the owner (store.AsOwner), since the request role reads only those its viewer sees.
+// as the owner (store.AsOwner), since the request role reads only those its viewer sees. Where
+// the actor's session is one the request only claims, tied to a project the viewer does not see,
+// it answers ErrSessionHidden (writeActor.refuseHidden) and reads nothing: leaving that session
+// aside would tell the caller whether the group holds it.
 func refuseUnseenMembers(ctx context.Context, tx pgx.Tx, id string, seen []string, actor *writeActor) error {
 	actorID := ""
 	if actor.Kind == "session" {
+		if err := actor.refuseHidden(ctx, tx); err != nil {
+			return err
+		}
 		actorID = actor.ID
 	}
 	var unseen bool
@@ -633,9 +639,10 @@ func UpdateSessionGroup(ctx context.Context, tx pgx.Tx, id string, update Sessio
 // DeleteSessionGroup deletes the group id and its memberships in tx, so its sessions show as
 // themselves again; ErrSessionGroupNotFound when no group the request role reads has that id, and
 // ErrSessionGroupHoldsUnseen when the group holds a session the writer may not see
-// (refuseUnseenMembers), whose membership the delete would take with it. Its delete is sent with
-// the change log's lock before it in one round trip, as writeSessionGroup sends a write's
-// statements.
+// (refuseUnseenMembers), whose membership the delete would take with it. A delete by a session
+// the request only claims that is tied to a project the viewer does not see answers
+// ErrSessionHidden and deletes nothing, as an edit by it does. Its delete is sent with the change
+// log's lock before it in one round trip, as writeSessionGroup sends a write's statements.
 func DeleteSessionGroup(ctx context.Context, tx pgx.Tx, id string, actor model.Actor) error {
 	writer := &writeActor{Actor: actor}
 	if err := lockSessionGroups(ctx, tx); err != nil {

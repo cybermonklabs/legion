@@ -2,6 +2,8 @@ package delivery
 
 import (
 	"context"
+	"errors"
+	"slices"
 	"testing"
 	"time"
 
@@ -9,6 +11,7 @@ import (
 
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
+	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
 )
 
 var groupTestActor = model.Actor{Kind: "user", ID: "alice"}
@@ -120,4 +123,69 @@ func TestEachRenameOfAGroupAheadOfTheClockHoldsALaterUpdatedAt(t *testing.T) {
 			t.Fatalf("rename %d answered %q at %s, want %q at %s, one microsecond past the version before it", step+1, renamed.Name, renamed.UpdatedAt, name, want)
 		}
 	}
+}
+
+// A delete by a session the request only claims, which the claimed-session gate hides from the
+// request's viewer (store.ClaimedSessionHidden), answers ErrSessionHidden and deletes nothing. The
+// group Crew holds groups-seen-s, tied to the public project SEEN, and groups-hush-s, tied to the
+// private project HUSH, which bob, an open viewer, does not see: he reads Crew as holding
+// groups-seen-s alone. A delete by any other session, here groups-untied-s, which nothing ties to
+// a project and the gate passes, is refused ErrSessionGroupHoldsUnseen; a delete by groups-hush-s
+// that left its own membership out of the unseen members would delete Crew instead, telling bob
+// that Crew holds it and taking its membership with the group.
+func TestAGroupDeleteByASessionTheGateHidesAnswersHiddenAndDeletesNothing(t *testing.T) {
+	t.Parallel()
+	database := storetest.Open(t)
+	pool, ctx := database.Pool, t.Context()
+	const seen, hidden, untied = "groups-seen-s", "groups-hush-s", "groups-untied-s"
+	if _, err := pool.Exec(ctx, `
+		insert into projects (key, name, default_assignee, visibility) values
+			('SEEN', 'Seen', 'alice', 'public'), ('HUSH', 'Hush', 'alice', 'private');
+		insert into session_projects (session_id, project_key) values
+			('`+seen+`', 'SEEN'), ('`+hidden+`', 'HUSH');
+		delete from session_projects_filled;
+		insert into session_projects_filled default values`); err != nil {
+		t.Fatalf("seed SEEN, HUSH and the sessions' ties: %v", err)
+	}
+	group := createCommittedGroup(t, ctx, pool, "Crew", seen, hidden)
+	request := storetest.Request(t, database)
+	asBob := store.WithViewer(ctx, model.Viewer{Person: "bob@example.com", Open: true, AnyPrivate: true, Sees: []string{"SEEN"}})
+
+	// deleteAs deletes Crew as session under bob's viewer, committing what the delete answers nil
+	// for, and answers the delete's error.
+	deleteAs := func(session string) error {
+		t.Helper()
+		tx, err := request.Pool.Begin(asBob)
+		if err != nil {
+			t.Fatalf("begin the delete as %s: %v", session, err)
+		}
+		defer func() { _ = tx.Rollback(context.Background()) }()
+		read, err := getSessionGroup(asBob, tx, group.ID)
+		if err != nil || !slices.Equal(read.Sessions, []string{seen}) {
+			t.Fatalf("bob reads Crew's sessions as %q (error %v), want %s alone, so the delete proves nothing", read.Sessions, err, seen)
+		}
+		if err := DeleteSessionGroup(asBob, tx, group.ID, model.Actor{Kind: "session", ID: session}); err != nil {
+			return err
+		}
+		if err := tx.Commit(asBob); err != nil {
+			t.Fatalf("commit the delete as %s: %v", session, err)
+		}
+		return nil
+	}
+	stored := func(after string) {
+		t.Helper()
+		held, err := getSessionGroup(ctx, pool, group.ID)
+		if err != nil || !slices.Equal(held.Sessions, []string{hidden, seen}) {
+			t.Fatalf("after %s the owner reads Crew's sessions as %q (error %v), want %s and %s, as it held them", after, held.Sessions, err, hidden, seen)
+		}
+	}
+
+	if err := deleteAs(untied); !errors.Is(err, ErrSessionGroupHoldsUnseen) {
+		t.Fatalf("the delete as %s answered %v, want ErrSessionGroupHoldsUnseen", untied, err)
+	}
+	stored("the delete as " + untied)
+	if err := deleteAs(hidden); !errors.Is(err, ErrSessionHidden) {
+		t.Fatalf("the delete as %s, which the gate hides from bob, answered %v, want ErrSessionHidden", hidden, err)
+	}
+	stored("the delete as " + hidden)
 }

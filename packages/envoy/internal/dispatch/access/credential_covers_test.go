@@ -335,6 +335,7 @@ var matrixClasses = map[store.RowSecurityClass]matrixClass{
 // project, with the reason.
 var matrixClassesNamingNoProject = map[store.RowSecurityClass]string{
 	store.RowSecurityListenerAnswer: "the listener's answer passes every open viewer whole, and the rule functions read it as the owner",
+	store.RowSecurityFastPath:       "the fast path alone: an open viewer reads every row while no project is private, and any other viewer reads none",
 	store.RowSecurityNoPrivilege:    "dispatch_app holds no privilege on it, so no request reads it",
 	store.RowSecurityNone:           "no policy: machinery or identity, no content of a project",
 }
