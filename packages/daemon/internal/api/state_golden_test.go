@@ -346,8 +346,9 @@ func TestIssueRecordGolden(t *testing.T) {
 
 // The observed view's golden (observed-state.json): what `GET /legion/v1/state?view=observed`
 // answers over the state state.json holds (observedOf), the same daemon block, settings and
-// admission block, and each issue with the members Dispatch observes (ObservedIssue), so
-// `legion-api.test.ts` holds the observed schema to the body a deployment with this state serves.
+// admission block but for the admission's `slots`, which only the full state serves, and each
+// issue with the members Dispatch observes (ObservedIssue), so `legion-api.test.ts` holds the
+// observed schema to the body a deployment with this state serves.
 func TestObservedStateGolden(t *testing.T) {
 	stateGolden(t, "observed-state.json", observedOf(populatedState(t)))
 }
@@ -419,11 +420,14 @@ func (s stubPauses) Paused() (int64, bool) { return s.paused, s.paused != 0 }
 
 // pauseRouteAnswer is what the operator's route at target answers with svc behind it (nil for a
 // daemon with no pause service), held to want and decoded strictly into into, so a key the Go type
-// does not name fails here before it reaches a fixture.
+// does not name fails here before it reaches a fixture. The server reads a record of its own: the
+// operator's spawn reads the claim of the agent on the role's step before the pause refuses it, so
+// the refusal names the claim the spawn would have reached.
 func pauseRouteAnswer(t *testing.T, svc PauseService, target string, body any, want int, into any) {
 	t.Helper()
 	quiet := slog.New(slog.NewTextHandler(io.Discard, nil))
-	handler := NewServer("127.0.0.1", 8437, Options{Project: testProject, OperatorToken: testOperatorToken, Pause: svc, Log: quiet}).Handler
+	handler := NewServer("127.0.0.1", 8437, Options{Project: testProject, OperatorToken: testOperatorToken, Pause: svc, Log: quiet,
+		Pool: testStore(t).Pool(), Record: record.NewStore()}).Handler
 	var reader io.Reader
 	if body != nil {
 		encoded, err := json.Marshal(body)
