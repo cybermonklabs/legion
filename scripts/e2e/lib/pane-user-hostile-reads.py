@@ -23,6 +23,46 @@ def held_of(text, mark):
     return len(head.group()) + sum(len(run.group()) for run in re.finditer("x{64,}", text[head.end():]))
 
 
+def lines_from(path, offset):
+    """Every newline-split byte line of path from byte offset on."""
+    with open(path, "rb") as opened:
+        opened.seek(offset)
+        return opened.read().split(b"\n")
+
+
+def records(lines):
+    """Each (line, record) pair of lines that parses as one JSON object."""
+    for line in lines:
+        try:
+            record = json.loads(line)
+        except ValueError:
+            continue
+        if isinstance(record, dict):
+            yield line, record
+
+
+def verdict(wrong):
+    """Print each reason in wrong indented to the proof's observed lines, and answer 1 where any
+    holds and 0 otherwise."""
+    for reason in wrong:
+        print("      " + reason)
+    return 1 if wrong else 0
+
+
+def counts_and_longest(counts, every, kept, fields):
+    """Print each counting record in counts and the longest line of every, and return the bound
+    reason where that line is longer than kept + fields, else None."""
+    for record in counts:
+        told, untold, message = record.get("named_entries", 0), record["unnamed_entries"], str(record.get("msg", ""))[:160]
+        print(f"      the line that counts the rest: named_entries={told} unnamed_entries={untold}: {message}")
+    longest = max(every, key=len, default=b"")
+    shown = longest[:160].decode(errors="replace")
+    print(f"      the longest line of the whole log, {len(every)} lines, is {len(longest)} bytes: {shown}")
+    if len(longest) > kept + fields:
+        return f"a line of the log is {len(longest)} bytes, more than the {kept} the daemon keeps of a line and {fields} for the fields of the record itself"
+    return None
+
+
 def claim_on(args):
     listed, issue, role = args[0], args[1], args[2]
     for claim in json.loads(listed).get("claims", []):
@@ -40,9 +80,7 @@ def claims_count(args):
 def logged_since(args):
     path, offset = args[0], int(args[1])
     words = [word.encode() for word in args[2:]]
-    with open(path, "rb") as opened:
-        opened.seek(offset)
-        found = [line for line in opened.read().split(b"\n") if all(word in line for word in words)]
+    found = [line for line in lines_from(path, offset) if all(word in line for word in words)]
     for line in found:
         print("      " + line[:600].decode(errors="replace"))
     return 0 if found else 1
@@ -53,27 +91,16 @@ def entries(args):
     planted, most, kept, fields = (int(value) for value in args[3:7])
     with open(path, "rb") as opened:
         whole = opened.read()
-    lines, every = whole[offset:].split(b"\n"), whole.split(b"\n")
+    every = whole.split(b"\n")
     prefix = row + "/pane-many-"
     named, counts, wrong = [], [], []
-    for line in lines:
-        try:
-            record = json.loads(line)
-        except ValueError:
-            continue
-        if not isinstance(record, dict):
-            continue
+    for _, record in records(whole[offset:].split(b"\n")):
         if str(record.get("path", "")).startswith(prefix):
             named.append(record)
         if record.get("row") == row and "unnamed_entries" in record:
             counts.append(record)
-    longest = max(every, key=len, default=b"")
-    shown = longest[:160].decode(errors="replace")
     print(f"      the boot named {len(named)} of the {planted} entries with a line each")
-    for record in counts:
-        told, untold, message = record.get("named_entries", 0), record["unnamed_entries"], str(record.get("msg", ""))[:160]
-        print(f"      the line that counts the rest: named_entries={told} unnamed_entries={untold}: {message}")
-    print(f"      the longest line of the whole log, {len(every)} lines, is {len(longest)} bytes: {shown}")
+    over = counts_and_longest(counts, every, kept, fields)
     if not 1 <= len(named) <= most:
         wrong.append(f"the boot named {len(named)} of the entries, and one step names from 1 to {most}")
     if len(counts) != 1:
@@ -82,11 +109,9 @@ def entries(args):
         told, untold = int(counts[0].get("named_entries", 0)), int(counts[0]["unnamed_entries"])
         if told + untold < planted:
             wrong.append(f"the step named {told} entries and counted {untold}, and the pane planted {planted}: the rest were passed in silence")
-    if len(longest) > kept + fields:
-        wrong.append(f"a line of the log is {len(longest)} bytes, more than the {kept} the daemon keeps of a line and {fields} for the fields of the record itself")
-    for reason in wrong:
-        print("      " + reason)
-    return 1 if wrong else 0
+    if over:
+        wrong.append(over)
+    return verdict(wrong)
 
 
 def fixup(args):
@@ -95,16 +120,10 @@ def fixup(args):
     entry, count = args[8], args[9]
     with open(path, "rb") as opened:
         whole = opened.read()
-    lines, every = whole[offset:].split(b"\n"), whole.split(b"\n")
+    every = whole.split(b"\n")
     prefixes = (clones + "/pane-long-", holder + "/pane-long-")
     named, others, counts, wrong = [], 0, [], []
-    for line in lines:
-        try:
-            record = json.loads(line)
-        except ValueError:
-            continue
-        if not isinstance(record, dict):
-            continue
+    for _, record in records(whole[offset:].split(b"\n")):
         message = str(record.get("msg", ""))
         if message.startswith(entry):
             if str(record.get("path", "")).startswith(prefixes):
@@ -113,16 +132,11 @@ def fixup(args):
                 others += 1
         elif message.startswith(count) and "unnamed_entries" in record:
             counts.append(record)
-    longest = max(every, key=len, default=b"")
-    shown = longest[:160].decode(errors="replace")
     print(f"      the fix-up named {len(named)} of the {planted} entries at long names with a line each, and {others} other entries")
     for record in named[:1]:
         where, why = str(record.get("path", "")), str(record.get("why", ""))[:120]
         print(f"      its first such line names a path of {len(where)} bytes: {why}")
-    for record in counts:
-        told, untold, message = record.get("named_entries", 0), record["unnamed_entries"], str(record.get("msg", ""))[:160]
-        print(f"      the line that counts the rest: named_entries={told} unnamed_entries={untold}: {message}")
-    print(f"      the longest line of the whole log, {len(every)} lines, is {len(longest)} bytes: {shown}")
+    over = counts_and_longest(counts, every, kept, fields)
     if not 1 <= len(named) <= most:
         wrong.append(f"the fix-up named {len(named)} of the entries at long names, and one step names from 1 to {most}")
     if len(counts) != 1:
@@ -133,17 +147,13 @@ def fixup(args):
             wrong.append(f"the fix-up says it named {told} entries, and the log holds {len(named) + others} of its lines that name one")
         if told + untold < planted:
             wrong.append(f"the fix-up named {told} entries and counted {untold}, and the pane planted {planted} at long names alone: the rest were passed in silence")
-    if len(longest) > kept + fields:
-        wrong.append(f"a line of the log is {len(longest)} bytes, more than the {kept} the daemon keeps of a line and {fields} for the fields of the record itself")
-    for reason in wrong:
-        print("      " + reason)
-    return 1 if wrong else 0
+    if over:
+        wrong.append(over)
+    return verdict(wrong)
 
 
 def longest_since(args):
-    with open(args[0], "rb") as opened:
-        opened.seek(int(args[1]))
-        longest = max(opened.read().split(b"\n"), key=len, default=b"")
+    longest = max(lines_from(args[0], int(args[1])), key=len, default=b"")
     print(len(longest), longest[:160].decode(errors="replace"))
     return 0
 
@@ -159,17 +169,10 @@ def version_held(args):
 def launch_failure(args):
     path, offset, claim, mark = args[0], int(args[1]), args[2], args[3]
     written, kept, fields = (int(value) for value in args[4:7])
-    with open(path, "rb") as opened:
-        opened.seek(offset)
-        lines = opened.read().split(b"\n")
     in_full = "supervise: a far side's error in full; the line it is of keeps its start"
     found, wrong = 0, []
-    for line in lines:
-        try:
-            record = json.loads(line)
-        except ValueError:
-            continue
-        if not isinstance(record, dict) or record.get("claim") != claim:
+    for line, record in records(lines_from(path, offset)):
+        if record.get("claim") != claim:
             continue
         msg = str(record.get("msg", ""))
         whole = msg == in_full and "launch failed" in str(record.get("of", ""))
@@ -194,25 +197,14 @@ def launch_failure(args):
                 wrong.append(f"the error in full names {cut} bytes cut, and the version is {written} bytes of which it holds {held}")
     if not found:
         wrong.append(f"no record of the daemon since the manifest was rewritten holds the failed launch of {claim} in full with the long version")
-    for reason in wrong:
-        print("      " + reason)
-    return 1 if wrong else 0
+    return verdict(wrong)
 
 
 def gate_passed(args):
     path, offset, mark, passed = args[0], int(args[1]), args[2], args[3]
     kept, fields = int(args[4]), int(args[5])
-    with open(path, "rb") as opened:
-        opened.seek(offset)
-        lines = opened.read().split(b"\n")
     found, wrong = 0, []
-    for line in lines:
-        try:
-            record = json.loads(line)
-        except ValueError:
-            continue
-        if not isinstance(record, dict):
-            continue
+    for line, record in records(lines_from(path, offset)):
         message = str(record.get("msg", ""))
         if not message.startswith(passed):
             continue
@@ -230,54 +222,33 @@ def gate_passed(args):
             wrong.append(f"a line of the gate is {len(line)} bytes, more than the {kept} the daemon keeps of a line and {fields} for the fields of the record itself")
     if not found:
         wrong.append("no line of the daemon since the contract was put back is the gate's line of a pass holding the long version")
-    for reason in wrong:
-        print("      " + reason)
-    return 1 if wrong else 0
+    return verdict(wrong)
 
 
 def boot_named(args):
     path, offset, wanted = args[0], int(args[1]), args[2:]
-    with open(path, "rb") as opened:
-        opened.seek(offset)
-        lines = opened.read().split(b"\n")
     named = {want: [] for want in wanted}
-    for line in lines:
-        try:
-            record = json.loads(line)
-        except ValueError:
-            continue
-        if isinstance(record, dict) and record.get("path") in named:
+    for _, record in records(lines_from(path, offset)):
+        if record.get("path") in named:
             named[record["path"]].append(record)
-    for records in named.values():
-        for record in records:
+    for matched in named.values():
+        for record in matched:
             shown = {key: record[key] for key in ("level", "path", "aside", "stood") if key in record}
             message = str(record.get("msg", ""))[:160]
             print(f"      {json.dumps(shown)}: {message}")
-    missing = [want for want, records in named.items() if not records]
-    for want in missing:
-        print(f"      no line of the boot names {want}")
-    return 1 if missing else 0
+    return verdict([f"no line of the boot names {want}" for want, matched in named.items() if not matched])
 
 
 def boot_named_nothing_under(args):
     path, offset, helpers, dirs = args[0], int(args[1]), args[2], args[3:]
-    with open(path, "rb") as opened:
-        opened.seek(offset)
-        lines = opened.read().split(b"\n")
     found = []
-    for line in lines:
-        try:
-            record = json.loads(line)
-        except ValueError:
-            continue
-        if not isinstance(record, dict) or str(record.get("msg", "")).startswith(helpers):
+    for line, record in records(lines_from(path, offset)):
+        if str(record.get("msg", "")).startswith(helpers):
             continue
         values = [value for value in record.values() if isinstance(value, str)]
         if any(value == d or value.startswith(d + "/") for value in values for d in dirs):
-            found.append(line)
-    for line in found:
-        print("      " + line[:600].decode(errors="replace"))
-    return 1 if found else 0
+            found.append(line[:600].decode(errors="replace"))
+    return verdict(found)
 
 
 def standing(args):

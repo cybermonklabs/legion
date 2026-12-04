@@ -15,10 +15,11 @@ a pane user the daemon's own user can read neither the pane's /proc entries nor 
 writes. It is written whole, through a rename, so a reader finds no part-written document.
 
 The stub of a hostile pane (pane_rig_hostile) does what a pane of the pane user's may do to the
-daemon before it sleeps: it plants entries of its own where the daemon makes and reads directories
-that user writes, and then, until it is told to end, acts on the helpers the daemon runs as its own
-user, on its own user's pi-legion manifest and below the shared clones, as the run's word says
-(pane_rig_hostile_act), writing a record of each thing it did beside its report.
+daemon: it plants entries of its own where the daemon makes and reads directories
+that user writes, and then, for as long as its pane lives, `end` holding it until the next word,
+acts on the helpers the daemon runs as its own user, on its own user's pi-legion manifest and
+below the shared clones, as the run's word says (pane_rig_hostile_act), writing a record of each
+thing it did beside its report.
 """
 import collections
 import hashlib
@@ -261,22 +262,27 @@ def helpers_of_this_user(ops):
     an op of ops: its pid, its start time in clock ticks, which tells it from a later process at
     the same pid, and its argv. It reads /proc for them, never a pid a file names."""
     wanted = {op.encode() for op in ops}
+    me, my_uid = os.getpid(), os.getuid()
     found = []
     for entry in os.listdir("/proc"):
-        if not entry.isdigit() or int(entry) == os.getpid():
+        if not entry.isdigit():
+            continue
+        pid = int(entry)
+        if pid == me:
             continue
         try:
-            if os.stat(f"/proc/{entry}").st_uid != os.getuid():
+            if os.stat(f"/proc/{entry}").st_uid != my_uid:
                 continue
             with open(f"/proc/{entry}/cmdline", "rb") as opened:
                 argv = opened.read().split(b"\0")
+            if argv[1:3] != [b"worker-shim", b"host"] or len(argv) <= 3 or argv[3] not in wanted:
+                continue
             with open(f"/proc/{entry}/stat", "rb") as opened:
                 fields = opened.read().rsplit(b")", 1)[1].split()
             started = int(fields[19])
         except (OSError, IndexError, ValueError):
             continue
-        if argv[1:3] == [b"worker-shim", b"host"] and len(argv) > 3 and argv[3] in wanted:
-            found.append((int(entry), started, [word.decode(errors="replace") for word in argv if word]))
+        found.append((pid, started, [word.decode(errors="replace") for word in argv if word]))
     return found
 
 

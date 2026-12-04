@@ -37,12 +37,13 @@
 # (packages/daemon/internal/daemon). The boot's credential fix-up runs under a deadline of its own,
 # two minutes and with no setting (cloneCredentialFixUpBound, daemon.go), which no other step of
 # the boot shares, so a fix-up whose helper the stub stopped costs the boot that deadline and the
-# end of the helper, and no more: the two seconds the daemon reads a stopped helper's answer for,
-# the end op's bound of a minute and the two seconds it then gives its own sudo
-# (docs/deployment.md, "Running panes as their own user"). And a boot probe of the pane user
-# (self-test, then can-read) whose helper a pane ended before it answered is one warning, and the
-# boot goes on; each launch then runs the probe again before its pane starts, and is refused with
-# the probe's reason until a run answers with no fault (launchProbe, bootreads.go). The proof
+# end of the helper, and no more: the two seconds the daemon reads a stopped helper's answer for
+# (StopGrace + WaitDelay), the second it waits for the helper to exit before ending it, the end
+# op's bound of a minute, the two seconds it gives its own sudo once continued, and the second it
+# waits where it kills that sudo (paneuser.Switch's Host and finish). And a boot probe of the pane
+# user (self-test, then can-read) whose helper a pane ended before it answered is one warning, and
+# the boot goes on; each launch then runs the probe again before its pane starts, and is refused
+# with the probe's reason until a run answers with no fault (launchProbe, bootreads.go). The proof
 # prints each condition as observed:
 #
 #   - the stub planted each entry, as the pane user;
@@ -78,7 +79,7 @@
 #     credential fix-up with SIGSTOP: ps -u <pane user> shows that helper stopped, and the daemon
 #     answers no /healthz while it stands so; the daemon answers /healthz no sooner than the
 #     fix-up's deadline after its start and no later than that deadline, the end of the helper and
-#     a minute for the rest of the boot; its log holds one warning of the fix-up, naming the
+#     58 s for the rest of the boot; its log holds one warning of the fix-up, naming the
 #     configure-credential op and that deadline; and the stopped helper is gone, with no process of
 #     the pane user's standing stopped;
 #   - the daemon stopped and started again while the stub kills each helper of the boot probe it
@@ -161,13 +162,15 @@ fixup_entry="${fixup_passed}an entry below the shared clones"
 fixup_count="${fixup_passed}more entries below the shared clones"
 # The boot's credential fix-up's own deadline, which has no setting (cloneCredentialFixUpBound,
 # daemon.go), and what the end of a helper that did not stop adds to the deadline it outlived
-# (docs/deployment.md, "Running panes as their own user"): the two seconds the daemon reads its
-# answer for once it closed the helper's input, the end op's bound of a minute (paneuser.Bounds)
-# and the two seconds it gives its own sudo once continued. boot_spare is what the run allows the
-# rest of a boot, before the fix-up and after it, which the restart before it takes seconds for.
+# (paneuser.Switch's Host and finish, switch.go): two seconds reading the helper's answer once its
+# input closed (StopGrace + WaitDelay), one second waiting for it to exit before ending it
+# (WaitDelay), the end op's bound of a minute (paneuser.Bounds), two seconds waiting on the
+# daemon's own sudo once continued (StopGrace + WaitDelay), and one second waiting where it kills
+# that sudo (WaitDelay). boot_spare is what the run allows the rest of a boot, before the fix-up
+# and after it, which the restart before it takes seconds for.
 fixup_bound=120
-helper_end=$((2 + 60 + 2))
-boot_spare=60
+helper_end=$((2 + 1 + 60 + 2 + 1))
+boot_spare=58
 # The daemon's own words for the two warnings of a boot this run reads, and for a launch's refusal:
 # the warning of a credential fix-up as the pane user that did not finish
 # (paneUserActs.ConfigureCloneCredential, paneacts.go), the warning of a boot probe of the pane
@@ -450,6 +453,10 @@ the_boot_named_nothing_under() {
 # standing PATH… prints, as one JSON object, what stands at each PATH, read with no symlink
 # followed: its owner and mode, where a symlink leads, and the names a directory holds.
 standing() { hostile_read standing "$@"; }
+
+# standing_without STANDING PATH prints STANDING, one object standing printed, without PATH, in the
+# form standing prints, so the two compare as strings.
+standing_without() { hostile_read standing-without "$1" "$2"; }
 
 # planted_as_asked RECORD UID PATH… reads the hostile stub's record of what it planted: each entry,
 # at the PATHs in their order, was made with no error and belongs to the user UID. It prints each
@@ -842,10 +849,6 @@ the_run() {
   observed "with the tree closed, ps -u $pane_account lists no process at all"
   pass
 }
-
-# standing_without STANDING PATH prints STANDING, one object standing printed, without PATH, in the
-# form standing prints, so the two compare as strings.
-standing_without() { hostile_read standing-without "$1" "$2"; }
 
 if [ "$phase" = daemon-user ]; then
   the_run
