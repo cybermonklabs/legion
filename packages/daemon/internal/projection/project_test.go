@@ -1213,8 +1213,8 @@ func TestTheStateReportsEachTreesQuietTime(t *testing.T) {
 // views themselves, so a build that recorded every cause and served none passes every one of
 // them.
 func TestProjectShowsTheFailureRecordAndTheHeldPhase(t *testing.T) {
-	running, lingering := claim.Token("legion-220-implementer"), claim.Token("legion-221-implementer")
-	unfailed := claim.Token("legion-220-tester")
+	running, lingering := realToken("LEGION-220", claim.RoleImplementer), realToken("LEGION-221", claim.RoleImplementer)
+	unfailed := realToken("LEGION-220", claim.RoleTester)
 	lingerUntil := projectedAt.Add(time.Hour)
 	failedAt := projectedAt.Add(-10 * time.Minute)
 	held := func(key string, from phase.Phase) record.Issue {

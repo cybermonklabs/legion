@@ -374,7 +374,11 @@ func TestAReturnWithNoImplementationStepStopsTheTask(t *testing.T) {
 // names step returnTo of the task as the one the task returns to (0 names none), with handoff as
 // its handoff record.
 func failedTest(key string, returnTo int, handoff string) intake.HandoffComplete {
-	return intake.HandoffComplete{Generation: 1, Issue: key, Role: claim.RoleTester, Claim: "test-claim", Summary: "the widget does not render",
+	token, err := claim.NewToken("legion", key, claim.RoleTester)
+	if err != nil {
+		panic(err)
+	}
+	return intake.HandoffComplete{Generation: 1, Issue: key, Role: claim.RoleTester, Claim: token, Summary: "the widget does not render",
 		Verdict: "fail", HandoffRecord: handoff, HandoffVersion: 1, ReturnTo: returnTo}
 }
 
