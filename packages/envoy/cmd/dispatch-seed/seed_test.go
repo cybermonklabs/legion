@@ -81,12 +81,22 @@ const testScale = 0.01
 // message delivered in the window, and 0.0015 passes.
 const pairScale = 0.0025
 
-// oldSchemaScale is the scale the three tests of an older schema seed at
+// oldSchemaScale is the scale the four tests of an older schema seed at
 // (TestSeedBuildsTermStatisticsOnMainsSchema, TestSeedCommentsOnTheSchemaBeforeAnswers,
-// TestSeedOnTheSchemaBeforeTheSearchTable). At this scale every table, graph arm, size band and
-// anchor shape of the first two tests' censuses at 0.01 still holds rows, which each of them
-// asserts (assertSeedKeepsItsShapes), and the third's seed writes the issues it counts.
+// TestSeedOnTheSchemaBeforeTheSearchTable, TestSeedOnTheSchemaBeforeTheOneSourceQueue). At this
+// scale every table, graph arm, size band and anchor shape of the first two tests' censuses at
+// 0.01 still holds rows, which each of them asserts (assertSeedKeepsItsShapes), and the last two
+// tests' seeds write the issues they count.
 const oldSchemaScale = 0.001
+
+// codeMentionScale is the scale TestSeedIndexesAnAddressInCodeAndNoAskBlockQuestion seeds at, the
+// smallest measured at which its seed writes what it reads: asks a document block holds, one of
+// them citing something, and addresses a document writes in code alone. At 0.0002 the seed
+// writes 2 such asks, 1 of them citing something, and 8 such addresses over 8 documents; below
+// it, at 0.0001, 0.00015 and 0.000175, the seed itself fails (children per parent), and the
+// scales measured above it, 0.0003 to 0.01, pass. The seed is deterministic, so this scale passes
+// or fails the same way in every run.
+const codeMentionScale = 0.0002
 
 // TestSeedAtASmallScale seeds two fresh databases and holds the pair, and then one of them, to
 // everything the seed promises. Both runs are in one test so that the pair is seeded once: a test
@@ -366,7 +376,7 @@ func TestSeedOnTheSchemaBeforeTheOneSourceQueue(t *testing.T) {
 		drop table refs_one_source_owed, refs_one_source_seed`); err != nil {
 		t.Fatalf("drop what 20261203001000 to 20261203001010 made: %v", err)
 	}
-	seedAtOnce(t, database)
+	seedAtOnce(t, oldSchemaScale, database)
 	var issues int
 	if err := database.Pool.QueryRow(ctx, `select count(*) from issues`).Scan(&issues); err != nil {
 		t.Fatalf("count the seeded issues: %v", err)
@@ -1500,7 +1510,7 @@ func documentsMatching(t *testing.T, database *store.Store, query, word string) 
 func TestSeedIndexesAnAddressInCodeAndNoAskBlockQuestion(t *testing.T) {
 	t.Parallel()
 	database := storetest.Open(t)
-	seedAtOnce(t, database)
+	seedAtOnce(t, codeMentionScale, database)
 	ctx := context.Background()
 
 	// An ask a document block holds: its question is the block's, so the ask writes no edge of
