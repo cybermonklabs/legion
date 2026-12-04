@@ -310,42 +310,19 @@ function pasteIntoTable(
 //#endregion
 
 //#region a pasted soft line break is a hard break
-// The editor's shared markdown parser (./remark-plugins.ts, `softBreaks: "none"`) leaves a soft
-// line break as a line ending inside its text node. A pasted "alpha\nbeta" keeps its line break, so
-// the plain-text parse replaces each line ending (and the spaces or tabs before it) with a visible
-// hard break (`isInline: false`), which the editor shows as the break that is stored. A code
-// block's text and an inline code run keep their line endings, which are their own text. No hard
-// break carries a mark, as `withoutLeafMarks` (./editor/schema/leaf-marks.ts) leaves every inline
-// leaf of a parse.
-const LINE_ENDING = /[\t ]*(?:\r?\n|\r)/g;
-
-function textWithHardBreaks(node: ProseMirrorNode): ProseMirrorNode[] {
-  const text = node.text ?? "";
-  const { schema } = node.type;
-  const hardbreak = schema.nodes.hardbreak;
-  if (!hardbreak || node.marks.some((mark) => mark.type.spec.code)) return [node];
-  const nodes: ProseMirrorNode[] = [];
-  let start = 0;
-  for (const ending of text.matchAll(LINE_ENDING)) {
-    if (ending.index > start) nodes.push(schema.text(text.slice(start, ending.index), node.marks));
-    nodes.push(hardbreak.create({ isInline: false }));
-    start = ending.index + ending[0].length;
-  }
-  // No line ending: the node as it was.
-  if (start === 0) return [node];
-  if (start < text.length) nodes.push(schema.text(text.slice(start), node.marks));
-  return nodes;
-}
-
+// The editor's shared markdown parser (./remark-plugins.ts, `softBreaks: "inline"`) reads a soft
+// line break as Milkdown's commonmark preset does, as hardbreak{isInline: true}, which the editor
+// draws as a space and every markdown writer stores as a line break. A pasted "alpha\nbeta" keeps
+// its line break, so the plain-text parse makes each soft break a hard one (`isInline: false`),
+// which the editor shows as the break that is stored. No hard break carries a mark, as
+// `withoutLeafMarks` (./editor/schema/leaf-marks.ts) leaves every inline leaf of a parse.
 function withHardBreaks(fragment: Fragment): Fragment {
   const children: ProseMirrorNode[] = [];
   fragment.forEach((node) => {
-    if (node.isText) {
-      children.push(...textWithHardBreaks(node));
+    if (node.type.name === "hardbreak" && node.attrs.isInline === true) {
+      children.push(node.type.create({ ...node.attrs, isInline: false }));
     } else {
-      children.push(
-        node.isLeaf || node.type.spec.code ? node : node.copy(withHardBreaks(node.content))
-      );
+      children.push(node.isLeaf ? node : node.copy(withHardBreaks(node.content)));
     }
   });
   return Fragment.from(children);

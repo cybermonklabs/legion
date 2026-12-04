@@ -49,14 +49,14 @@ Biome formats, lints and organizes the copies as it does every file of `src/`, a
     `src/dispatch-marks.ts`'s `MarkAction` carries the `quote-comment` kind.
     `src/tests/dispatch-action-bar-position.test.ts`'s view double declares `editable: true`, its element double declares `hidden`, and it has a case for a touch view that turns read-only with comment access after losing focus.
 
-18. `src/block-schema.ts` exports `typedBlockRefusal`, the refusal `visit` throws, and `src/lib-headless.ts`'s `readOnly` option reads typed blocks through `remarkReadOnlyDirectives` from `./read-only-directives` in place of `remarkTypedBlocks`: since 59, as the `'readOnly'` mode of the parse list's typed-block step.
+18. `src/block-schema.ts` exports `typedBlockRefusal`, the refusal `visit` throws, and `src/lib-headless.ts`'s `readOnly` option reads typed blocks through `remarkReadOnlyDirectives` from `./read-only-directives` in place of `remarkTypedBlocks`, as the `'readOnly'` mode of the parse list's typed-block step (59).
 
 19. `src/lib-headless.ts` takes `renderBlock` and passes it to `blockSchemaPlugins`, as `src/lib.ts` does, and re-exports `HostBlockRenderer`, with the case in `src/tests/block-schema.test.ts` that a host drawing keeps the block's copy attributes.
 
-20. `src/block-schema.ts`'s `remarkTypedBlocks` reads its source through `markdownSource` from `./typed-block-drawing`, and `src/lib-headless.ts`'s default mode runs `remarkUnfitTypedBlocks` after `remarkTypedBlocks`: since 59, as the `'strict'` mode of the parse list's typed-block step.
+20. `src/block-schema.ts`'s `remarkTypedBlocks` reads its source through `markdownSource` from `./typed-block-drawing`, and `src/lib-headless.ts`'s default mode runs `remarkUnfitTypedBlocks` after `remarkTypedBlocks`, as the `'strict'` mode of the parse list's typed-block step (59).
 
 21. Asks whose content breaks the ask's rule.
-    `src/lib.ts` installs no `typedBlockRemarkPlugin`: its typed-block step is `remarkLiveTypedBlocks` from `./read-only-directives`, since 59 the `'live'` mode of the parse list's typed-block step, after the mark plugins.
+    `src/lib.ts` installs no `typedBlockRemarkPlugin`: its typed-block step is `remarkLiveTypedBlocks` from `./read-only-directives`, the `'live'` mode of the parse list's typed-block step (59), after the mark plugins.
     `src/lib.ts` calls `relaxAskContentCheck(schema)` from `./ask-content` before it binds the shared document, and installs that module's `brokenAskInputGuards` (`view.setProps(brokenAskInputGuards)`) and `keepUnselectedAskBlocks` (`.use(keepUnselectedAskBlocks)`).
     `src/lib-headless.ts` calls `relaxAskContentCheck` after building its schema, and its `parseMarkdown` and `readOnly` comments name the live editor's step.
     `src/lib-remark-directive-plugin.ts` drops `typedBlockRemarkPlugin`.
@@ -91,7 +91,7 @@ Biome formats, lints and organizes the copies as it does every file of `src/`, a
     So it offers no Comment, Suggest or Ask on a selection and writes no mark from one, records no authorship on what a person types, and its `commentOnSelection` answers false; `CreateProofEditorOptions` and `commentOnSelection`'s comment say so.
     Dispatch sets it for a priority's description, which it saves as markdown; `tests/proof-marks.test.ts` holds both settings.
 
-29. A bare `dispatch://` address is read whole by the headless engine and by the live editor's paste and `setMarkdown`: `remarkKeepAddressesWhole` from `./whole-addresses` runs right after remark-gfm, since 59 as a plugin of the parse list that both copies register.
+29. A bare `dispatch://` address is read whole by the headless engine and by the live editor's paste and `setMarkdown`: `remarkKeepAddressesWhole` from `./whole-addresses` runs right after remark-gfm, as a plugin of the parse list that both copies register (59).
 
 30. Annotations, casts and assertions that make a file type-check, each of which erases before runtime.
 
@@ -111,18 +111,18 @@ Biome formats, lints and organizes the copies as it does every file of `src/`, a
 
 38. Soft breaks read as lines.
     `src/dispatch-soft-breaks.ts` adds `remarkSoftBreakAsLine`, which splits a text node at each soft break around a `break` node (`splitSoftBreaks`).
-    `src/lib-headless.ts`'s `parseMarkdown` takes a `softBreaks` policy (`SoftBreaks`, `'space'` by default), whose `'line'` installs it, with a parser built for each policy (`buildParser`): since 59, through the parse list's soft-break step.
+    `src/lib-headless.ts`'s `parseMarkdown` takes a `softBreaks` policy (`SoftBreaks`, `'space'` by default), whose `'line'` installs it through the parse list's soft-break step (59), with a parser built for each policy (`buildParser`).
     `src/tests/soft-break-import.test.ts` has the case for `'line'`.
 
-39. A reference-style link reads as the inline link its definition gives: `remark-inline-links` runs after `remarkHtmlBlockParagraphs` in `src/lib-headless.ts`'s parse, and since 59 as a plugin of the parse list that `src/lib.ts` registers too, in place of the commonmark preset's own registration of it.
+39. A reference-style link reads as the inline link its definition gives: `remark-inline-links` runs after `remarkHtmlBlockParagraphs` in `src/lib-headless.ts`'s parse, as a plugin of the parse list that `src/lib.ts` registers too (59), in place of the commonmark preset's own registration of it.
 
 40. Raw HTML.
-    `remarkStrictHtmlFlow` after the directive plugin and `remarkHtmlBlockParagraphs` after the mark plugins, both from `./html-blocks`, run in `src/lib.ts`'s parse and in `src/lib-headless.ts`'s, since 59 as plugins of the parse list: a complete HTML tag opens no block while it interrupts (`src/html-flow.ts`), and a block of HTML reads as a paragraph of its characters.
-    `src/lib-headless.ts`'s `parseMarkdown` takes a `rawHtml` policy (`RawHtml`, `'refuse'` by default), whose `'text'` installs `remarkRawHtmlAsText` from `./raw-html`, so an HTML comment draws as nothing: since 59, through the parse list's raw-HTML step.
+    `remarkStrictHtmlFlow` after the directive plugin and `remarkHtmlBlockParagraphs` after the mark plugins, both from `./html-blocks`, run in `src/lib.ts`'s parse and in `src/lib-headless.ts`'s, as plugins of the parse list (59): a complete HTML tag opens no block while it interrupts (`src/html-flow.ts`), and a block of HTML reads as a paragraph of its characters.
+    `src/lib-headless.ts`'s `parseMarkdown` takes a `rawHtml` policy (`RawHtml`, `'refuse'` by default), whose `'text'` installs `remarkRawHtmlAsText` from `./raw-html` through the parse list's raw-HTML step (59), so an HTML comment draws as nothing.
 
 41. Marks on inline leaves, and links inside links.
     Each document that `src/lib-headless.ts`'s `parseMarkdown` answers, and each that `src/lib.ts`'s `parserCtx`, `setMarkdown` and `setDocumentJSON` read, goes through `withoutLeafMarks` from `./editor/schema/leaf-marks`, so no inline leaf carries a mark.
-    `remarkHoistNestedLinks` from `./nested-links` runs in `src/lib-headless.ts`'s parse and in `src/lib.ts`'s, since 59 as a plugin of the parse list, so a link inside a link label stands beside the runs around it.
+    `remarkHoistNestedLinks` from `./nested-links` runs in `src/lib-headless.ts`'s parse and in `src/lib.ts`'s, as a plugin of the parse list (59), so a link inside a link label stands beside the runs around it.
 
 42. A refused parse leaves no broken parser behind: `src/lib.ts`'s `installSelfHealingParser` puts a parse in `parserCtx` that builds its `ParserState` again after one throws, and `src/lib-headless.ts`'s `parseMarkdown` drops the parser of a policy whose parse threw; the doc comments of both say why.
 
@@ -172,9 +172,9 @@ Biome formats, lints and organizes the copies as it does every file of `src/`, a
 
 59. One list of remark plugins.
     `src/lib.ts` and `src/lib-headless.ts` register every remark plugin of their parse from the one list of `./remark-plugins`, legion's own, in its order, so the live editor and the headless engine read a body alike, and import none of the plugins the list registers.
-    `src/lib.ts` uses `commonmark` and `gfm` without the remark plugins Milkdown registers in them, each `$remark` whole, its options' context with it, so the paragraph's writer writes an empty paragraph and an empty cell as the headless engine writes them (`PRESET_REMARK_PLUGINS`, `commonmarkPreset` and `gfmPreset`), registers `milkdownRemarkPlugins` once, right after `gfm`, in place of its `$remark` plugins (`remarkProofMarksPlugin`, whose import from `proof-sdk-upstream` is gone, `remarkDispatchMarksPlugin`, `libraryRemarkFrontmatterPlugin`, `libraryRemarkDirectivePlugin` and the typed-block step), and parses in `setMarkdown` through a processor of its own from `applyParseRemarkPlugins` over `unified().use(remarkParse)` in place of a copy of `remarkCtx` with `remarkSoftBreakAsSpace`, each with a comment saying why.
+    `src/lib.ts` uses `commonmark` and `gfm` without the remark plugins Milkdown registers in them, each `$remark` whole, its options' context with it, so the paragraph's writer writes an empty paragraph and an empty cell as the headless engine writes them (`PRESET_REMARK_PLUGINS`, `commonmarkPreset` and `gfmPreset`), registers `milkdownRemarkPlugins` once, right after `gfm`, in place of its `$remark` plugins (`remarkProofMarksPlugin`, whose import from `proof-sdk-upstream` is gone, `remarkDispatchMarksPlugin`, `libraryRemarkFrontmatterPlugin`, `libraryRemarkDirectivePlugin` and the typed-block step), with the soft-break step's `'inline'` mode, which reads a soft break as the commonmark preset's `remarkLineBreak` did, and parses in `setMarkdown` through a processor of its own from `applyParseRemarkPlugins` over `unified().use(remarkParse)` in place of a copy of `remarkCtx` with `remarkSoftBreakAsSpace`, each with a comment saying why.
     `src/lib-headless.ts`'s `buildParser` registers the list through `applyParseRemarkPlugins` in place of its chain of `.use(...)` calls and its policy branches, and its `serializeProcessor` registers the list's syntax extensions through `applySerializerRemarkPlugins`, in the list's order, in place of remark-gfm, remark-frontmatter and `remarkContainerDirectives`, each with a comment saying why.
-    `src/dispatch-soft-breaks.ts`'s comment on `isSoftBreak` says that a parse of the one list runs no `remarkLineBreak`, so a soft break there is a line ending in a text node.
+    `src/dispatch-soft-breaks.ts`'s comment on `isSoftBreak` says that the one list's soft-break step is either that transform or `remarkLineBreak`'s reading (`'inline'`), never both, so where the transform runs a soft break is a line ending in a text node.
 
 60. A load repairs no table.
     `src/lib.ts` puts `proofTableEditingPlugin` from `./table-editing`, legion's own, in `gfm`'s place of `tableEditingPlugin`, and its `setMarkdown` and `setDocumentJSON` set that module's `DOCUMENT_LOAD_META` on the transaction that loads their document, each with a comment saying why: prosemirror-tables' `fixTables` waits for a table's first edit.

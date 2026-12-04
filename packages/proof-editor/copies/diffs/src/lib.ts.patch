@@ -746,13 +746,13 @@
 +    // The remark plugins of the editor's parse: the one list the headless engine registers too
 +    // (./remark-plugins.ts), in its order, so a paste and a suggestion's accept read a body as the
 +    // engine reads it. `remarkCtx`, the processor behind the shared `parserCtx` and the editor's
-+    // serializer, holds them, and `stringify` runs none of their transforms. A soft break stays
-+    // the line ending remark keeps in its text, which a text/plain paste makes a hard break
-+    // (./clipboard-paste.ts).
++    // serializer, holds them, and `stringify` runs none of their transforms. A soft break reads
++    // as the commonmark preset's `remarkLineBreak` read it, a hard break drawn as a space, which a
++    // text/plain paste makes a visible one (./clipboard-paste.ts).
 +    .use(
 +      milkdownRemarkPlugins({
 +        rawHtml: "refuse",
-+        softBreaks: "none",
++        softBreaks: "inline",
 +        typedBlocks: opts.blockSchema
 +          ? { mode: "live", blockSchema: opts.blockSchema }
 +          : { mode: "none" },

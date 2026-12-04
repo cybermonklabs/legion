@@ -59,11 +59,14 @@ type RawHtmlPolicy = RawHtml;
 
 /**
  * What a single newline inside a paragraph becomes. `'space'` and `'line'` are the headless
- * engine's two readings (`SoftBreaks` of ./lib-headless.ts). `'none'` leaves it as the line ending
- * remark keeps inside its text node: the live editor's shared parser, whose text/plain paste turns
- * each such line ending into a hard break (`withHardBreaks` in ./clipboard-paste.ts).
+ * engine's two readings (`SoftBreaks` of ./lib-headless.ts). `'inline'` is Milkdown's own, for the
+ * live editor's shared parser: the commonmark preset's `remarkLineBreak` makes each line ending of
+ * a text, with the spaces or tabs before it, a `break` tagged `data.isInline`, which the preset's
+ * hardbreak schema reads as `hardbreak{isInline: true}`, draws as a space and writes back as a line
+ * ending (`remarkSoftBreakAsInline`). A text/plain paste makes each such break a hard one
+ * (`withHardBreaks` in ./clipboard-paste.ts).
  */
-type SoftBreakPolicy = SoftBreaks | "none";
+type SoftBreakPolicy = SoftBreaks | "inline";
 
 /**
  * How a container directive is read against the block schema.
@@ -123,6 +126,68 @@ function remarkRawHtmlPolicy(options: { readonly rawHtml: RawHtmlPolicy }) {
   return options.rawHtml === "text" ? remarkRawHtmlAsText() : undefined;
 }
 
+/** The part of an mdast node `remarkSoftBreakAsInline` reads and writes. */
+type InlineBreakNode = {
+  type: string;
+  value?: string;
+  data?: { isInline?: boolean };
+  children?: InlineBreakNode[];
+};
+
+/** A line ending alone. `remarkLineBreak` matches the spaces or tabs before it with it
+ *  (`/[\t ]*(?:\r?\n|\r)/g`), which reads a run of them that no line ending follows again from
+ *  each of its places: through that regex the live parser read 100,000 spaces, a word and a soft
+ *  break in 14.4 s of CPU time (tests/parse-order.test.ts, 2026-12-04). `pushWithInlineBreaks`
+ *  steps back over them by hand, in time linear in the text. */
+const LINE_ENDING = /\r?\n|\r/g;
+
+/** Whether a text holds a line ending at all. */
+const HOLDS_LINE_ENDING = /[\n\r]/;
+
+/** Pushes `value` onto `into` with each line ending, and the spaces or tabs right before it, made
+ *  a `break` tagged `data.isInline`, and the runs of text between them, as `remarkLineBreak` does. */
+function pushWithInlineBreaks(value: string, into: InlineBreakNode[]): void {
+  let start = 0;
+  for (const ending of value.matchAll(LINE_ENDING)) {
+    // The spaces or tabs before the line ending, back no further than the end of the one before.
+    let end = ending.index;
+    while (end > start && (value[end - 1] === " " || value[end - 1] === "\t")) end--;
+    if (end > start) into.push({ type: "text", value: value.slice(start, end) });
+    into.push({ type: "break", data: { isInline: true } });
+    start = ending.index + ending[0].length;
+  }
+  if (start < value.length) into.push({ type: "text", value: value.slice(start) });
+}
+
+/** Splits every text below `node` that holds a line ending (`pushWithInlineBreaks`). A parent's
+ *  children are copied only once one of them splits, and a text with none stays as it was. */
+function splitAtLineEndings(node: InlineBreakNode): void {
+  const { children } = node;
+  if (children === undefined) return;
+  let split: InlineBreakNode[] | undefined;
+  for (const [index, child] of children.entries()) {
+    if (
+      child.type === "text" &&
+      typeof child.value === "string" &&
+      HOLDS_LINE_ENDING.test(child.value)
+    ) {
+      split ??= children.slice(0, index);
+      pushWithInlineBreaks(child.value, split);
+      continue;
+    }
+    splitAtLineEndings(child);
+    split?.push(child);
+  }
+  if (split !== undefined) node.children = split;
+}
+
+/** remark transformer: a soft break as the commonmark preset's `remarkLineBreak` reads it. */
+function remarkSoftBreakAsInline() {
+  return (tree: InlineBreakNode): void => {
+    splitAtLineEndings(tree);
+  };
+}
+
 /** remark plugin: the soft-break step of the list (`SoftBreakPolicy`). */
 function remarkSoftBreakPolicy(options: { readonly softBreaks: SoftBreakPolicy }) {
   switch (options.softBreaks) {
@@ -130,8 +195,8 @@ function remarkSoftBreakPolicy(options: { readonly softBreaks: SoftBreakPolicy }
       return remarkSoftBreakAsSpace();
     case "line":
       return remarkSoftBreakAsLine();
-    case "none":
-      return undefined;
+    case "inline":
+      return remarkSoftBreakAsInline();
   }
 }
 

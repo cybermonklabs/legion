@@ -71,20 +71,23 @@ export const parseCpuBudgetMs = 12_000;
 // against the bound of 32.
 
 /**
- * The wall-clock ceiling the rows of tests/heavy-bodies.test.ts and tests/nested-directive.test.ts
- * that read a cost carry, in place of the package's `test` script's `--timeout`.
+ * The wall-clock ceiling the rows that read a cost carry, in place of the package's `test`
+ * script's `--timeout`: those of tests/heavy-bodies.test.ts, tests/nested-directive.test.ts,
+ * tests/parser-patches-cost.test.ts and tests/parse-order.test.ts.
  *
  * On bun 1.4.4 a per-test limit does not interrupt a synchronous body: it is reported once that
  * body returns, so a row whose body ran past this fails on it afterwards. It is a ceiling set far
  * above any healthy row, not a hang guard. Under the calibrated load of 12 busy loops the slowest
- * of these rows, "the default mode parses 49 items nested by indentation then blank lines", took
- * 64.4 s of wall time, and the next three took 61.3 s, 54.8 s and 52.4 s, so this ceiling is about
- * 4.7 times the slowest (bun's junit reporter, one loaded run of the two files, 2026-11-09). In
- * CI it decides a row only when that one row runs past 5 minutes while the `dispatch-ui` job is
- * still inside its `timeout-minutes: 15` in .github/workflows/ci-job-dispatch-ui.yaml. The 20
- * rows that carry it, 16 in tests/heavy-bodies.test.ts and 4 in tests/nested-directive.test.ts,
- * hold 100 minutes of it between them, so a slowdown spread over many rows, or a real hang, ends
- * the job first. The rows of those two files that read no cost take the script's `--timeout`.
+ * of the rows of the first two files, "the default mode parses 49 items nested by indentation then
+ * blank lines", took 64.4 s of wall time, and the next three took 61.3 s, 54.8 s and 52.4 s, so
+ * this ceiling is about 4.7 times the slowest (bun's junit reporter, one loaded run of the two
+ * files, 2026-11-09). In CI it decides a row only when that one row runs past 5 minutes while the
+ * `dispatch-ui` job is still inside its `timeout-minutes: 15` in
+ * .github/workflows/ci-job-dispatch-ui.yaml. The 24 rows that carry it, 16 in
+ * tests/heavy-bodies.test.ts, 4 in tests/nested-directive.test.ts, 3 in
+ * tests/parser-patches-cost.test.ts and 1 in tests/parse-order.test.ts, hold 120 minutes of it
+ * between them, so a slowdown spread over many rows, or a real hang, ends the job first. The rows
+ * of those files that read no cost take the script's `--timeout`.
  */
 export const measuredRowCeilingMs = 300_000;
 

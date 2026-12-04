@@ -54,9 +54,11 @@ test("clipboard patch holds no legion region or is retired cleanly", () => {
     expect(clipboardPatchKeys(lock.patchedDependencies), "bun.lock's patchedDependencies").toEqual(
       []
     );
+    // Bun names a patch file by its key with the `/` of a scoped name encoded and its `@`s kept
+    // (`@milkdown%2Fpreset-gfm@7.22.1.patch`).
     expect(
       readdirSync(join(repoRoot, "patches")).filter((name) =>
-        name.startsWith(encodeURIComponent(CLIPBOARD_PACKAGE))
+        name.startsWith(`${CLIPBOARD_PACKAGE.replace("/", "%2F")}@`)
       ),
       "patches/"
     ).toEqual([]);
