@@ -82,6 +82,7 @@ export const navRows: readonly RowSpec[] = [
       "smoke-me-replies-count",
       "smoke-me-replies-inbox",
       "smoke-priorities-summary",
+      "smoke-agents",
       "theme-projects",
       "nav-badge-inbox",
     ],
