@@ -150,13 +150,17 @@ bun_script_test(
 )
 
 # What the web app's build (:build) reads from the sources, without the Bun toolchain and the
-# install repository the runner adds: the browser legs and the docs site's build run the build in
-# the checkout with the job's own bun and node_modules, so they name these files (and
-# //:bun_install_inputs) and not the target, whose data would fetch @bun and install @bun_deps.
+# install repository the runner adds: the browser legs, the docs site's build and
+# dispatch-two-builds-same's build of this tree (//.github/ci/jobs:dispatch-two-builds-same_steps)
+# run the build in the checkout with the job's own bun and node_modules, so they name these files
+# (and //:bun_install_inputs) and not the target, whose data would fetch @bun and install @bun_deps.
 filegroup(
     name = "build_inputs",
     srcs = _LANE_DATA,
-    visibility = ["//docs/site:__pkg__"],
+    visibility = [
+        "//.github/ci/jobs:__pkg__",
+        "//docs/site:__pkg__",
+    ],
 )
 
 # The browser suite's legs (dispatch-browser.yaml), the plan's D9 targets: one a leg of each of

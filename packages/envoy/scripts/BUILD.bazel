@@ -683,7 +683,12 @@ exports_files(
 # archive of it, into the directory the unit names (DISPATCH_PREVIOUS_BUILD,
 # DISPATCH_FIRST_ROLLOUT_BUILD), which the job's cache restore may already hold whole. Its one file
 # input is the script, which the job's _steps target holds too, so a change to it runs the whole
-# job; the job's unit runs these before the two-build tests that read the directories.
+# job: the commits it builds there, the previous release's tag and the first rollout's pin, are
+# older than the checkout, and the build reads their trees out of git history, not the checkout's
+# files. Built at HEAD, it reads this tree's install, contracts, web app, dispatch command and
+# server, which //.github/ci/jobs:dispatch-two-builds-same_steps, the same-build unit's step
+# target, holds instead. The job's unit runs these before the two-build tests that read the
+# directories.
 [
     step_test(
         name = name,

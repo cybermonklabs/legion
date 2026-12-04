@@ -19,8 +19,6 @@
 # Every test of an output counts, a test that it is NOT 'true' among them: such a term skips the job
 # on a run that selects that output, where ci-ok, reading the job as selected by it or by another,
 # or as running on every change, would fail the skip (a job with such a term is CI_OK_EXEMPT's).
-# The list of matched filters, which gates steps, selects no job and does
-# not count.
 # No reader works the classes out a second way: check-workflow-files.sh refuses each job this program
 # leaves unclassified, and ci-ok-report.test.sh holds the program to each shape of `if:`.
 #
@@ -33,14 +31,12 @@ def exempt: (.env.CI_OK_EXEMPT // "[]") | fromjson;
 def tested_outputs:
   ((.if // "") | tostring)
   | [match("needs\\.changes\\.outputs\\.([A-Za-z0-9_-]+)"; "g") | .captures[0].string]
-  | map(select(. != "matched_filters"))
   | unique;
 
 # The outputs the `if:` tests for NOT 'true', in any case of 'true'.
 def not_true_outputs:
   ((.if // "") | tostring)
-  | [match("needs\\.changes\\.outputs\\.([A-Za-z0-9_-]+)\\s*!=\\s*'[Tt][Rr][Uu][Ee]'"; "g") | .captures[0].string]
-  | map(select(. != "matched_filters"));
+  | [match("needs\\.changes\\.outputs\\.([A-Za-z0-9_-]+)\\s*!=\\s*'[Tt][Rr][Uu][Ee]'"; "g") | .captures[0].string];
 
 exempt as $exempt
 | [(.jobs // {}) | to_entries[] | select(.key as $job | $exempt | index($job) | not)

@@ -34,14 +34,18 @@
 #                              //.github/ci/jobs:envoy-go-build_steps.
 #   step-transitive-reads      files a step's script or install reads transitively beyond the
 #                              direct path walk of every-step-file-declared are inputs of its
-#                              target: .github/actions/install-model-tools in tool-fallback_steps,
+#                              target (a path ending in / stands for every file git tracks
+#                              under it): every file under .github/actions in tool-fallback_steps,
 #                              internal/dispatch/store/cmd/connections and go.work in
 #                              pg_connection_ceiling, scripts/daemon-contract-order.sh in
 #                              daemon-go_steps, packages/contracts/scripts/gen-api.ts and its
 #                              OpenAPI documents in proof-sdk-offline_steps, go.work and
 #                              internal/natschart's LICENSE (go-third-party-notices.sh) in
-#                              lint_go_notices_steps, and go.work in lint_release_paths_steps,
-#                              docs/site:build and packages/dispatch:e2e_data.
+#                              lint_go_notices_steps, go.work in lint_release_paths_steps,
+#                              docs/site:build and packages/dispatch:e2e_data, and what
+#                              build-dispatch-build.sh reads of HEAD's tree (bun.lock, the
+#                              contracts' gen-go.ts, the web app, the dispatch command, go.work,
+#                              text's testdata) in dispatch-two-builds-same_steps.
 #   ignored-directories-untracked no directory REPO.bazel's ignore_directories names holds a
 #                              file git tracks: Bazel reads no file there, so no target holds
 #                              it and a change to it starts no job, whatever step or test reads
@@ -740,8 +744,8 @@ def step_directories_declared():
 STEP_TRANSITIVE_READS = [
     (
         "//.github/ci/jobs:tool-fallback_steps",
-        ".github/actions/install-model-tools/action.yml",
-        "tool-fallback-row-call-sites.sh greps .github/actions for every row's readers (quint, quint-evaluator, temurin-jre, apalache)",
+        ".github/actions/",
+        "the grep of tool-fallback-row-call-sites.sh reads every file under .github/actions for each row's readers",
     ),
     (
         "//.github/ci/jobs:pg_connection_ceiling",
@@ -790,6 +794,36 @@ STEP_TRANSITIVE_READS = [
         "check-legion-release-paths.sh runs `go env GOWORK` and `go list` under the root Go workspace",
     ),
     (
+        "//.github/ci/jobs:dispatch-two-builds-same_steps",
+        "bun.lock",
+        "build-dispatch-build.sh runs `bun install --frozen-lockfile` in the archive of HEAD",
+    ),
+    (
+        "//.github/ci/jobs:dispatch-two-builds-same_steps",
+        "packages/contracts/scripts/gen-go.ts",
+        "build-dispatch-build.sh runs the contracts' `bun run gen:go` and `bun run build` in the archive of HEAD",
+    ),
+    (
+        "//.github/ci/jobs:dispatch-two-builds-same_steps",
+        "packages/dispatch/web/src/main.tsx",
+        "build-dispatch-build.sh runs `bun run build:web` in packages/dispatch of the archive of HEAD",
+    ),
+    (
+        "//.github/ci/jobs:dispatch-two-builds-same_steps",
+        "packages/envoy-client/bin/dispatch.ts",
+        "build-dispatch-build.sh bundles the dispatch command with build-dispatch-cli.sh of the archive of HEAD",
+    ),
+    (
+        "//.github/ci/jobs:dispatch-two-builds-same_steps",
+        "go.work",
+        "build-dispatch-build.sh runs `go build ./cmd/dispatch` under the archive's root Go workspace",
+    ),
+    (
+        "//.github/ci/jobs:dispatch-two-builds-same_steps",
+        "packages/envoy/internal/dispatch/text/testdata/head-refs.json",
+        "build-dispatch-build.sh copies text's testdata whole into the build",
+    ),
+    (
         "//docs/site:build",
         "go.work",
         "docs/site/scripts/build-binaries.sh runs host `go build` under the root Go workspace",
@@ -804,7 +838,8 @@ STEP_TRANSITIVE_READS = [
 
 def step_transitive_reads():
     """Each transitive file a step's script or install reads beyond every-step-file-declared's walk
-    is a source file of the target that runs it."""
+    is a source file of the target that runs it. A path that ends in / is a directory the step
+    reads whole: every file git tracks under it must be a source file of the target."""
     roots = sorted({target for target, _, _ in STEP_TRANSITIVE_READS})
     reached = closures(roots)
     for target, path, why in STEP_TRANSITIVE_READS:
@@ -816,8 +851,18 @@ def step_transitive_reads():
                 problems.append(f"{target}: bazel query of its sources fails: {error}")
                 continue
         held = {path_of(label) for label in sources}
-        if path not in held:
-            problems.append(f"{target}: {path} is no source file of it ({why})")
+        if not path.endswith("/"):
+            if path not in held:
+                problems.append(f"{target}: {path} is no source file of it ({why})")
+            continue
+        under = sorted(name for name in tracked() if name.startswith(path))
+        if not under:
+            problems.append(f"{path}: git tracks no file there, so this row checks nothing ({why})")
+        missing = [name for name in under if name not in held]
+        for name in missing[:5]:
+            problems.append(f"{target}: {name} is no source file of it ({why})")
+        if len(missing) > 5:
+            problems.append(f"{target}: and {len(missing) - 5} more files under {path} are none ({why})")
 
 
 def ignored_directories_untracked():

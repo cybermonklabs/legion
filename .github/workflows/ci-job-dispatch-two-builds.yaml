@@ -397,8 +397,11 @@ jobs:
   # would, and the daily scheduled run, which audits the queue's selection. A pull-request or
   # dispatched run does not run it, even if it selects every job. The `if:` reads the caller's
   # event (a called workflow's `github` context is its caller's) and this job's own unit, `same`,
-  # whose one target is the Go suite's: the job runs only where that unit has a leg file to run,
-  # not where the tool reached only the Go step's own step files.
+  # whose targets are the Go suite's and //.github/ci/jobs:dispatch-two-builds-same_steps, which
+  # holds what the build of this tree below reads (the install, the contracts, the web app, the
+  # dispatch command and the server's Go sources), so a change to one of those runs the unit whole:
+  # the job runs only where that unit has a leg file to run, not where the tool reached only the
+  # Go step's own step files.
   # why: .github/ci-notes/ci.md#the-daily-run-every-job-a-merge-group-can-run-at-mains-tip
   dispatch-two-builds-same:
     if: (github.event_name == 'merge_group' || github.event_name == 'pull_request_review' || github.event_name == 'schedule') && fromJSON(fromJSON(inputs.ci-ok-changes || '{}').outputs.bazel_units || '{}')['dispatch-two-builds']['same'] != null
@@ -425,7 +428,9 @@ jobs:
       JOB_TIMEOUT_MINUTES: 45 # this job's timeout-minutes, for gh-read.sh's wait (check-workflow-files.sh holds the two equal)
       DISPATCH_TEST_DATABASE_URL: postgres://postgres:ci@localhost:5432/postgres?sslmode=disable
       BAZEL_UNIT: dispatch-two-builds/same
-      BAZEL_TARGETS: //packages/envoy/cmd/dispatch:dispatch_test
+      BAZEL_TARGETS: >-
+        //packages/envoy/cmd/dispatch:dispatch_test
+        //.github/ci/jobs:dispatch-two-builds-same_steps
     steps:
       # This commit alone, then main's history and the release tags, as the job above takes them:
       # build-dispatch-build.sh refuses a commit older than its floor release, which it reads by
@@ -497,7 +502,9 @@ jobs:
         with:
           job: dispatch-two-builds
           export-go-env: 'true'
-      # No cache: the head is a new commit in every run.
+      # No cache: the head is a new commit in every run. The target's data are the script alone, as
+      # for the earlier releases it builds above; what this build reads of this tree is in the
+      # unit's own step target, //.github/ci/jobs:dispatch-two-builds-same_steps.
       - name: Build this tree as the previous build
         env:
           PREVIOUS_COMMIT: HEAD

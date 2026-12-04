@@ -546,27 +546,23 @@ check "leaves the exempt job out of every class" \
   "$(is "$(jq -c '[(.selected_by | keys[]), .always_run[], .pull_request_only[]] | index("ci-ok")' <<<"$classes")" null)"
 check "and names no job it cannot class" "$(is "$(jq -c .unclassified <<<"$classes")" '{}')"
 
-echo "case: a test that an output is not 'true' counts, and the list of matched filters selects no job"
+echo "case: a test that an output is not 'true' counts"
 # A job shaped so: its own output selects it, and another output, tested for not 'true', skips it
 # on a run that selects that one, where ci-ok would fail that skip; so the job is in no class, and
 # belongs in CI_OK_EXEMPT in ci.yaml. A job whose if: tests one output for not
-# 'true' alone is skipped on exactly the runs that output selects, so it is in no class either. The
-# list gates steps, and no job is selected by it.
+# 'true' alone is skipped on exactly the runs that output selects, so it is in no class either.
 cat > "$work/classes.yaml" <<'YAML'
 jobs:
   beside:
     if: needs.changes.outputs.preview == 'true' && needs.changes.outputs.full != 'TRUE'
   alone:
     if: needs.changes.outputs.preview != 'true'
-  steps-only:
-    if: contains(needs.changes.outputs.matched_filters, 'x')
   two:
     if: needs.changes.outputs.a == 'true' || needs.changes.outputs.b == 'true'
 YAML
 classes=$("$script_dir/ci-ok-classes.sh" "$work/classes.yaml")
 check "no output selects a job whose if: tests a second one, or tests its one for not 'true'" \
   "$(is "$(jq -c .selected_by <<<"$classes")" '{}')"
-check "the list selects nothing, so the job runs on every change" "$(is "$(jq -c .always_run <<<"$classes")" '["steps-only"]')"
 check "a job two outputs gate, or one tested for not 'true', is in no class, its outputs named" \
   "$(is "$(jq -c .unclassified <<<"$classes")" '{"beside":["full","preview"],"alone":["preview"],"two":["a","b"]}')"
 

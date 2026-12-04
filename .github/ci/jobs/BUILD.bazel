@@ -1045,13 +1045,22 @@ job_steps_test(
 )
 
 # tool-fallback: .github/workflows/ci-job-tool-fallback.yaml. Its step "Print every row beside the
-# two call sites that read its digest" (tool-fallback-row-call-sites.sh) greps .github/actions for
-# every row's readers, including .github/actions/install-model-tools (the only reader of the
-# quint, quint-evaluator, temurin-jre and apalache rows), so this target holds that action too.
+# two call sites that read its digest" runs tool-fallback-row-call-sites.sh, whose `grep -rn`
+# reads every file under .github/actions for each row's readers, so this target holds that
+# directory whole (//.github/actions:tree): a change to any action starts the job, one its steps do
+# not use among them (install-model-tools, the only reader of the quint, quint-evaluator,
+# temurin-jre and apalache rows). It also holds the filegroup of each action its steps use, and of
+# each other action that names a file outside its own directory (architecture-check, bazel-test,
+# go-cpu-report, go-cpu-start, spec-check), since job-steps.sh holds every action of the target to
+# the files it names.
 job_steps_test(
     name = "tool-fallback_steps",
     data = [
+        ":action_architecture_check",
+        ":action_bazel_test",
         ":action_ci_ok_report",
+        ":action_go_cpu_report",
+        ":action_go_cpu_start",
         ":action_install_changie",
         ":action_install_crane",
         ":action_install_docker_plugin",
@@ -1059,12 +1068,13 @@ job_steps_test(
         ":action_install_gotestsum",
         ":action_install_helm",
         ":action_install_jj",
-        ":action_install_model_tools",
         ":action_install_pulumi",
         ":action_install_uv",
         ":action_setup_bazel",
         ":action_setup_bun",
+        ":action_spec_check",
         ":ci_tools_proof",
+        "//.github/actions:tree",
         "//.github/scripts:check-ci-tools.sh",
         "//.github/scripts:disk_watch.py",
         "//.github/scripts:tool-fallback-final-state.sh",
@@ -1208,6 +1218,39 @@ job_steps_test(
         "//:bun_install_inputs",
         "//.github/scripts:go-tagged-tests.sh",
         "//packages/envoy:go.mod",
+        "//packages/envoy/scripts:build-dispatch-build.sh",
+    ],
+)
+
+# dispatch-two-builds-same (ci-job-dispatch-two-builds.yaml), its unit same: the step "Build this
+# tree as the previous build" runs //packages/envoy/scripts:dispatch_previous_build with
+# PREVIOUS_COMMIT=HEAD, and build-dispatch-build.sh builds this tree from its `git archive`:
+# `bun install --frozen-lockfile` (the install's inputs, and the postinstall's
+# packages/contracts/scripts/gen-api.ts), the contracts' `bun run gen:go` and `bun run build`,
+# `bun run build:web` in packages/dispatch, `go build ./cmd/dispatch` in packages/envoy under the
+# root Go workspace, the dispatch command's bundle by packages/envoy-client's build-dispatch-cli.sh,
+# and copies of pmdoc's corpus and block manifest and of text's testdata. The unit's Go suite reads
+# that build, and its test target holds the Go sources, envoy-client and pmdoc but not the install,
+# the contracts, the web app or go.work, so this target holds what the build reads, and a change to
+# one runs the unit whole. The previous release's and the first rollout's builds read their own
+# commits' trees, not this one (packages/envoy/scripts/BUILD.bazel).
+go_srcs(
+    name = "dispatch_two_builds_same_go_srcs",
+    deps = ["//packages/envoy/cmd/dispatch"],
+)
+
+job_steps_test(
+    name = "dispatch-two-builds-same_steps",
+    data = [
+        ":dispatch_two_builds_same_go_srcs",
+        "//:bun_install_inputs",
+        "//:go_work",
+        "//packages/contracts:all_files",
+        "//packages/dispatch:build_inputs",
+        "//packages/envoy-client:dispatch_cli",
+        "//packages/envoy-client:srcs",
+        "//packages/envoy/internal/dispatch/pmdoc:all_files",
+        "//packages/envoy/internal/dispatch/text:all_files",
         "//packages/envoy/scripts:build-dispatch-build.sh",
     ],
 )
