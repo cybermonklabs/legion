@@ -1,41 +1,27 @@
 name: Dispatch unit suite repeated
 
 # The Dispatch unit suite's three lanes, each under several seeds and the web and harness lanes
-# many times over, to find the rows that fail only sometimes. The web lane is
-# `bun run test:web web/src`, the web-cold lane is
-# `bun run test:web:cold web/src` and the harness lane is `bun run test:harness e2e/__tests__`.
-# Each leg runs one lane under one seed through `bun run test:repeat`
-# (packages/dispatch/e2e/tools/unit-repeat.ts, whose head says what it reads and writes): a web or
-# harness leg with `--rerun-each=20`, a web-cold leg with `--rerun-each=1`. Each leg draws its own
-# seed. Three legs a lane make nine legs a run.
+# many times over, to find the rows that fail only sometimes. Each leg builds the contracts,
+# draws its own seed and uses bun_test_run.py to run `test:web` or `test:harness` with Bun's
+# `--randomize`, `--seed` and `--rerun-each` flags. The web-cold lane adds its cold preload.
+# Web and harness each run 20 times per leg; web-cold runs once. Three legs a lane make nine.
 #
-# What a leg publishes. Its report goes to the step summary. The leg prints one `::error`
-# annotation for each failure that belongs to no row, then one for each failing row. GitHub keeps
-# at most 10 error annotations a step: its REST "Check runs" page says "GitHub Actions are limited
-# to 10 warning annotations and 10 error annotations per step". So the leg prints at most 10
-# errors. When there are more failures, the tenth error says how many more report.md lists. The
-# artifact holds report.md, report.json, junit.xml and bun.log, which is Bun's whole output. The
-# leg fails when a row failed, when Bun exited non-zero, when it read no testcase, when a failure
-# belongs to no row, or when it reached its deadline.
+# A red leg's step summary lists each failed row with its file, seed and rerun command.
+# It also names failures that leave the report incomplete. The artifact holds the wrapper's
+# JUnit report and run record, the leg's deadline status, and Bun's stderr.
 #
-# A leg's deadline. The step runs the tool under `timeout` with a deadline inside the step's
-# budget, so a leg that hangs or runs long is stopped by a signal the tool reads: its report and
-# its errors name each test file that was running, with the run and the row it was in, and the
-# command that runs it again. A stop that comes after Bun has ended, while the tool writes its
-# report, is named there beside every result Bun wrote. A cancel of the run, or a step that
-# reaches its budget, reaches the tool as a SIGINT and is named the same way when the tool's
-# report comes before the runner's kill 10 s after it; the notes say when it does not. A worker or
-# Bun's test process killed from outside, as the out-of-memory killer kills one, is named by the
-# file and the row it was in.
+# GNU timeout's deadline comes before the step's budget. When it stops a leg, the summary
+# gives the seed and the files Bun says were still running, if Bun wrote those names.
+# The summary says which results are missing and distinguishes interruptions from worker crashes.
 # why: .github/ci-notes/dispatch-unit-repeat.md#a-legs-deadline-and-what-a-stopped-leg-names
 #
 # Why a workflow of its own. GitHub starts a `schedule` from the default branch alone. It offers
 # `workflow_dispatch` only once the default branch holds the file. After that,
 # `gh workflow run dispatch-unit-repeat.yaml --ref <branch>` runs a branch's copy, as
 # dispatch-browser-nightly.yaml says of its own. Until this file is on the default branch, the
-# `pull_request` trigger is the only way to run it. That trigger is filtered to this file, the tool
-# and its progress preload, and the web-cold lane's preload, so it also runs the job on a later
-# change to any of them before the merge, and on no other pull request. Main's ruleset does not
+# `pull_request` trigger is the only way to run it. The trigger is filtered to this file, the leg
+# script, the failed-row reader and the web-cold preload, so changes to those files run it before
+# they merge, and other pull requests do not. Main's ruleset does not
 # require its check, so it gates nothing. The other route was a job in
 # dispatch-browser-nightly.yaml. That would need a third cron there and an `if:` on that file's
 # two jobs, since both of its crons start every job. And a dispatch of that file to prove this job
@@ -69,18 +55,13 @@ name: Dispatch unit suite repeated
 # results is a separate piece of work, as dispatch-browser-nightly.yaml's head says of its own, and
 # this workflow builds no second one.
 #
-# How a row is reproduced. The report gives each failing row its file, the leg's seed and the
-# command that runs it again from packages/dispatch, as docs/testing.md ("A Dispatch unit test
-# runs in random order") says: `bun run test:web <file> --seed=<n>`,
-# `bun run test:web:cold <file> --seed=<n>` or `bun run test:harness <file> --seed=<n>`. For a row
-# that passed its first run, the command adds `--rerun-each=<k>`, where k is the run it first
-# failed on. That repeats the order the row failed in. A web-cold leg runs once, so its command
-# never adds it. A row that failed from the leg's load can pass there, and the same section of
-# docs/testing.md says what it needs.
+# To reproduce a row, run the summary's command from packages/dispatch. It uses the leg's seed
+# and rerun count. A row that failed under the leg's load can pass alone; docs/testing.md
+# ("A Dispatch unit test runs in random order") says how to reproduce it in that case.
 #
 # What it costs. One scheduled run a week of nine legs, one run of nine legs on each push to a pull
-# request that changes this file, the tool, its progress preload or the web-cold lane's preload,
-# and any `workflow_dispatch`. Every leg runs on a standard GitHub-hosted runner, and this
+# request that changes a path listed below, and any `workflow_dispatch`.
+# Every leg runs on a standard GitHub-hosted runner, and this
 # repository is public. GitHub's "Billing and usage" page
 # (https://docs.github.com/en/actions/concepts/billing-and-usage, which the runner pricing
 # reference, https://docs.github.com/en/billing/reference/actions-runner-pricing, links) says:
@@ -97,13 +78,12 @@ on:
     # would queue with them for the account's runners. Off the hour, as codeql.yaml's cron is.
     - cron: "23 9 * * 6"
   workflow_dispatch:
-  # This file, the tool and its progress preload, and the web-cold lane's preload alone: the run
-  # that proves a change to any of them before main has it.
+  # Run a change to the workflow, the leg script, its summary or the cold preload before it merges.
   pull_request:
     paths:
       - .github/workflows/dispatch-unit-repeat.yaml
-      - packages/dispatch/e2e/tools/unit-repeat.ts
-      - packages/dispatch/e2e/tools/unit-repeat-progress.ts
+      - .github/scripts/dispatch-unit-repeat-leg.sh
+      - .github/scripts/bun_test_failed_rows.py
       - packages/dispatch/web/src/__tests__/hold-lazy-loads.ts
 
 # A newer push to a pull request cancels the older run, waiting or running: its report answers
@@ -144,11 +124,11 @@ jobs:
         # step's own start around `timeout`, rests on no reading: it sits behind the deadline and
         # the kill-after, so it decides nothing. A budget is a hang guard only, and decides no
         # verdict. The head says why a web or harness leg runs 20 times and a web-cold leg once.
-        # packages/dispatch/e2e/__tests__/unit-repeat-budgets.test.ts holds each budget to
-        # exactly its rule over the measurement beside it.
         # why: .github/ci-notes/dispatch-unit-repeat.md#the-budgets-measured-from-cis-own-runs
         include:
           - lane: web
+            script: test:web
+            target: web/src
             reruns: 20
             slowest_seconds: 1954 # run 44759854373, round 1
             other_steps_seconds: 37 # run 44751162563, round 3
@@ -156,6 +136,9 @@ jobs:
             step_minutes: 68 # 3,960 + 60 s kill-after + 60 s of slack = 4,080 s
             job_minutes: 70 # 68 + 2 x 37 s = 74 s, up to the next whole minute, 2
           - lane: web-cold
+            script: test:web
+            preload: --preload ./web/src/__tests__/hold-lazy-loads.ts
+            target: web/src
             reruns: 1
             slowest_seconds: 175 # run 44956324879, round 3
             other_steps_seconds: 44 # run 44814644776, round 1
@@ -163,6 +146,8 @@ jobs:
             step_minutes: 8 # 360 + 60 s kill-after + 60 s of slack = 480 s
             job_minutes: 10 # 8 + 2 x 44 s = 88 s, up to the next whole minute, 2
           - lane: harness
+            script: test:harness
+            target: e2e/__tests__
             reruns: 20
             slowest_seconds: 3882 # run 44963607247, round 3, stopped at 3,300 s and estimated (the notes)
             other_steps_seconds: 229 # run 44709413418, round 1, whose zsh install is most of it
@@ -221,28 +206,40 @@ jobs:
           LEGION_TEST_PG_DSN='postgres://legion_test:ci@127.0.0.1:5432/legion_test?sslmode=disable'
           echo "LEGION_TEST_PG_DSN=$LEGION_TEST_PG_DSN" >> "$GITHUB_ENV"
           psql "$LEGION_TEST_PG_DSN" -c 'select 1'
-      # The step runs the tool under `timeout`: at deadline_seconds `timeout` sends `bun run` alone
-      # a SIGTERM, which `bun run` passes on to the tool (measured on Bun 1.4.4, through a
-      # script's `&&` too), on which the tool stops Bun and reports each test file still running,
-      # with its run and its row. `--kill-after=60` ends `bun run` 60 s later if it has not ended
-      # by then, the 60 s the step's budget keeps for the report. `exec` makes `timeout` the
-      # step's top process: GitHub's runner signals only that process when it cancels the step or
-      # the step reaches its budget, and the bash that runs the step's script passes no signal on
-      # to a child it waits for. `timeout` passes it on to `bun run`, and so to the tool.
+      - name: Build contracts
+        run: bun run build:contracts
+        working-directory: packages/dispatch
+      - name: Draw the leg's seed
+        id: seed
+        run: |
+          seed=$(od -An -N4 -tu4 /dev/urandom)
+          seed=${seed//[[:space:]]/}
+          printf 'seed=%s\n' "$seed" >> "$GITHUB_OUTPUT"
+          printf 'Repeat leg seed: %s\n' "$seed"
+      # exec lets the leg script receive the runner's signals and pass them to GNU timeout,
+      # which sends them to the process group running the tests.
       # why: .github/ci-notes/dispatch-unit-repeat.md#a-legs-deadline-and-what-a-stopped-leg-names
       #
       # GitHub's runners set CI already. The step writes it too, so the environment the rows run
       # under does not rest on the runner's: Bun's test runner reads it, and under it writes no
       # new snapshot (Bun's snapshot documentation).
-      - name: Run the lane under one seed with --reruns ${{ matrix.reruns }}
+      - name: Run the lane under one seed with --rerun-each ${{ matrix.reruns }}
         timeout-minutes: ${{ matrix.step_minutes }}
         run: >-
-          exec timeout --foreground --signal=TERM --kill-after=60 ${{ matrix.deadline_seconds }}
-          bun run test:repeat --lane ${{ matrix.lane }} --reruns ${{ matrix.reruns }}
-          --out "$RUNNER_TEMP/unit-repeat"
+          exec ../../.github/scripts/dispatch-unit-repeat-leg.sh ${{ matrix.deadline_seconds }} 60 "$RUNNER_TEMP/repeat-leg"
+          ../../.github/scripts/bun_test_run.py repeat-${{ matrix.lane }}
+          bun run ${{ matrix.script }} ${{ matrix.preload }}
+          --randomize --seed "${{ steps.seed.outputs.seed }}" --rerun-each ${{ matrix.reruns }} ${{ matrix.target }}
         working-directory: packages/dispatch
         env:
           CI: "true"
+      - name: Name the failed rows
+        if: always()
+        run: >-
+          ../../.github/scripts/bun_test_failed_rows.py
+          --command 'bun run ${{ matrix.script }} ${{ matrix.preload }} --randomize ${{ matrix.target }}'
+          --seed "${{ steps.seed.outputs.seed }}" --rerun-each ${{ matrix.reruns }} --leg "$RUNNER_TEMP/repeat-leg"
+        working-directory: packages/dispatch
       # Uploaded whether or not the leg passed, so a red leg's report reaches the run. Kept four
       # weeks: four scheduled runs side by side, enough to tell a row that fails every week from
       # one that failed once, and to read the run before a fix beside the run after it.
@@ -252,6 +249,8 @@ jobs:
         with:
           name: >-
             dispatch-unit-repeat-${{ matrix.lane }}-${{ matrix.round }}-${{ github.run_attempt }}
-          path: ${{ runner.temp }}/unit-repeat
+          path: |
+            ${{ runner.temp }}/bun-test-reports
+            ${{ runner.temp }}/repeat-leg
           if-no-files-found: error
           retention-days: 28

@@ -1,6 +1,7 @@
 #!/usr/bin/env bash
 # Tests for the record of a bun test run: bun_test_record.py's rule, bun_test_run.py, the wrapper
 # that writes the record, and bun_test_reports.py, the reader of a run's artifacts.
+# The repeat leg cases also drive its deadline, cleanup and failed-row summary.
 #
 # The cases follow the rule's five clauses: for each, the run that keeps it reads whole, and each
 # way a run can break it (the instances bun 1.4.4 was seen or probed to give) reads as an unknown
@@ -1211,4 +1212,183 @@ set -e
 check "no gh on PATH: exits 1 with the run line, and no traceback" \
   "$(is "$status:$(contains "$out" '"run": "7", "unknown": "the run.s jobs or artifacts could not be read: gh could not start: '):$(contains "$out" Traceback)" 1:true:false)"
 
-summary "bun_test_record.py, bun_test_run.py and bun_test_reports.py"
+# Repeat legs use the same wrapper and a separate Runner Temp and summary file per case.
+leg_script="$script_dir/dispatch-unit-repeat-leg.sh"
+failed_rows="$script_dir/bun_test_failed_rows.py"
+start_repeat() {
+  local name=$1 pkg=$2 deadline=$3 grace=$4
+  shift 4
+  repeat_temp="$work/t-repeat-$name"
+  mkdir -p "$repeat_temp"
+  (
+    cd "$ws/packages/$pkg"
+    export RUNNER_TEMP="$repeat_temp" REPEAT_READY="$repeat_temp/ready" REPEAT_CHILD_PID="$repeat_temp/child.pid"
+    exec "$leg_script" "$deadline" "$grace" "$repeat_temp/leg" "$@"
+  ) > "$repeat_temp/log" 2>&1 &
+  repeat_pid=$!
+}
+wait_repeat() {
+  leg_status=0
+  wait "$repeat_pid" || leg_status=$?
+  leg_record=$(cat "$repeat_temp/leg/deadline.txt")
+}
+repeat_bun() {
+  local name=$1 pkg=$2 deadline=$3 grace=$4
+  shift 4
+  start_repeat "$name" "$pkg" "$deadline" "$grace" "$wrapper" repeat "$@"
+  wait_repeat
+}
+repeat_summary() {
+  local pkg=$1 command=$2 reruns=${3:-1}
+  repeat_status=0
+  repeat_out=$(
+    cd "$ws/packages/$pkg" &&
+      RUNNER_TEMP="$repeat_temp" GITHUB_STEP_SUMMARY="$repeat_temp/summary" \
+        "$failed_rows" --command "$command" --seed 42 --rerun-each "$reruns" --leg "$repeat_temp/leg"
+  ) || repeat_status=$?
+}
+repeat_record() { contains "$leg_record" "^$1$"; }
+repeat_check() {
+  local name=$1 actual=$2 expected=$3
+  echo "case: $name"
+  check "$name" "$(is "$actual" "$expected")"
+  if [[ "$actual" != "$expected" ]]; then
+    printf '  expected: %s\n  actual:   %s\n' "$expected" "$actual"
+    cat "$repeat_temp/log" "$repeat_temp/leg/deadline.txt"
+    if [[ -f "$repeat_temp/summary" ]]; then cat "$repeat_temp/summary"; fi
+  fi
+}
+# Inspect the written PID before the summary could run. Clean up even if the check fails.
+repeat_child_stopped() {
+  local pid stat state
+  if ! read -r pid < "$repeat_temp/child.pid" || [[ ! "$pid" =~ ^[0-9]+$ ]]; then
+    echo 'missing PID'
+  elif ! stat=$(cat "/proc/$pid/stat" 2>/dev/null); then
+    echo gone
+  else
+    read -r state _ <<< "${stat##*) }"
+    if [[ "$state" == Z ]]; then
+      echo gone
+    else
+      printf 'live pid %s, state %s\n' "$pid" "$state"
+      kill -KILL "$pid" 2>/dev/null || true
+    fi
+  fi
+}
+
+package repeat-red bad.test.ts "$imports
+test(\"fails in the repeat leg\", () => { expect(1).toBe(2); });"
+printf '%s\n' '{"scripts":{"test:fixture":"bun test"}}' > "$ws/packages/repeat-red/package.json"
+repeat_bun red repeat-red 10 1 bun run test:fixture --randomize --seed 42 --rerun-each 3 src
+repeat_summary repeat-red 'bun run test:fixture --randomize src' 3
+rerun=$({ grep 'Failed row' <<<"$repeat_out" || true; } | cut -d '|' -f 6 | sort -u)
+read -r -a rerun_words <<< "$rerun"
+rerun_log=
+rerun_status=0
+if ((${#rerun_words[@]})); then
+  rerun_log=$(cd "$ws/packages/repeat-red" && "${rerun_words[@]}" 2>&1) || rerun_status=$?
+fi
+repeat_check "a red repeat leg names each failed row with its file, the seed and the command that runs it again" \
+  "$leg_status:$repeat_status:$(is "$repeat_out" "$(cat "$repeat_temp/summary")"):$(contains "$repeat_out" 'src/bad.test.ts | fails in the repeat leg | 42 | bun run test:fixture --randomize src/bad.test.ts --seed=42 --rerun-each=3'):$rerun_status:$(contains "$rerun_log" '(fail) fails in the repeat leg')" \
+  1:1:true:true:1:true
+
+package repeat-wait slow.test.ts "$imports
+test('still running', async () => {
+  await Bun.write(process.env.REPEAT_READY!, 'ready');
+  await Bun.sleep(30_000);
+});"
+package repeat-wait quick.test.ts "$imports
+test('quick pass', () => {});"
+package repeat-crash dies.test.ts "$imports
+test('worker dies', () => process.kill(process.pid, 'SIGKILL'));"
+cp "$ws/packages/repeat-wait/src/quick.test.ts" "$ws/packages/repeat-crash/src/"
+lane='bun test --parallel=2 --timeout 60000 --randomize src'
+repeat_bun deadline repeat-wait 3 1 bun test --parallel=2 --timeout 60000 --randomize --seed 42 --rerun-each 1 src
+repeat_summary repeat-wait "$lane"
+repeat_check "a repeat leg stopped at its deadline names each file Bun was running, with the seed" \
+  "$leg_status:$(repeat_record status=124):$(repeat_record deadline=yes):$(repeat_record killed=no):$repeat_status:$(contains "$repeat_out" 'Record not whole | src/slow.test.ts | clause 4: the file was running when the deadline stopped the leg | 42'):$(contains "$repeat_out" 'quick pass')" \
+  124:true:true:true:1:true:false
+
+repeat_bun crash repeat-crash 10 1 bun test --parallel=2 --timeout 60000 --randomize --seed 42 --rerun-each 1 src
+repeat_summary repeat-crash "$lane"
+repeat_check "a worker that crashed is named as a crash, not as a deadline" \
+  "$(repeat_record deadline=no):$repeat_status:$(contains "$repeat_out" 'src/dies.test.ts | clause 4: worker crashed with SIGKILL'):$(contains "$repeat_out" 'the deadline stopped the leg')" \
+  true:1:true:false
+
+start_repeat kill ok 1 1 bash -c 'trap "" TERM; exec sleep 60'
+wait_repeat
+repeat_summary ok 'bun test --randomize src'
+repeat_check "a deadline the command outlives to the KILL is a deadline" \
+  "$leg_status:$(repeat_record status=137):$(repeat_record killed=yes):$(repeat_record deadline=yes):$repeat_status:$(contains "$repeat_out" 'the deadline stopped the leg; KILL was needed; which files ran is unknown')" \
+  137:true:true:true:1:true
+
+package repeat-descendant child.test.ts "$imports
+test('waits on a TERM-ignoring descendant', async () => {
+  const child = Bun.spawn(['bash', '-c', 'trap \"\" TERM; sleep 60 & printf \"%s\\n\" \"\$!\" > \"\$1\"; wait', 'child', process.env.REPEAT_CHILD_PID!],
+    {stderr: 'inherit'});
+  await child.exited;
+});"
+repeat_bun group-kill repeat-descendant 2 1 bun test --timeout 60000 --randomize --seed 42 --rerun-each 1 src
+repeat_check "a deadline's KILL reaches every process of the leg" \
+  "$(repeat_record deadline=yes):$(repeat_record killed=yes):$(repeat_child_stopped)" true:true:gone
+
+start_repeat survivor ok 1 1 bash -c '
+  trap "exit 0" TERM
+  bash -c '"'"'trap "" TERM; printf "%s\n" "$$" > "$REPEAT_CHILD_PID"; exec sleep 60'"'"' </dev/null >/dev/null 2>&1 &
+  wait'
+wait_repeat
+repeat_check "a descendant that outlives a wrapper which exits at the TERM is ended before the summary" \
+  "$leg_status:$(repeat_record status=124):$(repeat_record deadline=yes):$(repeat_record killed=no):$(repeat_record survivors=yes):$(repeat_record 'survivors_alive=.*'):$(repeat_child_stopped)" \
+  124:true:true:true:true:false:gone
+
+fake_pid=999999999
+mkdir -p "$work/proc/$fake_pid"
+REPEAT_LEG_PROC_ROOT="$work/proc" REPEAT_LEG_SURVIVOR_SECONDS=1 start_repeat survivor-bound ok 5 1 bash -c '
+  read -r _ _ _ _ group _ < /proc/self/stat
+  printf "%s (fake member) S 1 %s 1\n" "$2" "$group" > "$1/$2/stat"
+' fake "$work/proc" "$fake_pid"
+wait_repeat
+repeat_check "a live survivor past the bound fails the step and is named" \
+  "$leg_status:$(repeat_record status=0):$(repeat_record survivors=yes):$(repeat_record "survivors_alive=$fake_pid"):$(contains "$(cat "$repeat_temp/log")" "Repeat leg still has live processes: $fake_pid")" \
+  1:true:true:true:true
+
+start_repeat early-kill ok 5 1 bash -c 'kill -KILL "$$"'
+wait_repeat
+repeat_check "a command killed before its deadline is no deadline" \
+  "$leg_status:$(repeat_record status=137):$(repeat_record deadline=no):$(repeat_record killed=no)" 137:true:true:true
+
+start_repeat cancel repeat-wait 10 1 "$wrapper" repeat \
+  bun test --parallel=2 --timeout 60000 --randomize --seed 42 --rerun-each 1 src
+if until_file "$repeat_temp/ready"; then kill -TERM "$repeat_pid"; fi
+wait_repeat
+repeat_summary repeat-wait "$lane"
+repeat_check "a leg the runner cancels before its deadline is no deadline" \
+  "$(repeat_record cancelled=TERM):$(repeat_record deadline=no):$(repeat_record killed=no):$repeat_status:$(contains "$repeat_out" 'the runner cancelled the leg (TERM)'):$(contains "$repeat_out" 'the deadline stopped the leg')" \
+  true:true:true:1:true:false
+
+start_repeat cancel-kill ok 10 1 bash -c 'trap "" TERM; touch "$REPEAT_READY"; exec sleep 60'
+if until_file "$repeat_temp/ready"; then kill -TERM "$repeat_pid"; fi
+wait_repeat
+repeat_check "a cancelled leg whose command outlives the TERM is still no deadline" \
+  "$leg_status:$(repeat_record status=137):$(repeat_record cancelled=TERM):$(repeat_record deadline=no):$(repeat_record killed=yes)" \
+  137:true:true:true:true
+
+mkdir -p "$ws/packages/repeat-mixed/src"
+cp "$ws/packages/repeat-wait/src/"*.test.ts "$ws/packages/repeat-crash/src/dies.test.ts" "$ws/packages/repeat-mixed/src/"
+repeat_bun mixed repeat-mixed 3 1 bun test --parallel=3 --timeout 60000 --randomize --seed 42 --rerun-each 1 src
+repeat_summary repeat-mixed 'bun test --parallel=3 --timeout 60000 --randomize src'
+repeat_check "a deadline and a crash in one leg are each named with their own cause" \
+  "$leg_status:$repeat_status:$(contains "$repeat_out" 'src/slow.test.ts | clause 4: the file was running when the deadline stopped the leg'):$(contains "$repeat_out" 'src/dies.test.ts | clause 4: worker crashed with SIGKILL')" \
+  124:1:true:true
+
+repeat_bun green ok 10 1 bun test --randomize --seed 42 --rerun-each 1 src
+repeat_summary ok 'bun test --randomize src'
+repeat_check "a green repeat leg names no row and exits 0" \
+  "$leg_status:$repeat_status:$repeat_out" '0:0:No failed rows.'
+
+repeat_bun no-tests ok 10 1 bun test --randomize --seed 42 --rerun-each 1 no-such-file
+repeat_summary ok 'bun test --randomize no-such-file'
+repeat_check "a repeat leg that ran no test prints UNKNOWN and fails" \
+  "$repeat_status:$(contains "$repeat_out" 'UNKNOWN.*no test result was read')" 1:true
+
+summary "bun_test_record.py, bun_test_run.py, bun_test_reports.py and the repeat leg"

@@ -4,8 +4,6 @@ The derivations and the history of `.github/workflows/dispatch-unit-repeat.yaml`
 into this file. Each `# why:` line of that workflow names the section below that holds the
 derivation its step, its job or its key rests on. A value's own arithmetic stays beside the value,
 in the matrix's `include` rows.
-In the text here, "the workflow" is `.github/workflows/dispatch-unit-repeat.yaml`, and "the tool"
-is `packages/dispatch/e2e/tools/unit-repeat.ts`, which `bun run test:repeat` runs.
 
 ## The budgets measured from CI's own runs
 
@@ -19,8 +17,8 @@ measurement beside the budgets:
   time minus its test step's), the checkout, Bun, the install, and for the harness lane zsh's
   install and PostgreSQL's start;
 - `deadline_seconds`: twice `slowest_seconds`, up to the next whole minute, the time at which the
-  step's `timeout` stops the tool (the next section);
-- `step_minutes`: the deadline, the 60 s `timeout --kill-after` leaves the tool to report, and
+  step's `timeout` stops the leg (the next section);
+- `step_minutes`: the deadline, the 60 s `timeout --kill-after` leaves Bun and its wrapper to report, and
   60 s of slack for the step's own start around `timeout`, up to the next whole minute. The slack
   rests on no reading: it sits behind the deadline and the kill-after, so it decides nothing;
 - `job_minutes`: `step_minutes`, and twice `other_steps_seconds` up to the next whole minute.
@@ -33,14 +31,7 @@ web lane, 13 to 44 s in the web-cold lane and 28 to 229 s in the harness lane: 2
 times the fastest. Taken once, those maxima would give 69, 9 and 136 minutes in place of 70, 10
 and 140. The job budget stays a backstop behind the step's, and decides no verdict.
 
-`packages/dispatch/e2e/__tests__/unit-repeat-budgets.test.ts`, which the dashboard job of
-`ci.yaml` runs on every change to the workflow, holds each lane's three budgets to exactly those
-rules, and holds the job and the step to the matrix's values. So a budget raised or cut with no
-new measurement fails it, and so does a measurement written with no budget set again from it.
-Its controls plant each fault in a parsed copy of the workflow, a step above and a step below
-each budget's rule as worked out from that lane's own measurements, and name the lane and the
-rules that fail. They repeat no measured number. So a new reading changes the matrix and these
-notes and no line of the test.
+The repeat-lane inventory checks the nine legs and their recorded commands in a workflow run.
 
 ### What was measured, on 2026-11-20 to 2026-11-22
 
@@ -176,7 +167,7 @@ The old budgets were the slowest leg plus 15 per cent, measured over the workflo
 before Bun ended, and failed 9 more web-cold legs after Bun had ended. Three of those nine are the
 web-cold failures of the hour of 09:00Z on 2026-11-20 (jobs 136196998929, 136166391921 and
 136207986486): in each, Bun had ended by itself with 6,214 rows passed and none failed, after
-125.0, 131.3 and 125.4 s, and the tool had written a clean report, when the step's two-minute
+125.0, 131.3 and 125.4 s, and the old runner had written a clean report, when the step's two-minute
 budget failed the step. No row was running long; the lane was.
 
 ### What a run costs now
@@ -196,149 +187,39 @@ slowest, and the budgets follow it, so a budget never rests on a margin its own 
 
 ## A leg's deadline, and what a stopped leg names
 
-GitHub's runner ends a step that reaches its `timeout-minutes`, or that a cancel of the run
-reaches, with signals to the step's top process alone: SIGINT, SIGTERM 7.5 s later, and SIGKILL
-2.5 s after that (actions/runner, `src/Runner.Sdk/ProcessInvoker.cs`, `SendSignal`; a `run:` step
-takes that path, since `ScriptHandler.cs` starts it with `killProcessOnCancel: false`). The top
-process of a `run:` step is the bash that runs the step's script file, which passes no signal on
-to a child it waits for. So before this deadline the tool never learned of a budget's end: no
-report named a row, and the 42 legs the old budgets stopped before Bun ended, in the reading
-above, wrote no report at all. So the step's own deadline comes first, inside its budget, the
-tool is told of it, and the runner's own signals reach the tool too:
+Each leg builds the contracts, draws and logs its seed, and runs `bun test` through `.github/scripts/bun_test_run.py` with Bun's own randomization, repeat and JUnit flags.
+The web-cold leg adds its preload after `test:web`'s own preloads.
+The step uses `exec` so that GitHub's SIGINT and SIGTERM reach `dispatch-unit-repeat-leg.sh`, not a shell waiting for it.
+The script notes the first signal from the runner and passes it to GNU `timeout`, which also sends SIGTERM at the leg's deadline.
+GNU `timeout` starts the wrapped command in its own process group and signals the whole group.
 
-- The step runs `exec timeout --foreground --signal=TERM --kill-after=60 <deadline_seconds> bun
-  run test:repeat ...`. At the deadline `timeout` sends SIGTERM to `bun run` alone, and not to its
-  process group (`--foreground`), so Bun's workers are left for the tool to stop. `bun run` passes
-  the SIGTERM on to the tool, through the script's `&&` too (measured on Bun 1.4.4: a script
-  `true && bun <file>` under `timeout` got the signal in that file's process). `exec` makes
-  `timeout` the step's top process, so a signal of the runner's reaches `timeout`, which passes it
-  on to `bun run` in the same way. Measured on 2026-11-21 with the step's text in a script file
-  under `bash -e`, as the runner runs it, and SIGINT to that bash alone once a spinning row had
-  begun: with `exec` the tool named the row after 0.4 s and the step ended 0.9 s after it began;
-  without it nothing reached the tool until its 30 s deadline.
-- The tool adds `packages/dispatch/e2e/tools/unit-repeat-progress.ts` to the lane's preloads. That
-  preload appends a line to `<out>/progress.jsonl` as each worker loads a test file, and as each
-  run of the file and each row of the run begins and ends.
-- On the SIGTERM the tool reads that file first, and which of its workers are alive. Then it passes
-  the signal on to `bun run`, which passes it on to Bun's test process. Bun runs in a process group
-  of its own (`detached`), and the tool kills that group whole if Bun has not ended by the end of
-  its grace after the stop, and again once it has ended, so that no worker outlives the tool.
-- Once Bun has ended, for each file a live worker was in that had begun a row, the tool runs that
-  file alone under the leg's seed with the preload failing every row before its body, which prints
-  the file's rows by name in the order the seed runs them (measured against the order the bodies
-  ran in, under five seeds). The tool ends that run once it has read the names of the rows the
-  workers had begun, so the rest of the file, a hook that hangs after the row included, decides
-  nothing. That run still runs the file's own code and hooks, so it runs in a process group of its
-  own too, which the tool kills whole once it has read those names, at the end of its bound where
-  the run never prints them, and again once it has ended.
-- The report, the step summary and one `::error` for each such file name the file, the run of it
-  and the row of that run by its place and its name, and give the command that runs the file again
-  in that order. The report also says how Bun and each names run ended against their bounds. The
-  tool exits 1, and `<out>/progress.jsonl` stays in the leg's artifact.
-- The tool listens for SIGTERM and SIGINT until its report is written, not only while Bun runs.
-  A signal with no listener ends a process at once, so a deadline that came after Bun had ended,
-  while the tool read Bun's results and wrote its report, would end the tool with no report; a
-  review of the pull request that set these budgets found that window. Such a stop has nothing
-  left to stop: the tool keeps every result Bun wrote, and writes the report again with one more
-  failure, which says the leg was stopped after Bun had ended, while the report was written. The
-  listener of a signal that lands during that synchronous work runs on the next turn of the event
-  loop, which the tool takes once the report is written (on Bun 1.4.4, a SIGTERM another process
-  sent during synchronous work reached its listener before the first `setImmediate` after it, in
-  30 of 30 runs). A stop after that turn leaves the report as written, whole.
-- A cancel, or a step budget's end, reaches the tool as the runner's SIGINT: a stop like the
-  deadline's SIGTERM. The runner's SIGTERM 7.5 s later is a second signal, which the tool passes
-  over. In the readings below Bun ended at most 966 ms after a stop and a names run took at most
-  4,178 ms, so such a report comes about 5 s after the SIGINT, inside the 7.5 s. Where Bun or a
-  names run runs to its bound (10 s, 20 s), the runner kills `timeout` 10 s after its SIGINT, and
-  the step ends while the tool, its grandchild, goes on and writes its report: the step's log then
-  need not hold the tool's errors, and the "Upload the report" step, which runs after a cancel too,
-  holds the report only where the tool wrote it first. `unit-repeat.test.ts` sends the SIGINT to
-  the workflow's own step text under `bash -e`, as the runner does.
+`repeat-leg/bun.stderr` holds both Bun's output on stderr and the signals `timeout --verbose` says it sent.
+`repeat-leg/deadline.txt` holds `status=` from `timeout` and `killed=yes` if `timeout` sent SIGKILL.
+It marks `deadline=yes` only if `timeout` sent its TERM before the runner signalled the leg.
+A TERM sent because the runner cancelled the step looks like a deadline in `timeout`'s log, so the script records the runner's signal as `cancelled=` before forwarding it.
+An exit code of 137 alone proves neither a deadline nor `timeout`'s KILL: a command killed before its deadline can also exit 137.
+
+The summary reads the shared JUnit record and reports each failure with its file, the seed and a command to rerun the file with the leg's rerun count.
+For a `(worker crashed)` entry, Bun's `Interrupted while still running:` block identifies files it was running when the deadline or cancellation stopped it.
+The summary names those files, not a row that Bun did not report.
+It says the record is incomplete, or that which files ran is unknown if no report was written.
+The artifact keeps the shared report directory, `bun.stderr` and `deadline.txt`.
 
 ### When Bun ends early, with no stop
 
-A worker, or Bun's test process itself, killed from outside Bun, as the out-of-memory killer
-kills the largest process, ends Bun early with no stop. Bun 1.4.4 then gives the worker's file a
-`(worker crashed)` testcase and goes on, or, when its test process is killed, writes no junit
-file at all; neither names the row that was running. Bun runs a lane of two files or more in
-workers (`bun test --test-worker`) and a lane of one file in its test process (measured on
-2026-11-21). So where Bun ended by a signal, wrote no junit file the tool can read, or wrote a
-`(worker crashed)` testcase, the tool reads the progress file once Bun has ended, and names each
-file whose worker's last load had a run of it not ended, by its run and its row, with a names run
-as after a stop: in the report, the step summary and one `::error` each, titled "Running when its
-worker died". The file's `(worker crashed)` testcase makes no failing row of its own. The progress
-file stays in the leg's artifact whenever the leg fails; only a leg that passed with no stop,
-whose junit file holds every row's result, removes it.
-
-A stopped leg's error then reads, for a planted row that spins for ever in a copy of the package:
-
-```text
-::error file=packages/dispatch/e2e/__tests__/planted.test.ts,title=Running when the leg was stopped::e2e/__tests__/planted.test.ts: in row 1, "planted spins", or a hook after it, of run 1 of 2, 8.7 s since it began, when SIGTERM stopped the leg after 9.0 s (seed 2563570073). Run it again from packages/dispatch: bun run test:harness e2e/__tests__/planted.test.ts --seed=2563570073
-```
-
-That reading is the step's own `run:` text with the harness leg's values, two reruns and a 10 s
-deadline, over that copy, under a 40 s `timeout` that stands in for GitHub's step budget: the leg
-ended after 12 s and named the row. The seed is drawn afresh for each run, so the row's place
-moves with it. The workflow before this deadline, at main `1c7c825367` and at `5570d0acd2`, ran
-the same copy to the whole 40 s and printed no error and no report. `unit-repeat.test.ts` drives
-the same stop through the tool on every change to it.
-
-What a stop cannot name, and what it names with care:
-
-- A file whose run had not begun is named as being in its own code, which Bun runs again for each
-  run of it, and one whose run had begun and no row of it as being in a `beforeAll` hook.
-- A row's `end` is written by the preload's `afterEach`, which Bun 1.4.4 runs after the file's own
-  `afterEach` hooks and which a throwing one of them skips (both measured on 2026-11-20). So in a
-  file that runs one row at a time, a row counts as ended when the next row of its run begins, and
-  the last row begun with no `end` is named as "row N, or a hook after it". A file whose rows have
-  all ended is named with the row that ended last, as being after it, in a hook or the code around
-  its rows.
-- A file that runs its rows at once (its source names `.concurrent`) is named with how many rows
-  had begun and not ended, and no single row, since a `start` there says nothing of the rows
-  beside it.
-- Where the run that reads a file's names fails or reaches its bound, the row is named by its
-  place alone and the report says why its name was not read.
-- A file of a worker that was gone at the stop is not named as running. Where the progress file
-  shows that worker in a run of the file it had not ended, the worker died before the stop, a
-  crash of its own or a kill from outside Bun, and the report names the file as one its worker died
-  in, by its run and its row, as Bun's early end does above. Bun's junit file gives a
-  `(worker crashed)` testcase to each file whose results it had not taken in when the stop came:
-  the file in hand, and also, measured on 2026-11-20, a file whose worker had ended its rows and
-  exited a moment before. Except for a file its worker died in, the report lists each such file as
-  one whose results Bun did not report, in the stop's own failure, and makes no failing row of it.
+Bun can write a `(worker crashed)` entry if a worker dies, or no JUnit report at all if the test process dies.
+The summary names the worker's signal when Bun printed `worker crashed: <signal>` for its file.
+For a crash entry not explained by a signal or the interruption list, it says the worker ended without a result and the cause is unknown.
+A worker crash and an interruption can occur in the same leg; the summary gives each file its own cause.
+Other faults in the shared report carry the clause of the record rule they break.
 
 ### The two bounds of a stop
 
-A stop has two bounds of its own, each a hang guard that decides no verdict:
+GNU `timeout` sends SIGKILL to the process group if the wrapper does not exit within 60 s of the stop.
+If the wrapper exits sooner, `timeout` returns without waiting for its remaining descendants.
+Before ending the step, the leg script reads the process group's members from `/proc`, ignoring zombies.
+If a live descendant remains, the script records `survivors=yes`, sends the group SIGKILL and waits up to 10 s for its members to stop.
+If any are still live at that bound, it records `survivors_alive=<pids>` and fails the step.
 
-- the grace, how long Bun gets to end after the stop, before the tool kills its group: 10 s;
-- the names bound, how long a run that reads a file's names gets to print the names the tool
-  needs, before the tool kills its group: 20 s. The tool ends the run as soon as it has read
-  them, so the bound ends only a run that never prints them.
-
-A caller sets them with `DISPATCH_UNIT_REPEAT_STOP_GRACE_MS` and
-`DISPATCH_UNIT_REPEAT_NAMES_BOUND_MS`, as `unit-repeat.test.ts`'s stop rows do, so that neither
-decides a row's verdict; the one row that holds a names run which can never print to its bound
-sets that bound to 2 s. Each default is at least three times the largest reading of its kind.
-
-The readings were taken on 2026-11-20, from 19:42Z to 19:58Z, on the dev box, at its own load of
-383 to 671. They come from nine legs, three of each lane, each in this tree's
-`packages/dispatch`. Each leg ran `timeout --foreground --signal=TERM <deadline> bun run
-test:repeat --lane <lane>` with the matrix's reruns, on 4 CPUs (`taskset`) with 8 busy loops on
-those CPUs. The deadline was 90 s for web, 60 s for web-cold and 150 s for harness, so each leg was
-stopped with 3 or 4 files running. Both bounds were set to 10 minutes, so that no bound cut a
-reading short.
-
-| Lane | Bun's end after the stop, ms | Each names run, ms |
-| --- | --- | --- |
-| web | 423, 636, 421 | 1,461, 1,550, 1,929, 1,629; 1,011, 1,922, 1,842, 1,556; 1,164, 1,324, 1,744, 2,191 |
-| web-cold | 147, 86, 180 | 2,031, 2,017, 1,283; 1,278, 2,746, 1,325; 1,436, 3,743, 2,132 |
-| harness | 745, 966, 683 | 509, 267, 268; 519, 344, 4,178; 106, 57, 83, 375 |
-
-- **The grace:** Bun ended at most 966 ms after the stop. 3 × 966 ms is 2.9 s, and the grace is
-  10 s.
-- **The names bound:** a names run took at most 4,178 ms, with 3 or 4 running at once. 3 × 4,178 ms
-  is 12.5 s, and the bound is 20 s.
-- **Inside the kill-after:** the grace, the 2 s the tool then gives a pipe to close, the names
-  bound and the 2 s it gives that run's pipe come to 34 s, inside the 60 s that the step's
-  `timeout --kill-after` gives the tool after the stop.
+GitHub sends SIGINT to the step process, then SIGTERM 7.5 s later and SIGKILL 2.5 s after that.
+If that final signal ends the script before it writes the final status, the artifact may have only its first `cancelled=` record and a partial or missing wrapper report.

@@ -600,21 +600,14 @@ printed an act message, naming each message with its component and the frames th
 
 `packages/dispatch/bunfig.toml` sets `[test] randomize = true`. Bun reads that file only from the
 directory it starts in, and `bun run <script>` starts in the package's directory, so the file
-reaches `bun run test`, `test:web`, `test:web:cold`, `test:harness` and `test:repeat` from any
-directory, and with them CI's "Test dispatch dashboard" and "Test dispatch harness" steps and the
-weekly repeated run. It also reaches a `bun test <file>` started in `packages/dispatch`, but not one
-started from the repository root or from a subdirectory. Each `web/src/` and `e2e/` path below is
-under `packages/dispatch`, and each command runs there.
+reaches `bun run test`, `test:web`, `test:web:cold` and `test:harness` from any directory, and with them CI's "Test dispatch dashboard" and "Test dispatch harness" steps and the weekly repeated run.
+It also reaches a `bun test <file>` started in `packages/dispatch`, but not one started from the repository root or from a subdirectory.
+Each `web/src/` and `e2e/` path below is under `packages/dispatch`, and each command runs there.
 
-- To reproduce a failing row, run its file alone with the seed its lane printed in its summary
-  (` --seed=<n>`): `bun run test:web web/src/<file> --seed=<n>`,
-  `bun run test:web:cold web/src/<file> --seed=<n>` for a row of the web-cold lane, or
-  `bun run test:harness e2e/__tests__/<file> --seed=<n>`. Add `--rerun-each=<k>` for a row that
-  first failed on run k, which the report of `bun run test:repeat` names. The order of the tests in
-  a file depends only on the seed and on that file, so this repeats the order the row failed in. A
-  row that failed from the lane's load, such as one that times a real process, or from another file
-  that ran beside it, can pass alone: run it with the files that ran beside it, or under the same
-  load.
+- To reproduce a failing row of a repeat leg, run the command from its step summary, with the file, the leg's `--seed=<n>` and `--rerun-each=<k>`, and the cold preload if the leg used it.
+  For a regular run, use its printed seed with `bun run test:web web/src/<file> --seed=<n>`, `bun run test:web:cold web/src/<file> --seed=<n>` or `bun run test:harness e2e/__tests__/<file> --seed=<n>`.
+  The order of the tests in a file depends only on the seed and on that file.
+  A row that failed from the lane's load, such as one that times a real process, or from another file that ran beside it, can pass alone: run it with the files that ran beside it, or under the same load.
 
 - No flag of `bun test` turns random order off: `--randomize=false` is refused, and
   `--no-randomize` still shuffles. `bun --config=<file> test …` reads that file in place of
@@ -625,17 +618,12 @@ under `packages/dispatch`, and each command runs there.
 - Read the order a run used from its junit file (`--reporter=junit --reporter-outfile=<f>`), not
   from its console: Bun prints no `(pass)` lines where `CLAUDECODE` or `AGENT` is set.
 
-- `bun run test:repeat --lane <web|web-cold|harness> [--reruns <k>] [--seed <n>] --out <dir>` runs
-  one lane with every test run k times (`--rerun-each`), 20 when `--reruns` is left out, and writes
-  a report of every row that failed, with how many of its runs failed, its seed and the command
-  that runs it again, and of every failure that belongs to no row. A SIGTERM or a SIGINT stops it:
-  it stops Bun and reports each test file a worker was in, with the run and the row it was in, by
-  the row's place and name. One that comes after Bun has ended, while it writes its report, is
-  named in the report beside Bun's results. A worker, or Bun's test process, killed from outside,
-  as the out-of-memory killer kills one, is named the same way: each file it was in, with the run
-  and the row. `.github/workflows/dispatch-unit-repeat.yaml` runs it weekly, each lane under three
-  seeds, under a deadline that sends it that SIGTERM; the step `exec`s `timeout`, so the SIGINT
-  that GitHub's runner sends a cancelled step, or one at its budget, reaches it too.
+- `.github/workflows/dispatch-unit-repeat.yaml` runs the web, web-cold and harness lanes each week, under three seeds per lane.
+  Each leg uses the shared CI wrapper to run `bun run <script> [--preload <file>] --randomize --seed <n> --rerun-each <k> <target>` with Bun's JUnit reporter.
+  The step summary lists failed rows, their files, the leg's seed, and commands to rerun them.
+  When Bun ends before reporting every result, the summary says what is missing and distinguishes files Bun was still running at an interruption from worker crashes.
+  The leg script passes the runner's cancellation signals to GNU `timeout`, which also enforces the leg's deadline.
+  The artifact keeps the wrapper's record, the deadline status and Bun's stderr.
 
 - A rerun of a file keeps every module the run before loaded, so a module-level store or cache
   keeps what that run left in it. Where a row needs such state empty, the module exports a reset and

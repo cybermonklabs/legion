@@ -51,10 +51,6 @@ GATE = gate("dispatch_ui", "dispatch-ui", reads=reads(
      "proxy's contract (its prefix, forwarded paths, workflow-runs query, error codes and trimmed fields, which "
      "githubapi/contract_test.go holds to proxy.go) that every committed GitHub entry is held to, which "
      f"{DISPATCH_UI_HARNESS} runs"),
-    (".github/workflows/dispatch-unit-repeat.yaml",
-     "`packages/dispatch/e2e/__tests__/unit-repeat-budgets.test.ts#each budget of the repeat workflow is exactly its rule over the measurement beside it` reads it at a new URL and holds the workflow's "
-     "budgets to the measurements beside them, and `packages/dispatch/e2e/__tests__/unit-repeat.test.ts#a step the run cancels names its running row, as GitHub's runner signals it` runs the test step's own "
-     f"text as GitHub's runner cancels it, and {DISPATCH_UI_HARNESS} runs both"),
     (f"{ENVOY}/scripts/lib/pg-url.sh", "`packages/dispatch/e2e/__tests__/psql-password.test.ts#../../envoy/scripts/lib/pg-url.sh` sources it, and "
                                        "`packages/dispatch/e2e/acceptance/replace-blocks.sh#pg-url.sh` does, which e2e/__tests__/replace-blocks-guard.test.ts runs; "
                                        f"{DISPATCH_UI_HARNESS} runs both"),
