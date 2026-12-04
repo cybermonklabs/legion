@@ -46,6 +46,8 @@ var ownerReadRules = []ownerReadRule{
 	}},
 	{"the session ties written inside a request", []string{"internal/dispatch/access TieSession"}},
 	{"the reached projects written inside a request", []string{"internal/dispatch/store RecordReachedProjects"}},
+	{"a group write's sweep of every access list that names the group, hidden lists included", []string{"internal/dispatch/api server.writeAccessGroup"}},
+	{"a member kind change's read of every project the target member can lose", []string{"internal/dispatch/api server.putMember"}},
 	{"the document removal's refusal over citations and what points at the document", []string{"internal/dispatch/api artifactIsUntouched", "internal/dispatch/refs DocumentIsCited"}},
 	{"a child's event on a parent the caller does not see (child.status on its parent, child.removed on its old parent; a hidden new parent is refused as a missing key, so child.added never reaches one): the hidden parent's bookkeeping of the caller's own write, appended as the owner, answered and published nowhere", []string{"internal/dispatch/api server.queueParentEvent", "internal/dispatch/api server.appendAsOwnerAfterWrites"}},
 	{"the priority inheritance's descent: every issue under a written issue that takes its priority from it, in any project, so a write that moves what the issue passes down reaches each of them, seen or not (dispatch://INFRA-6168/comment/41bdf384-7261-4e01-bc2f-8334ff604990)", []string{"internal/dispatch/refs readIssueDescendantRows"}},

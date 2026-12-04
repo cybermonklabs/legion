@@ -72,6 +72,7 @@ func TestTheBootNamesEveryProjectItCannotGiveAnOwner(t *testing.T) {
 		{"no setting", ""},
 		{"a setting that names nobody who signed in", "nobody@example.com"},
 		{"a setting that names a restricted member", "outsider@other.example"},
+		{"a setting that names a pre-registered full member", "registered@example.com"},
 	} {
 		t.Run(setting.name, func(t *testing.T) {
 			store := openEmptyTestStore(t)
@@ -89,9 +90,11 @@ func TestTheBootNamesEveryProjectItCannotGiveAnOwner(t *testing.T) {
 				t.Fatalf("migrate to head: %v", err)
 			}
 			if _, err := store.Pool.Exec(ctx, `
-				insert into people (email, member_kind) values ('outsider@other.example', 'restricted')
+				insert into people (email, member_kind, signed_in_at) values
+					('outsider@other.example', 'restricted', now()),
+					('registered@example.com', 'full', null)
 			`); err != nil {
-				t.Fatalf("seed a restricted member: %v", err)
+				t.Fatalf("seed members: %v", err)
 			}
 
 			err := EnsureProjectOwners(ctx, store.Pool, setting.fallback, giveByUpdate)

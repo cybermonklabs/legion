@@ -10,6 +10,15 @@ The row and read shapes the API and the document service share (`model`, a searc
 
 `model.Credential` carries `ReadOnly`, which is true for every credential that holds the OAuth scope `read`: a broker token from a read entry or from a trade that asked for `read`, and a personal token minted with `read`. It also carries `Cut`, the past time a read-only credential reads at, the zero time for none. `read` is not among `Credential.Scopes`, which are the scopes a route can require. `model.ScopeRead` is the word that marks a read-only credential: `GET /api/v1/whoami` lists it after the scopes, and a read-only personal token's set holds it, which the token mint takes, `agent_read_tokens.scopes` keeps, the token list names and the token's scope change refuses. Dispatch's read-only gate reads the mark and the cut, and serves such a credential on the reads of its read class alone. It also carries a broker token's `ProjectScope` as the broker answered it, read as its base word, which is how the sign-in check tells an account entry's token naming no person (`named`, whose writes are recorded under its account) from a machine's nobody signed in on (`person`, which writes nothing); a read-only credential is neither, since it writes nothing.
 
+`model.MemberKind` is the kind stored in `people`, `full` or `restricted`, whether or not the person has signed in.
+The admin member API and the browser's `whoami` spell `restricted` as `limited`.
+The service-account access answers use the stored spelling and report `none` when a login has no member row.
+The admin `Member` also carries `signed_in`, so a pre-registered row does not read as a sign-in.
+
+`model.Credential.Projects` carries the project keys a personal or broker token lists.
+`model.AgentToken` and `model.ProjectAgentToken` report the visible part of a personal token's list, including for read-only tokens.
+The token owner's browser receives `projects_hidden` in the personal token read when a key was omitted.
+
 `identity.Refusal` names an identity error's code from the API's code list (`api/apicode`). A `/api/v2` route, served from the first `legion-envoy` release that carries pull request #4274, answers it. `WriteError` answers it outside the API's routes under the name and status `/api/v1` gives it, and `/api/v1` is deprecated from that release.
 
 `model.Viewer` is what a caller sees, as `access.Resolve` answers it: the projects it sees, its person and session, whether it is open (no limited member's), and whether any project is private.

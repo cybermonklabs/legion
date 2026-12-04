@@ -123,8 +123,8 @@ type ExchangeSession struct {
 	Fleet string `json:"-"`
 
 	// AccessLifetime is the longest the access token this exchange issues may live
-	// (exchange.Claims.Lifetime): a restricted member's machine login's is held to
-	// exchange.RestrictedLifetime, and zero leaves every other token the provider's own lifetime.
+	// (exchange.Claims.Lifetime). A restricted member's machine login or Dispatch sign-in is
+	// held to exchange.RestrictedLifetime. Zero leaves the provider's own lifetime in effect.
 	// The library sets the issued token's expiry through SetExpiresAt below, before it stores the
 	// token or answers expires_in, so the row, the introspection's exp and the answer all carry
 	// the shorter expiry. Like Principal it is no claim of the token and is not stored.

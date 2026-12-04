@@ -217,12 +217,12 @@ work=$(mktemp -d "${TMPDIR:-/tmp}/outside-agent-codex.XXXXXX") || work=''
 
 want0="$envoy_package@${envoy_version:-<OUTSIDE_CODEX_ENVOY_VERSION>} has npm provenance: built by $release_repository's $release_workflow on refs/heads/main from ${envoy_commit:-<OUTSIDE_CODEX_ENVOY_COMMIT>}, which holds ${login_commit:-<OUTSIDE_DEVICE_LOGIN_COMMIT>} (the device login), as its signing certificate names too; its attestation is verified (npm audit signatures) and attests the registry's tarball, which is the tree Codex installed, entry by entry"
 want1="the Codex session registers at ${listener:-<OUTSIDE_LISTENER_URL>} under its own session id, the Codex thread"
-want2="dispatch whoami through the plugin's dispatch tool, in the Codex session, names that session, ${person_lower:-<OUTSIDE_PERSON>} and ${project:-<OUTSIDE_PROJECT>}; with DISPATCH_URL at ${inside:-<OUTSIDE_INSIDE_DISPATCH_URL>} the same call is refused (the command exits 1 or more)"
-want3="a comment the Codex session writes through the dispatch tool on the scratch issue lands: the probe reads it, written by the Codex session (author kind session, its id that session, proven), owner ${person_lower:-<OUTSIDE_PERSON>}, project ${project:-<OUTSIDE_PROJECT>}"
+want2="dispatch whoami through the plugin's dispatch tool names the Codex session and ${person_lower:-<OUTSIDE_PERSON>}, with no project on the caller; with DISPATCH_URL at ${inside:-<OUTSIDE_INSIDE_DISPATCH_URL>} the same call is refused (the command exits 1 or more)"
+want3="the probe reads the Codex session's comment on the scratch issue: author kind session, id the Codex session, proven, owner ${person_lower:-<OUTSIDE_PERSON>}, and no project on the author"
 want4="a message the probe sends the Codex session through the edge is in the model's next request (the plugin's PostToolUse hook) within $inbound_bound s; one sent to ${peer:-<OUTSIDE_PEER_SESSION>}-foreign, a session of another project, is answered 404 and never reaches it"
 want5="the Codex session's envoy_send to the probe's session reaches the probe within $outbound_bound s, from the Codex session"
-want6="with the edge listener refused (ENVOY_URL at $refused_origin, which refuses a connection), dispatch whoami through the tool still names ${person_lower:-<OUTSIDE_PERSON>} and ${project:-<OUTSIDE_PROJECT>}"
-want7="the installed plugin's own entry from a terminal, bun <installed plugin root>/dist/dispatch.js whoami under P2's login, names ${person_lower:-<OUTSIDE_PERSON>} and ${project:-<OUTSIDE_PROJECT>}"
+want6="with the edge listener refused (ENVOY_URL at $refused_origin), dispatch whoami through the tool still names ${person_lower:-<OUTSIDE_PERSON>} and its session, with no project on the caller"
+want7="the installed plugin's own entry from a terminal, bun <installed plugin root>/dist/dispatch.js whoami under P2's login, names ${person_lower:-<OUTSIDE_PERSON>} and no project on the caller"
 all_unknown() {
   row C0 "$want0" "$1" UNKNOWN
   row C1 "$want1" "$1" UNKNOWN
@@ -1008,8 +1008,8 @@ else
   row C1 "$want1" "session $session was not listed before $main_end" UNKNOWN
 fi
 
-# whoami_reading LINE SESSION: why LINE, a whoami log line, does not name SESSION, the person and
-# the project; nothing when it does.
+# whoami_reading LINE SESSION: why LINE does not name SESSION and its person without a project.
+# Prints nothing when the answer matches.
 whoami_reading() {
   local owner project_read session_read elsewhere wrong=''
   owner=$(json_field owner "$1")
@@ -1017,7 +1017,7 @@ whoami_reading() {
   session_read=$(json_field session "$1")
   elsewhere=$(json_field elsewhere "$1")
   [ "$owner" = "$person_lower" ] || wrong="owner ${owner:-none}"
-  [ "$project_read" = "$project" ] || wrong="${wrong:+$wrong, }project ${project_read:-none}"
+  [ -z "$project_read" ] || wrong="${wrong:+$wrong, }unexpected project $project_read"
   [ -z "$2" ] || [ "$session_read" = "$2" ] || wrong="${wrong:+$wrong, }session ${session_read:-none}, not $2"
   [ -z "$elsewhere" ] || wrong="${wrong:+$wrong, }the credential names session $elsewhere"
   printf '%s' "$wrong"
@@ -1044,7 +1044,7 @@ else
     row C2 "$want2" "dispatch whoami through the tool named $wrong" FAIL
   else
     main_whoami=yes
-    reading="session $session, owner $person_lower, project $project"
+    reading="session $session, owner $person_lower, no caller project"
     inside_line=$(logged inside whoami)
     if [ -z "$inside" ]; then
       row C2 "$want2" "$reading; OUTSIDE_INSIDE_DISPATCH_URL is unset, so the control at the inside origin did not run" UNKNOWN
@@ -1083,13 +1083,9 @@ elif [ "$(json_field exit "$comment")" = 1 ]; then
 elif [ "$(json_field exit "$comment")" != 0 ]; then
   row C3 "$want3" "dispatch comment on $issue through the tool exited $(json_field exit "$comment")" UNKNOWN
 else
-  # Dispatch records a write made with a broker-issued token as the session itself: kind
-  # `session`, the session as its id, proven by the credential, the person as owner, and the
-  # project only for a token named with exactly one project (api/broker_token.go). The outside
-  # person is a restricted member, whose machine-login trade is named with the one project, so
-  # their comment carries it; against a broker that still mints a restricted member's token as
-  # acting for the person (no project), the row reads FAIL by design. Each field must equal what
-  # this leg expects; none absent matches.
+  # A limited member's person-scoped token does not set Actor.Project even if the token lists
+  # the scratch project (api/broker_token.go). Dispatch's visibility rule still checks the write.
+  # The comment must name the proven session and its owner, with no project on the author.
   read_back=$(probe comment-find "$issue" "$comment_text")
   kind=$(json_field author_kind "$read_back")
   written_as=$(json_field author_id "$read_back")
@@ -1101,7 +1097,7 @@ else
   [ -z "$session" ] || [ "$written_as" = "$session" ] || wrong="${wrong:+$wrong, }session ${written_as:-none}, not $session"
   [ "$proven" = true ] || wrong="${wrong:+$wrong, }not proven by its credential"
   { [ "$owner" != null ] && [ "$owner" = "$person_lower" ]; } || wrong="${wrong:+$wrong, }owner ${owner:-none}"
-  [ "$written_in" = "$project" ] || wrong="${wrong:+$wrong, }project ${written_in:-none} (a token naming no project, as a broker that does not name a restricted member's trade mints, reads FAIL)"
+  [ "$written_in" = null ] || wrong="${wrong:+$wrong, }author project ${written_in:-missing}, want null"
   if [ -n "$(unknown_of "$read_back")" ] || [ "$(json_field status "$read_back")" != 200 ]; then
     row C3 "$want3" "dispatch comment exited 0; the probe's read of $issue's comments: ${read_back:0:200}" UNKNOWN
   elif [ "$(json_field found "$read_back")" != true ]; then
@@ -1111,7 +1107,7 @@ else
   elif [ -z "$session" ]; then
     row C3 "$want3" "comment $(json_field id "$read_back") on $issue was written by $owner's session $written_as, and Codex filed no session record to hold it to" UNKNOWN
   else
-    row C3 "$want3" "comment $(json_field id "$read_back") on $issue: by session $session, proven, owner $owner, project $written_in" PASS
+    row C3 "$want3" "comment $(json_field id "$read_back") on $issue: by session $session, proven, owner $owner, no author project" PASS
   fi
 fi
 
@@ -1192,7 +1188,7 @@ fi
 # C6: whoami with the edge listener refused.
 refused=$(logged edge-refused whoami)
 if [ -z "$main_whoami" ]; then
-  row C6 "$want6" "not read: C2's whoami, with the edge listener there, did not name the session, the person and the project, so this one compares with nothing" UNKNOWN
+  row C6 "$want6" "not read: C2's whoami, with the edge listener there, did not name the expected caller, so this one compares with nothing" UNKNOWN
 elif [ -z "$refused_before" ] || [ -z "$refused_after" ]; then
   row C6 "$want6" "$refused_origin did not refuse a connection $([ -z "$refused_before" ] && printf 'before' || printf 'after') the run, so the run did not read a refused listener ($refused_end)" UNKNOWN
 elif [ -z "$refused_session" ]; then
@@ -1206,7 +1202,7 @@ else
   elif [ -n "$wrong" ]; then
     row C6 "$want6" "with the edge listener refused, dispatch whoami through the tool named $wrong" FAIL
   else
-    row C6 "$want6" "session $refused_session, owner $person_lower, project $project, with ENVOY_URL at $refused_origin, which refused a connection before and after the run" PASS
+    row C6 "$want6" "session $refused_session, owner $person_lower, no caller project, with ENVOY_URL at $refused_origin, which refused a connection before and after the run" PASS
   fi
 fi
 
@@ -1223,14 +1219,13 @@ else
     *'Your credential names session '*)
       row C7 "$want7" "bun $entry whoami: the credential names another session than $terminal_session: $(cell "${terminal_out:0:300}")" FAIL
       ;;
-    # A release since a token naming a project also writes other projects says "Its token names
-    # project <P>."; a release before it says "It may write project <P> and no other.". The leg
-    # may pin either, and each names the project the token names.
-    *" acts for $person_lower:"*"Its token names project $project."* | \
-      *" acts for $person_lower:"*"may write project $project and no other"*)
-      row C7 "$want7" "bun $entry whoami, as session $terminal_session: acts for $person_lower, its token names project $project" PASS
+    *"Its token names project "* | *"may write project "*" and no other"*)
+      row C7 "$want7" "bun $entry whoami unexpectedly named a project: $(cell "${terminal_out:0:300}")" FAIL
       ;;
-    *) row C7 "$want7" "bun $entry whoami named another person or project: $(cell "${terminal_out:0:300}")" FAIL ;;
+    *" acts for $person_lower:"*)
+      row C7 "$want7" "bun $entry whoami, as session $terminal_session: acts for $person_lower, no caller project" PASS
+      ;;
+    *) row C7 "$want7" "bun $entry whoami named another person: $(cell "${terminal_out:0:300}")" FAIL ;;
   esac
 fi
 

@@ -51,6 +51,7 @@ type routeTour struct {
 	// personToken and scopelessToken are alice's personal tokens, one holding the person scope
 	// and one holding no scope: an agent of alice's acting with and without her authority.
 	personToken, scopelessToken string
+	accessToken                 string
 	// keys numbers the projects the fixtures make, so each is a project of its own.
 	keys atomic.Int32
 }
@@ -78,6 +79,7 @@ func newRouteTourTraced(t *testing.T, tracer pgx.QueryTracer) *routeTour {
 		t.Fatalf("generate the App's key: %v", err)
 	}
 	pemText := string(pem.EncodeToMemory(&pem.Block{Type: "RSA PRIVATE KEY", Bytes: x509.MarshalPKCS1PrivateKey(key)}))
+	issuer := newServiceTokenIssuer(t)
 	handler, database, _, served := newRegisteredTestServer(t, testServerOptions{
 		testHooks:       true,
 		envoyURL:        listenerURL,
@@ -86,6 +88,9 @@ func newRouteTourTraced(t *testing.T, tracer pgx.QueryTracer) *routeTour {
 		agentSecretsURL: secrets.server.URL,
 		brokerTokens:    stubBrokerTokens(t, brokerTokens),
 		tracer:          tracer,
+		admins:          []string{"alice"},
+		oidc:            issuer.verifier(t),
+		accessAccounts:  []string{serviceTokenSubject},
 	})
 	routes := map[string]apiRoute{}
 	for _, route := range served.routes() {
@@ -98,6 +103,7 @@ func newRouteTourTraced(t *testing.T, tracer pgx.QueryTracer) *routeTour {
 		listener: listener, github: github, secrets: secrets, brokerTokens: brokerTokens,
 		personToken:    personalTokenOwnedBy(t, database, "alice", model.ScopePerson),
 		scopelessToken: personalTokenOwnedBy(t, database, "alice"),
+		accessToken:    issuer.mint(t, serviceTokenAudience),
 	}
 }
 

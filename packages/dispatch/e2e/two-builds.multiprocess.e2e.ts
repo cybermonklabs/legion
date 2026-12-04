@@ -503,6 +503,13 @@ function visits(seed: Seeded): readonly Visit[] {
       url: "/projects/CORE/documents",
     },
     {
+      route: "/projects/:key/access",
+      shows: (page) => [
+        page.locator("#project-access-panel").getByRole("switch", { name: "Private project" }),
+      ],
+      url: "/projects/CORE/access",
+    },
+    {
       loads: ["editor"],
       route: "/projects/:key/documents/:slug",
       shows: (page) => openDocument(page, shown.document),

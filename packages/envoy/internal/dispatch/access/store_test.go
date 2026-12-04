@@ -36,8 +36,8 @@ func inTx(t *testing.T, database *store.Store, write func(tx pgx.Tx) error) erro
 // appends one project.access_changed on that project, carrying the project and the change alone,
 // with the server's own record of the event (project_access_changes) naming the person or group the
 // change named - for an owner change, the person the project was taken from - and the owner and
-// visibility as the write left them; each write of a group appends one access_group.changed, and a
-// group's delete also takes it off every list that named it, with that list's own event.
+// visibility as the write left them. Each group write appends one access_group.changed, and a
+// membership change or delete also appends a project event on every list that named the group.
 func TestEveryAccessWriteAppendsItsEvent(t *testing.T) {
 	ctx := context.Background()
 	database := seedAccess(t)
@@ -95,8 +95,8 @@ func TestEveryAccessWriteAppendsItsEvent(t *testing.T) {
 			return []model.Event{event}, err
 		}, projectChange("PUB", model.AccessPersonRemoved, alice, func(a model.ProjectAccess) bool { return len(a.People) == 0 && a.People != nil })},
 		{"the group reviewers is made", func(tx pgx.Tx) ([]model.Event, error) {
-			_, event, err := PutGroup(ctx, tx, broker, "reviewers", alice, []string{carol, dave, carol}, model.Actor{Kind: "user", ID: alice})
-			return []model.Event{event}, err
+			_, appended, err := PutGroup(ctx, tx, broker, "reviewers", alice, []string{carol, dave, carol}, model.Actor{Kind: "user", ID: alice})
+			return appended, err
 		}, func(t *testing.T, appended []model.Event) {
 			groupChange(t, appended, "reviewers", model.AccessGroupCreated)
 			group, err := ReadGroup(ctx, database.Pool, "reviewers")
@@ -105,8 +105,8 @@ func TestEveryAccessWriteAppendsItsEvent(t *testing.T) {
 			}
 		}},
 		{"the group reviewers is written again", func(tx pgx.Tx) ([]model.Event, error) {
-			_, event, err := PutGroup(ctx, tx, broker, "reviewers", alice, []string{dave}, model.Actor{Kind: "user", ID: alice})
-			return []model.Event{event}, err
+			_, appended, err := PutGroup(ctx, tx, broker, "reviewers", alice, []string{dave}, model.Actor{Kind: "user", ID: alice})
+			return appended, err
 		}, func(t *testing.T, appended []model.Event) {
 			groupChange(t, appended, "reviewers", model.AccessGroupUpdated)
 			group, err := ReadGroup(ctx, database.Pool, "reviewers")
@@ -114,8 +114,31 @@ func TestEveryAccessWriteAppendsItsEvent(t *testing.T) {
 				t.Fatalf("reviewers = %+v, %v, want the one member dave", group, err)
 			}
 		}},
+		{"a member is removed from crew, which PUB and OTHER list", func(tx pgx.Tx) ([]model.Event, error) {
+			_, appended, err := PutGroup(ctx, tx, broker, "crew", olga, []string{dave}, olgaActor)
+			return appended, err
+		}, func(t *testing.T, appended []model.Event) {
+			if len(appended) != 3 {
+				t.Fatalf("%d events appended, want one per list that names crew and the group's own", len(appended))
+			}
+			if appended[0].ID >= appended[1].ID || appended[1].ID >= appended[2].ID {
+				t.Fatalf("events %d, %d, %d were not appended in project key order followed by the group", appended[0].ID, appended[1].ID, appended[2].ID)
+			}
+			for index, project := range []string{"OTHER", "PUB"} {
+				projectChange(project, model.AccessGroupMembersChanged, "crew", func(a model.ProjectAccess) bool {
+					return slices.Equal(a.Groups, []string{"crew"})
+				})(t, appended[index:index+1])
+			}
+			groupChange(t, appended[2:], "crew", model.AccessGroupUpdated)
+		}},
+		{"only the owner of crew changes", func(tx pgx.Tx) ([]model.Event, error) {
+			_, appended, err := PutGroup(ctx, tx, broker, "crew", alice, []string{dave}, olgaActor)
+			return appended, err
+		}, func(t *testing.T, appended []model.Event) {
+			groupChange(t, appended, "crew", model.AccessGroupUpdated)
+		}},
 		{"the group crew, which PUB and OTHER list, is deleted", func(tx pgx.Tx) ([]model.Event, error) {
-			return DeleteGroup(ctx, tx, broker, "crew", olgaActor)
+			return DeleteGroup(ctx, tx, broker, "crew", model.Actor{Kind: "user", ID: alice})
 		}, func(t *testing.T, appended []model.Event) {
 			if len(appended) != 3 {
 				t.Fatalf("%d events appended, want one per list that named crew and the group's own", len(appended))
@@ -245,51 +268,40 @@ func countEvents(t *testing.T, database *store.Store) int {
 	return count
 }
 
-// TestARemovalOwesTheRevocationOfALimitedMemberAGroupAdmits (plan D8): a removal that takes a
-// project from a limited member owes the revocation of their machine logins whether the list
-// admits them directly or through a group, so a member removed through a group change owes as one
-// taken off the list does. bob, a limited member, is owed for PRIV, which names him, and for OTHER,
-// which lists the group crew he is a member of, and not for PUB, whose list names neither; dave, a
-// full member of crew, is owed nothing.
-func TestARemovalOwesTheRevocationOfALimitedMemberAGroupAdmits(t *testing.T) {
+func TestOnlyTheLastGrantOwesALimitedMemberARevocation(t *testing.T) {
 	ctx := context.Background()
 	database := seedAccess(t)
 	for _, test := range []struct {
-		project, person string
-		owes            bool
+		project, kind, grant string
+		owes                 []string
 	}{
-		{"PRIV", bob, true},
-		{"OTHER", bob, true},
-		{"PUB", bob, false},
-		{"OTHER", dave, false},
+		{"PRIV", PrincipalPerson, bob, []string{bob}},
+		{"OTHER", PrincipalGroup, "crew", []string{bob}},
+		{"OTHER", PrincipalPerson, bob, nil},
+		{"PUB", PrincipalPerson, bob, nil},
+		{"PRIV", PrincipalPerson, carol, nil},
 	} {
-		if owes, err := RemovalOwes(ctx, database.Pool, test.project, test.person); err != nil || owes != test.owes {
-			t.Errorf("RemovalOwes(%s, %s) = %t, %v, want %t", test.project, test.person, owes, err, test.owes)
+		if owes, err := removalPeople(ctx, database.Pool, test.project, test.kind, test.grant, nil, false); err != nil || !slices.Equal(owes, test.owes) {
+			t.Errorf("removalPeople(%s, %s, %s) = %v, %v, want %v", test.project, test.kind, test.grant, owes, err, test.owes)
 		}
 	}
 }
 
-// MemberKind and the membership answer read a person as the people table holds them: a full or
-// restricted member, and none for a login nobody has signed in as. The answer says whether the
-// person sees the project.
+// The membership answer reads the kind stored in people, or none if no row holds that email.
+// The project answer also says whether that person sees the project.
 func TestTheMembershipAnswerReadsTheRule(t *testing.T) {
 	ctx := context.Background()
 	database := seedAccess(t)
 	for _, test := range []struct {
 		person string
-		kind   model.MemberKind
 		answer string
 		sees   bool
 	}{
-		{bob, model.MemberRestricted, model.MemberAnswerRestricted, true},
-		{alice, model.MemberFull, model.MemberAnswerFull, false},
-		{"Carol@Example.com", model.MemberFull, model.MemberAnswerFull, true},
-		{newbie, model.MemberNone, model.MemberAnswerNone, false},
+		{bob, model.MemberAnswerRestricted, true},
+		{alice, model.MemberAnswerFull, false},
+		{"Carol@Example.com", model.MemberAnswerFull, true},
+		{newbie, model.MemberAnswerNone, false},
 	} {
-		kind, err := MemberKind(ctx, database.Pool, test.person)
-		if err != nil || kind != test.kind {
-			t.Errorf("MemberKind(%s) = %q, %v, want %q", test.person, kind, err, test.kind)
-		}
 		person, err := PersonAnswer(ctx, database.Pool, test.person)
 		if err != nil || person.MemberKind != test.answer || person.Person != model.CanonicalLogin(test.person) {
 			t.Errorf("PersonAnswer(%s) = %+v, %v, want member_kind %s", test.person, person, err, test.answer)

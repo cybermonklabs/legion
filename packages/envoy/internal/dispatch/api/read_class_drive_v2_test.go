@@ -19,6 +19,7 @@ func init() {
 	}
 	for _, path := range []string{
 		"", "/agents", "/agents/{session_id}/messages", "/artifacts/{id}/blocks/{block_id}",
+		"/access-groups", "/access/person", "/members", "/projects/{key}/access", "/projects/{key}/access/tokens",
 		"/artifacts/{id}/events", "/artifacts/{id}/reviews", "/artifacts/{id}/subscribers", "/artifacts/{id}/versions/{number}",
 		"/block-links", "/broadcasts", "/broadcasts/{id}", "/credential-requests", "/credential-grants", "/deploys", "/machine-logins",
 		"/handoffs/{id}", "/issues", "/issues/{key}/collaborators", "/issues/{key}/coverage",
@@ -29,6 +30,7 @@ func init() {
 	} {
 		copyRead(path, path, "")
 	}
+	copyRead("/access-answers/{key}", "/access/projects/{key}", "/access-answers/$project?person=$person")
 	copyRead("/agents/{session_id}/answers", "/agents/{session_id}/answers", "/agents/$session/answers?from=$answersSince")
 	copyRead("/artifacts/{id}", "/artifacts/{id}/text", "/artifacts/$notes?include=text,blocks")
 	copyRead("/artifacts/{id}/asks", "/artifacts/{id}/asks", "/artifacts/$guide/asks?include=thread&limit=10")

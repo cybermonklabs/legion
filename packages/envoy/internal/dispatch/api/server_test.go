@@ -128,6 +128,8 @@ func TestNewDepsRefusesAnInputWithNoDocumentService(t *testing.T) {
 
 // testServerOptions configure the server an API test drives.
 type testServerOptions struct {
+	admins         []string
+	accessAccounts []string
 	// newIssueLabel and newIssueSession are the two settings the dashboard's search bar reads
 	// before it files a person's typed words as an issue (GET /api/v1/settings/new-issue); both
 	// empty is the deployment that configured neither.
@@ -541,6 +543,8 @@ func buildTestServer(t testing.TB, options testServerOptions, atEnd func(func())
 		System:           stores.System,
 		Identity:         people,
 		AgentTokens:      sharedAgentTokens(t, "agent-token"),
+		Admins:           options.admins,
+		AccessAccounts:   options.accessAccounts,
 		NewIssueLabel:    options.newIssueLabel,
 		NewIssueSession:  options.newIssueSession,
 		SpecForm:         specFormOn(t, options.specRoots, origins, documentService),
