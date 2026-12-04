@@ -664,6 +664,98 @@ func TestTheTextTargetsMarkTheDocumentsTheWritesUpload(t *testing.T) {
 	}
 }
 
+// TestTheCapturedVersionsAreServedReadsOfTheirArtifacts holds markTextTargets to the versions
+// writes.json records that no read of the census names, the versions the workload's version
+// routes target that the census never read (captureUnreadVersions): each is a served read of its
+// artifact at its captured size and representation, a Markdown one in its row as text/markdown and
+// a file version of its media type and gzip size where the artifact's other versions are (the
+// file store where none is), within the artifact's history as knownArtifact places a census read:
+// a version past the newest raises the newest and the count, and bytes past the artifact's raise
+// its bytes, each adjusted; a version below a text target's or a coverage target's spec's newest
+// is taken. A version the census read keeps its read, and a JSON one takes its gzip size. Its
+// negative controls are refused, each named: a version at and past a text target's newest, one
+// at a coverage target's spec's newest, one of an artifact no shape holds, and a file version no
+// read names that gives no media type.
+func TestTheCapturedVersionsAreServedReadsOfTheirArtifacts(t *testing.T) {
+	t.Parallel()
+	census10 := seedRead{Number: 10, Representation: "markdown", Mime: "text/markdown", Bytes: 900, Source: "row", Served: true}
+	census2 := seedRead{Number: 2, Representation: "bytes", Mime: "application/json", Bytes: 60, Source: "row", Served: true}
+	shapes := []seedShape{{Key: "PRJA-1", Artifacts: []seedArtifact{
+		{Name: "doc-1", Filename: "doc-1.md", Kind: "doc", Versions: 10, Bytes: 10000, Reads: []seedRead{census10}},
+		{Name: "doc-2", Filename: "doc-2.md", Kind: "doc", Primary: true, Versions: 3, Bytes: 3000},
+		{Name: "file-3", Filename: "file-3.json", Kind: "file", Versions: 2, Bytes: 100, Mime: "application/json", Source: "row", Reads: []seedRead{census2}},
+		{Name: "doc-4", Filename: "doc-4.md", Kind: "doc", Versions: 5, Bytes: 500},
+	}}}
+	blocks := []writesBlock{{Type: "heading", Bytes: 20}, {Type: "paragraph", Bytes: 2980}}
+	writes := writesFile{
+		Documents: []writesDocument{{Artifact: "doc-4", OwnerKind: "issue", Owner: "PRJA-1", Newest: writesText{Number: 5, Bytes: 100}}},
+		Coverage:  []writesCoverage{{Issue: "PRJA-1", Requirements: []writesRequirement{{Checks: 1, TextBytes: 20}}}},
+		Versions: []writesVersion{
+			{Artifact: "doc-1", OwnerKind: "issue", Owner: "PRJA-1", Number: 4, Bytes: 3000, Blocks: blocks},
+			{Artifact: "doc-1", OwnerKind: "issue", Owner: "PRJA-1", Number: 10, Bytes: 900, Blocks: blocks},
+			{Artifact: "doc-4", OwnerKind: "issue", Owner: "PRJA-1", Number: 2, Bytes: 120, Blocks: blocks},
+		},
+		Files: []writesFileVersion{
+			{Artifact: "file-3", OwnerKind: "issue", Owner: "PRJA-1", Number: 2, Bytes: 60, Mime: "application/json", GzipBytes: 30},
+			{Artifact: "file-3", OwnerKind: "issue", Owner: "PRJA-1", Number: 4, Bytes: 80, Mime: "application/json", GzipBytes: 40},
+			{Artifact: "doc-2", OwnerKind: "issue", Owner: "PRJA-1", Number: 1, Bytes: 7000, Mime: "application/pdf"},
+		},
+	}
+	marked := cloneShapes(t, shapes)
+	adjustments, err := markTextTargets(marked, writes)
+	if err != nil {
+		t.Fatal(err)
+	}
+	census2.GzipBytes = 30
+	want := []seedArtifact{
+		{Name: "doc-1", Filename: "doc-1.md", Kind: "doc", Versions: 10, Bytes: 10000, Reads: []seedRead{
+			{Number: 4, Representation: "markdown", Mime: "text/markdown", Bytes: 3000, Source: "row", Served: true}, census10}},
+		{Name: "doc-2", Filename: "doc-2.md", Kind: "doc", Primary: true, Versions: 3, Bytes: 7000, Mime: "application/pdf", Source: "object",
+			TextTarget: true, Reads: []seedRead{{Number: 1, Representation: "bytes", Mime: "application/pdf", Bytes: 7000, Source: "object", Served: true}}},
+		{Name: "file-3", Filename: "file-3.json", Kind: "file", Versions: 4, Bytes: 140, Mime: "application/json", Source: "row", Reads: []seedRead{
+			census2, {Number: 4, Representation: "bytes", Mime: "application/json", Bytes: 80, Source: "row", Served: true, GzipBytes: 40}}},
+		{Name: "doc-4", Filename: "doc-4.md", Kind: "doc", Versions: 5, Bytes: 500, TextTarget: true, Reads: []seedRead{
+			{Number: 2, Representation: "markdown", Mime: "text/markdown", Bytes: 120, Source: "row", Served: true}}},
+	}
+	if !reflect.DeepEqual(marked[0].Artifacts, want) {
+		t.Errorf("the shape's artifacts are\n%+v\nwant\n%+v", marked[0].Artifacts, want)
+	}
+	if wantAdjusted := map[string]int{"a read above the newest version": 1, "bytes below the versions read": 2}; !maps.Equal(adjustments, wantAdjusted) {
+		t.Errorf("adjusted %v, want %v", adjustments, wantAdjusted)
+	}
+	for _, refused := range []struct {
+		why    string
+		change func(*writesFile)
+	}{
+		{"a version at a text target's newest", func(w *writesFile) {
+			w.Versions = append(w.Versions, writesVersion{Artifact: "doc-4", OwnerKind: "issue", Owner: "PRJA-1", Number: 5, Bytes: 100})
+		}},
+		{"a version past a text target's newest", func(w *writesFile) {
+			w.Files = append(w.Files, writesFileVersion{Artifact: "doc-4", OwnerKind: "issue", Owner: "PRJA-1", Number: 6, Bytes: 100, Mime: "application/pdf"})
+		}},
+		{"a version at a coverage target's spec's newest", func(w *writesFile) {
+			w.Versions = append(w.Versions, writesVersion{Artifact: "doc-2", OwnerKind: "issue", Owner: "PRJA-1", Number: 3, Bytes: 100})
+		}},
+		{"a version of an artifact no shape holds", func(w *writesFile) {
+			w.Versions = append(w.Versions, writesVersion{Artifact: "doc-9", OwnerKind: "issue", Owner: "PRJA-1", Number: 1, Bytes: 100})
+		}},
+		{"a file version no read names, of no media type", func(w *writesFile) {
+			w.Files = append(w.Files, writesFileVersion{Artifact: "doc-1", OwnerKind: "issue", Owner: "PRJA-1", Number: 3, Bytes: 100})
+		}},
+	} {
+		raw, _ := json.Marshal(writes)
+		var changed writesFile
+		_ = json.Unmarshal(raw, &changed)
+		refused.change(&changed)
+		_, err := markTextTargets(cloneShapes(t, shapes), changed)
+		if err == nil {
+			t.Errorf("writes.json naming %s is taken", refused.why)
+			continue
+		}
+		t.Logf("negative control, %s: %v", refused.why, err)
+	}
+}
+
 // TestTheUploadedAskBlocksTakeTheBlockAsksOfTheirState holds markTextTargets, for an issue shape
 // with facts, to the asks the writes' upload of a document makes again (the facts contract, §4):
 // one ask of each ask block of the uploaded document, in the state writes.json captured of the ask

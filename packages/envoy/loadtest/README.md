@@ -3363,7 +3363,8 @@ and two bodies that differ but in the top-level `referenced_by_count` of `GET
 /api/v1/issues/{key}`; it prints the count of identical bodies and each difference.
 
 The seed and its tools run in this order: `issue-reads-shapes` (the shapes and the map), then
-`issue-reads-capture-writes` (`writes.json`, which needs the map), then `issue-reads-shapes` again
+`issue-reads-skeleton capture` (`skeletons.json`), then `issue-reads-capture-writes`
+(`writes.json`, which needs the map and `skeletons.json`), then `issue-reads-shapes` again
 with `-text-targets writes.json`, which keeps every placeholder of the map and marks the text
 targets and the coverage targets' specs and sets each served JSON file's gzip size; then the seed
 (`seed-issue-shape`, its package doc), then `issue-reads-writes` on the running stack, then
@@ -3371,10 +3372,12 @@ targets and the coverage targets' specs and sets each served JSON file's gzip si
 (an artifact with a version more, say): `issue-reads-shapes` keeps each artifact the census names
 one by one as it names it, makes the issue's other artifacts of what its counts leave, and prints
 each kind of adjustment with its count. A version a line targets is served: the seed writes a file
-version's bytes in full and the writes give a Markdown version its structure. `writes.json` holds,
-beside the contract's `documents`, `coverage` and `steps`, the structure of every other served
-Markdown version (`versions`) and the gzip size of every served JSON file version (`files`), and
-for a live text that is no newest version its size and structure (`live.bytes`, `live.blocks`).
+version's bytes in full and the writes give a Markdown version its structure. A version the
+workload's version routes target that the census never read is read by the capture and served the
+same way. `writes.json` holds, beside the contract's `documents`, `coverage` and `steps`, the
+structure of every other served Markdown version (`versions`) and the size, media type and gzip
+size of every other served file version (`files`), and for a live text that is no newest version
+its size and structure (`live.bytes`, `live.blocks`).
 
 Beside its counts the census reads every fact production's answers hold that the read-back
 compares (dispatch://INFRA-7290/artifact/facts-contract-md): an issue's own columns, its roster

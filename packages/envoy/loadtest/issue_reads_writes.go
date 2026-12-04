@@ -27,7 +27,10 @@ import (
 // which version its live text is, each served Markdown version's structure and each served JSON
 // file version's gzip size (versions and files, beside the contract's three: the seed's filler is
 // of the right size and no structure, so the writes give those versions theirs), each coverage
-// target's requirements and what serves them, and each steps target's tasks and step rows.
+// target's requirements and what serves them, and each steps target's tasks and step rows. Versions
+// and files also hold each version a version route of the workload targets that the census holds
+// no read of (captureUnreadVersions), which issue-reads-shapes makes a served read of its artifact
+// at its size (markTextTargets).
 type writesFile struct {
 	Documents []writesDocument    `json:"documents"`
 	Versions  []writesVersion     `json:"versions,omitempty"`
@@ -102,14 +105,18 @@ type writesVersion struct {
 	Blocks    []writesBlock `json:"blocks"`
 }
 
-// writesFileVersion is one served JSON file version: its size and its gzip size, production's
-// bytes gzipped as the server's compression gzips an answer (gzipLength).
+// writesFileVersion is one served version stored as bytes: its size, its media type as production
+// serves it, and a JSON one's gzip size, production's bytes gzipped as the server's compression
+// gzips an answer (gzipLength), 0 for any other. The capture records each JSON one a line of the
+// census targets, and each one of any type a version route of the workload targets that the census
+// holds no read of, whose size and media type the shapes take (markTextTargets).
 type writesFileVersion struct {
 	Artifact  string `json:"artifact"`
 	OwnerKind string `json:"owner_kind"`
 	Owner     string `json:"owner"`
 	Number    int    `json:"number"`
 	Bytes     int64  `json:"bytes"`
+	Mime      string `json:"mime,omitempty"`
 	GzipBytes int64  `json:"gzip_bytes"`
 }
 

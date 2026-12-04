@@ -658,46 +658,69 @@ func (b *shapesBuild) knownArtifact(known *knownArtifact, entry *censusArtifactF
 		b.adjust("newest below the version count")
 		a.Newest = a.Versions
 	}
-	var read int64
 	for _, number := range slices.Sorted(maps.Keys(known.reads)) {
-		r := known.reads[number]
-		first := a.Newest - a.Versions + 1
-		switch {
-		case number > a.Newest:
-			b.adjust("a read above the newest version")
-			a.Newest, a.Versions = number, a.Versions+number-a.Newest
-		case number < first:
-			b.adjust("a read below the first version")
-			a.Versions += first - number
-		}
-		if r.Representation == "markdown" && a.Kind != "doc" {
-			b.adjust("markdown of a file")
-			r.Representation = "bytes"
-		}
-		if r.Served && r.Representation == "bytes" && r.Source == "none" {
-			b.adjust("a served version whose bytes are nowhere")
-			r.Served = false
-		}
-		if r.Served && r.Representation == "bytes" && r.Bytes > storeMaxObjectSize {
-			b.adjust("a served version past the store's size")
-			r.Served = false
-		}
+		r := withinHistory(&a, known.reads[number], b.adjust)
 		if own, held := known.readFacts[number]; held {
 			authors := materialiseAuthors(own.authors, b.actorNumber)
 			r.Authors, r.Summary, r.Named, r.StoredMime = &authors, &own.summary, &own.named, own.storedMime
 		}
-		read += r.Bytes
 		a.Reads = append(a.Reads, r)
 	}
+	settleReads(&a, b.adjust)
+	if facts := cmp.Or(row.Facts, entry); facts != nil {
+		a.Facts = materialiseArtifactFacts(b.netReads(*facts, a.Reads, known.readFacts), b.actorNumber)
+	}
+	return a
+}
+
+// withinHistory is r, a read of a, as the shape holds it, a's history made to hold it: a read
+// above the newest version raises the newest and the version count with it, and one below the
+// first version raises the count; Markdown of a file is bytes; and a served version whose bytes
+// are nowhere or past the store's size is not served (storeServes). Each is an adjustment. a.Newest
+// is the newest version itself (never 0) while its reads are placed; settleReads then sets it.
+func withinHistory(a *seedArtifact, r seedRead, adjust func(kind string)) seedRead {
+	first := a.Newest - a.Versions + 1
+	switch {
+	case r.Number > a.Newest:
+		adjust("a read above the newest version")
+		a.Newest, a.Versions = r.Number, a.Versions+r.Number-a.Newest
+	case r.Number < first:
+		adjust("a read below the first version")
+		a.Versions += first - r.Number
+	}
+	if r.Representation == "markdown" && a.Kind != "doc" {
+		adjust("markdown of a file")
+		r.Representation = "bytes"
+	}
+	if r.Served && r.Representation == "bytes" && r.Source == "none" {
+		adjust("a served version whose bytes are nowhere")
+		r.Served = false
+	}
+	if r.Served && r.Representation == "bytes" && r.Bytes > storeMaxObjectSize {
+		adjust("a served version past the store's size")
+		r.Served = false
+	}
+	return r
+}
+
+// settleReads sets what a's reads decide, once withinHistory placed them: its newest, 0 where it
+// is its version count; its bytes, the sum of its reads' where it reads every version and at least
+// that sum otherwise, each change an adjustment; and the mime and the source of its versions
+// stored as bytes that no read names, those of its last read stored as bytes.
+func settleReads(a *seedArtifact, adjust func(kind string)) {
 	if a.Newest == a.Versions {
 		a.Newest = 0
 	}
+	var read int64
+	for _, r := range a.Reads {
+		read += r.Bytes
+	}
 	switch {
 	case len(a.Reads) == a.Versions && a.Bytes != read:
-		b.adjust("bytes not the sum of every version read")
+		adjust("bytes not the sum of every version read")
 		a.Bytes = read
 	case a.Bytes < read:
-		b.adjust("bytes below the versions read")
+		adjust("bytes below the versions read")
 		a.Bytes = read
 	}
 	for _, r := range a.Reads {
@@ -708,10 +731,6 @@ func (b *shapesBuild) knownArtifact(known *knownArtifact, entry *censusArtifactF
 			}
 		}
 	}
-	if facts := cmp.Or(row.Facts, entry); facts != nil {
-		a.Facts = materialiseArtifactFacts(b.netReads(*facts, a.Reads, known.readFacts), b.actorNumber)
-	}
-	return a
 }
 
 // storeMaxObjectSize is the file store's cap, files.MaxObjectSize, a package loadgen does not
@@ -921,8 +940,16 @@ func meanTimes(mean *float64, versions int) int64 {
 
 // markTextTargets marks each document writes.json writes the newest version of through the
 // stack's API, its text targets' and each coverage target's spec, so the SQL seed writes every
-// version of it but that newest; and sets on each served JSON file version the gzip size the
-// capture measured. A document writes.json names at a newest other than the shape's is refused.
+// version of it but that newest; sets on each served JSON file version the gzip size the capture
+// measured; and makes each version writes.json records (versions, files) that no read of the
+// census names, a version a version route of the workload targets (captureUnreadVersions), a
+// served read of its artifact at the size and the representation captured, within the artifact's
+// history as knownArtifact places a census read (withinHistory, settleReads, each disagreement an
+// adjustment), so the seed writes it at its size, the writes give a Markdown one its structure
+// (writeVersions) and the read-back holds its download to that size
+// (dispatch://INFRA-7290/artifact/facts-contract-md §6). A document writes.json names at a newest
+// other than the shape's is refused, as is a version it records that no shape holds, and a version
+// no read names at or past the newest version the writes upload.
 //
 // An issue document's newest version holding ask blocks makes an ask of each when the writes
 // upload it (docs' createAskBlock), which the writes then set to the state captured of the ask
@@ -986,22 +1013,55 @@ func markTextTargets(shapes []seedShape, writes writesFile) (map[string]int, err
 			spec.TextTarget = true
 		}
 	}
+	adjust := func(kind string) { adjustments[kind]++ }
+	for _, v := range writes.Versions {
+		artifact := at[artifactRef{v.OwnerKind, v.Owner, v.Artifact}]
+		if artifact == nil {
+			return nil, fmt.Errorf("writes.json gives version %d of %s of %s %s its structure, which no shape holds", v.Number, v.Artifact, v.OwnerKind, v.Owner)
+		}
+		if slices.ContainsFunc(artifact.Reads, func(r seedRead) bool { return r.Number == v.Number }) {
+			continue
+		}
+		// As the census reads a Markdown version (census.sql's version_reads): text/markdown, in its row.
+		if err := addCapturedRead(artifact, seedRead{Number: v.Number, Representation: "markdown", Mime: "text/markdown",
+			Bytes: int64(v.Bytes), Source: "row", Served: true}, adjust); err != nil {
+			return nil, err
+		}
+	}
 	for _, f := range writes.Files {
 		artifact := at[artifactRef{f.OwnerKind, f.Owner, f.Artifact}]
 		if artifact == nil {
 			return nil, fmt.Errorf("writes.json measures %s of %s %s, which no shape holds", f.Artifact, f.OwnerKind, f.Owner)
 		}
-		held := false
-		for r := range artifact.Reads {
-			if artifact.Reads[r].Number == f.Number {
-				artifact.Reads[r].GzipBytes, held = f.GzipBytes, true
-			}
+		if r := slices.IndexFunc(artifact.Reads, func(r seedRead) bool { return r.Number == f.Number }); r >= 0 {
+			artifact.Reads[r].GzipBytes = f.GzipBytes
+			continue
 		}
-		if !held {
-			return nil, fmt.Errorf("writes.json measures version %d of %s, which no read of the census names", f.Number, f.Artifact)
+		if f.Mime == "" {
+			return nil, fmt.Errorf("writes.json measures version %d of %s, which no read of the census names, and gives no media type of it", f.Number, f.Artifact)
+		}
+		// Production's answer does not say where it keeps the bytes: where the artifact's other versions are.
+		if err := addCapturedRead(artifact, seedRead{Number: f.Number, Representation: "bytes", Mime: f.Mime, Bytes: f.Bytes,
+			Source: cmp.Or(artifact.Source, "object"), Served: true, GzipBytes: f.GzipBytes}, adjust); err != nil {
+			return nil, err
 		}
 	}
 	return adjustments, nil
+}
+
+// addCapturedRead makes r, a version the writes capture read that no read of the census names, a
+// read of a, placed within its history as knownArtifact places a census read (withinHistory, then
+// settleReads), its reads in order of number. A version at or past the newest of a text target is
+// refused: the seed writes no row of it, and the writes upload that newest's text of their own.
+func addCapturedRead(a *seedArtifact, r seedRead, adjust func(kind string)) error {
+	if a.TextTarget && r.Number >= a.newest() {
+		return fmt.Errorf("writes.json records version %d of %s, at or past version %d, the newest the writes upload", r.Number, a.Name, a.newest())
+	}
+	a.Newest = a.newest()
+	a.Reads = append(a.Reads, withinHistory(a, r, adjust))
+	slices.SortFunc(a.Reads, func(x, y seedRead) int { return cmp.Compare(x.Number, y.Number) })
+	settleReads(a, adjust)
+	return nil
 }
 
 // takeBlockAsks takes from shape's block ask groups (asks an ask block of a document made, the
@@ -1054,7 +1114,7 @@ func runIssueReadsShapes(args []string) error {
 	fs.Var(&census, "census", "a census file (census.sh's JSON lines); give it once for each, every target named twice read once")
 	mapOut := fs.String("map-out", "", "map.json: each production name and its placeholder, read where it exists (the rates' map) and written back; never committed")
 	shapesOut := fs.String("shapes-out", "", "the shape file seed-issue-shape seeds (ISSUE_SHAPE_FILE)")
-	textTargets := fs.String("text-targets", "", "writes.json (loadgen issue-reads-capture-writes): the documents whose newest version the run writes through the API, and the gzip size of each served JSON file version")
+	textTargets := fs.String("text-targets", "", "writes.json (loadgen issue-reads-capture-writes): the documents whose newest version the run writes through the API, the gzip size of each served JSON file version, and each version the workload targets that the census never read, a served read at its captured size")
 	if err := fs.Parse(args); err != nil {
 		return err
 	}

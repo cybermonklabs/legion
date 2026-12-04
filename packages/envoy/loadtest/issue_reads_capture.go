@@ -28,12 +28,15 @@ import (
 // version it is, newest, an older one by its distance from the newest, or none, from the answer's
 // unsettled and version, and the state of each ask block's ask) and its newest version's own text;
 // each other Markdown version a line targets, its structure; each JSON file version a line
-// targets, the gzip size of its bytes; each coverage target's GET /api/v1/issues/{key}/coverage,
-// each requirement's text by its size, and each steps target's GET /api/v1/issues/{key}/steps.
-// The coverage and steps targets are the issues the workload's coverage and steps variants weigh
-// (-workload), or every issue of the census where no workload is given. No production text, slug,
-// name, session id or caller enters the file; the map from each production name to its
-// placeholder (-map, the one issue-reads-shapes writes) gives every placeholder.
+// targets, the gzip size of its bytes; each version a version route of the workload targets that
+// the census holds no read of (captureUnreadVersions), a Markdown one's size and structure and a
+// file's size, media type and gzip size; each coverage target's GET
+// /api/v1/issues/{key}/coverage, each requirement's text by its size, and each steps target's GET
+// /api/v1/issues/{key}/steps. The coverage and steps targets are the issues the workload's
+// coverage and steps variants weigh (-workload), or every issue of the census where no workload is
+// given, which then names no version target either. No production text, slug, name, session id or
+// caller enters the file; the map from each production name to its placeholder (-map, the one
+// issue-reads-shapes writes) gives every placeholder.
 
 // captureRun is one capture: production's client, the pace, the placeholders and what it found.
 type captureRun struct {
@@ -45,29 +48,35 @@ type captureRun struct {
 	skipped     map[string]int
 }
 
-// get reads path from production at the run's pace and answers its status and body.
-func (c *captureRun) get(ctx context.Context, path string) (int, []byte, error) {
+// get reads path from production at the run's pace and answers its status, its header and its
+// body. A transport error names its operation and cause and never the URL, which holds
+// production's names (url.Error's message does).
+func (c *captureRun) get(ctx context.Context, path string) (int, http.Header, []byte, error) {
 	<-c.pace.C
 	c.reads++
 	req, err := http.NewRequestWithContext(ctx, http.MethodGet, c.base+path, nil)
 	if err != nil {
-		return 0, nil, err
+		return 0, nil, nil, err
 	}
 	req.Header.Set("Authorization", "Bearer "+c.token)
 	req.Header.Set("User-Agent", "loadgen-issue-reads/capture-writes")
 	resp, err := c.client.Do(req)
 	if err != nil {
-		return 0, nil, err
+		var failed *url.Error
+		if errors.As(err, &failed) {
+			return 0, nil, nil, fmt.Errorf("%s: %w", failed.Op, failed.Err)
+		}
+		return 0, nil, nil, errors.New("the read failed")
 	}
 	defer resp.Body.Close()
 	body, err := io.ReadAll(resp.Body)
-	return resp.StatusCode, body, err
+	return resp.StatusCode, resp.Header, body, err
 }
 
 // getJSON reads path and decodes its 200 answer into v; any other status is the capture's
 // failure, naming the path's placeholder target and never the path.
 func (c *captureRun) getJSON(ctx context.Context, path, target string, v any) error {
-	status, body, err := c.get(ctx, path)
+	status, _, body, err := c.get(ctx, path)
 	if err != nil {
 		return fmt.Errorf("read %s: %w", target, err)
 	}
@@ -88,7 +97,7 @@ func runIssueReadsCaptureWrites(args []string) error {
 	mapFile := fs.String("map", "", "map.json: each production name and its placeholder (issue-reads-shapes' -map-out)")
 	skeletons := fs.String("skeletons", "", "skeletons.json (loadgen issue-reads-skeleton capture): the v2 issue and project lists it reads with include=text, each document of which is a text target")
 	out := fs.String("out", "", "writes.json")
-	workloadFile := fs.String("workload", "", "the workload file whose coverage and steps variants name the coverage and steps targets (default: every issue of the census)")
+	workloadFile := fs.String("workload", "", "the workload file whose coverage and steps variants name the coverage and steps targets (default: every issue of the census), and whose version routes name the versions read beside the census's")
 	rate := fs.Float64("rate", 5, "production reads a second at most")
 	if err := fs.Parse(args); err != nil {
 		return err
@@ -121,7 +130,14 @@ func runIssueReadsCaptureWrites(args []string) error {
 	if err != nil {
 		return err
 	}
-	coverage, steps, err := captureIssueTargets(read, ph, *workloadFile)
+	var workload *issueReadsWorkload
+	if *workloadFile != "" {
+		workload = &issueReadsWorkload{}
+		if err := readJSONFile(*workloadFile, workload); err != nil {
+			return err
+		}
+	}
+	coverage, steps, err := captureIssueTargets(read, ph, workload)
 	if err != nil {
 		return err
 	}
@@ -139,12 +155,20 @@ func runIssueReadsCaptureWrites(args []string) error {
 	if err := c.captureArtifacts(ctx, read, &writes); err != nil {
 		return err
 	}
-	listed, err := c.captureListedDocuments(ctx, read, newCaptureNames(ph, read), listTextReads(skeletonsRead), &writes)
+	names := newCaptureNames(ph, read)
+	listed, err := c.captureListedDocuments(ctx, read, names, listTextReads(skeletonsRead), &writes)
 	if err != nil {
 		return err
 	}
 	if err := c.captureCoverage(ctx, coverage, &writes); err != nil {
 		return err
+	}
+	unread := 0
+	if workload != nil {
+		// After the text targets and the coverage targets, whose newest versions the writes upload.
+		if unread, err = c.captureUnreadVersions(ctx, names, workload.Variants, &writes); err != nil {
+			return err
+		}
 	}
 	if err := c.captureSteps(ctx, steps, &writes); err != nil {
 		return err
@@ -152,8 +176,8 @@ func runIssueReadsCaptureWrites(args []string) error {
 	if err := writeJSONOut(*out, writes, false); err != nil {
 		return err
 	}
-	fmt.Printf("issue-reads-capture-writes: %d production reads in %s: %d text targets (%d of them listed by a v2 list's include=text form alone), %d served Markdown versions, %d JSON files, %d coverage and %d steps targets\n",
-		c.reads, time.Since(started).Round(time.Second), len(writes.Documents), listed, len(writes.Versions), len(writes.Files), len(writes.Coverage), len(writes.Steps))
+	fmt.Printf("issue-reads-capture-writes: %d production reads in %s: %d text targets (%d of them listed by a v2 list's include=text form alone), %d served Markdown versions, %d files, %d of those versions and files the workload's version routes target and the census never read, %d coverage and %d steps targets\n",
+		c.reads, time.Since(started).Round(time.Second), len(writes.Documents), listed, len(writes.Versions), len(writes.Files), unread, len(writes.Coverage), len(writes.Steps))
 	for _, why := range slices.Sorted(maps.Keys(c.skipped)) {
 		fmt.Printf("issue-reads-capture-writes: left out %d: %s\n", c.skipped[why], why)
 	}
@@ -162,26 +186,13 @@ func runIssueReadsCaptureWrites(args []string) error {
 
 // captureIssueTargets is the production keys of the coverage and the steps targets: the issues
 // the workload's v1-issue-coverage and v1-issue-steps variants weigh, through the map back to
-// production's keys, or every issue of the census.
-func captureIssueTargets(census *shapesCensus, ph *placeholders, workloadFile string) (coverage, steps []string, err error) {
-	if workloadFile == "" {
+// production's keys, or every issue of the census where no workload is given (w nil).
+func captureIssueTargets(census *shapesCensus, ph *placeholders, w *issueReadsWorkload) (coverage, steps []string, err error) {
+	if w == nil {
 		for _, line := range census.issues {
 			coverage, steps = append(coverage, line.Key), append(steps, line.Key)
 		}
 		return coverage, steps, nil
-	}
-	var w struct {
-		Variants []struct {
-			Name    string `json:"name"`
-			Weights []struct {
-				Target struct {
-					Issue string `json:"issue"`
-				} `json:"target"`
-			} `json:"weights"`
-		} `json:"variants"`
-	}
-	if err := readJSONFile(workloadFile, &w); err != nil {
-		return nil, nil, err
 	}
 	production := map[string]string{}
 	for key, placeholder := range ph.Issues {
@@ -271,12 +282,12 @@ func (c *captureRun) captureArtifacts(ctx context.Context, census *shapesCensus,
 				writes.Versions = append(writes.Versions, writesVersion{Artifact: name, OwnerKind: ownerKind, Owner: owner,
 					Number: r.Number, Bytes: len(version.Markdown), Blocks: blocks})
 			case r.Representation == "bytes" && jsonMediaType(r.Mime):
-				status, body, err := c.get(ctx, versions+strconv.Itoa(r.Number)+"?download=true")
+				status, _, body, err := c.get(ctx, versions+strconv.Itoa(r.Number)+"?download=true")
 				if err != nil || status != http.StatusOK {
 					return fmt.Errorf("download version %d of %s: %d %v", r.Number, name, status, err)
 				}
 				writes.Files = append(writes.Files, writesFileVersion{Artifact: name, OwnerKind: ownerKind, Owner: owner,
-					Number: r.Number, Bytes: int64(len(body)), GzipBytes: gzipLength(body)})
+					Number: r.Number, Bytes: int64(len(body)), Mime: r.Mime, GzipBytes: gzipLength(body)})
 			}
 		}
 	}
@@ -292,6 +303,120 @@ func (known *knownArtifact) newest() int {
 		newest = max(newest, number)
 	}
 	return newest
+}
+
+// versionRoute says a workload variant reads one version of an artifact: a version route
+// (…/versions/{number}) whose answer is the version (200), not a recorded miss, which reads none.
+func versionRoute(v workloadVariant) bool {
+	return strings.HasSuffix(v.Route, "/versions/{number}") && v.ExpectedStatus == http.StatusOK &&
+		(v.TargetKind == targetOwnerRef || v.TargetKind == targetArtifact)
+}
+
+// captureUnreadVersions reads, through production's API, each version a version route of the
+// workload targets (versionRoute) that the census holds no read of, once each: the census's
+// targets were built before the workload's newest-window rates, so the seed would write such a
+// version as filler of the mean size where production serves its own. Each target resolves to its
+// artifact through the map and the census as the capture's other targets do (captureNames), and
+// each version read is recorded as writes.json records a served version: a Markdown version in
+// versions, its size and its block structure; a version stored as bytes in files, its size, its
+// media type and, a JSON one's, its gzip size. A version production serves as a file is told by
+// its Content-Disposition, never by its content type (downloadAnswer,
+// dispatch://INFRA-7290/artifact/facts-contract-md §7). issue-reads-shapes -text-targets makes each
+// a served read of its artifact (markTextTargets), so the seed writes it at its size and the
+// writes give a Markdown one its structure (writeVersions). A target that resolves to no artifact
+// of the census, a version production answers 404 (gone), and a version at or past the newest
+// version the writes upload (a text target's, writes.json's documents, and a coverage target's
+// spec, the primary document of an issue whose coverage holds requirements), of which the seed
+// writes no row, are counted and left out. It answers how many versions it recorded.
+func (c *captureRun) captureUnreadVersions(ctx context.Context, names *captureNames, variants []workloadVariant, writes *writesFile) (int, error) {
+	uploaded := map[artifactRef]int{}
+	for _, d := range writes.Documents {
+		if d.uploadsNewest() {
+			uploaded[artifactRef{d.OwnerKind, d.Owner, d.Artifact}] = d.Newest.Number
+		}
+	}
+	specs := map[string]bool{}
+	for _, cov := range writes.Coverage {
+		if len(cov.Requirements) > 0 {
+			specs[cov.Issue] = true
+		}
+	}
+	type version struct {
+		id     string
+		number int
+	}
+	seen := map[version]bool{}
+	captured := 0
+	for _, v := range variants {
+		if !versionRoute(v) {
+			continue
+		}
+		for _, w := range v.Weights {
+			t := w.Target
+			// An owner's document by its reference, or an artifact by its placeholder (captureNames.path).
+			ref := t.Artifact
+			if v.TargetKind == targetOwnerRef {
+				ref = t.Ref
+			}
+			known := names.artifacts[ref]
+			if known == nil || t.Number < 1 {
+				c.skipped["a version a version route of the workload targets that resolves to no artifact of the census"]++
+				continue
+			}
+			at := version{known.row.ID, t.Number}
+			if _, read := known.reads[t.Number]; read || seen[at] {
+				continue
+			}
+			seen[at] = true
+			name, ownerKind, owner, ok := c.placeholderOf(known)
+			if !ok {
+				return captured, fmt.Errorf("the map holds no placeholder of an artifact the workload's %s targets: run issue-reads-shapes with this census and -map-out first", v.Name)
+			}
+			newest, uploads := uploaded[artifactRef{ownerKind, owner, name}]
+			if !uploads && known.row.Kind == "doc" && ownerKind == "issue" && known.row.Primary && specs[owner] {
+				newest, uploads = known.newest(), true
+			}
+			if uploads && t.Number >= newest {
+				c.skipped["a version a version route of the workload targets at or past the newest version the writes upload (a text target's or a coverage target's spec's)"]++
+				continue
+			}
+			status, header, body, err := c.get(ctx, "/api/v1/artifacts/"+url.PathEscape(known.row.ID)+"/versions/"+strconv.Itoa(t.Number))
+			switch {
+			case err != nil:
+				return captured, fmt.Errorf("read version %d of %s: %w", t.Number, name, err)
+			case status == http.StatusNotFound:
+				c.skipped["a version a version route of the workload targets that production answers 404 (gone)"]++
+				continue
+			case status != http.StatusOK:
+				return captured, fmt.Errorf("read version %d of %s: production answers %d", t.Number, name, status)
+			}
+			if known.row.Kind == "doc" && !downloadAnswer(header) {
+				var text struct {
+					Markdown string `json:"markdown"`
+				}
+				if err := json.Unmarshal(body, &text); err != nil {
+					return captured, fmt.Errorf("read version %d of %s: %w", t.Number, name, err)
+				}
+				blocks, err := documentStructure(text.Markdown)
+				if err != nil {
+					c.skipped["a served Markdown version whose structure does not parse"]++
+					continue
+				}
+				writes.Versions = append(writes.Versions, writesVersion{Artifact: name, OwnerKind: ownerKind, Owner: owner,
+					Number: t.Number, Bytes: len(text.Markdown), Blocks: blocks})
+			} else {
+				// serveFileVersion's type: the row's mime, application/octet-stream where it holds none.
+				file := writesFileVersion{Artifact: name, OwnerKind: ownerKind, Owner: owner, Number: t.Number,
+					Bytes: int64(len(body)), Mime: cmp.Or(header.Get("Content-Type"), "application/octet-stream")}
+				if jsonMediaType(file.Mime) {
+					file.GzipBytes = gzipLength(body)
+				}
+				writes.Files = append(writes.Files, file)
+			}
+			captured++
+		}
+	}
+	return captured, nil
 }
 
 // textListVariants are the v2 lists of an issue's and of a project's artifacts, whose form with
