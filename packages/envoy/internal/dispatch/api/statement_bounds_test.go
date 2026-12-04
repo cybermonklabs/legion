@@ -119,16 +119,17 @@ func TestAnIssueReadAtACutRunsUnderItsOwnBound(t *testing.T) {
 // The priorities read's full statement runs read-only under priorityReadStatementTimeout, not the
 // role's default: priorityReadBatch sends it in one pipeline behind the set_configs that make its
 // transaction read-only and bound it, and a statement queued after it in that pipeline, in the same
-// implicit transaction, reads both. readPriorities sends that pipeline: its statements, traced, are
-// the two set_configs and then the statement. The pool's own are the role's default and read-write
-// after.
+// implicit transaction, reads both. readPriorities sends that pipeline with the statement it picks
+// (priorityReadQuery once the priority_members fill is done, priorityReadWalkQuery before): its
+// statements, traced, are the two set_configs and then that statement. The pool's own are the
+// role's default and read-write after.
 func TestThePrioritiesReadRunsUnderItsOwnBound(t *testing.T) {
 	t.Parallel()
 	ctx := context.Background()
 	database := storetest.Open(t)
 
 	var answer priorityReadAnswer
-	batch := priorityReadBatch([]string{}, nil, &answer)
+	batch := priorityReadBatch(priorityReadQuery, []string{}, nil, &answer)
 	var inside time.Duration
 	var readOnly string
 	batch.Queue(`select (select setting::bigint from pg_settings where name = 'statement_timeout'), current_setting('transaction_read_only')`).
@@ -162,12 +163,12 @@ func TestThePrioritiesReadRunsUnderItsOwnBound(t *testing.T) {
 	counter.mu.Unlock()
 	bounded := false
 	for index := 2; index < len(sent); index++ {
-		if sent[index].sql == priorityReadQuery && sent[index-2].sql == store.ReadOnlyConfig &&
+		if (sent[index].sql == priorityReadQuery || sent[index].sql == priorityReadWalkQuery) && sent[index-2].sql == store.ReadOnlyConfig &&
 			sent[index-1].sql == store.StatementTimeoutConfig(priorityReadStatementTimeout) {
 			bounded = true
 		}
 	}
 	if !bounded {
-		t.Fatalf("readPriorities sent no priorityReadQuery just after the set_configs of its read-only bound: %v", sent)
+		t.Fatalf("readPriorities sent neither priorityReadQuery nor priorityReadWalkQuery just after the set_configs of its read-only bound: %v", sent)
 	}
 }
