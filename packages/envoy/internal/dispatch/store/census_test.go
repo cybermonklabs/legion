@@ -737,6 +737,40 @@ func TestCensusNeverPrintsARowValueAnInputFunctionQuotes(t *testing.T) {
 	}
 }
 
+// dropRoleAfterTestDatabase first drops the test database, which removes the role's grants and
+// objects, then drops the role. If dropping the database fails, it tries to drop the role's
+// grants in the database before dropping the role. Register it as soon as the role exists.
+func dropRoleAfterTestDatabase(t *testing.T, s *Store, role string) {
+	t.Helper()
+	ctx := context.Background()
+	database := s.Pool.Config().ConnConfig.Database
+	exec := s.Pool.Exec
+	dropped := false
+	config := s.Pool.Config().ConnConfig.Copy()
+	config.Database = "postgres"
+	if admin, err := pgx.ConnectConfig(ctx, config); err != nil {
+		t.Errorf("connect to the test server's postgres database to drop the database %s and then the role %s: %v", database, role, err)
+	} else {
+		defer admin.Close(ctx)
+		exec = admin.Exec
+		statement := "drop database if exists " + database + " with (force)"
+		if _, err := admin.Exec(ctx, statement); err != nil {
+			t.Errorf("%s: %v", statement, err)
+		} else {
+			dropped = true
+		}
+	}
+	if !dropped {
+		if _, err := s.Pool.Exec(ctx, "drop owned by "+role); err != nil {
+			t.Errorf("drop owned by %s: %v", role, err)
+		}
+	}
+	statement := "drop role if exists " + role
+	if _, err := exec(ctx, statement); err != nil {
+		t.Errorf("%s: %v", statement, err)
+	}
+}
+
 // A lock holder of another role whose transaction's age Postgres hides from the census's role
 // (no pg_read_all_stats) refuses: the census cannot rule out the long transaction it exists to
 // catch, and it lists the holder with the long transactions, which it cannot rule it out of either.

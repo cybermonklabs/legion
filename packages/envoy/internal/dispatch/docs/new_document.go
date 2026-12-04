@@ -4,7 +4,6 @@ import (
 	"context"
 	"encoding/json"
 	"fmt"
-	"slices"
 
 	"github.com/jackc/pgx/v5"
 
@@ -13,6 +12,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/pmdoc"
 	"github.com/sjawhar/envoy/internal/dispatch/refs"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
+	"github.com/sjawhar/envoy/internal/dispatch/store/advisorystore"
 )
 
 // The artifact upload handler (api's storeArtifact) and CreateDocument share the functions that
@@ -75,7 +75,7 @@ type NewArtifact struct {
 // a title correction or removal of a project document (beginArtifactWrite). These writes take
 // the project lock before any row lock, room lock or document owner lock.
 func LockProjectArtifacts(ctx context.Context, tx pgx.Tx, project string) error {
-	if _, err := tx.Exec(ctx, `select pg_advisory_xact_lock(hashtext('project-artifacts:' || $1))`, project); err != nil {
+	if _, err := advisorystore.LockProjectArtifacts(project).Exec(ctx, tx); err != nil {
 		return fmt.Errorf("lock the project's documents: %w", err)
 	}
 	return nil
@@ -235,8 +235,17 @@ func WriteDocumentText(ctx context.Context, documents API, artifactID, markdown 
 	}
 	var stored string
 	var err error
+	var prepared PreparedSeed
 	if created {
-		stored, err = documents.SeedText(ctx, artifactID, markdown, actor)
+		prepared, err = PrepareSeed(markdown)
+		if err != nil {
+			return WrittenText{}, err
+		}
+		seedCtx := ctx
+		if isVersionedSeed(ctx) && !seedOwesSettlement(prepared) {
+			seedCtx = withUnowedAppend(ctx)
+		}
+		stored, err = documents.SeedText(seedCtx, artifactID, prepared, actor)
 	} else {
 		stored, err = documents.ReplaceText(ctx, artifactID, markdown, actor, precondition)
 	}
@@ -253,7 +262,12 @@ func WriteDocumentText(ctx context.Context, documents API, artifactID, markdown 
 	// queues the row itself.
 	ledger.WroteVersion(artifactID, version, stored)
 	readBack := ledger.ReadBackOf(artifactID, stored)
-	if err := RecordWrittenTaskProgress(ctx, tx, artifactID, readBack, stored); err != nil {
+	if created && readBack != nil {
+		err = RecordPreparedTaskProgress(ctx, tx, artifactID, prepared.TaskProgress())
+	} else {
+		err = RecordWrittenTaskProgress(ctx, tx, artifactID, readBack, stored)
+	}
+	if err != nil {
 		return WrittenText{}, err
 	}
 	changes, blocks, err := documents.IndexDocumentReferences(ctx, artifactID, version.Number, stored)
@@ -328,11 +342,8 @@ func isVersionedSeed(ctx context.Context) bool {
 // the caller's, at the seed's head, so no content follows it (contentChangedSinceVersion); the
 // parse took out every anchor mark (asUploaded), so the sweep finds none (sweepUnrecordedMarks);
 // and a new document has no ask row, pending author or check result to reconcile.
-func seedOwesSettlement(tree *pmdoc.Node) bool {
-	return pmdoc.BlockIDRepairCount(tree) > 0 || pmdoc.HoldsAskBlock(tree) ||
-		slices.ContainsFunc(checkBlockNodes(tree), func(node *pmdoc.Node) bool {
-			return CarriesCICheck(CheckAttributesOf(node))
-		})
+func seedOwesSettlement(seed PreparedSeed) bool {
+	return len(seed.checks) > 0 || pmdoc.BlockIDRepairCount(seed.rendered.tree) > 0 || pmdoc.HoldsAskBlock(seed.rendered.tree)
 }
 
 // RecordWrittenTaskProgress records the task count of the document a write just stored, queued on

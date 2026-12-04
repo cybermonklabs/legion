@@ -140,6 +140,7 @@ func (rig *servedOriginsRig) issue(t *testing.T, title, spec string) model.Issue
 	if response.Code != http.StatusCreated {
 		t.Fatalf("create issue %q: status=%d body=%s", title, response.Code, response.Body.String())
 	}
+	runCreatedSpecIndexPass(t, rig.documents)
 	return decodeBody[model.Issue](t, response)
 }
 

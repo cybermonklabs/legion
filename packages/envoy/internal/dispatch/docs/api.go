@@ -17,13 +17,15 @@ import (
 
 // API is the live document operation surface used by Dispatch's HTTP handlers.
 type API interface {
-	SeedText(ctx context.Context, artifactID, markdown string, actor model.Actor) (string, error)
+	SeedText(ctx context.Context, artifactID string, prepared PreparedSeed, actor model.Actor) (string, error)
 	ReplaceText(ctx context.Context, artifactID, markdown string, actor model.Actor, precondition *model.EditPrecondition) (string, error)
 	IndexDocumentReferences(ctx context.Context, artifactID string, version int, markdown string) (model.ReferenceChanges, graphstore.Uncaused, error)
 	RebuildDocument(ctx context.Context, artifactID string, markdown *string, actor model.Actor) (RebuildReport, VersionResult, error)
 	InjectSchemaInvalidForTest(ctx context.Context, artifactID string) error
 	InjectUnknownElementForTest(ctx context.Context, artifactID string) error
 	Text(ctx context.Context, artifactID string) (string, error)
+	OwedCheckBlock(ctx context.Context, q Queryer, artifactID, blockID, stored string, cursor int64, renderer *int, previousVersion int, previousSum string) (string, CheckAttributes, error)
+	OwedCheckDigests(ctx context.Context, q Queryer, artifactID, stored string, cursor int64, renderer *int, prior map[string]OwedCheckPrior) (map[string]string, error)
 	TextWithToken(ctx context.Context, artifactID string) (string, string, error)
 	Blocks(ctx context.Context, artifactID string) ([]model.ArtifactBlock, error)
 	TextWithBlocks(ctx context.Context, artifactID string) (string, []model.ArtifactBlock, error)

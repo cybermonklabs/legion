@@ -37,9 +37,6 @@ func MentionExcerpts(markdown string, blocks []model.ArtifactBlock, located []te
 	holders := innermostBlocks(blocks, starts)
 	excerpts := make(map[Target]model.GraphExcerpt)
 	for i, mention := range located {
-		if holders[i] < 0 {
-			continue
-		}
 		target, ok := TargetOf(mention.Ref)
 		if !ok {
 			continue
@@ -47,10 +44,9 @@ func MentionExcerpts(markdown string, blocks []model.ArtifactBlock, located []te
 		if _, found := excerpts[target]; found {
 			continue
 		}
-		block := blocks[holders[i]]
-		excerpts[target] = model.GraphExcerpt{
-			BlockID: block.ID,
-			Text:    BlockExcerpt(markdown[block.From:block.To], origins),
+		if holder := holders[i]; holder >= 0 {
+			block := blocks[holder]
+			excerpts[target] = model.GraphExcerpt{BlockID: block.ID, Text: BlockExcerpt(markdown[block.From:block.To], origins)}
 		}
 	}
 	return excerpts

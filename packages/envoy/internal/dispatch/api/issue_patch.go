@@ -16,6 +16,7 @@ import (
 	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/pgconn"
 	"github.com/sjawhar/envoy/internal/contracts"
+	"github.com/sjawhar/envoy/internal/dispatch/accesslog"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
 	"github.com/sjawhar/envoy/internal/dispatch/docs"
 	"github.com/sjawhar/envoy/internal/dispatch/events"
@@ -23,6 +24,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/refs"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
+	"github.com/sjawhar/envoy/internal/dispatch/store/rankorder"
 )
 
 // issueUpdatedNow is the value every write that stamps an issue's updated_at itself sets it to:
@@ -67,6 +69,18 @@ type updateIssueInput struct {
 	RefuseOpenForeignChildren bool `json:"refuse_open_foreign_children"`
 }
 
+func (input updateIssueInput) rankWrite() (collection string, named bool) {
+	return "board", input.Rank != nil
+}
+
+func noteRankWrite(r *http.Request, body any) {
+	if ranked, ok := body.(interface{ rankWrite() (string, bool) }); ok {
+		if collection, named := ranked.rankWrite(); named {
+			accesslog.NoteRankWrite(r.Context(), collection)
+		}
+	}
+}
+
 // patchIssue is PATCH /api/v1/issues/{key}: it decodes the body, resolves who writes it, and
 // answers what the write core (writeIssue) wrote.
 func (s *server) patchIssue(w http.ResponseWriter, r *http.Request) {
@@ -75,6 +89,7 @@ func (s *server) patchIssue(w http.ResponseWriter, r *http.Request) {
 		s.writeHandlerError(w, r, err)
 		return
 	}
+	noteRankWrite(r, &input)
 	s.patchIssueAs(w, r, input, nil)
 }
 
@@ -423,20 +438,13 @@ func (s *server) writeIssue(ctx context.Context, call issueWriteCall) (issueWrit
 	// The lock step below reads each target's and the parent's project again, and asks
 	// access.CredentialCovers about each of another project before any lock is taken
 	// (lockIssueDependencyWrite).
-	if dependencyWrite || input.Rank != nil {
+	if dependencyWrite {
 		var project string
 		if err := tx.QueryRow(ctx, `select project_key from issues where key = $1`, key).Scan(&project); err != nil {
 			return issueWriteResult{}, err
 		}
-		if dependencyWrite {
-			if err := lockIssueDependencyWrite(ctx, tx, project, callerProject, blockers, parentKey); err != nil {
-				return issueWriteResult{}, err
-			}
-		}
-		if input.Rank != nil {
-			if err := lockProjectRankAllocation(ctx, tx, project); err != nil {
-				return issueWriteResult{}, err
-			}
+		if err := lockIssueDependencyWrite(ctx, tx, project, callerProject, blockers, parentKey); err != nil {
+			return issueWriteResult{}, err
 		}
 	}
 
@@ -466,27 +474,46 @@ func (s *server) writeIssue(ctx context.Context, call issueWriteCall) (issueWrit
 		}
 	}
 
-	// A PATCH takes the owner lock of every issue it names in one lock order before it reads any
-	// of them: the issue, its current parent when a status change or a reparent appends to it, the
-	// proposed parent, the rank neighbours and the issues under it that take their priority from
-	// it (lockPatchOwners, lockPatchOwnersAndParent). It never holds one of those locks while
-	// waiting for another that a second write holds. Validation, the dependency walk and the rank
-	// reads below are plain reads of issues whose locks it holds.
+	// A PATCH takes the owner locks together, in one order: the issue, its current parent if
+	// the PATCH appends to it, the proposed parent, the rank neighbours and the descendants
+	// that inherit a different priority (lockPatchOwners, lockPatchOwnersAndParent).
 	named := make([]string, 0, 3+len(inheriting))
-	if parent != nil {
-		named = append(named, *parent)
-	}
+	var missingAfter, missingBefore, missingParent bool
 	if input.Rank != nil {
-		// Each neighbour is trimmed once, here, so the key the lock below takes is the key
-		// rankForInput reads.
 		if input.Rank.After != nil {
 			*input.Rank.After = strings.TrimSpace(*input.Rank.After)
-			named = append(named, *input.Rank.After)
 		}
 		if input.Rank.Before != nil {
 			*input.Rank.Before = strings.TrimSpace(*input.Rank.Before)
-			named = append(named, *input.Rank.Before)
 		}
+		// The previous release's create still locks the new issue's owner at commit.
+		// Do not lock a key that has no row: it could make that create wait on a PATCH
+		// while the PATCH waits on other owners. Remember the result until validation,
+		// even if the issue comes into existence by then.
+		var afterExists, beforeExists, parentExists bool
+		if err := tx.QueryRow(ctx, `
+			select exists(select 1 from issues where key = $1),
+			       exists(select 1 from issues where key = $2),
+			       exists(select 1 from issues where key = $3)
+		`, input.Rank.After, input.Rank.Before, parent).Scan(&afterExists, &beforeExists, &parentExists); err != nil {
+			return issueWriteResult{}, err
+		}
+		if input.Rank.After != nil && *input.Rank.After != "" {
+			missingAfter = !afterExists
+			if afterExists {
+				named = append(named, *input.Rank.After)
+			}
+		}
+		if input.Rank.Before != nil && *input.Rank.Before != "" {
+			missingBefore = !beforeExists
+			if beforeExists {
+				named = append(named, *input.Rank.Before)
+			}
+		}
+		missingParent = parent != nil && !parentExists
+	}
+	if parent != nil && !missingParent {
+		named = append(named, *parent)
 	}
 	// A fenced step of a status change locks the issue the call names beside its own, in the same
 	// one lock order, and decides the fence first, before every other answer of the step.
@@ -564,6 +591,9 @@ func (s *server) writeIssue(ctx context.Context, call issueWriteCall) (issueWrit
 		moved = &move
 	}
 	if parentProvided && parent != nil {
+		if missingParent {
+			return issueWriteResult{}, parentNotFound(*parent)
+		}
 		if err := validateIssueParent(ctx, tx, key, callerProject, *parent); err != nil {
 			return issueWriteResult{}, err
 		}
@@ -603,6 +633,13 @@ func (s *server) writeIssue(ctx context.Context, call issueWriteCall) (issueWrit
 	}
 	statusChanged := input.Status != nil && before.Status != status
 	parentChanged := parentProvided && !stringPointersEqual(before.Parent, afterParent)
+	// A reparent takes the destination's spec terms lock before its event orders the arrival
+	// among the list's approvals (approvedSpecTexts), and before the rank lock if it moves.
+	if parentChanged {
+		if err := s.deps.SpecForm.lockSpecTermsOfMove(ctx, tx, before.Parent, afterParent); err != nil {
+			return issueWriteResult{}, err
+		}
+	}
 	var labelsAfter *[]string
 	if input.Labels != nil || (input.LabelsAdd != nil && labelsMerged == nil) {
 		labelsAfter = &labels
@@ -695,12 +732,23 @@ func (s *server) writeIssue(ctx context.Context, call issueWriteCall) (issueWrit
 		placeholder := "$" + strconv.Itoa(len(args))
 		sets = append(sets, "status = "+placeholder, "closed_at = case when "+placeholder+" = 'done' then now() else null end")
 	}
+	var board rankorder.Collection
 	if input.Rank != nil {
-		issueRank, err := s.rankForInput(ctx, tx, before.Project, key, *input.Rank)
-		if err != nil {
-			return issueWriteResult{}, err
+		board = rankorder.Board(before.Project)
+		if missingAfter {
+			return issueWriteResult{}, refuseBoardRank(rankorder.ErrNoNeighbour)
 		}
-		set("rank", issueRank)
+		place := rankorder.Place(*input.Rank)
+		if missingBefore {
+			// Check after first, as the allocator does, before refusing a missing before.
+			place.Before = nil
+		}
+		if err := rankorder.CheckNeighbours(ctx, tx, board, key, place); err != nil {
+			return issueWriteResult{}, refuseBoardRank(err)
+		}
+		if missingBefore {
+			return issueWriteResult{}, refuseBoardRank(rankorder.ErrNoNeighbour)
+		}
 	}
 	if priorityProvided {
 		set("priority", priority)
@@ -737,7 +785,7 @@ func (s *server) writeIssue(ctx context.Context, call issueWriteCall) (issueWrit
 	if dueDateProvided {
 		set("due_date", dueDate)
 	}
-	changed := len(sets) > 0 || componentsProvided || input.BlockedBy != nil || input.Advances != nil
+	changed := len(sets) > 0 || input.Rank != nil || componentsProvided || input.BlockedBy != nil || input.Advances != nil
 	// The close's and the reopen's document work (prepareWithdrawal, prepareRestoration): it reads
 	// the asks, which none of the patch's row writes below touches, and queues its writes. It runs
 	// before the advice so the advice knows which asks the patch withdraws or restores; its writes
@@ -792,6 +840,47 @@ func (s *server) writeIssue(ctx context.Context, call issueWriteCall) (issueWrit
 		if err := refuseTakenExternalLinks(ctx, tx, key, *input.ExternalLinks); err != nil {
 			return issueWriteResult{}, err
 		}
+	}
+	// Every owner this transaction appends to must be in one LockOwners call before the
+	// first append: the issue itself, the status-change parent, both ends of a reparent, and each
+	// issue under it that takes its priority from it, which the write appends to where it moves what
+	// the issue passes down. lockPatchOwners and lockPatchOwnersAndParent already hold each of those
+	// owner locks, so LockOwners returns at once.
+	owners := []model.Event{issueOwner(key).event("", actor, nil)}
+	ownerKeys := map[string]bool{key: true}
+	addOwner := func(parentKey *string) {
+		if parentKey == nil || ownerKeys[*parentKey] {
+			return
+		}
+		ownerKeys[*parentKey] = true
+		owners = append(owners, issueOwner(*parentKey).event("", actor, nil))
+	}
+	if statusChanged {
+		addOwner(afterParent)
+	}
+	if parentChanged {
+		addOwner(before.Parent)
+		addOwner(afterParent)
+	}
+	for _, below := range inheriting {
+		addOwner(&below.Key)
+	}
+	if len(owners) > 1 {
+		if err := s.deps.Events.LockOwners(ctx, tx, owners...); err != nil {
+			return issueWriteResult{}, err
+		}
+	}
+	// Rank is the last new advisory lock. Re-read the neighbours and their gap under it.
+	if input.Rank != nil {
+		heldRank, err := rankorder.Lock(ctx, tx, board)
+		if err != nil {
+			return issueWriteResult{}, err
+		}
+		issueRank, err := s.rankForInput(ctx, tx, heldRank, key, *input.Rank)
+		if err != nil {
+			return issueWriteResult{}, err
+		}
+		set("rank", issueRank)
 	}
 	// The write phase: the statements from here on run back to back.
 	p0Role, err := recheckPatchP0(ctx, tx, p0Decision, before.Project, key, actor.ID, p0, move)
@@ -863,35 +952,6 @@ func (s *server) writeIssue(ctx context.Context, call issueWriteCall) (issueWrit
 		}
 		return issueWriteResult{issue: before, advice: advice, previousLastSeq: before.LastSeq}, nil
 	}
-	// Every owner this transaction appends to must be in one LockOwners call before the
-	// first append: the issue itself, the status-change parent, both ends of a reparent, and each
-	// issue under it that takes its priority from it, which the write appends to where it moves what
-	// the issue passes down. lockPatchOwners and lockPatchOwnersAndParent already hold each of those
-	// owner locks, so LockOwners returns at once.
-	owners := []model.Event{issueOwner(key).event("", actor, nil)}
-	ownerKeys := map[string]bool{key: true}
-	addOwner := func(parentKey *string) {
-		if parentKey == nil || ownerKeys[*parentKey] {
-			return
-		}
-		ownerKeys[*parentKey] = true
-		owners = append(owners, issueOwner(*parentKey).event("", actor, nil))
-	}
-	if statusChanged {
-		addOwner(afterParent)
-	}
-	if parentChanged {
-		addOwner(before.Parent)
-		addOwner(afterParent)
-	}
-	for _, below := range inheriting {
-		addOwner(&below.Key)
-	}
-	if len(owners) > 1 {
-		if err := s.deps.Events.LockOwners(ctx, tx, owners...); err != nil {
-			return issueWriteResult{}, err
-		}
-	}
 	// The asks' rows and events come before the status event, and their document writes, queued
 	// above, before either. A reopen's are queued above already, with its follow's.
 	var withdrawn []model.Ask
@@ -959,15 +1019,6 @@ func (s *server) writeIssue(ctx context.Context, call issueWriteCall) (issueWrit
 			logins = events.IssueLoginsOf(key, movedLogins(nil, movedAssignees...)...)
 		} else {
 			payload.ThreadLogins = movedLogins(nil, movedAssignees...)
-		}
-	}
-	// A reparent that brings covered documents under a root of The Spec changes the order of the
-	// root's list of terms (spec_terms.go, approvedSpecTexts), which reads the move from this event.
-	// It takes the lock of the list it joins before its event, whose id then orders the arrival
-	// among the list's approvals.
-	if parentChanged {
-		if err := s.deps.SpecForm.lockSpecTermsOfMove(ctx, tx, before.Parent, after.Parent); err != nil {
-			return issueWriteResult{}, err
 		}
 	}
 	if closing {

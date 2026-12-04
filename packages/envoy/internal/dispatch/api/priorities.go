@@ -31,6 +31,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/itemblocks"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/prioritystore"
+	"github.com/sjawhar/envoy/internal/dispatch/store/rankorder"
 	"github.com/sjawhar/envoy/internal/dispatch/text"
 )
 
@@ -310,6 +311,10 @@ type patchPriorityInput struct {
 	Actor    *model.Actor           `json:"actor"`
 }
 
+func (input patchPriorityInput) rankWrite() (collection string, named bool) {
+	return "priority", input.Rank != nil
+}
+
 // patchPriorityExpected is a patch's precondition: for each attribute, the value the writer's
 // edit of it began from, as the writer read it, or a list of the values the write may go over -
 // the one the edit began from and the writer's own earlier writes of it that may have landed
@@ -378,6 +383,7 @@ func (s *server) patchPriority(w http.ResponseWriter, r *http.Request) {
 		s.writeHandlerError(w, r, err)
 		return
 	}
+	noteRankWrite(r, &input)
 	s.patchPriorityFrom(w, r, input)
 }
 
@@ -445,6 +451,14 @@ func (s *server) patchPriorityFrom(w http.ResponseWriter, r *http.Request, input
 	}
 	defer tx.Rollback(r.Context())
 	at := s.clock().Now().UTC()
+	var heldRank rankorder.Held
+	if input.Rank != nil {
+		heldRank, err = rankorder.Lock(r.Context(), tx, rankorder.PriorityList())
+		if err != nil {
+			s.writeHandlerError(w, r, err)
+			return
+		}
+	}
 	if len(expected) > 0 {
 		stored, err := prioritystore.ReadForWrite(r.Context(), tx, id)
 		if err != nil {
@@ -461,7 +475,7 @@ func (s *server) patchPriorityFrom(w http.ResponseWriter, r *http.Request, input
 		return
 	}
 	if input.Rank != nil {
-		if _, err := prioritystore.Move(r.Context(), tx, id, before, after, actor, at); err != nil {
+		if _, err := prioritystore.Move(r.Context(), tx, heldRank, id, before, after, actor, at); err != nil {
 			s.refusePriorityWrite(w, r, id, err)
 			return
 		}

@@ -491,7 +491,7 @@ func TestIssueRanksStayOrderedPastLowercaseDigitsAndProductionShapedMoves(t *tes
 		t.Fatalf("issue 6's rank %q should already carry a lowercase digit", issues[6].Rank)
 	}
 
-	// rank:{} moves an issue to the project's end (lastProjectRank, no before/after).
+	// rank:{} moves an issue to the project's end without naming a neighbour.
 	issues[0] = patchRank(issues[0].Key, map[string]string{})
 	assertRelativeOrder(issues[39].Key, issues[0].Key)
 

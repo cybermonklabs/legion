@@ -9,6 +9,7 @@ export const EVENT_TYPE_MEMBERS: Record<EventType, true> = {
   "artifact.changes_requested": true,
   "artifact.created": true,
   "artifact.human_edited": true,
+  "artifact.references_indexed": true,
   "artifact.removed": true,
   "artifact.renamed": true,
   "artifact.version": true,

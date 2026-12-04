@@ -47,6 +47,7 @@ func deferredList(items int) string {
 // event, and then what the node write and the block index stated, appended under that event.
 func writeDocumentThroughTheRequestPath(t *testing.T, service *Service, database *store.Store, slug, markdown string) string {
 	t.Helper()
+	prepared := mustPrepareSeed(t, markdown)
 	ctx := context.Background()
 	tx, err := database.Pool.Begin(ctx)
 	if err != nil {
@@ -76,7 +77,7 @@ func writeDocumentThroughTheRequestPath(t *testing.T, service *Service, database
 	}
 	joined, ledger := service.Join(ctx, tx)
 	defer ledger.Discard()
-	stored, err := service.SeedText(joined, artifactID, markdown, alice)
+	stored, err := service.SeedText(joined, artifactID, prepared, alice)
 	if err != nil {
 		t.Fatalf("seed %s: %v", slug, err)
 	}
@@ -611,7 +612,7 @@ var indexPasses = map[string]string{
 	// projection and mends nothing.
 	"api/artifacts.go#storeArtifact":                "the facts the upload's index pass stated, the uploaded document and the event the upload appended",
 	"api/artifacts.go#commitArtifactVersionEvent":   "the facts the version's index pass stated and the event that recorded the version",
-	"api/issue_create.go#createIssueFrom":           "the facts the spec's index pass stated, the issue the request creates and the issue's own event",
+	"api/issue_create.go#createIssueFrom":           "the issue and spec nodes the request creates, and the issue's own event",
 	"cmd/dispatch-seed/write_docs.go#writeDocument": "the facts the seeded version's index pass stated and the seed's own plan",
 	"docs/block_index.go#indexOwedDocument":         "the facts the tick's index pass stated and the event that recorded the version",
 	// The seed's comments: their nodes, their author's person node and each comment's
@@ -624,7 +625,7 @@ var indexPasses = map[string]string{
 	"cmd/dispatch-seed/write_items.go#writeMessages": "the seed's own plan",
 	// The seed's asks: the session node of each follower the batch copies, drawn from the plan.
 	"cmd/dispatch-seed/write_items.go#writeFollowerNodes": "the seed's own plan",
-	"docs/block_index.go#stampVersionEvent":               "the event that recorded the version",
+	"docs/block_index.go#stampVersionEvent":               "the settlement or version event supplying the feed position",
 	// The backfill of the rows written before the store existed. Each pass reads the rows of
 	// its own kind and nothing else: a row's own content - its time, its author, the
 	// document it is in, its own source_seq - is what it writes into the store, and the

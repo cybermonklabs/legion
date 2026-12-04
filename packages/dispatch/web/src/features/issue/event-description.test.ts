@@ -433,6 +433,22 @@ test("eventDescription names a saved artifact version", () => {
   expect(eventDescription(event)).toEqual(["Saved cu-update-2026-09-15.md v2"]);
 });
 
+test("a document index settlement has its own line, not a saved version", () => {
+  const event: DispatchEvent = {
+    actor: { id: "document-settlement", kind: "system" },
+    created_at: "2026-09-15T00:00:00Z",
+    id: 6,
+    issue_key: "OPS-52",
+    notify: false,
+    payload: { artifact_id: "artifact-1" },
+    seq: 6,
+    type: "artifact.references_indexed",
+  };
+
+  expect(activityDescription(event)).toEqual(["indexed the document's references"]);
+  expect(eventDescription(event)).toEqual(["Document references indexed"]);
+});
+
 test("eventDescription names the document and version of a review", () => {
   const approved: Extract<DispatchEvent, { type: "artifact.approved" }> = {
     actor: { id: "person@example.com", kind: "user" },

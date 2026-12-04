@@ -583,14 +583,44 @@ func xidWindowPlanReview(t *testing.T, f *xidFixture) {
 
 func xidWindowIssueCreateWithSpec(t *testing.T, f *xidFixture) {
 	spec, _ := xidSpec(2)
-	f.measureAdvised(t, http.StatusCreated, storetest.XidWindowOf(10,
-		"the create's inline steering writes - the project's next number, the rank lock, the rank read, the issue row, its blocked_by links and its artifact row - "+
-			"the two reads that load the issue it answers with, the queued batch and its COMMIT"), func(h http.Handler) *httptest.ResponseRecorder {
+	f.measureAdvised(t, http.StatusCreated, storetest.XidWindowOf(6,
+		"the project's next number, the rank lock, the rank read, the batch writing the rows and reading the issue, "+
+			"the ledger's batch and its COMMIT"), func(h http.Handler) *httptest.ResponseRecorder {
 		return sessionRequest(t, h, http.MethodPost, "/api/v1/issues", map[string]any{
 			"project": xidProject, "title": "Second large spec for the reviewers", "spec": spec, "force": true,
 			"actor": sessionActor(),
 		})
 	})
+}
+
+func TestTheProjectOwnerLockHoldOfACreateHasNoGapOver5ms(t *testing.T) {
+	// Not parallel: the xid rig measures only in a test that runs alone in the process
+	// (XidTracer.MeasureFromStatement fails in a parallel test).
+	// The unseeded server needs no anchors: only the measured create uses the large spec.
+	tracer := storetest.NewXidTracer()
+	handler, database, _ := newTestServer(t, testServerOptions{tracer: tracer, settle: time.Hour})
+	createAdviceProject(t, handler, xidProject)
+	spec, _ := xidSpec(2)
+	awaitQuietDatabase(t, database, false)
+	var response *httptest.ResponseRecorder
+	marked := http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		handler.ServeHTTP(w, r.WithContext(storetest.MarkXid(r.Context())))
+	})
+	report := tracer.MeasureFromStatement(t, database.Pool, store.OwnerLockStatement, func() {
+		response = sessionRequest(t, marked, http.MethodPost, "/api/v1/issues", map[string]any{
+			"project": xidProject, "title": "Large spec under the project owner lock", "spec": spec, "force": true,
+			"actor": sessionActor(),
+		})
+	})
+	if response.Code != http.StatusCreated {
+		t.Fatalf("create: status=%d body=%s", response.Code, response.Body)
+	}
+	storetest.AssertXidWindows(t, report, storetest.XidWindowOf(12,
+		"the owner-lock and number-read batch, the document-time read, the seed and version reads, "+
+			"the block-parent read, then the create's six write-phase trips through COMMIT"))
+	if len(report.Windows) != 1 {
+		t.Fatalf("project owner lock windows = %d, want one", len(report.Windows))
+	}
 }
 
 // A create naming a GitHub issue Dispatch already tracks answers that issue
@@ -690,10 +720,9 @@ func TestXidWindowsUnderTheParentStatusRule(t *testing.T) {
 	})
 }
 
-// A create with a spec under a parent, with the rule on: the create's window of
-// xidWindowIssueCreateWithSpec, the read of the parent's row `for share` before the insert, and
-// the walk of the new issue's ancestors that its issue.created event names, which a create under
-// a parent runs whatever the setting.
+// A create with a spec under a parent, with the rule on: the same trips as
+// xidWindowIssueCreateWithSpec. The parent's FOR SHARE read rides the rank read's batch,
+// and the event's ancestor walk rides the batch that reads back the issue.
 func xidWindowIssueCreateUnderAParent(t *testing.T, f *xidFixture) {
 	parent := sessionRequest(t, f.handler, http.MethodPost, "/api/v1/issues", map[string]any{
 		"project": xidProject, "title": "Parent of the measured create", "force": true, "actor": sessionActor(),
@@ -704,9 +733,9 @@ func xidWindowIssueCreateUnderAParent(t *testing.T, f *xidFixture) {
 	parentKey := decodeBody[model.Issue](t, parent).Key
 	awaitQuietDatabase(t, f.database, true)
 	spec, _ := xidSpec(3)
-	f.measureAdvised(t, http.StatusCreated, storetest.XidWindowOf(12,
-		"the create's inline steering writes - the project's next number, the rank lock, the rank read, the parent's row read for share, the issue row, its blocked_by links and its artifact row - "+
-			"the two reads that load the issue it answers with, the walk of its ancestors for its event, the queued batch and its COMMIT"), func(h http.Handler) *httptest.ResponseRecorder {
+	f.measureAdvised(t, http.StatusCreated, storetest.XidWindowOf(6,
+		"the project's next number, the rank lock, the batch reading the rank and the parent for share, "+
+			"the batch writing the rows and reading the issue and its ancestors, the ledger's batch and its COMMIT"), func(h http.Handler) *httptest.ResponseRecorder {
 		return sessionRequest(t, h, http.MethodPost, "/api/v1/issues", map[string]any{
 			"project": xidProject, "title": "Large spec filed under a parent", "spec": spec, "parent": parentKey, "force": true,
 			"actor": sessionActor(),

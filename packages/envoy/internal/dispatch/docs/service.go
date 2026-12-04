@@ -33,7 +33,9 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/pmdoc"
 	"github.com/sjawhar/envoy/internal/dispatch/refs"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
+	"github.com/sjawhar/envoy/internal/dispatch/store/advisorystore"
 	"github.com/sjawhar/envoy/internal/dispatch/text"
+	"github.com/sjawhar/envoy/internal/metrics"
 )
 
 import "github.com/sjawhar/envoy/internal/clock"
@@ -78,6 +80,7 @@ type Deps struct {
 	Store       *store.Store
 	Persistence VersionedStore
 	Events      *events.Broker
+	Metrics     *metrics.Registry
 	Identity    identity.Identity
 	// Origins is the web origins whose dashboard URLs the service reads as references
 	// (text.ServerOrigins): the canonical one (DISPATCH_SERVER_URL) first, then each other address
@@ -251,7 +254,8 @@ type Service struct {
 	// blockIndexBound is Deps.DeferBlockIndexBlocks, deferBlockIndexBlocks when that is zero or
 	// less: the number of blocks above which IndexDocumentReferences leaves a version's blocks to
 	// the block-index reconciliation.
-	blockIndexBound int
+	blockIndexBound     int
+	createdSpecIndexLag *metrics.Histogram
 	// eventHorizon is the event log's safe horizon the block-index tick reads, which
 	// blockIndexHorizon builds under horizonOnce on the first tick that asks for it.
 	horizonOnce  sync.Once
@@ -1096,6 +1100,14 @@ func New(deps Deps) *Service {
 	if blockIndexBound <= 0 {
 		blockIndexBound = deferBlockIndexBlocks
 	}
+	var createdSpecIndexLag *metrics.Histogram
+	if deps.Metrics != nil {
+		createdSpecIndexLag = deps.Metrics.NewHistogram(
+			"envoy_dispatch_created_spec_index_lag_seconds",
+			"Seconds from marking a created spec's block index owed to committing its reconciliation.",
+			[]float64{.01, .025, .05, .1, .2, .35, .5, .75, 1, 1.25, 1.5, 1.75, 2, 2.5, 3, 5, 10, 20, 30, 60},
+		)
+	}
 	// The Go memory limit is the process's, set before New runs (GOMEMLIMIT, or the runtime's
 	// default of none), so the budget is read once here.
 	readBudget := readBudgetFor(debug.SetMemoryLimit(-1))
@@ -1109,30 +1121,31 @@ func New(deps Deps) *Service {
 		persist = pg
 	}
 	service := &Service{
-		store:             deps.Store,
-		persistence:       persist,
-		processID:         processID,
-		events:            deps.Events,
-		identity:          deps.Identity,
-		origins:           deps.Origins,
-		settle:            settle,
-		markWait:          markWait,
-		now:               time.Now,
-		markTimer:         markTimerOn(deps.Clock),
-		timers:            make(map[uint64]clock.Timer),
-		unrecordedMarkTTL: unrecordedMarkTTL,
-		editNoticeQuiet:   editNoticeQuiet,
-		clock:             serviceClock,
-		excerptClock:      deps.Clock,
-		shutdownDrain:     deps.ShutdownDrainDeadline,
-		buildCommit:       deps.BuildCommit,
-		markingRule:       refs.BlockIndexMarkingRule,
-		blockIndexBound:   blockIndexBound,
-		reads:             newDocumentReads(readBudget),
-		roomCap:           roomCap,
-		connectionCap:     connectionCap,
-		maxPendingItems:   maxUpdateItems,
-		logger:            deps.Logger,
+		store:               deps.Store,
+		persistence:         persist,
+		processID:           processID,
+		events:              deps.Events,
+		identity:            deps.Identity,
+		origins:             deps.Origins,
+		settle:              settle,
+		markWait:            markWait,
+		now:                 time.Now,
+		markTimer:           markTimerOn(deps.Clock),
+		timers:              make(map[uint64]clock.Timer),
+		unrecordedMarkTTL:   unrecordedMarkTTL,
+		editNoticeQuiet:     editNoticeQuiet,
+		clock:               serviceClock,
+		excerptClock:        deps.Clock,
+		shutdownDrain:       deps.ShutdownDrainDeadline,
+		buildCommit:         deps.BuildCommit,
+		markingRule:         refs.BlockIndexMarkingRule,
+		blockIndexBound:     blockIndexBound,
+		createdSpecIndexLag: createdSpecIndexLag,
+		reads:               newDocumentReads(readBudget),
+		roomCap:             roomCap,
+		connectionCap:       connectionCap,
+		maxPendingItems:     maxUpdateItems,
+		logger:              deps.Logger,
 	}
 	service.log().Info("dispatch: document rooms' limits", "read_budget_bytes", readBudget,
 		"max_live_rooms", roomCap, "max_doc_connections", connectionCap)
@@ -2572,8 +2585,9 @@ func (s *Service) lockSettlementCursor(ctx context.Context, tx pgx.Tx, room stri
 		return row.Scan(&previous)
 	})
 	wait.Queue(`select set_config('lock_timeout', '100ms', true)`)
-	wait.Queue(`select pg_advisory_xact_lock(hashtext($1))`, room)
-	err := tx.SendBatch(ctx, wait).Close()
+	var locks advisorystore.Batch
+	locks.Queue(wait, advisorystore.LockDocumentRoom(room, advisorystore.Exclusive, advisorystore.Transaction))
+	err := locks.Send(ctx, tx, wait).Close()
 	if pgErr := (*pgconn.PgError)(nil); errors.As(err, &pgErr) && pgErr.Code == "55P03" {
 		undo := &pgx.Batch{}
 		undo.Queue(`rollback to savepoint shutdown_settlement_lock`)

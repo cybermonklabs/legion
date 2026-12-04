@@ -1086,6 +1086,23 @@ func documentRefs(t *testing.T, builds *twoBuilds, artifactID string) []string {
 	`, artifactID)
 }
 
+// waitForCreatedSpecIndex waits for version 1's index, which the current build writes after
+// the create commits. The previous build may already have indexed it in the create itself.
+func waitForCreatedSpecIndex(t *testing.T, builds *twoBuilds, artifactID string) {
+	t.Helper()
+	ctx := testwait.Context(t)
+	testwait.Eventually(t, "the created spec "+artifactID+" to be indexed", func() bool {
+		var indexed bool
+		if err := builds.database.Pool.QueryRow(ctx, `
+			select exists (select from document_block_versions
+				where artifact_id = $1 and version = 1 and create_owed_at is null)
+		`, artifactID).Scan(&indexed); err != nil {
+			t.Fatalf("read the created spec's index version: %v", err)
+		}
+		return indexed
+	})
+}
+
 // documentBlockEdges is the target of every edge the document's blocks hold (block_refs), as
 // `kind id`, once per edge, sorted. A block's id is left out, so the list reads the same however a
 // build numbers the blocks of one text, and still counts an edge one block lost while another
@@ -1154,6 +1171,7 @@ func waitForSettled(t *testing.T, builds *twoBuilds, artifactID string) {
 func requireReferencesKeptAcrossBuilds(t *testing.T, builds *twoBuilds, writer, reader documentSide, project string) {
 	shared, writerOnly := referencesMarkdown(t, writer.fixtures, reader.fixtures)
 	key, artifactID := createDocument(t, writer.process, project, "Every reference form", shared)
+	waitForCreatedSpecIndex(t, builds, artifactID)
 	written := documentRefs(t, builds, artifactID)
 	if len(written) == 0 {
 		t.Fatalf("the %s wrote no refs rows for the body holding every reference form of its text/testdata", writer.name)
@@ -1188,6 +1206,7 @@ func requireReferencesKeptAcrossBuilds(t *testing.T, builds *twoBuilds, writer, 
 // document after the edit has dropped them too.
 func requireWriterOnlyReferencesBack(t *testing.T, builds *twoBuilds, writer, reader documentSide, project, markdown string) {
 	_, artifactID := createDocument(t, writer.process, project, "Every reference form only the writer reads", markdown)
+	waitForCreatedSpecIndex(t, builds, artifactID)
 	written, writtenBlocks := documentRefs(t, builds, artifactID), documentBlockEdges(t, builds, artifactID)
 	appendParagraph(t, reader.process, artifactID, "Rewritten on the "+reader.name+".")
 	if lost, _ := refRowsMoved(documentRefs(t, builds, artifactID), written); len(lost) > 0 {
@@ -1247,6 +1266,7 @@ type documentEdgesWritten struct {
 // writer index.
 func writtenEdges(t *testing.T, builds *twoBuilds, artifactID string) documentEdgesWritten {
 	t.Helper()
+	waitForCreatedSpecIndex(t, builds, artifactID)
 	written := documentEdgesWritten{id: artifactID, refs: documentRefs(t, builds, artifactID), blocks: documentBlockEdges(t, builds, artifactID)}
 	if len(written.refs) == 0 || len(written.blocks) == 0 {
 		t.Fatalf("the writer indexed document %s to refs rows %v and block edges %v, want both", artifactID, written.refs, written.blocks)

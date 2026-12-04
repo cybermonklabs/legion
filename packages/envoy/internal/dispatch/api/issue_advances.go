@@ -25,6 +25,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/prioritystore"
+	"github.com/sjawhar/envoy/internal/dispatch/store"
 )
 
 // normalizeIssueAdvances bounds and deduplicates the priority ids of one write, before any row
@@ -138,6 +139,22 @@ func writeIssueAdvances(
 		}
 	}
 	return nil
+}
+
+// queueNewIssueAdvances leaves the final tuple queued with the writes that follow it. Each
+// earlier tuple must land before the next priority's liveness check, as in writeIssueAdvances.
+// ids is nonempty, and the new issue has nothing to retract.
+func queueNewIssueAdvances(
+	ctx context.Context, tx pgx.Tx, b *store.WriteBatch, issue string, ids []string, actor model.Actor, at time.Time,
+) error {
+	last := len(ids) - 1
+	if err := writeIssueAdvances(ctx, tx, issue, nil, ids[:last], actor, at); err != nil {
+		return err
+	}
+	if err := requireLivePriority(ctx, tx, ids[last]); err != nil {
+		return err
+	}
+	return prioritystore.QueueAdvance(b, issue, ids[last], actor, at)
 }
 
 // requireIssueForAdvances refuses a relation whose issue does not exist. prioritystore holds no

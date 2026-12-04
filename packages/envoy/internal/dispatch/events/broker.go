@@ -36,7 +36,7 @@ func NewBroker() *Broker {
 	return &Broker{stream: NewStream[model.Event]()}
 }
 
-// LockOwners takes the owner locks of every event owner (store.LockOwners), sorted by lock key. A
+// LockOwners takes the advisory locks of every event owner in store.LockOwners order. A
 // transaction that appends events for more than one owner must call this before its first Append.
 // Append takes each owner's lock as it reaches it, so two transactions that share owners and
 // reached them in opposite orders (a child patch locks the child and then appends the parent's
@@ -56,7 +56,7 @@ func (b *Broker) LockOwners(ctx context.Context, tx pgx.Tx, owners ...model.Even
 		if _, err := eventOwnerKey(owner); err != nil {
 			return err
 		}
-		if lock, ok := eventOwnerLock(owner); ok {
+		if lock, ok := store.OwnerOfEvent(owner.IssueKey, owner.ArtifactID, owner.ProjectKey); ok {
 			locks = append(locks, lock)
 		}
 	}
@@ -177,12 +177,25 @@ func (b *Broker) QueueAppend(batch *store.WriteBatch, e model.Event, appended fu
 	return b.QueueAppendWithLogins(batch, e, nil, appended)
 }
 
+// QueueAppendForNewIssue appends to an issue inserted in this transaction. Its project is
+// already known, and no other transaction can write the issue before this one commits.
+func (b *Broker) QueueAppendForNewIssue(batch *store.WriteBatch, e model.Event, project string, appended func(model.Event)) error {
+	if e.IssueKey == nil {
+		return fmt.Errorf("event on a new issue requires an issue owner")
+	}
+	return b.queueAppend(batch, e, nil, project, appended)
+}
+
 // QueueAppendWithLogins is QueueAppend for an event whose payload names thread_logins: the insert
 // itself reads them (logins) and writes them into the payload it stores, so they are what the
 // transaction's earlier statements, and the user_threads triggers those fired, left - what the
 // writer would read after its write - with no read in Go between the write and the event. The
 // appended event carries them too. A nil logins is QueueAppend.
 func (b *Broker) QueueAppendWithLogins(batch *store.WriteBatch, e model.Event, logins *Logins, appended func(model.Event)) error {
+	return b.queueAppend(batch, e, logins, "", appended)
+}
+
+func (b *Broker) queueAppend(batch *store.WriteBatch, e model.Event, logins *Logins, newIssueProject string, appended func(model.Event)) error {
 	if b == nil {
 		return fmt.Errorf("event broker required")
 	}
@@ -211,7 +224,7 @@ func (b *Broker) QueueAppendWithLogins(batch *store.WriteBatch, e model.Event, l
 		}
 	}
 	event := &e
-	lockEventOwner(batch, event)
+	lockEventOwner(batch, event, newIssueProject)
 	// One statement takes the next sequence from the owner row and advances the row to the event
 	// it inserted. Every statement of a data-modifying CTE reads one snapshot, so the insert reads
 	// last_seq as the statements before it left it, and the owner's update writes the very
@@ -331,13 +344,12 @@ const AnnounceSessionAccess = `pg_notify('` + SessionAccessChannel + `', '')`
 // api/settings_delivery.go's putDeliverySettings doc comment for a worked example of a route that
 // checked this directly and deliberately skips appending an event rather than inventing an owner.
 //
-// The key of an ownerless event locks nothing: eventOwnerLock names no owner lock for it, so
-// LockOwners takes none and lockEventOwner takes only the transaction id, and QueueAppend's
-// insert takes sequence 0 for it and advances no owner row. What orders two writes of one
-// priority is the priority_nodes row each wrote before it appended (Append's doc). Two writes of
-// different priorities share no row, so the broker adds no wait between them; they wait on each
-// other only where their own writes do, as a create and a rank move both take the order's
-// allocation lock (prioritystore.RankAt).
+// The key of an ownerless event locks nothing: LockOwners takes none and QueueAppend takes
+// only the transaction ID, then inserts the event at sequence 0 and advances no owner row.
+// Two writes of one priority are ordered by the priority_nodes row each wrote before it
+// appended (Append's doc). Different priorities share no row, so the broker adds no wait
+// between them; they wait on each other only where their own writes do, as a create and a rank
+// move both take the order's allocation lock (prioritystore.RankAt).
 func eventOwnerKey(e model.Event) (string, error) {
 	owners := 0
 	if e.IssueKey != nil {
@@ -371,13 +383,8 @@ func eventOwnerKey(e model.Event) (string, error) {
 	if owners != 1 {
 		return "", fmt.Errorf("event requires at most one owner")
 	}
-	if e.IssueKey != nil {
-		return issueOwnerPrefix + *e.IssueKey, nil
-	}
-	if e.ArtifactID != nil {
-		return artifactOwnerPrefix + *e.ArtifactID, nil
-	}
-	return "project:" + *e.ProjectKey, nil
+	owner, _ := store.OwnerOfEvent(e.IssueKey, e.ArtifactID, e.ProjectKey)
+	return owner.LockKey(), nil
 }
 
 func agentEventSessionID(e model.Event) (string, error) {
@@ -405,61 +412,18 @@ func agentEventSessionID(e model.Event) (string, error) {
 	return route.ID, nil
 }
 
-// eventOwnerLock is the owner lock of e's owner, false for an ownerless event (a session-addressed
-// message or a priority's write), which has no owner row and no lock. An event on an issue or a
-// document names its owner as every other row of that collaboration does (store.OwnerOf); a
-// project event, which no such row has, names the project.
-func eventOwnerLock(e model.Event) (store.Owner, bool) {
-	if owner := store.OwnerOf(e.IssueKey, e.ArtifactID); owner != nil {
-		return *owner, true
-	}
-	if e.ProjectKey != nil {
-		return store.ProjectOwner(*e.ProjectKey), true
-	}
-	return store.Owner{}, false
-}
-
-// lockEventOwner queues e's owner lock (store.QueueLockOwner), which returns at once when the
-// transaction took it in its read phase, as every writer does, and then its owner's row `for no
-// key update`, whose callback records the owner's project on e. The row lock is a write-phase lock:
-// every Dispatch writer of an owner row takes the owner lock first, so the row is never contended
-// among them. The two stay two statements: the row's read takes its snapshot once the lock is
-// granted.
-//
-// Every branch also takes the transaction's id (pg_current_xact_id, scanned and discarded) in a
-// statement queued before the insert draws an event id: the writer invariant Append documents.
-// Inside a savepoint pg_current_xact_id assigns and returns the top-level transaction's id, which
-// is the one snapshots list. An ownerless event has no lock and no row and takes only the id.
-func lockEventOwner(batch *store.WriteBatch, e *model.Event) {
-	owner, ok := eventOwnerLock(*e)
-	if !ok {
-		batch.Queue("take transaction id for event", `select pg_current_xact_id()`)
+// lockEventOwner queues the existing owner's advisory lock and row, whose read sets the
+// event's project. An ownerless event or an event on an issue inserted in this transaction
+// takes only the transaction ID: there is no other writer of that issue before commit.
+// Every path takes the top-level transaction ID before the insert draws an event ID.
+func lockEventOwner(batch *store.WriteBatch, event *model.Event, newIssueProject string) {
+	if newIssueProject != "" {
+		event.Project = newIssueProject
+	} else if owner, ok := store.OwnerOfEvent(event.IssueKey, event.ArtifactID, event.ProjectKey); ok {
+		store.QueueOwnerRow(batch, owner, &event.Project)
 		return
 	}
-	var what, row string
-	switch owner.Kind {
-	case store.OwnerIssue:
-		what = "issue"
-		row = `select project_key, pg_current_xact_id() from issues where key = $1 for no key update`
-	case store.OwnerArtifact:
-		what = "unlinked artifact"
-		row = `
-			select project_key, pg_current_xact_id()
-			from artifacts
-			where id = $1 and issue_key is null
-			for no key update
-		`
-	default:
-		what = "project"
-		row = `select key, pg_current_xact_id() from projects where key = $1 for no key update`
-	}
-	store.QueueLockOwner(batch, owner)
-	batch.Queue("", row, owner.Key).QueryRow(func(row pgx.Row) error {
-		if err := row.Scan(&e.Project, nil); err != nil {
-			return fmt.Errorf("lock %s for event: %w", what, err)
-		}
-		return nil
-	})
+	batch.Queue("take transaction id for event", `select pg_current_xact_id()`)
 }
 
 // Quiet reports whether an event carries nothing for a reader that follows its owner topic: a
@@ -532,6 +496,8 @@ func Quiet(e model.Event) bool {
 		if quietAskEdit(e.Payload) {
 			return true
 		}
+	case "artifact.references_indexed":
+		return true
 	case "artifact.version":
 		// An unnamed version is a document's autosave: every writer makes them constantly, and
 		// neither a wake nor a card is owed for one, whoever wrote it.

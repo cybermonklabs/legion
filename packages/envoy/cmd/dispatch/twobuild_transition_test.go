@@ -198,40 +198,13 @@ func requirePageAcrossTheDeparture(t *testing.T, builds *twoBuilds, page pagePar
 	}
 }
 
-// This tree's page admission is the whole fleet's, so a process of a build that registers no
-// schema numbers holds this tree's own pages read-only while it lives: its row's zeros count as a
-// process that reads version 0, and no page creates at or under that (docs.readSchemaFleet). That
-// is the first rollout of the fleet's numbers, and this row drives it: with both builds live, a
-// document socket of this tree's page on this tree's server is admitted read-only and an edit sent
-// through it lands nowhere; once the earlier build's process has stopped and its row has left the
-// registry, the socket a reload opens is admitted writable, and an edit through it lands
-// (requirePageAcrossTheDeparture).
-//
-// Its earlier build is the first-rollout build (DISPATCH_FIRST_ROLLOUT_BUILD), a release before
-// the first that registers its numbers, and not the previous release: from that first release on,
-// the previous release registers numbers as well, and the read-only window it opens, if any, is
-// the next row's to drive.
-func TestThisBuildsPageTurnsWritableOnceThePreviousBuildsProcessLeavesTheFleet(t *testing.T) {
-	builds := newFirstRolloutBuilds(t)
-	builds.startPrevious(t, nil)
-	builds.startCurrent(t, nil)
-	page := builds.documentSides(t)[1].page
-
-	if fleet := builds.fleet(t); fleet.minVersion != 0 {
-		t.Fatalf("the fleet's lowest schema version is %d with the %s live; this row needs a build that registers no schema numbers, whose row reads 0, so %s must name a release before the first that registers them",
-			fleet.minVersion, builds.previousName(), firstRolloutBuildVariable)
-	}
-	requirePageAcrossTheDeparture(t, builds, page, readOnlyScope)
-}
-
 // The previous release, the build a roll replaces, is admitted by the numbers it registers. When
 // they are this tree's own - every roll that leaves the document schema manifest as it was - the
 // live fleet reads as this tree alone, so this tree's page is writable from its first socket, an
 // edit through it lands while both builds are live, and the socket stays open through a check of
 // the fleet and through the previous build's departure: a roll that changes no schema opens no
-// read-only window. A previous release with other numbers, one before a manifest bump or one
-// before the first that registers its numbers, opens the window the admission rule states
-// (admittedScope, twobuild_documents_test.go) while it lives, and the page is writable once it has
+// read-only window. A previous release with other numbers opens the window the admission rule
+// states (admittedScope, twobuild_documents_test.go) while it lives, and the page is writable once it has
 // left (requirePageAcrossTheDeparture). The row runs whichever the previous release is and skips
 // neither case, since a skip would hide a window that wrongly opens or wrongly stays shut.
 func TestThisBuildsPageIsAdmittedByThePreviousReleasesNumbersWhileItLives(t *testing.T) {

@@ -447,6 +447,11 @@ func (b *BlockIndexing) planBlockRefs(ctx context.Context, q Queryer, index Bloc
 		}
 	}
 	links := make([]indexedLink, 0, len(b.pairs))
+	var settlement *int64
+	if b.deferredLinkStamp {
+		stamp := graphstore.LatestEvent
+		settlement = &stamp
+	}
 	for _, pair := range b.pairs {
 		link, already := indexed[pair.key()]
 		if already && slices.Equal(link.toTypes, pair.toTypes) {
@@ -462,11 +467,18 @@ func (b *BlockIndexing) planBlockRefs(ctx context.Context, q Queryer, index Bloc
 		fits := blockIDFits(b.refKey, pair.blockID) && graphstore.AddressFits(pair.target.ID)
 		link = indexedLink{blockPair: pair, createdAt: b.versionAt, named: fits}
 		if ref, found := cited[pair.target]; found {
-			link.createdAt, link.sourceSeq = ref.createdAt, ref.sourceSeq
+			link.createdAt = ref.createdAt
+			if !b.deferredLinkStamp {
+				link.sourceSeq = ref.sourceSeq
+			}
 		}
 		links = append(links, link)
 		if fits {
-			tuples = append(tuples, assertedLink(b.refKey, link, writer))
+			tuple := assertedLink(b.refKey, link, writer)
+			if settlement != nil {
+				tuple.LegacySourceSeq = settlement
+			}
+			tuples = append(tuples, tuple)
 		}
 	}
 	if !b.namesSurvivingRows {
@@ -579,14 +591,14 @@ func (b BlockIndexing) queueBlockRefs(batch *store.WriteBatch) {
 		       case when octet_length(a.ref_key || '#' || p.block_id) <= $11 and octet_length(p.to_id) <= $11 then $10 end,
 		       case when octet_length(a.ref_key || '#' || p.block_id) <= $11 and octet_length(p.to_id) <= $11 then a.ref_key || '#' || p.block_id end,
 		       p.to_kind, p.to_id, p.kind, string_to_array(p.to_types, ' '), $6,
-		       coalesce(case when $8 then r.created_at end, $7), case when $8 then r.source_seq end
+		       coalesce(case when $8 then r.created_at end, $7), case when $8 and not $12 then r.source_seq end
 		from unnest($2::text[], $3::text[], $4::text[], $5::text[], $9::text[]) as p (block_id, kind, to_kind, to_id, to_types)
 		cross join (select ref_key from artifacts where id = $1::uuid) a
 		left join refs r on r.from_kind = 'artifact' and r.from_id = $1::uuid::text
 		                and r.to_kind = p.to_kind and r.to_id = p.to_id
 		on conflict (artifact_id, block_id, to_kind, to_id, kind) do update set to_types = excluded.to_types
 		where block_refs.to_types is distinct from excluded.to_types
-	`, b.artifactID, blockIDs, kinds, toKinds, toIDs, b.version, b.versionAt, b.firstIndexing, toTypes, BlockNodeKind, MaxBlockNodeBytes)
+	`, b.artifactID, blockIDs, kinds, toKinds, toIDs, b.version, b.versionAt, b.firstIndexing, toTypes, BlockNodeKind, MaxBlockNodeBytes, b.deferredLinkStamp)
 	if !b.namesSurvivingRows {
 		return
 	}
@@ -678,14 +690,7 @@ type blockParentDifference struct {
 // end the render does not give, or asserts none the render does, so an edit that moved nothing
 // reads back no row and a document of thousands of blocks costs its probe and nothing more. The
 // having clause is that rule, and the two array_aggs carry the far ends the pass retracts.
-func heldBlockParentDifferences(
-	ctx context.Context,
-	q Queryer,
-	refKey string,
-	blockIDs []string,
-	parentIDs []*string,
-) ([]blockParentDifference, error) {
-	rows, err := q.Query(ctx, `
+var blockParentDifferencesStatement = `
 		select block.ordinality,
 		       array_agg(current.to_kind) filter (where not current.wanted),
 		       array_agg(current.to_id) filter (where not current.wanted),
@@ -697,9 +702,9 @@ func heldBlockParentDifferences(
 			       and held.to_id = case when block.parent is null then $7 else $7 || '#' || block.parent end
 			         as wanted
 			from (
-				`+graphstore.CurrentTupleRead(`t.to_kind, t.to_id`, `t.to_kind, t.to_id, t.asserted`,
-		`t.from_kind = $3 and t.from_id = $7 || '#' || block.id and t.kind = $4
-				  and t.to_kind <> $5`)+`
+				` + graphstore.CurrentTupleRead(`t.to_kind, t.to_id`, `t.to_kind, t.to_id, t.asserted`,
+	`t.from_kind = $3 and t.from_id = $7 || '#' || block.id and t.kind = $4
+				  and t.to_kind <> $5`) + `
 			) held
 			where held.asserted
 		) current on true
@@ -707,7 +712,11 @@ func heldBlockParentDifferences(
 		having not coalesce(bool_or(current.wanted), false)
 		    or count(*) filter (where not current.wanted) > 0
 		order by block.ordinality
-	`, blockIDs, parentIDs, BlockNodeKind, graphstore.TuplePartOf, graphstore.KindValue, "artifact", refKey)
+	`
+
+func heldBlockParentDifferences(ctx context.Context, q Queryer, refKey string, blockIDs []string, parentIDs []*string) ([]blockParentDifference, error) {
+	rows, err := q.Query(ctx, blockParentDifferencesStatement,
+		blockIDs, parentIDs, BlockNodeKind, graphstore.TuplePartOf, graphstore.KindValue, "artifact", refKey)
 	if err != nil {
 		return nil, err
 	}

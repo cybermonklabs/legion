@@ -18,6 +18,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/duty"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
+	"github.com/sjawhar/envoy/internal/dispatch/store/advisorystore"
 )
 
 // misreadWarning is the shared prefix a compaction (compactRoom) and a load (stateThrough,
@@ -250,7 +251,7 @@ func (p *PgVersioned) AppendParkedUpdate(ctx context.Context, room string, updat
 // pod (sjawhar/legion#2519). Bytes a caller sends, which no document encoded, are decoded as
 // they were (PgVersioned.AppendUpdatesWithCredit).
 func (p *PgVersioned) AppendUpdateTx(ctx context.Context, tx pgx.Tx, room string, update []byte, contentChanged bool) (persistence.Version, error) {
-	if err := refuseUpdateItemCap(update); err != nil {
+	if err := refuseUpdateItemCap(update, maxUpdateItems); err != nil {
 		return 0, err
 	}
 	return p.appendUpdateTxClass(ctx, tx, room, update, contentChanged, appendDerived, !isUnowedAppend(ctx))
@@ -317,8 +318,9 @@ func isUnowedAppend(ctx context.Context) bool {
 // that would not hold.
 //
 // Order. A transaction that takes both the owner's lock and this lock takes the owner's lock
-// first: the owner's advisory lock (several sorted by lock key), the in-memory writer slot, the
-// copy lock, this lock, and then, with the transaction's writes, the owner row. The durable
+// first: the owner's advisory locks (one statement for each kind, documents, then issues, then
+// projects, each sorted by lock key), the in-memory writer slot, the copy lock, this lock, and
+// then, with the transaction's writes, the owner row. The durable
 // writers - a room's batch of browser updates (AppendRoomFlush), CaptureSnapshot, PruneAfter,
 // and everything else reaching this through withRoomLock - take no owner lock and no owner row
 // at all, only the key share their child inserts take, which is why order alone could never have
@@ -328,7 +330,7 @@ func isUnowedAppend(ctx context.Context) bool {
 // against a settlement if it takes them the other way round: two exclusive holds of one owner's
 // advisory lock conflict with each other.
 func lockDocumentRoom(ctx context.Context, tx pgx.Tx, room string) error {
-	if _, err := tx.Exec(ctx, `select pg_advisory_xact_lock(hashtext($1))`, room); err != nil {
+	if _, err := advisorystore.LockDocumentRoom(room, advisorystore.Exclusive, advisorystore.Transaction).Exec(ctx, tx); err != nil {
 		return fmt.Errorf("lock document room: %w", err)
 	}
 	return nil
@@ -941,12 +943,12 @@ func (p *PgVersioned) lockRoom(ctx context.Context, room string, wait bool, sour
 	}
 	defer release()
 	if wait {
-		if _, err := conn.Exec(ctx, `select pg_advisory_lock(hashtext($1))`, room); err != nil {
+		if _, err := advisorystore.LockDocumentRoom(room, advisorystore.Exclusive, advisorystore.Session).Exec(ctx, conn); err != nil {
 			return fmt.Errorf("lock document room: %w", err)
 		}
 	} else {
-		var locked bool
-		if err := conn.QueryRow(ctx, `select pg_try_advisory_lock(hashtext($1))`, room).Scan(&locked); err != nil {
+		locked, err := advisorystore.LockDocumentRoom(room, advisorystore.Tried, advisorystore.Session).Try(ctx, conn)
+		if err != nil {
 			return fmt.Errorf("lock document room: %w", err)
 		}
 		if !locked {
@@ -970,7 +972,7 @@ func (p *PgVersioned) lockRoom(ctx context.Context, room string, wait bool, sour
 // Postgres drops its locks when the session ends, which is why ErrSessionClosed says nothing here
 // - that statement's caller has its error. A failure goes to logger, the store's (logTo).
 func freeRoomLock(logger *slog.Logger, conn *pgxpool.Conn, room string) {
-	if err := duty.FreeSessionLock(conn, `select pg_advisory_unlock(hashtext($1))`, room); err != nil && !errors.Is(err, duty.ErrSessionClosed) {
+	if err := duty.FreeSessionLock(conn, advisorystore.LockDocumentRoom(room, advisorystore.Exclusive, advisorystore.Session).Unlock()); err != nil && !errors.Is(err, duty.ErrSessionClosed) {
 		logTo(logger).Error("dispatch: free the document room lock", "room", room, "error", err)
 	}
 }
@@ -1146,20 +1148,20 @@ func itemCapError(update []byte, maxItems int, err error) error {
 }
 
 // refuseUpdateItemCap is the refusal of update - one this process encoded from a document it
-// built (AppendUpdateTx) - that holds more items than one document update may (maxUpdateItems),
+// built (AppendUpdateTx) - that holds more items than maxItems (maxUpdateItems in production),
 // which is what ygo refuses such an update for before it integrates anything of
 // it. The count comes from the update's header (updateItems), which names it exactly for the one
 // client a server-encoded update is written by. An update of several clients declares no single
 // count, and one whose header does not read is no update at all: both are decoded to be judged,
 // and ygo's own refusal of such an update stands as it is - the cap is a count this header never
 // declared, so no decode of one of them ever reached it (itemCapError).
-func refuseUpdateItemCap(update []byte) error {
+func refuseUpdateItemCap(update []byte, maxItems int) error {
 	items, named := updateItems(update)
 	if !named {
 		return crdt.ApplyUpdateV1(newDocumentCopy(), update, nil)
 	}
-	if items > maxUpdateItems {
-		return itemCapRefusal(items, maxUpdateItems)
+	if items > uint64(maxItems) {
+		return itemCapRefusal(items, maxItems)
 	}
 	return nil
 }

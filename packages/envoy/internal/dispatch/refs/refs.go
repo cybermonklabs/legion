@@ -388,6 +388,9 @@ var countedKinds = [...]string{"issue", "ask", "artifact", "block"}
 // the attribute may point into (pmdoc.CheckBlockPointers). A browser's edit is never refused, so
 // a pointer it leaves at a block no document holds stays unresolved.
 func CountedChanges(ctx context.Context, q Queryer, changed []Target) (model.ReferenceChanges, error) {
+	if len(changed) == 0 {
+		return model.ReferenceChanges{}, nil
+	}
 	// counted is a target to name and the target it is resolved by: a block is resolved through
 	// its document, the ref_key before the first '#', and any other target as itself.
 	type counted struct{ target, lookup Target }
@@ -396,54 +399,17 @@ func CountedChanges(ctx context.Context, q Queryer, changed []Target) (model.Ref
 	ordered := make([]counted, 0, len(changed))
 	seen := make(map[[2]string]struct{}, len(changed))
 	for _, target := range changed {
-		// A block of an ask, a comment or a message is counted as its item, the one its node id
-		// names, so two blocks of one item, or a block and the item's own row, count that item
-		// once.
-		if kind, itemID, _, ok := ParseItemBlockNode(target.ID); ok && target.Kind == kind.BlockKind() {
-			target = Target{Kind: string(kind), ID: itemID}
-		}
+		target, lookup := countedLookup(target)
 		if _, duplicate := seen[[2]string{target.Kind, target.ID}]; duplicate {
 			continue
 		}
 		seen[[2]string{target.Kind, target.ID}] = struct{}{}
-		lookup := target
-		if target.Kind == "block" {
-			document, _, _ := strings.Cut(target.ID, "#")
-			lookup = Target{Kind: "artifact", ID: document}
-		}
 		lookups[lookup.Kind] = append(lookups[lookup.Kind], lookup.ID)
 		ordered = append(ordered, counted{target: target, lookup: lookup})
 	}
-	issueKeys, err := resolveIssueTargets(ctx, q, lookups["issue"])
+	resolved, err := resolveCountedTargets(ctx, q, lookups)
 	if err != nil {
 		return model.ReferenceChanges{}, err
-	}
-	// resolveIssueTargets answers which keys name an issue, the set Reader.Issues reads as well;
-	// an issue is named as itself, and is no issue's content.
-	issues := make(map[string]resolvedTarget, len(issueKeys))
-	for key := range issueKeys {
-		issues[key] = resolvedTarget{reference: &model.ChangedReference{Kind: "issue", ID: key}}
-	}
-	asks, err := resolveAskTargets(ctx, q, lookups["ask"])
-	if err != nil {
-		return model.ReferenceChanges{}, err
-	}
-	artifacts, err := resolveArtifactTargets(ctx, q, lookups["artifact"])
-	if err != nil {
-		return model.ReferenceChanges{}, err
-	}
-	comments, err := resolveItemIssues(ctx, q, ItemComment, lookups["comment"])
-	if err != nil {
-		return model.ReferenceChanges{}, err
-	}
-	messages, err := resolveItemIssues(ctx, q, ItemMessage, lookups["message"])
-	if err != nil {
-		return model.ReferenceChanges{}, err
-	}
-	// resolved is each kind's resolved targets, keyed as the targets of that kind are looked up.
-	// A target of a kind none resolves names nothing.
-	resolved := map[string]map[string]resolvedTarget{
-		"issue": issues, "ask": asks, "artifact": artifacts, "comment": comments, "message": messages,
 	}
 	references := make([]model.ChangedReference, 0, len(ordered))
 	// owners is the issue of each content target, in the targets' order, an issue as often as
@@ -477,6 +443,64 @@ func CountedChanges(ctx context.Context, q Queryer, changed []Target) (model.Ref
 		issuesNamed[owner] = struct{}{}
 		references = append(references, model.ChangedReference{Kind: "issue", ID: owner})
 	}
+	return limitCountedChanges(references), nil
+}
+
+// countedLookup is the target an event names and the row used to resolve that target.
+func countedLookup(target Target) (Target, Target) {
+	if kind, itemID, _, ok := ParseItemBlockNode(target.ID); ok && target.Kind == kind.BlockKind() {
+		target = Target{Kind: string(kind), ID: itemID}
+	}
+	if target.Kind == "block" {
+		document, _, _ := strings.Cut(target.ID, "#")
+		return target, Target{Kind: "artifact", ID: document}
+	}
+	return target, target
+}
+
+func resolveCountedTargets(ctx context.Context, q Queryer, lookups map[string][]string) (map[string]map[string]resolvedTarget, error) {
+	resolved := make(map[string]map[string]resolvedTarget, len(lookups))
+	for _, kind := range [...]string{"issue", "ask", "artifact", "comment", "message"} {
+		keys := lookups[kind]
+		if len(keys) == 0 {
+			continue
+		}
+		targets, err := readCountedTargets(ctx, q, kind, keys)
+		if err != nil {
+			return nil, err
+		}
+		resolved[kind] = targets
+	}
+	return resolved, nil
+}
+
+func readCountedTargets(ctx context.Context, q Queryer, kind string, keys []string) (map[string]resolvedTarget, error) {
+	switch kind {
+	case "issue":
+		keys, err := resolveIssueTargets(ctx, q, keys)
+		if err != nil {
+			return nil, err
+		}
+		issues := make(map[string]resolvedTarget, len(keys))
+		for key := range keys {
+			issues[key] = changedIssue(key)
+		}
+		return issues, nil
+	case "ask":
+		return resolveAskTargets(ctx, q, keys)
+	case "artifact":
+		return resolveArtifactTargets(ctx, q, keys)
+	case "comment", "message":
+		return resolveItemIssues(ctx, q, ItemKind(kind), keys)
+	}
+	return nil, nil
+}
+
+func changedIssue(key string) resolvedTarget {
+	return resolvedTarget{reference: &model.ChangedReference{Kind: "issue", ID: key}}
+}
+
+func limitCountedChanges(references []model.ChangedReference) model.ReferenceChanges {
 	named := make(map[string]int, len(countedKinds))
 	for _, reference := range references {
 		named[reference.Kind]++
@@ -492,7 +516,7 @@ func CountedChanges(ctx context.Context, q Queryer, changed []Target) (model.Ref
 			changes.Targets = append(changes.Targets, reference)
 		}
 	}
-	return changes, nil
+	return changes
 }
 
 // resolvedTarget is a changed target as its resolver answers it for CountedChanges: reference,
@@ -557,19 +581,47 @@ func MergeChanges(first, second model.ReferenceChanges) model.ReferenceChanges {
 	return merged
 }
 
-// resolveIssueTargets is which of keys names an issue: one whose row is stored, and one whose
-// row the reading transaction has queued and not written yet (Pending), which a new issue's
-// spec writing its own key bare names.
-func resolveIssueTargets(ctx context.Context, q Queryer, keys []string) (map[string]struct{}, error) {
-	found := map[string]struct{}{}
+const issueTargetsStatement = `select key from issues where key = any($1)`
+
+// QueueCountedIssueChanges resolves changed issue targets in a batch. keys is their known
+// set; orderedKeys gives the same set in the order to publish, which an earlier queued
+// statement can read. Like CountedChanges, it does not name a target that does not resolve.
+func QueueCountedIssueChanges(b *store.WriteBatch, keys []string, orderedKeys *[]string, changes *model.ReferenceChanges) {
 	if len(keys) == 0 {
-		return found, nil
+		return
 	}
-	rows, err := q.Query(ctx, `select key from issues where key = any($1)`, keys)
+	b.Queue("resolve changed issue references", issueTargetsStatement, keys).Query(func(rows pgx.Rows) error {
+		found, err := scanIssueTargets(rows, len(keys))
+		if err != nil {
+			return err
+		}
+		references := make([]model.ChangedReference, 0, len(found))
+		for _, key := range *orderedKeys {
+			if _, ok := found[key]; ok {
+				references = append(references, model.ChangedReference{Kind: "issue", ID: key})
+				delete(found, key)
+			}
+		}
+		*changes = limitCountedChanges(references)
+		return nil
+	})
+}
+
+// resolveIssueTargets is which of keys names an issue.
+func resolveIssueTargets(ctx context.Context, q Queryer, keys []string) (map[string]struct{}, error) {
+	if len(keys) == 0 {
+		return map[string]struct{}{}, nil
+	}
+	rows, err := q.Query(ctx, issueTargetsStatement, keys)
 	if err != nil {
 		return nil, fmt.Errorf("resolve changed issue references: %w", err)
 	}
 	defer rows.Close()
+	return scanIssueTargets(rows, len(keys))
+}
+
+func scanIssueTargets(rows pgx.Rows, size int) (map[string]struct{}, error) {
+	found := make(map[string]struct{}, size)
 	for rows.Next() {
 		var key string
 		if err := rows.Scan(&key); err != nil {
@@ -577,13 +629,7 @@ func resolveIssueTargets(ctx context.Context, q Queryer, keys []string) (map[str
 		}
 		found[key] = struct{}{}
 	}
-	if err := rows.Err(); err != nil {
-		return nil, err
-	}
-	mergePending(ctx, found, keys, func(pending Pending, key string) (struct{}, bool) {
-		return struct{}{}, pending.PendingIssue(key)
-	})
-	return found, nil
+	return found, rows.Err()
 }
 
 // resolveAskTargets skips a citation that is not a uuid rather than casting the column to text:
@@ -653,6 +699,11 @@ func uuidsOf(ids []string) []uuid.UUID {
 	return parsed
 }
 
+const artifactTargetsStatement = `
+	select id::text, ref_key, issue_key, coalesce(project_key, ''), session_id, slug, kind, is_primary
+	from artifacts
+	where ref_key = any($1)`
+
 // resolveArtifactTargets resolves cited artifacts by the ref_key `refs` stores for them, the
 // address GET /api/v1/references?to= resolves too, into the entry a Referenced by panel is
 // matched by: the artifact's uuid (its node id in that read) and its dispatch:// address (the
@@ -662,19 +713,19 @@ func uuidsOf(ids []string) []uuid.UUID {
 // and not written yet is resolved from what that insert writes (Pending), which names no issue:
 // a new issue's spec citing its own address names a row this transaction has only queued.
 func resolveArtifactTargets(ctx context.Context, q Queryer, refKeys []string) (map[string]resolvedTarget, error) {
-	found := map[string]resolvedTarget{}
 	if len(refKeys) == 0 {
-		return found, nil
+		return nil, nil
 	}
-	rows, err := q.Query(ctx, `
-		select id::text, ref_key, issue_key, coalesce(project_key, ''), session_id, slug, kind, is_primary
-		from artifacts
-		where ref_key = any($1)
-	`, refKeys)
+	rows, err := q.Query(ctx, artifactTargetsStatement, refKeys)
 	if err != nil {
 		return nil, fmt.Errorf("resolve changed artifact references: %w", err)
 	}
 	defer rows.Close()
+	return scanArtifactTargets(ctx, rows, refKeys)
+}
+
+func scanArtifactTargets(ctx context.Context, rows pgx.Rows, refKeys []string) (map[string]resolvedTarget, error) {
+	found := make(map[string]resolvedTarget, len(refKeys))
 	for rows.Next() {
 		var id, refKey, project, slug, kind string
 		var issueKey, session *string

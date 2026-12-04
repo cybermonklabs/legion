@@ -86,6 +86,7 @@ func TestADigestAReindexChangedBeforeACutReadsAsItReadThenAfterALaterVersion(t *
 	handler, database, served := resultsGitHubServed(t, map[string]bool{"acme/widgets": true}, nil, "main",
 		func(string, string) (int, string) { return http.StatusOK, "diverged" }, nil)
 	issue := issueInRepository(t, handler, "RIDB", "acme/widgets", "Re-indexed before the cut")
+	runCreatedSpecIndexPass(t, served.deps.Docs.(*docs.Service))
 	owner := "/api/v1/issues/" + issue.Key
 	uploaded := uploadDocument(t, handler, owner, "verification.md", respelledCheck)
 	document, number := uploaded.Artifact.ID, uploaded.Version.Number

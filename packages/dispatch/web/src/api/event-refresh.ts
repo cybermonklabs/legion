@@ -611,7 +611,13 @@ function appendPersonPages(targets: RefreshTarget[], event: DispatchEvent): void
 // lists both, each row showing the head of the item's text, which an edit moves and a comment's
 // delete clears. A resolution, a reopen, an answer, a hand-back or a suggestion's verdict moves
 // neither the edge nor its text.
+// The first reference index can also add edges at the document's blocks, which its panel lists.
 function appendDocumentPanel(targets: RefreshTarget[], event: DispatchEvent): void {
+  if (event.type === "artifact.references_indexed") {
+    const { artifact_id: id } = event.payload;
+    targets.push(referencePanels(({ node }) => node.kind === "artifact" && node.id === id));
+    return;
+  }
   if (
     event.type !== "ask.opened" &&
     event.type !== "ask.edited" &&
@@ -836,6 +842,7 @@ function issueChanges(event: DispatchEvent): ReadonlySet<string> | undefined {
 function changesReferenceGraph(event: DispatchEvent): boolean {
   switch (event.type) {
     case "artifact.created":
+    case "artifact.references_indexed":
     case "artifact.renamed":
     case "artifact.version":
     case "ask.anchor_refreshed":
@@ -1070,6 +1077,7 @@ export const QUESTION_MAP_RULES: Record<EventType, "none" | "version" | "ask" | 
   "artifact.changes_requested": "none",
   "artifact.created": "none",
   "artifact.human_edited": "none",
+  "artifact.references_indexed": "none",
   "artifact.removed": "none",
   "artifact.renamed": "none",
   "artifact.version": "version",
@@ -1557,6 +1565,14 @@ function ownerTargets(event: DispatchEvent, viewer: string | undefined): Refresh
   if (event.type === "role.undelivered") {
     // The outbox's report that an event's copy for a role reached no session: a line in the
     // issue's log and nothing more.
+    return targets;
+  }
+  if (event.type === "artifact.references_indexed") {
+    targets.push(
+      { exact: true, queryKey: ["issue", key, "coverage"] },
+      { exact: true, queryKey: ["issue", key, "results"] }
+    );
+    appendDocumentPanel(targets, event);
     return targets;
   }
   if (event.type === "artifact.created" || event.type === "artifact.version") {

@@ -114,14 +114,14 @@ func (s *invalidLoadOnceStore) LoadDocument(ctx context.Context, room string) (d
 func newBrokenTestServer(t *testing.T) (http.Handler, *store.Store, *invalidLoadOnceStore) {
 	t.Helper()
 	var broken *invalidLoadOnceStore
-	handler, database, _ := newTestServer(t, testServerOptions{
+	handler, database, deps := newTestServer(t, testServerOptions{
 		settle: time.Hour,
 		persistence: func(database *store.Store) docs.VersionedStore {
 			broken = &invalidLoadOnceStore{VersionedStore: docs.NewPgVersioned(database), invalid: make(map[string]bool)}
 			return broken
 		},
 	})
-	return handler, database, broken
+	return withSettledSpecIndexes(t, handler, database, deps.Docs.(*docs.Service)), database, broken
 }
 
 // A stored history that does not decode is the one state a rebuild repairs, so a read of it says

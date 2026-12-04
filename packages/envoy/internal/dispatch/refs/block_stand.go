@@ -194,6 +194,8 @@ var RevisionFenceStatement = `
 		on conflict (artifact_id) do update set version = excluded.version, store_version = excluded.store_version,
 			store_owed_at = case when document_block_versions.store_owed_rule <= $3 then null
 				else document_block_versions.store_owed_at end,
+			create_owed_at = case when document_block_versions.store_owed_rule <= $3 then null
+				else document_block_versions.create_owed_at end,
 			windows_owed_at = coalesce(document_block_versions.windows_owed_at, excluded.windows_owed_at)
 		where document_block_versions.version is null or document_block_versions.version < excluded.version
 		   or document_block_versions.version = excluded.version and ` + OwedMarkListed("document_block_versions", "$3") + `
@@ -212,7 +214,7 @@ var RevisionFenceStatement = `
 // code ships, so a build of rule 1 already honours the marks of every later rule. It is declared
 // here, where docs and graphcensus both read it: docs' own tests import graphcensus, so graphcensus
 // cannot import docs.
-const BlockIndexMarkingRule = 1
+const BlockIndexMarkingRule = 2
 
 // OwedMarkListed is the condition under which a pass of the marking rule rule, a SQL expression,
 // lists as owed the document whose document_block_versions row row holds a mark of this build's

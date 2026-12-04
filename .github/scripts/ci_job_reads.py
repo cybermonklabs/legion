@@ -2287,6 +2287,9 @@ def go_top_level_spans(code: str, path) -> list:
 # (race_impossible_tests). internal/bus's and internal/dispatch/docs' race-skipped tests are in
 # none of this: they stay in the plain step.
 TEXT_CHECK_TESTS = {
+    f"{ENVOY}/internal/dispatch/api/advisory_lock_guard_test.go": {
+        "TestNoAdvisoryLockOutsideTheRegistry",
+        "TestTheAdvisoryLockGuardSeesWhatItGuards"},
     f"{ENVOY}/internal/dispatch/api/copy_lock_order_test.go": {
         "TestCopyLockComesBeforeEveryPendingRowAndEvent",
         "TestCopyLockOrderGuardFollowsTheLockTakers"},
@@ -2545,7 +2548,10 @@ RACE_IMPOSSIBLE_ALONE_STEP = "Test the xid window rows, the API's issue-list bou
 RACE_IMPOSSIBLE_ALONE_PREFIX = "TestXidWindow"
 RACE_IMPOSSIBLE_ALONE_PACKAGES = ("internal/dispatch/store/storetest",)
 RACE_IMPOSSIBLE_ALONE_TESTS = {
-    "internal/dispatch/api": {"TestAPriorityListAnswersWithinItsBoundOnEveryPlan"},
+    "internal/dispatch/api": {
+        "TestAPriorityListAnswersWithinItsBoundOnEveryPlan",
+        "TestTheProjectOwnerLockHoldOfACreateHasNoGapOver5ms",
+    },
     "internal/cipher/natscallout": {"TestACalloutStormAfterAServerRestartAdmitsEveryConnection"},
 }
 
@@ -2744,6 +2750,7 @@ CI_RESULTS_STEP = "A CI job's result through the real broker and a real Dispatch
 CI_RESULTS_REFUSAL_STEP = "A CI job's refused result prints no workflow command"
 CI_REPORT_STEP = "The fixture CI job's results through ci-report, the real broker and a real Dispatch"
 LOADTEST_RUN_STEP = "One-run-at-a-time test for loadtest/run-step.sh and run-series.sh (fakes go and uv; no stack)"
+LOADTEST_REPLAY = "Replay seed and PID checks for loadtest/replay.sh and stack.sh (fakes Postgres and readlink; no stack)"
 LOADTEST_LOCK = "Lock test for loadtest/common.sh (inherited lock, refusals, holders in another PID namespace; no stack)"
 LOADTEST_CLUSTER = "Test loadtest/cluster/cluster.sh (fakes kubectl, gh and curl; no cluster) and compare nats.yaml with a fresh render"
 # The step of envoy-go-checks that runs the scan tests of approve-check's session, which spawn

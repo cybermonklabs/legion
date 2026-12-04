@@ -17,6 +17,7 @@ import (
 	"github.com/jackc/pgx/v5"
 
 	"github.com/sjawhar/envoy/internal/ciphertoken/ciphertokentest"
+	"github.com/sjawhar/envoy/internal/dispatch/docs"
 	"github.com/sjawhar/envoy/internal/dispatch/graphstore"
 	"github.com/sjawhar/envoy/internal/dispatch/graphstore/graphstoretest"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
@@ -852,6 +853,7 @@ func seedPrivateNode(t *testing.T, private bool) privateNodeFixture {
 	handler := rig.handler
 	issue := createInteractionIssue(t, handler, "PRIV", "A private node in public company",
 		"# Spec\n\nA passage about "+privateNodePhrase+".")
+	runCreatedSpecIndexPass(t, rig.deps.Docs.(*docs.Service))
 	fixture := privateNodeFixture{handler: handler, database: database, recorder: recorder, issue: issue.Key,
 		specID: issue.PrimaryArtifactID, broker: rig.broker}
 	if err := database.Pool.QueryRow(ctx,

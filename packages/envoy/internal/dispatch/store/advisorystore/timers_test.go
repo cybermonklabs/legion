@@ -1,0 +1,478 @@
+package advisorystore
+
+import (
+	"context"
+	"strconv"
+	"strings"
+	"testing"
+	"time"
+
+	"github.com/jackc/pgx/v5"
+	"github.com/jackc/pgx/v5/pgxpool"
+	"github.com/sjawhar/envoy/internal/metrics"
+	"github.com/sjawhar/envoy/internal/testwait"
+	"github.com/sjawhar/envoy/lockwaittest"
+)
+
+type timerTest struct {
+	t    *testing.T
+	ctx  context.Context
+	pool *pgxpool.Pool
+	met  *metrics.Registry
+}
+
+func (r timerTest) samples(row *Row, metric string) (count int, seconds float64) {
+	r.t.Helper()
+	label := `{lock="` + row.Name + `"} `
+	for line := range strings.SplitSeq(string(r.met.Text(metric)), "\n") {
+		if value, ok := strings.CutPrefix(line, metric+"_count"+label); ok {
+			n, err := strconv.Atoi(value)
+			must(r.t, err)
+			count = n
+		}
+		if value, ok := strings.CutPrefix(line, metric+"_sum"+label); ok {
+			s, err := strconv.ParseFloat(value, 64)
+			must(r.t, err)
+			seconds = s
+		}
+	}
+	return
+}
+
+func (r timerTest) counts(row *Row, wait, hold int) {
+	r.t.Helper()
+	for _, m := range []struct {
+		name string
+		want int
+	}{{waitMetric, wait}, {holdMetric, hold}} {
+		count, _ := r.samples(row, m.name)
+		if count != m.want {
+			r.t.Errorf("%s{lock=%q}: %d samples; want %d", m.name, row.Name, count, m.want)
+		}
+	}
+}
+
+func (r timerTest) take(q Execer, lock Take) {
+	r.t.Helper()
+	_, err := lock.Exec(r.ctx, q)
+	must(r.t, err)
+}
+
+func (r timerTest) tx() pgx.Tx {
+	r.t.Helper()
+	tx, err := r.pool.Begin(r.ctx)
+	must(r.t, err)
+	r.t.Cleanup(func() { _ = tx.Rollback(context.Background()) })
+	return tx
+}
+
+func (r timerTest) conn() *pgxpool.Conn {
+	r.t.Helper()
+	c, err := r.pool.Acquire(r.ctx)
+	must(r.t, err)
+	r.t.Cleanup(c.Release)
+	return c
+}
+
+func (r timerTest) sql(q Execer, sql string, args ...any) {
+	r.t.Helper()
+	_, err := q.Exec(r.ctx, sql, args...)
+	must(r.t, err)
+}
+
+func (r timerTest) ownerLocks(q Querier, mode Mode, keys ...string) {
+	r.t.Helper()
+	rows, err := OwnerLocks(mode, keys).Query(r.ctx, q)
+	must(r.t, err)
+	for rows.Next() {
+	}
+	must(r.t, rows.Err())
+}
+
+// TestTheHoldTable is serial: each row installs a fresh process-wide metrics registry, and the
+// blocking row measures at least 300 ms of real time after PostgreSQL confirms it is queued.
+func TestTheHoldTable(t *testing.T) {
+	pool := testPool(t, true)
+	for _, tc := range []struct {
+		name string
+		run  func(timerTest)
+	}{
+		{"histograms have only lock labels and the specified buckets", func(r timerTest) {
+			r.take(r.pool, LockIssueRank("ACME"))
+			for _, metric := range []string{"envoy_dispatch_advisory_lock_wait_seconds", "envoy_dispatch_advisory_lock_hold_seconds"} {
+				text := string(r.met.Text(metric))
+				const bucketBounds = "0.001 0.002 0.005 0.01 0.02 0.05 0.1 0.2 0.5 1 2 5 10 30 60 300 1800 3600 +Inf"
+				var got []string
+				for line := range strings.SplitSeq(text, "\n") {
+					if sample, ok := strings.CutPrefix(line, metric+`_bucket{lock="issue-rank",le="`); ok {
+						bound, _, _ := strings.Cut(sample, `"} `)
+						got = append(got, bound)
+					}
+				}
+				if strings.Join(got, " ") != bucketBounds || !strings.Contains(text, metric+`_count{lock="issue-rank"} 1`) {
+					r.t.Errorf("%s has wrong buckets or labels:\n%s", metric, text)
+				}
+			}
+		}},
+		{"exclusive take waits behind a holder", func(r timerTest) {
+			r.waitBehind(false)
+		}},
+		{"shared take starts a hold", func(r timerTest) {
+			tx := r.tx()
+			r.take(tx, LockDashboardAssets(Shared))
+			r.counts(&DashboardAssets, 1, 0)
+			must(r.t, tx.Commit(r.ctx))
+			r.counts(&DashboardAssets, 1, 1)
+		}},
+		{"transaction re-take on a write batch", func(r timerTest) {
+			tx := r.tx()
+			r.ownerLocks(tx, Exclusive, "issue:ACME-1")
+			stmt := OwnerWrite("issue:ACME-1")
+			sql, args := stmt.SQL()
+			var batch pgx.Batch
+			q := batch.Queue(sql, args...)
+			consumed := false
+			q.Fn = func(results pgx.BatchResults) error { _, err := results.Exec(); consumed = true; return err }
+			var tracked Batch
+			tracked.Track(q, stmt)
+			must(r.t, tracked.Send(r.ctx, tx, &batch).Close())
+			if !consumed {
+				r.t.Fatal("the write batch callback was not called")
+			}
+			r.counts(&OwnerIssue, 1, 0)
+			must(r.t, tx.Commit(r.ctx))
+			r.counts(&OwnerIssue, 1, 1)
+		}},
+		{"true try", func(r timerTest) {
+			tx := r.tx()
+			granted, err := TryBuildAnnounce().Try(r.ctx, tx)
+			must(r.t, err)
+			if !granted {
+				r.t.Fatal("uncontended try did not grant")
+			}
+			r.counts(&BuildAnnounce, 1, 0)
+			must(r.t, tx.Commit(r.ctx))
+			r.counts(&BuildAnnounce, 1, 1)
+		}},
+		{"false try", func(r timerTest) {
+			holder, tx := r.tx(), r.tx()
+			r.sql(holder, `select pg_advisory_xact_lock($1)`, BuildAnnounceKey)
+			granted, err := TryBuildAnnounce().Try(r.ctx, tx)
+			must(r.t, err)
+			if granted {
+				r.t.Fatal("try granted a key another transaction holds")
+			}
+			r.counts(&BuildAnnounce, 1, 0)
+			must(r.t, tx.Commit(r.ctx))
+			r.counts(&BuildAnnounce, 1, 0)
+		}},
+		{"commit ends the hold", func(r timerTest) {
+			tx := r.tx()
+			r.take(tx, LockIssueRank("ACME"))
+			r.counts(&IssueRank, 1, 0)
+			must(r.t, tx.Commit(r.ctx))
+			r.counts(&IssueRank, 1, 1)
+		}},
+		{"rollback ends the hold", func(r timerTest) {
+			tx := r.tx()
+			r.take(tx, LockIssueRank("ACME"))
+			r.counts(&IssueRank, 1, 0)
+			must(r.t, tx.Rollback(r.ctx))
+			r.counts(&IssueRank, 1, 1)
+		}},
+		{"rollback to savepoint keeps earlier holds", func(r timerTest) {
+			tx := r.tx()
+			r.take(tx, LockIssueRank("ACME"))
+			sp, err := tx.Begin(r.ctx) // pgx names the first savepoint sp_1
+			must(r.t, err)
+			r.take(sp, LockSpecTerms("ACME-1"))
+			r.counts(&SpecTerms, 1, 0)
+			must(r.t, sp.Rollback(r.ctx))
+			r.counts(&SpecTerms, 1, 1)
+			r.counts(&IssueRank, 1, 0)
+			must(r.t, tx.Commit(r.ctx))
+			r.counts(&SpecTerms, 1, 1)
+			r.counts(&IssueRank, 1, 1)
+		}},
+		{"rollback accepts a quoted savepoint named like a keyword", func(r timerTest) {
+			tx := r.tx()
+			r.sql(tx, `savepoint "savepoint"`)
+			r.take(tx, LockIssueRank("ACME"))
+			r.sql(tx, `rollback to /* optional SAVEPOINT keyword omitted */ "savepoint"`)
+			r.counts(&IssueRank, 1, 1)
+			must(r.t, tx.Commit(r.ctx))
+			r.counts(&IssueRank, 1, 1)
+		}},
+		{"release saves the hold in the parent", func(r timerTest) {
+			tx := r.tx()
+			r.sql(tx, `savepoint "sp_1"`)
+			r.take(tx, LockIssueRank("ACME"))
+			r.sql(tx, `RELEASE SAVEPOINT "sp_1"`)
+			r.counts(&IssueRank, 1, 0)
+			must(r.t, tx.Commit(r.ctx))
+			r.counts(&IssueRank, 1, 1)
+		}},
+		{"commit after text begin in a batch", func(r timerTest) {
+			conn := r.conn()
+			var batch pgx.Batch
+			batch.Queue("begin")
+			must(r.t, conn.SendBatch(r.ctx, &batch).Close())
+			r.take(conn, LockIssueRank("ACME"))
+			r.counts(&IssueRank, 1, 0)
+			r.sql(conn, "commit")
+			r.counts(&IssueRank, 1, 1)
+		}},
+		{"autocommit ends the hold at the statement", func(r timerTest) {
+			r.take(r.pool, LockIssueRank("ACME"))
+			r.counts(&IssueRank, 1, 1)
+		}},
+		{"batch take waits from send to its own result", func(r timerTest) {
+			r.waitBehind(true)
+		}},
+		{"one statement over two rows", func(r timerTest) {
+			tx := r.tx()
+			var batch pgx.Batch
+			var tracked Batch
+			item := tracked.Queue(&batch, OwnerLocks(Exclusive, []string{"issue:ACME-1", "project:ACME"}))
+			batch.Queue(`select 1`)
+			results := tracked.Send(r.ctx, tx, &batch)
+			defer results.Close()
+			rows, err := item.Query(results)
+			must(r.t, err)
+			if !rows.Next() {
+				r.t.Fatalf("owner lock gave no result row: %v", rows.Err())
+			}
+			rows.Close()
+			must(r.t, rows.Err())
+			r.counts(&OwnerIssue, 1, 0)
+			r.counts(&OwnerProject, 1, 0)
+			must(r.t, results.Close())
+			must(r.t, tx.Commit(r.ctx))
+			r.counts(&OwnerIssue, 1, 1)
+			r.counts(&OwnerProject, 1, 1)
+		}},
+		{"only the granted row starts a hold in a multi-row try", func(r timerTest) {
+			holder, tx := r.tx(), r.tx()
+			sql, args := OwnerWrite("issue:ACME-1").SQL()
+			r.sql(holder, sql, args...)
+			r.ownerLocks(tx, Tried, "issue:ACME-1", "project:ACME")
+			r.counts(&OwnerIssue, 1, 0)
+			r.counts(&OwnerProject, 1, 0)
+			must(r.t, tx.Commit(r.ctx))
+			r.counts(&OwnerIssue, 1, 0)
+			r.counts(&OwnerProject, 1, 1)
+		}},
+		{"session hold ends at unlock", func(r timerTest) {
+			conn := r.conn()
+			lock := LockDocumentRoom("the-room", Exclusive, Session)
+			r.take(conn, lock)
+			r.counts(&DocumentRoom, 1, 0)
+			var batch pgx.Batch
+			batch.Queue("begin")
+			batch.Queue("commit")
+			must(r.t, conn.SendBatch(r.ctx, &batch).Close())
+			r.counts(&DocumentRoom, 1, 0)
+			freed, err := lock.Unlock().Try(r.ctx, conn)
+			must(r.t, err)
+			if !freed {
+				r.t.Fatal("unlock answered false")
+			}
+			r.counts(&DocumentRoom, 1, 1)
+		}},
+		{"failed unlock leaves hold until close", func(r timerTest) {
+			conn := r.conn().Hijack()
+			defer conn.Close(context.Background())
+			lock := LockDocumentRoom("the-room", Exclusive, Session)
+			r.take(conn, lock)
+			freed, err := LockDocumentRoom("not-the-room", Exclusive, Session).Unlock().Try(r.ctx, conn)
+			must(r.t, err)
+			if freed {
+				r.t.Fatal("unlock freed a different room")
+			}
+			r.counts(&DocumentRoom, 1, 0)
+			must(r.t, conn.Close(r.ctx))
+			ReportClosed(conn)
+			r.counts(&DocumentRoom, 1, 1)
+		}},
+		{"test-hook hold ends only at listener close", func(r timerTest) {
+			conn := r.conn().Hijack()
+			defer conn.Close(context.Background())
+			granted, err := LockTestHook(conn).Try(r.ctx, conn)
+			must(r.t, err)
+			if !granted {
+				r.t.Fatal("test hook did not take its connection's PID key")
+			}
+			r.counts(&TestHook, 1, 0)
+			must(r.t, conn.Close(r.ctx))
+			testwait.Until(r.t, "test-hook hold at listener close", func() (int, bool) {
+				count, _ := r.samples(&TestHook, holdMetric)
+				return count, count == 1
+			})
+			r.counts(&TestHook, 1, 1)
+		}},
+		{"SQL trigger takes emit no series", func(r timerTest) {
+			tx := r.tx()
+			r.sql(tx, `insert into delivery_session_groups (name,created_by,updated_by) values ('test', '{}', '{}')`)
+			r.ownerLocks(tx, Exclusive, "issue:ACME-1")
+			var sqlOnly int
+			must(r.t, tx.QueryRow(r.ctx, `select count(*) from pg_locks where pid=pg_backend_pid() and locktype='advisory' and classid=6900`).Scan(&sqlOnly))
+			if sqlOnly != 1 {
+				r.t.Fatalf("trigger took %d change-log locks, want one", sqlOnly)
+			}
+			must(r.t, tx.Commit(r.ctx))
+			r.counts(&OwnerIssue, 1, 1)
+			if text := string(r.met.Text(waitMetric, holdMetric)); strings.Contains(text, DeliveryChangeLog.Name) {
+				r.t.Errorf("lock takes inside SQL exposed metrics:\n%s", text)
+			}
+		}},
+		{"batched Go change log take is timed through commit", func(r timerTest) {
+			tx := r.tx()
+			var batch pgx.Batch
+			var locks Batch
+			locks.Queue(&batch, LockDeliveryChangeLog())
+			batch.Queue(`insert into delivery_session_groups (name,created_by,updated_by) values ('go take', '{}', '{}')`)
+			must(r.t, locks.Send(r.ctx, tx, &batch).Close())
+			r.counts(&DeliveryChangeLog, 1, 0)
+			must(r.t, tx.Commit(r.ctx))
+			r.counts(&DeliveryChangeLog, 1, 1)
+		}},
+		{"no tracer mark keeps no holds", func(r timerTest) {
+			config := r.pool.Config()
+			config.ConnConfig.Tracer = nil
+			pool, err := pgxpool.NewWithConfig(r.ctx, config)
+			must(r.t, err)
+			defer pool.Close()
+			tx, err := pool.Begin(r.ctx)
+			must(r.t, err)
+			defer tx.Rollback(context.Background())
+			r.take(tx, LockIssueRank("ACME"))
+			var batch pgx.Batch
+			var tracked Batch
+			tracked.Queue(&batch, LockSpecTerms("ACME-1"))
+			must(r.t, tracked.Send(r.ctx, tx, &batch).Close())
+			if _, marked := tx.Conn().PgConn().CustomData()[stateKey]; marked {
+				r.t.Fatal("untraced connection has hold state")
+			}
+			must(r.t, tx.Commit(r.ctx))
+			r.counts(&IssueRank, 1, 0)
+			r.counts(&SpecTerms, 1, 0)
+		}},
+		{"polled try measures the whole loop", func(r timerTest) {
+			holder, conn := r.tx(), r.conn()
+			r.sql(holder, `select pg_advisory_xact_lock($1)`, MigrationKey)
+			lock := LockMigration()
+			start := time.Now()
+			for range 2 {
+				granted, err := lock.PollTry(r.ctx, conn, start)
+				must(r.t, err)
+				if granted {
+					r.t.Fatal("poll granted the lock before its holder committed")
+				}
+			}
+			r.counts(&Migration, 0, 0)
+			must(r.t, holder.Commit(r.ctx))
+			beforeGrant := time.Since(start)
+			granted, err := lock.PollTry(r.ctx, conn, start)
+			must(r.t, err)
+			if !granted {
+				r.t.Fatal("third try did not grant the lock")
+			}
+			r.counts(&Migration, 1, 0)
+			if _, sum := r.samples(&Migration, waitMetric); sum+0.0000005 < beforeGrant.Seconds() {
+				r.t.Errorf("polled wait = %g s, want at least %v", sum, beforeGrant)
+			}
+			freed, err := lock.Unlock().Try(r.ctx, conn)
+			must(r.t, err)
+			if !freed {
+				r.t.Fatal("unlock answered false")
+			}
+			r.counts(&Migration, 1, 1)
+		}},
+		{"uninstrumented registry emits nothing", func(r timerTest) {
+			activeMetrics.Store(nil)
+			tx := r.tx()
+			r.take(tx, LockIssueRank("ACME"))
+			must(r.t, tx.Commit(r.ctx))
+			r.counts(&IssueRank, 0, 0)
+		}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			met := metrics.New()
+			Instrument(met)
+			t.Cleanup(func() { activeMetrics.Store(nil) })
+			tc.run(timerTest{t, testwait.Context(t), pool, met})
+		})
+	}
+}
+
+func (r timerTest) waitBehind(asBatch bool) {
+	r.t.Helper()
+	holder, waiter := r.tx(), r.conn()
+	const gate int64 = 4789327462
+	lock := LockIssueRank("ACME")
+	if asBatch {
+		r.sql(holder, `select pg_advisory_xact_lock($1)`, gate)
+	} else {
+		sql, args := lock.SQL()
+		r.sql(holder, sql, args...)
+	}
+	pid := waiter.Conn().PgConn().PID()
+	result := make(chan error, 1)
+	ctx, cancel := context.WithCancel(r.ctx)
+	defer func() { cancel(); <-result }()
+	go func() {
+		defer close(result)
+		if asBatch {
+			var batch pgx.Batch
+			var tracked Batch
+			batch.Queue(`begin`)
+			batch.Queue(`select pg_advisory_xact_lock($1)`, gate)
+			item := tracked.Queue(&batch, lock)
+			batch.Queue(`select 1`)
+			res := tracked.Send(ctx, waiter, &batch)
+			defer res.Close()
+			for range 2 {
+				if _, err := res.Exec(); err != nil {
+					result <- err
+					return
+				}
+			}
+			_, err := item.Exec(res)
+			result <- err
+			return
+		}
+		if _, err := waiter.Exec(ctx, `begin`); err != nil {
+			result <- err
+			return
+		}
+		_, err := lock.Exec(ctx, waiter)
+		result <- err
+	}()
+	testwait.Until(r.t, "the waiter to queue on its advisory lock", func() (bool, bool) {
+		select {
+		case err := <-result:
+			r.t.Fatalf("take answered before it queued: %v", err)
+		default:
+		}
+		var waiting bool
+		must(r.t, r.pool.QueryRow(r.ctx, `select exists(select 1 from pg_stat_activity where pid=$1 and `+lockwaittest.WaitingOn("advisory")+`)`, pid).Scan(&waiting))
+		return waiting, waiting
+	})
+	// The state witness above orders the test. This timer gives the metrics assertion a real
+	// minimum elapsed wait, including when a previous result in the batch waits instead.
+	select {
+	case <-time.After(300 * time.Millisecond):
+	case <-r.ctx.Done():
+		r.t.Fatal(r.ctx.Err())
+	}
+	must(r.t, holder.Commit(r.ctx))
+	must(r.t, testwait.Receive(r.t, "the lock take to finish", result))
+	r.counts(&IssueRank, 1, 0)
+	if _, sum := r.samples(&IssueRank, waitMetric); sum < 0.3 {
+		r.t.Errorf("wait = %g seconds, want at least 0.3", sum)
+	}
+	// For a batch, its final result must have drained before the caller owns the connection again.
+	<-result
+	r.sql(waiter, `commit`)
+	r.counts(&IssueRank, 1, 1)
+}

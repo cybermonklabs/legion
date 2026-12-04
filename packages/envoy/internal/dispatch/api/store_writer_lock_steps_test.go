@@ -52,13 +52,12 @@ const storeStepWait = 20 * time.Second
 //     already, which appends no event and states nothing of its follow, and once handing the
 //     request back, which follows after its event and states the node under it in the follow's
 //     own statement;
-//   - three writes of a document version, each of which runs the block index (refs'
-//     BlockIndexing.Queue) under the revision fence and appends what it stated under the event
-//     that recorded the version: an upload creating an issue's document (storeArtifact), an edit
-//     of a project document (editArtifact, through commitArtifactVersionEvent), and an issue's
-//     create with its spec (createIssue). The upload and the create also write the node of what
-//     they create - the document's, and the issue's and its spec's - before the row that names
-//     it, and so before the version whose insert writes the fence row, which names that row.
+//   - an upload creating an issue's document (storeArtifact) and an edit of a project document
+//     (editArtifact, through commitArtifactVersionEvent), both running the block index under the
+//     revision fence and appending its tuples under the version's event; and an issue's create
+//     (createIssue), which writes the issue and spec tuples under issue.created but leaves the
+//     spec's block index and tuples to reconciliation. The upload and create write their new
+//     object nodes before the rows that name them, and those rows before the fence.
 //
 // The order they are held to is the one written on api/inbox_read.go's markInboxReadThreads, which
 // graphstore's TestEveryStoreWriteTakesOneLockOrder reads: the owner's lock comes first; a node's
@@ -227,6 +226,9 @@ const (
 	// row: the revision fence's row, which the block index's queueStand takes again later in the
 	// same transaction.
 	versionStatement = "with head as (select "
+	// createSpecIndexDebtStatement writes a new spec's fence and marks the index owed before the
+	// version insert, which would otherwise enqueue separate reference work.
+	createSpecIndexDebtStatement = "with marked as ( insert into document_block_versions ("
 	// blockRowStatement is the block index's write of the document_blocks rows of the blocks a
 	// version changed, each naming its block's node.
 	blockRowStatement = "insert into document_blocks ("
@@ -678,14 +680,10 @@ func (r *storeWriterRig) documentEdit() storeWriter {
 // issueCreate is an issue's create with a spec (createIssue). The issue does not exist before it,
 // so the owner it takes first is its project, whose row numbers the issue. It then writes the
 // issue's node and its spec's in one write, then the issue's row and the spec's row, which name
-// them, and the spec's version 1, whose insert writes the spec's fence row. It indexes that
-// version as an upload does, appends issue.created, and appends what the index and the node write
-// stated under it. The nodes come before the fence for the reason an upload's does. The spec's
-// block nodes are held by the node of the block the spec names, whose address is the spec's: the
-// issue's key is its project's next number, read before the run. Each run's create is forced past
-// the near-copy gate, which would otherwise take each run's issue for a copy of the one before it.
-// Its control is the two nodes written after the issue's row, which fails as the upload's controls
-// do.
+// them, and the spec's revision fence row, which marks the block index owed before version 1
+// is inserted. It appends issue.created and its two object nodes' tuples. Reconciliation takes
+// the block-index locks in a separate transaction. Each run forces the create past the near-copy
+// gate, which would otherwise take its issue for a copy of the one before it.
 func (r *storeWriterRig) issueCreate() storeWriter {
 	const nodes = "the issue's and its spec's nodes"
 	return storeWriter{
@@ -707,24 +705,20 @@ func (r *storeWriterRig) issueCreate() storeWriter {
 				hold: holdTableWrites("artifacts"), at: "insert into artifacts (",
 				takes: []tableLock{{"artifacts", rowExclusiveMode}},
 			},
-			newFenceStep(),
-			heldBlockNodesStep(),
-			blockRowsStep(),
+			{
+				name: "the revision fence", order: fenceStep,
+				hold: holdTableWrites("document_block_versions"), at: createSpecIndexDebtStatement,
+				takes: []tableLock{{"document_block_versions", rowExclusiveMode}},
+			},
 			eventAppendStep(),
-			blockTuplesStep(),
+			tupleAppendStep(),
 		},
 		ready: func(t *testing.T, ctx context.Context) storeWriterRun {
 			title := r.fresh("The lock steps of a created issue")
-			var next int
-			if err := r.database.Pool.QueryRow(ctx, `select next_number from projects where key = $1`, r.project).Scan(&next); err != nil {
-				t.Fatalf("read the number project %s gives its next issue: %v", r.project, err)
-			}
-			key := fmt.Sprintf("%s-%d", r.project, next)
 			return storeWriterRun{
-				made: r.heldBlockNode(graphstore.ArtifactRefKey(key, r.project, "", "spec")),
 				write: func() error {
 					return statusOrError(dispatchRequest(t, r.call, http.MethodPost, "/api/v1/issues", map[string]any{
-						"project": r.project, "title": title, "spec": "# Spec\n\n" + heldBlockMarkdown("What "+title+" holds."), "force": true,
+						"project": r.project, "title": title, "spec": "# Spec\n\nWhat " + title + " holds.", "force": true,
 					}, "alice"), http.StatusCreated)
 				},
 			}

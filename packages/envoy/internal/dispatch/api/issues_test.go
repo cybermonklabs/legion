@@ -18,6 +18,7 @@ import (
 
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
+	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
 	"github.com/sjawhar/envoy/internal/explaintest"
 	"github.com/sjawhar/envoy/internal/logtest"
@@ -622,8 +623,8 @@ func TestEventDoesNotMoveIssueUpdatedAtBackward(t *testing.T) {
 // stamps updated_at later than the PATCH's own start. The PATCH's commit never moves it back
 // below that stamp: the web page's issue cache keeps the newest updated_at it saw and drops an
 // older answer, so a regressed value would hide the PATCH, and every read after it, until
-// something stamped past it. The PATCH waits on the project's rank lock, which a message takes
-// no part of, so the message's whole transaction begins and commits inside the wait.
+// something stamped past it. The PATCH waits on its neighbour's owner lock before it takes the
+// moved issue's lock, so the message's whole transaction begins and commits inside the wait.
 func TestAPatchThatWaitedNeverMovesUpdatedAtBackward(t *testing.T) {
 	t.Parallel()
 	handler, database := newTestHandlerWithStore(t)
@@ -645,13 +646,23 @@ func TestAPatchThatWaitedNeverMovesUpdatedAtBackward(t *testing.T) {
 	neighbour, key := keys[0], keys[1]
 
 	ctx := context.Background()
+	// LockOwners takes the distinct hashes in ascending order. Hold the first one, so the
+	// waiting PATCH has not yet locked the issue where the message will land.
+	var swap bool
+	if err := database.Pool.QueryRow(ctx, `select hashtext($1::text) > hashtext($2::text)`,
+		store.IssueOwner(neighbour).LockKey(), store.IssueOwner(key).LockKey()).Scan(&swap); err != nil {
+		t.Fatalf("read the issues' owner lock order: %v", err)
+	}
+	if swap {
+		neighbour, key = key, neighbour
+	}
 	gate, err := database.Pool.Begin(ctx)
 	if err != nil {
-		t.Fatalf("begin the rank gate: %v", err)
+		t.Fatalf("begin the neighbour gate: %v", err)
 	}
 	defer func() { _ = gate.Rollback(ctx) }()
-	if _, err := gate.Exec(ctx, `select pg_advisory_xact_lock(hashtext('issue-rank:' || 'TEST'))`); err != nil {
-		t.Fatalf("hold the project's rank lock: %v", err)
+	if err := store.LockOwner(ctx, gate, store.IssueOwner(neighbour)); err != nil {
+		t.Fatalf("hold the neighbour's owner lock: %v", err)
 	}
 	responses := make(chan *httptest.ResponseRecorder, 1)
 	go func() {
@@ -671,7 +682,7 @@ func TestAPatchThatWaitedNeverMovesUpdatedAtBackward(t *testing.T) {
 		t.Fatalf("read the bumped updated_at: %v", err)
 	}
 	if err := gate.Commit(ctx); err != nil {
-		t.Fatalf("release the rank gate: %v", err)
+		t.Fatalf("release the neighbour gate: %v", err)
 	}
 
 	patched := awaitResponse(t, responses)
@@ -1268,6 +1279,28 @@ func TestIssuePatchExternalLinksNamingAURLTwiceIsRefusedNamingTheIssue(t *testin
 	read := dispatchRequest(t, handler, http.MethodGet, "/api/v1/issues/"+issue.Key, nil, "alice")
 	if links := decodeBody[model.Issue](t, read).ExternalLinks; len(links) != 0 {
 		t.Fatalf("%s external links = %#v, want none after the refused patch", issue.Key, links)
+	}
+}
+
+func TestAPatchWithAMissingNeighbourAndATakenLinkAnswersTheRankRefusal(t *testing.T) {
+	t.Parallel()
+	handler := newTestHandler(t)
+	createTestProject(t, handler, "CORE")
+	first := seedPriorityIssue(t, handler, "CORE", "Issue holding a link", "", "", nil)
+	second := seedPriorityIssue(t, handler, "CORE", "Issue asking to move", "", "", nil)
+	link := []map[string]string{{"url": "https://github.com/owner/repo/pull/9"}}
+	if answer := dispatchRequest(t, handler, http.MethodPatch, "/api/v1/issues/"+first, map[string]any{
+		"external_links": link,
+	}, "alice"); answer.Code != http.StatusOK {
+		t.Fatalf("link %s: status=%d body=%s", first, answer.Code, answer.Body.String())
+	}
+	answer := dispatchRequest(t, handler, http.MethodPatch, "/api/v1/issues/"+second, map[string]any{
+		"rank":           map[string]string{"before": "CORE-99"},
+		"external_links": link,
+	}, "alice")
+	if code, text := refusalOf(t, answer); answer.Code != http.StatusBadRequest || code != "RANK_INPUT" || text != "rank neighbor does not exist" {
+		t.Fatalf("missing neighbour beside a taken link answered %d %s %q, want 400 RANK_INPUT %q",
+			answer.Code, code, text, "rank neighbor does not exist")
 	}
 }
 

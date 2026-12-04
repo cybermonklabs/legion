@@ -223,6 +223,8 @@ func convertAPlanStoredAsAFile(t *testing.T, api string) {
 	if reviewed := sessionRequest(t, handler, http.MethodPost, reviews, map[string]any{"actor": sessionActor(), "version": 2}); reviewed.Code != http.StatusCreated {
 		t.Fatalf("a plan review of the converted plan's version 2: status=%d body=%s; want 201", reviewed.Code, reviewed.Body.String())
 	}
+	// Uploading the plan can resolve the unindexed requirement, but coverage counts indexed blocks.
+	settleCreatedSpecIndex(t, database, deps.Docs.(*docs.Service), issue.PrimaryArtifactID)
 
 	coverageRead := dispatchRequest(t, handler, http.MethodGet, api+"/issues/"+issue.Key+"/coverage", nil, "alice")
 	if coverageRead.Code != http.StatusOK {

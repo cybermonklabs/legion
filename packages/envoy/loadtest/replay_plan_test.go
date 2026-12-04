@@ -956,6 +956,61 @@ func TestReplaySynthDoc(t *testing.T) {
 	}
 }
 
+func TestReplayWriteSelection(t *testing.T) {
+	b := rpBundle(t, rpState(), []string{
+		rpEvent(1, evIssueCreated, "ACME-3", rpSession, time.Second,
+			map[string]any{"title": "three", "parent": "ACME-1", "primary_artifact_id": "D3"}),
+		rpEvent(2, evCommentCreated, "ACME-1", rpSession, 2*time.Second, map[string]any{"id": "C2", "body": "second"}),
+		rpEvent(3, evIssueCreated, "ACME-4", rpSession, 3*time.Second,
+			map[string]any{"title": "four", "parent": "ACME-3", "primary_artifact_id": "D4"}),
+	}, nil)
+	for _, tc := range []struct {
+		name         string
+		flags        []string
+		wantKinds    []string
+		wantEvents   []int64
+		wantReads    int
+		wantSelected []string
+	}{
+		{"all writes by default", nil, []string{rkIssueCreate, rkPlain, rkIssueCreate}, []int64{1, 2, 3}, 3, nil},
+		{"only creates", []string{"-replay-writes", "issue-create"}, []string{rkIssueCreate, rkIssueCreate}, []int64{1, 3}, 2, []string{rkIssueCreate}},
+		{"two named kinds", []string{"-replay-writes", "plain, issue-create"}, []string{rkIssueCreate, rkPlain, rkIssueCreate}, []int64{1, 2, 3}, 3, []string{rkIssueCreate, rkPlain}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			fs := flag.NewFlagSet("replay", flag.ContinueOnError)
+			rf := registerReplayFlags(fs)
+			if err := fs.Parse(append([]string{"-replay-inputs", b.Dir, "-replay-rate", "1"}, tc.flags...)); err != nil {
+				t.Fatal(err)
+			}
+			o, err := rf.options(1)
+			if err != nil {
+				t.Fatal(err)
+			}
+			p, err := planReplay(b, o)
+			if err != nil {
+				t.Fatal(err)
+			}
+			var gotKinds []string
+			var gotEvents []int64
+			for _, act := range p.Actions {
+				if act.Write {
+					gotKinds = append(gotKinds, act.Kind)
+					gotEvents = append(gotEvents, act.EventID)
+				}
+			}
+			if !slices.Equal(gotKinds, tc.wantKinds) || !slices.Equal(gotEvents, tc.wantEvents) {
+				t.Errorf("planned writes %v from events %v, want %v from events %v", gotKinds, gotEvents, tc.wantKinds, tc.wantEvents)
+			}
+			if p.Counts.ReadActions != tc.wantReads {
+				t.Errorf("%d read actions, want %d", p.Counts.ReadActions, tc.wantReads)
+			}
+			if got := o.inputsRecord(b).WriteKinds; !slices.Equal(got, tc.wantSelected) {
+				t.Errorf("recorded write kinds %v, want %v", got, tc.wantSelected)
+			}
+		})
+	}
+}
+
 func TestReplayFlagsRefuseBadInputs(t *testing.T) {
 	cases := map[string][]string{
 		"-replay-inputs":   {},
@@ -966,6 +1021,7 @@ func TestReplayFlagsRefuseBadInputs(t *testing.T) {
 		"-replay-to":       {"-replay-inputs", "x", "-replay-from", "2m", "-replay-to", "1m"},
 		"-replay-roster":   {"-replay-inputs", "x", "-replay-roster", "0"},
 		"-replay-read-mix": {"-replay-inputs", "x", "-replay-read-mix", "read=1,write=2"},
+		"-replay-writes":   {"-replay-inputs", "x", "-replay-writes", "issue-create,unknown-kind"},
 	}
 	for name, args := range cases {
 		fs := flag.NewFlagSet("replay", flag.ContinueOnError)
@@ -976,6 +1032,9 @@ func TestReplayFlagsRefuseBadInputs(t *testing.T) {
 		_, err := rf.options(1)
 		if err == nil || !strings.Contains(err.Error(), name) {
 			t.Fatalf("%s: error %v does not name it", name, err)
+		}
+		if name == "-replay-writes" && !strings.Contains(err.Error(), `"unknown-kind"`) {
+			t.Fatalf("%s: error %v does not name the unknown kind", name, err)
 		}
 	}
 	m, err := parseReadMix("read=2,search=2")

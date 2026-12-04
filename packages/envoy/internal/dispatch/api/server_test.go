@@ -164,6 +164,9 @@ type testServerOptions struct {
 	// stays zero where documentClock is set, whose service runs docs.DefaultSettle
 	// (newRegisteredTestServer refuses the two together).
 	settle time.Duration
+	// settleCreatedSpecs runs the block-index pass for creates before returning to tests that
+	// use the index. Other tests keep the API's deferred behavior.
+	settleCreatedSpecs bool
 	// deferBlockIndexBlocks is the docs.Deps.DeferBlockIndexBlocks the server's document service is
 	// built with; zero is production's.
 	deferBlockIndexBlocks int
@@ -500,7 +503,7 @@ func buildTestServer(t testing.TB, options testServerOptions, atEnd func(func())
 	}
 	documentService := docs.New(docs.Deps{
 		Store: database, Persistence: documentPersistence, Events: broker, Settle: settle, Clock: options.documentClock, Identity: socketIdentity,
-		Origins: origins, Logger: options.documentLogger, DeferBlockIndexBlocks: options.deferBlockIndexBlocks,
+		Origins: origins, Logger: options.documentLogger, DeferBlockIndexBlocks: options.deferBlockIndexBlocks, Metrics: options.metrics,
 	})
 	// The shutdown runs through the shared wait, on a context that ends where that wait gives up:
 	// Shutdown's drain budget runs on the service's clock, which a test that passed a fake
@@ -603,6 +606,9 @@ func buildTestServer(t testing.TB, options testServerOptions, atEnd func(func())
 	// listener. A broadcast's deliveries and a keyed handler outlive the client that started them,
 	// so a test that did not wait for them would close its database under a worker still writing.
 	atEnd(func() { waitBackgroundOf(t, served) })
+	if options.settleCreatedSpecs {
+		return withSettledSpecIndexes(t, mux, database, documentService), database, deps, served
+	}
 	return mux, database, deps, served
 }
 
@@ -2340,7 +2346,7 @@ func TestDocumentUploadIndexesDispatchReferences(t *testing.T) {
 
 func TestIssueDocumentCreationIndexesDispatchReferences(t *testing.T) {
 	t.Parallel()
-	handler, database := newTestHandlerWithStore(t)
+	handler, database, _ := newTestServer(t, testServerOptions{settleCreatedSpecs: true})
 	if response := dispatchRequest(t, handler, http.MethodPost, "/api/v1/projects", map[string]string{
 		"key": "TEST", "name": "Test project",
 	}, "alice"); response.Code != http.StatusCreated {

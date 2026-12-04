@@ -2267,6 +2267,20 @@ describe("renderInbound dispatch events", () => {
     });
   });
 
+  test("drops a quiet spec index event that has no payload decoder", () => {
+    const type = "artifact.references_indexed";
+    const raw = dispatchEvent(
+      type,
+      { artifact_id: "spec-1", references_changed: [{ kind: "issue", id: "OPS-2" }] },
+      { kind: "system", id: "document-settlement" },
+      { notify: false, quiet: true }
+    );
+    expect(renderInbound(raw, reader, legacyDispatchIssueSubject("DSP-1", type))).toMatchObject({
+      skip: true,
+      content: "",
+    });
+  });
+
   test("drops a quiet event on an issue topic however it was authored", () => {
     expect(
       renderInbound(

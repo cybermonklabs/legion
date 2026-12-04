@@ -339,7 +339,11 @@ pid_of() {
   [[ $pid =~ ^[0-9]+$ ]] || return 1
   [ -d "/proc/$pid" ] || return 1
   # A binary rebuilt while its process runs shows as "<path> (deleted)".
-  exe=$(readlink "/proc/$pid/exe" 2>/dev/null) || return 1
+  # A read of /proc can fail transiently. Still require a verified executable before using the PID.
+  if ! exe=$(readlink "/proc/$pid/exe" 2>/dev/null); then
+    [ -d "/proc/$pid" ] || return 1
+    exe=$(readlink "/proc/$pid/exe" 2>/dev/null) || return 1
+  fi
   binary_of "$1" | grep -qxF -- "${exe% (deleted)}" || return 1
   printf '%s\n' "$pid"
 }

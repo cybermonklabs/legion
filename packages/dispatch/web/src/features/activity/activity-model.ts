@@ -141,6 +141,8 @@ function describe(
       return `removed ${event.payload.artifact.name}`;
     case "artifact.version":
       return `saved ${event.payload.name} v${event.payload.version.number}`;
+    case "artifact.references_indexed":
+      return "indexed the document's references";
     case "artifact.human_edited":
       return `edited ${event.payload.name} v${event.payload.from_version} to v${event.payload.to_version}`;
     case "comment.created":

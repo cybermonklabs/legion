@@ -84,6 +84,13 @@ const (
 	rkSearch     = "search"
 )
 
+var replayWriteKinds = []string{
+	rkAnchored, rkReply, rkPlain, rkUpload, rkEdit, rkEditUnnamed, rkStatus, rkDaemon,
+	rkFields, rkDaemonMessage, rkMessage, rkIssueCreate, rkDocCreate, rkFileCreate,
+	rkFileVersion, rkResolve, rkAskOpen, rkAskAnswer, rkAskResolve, rkClaim,
+	rkCommentDelete, rkMessageDelete,
+}
+
 var replayReadKinds = []string{rkRead, rkDocRead, rkCommentRef, rkSearch}
 
 // replayDerived are the event types the server derives from another write: never sent.
@@ -158,6 +165,7 @@ type replayOptions struct {
 	rate     float64
 	reads    float64
 	mix      readMix
+	writes   map[string]bool // nil: every write kind
 	uploads  float64
 	from, to time.Duration
 	roster   int
@@ -172,10 +180,10 @@ type replayOptions struct {
 
 // replayFlags are the replay's flags, shared by loadgen run and loadgen replay-plan.
 type replayFlags struct {
-	inputs, mix, keysFile *string
-	rate, reads, uploads  *float64
-	from, to              *time.Duration
-	roster                *int
+	inputs, mix, keysFile, writes *string
+	rate, reads, uploads          *float64
+	from, to                      *time.Duration
+	roster                        *int
 }
 
 func registerReplayFlags(fs *flag.FlagSet) *replayFlags {
@@ -184,6 +192,7 @@ func registerReplayFlags(fs *flag.FlagSet) *replayFlags {
 		rate:     fs.Float64("replay-rate", 0.05, "rate factor F: the share of issues replayed, whole (0 < F <= 1)"),
 		reads:    fs.Float64("replay-reads", 1, "read actions before each write (a fraction is a Bernoulli draw)"),
 		mix:      fs.String("replay-read-mix", defaultReplayReadMix, "read action mix kind=weight,... over "+strings.Join(replayReadKinds, ", ")),
+		writes:   fs.String("replay-writes", "", "only send these write kinds, comma-separated (default: all): "+strings.Join(replayWriteKinds, ", ")),
 		uploads:  fs.Float64("replay-uploads", 0.25, "share of named versions with a diff re-sent as a whole-document upload"),
 		from:     fs.Duration("replay-from", 0, "sub-window start, from the bundle's instant"),
 		to:       fs.Duration("replay-to", 39*time.Minute, "sub-window end, from the bundle's instant"),
@@ -216,6 +225,16 @@ func (f *replayFlags) options(rngSeed uint64) (replayOptions, error) {
 		return o, err
 	}
 	o.mix = mix
+	if *f.writes != "" {
+		o.writes = make(map[string]bool)
+		for kind := range strings.SplitSeq(*f.writes, ",") {
+			kind = strings.TrimSpace(kind)
+			if !slices.Contains(replayWriteKinds, kind) {
+				return o, fmt.Errorf("-replay-writes: unknown write kind %q", kind)
+			}
+			o.writes[kind] = true
+		}
+	}
 	if *f.keysFile != "" {
 		if o.keys, err = readKeysFile(*f.keysFile); err != nil {
 			return o, fmt.Errorf("-replay-keys-file: %w", err)
@@ -598,7 +617,7 @@ func planReplay(b *replayBundle, o replayOptions) (*replayPlan, error) {
 		if len(sendable) == 0 {
 			continue
 		}
-		pl.p.Counts.TransactionsPlanned++
+		keptTransaction := o.writes == nil
 		for _, ev := range sendable {
 			if ev.IssueKey == nil {
 				pl.p.Counts.NotSent["no_issue:"+ev.Type]++
@@ -627,6 +646,13 @@ func planReplay(b *replayBundle, o replayOptions) (*replayPlan, error) {
 				pl.p.Counts.NotSent[reason]++
 				continue
 			}
+			// Keep the logged model that classified this write, but send only selected
+			// actions and the reads planned for them.
+			if o.writes != nil && !o.writes[act.Kind] {
+				pl.p.Counts.NotSent["write-filter:"+act.Kind]++
+				continue
+			}
+			keptTransaction = true
 			for _, r := range reads {
 				pl.add(r)
 			}
@@ -635,6 +661,9 @@ func planReplay(b *replayBundle, o replayOptions) (*replayPlan, error) {
 			if act.Kind == rkIssueCreate {
 				kept[act.Issue] = true
 			}
+		}
+		if keptTransaction {
+			pl.p.Counts.TransactionsPlanned++
 		}
 	}
 	pl.p.Counts.IssuesKept = len(kept)
@@ -1499,6 +1528,7 @@ func runReplayPlan(args []string) error {
 
 // inputsRecord is the inputs as summary.json records them; the stack's fields stay empty.
 func (o replayOptions) inputsRecord(b *replayBundle) replayInputs {
-	return replayInputs{RateFactor: o.rate, ReadsPerWrite: o.reads, ReadMix: o.mix.asMap(), UploadShare: o.uploads, RNGSeed: o.rngSeed,
+	return replayInputs{RateFactor: o.rate, ReadsPerWrite: o.reads, ReadMix: o.mix.asMap(),
+		WriteKinds: slices.Sorted(maps.Keys(o.writes)), UploadShare: o.uploads, RNGSeed: o.rngSeed,
 		FromS: o.from.Seconds(), ToS: o.to.Seconds(), BundleSHA256: b.MetaSHA256}
 }
