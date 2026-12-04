@@ -748,9 +748,11 @@ func (r *repository) protSummary(ctx context.Context, g *gitRunner, parent, prot
 			return &protSummary{eligible: false}, nil
 		}
 
-		// This diff needs only its status check: an eligible change adds only regular files at
-		// paths parent lacks, so a path or directory clash with the diff from the merge base to
-		// parent would need a deletion, which eligibility already refuses.
+		// This diff needs only its status check, and its paths may meet those of the diff from the
+		// merge base to protected. An eligible change adds or edits only regular files, at paths
+		// apart from protected's, the step-2 result's and step 2's conflicts (canShortCircuitClean),
+		// so step 1 has step 2's merge base and merges each path outside the change as step 2
+		// does. A deletion here could make git detect a rename in either merge, so it is refused.
 		dp, err := g.diffTreeRaw(ctx, mb, parent)
 		if err != nil {
 			return nil, err
@@ -874,7 +876,6 @@ func (r *repository) unlabelledBlobHashes(ctx context.Context, g *gitRunner, oid
 	if len(missing) == 0 {
 		return hashes, nil
 	}
-	r.unlabelledHashes.misses.Add(int64(len(missing)))
 	var stdin bytes.Buffer
 	stdin.Grow(len(missing) * 41)
 	for _, oid := range missing {

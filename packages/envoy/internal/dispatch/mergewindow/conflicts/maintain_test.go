@@ -194,8 +194,9 @@ func TestMaintenanceRollsTheSmallPacksAndKeepsTheLargeOne(t *testing.T) {
 }
 
 // TestMaintenancePassMovesPackRemnantsAside: a pass moves aside the files of a pack with no .idx,
-// what a pass that stopped while it installed or moved a pack leaves, and keeps those of a pack
-// with no .idx that carries a .keep, as a pack a fetch is writing does.
+// what a pass that stopped while it installed or moved a pack leaves, and git's temporary pack
+// files, what a git stopped while it wrote a pack leaves, keeps those of a pack with no .idx that
+// carries a .keep, as a pack a fetch is writing does, and leaves the clone's packs as they are.
 //
 // Not parallel: it sets the package variable maintainEvery.
 func TestMaintenancePassMovesPackRemnantsAside(t *testing.T) {
@@ -221,9 +222,16 @@ func TestMaintenancePassMovesPackRemnantsAside(t *testing.T) {
 	}
 	// The first answer makes the clone and fetches main.
 	forward()
+	before := clonePacks(t, packDir)
+	if len(before) != 1 {
+		t.Fatalf("the first fetch left %d packs, want 1, which a pass does not roll", len(before))
+	}
 	remnant := filepath.Join(packDir, "pack-"+strings.Repeat("a", 40))
 	writing := filepath.Join(packDir, "pack-"+strings.Repeat("b", 40))
 	gone := []string{remnant + ".pack", remnant + ".rev", remnant + ".promisor"}
+	for _, prefix := range []string{"tmp_pack_", "tmp_idx_", "tmp_rev_"} {
+		gone = append(gone, filepath.Join(packDir, prefix+"abc123"))
+	}
 	kept := []string{writing + ".pack", writing + ".keep"}
 	for _, path := range append(gone, kept...) {
 		if err := os.WriteFile(path, []byte("remnant"), 0o600); err != nil {
@@ -249,6 +257,11 @@ func TestMaintenancePassMovesPackRemnantsAside(t *testing.T) {
 		if _, err := os.Stat(path); err != nil {
 			t.Fatalf("file %s of a pack with a .keep after the pass: %v, want it kept", filepath.Base(path), err)
 		}
+	}
+	after := clonePacks(t, packDir)
+	checkPromisors(t, packDir, after)
+	if !maps.EqualFunc(after, before, func(a, b clonePack) bool { return os.SameFile(a.info, b.info) && maps.Equal(a.objects, b.objects) }) {
+		t.Fatalf("the clone's packs after the pass: %v, want the same files as before: %v", slices.Sorted(maps.Keys(after)), slices.Sorted(maps.Keys(before)))
 	}
 }
 

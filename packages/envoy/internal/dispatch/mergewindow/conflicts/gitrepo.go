@@ -819,15 +819,16 @@ func (r *repository) forwardMergeOnly(ctx context.Context, token, base string, p
 //   - under the fetch lock (taken first, so waiting for a fetch blocks no question) and then the
 //     store's write lock, with no git process running in the repository, it clears the kept
 //     results that name loose objects, and moves into its trash directory the rolled packs'
-//     files, the files of any pack with no .idx and no .keep, and the loose-object directories
-//     (dropLoose);
+//     files, the files of any pack with no .idx and no .keep, git's temporary pack files, and the
+//     loose-object directories (dropLoose);
 //   - with no lock, it deletes its trash directory, which it also does when a stage fails.
 //
 // The order of its renames leaves a clone git reads wherever a pass stops: the new pack's .idx is
 // installed last, so until it is there git sees no new pack, and a rolled pack is moved aside only
-// in the third stage, its .idx first, after the new pack holding its objects is installed. The
-// files a stopped pass leaves, those of a pack with no .idx, git does not read, and the next
-// pass's third stage moves them aside (packRemnants).
+// in the third stage, its .idx first, after the new pack holding its objects is installed. git
+// does not read the files of a pack with no .idx, which a stopped pass leaves, or git's temporary
+// pack files (tmp_pack_, tmp_idx_, tmp_rev_), which a stopped pass or fetch leaves, and the next
+// pass's third stage moves both aside (packRemnants).
 //
 // A pass rewrites only the small packs and leaves the packs above them as they are, so an object
 // is rewritten about log2 of the clone's growth times, and a pass costs what came in since the
@@ -982,18 +983,19 @@ func (r *repository) pruneFetchedRefs(ctx context.Context, g gitRunner) ([]liste
 // dropLoose is a maintenance pass's third stage. It clears the kept landings, step-2 merges,
 // renames, change diffs and protected-head summaries, which name loose objects, moves the files of
 // each pack of rolled whose .pack is still the file the pass listed into trash, its .idx first so
-// no git that reads objects/pack again meets an .idx whose .pack is gone, then the files a stopped
-// pass left, of each pack with no .idx and no .keep (packRemnants), and moves each loose-object
-// directory of the clone into trash. Moving a file is a rename, which takes no time that grows
-// with the file, so the pass deletes the files in its fourth stage, with no lock. It acquires
-// r.fetch first (waiting for any running fetch blocks no question) and then r.objects's write
-// lock, so no git process runs in the repository meanwhile: neither a fetch nor a comparison or
-// lazy promisor fetch reads what it moves or writes a pack that has no .idx yet, and no kept
-// result names a moved loose object after. Packs the pass did not roll, those added during its
-// second stage among them, stay. Where it cannot move a pack's file or a loose-object directory,
-// or trash is "", it deletes it under the lock, so no loose object outlives the results it
-// cleared. Kept blob hashes and known commits name packed or immutable objects, so they stay. It
-// answers how long it held r.objects, from asking for its lock to releasing it.
+// no git that reads objects/pack again meets an .idx whose .pack is gone, then the files of each
+// pack with no .idx and no .keep, which a stopped pass left, and git's temporary pack files
+// (tmp_pack_, tmp_idx_, tmp_rev_), which a stopped pass or fetch left (packRemnants), and moves
+// each loose-object directory of the clone into trash. Moving a file is a rename, which takes no
+// time that grows with the file, so the pass deletes the files in its fourth stage, with no lock.
+// It acquires r.fetch first (waiting for any running fetch blocks no question) and then
+// r.objects's write lock, so no git process runs in the repository meanwhile: neither a fetch nor
+// a comparison or lazy promisor fetch reads what it moves or writes a pack that has no .idx yet,
+// and no kept result names a moved loose object after. Packs the pass did not roll, those added
+// during its second stage among them, stay. Where it cannot move a pack's file or a loose-object
+// directory, or trash is "", it deletes it under the lock, so no loose object outlives the results
+// it cleared. Kept blob hashes and known commits name packed or immutable objects, so they stay.
+// It answers how long it held r.objects, from asking for its lock to releasing it.
 func (r *repository) dropLoose(trash string, rolled []listedPack) (time.Duration, error) {
 	r.fetch.Lock()
 	defer r.fetch.Unlock()

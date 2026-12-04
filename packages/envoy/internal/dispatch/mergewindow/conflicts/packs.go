@@ -31,6 +31,12 @@ var packExtensions = []string{".idx", ".pack", ".rev", ".promisor", ".bitmap", "
 // idxMagic opens a version-2 pack index.
 var idxMagic = []byte{0xff, 't', 'O', 'c'}
 
+// tempPackPrefixes begin the names of git's temporary pack files. git writes a pack, its .idx and
+// its .rev under these names in the repository's objects/pack, whatever directory it then renames
+// the pack into, so a git stopped while it writes a pack, a fetch's index-pack or a pass's
+// `git pack-objects`, leaves them there.
+var tempPackPrefixes = []string{"tmp_pack_", "tmp_idx_", "tmp_rev_"}
+
 // listPacks returns every pack-<hash>.pack in objects/pack that has a .idx and no .keep (a pack
 // index-pack is still writing carries a .keep and is skipped), with whether a .promisor marks it
 // and how many objects its .idx holds.
@@ -84,10 +90,13 @@ func (r *repository) listPacks() ([]listedPack, error) {
 }
 
 // packRemnants answers the files of objects/pack that belong to no pack git reads and to no pack a
-// fetch is writing: each pack-<hash>.* whose pack-<hash>.idx is missing and that has no
-// pack-<hash>.keep. A pass that stopped while it installed its new pack, before the .idx, or while
-// it moved a rolled pack aside, after the .idx, leaves such files; a pack a fetch writes carries
-// its .keep until its .idx is there.
+// git is writing. Those are each pack-<hash>.* whose pack-<hash>.idx is missing and that has no
+// pack-<hash>.keep: a pass that stopped while it installed its new pack, before the .idx, or while
+// it moved a rolled pack aside, after the .idx, leaves such files, and a pack a fetch writes
+// carries its .keep until its .idx is there. Those are also git's temporary pack files, each
+// regular file whose name starts with tmp_pack_, tmp_idx_ or tmp_rev_ (tempPackPrefixes), which a
+// stopped pass or fetch leaves: its caller, dropLoose, holds the fetch lock and the store's write
+// lock, so no git that writes them is running.
 func (r *repository) packRemnants() ([]string, error) {
 	packDir := filepath.Join(r.dir, "objects", "pack")
 	entries, err := os.ReadDir(packDir)
@@ -97,14 +106,22 @@ func (r *repository) packRemnants() ([]string, error) {
 	if err != nil {
 		return nil, err
 	}
+	var remnants []string
 	files := make(map[string][]string)
 	for _, e := range entries {
-		stem, _, ok := strings.Cut(e.Name(), ".")
-		if ok && strings.HasPrefix(stem, "pack-") && e.Type().IsRegular() {
-			files[stem] = append(files[stem], e.Name())
+		name := e.Name()
+		if !e.Type().IsRegular() {
+			continue
+		}
+		if slices.ContainsFunc(tempPackPrefixes, func(prefix string) bool { return strings.HasPrefix(name, prefix) }) {
+			remnants = append(remnants, filepath.Join(packDir, name))
+			continue
+		}
+		stem, _, ok := strings.Cut(name, ".")
+		if ok && strings.HasPrefix(stem, "pack-") {
+			files[stem] = append(files[stem], name)
 		}
 	}
-	var remnants []string
 	for stem, names := range files {
 		if slices.Contains(names, stem+".idx") || slices.Contains(names, stem+".keep") {
 			continue
