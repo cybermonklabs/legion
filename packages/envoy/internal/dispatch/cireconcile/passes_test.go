@@ -136,7 +136,7 @@ func holdLease(t *testing.T, pool *store.Pool, body func(ctx context.Context)) (
 		}
 		once = true
 		close(let)
-		<-done
+		testwait.Receive(t, "the held lease's release", done)
 	}
 	t.Cleanup(release)
 	return release, held, ran
@@ -213,7 +213,7 @@ func TestAPassHeldOpenReadsAsRunning(t *testing.T) {
 
 	// The pass ends on its own bound, and the same row then says so.
 	h.endBound()
-	<-finished
+	testwait.Receive(t, "the end of the pass its bound cut short", finished)
 	ended := passOf(t, recent(t, h.pool), id)
 	if ended.State != outcomeDeadline {
 		t.Fatalf("the pass ended %q, want %q: %+v", ended.State, outcomeDeadline, ended)
@@ -298,7 +298,7 @@ func TestAPassCancelledByItsCallerRecordsThatItWasCancelled(t *testing.T) {
 	// The row the pass opened, which says the pass has started; the stalled page holds it there.
 	id := waitForRow(t, h.pool, instance)
 	shutdown()
-	<-ended
+	testwait.Receive(t, "the end of the pass its caller cancelled", ended)
 
 	pass := passOf(t, recent(t, h.pool), id)
 	if pass.State != outcomeCancelled {
@@ -441,7 +441,7 @@ func TestAKilledPassReadsAsEndedWithoutCompletingWhileAnotherProcessHoldsTheLeas
 	replica := h.replica()
 	replica.Instance = func() string { return other }
 	release, _, finished := holdLease(t, h.pool, replica.Pass)
-	<-finished
+	testwait.Receive(t, "the end of the other process's pass", finished)
 	defer release()
 
 	passes := recent(t, h.pool)
@@ -485,7 +485,7 @@ func TestTheLivenessRuleEndsTheNewestPassOfAProcessThatStoppedHeartbeating(t *te
 	killed := registerProcess(t, h.pool, stopped)
 	open := seedPass(t, h.pool, killed, time.Minute)
 	release, taken, _ := holdLease(t, h.pool, nil)
-	<-taken
+	testwait.Receive(t, "the lease held by the stand-in process", taken)
 	defer release()
 
 	held, err := duty.LeaseHeld(t.Context(), h.pool, Lease)

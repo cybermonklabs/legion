@@ -743,8 +743,20 @@ func TestAReadRequestOfAClosedOrMovedHeadIsDeletedUnread(t *testing.T) {
 	for _, pull := range []fakePull{closed, moved, open} {
 		h.writeReadRequest(pull)
 	}
-	// The pull request moves on after the listener asked: its row learns another head.
-	h.seedHead(gitHubRepository, moved.number, head(84).sha, "open", time.Now().Add(time.Minute))
+	// The pull request moves on after the listener asked: its row learns another head. The verify
+	// loop takes the row's head as learned after the request where its event is later than the
+	// moment the bucket stored the request (openHead), so the event is that moment plus a minute:
+	// both sides of the comparison are the NATS server's stamp, and neither is the test's clock.
+	var asked time.Time
+	for _, request := range h.readRequests() {
+		if request.Head.SHA == moved.sha {
+			asked = request.Created
+		}
+	}
+	if asked.IsZero() {
+		t.Fatalf("the bucket lists no read request of #%d with the moment it stored it", moved.number)
+	}
+	h.seedHead(gitHubRepository, moved.number, head(84).sha, "open", asked.Add(time.Minute))
 
 	h.verifyPass()
 

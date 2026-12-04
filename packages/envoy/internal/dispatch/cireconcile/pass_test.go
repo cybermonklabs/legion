@@ -228,9 +228,15 @@ func TestAPassTakesUpAnOpenHeadOnlyOnceItsGraceHasRunOutAndOnlyAtANewCommit(t *t
 		run := atHead(gitHubRepository, pull.sha, checkRun(pull.number, "ci-ok", "completed", "success", otherApp, "2026-11-05T03:01:00Z"))
 		h.post("check_run", webhookFor("check_run", run, fresh.number), fmt.Sprintf("d%d", pull.number))
 	}
-	h.seedHead(gitHubRepository, fresh.number, fresh.sha, "open", time.Now())
-	h.seedHead(gitHubRepository, closed.number, closed.sha, "closed", longAgo)
-	h.seedHead(gitHubRepository, merged.number, merged.sha, "merged", longAgo)
+	// Both sides of the ten-minute grace are the database's clock: the pass judges an event's age
+	// by its now() (headsQueryOrder), and each event below is read from that same now(), the fresh
+	// one at it and each one past the grace an hour more than UnreadGrace before it. So the test
+	// judges no moment of its own clock against another clock.
+	justNow := h.databaseTime(0)
+	pastGrace := h.databaseTime(UnreadGrace + time.Hour)
+	h.seedHead(gitHubRepository, fresh.number, fresh.sha, "open", justNow)
+	h.seedHead(gitHubRepository, closed.number, closed.sha, "closed", pastGrace)
+	h.seedHead(gitHubRepository, merged.number, merged.sha, "merged", pastGrace)
 
 	h.pass()
 
@@ -244,7 +250,7 @@ func TestAPassTakesUpAnOpenHeadOnlyOnceItsGraceHasRunOutAndOnlyAtANewCommit(t *t
 	// The grace runs out. An older event's write is refused as stale (UpsertPullRequestHead keeps
 	// the newest event), so the row's event is moved back as time passing would.
 	if _, err := h.pool.Exec(h.ctx, `update pull_request_heads set event_at = $3 where repo = $1 and number = $2`,
-		gitHubRepository, fresh.number, longAgo); err != nil {
+		gitHubRepository, fresh.number, pastGrace); err != nil {
 		t.Fatalf("move the head's event back past its grace: %v", err)
 	}
 	h.pass()
@@ -255,8 +261,9 @@ func TestAPassTakesUpAnOpenHeadOnlyOnceItsGraceHasRunOutAndOnlyAtANewCommit(t *t
 		t.Fatalf("the pass past the grace took up %v heads, want one", line["heads_unread"])
 	}
 
-	// The pull request is pushed to: a new head commit is unread again.
-	h.seedHead(gitHubRepository, fresh.number, pushed.sha, "open", longAgo.Add(time.Hour))
+	// The pull request is pushed to: a new head commit is unread again. Its event is a minute after
+	// the row's, so the write is the newer and applies, and it is still past the grace.
+	h.seedHead(gitHubRepository, fresh.number, pushed.sha, "open", pastGrace.Add(time.Minute))
 	if read := h.ciReadSHA(gitHubRepository, fresh.number); read != fresh.sha {
 		t.Fatalf("the head write touched the CI read: %q, want it left at %q", read, fresh.sha)
 	}
@@ -777,7 +784,9 @@ func TestAHeadWhoseReadPassesTheRecordBoundIsStampedAndNotReadAgain(t *testing.T
 func TestReadRequestCallsCountUnderTheCIReconcileCallerKind(t *testing.T) {
 	t.Parallel()
 	h := newHarness(t, verdictAppID)
-	counter := githubrate.NewCounter()
+	// The counter judges each window by the reset the stand-in names, stamped from the stand-in's
+	// clock: on the wall clock that reset is long past, and the counter would count no call.
+	counter := githubrate.NewCounterWithClock(h.github.clock.Now)
 	h.github.countable = true
 	h.reconciler.GitHub = h.github.client(h.reconciler.Limits, githubapp.WithRateCounter(counter))
 	h.listHead()

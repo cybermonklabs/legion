@@ -265,7 +265,7 @@ func (h *harness) openWriter(watchOptions ...kvwatch.Option) func() (Writer, err
 // boundByTheTest gives the pass a fake clock. The test ends its deadline at a held read or write,
 // and checkedPassClock checks that production requested the configured PassTimeout.
 func (h *harness) boundByTheTest() {
-	h.bound = clocktest.New(time.Now())
+	h.bound = clocktest.New(harnessStart)
 	h.reconciler.passClock = checkedPassClock{Clock: h.bound, h: h}
 }
 
@@ -302,45 +302,6 @@ func (h *harness) endBound() {
 	if !moved {
 		h.t.Errorf("the test ended the pass's bound with %d deadlines pending, want the one its pass armed: %v", len(armed), armed)
 	}
-}
-
-// holdWriteUntilTheBoundFalls makes the nth check-run write of this harness's passes, each the
-// runs of one head, end the pass's own bound (boundByTheTest, endBound) and wait until the pass
-// making it has run out of it. It is a CI bucket slower to answer than the pass has left, which
-// is the one thing that can take a pass past its bound in the middle of a page its query
-// answered whole: those heads cost no request of their own, so nothing else about them can be
-// slow.
-//
-// The count is the harness's rather than one pass's, so the pass after the one that was held
-// writes every head of its own without waiting.
-func (h *harness) holdWriteUntilTheBoundFalls(nth int) {
-	h.boundByTheTest()
-	open := h.reconciler.Open
-	writes := 0
-	h.reconciler.Open = func() (Writer, error) {
-		writer, err := open()
-		if err != nil {
-			return nil, err
-		}
-		return &holdingWriter{Writer: writer, hold: func(ctx context.Context) {
-			if writes++; writes == nth {
-				h.endBound()
-				testwait.Receive(h.t, "the end of the pass's context at its bound", ctx.Done())
-			}
-		}}, nil
-	}
-}
-
-// holdingWriter is the CI record writer with hold run before each write of a head's check runs
-// (holdWriteUntilTheBoundFalls).
-type holdingWriter struct {
-	Writer
-	hold func(ctx context.Context)
-}
-
-func (w *holdingWriter) RecordRuns(ctx context.Context, observations []contracts.CIObservation) (bool, error) {
-	w.hold(ctx)
-	return w.Writer.RecordRuns(ctx, observations)
 }
 
 // startListener opens the listener's own store, which makes the bucket and watches it, and its
@@ -481,13 +442,26 @@ func (h *harness) replica() *Reconciler {
 // head up at once.
 var longAgo = time.Date(2026, 11, 1, 0, 0, 0, 0, time.UTC)
 
+// databaseTime is the test database's now() less ago, read in SQL: a moment on the clock the pass
+// judges a head's grace by (headsQueryOrder), so a test that seeds a head on one side of that grace
+// sets no moment of its own clock against the database's.
+func (h *harness) databaseTime(ago time.Duration) time.Time {
+	h.t.Helper()
+	var at time.Time
+	if err := h.pool.QueryRow(h.ctx, `select now() - make_interval(secs => $1)`, ago.Seconds()).Scan(&at); err != nil {
+		h.t.Fatalf("read the database's clock less %s: %v", ago, err)
+	}
+	return at
+}
+
 // seedHead stores one pull request's head row as a `pull_request` event's write stores it
 // (delivery.UpsertPullRequestHead), in state, with its event at eventAt: the row a pass takes up
 // once its head is unread for CI. The repository is GitHub's own spelling, which is what the
-// intake stores and every CI record is keyed by.
+// intake stores and every CI record is keyed by. The write's read time is the database's now()
+// (databaseTime), so no moment of the row comes from the test's own clock.
 func (h *harness) seedHead(repository string, number int64, sha, state string, eventAt time.Time) {
 	h.t.Helper()
-	read := time.Now()
+	read := h.databaseTime(0)
 	if err := delivery.UpsertPullRequestHead(h.ctx, h.pool, nil, delivery.PullRequestHead{
 		Repo: repository, Number: int(number), HeadSHA: sha, HeadRef: fmt.Sprintf("topic-%d", number), BaseRef: "main",
 		State: state, AttributionSource: "none", AttributionComplete: true, Title: "the work",

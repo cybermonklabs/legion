@@ -202,7 +202,7 @@ func verifyHeadKey(head contracts.CIHead) string {
 // that installation's heads alone, and a limit on the App's ends the pass.
 func (r *Reconciler) readRequested(ctx context.Context, writer Writer, head contracts.CIHead, c *counts) (answer headAnswer, what string, err error, stopped, goOn bool) {
 	token, statuses, err := r.GitHub.RepositoryTokenWithStatuses(ctx, head.Owner, head.Repo)
-	if at := stopAt(err, githubapp.AppScope); at != nil {
+	if at := r.stopAt(err, githubapp.AppScope); at != nil {
 		return headAnswer{}, "", nil, true, at.scope != githubapp.AppScope
 	}
 	if err != nil {
@@ -217,7 +217,7 @@ func (r *Reconciler) readRequested(ctx context.Context, writer Writer, head cont
 	// unpaced count leaves no gap between requests (pace).
 	answer, err = r.readWhole(ctx, pull, c)
 	if err != nil {
-		if at := stopAt(err, scope); at != nil {
+		if at := r.stopAt(err, scope); at != nil {
 			return headAnswer{}, "", nil, true, at.scope != githubapp.AppScope
 		}
 		if ctx.Err() != nil {

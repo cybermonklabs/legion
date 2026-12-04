@@ -20,6 +20,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/sjawhar/envoy/internal/clock/clocktest"
 	"github.com/sjawhar/envoy/internal/dispatch/auth"
 	"github.com/sjawhar/envoy/internal/dispatch/githubapp"
 	"github.com/sjawhar/envoy/internal/githubtest"
@@ -75,12 +76,16 @@ type fakeGitHub struct {
 	// stalls is how long one path's answer is held back before it is given, which is how a test
 	// makes GitHub slower than the pass's own bound (stall).
 	stalls map[string]time.Duration
-	// stalled is called as the stand-in begins holding an answer back (stall, stallQuery), which
-	// is the moment a test that ends the pass's bound itself ends it (boundEndsAtTheStall). Nil
-	// calls nothing, and the answer waits out its stall or its caller's end.
+	// stalled is called as the stand-in begins holding an answer back (stall), which is the
+	// moment a test that ends the pass's bound itself ends it (boundEndsAtTheStall). Nil calls
+	// nothing, and the answer waits for its caller's end.
 	stalled func()
-	// now is the test's clock for request timing. Nil keeps real request timing.
-	now func() time.Time
+	// clock is the moment every reset the stand-in answers is stamped from (X-RateLimit-Reset),
+	// and the clock its client reads a limit's wait against (client), so the wait a client reads
+	// is exactly the one the stand-in names. A stall is armed on it too. It stands at harnessStart
+	// and no test moves it, so a stall ends only with its request: at the pass's bound or at its
+	// caller's cancel.
+	clock *clocktest.Fake
 	// answerCodes is the status one path is answered with in place of its route's answer, which
 	// is how a test makes GitHub give up on or refuse that one read (answerStatus).
 	answerCodes map[string]int
@@ -134,6 +139,7 @@ func newFakeGitHub(t *testing.T) *fakeGitHub {
 		t:         t,
 		mux:       http.NewServeMux(),
 		installID: 1,
+		clock:     clocktest.New(harnessStart),
 		repos:     map[string]fakeRepository{},
 		runs:      map[string][]object{},
 		suites:    map[string][]object{},
@@ -367,18 +373,18 @@ func (f *fakeGitHub) serve(w http.ResponseWriter, r *http.Request) {
 	f.mu.Unlock()
 	if countable {
 		w.Header().Set("X-RateLimit-Resource", "core")
-		w.Header().Set("X-RateLimit-Reset", strconv.FormatInt(time.Now().Add(time.Hour).Unix(), 10))
+		w.Header().Set("X-RateLimit-Reset", strconv.FormatInt(f.clock.Now().Add(time.Hour).Unix(), 10))
 	}
 	if stall > 0 {
 		if stalled != nil {
 			stalled()
 		}
-		// GitHub is slower to answer this than the pass has left. The caller giving up on the
-		// request closes its context here, so the answer is abandoned at once rather than held
-		// until the wait is over, which would keep the server's own Close waiting at the end of
-		// the test.
+		// GitHub is slower to answer this than the pass has left. The wait is on the stand-in's
+		// clock, which no test moves, so only the caller giving up on the request ends it: its
+		// context closes here, and the answer is abandoned at once, which leaves the server's own
+		// Close nothing to wait for at the end of the test.
 		select {
-		case <-time.After(stall):
+		case <-f.clock.After(stall):
 		case <-r.Context().Done():
 			return
 		}
@@ -386,7 +392,7 @@ func (f *fakeGitHub) serve(w http.ResponseWriter, r *http.Request) {
 	if limited {
 		// GitHub's own answer to an exhausted rate limit.
 		w.Header().Set("X-RateLimit-Remaining", "0")
-		w.Header().Set("X-RateLimit-Reset", strconv.FormatInt(time.Now().Add(90*time.Second).Unix(), 10))
+		w.Header().Set("X-RateLimit-Reset", strconv.FormatInt(f.clock.Now().Add(90*time.Second).Unix(), 10))
 		w.WriteHeader(http.StatusForbidden)
 		fmt.Fprint(w, `{"message":"API rate limit exceeded"}`)
 		return
@@ -480,7 +486,8 @@ var appKeyPEM = sync.OnceValues(func() (string, error) {
 
 // client is a githubapp.Client on the binary's App key (appKeyPEM), pointed at this stand-in,
 // obeying and recording the shared rate limits as every Dispatch process's client does, with
-// options added.
+// options added. It reads a limit's wait against the stand-in's clock, the one each reset is
+// stamped from, so the wait it reads and records is exactly the one the stand-in names.
 func (f *fakeGitHub) client(limits githubapp.Limits, options ...githubapp.Option) *githubapp.Client {
 	f.t.Helper()
 	text, err := appKeyPEM()
@@ -488,7 +495,8 @@ func (f *fakeGitHub) client(limits githubapp.Limits, options ...githubapp.Option
 		f.t.Fatalf("generate App key: %v", err)
 	}
 	base := githubtest.Server(f.t, githubtest.Spec{Handle: f.serve})
-	client, err := githubapp.New(&auth.AppConfig{ClientID: "Iv1.cireconcile", PEM: text}, base, append([]githubapp.Option{githubapp.WithLimits(limits)}, options...)...)
+	defaults := []githubapp.Option{githubapp.WithLimits(limits), githubapp.WithRateLimitClock(f.clock)}
+	client, err := githubapp.New(&auth.AppConfig{ClientID: "Iv1.cireconcile", PEM: text}, base, append(defaults, options...)...)
 	if err != nil {
 		f.t.Fatalf("new client: %v", err)
 	}
@@ -569,7 +577,8 @@ func (f *fakeGitHub) failNext(path string) {
 	f.failOnce[path]++
 }
 
-// stall holds back every answer to path by wait, as GitHub answering a poller slowly does. A
+// stall holds back every answer to path by wait on the stand-in's clock, as GitHub answering a
+// poller slowly does. No test moves that clock, so the answer waits for its request to end. A
 // wait of zero answers it as fast as every other path again.
 func (f *fakeGitHub) stall(path string, wait time.Duration) {
 	f.mu.Lock()
@@ -687,11 +696,4 @@ func (f *fakeGitHub) forgetRequests() {
 	f.mu.Lock()
 	defer f.mu.Unlock()
 	f.requests = nil
-}
-
-func (f *fakeGitHub) clockNow() time.Time {
-	if f.now != nil {
-		return f.now()
-	}
-	return time.Now()
 }
