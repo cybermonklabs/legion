@@ -48,8 +48,13 @@ func checkTestMigration(t *testing.T, records *tables.Set, sql, wantRefusal stri
 
 func checkTestMigrationWithBase(t *testing.T, history []pgmigrate.Migration, base, head *tables.Set, sql, wantRefusal string) {
 	t.Helper()
+	checkTestMigrationWithHistories(t, history, history, base, head, sql, wantRefusal)
+}
+
+func checkTestMigrationWithHistories(t *testing.T, baseHistory, headHistory []pgmigrate.Migration, base, head *tables.Set, sql, wantRefusal string) {
+	t.Helper()
 	migrations := loadTestMigrations(t, map[string]string{testFile: sql})
-	result := checkAddedMigrations(testDir, history, migrations, base, head, nil)
+	result := checkAddedMigrations(testDir, baseHistory, headHistory, migrations, base, head, nil)
 	if wantRefusal == "" {
 		if len(result.refusals) != 0 || len(result.paths) != 1 || result.paths[0] != testDir+"/"+testFile {
 			t.Fatalf("added migration = %+v, want %s accepted", result, testFile)
@@ -63,6 +68,7 @@ func checkTestMigrationWithBase(t *testing.T, history []pgmigrate.Migration, bas
 func TestAnAddedMigrationNamesAKnownOwner(t *testing.T) {
 	t.Parallel()
 	records := loadTestRecords(t)
+	history := loadTestMigrations(t, map[string]string{"0001_issues.up.sql": "create table issues (title text);"})
 	for _, row := range []struct{ name, sql, refusal string }{
 		{"no owner", "alter table issues add column scratch_note text;", "line 1 must be -- owner:"},
 		{"unknown owner", "-- owner: not-a-dispatch-owner\nselect 1;", `unknown owner "not-a-dispatch-owner"`},
@@ -70,7 +76,9 @@ func TestAnAddedMigrationNamesAKnownOwner(t *testing.T) {
 		{"line 1", "-- owner: issues\nalter table public.issues add column scratch_note text;", ""},
 		{"line 2 with no marker", "-- summary\n-- owner: issues\nselect 1;", "line 1 must be -- owner:"},
 	} {
-		t.Run(row.name, func(t *testing.T) { checkTestMigration(t, records, row.sql, row.refusal) })
+		t.Run(row.name, func(t *testing.T) {
+			checkTestMigrationWithBase(t, history, records, records, row.sql, row.refusal)
+		})
 	}
 }
 
@@ -82,7 +90,7 @@ func TestAnOlderPullRequestOwnMigrationNeedsNoOwnerOrSquawk(t *testing.T) {
 		testFile: "create table unrecorded_fixture (id int);",
 		normal:   "-- owner: issues\nselect 1;",
 	})
-	result := checkAddedMigrations(testDir, nil, migrations, records, records, map[string]bool{testDir + "/" + testFile: true})
+	result := checkAddedMigrations(testDir, nil, nil, migrations, records, records, map[string]bool{testDir + "/" + testFile: true})
 	if len(result.refusals) != 0 {
 		t.Fatalf("added migrations were refused: %v", result.refusals)
 	}
@@ -134,6 +142,9 @@ func TestAnAddedMigrationWritesOnlyItsOwnersTables(t *testing.T) {
 	ownedBy := func(object, owner string) string {
 		return fmt.Sprintf("%s, owned by %q; put it in a migration of its own whose `-- owner:` line names %s", object, owner, owner)
 	}
+	ownedOn := func(object, owner, table string) string {
+		return ownedBy(object, owner) + fmt.Sprintf(" (on table %q)", table)
+	}
 	rows := []struct{ name, sql, refusal string }{
 		{"foreign write", `update public.events set payload = null;`, `table "events", owned by "platform"`},
 		{"foreign alter", `alter table events add column scratch_note text;`, `table "events", owned by "platform"`},
@@ -164,23 +175,35 @@ func TestAnAddedMigrationWritesOnlyItsOwnersTables(t *testing.T) {
 		{"RETURN QUERY EXECUTE with a foreign write", `create function scratch() returns setof text language plpgsql as $$ begin return query execute 'delete from events returning type'; end $$;`, `table "events", owned by "platform"`},
 		{"OPEN FOR EXECUTE with a non-constant query", `do $$ declare c refcursor; q text := current_setting('app.sql'); begin open c for execute q; end $$;`, "EXECUTE uses a non-constant string"},
 		{"replacement trigger function", `create or replace function issues_search() returns trigger language plpgsql as $$ begin new.search := to_tsvector(new.title); return new; end $$;`, ""},
-		{"drop foreign index", `drop index events_unpublished_ready;`, ownedBy(`drop index "events_unpublished_ready"`, "platform")},
-		{"rename foreign index", `alter index events_unpublished_ready rename to events_unpublished_other;`, ownedBy(`rename index "events_unpublished_ready"`, "platform")},
-		{"alter foreign index", `alter index events_unpublished_ready set (fillfactor = 80);`, ownedBy(`alter index "events_unpublished_ready"`, "platform")},
-		{"comment on foreign index", `comment on index events_unpublished_ready is 'other';`, ownedBy(`comment on index "events_unpublished_ready"`, "platform")},
-		{"create foreign index", `create index scratch_events_idx on events (type);`, ownedBy(`create index "scratch_events_idx"`, "platform")},
+		{"drop foreign index", `drop index events_unpublished_ready;`, ownedOn(`drop index "events_unpublished_ready"`, "platform", "events")},
+		{"rename foreign index", `alter index events_unpublished_ready rename to events_unpublished_other;`, ownedOn(`rename index "events_unpublished_ready"`, "platform", "events")},
+		{"alter foreign index", `alter index events_unpublished_ready set (fillfactor = 80);`, ownedOn(`alter index "events_unpublished_ready"`, "platform", "events")},
+		{"comment on foreign index", `comment on index events_unpublished_ready is 'other';`, ownedOn(`comment on index "events_unpublished_ready"`, "platform", "events")},
+		{"create foreign index", `create index scratch_events_idx on events (type);`, ownedOn(`create index "scratch_events_idx"`, "platform", "events")},
 		{"drop foreign function", `drop function public.events_session_title() cascade;`, ownedBy(`drop function "events_session_title"`, "agents")},
 		{"replace foreign function", `create or replace function events_session_title() returns trigger language plpgsql as $$ begin return new; end $$;`, ownedBy(`create or replace function "events_session_title"`, "agents")},
 		{"alter foreign function", `alter function events_session_title() stable;`, ownedBy(`alter function "events_session_title"`, "agents")},
 		{"grant on foreign table", `grant all on events to public;`, ownedBy(`grant on table "events"`, "platform")},
 		{"grant in schema", `grant select on all tables in schema public to public;`, `cannot attribute grant on all objects in schema "public" to one owner`},
-		{"revoke on foreign sequence", `revoke usage on sequence public.events_id_seq from public;`, ownedBy(`revoke on sequence "events_id_seq"`, "platform")},
-		{"restart foreign sequence", `alter sequence events_id_seq restart with 1;`, ownedBy(`alter sequence "events_id_seq"`, "platform")},
-		{"setval on foreign sequence", `select pg_catalog.setval('public.events_id_seq'::regclass, 1);`, ownedBy(`setval on sequence "events_id_seq"`, "platform")},
-		{"create foreign sequence", `create sequence scratch_events_id_seq owned by events.id;`, ownedBy(`create sequence "scratch_events_id_seq"`, "platform")},
-		{"rename foreign sequence", `alter sequence events_id_seq rename to old_events_id_seq;`, ownedBy(`rename sequence "events_id_seq"`, "platform")},
-		{"drop foreign sequence", `drop sequence events_id_seq;`, ownedBy(`drop sequence "events_id_seq"`, "platform")},
-		{"comment on foreign sequence", `comment on sequence events_id_seq is 'other';`, ownedBy(`comment on sequence "events_id_seq"`, "platform")},
+		{"revoke on foreign sequence", `revoke usage on sequence public.events_id_seq from public;`, ownedOn(`revoke on sequence "events_id_seq"`, "platform", "events")},
+		{"restart foreign sequence", `alter sequence events_id_seq restart with 1;`, ownedOn(`alter sequence "events_id_seq"`, "platform", "events")},
+		{"setval on foreign sequence", `select pg_catalog.setval('public.events_id_seq'::regclass, 1);`, ownedOn(`setval on sequence "events_id_seq"`, "platform", "events")},
+		{"create foreign sequence", `create sequence scratch_events_id_seq owned by events.id;`, ownedOn(`create sequence "scratch_events_id_seq"`, "platform", "events")},
+		{"rename foreign sequence", `alter sequence events_id_seq rename to old_events_id_seq;`, ownedOn(`rename sequence "events_id_seq"`, "platform", "events")},
+		{"drop foreign sequence", `drop sequence events_id_seq;`, ownedOn(`drop sequence "events_id_seq"`, "platform", "events")},
+		{"comment on foreign sequence", `comment on sequence events_id_seq is 'other';`, ownedOn(`comment on sequence "events_id_seq"`, "platform", "events")},
+		{"nextval on foreign sequence", `select nextval('events_id_seq');`, ownedOn(`nextval on sequence "events_id_seq"`, "platform", "events")},
+		{"nextval default on foreign sequence", `alter table issues add column scratch bigint default nextval('events_id_seq');`, ownedOn(`nextval on sequence "events_id_seq"`, "platform", "events")},
+		{"nextval on own sequence", `create table scratch (id bigserial); select nextval('scratch_id_seq');`, ""},
+		{"nextval with unreadable target", `select nextval(current_setting('app.sequence'));`, "cannot attribute nextval sequence argument to one owner"},
+		{"clean foreign GIN pending list", `select gin_clean_pending_list('events_person_words_destinations');`, ownedOn(`gin_clean_pending_list on index "events_person_words_destinations"`, "platform", "events")},
+		{"clean own GIN pending list", `select gin_clean_pending_list('issues_search');`, ""},
+		{"clean GIN pending list with unreadable target", `select gin_clean_pending_list(current_setting('app.index')::regclass);`, "cannot attribute gin_clean_pending_list index argument to one owner"},
+		{"create statistics on foreign table", `create statistics scratch on id, type from events;`, ownedOn(`create statistics "scratch"`, "platform", "events")},
+		{"create statistics on own table", `create statistics scratch on key, title from issues;`, ""},
+		{"create statistics with unreadable target", `create statistics scratch on key, title from other.issues;`, `cannot attribute create statistics "scratch" to one owner (on table "other.issues")`},
+		{"default grant", `alter default privileges in schema public grant select on tables to public;`, "cannot attribute ALTER DEFAULT PRIVILEGES ... GRANT to one owner"},
+		{"default revoke", `alter default privileges in schema public revoke usage on sequences from public;`, "cannot attribute ALTER DEFAULT PRIVILEGES ... REVOKE to one owner"},
 		{"create foreign policy", `create policy scratch on events using (true);`, ownedBy(`create policy "scratch"`, "platform") + ` (on table "events")`},
 		{"alter foreign policy", `alter policy scratch on events using (true);`, ownedBy(`alter policy "scratch"`, "platform") + ` (on table "events")`},
 		{"drop foreign policy", `drop policy scratch on events;`, ownedBy(`drop policy "scratch"`, "platform") + ` (on table "events")`},
@@ -188,6 +211,19 @@ func TestAnAddedMigrationWritesOnlyItsOwnersTables(t *testing.T) {
 		{"force foreign row-level security", `alter table events force row level security;`, ownedBy(`alter row-level security on table "events"`, "platform")},
 		{"drop foreign trigger", `drop trigger events_notify on events;`, ownedBy(`drop trigger "events_notify"`, "platform") + ` (on table "events")`},
 		{"create foreign trigger", `create trigger scratch after insert on events execute function events_session_title();`, ownedBy(`create trigger "scratch"`, "platform") + ` (on table "events")`},
+		{"replace foreign trigger with owned function", `create or replace trigger events_notify after insert on events for each row execute function issues_search();`, ownedOn(`create or replace trigger "events_notify"`, "platform", "events")},
+		{"replace trigger created in this file", `create trigger scratch after insert on events for each row execute function issues_search(); create or replace trigger scratch after insert on events for each row execute function issues_search();`, ""},
+		{"drop trigger created in this file", `create trigger scratch after insert on events for each row execute function issues_search(); drop trigger scratch on events;`, ""},
+		{"comment on own primary index", `comment on index issues_pkey is 'x';`, ""},
+		{"comment on renamed constraint index", `alter table issues rename constraint issues_pkey to renamed_issues_pkey; comment on index renamed_issues_pkey is 'x';`, ""},
+		{"comment on explicit constraint index", `alter table issues add constraint scratch_unique unique (title); comment on index scratch_unique is 'x';`, ""},
+		{"comment on primary index named by equivalent unique", `create table scratch (id int primary key, constraint scratch_named unique (id)); comment on index scratch_named is 'x';`, ""},
+		{"comment on discarded default primary name", `create table scratch (id int primary key, constraint scratch_named unique (id)); comment on index scratch_pkey is 'x';`, `cannot attribute comment on index "scratch_pkey" to one owner`},
+		{"comment on default index with included columns", `create table scratch (payload int, id int, unique (id) include (payload)); comment on index scratch_id_payload_key is 'x';`, ""},
+		{"comment on numbered default index", `create table scratch (id int); create index scratch_id_key on scratch (id); alter table scratch add unique (id); comment on index scratch_id_key1 is 'x';`, ""},
+		{"comment on truncated default index", `create table scratch_1234567890123456789012345678901234567890 (field_123456789012345678901234567890 int unique); comment on index scratch_123456789012345678901_field_12345678901234567890123_key is 'x';`, ""},
+		{"comment on exclusion index", `create table scratch (span int4range, exclude using gist (span with &&)); comment on index scratch_span_excl is 'x';`, ""},
+		{"comment on unreadable exclusion index", `create table scratch (span int4range, exclude using gist ((span + span) with &&)); comment on index scratch_expr_excl is 'x';`, `cannot attribute comment on index "scratch_expr_excl" to one owner`},
 		{"unattributed index", `drop index no_migration_creates_this_idx;`, `cannot attribute drop index "no_migration_creates_this_idx" to one owner`},
 		{"unowned sequence", `alter sequence merge_window_queue_requests owned by issues.key;`, `cannot attribute alter sequence "merge_window_queue_requests" to one owner`},
 		{"ambiguous index", `create table scratch (id int); create index scratch_idx on issues (key); create index scratch_idx on scratch (id); alter index scratch_idx set (fillfactor = 80);`, `cannot attribute alter index "scratch_idx" to one owner`},
@@ -210,7 +246,7 @@ func TestAnAddedMigrationWritesOnlyItsOwnersTables(t *testing.T) {
 		names[i] = fmt.Sprintf("%d_plant.up.sql", 20000000000001+i)
 		files[names[i]] = "-- owner: issues\n" + row.sql
 	}
-	result := checkAddedMigrations(testDir, history, loadTestMigrations(t, files), records, records, nil)
+	result := checkAddedMigrations(testDir, history, history, loadTestMigrations(t, files), records, records, nil)
 	outcomes := make(map[string]string, len(rows))
 	for _, file := range result.paths {
 		outcomes[file] = ""
@@ -229,6 +265,42 @@ func TestAnAddedMigrationWritesOnlyItsOwnersTables(t *testing.T) {
 			if !ok || (got == "") != (row.refusal == "") || !strings.Contains(got, row.refusal) {
 				t.Fatalf("%s: got %q (reported: %t), want %q", file, got, ok, row.refusal)
 			}
+		})
+	}
+
+	const replaced = "0001_fixture.up.sql"
+	const renamed = `create table obsolete (id bigserial); create index retained_index on obsolete (id); alter table obsolete rename to issues;`
+	const moved = renamed + `alter table issues set schema archive;`
+	const partitions = `create table issues (id int) partition by range (id); create table events partition of issues for values from (1) to (10);`
+	const attachment = `create table issues (id int) partition by range (id); create table events (id int); alter table issues attach partition events for values from (1) to (10);`
+	const baseIndex = `create table issues (id int); create index fixture_idx on issues (id);`
+	const foreignIndex = `create table events (id int); create index fixture_idx on events (id);`
+	for _, row := range []struct {
+		name, base, head, owner, sql, refusal string
+	}{
+		{"comment on another owner's primary index", "", "", "platform", `comment on index issues_pkey is 'x';`, ownedOn(`comment on index "issues_pkey"`, "issues", "issues")},
+		{"drop index of own renamed table", renamed, renamed, "issues", `drop index retained_index;`, ""},
+		{"drop index of foreign renamed table", renamed, renamed, "platform", `drop index retained_index;`, ownedOn(`drop index "retained_index"`, "issues", "issues")},
+		{"comment on index of own moved table", moved, moved, "issues", `comment on index archive.retained_index is 'x';`, ""},
+		{"reset sequence of foreign moved table", moved, moved, "platform", `alter sequence archive.obsolete_id_seq restart;`, ownedOn(`alter sequence "archive.obsolete_id_seq"`, "issues", "archive.issues")},
+		{"dropped table name is reused without changing the old binding", renamed + `drop table issues; create table obsolete (id int);`, renamed + `drop table issues; create table obsolete (id int);`, "platform", `drop index retained_index;`, ownedOn(`drop index "retained_index"`, "issues", "issues")},
+		{"index ownership differs between histories", baseIndex, foreignIndex, "issues", `drop index fixture_idx;`, `cannot attribute drop index "fixture_idx" to one owner: base and head bindings disagree (base table "issues", owner "issues"; head table "events", owner "platform")`},
+		{"index agrees across a replaced migration", baseIndex, baseIndex + `select 1;`, "issues", `drop index fixture_idx;`, ""},
+		{"index missing in one history", baseIndex, `create table issues (id int);`, "issues", `drop index fixture_idx;`, `cannot attribute drop index "fixture_idx" to one owner: base and head bindings disagree`},
+		{"index on foreign partition", partitions, partitions, "issues", `create index scratch on issues (id);`, ownedOn(`create index "scratch"`, "platform", "events")},
+		{"index on partition parent only", partitions, partitions, "issues", `create index scratch on only issues (id);`, ""},
+		{"truncate foreign partition", partitions, partitions, "issues", `truncate issues;`, ownedOn(`truncate table "issues"`, "platform", "events")},
+		{"index on attached foreign partition", attachment, attachment, "issues", `create index scratch on issues (id);`, ownedOn(`create index "scratch"`, "platform", "events")},
+		{"index after detaching foreign partition", attachment + `alter table issues detach partition events;`, attachment + `alter table issues detach partition events;`, "issues", `create index scratch on issues (id);`, ""},
+		{"index when partitions cannot be read", `select 1;`, `select 1;`, "issues", `create index scratch on issues (id);`, `cannot read partitions of table "issues"`},
+	} {
+		t.Run(row.name, func(t *testing.T) {
+			before, after := history, history
+			if row.base != "" {
+				before = loadTestMigrations(t, map[string]string{replaced: row.base})
+				after = loadTestMigrations(t, map[string]string{replaced: row.head})
+			}
+			checkTestMigrationWithHistories(t, before, after, records, records, "-- owner: "+row.owner+"\n"+row.sql, row.refusal)
 		})
 	}
 }
@@ -303,7 +375,7 @@ func TestContractTagsPrintsEachDistinctTagOnce(t *testing.T) {
 		second:                "-- owner: issues\n" + part("legion-envoy-v35.69.0"),
 	})
 	records := loadTestRecords(t)
-	result := checkAddedMigrations(testDir, head, migrationsAddedTo(base, head), records, records, nil)
+	result := checkAddedMigrations(testDir, base, head, migrationsAddedTo(base, head), records, records, nil)
 	if len(result.refusals) != 0 {
 		t.Fatalf("added migrations were refused: %v", result.refusals)
 	}

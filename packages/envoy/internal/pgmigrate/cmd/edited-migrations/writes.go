@@ -32,7 +32,9 @@ type writeReader struct {
 	baseFunctions, headFunctions map[string]string
 	created                      map[relation]bool
 	createdFunctions             map[relation]bool
-	history, objects             objectTables
+	history                      objectHistories
+	writableHistory              bool
+	triggers                     map[triggerKey]relation
 }
 
 func (w *writeReader) check(rel relation, records map[string]tables.Record, creates bool) error {
@@ -85,7 +87,7 @@ func (w *writeReader) tableChange(action, kind string, object, table relation) e
 
 func (w *writeReader) checkTableOwner(action, kind string, object, table relation, owner string) error {
 	err := w.checkOwner(action, kind, object, owner)
-	if err != nil && table.name != "" && object != table {
+	if err != nil && table.name != "" && (kind != "table" || object != table) {
 		return fmt.Errorf("%w (on table %q)", err, table)
 	}
 	return err
@@ -106,29 +108,83 @@ func objectKind(kind pg.ObjectType) string {
 
 func (w *writeReader) objectChange(action string, kind pg.ObjectType, object relation) error {
 	key := tableObjectName{kind, object}
-	table, historical := w.history[key]
-	if historical {
-		owner := recordOwner(table, w.head)
-		if owner == "" {
-			owner = recordOwner(table, w.base)
+	before := w.history.base.tables[w.history.base.objects[key].table]
+	after := w.history.head.tables[w.history.head.objects[key].table]
+	oldOwner := w.historyOwner(before, w.base, w.head)
+	newOwner := w.historyOwner(after, w.head, w.base)
+	kindName := objectKind(kind)
+	if oldOwner == newOwner && (before.name == after.name || newOwner == w.owner) {
+		return w.checkTableOwner(action, kindName, object, after.name, newOwner)
+	}
+	if oldOwner == newOwner {
+		return fmt.Errorf("%w (on table %q in the base history and %q in the head history)",
+			w.checkOwner(action, kindName, object, newOwner), before.name, after.name)
+	}
+	return fmt.Errorf("cannot attribute %s %s %q to one owner: base and head bindings disagree (base table %q, owner %q; head table %q, owner %q)",
+		action, kindName, object, before.name, oldOwner, after.name, newOwner)
+}
+
+func (w *writeReader) historyOwner(table historyTable, first, second map[string]tables.Record) string {
+	for _, name := range [2]relation{table.name, table.publicName} {
+		if owner := recordOwner(name, first); owner != "" {
+			return owner
 		}
-		if err := w.checkOwner(action, objectKind(kind), object, owner); err != nil {
+		if owner := recordOwner(name, second); owner != "" {
+			return owner
+		}
+	}
+	if w.created[table.name] {
+		return w.owner
+	}
+	return ""
+}
+
+func (w *writeReader) liveObject(kind pg.ObjectType, name relation) bool {
+	key := tableObjectName{kind, name}
+	return w.history.base.objects[key].live || w.history.head.objects[key].live
+}
+
+// Without ONLY, the statement reaches each attached partition. TRUNCATE
+// also includes ordinary inherited tables; CREATE INDEX does not.
+func (w *writeReader) checkChildren(action, kind string, object, parent relation, partitionsOnly bool) error {
+	for i, history := range [2]*objectHistory{w.history.base, w.history.head} {
+		first, second := w.base, w.head
+		if i == 1 {
+			first, second = second, first
+		}
+		root := history.names[parent]
+		if !history.tables[root].known {
+			return fmt.Errorf("cannot attribute %s %s %q: cannot read partitions of table %q", action, kind, object, parent)
+		}
+		if len(history.edges) == 0 {
+			continue
+		}
+		seen := map[int]bool{root: true}
+		var visit func(int) error
+		visit = func(id int) error {
+			for _, edge := range history.edges {
+				if edge.parent != id || seen[edge.child] || partitionsOnly && !edge.partition {
+					continue
+				}
+				seen[edge.child] = true
+				child := history.tables[edge.child]
+				if !child.known {
+					return fmt.Errorf("cannot attribute %s %s %q: cannot read partition %q of table %q", action, kind, object, child.name, parent)
+				}
+				if err := w.checkTableOwner(action, kind, object, child.name, w.historyOwner(child, first, second)); err != nil {
+					return err
+				}
+				if err := visit(edge.child); err != nil {
+					return err
+				}
+			}
+			return nil
+		}
+		if err := visit(root); err != nil {
 			return err
 		}
 	}
-	if local, known := w.objects[key]; known {
-		if historical {
-			if local == table {
-				return nil
-			}
-			return w.checkOwner(action, objectKind(kind), object, "")
-		}
-		return w.tableChange(action, objectKind(kind), object, local)
-	}
-	if historical {
-		return nil
-	}
-	return w.checkOwner(action, objectKind(kind), object, "")
+	return nil
 }
 
 func (w *writeReader) functionOwner(name relation) string {
@@ -154,23 +210,66 @@ func (w *writeReader) triggerChange(action string, trigger, table, function rela
 	return w.checkTableOwner(action, "trigger", trigger, table, owner)
 }
 
-func (w *writeReader) dropTrigger(target *pg.Node) error {
-	table, trigger := memberTarget(target)
-	var function relation
+type triggerKey struct {
+	table relation
+	name  string
+}
+
+func (w *writeReader) priorTrigger(table, trigger relation) (relation, map[string]tables.Record) {
 	records := w.base
 	if table.catalog == "" && table.schema == "public" {
 		if _, ok := records[table.name]; !ok {
 			records = w.head
 		}
-		record := records[table.name]
-		for _, t := range record.Triggers {
+	}
+	if function, ok := w.triggers[triggerKey{table, trigger.name}]; ok {
+		return function, records
+	}
+	if table.catalog == "" && table.schema == "public" {
+		for _, t := range records[table.name].Triggers {
 			if t.Name == trigger.name {
-				function = relation{schema: "public", name: t.Function}
-				break
+				return relation{schema: "public", name: t.Function}, records
 			}
 		}
 	}
-	return w.triggerChange("drop", trigger, table, function, records)
+	return relation{}, records
+}
+
+func (w *writeReader) note(stmt *pg.Node) {
+	if changesHistory(stmt) {
+		if !w.writableHistory {
+			base, head := w.history.base, w.history.head
+			w.history.base = base.clone()
+			w.history.head = w.history.base
+			if head != base {
+				w.history.head = head.clone()
+			}
+			w.writableHistory = true
+		}
+		w.history.base.apply(stmt)
+		if w.history.head != w.history.base {
+			w.history.head.apply(stmt)
+		}
+	}
+	switch n := stmt.Node.(type) {
+	case *pg.Node_CreateTrigStmt:
+		trigger := n.CreateTrigStmt
+		w.noteTrigger(relationOf(trigger.Relation), trigger.Trigname, qualifiedName(trigger.Funcname))
+	case *pg.Node_DropStmt:
+		if n.DropStmt.RemoveType == pg.ObjectType_OBJECT_TRIGGER {
+			for _, target := range n.DropStmt.Objects {
+				table, trigger := memberTarget(target)
+				w.noteTrigger(table, trigger.name, relation{})
+			}
+		}
+	}
+}
+
+func (w *writeReader) noteTrigger(table relation, name string, function relation) {
+	if w.triggers == nil {
+		w.triggers = make(map[triggerKey]relation)
+	}
+	w.triggers[triggerKey{table, name}] = function
 }
 
 func (w *writeReader) write(rel *pg.RangeVar) error {
@@ -182,10 +281,10 @@ func (w *writeReader) readSQL(sql string) error {
 	if err != nil {
 		return fmt.Errorf("parse SQL: %w", err)
 	}
-	return w.readParsedSQL(sql, parsed)
+	return w.readParsedSQL(sql, parsed, false)
 }
 
-func (w *writeReader) readParsedSQL(sql string, parsed *pg.ParseResult) error {
+func (w *writeReader) readParsedSQL(sql string, parsed *pg.ParseResult, track bool) error {
 	for _, stmt := range parsed.Stmts {
 		if fn := stmt.Stmt.GetCreateFunctionStmt(); fn != nil {
 			if err := w.checkNode(fn); err != nil {
@@ -204,6 +303,9 @@ func (w *writeReader) readParsedSQL(sql string, parsed *pg.ParseResult) error {
 		}
 		if err := w.walk(stmt.Stmt.ProtoReflect()); err != nil {
 			return err
+		}
+		if track {
+			w.note(stmt.Stmt)
 		}
 	}
 	return nil
@@ -239,6 +341,16 @@ func (w *writeReader) checkNode(node protoreflect.ProtoMessage) error {
 		return w.check(relationOf(n.Rel), w.head, true)
 	case *pg.ViewStmt:
 		return w.check(relationOf(n.View), w.head, !n.Replace)
+	case *pg.TruncateStmt:
+		for _, target := range n.Relations {
+			rv := target.GetRangeVar()
+			if rv.GetInh() {
+				table := relationOf(rv)
+				if err := w.checkChildren("truncate", "table", table, table, false); err != nil {
+					return err
+				}
+			}
+		}
 	case *pg.AlterTableStmt:
 		if n.Objtype == indexObject {
 			if err := w.objectChange("alter", indexObject, relationOf(n.Relation)); err != nil {
@@ -272,20 +384,30 @@ func (w *writeReader) checkNode(node protoreflect.ProtoMessage) error {
 		}
 	case *pg.IndexStmt:
 		table := relationOf(n.Relation)
-		index := relation{catalog: table.catalog, schema: table.schema, name: n.Idxname}
+		index := inSchema(table, n.Idxname)
+		action, kind, target := "create", "index", index
 		if index.name == "" {
-			return w.tableChange("create index on", "table", table, table)
+			action, kind, target = "create index on", "table", table
 		}
-		if err := w.tableChange("create", "index", index, table); err != nil {
+		if err := w.tableChange(action, kind, target, table); err != nil {
 			return err
 		}
-		if n.IfNotExists {
-			if _, known := w.history[tableObjectName{indexObject, index}]; known {
-				return w.objectChange("create", indexObject, index)
+		if n.IfNotExists && w.liveObject(indexObject, index) {
+			if err := w.objectChange(action, indexObject, index); err != nil {
+				return err
 			}
 		}
+		if n.Relation.GetInh() {
+			return w.checkChildren(action, kind, target, table, true)
+		}
 	case *pg.CreateSeqStmt:
-		return w.objectChange("create", sequenceObject, relationOf(n.Sequence))
+		name := relationOf(n.Sequence)
+		if w.liveObject(sequenceObject, name) {
+			if err := w.objectChange("create", sequenceObject, name); err != nil {
+				return err
+			}
+		}
+		return w.tableChange("create", "sequence", name, ownedBy(n.Options))
 	case *pg.AlterSeqStmt:
 		name := relationOf(n.Sequence)
 		if err := w.objectChange("alter", sequenceObject, name); err != nil {
@@ -312,9 +434,29 @@ func (w *writeReader) checkNode(node protoreflect.ProtoMessage) error {
 	case *pg.AlterFunctionStmt:
 		return w.functionChange("alter", n.Func)
 	case *pg.CreateTrigStmt:
-		return w.triggerChange("create", relation{name: n.Trigname}, relationOf(n.Relation), qualifiedName(n.Funcname), w.head)
+		table, trigger := relationOf(n.Relation), relation{name: n.Trigname}
+		action := "create"
+		if n.Replace {
+			action = "create or replace"
+			if previous, records := w.priorTrigger(table, trigger); previous.name != "" {
+				if err := w.triggerChange(action, trigger, table, previous, records); err != nil {
+					return err
+				}
+			}
+		}
+		return w.triggerChange(action, trigger, table, qualifiedName(n.Funcname), w.head)
 	case *pg.RuleStmt:
 		return w.write(n.Relation)
+	case *pg.CreateStatsStmt:
+		if len(n.Relations) != 1 || n.Relations[0].GetRangeVar().GetRelname() == "" {
+			return fmt.Errorf("cannot attribute CREATE STATISTICS to one owner: cannot read its table")
+		}
+		table := relationOf(n.Relations[0].GetRangeVar())
+		name := qualifiedName(n.Defnames)
+		if name.name == "" {
+			return w.tableChange("create statistics on", "table", table, table)
+		}
+		return w.tableChange("create", "statistics", name, table)
 	case *pg.CreatePolicyStmt:
 		return w.tableChange("create", "policy", relation{name: n.PolicyName}, relationOf(n.Table))
 	case *pg.AlterPolicyStmt:
@@ -382,7 +524,9 @@ func (w *writeReader) checkNode(node protoreflect.ProtoMessage) error {
 			case tableObject(n.RemoveType):
 				err = w.check(objectRelation(target, false), w.base, false)
 			case n.RemoveType == pg.ObjectType_OBJECT_TRIGGER:
-				err = w.dropTrigger(target)
+				table, trigger := memberTarget(target)
+				function, records := w.priorTrigger(table, trigger)
+				err = w.triggerChange("drop", trigger, table, function, records)
 			default:
 				err = w.namedChange("drop", n.RemoveType, target)
 			}
@@ -440,6 +584,13 @@ func (w *writeReader) functionChange(action string, target *pg.ObjectWithArgs) e
 }
 
 func (w *writeReader) grant(n *pg.GrantStmt) error {
+	if n.Targtype == pg.GrantTargetType_ACL_TARGET_DEFAULTS {
+		action := "GRANT"
+		if !n.IsGrant {
+			action = "REVOKE"
+		}
+		return fmt.Errorf("cannot attribute ALTER DEFAULT PRIVILEGES ... %s to one owner", action)
+	}
 	kind := n.Objtype
 	if !tableObject(kind) && kind != sequenceObject && !functionObject(kind) {
 		return nil
@@ -465,6 +616,14 @@ func (w *writeReader) grant(n *pg.GrantStmt) error {
 
 func (w *writeReader) call(fn *pg.FuncCall) error {
 	name, writes, kind := sqltree.ResolveCall(fn, w.functions)
+	if name.Schema == "" || name.Schema == "pg_catalog" {
+		switch name.Name {
+		case "setval", "nextval":
+			return w.changeRelationArgument(name.Name, sequenceObject, fn)
+		case "gin_clean_pending_list":
+			return w.changeRelationArgument(name.Name, indexObject, fn)
+		}
+	}
 	switch kind {
 	case sqltree.CallUnreadable:
 		return fmt.Errorf("unreadable SQL function name")
@@ -476,31 +635,28 @@ func (w *writeReader) call(fn *pg.FuncCall) error {
 				return err
 			}
 		}
-	case sqltree.CallBuiltin:
-		if name.Name == "setval" && (name.Schema == "" || name.Schema == "pg_catalog") {
-			return w.setSequence(fn)
-		}
 	}
 	return nil
 }
 
-func (w *writeReader) setSequence(fn *pg.FuncCall) error {
+func (w *writeReader) changeRelationArgument(action string, kind pg.ObjectType, fn *pg.FuncCall) error {
 	if len(fn.Args) > 0 {
 		arg := fn.Args[0]
 		if cast := arg.GetTypeCast(); cast != nil {
 			arg = cast.Arg
 		}
 		if value := arg.GetAConst().GetSval(); value != nil {
+			// A sequence target uses the same qualified-name grammar as an index.
 			parsed, err := pgquery.Parse("ALTER SEQUENCE " + value.Sval + " RESTART")
 			if err == nil && len(parsed.Stmts) == 1 {
 				seq := parsed.Stmts[0].Stmt.GetAlterSeqStmt()
 				if seq != nil && len(seq.Options) == 1 && seq.Options[0].GetDefElem().GetDefname() == "restart" {
-					return w.objectChange("setval on", sequenceObject, relationOf(seq.Sequence))
+					return w.objectChange(action+" on", kind, relationOf(seq.Sequence))
 				}
 			}
 		}
 	}
-	return fmt.Errorf("cannot attribute setval sequence argument to one owner")
+	return fmt.Errorf("cannot attribute %s %s argument to one owner", action, objectKind(kind))
 }
 
 func functionObject(kind pg.ObjectType) bool {

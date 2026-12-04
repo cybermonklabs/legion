@@ -5,9 +5,6 @@ import (
 	"context"
 	"errors"
 	"fmt"
-	"go/ast"
-	"go/parser"
-	"go/token"
 	"io"
 	"io/fs"
 	"maps"
@@ -16,10 +13,10 @@ import (
 	"path"
 	"path/filepath"
 	"slices"
-	"strconv"
 	"strings"
 
 	"github.com/sjawhar/envoy/internal/dispatch/tables"
+	"github.com/sjawhar/envoy/sqlcheck"
 )
 
 const (
@@ -196,7 +193,7 @@ func checkBaseline(ctx context.Context, root, dir, rev string, admission fileAdm
 		if err != nil {
 			return err
 		}
-		baseRules, err = readRegistry(data)
+		baseRules, err = sqlcheck.ReadRuleRegistry(data)
 		if err != nil {
 			return fmt.Errorf("%s:%s: %w", rev, registryPath, err)
 		}
@@ -205,7 +202,7 @@ func checkBaseline(ctx context.Context, root, dir, rev string, admission fileAdm
 	var headRules map[string]bool
 	data, err := fs.ReadFile(repo, registryPath)
 	if err == nil {
-		headRules, err = readRegistry(data)
+		headRules, err = sqlcheck.ReadRuleRegistry(data)
 	}
 	if err != nil && !errors.Is(err, fs.ErrNotExist) {
 		return fmt.Errorf("head:%s: %w", registryPath, err)
@@ -414,38 +411,6 @@ func checkPGXExceptions(repo fs.FS, rev string, oldConfig []byte, admission file
 		return fmt.Errorf("%s: %w", boundariesPath, err)
 	}
 	return nil
-}
-
-func readRegistry(data []byte) (map[string]bool, error) {
-	file, err := parser.ParseFile(token.NewFileSet(), registryPath, data, 0)
-	if err != nil {
-		return nil, err
-	}
-	names := make(map[string]bool)
-	for _, decl := range file.Decls {
-		gen, ok := decl.(*ast.GenDecl)
-		if !ok || gen.Tok != token.CONST {
-			continue
-		}
-		for _, spec := range gen.Specs {
-			values := spec.(*ast.ValueSpec)
-			if len(values.Names) != len(values.Values) {
-				return nil, errors.New("registry constants must each have a string value")
-			}
-			for _, value := range values.Values {
-				literal, ok := value.(*ast.BasicLit)
-				if !ok || literal.Kind != token.STRING {
-					return nil, errors.New("registry constants must be literal strings")
-				}
-				name, err := strconv.Unquote(literal.Value)
-				if err != nil || name == "" || names[name] {
-					return nil, fmt.Errorf("invalid or repeated rule %s", literal.Value)
-				}
-				names[name] = true
-			}
-		}
-	}
-	return names, nil
 }
 
 type baselineEntry struct {

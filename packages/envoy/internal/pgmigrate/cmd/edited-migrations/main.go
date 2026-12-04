@@ -113,7 +113,7 @@ func run(args []string, stdout, stderr io.Writer) int {
 				fmt.Fprintf(stderr, "edited-migrations: load Dispatch table owners at %s: %v\n", *base, err)
 				return 2
 			}
-			added = checkAddedMigrations(store.dir, head, newFiles, baseRecords, records, admitted)
+			added = checkAddedMigrations(store.dir, baseSet, head, newFiles, baseRecords, records, admitted)
 			added.report(report, *admitPR)
 			failed = failed || len(added.refusals) != 0
 		}
