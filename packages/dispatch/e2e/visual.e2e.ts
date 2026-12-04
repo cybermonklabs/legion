@@ -135,6 +135,7 @@ import {
 } from "./visual-guard";
 import {
   coveredIn,
+  frameParts,
   fullPageLayouts,
   layoutShotPath,
   notFoundMessage,
@@ -482,6 +483,7 @@ async function shoot(browser: Browser, route: ReviewedRoute, testInfo: TestInfo)
           )
           .toEqual([]);
 
+        // The route already settled under waitForRouteSettled (and settledPageHeight on touch rows) before C1 runs.
         const forbidden = await forbiddenSections(page, activeSections);
         if (forbidden.length > 0) schemeCoverageOk = false;
         expect
@@ -493,11 +495,13 @@ async function shoot(browser: Browser, route: ReviewedRoute, testInfo: TestInfo)
 
         const coveredLocators: readonly Locator[] = [
           ...shellParts(page),
+          ...frameParts(page),
           ...masks,
           ...(route.name === "not-found"
             ? [notFoundMessage(page)]
             : activeSections.map((section) => section.locate(page))),
         ];
+        // The route already settled under waitForRouteSettled (and settledPageHeight on touch rows) before C1 walks the DOM.
         const uncovered = await uncoveredParts(page, coveredLocators);
         if (uncovered.length > 0) schemeCoverageOk = false;
         expect
@@ -560,6 +564,7 @@ async function shoot(browser: Browser, route: ReviewedRoute, testInfo: TestInfo)
             await settledScrollTop(page);
             const locator = section.locate(page);
             if (touchViewport !== null && !held) {
+              // Checked after waitForRouteSettled, settledPageHeight and settledScrollTop right before capturing the section at the phone viewport.
               const box = await locator.boundingBox();
               if (box !== null && box.height > touchViewport.height) {
                 expect

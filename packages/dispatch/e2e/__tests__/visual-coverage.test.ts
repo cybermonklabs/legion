@@ -299,6 +299,32 @@ describe("visual review coverage, independence and granularity helpers", () => {
     expect(parts).toEqual(['region "Inner"']);
     expect(checkSectionGranularity({ id: "single" }, parts)).toBeNull();
   });
+  // C3-list
+  test("counts a list of records as one part", () => {
+    const listOfArticles = el("section", { "aria-label": "Records" }, [
+      el("ul", { "aria-label": "Items" }, [
+        el("li", {}, [el("article", { "aria-label": "First" }, ["A"])]),
+        el("li", {}, [el("article", { "aria-label": "Second" }, ["B"])]),
+      ]),
+    ]);
+
+    const listParts = topLevelParts(listOfArticles, () => true);
+    expect(listParts).toEqual(['list "Items"']);
+    expect(checkSectionGranularity({ id: "records" }, listParts)).toBeNull();
+
+    const tableOfForms = el("section", { "aria-label": "Projects" }, [
+      el("table", { "aria-label": "Projects" }, [
+        el("tbody", {}, [
+          el("tr", {}, [el("td", {}, [el("form", {}, [el("button", {}, ["Save"])])])]),
+          el("tr", {}, [el("td", {}, [el("form", {}, [el("button", {}, ["Save"])])])]),
+        ]),
+      ]),
+    ]);
+
+    const tableParts = topLevelParts(tableOfForms, () => true);
+    expect(tableParts).toEqual(['table "Projects"']);
+    expect(checkSectionGranularity({ id: "projects" }, tableParts)).toBeNull();
+  });
 
   // C3-wrapped
   test("reports two parts under one wrapper", () => {

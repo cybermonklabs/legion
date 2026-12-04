@@ -268,8 +268,10 @@ function coverageRuntime(op?: CoverageOp): CoverageHelpers | string[] {
   };
 
   const accessibleNameOf = (el: CoverageNode): string => {
+    // Synchronous DOM attribute read inside coverageRuntime over a settled page or plain test fixture.
     const ariaLabel = (el.getAttribute("aria-label") ?? "").replace(/\s+/g, " ").trim();
     if (ariaLabel !== "") return ariaLabel;
+    // Synchronous DOM attribute read inside coverageRuntime over a settled page or plain test fixture.
     const labelledBy = (el.getAttribute("aria-labelledby") ?? "").trim();
     if (labelledBy !== "") {
       const resolved = resolveLabelledBy(labelledBy);
@@ -277,6 +279,7 @@ function coverageRuntime(op?: CoverageOp): CoverageHelpers | string[] {
     }
     const tag = el.tagName.toUpperCase();
     if (tag === "IMG") {
+      // Synchronous DOM attribute read inside coverageRuntime over a settled page or plain test fixture.
       const alt = (el.getAttribute("alt") ?? "").replace(/\s+/g, " ").trim();
       if (alt !== "") return alt;
     }
@@ -305,6 +308,7 @@ function coverageRuntime(op?: CoverageOp): CoverageHelpers | string[] {
   };
 
   const roleOf = (el: CoverageNode, hasName: boolean): string => {
+    // Synchronous DOM attribute read inside coverageRuntime over a settled page or plain test fixture.
     const explicit = (el.getAttribute("role") ?? "").trim().toLowerCase();
     if (explicit !== "") return explicit;
     const tag = el.tagName.toUpperCase();
@@ -338,6 +342,7 @@ function coverageRuntime(op?: CoverageOp): CoverageHelpers | string[] {
       case "H6":
         return "heading";
       case "A":
+        // Synchronous DOM attribute read inside coverageRuntime over a settled page or plain test fixture.
         return el.getAttribute("href") !== null ? "link" : "";
       case "SECTION":
         return hasName ? "region" : "";
@@ -356,6 +361,7 @@ function coverageRuntime(op?: CoverageOp): CoverageHelpers | string[] {
     const name = accessibleNameOf(el);
     const role = roleOf(el, name !== "");
     if (role !== "" && name !== "") return `${role} "${name}"`;
+    // Synchronous DOM attribute read inside coverageRuntime over a settled page or plain test fixture.
     const testId = (el.getAttribute("data-testid") ?? "").trim();
     if (testId !== "") return `[data-testid="${testId}"]`;
     const tag = el.tagName.toLowerCase();
@@ -469,6 +475,23 @@ function coverageRuntime(op?: CoverageOp): CoverageHelpers | string[] {
     return Object.hasOwn(PART_ROLES, role);
   };
 
+  const LIST_OR_TABLE_TAGS: Record<string, true> = {
+    OL: true,
+    TABLE: true,
+    UL: true,
+  };
+
+  const LIST_OR_TABLE_ROLES: Record<string, true> = {
+    grid: true,
+    list: true,
+    table: true,
+  };
+
+  const isListOrTableElement = (el: CoverageNode): boolean => {
+    if (Object.hasOwn(LIST_OR_TABLE_TAGS, el.tagName.toUpperCase())) return true;
+    const role = (el.getAttribute("role") ?? "").trim().toLowerCase();
+    return Object.hasOwn(LIST_OR_TABLE_ROLES, role);
+  };
   const topLevelParts = (
     root: CoverageNode,
     isVisible: (node: CoverageNode) => boolean
@@ -492,6 +515,10 @@ function coverageRuntime(op?: CoverageOp): CoverageHelpers | string[] {
 
       const unwrapped: CoverageNode[] = [];
       for (const part of direct) {
+        if (isListOrTableElement(part)) {
+          unwrapped.push(part);
+          continue;
+        }
         const inner = collect(part);
         if (inner.length >= 2) {
           unwrapped.push(...inner);
@@ -521,11 +548,13 @@ function coverageRuntime(op?: CoverageOp): CoverageHelpers | string[] {
   ): string[] => {
     const violations: string[] = [];
     for (const { id, el } of sections) {
+      // Synchronous DOM attribute read inside coverageRuntime over a settled page or plain test fixture.
+      const testId = el.getAttribute("data-testid");
       if (el === body) {
         violations.push(`${id}: resolves to <body>`);
       } else if (el.tagName.toUpperCase() === "MAIN" || (main !== null && el === main)) {
         violations.push(`${id}: resolves to <main>`);
-      } else if (el.getAttribute("data-testid") === "app-shell") {
+      } else if (testId === "app-shell") {
         violations.push(`${id}: resolves to [data-testid="app-shell"]`);
       } else if (main !== null && containsNode(el, main)) {
         violations.push(`${id}: resolves to an ancestor of <main>`);
@@ -686,6 +715,7 @@ export async function findPresentUnshotParts(
 ): Promise<PresentUnshotPart[]> {
   const present: PresentUnshotPart[] = [];
   for (const part of parts) {
+    // Called after waitForRouteSettled (and settledPageHeight on touch rows) to record any drawn unshot part.
     const count = await part.locate(page).count();
     if (count > 0) {
       present.push({
@@ -724,6 +754,7 @@ export async function forbiddenSections(
   const entries: { readonly id: string; readonly el: ElementHandle<Element> }[] = [];
   try {
     for (const section of sections) {
+      // Called after waitForRouteSettled (and settledPageHeight on touch rows) to resolve each listed section handle once.
       const handles = (await section.locate(page).elementHandles()) as ElementHandle<Element>[];
       for (const handle of handles) {
         entries.push({ el: handle, id: section.id });
@@ -772,6 +803,7 @@ export async function sectionOrderOutOfOrder(
   const ids: string[] = [];
   const ys: number[] = [];
   for (const section of sections) {
+    // Called after waitForRouteSettled on Settings to read each listed section box in its settled layout.
     const box = await section.locate(page).boundingBox();
     if (box === null) continue;
     ids.push(section.id);

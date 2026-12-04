@@ -1,8 +1,8 @@
 /** The section inventory for the visual review (`e2e/visual.e2e.ts`): every shot route's sections
  *  in top-to-bottom order with the feature that owns each baseline, the parts the review seed does
- *  not draw (`unshotParts`), the two kept full-page shell layouts (`fullPageLayouts`), the shell's
- *  own chrome (`shellParts`), and the path and reporting helpers shared by the browser rows and
- *  `e2e/__tests__/visual-sections.test.ts`.
+ *  not draw (`unshotParts`), the two kept full-page shell layouts (`fullPageLayouts`), the shell
+ *  and layout-frame exclusions (`shellParts`, `frameParts`), and the path and reporting helpers
+ *  shared by the browser rows and `e2e/__tests__/visual-sections.test.ts`.
  *
  *  Each section gets its own `locator.toHaveScreenshot` baseline beside its owning feature at
  *  `web/src/features/<owner>/__screenshots__/<project>/<route>-<id>-<scheme>.png`, so edits to two
@@ -115,14 +115,70 @@ function issueTabsSection(): ShotSection {
   };
 }
 
-function desktopMarginSection(projects?: readonly VisualProject[]): ShotSection {
-  return {
-    id: "margin",
-    // Wrapper holds both the 2 px "Resize margin" <hr> and the "Review margin" aside at 1280 px (Margin.tsx:152-156).
-    locate: (page) => testId(page, "desktop-margin-shell"),
+function reviewMargin(page: Page): Locator {
+  return page.getByRole("complementary", { exact: true, name: "Review margin" });
+}
+
+const MARGIN_ASK_WHOLE_REASON =
+  "AskCard (web/src/features/inbox/AskCard.tsx:368) draws both its answer <form> and its " +
+  'Recipients <section aria-label="Recipients"> (plus the HIGH urgency notch on high-urgency ' +
+  "asks) inside one <article data-ask-card> card; neither part stands or changes apart from it.";
+
+/** Desktop review-margin panels inside `aside[aria-label="Review margin"]` (`MarginSheet.tsx:297-309`).
+ *  The sticky aside (`xl:sticky xl:h-dvh xl:w-full xl:overflow-y-auto`) sits inside the fixed-width
+ *  `desktop-margin-shell` (`shrink-0`), so none of these panels follows the main column's height or
+ *  takes width from it; the `<aside>` itself is frame, and `<hr aria-label="Resize margin">` is
+ *  excluded by `frameParts`. Routes with Decisions (`issue-spec`) split `margin-needs-you`,
+ *  `margin-ask` and `margin-decisions` inside `Margin review items`; routes without Decisions keep
+ *  `Margin review items` (heading + single AskCard) as `margin-ask`. */
+function desktopMarginSections(options?: {
+  readonly hasDecisions?: boolean;
+  readonly projects?: readonly VisualProject[];
+}): readonly ShotSection[] {
+  const projectField = options?.projects === undefined ? {} : { projects: options.projects };
+  const tabs: ShotSection = {
+    id: "margin-tabs",
+    locate: (page) => parent(reviewMargin(page).getByRole("tablist")),
     owner: "margin",
-    ...(projects === undefined ? {} : { projects }),
+    ...projectField,
   };
+  if (options?.hasDecisions === true) {
+    return [
+      tabs,
+      {
+        id: "margin-needs-you",
+        locate: (page) =>
+          reviewMargin(page).getByRole("heading", { exact: true, level: 2, name: "Needs you" }),
+        owner: "margin",
+        ...projectField,
+      },
+      {
+        id: "margin-ask",
+        locate: (page) => reviewMargin(page).locator('[data-margin-section="needs-you"]'),
+        owner: "margin",
+        whole: MARGIN_ASK_WHOLE_REASON,
+        ...projectField,
+      },
+      {
+        id: "margin-decisions",
+        locate: (page) =>
+          reviewMargin(page).getByRole("region", { exact: true, name: "Decisions" }),
+        owner: "margin",
+        ...projectField,
+      },
+    ];
+  }
+  return [
+    tabs,
+    {
+      id: "margin-ask",
+      locate: (page) =>
+        reviewMargin(page).getByRole("region", { exact: true, name: "Margin review items" }),
+      owner: "margin",
+      whole: MARGIN_ASK_WHOLE_REASON,
+      ...projectField,
+    },
+  ];
 }
 
 const PRIORITIES_WHOLE_REASON =
@@ -155,13 +211,49 @@ export const shotSections: Readonly<Record<string, readonly ShotSection[]>> = {
       owner: "settings",
     },
     {
+      id: "projects-heading",
+      locate: (page) => region(page, "Projects").locator(":scope > h2"),
+      owner: "settings",
+    },
+    {
+      id: "projects-intro",
+      locate: (page) => region(page, "Projects").locator(":scope > p").first(),
+      owner: "settings",
+    },
+    {
       id: "projects",
-      locate: (page) => region(page, "Projects"),
+      locate: (page) => region(page, "Projects").locator(':scope > [data-control="table-shell"]'),
+      owner: "settings",
+    },
+    {
+      id: "projects-note",
+      locate: (page) => region(page, "Projects").locator(":scope > p").nth(1),
+      owner: "settings",
+    },
+    {
+      id: "projects-new",
+      locate: (page) => region(page, "Projects").locator(":scope > form"),
+      owner: "settings",
+    },
+    {
+      id: "agent-tokens-heading",
+      locate: (page) => region(page, "Agent tokens").locator(":scope > h2"),
+      owner: "settings",
+    },
+    {
+      id: "agent-tokens-intro",
+      locate: (page) => region(page, "Agent tokens").locator(":scope > p"),
       owner: "settings",
     },
     {
       id: "agent-tokens",
-      locate: (page) => region(page, "Agent tokens"),
+      locate: (page) =>
+        region(page, "Agent tokens").locator(':scope > [data-control="table-shell"]'),
+      owner: "settings",
+    },
+    {
+      id: "agent-tokens-new",
+      locate: (page) => region(page, "Agent tokens").locator(":scope > form"),
       owner: "settings",
     },
     {
@@ -175,8 +267,24 @@ export const shotSections: Readonly<Record<string, readonly ShotSection[]>> = {
       owner: "credentials",
     },
     {
+      id: "architecture-sources-heading",
+      locate: (page) => region(page, "Architecture sources").locator(":scope > h2"),
+      owner: "settings",
+    },
+    {
+      id: "architecture-sources-intro",
+      locate: (page) => region(page, "Architecture sources").locator(":scope > p"),
+      owner: "settings",
+    },
+    {
       id: "architecture-sources",
-      locate: (page) => region(page, "Architecture sources"),
+      locate: (page) =>
+        region(page, "Architecture sources").locator(':scope > [data-control="table-shell"]'),
+      owner: "settings",
+    },
+    {
+      id: "architecture-sources-new",
+      locate: (page) => region(page, "Architecture sources").locator(":scope > form"),
       owner: "settings",
     },
     {
@@ -190,8 +298,23 @@ export const shotSections: Readonly<Record<string, readonly ShotSection[]>> = {
       owner: "issue-page",
     },
     {
+      id: "legion-heading",
+      locate: (page) => region(page, "Legion").locator(":scope > h2"),
+      owner: "settings",
+    },
+    {
+      id: "legion-intro",
+      locate: (page) => region(page, "Legion").locator(":scope > p"),
+      owner: "settings",
+    },
+    {
       id: "legion",
-      locate: (page) => region(page, "Legion"),
+      locate: (page) => region(page, "Legion").locator(':scope > [data-control="table-shell"]'),
+      owner: "settings",
+    },
+    {
+      id: "legion-new",
+      locate: (page) => region(page, "Legion").locator(":scope > form"),
       owner: "settings",
     },
   ],
@@ -258,6 +381,10 @@ export const shotSections: Readonly<Record<string, readonly ShotSection[]>> = {
       id: "list",
       locate: (page) => page.locator("[data-agents-list]"),
       owner: "agents",
+      whole:
+        "WindowedList (web/src/features/agents/AgentsPage.tsx:1683-1708) draws one <article> " +
+        "per agent session inside [data-agents-list]; each article is a record drawn by the " +
+        "list and no record changes apart from it.",
     },
   ],
   broadcasts: [
@@ -286,6 +413,10 @@ export const shotSections: Readonly<Record<string, readonly ShotSection[]>> = {
           .locator(":scope > div")
           .filter({ has: page.getByRole("article") }),
       owner: "agents",
+      whole:
+        "BroadcastPage (web/src/features/agents/BroadcastPage.tsx:253-262) draws one <article> " +
+        "(BroadcastRecipientRow) per recipient inside this container; each article is a record " +
+        "drawn by the recipient list and no record changes apart from it.",
     },
   ],
   "issue-dashboard": [
@@ -301,7 +432,7 @@ export const shotSections: Readonly<Record<string, readonly ShotSection[]>> = {
       locate: (page) => region(page, "Progress"),
       owner: "dashboard",
     },
-    desktopMarginSection(),
+    ...desktopMarginSections(),
   ],
   "issue-spec": [
     issueHeaderSection(),
@@ -320,6 +451,11 @@ export const shotSections: Readonly<Record<string, readonly ShotSection[]>> = {
       locate: (page) =>
         region(page, "Document editor").getByRole("article", { exact: true, name: "Document" }),
       owner: "doc",
+      whole:
+        'The document editor (ProofDocument) draws inline ask typed blocks (<section data-proof-block-type="ask">) ' +
+        "with their embedded AskCard footer (answer <form> and Recipients <section>) inside its " +
+        "ProseMirror body; those parts are drawn only by the document editor as the document's " +
+        "own content.",
     },
     {
       id: "requirements",
@@ -327,7 +463,7 @@ export const shotSections: Readonly<Record<string, readonly ShotSection[]>> = {
       locate: (page) => testId(page, "spec-requirements").or(testId(page, "spec-no-requirements")),
       owner: "issue",
     },
-    desktopMarginSection(["visual"]),
+    ...desktopMarginSections({ hasDecisions: true, projects: ["visual"] }),
     {
       id: "review-panel",
       locate: (page) => page.getByRole("complementary", { exact: true, name: "Review panel" }),
@@ -343,7 +479,7 @@ export const shotSections: Readonly<Record<string, readonly ShotSection[]>> = {
       locate: (page) => page.getByRole("tabpanel", { exact: true, name: "Children" }),
       owner: "issue",
     },
-    desktopMarginSection(),
+    ...desktopMarginSections(),
   ],
   "issue-artifacts": [
     issueHeaderSection(),
@@ -363,7 +499,7 @@ export const shotSections: Readonly<Record<string, readonly ShotSection[]>> = {
           .filter({ has: page.locator('[data-testid^="artifact-"]') }),
       owner: "artifacts",
     },
-    desktopMarginSection(),
+    ...desktopMarginSections(),
   ],
   "issue-activity": [
     issueHeaderSection(),
@@ -373,7 +509,7 @@ export const shotSections: Readonly<Record<string, readonly ShotSection[]>> = {
       locate: (page) => page.getByRole("list", { exact: true, name: "Issue activity" }),
       owner: "activity",
     },
-    desktopMarginSection(),
+    ...desktopMarginSections(),
   ],
   "issue-plan": [
     issueHeaderSection(),
@@ -387,13 +523,17 @@ export const shotSections: Readonly<Record<string, readonly ShotSection[]>> = {
       id: "document",
       locate: (page) => region(page, "Document editor"),
       owner: "doc",
+      whole:
+        'The document editor (ProofDocument) draws the document\'s typed plan_task <section data-proof-block-type="plan_task"> ' +
+        "blocks inside its ProseMirror body; each block is content drawn only by the document " +
+        "editor and none changes apart from it.",
     },
     {
       id: "tasks",
       locate: (page) => page.getByRole("list", { exact: true, name: "Plan tasks" }),
       owner: "plan",
     },
-    desktopMarginSection(),
+    ...desktopMarginSections(),
   ],
   "issue-verification": [
     issueHeaderSection(),
@@ -402,13 +542,17 @@ export const shotSections: Readonly<Record<string, readonly ShotSection[]>> = {
       id: "document",
       locate: (page) => region(page, "Document editor"),
       owner: "doc",
+      whole:
+        'The document editor (ProofDocument) draws the document\'s typed check <section data-proof-block-type="check"> ' +
+        "blocks inside its ProseMirror body; each block is content drawn only by the document " +
+        "editor and none changes apart from it.",
     },
     {
       id: "checks",
       locate: (page) => page.getByRole("list", { exact: true, name: "Checks" }),
       owner: "verification",
     },
-    desktopMarginSection(),
+    ...desktopMarginSections(),
   ],
   "issue-artifact": [
     issueHeaderSection(),
@@ -422,6 +566,10 @@ export const shotSections: Readonly<Record<string, readonly ShotSection[]>> = {
       id: "document",
       locate: (page) => region(page, "Document editor"),
       owner: "doc",
+      whole:
+        'The document editor (ProofDocument) draws the document\'s typed requirement <section data-proof-block-type="requirement"> ' +
+        "blocks inside its ProseMirror body; each block is content drawn only by the document " +
+        "editor and none changes apart from it.",
     },
     {
       id: "versions",
@@ -433,7 +581,7 @@ export const shotSections: Readonly<Record<string, readonly ShotSection[]>> = {
       locate: (page) => region(page, "Referenced by"),
       owner: "refs",
     },
-    desktopMarginSection(),
+    ...desktopMarginSections(),
   ],
   priorities: prioritiesPageSection(),
   "priorities-in-flight": prioritiesPageSection(),
@@ -444,13 +592,76 @@ export const shotSections: Readonly<Record<string, readonly ShotSection[]>> = {
       // The left column (`div.min-w-0.flex-1`, PriorityPage.tsx:187) holding the back link, header, description and work table.
       locate: (page) => parent(testId(page, "priority-header")),
       owner: "priorities",
+      projects: ["visual"],
       whole:
         "The back link, header, description and work region share the column whose work table " +
         "takes the room left under them (web/src/components/table-layout.ts:400-432, boxHeightNow).",
     },
     {
+      id: "back-link",
+      locate: (page) => page.getByRole("link", { exact: true, name: "‹ Priorities" }),
+      owner: "priorities",
+      projects: ["visual-phone"],
+    },
+    {
+      id: "header",
+      locate: (page) => testId(page, "priority-header"),
+      owner: "priorities",
+      projects: ["visual-phone"],
+    },
+    {
+      id: "description",
+      locate: (page) => region(page, "Description"),
+      owner: "priorities",
+      projects: ["visual-phone"],
+    },
+    {
+      id: "open-in",
+      locate: (page) => region(page, "Work advancing this priority").locator(":scope > p"),
+      owner: "priorities",
+      projects: ["visual-phone"],
+    },
+    {
+      id: "work-summary",
+      locate: (page) =>
+        parent(
+          region(page, "Priority issues").getByRole("group", {
+            exact: true,
+            name: "Issues by status",
+          })
+        ),
+      owner: "project",
+      projects: ["visual-phone"],
+      whole:
+        'IssuesTable\'s status summary card draws the segmented status bar (<fieldset aria-label="Issues by status">) ' +
+        "together with its matching legend (<ul>) when statusLegend is set " +
+        "(web/src/features/priorities/PriorityPage.tsx:60); the legend is drawn only for that bar " +
+        "and neither changes apart from the summary card.",
+    },
+    {
+      id: "work-filters",
+      locate: (page) => region(page, "Priority issues").locator('[data-control="control-row"]'),
+      owner: "project",
+      projects: ["visual-phone"],
+    },
+    {
+      id: "work-table",
+      locate: (page) => testId(page, "issues-table-scroll"),
+      owner: "project",
+      projects: ["visual-phone"],
+    },
+    {
+      id: "work-pager",
+      locate: (page) => testId(page, "issues-table-pager"),
+      owner: "project",
+      projects: ["visual-phone"],
+    },
+    {
       id: "margin",
-      locate: (page) => page.getByRole("complementary", { exact: true, name: "Margin" }),
+      // The `<ol>` inside fixed-width `aside[aria-label="Margin"]` (`lg:w-70 shrink-0`, PriorityMargin.tsx:121-127),
+      // so the aside is frame and the list's height never stretches to `main` on desktop.
+      locate: (page) =>
+        page.getByRole("complementary", { exact: true, name: "Margin" }).locator(":scope > ol"),
       owner: "priorities",
     },
   ],
@@ -497,7 +708,7 @@ export const shotSections: Readonly<Record<string, readonly ShotSection[]>> = {
       locate: (page) => region(page, "Referenced by"),
       owner: "refs",
     },
-    desktopMarginSection(),
+    ...desktopMarginSections(),
   ],
   delivery: [
     {
@@ -663,6 +874,19 @@ export function shellParts(page: Page): readonly Locator[] {
     testId(page, "drafts-not-kept"),
     testId(page, "connection-pill"),
   ];
+}
+/** Layout-frame elements excluded from page-section coverage (C1) and shot by nothing: elements
+ *  whose box is the room neighbouring columns leave, so no section can hold them without C2
+ *  coupling.
+ *
+ *  - `separator "Resize margin"` (`web/src/features/margin/Margin.tsx:157-164`): a painted 1 px
+ *    vertical rule (`h-full w-2 border-l`) spanning the full height of `desktop-margin-shell`
+ *    beside the main column, so its height follows every main section's height. Its drag and
+ *    keyboard resize behaviour is held by `e2e/issue-page-d.e2e.ts:246-270`,
+ *    `e2e/decision-card-first-line.e2e.ts:467-491`, `web/src/features/margin/Margin.test.tsx:2321-2342`,
+ *    and `web/src/app.test.tsx:936-971`. */
+export function frameParts(page: Page): readonly Locator[] {
+  return [page.getByRole("separator", { exact: true, name: "Resize margin" })];
 }
 
 /** The not-found message section (`web/src/features/shell/NotFoundPage.tsx:26`), covered beside
