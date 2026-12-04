@@ -383,13 +383,37 @@ const PANE_THREAD_REPLY_FIELD =
 const PANE_AGENT_THREAD_FIELD =
   '[data-testid="inbox-pane"] [data-inbox-agent-composer] textarea[data-picker-field~="references"]';
 
-/** The Inbox page's own bar (`InboxBar.tsx`); the drawer draws another, `project-issues`'s. */
-function inboxBar(page: Page): Locator {
-  return page.locator("#main-content [data-inbox-bar]");
+/** The Inbox page's control row (`Inbox.tsx`, `ControlRow`): its search box, its Filter and its
+ *  View. The drawer draws another, `project-issues`'s. */
+function inboxControlRow(page: Page): Locator {
+  return page.locator('#main-content [data-control="control-row"]');
 }
 
-/** The Inbox page's states: the four R2 names, then the bar's, the reading column's ask card's
- *  and its fields' (W2), and the palette and shortcut list as the Inbox draws them (W2, table 2). */
+/** The Inbox page's one Filter (`Inbox.tsx`, `PanelTrigger`), carrying `aria-haspopup="dialog"`. */
+function inboxFilterButton(page: Page): Locator {
+  return inboxControlRow(page).locator('button[data-control="panel-trigger"]');
+}
+
+/** The Inbox page's View (`Inbox.tsx`, `DisplayMenu`), carrying `aria-haspopup="dialog"`. */
+function inboxViewButton(page: Page): Locator {
+  return inboxControlRow(page).locator('button[data-control="display-menu"]');
+}
+
+/** Every field of an open Inbox Filter panel (`Inbox.tsx`): the one `MultiSelect`, each named
+ *  "Filter by …", in the panel `PanelTrigger` portals to the body, on the page and in the drawer
+ *  alike. */
+const INBOX_FILTER_FIELD =
+  '[role="dialog"][aria-label="Filter"] button[aria-haspopup="listbox"][aria-label^="Filter by "]';
+
+/** The rail's Search button (`app.tsx`, `RailButton`). Its `aria-keyshortcuts` names the one key
+ *  that opens the palette on the reader's platform, `Meta+K` on a Mac and `Control+K` elsewhere,
+ *  so the selector matches its end, which either platform's value holds; the rail's other
+ *  shortcut, New issue's, is `C`. */
+const RAIL_SEARCH_BUTTON = '[data-testid="app-shell"] aside button[aria-keyshortcuts$="+K"]';
+
+/** The Inbox page's states: the four R2 names, then the control row's, the reading column's ask
+ *  card's and its fields' (W2), and the palette and shortcut list as the Inbox draws them (W2,
+ *  table 2). */
 const inboxStates: readonly [ReviewState, ...ReviewState[]] = [
   {
     covers: {
@@ -496,43 +520,42 @@ const inboxStates: readonly [ReviewState, ...ReviewState[]] = [
     opens: [],
   },
 
-  // --- The bar (`InboxBar.tsx`) ---
+  // --- The control row (`Inbox.tsx`, `ControlRow`) ---
   {
-    // The bar's one Filter disclosure, which draws the filter fields in place under it.
-    covers: ["#main-content [data-inbox-bar] button[data-inbox-filter]"],
+    // The row's one Filter (`PanelTrigger`), whose panel holds the five fields.
+    covers: ['#main-content [data-control="control-row"] button[data-control="panel-trigger"]'],
     name: "filter-open",
     open: async (page) => {
-      await inboxBar(page).locator("button[data-inbox-filter]").click();
+      await pressTrigger(inboxFilterButton(page));
     },
-    opened: (page) => inboxBar(page).locator("[data-inbox-filter-fields]"),
-    opens: [],
+    opened: (page) => page.getByRole("dialog", { exact: true, name: "Filter" }),
+    opens: ["components/PanelTrigger.tsx"],
+    trigger: inboxFilterButton,
   },
   {
-    // Every field of the open Filter row (Type, Urgency, Priority, Project, State, Assignee) is
-    // the same `MultiSelect` (`InboxBar.tsx`, `AssigneeFilter.tsx`).
-    covers: [
-      '#main-content [data-inbox-bar] [data-inbox-filter-fields] button[aria-haspopup="listbox"]',
-    ],
+    // Every field of the open Filter panel (Type, Urgency, Priority, Project, Assignee) is the
+    // same `MultiSelect` (`Inbox.tsx`'s `renderFilterControls`).
+    covers: [INBOX_FILTER_FIELD],
     name: "filter-picker-open",
     open: async (page) => {
-      await inboxBar(page).locator("button[data-inbox-filter]").click();
-      await openMultiSelect(
-        page,
-        inboxBar(page).locator('[data-inbox-filter-fields] button[aria-haspopup="listbox"]').first()
-      );
+      await pressTrigger(inboxFilterButton(page));
+      const panel = page.getByRole("dialog", { exact: true, name: "Filter" });
+      await expect(panel).toBeVisible();
+      await openMultiSelect(page, panel.locator(INBOX_FILTER_FIELD).first());
     },
     opened: (page) => openedMultiSelectPanel(page, "inbox/filter-picker-open"),
     opens: ["components/MultiSelect.tsx"],
   },
   {
-    // The bar's one View menu button (`ViewMenu.tsx`).
-    covers: ["#main-content [data-inbox-bar] button[data-inbox-view]"],
+    // The row's one View (`DisplayMenu`).
+    covers: ['#main-content [data-control="control-row"] button[data-control="display-menu"]'],
     name: "view-menu-open",
     open: async (page) => {
-      await inboxBar(page).locator("button[data-inbox-view]").click();
+      await pressTrigger(inboxViewButton(page));
     },
-    opened: (page) => inboxBar(page).getByRole("menu", { exact: true, name: "View" }),
-    opens: ["features/inbox/ViewMenu.tsx"],
+    opened: (page) => page.getByRole("dialog", { exact: true, name: "View" }),
+    opens: ["components/PanelTrigger.tsx"],
+    trigger: inboxViewButton,
   },
 
   // --- The reading column's ask card (`AskCard.tsx`, `AskBody.tsx`, `AskRecipients.tsx`) ---
@@ -681,7 +704,7 @@ const inboxStates: readonly [ReviewState, ...ReviewState[]] = [
   {
     covers: [
       // The rail's Search button on `inbox` (`app.tsx`, `RailButton`).
-      '[data-testid="app-shell"] aside button[aria-keyshortcuts="Control+K Meta+K"]',
+      RAIL_SEARCH_BUTTON,
       // The Search palette's own combobox input (`SearchPalette.tsx`), expanded while the palette
       // shows rows rather than opening a second popup.
       '[role="dialog"][aria-label="Search"] input[role="combobox"][aria-controls="search-results"]',
@@ -788,18 +811,17 @@ const SHAPED_BLOCK_WORDS = "One command, a seeded corpus, a signed-in browser.";
  *  reference picker it hosts (W2). */
 const issueSpecStates: readonly [ReviewState, ...ReviewState[]] = [
   {
-    // The select it presses. The opener rows read no native select, so it credits nothing there.
-    covers: ['select[aria-label="Version"]'],
-    // The select keeps the focus while the browser draws its list, so the witness is the select
-    // itself, matched only while that list shows (measured to match in the pinned Chromium).
-    focusInWitness: true,
+    // The Spec toolbar's one version list in the tab row (`SpecToolbar.tsx`, `MultiSelect`).
+    covers: ['[data-testid="issue-tabs"] button[aria-haspopup="listbox"]'],
     name: "version-picker-open",
     open: async (page) => {
-      await page.locator('select[aria-label="Version"]').focus();
-      await page.keyboard.press("Alt+ArrowDown");
+      await openMultiSelect(
+        page,
+        page.getByTestId("issue-tabs").locator('button[aria-haspopup="listbox"]')
+      );
     },
-    opened: (page) => page.locator('select[aria-label="Version"]:open'),
-    opens: [],
+    opened: (page) => openedMultiSelectPanel(page, "issue-spec/version-picker-open"),
+    opens: ["components/MultiSelect.tsx"],
   },
   {
     // The header's Request changes: the dialog trigger that follows the approval chip, itself a
@@ -1064,11 +1086,9 @@ function openedMultiSelectPanel(page: Page, stateName: string): Locator {
   return page.locator(`[id="${panelId}"]`);
 }
 
-/** The rail's Search button (`app.tsx`, `RailButton`), carrying `aria-haspopup="dialog"`. */
+/** The rail's Search button (`RAIL_SEARCH_BUTTON`), carrying `aria-haspopup="dialog"`. */
 function railSearchButton(page: Page): Locator {
-  return page
-    .getByTestId("app-shell")
-    .locator('aside button[aria-keyshortcuts="Control+K Meta+K"]');
+  return page.locator(RAIL_SEARCH_BUTTON);
 }
 
 /** The rail's New issue button (`app.tsx`, `RailButton`), carrying `aria-haspopup="dialog"`. */
@@ -1095,6 +1115,18 @@ async function openInboxDrawer(page: Page): Promise<Locator> {
   await expect(drawer).toBeVisible();
   await expect(drawer.locator("[data-inbox-row]").first()).toBeVisible();
   return drawer;
+}
+
+/** The Filter of the Inbox drawer's control row (`Inbox.tsx`, `PanelTrigger`). */
+function drawerFilterButton(page: Page): Locator {
+  return inboxDrawer(page).locator(
+    '[data-control="control-row"] button[data-control="panel-trigger"]'
+  );
+}
+
+/** The View of the Inbox drawer's control row (`Inbox.tsx`, `DisplayMenu`). */
+function drawerViewButton(page: Page): Locator {
+  return inboxDrawer(page).locator('button[data-control="display-menu"]');
 }
 
 /** The band toggle `project-issues/drawer-band-folded` folded on each page, by exact name. */
@@ -1227,22 +1259,25 @@ const projectIssuesStates: readonly [ReviewState, ...ReviewState[]] = [
     trigger: railPeekButton,
   },
   {
-    // The Filter disclosure inside the Inbox drawer (`InboxBar.tsx`).
-    covers: ['[data-testid="inbox-drawer"] button[data-inbox-filter]'],
+    // The Filter trigger of the control row inside the Inbox drawer (`Inbox.tsx`, `PanelTrigger`).
+    covers: [
+      '[data-testid="inbox-drawer"] [data-control="control-row"] button[data-control="panel-trigger"]',
+    ],
     coversOn: "every-route",
     name: "drawer-filter-open",
     open: async (page) => {
-      const drawer = await openInboxDrawer(page);
-      await drawer.locator("button[data-inbox-filter]").click();
+      await openInboxDrawer(page);
+      await pressTrigger(drawerFilterButton(page));
     },
-    opened: (page) => inboxDrawer(page).locator("[data-inbox-filter-fields]"),
-    opens: [],
+    opened: (page) => page.getByRole("dialog", { exact: true, name: "Filter" }),
+    opens: ["components/PanelTrigger.tsx"],
+    trigger: drawerFilterButton,
   },
   {
     covers: [
-      // Every filter MultiSelect in the drawer's Filter row (Type, Urgency, Priority, Project,
-      // State, Assignee) is the same `MultiSelect` component (`InboxBar.tsx`, `AssigneeFilter.tsx`).
-      '[data-testid="inbox-drawer"] [data-inbox-filter-fields] button[aria-haspopup="listbox"]',
+      // Every field of the drawer's open Filter panel (Type, Urgency, Priority, Project,
+      // Assignee) is the same `MultiSelect` component (`Inbox.tsx`).
+      INBOX_FILTER_FIELD,
       // The search combobox inside any open `MultiSelect` panel (`MultiSelect.tsx`): rendered
       // with `aria-expanded="true"` only while its listbox is already open, never a separate
       // popup opener.
@@ -1251,27 +1286,27 @@ const projectIssuesStates: readonly [ReviewState, ...ReviewState[]] = [
     coversOn: "every-route",
     name: "drawer-filter-picker-open",
     open: async (page) => {
-      const drawer = await openInboxDrawer(page);
-      await drawer.locator("button[data-inbox-filter]").click();
-      await openMultiSelect(
-        page,
-        drawer.locator('[data-inbox-filter-fields] button[aria-haspopup="listbox"]').first()
-      );
+      await openInboxDrawer(page);
+      await pressTrigger(drawerFilterButton(page));
+      const panel = page.getByRole("dialog", { exact: true, name: "Filter" });
+      await expect(panel).toBeVisible();
+      await openMultiSelect(page, panel.locator(INBOX_FILTER_FIELD).first());
     },
     opened: (page) => openedMultiSelectPanel(page, "project-issues/drawer-filter-picker-open"),
     opens: ["components/MultiSelect.tsx"],
   },
   {
-    // The View menu trigger inside the Inbox drawer (`ViewMenu.tsx`).
-    covers: ['[data-testid="inbox-drawer"] button[data-inbox-view]'],
+    // The View trigger of the control row inside the Inbox drawer (`Inbox.tsx`, `DisplayMenu`).
+    covers: ['[data-testid="inbox-drawer"] button[data-control="display-menu"]'],
     coversOn: "every-route",
     name: "drawer-view-menu-open",
     open: async (page) => {
-      const drawer = await openInboxDrawer(page);
-      await drawer.locator("button[data-inbox-view]").click();
+      await openInboxDrawer(page);
+      await pressTrigger(drawerViewButton(page));
     },
-    opened: (page) => inboxDrawer(page).getByRole("menu", { exact: true, name: "View" }),
-    opens: ["features/inbox/ViewMenu.tsx"],
+    opened: (page) => page.getByRole("dialog", { exact: true, name: "View" }),
+    opens: ["components/PanelTrigger.tsx"],
+    trigger: drawerViewButton,
   },
   {
     // Every band toggle inside the Inbox drawer is the same `DisclosureToggle` (`InboxGroups.tsx`).
@@ -1551,7 +1586,7 @@ const projectIssuesStates: readonly [ReviewState, ...ReviewState[]] = [
   {
     covers: [
       // The rail's Search button on `project-issues` (`app.tsx`, `RailButton`).
-      '[data-testid="app-shell"] aside button[aria-keyshortcuts="Control+K Meta+K"]',
+      RAIL_SEARCH_BUTTON,
       // The Search palette's own combobox input (`SearchPalette.tsx`), expanded while the palette
       // shows rows rather than opening a second popup.
       '[role="dialog"][aria-label="Search"] input[role="combobox"][aria-controls="search-results"]',
@@ -2298,7 +2333,7 @@ const issueConversationStates: readonly [ReviewState, ...ReviewState[]] = [
   {
     covers: [
       // The rail's Search button (`app.tsx`, `RailButton`).
-      '[data-testid="app-shell"] aside button[aria-keyshortcuts="Control+K Meta+K"]',
+      RAIL_SEARCH_BUTTON,
       // The palette's own combobox input (`SearchPalette.tsx`), expanded while the palette shows
       // rows rather than opening a second popup.
       '[role="dialog"][aria-label="Search"] input[role="combobox"][aria-controls="search-results"]',
@@ -3259,7 +3294,7 @@ const agentsStates: readonly [ReviewState, ...ReviewState[]] = [
     covers: [
       // The rail's Search button on `agents` (`app.tsx`, `RailButton`), pressed since `/` here
       // focuses the page's own search field.
-      '[data-testid="app-shell"] aside button[aria-keyshortcuts="Control+K Meta+K"]',
+      RAIL_SEARCH_BUTTON,
       // The Search palette's own combobox input (`SearchPalette.tsx`), expanded while the palette
       // shows rows rather than opening a second popup.
       '[role="dialog"][aria-label="Search"] input[role="combobox"][aria-controls="search-results"]',
@@ -3305,7 +3340,7 @@ const priorityStates: readonly [ReviewState, ...ReviewState[]] = [
   {
     covers: [
       // The rail's Search button on every generic-palette page (`app.tsx`, `RailButton`).
-      '[data-testid="app-shell"] aside button[aria-keyshortcuts="Control+K Meta+K"]',
+      RAIL_SEARCH_BUTTON,
       // The palette's own combobox input (`SearchPalette.tsx`), expanded while the palette shows
       // rows rather than opening a second popup.
       '[role="dialog"][aria-label="Search"] input[role="combobox"][aria-controls="search-results"]',
@@ -3865,7 +3900,7 @@ const projectArchitectureStates: readonly [ReviewState, ...ReviewState[]] = [
   {
     covers: [
       // The rail's Search button on `project-architecture` (`app.tsx`, `RailButton`).
-      '[data-testid="app-shell"] aside button[aria-keyshortcuts="Control+K Meta+K"]',
+      RAIL_SEARCH_BUTTON,
       // The Search palette's own combobox input (`SearchPalette.tsx`), expanded while the palette
       // shows rows rather than opening a second popup.
       '[role="dialog"][aria-label="Search"] input[role="combobox"][aria-controls="search-results"]',
@@ -4016,7 +4051,7 @@ const projectDocumentsStates: readonly [ReviewState, ...ReviewState[]] = [
   {
     covers: [
       // The rail's Search button on `project-documents` (`app.tsx`, `RailButton`).
-      '[data-testid="app-shell"] aside button[aria-keyshortcuts="Control+K Meta+K"]',
+      RAIL_SEARCH_BUTTON,
       // The Search palette's own combobox input (`SearchPalette.tsx`), expanded while the palette
       // shows rows rather than opening a second popup.
       '[role="dialog"][aria-label="Search"] input[role="combobox"][aria-controls="search-results"]',
@@ -4201,7 +4236,7 @@ const projectDocumentStates: readonly [ReviewState, ...ReviewState[]] = [
   {
     covers: [
       // The rail's Search button on `project-document` (`app.tsx`, `RailButton`).
-      '[data-testid="app-shell"] aside button[aria-keyshortcuts="Control+K Meta+K"]',
+      RAIL_SEARCH_BUTTON,
       // The Search palette's own combobox input (`SearchPalette.tsx`), expanded while the palette
       // shows rows rather than opening a second popup.
       '[role="dialog"][aria-label="Search"] input[role="combobox"][aria-controls="search-results"]',
@@ -5064,9 +5099,6 @@ export const notReviewedPopups: Readonly<Record<string, string>> = {
   "features/issue-page/IssueAddMenu.tsx":
     "It belongs to the opt-in new issue page (INFRA-1196), a non-goal of the parent, which no " +
     "route of the review table draws.",
-  "features/issue-page/IssuePresets.tsx":
-    "It belongs to the opt-in new issue page (INFRA-1196), a non-goal of the parent, which no " +
-    "route of the review table draws.",
   "features/issue-page/contents-frame.tsx":
     "It belongs to the opt-in new issue page (INFRA-1196), a non-goal of the parent, which no " +
     "route of the review table draws.",
@@ -5152,7 +5184,12 @@ export const dialogTriggers: readonly DialogTrigger[] = [
     file: "components/DisplayMenu.tsx",
     kind: "button",
     presses: true,
-    states: ["project-issues/view-open", "priorities/view-open"],
+    states: [
+      "project-issues/view-open",
+      "priorities/view-open",
+      "inbox/view-menu-open",
+      "project-issues/drawer-view-menu-open",
+    ],
     text: "control={CONTROL.displayMenu}",
   },
   {
@@ -5208,6 +5245,14 @@ export const dialogTriggers: readonly DialogTrigger[] = [
   },
   {
     dialog: "components/PanelTrigger.tsx",
+    file: "features/inbox/Inbox.tsx",
+    kind: "button",
+    presses: true,
+    states: ["inbox/filter-open", "project-issues/drawer-filter-open"],
+    text: "onOpenChange={setFilterOpen}",
+  },
+  {
+    dialog: "components/PanelTrigger.tsx",
     file: "features/search/SearchPalette.tsx",
     kind: "button",
     presses: true,
@@ -5244,7 +5289,7 @@ export const dialogTriggers: readonly DialogTrigger[] = [
       "project-document/decline-open",
       "issue-dashboard/waiting-decline-open",
     ],
-    text: "onClick={() => setOpen(true)}",
+    text: "heldPress(write.isPending, () => setOpen(true))",
   },
   {
     dialog: "features/delivery/DrillDown.tsx",
@@ -5325,7 +5370,7 @@ export const dialogTriggers: readonly DialogTrigger[] = [
       "issue-artifacts/reviews-open",
       "issue-spec/header-reviews-open",
     ],
-    text: "onClick={() => setReviewsOpen(true)}",
+    text: "setReviewsOpen(true)",
   },
   {
     dialog: "features/doc/ApprovalChip.tsx",
@@ -5333,7 +5378,7 @@ export const dialogTriggers: readonly DialogTrigger[] = [
     kind: "button",
     presses: true,
     states: ["issue-spec/request-changes-open"],
-    text: "setRequestChangesOpen(true)",
+    text: "requestChangesPress.onClick()",
   },
   {
     dialog: "features/doc/NameVersionDialog.tsx",
@@ -5454,10 +5499,11 @@ export const dialogTriggers: readonly DialogTrigger[] = [
     kind: "select",
     presses: false,
     reason:
-      "No: a native select, whose own popup is its list, and it asks only where Dispatch's dry " +
-      'run refuses the move, in the same dialog as "Close issue".',
+      "No: a pick in the Status list, the shared `MultiSelect`'s single pick: an option of a " +
+      "listbox and no button, which asks only where Dispatch's dry run refuses the move, in the " +
+      'same dialog as "Close issue".',
     states: ["issue-conversation/parent-status-open"],
-    text: 'aria-label="Status"',
+    text: 'label="Status"',
   },
   {
     dialog: "features/issue/parent-status/ParentStatusDialog.tsx",
@@ -5585,7 +5631,7 @@ export const dialogTriggers: readonly DialogTrigger[] = [
     kind: "button",
     presses: true,
     states: SEARCH_OPEN_STATES,
-    text: 'ariaKeyshortcuts="Control+K Meta+K"',
+    text: 'ariaKeyshortcuts={MOD_KEY_LABEL === "⌘" ? "Meta+K" : "Control+K"}',
   },
   {
     dialog: "features/search/SearchPalette.tsx",
