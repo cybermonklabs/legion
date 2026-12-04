@@ -2,7 +2,9 @@
 
 // The scan behind lock_wait_guard_test.go: the lock-wait inventory, its AST checks of helper
 // sites, its _test.go lookup for PastTheRolesDefault tests, and the planted-source helpers its
-// controls run on. It declares no Test* function of its own.
+// controls run on. The migrations' lock functions it reads and the locals it folds into a
+// statement are lock_wait_functions_test.go's, and the check of an exempt location's entries is
+// lock_wait_guard_test.go's. It declares no Test* function of its own.
 
 package api
 
@@ -25,30 +27,42 @@ import (
 	"testing"
 )
 
-// lockWaitInventory is what takeLockWaitInventory finds: how many files it read, each helper site
-// and each exemption as the log prints them, the package directories that hold a helper site, and
-// every problem, each sorted.
+// lockWaitInventory is what takeLockWaitInventory finds: how many files it read, the lock
+// functions of the migrations, each helper site and each exemption as the log prints them, the
+// package directories that hold a helper site, and every problem, each sorted.
 type lockWaitInventory struct {
-	files       int
-	helperSites []string
-	exemptions  []string
-	helperDirs  []string
-	problems    []string
+	files         int
+	lockFunctions []string
+	helperSites   []string
+	exemptions    []string
+	helperDirs    []string
+	problems      []string
 }
 
-// takeLockWaitInventory reads the files of sources in scope, with the module's string constants,
-// and holds each site of a lock that waits to the two lists
-// (TestEveryLockOnlyStatementWaitsThroughTheLockWaitHelpers).
+// takeLockWaitInventory is takeLockWaitInventoryWith over the server's migrations, read from disk
+// once per test binary (sharedServerMigrations).
 func takeLockWaitInventory(sources []moduleSource, constants map[string]string) lockWaitInventory {
+	migrations, err := sharedServerMigrations()
+	if err != nil {
+		return lockWaitInventory{problems: []string{fmt.Sprintf("read the server's migrations: %v", err)}}
+	}
+	return takeLockWaitInventoryWith(sources, constants, migrations)
+}
+
+// takeLockWaitInventoryWith reads the files of sources in scope, with the module's string
+// constants and the lock functions migrations define (lockFunctionsIn), and holds each site of a
+// lock that waits to the two lists (TestEveryLockOnlyStatementWaitsThroughTheLockWaitHelpers).
+func takeLockWaitInventoryWith(sources []moduleSource, constants map[string]string, migrations []sqlMigration) lockWaitInventory {
+	lockFunctions := lockFunctionsIn(migrations)
 	var files []*lockWaitFile
 	for _, source := range sources {
 		rel := strings.TrimPrefix(filepath.ToSlash(source.path), moduleRoot+"/")
 		if inLockWaitScope(rel) {
-			files = append(files, readLockWaitFile(source, rel, constants))
+			files = append(files, readLockWaitFile(source, rel, constants, lockFunctions))
 		}
 	}
-	scan := newLockWaitScan(files, constants)
-	inventory := lockWaitInventory{files: len(files)}
+	scan := newLockWaitScan(files, constants, lockFunctions)
+	inventory := lockWaitInventory{files: len(files), lockFunctions: slices.Sorted(maps.Keys(lockFunctions))}
 	found := map[string]map[string]bool{}
 	dirs := map[string]bool{}
 	for _, f := range files {
@@ -63,7 +77,7 @@ func takeLockWaitInventory(sources []moduleSource, constants map[string]string) 
 			}
 			found[f.rel][location] = true
 			helper := slices.Contains(lockWaitHelperSites[f.rel], location)
-			reason, exempt := lockWaitExemptions[f.rel][location]
+			entries, exempt := lockWaitExemptions[f.rel][location]
 			switch {
 			case helper && exempt:
 				inventory.problems = append(inventory.problems, fmt.Sprintf("%s %s is in lockWaitHelperSites and in lockWaitExemptions: name it in one", f.rel, location))
@@ -75,12 +89,9 @@ func takeLockWaitInventory(sources []moduleSource, constants map[string]string) 
 					inventory.helperSites = append(inventory.helperSites, site.String()+note)
 				}
 			case exempt:
-				for _, site := range sites {
-					inventory.exemptions = append(inventory.exemptions, fmt.Sprintf("%s (%s)", site, reason))
-					if problem := reason.problem(site, f.statements[location]); problem != "" {
-						inventory.problems = append(inventory.problems, problem)
-					}
-				}
+				exemptions, problems := checkExemptions(f, location, sites, entries, lockFunctions)
+				inventory.exemptions = append(inventory.exemptions, exemptions...)
+				inventory.problems = append(inventory.problems, problems...)
 			default:
 				for _, site := range sites {
 					inventory.problems = append(inventory.problems, fmt.Sprintf("%s %s takes a lock that waits, outside the lock-wait helpers and on neither list: %s. "+
@@ -98,9 +109,11 @@ func takeLockWaitInventory(sources []moduleSource, constants map[string]string) 
 		}
 	}
 	for file, locations := range lockWaitExemptions {
-		for location := range locations {
+		for location, entries := range locations {
 			if !found[file][location] {
-				inventory.problems = append(inventory.problems, fmt.Sprintf("%s %s is in lockWaitExemptions, but the scan finds no lock that waits there: drop the entry, or name the site the lock moved to", file, location))
+				for _, entry := range entries {
+					inventory.problems = append(inventory.problems, staleExemption(file, location, entry))
+				}
 			}
 		}
 	}
@@ -113,11 +126,12 @@ func takeLockWaitInventory(sources []moduleSource, constants map[string]string) 
 
 // problem is what is wrong with site standing in lockWaitExemptions for reason, whose location
 // holds statements, or "" where its statement shows nothing wrong.
-func (reason lockWaitReason) problem(site lockWaitSite, statements []string) string {
+func (reason lockWaitReason) problem(site lockWaitSite, statements []string, lockFunctions map[string]bool) string {
 	var fault string
 	switch reason {
 	case rowLockReadsItsAnswer:
-		if constantSelect.MatchString(site.statement) || strings.HasPrefix(site.statement, "select pg_advisory_") && !strings.Contains(site.statement, " from ") {
+		if constantSelect.MatchString(site.statement) || strings.HasPrefix(site.statement, "select pg_advisory_") && !strings.Contains(site.statement, " from ") ||
+			lockFunctionCall(site.statement, lockFunctions) {
 			fault = "it returns no data"
 		}
 	case rowLockReadsWhetherARowAnswered:
@@ -237,12 +251,13 @@ var (
 // takesALockThatWaits reports whether statement, normalised, takes a lock that waits for its
 // holder: it is a table lock statement with no nowait (tableLockStatement); it holds a semicolon
 // and a table lock with no nowait (tableLockWaits), as a lock after another statement of the same
-// text does; or it reads as SQL, by a select or a perform, and takes an advisory lock but a try,
-// the owner lock function at a level that waits, a table lock with no nowait, or a row lock with no
-// skip locked or nowait. A text that is only the words `lock table`, as internal/pgmigrate's
-// tables of statement kinds hold them, names no table and takes no lock.
-func takesALockThatWaits(statement string) bool {
-	if tableLockStatement.MatchString(statement) {
+// text does; its only work is to call a lock function of lockFunctions (lockFunctionCall); or it
+// reads as SQL, by a select or a perform, and takes an advisory lock but a try, the owner lock
+// function at a level that waits, a table lock with no nowait, or a row lock with no skip locked
+// or nowait. A text that is only the words `lock table`, as internal/pgmigrate's tables of
+// statement kinds hold them, names no table and takes no lock.
+func takesALockThatWaits(statement string, lockFunctions map[string]bool) bool {
+	if tableLockStatement.MatchString(statement) || lockFunctionCall(statement, lockFunctions) {
 		return true
 	}
 	if strings.Contains(statement, ";") && tableLockWaits(statement) {
@@ -314,20 +329,24 @@ func sprintfText(call *ast.CallExpr, pkg string, constants map[string]string) (s
 	return fmt.Sprintf(format, args...), true
 }
 
-// argumentText is the text a call's argument carries: a literal, a `+` chain, a resolved
-// constant, or a fmt.Sprintf whose format resolves.
-func argumentText(arg ast.Expr, pkg string, constants map[string]string) (string, bool) {
+// argumentTexts is the text a call's argument carries: a literal, a `+` chain, a resolved
+// constant, or a fmt.Sprintf whose format resolves; a chain once for each value that the locals of
+// locals it concatenates can take (foldedTexts).
+func argumentTexts(arg ast.Expr, pkg string, constants map[string]string, locals foldedLocals) []string {
 	if call, ok := ast.Unparen(arg).(*ast.CallExpr); ok {
-		return sprintfText(call, pkg, constants)
+		if text, ok := sprintfText(call, pkg, constants); ok {
+			return []string{text}
+		}
+		return nil
 	}
-	return literalText(ast.Unparen(arg), pkg, constants)
+	return foldedTexts(ast.Unparen(arg), pkg, constants, locals)
 }
 
-// statementsWithin is sqlStatementsIn over node with each fmt.Sprintf in it rendered too
-// (sprintfText), every statement normalised.
-func statementsWithin(node ast.Node, pkg string, constants map[string]string) []string {
+// statementsWithin is sqlStatementsIn over node, the locals of locals folded (foldedStatementsIn),
+// with each fmt.Sprintf in it rendered too (sprintfText), every statement normalised.
+func statementsWithin(node ast.Node, pkg string, constants map[string]string, locals foldedLocals) []string {
 	var statements []string
-	for _, statement := range sqlStatementsIn(node, pkg, constants) {
+	for _, statement := range foldedStatementsIn(node, pkg, constants, locals) {
 		statements = append(statements, strings.TrimSpace(statement))
 	}
 	ast.Inspect(node, func(visited ast.Node) bool {
@@ -375,9 +394,26 @@ func eachLocatedNode(file *ast.File, visit func(node ast.Node, function, value s
 }
 
 // lockWaitStatements is sqlStatementsByFunction over file with each fmt.Sprintf rendered as well
-// (sprintfText), named by the function or the package-level value that holds it.
-func lockWaitStatements(file *ast.File, constants map[string]string) []locatedStatement {
+// (sprintfText), named by the function or the package-level value that holds it. The functions of
+// each name that locals maps a function of to its folded locals are walked again, those locals
+// folded (foldedStatementsIn), since sqlStatementsByFunction names a statement by its function's
+// name alone.
+func lockWaitStatements(file *ast.File, constants map[string]string, locals map[ast.Node]foldedLocals) []locatedStatement {
 	statements := sqlStatementsByFunction(file, constants)
+	refolded := map[string]bool{}
+	for function := range locals {
+		refolded[function.(*ast.FuncDecl).Name.Name] = true
+	}
+	if len(refolded) > 0 {
+		statements = slices.DeleteFunc(statements, func(statement locatedStatement) bool { return refolded[statement.function] })
+		for _, declared := range file.Decls {
+			if function, ok := declared.(*ast.FuncDecl); ok && refolded[function.Name.Name] {
+				for _, statement := range foldedStatementsIn(function, file.Name.Name, constants, locals[function]) {
+					statements = append(statements, locatedStatement{function: function.Name.Name, statement: statement})
+				}
+			}
+		}
+	}
 	eachLocatedNode(file, func(node ast.Node, function, value string) {
 		ast.Inspect(node, func(visited ast.Node) bool {
 			if call, ok := visited.(*ast.CallExpr); ok {
@@ -414,7 +450,7 @@ func builderFields(file *ast.File, constants map[string]string) map[string]map[s
 			if fields[value] == nil {
 				fields[value] = map[string]string{}
 			}
-			for _, statement := range statementsWithin(literal, file.Name.Name, constants) {
+			for _, statement := range statementsWithin(literal, file.Name.Name, constants, nil) {
 				fields[value][statement] = key.Name
 			}
 			return false
@@ -500,8 +536,8 @@ func (s lockWaitSite) String() string {
 }
 
 // lockWaitCall is one call of a file in scope: whether it is a lock-wait helper (or a Queue after
-// a lift of the default in the same declaration, liftsTheDefault), the text each argument carries
-// where it resolves to one (argumentText), and what its arguments carry (carriedBy).
+// a lift of the default in the same declaration, liftsTheDefault), the texts each argument carries
+// where it resolves to text (argumentTexts), and what its arguments carry (carriedBy).
 type lockWaitCall struct {
 	call    *ast.CallExpr
 	helper  bool
@@ -517,7 +553,8 @@ type lockWaitRange struct {
 }
 
 // lockWaitFile is one file in scope as the inventory reads it: its sites, every statement of each
-// location, lock or not, and its calls and ranges over a call.
+// location, lock or not, its calls and ranges over a call, and the locals each of its functions
+// folds (foldableLocals), where it folds one.
 type lockWaitFile struct {
 	rel, dir, pkg string
 	source        moduleSource
@@ -525,6 +562,7 @@ type lockWaitFile struct {
 	statements    map[string][]string
 	calls         []lockWaitCall
 	ranges        []lockWaitRange
+	locals        map[ast.Node]foldedLocals
 }
 
 // at names node's place in f, as a problem prints it.
@@ -532,12 +570,19 @@ func (f *lockWaitFile) at(node ast.Node) string {
 	return f.rel + ":" + strconv.Itoa(f.source.positions.Position(node.Pos()).Line)
 }
 
-func readLockWaitFile(source moduleSource, rel string, constants map[string]string) *lockWaitFile {
+func readLockWaitFile(source moduleSource, rel string, constants map[string]string, lockFunctions map[string]bool) *lockWaitFile {
 	file := source.file
-	f := &lockWaitFile{rel: rel, dir: path.Dir(rel), pkg: file.Name.Name, source: source, statements: map[string][]string{}}
+	f := &lockWaitFile{rel: rel, dir: path.Dir(rel), pkg: file.Name.Name, source: source, statements: map[string][]string{}, locals: map[ast.Node]foldedLocals{}}
+	for _, declared := range file.Decls {
+		if function, ok := declared.(*ast.FuncDecl); ok {
+			if locals := foldableLocals(function, f.pkg, constants); len(locals) > 0 {
+				f.locals[function] = locals
+			}
+		}
+	}
 	fields := builderFields(file, constants)
 	seen := map[lockWaitSite]bool{}
-	for _, located := range lockWaitStatements(file, constants) {
+	for _, located := range lockWaitStatements(file, constants, f.locals) {
 		site := lockWaitSite{file: rel, location: located.function, kind: inAFunction, statement: strings.TrimSpace(located.statement)}
 		if located.function == "" {
 			site.location, site.kind = located.value, inAValue
@@ -546,7 +591,7 @@ func readLockWaitFile(source moduleSource, rel string, constants map[string]stri
 			}
 		}
 		f.statements[site.location] = append(f.statements[site.location], site.statement)
-		if seen[site] || !takesALockThatWaits(site.statement) {
+		if seen[site] || !takesALockThatWaits(site.statement, lockFunctions) {
 			continue
 		}
 		seen[site] = true
@@ -560,6 +605,7 @@ func readLockWaitFile(source moduleSource, rel string, constants map[string]stri
 
 // readCalls adds the calls of one top-level declaration, and its ranges over a call.
 func (f *lockWaitFile) readCalls(declared ast.Decl, constants map[string]string) {
+	locals := f.locals[declared]
 	var lifts []token.Pos
 	ast.Inspect(declared, func(node ast.Node) bool {
 		if call, ok := node.(*ast.CallExpr); ok && liftsTheDefault(call) {
@@ -584,7 +630,7 @@ func (f *lockWaitFile) readCalls(declared ast.Decl, constants map[string]string)
 			call := lockWaitCall{call: node, helper: slices.Contains(lockWaitHelperNames, name) ||
 				name == "Queue" && slices.ContainsFunc(lifts, func(lift token.Pos) bool { return lift < node.Pos() })}
 			for _, arg := range node.Args {
-				if text, ok := argumentText(arg, f.pkg, constants); ok {
+				for _, text := range argumentTexts(arg, f.pkg, constants, locals) {
 					call.texts = append(call.texts, normalSQL(text))
 				}
 				call.carried = append(call.carried, carriedBy(arg, sprintfs)...)
@@ -612,16 +658,18 @@ func rangeOverACall(loop *ast.RangeStmt) (lockWaitRange, bool) {
 }
 
 // lockWaitScan is every file in scope, with what the check of a helper site reads across them:
-// the expressions a helper call's arguments carry, and each range over a call.
+// the expressions a helper call's arguments carry, each range over a call, and the migrations'
+// lock functions.
 type lockWaitScan struct {
-	constants  map[string]string
-	files      []*lockWaitFile
-	toAHelper  map[ast.Expr]bool
-	rangesOver map[*ast.CallExpr]lockWaitRange
+	constants     map[string]string
+	lockFunctions map[string]bool
+	files         []*lockWaitFile
+	toAHelper     map[ast.Expr]bool
+	rangesOver    map[*ast.CallExpr]lockWaitRange
 }
 
-func newLockWaitScan(files []*lockWaitFile, constants map[string]string) *lockWaitScan {
-	scan := &lockWaitScan{constants: constants, files: files, toAHelper: map[ast.Expr]bool{}, rangesOver: map[*ast.CallExpr]lockWaitRange{}}
+func newLockWaitScan(files []*lockWaitFile, constants map[string]string, lockFunctions map[string]bool) *lockWaitScan {
+	scan := &lockWaitScan{constants: constants, lockFunctions: lockFunctions, files: files, toAHelper: map[ast.Expr]bool{}, rangesOver: map[*ast.CallExpr]lockWaitRange{}}
 	for _, f := range files {
 		for _, call := range f.calls {
 			if call.helper {
@@ -671,7 +719,7 @@ func (scan *lockWaitScan) checkFunctions(f *lockWaitFile, location string, sites
 				continue
 			}
 			for _, text := range call.texts {
-				if !takesALockThatWaits(text) {
+				if !takesALockThatWaits(text, scan.lockFunctions) {
 					continue
 				}
 				carried[text] = true
@@ -697,7 +745,7 @@ func (scan *lockWaitScan) checkFunctions(f *lockWaitFile, location string, sites
 				return false
 			case *ast.ReturnStmt:
 				for _, result := range node.Results {
-					for _, statement := range statementsWithin(result, f.pkg, scan.constants) {
+					for _, statement := range statementsWithin(result, f.pkg, scan.constants, f.locals[body]) {
 						returned[statement] = true
 					}
 				}
@@ -850,12 +898,18 @@ func fieldFunctions(file *ast.File, name, field string) []ast.Node {
 	return literals
 }
 
-// withPlantedFile is sources with internal/dispatch/api/planted_lock.go beside them, a file whose
-// one function, function, runs statement through tx.Exec.
+// withPlantedFile is withPlantedBody with a body that runs statement through tx.Exec.
 func withPlantedFile(t *testing.T, sources []moduleSource, function, statement string) []moduleSource {
 	t.Helper()
+	return withPlantedBody(t, sources, function, fmt.Sprintf("_, err := tx.Exec(ctx, %q, id)\n\treturn err", statement))
+}
+
+// withPlantedBody is sources with internal/dispatch/api/planted_lock.go beside them, a file whose
+// one function, function, of ctx, tx and id, has body, Go source.
+func withPlantedBody(t *testing.T, sources []moduleSource, function, body string) []moduleSource {
+	t.Helper()
 	text := fmt.Sprintf("package api\n\nimport (\n\t\"context\"\n\n\t\"github.com/jackc/pgx/v5\"\n)\n\n"+
-		"func %s(ctx context.Context, tx pgx.Tx, id string) error {\n\t_, err := tx.Exec(ctx, %q, id)\n\treturn err\n}\n", function, statement)
+		"func %s(ctx context.Context, tx pgx.Tx, id string) error {\n\t%s\n}\n", function, body)
 	return append(slices.Clone(sources), parsedSource(t, moduleRoot+"/internal/dispatch/api/planted_lock.go", text))
 }
 
