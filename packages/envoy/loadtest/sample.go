@@ -793,7 +793,7 @@ type stat struct {
 	Max float64 `json:"max"`
 }
 
-// pct is the p-th percentile of sorted xs (the lower nearest rank).
+// pct returns the sorted value at the zero-based index floor((len(sorted)-1)*p/100), or 0 if empty.
 func pct(sorted []float64, p float64) float64 {
 	if len(sorted) == 0 {
 		return 0

@@ -565,7 +565,7 @@ func (st *step) startEditors(ctx context.Context) *editorWorkload {
 // (range editorUpdateStreams), which also draws each word. Every scheduled update draws its word
 // whether or not it is sent, so one -rng-seed gives one schedule and one sequence of words; fn
 // returns false to end the walk. An editor types at its own rate throughout: a -schedule's
-// factors multiply the events and the requests, not the editors (README.md, "Load schedule and
+// factors multiply the events and the requests, not the editors (loadgen run -h, "Schedule and
 // recovery").
 func (st *step) planEditor(i int, fn func(at time.Time, in bool, word string) bool) {
 	typing := []rateSegment{{from: st.start, rate: st.cfg.editors.rate}}

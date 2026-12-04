@@ -452,7 +452,7 @@ func sampleVMs(ctx context.Context, args []string) error {
 	interval := fs.Duration("interval", 5*time.Second, "how often each VM prints a reading")
 	until := fs.Duration("until", 0, "stop this long after the start; 0 samples until a signal")
 	fs.Usage = func() {
-		fmt.Fprintln(fs.Output(), "usage: loadgen vm-sample -out <cgroup.jsonl> -vm <user@host:role[=cgroup dir][,role...]>... [-ssh ssh] [-interval 5s] [-until 0]")
+		fmt.Fprintln(fs.Output(), "usage: loadgen vm-sample -out <cgroup.jsonl> -vm <user@host:role[=cgroup dir][,role...]>... [-ssh <command>] [-interval <duration>] [-until <duration>]")
 		fmt.Fprintln(fs.Output(), "Holds one ssh per VM running vm/sample.sh and appends every reading as a cgroup.jsonl line,")
 		fmt.Fprintln(fs.Output(), "the file loadgen cgroup-merge reads. It stops on SIGINT or SIGTERM, and at -until.")
 		fs.PrintDefaults()

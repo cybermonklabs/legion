@@ -49,11 +49,14 @@ To publish a rebuilt bundle and seed:
      dispatch artifact --issue ISSUE --name PART_NAME --path PART_PATH --force
      Use each part's filename as PART_NAME. --force writes a new version when
      the issue already has an artifact of the same name.
-  3. Write and commit the new manifest. Use the version the upload made for
-     --part-version (default 1, or --part-version 2 for the 2026-10-26 bundle):
+  3. Write the manifest. One run of stack.sh replay-manifest applies the
+     same --part-version to every bundle part and every seed part:
      stack.sh replay-manifest --bundle-pack pack.json --bundle BUNDLE \
        --seed-dir SEED_OUT --part-version N > MANIFEST
-     Without --seed-dir, the manifest has no seed.`)
+     If the versions differ, use the bundle's version for N. Set the seed
+     parts' version to their upload version in the final manifest:
+     jq --argjson version SEED_VERSION '.seed.parts[].version = $version' MANIFEST > FINAL_MANIFEST
+     Without --seed-dir, skip the jq step. Commit the manifest with the uploaded part versions.`)
 	in := fl.String("in", "", "bundle directory")
 	out := fl.String("out", "", "part prefix: parts are <prefix>.part00, .part01, ...")
 	partSize := fl.String("part-size", "24MiB", "largest part, in bytes or with a KiB, MiB or GiB suffix")

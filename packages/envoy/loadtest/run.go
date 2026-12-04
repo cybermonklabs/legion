@@ -204,7 +204,8 @@ Workloads:
     Both populations share the sessions. summary.json reports them separately
     and together.
   -source replay sends a bundle's logged writes and planned reads using -replay-*.
-    The replay window is -replay-to minus -replay-from. It ignores -duration.
+    A replay measures -replay-to minus -replay-from in place of -duration.
+    -duration must still be greater than 0 and greater than -restart-at.
     -replay-read-mix weights these kinds of GET requests:
       read: /issues/{key} and its /references in parallel, then its /events
         after last_seq minus %d (limit %d), then /references by to and from in
@@ -227,6 +228,13 @@ Schedule and recovery:
   A window recovers with at least %s request success, %s event commits and a
   request p99 at most %g times the reference. Recovery time is the start of the
   first window after which all the remaining windows also recover.
+
+  Each generator draws on its own stream from -rng-seed. The sole or baseline
+  population uses streams %d for writes and %d for reads. Unit session starts
+  use %d. With both populations, the loop uses %d for writes and %d for reads.
+  Editor i uses (%d<<32) + i for update times and words, and (%d<<32) + i for
+  where the updates land. Live socket i uses (%d<<32) + i for reconnect jitter.
+  A loop-only step draws writes with -loop-event-mix if set, or -event-mix otherwise.
 
 Set-aside rule:
   The step is neither a pass nor a failure if either generator sends more than
@@ -264,10 +272,10 @@ Files under -out:
   Profiles include cpu.pprof, heap.pprof, heap.txt and goroutines.txt. Replay
   also captures heap-start.pprof, heap-end.pprof and end_state.json. Heap
   sampling during the window is off unless -heap-samples is set.
-  In the step directory, use its Dispatch binary to see bytes allocated by
-  function during the replay window alone. meta.json identifies the binary
-  by SHA-256 in dispatch_build.
-    go tool pprof -sample_index=alloc_space -diff_base=heap-start.pprof -top envoy-dispatch heap-end.pprof
+  In the step directory, run this to see bytes allocated by function during
+  the replay window. Check the binary's SHA-256 in meta.json's dispatch_build.
+  Save the binary before the next stack.sh setup rebuilds it.
+    go tool pprof -sample_index=alloc_space -diff_base=heap-start.pprof -top "$LOADTEST_ROOT/bin/envoy-dispatch" heap-end.pprof
   Run loadgen tables for TABLES.md and pprof tops.
 
 Target guard:
@@ -288,6 +296,8 @@ Other environment:
   report Dispatch's processor count when it cannot read Dispatch's GOMAXPROCS.
 `, replayReadEventLimit, replayReadEventLimit, replaySearchLimit,
 		recoveryWindow, percent(recoveryMinSuccess), percent(recoveryMinCommitted), recoveryMaxP99Ratio,
+		eventStream, requestStream, unitStartStream, loopEventStream, loopRequestStream,
+		editorUpdateStreams, editorPositionStreams, socketJitterStreams,
 		percent(overScheduleLimit), minJudgedSchedule, lateTolerance, resourceSampleInterval, num(float64(lostPairLimit), 0)))
 	var ef endpointFlags
 	ef.register(fs)
@@ -295,7 +305,7 @@ Other environment:
 	sessions := fs.Int("sessions", -1, "sessions (required)")
 	requests := fs.Float64("requests", -1, "requests per second, the step's total over both populations (required; 0 starts no request generator)")
 	warmup := fs.Duration("warmup", 30*time.Second, "warm-up before the measured window")
-	duration := fs.Duration("duration", 180*time.Second, "measured window (ignored for replay)")
+	duration := fs.Duration("duration", 180*time.Second, "measured window; must be greater than 0 and -restart-at even when a replay measures its own window")
 	grace := fs.Duration("grace", 20*time.Second, "wait for late deliveries once the generators finish")
 	mixFlag := fs.String("event-mix", defaultEventMix, "event mix of the baseline population, drawn from seed.json: a preset ("+eventMixPresetNames()+") or kind=weight,... (a step whose only population is the loop's draws it with this mix too, unless it names -loop-event-mix)")
 	loopMixFlag := fs.String("loop-event-mix", loopEventMix, "event mix of the loop population, drawn from the loop seed, when the step drives both (-seed with -loop-seed), or when the step's only population is the loop's and the step names it: a preset ("+eventMixPresetNames()+") or kind=weight,...; it applies only with -loop-seed")
@@ -309,7 +319,7 @@ Other environment:
 	mentions := fs.Int("mentions", 3, "sessions each mentioning comment mentions")
 	scheduleFlag := fs.String("schedule", "", "load factors over the window, <factor>x:<duration>,... (such as 1x:60s,5x:60s,1x:120s); each factor multiplies -events and -requests, and the window is their total")
 	recoveryRefP99 := fs.Float64("recovery-ref-p99", 0, fmt.Sprintf("with a -schedule that has a drop: the reference request p99 in ms of the recovery criterion (default: the last %d recovery windows of %s)", recoveryRefWindows, recoveryWindow))
-	rngSeed := fs.Uint64("rng-seed", 1, "seed of the event and request schedules")
+	rngSeed := fs.Uint64("rng-seed", 1, "seed for the step's random streams")
 	natsConns := fs.Int("nats-conns", 50, "NATS connections the sessions share")
 	heapSamples := fs.Bool("heap-samples", false, fmt.Sprintf("read Dispatch's heap profile (/debug/pprof/heap) every %s inside the window; off by default, since Dispatch writes the profile itself and the write is charged to the CPU this harness measures", heapReadEvery))
 	out := fs.String("out", "", "output directory (required)")

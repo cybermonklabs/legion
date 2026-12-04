@@ -42,19 +42,26 @@ type tableDefinition struct {
 
 func (t tableDefinition) heading(md *markdown) { md.line("\n## %s\n", t.title) }
 
-func (t tableDefinition) header(md *markdown, omit ...string) {
-	n := 0
+func (t tableDefinition) column(name string) tableColumn {
 	for _, c := range t.columns {
-		if slices.Contains(omit, c.header) {
-			continue
+		if c.header == name {
+			return c
 		}
-		md.WriteString("| ")
-		md.WriteString(c.header)
-		md.WriteByte(' ')
-		n++
 	}
-	md.WriteString("|\n")
-	md.line("|%s", strings.Repeat("---|", n))
+	panic(fmt.Sprintf("table %q has no column %q", t.title, name))
+}
+
+func (t tableDefinition) header(md *markdown, omit ...string) {
+	for _, name := range omit {
+		t.column(name)
+	}
+	headers := make([]string, 0, len(t.columns))
+	for _, c := range t.columns {
+		if !slices.Contains(omit, c.header) {
+			headers = append(headers, c.header)
+		}
+	}
+	md.header(headers...)
 }
 
 const (
@@ -69,6 +76,8 @@ const (
 	streamConsumersHeader  = "ENVOY_NOTIFICATIONS consumers start / end (sessions registered)"
 	jsConsumersHeader      = "JetStream consumers max (server-wide)"
 	liveTransportHeader    = "transport"
+	kindLatencySuffix      = " ms p50 / p99 (committed / offered)"
+	routeHeader            = "route"
 	maxLockHoldersShown    = 4
 	lockHolderTextLimit    = 70
 	maxUngrantedLocksShown = 4
@@ -87,6 +96,18 @@ var (
 	stepName       = stepColumn("")
 	commitStepName = stepColumn(" events.commits_error adds " + commitsUnreadMark + ".")
 )
+
+func kindLatencyColumns() []tableColumn {
+	columns := make([]tableColumn, 1, 1+len(eventKinds))
+	columns[0] = commitStepName
+	for _, kind := range eventKinds {
+		columns = append(columns, tableColumn{
+			kind + kindLatencySuffix,
+			"Milliseconds from arrival to the end of 2xx write responses, then committed and offered counts (events.by_kind." + kind + ": write_ms, committed, offered). No offers show -. Unread commits show - for the committed count.",
+		})
+	}
+	return columns
+}
 
 // tableDefinitions lists the tables in report order. Column meanings use summary.json
 // paths unless they name another file.
@@ -166,13 +187,10 @@ var tableDefinitions = []tableDefinition{
 		},
 	},
 	{
-		title:  "Write latency by kind",
-		render: kindsTable,
-		about:  "One column per kind, in order: " + strings.Join(eventKinds, ", ") + ".",
-		columns: []tableColumn{
-			commitStepName,
-			{"<kind> ms p50 / p99 (committed / offered)", "Milliseconds from arrival to the end of 2xx write responses, then the committed and offered counts (events.by_kind.<kind>: write_ms, committed, offered). Only the POST counts toward upload latency. No offers show -. Unread commits show - for the committed count."},
-		},
+		title:   "Write latency by kind",
+		render:  kindsTable,
+		about:   "One column per kind, in order: " + strings.Join(eventKinds, ", ") + ". Only the POST counts toward upload latency.",
+		columns: kindLatencyColumns(),
 	},
 	{
 		title:  "Resources",
@@ -197,8 +215,9 @@ var tableDefinitions = []tableDefinition{
 			{"goroutines p50 / max", "Dispatch goroutine counts from /debug/pprof/goroutine?debug=1 (resources.goroutines)."},
 			{"goroutines waiting for a pool connection p50 / max", "Counts of Dispatch goroutines with a pgx pool acquire frame in the stack (resources.pool_acquire_goroutines)."},
 			{"Postgres connections max", "Highest count of pg_stat_activity rows for database dispatch (resources.pg_conns_total.max).\n" +
-				"    This includes up to 5 loadgen connections: resource sampler, commit-order lock probe, ungranted-lock sampler, transaction-ID hold sampler and transaction-ID rate probe.\n" +
-				"    Editors add the room sampler and durable probe, for up to 7. Each window-edge artifact_versions read briefly opens one more connection."},
+				"    This includes up to 5 loadgen connections for the resource sampler, commit-order lock probe, ungranted-lock sampler, transaction-ID hold sampler and transaction-ID rate probe.\n" +
+				"    With -live-resume, the event log probe opens one shared direct connection on the first resuming dial, for up to 6. Editors add the room sampler and durable probe, for up to 8.\n" +
+				"    Each window-edge artifact_versions read briefly opens one more connection."},
 			{"connections waiting on a lock p50", "Median count of active Postgres connections with wait event type Lock, over samples that saw any (resources.pg_conns_by_state[\"active|Lock\"]). If all successful reads saw none, this shows 0."},
 			{"Dispatch CPU-s per operation", "Dispatch CPU-seconds per committed write or sent request (resources.dispatch_cpu_s_per_op, or cgroup.json: roles.dispatch.cpu_s divided by events.committed plus requests.sent). Unread commits show -."},
 			{podThrottledH, "Count of throttled periods and milliseconds throttled, from the runner pod's cpu.stat at the window edges (resources.cpu_throttled_periods and resources.cpu_throttled_ms). The local stack shares that pod. On a cluster copy, Dispatch's own time is cgroup.json: roles.dispatch.throttled_s, in seconds."},
@@ -407,7 +426,7 @@ var tableDefinitions = []tableDefinition{
 		render: routesTable,
 		about:  "One row per route and one column per step.",
 		columns: []tableColumn{
-			{"route", "Route name from the keys of requests.routes. Usually <caller> GET <path template>, or <method> <pattern> [<kind>] for replay."},
+			{routeHeader, "Route name from the keys of requests.routes. Usually <caller> GET <path template>, or <method> <pattern> [<kind>] for replay."},
 			{"<step name>", "p50 / p99 request latency in ms, then failures and sent requests for the route in this step. Failure means non-2xx or transport, excluding expected responses. Refusal counts follow if any. An unused route shows -. Source: requests.routes.<route>: latency_ms, failures, count, refusals."},
 		},
 	},
@@ -865,12 +884,7 @@ func populationsTable(md *markdown, steps []stepData, table tableDefinition) {
 func kindsTable(md *markdown, steps []stepData, table tableDefinition) {
 	table.heading(md)
 	md.line("Write ms p50 / p99 over 2xx writes, then committed / offered.\n")
-	cells := make([]string, 1, 1+len(eventKinds))
-	cells[0] = table.columns[0].header
-	for _, k := range eventKinds {
-		cells = append(cells, strings.Replace(table.columns[1].header, "<kind>", k, 1))
-	}
-	md.header(cells...)
+	table.header(md)
 	unread := false
 	for _, s := range steps {
 		unread = unread || s.sum.Events.commitsUnread()
@@ -1402,9 +1416,9 @@ func roomsTable(md *markdown, steps []stepData, table tableDefinition) {
 func routesTable(md *markdown, steps []stepData, table tableDefinition) {
 	table.heading(md)
 	md.line("p50 / p99 ms (failures, non-2xx or transport, / count; then the refusals among the failures, by code, when there were any).\n")
-	// The second definition describes the family: each step's label is its actual column header.
+	// Each step's label stands in for the <step name> column in the help.
 	cells := make([]string, 1, 1+len(steps))
-	cells[0] = table.columns[0].header
+	cells[0] = table.column(routeHeader).header
 	routes := map[string]bool{}
 	for _, s := range steps {
 		cells = append(cells, s.label())

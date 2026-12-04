@@ -42,7 +42,7 @@ func runJobFiles(args []string) error {
 		_, _ = fmt.Fprintln(fs.Output(), "usage: loadgen job-files -step <step dir> -run <id> <name>...")
 		_, _ = fmt.Fprintln(fs.Output(), "Writes each named step file to standard output as framed lines Cloud Logging keeps whole: a")
 		_, _ = fmt.Fprintln(fs.Output(), "header 'loadtest-file <run> <name> begin <bytes> <sha256> <chunks>', then one")
-		_, _ = fmt.Fprintln(fs.Output(), "'loadtest-file <run> <name> <i>/<n> <base64>' per 48 KiB, then 'loadtest-file <run> <name> end'.")
+		_, _ = fmt.Fprintf(fs.Output(), "'loadtest-file <run> <name> <i>/<n> <base64>' per %d KiB, then 'loadtest-file <run> <name> end'.\n", jobFileChunkBytes/1024)
 		_, _ = fmt.Fprintln(fs.Output(), "A name outside the step directory is refused, so no credential leaves the step.")
 		fs.PrintDefaults()
 	}
