@@ -194,7 +194,7 @@ func TestAReadOfOneItemsEventsGoesThroughItsOwnIndex(t *testing.T) {
 		"2026-11-01T00:03:00Z", "2026-11-01T01:40:00Z", "2026-11-01T03:20:00Z",
 	} {
 		cut := mustCut(t, at)
-		// The reads at the cut of the events of the asks whose ids $1 holds, each built from the
+		// The reads at the cut of the events of the asks whose ids $1 holds, each a copy of the
 		// text its code sends at a cut: api's of their edits and their answers (askEventsSource),
 		// events' of their opening events (OpenedEventIDs), docs' of what each copied ask asked
 		// and decided (copiedAskHistoryStatement), and sessionanswers' of the answers to each ask
