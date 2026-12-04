@@ -16,22 +16,20 @@ function isLowSurrogate(unit: number): boolean {
 }
 
 /**
- * `text` cut to at most `max` UTF-16 units, ending on a whole character: where the kept text
- * ends in a high surrogate, or in a low surrogate with no high surrogate before it, that unit is
- * dropped too. This holds at every length, because a browser's `maxlength` can hand over a text
- * already cut inside a pair, and `URLSearchParams` writes an unmatched surrogate as U+FFFD.
+ * Cuts `text` to at most `max` UTF-16 units. The result never ends in an unmatched surrogate,
+ * no matter how many trail the cut. A browser's `maxlength` can hand over text already cut
+ * inside a pair, and `URLSearchParams` writes an unmatched surrogate as U+FFFD.
  */
 export function cutText(text: string, max: number): string {
   if (max <= 0) return "";
-  const head = text.length <= max ? text : text.slice(0, Math.trunc(max));
-  const last = head.charCodeAt(head.length - 1);
-  if (
-    isHighSurrogate(last) ||
-    (isLowSurrogate(last) && !isHighSurrogate(head.charCodeAt(head.length - 2)))
-  ) {
-    return head.slice(0, -1);
+  let end = Math.min(text.length, Math.trunc(max));
+  for (; end > 0; end -= 1) {
+    const last = text.charCodeAt(end - 1);
+    const unmatched =
+      isHighSurrogate(last) || (isLowSurrogate(last) && !isHighSurrogate(text.charCodeAt(end - 2)));
+    if (!unmatched) break;
   }
-  return head;
+  return end === text.length ? text : text.slice(0, end);
 }
 
 /** `at` moved back to the start of the character it falls inside: one unit back where it stands
