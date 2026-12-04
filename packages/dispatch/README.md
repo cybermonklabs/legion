@@ -62,6 +62,7 @@ real broker where enabled, and the plain-HTTP proxy) unless `PLAYWRIGHT_BASE_URL
 deployed server, and `e2e/global-teardown.ts` stops it. It keeps the stacks' logs unless the run
 showed that it passed. A run of one stack writes none, since that stack's servers write to the
 run's own stderr.
+
 To time search on a deployment, run `bun scripts/search-speed.ts --base <origin>` from this package.
 Set `DISPATCH_SEARCH_QUERIES` to a local JSON file with 20 queries per class: `keys`, `rare`, `common`, `prefix`, and `multiword`.
 Set `DISPATCH_EXPECTED_COMMIT` to the build to measure and use `DISPATCH_TOKEN_FILE` or the session's Dispatch token.
@@ -139,9 +140,11 @@ broker, so the credential-request feature is on, and tests seed its pending requ
 deployment that configures none (`packages/envoy/internal/dispatchstack/settings.go` and
 `e2e/harness-broker.ts` have the switch). It also starts `e2e/plain-http-proxy.ts` for the
 plain-HTTP project.
+
 `DISPATCH_E2E_EMBEDDER=fake` starts the Go Bedrock fake
 (`packages/envoy/internal/dispatch/embed/embedtest`) inside the launcher and points the
 server's meaning search at it: the server calls it as it calls Bedrock, and it counts the calls
+it was asked for, so a row reads back how many embeddings a stretch of typing cost. The rows of
 `e2e/search-tiers.e2e.ts` need it and are skipped without it, since a suite whose assertions
 count search hits counts the keyword answers Dispatch gives a deployment with no embedder:
 
@@ -255,6 +258,7 @@ the launcher builds it only for a server it starts:
 ```bash
 cc -shared -fPIC -O2 -o <dir>/fsync-stall.so packages/envoy/internal/dispatchstack/fsyncstall/fsync-stall.c
 ```
+
 Start that server with `LD_PRELOAD=<dir>/fsync-stall.so` and
 `PG_STALL_FILE=<dir>/stalled` in its environment, where it sees `<dir>` at the
 same path, and make the directory and the library readable by the user the
@@ -389,6 +393,7 @@ context, its page from one build and its API, sockets and `/auth` from the other
 both servers take it as their sign-in issuer, under one `DISPATCH_SIGNING_KEY` per run. Only
 `e2e/signin.multiprocess.e2e.ts` runs then, which starts a sign-in at `/auth/start` on Dispatch A
 and completes it at `/auth/callback` on B:
+
 ```bash
 DATABASE_URL='postgres://postgres:dispatch@127.0.0.1:55432/dispatch_<issue>?sslmode=disable' \
   DISPATCH_E2E_SIGNIN=oidc bun run e2e:multiprocess
@@ -503,6 +508,7 @@ the end-to-end harness, left running: it builds the SPA, starts one stack throug
 `e2e/harness-launcher.ts` (`packages/envoy/cmd/dispatch-stack`: Postgres, the Go fakes,
 `dispatchd-test`, the real broker and the plain-HTTP proxy) on ports the OS chooses, empties the
 database, seeds `e2e/workspace.ts`, checks over
+HTTP that a cookie from the dev sign-in route reads `/auth/whoami`, the Inbox, the broadcasts and
 the agents, and prints:
 
 - the URL that opens the dashboard signed in as `alice` (and one for `bob`),
@@ -531,6 +537,7 @@ an occupied one fails with `address already in use`. psql runs without `PGHOSTAD
 passes on as `DISPATCH_SPEC_ROOTS`.
 Unset, the root is `STE-1`, which the seeded workspace does not hold.
 Empty, the server names no root.
+To try the refusal of an approval request here, set it to the key of an issue that you make.
 Then give a child of that issue a spec.
 
 A spec runs against the instance with the printed command, which sets
@@ -604,6 +611,7 @@ Its `A9` section needs a server with an embedder, so the harness is started with
 `DISPATCH_E2E_EMBEDDER=1`, which gives it the development embedder beside its dev sign-in
 (`packages/envoy/internal/dispatchstack/settings.go`); without one that section prints its `SKIP:`
 line and every other section
+runs. The harness leaves the embedder off by default, so that a suite whose assertions count
 search hits counts the keyword answers Dispatch gives a deployment with no embedder.
 
 Against `bun run dispatch:local`:

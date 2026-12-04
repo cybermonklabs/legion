@@ -277,41 +277,6 @@ json_field() {
   bun -e 'const file = process.argv[2]; const value = JSON.parse(require("node:fs").readFileSync(file, "utf8"))[process.argv[1]]; if (!["string", "number", "boolean"].includes(typeof value) || value === "") { console.error(`no ${process.argv[1]} in ${file}`); process.exit(1); } console.log(value);' "$1" "$2"
 }
 
-# postgres_url_from_dsn DSN prints DSN unchanged when it is already a postgres:// or postgresql://
-# URL, or rewrites a libpq keyword/value string (run_database_url) as a postgres:// URL for
-# dispatch-stack, which refuses keyword/value DSNs. Xtrace is disabled so no password is traced.
-postgres_url_from_dsn() {
-  local -
-  set +x
-  case $1 in
-    postgres://* | postgresql://*)
-      printf '%s\n' "$1"
-      return 0
-      ;;
-  esac
-  KW_DSN=$1 python3 -c '
-import os, re, urllib.parse
-kv = {m.group(1): re.sub(r"\\([\\\x27])", r"\1", m.group(2))
-      for m in re.finditer(r"([A-Za-z_][A-Za-z0-9_]*)=\x27((?:\\.|[^\x27\\])*)\x27", os.environ["KW_DSN"])}
-host = kv.pop("host", "")
-if ":" in host and not host.startswith("["):
-    host = f"[{host}]"
-port = kv.pop("port", "")
-user = kv.pop("user", None)
-password = kv.pop("password", None)
-dbname = kv.pop("dbname", "")
-auth = ""
-if user is not None:
-    auth = urllib.parse.quote(user, safe="")
-    if password is not None:
-        auth += ":" + urllib.parse.quote(password, safe="")
-    auth += "@"
-netloc = auth + host + (f":{port}" if port else "")
-path = "/" + urllib.parse.quote(dbname, safe="") if dbname else ""
-query = urllib.parse.urlencode(sorted(kv.items()))
-print(f"postgres://{netloc}{path}" + (f"?{query}" if query else ""))
-'
-}
 # compose_prompt DIR MODULE ISSUE composes the implementer's pane prompt for ISSUE from the daemon
 # module MODULE into DIR/arg.txt, and turns the whole `--append-system-prompt` argument into
 # DIR/prompt.txt. PLAYWRIGHT_BASE_URL is the address of nothing: the driver's own import of
@@ -419,11 +384,9 @@ if [ -n "$dispatch_e2e_bin_dir" ]; then
   note "using prebuilt dispatch-stack from $dispatch_bin_dir"
 else
   dispatch_bin_dir=$work/bin
-  go -C "$root/packages/envoy" build -o "$work/bin/dispatch-stack" ./cmd/dispatch-stack ||
-    fail "./cmd/dispatch-stack did not build"
-  go -C "$root/packages/envoy" build -tags testhooks -o "$work/bin/dispatchd-test" ./cmd/dispatch ||
-    fail "./cmd/dispatch did not build"
-  note "built dispatch-stack and dispatchd-test from $root/packages/envoy"
+  go -C "$root/packages/envoy" run ./cmd/dispatch-stack build --out "$work/bin" ||
+    fail "./cmd/dispatch-stack build did not succeed"
+  note "built dispatch-stack binaries from $root/packages/envoy"
 fi
 pass
 

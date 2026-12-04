@@ -768,7 +768,7 @@ test("an approval ask's Inbox card shows a question carrying a long summary whol
 });
 
 // A settlement that writes no version is proved by outlasting the window it would run in: the
-// harness holds it to 250 ms (`DISPATCH_TEST_SETTLE_DELAY`, `e2e/run-server.sh`), so a second of
+// harness holds it to 250 ms (`DISPATCH_TEST_SETTLE_DELAY`, `packages/envoy/internal/dispatchstack/settings.go`), so a second of
 // real time covers four of them. It is the server's own timer, which no page clock reaches.
 const SETTLED_MS = 1_000;
 
@@ -815,7 +815,7 @@ test("reading an approved spec and moving the caret through its numbered list le
     }
     await expect.poll(async () => (await getArtifactText(artifactID)).token).not.toBe(opened);
     // Settlement runs 250 ms after the room's last update (`DISPATCH_TEST_SETTLE_DELAY`,
-    // `e2e/run-server.sh`), and a version it wrote for either update would leave the approval
+    // `packages/envoy/internal/dispatchstack/settings.go`), and a version it wrote for either update would leave the approval
     // pinned to an older one. A second of real time is four of those windows.
     await sleep(SETTLED_MS);
     const artifact = await getArtifact(artifactID, { login: "alice" });
@@ -857,7 +857,7 @@ test("an agent's comment on part of an identifier in an approved spec leaves its
       session
     );
     // Settlement runs 250 ms after the room's last update (`DISPATCH_TEST_SETTLE_DELAY`,
-    // `e2e/run-server.sh`), and a version it wrote would leave the approval pinned to an older
+    // `packages/envoy/internal/dispatchstack/settings.go`), and a version it wrote would leave the approval pinned to an older
     // one. A second of real time is four of those windows.
     await sleep(SETTLED_MS);
     const artifact = await getArtifact(artifactID, { login: "alice" });
@@ -904,7 +904,7 @@ test("rejecting a suggestion on part of an identifier in an approved spec leaves
 
     await rejectSuggestion(suggestion.id, { login: "bob" });
     // Settlement runs 250 ms after the room's last update (`DISPATCH_TEST_SETTLE_DELAY`,
-    // `e2e/run-server.sh`), and a version it wrote would leave the approval pinned to an older
+    // `packages/envoy/internal/dispatchstack/settings.go`), and a version it wrote would leave the approval pinned to an older
     // one. A second of real time is four of those windows.
     await sleep(SETTLED_MS);
     expect((await getArtifact(artifactID, { login: "alice" })).approval).toMatchObject({

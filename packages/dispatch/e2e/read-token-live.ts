@@ -63,13 +63,17 @@ import { credentialDeadline } from "@legion/envoy-client/bearer";
 import { brokerCredential } from "@legion/envoy-client/broker-credential";
 // packages/dispatch does not depend on @legion/cipher-client, so the client the `dispatch` command
 // trades with is read from its source.
+import {
+  brokerCredentialRequest,
+  holding,
+  type Presenter,
+} from "@legion/test-fixtures/broker-credential-request";
 import { type DpopKey, importDpopKey, newDpopKey } from "../../cipher-client/src/dpop";
 import type { ReadTrade } from "../../cipher-client/src/environment";
 import type { TokenSource } from "../../cipher-client/src/source";
 import { type BrokerToken, BrokerTokenClient } from "../../cipher-client/src/token-client";
 import { SCOPE_READ } from "../../cipher-client/src/wire";
 import { baseUrl, createIssue, createProject, listComments } from "./api";
-import { brokerCredentialRequest, holding, type Presenter } from "./broker-credential-request";
 import { harnessPorts } from "./harness-ports";
 
 /** The example entry's project (dev-broker.sh's EXCHANGE_PROJECT): its named token writes it. */
@@ -118,9 +122,6 @@ function required(name: string, from: string): string {
 /** How long one request may take, its broker trade included: the credential waits on all of it
  *  but the request's 1 s reserve (`credentialDeadline`), and the request goes in that reserve. */
 const REQUEST_DEADLINE_MS = 30_000;
-
-// The headers that authenticate one request (`Presenter`, ./broker-credential-request.ts): a pod's
-// credential trades for its token on its own, and a token in hand is presented as it is.
 
 /** The broker credential of a pod whose projected token is `tokenFile`, trading under `session`,
  *  asking for `read` where it is given. The environment is this script's own and carries nothing

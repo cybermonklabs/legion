@@ -479,7 +479,7 @@ test("E7b and Retry: removing a prefilled mention creates a plain reply, and ret
 }) => {
   // Two failed sends run end to end here, the seeded mention's and the Retry's, and each waits
   // out the listener take-over window before it settles failed: half a second under the
-  // harness's DISPATCH_TEST_LISTENER_TAKEOVER_WINDOW (e2e/run-server.sh), of the twelve seconds
+  // harness's DISPATCH_TEST_LISTENER_TAKEOVER_WINDOW (`packages/envoy/internal/dispatchstack/settings.go`), of the twelve seconds
   // a deployment runs.
   await setLiveSessions([planner]);
   // The mention's first delivery has to FAIL for a retry to be offered at all: a same-mode

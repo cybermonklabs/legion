@@ -104,7 +104,7 @@ test("an offline selected mention is posted and exposes its failed delivery", as
     await expect(page.getByRole("list", { name: "Mention deliveries" })).toContainText("failed");
     // The sender retries a "no live session" answer under the one attempt and its key for the
     // listener take-over window - half a second under the harness's
-    // DISPATCH_TEST_LISTENER_TAKEOVER_WINDOW (e2e/run-server.sh), of the twelve
+    // DISPATCH_TEST_LISTENER_TAKEOVER_WINDOW (`packages/envoy/internal/dispatchstack/settings.go`), of the twelve
     // listenerTakeoverWindow gives a deployment (packages/envoy/internal/dispatch/api/
     // envoy_resolve.go) - so the listener records more than one send, all of one attempt: every
     // one to B under the same idempotency key.

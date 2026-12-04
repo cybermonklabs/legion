@@ -19,7 +19,7 @@
  * the scheduler's interval, and then held still. Then the class write, as bob, and the `/ws/live`
  * frames of every event that write makes: an answer to a block ask makes two, the answer and the
  * version its settlement writes, 250 ms on in this harness (`DISPATCH_TEST_SETTLE_DELAY`,
- * `e2e/run-server.sh`). Then a comment by bob on A that writes no `#` candidate, which reads no
+ * `packages/envoy/internal/dispatchstack/settings.go`). Then a comment by bob on A that writes no `#` candidate, which reads no
  * question map on either build, and its frame. The clock runs `SETTLE_MS`, by which every refresh
  * those events asked for has started, and flows again; the comment is drawn, and every
  * question-map request the page sent has its answer.

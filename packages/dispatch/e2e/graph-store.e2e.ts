@@ -93,7 +93,7 @@ function writeThroughTheTab(
 }
 
 /** The document's newest stored version, read through the API as it stands. A settlement writes
- *  live typing as a version a short delay after the room's last update (`run-server.sh`), and
+ *  live typing as a version a short delay after the room's last update (`packages/envoy/internal/dispatchstack/settings.go`), and
  *  quiescing the documents would cancel a settlement still pending rather than run it, so a
  *  caller polls this read until the settlement it waits for has written. */
 async function newestStoredMarkdown(artifact: string): Promise<string> {
@@ -296,7 +296,7 @@ test("a supertag change leaves an open editor writing", async ({ browser }, test
  *
  *   - the `delivered_to` tuple of a delivery. Its one writer is the events publisher
  *     (`outbox.recordBatch`), which publishes through NATS, and a browser run has none unless
- *     its caller named one in `DISPATCH_E2E_NATS_URLS`, which `e2e/run-server.sh` hands the
+ *     its caller named one in `DISPATCH_E2E_NATS_URLS`, which `dispatch-stack` hands the
  *     server as its `NATS_URLS`. So the publisher is given its chance first and the tuple is
  *     written here only where it wrote none. The attempt itself is the server's own either way:
  *     the mention is delivered through the fake Envoy and its row reads `sent`, which is the

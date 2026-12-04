@@ -165,15 +165,13 @@ cleanup() {
 trap cleanup EXIT
 trap 'exit 130' INT TERM
 
-# --- Binaries: the broker and its local token issuer, the client and host helper the agent
-# machine runs, and dispatch-stack with dispatchd-test for the Dispatch half of the rig. --------
-note "building the broker, dev-oidc-issuer, agent-secrets, agent-secrets-helper, dispatch-stack and dispatchd-test"
-(cd "$root/packages/envoy" && CGO_ENABLED=0 go build -o "$work/bin/" ./cmd/dev-oidc-issuer &&
-  CGO_ENABLED=0 go build -o "$work/bin/broker" ./cmd/cipherd &&
+# --- Binaries: dispatch-stack's five binaries (dispatch-stack, dispatchd-test, dev-oidc-issuer,
+# cipherd and requestseed), plus the client and host helper the agent machine runs. -------------
+note "building dispatch-stack's binaries, agent-secrets and agent-secrets-helper"
+go -C "$root/packages/envoy" run ./cmd/dispatch-stack build --out "$work/bin"
+(cd "$root/packages/envoy" &&
   CGO_ENABLED=0 go build -o "$work/bin/agent-secrets" ./cmd/cipher &&
-  CGO_ENABLED=0 go build -o "$work/bin/agent-secrets-helper" ./cmd/cipher-helper &&
-  CGO_ENABLED=0 go build -o "$work/bin/dispatch-stack" ./cmd/dispatch-stack &&
-  CGO_ENABLED=0 go build -tags testhooks -o "$work/bin/dispatchd-test" ./cmd/dispatch)
+  CGO_ENABLED=0 go build -o "$work/bin/agent-secrets-helper" ./cmd/cipher-helper)
 
 # --- The broker's database, beside DATABASE_URL's, named for this run (as dev-broker.sh names
 # its own), so a database another run or anyone else made is never the one dropped. -------------
@@ -242,7 +240,7 @@ start_process broker exec_with_env PATH="$PATH" \
   BROKER_SIGNIN_CLIENT_ID="$signin_client" \
   BROKER_SIGNIN_CLIENT_SECRET_FILE="$signin_secret_file" \
   BROKER_SIGNIN_DOMAIN="$signin_domain" \
-  -- "$work/bin/broker"
+  -- "$work/bin/cipherd"
 # The broker logs one JSON object per line; its address is the addr field of its listening line,
 # waited for up to its closing quote so that half an address is never read as the whole one.
 await_start broker "$broker_pid" 60 "the broker to report its address" \
@@ -275,8 +273,6 @@ fake_envoy_port=$(jq -er '.stacks[0].env.FAKE_ENVOY_PORT' "$work/dispatch-stack.
   fail "dispatch-stack manifest $work/dispatch-stack.json names no FAKE_ENVOY_PORT; see $work/logs/dispatch_stack.log"
 fake_github_port=$(jq -er '.stacks[0].env.FAKE_GITHUB_PORT' "$work/dispatch-stack.json") ||
   fail "dispatch-stack manifest $work/dispatch-stack.json names no FAKE_GITHUB_PORT; see $work/logs/dispatch_stack.log"
-dispatch_port=$(jq -er '.stacks[0].env.DISPATCH_E2E_PORT' "$work/dispatch-stack.json") ||
-  fail "dispatch-stack manifest $work/dispatch-stack.json names no DISPATCH_E2E_PORT; see $work/logs/dispatch_stack.log"
 # seed.ts reaches the server and its fakes through the harness's port variables, set only now:
 # dispatch-stack rejects DISPATCH_E2E_PORT beside --listen-from.
 export FAKE_ENVOY_PORT=$fake_envoy_port FAKE_GITHUB_PORT=$fake_github_port DISPATCH_E2E_PORT=$dispatch_port

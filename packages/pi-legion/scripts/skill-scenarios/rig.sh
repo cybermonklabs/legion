@@ -1459,42 +1459,6 @@ listener_answers() {
     curl -fsS -o /dev/null -H @- "http://127.0.0.1:$envoy_port/v1/sessions"
 }
 
-# postgres_url_from_dsn DSN prints DSN unchanged when it is already a postgres:// or postgresql://
-# URL, or rewrites a libpq keyword/value string (run_database_url) as a postgres:// URL for
-# dispatch-stack, which refuses keyword/value DSNs. Xtrace is disabled so no password is traced.
-postgres_url_from_dsn() {
-  local -
-  set +x
-  case $1 in
-    postgres://* | postgresql://*)
-      printf '%s\n' "$1"
-      return 0
-      ;;
-  esac
-  KW_DSN=$1 python3 -c '
-import os, re, urllib.parse
-kv = {m.group(1): re.sub(r"\\([\\\x27])", r"\1", m.group(2))
-      for m in re.finditer(r"([A-Za-z_][A-Za-z0-9_]*)=\x27((?:\\.|[^\x27\\])*)\x27", os.environ["KW_DSN"])}
-host = kv.pop("host", "")
-if ":" in host and not host.startswith("["):
-    host = f"[{host}]"
-port = kv.pop("port", "")
-user = kv.pop("user", None)
-password = kv.pop("password", None)
-dbname = kv.pop("dbname", "")
-auth = ""
-if user is not None:
-    auth = urllib.parse.quote(user, safe="")
-    if password is not None:
-        auth += ":" + urllib.parse.quote(password, safe="")
-    auth += "@"
-netloc = auth + host + (f":{port}" if port else "")
-path = "/" + urllib.parse.quote(dbname, safe="") if dbname else ""
-query = urllib.parse.urlencode(sorted(kv.items()))
-print(f"postgres://{netloc}{path}" + (f"?{query}" if query else ""))
-'
-}
-
 # start_dispatch DATABASE_URL [CHECKOUT] starts the e2e harness's Dispatch server on that
 # database through CHECKOUT's dispatch-stack (a scored run's label's), this checkout's by default,
 # with --components dispatch --no-peers so Envoy and GitHub refuse every connection and no broker

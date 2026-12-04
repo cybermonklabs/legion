@@ -142,7 +142,7 @@ async function expectQuestion(
 
 // R24 (INFRA-4731, k40): a status write that Dispatch's rule would refuse asks first, on the issue
 // page, on the board and on the issues table. The e2e server keeps DISPATCH_PARENT_STATUS_RULE off
-// (run-server.sh), which is the case D8 makes the page ask in: the dry run answers as the rule is
+// (`packages/envoy/internal/dispatchstack/dispatch.go`), which is the case D8 makes the page ask in: the dry run answers as the rule is
 // on whatever the setting, so every write below would land unasked if the page did not ask.
 // SLOW(>=2s): sixteen seeded issues, two issue pages, the board with two whole-card drags and the
 // issues table, and nine questions, each with the page's dry runs and the row's own.

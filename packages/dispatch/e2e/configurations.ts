@@ -316,9 +316,9 @@ export const clockSpecNames: readonly string[] = [
  *  modules those specs import and no project may select them as test files. */
 export const clockSpecPattern = new RegExp(`(${clockSpecNames.join("|")})\\.e2e\\.ts`);
 
-/** The projects whose stack runs a bus: a JetStream server of its own (`natsd`, started by
- *  e2e/harness-bus.ts), which the stack's Dispatch server publishes its events through and its
- *  fake listener reads (`GET /__fixture/bus-frames`, e2e/fake-envoy.ts). Their rows are the ones
+/** The projects whose stack runs a bus: an embedded JetStream server of its own (started by
+ *  `dispatch-stack --bus`, `packages/envoy/internal/dispatchstack/bus.go`), which the stack's Dispatch server publishes its events through and its
+ *  fake listener reads (`GET /__fixture/bus-frames`, `packages/envoy/listenerfake`). Their rows are the ones
  *  whose claim is a delivery the outbox makes - an answer reaching each agent its text names, and
  *  a later reply in the ask's thread reaching the agent that replied there - and the outbox runs
  *  only with a bus (`OutboxPublishes`, packages/envoy/cmd/dispatch).

@@ -2,7 +2,7 @@
  * Every row here reads what Dispatch's outbox published on each session's agent subject, which
  * the fake Envoy listener reads off its stack's own JetStream server (`GET /__fixture/bus-frames`),
  * and the outbox runs only for a server that has that bus; so these rows run in `chromium-bus`
- * alone, whose stack starts one (e2e/harness-bus.ts), and a recording of the API could hold
+ * alone, whose stack starts one (`dispatch-stack --bus`, `packages/envoy/internal/dispatchstack/bus.go`), and a recording of the API could hold
  * none of what they read.
  *
  * What they hold: a person's answer to an ask goes to each agent its text names, as well as to

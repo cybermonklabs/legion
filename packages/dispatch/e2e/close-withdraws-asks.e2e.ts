@@ -217,7 +217,7 @@ test("a person's Close withdraws the issue's asks and writes one version showing
     await expect(documentEditor(page)).toHaveAttribute("contenteditable", "false");
     await expect(page.getByText("Reload to edit.")).toHaveCount(0);
     // The close's write left the document owed a settlement, which runs on the closed issue
-    // 250 ms after it is armed (`DISPATCH_TEST_SETTLE_DELAY`, `e2e/run-server.sh`) and saves one
+    // 250 ms after it is armed (`DISPATCH_TEST_SETTLE_DELAY`, `packages/envoy/internal/dispatchstack/settings.go`) and saves one
     // version, the decision's opener showing it resolved, as its ask's node holds it; the text
     // routes answer the same state from the ask in their asks, so an agent reading the document
     // reads the decision resolved.

@@ -364,8 +364,8 @@ jobs:
     if: inputs.lane == 'full'
     runs-on: ubuntu-24.04
     # why: .github/ci-notes/dispatch-browser.md#the-two-process-jobs-measured-steps-and-its-budgets
-    # 4 + 4 + 2 + 2 + 2 + 2 min plus 181 s and 120 s = 21 min 1 s -> 22 min.
-    timeout-minutes: 22
+    # 4 + 4 + 2 + 2 + 2 min plus 181 s and 120 s = 19 min 1 s -> 20 min.
+    timeout-minutes: 20
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
@@ -459,12 +459,12 @@ jobs:
           path: packages/dispatch/e2e/test-results
 
   # why: .github/ci-notes/dispatch-browser.md#the-embedder-job-the-lanes-it-runs-on-and-its-budgets
-  # 4 + 4 + 2 + 2 + 2 min plus 136 s and 120 s = 18 min 16 s -> 19 min.
+  # 4 + 4 + 2 + 2 min plus 136 s and 120 s = 16 min 16 s -> 17 min.
   embedder:
     needs: dashboard
     if: inputs.lane == 'pull-request' || inputs.lane == 'full'
     runs-on: ubuntu-24.04
-    timeout-minutes: 19
+    timeout-minutes: 17
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:

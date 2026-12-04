@@ -159,7 +159,7 @@ async function denyBoxApprove(browser: Browser, alice: Page): Promise<void> {
 // browser suite." This rollout step moves a secret request's approval to the secrets broker's own
 // page and leaves a machine login where it has always been, so a browser must drive the whole of
 // that path: the operator types the code the machine printed, Dispatch relays the lookup and then
-// the approval to the broker (here e2e/fake-broker.ts, which the harness server reads), and the
+// the approval to the broker (here `packages/envoy/cipherfake`, which `dispatch-stack` serves), and the
 // broker keeps the decision. The fake broker refuses a decision from anyone the record does not
 // admit (NOT_APPROVER), so an approval that goes through is one Dispatch named alice on. The
 // reload at the end drops everything the page knew: the decision it shows afterwards can only

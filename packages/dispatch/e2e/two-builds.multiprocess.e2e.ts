@@ -46,7 +46,7 @@ import { signIn } from "./users";
  * stylesheet its build emitted. Then every file of both builds is fetched from both processes.
  */
 
-/** Each process's web dist, as e2e/run-server.sh serves it, and the entry chunk that dist's
+/** Each process's web dist, as `dispatch-stack` serves it, and the entry chunk that dist's
  *  `index.html` names: both from e2e/harness-processes.ts, so this spec and
  *  e2e/cross-build.multiprocess.e2e.ts read one answer rather than two. */
 const webDists: Record<DispatchProcess, string> = { a: webDistOf("a"), b: webDistOf("b") };
@@ -91,7 +91,7 @@ test.beforeAll(() => {
 });
 
 /** The machine the seeded session reports. It reports it as `machine_id` and no `host`, which
- *  the fake Envoy answers as the session's host (e2e/fake-envoy.ts), so this is the machine
+ *  the fake Envoy answers as the session's host (`packages/envoy/listenerfake`), so this is the machine
  *  `/machines` lists and `/machines/:machine` draws. */
 const machine = "two-builds-host";
 

@@ -307,6 +307,7 @@ jobs:
         # Built once outside the browser steps so e2e/harness-launcher.ts starts from
         # DISPATCH_E2E_BIN_DIR rather than compiling dispatch-stack and dispatchd-test inside
         # each browser run.
+        # why: .github/ci-notes/ci-caches.md#why-the-go-envoy-test-fill-builds-dispatch-stack
         run: CGO_ENABLED=0 GOFLAGS=-ldflags=-s go run ./cmd/dispatch-stack build --out "$RUNNER_TEMP/dispatch-e2e-bin"
         working-directory: packages/envoy
       - name: Install Playwright Chromium

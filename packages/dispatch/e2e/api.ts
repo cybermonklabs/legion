@@ -38,7 +38,7 @@ export const baseUrl = baseUrlOf();
 /** The origin the server compares every cookie-authenticated write against (enforceCookieOrigin). */
 export const dashboardOrigin = new URL(baseUrl).origin;
 // A deployed server has its own agent token; the local harness pins `e2e-token` in
-// e2e/run-server.sh, so an E2E_AGENT_TOKEN left in the shell from a deployed run would only
+// `packages/envoy/internal/dispatchstack/dispatch.go`, so an E2E_AGENT_TOKEN left in the shell from a deployed run would only
 // make every bearer-seeded call 401 against it.
 export const e2eAgentToken = process.env.PLAYWRIGHT_BASE_URL
   ? (process.env.E2E_AGENT_TOKEN ?? "e2e-token")
@@ -375,7 +375,7 @@ function del<P extends PathsOf<"delete">>(
   return send(pattern, "DELETE", args, options);
 }
 
-// The test hooks are no routes of that document: dispatchd-test, the server run-server.sh builds
+// The test hooks are no routes of that document: dispatchd-test, the server `dispatch-stack build` builds
 // with the Go tag `testhooks`, serves them and no deployment does, so their paths and shapes are
 // the test hooks' own document's (`@legion/contracts/dispatch-api-test-hooks`, rendered from the
 // same route table). Each hook wrapper reads its pattern, its parameters, its body and its answer
@@ -539,7 +539,7 @@ export function getIssueResults(issue: string, options: ApiOptions = {}) {
 
 /** `POST /api/v1/settings/new-issue/_test`: what the bar files a person's unmatched typed words
  *  as, in place of what the server's environment set. A test hook, which dispatchd-test serves
- *  (run-server.sh builds it); the server starts with both unset, and no deployment setting can
+ *  (`dispatch-stack build` builds it); the server starts with both unset, and no deployment setting can
  *  change while it runs. */
 export function setNewIssueSettings(
   input: HookBody<"/api/v1/settings/new-issue/_test", "post">,
@@ -1414,7 +1414,7 @@ export function getMyState(login = "alice") {
 
 /**
  * Forces every open live socket on the server closed, as if it had restarted.
- * A test hook, which dispatchd-test serves (run-server.sh builds it), that proves the page
+ * A test hook, which dispatchd-test serves (`dispatch-stack build` builds it), that proves the page
  * resumes every subscription after an unplanned gap, on demand.
  */
 export function disconnectLiveSockets(options: ApiOptions = {}) {
@@ -1428,7 +1428,7 @@ export function rotateLiveSockets(options: ApiOptions = {}) {
 
 /**
  * Closes every live document on the server and waits for the settlements in flight, leaving it
- * able to load documents again. A test hook, which dispatchd-test serves (run-server.sh builds
+ * able to load documents again. A test hook, which dispatchd-test serves (`dispatch-stack build` builds
  * it), that resetDatabase uses so its TRUNCATE cannot cross lock order with a settlement still
  * running from the scenario before it.
  */
@@ -1443,7 +1443,7 @@ export function quiesceDocuments(options: ApiOptions = {}) {
  * rather than held in the browser; a context that ends during the wait answers
  * `503 SLOW_WRITE_CUT_OFF` and the handler never runs. Each call replaces the delay for that
  * method and path, and `delayMs` 0 removes it. A test hook, which dispatchd-test serves
- * (run-server.sh builds it), called as a person: its body takes no `actor`.
+ * (`dispatch-stack build` builds it), called as a person: its body takes no `actor`.
  */
 export function slowWrites(
   method: "PATCH" | "POST",
@@ -1462,7 +1462,7 @@ export function slowWrites(
  * `GET /api/v1/messages/_test/queued`: every targeted message the server queued itself for a
  * session that neither the listener's registry nor its known-session store held, oldest first,
  * each as the envelope that session's agent subject would hold. A test hook, which dispatchd-test
- * serves (run-server.sh builds it): the harness runs Dispatch with NATS disabled, so the server
+ * serves (`dispatch-stack build` builds it): the harness runs Dispatch with NATS disabled, so the server
  * keeps them in its own memory rather than on a stream, and keeps them for its whole life - a
  * database reset does not clear them, so a row reads its own message's (`queuedEnvelopesOf`).
  */
@@ -1543,7 +1543,7 @@ export function retryCommentDelivery(
 }
 
 /**
- * A test hook, which dispatchd-test serves (run-server.sh builds it): publishes one frame to
+ * A test hook, which dispatchd-test serves (`dispatch-stack build` builds it): publishes one frame to
  * whoever is watching a session's conversation, or, with `as: "replay"`, sets what that session
  * answers a viewer's replay request with. The harness runs Dispatch with NATS disabled, so there
  * is no bus and no live session for a browser test of the conversation view to take frames from.

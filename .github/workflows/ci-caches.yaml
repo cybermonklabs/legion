@@ -258,7 +258,8 @@ jobs:
         runner: [ubuntu-24.04, ubuntu-24.04-arm]
     runs-on: ${{ matrix.runner }}
     # Warm: 2.9 and 2.7 min a leg, save included. Cold: 4.5 and 4.2 min before an 8 s save (x64,
-    # arm64; scratch run 45722872215). 30 is about six times the cold job.
+    # arm64; scratch run 45722872215), and the x64 leg's dispatch-stack build adds 98 s from nothing
+    # (its go-browser-binaries twin, run 45468247148). 30 is about five times the cold x64 job.
     timeout-minutes: 30
     outputs:
       # The key each leg saved, named by family and architecture as the daemon job's are.
@@ -326,6 +327,16 @@ jobs:
           for store in $stores; do
             CGO_ENABLED=0 GOOS=linux go build -buildvcs=false -tags="cipher_no_$store" -o /dev/null ./cmd/cipher
           done
+        working-directory: packages/envoy
+
+      # dispatch-two-builds restores go-envoy-test for its cgo-on twobuild tests and also builds
+      # the launcher's five CGO_ENABLED=0 binaries for its browser steps. The x64 leg alone builds
+      # them, since dispatch-two-builds runs on ubuntu-24.04 and no arm64 reader of go-envoy-test
+      # runs dispatch-stack build.
+      # why: .github/ci-notes/ci-caches.md#why-the-go-envoy-test-fill-builds-dispatch-stack
+      - name: Build the binaries the two-build browser steps run
+        if: runner.arch == 'X64'
+        run: CGO_ENABLED=0 GOFLAGS=-ldflags=-s go run ./cmd/dispatch-stack build --out "$RUNNER_TEMP/dispatch-e2e-bin"
         working-directory: packages/envoy
 
       - name: Delete the build cache's entries neither envoy build used, and the module zips

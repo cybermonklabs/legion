@@ -77,7 +77,11 @@
 import { randomUUID } from "node:crypto";
 import { type Envelope, EnvelopeSchema } from "@legion/contracts";
 import { brokerTokenFor, type TradedToken } from "@legion/envoy-client/broker-credential";
-import { brokerCredentialRequest, brokerProofHeaders, holding } from "../broker-credential-request";
+import {
+  brokerCredentialRequest,
+  brokerProofHeaders,
+  holding,
+} from "@legion/test-fixtures/broker-credential-request";
 
 // Bun's WebSocket client accepts request headers and a subprotocol; the repository's DOM
 // WebSocket type does not.

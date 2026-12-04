@@ -1381,16 +1381,14 @@ envoy-refill, which build the same listener and natsd, listener-server-change an
 envoy-go-build, which build the listener, and envoy-go-checks, whose script tests run under the
 setup they had in envoy-go-build's job), go-envoy-test (envoy-go, which
 builds the test binary of every package of the envoy module, envoy-go-claim-model, which builds
-the API's of that set, the multiprocess
-and visual jobs of dispatch-browser.yaml, which build the Dispatch server with cgo on out of
-that same set, the two jobs of ci-job-dispatch-two-builds.yaml,
-whose ceiling step and twobuild test step build out of it too, and dispatch-memory and
+the API's of that set, the two jobs of ci-job-dispatch-two-builds.yaml,
+whose ceiling step, twobuild test step and browser binaries build out of it, and dispatch-memory and
 dispatch-multiprocess; .github/ci-notes/ci.md#why-the-envoy-lanes-with-a-database-restore-go-envoy-test),
-go-browser-binaries (the binaries job of dispatch-browser.yaml, whose CGO_ENABLED=0 builds of
-the Dispatch server and the real broker's commands share most of their cache keys with a cgo
-build: net and os/user build other files without cgo, so they and every package above them have
-other keys, and on a go-envoy-test entry 427 of the 1,034 packages they build were stale;
-.github/ci-notes/ci-caches.md#the-go-browser-binaries-family), go-envoy-smoke
+go-browser-binaries (the binaries, multiprocess, embedder and visual jobs of dispatch-browser.yaml
+and the nightly re-record job, whose CGO_ENABLED=0 `dispatch-stack build` shares most of its cache
+keys with a cgo build: net and os/user build other files without cgo, so they and every package
+above them have other keys, and on a go-envoy-test entry 427 of the 1,034 packages they build were
+stale; .github/ci-notes/ci-caches.md#the-go-browser-binaries-family), go-envoy-smoke
 (envoy-smoke, whose smoke test, envoy-infra live tests and plugin build no other family holds
 together; .github/ci-notes/ci-caches.md#the-envoy-smoke-family), go-envoy-race (every leg of
 envoy-go-race, envoy-go-race-api and envoy-go-race-docs, the envoy race lane, whose race objects
@@ -3475,7 +3473,7 @@ suite), and the script tests, envoy-go-checks, are slow suites
 (.github/ci-notes/ci.md#which-lane-a-job-runs-in-the-pull-request-or-the-merge-queue). No
 Postgres service: nothing here opens a database. It restores go-envoy rather than
 go-envoy-test, the family of the slow half (the test binary of every package of the envoy
-module) and of dispatch-browser.yaml's Go-building jobs. It also runs the guard that no CI file
+module) and of the database-backed envoy lanes. It also runs the guard that no CI file
 of this repository compares the spec files with the approved spec.
 
 ## envoy-go-checks: envoy's script tests, in the merge queue only
@@ -4059,8 +4057,11 @@ not after it, on the runs its own `if:` admits (that job's comment says why).
 ## Why the two-builds jobs restore go-envoy-test
 
 Both jobs of ci-job-dispatch-two-builds.yaml restore go-envoy-test and save nothing, as
-envoy-go-claim-model and dispatch-browser.yaml's multiprocess job do. setup-go's own cache is off,
-so without a restore their Go steps start on an empty module cache and an empty build cache.
+envoy-go-claim-model, dispatch-memory and dispatch-multiprocess do. dispatch-browser.yaml's
+multiprocess job restores go-browser-binaries instead, for the `CGO_ENABLED=0` build it runs
+(.github/ci-notes/dispatch-browser.md#why-the-two-process-job-restores-go-browser-binaries).
+setup-go's own cache is off, so without a restore their Go steps start on an empty module cache and
+an empty build cache.
 When the two earlier builds come out of their own cache entries, the ceiling step's
 `go run ./internal/dispatch/store/cmd/connections` and the twobuild test step are the first
 go commands of the job, and they download and compile the set from nothing. In the 10 green
@@ -4068,8 +4069,10 @@ merge groups after 2026-11-24T08:40Z, the ceiling step (then called the sizing s
 also restarted the service) took 27 s, against 2 s before, when
 the previous build's compile had filled the caches first. In the dispatch-two-builds job of run
 45360231949, the two steps printed 16 and 67 `go: downloading` lines. Each push to main fills
-go-envoy-test with `go test -count=1 -run '^$' -tags testhooks ./...` over the envoy module, which builds the
-test binary of every package and runs no test, so it holds what both steps build. Measured with
+go-envoy-test with `go test -count=1 -run '^$' -tags testhooks ./...` over the envoy module, which
+builds the test binary of every package and runs no test, so it holds what both steps build, and on
+x86_64 also runs `dispatch-stack build` with `CGO_ENABLED=0` for `dispatch-two-builds`'s browser
+build step (.github/ci-notes/ci-caches.md#why-the-go-envoy-test-fill-builds-dispatch-stack). Measured with
 `go list -deps -test -tags twobuild ./cmd/dispatch ./internal/dispatch/store/cmd/connections`
 at main 1b636f3193e, the steps need 626 packages of 80 modules, and `go list -deps -test ./...`
 holds every one. go-envoy's build of the listener and natsd lacks 485 of the packages and 53

@@ -19,7 +19,7 @@ import { asUser } from "./users";
 
 // A secret request is approved on the secrets broker's own page, by a person signed in to the
 // broker, and Dispatch's Inbox only links there. These rows cross that boundary for real: each
-// request is made on the REAL broker (e2e/run-broker.sh) by pods the seeding step enrolls through
+// request is made on the REAL broker (`packages/envoy/internal/dispatchstack/realbroker.go`) by pods the seeding step enrolls through
 // the dev issuer's tokens, and the fake broker Dispatch's server relays lists it for alice with
 // the real record's `approve_url`, so a click on the Inbox row lands on the real broker's page,
 // whose sign-in goes to the dev issuer. The broker's cookies are `__Host-` and Secure on plain
@@ -34,7 +34,7 @@ const originRefusal =
   "This request did not come from the secrets broker's own page, so nothing was changed.";
 
 /** Skips a row this run has no real broker for: the harness starts it beside the fake broker
- *  only (e2e/harness-listeners.ts). Every row of this file runs in `chromium` and in no other
+ *  only (`e2e/harness-real-broker.ts`). Every row of this file runs in `chromium` and in no other
  *  project, since none of the tagged projects selects it. */
 function requireRealBroker(): void {
   test.skip(!usesFakeBroker, "the harness starts the real broker beside the fake broker only");

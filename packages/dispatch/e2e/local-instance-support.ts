@@ -18,7 +18,7 @@ export class Interrupted extends Error {}
 /** `step`, or Interrupted as soon as `signal` aborts; `step` itself with no signal. `step`'s own
  *  outcome is always handled, so a step the abort outruns settles later into nothing rather than
  *  an unhandled rejection. */
-function untilAborted<T>(step: Promise<T>, signal: AbortSignal | undefined): Promise<T> {
+export function untilAborted<T>(step: Promise<T>, signal: AbortSignal | undefined): Promise<T> {
   if (signal === undefined) return step;
   const { promise, resolve, reject } = Promise.withResolvers<T>();
   const onAbort = () => reject(new Interrupted("interrupted"));

@@ -27,7 +27,7 @@ import { expect, type Page, test } from "./test";
  * The form of The Spec, end to end: Dispatch refuses an approval request, and a person's approval,
  * when a text of a document under the root of The Spec breaks the form, and the refusal names the
  * node and the rule. The real `dispatch` command (`e2e/dispatch-cli.ts`) and a real browser drive
- * the real server, whose root is `STE-1`: `e2e/run-server.sh` names it in `DISPATCH_SPEC_ROOTS`
+ * the real server, whose root is `STE-1`: `dispatch-stack` names it in `DISPATCH_SPEC_ROOTS`
  * unless the caller's `DISPATCH_E2E_SPEC_ROOTS` names another root.
  *
  * The first four rows seed the same tree in the project STE. The root, an issue outside it, and
@@ -43,7 +43,7 @@ import { expect, type Page, test } from "./test";
  * defines.
  */
 
-/** The root of The Spec that `e2e/run-server.sh` names for every harness server. */
+/** The root of The Spec that `dispatch-stack` names for every harness server. */
 const ROOT = "STE-1";
 /** The node of the one statement every spec of the tree holds. */
 const node = "keep-each-message";
@@ -109,7 +109,7 @@ async function withHome(row: (home: string) => Promise<void>): Promise<void> {
 async function seedTree(home: string) {
   await createProject({ key: "STE", name: "The Spec" });
   const root = await createIssue({ project: "STE", title: "The Spec" });
-  // e2e/run-server.sh names this key, so the seed must make it.
+  // dispatch-stack names this key, so the seed must make it.
   expect(root.key).toBe(ROOT);
   const outside = await createIssue({ project: "STE", title: "Work outside The Spec" });
   // The four specs hold the same statement on purpose, so creation is told they are no
@@ -200,7 +200,7 @@ function specWithTerms(...lines: string[]): string {
 async function seedApprovedTerms(page: Page, home: string): Promise<{ terms: string }> {
   await createProject({ key: "STE", name: "The Spec" });
   const root = await createIssue({ project: "STE", title: "The Spec" });
-  // e2e/run-server.sh names this key, so the seed must make it.
+  // dispatch-stack names this key, so the seed must make it.
   expect(root.key).toBe(ROOT);
   const terms = await createIssueArtifact(
     ROOT,

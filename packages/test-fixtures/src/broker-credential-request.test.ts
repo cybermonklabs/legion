@@ -7,13 +7,13 @@ import {
   brokerProofHeaders,
   type HeldCredential,
   holding,
-} from "../broker-credential-request";
+} from "./broker-credential-request";
 
-// The one request of the harness that presents a broker credential it holds
-// (e2e/broker-credential-request.ts). A stand-in Dispatch of this file answers each request with
-// what it read, so a row sees the headers and the body that crossed the wire: the stand-in reads
-// the proof as Dispatch's `ciphertoken` does, its `htm`, `htu` and `ath` against the request it
-// got, which is what makes a proof good for one request and one token only.
+// The one request helper that presents a broker credential it holds
+// (@legion/test-fixtures/broker-credential-request). A stand-in Dispatch of this file answers each
+// request with what it read, so a row sees the headers and the body that crossed the wire: the
+// stand-in reads the proof as Dispatch's `ciphertoken` does, its `htm`, `htu` and `ath` against
+// the request it got, which is what makes a proof good for one request and one token only.
 
 /** What the stand-in read of one request. */
 interface Seen {
@@ -166,6 +166,6 @@ test("the proof headers of a socket's upgrade are the request's own, for the met
   const url = target("/relay");
   const headers = await brokerProofHeaders(credential, "GET", url);
   expect(Object.keys(headers).sort()).toEqual(["Authorization", "DPoP"]);
-  expect(headers.Authorization).toBe(`DPoP ${presented}`);
-  expect(JSON.parse(headers.DPoP ?? "{}")).toMatchObject({ htm: "GET", htu: url });
+  expect(headers["Authorization"]).toBe(`DPoP ${presented}`);
+  expect(JSON.parse(headers["DPoP"] ?? "{}")).toMatchObject({ htm: "GET", htu: url });
 });

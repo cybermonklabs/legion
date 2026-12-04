@@ -1216,11 +1216,10 @@ for the sign-in step, and 4 min for the install step, for the reason
 The job budget is the sum of its step budgets plus the measured maximum of every step
 without one, rounded up: 4 + 4 + 2 min plus 135 s = 13 min, until the job's Postgres moved
 from a `services:` container to the harness's own (.github/ci-notes/dispatch-browser.md#what-the-two-process-job-runs says why). That added
-two steps: the image's pull, which has no budget and counts at the 120 s the visual job
+the image's pull, which has no budget and counts at the 120 s the visual job
 counts its pull of the same digest at (the time a browser step spent before its stack's
-first output on the run that found the need; the pull took 13 s in run 44480885813), and the
-connections read, which takes the two-minute floor until runs of it are measured. 4 + 4 +
-2 + 2 min plus 135 s and 120 s = 16 min 15 s -> 17 min. The dashboard step now also starts
+first output on the run that found the need; the pull took 13 s in run 44480885813). 4 + 4 +
+2 min plus 135 s and 120 s = 14 min 15 s -> 15 min. The dashboard step now also starts
 the stack's container and builds the stall library, and its four runs since took 118 s,
 114 s, 96 s and 106 s (runs 44480885813, 44501665975, 44528268121 and 44549420195), inside
 the 202 s its 4 min derives from. With budgets on the steps, the
@@ -1229,8 +1228,8 @@ the 202 s its 4 min derives from. With budgets on the steps, the
 The two dashboard downloads have separate two-minute limits. B's distinct `bun run build:web-b`
 remains local to this job. Counting B's build at the previous dashboard build's 45 s and
 dashboard placement at 1 s gives 135 + 45 + 1 = 181 s for the steps without a budget.
-The total is 4 + 4 + 2 + 2 minutes, plus 181 s, 120 s and the two 120 s downloads:
-21 min 1 s, rounded up to 22 minutes.
+The total is 4 + 4 + 2 minutes, plus 181 s, 120 s and the two 120 s downloads:
+19 min 1 s, rounded up to 20 minutes.
 The browser step keeps the 4 minutes its 202 s derives from, which held
 `bun run e2e:multiprocess`'s two dashboard builds as well as its rows; it runs
 `bun run e2e:multiprocess:run` now, which runs the rows alone, so the first runs re-derive that
@@ -1368,10 +1367,9 @@ budget is those two plus that job's measured 135 s maximum for every step withou
 rounded up: 4 + 4 min plus 135 s = 11 min. The first runs replace these with readings of
 their own, as this file's head requires. Its Postgres then moved from a `services:`
 container to the harness's own, for the reason .github/ci-notes/dispatch-browser.md#what-the-two-process-job-runs gives, which
-added that job's two steps for it at that job's figures: the pull at 120 s and the
-connections read at its two-minute floor. 4 + 4 + 2 min plus 135 s and 120 s = 14 min 15 s
--> 15 min. The two dashboard download attempts now add up to four minutes. The job's limit is
-4 + 4 + 2 minutes plus 136 s (including placement), 120 s and 240 s: 18 min 16 s, rounded up to 19 minutes.
+added that job's pull step at that job's 120 s figure. 4 + 4 min plus 135 s and 120 s = 12 min 15 s
+-> 13 min. The two dashboard download attempts now add up to four minutes. The job's limit is
+4 + 4 minutes plus 136 s (including placement), 120 s and 240 s: 16 min 16 s, rounded up to 17 minutes.
 
 ## Why the embedder job builds contracts
 

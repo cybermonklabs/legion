@@ -8,7 +8,7 @@
  *
  *  All three waits these rows turn on are the server's own timers, which no page clock reaches,
  *  so each is shortened at the server: the harness runs it with `DISPATCH_TEST_SETTLE_DELAY`,
- *  `DISPATCH_TEST_UNRECORDED_MARK_TTL` and `DISPATCH_TEST_MARK_WAIT` (`e2e/run-server.sh`) in
+ *  `DISPATCH_TEST_UNRECORDED_MARK_TTL` and `DISPATCH_TEST_MARK_WAIT` (`packages/envoy/internal/dispatchstack/settings.go`) in
  *  place of the document service's own 2 s, minute and second. The path is the one a person
  *  meets; only its scale is the harness's, and the constants below are where that scale is
  *  written down. At that scale no row needs a timeout of its own: each fits the suite's 30 s
@@ -41,10 +41,10 @@ const SPEC = [
 /** A passage that occurs once in SPEC, so an anchor on it is unambiguous. */
 const QUOTE = "jumps over the lazy dog";
 /** The settlement delay this harness runs the server with: `DISPATCH_TEST_SETTLE_DELAY` in
- *  `e2e/run-server.sh`, in place of the document service's own 2 s. */
+ *  `packages/envoy/internal/dispatchstack/settings.go`, in place of the document service's own 2 s. */
 const SETTLE_MS = 250;
 /** The unrecorded-mark TTL this harness runs the server with: `DISPATCH_TEST_UNRECORDED_MARK_TTL`
- *  in `e2e/run-server.sh`, in place of the document service's own minute. */
+ *  in `packages/envoy/internal/dispatchstack/settings.go`, in place of the document service's own minute. */
 const UNRECORDED_MARK_TTL_MS = 4_000;
 /** How often a row reads the mark's span. The settle delay is the shortest step the server takes
  *  here, so a sample that often resolves every one of them. */

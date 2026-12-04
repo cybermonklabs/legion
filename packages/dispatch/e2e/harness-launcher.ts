@@ -26,7 +26,7 @@ import type { Readable } from "node:stream";
 import { setTimeout as sleep } from "node:timers/promises";
 import { fileURLToPath } from "node:url";
 
-import { Interrupted, Supervisor } from "./local-instance-support";
+import { Interrupted, Supervisor, untilAborted } from "./local-instance-support";
 
 const dispatchPackage = fileURLToPath(new URL("..", import.meta.url));
 const envoyPackage = fileURLToPath(new URL("../../envoy", import.meta.url));
@@ -53,19 +53,19 @@ export interface HarnessProcess {
 }
 
 /** One started stack as `dispatch-stack` reports it on stdout. */
-export interface LauncherStack {
+interface LauncherStack {
   readonly index: number;
   readonly env: Readonly<Record<string, string>>;
   readonly processes: readonly HarnessProcess[];
 }
 
 /** A process that ended by itself after the stacks were ready (`{"kind":"exited"}`). */
-export interface LauncherExit {
+interface LauncherExit {
   readonly name: string;
   readonly status: string;
 }
 
-export interface LauncherOptions {
+interface LauncherOptions {
   /** Number of stacks to start (`--stacks`). Default 1. */
   readonly stacks?: number;
   /** Give each stack a JetStream server of its own (`--bus`). */
@@ -102,21 +102,27 @@ export interface LaunchedStacks {
   stop(): Promise<void>;
 }
 
-/** Reads `stream` into UTF-8 lines, invoking `onLine` for each, and copying every raw chunk to
- *  `mirror` when given. */
+/** Reads `stream` into UTF-8 lines, invoking `onLine` for each while `decodeLines` returns true,
+ *  and copying every raw chunk to `mirror` when given. */
 async function readLines(
   stream: Readable,
   onLine: (line: string) => void,
-  mirror?: NodeJS.WritableStream
+  mirror?: NodeJS.WritableStream,
+  decodeLines: () => boolean = () => true
 ): Promise<void> {
   const decoder = new TextDecoder();
   let partial = "";
   for await (const chunk of stream as AsyncIterable<Uint8Array>) {
     mirror?.write(chunk);
+    if (!decodeLines()) {
+      partial = "";
+      continue;
+    }
     const lines = (partial + decoder.decode(chunk, { stream: true })).split("\n");
     partial = lines.pop() ?? "";
     for (const line of lines) onLine(line.endsWith("\r") ? line.slice(0, -1) : line);
   }
+  if (!decodeLines()) return;
   partial += decoder.decode();
   if (partial !== "") onLine(partial.endsWith("\r") ? partial.slice(0, -1) : partial);
 }
@@ -127,64 +133,92 @@ function pushTail(tail: string[], line: string): void {
   if (tail.length > tailLines) tail.shift();
 }
 
+interface PipedCommandOptions {
+  readonly signal: AbortSignal | undefined;
+  readonly onStdout: (line: string) => void;
+  readonly onStderr: (line: string) => void;
+  readonly mirror?: NodeJS.WritableStream;
+  readonly mapSpawnError?: (error: NodeJS.ErrnoException) => Error;
+}
+
+/** Runs a short-lived child command under a `Supervisor`, draining its stdout and stderr lines
+ *  until it exits or `options.signal` aborts, and returns its exit code and terminating signal. */
+async function runPipedCommand(
+  name: string,
+  argv: readonly string[],
+  cwd: string,
+  env: NodeJS.ProcessEnv,
+  options: PipedCommandOptions
+): Promise<{ readonly code: number | null; readonly signalCode: NodeJS.Signals | null }> {
+  if (options.signal?.aborted) throw new Interrupted("interrupted");
+  const supervisor = new Supervisor();
+  const onAbort = () => supervisor.interrupt();
+  options.signal?.addEventListener("abort", onAbort, { once: true });
+  try {
+    const running = supervisor.startPiped(name, argv, cwd, env);
+    const drained = Promise.allSettled([
+      readLines(running.child.stdout, options.onStdout, options.mirror),
+      readLines(running.child.stderr, options.onStderr, options.mirror),
+    ]);
+    let code: number | null;
+    try {
+      code = await supervisor.untilInterrupted(running.exited);
+    } catch (error) {
+      if (error instanceof Interrupted || options.mapSpawnError === undefined) throw error;
+      throw options.mapSpawnError(error as NodeJS.ErrnoException);
+    }
+    await Promise.race([drained, sleep(1000)]);
+    return { code, signalCode: running.child.signalCode };
+  } catch (error) {
+    await supervisor.stop();
+    throw error;
+  } finally {
+    options.signal?.removeEventListener("abort", onAbort);
+  }
+}
+
 /** One in-flight or completed default build per process, cleared if the build fails or is aborted. */
 let builtDefaultBinDir: Promise<string> | undefined;
 
 /** Builds the launcher's binaries into `defaultBinDir` through `go run ./cmd/dispatch-stack build`,
  *  which holds `.build.lock` in `defaultBinDir` across concurrent builds. */
 async function buildDefaultBinaries(env: NodeJS.ProcessEnv, signal?: AbortSignal): Promise<string> {
-  if (signal?.aborted) throw new Interrupted("interrupted");
-  const supervisor = new Supervisor();
-  const onAbort = () => supervisor.interrupt();
-  signal?.addEventListener("abort", onAbort, { once: true });
   const tail: string[] = [];
-  try {
-    const running = supervisor.startPiped(
-      "dispatch-stack build",
-      ["go", "run", "./cmd/dispatch-stack", "build", "--out", defaultBinDir],
-      envoyPackage,
-      env
-    );
-    const drained = Promise.allSettled([
-      readLines(running.child.stdout, (line) => pushTail(tail, line), process.stderr),
-      readLines(running.child.stderr, (line) => pushTail(tail, line), process.stderr),
-    ]);
-    let code: number | null;
-    try {
-      code = await supervisor.untilInterrupted(running.exited);
-    } catch (error) {
-      if (error instanceof Interrupted) throw error;
-      const err = error as NodeJS.ErrnoException;
-      if (err.code === "ENOENT") {
-        throw new Error(
-          `The Dispatch e2e harness cannot start: \`go\` is not on PATH to build dispatch-stack ` +
-            `(set ${binDirVariable} to a built directory instead).`
+  const { code, signalCode } = await runPipedCommand(
+    "dispatch-stack build",
+    ["go", "run", "./cmd/dispatch-stack", "build", "--out", defaultBinDir],
+    envoyPackage,
+    env,
+    {
+      mapSpawnError(err) {
+        if (err.code === "ENOENT") {
+          return new Error(
+            `The Dispatch e2e harness cannot start: \`go\` is not on PATH to build dispatch-stack ` +
+              `(set ${binDirVariable} to a built directory instead).`
+          );
+        }
+        return new Error(
+          `The Dispatch e2e harness cannot start: could not run \`go run ./cmd/dispatch-stack build\`: ${err.message}`
         );
-      }
-      throw new Error(
-        `The Dispatch e2e harness cannot start: could not run \`go run ./cmd/dispatch-stack build\`: ${err.message}`
-      );
+      },
+      mirror: process.stderr,
+      onStderr: (line) => pushTail(tail, line),
+      onStdout: (line) => pushTail(tail, line),
+      signal,
     }
-    // Let the last build error lines finish draining before formatting a failure message.
-    await Promise.race([drained, sleep(1000)]);
-    if (code !== 0) {
-      throw new Error(
-        `The Dispatch e2e harness cannot start: \`go run ./cmd/dispatch-stack build --out ${defaultBinDir}\` ` +
-          `exited ${code ?? running.child.signalCode}. Its last lines:\n${tail.join("\n")}`
-      );
-    }
-    return defaultBinDir;
-  } catch (error) {
-    await supervisor.stop();
-    throw error;
-  } finally {
-    signal?.removeEventListener("abort", onAbort);
+  );
+  if (code !== 0) {
+    throw new Error(
+      `The Dispatch e2e harness cannot start: \`go run ./cmd/dispatch-stack build --out ${defaultBinDir}\` ` +
+        `exited ${code ?? signalCode}. Its last lines:\n${tail.join("\n")}`
+    );
   }
+  return defaultBinDir;
 }
 
 /** Resolves the directory holding `dispatch-stack` and its sibling binaries: `DISPATCH_E2E_BIN_DIR`
  *  when set, else built once per process into `packages/envoy/out/dispatch-e2e`. */
-export async function resolveBinDir(
+async function resolveBinDir(
   env: NodeJS.ProcessEnv = process.env,
   signal?: AbortSignal
 ): Promise<string> {
@@ -208,16 +242,7 @@ export async function resolveBinDir(
       throw error;
     });
   }
-  if (signal === undefined) return builtDefaultBinDir;
-  const aborted = Promise.withResolvers<never>();
-  const onAbort = () => aborted.reject(new Interrupted("interrupted"));
-  signal.addEventListener("abort", onAbort, { once: true });
-  if (signal.aborted) onAbort();
-  try {
-    return await Promise.race([builtDefaultBinDir, aborted.promise]);
-  } finally {
-    signal.removeEventListener("abort", onAbort);
-  }
+  return untilAborted(builtDefaultBinDir, signal);
 }
 
 function isStringRecord(value: unknown): value is Record<string, string> {
@@ -344,7 +369,8 @@ export async function startLauncher(options: LauncherOptions = {}): Promise<Laun
   const stderrDrained = readLines(
     running.child.stderr,
     (line) => pushTail(stderrTail, line),
-    process.stderr
+    process.stderr,
+    () => !readySettled
   ).catch(() => {});
 
   const handleStdoutLine = (line: string): void => {
@@ -477,38 +503,26 @@ async function runDatabaseSubcommand(
 ): Promise<string> {
   if (signal?.aborted) throw new Interrupted("interrupted");
   const binDir = await resolveBinDir(env, signal);
-  if (signal?.aborted) throw new Interrupted("interrupted");
-  const supervisor = new Supervisor();
-  const onAbort = () => supervisor.interrupt();
-  signal?.addEventListener("abort", onAbort, { once: true });
   const stdoutLines: string[] = [];
   const stderrLines: string[] = [];
-  try {
-    const running = supervisor.startPiped(
-      `dispatch-stack ${subcommand}`,
-      [join(binDir, "dispatch-stack"), subcommand, "--name", name],
-      dispatchPackage,
-      env
-    );
-    const drained = Promise.allSettled([
-      readLines(running.child.stdout, (line) => stdoutLines.push(line)),
-      readLines(running.child.stderr, (line) => pushTail(stderrLines, line)),
-    ]);
-    const code = await supervisor.untilInterrupted(running.exited);
-    await Promise.race([drained, sleep(1000)]);
-    if (code !== 0) {
-      throw new Error(
-        `dispatch-stack ${subcommand} --name ${name} exited ${code ?? running.child.signalCode}: ` +
-          stderrLines.join("\n")
-      );
+  const { code, signalCode } = await runPipedCommand(
+    `dispatch-stack ${subcommand}`,
+    [join(binDir, "dispatch-stack"), subcommand, "--name", name],
+    dispatchPackage,
+    env,
+    {
+      onStderr: (line) => pushTail(stderrLines, line),
+      onStdout: (line) => stdoutLines.push(line),
+      signal,
     }
-    return stdoutLines.join("\n").trim();
-  } catch (error) {
-    await supervisor.stop();
-    throw error;
-  } finally {
-    signal?.removeEventListener("abort", onAbort);
+  );
+  if (code !== 0) {
+    throw new Error(
+      `dispatch-stack ${subcommand} --name ${name} exited ${code ?? signalCode}: ` +
+        stderrLines.join("\n")
+    );
   }
+  return stdoutLines.join("\n").trim();
 }
 
 /** Creates the stack database `name` on `DATABASE_URL`'s server through `dispatch-stack create-db`

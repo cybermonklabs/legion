@@ -769,7 +769,7 @@ test("a switch the session never answers says so after 30 seconds and keeps the 
     // The send itself fails: Dispatch answers with a failed attempt, and the page says so with no
     // wait for the deadline. Dispatch answers only once the listener take-over window has passed:
     // half a second under the harness's DISPATCH_TEST_LISTENER_TAKEOVER_WINDOW
-    // (e2e/run-server.sh), of the twelve seconds a deployment runs, in real time the page's
+    // (`packages/envoy/internal/dispatchstack/settings.go`), of the twelve seconds a deployment runs, in real time the page's
     // installed clock does not hold back.
     await setSessionSendStatus(id, 404);
     await model.selectOption("openai/model-c");

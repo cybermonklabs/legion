@@ -434,7 +434,7 @@ export async function seedOpenPage(): Promise<OpenPageSeed> {
 
   // Question 8's answer writes its block's state in the answer's own transaction, and the
   // settlement that write arms saves it as a new version of `talk.md` once the settle delay has
-  // passed (`DISPATCH_TEST_SETTLE_DELAY`, `e2e/run-server.sh`). The live text's markdown holds no
+  // passed (`DISPATCH_TEST_SETTLE_DELAY`, `packages/envoy/internal/dispatchstack/settings.go`). The live text's markdown holds no
   // ask's state, so the seed waits until the text answers the ask answered in its `asks`, read
   // from the ask, and until a version past the newest one before the answer is saved.
   const beforeAnswer = await latestVersion(talk.id);

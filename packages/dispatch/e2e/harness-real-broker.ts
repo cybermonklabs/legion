@@ -23,5 +23,3 @@ import { resolveProcessCount } from "./harness-processes";
 export function resolveUsesRealBroker(env: NodeJS.ProcessEnv = process.env): boolean {
   return resolveUsesFakeBroker(env) && resolveProcessCount(env) === 1;
 }
-
-export const usesRealBroker = resolveUsesRealBroker();

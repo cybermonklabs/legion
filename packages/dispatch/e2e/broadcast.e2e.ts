@@ -380,7 +380,7 @@ test("a session that goes away before the send is excluded by the server and nam
 
     const failed = page.getByRole("article", { name: "Tester" });
     // The Tester's send settles failed only once the listener take-over window has passed: half a
-    // second under the harness's DISPATCH_TEST_LISTENER_TAKEOVER_WINDOW (e2e/run-server.sh), of
+    // second under the harness's DISPATCH_TEST_LISTENER_TAKEOVER_WINDOW (`packages/envoy/internal/dispatchstack/settings.go`), of
     // the twelve seconds a deployment runs.
     await expect(failed.getByText(/^Failed:/)).toBeVisible();
     await expect(

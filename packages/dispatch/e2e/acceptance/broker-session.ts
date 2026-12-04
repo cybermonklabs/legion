@@ -18,8 +18,8 @@
  *  Neither prints the key or, beyond what mint answers on standard output, the token. */
 import { randomUUID } from "node:crypto";
 import { readFileSync, writeFileSync } from "node:fs";
+import { brokerCredentialRequest, holding } from "@legion/test-fixtures/broker-credential-request";
 
-import { brokerCredentialRequest, holding } from "../broker-credential-request";
 import { fakeBrokerToken } from "../fake-broker-token";
 
 /** The one curve and signature every proof is made with: ES256, the only one Dispatch accepts. */
