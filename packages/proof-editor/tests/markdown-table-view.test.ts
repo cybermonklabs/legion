@@ -624,6 +624,23 @@ test("frozen table refuses local undo but accepts sync", async () => {
       expect(view.state.doc.eq(frozenDoc)).toBe(true);
       expect(handle.getMarkdown()).toBe(frozenMarkdown);
       expect(localYUpdates).toBe(0);
+      // Text the browser would write with the caret in the frozen table is held: the caret stands
+      // in a body row the sheet hides, and the browser would write it outside the table. With the
+      // caret before the table, the browser writes it.
+      const typed = () => {
+        const input = new win.InputEvent("beforeinput", {
+          bubbles: true,
+          cancelable: true,
+          data: "x",
+          inputType: "insertText",
+        });
+        view.dom.dispatchEvent(input);
+        return input.defaultPrevented;
+      };
+      placeCaret(view, cellRange.to);
+      expect(typed()).toBe(true);
+      placeCaret(view, findText(view.state.doc, "Before").to);
+      expect(typed()).toBe(false);
       // Undo in a text field outside the editor (and in the bar's search input) is not intercepted.
       const outsideInput = view.dom.ownerDocument.createElement("input");
       view.dom.ownerDocument.body.append(outsideInput);

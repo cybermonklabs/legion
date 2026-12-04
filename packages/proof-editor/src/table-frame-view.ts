@@ -221,6 +221,27 @@ class TableFrames {
   }
 
   /**
+   * Whether the browser must not write what the reader types: the editor's selection touches a
+   * frozen table, or the page's selection stands in a frozen frame outside the rows that take
+   * edits - its copied rows among them. A caret in a frozen table stands in a body row the sheet
+   * hides, and the browser writes what is typed at the nearest place that shows, before or after
+   * the table, where the filter reads it as an edit outside the table and lets it through.
+   */
+  holdsInput(view: EditorView): boolean {
+    if (this.frozen.size === 0) return false;
+    const { from, to } = view.state.selection;
+    const anchor = view.dom.ownerDocument.getSelection()?.anchorNode ?? null;
+    for (const table of this.frozen) {
+      const at = table.getPos();
+      if (at !== undefined && from < at + table.node.nodeSize && to > at) return true;
+      if (anchor !== null && table.dom.contains(anchor) && !table.contentDOM.contains(anchor)) {
+        return true;
+      }
+    }
+    return false;
+  }
+
+  /**
    * The plugin state after `tr`: the maps since the document the view holds. A transaction applied
    * to the view's own state starts it again; one applied to a state that came from it - an
    * appended transaction, which prosemirror-state applies before the view hears of the first -
@@ -519,10 +540,15 @@ export function tableFramePlugin(options: TableFrameOptions) {
           "Mod-z": (state) => frames.consumesHistory(state, false),
         }),
         handleDOMEvents: {
+          // An undo or a redo is held only where it would reach Yjs's undo manager; any other
+          // input the browser would write is held while it would land in a frozen table.
           beforeinput: (view, event) => {
             const redo = event.inputType === "historyRedo";
-            if (!redo && event.inputType !== "historyUndo") return false;
-            if (!frames.consumesHistory(view.state, redo)) return false;
+            const held =
+              redo || event.inputType === "historyUndo"
+                ? frames.consumesHistory(view.state, redo)
+                : frames.holdsInput(view);
+            if (!held) return false;
             event.preventDefault();
             return true;
           },
