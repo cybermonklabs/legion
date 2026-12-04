@@ -106,7 +106,13 @@ the `[` of every `##[` as `\x5b`, or as `\u005b` inside JSON, so no such text st
 own or names a workflow command. A refusal that starts with `::` has that first `:` written as
 `\x3a`.
 `dispatch results --project <KEY> --commit <sha> [--check <id>]` is a session's read of those
-results, one line each, newest first, or the stored results as JSON with `--json`.
+results, one line each, newest first, or the stored results array as JSON with `--json`. With
+`--reads` (and no `--check`) it prints instead each read Dispatch recorded of a CI-results run of
+the project at that commit, newest first: the run and its attempt, its workflow file and event,
+the outcome, with a refusal's code and reason or a recorded read's count of results, and the time
+of the read, or one line that says no read is recorded; with `--json` it prints the `run_reads`
+array as JSON (or a one-line notice when an older Dispatch build answered no `run_reads`, in text
+and with `--json` alike).
 
 ## A run Dispatch reads
 

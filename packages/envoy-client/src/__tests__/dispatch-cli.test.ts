@@ -136,6 +136,38 @@ const storedSpecResults = [
   storedSpecResult(42, "fail", "linux", 2),
   storedSpecResult(41, "pass", "", 1),
 ];
+/** The reads Dispatch recorded of ACME's CI-results runs at SPEC_COMMIT, newest first, as the
+ *  read answers them beside the results: a refusal whose words hold a line break and a `##[`,
+ *  which print by the rule of a runner's log, and the recorded read that wrote the two results. */
+const storedRunReads = [
+  {
+    repository: "example-org/example-repo",
+    run_id: "4243",
+    attempt: 1,
+    workflow_path: ".github/workflows/ci-results-push.yaml",
+    event: "push",
+    outcome: "refused",
+    reason_code: "CALLER_NOT_THE_SHAPE",
+    reason: "ci-results-push.yaml holds 2 jobs,\nand the caller holds one: ##[error]",
+    results: 0,
+    read_at: "2026-11-16T10:05:00Z",
+  },
+  {
+    repository: "example-org/example-repo",
+    run_id: "4242",
+    attempt: 2,
+    workflow_path: ".github/workflows/ci-results.yaml",
+    event: "push",
+    outcome: "recorded",
+    reason_code: "",
+    reason: "",
+    results: 2,
+    read_at: "2026-11-16T10:00:00.5Z",
+  },
+];
+/** The run_reads the stand-in answers beside storedSpecResults, omitted when undefined to
+ *  exercise a Dispatch server that does not answer run_reads. */
+let specRunReads: unknown[] | undefined = storedRunReads;
 const specResultQueries: string[] = [];
 /** The query of each search the stand-in was asked. */
 const searchQueries: string[] = [];
@@ -615,7 +647,7 @@ const server = Bun.serve({
     }
     if (pathname === "/api/v1/projects/ACME/results" && request.method === "GET") {
       specResultQueries.push(search);
-      return Response.json({ results: storedSpecResults });
+      return Response.json({ results: storedSpecResults, run_reads: specRunReads });
     }
     if (pathname === "/api/v1/search" && request.method === "GET") {
       searchQueries.push(search);
@@ -636,6 +668,7 @@ beforeEach(() => {
   eventLog = { last: 40, served: 40, queries: [] };
   handoffs.length = 0;
   specResultQueries.length = 0;
+  specRunReads = storedRunReads;
   searchQueries.length = 0;
   interests = () => Response.json({ error: "unset" }, { status: 500 });
   roundTrip = keptText;
@@ -1280,6 +1313,81 @@ describe("the dispatch CLI", () => {
     ]);
   });
 
+  test("dispatch results --project --reads lists each recorded read of the commit, or says none", async () => {
+    const listed = await run(
+      ["results", "--project", "ACME", "--commit", SPEC_COMMIT, "--reads"],
+      omp
+    );
+    expect(listed.code, listed.stdout).toBe(0);
+    expect(listed.stdout).toBe(
+      [
+        `Reads of CI-results runs of ACME at ${SPEC_COMMIT}, newest first:`,
+        "- run 4243 attempt 1, .github/workflows/ci-results-push.yaml on push: refused, CALLER_NOT_THE_SHAPE: ci-results-push.yaml holds 2 jobs,\\nand the caller holds one: ##\\x5berror]. Read at 2026-11-16T10:05:00Z.",
+        "- run 4242 attempt 2, .github/workflows/ci-results.yaml on push: recorded, 2 results. Read at 2026-11-16T10:00:00.5Z.",
+        "",
+      ].join("\n")
+    );
+
+    const rows = await run(
+      ["results", "--project", "ACME", "--commit", SPEC_COMMIT, "--reads", "--json"],
+      omp
+    );
+    expect(rows.code, rows.stdout).toBe(0);
+    expect(rows.stdout).not.toContain("##[");
+    expect(JSON.parse(rows.stdout)).toEqual(storedRunReads);
+
+    specRunReads = [];
+    const emptyText = await run(
+      ["results", "--project", "ACME", "--commit", SPEC_COMMIT, "--reads"],
+      omp
+    );
+    expect(emptyText.code, emptyText.stdout).toBe(0);
+    expect(emptyText.stdout).toBe(
+      `No read of a CI-results run of ACME at ${SPEC_COMMIT} is recorded.\n`
+    );
+    const emptyJson = await run(
+      ["results", "--project", "ACME", "--commit", SPEC_COMMIT, "--reads", "--json"],
+      omp
+    );
+    expect(emptyJson.code, emptyJson.stdout).toBe(0);
+    expect(JSON.parse(emptyJson.stdout)).toEqual([]);
+
+    specRunReads = undefined;
+    const missingNotice = `Dispatch answered no record of its reads of CI-results runs of ACME at ${SPEC_COMMIT}.\n`;
+    for (const argv of [
+      ["results", "--project", "ACME", "--commit", SPEC_COMMIT, "--reads"],
+      ["results", "--project", "ACME", "--commit", SPEC_COMMIT, "--reads", "--json"],
+    ]) {
+      const missing = await run(argv, omp);
+      expect(missing.code, missing.stdout).toBe(0);
+      expect(missing.stdout).toBe(missingNotice);
+    }
+
+    expect(specResultQueries).toEqual(Array(6).fill(`?commit=${SPEC_COMMIT}`));
+  });
+
+  test("dispatch results refuses --reads without --commit or with --check or --issue before any request", async () => {
+    const withoutCommit = await run(["results", "--project", "ACME", "--reads"], omp);
+    expect(withoutCommit.code, withoutCommit.stdout).toBe(2);
+    expect(withoutCommit.stdout).toContain(
+      "With project, the read needs commit, the 40-character lowercase hex commit whose results, or with reads whose CI-results run reads, it prints."
+    );
+    const withCheck = await run(
+      ["results", "--project", "ACME", "--commit", SPEC_COMMIT, "--reads", "--check", "p-1"],
+      omp
+    );
+    expect(withCheck.code, withCheck.stdout).toBe(2);
+    expect(withCheck.stdout).toContain("--reads");
+    expect(withCheck.stdout).toContain("--check");
+
+    const withIssue = await run(["results", "--issue", "DSP-1", "--reads"], omp);
+    expect(withIssue.code, withIssue.stdout).toBe(2);
+    expect(withIssue.stdout).toContain("reads");
+
+    expect(specResultQueries).toEqual([]);
+    expect(requests).toEqual([]);
+  });
+
   test.each(["claude", "codex"])("large project results stay whole on %s", async (host) => {
     const results = Array.from({ length: 65 }, (_, i) =>
       storedSpecResult(99 - i, "pass", "linux", 1)
@@ -1288,7 +1396,7 @@ describe("the dispatch CLI", () => {
       const url = new URL(new Request(input, init).url);
       if (url.pathname === "/api/v1/projects/ACME/results") {
         expect(url.searchParams.get("commit")).toBe(SPEC_COMMIT);
-        return Response.json({ results });
+        return Response.json({ results, run_reads: storedRunReads });
       }
       return fetch(input, init);
     }) as typeof fetch;
