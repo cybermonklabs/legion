@@ -1,6 +1,12 @@
 import { schemaCtx } from "@milkdown/core";
 import type { Node, NodeType, ResolvedPos } from "@milkdown/kit/prose/model";
-import { Plugin, TextSelection } from "@milkdown/kit/prose/state";
+import {
+  type Command,
+  EditorState,
+  Plugin,
+  TextSelection,
+  type Transaction,
+} from "@milkdown/kit/prose/state";
 import { $prose } from "@milkdown/kit/utils";
 import { liftListItem, sinkListItem } from "@milkdown/prose/schema-list";
 import { maxBlockNesting } from "./block-nesting";
@@ -65,6 +71,30 @@ function canIndent($from: ResolvedPos, $to: ResolvedPos, listDepth: number): boo
   return true;
 }
 
+function liftKeepingFollowingBlocks(
+  lift: Command,
+  state: EditorState,
+  dispatch: (tr: Transaction) => void,
+  listDepth: number
+): boolean {
+  const { $from } = state.selection;
+  const itemDepth = listDepth - 1;
+  const start = $from.after(listDepth);
+  const end = $from.end(itemDepth);
+  if (start === end) return lift(state, dispatch);
+
+  // Native lift would leave these blocks behind in a new item, or refuse if they cannot
+  // start an item. Lift with the list as the last child, then reattach the original blocks.
+  const following = state.doc.slice(start, end);
+  const tr = state.tr.delete(start, end);
+  const trimmed = EditorState.create({ doc: tr.doc, selection: tr.selection });
+  return lift(trimmed, (lifted) => {
+    for (const step of lifted.steps) tr.step(step);
+    const lastLiftedEnd = tr.selection.$to.end(itemDepth);
+    dispatch(tr.replace(lastLiftedEnd, lastLiftedEnd, following).scrollIntoView());
+  });
+}
+
 function tabKey(event: KeyboardEvent): boolean {
   return (
     event.key === "Tab" && !event.altKey && !event.ctrlKey && !event.metaKey && !event.isComposing
@@ -108,11 +138,12 @@ export const listTabPlugin = $prose((ctx) => {
         } else if (!canIndent($from, $to, listDepth)) {
           return false;
         }
-        const move = event.shiftKey ? lift : sink;
-        return move(
-          state,
-          storedMarks ? (tr) => view.dispatch(tr.setStoredMarks(storedMarks)) : view.dispatch
-        );
+        const dispatch = storedMarks
+          ? (tr: Transaction) => view.dispatch(tr.setStoredMarks(storedMarks))
+          : view.dispatch;
+        return event.shiftKey
+          ? liftKeepingFollowingBlocks(lift, state, dispatch, listDepth)
+          : sink(state, dispatch);
       },
     },
   });

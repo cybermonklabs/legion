@@ -619,11 +619,23 @@ async function theConstruction(
       ctx.set(defaultValueCtx, '');
       configureDispatchLinks(ctx);
       // Use our list Tab handler; leave the preset's other list shortcuts in place.
-      ctx.update(listItemKeymap.key, (prev) => ({
-        ...prev,
-        SinkListItem: { ...prev.SinkListItem, shortcuts: 'Mod-]' },
-        LiftListItem: { ...prev.LiftListItem, shortcuts: 'Mod-[' },
-      }));
+      ctx.update(listItemKeymap.key, (prev) => {
+        function without(shortcuts: string | string[], key: string) {
+          if (typeof shortcuts === 'string') return shortcuts === key ? [] : shortcuts;
+          return shortcuts.filter((shortcut) => shortcut !== key);
+        }
+        return {
+          ...prev,
+          SinkListItem: {
+            ...prev.SinkListItem,
+            shortcuts: without(prev.SinkListItem.shortcuts, 'Tab'),
+          },
+          LiftListItem: {
+            ...prev.LiftListItem,
+            shortcuts: without(prev.LiftListItem.shortcuts, 'Shift-Tab'),
+          },
+        };
+      });
     })
     .config(nord)
     // Before the commonmark preset, so `link` is the first mark the schema ranks. ProseMirror nests

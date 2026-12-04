@@ -17,14 +17,17 @@ A document is live: you and everyone else with it open edit the same text at the
 see each other's changes as they happen. There is no save button. Dispatch saves what you type as
 you go.
 
+If the reference picker shows a highlighted result, `Tab` and `Shift+Tab` insert that result.
+
 Put the caret in a list item's paragraph, or select several items in the same list.
-`Tab` moves the items under the item above them.
+`Tab` moves the items under the item above them unless the move would exceed the document's nesting limit.
 `Shift+Tab` moves nested items out one level, just after their parent item.
 Later siblings stay at their original depth, now under the last item moved out, so the text stays in order.
+Other blocks that follow the nested list keep their indent and follow the moved items.
 
 Bullet and numbered items keep their text and formatting.
 Numbered lists count on without gaps.
-A new numbered sublist starts at 1.
+A numbered sublist created by `Tab` starts at 1.
 If the item above ends in a sublist of the same kind, `Tab` adds the moved items to that sublist.
 
 `Tab` on the first item and `Shift+Tab` on a top-level item move focus instead of changing the list.

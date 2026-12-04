@@ -23,11 +23,14 @@ The page is built with the block schema manifest `packages/envoy/internal/dispat
 
 The document and priority description editors share `packages/proof-editor/src/list-tab.ts`.
 Its DOM keydown handler calls `readThePage` to update the editor's selection before any keymap reads it.
-The list handler runs after the table and reference picker keymaps.
+The reference picker runs before the list handler.
+The list handler declines table-cell selections, so the table keymap still takes them.
 It uses ProseMirror's `sinkListItem` and `liftListItem` on sibling items with a selection in their own paragraphs.
-Numbered lists count on without gaps, and a new numbered sublist starts at 1.
+Numbered lists count on without gaps.
+Indenting with Tab into a new numbered sublist starts it at 1.
 Indenting into a final sublist of the same kind adds the items to that sublist.
 An outdent preserves text order by putting later siblings under the last item moved out, at their former depth.
+Blocks that followed the nested list in the original item keep their depth and follow the moved items.
 
 The handler does not move a first item inward, unlist a top-level item or change nesting from other blocks.
 It leaves an ask's options unchanged and does not indent past the document nesting limit.

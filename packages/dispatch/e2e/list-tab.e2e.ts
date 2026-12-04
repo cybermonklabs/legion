@@ -1,13 +1,13 @@
 import { setLiveSessions } from "./agents";
+import { createAsk, createIssue, createPriority, createProject, getArtifactText } from "./api";
 import {
-  createAsk,
-  createIssue,
-  createPriority,
-  createProject,
-  getArtifactText,
-  listPriorities,
-} from "./api";
-import { documentEditor, openSpec, placeCaret, placeCaretAtEnd, selectEditorQuote } from "./editor";
+  composer,
+  documentEditor,
+  openSpec,
+  placeCaret,
+  placeCaretAtEnd,
+  selectEditorQuote,
+} from "./editor";
 import { askCard } from "./inbox-pane";
 import { asSession } from "./inbox-threads";
 import { refPicker } from "./ref-picker";
@@ -247,6 +247,44 @@ for (const [label, spec, expected] of [
   });
 }
 
+for (const [title, tag, block, text] of [
+  [
+    "Shift+Tab leaves a following paragraph at its original depth",
+    "p",
+    "**Paragraph after**",
+    "Paragraph after",
+  ],
+  ["Shift+Tab outdents before a following quote", "blockquote", "> **Quote after**", "Quote after"],
+] as const) {
+  test(title, async ({ page }) => {
+    const spec = `4. Parent\n   1. Before\n   2. Lift me\n   3. Later\n\n   ${block}\n\n5. Tail\n`;
+    const editor = await openListSpec(page, spec, "Tail");
+    const outerItems = editor.locator(":scope > ol > li");
+    const afterNestedList = `:scope > ol + ${tag}:last-child`;
+    const id = await outerItems.first().locator(afterNestedList).getAttribute("data-block-id");
+    if (id === null) throw new Error("The following block has no block id");
+
+    await placeCaret(page, "after", "Lift me");
+    await page.keyboard.press("Shift+Tab");
+    expect(await listItems(editor)).toEqual([
+      ["Parent", null, 4],
+      ["Before", "Parent", 1],
+      ["Lift me", null, 5],
+      ["Later", "Lift me", 1],
+      ["Tail", null, 6],
+    ]);
+    await expect(editor.locator(":scope > ol")).toHaveCount(1);
+    expect(await selectionInEditor(editor)).toEqual({
+      anchor: ["Lift me", 7],
+      focus: ["Lift me", 7],
+    });
+    const following = outerItems.nth(1).locator(afterNestedList);
+    await expect(following).toHaveAttribute("data-block-id", id);
+    await expect(following).toHaveText(text);
+    await expect(following.locator("strong")).toHaveText(text);
+  });
+}
+
 const nestedTable =
   "- First item\n- Second item\n\n  | Left header | Right header |\n  |---|---|\n  | Left cell | Right cell |\n";
 for (const [text, key, next] of [
@@ -434,6 +472,11 @@ test("a priority description saves and reopens a renumbered sublist", async ({ p
   await placeCaretAtEnd(editor);
   await page.keyboard.press("Shift+Home");
   await page.keyboard.press("Shift+ArrowUp");
+  const saved = page.waitForResponse(
+    (answer) =>
+      answer.request().method() === "PATCH" &&
+      answer.url().endsWith(`/api/v1/priorities/${priority.id}`)
+  );
   await page.keyboard.press("Tab");
   const nested: Item[] = [
     ["First item", null, 4],
@@ -442,13 +485,11 @@ test("a priority description saves and reopens a renumbered sublist", async ({ p
   ];
   expect(await listItems(editor)).toEqual(nested);
   await editor.blur();
-  await expect
-    .poll(
-      async () =>
-        (await listPriorities()).priorities?.find((row) => row.id === priority.id)?.description,
-      { timeout: 15_000 }
-    )
-    .toMatch(/\n +1[.)] \*\*Second item\*\*/);
+  const response = await saved;
+  expect(response.ok()).toBe(true);
+  expect(await response.json()).toMatchObject({
+    description: expect.stringMatching(/\n +1[.)] \*\*Second item\*\*/),
+  });
   await page.reload();
   await expect(editor).toContainText("Second item");
   expect(await listItems(editor)).toEqual(nested);
@@ -519,7 +560,7 @@ for (const surface of ["comment", "ask answer", "live view"] as const) {
         field = (await askCard(page, ask.id)).getByLabel("Your answer");
       } else {
         await page.goto(`/issues/${issue.key}/conversation`);
-        field = page.getByRole("form", { name: "Comment composer" }).getByLabel("Comment");
+        field = composer(page).getByLabel("Comment");
       }
     }
     for (const draft of ["- First\n- Second", "1. First\n2. Second"]) {
