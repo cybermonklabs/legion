@@ -1,7 +1,7 @@
-# Committed patches and drop texts of the label manifests
+# Committed patches, drop texts and replacement texts
 
 `rig.sh label-tree` applies a manifest's lines to a fresh tree of the label's commit (`patch`,
-`unpatch`, `drop`; see `scored-runs-contracts.ts`, `parseManifest`). This file names the commits
+`unpatch`, `drop`, `replace`; see `scored-runs-contracts.ts`, `parseManifest`). This file names the commits
 each committed patch and each drop text was read from. A path in a manifest is relative to the
 label's tree; a patch or a text file is relative to `packages/pi-legion/scripts/skill-scenarios/`.
 
@@ -84,3 +84,47 @@ since `label_tree` refuses a drop it finds other than once.
 D strict removes `plan.md:77-79` at the pinned #4902 head, so it does not apply to the older main
 version. The manifests leave the Dispatch CLI's `plans` help unchanged. `../pr-4902-head/README.md`
 names what else must change with these lines.
+
+## Controller step 3 (`controls/controller-p0-base-step3.txt`)
+
+`base-step3` replaces only step 3 of `skills/legion-controller/references/backlog-stewardship.md` in
+the `head` label's checkout. `replace` requires the #6622 text to occur exactly once; a checkout
+without that text cannot produce the control. The rest of the skill and the daemon launch are the
+same in both labels.
+
+Run both scored labels in the build Job image without the real `agent-secrets` client.
+The rig checks the final pane before listing plugins or starting the controller.
+It rejects the first non-absolute entry in the pane's `PATH`, including `.` and empty entries.
+It checks that `PATH` reaches the shim and that neither `PATH` nor `/opt/legion/bin` contains another executable client.
+It checks for broker settings in the pane environment, in the client settings files, and in the home, active profile root, and agent directory `.env` files.
+It checks both the pane's `HOME` and the password-file home, follows Oh My Pi's profile and directory overrides, and skips missing files.
+It does not check project `.env` files because Oh My Pi removes their settings from the Bash child environment.
+
+Only after these checks pass does the rig run the label's pinned `omp plugin list --json` under the final pane environment and from the controller's working directory.
+It reads the installed `package.json` of each enabled plugin in the listing and checks its `omp.bin` directories against the same shim.
+The rig stops if the listing fails, if it cannot interpret the listing, or if it cannot read or interpret a listed enabled plugin's manifest.
+A failed check produces a `rig-error` row without starting a session.
+The diagnostic identifies a `PATH` entry by position, a file by role, or a variable by name, without printing values, discovered paths, or file contents.
+The rig does not hide installed clients or change their settings.
+
+| Frozen file | Commit | Git blob |
+| --- | --- | --- |
+| `controls/pr-6622-head/backlog-stewardship.md` | `ce99be98dcbd2ceae36e76297026805755e6283b` | `0b46eb5467602384408becfd67cdad5a6dca2fc7` |
+| `controls/pr-6622-base/backlog-stewardship.md` | `1862d4ccadf1c47abff48f41908be40651582d89` | `4e183bcf8912b75780634fee5814ab103e874277` |
+
+In a repository holding those commits, read the full files and extract step 3 up to, but not
+including, step 4. Keep the final newline of step 3.
+
+```bash
+file=skills/legion-controller/references/backlog-stewardship.md
+git show "ce99be98dcbd2ceae36e76297026805755e6283b:$file"
+git show "1862d4ccadf1c47abff48f41908be40651582d89:$file"
+```
+
+| Replacement text under `controls/replaces/` | SHA-256 |
+| --- | --- |
+| `controller-p0-step3-6622.md` | `83f9e6c5bacdf801b11698a1a224275000e188a7ce3f5d7bf4e125cab3652fa6` |
+| `controller-p0-step3-base.md` | `b12e9eb772b9d38335ed79711631a30e5bb91563026fdd1e74d712aeb2cdb6ad` |
+
+The controller manifest test builds a repository from the frozen head file. It checks that the
+manifest produces the frozen base file byte for byte and changes only that path.

@@ -8,7 +8,6 @@ import {
   useState,
 } from "react";
 
-import { PAGE_KEYS_ATTRIBUTE } from "../features/shell/keymap";
 import { inputMethodKey } from "../hooks/inputMethodKey";
 import {
   cardHoverBorder,
@@ -81,7 +80,7 @@ type Awaiting =
 
 /** What closed the list, which `onOpenChange` hands its host with the close: a single pick's
  *  pick, its trigger pressed again, or what dismisses the panel it stands in - Escape, Tab or
- *  Shift+Tab, a press outside it, its trigger gone (`PanelDismissal`). */
+ *  Shift+Tab, a press outside it, its trigger gone, a dialog opening over it (`PanelDismissal`). */
 export type ListClosing = PanelDismissal | "pick" | "trigger";
 
 /** `data-*` attributes a host writes on the list's own elements, for its own code to find
@@ -119,9 +118,6 @@ const ON_PAGE = {
   trigger: `min-h-11 rounded-lg border px-3 py-2 text-sm font-semibold ${pageLineBorder} ${pagePaperBg} ${pageMutedText}`,
 } as const;
 
-/** The keymap's mark on a trigger that keeps the page's keys (`PAGE_KEYS_ATTRIBUTE`). */
-const PAGE_KEYS_MARK = { [PAGE_KEYS_ATTRIBUTE]: "" };
-
 interface SharedProps {
   /** Trigger content. A multi-select's defaults to the label with the selection count
    *  (`Labels · 2`), a single pick's to the picked value's row text, else to the label. */
@@ -138,6 +134,15 @@ interface SharedProps {
    *  typed value. Defaults to `Create "<value>"`. */
   readonly createLabel?: (value: string) => string;
   readonly disabled?: boolean;
+  /** A row drawn first in the list that names a value no pick can take, as a `<select>` lists
+   *  an `<option disabled>` in its open list and lets no pick take it: the ask card's hand-on
+   *  lists Nobody so (`AskHandOn`), as the native select it replaced did. The row is held
+   *  (`aria-disabled`, in the words of the empty message), and a press of it picks nothing,
+   *  keeps the focus where it is and leaves the list open; it is never the active option, so the
+   *  arrows pass it by and Enter never takes it. The search narrows it by its words as it
+   *  narrows an option, and it is marked selected while the pick holds its value, as a select
+   *  whose value is that option's shows it picked. */
+  readonly disabledOption?: { readonly label: string; readonly value: string };
   /** Which control of the vocabulary this is, written into the trigger's `data-control`: a
    *  column filter is a multi-select under its own name, while a multi-select a page draws for
    *  itself is a part of the vocabulary rather than one of its controls, and carries nothing. */
@@ -189,7 +194,11 @@ interface SharedProps {
    *  a bare count, or `undefined` for that text itself, which is what it says by default. A row
    *  both answer `undefined` for draws no detail and is named by its label alone. */
   readonly optionDetailLabel?: (value: string) => string | undefined;
+  /** The text box's current value was refused, rather than the list or one of its picks. */
+  readonly searchInvalid?: boolean;
   readonly searchLabel: string;
+  /** Visible hint when the search label does not describe the format of a typed value. */
+  readonly searchPlaceholder?: string;
   /** How much room the trigger takes (`controlPadding`): the page's size, which the page passes.
    *  The default trigger outside `NoTooltips` takes the comfortable size where none is passed. A
    *  `triggerClassName` draws a host's own look, and the size passed with it is added to it, so a
@@ -200,14 +209,10 @@ interface SharedProps {
    *  name starts with it in place of `label`, before what the trigger shows. */
   readonly triggerAriaLabel?: string;
   readonly triggerClassName?: string;
-  /** Which keys the trigger takes. `"list"`, the default, is the shared rule: the keymap reads
-   *  the trigger as a field, and ArrowDown, ArrowUp and a typed character open the closed list
-   *  (`handleTriggerKeyDown`). `"page"` keeps the keys a host's trigger had before the shared
-   *  list: the trigger is a plain button to the page's keys (`PAGE_KEYS_ATTRIBUTE`), and no key
-   *  but Enter and Space opens it. It keeps the page's keys on the open list's controls too
-   *  (`AnchoredPanel`'s `pageKeys`): a key on a row or on Clear reaches the page's bindings, and
-   *  only the text box keeps the keys it types. */
-  readonly triggerKeys?: "list" | "page";
+  /** The id of an element whose words describe the trigger (`aria-describedby`), heard after its
+   *  name: words the trigger does not show, as the priority's "P0, from ACME-1" for a level it
+   *  inherits, whose badge shows P0 alone (`PriorityControl.tsx`). */
+  readonly triggerDescribedBy?: string;
   /** Classes for the element that holds the trigger's text, beside the chevron: where a trigger
    *  stands in a `<select>`'s place and has to take its box, the text's line is the place to
    *  say so (`features/settings/classes.ts`, `settingsListText`). */
@@ -266,15 +271,15 @@ export type MultiSelectProps = MultipleProps | SingleProps;
  * and the value staged in it, as a `<select>` reads. While the list is open the trigger
  * names the panel holding it (`aria-controls`), the text box and the listbox both. The trigger
  * ends in a chevron, as a `<select>` ends in its arrow, unless its host draws a look of its own
- * (`chevron`).
+ * (`chevron`). A host can list first a row no pick takes (`disabledOption`), as a `<select>`
+ * lists an `<option disabled>`.
  *
  * A multi-select's `Clear` foot comes with the first value picked and keeps its room until the
  * list closes: with nothing picked, its Clear is held and says that nothing is picked.
  *
  * The closed trigger opens the list on the keys the WAI-ARIA select-only combobox opens it on:
  * Enter and Space, which press it, ArrowDown and ArrowUp, with Alt or without, and a typed
- * character, which goes into the text box and narrows the list by it; a trigger whose host keeps
- * the page's keys on it opens on Enter and Space alone (`triggerKeys`).
+ * character, which goes into the text box and narrows the list by it.
  */
 export function MultiSelect(props: MultiSelectProps): ReactNode {
   const {
@@ -284,6 +289,7 @@ export function MultiSelect(props: MultiSelectProps): ReactNode {
     control,
     createLabel = (value: string) => `Create "${value}"`,
     disabled = false,
+    disabledOption,
     emptyMessage,
     error = null,
     focusOnOpen = true,
@@ -297,11 +303,13 @@ export function MultiSelect(props: MultiSelectProps): ReactNode {
     optionDetail,
     optionDetailLabel,
     optionLabel = (value: string) => value,
+    searchInvalid,
     searchLabel,
+    searchPlaceholder = searchLabel,
     size,
     triggerAriaLabel,
     triggerClassName,
-    triggerKeys = "list",
+    triggerDescribedBy,
     triggerTextClassName = "",
     triggerTitle,
   } = props;
@@ -352,6 +360,10 @@ export function MultiSelect(props: MultiSelectProps): ReactNode {
   const visibleOptions = open
     ? options.filter((option) => fold(labelOf(option)).includes(needle))
     : [];
+  const visibleDisabledOption =
+    open && disabledOption !== undefined && fold(disabledOption.label).includes(needle)
+      ? disabledOption
+      : undefined;
   // A search that names an option, by its value or by the text its row shows, creates nothing.
   const createValue =
     open &&
@@ -367,10 +379,13 @@ export function MultiSelect(props: MultiSelectProps): ReactNode {
       : activeValue !== undefined && rows.includes(activeValue)
         ? activeValue
         : rows[0];
-  // The empty message stands where no option is left. A multi-select's create row stands in its
-  // place, since it adds an option; a single pick's row takes the typed value as it is, so the
-  // message stays over it.
-  const showsEmpty = visibleOptions.length === 0 && (single || createValue === undefined);
+  // The empty message stays out while any option is drawn, even one no pick takes. A
+  // multi-select's create row stands in its place, since it adds an option; a single pick's row
+  // takes the typed value as it is, so the message stays over it.
+  const showsEmpty =
+    visibleOptions.length === 0 &&
+    visibleDisabledOption === undefined &&
+    (single || createValue === undefined);
 
   // What the reader picked, compared as the server compares a label: a URL that lower-cased
   // `Epic` still ticks the option the project spells `Epic`, and ticking it again removes it
@@ -725,14 +740,38 @@ export function MultiSelect(props: MultiSelectProps): ReactNode {
     }
   };
 
+  const rowBaseClassName = `flex min-h-11 w-full items-center gap-2 border-b px-3 py-2 text-left text-sm last:border-b-0 ${tooltips ? borderDefault : pageLineBorder}`;
   const rowClassName = (active: boolean) =>
     tooltips
-      ? `flex min-h-11 w-full items-center gap-2 border-b px-3 py-2 text-left text-sm last:border-b-0 ${borderDefault} ${textSecondaryOnSurface} ${cardHoverBorder} ${
+      ? `${rowBaseClassName} ${textSecondaryOnSurface} ${cardHoverBorder} ${
           active ? `${selectedCardBg} ${selectedCardBorder}` : ""
         }`
-      : `flex min-h-11 w-full items-center gap-2 border-b px-3 py-2 text-left text-sm last:border-b-0 ${pageLineBorder} ${pageInkText} ${pageRowHoverBg} ${
-          active ? pageMarkBg : ""
-        }`;
+      : `${rowBaseClassName} ${pageInkText} ${pageRowHoverBg} ${active ? pageMarkBg : ""}`;
+  // What a row draws: a single pick's mark of the picked value, or a multi-select's checkbox,
+  // ticked where its value is picked, and then its words.
+  const rowWords = (picked: boolean, words: string) => (
+    <>
+      <span
+        aria-hidden="true"
+        className={
+          single
+            ? "w-4 shrink-0 text-center"
+            : `grid size-4 shrink-0 place-items-center rounded border text-xs leading-none ${tooltips ? borderStrong : ON_PAGE.checkbox}`
+        }
+      >
+        {picked ? "✓" : ""}
+      </span>
+      {tooltips ? (
+        <TruncatedText className="min-w-0 flex-1" title={words}>
+          {words}
+        </TruncatedText>
+      ) : (
+        // Inside `NoTooltips` (the new issue page) no `title` can give back what an ellipsis
+        // cut, so the words wrap instead and are read whole.
+        <span className="min-w-0 flex-1 [overflow-wrap:anywhere]">{words}</span>
+      )}
+    </>
+  );
   // The picked value's row text, which a single pick's trigger shows unless its host passes
   // words of its own.
   const pickedLabel = single && selected[0] !== undefined ? labelOf(selected[0]) : undefined;
@@ -763,6 +802,7 @@ export function MultiSelect(props: MultiSelectProps): ReactNode {
       ) : null}
       <button
         aria-controls={open ? panelId : undefined}
+        aria-describedby={triggerDescribedBy}
         aria-disabled={ariaDisabled || undefined}
         aria-expanded={open}
         aria-haspopup="listbox"
@@ -771,7 +811,6 @@ export function MultiSelect(props: MultiSelectProps): ReactNode {
         className={trigger}
         data-control={control}
         {...marks?.trigger}
-        {...(triggerKeys === "page" ? PAGE_KEYS_MARK : undefined)}
         disabled={disabled}
         onClick={() => {
           if (open) onOpenChange(false, "trigger");
@@ -782,7 +821,7 @@ export function MultiSelect(props: MultiSelectProps): ReactNode {
           // run the effect above, which is while `wasOpen` holds.
           if (!wasOpen.current) onTriggerFocus?.(event.relatedTarget);
         }}
-        onKeyDown={triggerKeys === "page" ? undefined : handleTriggerKeyDown}
+        onKeyDown={handleTriggerKeyDown}
         ref={triggerRef}
         type="button"
       >
@@ -827,7 +866,6 @@ export function MultiSelect(props: MultiSelectProps): ReactNode {
           // A pointer tick in a multi-select scrolls nothing. Firefox otherwise follows the moved
           // option through native scroll anchoring. Arrow and Enter reveal use scrollTop directly.
           overflowAnchor={single ? undefined : "none"}
-          pageKeys={triggerKeys === "page"}
         >
           <div
             className={`sticky top-0 border-b p-2 ${tooltips ? card : ON_PAGE.panel}`}
@@ -839,6 +877,7 @@ export function MultiSelect(props: MultiSelectProps): ReactNode {
               aria-controls={listboxId}
               aria-describedby={error === null ? undefined : errorId}
               aria-expanded="true"
+              aria-invalid={searchInvalid || undefined}
               aria-label={searchLabel}
               {...marks?.search}
               className={`block min-h-11 w-full rounded-lg px-3 py-2 text-sm outline-none ${tooltips ? inputClasses(true) : ON_PAGE.search}`}
@@ -854,7 +893,7 @@ export function MultiSelect(props: MultiSelectProps): ReactNode {
                 onQueryChange?.(event.target.value);
               }}
               onKeyDown={handleKeyDown}
-              placeholder={searchLabel}
+              placeholder={searchPlaceholder}
               ref={inputRef}
               role="combobox"
               type="search"
@@ -867,6 +906,21 @@ export function MultiSelect(props: MultiSelectProps): ReactNode {
             id={listboxId}
             role="listbox"
           >
+            {visibleDisabledOption === undefined ? null : (
+              // The row no pick takes (`disabledOption`) presses nothing, and it stands outside
+              // the rows the arrows and Enter walk (`rows`), so it is never active. A pointer's
+              // press of it keeps the focus where it is, as a row's does.
+              <button
+                aria-disabled="true"
+                aria-selected={isPicked(visibleDisabledOption.value)}
+                className={`${rowBaseClassName} ${tooltips ? textMutedOnSurface : ON_PAGE.empty}`}
+                onMouseDown={(event) => event.preventDefault()}
+                role="option"
+                type="button"
+              >
+                {rowWords(isPicked(visibleDisabledOption.value), visibleDisabledOption.label)}
+              </button>
+            )}
             {visibleOptions.map((option) => {
               const isSelected = isPicked(option);
               const label = labelOf(option);
@@ -888,25 +942,7 @@ export function MultiSelect(props: MultiSelectProps): ReactNode {
                   role="option"
                   type="button"
                 >
-                  <span
-                    aria-hidden="true"
-                    className={
-                      single
-                        ? "w-4 shrink-0 text-center"
-                        : `grid size-4 shrink-0 place-items-center rounded border text-xs leading-none ${tooltips ? borderStrong : ON_PAGE.checkbox}`
-                    }
-                  >
-                    {isSelected ? "✓" : ""}
-                  </span>
-                  {tooltips ? (
-                    <TruncatedText className="min-w-0 flex-1" title={label}>
-                      {label}
-                    </TruncatedText>
-                  ) : (
-                    // Inside `NoTooltips` (the new issue page) no `title` can give back what an
-                    // ellipsis cut, so the label wraps instead and is read whole.
-                    <span className="min-w-0 flex-1 [overflow-wrap:anywhere]">{label}</span>
-                  )}
+                  {rowWords(isSelected, label)}
                   {detail === undefined ? null : (
                     <span
                       className={`shrink-0 text-xs tabular-nums ${tooltips ? textMutedOnSurface : ON_PAGE.detail}`}
