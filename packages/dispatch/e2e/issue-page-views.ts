@@ -239,10 +239,16 @@ export async function scrollDocumentTo(page: Page, top: number): Promise<void> {
   }, top);
 }
 
-/** A reader's turn of the wheel, 1 px down, once the page has scrolled by it: `mouse.wheel`
- *  returns before the scroll it makes lands, which a page drawing its rows in chunks makes later,
- *  and a place set before it lands is moved by it. */
+/** A reader's turn of the wheel, 1 px down, over the column, once the page has scrolled by it: a
+ *  reader who scrolls the page turns the wheel over its column, where at 1440 px a pointer left
+ *  over the Contents pane turns the pane's own scroll (B2), and `mouse.wheel` returns before the
+ *  scroll it makes lands, which a page drawing its rows in chunks makes later, and a place set
+ *  before it lands is moved by it. */
 export async function turnWheel(page: Page): Promise<void> {
+  // The column stands once the view has opened (`openView`) and does not move sideways, so one read of its box is where the pointer goes.
+  const column = await page.getByTestId("issue-column").boundingBox();
+  const height = page.viewportSize()?.height ?? 0;
+  if (column !== null) await page.mouse.move(column.x + column.width / 2, height / 2);
   const before = await page.evaluate(() => window.scrollY);
   await page.mouse.wheel(0, 1);
   await expect
@@ -2893,7 +2899,7 @@ export interface LoadRecord {
   /** The view row's controls and the view's first rows in the viewport, in one frame: the frame
    *  whose rows A29 holds in place (`moved`, `gone`) and the landing row's place
    *  (`landingFailures`). It is no reading of the first screen: that is `firstScreen`'s. */
-  readonly drawn: (Drawn & { readonly rows: readonly DrawnRow[] }) | null;
+  readonly drawn: (Drawn & { readonly rows: readonly DrawnRow[]; readonly scrollY: number }) | null;
   /** Each row of `drawn` that has left the document since. */
   readonly gone: readonly { readonly at: number; readonly id: string }[];
   /** Every `longtask` entry of the load. */
@@ -2903,6 +2909,9 @@ export interface LoadRecord {
     readonly at: number;
     readonly from: number;
     readonly id: string;
+    /** The document's scroll when the row was read away from its place, beside `drawn`'s: a
+     *  failure says whether the page scrolled or what stood above the row grew. */
+    readonly scrollY: number;
     readonly to: number;
   }[];
   /** Whether an outline still carried `ROWS_PENDING` once the load had ended: rows still to come
@@ -3124,10 +3133,10 @@ function recordActsInPage(pendingAttribute: string): void {
   type Moment = { onScreen: number | null; seen: number };
   const load = {
     controls: null as Moment | null,
-    drawn: null as (Moment & { rows: { id: string; top: number }[] }) | null,
+    drawn: null as (Moment & { rows: { id: string; top: number }[]; scrollY: number }) | null,
     gone: [] as { at: number; id: string }[],
     longTasks: [] as { duration: number; start: number }[],
-    moved: [] as { at: number; from: number; id: string; to: number }[],
+    moved: [] as { at: number; from: number; id: string; scrollY: number; to: number }[],
     rows: null as Moment | null,
     rowWords: [] as { onScreen: number | null; seen: number; words: string }[],
     shifts: [] as { at: number; value: number }[],
@@ -3339,6 +3348,7 @@ function recordActsInPage(pendingAttribute: string): void {
           const moment = {
             onScreen: null as number | null,
             rows: tracking.map(({ id, top }) => ({ id, top })),
+            scrollY: round(window.scrollY),
             seen: now,
           };
           load.drawn = moment;
@@ -3363,7 +3373,13 @@ function recordActsInPage(pendingAttribute: string): void {
           const top = round(element.getBoundingClientRect().top);
           if (!row.moved && Math.abs(top - row.top) > 1) {
             row.moved = true;
-            load.moved.push({ at: now, from: row.top, id: row.id, to: top });
+            load.moved.push({
+              at: now,
+              from: row.top,
+              id: row.id,
+              scrollY: round(window.scrollY),
+              to: top,
+            });
           }
         }
       }
@@ -3633,7 +3649,7 @@ export function loadFailures(record: LoadRecord, find: FindReading, where: strin
   }
   for (const row of record.moved) {
     failures.push(
-      `${where}, a row's place: ${row.id}, in the viewport at the first drawing with its top at ${row.from} px, stood at ${row.to} px at ${row.at} ms, more than ${ROW_STILL_PX} px away`
+      `${where}, a row's place: ${row.id}, in the viewport at the first drawing with its top at ${row.from} px, stood at ${row.to} px at ${row.at} ms, more than ${ROW_STILL_PX} px away (the document's scroll: ${record.drawn?.scrollY ?? "?"} px at the first drawing, ${row.scrollY} px then)`
     );
   }
   for (const row of record.gone) {
