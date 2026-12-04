@@ -1,0 +1,15 @@
+{
+  "id": "20261203215039-aamove",
+  "kind": "file_rename",
+  "sources": ["packages/envoy/internal/dispatch/aamove"],
+  "destinations": ["packages/envoy/internal/dispatch/zzmove"],
+  "non_go_targets": [
+    ".dispatch/architecture/dispatch-graph.md",
+    "packages/envoy/.golangci-boundaries.yml",
+    "packages/envoy/internal/dispatch/tables/lint-packages.txt",
+    "packages/envoy/cmd/dispatch-modules/baseline.txt"
+  ],
+  "symbols": { "internal/dispatch/aamove": "internal/dispatch/zzmove" },
+  "reads": ["packages/envoy/**", ".dispatch/**"],
+  "writes": ["packages/envoy", ".dispatch/architecture/dispatch-graph.md"]
+}
