@@ -646,7 +646,8 @@ test("the list sorts by its headers and a row opens the PR's details", async () 
   );
   expect(within(details).getByText("ACME-1 — Ship widgets")).toBeDefined();
   expect(within(details).getByText("Public API")).toBeDefined();
-  expect(within(details).getByText("70 min")).toBeDefined();
+  // A 70-minute lead time, written by the same rule as the list's Lead time cell.
+  expect(within(details).getByText("1.2h")).toBeDefined();
   await user.click(within(details).getByRole("button", { name: "Close details" }));
   expect(screen.queryByRole("dialog", { name: "Details" })).not.toBeInTheDocument();
 });
