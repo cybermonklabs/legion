@@ -1044,7 +1044,11 @@ An old live Send without a message ID can time its endpoint but cannot time deli
 Leave the stored historical records unchanged.
 
 The merge can happen before the RUM seed.
-To enable browser RUM, set all four `DISPATCH_RUM_*` values from the seed in the deployment.
+To enable browser Real User Monitoring (RUM), set `DISPATCH_RUM_APPLICATION_ID`, `DISPATCH_RUM_CLIENT_TOKEN`,
+`DISPATCH_RUM_SITE` and `DISPATCH_RUM_ENV` in the Dispatch deployment from its RUM seed.
+Use the browser client token, not a Datadog API key.
+Dispatch serves these settings in the dashboard shell at runtime.
+The browser sends its batches to the same-origin `/api/v2/rum/forward` route.
 Dispatch starts without browser RUM if the set is incomplete or the site is unsupported.
 It logs one startup warning with the affected setting names, not their values.
 If all four settings and the test override are empty, Dispatch disables RUM without a warning.
@@ -1069,6 +1073,11 @@ agent-secrets --ttl 900s --reason "Read Dispatch RUM timings for $TRACKING_ISSUE
 
 The reader widens each cohort's reading by whole UTC days, up to seven. A row with fewer
 than 20 events gives its count only.
+
+`dispatch.first-screen` measures the Inbox, issue page and agent live view.
+The four named press marks are `dispatch.inbox.open`, `dispatch.issue.answer`,
+`dispatch.issue.comment` and `dispatch.agent-live.send`.
+The other timing marks are `dispatch.send`, `dispatch.display` and `dispatch.display-missing`.
 
 The report puts frame estimates in **Draw estimate** rows, separate from native paints.
 The browser still sends `render_source: frame_bound` for an estimate.
@@ -1127,9 +1136,16 @@ Current reports require all five delivery parts and every named press's server p
 both cohorts, even when the count is zero.
 Current reports use `Timing report format: 4.` in the same Markdown table.
 
-Display uses the publish and relay stamps, half the socket round trip, and the time from arrival
-to draw. For a frame estimate, the report labels that last interval **Arrival to draw estimate**.
-The skew between host and relay clocks is unknown. Missing publish stamps give no time.
+Display uses the live frame's `publishedAt` stamp from the session and `relayedAt` stamp from Dispatch.
+Both are epoch milliseconds. Subtract `publishedAt` from `relayedAt`.
+Add half the socket's `round_trip_ms` and the time from arrival to draw.
+For a frame estimate, the report labels the last interval **Arrival to draw estimate**.
+The skew between the session and Dispatch clocks is unknown. Missing publish stamps give no time.
+
+Dispatch exposes two histograms at `/metrics`.
+`envoy_dispatch_delivery_accept_seconds` measures from delivery creation to committed acceptance.
+`envoy_dispatch_agent_frame_relay_seconds` measures from live frame publication to relay over the socket.
+Neither histogram has labels.
 
 If a p90 exceeds its target, inspect the ranked sample named in the refusal. Supply `--causes`
 with a JSON file of reviewed causes. Each entry has `row`, `sample`, `cause` and `evidence`.
