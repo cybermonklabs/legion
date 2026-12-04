@@ -1904,6 +1904,21 @@ holding every other pull request to a head that may not merge would block work f
 change whose every pull request is labelled `priority` is not held to the others; a priority pull
 request in a merge group with other pull requests is judged with them.
 
+A stacked pull request, one based on a branch other than main, is checked only against the
+priority pull requests based on its own base or stacked on its own branch, and the job log names
+each other one, with its base branch, as passed over. Such a pull request lands on its base,
+which a priority pull request based elsewhere never merges: its work reaches that one's base only
+through a pull request into that base, which is checked against it on its pull request and in its
+merge group, so every change still meets every priority pull request before it lands where that
+one lands. Checked against a priority pull request based on main, a stacked pull request whose
+base is behind main was charged with main's own changes since its base forked, which the base's
+merge with that priority pull request holds (the next paragraph says how the script reads that
+merge). Neither of the two made those conflicts, and no merge of the base could clear them: at
+73433eee, #6539, based on legion/INFRA-4062, was charged with six files against #6312, which
+touches none of them (INFRA-7415). GitHub's own mergeability and its merge queue judge a pull
+request against its own base alone. A pull request into main, and every merge group, is checked
+against every priority pull request, whatever its base.
+
 A priority pull request that has fallen behind main does not fail every other change in the
 conflicts it already has with main. The plain merge of a change with such a head carries every one
 of those conflicts, and on 2026-11-26 the one approved priority pull request, #4156, conflicted
@@ -1921,12 +1936,13 @@ will get. The merge group is the gate: a pull request that passed before a prior
 request was approved is checked again when it is queued, against the priority pull requests
 approved or queued then, and the ci-ok-report step posts the failing ci-ok as soon as the job
 fails at the front of the queue. A failure names the priority pull request, its title and the
-files, and the remedy: wait for it to merge, then merge main and resolve the conflict.
+files, and the remedy: wait for it to merge, then merge the pull request's base branch and resolve
+the conflict.
 
 What it costs: one ubuntu-24.04-arm job on every pull request push and every merge group, which
 is a standard runner of a public repository and bills nothing. Its timeout is 10 minutes; it
-fetches only when a priority pull request other than the event's own is approved or queued, and
-the script's header counts the git merge-tree runs it makes for each.
+fetches only when an approved or queued priority pull request other than the event's own is left
+to check. The script's header counts the git merge-tree runs it makes for each.
 
 ## What the priority-conflicts job's scopes are for
 

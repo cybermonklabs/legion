@@ -10,10 +10,10 @@
 # GITHUB_SERVER_URL/GITHUB_REPOSITORY.git, told to serve the filter and any commit by its sha as
 # GitHub serves them, so the script's partial fetch and git merge-tree's fetch of the file contents
 # it merges both run as they do in CI. The fixture's commits have the real shapes: a pull request's
-# run commit is a merge of its head into main's tip with main first, a merge group is squash
-# commits whose subjects end with (#<number>) on the group's base, and priority pull requests fork
-# from main before later commits of main that conflict with them. The titles hold a percent sign,
-# which an ::error:: line must escape.
+# run commit is a merge of its head into its base (main or a side branch) with the base first,
+# a merge group is squash commits whose subjects end with (#<number>) on the group's base, and
+# some priority pull requests fork from main before later commits of main that conflict with
+# them. The titles hold a percent sign, which an ::error:: line must escape.
 #
 # Every case writes the event it runs on (run_pr, run_group), and run_check sets the label read's
 # answer back to the standard one after every run, so a case reads no other case's fixture.
@@ -202,6 +202,15 @@ m_shortedit=$(merge_of "$main" "$(on "$main" "edit n8" put n.txt "$(body n 2 'n2
 m_shortsame=$(merge_of "$main" "$(on "$main" "rename n to p, as #60 does" git_fixture mv n.txt p.txt)")
 m_shortinside=$(merge_of "$main" "$(on "$main" "edit n2" put n.txt "$(body n 2 'n2 mine')")")
 
+# #20 can also merge into side, which conflicts with main at t2. #70 edits t2 on side and s5,
+# which #20 edits when based on main. #71 is stacked on #20's side-branch head and edits t2 again.
+side=$(on "$root" "a side branch edits t2, which main edits too" put t.txt "$(body t 2 't2 side')")
+c_side=$(on "$side" "edit t2 on the side branch" put t.txt "$(body t 2 't2 mine')")
+m_side=$(merge_of "$side" "$c_side")
+p70=$(on "$side" "priority on side edits t2" put t.txt "$(body t 2 't2 seventy')")
+p70=$(on "$p70" "priority on side edits s5" put s.txt "$(body s 5 's5 seventy')")
+p71=$(on "$c_side" "priority stacked on twenty edits t2" put t.txt "$(body t 2 't2 seventy-one')")
+
 # Merge groups: squash commits on the group's base. q11 is #11's squash in a group in front, whose
 # queue branch the origin holds; g30 and g31 are one group of two pull requests; g_dep lands
 # x_one, which #40 and #50 are stacked on, as the queue squashes it.
@@ -214,7 +223,8 @@ g31=$(on "$g30" "edit s5 (#31)" put s.txt "$(body s 5 's5 mine')")
 g_dep=$(on "$main" "a change #40 and #50 are stacked on edits x2 (#20)" put x.txt "$(body x 2 'x2 one')")
 
 for sha in "$p11" "$p12" "$p13" "$p14" "$p15" "$p16" "$p17" "$p18" "$p19" "$p40" "$p41" "$p50" "$p60" \
-  "$m_conflict" "$m_new" "$m_far" "$m_apart" "$m_inside" "$m_moved" "$m_shared" "$m_rename" \
+  "$p70" "$p71" \
+  "$m_side" "$m_conflict" "$m_new" "$m_far" "$m_apart" "$m_inside" "$m_moved" "$m_shared" "$m_rename" \
   "$m_file" "$m_unapproved" "$m_queue" "$m_samename" "$m_literal" "$m_binary" "$m_binedit" \
   "$m_binsame" "$m_dep" "$m_shortedit" "$m_shortsame" "$m_shortinside" "$g20" "$g21" "$g22" \
   "$g31" "$g_dep"; do
@@ -236,11 +246,12 @@ cat "$work/answer-\$(jq -r '.variables.after // "first"' "\$4").json"
 GH
 chmod +x "$work/bin/gh"
 
-# pull <number> <head> <reviewDecision as JSON> <isInMergeQueue>: one node of the label read.
+# pull <number> <head> <reviewDecision as JSON> <isInMergeQueue> [<baseRefName>]: one node of the label read.
 pull() {
   jq -n --argjson number "$1" --arg head "$2" --argjson decision "$3" --argjson queued "$4" \
+    --arg base "${5-main}" \
     '{number: $number, title: "priority work \($number) at 100%", headRefOid: $head,
-      reviewDecision: $decision, isInMergeQueue: $queued}'
+      baseRefName: $base, reviewDecision: $decision, isInMergeQueue: $queued}'
 }
 
 # page <file> <hasNextPage> <endCursor as JSON> <node>...: one page of the label read's answer.
@@ -261,8 +272,8 @@ standard=("$(pull 11 "$p11" '"APPROVED"' false)" "$(pull 12 "$p12" '"APPROVED"' 
   "$(pull 13 "$p13" '"REVIEW_REQUIRED"' false)" "$(pull 14 "$p14" null true)"
   "$(pull 15 "$p15" '"APPROVED"' false)" "$(pull 16 "$p16" '"APPROVED"' false)"
   "$(pull 17 "$p17" '"APPROVED"' false)" "$(pull 18 "$p18" '"APPROVED"' false)"
-  "$(pull 19 "$p19" '"APPROVED"' false)" "$(pull 40 "$p40" '"APPROVED"' false)"
-  "$(pull 41 "$p41" '"APPROVED"' false)" "$(pull 50 "$p50" '"APPROVED"' false)"
+  "$(pull 19 "$p19" '"APPROVED"' false)" "$(pull 40 "$p40" '"APPROVED"' false x-one)"
+  "$(pull 41 "$p41" '"APPROVED"' false)" "$(pull 50 "$p50" '"APPROVED"' false x-one)"
   "$(pull 60 "$p60" '"APPROVED"' false)")
 answer "${standard[@]}"
 
@@ -286,9 +297,11 @@ run_check() {
   rm -f "$work"/answer-c*.json "$work/gh-refuses"
 }
 
-# run_pr <sha>: a pull_request run of pull request #20 at the run commit <sha>.
+# run_pr <sha> [<base> [<head ref>]]: a pull_request run of pull request #20 at the run commit <sha>.
 run_pr() {
-  jq -n '{pull_request: {number: 20, base: {ref: "main"}}}' > "$work/event.json"
+  jq -n --arg base "${2-main}" --arg head "${3-twenty}" \
+    '{pull_request: {number: 20, base: {ref: $base}, head: {ref: $head}}, repository: {default_branch: "main"}}' \
+    > "$work/event.json"
   run_check pull_request "$1"
 }
 
@@ -306,11 +319,9 @@ fetched() { compgen -G "$work/temp/priority-conflicts.*/repo.git" > /dev/null &&
 # clean_line <number> <change>: the regex of the line naming a priority pull request that merges
 # cleanly with the change; the seconds it took vary.
 clean_line() { echo "^#$1: no conflict with $2 ([0-9]* s)\.\$"; }
-remedy_pr="A priority pull request merges first: wait for #%s to merge, then merge main into this pull request's branch and resolve the conflict there."
-# conflict_line <priority number> <files>: the error a conflict of pull request #20 writes.
+# conflict_line <priority number> <files> [<base>]: the error a conflict of pull request #20 writes.
 conflict_line() {
-  # shellcheck disable=SC2059 # the remedy is the format
-  echo "::error::pull request #20 conflicts with priority pull request #$1 (priority work $1 at 100%25) in $2. $(printf "$remedy_pr" "$1")"
+  echo "::error::pull request #20 conflicts with priority pull request #$1 (priority work $1 at 100%25) in $2. A priority pull request merges first: wait for #$1 to merge, then merge ${3-main} into this pull request's branch and resolve the conflict there."
 }
 # group_line <priority number> <files>: the error a conflict of the merge group of #20 writes.
 group_line() {
@@ -444,11 +455,47 @@ echo "case: a pull request priority pull requests are stacked on gets its merge 
 # #40 and #50 are stacked on x_one and edit x2 again; the pull request lands x_one, which the queue
 # squashes, so each would then have to resolve x2. The test merge keeps x_one's own commit, which
 # both share, so a merge of it with #50, which is not stale, is clean: the check judges the squash.
-run_pr "$m_dep"
+run_pr "$m_dep" main x-one
 check "it fails" "$(is "$status" 1)"
 check "it names #40, which is stale, and the file" "$(has_line "$err" "$(conflict_line 40 x.txt)")"
 check "it names #50, which is not, and the file" "$(has_line "$err" "$(conflict_line 50 x.txt)")"
 check "it names no other" "$(is "$(grep -c '^::error::' <<<"$err")" 2)"
+
+echo "case: a pull request based on a side branch behind main passes over a priority pull request based on main"
+passed_over_11="#11 lands on main, not on side where pull request #20 lands, and is not stacked on its branch twenty: passed over, since only a pull request into main can carry pull request #20 there, and that one is checked against #11."
+run_pr "$m_side" side
+check "it passes" "$(is "$status" 0)"
+check "it says why it passes over #11" "$(has_line "$out" "$passed_over_11")"
+check "it says why it passes over #40" \
+  "$(has_line "$out" "#40 lands on x-one, not on side where pull request #20 lands, and is not stacked on its branch twenty: passed over, since only a pull request into x-one can carry pull request #20 there, and that one is checked against #40.")"
+check "it says nothing is left to check" \
+  "$(has_line "$out" "No open pull request labelled priority but #20 is approved or in the merge queue and based on side or on twenty: nothing to check.")"
+check "it fetches nothing" "$(is "$(fetched)" no)"
+check "it writes no error" "$(is "$err" "")"
+
+echo "case: a pull request based on a side branch fails against a priority pull request on its own base whose edits conflict with its own"
+answer "${standard[@]}" "$(pull 70 "$p70" '"APPROVED"' false side)"
+run_pr "$m_side" side
+check "it fails" "$(is "$status" 1)"
+check "it names #70, the file and the side branch remedy" "$(has_line "$err" "$(conflict_line 70 t.txt side)")"
+check "it names no other" "$(is "$(grep -c '^::error::' <<<"$err")" 1)"
+check "it still passes over #11" "$(has_line "$out" "$passed_over_11")"
+
+echo "case: a pull request based on a side branch is judged against a priority pull request stacked on its own branch as at main"
+answer "${standard[@]}" "$(pull 71 "$p71" '"APPROVED"' false twenty)"
+run_pr "$m_side" side
+check "it fails" "$(is "$status" 1)"
+check "it names #71, the file and the side branch remedy" "$(has_line "$err" "$(conflict_line 71 t.txt side)")"
+check "it names no other" "$(is "$(grep -c '^::error::' <<<"$err")" 1)"
+
+echo "case: a pull request based on main is judged against a priority pull request based on a side branch as at main"
+answer "${standard[@]}" "$(pull 70 "$p70" '"APPROVED"' false side)"
+run_pr "$m_conflict"
+check "it fails" "$(is "$status" 1)"
+check "it names #70, the file and the main remedy" "$(has_line "$err" "$(conflict_line 70 s.txt)")"
+check "it names #11 too" "$(has_line "$err" "$(conflict_line 11 s.txt)")"
+check "it names no other" "$(is "$(grep -c '^::error::' <<<"$err")" 2)"
+check "it passes over none" "$(is "$(contains "$out" "passed over")" false)"
 
 echo "case: the merge group of a pull request priority pull requests are stacked on fails alike"
 run_group 20 "$main" "$g_dep"
@@ -510,6 +557,13 @@ check "it fails" "$(is "$status" 1)"
 check "it says it could not read the answer" \
   "$(contains "$err" "^::error::GitHub's GraphQL API answered the read of the open pull requests labelled priority in a shape this check does not read, ")"
 
+echo "case: a priority pull request without a base branch fails the check"
+answer "$(pull 11 "$p11" '"APPROVED"' false | jq -c 'del(.baseRefName)')"
+run_pr "$m_new"
+check "it fails" "$(is "$status" 1)"
+check "it says it could not read the answer" \
+  "$(has_line "$err" "::error::GitHub's GraphQL API answered the read of the open pull requests labelled priority in a shape this check does not read, so this check cannot tell whether pull request #20 conflicts with a priority pull request, and fails rather than pass unread")"
+
 echo "case: a priority head git cannot fetch fails the check rather than pass it"
 answer "$(pull 11 1111111111111111111111111111111111111111 '"APPROVED"' false)"
 run_pr "$m_new"
@@ -520,6 +574,28 @@ echo "case: a pull request run whose commit is no merge fails"
 run_pr "$x_conflict"
 check "it fails" "$(is "$status" 1)"
 check "it says why" "$(contains "$err" "^::error::GITHUB_SHA $x_conflict is no merge commit")"
+
+echo "case: a pull request payload missing a branch fails before any label read"
+echo '{"pull_request":{"number":20,"base":{"ref":"side"}},"repository":{"default_branch":"main"}}' > "$work/event.json"
+run_check pull_request "$m_side"
+check "it fails without the head branch" "$(is "$status" 1)"
+check "it says why it needs the head branch" \
+  "$(has_line "$err" "::error::the pull_request payload names no head branch (pull_request.head.ref), so this check cannot tell which priority pull requests are stacked on pull request #20, and fails rather than pass unread")"
+check "it makes no label read without the head branch" "$(is "$(gh_calls)" "")"
+
+echo '{"pull_request":{"number":20,"base":{"ref":"side"},"head":{"ref":"twenty"}}}' > "$work/event.json"
+run_check pull_request "$m_side"
+check "it fails without the default branch" "$(is "$status" 1)"
+check "it says why it needs the default branch" \
+  "$(has_line "$err" "::error::the pull_request payload names no default branch (repository.default_branch), so this check cannot tell whether pull request #20 lands on it, and fails rather than pass unread")"
+check "it makes no label read without the default branch" "$(is "$(gh_calls)" "")"
+
+echo '{"pull_request":{"number":20,"head":{"ref":"twenty"}},"repository":{"default_branch":"main"}}' > "$work/event.json"
+run_check pull_request "$m_side"
+check "it fails without the base branch" "$(is "$status" 1)"
+check "it says why it needs the base branch" \
+  "$(has_line "$err" "::error::the pull_request payload names no base branch (pull_request.base.ref), so this check cannot tell where pull request #20 lands, and fails rather than pass unread")"
+check "it makes no label read without the base branch" "$(is "$(gh_calls)" "")"
 
 echo "case: a merge group that edits an approved priority pull request's lines fails"
 run_group 20 "$main" "$g20"
