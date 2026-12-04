@@ -230,10 +230,11 @@ func Project(ctx context.Context, in Inputs) (api.State, error) {
 	// while that row runs a step of the issue's plan, and otherwise the role's own claim, which is
 	// the claim the admission pass weighs. Two claims can hold one role (record.WorkerClaim: a
 	// numbered agent `<role>-<n>` of it beside the role's own claim) — so the issue and the role do
-	// not name the claim, and the worker's token does.
+	// not name the claim, and the worker's token does. The claim's numbers are read as the role's
+	// only where it holds that role (claimEntry.of), as the admission pass reads them.
 	entries := make(map[claim.Token]claimEntry, len(in.Claims))
 	for _, current := range in.Claims {
-		entries[current.Token] = claimEntry{given: current.GivenEntry, handshake: current.Handshake}
+		entries[current.Token] = claimEntry{role: current.Role, given: current.GivenEntry, handshake: current.Handshake}
 	}
 	// The project's token, as the claims of its issues spell it (claim.ProjectToken of the
 	// Dispatch project key); "" for a key that spells none, whose worker lookup then reaches no
@@ -389,7 +390,7 @@ func Project(ctx context.Context, in Inputs) (api.State, error) {
 			if err != nil {
 				return claimEntry{}
 			}
-			return entries[token]
+			return entries[token].of(role)
 		}
 		if role != "" {
 			view.PhaseEntry, view.GivenEntry = record.PhaseRowOf(rows, role).Entry, workerEntry(role).given
@@ -1086,14 +1087,26 @@ func quietTrees(own []record.Issue, claims []supervise.Claim, now time.Time) map
 	return record.QuietTrees(own, record.TreeClaimsOf(claims), now)
 }
 
-// claimEntry is what one claim says of its entry: the entry it was last queued a task of
-// (supervise.Claim.GivenEntry), and its handshake of the last entry it was queued a task of
-// (supervise.Claim.Handshake), the zero handshake where it was queued none. The projection holds
-// one per claim, by its token, and reads the one of the claim that works a role's step
-// (record.WorkerClaim).
+// claimEntry is what one claim says of its entry: the role it holds (supervise.Claim.Role), the
+// entry it was last queued a task of (supervise.Claim.GivenEntry), and its handshake of the last
+// entry it was queued a task of (supervise.Claim.Handshake), the zero handshake where it was queued
+// none. The projection holds one per claim, by its token, and reads the one of the claim that works
+// a role's step (record.WorkerClaim), as that role reads it (of).
 type claimEntry struct {
+	role      claim.Role
 	given     int64
 	handshake supervise.EntryHandshake
+}
+
+// of is what the claim says of role's entry: all it holds where it holds role, and nothing, the
+// zero claimEntry of a claim given no entry and queued no task of one, where it holds another
+// (supervise.EntriesCount): a key's claim whose issue moved to a step of another role before that
+// step's start gave it the role was given none of that role's entries, and is shown so.
+func (e claimEntry) of(role claim.Role) claimEntry {
+	if !supervise.EntriesCount(e.role, role) {
+		return claimEntry{}
+	}
+	return e
 }
 
 // handshakeTimes is the two times of the handshake h as the view of an issue at generation

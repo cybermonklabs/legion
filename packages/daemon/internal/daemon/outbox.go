@@ -5999,11 +5999,11 @@ func (r *outbox) designGateClosed(ctx context.Context, issue record.Issue) (bool
 // without acting (finished), in the order the start executor asks it (supervise):
 //
 //  1. A start queued for news alone (record.SuperviseRequest.News) reaches only a claim such a
-//     start may reach as the claim stands now (newsOnlyRefusal): one that exists and was given the
-//     entry its role's phases row names, has not ended, and that no suspension that holds (the
-//     operator's or the controller's) is over. A root's architect is read so too,
-//     since it holds a phases row that states the work it is owed, as a phase worker does
-//     (dispatch://INFRA-2614): an architect behind its row's entry is owed that entry's start,
+//     start may reach as the claim stands now (newsOnlyRefusal): one that exists, holds the
+//     start's role, and was given the entry that role's phases row names, has not ended, and that
+//     no suspension that holds (the operator's or the controller's) is over. A root's architect is
+//     read so too, since it holds a phases row that states the work it is owed, as a phase worker
+//     does (dispatch://INFRA-2614): an architect behind its row's entry is owed that entry's start,
 //     which carries its summary. It never creates a claim, revives one or resumes an agent such a
 //     suspension holds, and one it may not reach finishes it, since the start that brings that
 //     agent back carries the news. The generation, the phase, the workflow and the linger have
@@ -6024,7 +6024,7 @@ func (r *outbox) startNewsOf(ctx context.Context, row record.OutboxRow, issue re
 		if err != nil {
 			return startNews{}, false, err
 		}
-		if why := newsOnlyRefusal(machine, found, entry); why != "" {
+		if why := newsOnlyRefusal(machine, found, payload.Role, entry); why != "" {
 			r.log.Info("outbox news-only start reaches no claim; finished without acting", "row", row.ID, "issue", issue.Key,
 				"role", payload.Role, "why", why)
 			return startNews{}, true, nil

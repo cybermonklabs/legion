@@ -23,10 +23,12 @@ import (
 // claim's entry numbers over in the write that stores the role. So between that re-role and the
 // task the start hands the claim (the outbox's beforeStartTask), the claim the record holds reads
 // as owed the tester's entry 1 (workflow.OwedEntry over record.Store.RoleRun), and once the start
-// has queued the tester's task it reads as level. Before the start the claim, given the
-// implementer's entry 1, reads as level with the tester's entry too, which is the number the
-// re-role must not carry over. The claims are the rig's database's, the claim store the record
-// reads.
+// has queued the tester's task it reads as level. Before the start the claim holds the
+// implementer's role, so the record reads it as given none of the tester's entries
+// (supervise.EntriesCount) and owed the tester's entry 1 already; once the re-role has stored the
+// tester's role, the numbers starting over is what keeps it owed, since the implementer's entry 1
+// it was given is level with the tester's entry and must not be carried over. The claims are the
+// rig's database's, the claim store the record reads.
 func TestAReroledClaimIsOwedTheNewRolesEntryUntilItsStartQueuesTheTask(t *testing.T) {
 	t.Parallel()
 	ctx := context.Background()
@@ -74,8 +76,8 @@ func TestAReroledClaimIsOwedTheNewRolesEntryUntilItsStartQueuesTheTask(t *testin
 		}
 		return workflow.OwedEntry(run, *issue, 1)
 	}
-	if owed() {
-		t.Fatal("before the tester's start the claim, given the implementer's entry 1, reads as owed the tester's entry 1: the case's premise is that it reads level")
+	if !owed() {
+		t.Fatal("before the tester's start the claim, which holds the implementer's role, reads as level with the tester's entry 1, want it owed: the implementer's entry 1 is none of the tester's (supervise.EntriesCount)")
 	}
 
 	var owedBeforeTask, reached bool
@@ -100,5 +102,62 @@ func TestAReroledClaimIsOwedTheNewRolesEntryUntilItsStartQueuesTheTask(t *testin
 	}
 	if owed() {
 		t.Fatal("after the tester's task was queued the record still reads the claim as owed the tester's entry 1, want it level")
+	}
+}
+
+// A claim that runs nothing keeps the task it held through its let-go, to send again, and the task
+// of an entry names its phase: a step of a role the deployment defines runs as phase.Step whatever
+// its role (plan.RunsAs), so two roles' tasks there name one phase. Here key a's claim,
+// `…-implementer`, failed while it held the reviewer's role and an unconfirmed reviewer task of
+// phase step at entry 2, and its issue, retried, stands at phase step with the implementer's step of
+// key a at the implementer's entry 2. The implementer's start gives the claim the implementer's
+// role (supervise.Machine.Rerole), which retires the reviewer's task in the same decision: the
+// start's retry of the failed claim holds the implementer's task of entry 2, the claim records
+// that entry as given from that task's queue, with its handshake, and no reviewer task is left.
+// Kept, the reviewer's task would read as the start's own work (the outbox's keepsStartTask): the
+// start would hold its own task back, record the implementer's entry 2 as given
+// (supervise.Machine.EntryGiven), and the retry would hand the agent the reviewer's task.
+func TestAReroleRetiresTheEarlierRolesTaskSoTheStartHandsTheNewRolesOwn(t *testing.T) {
+	t.Parallel()
+	ctx := context.Background()
+	runner, sup, _, pool := reroleRunner(t, phase.Step, "in_progress")
+	const issueKey = "LEGION-208"
+	keyed := mustClaimToken(t, issueKey, claim.RoleImplementer)
+	putPhaseRow(t, pool, runner.records, record.PhaseRow{Issue: issueKey, Role: claim.RoleReviewer, Claim: keyed, StepTask: "t", StepPlace: 2, Entry: 2})
+	putPhaseRow(t, pool, runner.records, record.PhaseRow{Issue: issueKey, Role: claim.RoleImplementer, Claim: keyed, StepTask: "t", StepPlace: 1, Entry: 2})
+	const reviewerTask = "outbox:70"
+	machine, _, err := sup.Create(ctx, supervise.Claim{Token: keyed, Project: "legion", Tree: issueKey, Issue: issueKey,
+		Role: claim.RoleReviewer, Generation: 1, ServingGeneration: 1, State: supervise.StateFailed, Session: "ses-a",
+		SessionFile: t.TempDir() + "/session.jsonl", GivenEntry: 2, ServedEntry: 1,
+		Pending: &supervise.Delivery{ID: reviewerTask, Task: "Review it.", Phase: phase.Step, Generation: 1, Entry: 2,
+			QueuedAt: time.Now().UTC()}}, "")
+	if err != nil {
+		t.Fatalf("create the key's claim: %v", err)
+	}
+	if held := machine.Claim(); held.State != supervise.StateFailed || held.Pending == nil || held.Pending.ID != reviewerTask {
+		t.Fatalf("the key's claim is %s holding %+v, want it failed holding the reviewer's task %s: the case's premise", held.State, held.Pending, reviewerTask)
+	}
+
+	named, err := record.SuperviseClaimNamed("legion", issueKey, claim.RoleImplementer, keyed)
+	if err != nil {
+		t.Fatal(err)
+	}
+	start := mustOutboxRow(t, issueKey, record.SuperviseRequest{Op: "start", Tree: issueKey, Role: claim.RoleImplementer, Claim: named,
+		Phase: phase.Step, Entry: 2, Task: "Implement it.", Generation: 1}, time.Now())
+	start.ID = 71
+	if err := runner.execute(ctx, start); err != nil {
+		t.Fatalf("the implementer's start: %v", err)
+	}
+	machine.Wait()
+	held := machine.Claim()
+	if held.Role != claim.RoleImplementer {
+		t.Fatalf("after the implementer's start the claim holds the role %s, want the implementer's", held.Role)
+	}
+	if p := held.Pending; p == nil || p.ID != "outbox:71" || p.Task != "Implement it." || p.Entry != 2 || p.Phase != phase.Step {
+		t.Fatalf("after the implementer's start the claim holds %+v, want the implementer's task outbox:71 of entry 2: the reviewer's task %s is the earlier role's", p, reviewerTask)
+	}
+	if held.GivenEntry != 2 || held.Handshake.Entry != 2 || !held.Handshake.QueuedAt.Equal(held.Pending.QueuedAt) {
+		t.Fatalf("the claim was given entry %d with the handshake %+v, want the implementer's entry 2 from its task's queue at %s",
+			held.GivenEntry, held.Handshake, held.Pending.QueuedAt)
 	}
 }

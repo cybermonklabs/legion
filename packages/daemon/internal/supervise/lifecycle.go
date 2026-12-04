@@ -623,16 +623,32 @@ var ErrRunsAProcess = errors.New("the claim still runs a process")
 // same write: the entry it was last given (Claim.GivenEntry), the entry it last served
 // (ServedEntry) and the handshake of the last entry it was given (Handshake). A phase row's entry
 // is its role's own (record.PhaseRowOf), so the new role's entries count from 1 whatever the earlier
-// role reached, and each of the three is read against the entry of the role the claim holds: queue
-// declines a task of an entry at or below GivenEntry as given already (given), the record reads a
-// claim given that entry as owed nothing (workflow.OwedEntry), a completion is weighed against
-// ServedEntry once no task backs the turn (ServingEntry), and the state shows the handshake's two
-// times beside the role's entry. Kept, the earlier role's numbers would decline the new role's
-// first task wherever its entry is not above them, and the record would read the claim as level
-// with work it was never given. Nothing they held is needed again: a role's later step is a move
-// into it, which raises its row's entry above every entry it had (workflow's effects), and the
-// claim runs nothing here, so no turn of the earlier role is left to complete. Kept for each role
-// instead, they would need a claims column for every role a key holds.
+// role reached, and each of the three is read against the entry of the role the claim holds, and
+// of no other (EntriesCount, the one rule every reader of them reads them by): queue declines a
+// task of an entry at or below GivenEntry as given already (given), the record reads a claim given
+// that entry as owed nothing (workflow.OwedEntry, over record.RoleRun.GivenEntry), a news-only
+// start reaches only a claim given the entry its role's row names (record.NewsClaimTakes), a
+// completion is weighed against ServedEntry once no task backs the turn (ServingEntry), and the
+// state shows the handshake's two times beside the role's entry. Kept, the earlier role's numbers
+// would decline the new role's first task wherever its entry is not above them, and the record
+// would read the claim as level with work it was never given. Nothing they held is needed again: a
+// role's later step is a move into it, which raises its row's entry above every entry it had
+// (workflow's effects), and the claim runs nothing here, so no turn of the earlier role is left to
+// complete. Kept for each role instead, they would need a claims column for every role a key holds.
+//
+// The task the claim holds of a phase goes with the earlier role, in the same decision and before
+// the role is written: it is an entry's task of that role, confirmed or not, which a claim that
+// runs nothing keeps through its let-go to send again. Kept, the new role's start would read it
+// as that start's own work wherever the two name one phase — a step of a role the deployment
+// defines runs as phase.Step whatever its role (plan.RunsAs) — so the start would hold its own task
+// back, record the new role's entry as given where the two entries match (EntryGiven), and the
+// relaunch would hand the agent the earlier role's task. It is retired as RetireStoppedTask
+// retires a stopped phase's task: retirePending, the turn's wait disarmed, the restart's question
+// answered (answerAskFirstAfterDrop), and, once the role is written, the daemon's own delivery of a
+// record that still tells, the role change's among them (relaunchAfterDrop), which the new role's
+// task takes the place of (queue). A task of no phase — an operator's own, the daemon's delivery
+// of a relaunch's record, a wake's — is no role's work and is left where it is. No send of the task
+// can be in flight: the let-go that left the claim running nothing forgot the send (letGo).
 func (m *Machine) Rerole(ctx context.Context, role claim.Role) error {
 	m.mu.Lock()
 	defer m.unlock()
@@ -650,10 +666,51 @@ func (m *Machine) Rerole(ctx context.Context, role claim.Role) error {
 		return fmt.Errorf("give claim %s the role %s for its agent's next work: %w", m.claim.Token, role, err)
 	}
 	m.log.Info("supervise: the claim takes the role of its agent's next work", "claim", m.claim.Token, "from", m.claim.Role, "to", role)
+	retired := false
+	if d := m.claim.Pending; d != nil && d.Phase != "" {
+		m.log.Info("supervise: the task of the earlier role's phase goes with that role; it is retired rather than kept",
+			"delivery", d.ID, "issue", m.claim.Issue, "role", m.claim.Role, "phase", d.Phase, "entry", d.Entry,
+			"confirmed", !d.ConfirmedAt.IsZero(), "outstanding", m.outstanding)
+		if err := m.retirePending(ctx); err != nil {
+			return fmt.Errorf("give claim %s the role %s for its agent's next work: retire the %s's task %s: %w",
+				m.claim.Token, role, m.claim.Role, d.ID, err)
+		}
+		m.disarm(TimerTurn)
+		if err := m.answerAskFirstAfterDrop(ctx); err != nil {
+			return err
+		}
+		retired = true
+	}
 	if !m.claim.RoleChange.Tells() {
 		m.claim.RoleChange = RoleChange{From: m.claim.Role}
 	}
 	m.claim.Role = role
 	m.claim.GivenEntry, m.claim.ServedEntry, m.claim.Handshake = 0, 0, EntryHandshake{}
-	return m.persist(ctx)
+	if err := m.persist(ctx); err != nil || !retired {
+		return err
+	}
+	return m.relaunchAfterDrop(ctx)
+}
+
+// EntriesCount is the one rule every reader of the numbers a claim keeps of the phase entries it
+// was handed (Claim.GivenEntry, ServedEntry and Handshake) reads them by: they count for role, the
+// role whose entry, phases row or start the reader weighs them against, only where the claim holds
+// role (held). A phase row's entry is its role's own, and the numbers start over with each role the
+// claim takes (Rerole), so a claim that holds another role was handed none of role's entries, and
+// reads as given, served and shaken hands on nothing for it. That claim is a key's claim between its
+// issue's move to a step of another role that its agent works and the start of that step, which
+// gives it the role (the daemon's readyClaimForStart): read so, the claim is owed the step's entry
+// (workflow.OwedEntry), no news-only start reaches it (record.NewsClaimTakes), and the step's start
+// carries the news its holder is owed.
+func EntriesCount(held, role claim.Role) bool {
+	return held == role
+}
+
+// GivenEntryOf is the phase entry the claim was last given (GivenEntry) as a reader of role's entry
+// reads it (EntriesCount): 0, given nothing, where the claim holds another role.
+func (c Claim) GivenEntryOf(role claim.Role) int64 {
+	if !EntriesCount(c.Role, role) {
+		return 0
+	}
+	return c.GivenEntry
 }

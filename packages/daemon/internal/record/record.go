@@ -4291,13 +4291,31 @@ type RoleRunKey struct {
 	Generation uint64
 }
 
-// RoleRun is what the store holds of one claim's run of an issue generation (RoleRunKey): the
-// queued supervise rows of that claim on the issue, role and generation (rows that name it, or
-// name none where it is the role's own claim), oldest first (finishing deletes a row, so each is
-// one the outbox has not run), and the claim with the key's token, nil when this daemon has none.
+// RoleRun is what the store holds of one claim's run of an issue generation (RoleRunKey): the role
+// the run is read for (RoleRunKey.Role), the queued supervise rows of that claim on the issue, role
+// and generation (rows that name it, or name none where it is the role's own claim), oldest first
+// (finishing deletes a row, so each is one the outbox has not run), and the claim with the key's
+// token, nil when this daemon has none. The claim can hold another role than the run's: a key's
+// claim holds the role of the step its agent was last started for, which is its issue's step before
+// the move to the run's role (supervise.EntriesCount, which GivenEntry reads).
 type RoleRun struct {
+	Role   claim.Role
 	Queued []QueuedSupervise
 	Claim  *RoleClaim
+}
+
+// GivenEntry is the phase entry run's claim was last queued a task of (RoleClaim.GivenEntry) as a
+// reader of the entry of run's role reads it (supervise.EntriesCount): 0 where the daemon holds no
+// claim row of the token, which was given nothing, and where the claim holds another role than
+// run's, which was given none of that role's entries. It is the one reading of that number the
+// rules over a role's entry make: workflow's OwedEntry and resumeOwed, the admission pass's record
+// of what each owed role was given (admit's owedOf), the silence repair's (workflow's
+// repairSilence), and whether a news-only start reaches the claim (RecordedClaimTakesNews).
+func (r RoleRun) GivenEntry() int64 {
+	if r.Claim == nil || !supervise.EntriesCount(r.Claim.Role, r.Role) {
+		return 0
+	}
+	return r.Claim.GivenEntry
 }
 
 // QueuedSupervise is one queued supervise row: its id, which orders it against the others and
@@ -4337,11 +4355,11 @@ type QueuedSupervise struct {
 	Age      time.Duration
 }
 
-// RoleClaim is a claim as RoleRun reads it: its state, its launch (generation), the word for what
-// last failed it (failure_cause), the tree it is in, who suspended it while it is suspended, the
-// newest start the outbox ran against it (last_start_row), the update round it is in
-// (update_round), the write mark its retirement took (retired_at_write_mark), the phase entry
-// it was last given work of (given_entry), the moment its agent last said it was ready
+// RoleClaim is a claim as RoleRun reads it: the role it holds (role), its state, its launch
+// (generation), the word for what last failed it (failure_cause), the tree it is in, who suspended
+// it while it is suspended, the newest start the outbox ran against it (last_start_row), the update
+// round it is in (update_round), the write mark its retirement took (retired_at_write_mark), the
+// phase entry it was last given work of (given_entry), the moment its agent last said it was ready
 // (last_ready), its handshake of the last entry it was queued a task of (handshake_entry,
 // handshake_generation, handshake_queued_at, handshake_confirmed_at), the moment its agent last
 // stepped (step_at, turn_started_at), what its own session last reported it was doing
@@ -4354,6 +4372,10 @@ type QueuedSupervise struct {
 // (supervise.HoldsTask: workflow's owed and readyWorkerTask), and the look and its id are what say
 // a look's task whose look no longer holds is no work either (LookHolds: readyWorkerTask).
 type RoleClaim struct {
+	// Role is the role the claim holds (claims.role, supervise.Claim.Role): a key's claim holds the
+	// role of the step its agent was last started for, and the entries it was handed are that
+	// role's (supervise.EntriesCount, which RoleRun.GivenEntry reads).
+	Role  claim.Role
 	State supervise.ClaimState
 	// Launch is the claim's launch (claims.generation, supervise.Claim.Generation). Its one reader
 	// is the move into merging, which tells the merger's launch the merge forward it owes
@@ -4420,8 +4442,10 @@ type RoleClaim struct {
 	RetiredAtWriteMark int64
 	// GivenEntry is the phase entry of the last task this claim was queued
 	// (supervise.Claim.GivenEntry), and 0 for a claim that has been queued no task carrying one.
-	// Its reader is the admission pass, which tells a claim behind the entry its role's phases
-	// row names — one owed that entry's work — from one already holding it.
+	// It is an entry of the role the claim holds (Role), and every reader reads it through
+	// RoleRun.GivenEntry, as the role of the run reads it: the admission pass, which tells a claim
+	// behind the entry its role's phases row names — one owed that entry's work — from one already
+	// holding it, and the reconcile of a tree's news (RecordedClaimTakesNews).
 	GivenEntry int64
 	// LastReady is when the claim's agent last said it could be prompted (supervise.Claim.LastReady,
 	// last_ready), and the zero time for a claim whose agent never has. The ready of every launch

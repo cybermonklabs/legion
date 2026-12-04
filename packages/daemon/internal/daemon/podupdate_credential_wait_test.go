@@ -287,3 +287,65 @@ func TestARoundOverACredentialWaitIsNotEndedBeforeTheSlotsLauncherConnects(t *te
 		}
 	})
 }
+
+// podlessBootUnreadLine is what the sweep logs where its first reading by the issue of a round
+// found open at the boot decides nothing (podlessBootReading).
+const podlessBootUnreadLine = "supervise: read by the issue whether the pod of this update round, open at the daemon's boot, has drifted; nothing is decided of the round until a sweep reads it"
+
+// The same round where no claim of the issue records a process in the pod, so the sweep reads it
+// by the issue (podlessRound, podlessBootReading): key a's claim, the implementer, answered the
+// round and the daemon then suspended it, and the tester's start, which re-roles that claim, waits
+// on its row for the pod. A sweep that reads no launcher of the start's slot connected, as every
+// sweep reads it right after the restart, decides nothing of the round (errBootLauncherUnread),
+// which stays open over the pod with its reasons, and says so at INFO, since that state is
+// expected after every restart until the pod's launchers connect again: no line of it is an ERROR.
+// The control is the same round where the connected launcher waits for the credential: no start
+// waits on the pod, and the first sweep ends the round with no replacement.
+func TestAPodlessRoundOverACredentialWaitIsNotEndedBeforeTheSlotsLauncherConnects(t *testing.T) {
+	t.Parallel()
+	slot := claim.Agent(claim.RoleImplementer)
+	reason := credentialWaitReason(claim.RoleTester, slot, podUpdatePod)
+	// atBoot is the rig whose implementer, the key's claim, records the round over the pod the
+	// issue's Sandbox still holds, found open at the boot, with no process in it, the tester's
+	// start waiting on its row, and the pod drifting otherwise only in its image. answering builds,
+	// from the runtime whose launcher of the slot made no credential wait, the one the sweep reads
+	// the slot with now.
+	atBoot := func(t *testing.T, answering func(podRolesRuntime) runtime.Runtime) *podUpdateRig {
+		t.Helper()
+		member := answeredThenSuspended(claim.RoleImplementer)
+		member.reasons, member.repository = reason, podUpdateRepo
+		rig := newPodUpdateRigWith(t, podUpdateRigOptions{oldLaunchers: map[claim.Agent]string{slot: podUpdatePod}}, member)
+		rig.rt.ScriptIssuePod(podUpdateIssue, podUpdatePod)
+		rig.rt.ScriptIssuePodDrift(podUpdateIssue, driftOf(runtime.DriftImage))
+		rig.startWaitsClaim(claim.RoleTester, rig.tokens[claim.RoleImplementer], testerCredentialWaits, true)
+		rig.s.runtime = answering(rig.s.runtime.(podRolesRuntime))
+		return rig
+	}
+	t.Run("no launcher of the slot connected", func(t *testing.T) {
+		t.Parallel()
+		rig := atBoot(t, func(old podRolesRuntime) runtime.Runtime { return slotLauncherUnread{podRolesRuntime: old, slot: slot} })
+		rig.tick()
+		if ended := loggedMessages(t, rig.logs.String(), roundEndsOverDrainingDriftLine); len(ended) != 0 {
+			t.Fatalf("the podless sweep that read no launcher of the slot connected ended the round: %v", ended)
+		}
+		if c := rig.claimOf(claim.RoleImplementer); c.UpdateRound != podUpdateRound || c.UpdateReasons != reason {
+			t.Fatalf("after that sweep the implementer records round %q for %q, want the round %s kept open for %q", c.UpdateRound, c.UpdateReasons, podUpdateRound, reason)
+		}
+		unread := loggedMessages(t, rig.logs.String(), podlessBootUnreadLine)
+		if len(unread) != 1 || unread[0]["level"] != "INFO" || unread[0]["error"] != errBootLauncherUnread.Error() {
+			t.Fatalf("the sweep logged %+v, want one INFO line that nothing is decided, for %q", unread, errBootLauncherUnread)
+		}
+		if errorLines := loggedLines(t, rig.logs.String(), `"level":"ERROR"`); len(errorLines) != 0 {
+			t.Fatalf("the sweep logged %+v at ERROR, want nothing: an unconnected launcher is what every restart reads", errorLines)
+		}
+	})
+	t.Run("control: the slot's launcher waits for the credential", func(t *testing.T) {
+		t.Parallel()
+		rig := atBoot(t, func(old podRolesRuntime) runtime.Runtime { return podRolesRuntime{Runtime: old.Runtime} })
+		rig.tick()
+		rig.awaitClaim(claim.RoleImplementer, "the round to end with no replacement", func(c supervise.Claim) bool { return c.UpdateRound == "" })
+		if ended := loggedMessages(t, rig.logs.String(), roundEndsOverDrainingDriftLine); len(ended) != 1 {
+			t.Fatalf("the sweep wrote %d lines that end the round over drift that drains, want one", len(ended))
+		}
+	})
+}

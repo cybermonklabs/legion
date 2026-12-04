@@ -101,7 +101,7 @@ func resumeOwed(root record.Issue, entry record.PhaseEntry, run record.RoleRun) 
 	if !entry.Resumed || root.AwaitingPerson() {
 		return false
 	}
-	return GivenEntry(run) < entry.Entry
+	return run.GivenEntry() < entry.Entry
 }
 
 // ArchitectCarried is the record of a hand-over that created root at the generation it stands at

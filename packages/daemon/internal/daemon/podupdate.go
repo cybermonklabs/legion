@@ -5,6 +5,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"log/slog"
 	"maps"
 	"slices"
 	"strings"
@@ -3517,11 +3518,12 @@ func (s *supervision) podlessRound(ctx context.Context, issue string, group []su
 // again. A pod whose drift only drains and that no start waits on ends the round with no
 // replacement, as a round read by claim ends (endRoundOverDrainingDrift); a pod the read finds gone
 // ends it as a gone pod's round (endRoundOverAGonePod); a read that fails decides nothing, and the
-// next sweep reads again, since nobody has read whether the drift drains — past the round's bound
-// the controller is told of it once, as of a pod the by-claim reading cannot read (tellUnreadPod,
-// lateRoundUntold). A pod with a kind that breaks, or that a start waits on, has the round's
-// reasons written again (restateRoundReasons), with the marker where a reason breaks, and those
-// terms go to the replacement by issue this same sweep. A round this daemon opened, a round
+// next sweep reads again, since nobody has read whether the drift drains — logged at the level its
+// cause asks (bootReadingLevel), and past the round's bound the controller is told of it once, as
+// of a pod the by-claim reading cannot read (tellUnreadPod, lateRoundUntold). A pod with a kind
+// that breaks, or that a start waits on, has the round's reasons written again
+// (restateRoundReasons), with the marker where a reason breaks, and those terms go to the
+// replacement by issue this same sweep. A round this daemon opened, a round
 // already read, a round that keeps its terms at the boot (keepsItsTermsAtBoot), and a runtime that
 // cannot read by issue decide nothing here.
 func (s *supervision) podlessBootReading(ctx context.Context, issue string, group []supervise.Claim, round, pod string, waiting []record.WaitingStart, clock roundClock) (string, bool) {
@@ -3539,7 +3541,7 @@ func (s *supervision) podlessBootReading(ctx context.Context, issue string, grou
 		if ctx.Err() != nil {
 			return "", true
 		}
-		s.log.Error("supervise: read by the issue whether the pod of this update round, open at the daemon's boot, has drifted; nothing is decided of the round until a sweep reads it",
+		s.log.Log(ctx, bootReadingLevel(err), "supervise: read by the issue whether the pod of this update round, open at the daemon's boot, has drifted; nothing is decided of the round until a sweep reads it",
 			"issue", issue, "round", round, "error", err)
 		if lateRoundUntold(group, round, clock) {
 			told := s.noticeGroup(group)
@@ -3557,6 +3559,21 @@ func (s *supervision) podlessBootReading(ctx context.Context, issue string, grou
 	s.endRoundOverDrainingDrift(issue, group, round, pod, reasons)
 	s.takeBootRound(round)
 	return "", true
+}
+
+// bootReadingLevel is the level a boot reading by the issue that decided nothing is logged at
+// (podlessBootReading). It is INFO where the reading lacks only what the boot itself leaves unread
+// or what is logged at ERROR where it is read: a waiting start's slot whose launcher has not
+// connected since the boot (errBootLauncherUnread), as every slot's has not right after a restart
+// until the pod's launchers connect again, and the repository the issue's record holds
+// (errBootRecordUnread), whose read logs its own failure at ERROR (recordedLeft). The by-claim
+// reading reads a pod so as unread, and logs neither (reconcileIssuePodUpdate). Every other failure,
+// a read of the pod's drift or of the slots its plan names, is ERROR.
+func bootReadingLevel(err error) slog.Level {
+	if errors.Is(err, errBootLauncherUnread) || errors.Is(err, errBootRecordUnread) {
+		return slog.LevelInfo
+	}
+	return slog.LevelError
 }
 
 // tellPodlessRound tells of a round whose issue records no pod at all, and

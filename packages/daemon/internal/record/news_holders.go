@@ -398,11 +398,13 @@ func HoldsUntakenTask(held *RoleClaim) bool {
 
 // NewsClaimTakes is the one rule for whether a news-only start may hand its news to a claim the
 // caller holds, over what says it: it was given the entry its role's phases row names (entry, 0
-// where the row names none), since a claim behind that entry is owed its phase start, which
-// carries the news — a root's architect among them, whose start of an entry carries its summary
-// as a phase worker's carries its news; it has not ended (ClaimEnded), since a failed or retired
-// claim is revived by its phase's own repair, whose start carries the news; and no suspension that
-// holds is over its agent (suspensionHolds): the operator's or the controller's
+// where the row names none), given read as that role reads it (supervise.EntriesCount: 0 for a
+// claim that holds another role, a key's claim whose issue moved to a step of another role before
+// that step's start gave the claim the role), since a claim behind that entry is owed its phase
+// start, which carries the news — a root's architect among them, whose start of an entry carries
+// its summary as a phase worker's carries its news; it has not ended (ClaimEnded), since a failed
+// or retired claim is revived by its phase's own repair, whose start carries the news; and no
+// suspension that holds is over its agent (suspensionHolds): the operator's or the controller's
 // (supervise.SuspendSource.Holds), which no start the daemon queues gets past. A claim an idle pod
 // release suspended takes the news, and the start that carries it wakes the claim as any start
 // wakes one. Both readers state it through this: the reconcile and the architect's summary over
@@ -412,12 +414,14 @@ func NewsClaimTakes(given, entry int64, state supervise.ClaimState, suspensionHo
 	return given == entry && !ClaimEnded(state) && !suspensionHolds
 }
 
-// RecordedClaimTakesNews is NewsClaimTakes over a claim as the record holds it (RoleClaim), nil
-// for a role the record holds no claim of, which takes no news.
-func RecordedClaimTakesNews(held *RoleClaim, entry int64) bool {
+// RecordedClaimTakesNews is NewsClaimTakes over the claim of run as the record holds it
+// (RoleClaim), with the entry run's role reads it as given (RoleRun.GivenEntry). A run with no
+// claim, a role the record holds no claim of, takes no news.
+func RecordedClaimTakesNews(run RoleRun, entry int64) bool {
+	held := run.Claim
 	if held == nil {
 		return false
 	}
 	holds := held.State == supervise.StateSuspended && held.SuspendedBy.Holds()
-	return NewsClaimTakes(held.GivenEntry, entry, held.State, holds)
+	return NewsClaimTakes(run.GivenEntry(), entry, held.State, holds)
 }

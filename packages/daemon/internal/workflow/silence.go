@@ -206,7 +206,7 @@ type phaseWorkerReading struct {
 func (e *Engine) repairSilence(ctx context.Context, tx pgx.Tx, issue, root record.Issue, run record.RoleRun, row record.PhaseRow,
 	fact intake.WorkerSilent, now time.Time,
 ) error {
-	given := run.Claim.GivenEntry
+	given := run.GivenEntry()
 	behind := OwedEntry(run, root, row.Entry)
 	if behind {
 		if err := e.sendOwedEntry(ctx, tx, issue, fact.Role, row, nil, startMarks{}); err != nil {

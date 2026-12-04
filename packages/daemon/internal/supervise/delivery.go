@@ -1854,7 +1854,8 @@ func (m *Machine) retireEndedLook(ctx context.Context) (retired bool, err error)
 // (currentNews), or a root architect's held task left naming nothing (currentRootTask) — leaves
 // the claim holding nothing, and the sentence would wait for whatever task came next. The
 // retirement of the task of a phase the workflow stopped (RetireStoppedTask) leaves the claim the
-// same way, and ends the same way.
+// same way, and so does a re-role's retirement of the earlier role's task (Rerole); each ends the
+// same way.
 //
 // It runs after the drop's retirement and after the answer to the question a restart armed for
 // the dropped delivery (answerAskFirstAfterDrop), which asks only of a claim holding nothing, so

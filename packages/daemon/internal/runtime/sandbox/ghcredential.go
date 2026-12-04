@@ -627,11 +627,14 @@ func (r *Runtime) writeLaunchCredential(ctx context.Context, pod *corev1.Pod, l 
 // re-role writes its role before the launch (supervise.Machine.Rerole), so it names the role this
 // launch runs as and nothing of the App the build gave the slot. Read by its name alone, a plan
 // agent's slot such as `implementer-2` names a role the deployment does not define, and every
-// launch into it would be refused.
+// launch into it would be refused. So where this launch could not read the plan's agents
+// (launch.planUnread), a slot that is no role's — one only a plan agent has — is
+// errSlotPlanUnread; a slot named for a role is no plan agent's (agentSlots), so the plan says
+// nothing of it.
 //
-// A failed read of the Secret is an error the launch retries, never a slot read as starting
-// another App: that answer holds the launch for the pod's update round (runtime.PodRefusal), which
-// a read that failed for a moment must not cost.
+// A failed read of the Secret or of the plan is an error the launch retries, never a slot read as
+// starting another App: that answer holds the launch for the pod's update round
+// (runtime.PodRefusal), which a read that failed for a moment must not cost.
 func (r *Runtime) slotAppChanges(ctx context.Context, pod *corev1.Pod, l launch) (bool, error) {
 	spec, slot := l.spec, l.slot()
 	appOf := func(role claim.Role) (appauth.AppRole, error) {
@@ -643,6 +646,9 @@ func (r *Runtime) slotAppChanges(ctx context.Context, pod *corev1.Pod, l launch)
 	}
 	if err != nil {
 		return false, err
+	}
+	if l.planUnread && !slices.Contains(r.issueRoles, launcherOf(slot)) {
+		return false, fmt.Errorf("read the App the pod's build gave the slot %s: %w", slot, errSlotPlanUnread)
 	}
 	secret, err := r.kube.CoreV1().Secrets(r.namespace).Get(ctx, roleSecretName(pod.Name, launcherOf(slot)), metav1.GetOptions{})
 	if err != nil {
@@ -659,6 +665,12 @@ func (r *Runtime) slotAppChanges(ctx context.Context, pod *corev1.Pod, l launch)
 	}
 	return false, nil
 }
+
+// errSlotPlanUnread is slotAppChanges' answer for a launch into a plan agent's slot, a name no role
+// has, where the launch could not read the agents of the issue's plan (launch.planUnread): the
+// build gave that slot the App of the agent's first step (builtSlotApp), which no plan read says
+// now. The launch's retry reads the plan again (issueSlots).
+var errSlotPlanUnread = errors.New("the agents of the issue's plan could not be read at this launch, so the App the build gave a plan agent's slot is unknown")
 
 type slotKey struct {
 	sandbox string
