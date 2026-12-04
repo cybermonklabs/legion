@@ -122,6 +122,12 @@ const rows: readonly Row[] = [
     what: "a test whose expect stands in a helper it calls is none",
     expected: 0,
   },
+  {
+    id: "R-M10",
+    rule: mockOnly,
+    what: "a test whose one expect is expect.soft ending in a mock-call matcher is an item",
+    expected: ["the title saves softly"],
+  },
 
   {
     id: "R-W1",
@@ -149,6 +155,12 @@ const rows: readonly Row[] = [
     expected: 1,
   },
   { id: "R-W6", rule: stoppedWriteNote, what: "a call in an e2e helper is an item", expected: 1 },
+  {
+    id: "R-W7",
+    rule: stoppedWriteNote,
+    what: "a call of the note under the name an aliased import gives it is an item",
+    expected: 1,
+  },
 
   {
     id: "R-T1",
@@ -224,6 +236,12 @@ const rows: readonly Row[] = [
     rule: sourceTextRead,
     what: "a read of a path under a property of a const that holds a .ts literal is none",
     expected: 0,
+  },
+  {
+    id: "R-T14",
+    rule: sourceTextRead,
+    what: "a read of app.tsx through an aliased import of readFileSync is an item",
+    expected: 1,
   },
 
   {
@@ -321,6 +339,12 @@ const rows: readonly Row[] = [
     rule: sourceSkip,
     what: "the R-K2 form in a proof-editor test is an item",
     expected: ["a typed block draws its frame"],
+  },
+  {
+    id: "R-K6",
+    rule: sourceSkip,
+    what: "a skip on an aliased import of existsSync of a source path is an item",
+    expected: ["the foot draws its box"],
   },
 
   {
@@ -422,6 +446,12 @@ const rows: readonly Row[] = [
     id: "R-P7",
     rule: psqlChild,
     what: "a template of Bun's shell that runs psql after env is an item",
+    expected: 1,
+  },
+  {
+    id: "R-P8",
+    rule: psqlChild,
+    what: "an execSync whose command line runs psql is an item",
     expected: 1,
   },
 

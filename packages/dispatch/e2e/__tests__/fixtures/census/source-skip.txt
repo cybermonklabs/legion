@@ -265,3 +265,10 @@ import { test } from "bun:test";
 test("a typed block draws its frame", () => {
   test.skip(!existsSync("../web/src/x.tsx"));
 });
+=== R-K6 packages/dispatch/e2e/issue-page-foot.e2e.ts
+import { existsSync as holds } from "node:fs";
+import { test } from "@playwright/test";
+
+test("the foot draws its box", async () => {
+  test.skip(!holds("../web/src/features/issue-page/IssueComposer.tsx"));
+});

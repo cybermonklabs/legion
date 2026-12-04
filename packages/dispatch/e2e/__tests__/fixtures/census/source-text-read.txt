@@ -119,3 +119,8 @@ const answers = readFileSync(join(run.state, `exec-${run.name}.json`), "utf8");
 void args;
 void script;
 void answers;
+=== R-T14 packages/dispatch/e2e/__tests__/routes.test.ts
+import { readFileSync as readText } from "node:fs";
+
+const app = readText("../../web/src/app.tsx", "utf8");
+void app;

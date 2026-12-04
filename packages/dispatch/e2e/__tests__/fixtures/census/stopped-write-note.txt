@@ -45,3 +45,10 @@ import { stoppedWriteNote } from "../web/src/features/writes/keyed-write";
 export function stoppedNoteOf(field: string): string {
   return stoppedWriteNote(field);
 }
+=== R-W7 packages/dispatch/web/src/features/issue/IssueTitle.test.tsx
+import { expect, test } from "bun:test";
+import { stoppedWriteNote as noteOf } from "../writes/keyed-write";
+
+test("the note names what stopped", () => {
+  expect(noteOf("x")).toContain("x");
+});

@@ -102,3 +102,11 @@ test("the title saves", () => {
   save();
   expectSaved(save);
 });
+=== R-M10 packages/dispatch/web/src/features/issue/issue-title.test.tsx
+import { expect, mock, test } from "bun:test";
+
+test("the title saves softly", () => {
+  const save = mock(() => undefined);
+  save();
+  expect.soft(save).toHaveBeenCalledTimes(1);
+});

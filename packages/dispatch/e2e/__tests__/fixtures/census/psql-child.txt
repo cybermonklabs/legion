@@ -55,3 +55,9 @@ import { $ } from "bun";
 export async function run(url: string): Promise<string> {
   return $`env -u PGHOSTADDR psql ${url} -Atc ${"select 1"}`.text();
 }
+=== R-P8 packages/dispatch/e2e/statements.ts
+import { execSync } from "node:child_process";
+
+export function run(url: string): string {
+  return execSync(`psql ${url} -Atc "select 1"`).toString();
+}
