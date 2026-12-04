@@ -187,9 +187,17 @@ function HandoffFields({
   // after (`handoffBodyQuery`): this query never reads it itself.
   const held = useQuery({ ...handoffBodyQuery(handoffId), staleTime: Number.POSITIVE_INFINITY });
   const body = held.data;
-  // What an answer brought is drawn: the loader's wait for the ids it left starts there.
+  // What an answer brought is drawn: start the loader's wait for the ids it left after the
+  // browser paints the new layout, so a heavy commit cannot expire `LEFT_WAIT_MS` before
+  // layout and `IntersectionObserver` have updated which entries stand in the band.
   useEffect(() => {
-    if (body !== undefined || failures > 0) loader?.drawn();
+    if ((body === undefined && failures === 0) || loader === undefined) return;
+    if (typeof requestAnimationFrame !== "function") {
+      loader.drawn();
+      return;
+    }
+    const frame = requestAnimationFrame(() => loader.drawn());
+    return () => cancelAnimationFrame(frame);
   }, [body, failures, loader]);
   const failure = useRef<HTMLSpanElement>(null);
   // A focus on a line that goes - the Retry of the failure line once the read the reader's press
