@@ -3298,17 +3298,43 @@ test("while the line's send is out, Answer, an option, Edit and the issue's Repl
   }
 });
 
-/** A focused row whose box the browser lays out at `top`, 24 px tall, placed by the hook every
- *  row of the outline places itself with, by its default step or by `below`. */
-function FocusedRowAt({ below, top }: { below?: number; top: number }): ReactNode {
+/** Wires `window.scrollBy` to update `window.scrollY` from `startY` so a test can read where
+ *  the page stands after a row places itself, and puts both back on restore. */
+function installPageScroll(startY: number): { restore: () => void; setY: (y: number) => void } {
+  const setY = (y: number) => {
+    Object.defineProperty(window, "scrollY", { configurable: true, value: y, writable: true });
+  };
+  setY(startY);
+  const originalScrollBy = window.scrollBy;
+  window.scrollBy = ((x: number | ScrollToOptions, y?: number) => {
+    const dy = typeof x === "number" ? y : x.top;
+    if (dy !== undefined) setY(window.scrollY + dy);
+  }) as typeof window.scrollBy;
+  return {
+    restore: () => {
+      window.scrollBy = originalScrollBy;
+      setY(0);
+    },
+    setY,
+  };
+}
+
+/** A focused row whose box the browser lays out at `docTop` in the page, 24 px tall, placed by
+ *  the hook every row of the outline places itself with, by its default step or by `below`. */
+function FocusedRowAt({ below, docTop }: { below?: number; docTop: number }): ReactNode {
   const row = useRef<HTMLDivElement | null>(null);
   useRowOnScreen(row, true, below);
   return (
     <div
+      aria-label="Focused row"
       ref={(element) => {
         row.current = element;
-        if (element !== null) element.getBoundingClientRect = () => new DOMRect(0, top, 320, 24);
+        if (element !== null) {
+          element.getBoundingClientRect = () => new DOMRect(0, docTop - window.scrollY, 320, 24);
+        }
       }}
+      role="treeitem"
+      tabIndex={0}
     />
   );
 }
@@ -3319,22 +3345,28 @@ function FocusedRowAt({ below, top }: { below?: number; top: number }): ReactNod
 // `bringOnScreen` nothing to clear: so a focused row 10 px from the top lay under the view row.
 // It is scrolled to 8 px below it, and a row already below it is left where it is.
 test("a focused row under the view row that stays is placed below it, and one below it is left", () => {
+  const startY = 200;
   document.documentElement.style.setProperty("scroll-padding-top", "44px");
-  const scrollBy = spyOn(window, "scrollBy").mockImplementation(() => {});
+  const page = installPageScroll(startY);
   try {
-    const under = render(<FocusedRowAt top={10} />);
-    expect(
-      scrollBy,
-      "the focused row was left under the view row that stays"
-    ).toHaveBeenCalledTimes(1);
-    // The move goes through readers-place.ts's moveTheScroll, which scrolls the page by (0, dy).
-    expect(scrollBy).toHaveBeenCalledWith(0, 10 - 44 - 8);
+    const under = render(<FocusedRowAt docTop={startY + 10} />);
+    const underRow = under.getByRole("treeitem", { name: "Focused row" });
+    expect(underRow).toBeInTheDocument();
+    expect(window.scrollY, "the focused row was left under the view row that stays").toBe(
+      startY + (10 - 44 - 8)
+    );
+    expect(underRow.getBoundingClientRect().top).toBe(44 + 8);
     under.unmount();
-    scrollBy.mockClear();
-    render(<FocusedRowAt top={60} />).unmount();
-    expect(scrollBy, "a row already below the view row was scrolled").not.toHaveBeenCalled();
+
+    page.setY(startY);
+    const clear = render(<FocusedRowAt docTop={startY + 60} />);
+    const clearRow = clear.getByRole("treeitem", { name: "Focused row" });
+    expect(clearRow).toBeInTheDocument();
+    expect(window.scrollY, "a row already below the view row was scrolled").toBe(startY);
+    expect(clearRow.getBoundingClientRect().top).toBe(60);
+    clear.unmount();
   } finally {
-    scrollBy.mockRestore();
+    page.restore();
     document.documentElement.style.removeProperty("scroll-padding-top");
   }
 });
@@ -3342,14 +3374,18 @@ test("a focused row under the view row that stays is placed below it, and one be
 // A view that places its rows by a step of its own passes it, and a focused row
 // under what stays is placed that far below it rather than 8 px.
 test("a focused row under the view row that stays is placed the step it is given below it", () => {
+  const startY = 200;
   document.documentElement.style.setProperty("scroll-padding-top", "44px");
-  const scrollBy = spyOn(window, "scrollBy").mockImplementation(() => {});
+  const page = installPageScroll(startY);
   try {
-    render(<FocusedRowAt below={20} top={10} />).unmount();
-    expect(scrollBy).toHaveBeenCalledTimes(1);
-    expect(scrollBy).toHaveBeenCalledWith(0, 10 - 44 - 20);
+    const view = render(<FocusedRowAt below={20} docTop={startY + 10} />);
+    const row = view.getByRole("treeitem", { name: "Focused row" });
+    expect(row).toBeInTheDocument();
+    expect(window.scrollY).toBe(startY + (10 - 44 - 20));
+    expect(row.getBoundingClientRect().top).toBe(44 + 20);
+    view.unmount();
   } finally {
-    scrollBy.mockRestore();
+    page.restore();
     document.documentElement.style.removeProperty("scroll-padding-top");
   }
 });

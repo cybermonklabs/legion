@@ -1,4 +1,4 @@
-import { expect, mock, test } from "bun:test";
+import { expect, test } from "bun:test";
 // biome-ignore lint/style/noRestrictedImports: the press case needs a press, a blur and a removal inside one task, and user-event's press awaits between its events; the tap cases need a tap's order, its pointer up before the blur its mousedown makes, and user-event moves the focus as its pointer goes down; the cancelled, right-button, clickless and window-blur press cases need a pointercancel, a press of another button that moves no focus, a contextmenu with no pointerup, a pointerup with no click after it, and a blur of the window with a press under way; the press reader's own cases need each way a press ends, a dragend and the window's blur among them, alone after a bare pointerdown, which user-event has no form for.
 import { act, fireEvent, render, screen, waitFor } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
@@ -326,9 +326,9 @@ test("a tap on the page is the reader's move, even when the control then goes", 
 });
 
 /**
- * Hears the reader's presses on the page with spies for what `hearPresses` tells, on a page whose
- * Before holds the focus as each press begins and whose After is where a press that moves the
- * focus moves it. Returns the spies and what ends the hearing and takes the page away.
+ * Hears the reader's presses on the page with functions of this test's own for what `hearPresses`
+ * tells, on a page whose Before holds the focus as each press begins and whose After is where a
+ * press that moves the focus moves it.
  */
 function hearOnPage() {
   const view = render(
@@ -338,12 +338,21 @@ function hearOnPage() {
     </>
   );
   act(() => button("Before").focus());
-  const begin = mock(() => "begun");
-  const done = mock(() => undefined);
-  const stopHearing = hearPresses(document, begin, done);
+  let begun = 0;
+  const ended: [Element | null, string][] = [];
+  const stopHearing = hearPresses(
+    document,
+    () => {
+      begun += 1;
+      return "begun";
+    },
+    (focused, state) => {
+      ended.push([focused, state]);
+    }
+  );
   return {
-    begin,
-    done,
+    begun: () => begun,
+    ended,
     stop: () => {
       stopHearing();
       view.unmount();
@@ -378,15 +387,16 @@ test.each([
 ] as const)(
   "a press is over at %s, and done hears where the focus was as it began",
   (_ending, pressed, end) => {
-    const { begin, done, stop } = hearOnPage();
+    const { begun, ended, stop } = hearOnPage();
     try {
       // A bare pointerdown, so that the ending alone is what ends the press.
       fireEvent.pointerDown(document.body, { button: pressed });
-      expect(begin).toHaveBeenCalledTimes(1);
-      expect(done).not.toHaveBeenCalled();
+      expect(begun()).toBe(1);
+      expect(ended).toEqual([]);
       end();
-      expect(done).toHaveBeenCalledTimes(1);
-      expect(done).toHaveBeenCalledWith(button("Before"), "begun");
+      expect(ended).toHaveLength(1);
+      expect(ended[0]?.[0]).toBe(button("Before"));
+      expect(ended[0]?.[1]).toBe("begun");
     } finally {
       stop();
     }
@@ -402,16 +412,17 @@ test.each([
   // window's.
   ["the blur of the control that held the focus", () => act(() => button("Before").blur())],
 ] as const)("a press is still under way after %s", (_step, step) => {
-  const { done, stop } = hearOnPage();
+  const { ended, stop } = hearOnPage();
   try {
     // A bare pointerdown of the primary button, which user-event follows with its own events.
     fireEvent.pointerDown(document.body, { button: 0 });
     step();
-    expect(done).not.toHaveBeenCalled();
+    expect(ended).toEqual([]);
     // The press's click, which user-event sends only after a pointerdown of its own.
     fireEvent.click(document.body);
-    expect(done).toHaveBeenCalledTimes(1);
-    expect(done).toHaveBeenCalledWith(button("Before"), "begun");
+    expect(ended).toHaveLength(1);
+    expect(ended[0]?.[0]).toBe(button("Before"));
+    expect(ended[0]?.[1]).toBe("begun");
   } finally {
     stop();
   }

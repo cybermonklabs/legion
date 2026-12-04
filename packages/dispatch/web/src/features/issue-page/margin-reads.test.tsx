@@ -1,16 +1,20 @@
-import { afterEach, expect, type Mock, spyOn, test } from "bun:test";
+import { afterEach, expect, test } from "bun:test";
 import { type QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import { render, renderHook, waitFor } from "@testing-library/react";
 import type { ReactNode } from "react";
 import { MemoryRouter } from "react-router-dom";
 
+import { asksPage } from "../../__tests__/fake-answers/asks";
+import { commentsPage, issueDecisions } from "../../__tests__/fake-answers/issues";
+import { received, serve } from "../../__tests__/fake-server";
 import { graphNode } from "../../__tests__/graph-fixture";
-import { api } from "../../api/client";
+import { emptyPage } from "../../__tests__/network";
 import type { ArtifactV2 } from "../../api/types";
+import { decision } from "../decision-card/decision-fixture";
 import { specArtifact } from "../margin/margin-fixture";
 import { type MarginOwner, type MarkPlacement, useMarginItems } from "../margin/useMarginItems";
 import { ReferencedBy } from "../refs/ReferencedBy";
-import { referencesRead } from "../refs/reference-fixture";
+import { askRow, referencesRead } from "../refs/reference-fixture";
 import { buildDispatchReference } from "../refs/routes";
 import { type MarginDrawer, MarginSlotProvider } from "./margin-slot";
 import { appClient, focusPastStaleness, restoreWindowFocus } from "./window-focus-fixture";
@@ -24,54 +28,94 @@ const NO_PLACEMENTS: ReadonlyMap<string, MarkPlacement> = new Map();
 /** The Details drawer, which the new issue page's shell hands the margin and no other page does. */
 const drawer: MarginDrawer = { open: true, setOpen: () => {}, setPage: () => {} };
 
-let restore = () => {};
-
 afterEach(() => {
-  restore();
-  restore = () => {};
   restoreWindowFocus();
 });
 
-/** Every read the margin of an issue sends on its Comments tab with no pin: the inbox, the
- *  reader's state, the issue's comments and its asks (`useAnsweredAsks`). */
-interface MarginReads {
-  readonly getInbox: Mock<typeof api.getInbox>;
-  readonly getMyState: Mock<typeof api.getMyState>;
-  readonly listComments: Mock<typeof api.listComments>;
-  readonly listIssueAsks: Mock<typeof api.listIssueAsks>;
+/** How many reads of `route` the fake server received. */
+function readsOf(route: string): number {
+  return received({ method: "get", route }).length;
 }
 
-/** Each of the margin's reads, answered empty. */
-function stubMarginReads(): MarginReads {
-  const reads: MarginReads = {
-    getInbox: spyOn(api, "getInbox").mockResolvedValue([]),
-    getMyState: spyOn(api, "getMyState").mockResolvedValue({}),
-    listComments: spyOn(api, "listComments").mockResolvedValue([]),
-    listIssueAsks: spyOn(api, "listIssueAsks").mockResolvedValue([]),
-  };
-  restore = () => {
-    for (const read of Object.values(reads)) read.mockRestore();
-  };
-  return reads;
+function askQuestions(
+  items: readonly { readonly ask?: { readonly question: string }; readonly kind: string }[]
+): string[] {
+  return items.flatMap((item) =>
+    item.kind === "ask" && item.ask !== undefined ? [item.ask.question] : []
+  );
 }
 
-/** The decisions beside the issue's spec, answered empty: the margin reads them only while the
- *  spec is shown (`useMarginItems`' `showsDecisions`). */
-function stubDecisionsRead(): Mock<typeof api.getIssueDecisions> {
-  const read = spyOn(api, "getIssueDecisions").mockResolvedValue({
-    document: null,
-    items: [],
-    limit: 50,
-    offset: 0,
-    open_questions: [],
-    total: 0,
-  });
-  const before = restore;
-  restore = () => {
-    before();
-    read.mockRestore();
-  };
-  return read;
+/** Serves one comment, one answered ask and (when `spec` is shown) one decision beside it, whose
+ *  text distinguishes `round` (`"first"` vs `"second"`), so the margin's items show whether a
+ *  focus past 30 s kept the first read or fetched the second. */
+function serveMarginReads(round: "first" | "second", spec?: ArtifactV2): void {
+  const anchor =
+    spec === undefined
+      ? null
+      : {
+          artifact_id: spec.id,
+          block_id: null,
+          mark_id: "m-1",
+          orphaned: false,
+          quote: "spec text",
+          version: 1,
+        };
+  serve("get", "/api/v2/asks", asksPage());
+  serve("get", "/api/v2/me/marks", emptyPage);
+  const [baseComment] = commentsPage().items ?? [];
+  if (baseComment === undefined) throw new Error("commentsPage has no default comment");
+  serve("get", "/api/v2/issues/{key}/comments", () =>
+    commentsPage({
+      items: [
+        {
+          ...baseComment,
+          anchor,
+          body: `Comment ${round}`,
+          id: `comment-${round}`,
+        },
+      ],
+      total: 1,
+    })
+  );
+  serve("get", "/api/v2/issues/{key}/asks", () => ({
+    ...emptyPage,
+    items: [
+      askRow({
+        anchor,
+        id: `ask-${round}`,
+        issue_key: "CORE-1",
+        question: `Question ${round}?`,
+        state: "answered",
+      }),
+    ],
+    total: 1,
+  }));
+  if (spec !== undefined) {
+    serve("get", "/api/v2/issues/{key}/decisions", () =>
+      issueDecisions({
+        items: [
+          decision(`d-${round}`, {
+            heading: `Decision ${round}`,
+            links: [
+              {
+                created_at: "2026-11-10T00:00:00Z",
+                created_version: 1,
+                from_block: `d-${round}`,
+                stale: false,
+                to: graphNode({
+                  block_id: "b-1",
+                  id: "dispatch://CORE-1/spec#b-1",
+                  kind: "block",
+                  ref: "dispatch://CORE-1/spec#b-1",
+                }),
+              },
+            ],
+          }),
+        ],
+        total: 1,
+      })
+    );
+  }
 }
 
 /** The margin's reads of the issue (`useMarginItems`, which reads the asks through
@@ -94,16 +138,15 @@ function renderMargin(client: QueryClient, inDrawer: MarginDrawer | undefined, s
   );
 }
 
-/** Waits until each read, and the decisions' read where it is given, has gone out once and every
- *  one has answered. */
-async function firstAnswers(
-  client: QueryClient,
-  reads: MarginReads,
-  decisions?: Mock<typeof api.getIssueDecisions>
-): Promise<void> {
+/** Waits until each read, and the decisions' read where `spec` is shown, has gone out once and
+ *  every one has answered. */
+async function firstAnswers(client: QueryClient, spec?: ArtifactV2): Promise<void> {
   await waitFor(() => {
-    for (const read of Object.values(reads)) expect(read).toHaveBeenCalledTimes(1);
-    if (decisions !== undefined) expect(decisions).toHaveBeenCalledTimes(1);
+    expect(readsOf("/api/v2/asks")).toBe(1);
+    expect(readsOf("/api/v2/me/marks")).toBe(1);
+    expect(readsOf("/api/v2/issues/{key}/comments")).toBe(1);
+    expect(readsOf("/api/v2/issues/{key}/asks")).toBe(1);
+    if (spec !== undefined) expect(readsOf("/api/v2/issues/{key}/decisions")).toBe(1);
     expect(client.isFetching()).toBe(0);
   });
 }
@@ -125,20 +168,35 @@ const BESIDE = [
 test.each(BESIDE)(
   "in Details beside %s, a focus past 30 s sends no read of the margin's asks, comments or decisions",
   async (_beside, spec) => {
-    const reads = stubMarginReads();
-    const decisions = spec === undefined ? undefined : stubDecisionsRead();
+    serveMarginReads("first", spec);
     const client = appClient();
     const view = renderMargin(client, drawer, spec);
     try {
-      await firstAnswers(client, reads, decisions);
+      await firstAnswers(client, spec);
+      expect(view.result.current.commentRecords.map((c) => c.body)).toEqual(["Comment first"]);
+      expect(askQuestions(view.result.current.items)).toEqual(["Question first?"]);
+      if (spec !== undefined) {
+        expect(view.result.current.decisions.map((d) => d.decision.heading)).toEqual([
+          "Decision first",
+        ]);
+      }
+
+      serveMarginReads("second", spec);
       await focusPastStaleness(client);
       await waitFor(() => {
-        expect(reads.getInbox).toHaveBeenCalledTimes(2);
-        expect(reads.getMyState).toHaveBeenCalledTimes(2);
+        expect(readsOf("/api/v2/asks")).toBe(2);
+        expect(readsOf("/api/v2/me/marks")).toBe(2);
       });
-      expect(reads.listIssueAsks).toHaveBeenCalledTimes(1);
-      expect(reads.listComments).toHaveBeenCalledTimes(1);
-      if (decisions !== undefined) expect(decisions).toHaveBeenCalledTimes(1);
+      expect(readsOf("/api/v2/issues/{key}/asks")).toBe(1);
+      expect(readsOf("/api/v2/issues/{key}/comments")).toBe(1);
+      if (spec !== undefined) expect(readsOf("/api/v2/issues/{key}/decisions")).toBe(1);
+      expect(view.result.current.commentRecords.map((c) => c.body)).toEqual(["Comment first"]);
+      expect(askQuestions(view.result.current.items)).toEqual(["Question first?"]);
+      if (spec !== undefined) {
+        expect(view.result.current.decisions.map((d) => d.decision.heading)).toEqual([
+          "Decision first",
+        ]);
+      }
     } finally {
       view.unmount();
     }
@@ -150,19 +208,36 @@ test.each(BESIDE)(
 test.each(BESIDE)(
   "with no drawer beside %s, a focus past 30 s reads the margin's asks, comments and decisions again",
   async (_beside, spec) => {
-    const reads = stubMarginReads();
-    const decisions = spec === undefined ? undefined : stubDecisionsRead();
+    serveMarginReads("first", spec);
     const client = appClient();
     const view = renderMargin(client, undefined, spec);
     try {
-      await firstAnswers(client, reads, decisions);
+      await firstAnswers(client, spec);
+      expect(view.result.current.commentRecords.map((c) => c.body)).toEqual(["Comment first"]);
+      expect(askQuestions(view.result.current.items)).toEqual(["Question first?"]);
+      if (spec !== undefined) {
+        expect(view.result.current.decisions.map((d) => d.decision.heading)).toEqual([
+          "Decision first",
+        ]);
+      }
+
+      serveMarginReads("second", spec);
       await focusPastStaleness(client);
       await waitFor(() => {
-        expect(reads.getInbox).toHaveBeenCalledTimes(2);
-        expect(reads.getMyState).toHaveBeenCalledTimes(2);
-        expect(reads.listIssueAsks).toHaveBeenCalledTimes(2);
-        expect(reads.listComments).toHaveBeenCalledTimes(2);
-        if (decisions !== undefined) expect(decisions).toHaveBeenCalledTimes(2);
+        expect(readsOf("/api/v2/asks")).toBe(2);
+        expect(readsOf("/api/v2/me/marks")).toBe(2);
+        expect(readsOf("/api/v2/issues/{key}/asks")).toBe(2);
+        expect(readsOf("/api/v2/issues/{key}/comments")).toBe(2);
+        if (spec !== undefined) expect(readsOf("/api/v2/issues/{key}/decisions")).toBe(2);
+      });
+      await waitFor(() => {
+        expect(view.result.current.commentRecords.map((c) => c.body)).toEqual(["Comment second"]);
+        expect(askQuestions(view.result.current.items)).toEqual(["Question second?"]);
+        if (spec !== undefined) {
+          expect(view.result.current.decisions.map((d) => d.decision.heading)).toEqual([
+            "Decision second",
+          ]);
+        }
       });
     } finally {
       view.unmount();
@@ -176,10 +251,16 @@ test.each(BESIDE)(
 // (`IssueMargin.test.tsx`'s window-focus case).
 test("with no drawer, a focus past 30 s reads Referenced by's list again", async () => {
   const reference = buildDispatchReference({ key: "CORE-1", kind: "issue" });
-  const getReferences = spyOn(api, "getReferences").mockResolvedValue(
-    referencesRead(graphNode({ id: "CORE-1", issue_key: "CORE-1", kind: "issue", ref: reference }))
-  );
-  restore = () => getReferences.mockRestore();
+  const target = graphNode({ id: "CORE-1", issue_key: "CORE-1", kind: "issue", ref: reference });
+  const edgeFrom = (key: string) => ({
+    created_at: "2026-10-01T00:00:00Z",
+    direction: "in" as const,
+    excerpt: { text: `Mentions ${reference}` },
+    kind: "mentions" as const,
+    node: graphNode({ id: key, issue_key: key, kind: "issue", ref: `dispatch://${key}` }),
+    source_seq: 4,
+  });
+  serve("get", "/api/v2/references", referencesRead(target, [edgeFrom("CORE-2")]));
   const client = appClient();
   const view = render(
     <MemoryRouter>
@@ -191,12 +272,19 @@ test("with no drawer, a focus past 30 s reads Referenced by's list again", async
     </MemoryRouter>
   );
   try {
+    expect(await view.findByRole("link", { name: "Issue · CORE-2" })).toBeInTheDocument();
     await waitFor(() => {
-      expect(getReferences).toHaveBeenCalledTimes(1);
+      expect(readsOf("/api/v2/references")).toBe(1);
       expect(client.isFetching()).toBe(0);
     });
+    serve(
+      "get",
+      "/api/v2/references",
+      referencesRead(target, [edgeFrom("CORE-2"), edgeFrom("CORE-3")])
+    );
     await focusPastStaleness(client);
-    await waitFor(() => expect(getReferences).toHaveBeenCalledTimes(2));
+    await waitFor(() => expect(readsOf("/api/v2/references")).toBe(2));
+    expect(await view.findByRole("link", { name: "Issue · CORE-3" })).toBeInTheDocument();
   } finally {
     view.unmount();
   }

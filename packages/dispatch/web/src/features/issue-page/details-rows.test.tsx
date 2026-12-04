@@ -1,38 +1,72 @@
-import { expect, mock, test } from "bun:test";
-import { render, waitFor } from "@testing-library/react";
+import { expect, test } from "bun:test";
+import { act, render, waitFor } from "@testing-library/react";
+import { type ReactNode, useState } from "react";
 
-import { DETAILS_ROW_ATTRIBUTE, DETAILS_ROW_REQUEST_EVENT, type DetailsRow } from "./details-rows";
+import { PropertySection } from "./details-leaves";
+import { DETAILS_ROW_ATTRIBUTE } from "./details-rows";
 import { Opener } from "./details-rows-fixture";
 import { DETAILS_ATTRIBUTE, type MarginDrawer, MarginSlotProvider } from "./margin-slot";
+import { MARGIN_SECTION_NAMES, type MarginSection } from "./page-structure";
+import type { MarginSections } from "./useMarginSections";
+
+/** A closed Details drawer holding a closed Development section with its Labels row, wired to
+ *  `PropertySection`'s own request listener, so pressing the opener opens both the drawer and
+ *  the section and brings focus to the Labels row's control. */
+function ClosedDetailsWithLabels(): ReactNode {
+  const [drawerOpen, setDrawerOpen] = useState(false);
+  const [drawerBox, setDrawerBox] = useState<HTMLElement | null>(null);
+  const [closed, setClosed] = useState<readonly MarginSection[]>(["development"]);
+  const drawer: MarginDrawer = { open: drawerOpen, setOpen: setDrawerOpen, setPage: () => {} };
+  const sections: MarginSections = {
+    isOpen: (section) => !closed.includes(section),
+    toggle: (section) =>
+      setClosed((current) =>
+        current.includes(section)
+          ? current.filter((name) => name !== section)
+          : [...current, section]
+      ),
+  };
+  return (
+    <MarginSlotProvider drawer={drawer}>
+      <aside {...{ [DETAILS_ATTRIBUTE]: "" }} hidden={!drawerOpen} ref={setDrawerBox}>
+        <PropertySection drawerBox={drawerBox} name="development" sections={sections}>
+          <div {...{ [DETAILS_ROW_ATTRIBUTE]: "labels" }}>
+            <button type="button">Add a label</button>
+          </div>
+        </PropertySection>
+      </aside>
+      <Opener row="labels" />
+    </MarginSlotProvider>
+  );
+}
 
 // A row inside a closed section of Details is hidden, and takes no focus, until its section
 // opens, so the opener asks Details for the row - an event on the drawer's aside, with the row as
 // its detail - before it looks for the row two frames on.
-test("the opener asks Details for its row before it looks for the row", () => {
-  const requested: { row: unknown; rowDrawn: boolean }[] = [];
-  const setOpen = mock((_open: boolean) => {});
-  const drawer: MarginDrawer = { open: false, setOpen, setPage: () => {} };
-  const view = render(
-    <MarginSlotProvider drawer={drawer}>
-      <aside {...{ [DETAILS_ATTRIBUTE]: "" }} />
-      <Opener row="labels" />
-    </MarginSlotProvider>
-  );
+test("the opener asks Details for its row before it looks for the row", async () => {
+  const view = render(<ClosedDetailsWithLabels />);
   try {
     const aside = view.container.querySelector(`aside[${DETAILS_ATTRIBUTE}]`);
     if (aside === null) throw new Error("the case drew no Details aside");
-    aside.addEventListener(DETAILS_ROW_REQUEST_EVENT, (event) => {
-      requested.push({
-        row: (event as CustomEvent<DetailsRow>).detail,
-        rowDrawn: aside.querySelector(`[${DETAILS_ROW_ATTRIBUTE}]`) !== null,
-      });
+    const heading = view.getByRole("button", {
+      hidden: true,
+      name: MARGIN_SECTION_NAMES.development,
     });
-    view.getByRole("button", { name: "Open at labels" }).click();
-    expect(setOpen).toHaveBeenCalledWith(true);
+    expect(aside).toHaveAttribute("hidden");
+    expect(heading).toHaveAttribute("aria-expanded", "false");
+
+    act(() => {
+      view.getByRole("button", { name: "Open at labels" }).click();
+    });
+    expect(aside, "the opener did not open Details").not.toHaveAttribute("hidden");
     // Sent at the press itself, before the two frames in which the opener looks for the row.
-    expect(requested, "the opener sent Details no request for its row").toEqual([
-      { row: "labels", rowDrawn: false },
-    ]);
+    expect(heading, "the opener did not open Development for its Labels row").toHaveAttribute(
+      "aria-expanded",
+      "true"
+    );
+    const addLabel = view.getByRole("button", { name: "Add a label" });
+    expect(addLabel, "the Labels row is still hidden").toBeVisible();
+    await waitFor(() => expect(addLabel).toHaveFocus());
   } finally {
     view.unmount();
   }

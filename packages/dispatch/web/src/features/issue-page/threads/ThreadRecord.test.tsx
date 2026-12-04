@@ -5,13 +5,13 @@ import userEvent from "@testing-library/user-event";
 import { capturedAnswer } from "../../../__tests__/captured-answers";
 import { BODY, newQueryClient, REFUSAL } from "../../../__tests__/draft-matrix-fixture";
 import { jump, realClock } from "../../../__tests__/fake-clock";
+import { received, serve } from "../../../__tests__/fake-server";
 import { pressAsInputMethod } from "../../../__tests__/input-method-keys";
 import {
   dwellOn,
   type IntersectionControl,
   installIntersectionObserver,
 } from "../../../__tests__/intersection-observer";
-import { keyedAttempt } from "../../../__tests__/keyed-attempt";
 import { answerThreadReads } from "../../../__tests__/send-answers";
 import { api } from "../../../api/client";
 import type { MessageWithTrees } from "../../../api/types";
@@ -24,6 +24,7 @@ import {
   pageLineBorder,
   pageMutedText,
 } from "../../../theme/shell-classes";
+import { markOf } from "../../agents/marks-fixture";
 import { ASK_DECLINE_WORDS } from "../../ask-body/ask-body-words";
 import { warmMarkdownRenderer } from "../../refs/markdown-engine";
 import { ANSWER_LINES, CONTROL_LABELS, THREADS_WORDS } from "../page-words";
@@ -111,25 +112,34 @@ describe("the read mark (R9)", () => {
   test("a record whose newest entry stood on screen under a second sends no mark, and once it stood a second one, with the thread's id and the newest entry's time", async () => {
     const window = stubWindow(1440);
     const control = installIntersectionObserver();
-    const mark = answerThreadReads().mockResolvedValue(undefined);
     answerThreads();
+    serve("patch", "/api/v2/me/marks/{kind}/{id}", ({ body, params }) =>
+      markOf("thread", params.id, {
+        read_through: "read_through" in body ? (body.read_through ?? undefined) : undefined,
+      })
+    );
     const drawn = drawThreads(threadsAt(REMARK.id));
     try {
       const foot = await watchedFoot(control);
+      expect(opened()).toHaveTextContent(REMARK.body);
       jest.useFakeTimers();
       act(() => control.show(foot));
       act(() => {
         jest.advanceTimersByTime(999);
       });
-      expect(mark).not.toHaveBeenCalled();
+      expect(received({ method: "patch", route: "/api/v2/me/marks/{kind}/{id}" })).toEqual([]);
       await jump(1);
-      expect(mark.mock.calls).toEqual([
-        [REMARK.id, { read_through: newestOf(REMARK) }, keyedAttempt],
+      const marks = received({ method: "patch", route: "/api/v2/me/marks/{kind}/{id}" });
+      expect(marks.map(({ body, params }) => ({ body, params }))).toEqual([
+        {
+          body: { read_through: newestOf(REMARK) },
+          params: { id: REMARK.id, kind: "thread" },
+        },
       ]);
+      expect(marks[0]?.idempotencyKey).toEqual(expect.any(String));
     } finally {
       restoreClock();
       drawn.done();
-      mark.mockRestore();
       control.restore();
       window.restore();
     }

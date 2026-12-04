@@ -55,7 +55,13 @@ test("jsonText writes what JSON.stringify writes, with no indent", () => {
 test("jsonText gives JSON.stringify no list and no object", () => {
   const stringify = spyOn(JSON, "stringify");
   try {
-    for (const [, value] of VALUES) jsonText(value);
+    const written = new Map(VALUES.map(([what, value]) => [what, jsonText(value)]));
+    expect(written.get("nested lists and objects")).toBe(
+      '[1,[2,[3,{}]],{"a":[],"b":{"c":null}},[]]'
+    );
+    expect(written.get("keys in their order, integer keys first")).toBe(
+      '{"1":4,"2":2,"b":1,"a":3}'
+    );
     const given = stringify.mock.calls.map(([value]) => value);
     expect(given.length).toBeGreaterThan(0);
     expect(given.filter((value) => value !== null && typeof value === "object")).toEqual([]);
