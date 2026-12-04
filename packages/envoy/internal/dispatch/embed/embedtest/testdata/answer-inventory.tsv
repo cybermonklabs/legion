@@ -1,0 +1,15 @@
+# Answer inventory for embedtest (packages/dispatch/e2e/fake-embedder.ts).
+# Commit: 6fe28d84
+# Scan command: git grep -nE 'Response\.json\(|new Response\(|brokerError\(|browserSignInRequired\(\)|listRefusal\(|registryRefusal\(|noBus\(\)' 6fe28d84 -- packages/dispatch/e2e/fake-broker.ts packages/dispatch/e2e/fake-envoy.ts packages/dispatch/e2e/fake-github.ts packages/dispatch/e2e/fake-embedder.ts
+# Matched sites in fake-embedder.ts: 7 of 7 (7 lines in rows + 0 helper definition lines).
+# Lines that write no answer of their own: none.
+id	site	route	kind	held_by	capture	answer
+invoke-embeddings	fake-embedder.ts:122	POST /model/{modelId}/invoke	contract	TestTheBedrockServerAnswersAsTheClientReads	no capture	200 {embeddings: {float: [[1536 floats], ...]}}, one unit vector for each text of the request's texts, in order. A text that holds a word of a seeded marker group gets that group's vector
+invoke-empty	fake-embedder.ts:122	POST /model/{modelId}/invoke	fake-only	Dispatch's client never sends an empty request (internal/dispatch/embed/embed.go:76-79, bedrock.go:147-151 return before any call), so no contract row reaches it; held by embedtest's fake_test.go row TestAnEmptyRequestGetsNoVectors	-	200 {embeddings: {float: []}}: a request with no texts or empty texts
+control-get-calls-empty	fake-embedder.ts:126	GET /__fixture/calls	fake-only	control route	-	200 {calls: []}
+control-get-calls-recorded	fake-embedder.ts:126	GET /__fixture/calls	fake-only	control route	-	200 {calls: [{input_type (search_query or search_document), texts}]}, oldest first
+control-put-markers	fake-embedder.ts:134	PUT /__fixture/markers	fake-only	control route	-	200 {ok: true}
+control-put-calls	fake-embedder.ts:140	PUT /__fixture/calls	fake-only	control route	-	200 {ok: true}
+control-put-reset	fake-embedder.ts:144	PUT /__fixture/reset	fake-only	control route	-	200 {ok: true}
+healthz	fake-embedder.ts:146	/healthz (any method)	fake-only	the harness's readiness probe; Bedrock has no such route	-	200 {ok: true}
+catch-all-404	fake-embedder.ts:147	any other method and path	fake-only	no Bedrock answer the client reads. The client sends only POST /model/{modelId}/invoke	-	404 {message: "not found"}
