@@ -15,16 +15,19 @@ import {
   legionPaneClaimToken,
   newestMessage,
   ompNatsGuard,
+  ownMessages,
   type PaneStep,
   type Request,
   type Rpc,
   runLegionPane,
   type StandinProvider,
+  textsOf,
   toolResultsIn,
 } from "@legion/pi-shared/test/omp-harness";
 import { useRowGuard } from "@legion/test-fixtures/deadline";
 import { fixtureSecret } from "@legion/test-fixtures/fixture-secret";
 import { until } from "@legion/test-fixtures/wait";
+import { workspaceRecreatedNotice } from "../src/workspace-recreated";
 import {
   conversation,
   HOOK_EXTENSION,
@@ -41,7 +44,9 @@ import {
 // warm resume after an empty HTTP 429 turn. In P1 and E1 an effort change after the refused turns
 // goes out as a control among the messages, which the provider places by the message index it
 // recorded. L3 is the cyber_policy ladder's filter, which began only once the claim registered,
-// after a relaunched session's card had run a request that carried the ladder's messages.
+// after a relaunched session's card had run a request that carried the ladder's messages. L7 is
+// the recreated-workspace notice after Oh My Pi's recovery of an empty `length` stop took its saved
+// copy off the branch, across the session's next relaunch.
 //
 // The pane is a Legion pane as the daemon launches one: the pinned binary in RPC mode with
 // pi-envoy and pi-legion from this checkout (`runLegionPane`), and in front of them
@@ -108,14 +113,15 @@ interface PrefixPane extends LegionPane {
  * `answer` is tried first for every other request. `prompt` gets the row's card step (`card`): a
  * step that hands the session one Envoy card carrying `summary` on its claim's role lane, relayed
  * on the session's own subject as the listener relays it, once the session has registered with the
- * listener; the run the card starts is the step's run. `config`, `env`, `prepare`, `onFrame` and
- * `whileUp` go to the pane as `LegionPaneOptions` names them.
+ * listener; the run the card starts is the step's run. `args`, `config`, `env`, `prepare`,
+ * `onFrame` and `whileUp` go to the pane as `LegionPaneOptions` names them.
  */
 async function prefixPane(options: {
   readonly prompt: (card: (summary: string) => PaneStep) => readonly (string | PaneStep)[];
   readonly reply: (request: Request, nth: number) => Response;
   readonly answer?: LegionPaneOptions["answer"];
   readonly providers?: readonly StandinProvider[];
+  readonly args?: LegionPaneOptions["args"];
   readonly config?: LegionPaneOptions["config"];
   readonly env?: LegionPaneOptions["env"];
   readonly prepare?: LegionPaneOptions["prepare"];
@@ -141,6 +147,7 @@ async function prefixPane(options: {
       prompt: options.prompt(card),
       extensions: [HOOK_EXTENSION],
       providers: options.providers ?? PROVIDERS,
+      args: options.args,
       config: options.config,
       env: options.env,
       prepare: options.prepare,
@@ -611,6 +618,129 @@ test.skipIf(skip)(
     }).toMatchObject({
       firstProcessResult: { status: "error", error: { code: "cyber_policy" } },
       firstDifference: undefined,
+    });
+  },
+  COLD_PANE_GUARD_MS
+);
+
+/** L7's prompts: the first process's task, whose reply stops empty at its length; the two prompts
+ *  of the process relaunched into a recreated workspace; and the prompt after the next relaunch. */
+const LENGTH_STOPPED_TASK = "Plan the next step.";
+const RECREATED_PROMPTS = ["Go on in the recreated workspace.", "Go on once more."] as const;
+const RELAUNCHED_PROMPT = "Go on after the relaunch.";
+
+/**
+ * The overlay of Oh My Pi's settings that L7's first process starts with (`--config`), a file in
+ * the pane's workspace. It turns compaction off. With compaction off, Oh My Pi has no recovery for
+ * an empty `length` stop at the end of a turn (`SessionMaintenance.checkCompaction`,
+ * packages/coding-agent/src/session/session-maintenance.ts), so the stopped turn stays the last
+ * turn on the branch. A process lost while that recovery's retry runs leaves the same branch: the
+ * recovery moves the branch back in memory only. The processes after the first start without the
+ * overlay, so Oh My Pi recovers the stopped turn at their first prompt.
+ */
+const COMPACTION_OFF = "compaction-off.yml";
+
+/**
+ * The stand-in's reply cut at its output limit before any content: an Anthropic stream with no
+ * content block whose `stop_reason` is `max_tokens`, which Oh My Pi reads as an empty `length`
+ * stop. It reports the cache use of every other main reply (`streamed`). It reports no output
+ * token. For a stop that reports some, Oh My Pi's recovery adds a retry reminder to the live
+ * process's context and never to its transcript (`SessionMaintenance.checkCompaction`), a cause of
+ * its own that would hide this row's.
+ */
+function emptyLengthStop(id: string): Response {
+  const events: [string, unknown][] = [
+    [
+      "message_start",
+      {
+        type: "message_start",
+        message: {
+          id,
+          type: "message",
+          role: "assistant",
+          model: "standin-model",
+          content: [],
+          stop_reason: null,
+          stop_sequence: null,
+          usage: {
+            input_tokens: 5,
+            output_tokens: 0,
+            cache_read_input_tokens: 4096,
+            cache_creation_input_tokens: 256,
+            cache_creation: { ephemeral_5m_input_tokens: 256, ephemeral_1h_input_tokens: 0 },
+          },
+        },
+      },
+    ],
+    [
+      "message_delta",
+      {
+        type: "message_delta",
+        delta: { stop_reason: "max_tokens", stop_sequence: null },
+        usage: { output_tokens: 0 },
+      },
+    ],
+    ["message_stop", { type: "message_stop" }],
+  ];
+  return new Response(
+    events.map(([name, data]) => `event: ${name}\ndata: ${JSON.stringify(data)}\n\n`).join(""),
+    { headers: { "content-type": "text/event-stream" } }
+  );
+}
+
+/** The text of the message before each copy of the recreated-workspace notice in `request`: where
+ *  the request places the notice. */
+function noticePlaces(request: Request): string[] {
+  const notice = workspaceRecreatedNotice({ LEGION_WORKSPACE_RECREATED: "true" }, PANE.tree);
+  const texts = ownMessages(request.body).map((message) => textsOf(message).join("\n"));
+  return texts.flatMap((text, at) => (text === notice?.content ? [texts[at - 1] ?? ""] : []));
+}
+
+test.skipIf(skip)(
+  "L7: a relaunch after a recreated workspace whose first prompt's reply stopped empty at its length keeps the request prefix",
+  async () => {
+    useRowGuard(COLD_PANE_GUARD_MS);
+    /** What the role launcher tells each process of the session (`LEGION_WORKSPACE_RECREATED`).
+     *  The pane reads its `env` at each process's start (`runLegionPane`), so the value set before
+     *  a relaunch is that process's. */
+    const launch = { LEGION_WORKSPACE_RECREATED: "false" };
+    const { pane } = await prefixPane({
+      env: launch,
+      args: ["--config", COMPACTION_OFF],
+      prepare: ({ workspace }) =>
+        writeFile(path.join(workspace, COMPACTION_OFF), "compaction:\n  enabled: false\n"),
+      prompt: () => [LENGTH_STOPPED_TASK],
+      reply: (_request, nth) =>
+        nth === 1
+          ? emptyLengthStop(`msg_${nth}`)
+          : streamed([{ type: "text", text: `Noted ${nth}.` }], `msg_${nth}`),
+    });
+
+    // The daemon relaunches the session (`--resume`) in a recreated workspace. pi-legion saves the
+    // notice at `session_start`, after the stopped turn. The first prompt's recovery moves the
+    // branch back past the stopped turn and the saved copy, and the live context keeps that copy.
+    // pi-legion sends the notice again, and the run saves it after the prompt.
+    launch.LEGION_WORKSPACE_RECREATED = "true";
+    await pane.resume([], [...RECREATED_PROMPTS], { args: [] });
+    const recreated = pane.main().length;
+    // The daemon relaunches the session again, in the same workspace.
+    launch.LEGION_WORKSPACE_RECREATED = "false";
+    await pane.resume([], [RELAUNCHED_PROMPT], { args: [] });
+
+    const main = pane.main();
+    const lastBefore = main[recreated - 1] as Request;
+    const firstAfter = main[recreated];
+    if (firstAfter === undefined) throw new Error("the relaunched process sent no main request");
+    expect(conversation(firstAfter)).toContain(RELAUNCHED_PROMPT);
+    // Each request carries the notice once, after the prompt that the run saved it with.
+    expect({
+      firstDifference: describeDifference(firstRequestDifference(lastBefore.body, firstAfter.body)),
+      noticeBefore: noticePlaces(lastBefore),
+      noticeAfter: noticePlaces(firstAfter),
+    }).toEqual({
+      firstDifference: undefined,
+      noticeBefore: [RECREATED_PROMPTS[0]],
+      noticeAfter: [RECREATED_PROMPTS[0]],
     });
   },
   COLD_PANE_GUARD_MS

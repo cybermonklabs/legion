@@ -1030,8 +1030,9 @@ export default function legionExtension(pi: PiApi): void {
   //
   // The rest of the handler is the recreated-workspace notice: the recovery kept the saved copy
   // in the process's live context, so once it is sent again every later request of this process
-  // would carry it twice: the first copy, where the history put it, is the one each request
-  // keeps.
+  // would carry it twice. Each request keeps the last copy, the one the run saved on the branch,
+  // since the session's next process builds its requests from the branch
+  // (`withoutRepeatedWorkspaceRecreatedNotice`, src/workspace-recreated.ts).
   //
   // The cyber_policy ladder reads every request first (src/cyber-policy-ladder.ts): its own
   // messages and the refused replies come out of it, and the compacted rung starts its compaction
