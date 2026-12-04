@@ -17,8 +17,9 @@
 # cites a step must name a workflow file that still holds it,
 # ci-ok-classes.jq's reading of each job's class must be the if:'s own and no job's if: may test
 # two outputs of changes, ci.yaml's env may bind no list of the classes, every job but changes and
-# those CI_OK_EXEMPT names must end with the ci-ok
-# report step, the ci-ok job must need every job but itself and the exempt ones, each check
+# those CI_OK_EXEMPT names must end with the ci-ok report step, and so must each job of a
+# workflow such a job calls that it runs, but one whose permissions: grant id-token: write, the
+# ci-ok job must need every job but itself and the exempt ones, each check
 # main's ruleset requires must be the ci.yaml job of that name, carrying the one name that sets a
 # dispatch of any ref but exactly refs/heads/main apart, no other job may carry one, the ci-ok
 # job's reconcile step must carry its one if:, the changes job's ref step must test the ref with
@@ -2060,6 +2061,10 @@ PY
   replace "$1/.github/workflows/ci.yaml" "needs: [changes, app, image, lint]" "needs: [changes, app, image, lint, called]"
 }
 
+# called_report_step: the report step a job of called.yaml ends with, under its caller's id, as
+# every job of a called file that a reporting caller runs does.
+called_report_step=$'      - name: Report ci-ok when this job decides a merge-group run\n        if: always()\n        uses: ./.github/actions/ci-ok-report\n        with:\n          job: called\n          changes: ${{ inputs.ci-ok-changes }}\n          job-status: ${{ job.status }}\n'
+
 echo "case: a step of a called workflow gated on an input the caller passes a changes output in"
 root=$(fixture called-input-gate)
 called_input_gate "$root"
@@ -2097,14 +2102,15 @@ check "and says nothing about resolving the value" \
 
 # A job of the called file gated on an input the caller builds from the event, with no gate
 # declared on it. The suite runs behind the caller job's own `if:`, and the input only chooses
-# what it runs, so this rule reads it as no gate and nothing else fires.
+# what it runs, so this rule reads it as no gate and nothing else fires. It ends with the report
+# step, as each job of the file its caller runs must.
 echo "case: a called job gated on an input the caller builds from the event"
 root=$(fixture called-input-event)
 called_input_gate "$root"
 replace "$root/.github/workflows/called.yaml" "      ci-ok-changes:" \
   $'      mode:\n        type: string\n        required: false\n        default: ""\n      ci-ok-changes:'
 replace "$root/.github/workflows/called.yaml" "  called:" \
-  $'  mode-only:\n    if: inputs.mode == \'full\'\n    runs-on: ubuntu-24.04\n    steps:\n      - run: echo the full mode\n  called:'
+  $'  mode-only:\n    if: inputs.mode == \'full\'\n    runs-on: ubuntu-24.04\n    steps:\n      - run: echo the full mode\n'"$called_report_step"'  called:'
 replace "$root/.github/workflows/ci.yaml" "      app: \${{ needs.changes.outputs.app }}" \
   $'      app: ${{ needs.changes.outputs.app }}\n      mode: ${{ github.event_name == \'pull_request\' && \'pull-request\' || \'full\' }}'
 run_check "$root"
@@ -3520,6 +3526,53 @@ replace "$root/.github/workflows/suite.yaml" "        run: go build ./cmd/app" \
 run_check "$root"
 check "exits 0" "$(is "$status" 0)"
 
+# check_ci_ok holds each job of a workflow that a reporting job of ci.yaml calls, and that the
+# caller runs, to end with the ci-ok report step under the caller's id: a merge-group run that
+# job's failure decides then posts its failing ci-ok at once, not after the ci-ok job has waited
+# for every other job. The one job it leaves out is one whose permissions: grant id-token: write,
+# which runs no script of its own (.github/scripts/check-release-credentials.sh), and whose
+# failure the ci-ok job still judges at the end of the run.
+# second_suite_job <root> <job>: a second job of suite.yaml, whose one job, rows, ends with the
+# report step as calls_workflow writes it.
+second_suite_job() { printf '%s\n' "$2" >> "$1/.github/workflows/suite.yaml"; }
+suite_report_step=$'      - name: Report ci-ok when this job decides a merge-group run\n        if: always()\n        uses: ./.github/actions/ci-ok-report\n        with:\n          job: suite\n          changes: ${{ inputs.ci-ok-changes }}\n          job-status: ${{ job.status }}'
+no_report_end="does not end with \`uses: ./.github/actions/ci-ok-report\`"
+
+echo "case: K1 a called workflow of two jobs that both end with the report step passes"
+root=$(fixture called-report-both)
+calls_workflow "$root"
+second_suite_job "$root" $'  pages:\n    runs-on: ubuntu-24.04\n    steps:\n      - name: Count the pages\n        run: echo pages\n'"$suite_report_step"
+run_check "$root"
+check "exits 0" "$(is "$status" 0)"
+check "naming no job of the called file" "$(is "$(has "$out" "$no_report_end")" false)"
+
+echo "case: K2 a job of a called workflow that does not end with the report step fails, naming it, its file and its caller"
+root=$(fixture called-report-one-missing)
+calls_workflow "$root"
+second_suite_job "$root" $'  pages:\n    runs-on: ubuntu-24.04\n    steps:\n      - name: Count the pages\n        run: echo pages'
+run_check "$root"
+check "fails" "$(is "$status" 1)"
+check "names the job, its file and the job of ci.yaml that runs it" \
+  "$(has "$out" "::error file=.github/workflows/suite.yaml::.github/workflows/suite.yaml's job pages, which job suite runs, $no_report_end")"
+check "and not the job that ends with it" "$(is "$(has "$out" "suite.yaml's job rows, ")" false)"
+
+echo "case: K3 a job of a called workflow whose permissions: grant id-token: write passes without the report step"
+root=$(fixture called-report-id-token)
+calls_workflow "$root"
+second_suite_job "$root" $'  attest:\n    runs-on: ubuntu-24.04\n    permissions:\n      id-token: write\n      attestations: write\n    steps:\n      - name: Attest the build\n        run: echo attest'
+run_check "$root"
+check "exits 0" "$(is "$status" 0)"
+check "naming no job of the called file" "$(is "$(has "$out" "$no_report_end")" false)"
+
+echo "case: K4 a job of a called workflow without that grant and without the report step fails"
+root=$(fixture called-report-no-id-token)
+calls_workflow "$root"
+second_suite_job "$root" $'  attest:\n    runs-on: ubuntu-24.04\n    permissions:\n      id-token: none\n      attestations: write\n    steps:\n      - name: Attest the build\n        run: echo attest'
+run_check "$root"
+check "fails" "$(is "$status" 1)"
+check "names the job, its file and the job of ci.yaml that runs it" \
+  "$(has "$out" "::error file=.github/workflows/suite.yaml::.github/workflows/suite.yaml's job attest, which job suite runs, $no_report_end")"
+
 # A workflow two jobs of ci.yaml call holds a job named for each (ci-job-test.yaml holds test and
 # tooling-checks), and the check reads each such job as its own caller's alone, holding its go
 # commands, its env and its gated steps to that caller's filter. That reading holds only while the
@@ -3641,9 +3694,9 @@ for written in "expression:\${{ inputs.job == 'tooling-checks' }}" "conjunction:
     "$(has "$out" "::error file=.github/workflows/shared.yaml::job tooling-checks of .github/workflows/shared.yaml, which jobs test, tooling-checks of .github/workflows/ci.yaml all call, carries \`if: ${written#*:}\`: give it \`if: inputs.job == 'tooling-checks'\`")"
 done
 
-# dispatch-browser.yaml's merge job reports under whichever of its callers ran it by reading
-# `job:` from the input, and a shared file's jobs may do the same, since each caller passes its
-# own id there.
+# A job of dispatch-browser.yaml reports under whichever of its callers ran it by reading `job:`
+# from the input, and a shared file's jobs may do the same, since each caller passes its own id
+# there.
 echo "case: a shared workflow's report steps that read the caller's id from the input"
 root=$(fixture shared-file-report-input)
 shared_file "$root" test tooling-checks
@@ -3657,7 +3710,7 @@ check "fails once a caller passes another's" "$(is "$status" 1)"
 check "names the caller and the id it passes" \
   "$(has "$out" "::error file=.github/workflows/ci.yaml::job tooling-checks calls .github/workflows/shared.yaml, which other jobs of this file call too, and passes \`job: test\`: pass \`job: tooling-checks\`")"
 check "and says no report goes out under the caller's own id" \
-  "$(has "$out" "::error file=.github/workflows/ci.yaml::./.github/workflows/shared.yaml, which job tooling-checks calls, has no job whose last step is")"
+  "$(has "$out" "::error file=.github/workflows/shared.yaml::.github/workflows/shared.yaml's job tooling-checks, which job tooling-checks runs, does not end with \`uses: ./.github/actions/ci-ok-report\`")"
 
 # The fixture above puts both callers on one filter, so it cannot tell a job held to its own
 # caller's filter from one held to the other's. split_callers <root> puts shared_file's two
@@ -3951,7 +4004,7 @@ run_check "$root"
 check "passes while no job of the file writes the path" "$(is "$status" 0)"
 check "reducing the script's command" "$(is "$(contains "$out" 'which this check does not reduce')" false)"
 replace "$root/.github/workflows/called.yaml" "  called:" \
-  $'  other:\n    runs-on: ubuntu-24.04\n    steps:\n'"$path_write"'  called:'
+  $'  other:\n    runs-on: ubuntu-24.04\n    steps:\n'"$path_write$called_report_step"'  called:'
 run_check "$root"
 check "and widens it once another job of the file writes the path" \
   "$(contains "$out" 'build.sh, which job called runs, runs `go build ./cmd/app`, which this check does not reduce (step "Put a tool on the path of the steps after" runs `$GITHUB_PATH`, which every later step inherits)')"
@@ -4079,9 +4132,10 @@ check "names the step of ci.yaml" \
   "$(contains "$out" "^$(uncited_refusal "$ci_path" app "Build the app" build.sh app)")"
 
 # shared_callers <root> <a filter> <b filter>: shared.yaml, whose work job runs build.sh behind
-# `if: inputs.enabled == 'true'`, called by ci.yaml's called-a and called-b; each caller's if:
-# tests the filter given ("" for none: the job runs on every change), and passes 'true' for
-# enabled. Each also has the job of shared.yaml named for it, which a file two jobs call needs.
+# `if: inputs.enabled == 'true'` and ends with the report step under the id of the caller that
+# runs it, called by ci.yaml's called-a and called-b; each caller's if: tests the filter given (""
+# for none: the job runs on every change), and passes 'true' for enabled. Each also has the job of
+# shared.yaml named for it, which a file two jobs call needs.
 shared_callers() {
   local root=$1 caller filter caller_if
   write_build_script "$root" build.sh
@@ -4092,6 +4146,7 @@ shared_callers() {
       printf '      - name: Report ci-ok when this job decides a merge-group run\n        if: always()\n        uses: ./.github/actions/ci-ok-report\n        with:\n          job: %s\n          changes: ${{ inputs.ci-ok-changes }}\n          job-status: ${{ job.status }}\n' "$caller"
     done
     printf '  work:\n    if: inputs.enabled == '"'"'true'"'"'\n    runs-on: ubuntu-24.04\n    steps:\n      - name: Build the app\n        run: sh build.sh\n'
+    printf '      - name: Report ci-ok when this job decides a merge-group run\n        if: always()\n        uses: ./.github/actions/ci-ok-report\n        with:\n          job: ${{ inputs.job }}\n          changes: ${{ inputs.ci-ok-changes }}\n          job-status: ${{ job.status }}\n'
   } > "$root/.github/workflows/shared.yaml"
   # Each caller's class is read off its if: (ci-ok-classes.jq), as ci.yaml's jobs' are.
   for caller in called-a called-b; do

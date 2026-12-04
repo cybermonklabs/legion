@@ -1,5 +1,6 @@
 #!/usr/bin/env bash
-# Tests for `dispatch-browser-reading-rows.sh`, reading one of dispatch-browser.yaml's merge job.
+# Tests for `dispatch-browser-reading-rows.sh`, reading one of the browser suite's report action
+# (.github/actions/dispatch-browser-report/action.yml), which ci.yaml's report jobs run.
 # The cases cover what it says about the legs' blob reports and row counts for each way its two
 # input steps can end. The download ("Download every leg's blob report") succeeded, failed, was
 # cancelled, was skipped, or ended in a conclusion the script does not know. The selection after
@@ -8,29 +9,31 @@
 # both succeeded, the cases cover a leg's blob or count absent, every leg's blob absent, a count
 # that holds no number, a merged report that is absent, not JSON, JSON whose stats jq cannot sum,
 # or stats that sum to no whole number, and a merged total equal to, under or over the legs'. One
-# case holds the script to its caller's jobs. Other callers can share the run, such as the
-# reference preview beside the pull-request lane. The fixture uses full and pull-request
-# caller names to prove the read does not confuse them or match just a caller's prefix.
+# case holds that the script reads the jobs list the report job's step "Read this run's jobs"
+# wrote and makes no read of its own, and another that it fails naming that step where there is
+# no list.
 #
 # The case it was written for is run 44754426131, attempt 1. There the job's time limit
-# cancelled the merge job's `bun install`, both steps were skipped, and this reading said "no
-# blob report arrived from: shard-1 shard-2 shard-3 shard-4", though each shard had uploaded its
-# blob before the merge job started. The first case drives that shape.
+# cancelled the `bun install` of the job that then merged the legs' blobs, both steps were
+# skipped, and this reading said "no blob report arrived from: shard-1 shard-2 shard-3 shard-4",
+# though each shard had uploaded its blob before that job started. The first case drives that
+# shape.
 #
-# Each case builds a root holding what the merge job's earlier steps leave in $RUNNER_TEMP: the
-# downloaded artifacts, the selected blob reports and row counts, and the merged report. The
-# root also holds a copy of the script under test, the real one beside this file, and a
-# stand-in for .github/scripts/dispatch-browser-run-reads.sh, which the script calls relative
-# to its working directory. The stand-in writes a fixture's jobs of the caller it is handed
-# instead of reading GitHub; the real read, which keeps only the jobs named under that caller,
-# is dispatch-browser-run-reads.test.sh's. The root's bin/ holds a stand-in `bun`, first
-# on the call's PATH, for the script's reading of the shard legs' row lists
-# (packages/dispatch/e2e/tools/leg-rows.ts, whose own tests are leg-rows.test.ts): it records its
-# arguments and answers with the case's status. The script is run from that root through
-# the merge job's own call: the step "Reading one, the rows" as dispatch-browser.yaml beside
+# Each case builds a root holding what the report job leaves in $RUNNER_TEMP before this reading:
+# the downloaded artifacts, the selected blob reports and row counts and the merged report, which
+# the action's earlier steps write, and temp/jobs.json, which the step "Read this run's jobs"
+# writes before the action: an array of {id, name, status, conclusion, started_at, leg} of the
+# jobs of the one caller it read for. Which jobs that step keeps is
+# dispatch-browser-run-reads.test.sh's subject. The root also holds a copy of the script under
+# test, the real one beside this file, and no dispatch-browser-run-reads.sh, which this reading
+# does not call. The root's bin/ holds a stand-in `gh`, first on the call's PATH, which records
+# any call and fails it, and a stand-in `bun` for the script's reading of the shard legs' row
+# lists (packages/dispatch/e2e/tools/leg-rows.ts, whose own tests are leg-rows.test.ts): it
+# records its arguments and answers with the case's status. The script is run from that root
+# through the report action's own call: the step "Reading one, the rows" as the action beside
 # this directory writes it, with each `${{ steps.<id>.conclusion }}` replaced by the case's
-# conclusion and `${{ inputs.job }}` by the case's caller. So a workflow that passes the script
-# the wrong conclusion or no caller fails here too.
+# conclusion, and with no GH_TOKEN in its environment. So an action that passes the script the
+# wrong conclusion, or an argument more, fails here too.
 #
 # NO CASE REACHES THE NETWORK OR PLAYWRIGHT: each one is directories, files and the script.
 #
@@ -44,37 +47,41 @@ shopt -s inherit_errexit
 
 script_dir=$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)
 rows_script="$script_dir/dispatch-browser-reading-rows.sh"
-workflow="$script_dir/../workflows/dispatch-browser.yaml"
+action="$script_dir/../actions/dispatch-browser-report/action.yml"
 work=$(mktemp -d)
 trap 'rm -rf "$work"' EXIT
 
 # shellcheck source=.github/scripts/test-lib.sh
 source "$script_dir/test-lib.sh"
 
-# The merge job's call of the script, from the workflow's one `run:` line that names it.
-step_run=$(grep -m 1 -E '^ +run: \.github/scripts/dispatch-browser-reading-rows\.sh( |$)' "$workflow" |
+# The report action's call of the script, from the action's one `run:` line that names it.
+if [ ! -f "$action" ]; then
+  echo "dispatch-browser-reading-rows.test.sh: the report action $action does not exist, so" \
+    "reading one has no 'run: .github/scripts/dispatch-browser-reading-rows.sh …' step to drive" >&2
+  exit 1
+fi
+step_run=$(grep -m 1 -E '^ +run: \.github/scripts/dispatch-browser-reading-rows\.sh( |$)' "$action" |
   sed -E 's/^ +run: //') || true
 if [ -z "$step_run" ]; then
-  echo "dispatch-browser-reading-rows.test.sh: $workflow holds no one-line" \
+  echo "dispatch-browser-reading-rows.test.sh: $action holds no one-line" \
     "'run: .github/scripts/dispatch-browser-reading-rows.sh …' step to drive" >&2
   exit 1
 fi
+type -P yq > /dev/null || { echo "dispatch-browser-reading-rows.test.sh needs yq on PATH" >&2; exit 1; }
 
-# The id of the job that calls dispatch-browser.yaml, which the merge job's call passes as
-# `${{ inputs.job }}`: ci.yaml's full lane, dispatch-browser, unless a case says otherwise.
+# The caller whose artifacts the download step lands, by name, under $RUNNER_TEMP/blobs: ci.yaml's
+# full lane, dispatch-browser.
 caller=dispatch-browser
 
-# fixture <name>: one case's root, with its $RUNNER_TEMP, its step summary, the script under
-# test, the stand-in run-reads script and the stand-in bun. The stand-in bun takes only
-# leg-rows.ts, appends its arguments to bin/bun.calls, and exits with the status in
-# bin/leg-rows.status (0 when there is none), printing an error line when that is not 0. The
-# stand-in run-reads takes only the `jobs` mode with its out-file and caller, appends its
-# arguments to run-reads.calls, and writes the jobs in `jobs.<caller>.json` to the out-file, in
-# the shape the real read writes: an array of {id, name, conclusion, leg}. A caller the case
-# holds no jobs for fails it. The fixture holds dispatch-browser's: the four shards ran and the
-# alone leg was skipped, so it owes no blob. It carries a leg name, so only the script's filter on
-# the conclusion keeps it out of the legs that owe one. Echoes the root. A repeated name is
-# refused here rather than surfacing as one case reading another's files.
+# fixture <name>: one case's root, with its $RUNNER_TEMP, its step summary, its jobs list, the
+# script under test, the stand-in gh and the stand-in bun. The stand-in gh appends its arguments
+# to bin/gh.calls and exits 1. The stand-in bun takes only leg-rows.ts, appends its arguments to
+# bin/bun.calls, and exits with the status in bin/leg-rows.status (0 when there is none), printing
+# an error line when that is not 0. The jobs list, temp/jobs.json, is dispatch-browser's as the
+# step "Read this run's jobs" writes it: the four shards ran and the alone leg was skipped, so it
+# owes no blob. It carries a leg name, so only the script's filter on the conclusion keeps it out
+# of the legs that owe one. Echoes the root. A repeated name is refused here rather than
+# surfacing as one case reading another's files.
 fixture() {
   local root="$work/$1"
   if [ -e "$root" ]; then
@@ -84,15 +91,13 @@ fixture() {
   mkdir -p "$root/temp" "$root/.github/scripts"
   : > "$root/summary.md"
   cp "$rows_script" "$root/.github/scripts/dispatch-browser-reading-rows.sh"
-  cat > "$root/.github/scripts/dispatch-browser-run-reads.sh" <<'STANDIN'
-#!/usr/bin/env bash
-set -euo pipefail
-[ "$1" = jobs ] && [ "$#" -eq 3 ] || { echo "stand-in run-reads: $*" >&2; exit 2; }
-printf '%s\n' "$*" >> "$(dirname "$0")/run-reads.calls"
-cp "$(dirname "$0")/jobs.$3.json" "$2"
-STANDIN
-  chmod +x "$root/.github/scripts/dispatch-browser-run-reads.sh"
   mkdir -p "$root/bin"
+  cat > "$root/bin/gh" <<'STANDIN'
+#!/usr/bin/env bash
+printf '%s\n' "$*" >> "$(dirname "$0")/gh.calls"
+echo "stand-in gh: reading one ran gh $*" >&2
+exit 1
+STANDIN
   cat > "$root/bin/bun" <<'STANDIN'
 #!/usr/bin/env bash
 set -euo pipefail
@@ -103,16 +108,15 @@ status=$(cat "$here/leg-rows.status" 2>/dev/null || echo 0)
 [ "$status" = 0 ] || echo "::error::stand-in leg-rows: a row of the selection ran on no shard leg"
 exit "$status"
 STANDIN
-  chmod +x "$root/bin/bun"
-  cat > "$root/.github/scripts/jobs.dispatch-browser.json" <<'JOBS'
+  chmod +x "$root/bin/gh" "$root/bin/bun"
+  cat > "$root/temp/jobs.json" <<'JOBS'
 [
-  {"id": 10, "name": "dispatch-browser / binaries", "conclusion": "success", "leg": null},
-  {"id": 11, "name": "dispatch-browser / shard (1)", "conclusion": "success", "leg": "shard-1"},
-  {"id": 12, "name": "dispatch-browser / shard (2)", "conclusion": "success", "leg": "shard-2"},
-  {"id": 13, "name": "dispatch-browser / shard (3)", "conclusion": "success", "leg": "shard-3"},
-  {"id": 14, "name": "dispatch-browser / shard (4)", "conclusion": "success", "leg": "shard-4"},
-  {"id": 15, "name": "dispatch-browser / alone (webkit-alone)", "conclusion": "skipped", "leg": "alone-webkit-alone"},
-  {"id": 16, "name": "dispatch-browser / merge", "conclusion": null, "leg": null}
+  {"id": 10, "name": "dispatch-browser / binaries", "status": "completed", "conclusion": "success", "started_at": "2026-11-28T19:16:13Z", "leg": null},
+  {"id": 11, "name": "dispatch-browser / shard (1)", "status": "completed", "conclusion": "success", "started_at": "2026-11-28T19:22:57Z", "leg": "shard-1"},
+  {"id": 12, "name": "dispatch-browser / shard (2)", "status": "completed", "conclusion": "success", "started_at": "2026-11-28T19:20:58Z", "leg": "shard-2"},
+  {"id": 13, "name": "dispatch-browser / shard (3)", "status": "completed", "conclusion": "success", "started_at": "2026-11-28T19:22:16Z", "leg": "shard-3"},
+  {"id": 14, "name": "dispatch-browser / shard (4)", "status": "completed", "conclusion": "success", "started_at": "2026-11-28T19:22:02Z", "leg": "shard-4"},
+  {"id": 15, "name": "dispatch-browser / alone (webkit-alone)", "status": "completed", "conclusion": "skipped", "started_at": "2026-11-28T19:16:20Z", "leg": "alone-webkit-alone"}
 ]
 JOBS
   echo "$root"
@@ -143,30 +147,29 @@ merged() {
     '{stats: {expected: $e, unexpected: $u, flaky: $f, skipped: $s}}' > "$1/temp/report.json"
 }
 
-# two_callers <root>: a fixture holding the full and pull-request caller names together, so a
-# shared prefix cannot make the read confuse their jobs. dispatch-browser-pr has the fixture's
-# legs under its own name, its alone leg skipped. The full caller's alone leg ran, so those
-# jobs owe its blob report.
-two_callers() {
-  local scripts="$1/.github/scripts"
-  jq 'map(.name |= sub("^dispatch-browser / "; "dispatch-browser-pr / "))' \
-    "$scripts/jobs.dispatch-browser.json" > "$scripts/jobs.dispatch-browser-pr.json"
-  jq 'map(if .leg == "alone-webkit-alone" then .conclusion = "success" else . end)' \
-    "$scripts/jobs.dispatch-browser.json" > "$scripts/jobs.full-lane.json"
-  mv "$scripts/jobs.full-lane.json" "$scripts/jobs.dispatch-browser.json"
+# jobs_in <root> <jq update>: the root's jobs list, changed by the update.
+jobs_in() {
+  jq "$2" "$1/temp/jobs.json" > "$1/temp/jobs.new"
+  mv "$1/temp/jobs.new" "$1/temp/jobs.json"
 }
 
-# run_rows <root> <download conclusion> <selection conclusion>: the merge job's call of the
-# script, with its two conclusions and $caller filled in, run from that root with the five
-# variables the runner sets and the token the step gives it. A call holding an expression this
-# harness does not fill is refused rather than run with the expression's text as an argument.
-# Sets `out` to the combined output and `status` to the exit code. Not a subshell, so both
-# survive the call.
+# pr_lane <root>: the list as the step "Read this run's jobs" writes it for dispatch-browser-pr: the
+# fixture's jobs under that caller's name, its alone leg skipped.
+pr_lane() { jobs_in "$1" 'map(.name |= sub("^dispatch-browser / "; "dispatch-browser-pr / "))'; }
+
+# alone_ran <root>: the list of a lane whose alone leg ran, so it owes that leg's blob report.
+alone_ran() { jobs_in "$1" 'map(if .leg == "alone-webkit-alone" then .conclusion = "success" else . end)'; }
+
+# run_rows <root> <download conclusion> <selection conclusion>: the report action's call of the
+# script, with its two conclusions filled in, run from that root with the five variables the
+# runner sets and no GH_TOKEN, which the step does not give it. A call holding an expression this
+# harness does not fill, the action's job input among them, is refused rather than run with the
+# expression's text as an argument. Sets `out` to the combined output and `status` to the exit
+# code. Not a subshell, so both survive the call.
 run_rows() {
   local cmd=$step_run
   cmd=${cmd//'${{ steps.download-blobs.conclusion }}'/$2}
   cmd=${cmd//'${{ steps.select-blobs.conclusion }}'/$3}
-  cmd=${cmd//'${{ inputs.job }}'/$caller}
   case "$cmd" in
     *'${{'*)
       echo "the step's call holds an expression this harness does not fill: $cmd" >&2
@@ -174,7 +177,7 @@ run_rows() {
       ;;
   esac
   set +e
-  out=$(cd "$1" && env PATH="$1/bin:$PATH" RUNNER_TEMP="$1/temp" GITHUB_STEP_SUMMARY="$1/summary.md" GH_TOKEN=t \
+  out=$(cd "$1" && env -u GH_TOKEN PATH="$1/bin:$PATH" RUNNER_TEMP="$1/temp" GITHUB_STEP_SUMMARY="$1/summary.md" \
     GITHUB_REPOSITORY=o/r GITHUB_RUN_ID=41 GITHUB_RUN_ATTEMPT=1 bash -c "$cmd" 2>&1)
   status=$?
   set -e
@@ -185,7 +188,7 @@ error_line() { grep '::error::' <<<"$out" || true; }
 notice_line() { grep '::notice title=dispatch-browser rows::' <<<"$out" || true; }
 table_rows() { grep -c -- "$2" "$1/summary.md" || true; }
 bun_calls() { cat "$1/bin/bun.calls" 2>/dev/null || true; }
-run_reads_calls() { cat "$1/.github/scripts/run-reads.calls" 2>/dev/null || true; }
+gh_calls() { cat "$1/bin/gh.calls" 2>/dev/null || true; }
 
 echo "case: the download step never ran, as in run 44754426131 attempt 1"
 # The job's time limit cancelled `bun install`, so the download and the selection were skipped
@@ -231,17 +234,24 @@ check "and holds no MISSING, which is the word for a blob the selection did not 
 check "the leg the lane skipped owes nothing and is not named" \
   "$(is "$(contains "$out" 'alone')" false)"
 
-echo "case: the merge job's step passes the script both conclusions and its caller"
+echo "case: the report action's step passes the script both conclusions and no caller"
 # The script is only as right as the call: a step that passed the download's conclusion alone
-# could not tell a selection that never completed from a leg that sent nothing, and one that
-# passed no caller would read no lane's jobs as its own.
+# could not tell a selection that never completed from a leg that sent nothing. The caller is the
+# step "Read this run's jobs"'s, which wrote the list this reading reads, and no argument of it.
 check "the call passes the download step's conclusion" \
   "$(contains "$step_run" '"${{ steps.download-blobs.conclusion }}"')"
 check "and the selection step's" "$(contains "$step_run" '"${{ steps.select-blobs.conclusion }}"')"
+check "and the download step carries that id" \
+  "$(is "$(NAME="Download every leg's blob report" yq -r '.runs.steps[] | select(.name == strenv(NAME)) | .id' "$action")" \
+    download-blobs)"
 check "and the selection step carries that id" \
-  "$(contains "$(grep -A 1 "      - name: Take the newest attempt of each leg's blob report" "$workflow")" \
-    'id: select-blobs')"
-check "and the id of the job that calls the workflow" "$(contains "$step_run" '"${{ inputs.job }}"')"
+  "$(is "$(NAME="Take the newest attempt of each leg's blob report" yq -r '.runs.steps[] | select(.name == strenv(NAME)) | .id' "$action")" \
+    select-blobs)"
+check "and no \${{ inputs.job }}, the id of the job that calls the workflow" \
+  "$(is "$(contains "$step_run" 'inputs\.job')" false)"
+step_filled=${step_run//'${{ steps.download-blobs.conclusion }}'/download}
+read -r -a step_words <<<"${step_filled//'${{ steps.select-blobs.conclusion }}'/selection}"
+check "nor any argument but the two conclusions" "$(is "${#step_words[@]}" 3)"
 
 echo "case: the download step was cancelled with one leg's artifact already on the runner"
 # The limit reached the download itself. The selection after it was skipped, so shard 2's
@@ -434,37 +444,35 @@ check "and marks each leg's blob held" "$(is "$(table_rows "$root" '| yes |$')" 
 check "and reads the shard legs' row lists once, from the selected rows, for the shards alone" \
   "$(is "$(bun_calls "$root")" "packages/dispatch/e2e/tools/leg-rows.ts $root/temp/selected-blobs/rows shard-1 shard-2 shard-3 shard-4")"
 
-echo "case: the pull-request lane reads its own legs and none of the full lane's"
-# The fixture holds full and pull-request legs under the same leg names to test caller
-# isolation. The script hands the jobs read its caller's id and keeps that caller's jobs alone.
-# Here the full lane's alone leg ran, so reading that other caller would name a leg as having
-# sent no blob to this lane, which never ran it.
-caller=dispatch-browser-pr
-root=$(fixture pr-caller)
-two_callers "$root"
+echo "case: reading one makes no jobs read: it reads the list the step \"Read this run's jobs\" wrote"
+# That step, the report job's before the action, reads this attempt's jobs and keeps its caller's
+# alone; reading one reads the list it wrote and nothing else of the run. The root holds no
+# dispatch-browser-run-reads.sh for it to call, the call gives it no GH_TOKEN, and the stand-in gh
+# records any call and fails it. The list here is the one written for the pull-request lane, its
+# jobs named under that caller: the reading takes it as written, whichever caller it was read for.
+root=$(fixture no-jobs-read)
+pr_lane "$root"
 for each in 1 2 3 4; do leg "$root" "shard-$each" 30; done
 merged "$root" 120 0 0 0
 run_rows "$root" success success
 check "exits 0" "$(is "$status" 0)"
 check "prints no ::error:: line" "$(is "$(errors)" 0)"
-check "reads its jobs once, handing the read this caller's id" \
-  "$(is "$(run_reads_calls "$root")" "jobs $root/temp/jobs.json dispatch-browser-pr")"
-check "the notice holds this lane's four shards and nothing else" \
+check "calls no dispatch-browser-run-reads.sh, which the root does not hold" \
+  "$(is "$(contains "$out" 'dispatch-browser-run-reads')" false)"
+check "and runs no gh" "$(is "$(gh_calls "$root")" "")"
+check "the notice holds the list's four shards and nothing else" \
   "$(contains "$(notice_line)" 'holds 120 rows, against 120 printed by the legs (shard-1 30, shard-2 30, shard-3 30, shard-4 30)$')"
-check "and the full lane's alone leg is not named" "$(is "$(contains "$out" 'alone')" false)"
-caller=dispatch-browser
-# The control: the same blobs read as the full lane's merge job. Its jobs owe the alone leg's
-# blob, which this run never sent, so the fixture's two lanes are told apart by the caller alone.
-root=$(fixture full-caller)
-two_callers "$root"
+check "and the alone leg, which the list says was skipped, is not named" "$(is "$(contains "$out" 'alone')" false)"
+# The control: the same blobs beside a list in which the alone leg ran. That list owes the alone
+# leg's blob, which this run never sent, so what the list on disk says decides the legs owed.
+root=$(fixture list-owes-alone)
+alone_ran "$root"
 for each in 1 2 3 4; do leg "$root" "shard-$each" 30; done
 merged "$root" 120 0 0 0
 run_rows "$root" success success
-check "the full lane's reading of the same blobs fails" "$(is "$status" 1)"
-check "naming the alone leg its own jobs owe" \
+check "the same blobs beside a list in which the alone leg ran fail" "$(is "$status" 1)"
+check "naming the alone leg that list owes" \
   "$(contains "$(error_line)" "::error::no blob report arrived from: alone-webkit-alone; the merged report is short of those legs' rows$")"
-check "having handed the read its own id" \
-  "$(is "$(run_reads_calls "$root")" "jobs $root/temp/jobs.json dispatch-browser")"
 
 echo "case: every owed blob arrived, the counts agree, and the shard legs' row lists do not"
 # The counts cannot see a row no shard ran, nor one two shards ran; the row lists can, and the
@@ -671,26 +679,50 @@ done
 echo "case: the script given one conclusion"
 root=$(fixture one-argument)
 set +e
-out=$(cd "$root" && env RUNNER_TEMP="$root/temp" GITHUB_STEP_SUMMARY="$root/summary.md" GH_TOKEN=t \
+out=$(cd "$root" && env -u GH_TOKEN PATH="$root/bin:$PATH" RUNNER_TEMP="$root/temp" GITHUB_STEP_SUMMARY="$root/summary.md" \
   GITHUB_REPOSITORY=o/r GITHUB_RUN_ID=41 GITHUB_RUN_ATTEMPT=1 \
   .github/scripts/dispatch-browser-reading-rows.sh success 2>&1)
 status=$?
 set -e
 check "fails the step" "$(is "$status" 1)"
-check "naming both conclusions and the caller it takes" \
-  "$(contains "$out" '<download conclusion> <selection conclusion> <job>. It was given: success$')"
+check "naming the two conclusions it takes" \
+  "$(contains "$out" '<download conclusion> <selection conclusion>\. It was given: success$')"
+check "and no caller" "$(is "$(contains "$out" '<job>')" false)"
 
-echo "case: the script given both conclusions and no caller"
-root=$(fixture no-caller)
+echo "case: the script given its two conclusions and a jobs list"
+root=$(fixture two-conclusions)
+leg "$root" shard-1 30
+leg "$root" shard-2 40
+leg "$root" shard-3 50
+leg "$root" shard-4 60
+merged "$root" 170 3 4 3
 set +e
-out=$(cd "$root" && env RUNNER_TEMP="$root/temp" GITHUB_STEP_SUMMARY="$root/summary.md" GH_TOKEN=t \
+out=$(cd "$root" && env -u GH_TOKEN PATH="$root/bin:$PATH" RUNNER_TEMP="$root/temp" GITHUB_STEP_SUMMARY="$root/summary.md" \
   GITHUB_REPOSITORY=o/r GITHUB_RUN_ID=41 GITHUB_RUN_ATTEMPT=1 \
   .github/scripts/dispatch-browser-reading-rows.sh success success 2>&1)
 status=$?
 set -e
+check "exits 0" "$(is "$status" 0)"
+check "prints no ::error:: line" "$(is "$(errors)" 0)"
+check "the notice reads both counts, of the legs the list owes" \
+  "$(contains "$(notice_line)" 'holds 180 rows, against 180 printed by the legs (shard-1 30, shard-2 40, shard-3 50, shard-4 60)$')"
+check "and runs no gh" "$(is "$(gh_calls "$root")" "")"
+
+echo "case: no jobs list, since the step \"Read this run's jobs\" wrote none"
+# That step fails on a refused read and writes no list; this reading still runs (its if: is
+# always()), and says which step left it nothing to read rather than reading the run itself.
+root=$(fixture no-jobs-list)
+rm "$root/temp/jobs.json"
+leg "$root" shard-1 30
+leg "$root" shard-2 40
+leg "$root" shard-3 50
+leg "$root" shard-4 60
+merged "$root" 170 3 4 3
+run_rows "$root" success success
 check "fails the step" "$(is "$status" 1)"
-check "naming what it takes and what it was given" \
-  "$(contains "$out" '<selection conclusion> <job>. It was given: success success$')"
-check "and reads no jobs" "$(is "$(run_reads_calls "$root")" "")"
+check "prints exactly one ::error:: line" "$(is "$(errors)" 1)"
+check "naming the list it did not find and the step that did not write it" \
+  "$(is "$(error_line)" "::error::no jobs list at $root/temp/jobs.json: the step \"Read this run's jobs\" did not write one")"
+check "and runs no gh" "$(is "$(gh_calls "$root")" "")"
 
 summary "dispatch-browser-reading-rows.sh names what its inputs did"

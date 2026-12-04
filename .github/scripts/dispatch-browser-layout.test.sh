@@ -6,25 +6,30 @@
 # Each case is one claim:
 #
 #   L1  every job of .github/workflows that calls dispatch-browser.yaml has one report job beside
-#       it, which needs it, runs Bun's setup and the frozen install, reads the run's jobs for that
-#       caller and then runs the report action for it, under !cancelled() and not when the call
-#       was skipped;
+#       it, which needs it and holds three steps: the checkout, the read of the run's jobs for that
+#       caller and the report action for it, and no Bun setup or install of its own, under
+#       !cancelled() and not when the call was skipped; the report action's first two steps set
+#       Bun up and install the workspace;
 #   L2  no verdict waits for a report: each report job of ci.yaml is in CI_OK_EXEMPT, in the
-#       needs: of no job ci-ok reaches, and posts no ci-ok check run of its own;
+#       needs: of no job ci-ok reaches, and posts no ci-ok check run of its own; and each carries
+#       one comment line, a why: line to the one section of .github/ci-notes/ci.md that all of
+#       them name, read off the file's text since YAML keeps no comment;
 #   L3  no job a check of main's ruleset (ci-ok, pr-title, private-names) reaches, through needs:,
 #       a workflow it calls or a composite action its steps use, joins blob reports;
 #   L4  the merged report's artifact keeps the name shard-weights.ts asks for;
 #   L5  each shard and alone leg ends with its uploads, its own check, the comparison of the shard
 #       legs' row ids and the ci-ok report, and no failure of the browser step or of the two
 #       checks can leave the leg green;
-#   L6  a refused jobs read skips no step of the merged report;
+#   L6  a refused jobs read skips no step of the merged report, Bun's setup and the install among
+#       them;
 #   L7  every job of dispatch-browser.yaml ends with the ci-ok report step;
 #   L8  every browser leg fails on a failed row.
 #
 # The checks are one Python program, written out below, which reads the YAML with PyYAML rather
-# than matching its text. Each case runs it over this tree, and then over copies of the tree's
-# .github/workflows, .github/actions and shard-weights.ts, the files it reads, each with one change
-# planted that the case must refuse, naming that change. A copy whose file lacks what a change
+# than matching its text, but for L2's comment lines. Each case runs it over this tree, and then
+# over copies of the tree's .github/workflows, .github/actions and shard-weights.ts, the files it
+# reads, each with one change planted that the case must refuse, naming that change. A copy whose
+# file lacks what a change
 # edits, such as a report job the tree does not hold, says so on a note line and fails its case:
 # every case runs, whatever the tree holds.
 #
@@ -92,6 +97,10 @@ REPORT_STEP_WITH = (
 )
 JOB_INPUT = re.compile(r"\$\{\{\s*inputs\.job\s*\}\}")
 RUN_ATTEMPT = re.compile(r"\$\{\{\s*github\.run_attempt\s*\}\}")
+SETUP_BUN = "./.github/actions/setup-bun"
+INSTALL = "bun install --frozen-lockfile"
+WHY_FILE = ".github/ci-notes/ci.md"
+WHY_LINE = re.compile("# why: " + re.escape(WHY_FILE) + "#" + r"([a-z0-9-]+)")
 
 
 class Unreadable(Exception):
@@ -245,6 +254,14 @@ def is_browser_step(step):
     return BROWSER_RUN.search(commands(step)) is not None
 
 
+def is_setup_bun(step):
+    return uses(step) == SETUP_BUN
+
+
+def is_install(step):
+    return INSTALL in squash(commands(step))
+
+
 def reached(jobs, start):
     """The jobs of start and every job they reach through needs:, within one file."""
     seen, queue = set(), list(start)
@@ -290,20 +307,47 @@ def case_l1(root):
             re.escape(f'.github/scripts/dispatch-browser-run-reads.sh jobs "$RUNNER_TEMP/jobs.json" {caller}')
             + r"(?![\w-])"
         )
+        steps = steps_of(jobs[report])
+        for what, holds in ((SETUP_BUN, is_setup_bun), (INSTALL, is_install)):
+            for index, step in enumerate(steps):
+                if holds(step):
+                    faults.append(
+                        f"{at} runs {what} in a step of its own ({label(step, index)}), which the report action "
+                        "runs before its download"
+                    )
         order = (
             ("actions/checkout", lambda step: action_of(step) == "actions/checkout"),
-            ("./.github/actions/setup-bun", lambda step: uses(step) == "./.github/actions/setup-bun"),
-            ("bun install --frozen-lockfile", lambda step: "bun install --frozen-lockfile" in squash(commands(step))),
             (f"the read of this run's jobs for {caller}", lambda step: read.search(squash(commands(step)))),
             (f"{REPORT_ACTION} with job {caller}", lambda step: uses(step) == REPORT_ACTION and given(step, "job") == caller),
         )
-        steps, after, previous = steps_of(jobs[report]), -1, "the start of the job"
+        after, previous = -1, "the start of the job"
         for what, holds in order:
             found = find(steps, holds, after + 1)
             if found is None:
                 faults.append(f"{at} runs no step {what} after {previous}")
             else:
                 after, previous = found, what
+        if len(steps) != len(order):
+            faults.append(
+                f"{at} has {len(steps)} steps, where it has {len(order)}: " + ", then ".join(what for what, _ in order)
+            )
+    if callers:
+        faults += action_setup(root)
+    return faults
+
+
+def action_setup(root):
+    """The report action's first two steps, Bun's setup and the frozen install, which its merge and
+    readings one and three need and which no report job runs itself."""
+    try:
+        steps = action_steps(read_yaml(root, ACTION_FILE))
+    except Unreadable as error:
+        return [str(error)]
+    faults = []
+    for index, (what, holds) in enumerate(((f"uses: {SETUP_BUN}", is_setup_bun), (f"run: {INSTALL}", is_install))):
+        if index >= len(steps) or not holds(steps[index]):
+            shown = label(steps[index], index) if index < len(steps) else "missing"
+            faults.append(f"the report action's step {index + 1} is {shown}, not {what}")
     return faults
 
 
@@ -336,7 +380,62 @@ def case_l2(root):
                 faults.append(f"ci.yaml: {report} is in the needs: of {job_id}{through}, so the verdict waits for a report")
         if any(uses(step) == CI_OK_REPORT for step in steps_of(jobs[report])):
             faults.append(f"ci.yaml: {report} holds a {CI_OK_REPORT} step, so it posts a ci-ok check run of its own")
+    try:
+        with open(os.path.join(root, CI_FILE)) as handle:
+            text = handle.read()
+    except OSError as error:
+        return faults + [f"{CI_FILE} cannot be read: {error.strerror}"]
+    anchors = {}
+    for report in reports:
+        comments = comment_lines(text, report)
+        if comments is None:
+            faults.append(f"ci.yaml's text holds no key {report}: under jobs:")
+            continue
+        why = [found.group(1) for found in map(WHY_LINE.fullmatch, comments) if found]
+        if len(comments) != 1 or len(why) != 1:
+            faults.append(
+                f"ci.yaml: {report} carries {len(comments)} comment lines ({'; '.join(comments) or 'none'}), where it "
+                f"carries one, a why: line to a section of {WHY_FILE}"
+            )
+        if why:
+            anchors[report] = why[0]
+    if len(set(anchors.values())) > 1:
+        faults.append(
+            f"ci.yaml: the report jobs' why: lines point to {len(set(anchors.values()))} sections of {WHY_FILE} ("
+            + ", ".join(f"{report} to {anchor}" for report, anchor in anchors.items())
+            + "), where all of them point to one"
+        )
     return faults
+
+
+def comment_lines(text, job_id):
+    """The comment lines of job job_id in a workflow's text: those right above its key at the key's
+    indent, and every line from its key to the next key at that indent whose text starts with #,
+    but those right above that next key, which are its. None where jobs: holds no such key."""
+    lines = text.splitlines()
+    top = next((index for index, line in enumerate(lines) if re.fullmatch(r"jobs:\s*(#.*)?", line)), None)
+    if top is None:
+        return None
+    key = re.compile(r"  " + re.escape(job_id) + r":\s*(#.*)?")
+    start = next((index for index in range(top + 1, len(lines)) if key.fullmatch(lines[index])), None)
+    if start is None:
+        return None
+
+    def indent(line):
+        return len(line) - len(line.lstrip(" "))
+
+    def comment(line):
+        return line.lstrip().startswith("#")
+
+    first = start
+    while first > top + 1 and comment(lines[first - 1]) and indent(lines[first - 1]) == 2:
+        first -= 1
+    end = start + 1
+    while end < len(lines) and (not lines[end].strip() or comment(lines[end]) or indent(lines[end]) > 2):
+        end += 1
+    while end > start + 1 and (not lines[end - 1].strip() or comment(lines[end - 1]) and indent(lines[end - 1]) <= 2):
+        end -= 1
+    return [line.strip() for line in lines[first:end] if comment(line)]
 
 
 def literals(name):
@@ -576,6 +675,15 @@ def case_l6(root):
     for step in upload:
         if "always()" not in condition(step):
             faults.append(f"the step {label(step, steps.index(step))} has {shown_if(step)}, without always()")
+    for what, holds in (("Bun's setup", is_setup_bun), ("frozen install", is_install)):
+        found = [step for step in steps if holds(step)]
+        if len(found) != 1:
+            faults.append(f"the action has {len(found)} steps that are its {what}, where it has one")
+        elif "!cancelled()" not in condition(found[0]):
+            faults.append(
+                f"the action's {what} step has {shown_if(found[0])}, without !cancelled(), so a refused jobs read "
+                "before the action skips it and the merge and readings that need it"
+            )
     return faults
 
 
@@ -742,6 +850,46 @@ def report_step_without_if(doc):
     steps[step_at(steps, lambda step: uses(step) == REPORT_ACTION, "step that runs the report action")].pop("if", None)
 
 
+def setup_bun_in_report_job(doc):
+    steps = step_list(job_in(doc, "dispatch-browser-report"), "dispatch-browser-report")
+    steps.insert(step_at(steps, lambda step: action_of(step) == "actions/checkout", "checkout") + 1, {"uses": SETUP_BUN})
+
+
+def install_after_download(doc):
+    steps = action_step_list(doc)
+    moved = steps.pop(step_at(steps, is_install, "install step"))
+    download = step_at(
+        steps, lambda step: action_of(step) == "actions/download-artifact" and "-blob-" in given(step, "pattern"), "download"
+    )
+    steps.insert(download + 1, moved)
+
+
+def install_without_if(doc):
+    steps = action_step_list(doc)
+    steps[step_at(steps, is_install, "install step")].pop("if", None)
+
+
+def report_job_second_comment(text):
+    """A comment line under dispatch-browser-report's key, beside its why: line above the key."""
+    lines = text.split("\n")
+    if "  dispatch-browser-report:" not in lines:
+        raise Missing("the copy holds no job dispatch-browser-report to change")
+    at = lines.index("  dispatch-browser-report:")
+    return "\n".join(lines[: at + 1] + ["    # The report merges the legs' blob reports."] + lines[at + 1 :])
+
+
+def report_why_elsewhere(text):
+    """dispatch-browser-pr-report's why: line pointing to another section of ci.md than the others."""
+    lines = text.split("\n")
+    if "  dispatch-browser-pr-report:" not in lines:
+        raise Missing("the copy holds no job dispatch-browser-pr-report to change")
+    at = lines.index("  dispatch-browser-pr-report:")
+    if at == 0 or not WHY_LINE.fullmatch(lines[at - 1].strip()):
+        raise Missing("the copy's dispatch-browser-pr-report has no why: line right above its key to change")
+    lines[at - 1] = "  # why: " + WHY_FILE + "#" + "how-a-slow-suite-is-held-back-on-a-pull-request"
+    return "\n".join(lines)
+
+
 def selection_without_if(doc):
     steps = action_step_list(doc)
     steps[step_at(steps, lambda step: "dispatch-browser-latest-blobs.sh" in commands(step), "selection step")].pop("if", None)
@@ -791,10 +939,19 @@ CHANGES = {
     "own-check-continues": (SUITE_FILE, own_check_continues),
     "report-step-without-if": (CI_FILE, report_step_without_if),
     "selection-without-if": (ACTION_FILE, selection_without_if),
+    "setup-bun-in-report-job": (CI_FILE, setup_bun_in_report_job),
+    "install-after-download": (ACTION_FILE, install_after_download),
+    "install-without-if": (ACTION_FILE, install_without_if),
     "embedder-last-step-off": (SUITE_FILE, embedder_last_step_off),
     "visual-browser-continues": (SUITE_FILE, visual_browser_continues),
     "embedder-or-true": (SUITE_FILE, embedder_or_true),
     "multiprocess-continues": (SUITE_FILE, multiprocess_continues),
+}
+
+# The changes made to a file's text, since YAML keeps no comment.
+TEXT_CHANGES = {
+    "report-job-second-comment": (CI_FILE, report_job_second_comment),
+    "report-why-elsewhere": (CI_FILE, report_why_elsewhere),
 }
 
 
@@ -808,6 +965,17 @@ def main():
         for fault in faults:
             print(fault)
         sys.exit(1 if faults else 0)
+    if what in TEXT_CHANGES:
+        path, change = TEXT_CHANGES[what]
+        try:
+            with open(os.path.join(root, path)) as handle:
+                text = change(handle.read())
+        except (OSError, Missing) as error:
+            print(f"{what} changes nothing: {error}")
+            sys.exit(3)
+        with open(os.path.join(root, path), "w") as handle:
+            handle.write(text)
+        return
     path, change = CHANGES[what]
     if change is None:
         write_yaml(root, path, EXTRA_WORKFLOW)
@@ -876,13 +1044,22 @@ refused L1 drop-pr-report 'ci.yaml: job dispatch-browser-pr calls the browser su
   "a copy without dispatch-browser-pr-report"
 refused L1 extra-workflow 'extra-browser.yaml: job browser calls the browser suite' \
   "a copy with a third workflow whose job calls the suite and has no report job"
+refused L1 setup-bun-in-report-job \
+  'ci.yaml: dispatch-browser-report, the report job of dispatch-browser, runs ./.github/actions/setup-bun in a step of its own' \
+  "a copy whose dispatch-browser-report sets Bun up in a step of its own"
+refused L1 install-after-download "the report action's step 2 is Download every leg's blob report, not run: bun install" \
+  "a copy whose report action installs the workspace after its download"
 
 echo "case: L2 no verdict waits for a report"
-on_tree L2 "ci.yaml has report jobs, each exempt from ci-ok, needed by no job ci-ok judges, and posting no ci-ok"
+on_tree L2 "ci.yaml has report jobs, each exempt from ci-ok, needed by no job ci-ok judges, posting no ci-ok, and carrying one why: line to one section"
 refused L2 report-in-judged-needs 'ci.yaml: dispatch-browser-report is in the needs: of priority-conflicts' \
   "a copy whose priority-conflicts, a job ci-ok judges, needs dispatch-browser-report"
 refused L2 ci-ok-report-on-report 'ci.yaml: dispatch-browser-report holds a ./.github/actions/ci-ok-report step' \
   "a copy whose dispatch-browser-report runs ci-ok-report"
+refused L2 report-job-second-comment 'ci.yaml: dispatch-browser-report carries 2 comment lines' \
+  "a copy whose dispatch-browser-report carries a comment line beside its why: line"
+refused L2 report-why-elsewhere "ci.yaml: the report jobs' why: lines point to 2 sections" \
+  "a copy whose dispatch-browser-pr-report's why: line points to another section"
 
 echo "case: L3 no required job joins blob reports"
 on_tree L3 "no job that ci-ok, pr-title or private-names reaches joins blob reports, and dispatch-browser.yaml has no merge job"
@@ -917,6 +1094,8 @@ refused L6 report-step-without-if 'ci.yaml: dispatch-browser-report runs the rep
   "a copy whose dispatch-browser-report runs the action without an if"
 refused L6 selection-without-if 'the selection step has no if:' \
   "a copy whose report action selects the blobs without an if"
+refused L6 install-without-if "the action's frozen install step has no if:, without !cancelled()" \
+  "a copy whose report action installs the workspace without an if"
 
 echo "case: L7 each job of the browser suite ends with the report step"
 on_tree L7 "every job of dispatch-browser.yaml ends with the ci-ok report step"
