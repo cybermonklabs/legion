@@ -211,13 +211,14 @@ function endingAfter(error: unknown, unseen: boolean): unknown {
 /**
  * What a Retry of a write `refusal` ended does, in the reader's words: the one account of it a
  * surface's sentence (`stoppedWriteNote`) and the rows of the shell's indicator
- * (`notConfirmedRowNote`, `notSentRowNote`) and of the sign-in page's kept changes
- * (`notConfirmedRowNote`) end with. A write that goes under its key (`keyed`: a `POST` or a
- * `PATCH`, `goesUnderKey`) is asked again under it while Dispatch holds it (`sameKeyRetryNote`),
- * and made as a new write once Dispatch has forgotten it (`expiredRetryNote`), as
- * `retriesUnderItsKey` says of `refusal`. A `PUT` or a `DELETE` sends no key, and Dispatch keeps
- * nothing under one for it, so neither promise is true of its Retry: that sends the same change
- * again, which is the same however often it is made (`UNKEYED_RETRY_NOTE`).
+ * (`notConfirmedRowNote`, `notSentRowNote`) end with. Kept changes on the sign-in page offers
+ * Discard and no Retry, so its rows use `notConfirmedRowText` alone. A write that goes under its
+ * key (`keyed`: a `POST` or a `PATCH`, `goesUnderKey`) is asked again under it while Dispatch
+ * holds it (`sameKeyRetryNote`), and made as a new write once Dispatch has forgotten it
+ * (`expiredRetryNote`), as `retriesUnderItsKey` says of `refusal`. A `PUT` or a `DELETE` sends
+ * no key, and Dispatch keeps nothing under one for it, so neither promise is true of its Retry:
+ * that sends the same change again, which is the same however often it is made
+ * (`UNKEYED_RETRY_NOTE`).
  */
 export function retryNote(keyed: boolean, refusal: Error, made: string): string {
   if (!keyed) {
@@ -261,8 +262,8 @@ export function stoppedWriteNote(what: string, made: string, control: StoppedCon
   return `${lead}${pressed} ${note}`;
 }
 
-/** What a row of Pending changes or of Kept changes names of its write: what it is called, what
- *  it does once it lands (`Write.made`), and whether it goes under its key (`Write.keyed`). */
+/** What a row of Pending changes names of its write: what it is called, what it does once it
+ *  lands (`Write.made`), and whether it goes under its key (`Write.keyed`). */
 export interface RowWrite {
   readonly keyed: boolean;
   readonly label: string;
@@ -270,13 +271,14 @@ export interface RowWrite {
 }
 
 /**
- * What a row of the shell's Pending changes, or of Kept changes on the sign-in page, says of a
- * write `stopped` ended without Dispatch's verdict after a request of it went out, or may have:
- * the reader stopped it, a reload interrupted it after its request went out, or its key ran out.
- * It may have landed, so the row says that Dispatch has not confirmed it and that it may have
- * been made (`notConfirmedRowText`), never that it was not saved, and ends with what its Retry
- * does (`retryNote`). A write a reload interrupted before any request of it went out says so
- * instead (`notSentRowNote`).
+ * What a row of the shell's Pending changes says of a write `stopped` ended without Dispatch's
+ * verdict after a request of it went out, or may have: the reader stopped it, a reload
+ * interrupted it after its request went out, or its key ran out. It may have landed, so the row
+ * says that Dispatch has not confirmed it and that it may have been made
+ * (`notConfirmedRowText`), never that it was not saved, and ends with what its Retry does
+ * (`retryNote`). Kept changes on the sign-in page offers no Retry and uses `notConfirmedRowText`
+ * alone. A write a reload interrupted before any request of it went out says so instead
+ * (`notSentRowNote`).
  */
 export function notConfirmedRowNote(
   { keyed, label, made }: RowWrite,

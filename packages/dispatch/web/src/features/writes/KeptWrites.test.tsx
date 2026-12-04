@@ -4,7 +4,7 @@ import { act, render, screen, within } from "@testing-library/react";
 import type { ReactNode } from "react";
 
 import { jump, realClock } from "../../__tests__/fake-clock";
-import { keptLongAgo, keyMinted, sameKeyRetryWords } from "../../__tests__/kept-sends-harness";
+import { keptLongAgo, keyMinted } from "../../__tests__/kept-sends-harness";
 import { ApiError, api } from "../../api/client";
 import { enqueueBroadcast } from "../agents/broadcast-queue";
 import { heldSends } from "../conversation/held-sends";
@@ -38,7 +38,8 @@ function lapse(client: QueryClient): void {
 
 // A write the reader stopped before their session lapsed may have landed: the sign-in page says
 // that Dispatch has not confirmed it and what it may have been, in the write's own word for what
-// it does once it lands, and what its Retry does once they are back - never that it was not saved.
+// it does once it lands - alone, with no retry sentence because that page offers Discard and no
+// Retry, and never that it was not saved.
 test("unknown outcome: a stopped write on the sign-in page reads Not confirmed with what it may have been", async () => {
   jest.useFakeTimers();
   const { client, unmount } = mountKept();
@@ -70,11 +71,12 @@ test("unknown outcome: a stopped write on the sign-in page reads Not confirmed w
 
     const kept = screen.getByRole("region", { name: "Kept changes" });
     const line = within(kept).getByText(
-      `Not confirmed: Approval on Design notes — it may have been made. ${sameKeyRetryWords("made")}`
+      "Not confirmed: Approval on Design notes — it may have been made."
     );
     expect(
       within(line.closest("li") as HTMLElement).getByRole("button", { name: "Discard" })
     ).toBeTruthy();
+    expect(within(kept).queryByText(/Retry/)).toBeNull();
     expect(within(kept).queryByText(/Not saved/)).toBeNull();
   } finally {
     unmount();
@@ -84,8 +86,8 @@ test("unknown outcome: a stopped write on the sign-in page reads Not confirmed w
 
 // A composer's send and a broadcast name what each does once it lands: a message is delivered, a
 // comment posted, and a broadcast, which is a message, delivered. Stopped before the session
-// lapsed, each may have landed, and the sign-in page says it may have been that, in that word, and
-// what its Retry does - never that it may have been saved.
+// lapsed, each may have landed, and the sign-in page says it may have been that, in that word -
+// alone, with no retry sentence, and never that it may have been saved.
 test("unknown outcome: a stopped message, comment and broadcast on the sign-in page read Not confirmed with delivered, posted and delivered", async () => {
   jest.useFakeTimers();
   const { client, unmount } = mountKept();
@@ -132,10 +134,11 @@ test("unknown outcome: a stopped message, comment and broadcast on the sign-in p
       .getAllByRole("listitem")
       .map((row) => row.querySelector("span")?.textContent ?? "");
     expect(drawn.sort()).toEqual([
-      `Not confirmed: Broadcast to 1 — it may have been delivered. ${sameKeyRetryWords("delivered")}`,
-      `Not confirmed: Comment — it may have been posted. ${sameKeyRetryWords("posted")}`,
-      `Not confirmed: Message — it may have been delivered. ${sameKeyRetryWords("delivered")}`,
+      "Not confirmed: Broadcast to 1 — it may have been delivered.",
+      "Not confirmed: Comment — it may have been posted.",
+      "Not confirmed: Message — it may have been delivered.",
     ]);
+    expect(within(kept).queryByText(/Retry/)).toBeNull();
   } finally {
     createAgentMessage.mockRestore();
     createComment.mockRestore();
@@ -146,7 +149,7 @@ test("unknown outcome: a stopped message, comment and broadcast on the sign-in p
 });
 
 // A write a reload interrupted after its request went out may have landed as much as one the
-// reader stopped, and the sign-in page says the same of it.
+// reader stopped, and the sign-in page says the same of it, with no retry sentence.
 test("unknown outcome: a write a reload interrupted after its request went out reads Not confirmed on the sign-in page", () => {
   const { client, unmount } = mountKept();
   try {
@@ -158,11 +161,12 @@ test("unknown outcome: a write a reload interrupted after its request went out r
 
     const kept = screen.getByRole("region", { name: "Kept changes" });
     const line = within(kept).getByText(
-      `Not confirmed: Reply on “Ship it?” — it may have been posted. ${sameKeyRetryWords("posted")}`
+      "Not confirmed: Reply on “Ship it?” — it may have been posted."
     );
     expect(
       within(line.closest("li") as HTMLElement).getByRole("button", { name: "Discard" })
     ).toBeTruthy();
+    expect(within(kept).queryByText(/Retry/)).toBeNull();
     expect(within(kept).queryByText(/Not saved/)).toBeNull();
   } finally {
     unmount();

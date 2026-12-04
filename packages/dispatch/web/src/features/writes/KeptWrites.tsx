@@ -5,9 +5,9 @@ import {
   secondaryButtonCompact,
   textSecondaryOnSurface,
 } from "../../theme/shell-classes";
-import { notConfirmedRowNote, SendInterruptedError, SendStoppedError } from "./keyed-write";
+import { SendInterruptedError, SendStoppedError } from "./keyed-write";
 import { useWriteSelection, useWrites, type Write } from "./write-store";
-import { DISCARD_LABEL } from "./write-words";
+import { DISCARD_LABEL, notConfirmedRowText } from "./write-words";
 
 /** The writes a signed-out page still keeps for their person: every one they can see that
  *  Dispatch has not made. A read mark is never shown. */
@@ -47,13 +47,13 @@ export function KeptWrites(): ReactNode {
                       <span className={`min-w-0 flex-1 ${dangerText}`}>
                         {/* One that ended without Dispatch's verdict after a request of it went
                             out, or may have - stopped, interrupted by a reload after its request
-                            went out, or its key run out - may have landed: the row says Dispatch
-                            has not confirmed it, and what its Retry does once the person is back
-                            (`notConfirmedRowNote`). Dispatch's refusal, an error, and a write a
+                            went out, or its key run out - may have landed: the sign-in page offers
+                            Discard and no Retry, so the row shows `notConfirmedRowText` alone,
+                            with no retry sentence. Dispatch's refusal, an error, and a write a
                             reload interrupted before anything of it went out were not saved. */}
                         {row.refusal instanceof SendStoppedError &&
                         !(row.refusal instanceof SendInterruptedError)
-                          ? notConfirmedRowNote(row, row.refusal)
+                          ? notConfirmedRowText(row.label, row.made)
                           : `${row.label} — Not saved`}
                       </span>
                       <button
