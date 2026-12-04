@@ -8,9 +8,9 @@ name: CI job dispatch-ui
 # these steps selects this job alone, where a change to ci.yaml selects every job.
 #
 # The file holds two jobs, and both run under ci.yaml's dispatch-ui at once, each on a runner of
-# its own: dispatch-ui runs the proof editor's checks, the dashboard's web lane, its build and its
-# asset checks; dispatch-ui-harness runs the contracts build, the dashboard's typecheck and its
-# e2e/__tests__ lane. The caller's result is the result of both.
+# its own: dispatch-ui runs the proof editor's checks, the dashboard's web lane, its build, its
+# asset checks and the clone gate; dispatch-ui-harness runs the contracts build, the dashboard's
+# typecheck and its e2e/__tests__ lane. The caller's result is the result of both.
 # why: .github/ci-notes/ci-job-dispatch-ui.md#why-the-checks-run-as-two-jobs
 #
 # Each job's last step reports ci-ok for the caller: on a merge-group run this job's own result
@@ -112,6 +112,20 @@ jobs:
       # asset to its database at boot), which would stall a roll; refuse the build here instead.
       - name: Check dispatch dashboard asset sizes
         run: bun run check:asset-sizes
+        working-directory: packages/dispatch
+      # The clone gate (packages/dispatch/web/scripts/clone-gate.ts, dispatch://INFRA-7675) refuses
+      # a new copy of code of 50 tokens or more in the production sources of the dashboard
+      # (packages/dispatch/web/src) and the proof editor (packages/proof-editor/src), a
+      # jscpd:ignore-start mark whose line gives no reason, and any growth of the committed
+      # baseline, packages/dispatch/web/scripts/jscpd-baseline.json. Its ratchet reads the base's
+      # baseline at the payload's merge_group.base_sha on a merge group, at the merge ref's first
+      # parent on a pull request and on large-pr-lanes.yaml's approval-time run (event
+      # pull_request_review), and at HEAD itself on a schedule or workflow_dispatch run, which
+      # names no base; it fetches a base the one-commit checkout lacks, without blobs.
+      # `!cancelled()` runs it after an earlier step failed, so it reports beside that failure.
+      - name: Check the dashboard and the proof editor for new copies of code
+        if: ${{ !cancelled() }}
+        run: bun run check:clones
         working-directory: packages/dispatch
       - name: Keep the bun test reports
         if: always()

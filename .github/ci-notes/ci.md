@@ -3279,7 +3279,8 @@ the merge queue, where it costs under a second.
 
 ## The dashboard's and the proof editor's lint, typecheck, unit tests, build and
 
-The dashboard's and the proof editor's lint, typecheck, unit tests, build and asset checks.
+The dashboard's and the proof editor's lint, typecheck, unit tests, build, asset checks and clone
+gate.
 They were split out of the browser suite (the dispatch-browser job), whose full lane - the one
 the merge queue, the nightly and a pull request labelled `lane:dispatch_browser`
 run - is a slow suite, while these checks must come back on every push.
