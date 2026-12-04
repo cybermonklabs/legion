@@ -40,6 +40,18 @@ func newPrivateFormRig(t *testing.T) *roleRig {
 	return rig
 }
 
+// seePRIV records PRIV as the list of a broker-issued token that proved each of sessions
+// (recordTokenList), as each session a deployment sends PRIV's events to has one: a session sees a
+// private project only where its token list names it (access.SessionSeesProjectClause), no
+// listener lists these sessions' projects, and the outbox sends none of PRIV's events to a session
+// that does not see PRIV.
+func seePRIV(t *testing.T, database *store.Store, sessions ...string) {
+	t.Helper()
+	for _, session := range sessions {
+		recordTokenList(t, database, session, "PRIV")
+	}
+}
+
 // seedProjectOf inserts project key with visibility, in its closing state when closing is set.
 func seedProjectOf(t *testing.T, database *store.Store, key, visibility string, closing bool) {
 	t.Helper()
@@ -209,6 +221,7 @@ func TestTheOutboxPublishesAPrivateProjectsEventsInThePrivateForm(t *testing.T) 
 		t.Parallel()
 		rig := newPrivateFormRig(t)
 		const claimant, follower, author = "ses_claimant", "ses_follower", "ses_author"
+		seePRIV(t, rig.database, claimant, follower, author)
 		// An answered ask on a claimed issue reaches the claimant and the ask's follower, its
 		// asker (addClaimantRoute, addFollowerRoutes).
 		seedProjectIssue(t, rig.database, "PRIV", "PRIV-1", "")
@@ -248,6 +261,7 @@ func TestTheOutboxPublishesAPrivateProjectsEventsInThePrivateForm(t *testing.T) 
 		t.Parallel()
 		rig := newPrivateFormRig(t)
 		const role, holder = "legion-priv-reviewer", "ses_priv_holder"
+		seePRIV(t, rig.database, holder)
 		rig.claim(t, role, holder, session.SessionEntry{SelfSubscribed: true})
 		rig.silent(t, contracts.RoleTopicPrefix+role)
 		seedProjectIssue(t, rig.database, "PRIV", "PRIV-1", "role:"+role)
@@ -268,6 +282,7 @@ func TestTheOutboxPublishesAPrivateProjectsEventsInThePrivateForm(t *testing.T) 
 		t.Parallel()
 		rig := newPrivateFormRig(t)
 		const role, holder = "legion-priv-handed", "ses_priv_claimed_under_the_keep"
+		seePRIV(t, rig.database, holder)
 		rig.silent(t, contracts.RoleTopicPrefix+role)
 		seedProjectIssue(t, rig.database, "PRIV", "PRIV-1", "role:"+role)
 		event := appendProjectMessage(t, rig, "PRIV-1")
@@ -323,6 +338,7 @@ func TestTheOutboxPublishesAPrivateProjectsEventsInThePrivateForm(t *testing.T) 
 		ctx := store.WithTransactionTracking(context.Background())
 		rig := newPrivateFormRig(t)
 		deps := rig.deps()
+		seePRIV(t, rig.database, "s1")
 		// s1's copy is held as a fallback row while its mention is resent, and published by the
 		// fallback pass once the resend fails (seedHeldFallbackCopy, on PRIV's issue).
 		route := "session:s1"
@@ -371,6 +387,7 @@ func TestTheOutboxPublishesAPrivateProjectsEventsInThePrivateForm(t *testing.T) 
 		t.Parallel()
 		rig := newPrivateFormRig(t)
 		const role, holder, claimant = "legion-priv-recorded", "ses_priv_recorded_holder", "ses_priv_recorded_claimant"
+		seePRIV(t, rig.database, holder, claimant)
 		rig.claim(t, role, holder, session.SessionEntry{SelfSubscribed: true})
 		rig.silent(t, contracts.RoleTopicPrefix+role)
 		seedProjectIssue(t, rig.database, "PRIV", "PRIV-1", "role:"+role)
