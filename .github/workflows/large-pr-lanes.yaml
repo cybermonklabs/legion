@@ -1,7 +1,7 @@
 name: Large PR lanes
 
-# A large pull request runs, once, at the head a reviewer approves, every slow suite its paths
-# select, beside every fast job, before it can enter the merge queue
+# A large pull request runs, once, at the head a reviewer approves, every slow suite Bazel's
+# selection picks for its change, and the fast jobs it picks, before it can enter the merge queue
 # (.github/ci-notes/ci.md#a-large-pull-request-runs-its-slow-suites-once-at-the-approved-head).
 #
 # The approval is the trigger: a review is made with the reviewer's own token (an App's or a

@@ -914,7 +914,7 @@ back on the pull request. A large pull request, where a slow failure in the queu
 and costs most, runs its slow suites once more before the queue, at the head a reviewer
 approves (.github/ci-notes/ci.md#a-large-pull-request-runs-its-slow-suites-once-at-the-approved-head).
 
-Why a slow suite runs in the queue and not on every pull request its paths select, measured on
+Why a slow suite runs in the queue and not on every pull request that reaches it, measured on
 2026-11-27 (dispatch://INFRA-3862) over the merge groups of 2026-11-25 and 2026-11-26 (1,085 runs;
 289 pull requests merged) and 420 pull-request runs whose paths verdicts ci-ok logged: a merged
 pull request had 10.98 pull-request runs and 3.75 merge-group runs, rebuilds included. So every
@@ -922,7 +922,7 @@ slow suite cost fewer runner-minutes in the queue, counting the queue runs a fai
 than it would on the pull request: per merged pull request, envoy-go 80 in the queue against 265,
 envoy-go-race 82 against 119, dispatch-browser 101 against 567. A pull-request run that ran one
 of envoy's five unit suites reached its ci-ok in 33 minutes at the median (54 at the 90th
-percentile), a run of the fast jobs alone in 11 (22), and envoy-go's paths select 86% of
+percentile), a run of the fast jobs alone in 11 (22), and envoy-go's paths filter then selected 86% of
 pull-request runs. On a model of the queue's slot-hours, moving those five suites out of it would
 have raised its ceiling by about 4% once their flaky tests are fixed (17 of the 27 queue failures
 they caused in those two days were of a pull request that later merged with no new commit), at
@@ -941,7 +941,7 @@ it as it reads any other output, and no job's `if:` knows about the label. The r
 reader looks: the changes job's log names each suite it held back and why
 (.github/ci-notes/ci.md#the-changes-job-says-what-decided-each-slow-suite), and ci-ok's notice on
 the pull request's checks names them again
-(.github/ci-notes/ci.md#the-paths-filters-own-verdict-for-every-filter-before-the-label-term). The
+(.github/ci-notes/ci.md#the-selectors-own-verdict-for-every-output-before-the-label-term). The
 label is read from the pull request the run's own event carries, so it takes effect at the next
 push, reopen or ready-for-review, not when it is added: this workflow takes no `labeled` trigger,
 which would start a run that joins this workflow's concurrency group and cancels the pull
@@ -1089,7 +1089,7 @@ naming no such output, `full-ci` among them, turns on nothing.
 ## A large pull request runs its slow suites once, at the approved head
 
 A pull request of 100 changed files or more, or of 10,000 changed lines (additions and
-deletions) or more, runs every slow suite its paths select once before it can enter the merge
+deletions) or more, runs every slow suite Bazel's selection reaches once before it can enter the merge
 queue: at the head a trusted reviewer approves. Its pushes run what every pull request's pushes
 run, the fast lane and any lane label's suite. A push after an approval runs it again only once
 the new head is approved. A smaller pull request is not changed, and its approval starts no job.
@@ -1181,8 +1181,8 @@ Two workflows make it:
   - `approval` calls this file, through its `workflow_call` trigger, when `lead` says to run. A
     called workflow runs under its caller's event, and on pull_request_review the lane term
     of every held-back output (`github.event_name != 'pull_request' || …`) is true, so each takes its
-    paths filter's verdict, as on a merge group. ci-router-outputs.test.sh holds a review run's
-    outputs equal to a merge group's for the same paths verdicts. This file's own ci-ok judges
+    selector's verdict (its unit in `bazel_units`), as on a merge group. ci-router-outputs.test.sh holds a review run's
+    outputs equal to a merge group's for the same selection. This file's own ci-ok judges
     that run as `approval / ci-ok`, a name no ruleset reads.
   - `ci-ok` is the check main's ruleset reads. GitHub creates the check run of a job with no
     needs when it creates the run, and that of a job with needs only once they have ended: on
@@ -1312,7 +1312,7 @@ proof comes back on every change that selects it. It selects the arm64 half of t
 proof too, which drives the same action over the same manifest through the same helper
 and so reads the same files.
 
-## The paths filter's own verdict for every filter, before the label term
+## The selector's own verdict for every output, before the label term
 
 `bazel_units` is the selector's own answer before the label terms
 (`(github.event_name != 'pull_request' || contains(github.event.pull_request.labels.*.name, 'lane:<output>'))`)
