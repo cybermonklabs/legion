@@ -261,11 +261,12 @@ type PlanStep struct {
 	Role       string
 	Type       plan.Type
 	AgentKey   string
-	// Agent is the name of the step's agent, the last part of its claim token, which NameAgents
-	// gives before the step is written and nothing else writes. A step of the key owner holds
-	// none (20261128145833 named every other step a release before the column wrote), and so
-	// does a step of the project's default steps whose agent would take a name a key held
-	// (workflow's defaultRows).
+	// Agent is the name the plan gives the step's agent, the last part of a claim token of that
+	// name (claim.AgentToken), which NameAgents gives before the step is written and nothing else
+	// writes. It is not always the name of the claim the step runs on, which in this release is
+	// its role's own (PlaceAgent). A step of the key owner holds none (20261128145833 named every
+	// other step a release before the column wrote), and so does a step of the project's default
+	// steps whose agent would take a name a key held (workflow's defaultRows).
 	Agent claim.Agent
 }
 
