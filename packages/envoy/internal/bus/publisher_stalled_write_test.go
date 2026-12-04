@@ -18,6 +18,7 @@ import (
 )
 
 func TestAMaxPayloadRefusalDoesNotWaitForAStalledWrite(t *testing.T) {
+	// Not parallel: the oversized-envelope diagnostic must return within 1 s on the wall clock.
 	testnats.RequireSocketQueues(t)
 	client, hold := heldHandshakeClient(t, WithConnectInBackground())
 	conn := client.Connection()
@@ -45,6 +46,7 @@ func TestAMaxPayloadRefusalDoesNotWaitForAStalledWrite(t *testing.T) {
 }
 
 func TestAConnectedEventReportsStateWhileThePayloadReadIsHeld(t *testing.T) {
+	// Not parallel: the connected flag must be set within 1 s on the wall clock while the payload read is held.
 	// Dial without the bus callbacks, so only the event below can set the flag.
 	hold := testnats.StartHandshakeHold(t, testnats.URL(t))
 	conn := testnats.Connect(t, hold.URL())
@@ -104,6 +106,7 @@ func TestTheMaxPayloadDiagnosticFollowsTheInstalledConnection(t *testing.T) {
 }
 
 func TestABackgroundInstallDoesNotWaitForAHeldHandshake(t *testing.T) {
+	// Not parallel: the background install must return within 1 s on the wall clock during the held handshake.
 	hold := testnats.StartHandshakeHold(t, testnats.URL(t))
 	conn, err := nats.Connect(hold.URL(), nats.ReconnectWait(10*time.Millisecond))
 	if err != nil {
@@ -130,6 +133,7 @@ func TestABackgroundInstallDoesNotWaitForAHeldHandshake(t *testing.T) {
 }
 
 func TestAStoredPublishKeepsItsBoundWhileAConnectionEventWaitsForAStalledWrite(t *testing.T) {
+	t.Parallel()
 	testnats.RequireSocketQueues(t)
 	start := time.Now()
 	clock := clocktest.New(start)
