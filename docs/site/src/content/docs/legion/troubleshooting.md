@@ -1824,7 +1824,8 @@ So a role sets no `user.name`, no `user.email`, none of the overlay's three temp
   records that decision: a pause, a held suspension or an answered update round holds the send, a
   busy answer or a rewrite at the send gives the task another id, and a refused write of the
   take-back logs the line again for the same delivery. The agent may get the task twice; it never
-  loses it. Nothing to do unless the line repeats for one claim, which points at a refused write.
+  loses it. Nothing to do unless the line repeats for the same `delivery=`, the second time with
+  `event=refused claim write`, which points at a refused write.
 - **`supervise: a turn started`** and **`supervise: a turn ended`** at Info, each with the claim
   and its `generation`, and with `delivery=` where the turn is a task's, are how a reader tells a
   turn that started from one the daemon never saw, and a turn that ended from one still running.
