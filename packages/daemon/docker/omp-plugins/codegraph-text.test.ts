@@ -700,6 +700,17 @@ const adviceCases: AdviceCase[] = [
     '[!] 2 files are missing their symbols - run "codegraph sync" to re-index them: src/a.ts, src/b.ts',
     `[!] 2 files are missing their symbols - src/a.ts, src/b.ts. ${CHANGED_FILES}`,
   ],
+  // The CLI writes these counts with toLocaleString(), so the grouping follows the CLI's locale.
+  ...[
+    ["de-DE", "1.234", "1.231"],
+    ["fr-FR", "1\u202f234", "1\u202f231"],
+  ].map(
+    ([locale, count, more]): AdviceCase => [
+      `E8 missing-symbol count under ${locale}`,
+      `⚠ ${count} files are missing their symbols — run "codegraph sync" to re-index them: src/a.ts, src/b.ts, src/c.ts (+${more} more)`,
+      `⚠ ${count} files are missing their symbols — src/a.ts, src/b.ts, src/c.ts (+${more} more). ${CHANGED_FILES}`,
+    ]
+  ),
   ...["⚠ Index was built by v1.6.3", "[!] Index was built by an earlier version"].map(
     (fact): AdviceCase => [
       `E9 ${fact}`,
