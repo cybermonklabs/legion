@@ -26,7 +26,7 @@ After registry admission, `dispatch: jobs` lists the jobs that actually started.
 Every role can start the shared listener hub, room sync, schema installer, startup announcer, profiler and NATS stream keeper.
 `api` starts sign-in and service-token discovery where configured and can start the keyword fill.
 `rooms` runs document socket schema admission.
-`worker` runs the background reconciliation, ingestion and publishing jobs, including the outbox, embedding jobs, suggestion outcome sweep, document upkeep and the process registry prune.
+`worker` runs the background reconciliation, ingestion and publishing jobs, including the outbox, embedding jobs, the priority members fill, suggestion outcome sweep, document upkeep and the process registry prune.
 The worker's maintenance sweep (`api.RunMaintenanceSweep`) and delivery resume (`api.RunDeliveryResume`) run once a minute under separate leases, `suggestion-outcomes` and `delivery-resume`.
 The Legion state intake (`legion.StartIntake`, `dispatch-legion`) starts on `worker` with NATS and consumes the held durable `legion-state-events`.
 

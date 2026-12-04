@@ -1298,6 +1298,15 @@ func main() {
 	runner.startJob(jobSearchItemsFill, func() {
 		api.RunSearchItemsFill(ctx, database, leases.jobs[jobSearchItemsFill], boot.LeaseInterval)
 	})
+	// priority_members (migrations 20261203101732 to 20261203101734) stores the materialized
+	// `advances` membership projection kept by deferred constraint triggers. The fill populates
+	// rows written before the triggers existed, once, in the background on the shared pool with no
+	// lease: each short batch serializes on the triggers' advisory transaction lock and the
+	// singleton cursor row, so processes booting together share the work and exit as soon as
+	// `priority_members_fill.done` reads true (api.RunPriorityMembersFill). Until it is done, the
+	// priorities read walks the tuples itself, so a process that does not run the fill reads the
+	// same answer.
+	runner.startJob(jobPriorityMembersFill, func() { api.RunPriorityMembersFill(ctx, database) })
 	// A settlement a shutdown cut short, here or in the task this one replaces, runs without
 	// anyone opening its document. One process per period arms them (docs.RunSettlementResumption).
 	runner.startJob(jobSettlementResumption, func() {

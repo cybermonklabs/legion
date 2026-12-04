@@ -36,6 +36,7 @@ const (
 	jobEmbeddingProjectKeyFill
 	jobSearchItemsWorker
 	jobSearchItemsFill
+	jobPriorityMembersFill
 	jobSettlementResumption
 	jobTermStatisticsRefresh
 	jobTaskProgressReconciliation
@@ -97,6 +98,7 @@ var jobs = [...]struct {
 	jobEmbeddingProjectKeyFill:        {"embedding project-key fill", workerRole, []string{"embeddings project key fill"}, []string{"embeddings-project-key-fill"}},
 	jobSearchItemsWorker:              {"search items worker", workerRole, nil, nil},
 	jobSearchItemsFill:                {"search items fill", workerRole, []string{"search items fill"}, []string{"search-items-fill"}},
+	jobPriorityMembersFill:            {"priority members fill", workerRole, nil, nil},
 	jobSettlementResumption:           {"settlement resumption", workerRole, []string{"settlement resumption"}, []string{"settlement-resumption"}},
 	jobTermStatisticsRefresh:          {"term statistics refresh", workerRole, []string{"search term statistics"}, []string{"search-term-stats"}},
 	jobTaskProgressReconciliation:     {"task progress reconciliation", workerRole, nil, nil},

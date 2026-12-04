@@ -23,6 +23,7 @@ func TestEachJobStartsOnlyInTheRolesOfItsRow(t *testing.T) {
 	rate := []string{"GitHub rate reading"}
 	worker := []string{
 		"outbox publisher", "embedding queue", "embedding project-key fill", "search items worker", "search items fill",
+		"priority members fill",
 		"settlement resumption", "term statistics refresh", "task progress reconciliation", "reference excerpt reconciliation",
 		"compaction sweep", "display tree fill", "edit notices", "block index reconciliation", "decision step",
 		"refs forms reconciliation", "issue ask repair", "GitHub reads copy", "webhook redelivery sweep", "CI reconcile",

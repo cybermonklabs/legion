@@ -1805,6 +1805,9 @@ var workerAloneWork = []workerAloneRow{
 		and exists (select from search_items where kind = 'issue' and id = 'ACME-1')
 		and exists (select from search_items s join comments c on s.kind = 'comment' and s.id = c.id::text
 			where c.issue_key = 'ACME-1' and c.body = 'Term statistics input zqxpl.')`)},
+	{job: jobPriorityMembersFill, seed: (*workerAloneRig).seedPriorityMembersFill, check: workerAloneSQL(`select
+		(select done from priority_members_fill)
+		and exists (select from priority_members where priority_id = 'alone-priority' and issue_key = 'ACME-1' and own)`)},
 	{job: jobSettlementResumption, seed: (*workerAloneRig).seedSettlement, check: (*workerAloneRig).checkSettlement},
 	{job: jobTermStatisticsRefresh, check: workerAloneSQL(`select
 		exists (select from search_term_totals where project_key = 'ACME' and items > 0)
@@ -2087,6 +2090,15 @@ func (r *workerAloneRig) seedSearchFill() {
 	r.exec(`delete from search_items`)
 	r.exec(`delete from search_items_queue`)
 	r.exec(`update search_items_fill set kind = '', id = '', done = false, completed_at = null`)
+}
+
+// seedPriorityMembersFill leaves the stored membership empty under one advances tuple and the
+// fill's record not done, as a database migrated before the triggers holds it.
+func (r *workerAloneRig) seedPriorityMembersFill() {
+	r.exec(`insert into priority_tuples (from_kind, from_id, kind, to_kind, to_id, at, who, source_event, asserted)
+		values ('issue', 'ACME-1', 'advances', 'priority', 'alone-priority', now(), ` + workerAloneActor + `, 0, true)`)
+	r.exec(`delete from priority_members`)
+	r.exec(`update priority_members_fill set cursor = '', done = false, completed_at = null`)
 }
 
 func (r *workerAloneRig) seedLiveSearch() {
