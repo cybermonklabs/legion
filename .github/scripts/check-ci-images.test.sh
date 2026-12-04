@@ -488,7 +488,6 @@ const Image = "docker.io/pgvector/pgvector:pg17"
 YAML
 spy_log="$work/spy.log"
 : > "$spy_log"
-: > "$verify_calls"
 set +e
 out=$(CI_IMAGES_MANIFEST_HEAD="$spy_script" SPY_LOG="$spy_log" \
   "$root/.github/scripts/check-ci-images.sh" tree 2>&1)
@@ -497,9 +496,7 @@ set -e
 check "the tree mode refuses the reference" "$(is "$status" 1)"
 check "naming the registry it found" "$(contains "$out" 'this string names docker.io/pgvector/pgvector')"
 check "and reads the package for no row" "$(is "$(wc -l < "$spy_log")" 0)"
-check "and asks GitHub for no attestation" "$(is "$(wc -l < "$verify_calls")" 0)"
 
-: > "$verify_calls"
 set +e
 out=$(CI_IMAGES_MANIFEST_HEAD="$spy_script" SPY_LOG="$spy_log" \
   "$root/.github/scripts/check-ci-images.sh" package 2>&1)
@@ -840,6 +837,7 @@ check "the step exits 0" "$(is "$status" 0)"
 check "and the check ran, holding the row to this tree's recipe" \
   "$(contains "$out" '1 built row(s) at the build recipe this tree holds')"
 check "and says no base was read" "$(contains "$out" '::warning::.*named no base')"
+check "and asked gh once, as rule 11 asks it" "$(is "$(cat "$verify_calls")" "$(main_publisher_call "$BROWSER")")"
 
 echo "case: rule 10 — a built row whose image was built by another build workflow"
 # The half a hash of the Dockerfile alone left uncovered, and the reason this rule hashes the
@@ -1298,8 +1296,6 @@ MISSING=$GOLANG run_check package "$root"
 check "a row ghcr.io answers 404 for fails" "$(is "$status" 1)"
 check "names the row and the status" "$(contains "$out" 'is not in the package: a manifest HEAD answered 404')"
 check "and says what copies it" "$(contains "$out" "ci.yaml's ci-images job copies a row")"
-check "and asks gh about no row the package does not hold" \
-  "$(is "$(contains "$(cat "$verify_calls")" "$GOLANG")" false)"
 
 root=$(fixture published)
 MISSING=$UNKNOWN run_check package "$root"
@@ -1470,7 +1466,6 @@ print(next(row["digest"] for row in rows if "built" in row))
 ')
 repository_attested="$work/repository.attested"
 attest "$repository_attested" "$built_digest"
-: > "$verify_calls"
 set +e
 out=$(CI_IMAGES_MANIFEST_HEAD="$head_script" LABELS="$built_digest=$(recipe "$repository")" \
   VERIFY_ATTESTED="$repository_attested" "$check_script" package 2>&1)

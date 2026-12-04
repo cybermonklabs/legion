@@ -286,6 +286,7 @@ from ci_images import (
     BUILD_WORKFLOW,
     BUILT,
     DIGEST,
+    PUBLISH_WORKFLOW,
     SOURCE_LABEL,
     UPSTREAM,
     browser_attestation_verify_args,
@@ -347,13 +348,12 @@ ATTESTATION_TIMEOUT = 120
 CI_IMAGES = Path(".github/ci-images.yaml")
 MIRROR_SCRIPT = ".github/scripts/mirror-ci-images.sh"
 MIRROR_JOB = "ci.yaml's ci-images job"
-# The workflow that builds a row of the second kind, the one that publishes it from main, and the
-# command that moves the row onto what main published. The two kinds themselves, and which one a
-# row is, are .github/scripts/ci_images.py's UPSTREAM, BUILT and row_kind, which every reader
-# of a row shares: a row carrying `upstream:` is a copy MIRROR_SCRIPT makes, and a row carrying
-# `built:` is an image this repository builds from the Dockerfile that key names, which nothing
-# copies.
-PUBLISH_WORKFLOW = ".github/workflows/browser-image-publish.yaml"
+# The command that moves a row of the second kind onto what main published. The workflow that
+# builds such a row and the one that publishes it from main are .github/scripts/ci_images.py's
+# BUILD_WORKFLOW and PUBLISH_WORKFLOW, as are the two kinds themselves and which one a row is:
+# UPSTREAM, BUILT and row_kind, which every reader of a row shares. A row carrying `upstream:`
+# is a copy MIRROR_SCRIPT makes, and a row carrying `built:` is an image this repository builds
+# from the Dockerfile that key names, which nothing copies.
 PIN_COMMAND = f"{MIRROR_SCRIPT} pin-built"
 # The commit this run's change is measured against, which the ci-images job picks with
 # .github/scripts/edited-migrations-base.sh and fetches into the checkout. Rule 10 hashes the
@@ -920,7 +920,7 @@ def base_pin(dockerfile: str) -> tuple[str, str]:
     return pins[0], ""
 
 
-def attestation_gap(digest: str) -> str:
+def attestation_trouble(digest: str) -> str:
     """Rule 11's one call: why GitHub does not say that main's publisher attested the image at
     `digest`, as the clause a refusal ends its account with, or "" where it does.
 
@@ -989,10 +989,7 @@ if MODE == PACKAGE:
                     f"image from main after the change to its recipe merges, and {PIN_COMMAND} "
                     f"moves this row onto what it published, so pin no other digest."
                 )
-            # Rule 10: the published image carries the hash of the build recipe the row's
-            # Dockerfile belongs to, because the build writes it there. Every `built` row the
-            # package holds is compared, and a read that gave no label is refused below on its
-            # `trouble`: a row this rule read nothing for is a row nothing held to a recipe.
+            # Rules 10 and 11 read only a `built` row the package holds.
             if kind != BUILT or read.status != "200":
                 continue
             # Rule 11: rule 10's label says which recipe the bytes were built from and not who
@@ -1000,17 +997,23 @@ if MODE == PACKAGE:
             # A row it does not verify is refused here and rule 10 does not read it: that
             # refusal is the one that matters, and a second for the same row would bury it. The
             # rule runs whatever rule 10 would decide, a pin behind an edited recipe included.
-            gap = attestation_gap(digest)
-            if gap:
+            attest_trouble = attestation_trouble(digest)
+            if attest_trouble:
                 problems.append(
                     f"{CI_IMAGES}:{line}: {REGISTRY}@{digest} ({tag}) has no attestation that "
                     f"GitHub verifies as made by {browser_publisher_identity(GITHUB_REPOSITORY)}, "
                     f"with source ref {BROWSER_SOURCE_REF}, on a GitHub-hosted runner, so nothing "
-                    f"says main's publisher built it. {gap} Move the row with {PIN_COMMAND} "
-                    f"{one_line(source)}, which pins only an image that publisher attested."
+                    f"says main's publisher built it. {attest_trouble} Move the row with "
+                    f"{PIN_COMMAND} {one_line(source)}, which pins only an image that publisher "
+                    f"attested."
                 )
                 continue
             attested += 1
+            # Rule 10: the published image carries the hash of the build recipe the row's
+            # Dockerfile belongs to, because the build writes it there. Every `built` row the
+            # package holds and rule 11 verified is compared, and a read that gave no label is
+            # refused below on its `trouble`: a row this rule read nothing for is a row nothing
+            # held to a recipe.
             # Half of that recipe is BUILD_WORKFLOW's own text, so a tree without it is a tree
             # this rule cannot hash a row against, and saying so beats a traceback.
             if not Path(BUILD_WORKFLOW).is_file():

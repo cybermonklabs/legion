@@ -38,7 +38,7 @@ jobs:
     # Raised from 15 to 25 when the tool copy joined the image copy: this job now fetches and
     # pushes up to four release archives of its own beside the images.
     timeout-minutes: 25
-    # A job's block sets each scope it does not name to none; attestations: read is rule 11's of .github/scripts/check-ci-images.sh.
+    # why: .github/ci-notes/ci.md#why-the-ci-images-job-holds-packages-write
     permissions:
       contents: read
       packages: write

@@ -132,19 +132,19 @@ def recipe_tag(dockerfile: str, recipe: str) -> str:
     return f"{PurePosixPath(dockerfile).stem}-recipe-{recipe[:12]}"
 
 
-# The ref the publisher's run must carry for an attestation to count as main's. The identity the
-# certificate of that run names is the publisher workflow's file at this ref.
+# ---------------------------------------------------------------- a built row's publisher
+# The workflow that publishes a `built` row's image from main, and the ref its run must carry
+# for an attestation to count as main's. The identity the certificate of that run names is
+# PUBLISH_WORKFLOW's file at BROWSER_SOURCE_REF.
+PUBLISH_WORKFLOW = ".github/workflows/browser-image-publish.yaml"
 BROWSER_SOURCE_REF = "refs/heads/main"
 
 
 def browser_publisher_identity(repository: str) -> str:
-    """The certificate identity of main's publisher, .github/workflows/browser-image-publish.yaml
-    at BROWSER_SOURCE_REF, in `repository` (<owner>/<name>): what an attestation of the browser
-    image must name for GitHub to say that main's publisher made it."""
-    return (
-        f"https://github.com/{repository}/.github/workflows/browser-image-publish.yaml"
-        f"@{BROWSER_SOURCE_REF}"
-    )
+    """The certificate identity of main's publisher, PUBLISH_WORKFLOW at BROWSER_SOURCE_REF, in
+    `repository` (<owner>/<name>): what an attestation of the browser image must name for
+    GitHub to say that main's publisher made it."""
+    return f"https://github.com/{repository}/{PUBLISH_WORKFLOW}@{BROWSER_SOURCE_REF}"
 
 
 def browser_attestation_verify_args(registry: str, digest: str, repository: str) -> list[str]:
