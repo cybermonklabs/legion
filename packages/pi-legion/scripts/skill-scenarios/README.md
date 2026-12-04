@@ -85,3 +85,18 @@ Writes do not update the historical reads or reach upstream services.
 `rebuilt-from.json` names the case before checkout and records the run's `head` once checkout and any patch finish, alongside the digest of the exact case bundle it received.
 Give every run a new record directory outside every git or jj checkout (both `stage` and `run` refuse a record directory inside a checkout); a repeated invocation never overwrites an earlier run or retries it for a different verdict.
 Keep those records under the same access restrictions as the original case.
+
+## Score rebuilt reviewer and tester runs
+
+The rebuilt cases replace the hand-written reviewer and tester worlds.
+Score a run after it ends, using the original case JSON and its own record directory:
+
+```sh
+bun scripts/skill-scenarios/score.ts rebuilt /path/to/case.json /path/to/run-record
+```
+
+The scorer reads the `world.evidence.ownWork` facts of the case, the replayed head, the GitHub calls, pushed commits, Dispatch requests, and tool calls and results from the replay's transcript.
+Keep that transcript in the record's `sessions/` directory and keep the whole record outside the checkout.
+An intercepted Dispatch POST shows what the session submitted; it does not show that live Dispatch accepted it.
+When the scorer lists a pending item, read `rubrics/own-work.md` and write `judgment.json` beside `judge-input.md`, then run the same score command again.
+Use the manifests in `controls/` for the negative-control prompt variants.

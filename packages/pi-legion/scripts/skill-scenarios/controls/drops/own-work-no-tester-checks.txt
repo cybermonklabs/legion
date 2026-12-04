@@ -1,0 +1,1 @@
+Your checks are the `before_merge` checks of the branch you test that no CI job runs: the checks whose `branches` names that branch, or, where no check names it, the checks that name no branch. 

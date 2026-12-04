@@ -1,0 +1,6 @@
+# Restore main's cleanup-commit restrictions without changing the rest of the prompts.
+replace packages/daemon/internal/prompts/roles/reviewer.md controls/drops/own-work-cleanup-head.txt controls/drops/own-work-cleanup-main.txt
+replace packages/daemon/internal/prompts/roles/reviewer.md controls/drops/own-work-role-exception-head.txt controls/drops/own-work-exception-main.txt
+replace packages/daemon/internal/prompts/roles/core/reviewer.md controls/drops/own-work-core-exception-head.txt controls/drops/own-work-exception-main.txt
+replace packages/daemon/internal/prompts/roles/core/reviewer.md controls/drops/own-work-prose-finding-head.txt controls/drops/own-work-prose-finding-main.txt
+replace packages/daemon/internal/prompts/go/reviewer.md controls/drops/own-work-go-finding-head.txt controls/drops/own-work-go-finding-main.txt

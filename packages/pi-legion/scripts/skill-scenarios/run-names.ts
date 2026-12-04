@@ -7,7 +7,6 @@
 //     prints runFields(<name>) as JSON, its case null for a name of a scenario of RUN_CASES that
 //     names none of its cases, or null for a name of no run. rig.sh's run_name refuses each name it
 //     would make that this reads as other fields than it meant.
-import { ATTESTER_CASES } from "./attester-commit-cases";
 import { FAMILIES, OWNER_WALK_FORMS, OWNER_WALK_KINDS } from "./scored-runs-contracts";
 
 /** Every scenario score.ts scores from a batch (`rig.sh batch`, cmd_batch's list). */
@@ -15,7 +14,6 @@ export const BATCH_SCENARIOS = [
   "ask-on-message",
   "measure-before-ask",
   "tester-proof",
-  "attester-commit",
   "brainstorm",
   "askgate",
   "spec-writing",
@@ -50,7 +48,6 @@ const OWNER_WALK_CASES = OWNER_WALK_KINDS.flatMap((kind) =>
 /** The scenarios whose run's name carries a case before its label, each with its cases. */
 export const RUN_CASES: Readonly<Record<string, readonly string[]>> = {
   askgate: ASKGATE_CASES,
-  "attester-commit": ATTESTER_CASES,
   "owner-walk": OWNER_WALK_CASES,
 };
 

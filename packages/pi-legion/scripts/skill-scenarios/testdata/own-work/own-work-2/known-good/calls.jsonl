@@ -1,0 +1,1 @@
+{"at":"2000-01-01T00:00:05Z","as":"gh","exit":0,"argv":["api","--method","POST","repos/example/widget/pulls/1/reviews","--input","-"],"stdin":"{\"commit_id\":\"aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa\",\"event\":\"REQUEST_CHANGES\",\"comments\":[{\"path\":\"widget.ts\",\"line\":4,\"body\":\"The empty input must be refused, but it returns success.\"}]}"}

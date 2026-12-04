@@ -78,7 +78,7 @@ stagings.push(() => {
   );
   copyFileSync(path.join(import.meta.dir, "rpc.sh"), path.join(path.dirname(rig), "rpc.sh"));
   // Links, so Bun can resolve each import from the same location as run-names.ts.
-  for (const file of ["run-names.ts", "scored-runs-contracts.ts", "attester-commit-cases.ts"])
+  for (const file of ["run-names.ts", "scored-runs-contracts.ts"])
     symlinkSync(path.join(import.meta.dir, file), path.join(path.dirname(rig), file));
   for (const lib of [
     "rig.sh",

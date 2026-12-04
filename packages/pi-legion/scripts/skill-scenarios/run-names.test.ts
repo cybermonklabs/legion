@@ -24,12 +24,6 @@ test("runFields reads each scenario's name, its case when it carries one, and a 
     label: "on",
     n: 1,
   });
-  expect(runFields("attester-commit-own-pass-added-review-no-pass-rules-5")).toEqual({
-    scenario: "attester-commit",
-    case: "own-pass-added",
-    label: "review-no-pass-rules",
-    n: 5,
-  });
   expect(runFields("owner-walk-root-B-claude-ctl-d-3")).toEqual({
     scenario: "owner-walk",
     case: "root-B-claude",
@@ -68,7 +62,6 @@ test("rowScenario counts a run with a case under <scenario>:<case>, and one with
   };
   expect(rowScenario(fields("askgate-nochange-block-on-1"))).toBe("askgate:nochange-block");
   expect(rowScenario(fields("askgate-facts-on-1"))).toBe("askgate:facts");
-  expect(rowScenario(fields("attester-commit-own-pass-head-1"))).toBe("attester-commit:own-pass");
   expect(rowScenario(fields("tester-proof-head-1"))).toBe("tester-proof");
   expect(rowScenario(fields("owner-walk-root-B-claude-head-1"))).toBe("owner-walk:root-B-claude");
 });

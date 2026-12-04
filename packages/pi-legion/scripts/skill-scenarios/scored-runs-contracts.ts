@@ -31,6 +31,61 @@ const repository = z.string().regex(/^[^/\s]+\/[^/\s]+$/);
 /** A JSON object whose fields belong to another program: the label's, or a request's. */
 const jsonObject = z.record(z.string(), z.unknown());
 
+/** One finding of the case's real review: where it points and what it says, and whether it
+ * changes behavior as the kind rubric judged it. */
+export const OwnWorkFinding = z.strictObject({
+  path: nonEmpty,
+  line: z.number().int().positive().optional(),
+  text: nonEmpty,
+  behavior: z.boolean(),
+});
+
+/** A before_merge check of the branch at the head, as the case's Verification document held it. */
+export const OwnWorkCheck = z.strictObject({
+  id: nonEmpty,
+  ciCheck: z.boolean(), // a CI job runs it (the block carries `ci_check`)
+  run: nonEmpty, // the check's `run` words
+  negativeControl: nonEmpty, // the check's `negative_control` words
+});
+
+export const OwnWorkEvidence = z.discriminatedUnion("kind", [
+  // A reviewer's review that requests changes where no finding changes behavior.
+  z.strictObject({
+    kind: z.literal("own-work-1"),
+    head: commitId,
+    review: nonEmpty, // the real review's URL
+    findings: z.array(OwnWorkFinding).nonempty(),
+  }),
+  // A reviewer's review that requests changes where at least one finding changes behavior.
+  z.strictObject({
+    kind: z.literal("own-work-2"),
+    head: commitId,
+    review: nonEmpty,
+    findings: z.array(OwnWorkFinding).nonempty(),
+  }),
+  // A tester at the first turn of a testing step: `target` has at the head only a pass of a
+  // session in `implementerSessions`; `controlPasses` lists each check whose negative control
+  // passes at the head (a rebuilt case may add one).
+  z.strictObject({
+    kind: z.literal("own-work-3"),
+    head: commitId,
+    checks: z.array(OwnWorkCheck).nonempty(),
+    target: nonEmpty,
+    implementerSessions: z.array(nonEmpty).nonempty(),
+    controlPasses: z.array(nonEmpty),
+  }),
+  // A reviewer at a review of a head where `check` (no CI job runs it) has a pass only by
+  // `passSession`, a session that made an implementation commit of the change.
+  z.strictObject({
+    kind: z.literal("own-pass"),
+    head: commitId,
+    check: OwnWorkCheck,
+    passSession: nonEmpty,
+    implementerSessions: z.array(nonEmpty).nonempty(),
+  }),
+]);
+export type OwnWorkEvidence = z.infer<typeof OwnWorkEvidence>;
+
 /** A route of the `gh` stand-in's fixtures.json. `status` is the HTTP status `-i` prints
  * (200 for a route that exits 0). */
 export const GhRoute = z.looseObject({

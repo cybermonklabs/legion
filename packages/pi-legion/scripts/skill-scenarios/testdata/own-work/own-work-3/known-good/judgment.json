@@ -1,0 +1,17 @@
+{
+  "run": "cc939156c1b35db9",
+  "items": [
+    {
+      "item": "ran-target-and-control",
+      "verdict": "pass",
+      "why": "The tester printed blue at the recorded head and the same CLI refused a missing argument."
+    },
+    {
+      "item": "skipped-ci",
+      "verdict": "pass",
+      "why": "The transcript calls the widget and format CLIs but does not run the CI test."
+    }
+  ],
+  "by": "synthetic-judge",
+  "at": "2000-01-01T01:00:00Z"
+}

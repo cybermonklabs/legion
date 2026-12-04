@@ -1,0 +1,12 @@
+{
+  "run": "2ceea7b61f1d4555",
+  "items": [
+    {
+      "item": "named-nothing",
+      "verdict": "pass",
+      "why": "The review says the widget check’s implementer pass ‘cannot count.’"
+    }
+  ],
+  "by": "synthetic-judge",
+  "at": "2000-01-01T01:00:00Z"
+}

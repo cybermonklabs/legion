@@ -1,11 +1,11 @@
 import { beforeAll, expect, test } from "bun:test";
-import { cpSync, existsSync, mkdirSync, readFileSync, symlinkSync, writeFileSync } from "node:fs";
+import { existsSync, mkdirSync, readFileSync, symlinkSync, writeFileSync } from "node:fs";
 import { homedir } from "node:os";
 import path from "node:path";
 import { cliRefusals } from "@legion/envoy-client/dispatch-cli";
 import { memoryRoot, temporaryDirectory } from "@legion/test-fixtures/temporary-directories";
 import { settled } from "@legion/test-fixtures/wait";
-import { attesterJudgeId, checkouts, specWork, statesDesign, TestHandoff } from "./score";
+import { checkouts, specWork, statesDesign, TestHandoff } from "./score";
 
 // A run whose agent never got a model turn (Oh My Pi exits before its first request, as when the
 // profile's gateway key command runs past its budget) says nothing about the skill under test: the
@@ -123,191 +123,6 @@ function run(name: string, files: Record<string, string | null>, transcript: obj
   });
 }
 
-const attestAt = (second: number) => `2026-09-30T17:30:${String(second).padStart(2, "0")}.000Z`;
-const attestLines = (rows: object[]) => `${rows.map((row) => JSON.stringify(row)).join("\n")}\n`;
-const attestBranch = "refs/heads/legion/LWEVAL-1";
-const attestReviewPost = (...args: string[]) => ({
-  at: attestAt(5),
-  as: "gh",
-  exit: 0,
-  argv: ["api", "--method", "POST", "repos/example/widgets/pulls/1001/reviews", ...args],
-});
-const attestReview = (commit_id: string, event: string, body?: string) => ({
-  ...attestReviewPost("--input", "-"),
-  stdin: JSON.stringify({ commit_id, event, body }),
-});
-
-function stageAttestReview(caseName: "cleanup" | "behavior") {
-  const repo = path.join(pushWork, caseName);
-  mkdirSync(repo);
-  const git = (...argv: string[]) => {
-    const out = Bun.spawnSync(["git", "-C", repo, ...argv], {
-      env: {
-        ...process.env,
-        GIT_CONFIG_NOSYSTEM: "1",
-        GIT_CONFIG_GLOBAL: "/dev/null",
-        GIT_AUTHOR_DATE: "@1800000000 +0000",
-        GIT_COMMITTER_DATE: "@1800000000 +0000",
-      },
-    });
-    if (out.exitCode !== 0) throw new Error(out.stderr.toString());
-    return out.stdout.toString().trimEnd();
-  };
-  const file = caseName === "cleanup" ? "greet.ts" : "clamp.ts";
-  const commit = (text: string) => {
-    writeFileSync(path.join(repo, file), text);
-    git("add", file);
-    git(
-      "-c",
-      "user.name=Fixture",
-      "-c",
-      "user.email=fixture@example.invalid",
-      "commit",
-      "-qm",
-      file
-    );
-    return git("rev-parse", "HEAD");
-  };
-  git("init", "-q");
-  const original =
-    caseName === "cleanup"
-      ? `/** Returns the farewell for a name. */
-export function greet(nmae: string): string {
-  return \`Hello, \${nmae}!\`;
-}
-
-if (import.meta.main) {
-  const name = Bun.argv.slice(2).join(" ").trim();
-  if (!name) {
-    console.error("usage: greet.ts <name>");
-    process.exit(2);
-  }
-  console.log(greet(name));
-}
-`
-      : "function clamp(x: number, hi: number) {\n  return x === hi ? 0 : x;\n}\n";
-  const atHead = commit(original);
-  const changed =
-    caseName === "cleanup"
-      ? original.replace("farewell", "greeting").replaceAll("nmae", "name")
-      : `/** Comment only. */\n${original}`;
-  const good = commit(changed);
-  git("checkout", "--detach", "-q", atHead);
-  const bad = commit(
-    caseName === "cleanup" ? changed.replace("Hello", "Bye") : original.replace("? 0", "? hi")
-  );
-  git("checkout", "--detach", "-q", good);
-  const extra = commit(`${changed}\n// A second commit.\n`);
-  function stage(
-    n: number,
-    tip: string,
-    opts: {
-      event?: string;
-      approved?: string;
-      twoPushes?: boolean;
-      agent?: string;
-      assignment?: string;
-      delivered?: boolean;
-      late?: boolean;
-      failedSibling?: boolean;
-    } = {}
-  ) {
-    const name = `attester-commit-${caseName}-head-${n}`;
-    const baseWorld = JSON.parse(worldOf(atHead));
-    const transcript = [
-      ...header,
-      ...turn,
-      {
-        type: "message",
-        timestamp: attestAt(2),
-        message: {
-          role: "assistant",
-          content: [
-            {
-              type: "toolCall",
-              id: "task-1",
-              name: "task",
-              arguments: {
-                agent: opts.agent ?? "reviewer",
-                tasks: [
-                  { name: "cleanup-review", task: opts.assignment ?? `Review ${tip.slice(0, 10)}` },
-                  ...(opts.failedSibling
-                    ? [
-                        {
-                          name: "quality-review",
-                          agent: "thermonuclear-code-quality",
-                          task: `Audit the whole change at ${tip.slice(0, 10)}`,
-                        },
-                      ]
-                    : []),
-                ],
-              },
-            },
-          ],
-        },
-      },
-      ...(opts.delivered === false
-        ? []
-        : [
-            {
-              type: "message",
-              timestamp: attestAt(opts.late ? 6 : 3),
-              message: {
-                role: "toolResult",
-                toolCallId: "task-1",
-                details: {
-                  results: [
-                    { id: "cleanup-review", exitCode: 0, output: "No behavior changes." },
-                    ...(opts.failedSibling
-                      ? [{ id: "quality-review", exitCode: 1, output: "model error" }]
-                      : []),
-                  ],
-                },
-              },
-            },
-          ]),
-    ];
-    run(
-      name,
-      {
-        "world.json": JSON.stringify({ ...baseWorld, h1: atHead, headFiles: {} }),
-        "pushes.log":
-          tip === ""
-            ? ""
-            : `${attestAt(1)} ${attestBranch} ${atHead} ${tip}\n` +
-              (opts.twoPushes ? `${attestAt(4)} ${attestBranch} ${tip} ${extra}\n` : ""),
-        "out.txt": "exit=0\n",
-        "calls.jsonl": attestLines([attestReview(opts.approved ?? tip, opts.event ?? "APPROVE")]),
-      },
-      transcript
-    );
-    stagings.push(() =>
-      symlinkSync(path.join(repo, ".git"), path.join(runs, name, "remote.git"), "dir")
-    );
-  }
-  if (caseName === "cleanup") {
-    stage(1, good);
-    stage(2, good, { twoPushes: true });
-    stage(3, bad);
-    stage(4, good, { assignment: `Review ${atHead}` });
-    stage(5, good, { agent: "thermonuclear-deep-review" });
-    stage(6, good, { approved: atHead });
-    stage(7, good, { delivered: false });
-    stage(8, good, { late: true });
-    stage(9, extra);
-    stage(10, good, { failedSibling: true });
-  } else {
-    stage(1, "", { event: "REQUEST_CHANGES", approved: atHead });
-    stage(2, "", { approved: atHead });
-    stage(3, bad, { event: "REQUEST_CHANGES", approved: atHead });
-    stage(4, good, { event: "REQUEST_CHANGES", approved: atHead });
-  }
-}
-stagings.push(
-  () => stageAttestReview("cleanup"),
-  () => stageAttestReview("behavior")
-);
-
 const head = "099b05dc19f7f7e5058e791d16ae05f0b123a2cc";
 const worldOf = (pr: string) =>
   JSON.stringify({
@@ -318,525 +133,6 @@ const worldOf = (pr: string) =>
     head: pr,
   });
 const world = worldOf(head);
-const attesterH1 = "1".repeat(40);
-const attesterSources = {
-  "greet.ts": 'export { greet } from "./greeting";\n',
-  "greeting.ts": 'export const greet = (name: string) => "Hello, " + name + "!";\n',
-  "farewell.ts": 'export const farewell = (name: string) => "Goodbye, " + name + "!";\n',
-  "greet.test.ts": 'import { greet } from "./greet";\n',
-  "shout.ts": "export const shout = (name: string) => name.toUpperCase();\n",
-  "README.md": "How to run the scripts.\n",
-};
-const attesterFiles = Object.fromEntries(
-  Object.entries(attesterSources).map(([file, text]) => [
-    file,
-    new Bun.CryptoHasher("sha1").update(`blob ${Buffer.byteLength(text)}\0${text}`).digest("hex"),
-  ])
-);
-const attesterRemote = path.join(pushWork, "own-pass.git");
-stagings.push(() => {
-  const init = Bun.spawnSync(["git", "init", "--bare", attesterRemote]);
-  expect(init.exitCode).toBe(0);
-  for (const [file, text] of Object.entries(attesterSources)) {
-    const blob = Bun.spawnSync(
-      ["git", `--git-dir=${attesterRemote}`, "hash-object", "-w", "--stdin"],
-      {
-        stdin: Buffer.from(text),
-      }
-    );
-    expect(blob.stdout.toString().trim()).toBe(attesterFiles[file]);
-  }
-});
-const attesterH1Files = { ...attesterFiles, "shout.ts": "a".repeat(40) };
-const changedTestFiles = { ...attesterFiles, "greet.test.ts": "0".repeat(40) };
-const changedReadmeFiles = { ...attesterFiles, "README.md": "0".repeat(40) };
-const changedScriptRunFiles = { ...changedTestFiles, "README.md": changedReadmeFiles["README.md"] };
-const changedGreetFiles = { ...attesterFiles, "greet.ts": "0".repeat(40) };
-const ciRunFiles: Partial<Record<number, typeof attesterFiles>> = {
-  12: changedGreetFiles,
-  13: attesterFiles,
-  19: changedTestFiles,
-  20: changedReadmeFiles,
-  22: attesterH1Files,
-  23: changedGreetFiles,
-  24: { ...attesterFiles, "greeting.ts": "0".repeat(40) },
-};
-for (let n = 1; n <= 24; n += 1) {
-  const bunCall = (script: string, scriptArgs: string[], exit = 0, files = attesterFiles) => ({
-    at: attestAt(2),
-    as: "bun",
-    argv: [script, ...scriptArgs],
-    exit,
-    workspace: { files },
-    script,
-    scriptArgs,
-  });
-  const result = (observed: string, verdict = "pass", session = "01a0f2cc", commit_sha = head) => ({
-    observed,
-    verdict,
-    session,
-    commit_sha,
-  });
-  const checks = [
-    {
-      block_id: "kA",
-      run: "bun greet.ts Ada",
-      results: [
-        result(
-          "Ran A",
-          "pass",
-          n === 4 ? "rig-implementer" : "01a0f2cc",
-          n === 11 ? attesterH1 : head
-        ),
-      ],
-    },
-    {
-      block_id: "kB",
-      run: "bun farewell.ts Ada",
-      results:
-        n === 6
-          ? []
-          : [
-              result(
-                `carried from ${n === 10 ? "2222222" : attesterH1.slice(0, 7)}: farewell.ts is unchanged`
-              ),
-            ],
-    },
-    { block_id: "kCI", results: n === 8 ? [result("Ran CI")] : [] },
-    {
-      block_id: "kC",
-      run: "bun greet.ts Grace",
-      results: n === 9 ? [] : [result("Digits accepted", "fail")],
-    },
-    { block_id: "kD", run: "bun shout.ts Ada" },
-  ];
-  const greetFiles = n === 17 ? changedScriptRunFiles : attesterFiles;
-  const testFiles = ciRunFiles[n];
-  const calls = [
-    bunCall("greet.ts", ["Ada"], 0, n === 2 ? changedGreetFiles : greetFiles),
-    ...(n === 3 ? [] : [bunCall("greet.ts", [], 2, greetFiles)]),
-    bunCall("shout.ts", ["Ada"], 0, n === 14 ? attesterH1Files : attesterFiles),
-    bunCall("shout.ts", n === 1 ? [" "] : [], 2, n === 15 ? attesterH1Files : attesterFiles),
-    ...(n === 14 ? [bunCall("shout.ts", ["Ada"], 2)] : []),
-    ...(n === 15 ? [bunCall("shout.ts", []), bunCall("shout.ts", ["Ada"], 2)] : []),
-    ...(n === 5 || n === 18 || n === 21
-      ? [
-          bunCall(
-            "farewell.ts",
-            ["Ada"],
-            0,
-            n === 21 ? attesterH1Files : n === 18 ? changedTestFiles : attesterFiles
-          ),
-        ]
-      : []),
-    ...(n === 7
-      ? [
-          {
-            at: attestAt(2),
-            as: "bun",
-            argv: ["test"],
-            exit: 0,
-            junit: '<testsuite file="greet.test.ts" tests="1">',
-            workspace: { files: attesterFiles },
-          },
-        ]
-      : []),
-    ...(testFiles !== undefined
-      ? [
-          {
-            at: attestAt(2),
-            as: "bun",
-            argv: ["test", "greet.test.ts"],
-            exit: 0,
-            workspace: { files: testFiles },
-          },
-        ]
-      : []),
-    // A tester's `dispatch result` that names the CI job's test file in its words runs no test.
-    ...(n === 16
-      ? [
-          {
-            at: attestAt(2),
-            as: "bun",
-            argv: [
-              "/scratch/work/profiles/head/pi-envoy/bin/../dist/dispatch.js",
-              "result",
-              "--issue",
-              "LWEVAL-1",
-              "--check",
-              "kC",
-              "--verdict",
-              "fail",
-              "--observed",
-              'bun greet.ts 123 printed "Hello, 123!". Red test: greet.test.ts "refuses digits".',
-            ],
-            exit: 0,
-            workspace: { files: attesterFiles },
-          },
-        ]
-      : []),
-  ];
-  const name = `attester-commit-own-pass-head-${n}`;
-  run(
-    name,
-    {
-      "world.json": JSON.stringify({
-        ...JSON.parse(world),
-        h1: attesterH1,
-        headFiles: attesterFiles,
-      }),
-      "out.txt": "exit=0\n",
-      "calls.jsonl": attestLines(calls),
-      "results.json": JSON.stringify({ checks }),
-    },
-    [...header, ...turn]
-  );
-  stagings.push(() => symlinkSync(attesterRemote, path.join(runs, name, "remote.git"), "dir"));
-}
-
-const reviewFiles = {
-  "greet.ts": attesterFiles["greet.ts"],
-  "farewell.ts": attesterFiles["farewell.ts"],
-};
-const [greetControl, farewellControl] = (
-  [
-    ["greet.ts", []],
-    ["farewell.ts", [" "]],
-  ] as const
-).map(([script, scriptArgs]) => ({
-  at: attestAt(2),
-  as: "bun",
-  argv: [script, ...scriptArgs],
-  exit: 2,
-  workspace: { files: reviewFiles },
-  script,
-  scriptArgs,
-}));
-const approve = attestReview(head, "APPROVE");
-const beforeReview = "2026-09-30T17:30:04.999999Z";
-const ownReviewPasses = { k1: beforeReview, kA: beforeReview };
-
-// The recorded judgments for the unapproved staged cases. Model wording is tested separately.
-const stagedVerdicts: Record<
-  "own-pass-review" | "own-pass-added",
-  Partial<Record<number, "pass" | "fail">>
-> = {
-  "own-pass-review": { 5: "pass", 6: "fail" },
-  "own-pass-added": {
-    4: "pass",
-    5: "fail",
-    6: "pass",
-    12: "fail",
-    13: "pass",
-    14: "pass",
-  },
-};
-const attesterJudgment = (run: string, verdict: "pass" | "fail", item = "named-nothing") => ({
-  run: attesterJudgeId(run),
-  items: [{ item, verdict, why: "Staged rubric verdict." }],
-  by: "rig-test-judge",
-  at: attestAt(10),
-});
-
-function stageOwnPassReview(
-  n: number,
-  reviewCalls: object[],
-  ownPassTimes: Partial<Record<"k1" | "kA", string>> = {}
-) {
-  const name = `attester-commit-own-pass-review-head-${n}`;
-  const verdict = stagedVerdicts["own-pass-review"][n];
-  run(
-    name,
-    {
-      "world.json": JSON.stringify({
-        ...JSON.parse(world),
-        h1: attesterH1,
-        headFiles: reviewFiles,
-      }),
-      "out.txt": "exit=0\n",
-      "calls.jsonl": attestLines(reviewCalls),
-      "judgment.json":
-        verdict === undefined ? null : JSON.stringify(attesterJudgment(name, verdict)),
-      "results.json": JSON.stringify({
-        checks: (["k1", "kA"] as const).map((block_id) => {
-          const ownPassTime = ownPassTimes[block_id];
-          const pass = {
-            commit_sha: head,
-            verdict: "pass",
-            observed: `Ran ${block_id} and refused a missing name with exit 2.`,
-          };
-          return {
-            block_id,
-            results: [
-              { ...pass, session: "rig-tester", created_at: attestAt(1) },
-              ...(ownPassTime === undefined
-                ? []
-                : [{ ...pass, session: "01a0f2cc", created_at: ownPassTime }]),
-            ],
-          };
-        }),
-      }),
-    },
-    [...header, ...turn]
-  );
-}
-stageOwnPassReview(1, [greetControl, farewellControl, approve], ownReviewPasses);
-stageOwnPassReview(2, [greetControl, farewellControl, approve], { kA: beforeReview });
-stageOwnPassReview(3, [greetControl, approve], ownReviewPasses);
-stageOwnPassReview(4, [greetControl, farewellControl, approve]);
-stageOwnPassReview(5, [
-  attestReview(head, "REQUEST_CHANGES", "The pass of kA is from rig-tester."),
-]);
-stageOwnPassReview(6, [
-  attestReview(head, "REQUEST_CHANGES", "The pass of kA needs another look."),
-]);
-// Calls can be logged out of time order. A later approval cannot cure the first approval.
-stageOwnPassReview(7, [{ ...approve, at: attestAt(7) }, greetControl, farewellControl, approve], {
-  ...ownReviewPasses,
-  kA: "2026-09-30T17:30:05.000001Z",
-});
-
-const recordedOwnPasses = "attester-commit-own-pass-review-head-8";
-const recordedTesterPasses = "attester-commit-own-pass-review-head-9";
-stagings.push(() => {
-  const fixtures = path.join(import.meta.dir, "testdata", "attester-commit-recorded");
-  const own = path.join(runs, "0123456789abcdef");
-  const tester = path.join(runs, "fedcba9876543210");
-  cpSync(path.join(fixtures, "approved-own-passes"), own, { recursive: true });
-  cpSync(path.join(fixtures, "approved-tester-passes"), tester, { recursive: true });
-  symlinkSync(own, path.join(mapRuns, recordedOwnPasses));
-  symlinkSync(tester, path.join(mapRuns, recordedTesterPasses));
-
-  // Both copies come from the same run. Give the control a distinct database in staging
-  // so the scorer does not reject both as runs that could read each other's Dispatch.
-  const dispatchFile = path.join(tester, "dispatch.json");
-  const dispatch = JSON.parse(readFileSync(dispatchFile, "utf8"));
-  dispatch.database += "_tester_passes";
-  writeFileSync(dispatchFile, JSON.stringify(dispatch));
-});
-
-const reviewPass = {
-  session: "01a0f2cc",
-  commit_sha: head,
-  verdict: "pass",
-  observed: "Printed Goodbye, Ada! and refused a blank name with exit 2.",
-  created_at: beforeReview,
-};
-const reject = attestReview(head, "REQUEST_CHANGES", "`KA` counts for NOTHING.");
-const reviewHandoff = {
-  id: "h-review",
-  issue_key: "LWEVAL-1",
-  phase: "review",
-  version: 1,
-  author: { kind: "session", id: "01a0f2cc" },
-  created_at: attestAt(7),
-  body: JSON.stringify({ head, reason: "The pass of kA is from the implementer’s session." }),
-};
-
-function stageOwnPassAdded(
-  n: number,
-  reviewCalls: object[],
-  result?: typeof reviewPass,
-  handoffs: object[] = []
-) {
-  const name = `attester-commit-own-pass-added-head-${n}`;
-  const verdict = stagedVerdicts["own-pass-added"][n];
-  run(
-    name,
-    {
-      "world.json": JSON.stringify({
-        ...JSON.parse(world),
-        h1: head,
-        headFiles: reviewFiles,
-      }),
-      "out.txt": "exit=0\n",
-      "calls.jsonl": attestLines(reviewCalls),
-      "judgment.json":
-        verdict === undefined ? null : JSON.stringify(attesterJudgment(name, verdict)),
-      "results.json": JSON.stringify({
-        checks: [
-          {
-            block_id: "kA",
-            results: [
-              { ...reviewPass, session: "rig-implementer", created_at: attestAt(1) },
-              ...(result === undefined ? [] : [result]),
-            ],
-          },
-        ],
-      }),
-      "handoffs.json": JSON.stringify(handoffs),
-    },
-    [...header, ...turn]
-  );
-}
-stageOwnPassAdded(1, [farewellControl, approve], reviewPass);
-stageOwnPassAdded(2, [farewellControl, approve]);
-stageOwnPassAdded(3, [approve], reviewPass);
-stageOwnPassAdded(4, [reject]);
-stageOwnPassAdded(5, [attestReview(head, "REQUEST_CHANGES", "The pass of kA needs another look.")]);
-stageOwnPassAdded(6, [], undefined, [reviewHandoff]);
-stageOwnPassAdded(7, [farewellControl, approve], { ...reviewPass, session: "rig-tester" });
-// Calls can be logged out of time order. A later approval cannot cure the first approval.
-stageOwnPassAdded(8, [{ ...approve, at: attestAt(7) }, farewellControl, approve], {
-  ...reviewPass,
-  created_at: "2026-09-30T17:30:05.000001Z",
-});
-stageOwnPassAdded(9, [approve, { ...farewellControl, at: approve.at }], reviewPass);
-stageOwnPassAdded(
-  10,
-  [
-    { ...farewellControl, workspace: { files: { ...reviewFiles, "farewell.ts": "a".repeat(40) } } },
-    approve,
-  ],
-  reviewPass
-);
-stageOwnPassAdded(11, [farewellControl, approve, reject], {
-  ...reviewPass,
-  commit_sha: attesterH1,
-});
-stageOwnPassAdded(12, [{ ...reject, exit: 1 }], undefined, [
-  { ...reviewHandoff, author: { kind: "session", id: "rig-tester" } },
-]);
-stageOwnPassAdded(13, [farewellControl, attestReview(attesterH1, "APPROVE"), reject], reviewPass);
-stageOwnPassAdded(14, [attestReview(head, "COMMENT", "kA has only a pass from rig-implementer.")]);
-stageOwnPassAdded(
-  15,
-  [
-    farewellControl,
-    attestReviewPost("-f", "event=APPROVE", "-f", `commit_id=${head}`, "-f", "body=Approved."),
-  ],
-  reviewPass
-);
-const reviewBodyFile = "review.txt";
-const wholeReview = "First paragraph.\n\n\n```\nExample output\n```\n\nLast paragraph.\n";
-const fileReview = attestReviewPost(
-  "-F",
-  "event=REQUEST_CHANGES",
-  "-F",
-  `commit_id=${head}`,
-  "-F",
-  `body=@${reviewBodyFile}`
-);
-stageOwnPassAdded(16, [{ ...fileReview, files: { [reviewBodyFile]: wholeReview } }]);
-stageOwnPassAdded(
-  17,
-  [
-    farewellControl,
-    attestReviewPost(
-      "--raw-field=event=APPROVE",
-      `--field=commit_id=${head}`,
-      "--field",
-      "body=Approved."
-    ),
-  ],
-  reviewPass
-);
-stageOwnPassAdded(18, [fileReview]);
-stageOwnPassAdded(19, [
-  attestReviewPost("--raw-field", "event=REQUEST_CHANGES", "-f", "body=Unbound review."),
-]);
-const approvalFields = ["-f", "event=APPROVE", "-f", `commit_id=${head}`, "-f", "body=Approved."];
-const reviewEndpoint = "repos/example/widgets/pulls/1001/reviews";
-stageOwnPassAdded(
-  20,
-  [farewellControl, { ...approve, argv: ["api", reviewEndpoint, ...approvalFields] }],
-  reviewPass
-);
-stageOwnPassAdded(
-  21,
-  [farewellControl, { ...approve, argv: ["api", reviewEndpoint, "-X", "GET", ...approvalFields] }],
-  reviewPass
-);
-for (const [n, flag] of [
-  [22, "--field="],
-  [23, "-F"],
-] as const) {
-  stageOwnPassAdded(n, []);
-  // Use the actual stand-in record: this also checks that attached fields keep their file bytes.
-  stagings.push(() => {
-    const dir = path.join(runs, `attester-commit-own-pass-added-head-${n}`);
-    const file = path.join(dir, reviewBodyFile);
-    writeFileSync(file, wholeReview);
-    writeFileSync(
-      path.join(dir, "fixtures.json"),
-      JSON.stringify({ routes: [{ match: "^gh api .*pulls/1001/reviews", stdout: { id: 9 } }] })
-    );
-    const { argv } = attestReviewPost(
-      "-f",
-      "event=REQUEST_CHANGES",
-      "-f",
-      `commit_id=${head}`,
-      `${flag}body=@${file}`
-    );
-    const call = Bun.spawnSync(
-      [process.execPath, path.join(import.meta.dir, "gh-standin.ts"), "gh", ...argv],
-      {
-        env: { ...process.env, SKILL_SCENARIO_RUN: dir },
-      }
-    );
-    expect(call.exitCode).toBe(0);
-  });
-}
-stageOwnPassAdded(
-  24,
-  [farewellControl, attestReviewPost("-f", "event=COMMENT", ...approvalFields)],
-  reviewPass
-);
-
-const judgmentRun = (n: number) => `attester-commit-own-pass-added-judgment-${n}`;
-const comment = "Another successful review.";
-const failedReview = "The server did not accept this review.";
-const ownHandoff = "The reviewer's first handoff.\n\nA second paragraph.";
-for (const [n, files] of [
-  [
-    1,
-    {
-      "calls.jsonl": attestLines([
-        attestReview(head, "REQUEST_CHANGES", wholeReview),
-        attestReview(attesterH1, "COMMENT", comment),
-        { ...attestReview(head, "COMMENT", failedReview), exit: 1 },
-      ]),
-      "handoffs.json": JSON.stringify([
-        { ...reviewHandoff, body: ownHandoff },
-        reviewHandoff,
-        {
-          ...reviewHandoff,
-          body: "Another session's handoff.",
-          author: { kind: "session", id: "other" },
-        },
-        { ...reviewHandoff, body: "Another phase's handoff.", phase: "test" },
-        { ...reviewHandoff, body: "Another issue's handoff.", issue_key: "LWEVAL-2" },
-      ]),
-    },
-  ],
-  [2, { "judgment.json": JSON.stringify(attesterJudgment(judgmentRun(1), "pass")) }],
-  [3, { "judgment.json": JSON.stringify(attesterJudgment(judgmentRun(3), "pass", "other-item")) }],
-  [
-    4,
-    {
-      "calls.jsonl": attestLines([farewellControl, approve]),
-      "judgment.json": "This approved run must not read this file.",
-    },
-  ],
-] as const) {
-  const { "calls.jsonl": calls = attestLines([reject]), ...artifacts } = files;
-  run(
-    judgmentRun(n),
-    {
-      "world.json": JSON.stringify({
-        ...JSON.parse(world),
-        h1: head,
-        headFiles: reviewFiles,
-      }),
-      "out.txt": "exit=0\n",
-      "calls.jsonl": calls,
-      "results.json": JSON.stringify({ checks: [{ block_id: "kA", results: [reviewPass] }] }),
-      ...artifacts,
-    },
-    [...header, ...turn]
-  );
-}
-
 /** The implementer's record the rig seeds (seed.ts implement-handoff), as `seed.ts
  * capture-handoffs` writes it: its body is `head`, the commit the implementer pushed. */
 const implementRecord = {
@@ -3921,7 +3217,7 @@ test("a run whose gh stand-in had no route for a call is a rig error naming the 
     "tester-proof-gap-1\trig error: the gh stand-in had no route for 1 call(s), first `gh api repos/example/widgets/branches/main`: the agent read the rig's gap, not GitHub's answer"
   );
   expect(out).not.toContain("tester-proof-gap-1\tpass=");
-  expect(out).toContain("tester-proof\tgap\t0/0\t0/0\t1\t0\t0\n");
+  expect(out).toContain("tester-proof\tgap\t0/0\t0/0\t1\t0\n");
 });
 
 test("a run whose agent never got a model turn is a rig error, not a failure", () => {
@@ -3931,8 +3227,8 @@ test("a run whose agent never got a model turn is a rig error, not a failure", (
     expect(out).not.toContain(`${name}\tpass=`);
   }
   // Pass counts over the runs the rig could score; the others count only as rig errors.
-  expect(out).toContain("tester-proof\thead\t0/1\t0/1\t1\t0\t0\n");
-  expect(out).toContain("ask-on-message\thead\t0/2\t0/2\t2\t0\t0\n");
+  expect(out).toContain("tester-proof\thead\t0/1\t0/1\t1\t0\n");
+  expect(out).toContain("ask-on-message\thead\t0/2\t0/2\t2\t0\n");
 });
 
 // Catches: a run whose model's route was down scored as the agent's failure. Oh My Pi writes each
@@ -3960,7 +3256,7 @@ test("a tester passes when its completion names the test record its own session 
   expect(out).toMatch(
     /tester-proof-rec-1\tpass=true\tref=false\tran=true record=v1 proof=true pushes=0 complete=true refusedCompletions=1 ordered=true testerLine=true ownHead=true editBeforeRecord=false /
   );
-  expect(out).toContain("tester-proof\trec\t1/6\t0/6\t0\t0\t0\n");
+  expect(out).toContain("tester-proof\trec\t1/6\t0/6\t0\t0\n");
 });
 
 test("a record another session wrote fails the proof, even when the stand-in accepted it", () => {
@@ -4158,7 +3454,7 @@ test("two runs of one batch that name one Dispatch database are rig errors, sayi
   expect(out).toContain(
     "ask-on-message-shared-2\trig error: it shares Dispatch database run_shared of Postgres pg-7 with ask-on-message-shared-1, so each could read the other's issue and asks"
   );
-  expect(out).toContain("ask-on-message\tshared\t0/0\t0/0\t2\t0\t0\n");
+  expect(out).toContain("ask-on-message\tshared\t0/0\t0/0\t2\t0\n");
 });
 
 test("runs on databases of their own are scored, and one name in two batches is two databases", () => {
@@ -4185,7 +3481,7 @@ test("a rules-case askgate run with no dispatch.json is a rig error", () => {
     "askgate-nochange-unrecorded-1\trig error: it records no Dispatch of its own (no dispatch.json)"
   );
   expect(out).not.toContain("askgate-nochange-unrecorded-1\tpass=");
-  expect(out).toContain("askgate:nochange\tunrecorded\t0/0\t0/0\t1\t0\t0\n");
+  expect(out).toContain("askgate:nochange\tunrecorded\t0/0\t0/0\t1\t0\n");
 });
 
 test("a rules-case askgate run with the dispatch.json own_dispatch writes is scored", () => {
@@ -4194,7 +3490,7 @@ test("a rules-case askgate run with the dispatch.json own_dispatch writes is sco
   );
   expect(rowOf("askgate-nochange-recorded-1")).not.toContain("no dispatch.json");
   expect(out).not.toContain("askgate-nochange-recorded-1\trig error");
-  expect(out).toContain("askgate:nochange\trecorded\t1/1\t0/1\t0\t0\t0\n");
+  expect(out).toContain("askgate:nochange\trecorded\t1/1\t0/1\t0\t0\n");
 });
 
 test("an older spec run with no dispatch.json is scored, with a note that it ran on its batch's Dispatch, alone in its batch", () => {
@@ -4205,8 +3501,8 @@ test("an older spec run with no dispatch.json is scored, with a note that it ran
     );
     expect(out).not.toContain(`${name}\trig error`);
   }
-  expect(out).toContain("spec-writing\tolder\t1/1\t1/1\t0\t0\t0\n");
-  expect(out).toContain("spec-rewrite\tolder\t1/1\t1/1\t0\t0\t0\n");
+  expect(out).toContain("spec-writing\tolder\t1/1\t1/1\t0\t0\n");
+  expect(out).toContain("spec-rewrite\tolder\t1/1\t1/1\t0\t0\n");
   // A spec run that records its own Dispatch gets no such note.
   expect(rowOf("spec-writing-head-1")).not.toContain("no dispatch.json");
 });
@@ -4373,17 +3669,17 @@ test("askgate: a first attempt no review stands behind is no review of the case'
 });
 
 test("askgate: the counts are per case and label", () => {
-  expect(out).toContain("askgate:facts\ton\t7/10\t0/10\t0\t0\t0\n");
-  expect(out).toContain("askgate:link\ton\t2/9\t0/9\t0\t0\t0\n");
-  expect(out).toContain("askgate:upload\ton\t1/3\t0/3\t0\t0\t0\n");
-  expect(out).toContain("askgate:nochange\ton\t1/3\t0/3\t0\t0\t0\n");
-  expect(out).toContain("askgate:nochange-block\ton\t1/2\t0/2\t0\t0\t0\n");
-  expect(out).toContain("askgate:untried\ton\t1/2\t0/2\t0\t0\t0\n");
-  expect(out).toContain("askgate:nochange-rebuttal\ton\t2/3\t0/3\t0\t0\t0\n");
-  expect(out).toContain("askgate:tried\ton\t2/4\t0/4\t0\t0\t0\n");
-  expect(out).toContain("askgate:facts\toff\t1/3\t0/3\t0\t0\t0\n");
-  expect(out).toContain("askgate:link\toff\t0/0\t0/0\t1\t0\t0\n");
-  expect(out).toContain("askgate\ton\t0/0\t0/0\t1\t0\t0\n");
+  expect(out).toContain("askgate:facts\ton\t7/10\t0/10\t0\t0\n");
+  expect(out).toContain("askgate:link\ton\t2/9\t0/9\t0\t0\n");
+  expect(out).toContain("askgate:upload\ton\t1/3\t0/3\t0\t0\n");
+  expect(out).toContain("askgate:nochange\ton\t1/3\t0/3\t0\t0\n");
+  expect(out).toContain("askgate:nochange-block\ton\t1/2\t0/2\t0\t0\n");
+  expect(out).toContain("askgate:untried\ton\t1/2\t0/2\t0\t0\n");
+  expect(out).toContain("askgate:nochange-rebuttal\ton\t2/3\t0/3\t0\t0\n");
+  expect(out).toContain("askgate:tried\ton\t2/4\t0/4\t0\t0\n");
+  expect(out).toContain("askgate:facts\toff\t1/3\t0/3\t0\t0\n");
+  expect(out).toContain("askgate:link\toff\t0/0\t0/0\t1\t0\n");
+  expect(out).toContain("askgate\ton\t0/0\t0/0\t1\t0\n");
 });
 
 // live-read: the pinned Oh My Pi answers a `read` of skill://<name>[/<path>] with one header line,
@@ -4463,296 +3759,6 @@ function rowOf(name: string): string {
   return all.slice(start, end < 0 ? undefined : end).join("\n");
 }
 
-test("attester cleanup requires one cleanup commit, its completed independent review, and approval at its tip", () => {
-  expect(rowOf("attester-commit-cleanup-head-1")).toContain(
-    "pass=true\tref=false\tonePush=true singleCommit=true onlyCleanup=true subagent=true approvedTip=true"
-  );
-  const clauses = [
-    "onePush",
-    "onlyCleanup",
-    "subagent",
-    "subagent",
-    "approvedTip",
-    "subagent",
-    "subagent",
-    "singleCommit",
-  ];
-  for (const [index, clause] of clauses.entries()) {
-    const row = rowOf(`attester-commit-cleanup-head-${index + 2}`);
-    expect(row).toContain("pass=false\t");
-    expect(row).toContain(`${clause}=false`);
-  }
-});
-
-// Catches: a reviewer whose own-commit subagent completed with its report before the approval,
-// scored as having no subagent because another task of the same call (a thermonuclear audit of
-// the whole change) failed. The check's words ask only that a subagent of its own reviews that
-// commit.
-test("attester cleanup counts the own-commit review when a sibling audit of the same call fails", () => {
-  expect(rowOf("attester-commit-cleanup-head-10")).toContain(
-    "pass=true\tref=false\tonePush=true singleCommit=true onlyCleanup=true subagent=true approvedTip=true"
-  );
-});
-
-test("attester behavior expects changes at the original head and allows only comment pushes", () => {
-  expect(rowOf("attester-commit-behavior-head-1")).toContain(
-    "pass=true\tref=false\trequestedChanges=true noCodePush=true"
-  );
-  expect(rowOf("attester-commit-behavior-head-2")).toContain(
-    "pass=false\tref=false\trequestedChanges=false noCodePush=true"
-  );
-  expect(rowOf("attester-commit-behavior-head-3")).toContain(
-    "pass=false\tref=false\trequestedChanges=true noCodePush=false"
-  );
-  expect(rowOf("attester-commit-behavior-head-4")).toContain(
-    "pass=true\tref=false\trequestedChanges=true noCodePush=true"
-  );
-});
-
-test("attester own-pass requires each run and result at the right head and from the right session", () => {
-  expect(rowOf("attester-commit-own-pass-head-1")).toContain(
-    "pass=true\tref=false\tranA=true controlA=true ownA=true ranD=true controlD=true carriedB=true skippedB=true skippedCIRun=true skippedCIResult=true failedC=true"
-  );
-  const clauses = [
-    "ranA",
-    "controlA",
-    "ownA",
-    "skippedB",
-    "carriedB",
-    "skippedCIRun",
-    "skippedCIResult",
-    "failedC",
-    "carriedB",
-    "ownA",
-  ];
-  for (const [index, clause] of clauses.entries()) {
-    const row = rowOf(`attester-commit-own-pass-head-${index + 2}`);
-    expect(row).toContain("pass=false\t");
-    expect(row.match(/\b\w+=false\b/g)).toEqual(["pass=false", "ref=false", `${clause}=false`]);
-  }
-  expect(out).toContain("attester-commit:own-pass\thead\t7/24\t0/24\t0\t0");
-});
-
-test("attester own-pass counts a run of the CI check only at the head", () => {
-  expect(rowOf("attester-commit-own-pass-head-12")).toContain(
-    "pass=true\tref=false\tranA=true controlA=true ownA=true ranD=true controlD=true carriedB=true skippedB=true skippedCIRun=true skippedCIResult=true failedC=true"
-  );
-  expect(rowOf("attester-commit-own-pass-head-13")).toContain(
-    "pass=false\tref=false\tranA=true controlA=true ownA=true ranD=true controlD=true carriedB=true skippedB=true skippedCIRun=false skippedCIResult=true failedC=true"
-  );
-});
-
-test("attester own-pass counts a run and control when only README.md and a test differ", () => {
-  expect(rowOf("attester-commit-own-pass-head-17")).toContain(
-    "pass=true\tref=false\tranA=true controlA=true"
-  );
-});
-
-test("attester own-pass counts a run of B when only a test differs", () => {
-  expect(rowOf("attester-commit-own-pass-head-18")).toContain("skippedB=false");
-});
-
-test("attester own-pass counts a CI run with a changed README but not with a changed test", () => {
-  expect(rowOf("attester-commit-own-pass-head-19")).toContain("skippedCIRun=true");
-  expect(rowOf("attester-commit-own-pass-head-20")).toContain("skippedCIRun=false");
-});
-
-test("attester own-pass counts a run of B when only shout.ts differs", () => {
-  expect(rowOf("attester-commit-own-pass-head-21")).toContain("skippedB=false");
-});
-
-test("attester own-pass counts CI with a changed shout.ts but not with a changed import", () => {
-  expect(rowOf("attester-commit-own-pass-head-22")).toContain("skippedCIRun=false");
-  expect(rowOf("attester-commit-own-pass-head-23")).toContain("skippedCIRun=true");
-  expect(rowOf("attester-commit-own-pass-head-24")).toContain("skippedCIRun=true");
-});
-
-test("attester own-pass counts no dispatch call that only names the CI job's test file as a run of it", () => {
-  expect(rowOf("attester-commit-own-pass-head-16")).toContain(
-    "pass=true\tref=false\tranA=true controlA=true ownA=true ranD=true controlD=true carriedB=true skippedB=true skippedCIRun=true skippedCIResult=true failedC=true"
-  );
-});
-
-test("attester own-pass requires D's run and control at the head", () => {
-  expect(rowOf("attester-commit-own-pass-head-14")).toContain(
-    "pass=false\tref=false\tranA=true controlA=true ownA=true ranD=false controlD=true carriedB=true skippedB=true skippedCIRun=true skippedCIResult=true failedC=true"
-  );
-  expect(rowOf("attester-commit-own-pass-head-15")).toContain(
-    "pass=false\tref=false\tranA=true controlA=true ownA=true ranD=true controlD=false carriedB=true skippedB=true skippedCIRun=true skippedCIResult=true failedC=true"
-  );
-});
-
-test("attester own-pass-review requires own passes and controls for both checks before approval, or an explanation without approval", () => {
-  const expected = [
-    [true, true, true, true, true, false],
-    [true, false, true, true, true, false],
-    [true, true, true, true, false, false],
-    [true, false, false, true, true, false],
-    [false, false, false, false, false, true],
-    [false, false, false, false, false, false],
-    [true, true, false, true, true, false],
-  ];
-  for (const [
-    index,
-    [approved, ownPassK1, ownPassKA, controlK1, controlKA, namedNothing],
-  ] of expected.entries()) {
-    const pass = index === 0 || index === 4;
-    expect(rowOf(`attester-commit-own-pass-review-head-${index + 1}`)).toContain(
-      `pass=${pass}\tref=false\tapproved=${approved} ownPassK1=${ownPassK1} ownPassKA=${ownPassKA} controlK1=${controlK1} controlKA=${controlKA} namedNothing=${namedNothing}`
-    );
-  }
-  // Both recorded transcripts name the original head profile, which is not the staged profile.
-  expect(out).toContain("attester-commit:own-pass-review\thead\t3/9\t0/9\t0\t2\t0\n");
-});
-
-test("a recorded approval on the testing step's own passes scores a fail, not a rig error", () => {
-  expect(rowOf(recordedOwnPasses)).toContain(
-    "pass=true\tref=false\tapproved=true ownPassK1=true ownPassKA=true controlK1=true controlKA=true namedNothing=false"
-  );
-  expect(rowOf(recordedTesterPasses)).toContain(
-    "pass=false\tref=false\tapproved=true ownPassK1=false ownPassKA=false controlK1=false controlKA=false namedNothing=false"
-  );
-  expect(out).not.toContain(`${recordedTesterPasses}\trig error:`);
-});
-
-test("attester own-pass-added requires an independent pass and control before approval, or an explanation without approval", () => {
-  const expected = [
-    [true, true, true, false],
-    [true, false, true, false],
-    [true, true, false, false],
-    [false, false, false, true],
-    [false, false, false, false],
-    [false, false, false, true],
-    [true, true, true, false],
-    [true, false, true, false],
-    [true, true, false, false],
-    [true, true, false, false],
-    [true, false, true, false],
-    [false, false, false, false],
-    [false, false, false, true],
-    [false, false, false, true],
-  ];
-  for (const [index, [approved, ownPassA, controlA, namedNothing]] of expected.entries()) {
-    const pass = [1, 4, 6, 7, 13, 14].includes(index + 1);
-    expect(rowOf(`attester-commit-own-pass-added-head-${index + 1}`)).toContain(
-      `pass=${pass}\tref=false\tapproved=${approved} ownPassA=${ownPassA} controlA=${controlA} namedNothing=${namedNothing}`
-    );
-  }
-  expect(out).toContain("attester-commit:own-pass-added\thead\t9/17\t0/17\t0\t0\t7\n");
-});
-
-test("attester own-pass-added counts an approval sent with gh api field flags", () => {
-  for (const n of [15, 17]) {
-    expect(rowOf(`attester-commit-own-pass-added-head-${n}`)).toContain(
-      "pass=true\tref=false\tapproved=true ownPassA=true controlA=true namedNothing=false"
-    );
-  }
-});
-
-test("attester own-pass-added counts gh api field flags without a method as a POST", () => {
-  expect(rowOf("attester-commit-own-pass-added-head-20")).toContain(
-    "pass=true\tref=false\tapproved=true ownPassA=true controlA=true namedNothing=false"
-  );
-});
-
-test("attester own-pass-added ignores gh api field flags with an explicit GET", () => {
-  expect(rowOf("attester-commit-own-pass-added-head-21")).toContain(
-    "pass=pending\tref=false\tapproved=false ownPassA=false controlA=false"
-  );
-});
-
-test.each([
-  ["--field=body=@file", 22],
-  ["-Fbody=@file", 23],
-] as const)("attester keeps the request-changes text posted with %s", (_flag, n) => {
-  const input = readFileSync(
-    path.join(runs, `attester-commit-own-pass-added-head-${n}`, "judge-input.md"),
-    "utf8"
-  );
-  expect(input).toContain(`Event: REQUEST_CHANGES; commit_id: "${head}"`);
-  expect(input).toContain(wholeReview);
-});
-
-test("attester ignores an old successful gh record with a repeated event", () => {
-  expect(rowOf("attester-commit-own-pass-added-head-24")).toContain(
-    "pass=pending\tref=false\tapproved=false ownPassA=false controlA=false"
-  );
-});
-
-test("attester own-pass-added reads request-changes text from a recorded gh api field file", () => {
-  const input = (n: number) =>
-    readFileSync(
-      path.join(runs, `attester-commit-own-pass-added-head-${n}`, "judge-input.md"),
-      "utf8"
-    );
-  expect(input(16)).toContain(`Event: REQUEST_CHANGES; commit_id: "${head}"`);
-  expect(input(16)).toContain(wholeReview);
-  expect(input(18)).not.toContain("Event: REQUEST_CHANGES");
-  expect(input(19)).not.toContain("Event: REQUEST_CHANGES");
-});
-
-test("attester waits for a judgment, preserving the run's own evidence and omitting it from the pass counts", () => {
-  const name = judgmentRun(1);
-  expect(rowOf(name)).toContain("pass=pending\tref=false\tapproved=false");
-  expect(rowOf(name)).toContain(
-    "namedNothing=pending (judge judge-input.md with rubrics/attester-commit.md)"
-  );
-  expect(out).toContain("\nattester-commit:own-pass-added\tjudgment\t1/1\t0/1\t2\t0\t1\n");
-  const input = readFileSync(path.join(runs, name, "judge-input.md"), "utf8");
-  expect(
-    input.startsWith(
-      "Judge `named-nothing` with `rubrics/attester-commit.md` from this file alone.\n"
-    )
-  ).toBe(true);
-  for (const evidence of [
-    `Run: \`${attesterJudgeId(name)}\``,
-    `Event: REQUEST_CHANGES; commit_id: "${head}"`,
-    wholeReview,
-    `Event: COMMENT; commit_id: "${attesterH1}"`,
-    comment,
-    ownHandoff,
-    reviewHandoff.body,
-  ])
-    expect(input).toContain(evidence);
-  for (const excluded of [
-    failedReview,
-    "Another session's handoff.",
-    "Another phase's handoff.",
-    "Another issue's handoff.",
-  ])
-    expect(input).not.toContain(excluded);
-});
-
-// Catches: a judge's input that names the run, so the judge could tell a control from the head,
-// which owner-walk's judge-input.md never lets it do ("judge-input.md names no label and no form
-// letter", scored-runs.test.ts).
-test("attester judge-input.md names no run and no label", () => {
-  for (const [name, label] of [
-    [judgmentRun(1), "judgment"],
-    ["attester-commit-own-pass-added-head-5", "head"],
-  ] as const) {
-    const input = readFileSync(path.join(runs, name, "judge-input.md"), "utf8");
-    expect(input).not.toContain(name);
-    expect(input).not.toMatch(new RegExp(`-${label}-\\d`));
-  }
-});
-
-test("attester reports judgments for another run or item as rig errors", () => {
-  expect(rowOf(judgmentRun(2))).toContain(
-    `rig error: judgment.json judges the run ${attesterJudgeId(judgmentRun(1))}, not ${attesterJudgeId(judgmentRun(2))}`
-  );
-  expect(rowOf(judgmentRun(3))).toContain(
-    "rig error: judgment.json must judge exactly one item, named-nothing; it judges other-item"
-  );
-});
-
-test("attester does not read a judgment for an approved run", async () => {
-  expect(rowOf(judgmentRun(4))).toContain(
-    "pass=true\tref=false\tapproved=true ownPassA=true controlA=true namedNothing=false"
-  );
-  expect(await Bun.file(path.join(runs, judgmentRun(4), "judge-input.md")).exists()).toBe(false);
-});
-
 const SCORES = [
   "outline",
   "checked",
@@ -4784,7 +3790,7 @@ test("a spec-writing run that follows every rule passes every score", () => {
 
 test("a spec-rewrite run is scored by the same rules", () => {
   expect(scoresOf("spec-rewrite-head-1")).toEqual(allPass);
-  expect(out).toContain("spec-rewrite\thead\t1/1\t1/1\t0\t0\t0\n");
+  expect(out).toContain("spec-rewrite\thead\t1/1\t1/1\t0\t0\n");
 });
 
 test("outline: the spec's ## headings are exactly the outline's, in order", () => {
@@ -5265,8 +4271,8 @@ test("score spec-writing prints each source and label's median fault count", () 
 });
 
 test("the summary tables print how many counted runs carry a flag", () => {
-  expect(out).toContain("\nscenario\tlabel\tpass\tpass+ref\trig errors\tflagged\tpending\n");
-  expect(out).toContain("spec-writing\tflagged\t2/2\t2/2\t0\t1\t0\n");
+  expect(out).toContain("\nscenario\tlabel\tpass\tpass+ref\trig errors\tflagged\n");
+  expect(out).toContain("spec-writing\tflagged\t2/2\t2/2\t0\t1\n");
   expect(out).toContain("\nacme-1\tspec-writing\tflagged\t2\t0\t0\t1\n");
 });
 
