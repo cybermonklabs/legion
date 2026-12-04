@@ -40,8 +40,9 @@ It migrates nothing and holds one connection. It exits 2 on a usage error (`--he
 usage), and 1 when `DATABASE_URL` is missing or the database cannot be reached or read, saying why
 on stderr with no password.
 
-With psql, from this directory (example-org/deployment's `transcript-store/comment-delivery/run.sh`
-runs this form):
+With psql, from this directory. A psql runner, example-org/deployment's
+`transcript-store/comment-delivery/run.sh` included, must pass `-q`, as these commands do: without
+it, each script's `set local statement_timeout = 0` writes a leading `SET` line into the output.
 
 ```bash
 psql "$DATABASE_URL" --single-transaction -q -X -v ON_ERROR_STOP=1 --csv \
