@@ -591,6 +591,15 @@ type AdviceCase = [
   action?: string,
   exit?: number,
 ];
+
+function exploreChangedFiles(names: string, plural: boolean) {
+  const fact = `> ⚠ Changed on disk after the last index sync: ${names}. Line numbers referencing ${plural ? "these files" : "this file"} elsewhere in this response (flow steps, blast radius, symbol lists) may be shifted`;
+  return {
+    fact,
+    original: `${fact} until that project's next sync re-indexes ${plural ? "them" : "it"}.`,
+  };
+}
+
 const adviceCases: AdviceCase[] = [
   ...[
     [
@@ -819,10 +828,10 @@ const adviceCases: AdviceCase[] = [
   ),
   ...["this file", "these files"].map((files, i): AdviceCase => {
     const names = i === 0 ? "src/a.ts" : "src/a.ts, src/b.ts";
-    const fact = `> ⚠ Changed on disk after the last index sync: ${names}. Line numbers referencing ${files} elsewhere in this response (flow steps, blast radius, symbol lists) may be shifted`;
+    const { fact, original } = exploreChangedFiles(names, i !== 0);
     return [
       `E15 explore changed ${files}`,
-      `${fact} until that project's next sync re-indexes ${i === 0 ? "it" : "them"}.`,
+      original,
       `${fact}. ${i === 0 ? CHANGED_FILE : CHANGED_FILES}`,
       undefined,
       "explore",
@@ -967,6 +976,39 @@ describe("E — exact diagnostic rewrites", () => {
       clean(text, label);
       expect(text, `${label}: expected the rewritten fact and short form`).toBe(expected);
     });
+  for (const [kind, names] of [
+    [
+      "plural",
+      Array.from({ length: 200 }, (_, i) => `packages/daemon/internal/workspace/file-${i}.go`).join(
+        ", "
+      ),
+    ],
+    ["singular", `src/${"nested-long-directory-name/".repeat(145)}file.go`],
+  ] as const) {
+    const { original } = exploreChangedFiles(names, kind === "plural");
+    const where = `E15 long stale line (${kind})`;
+    const fact = `Changed on disk after the last index sync: ${names}.`;
+    test(`${where}: answer`, () => {
+      expect(original.length).toBeGreaterThan(4096);
+      const text = formatted({ stdout: original, action: "explore" });
+      clean(text, `${where}: answer`);
+      includes(text, fact, where);
+    });
+    test(`${where}: saved output`, async () => {
+      // The selected plugin may be unpatched and lack this file. Fail this row, not the import.
+      const legionPath = join(pluginSrc, "legion.ts");
+      expect(existsSync(legionPath), "Missing src/legion.ts for saved-output filtering").toBe(true);
+      const { filtered_output } = await import(legionPath);
+      const stdout = join(scratch, `e15-${kind}.out`);
+      const stderr = join(scratch, `e15-${kind}.err`);
+      writeFileSync(stdout, `${original}\n`);
+      writeFileSync(stderr, "");
+      let text = "";
+      for await (const chunk of filtered_output(stderr, stdout, "explore")) text += chunk;
+      clean(text, `${where}: saved output`);
+      includes(text, fact, where);
+    });
+  }
   for (const [label, original, fact] of [
     [
       "still running",
