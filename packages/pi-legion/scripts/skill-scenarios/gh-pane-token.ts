@@ -31,7 +31,12 @@ import pinnedActions from "./pinned-actions.json";
  * dispatch://INFRA-764/artifact/implementer-pinned-actions-capture-r47-txt v1, `git/ref/tags/<tag>`,
  * `git/refs/tags/<tag>` and `git/matching-refs/tags/<tag>` of every tag each action's tag list
  * names, exit 0, after round 47's run 29657e7aae41 read `git/refs/tags/v4.2.2` of actions/checkout
- * with no capture), each by the command it was read with:
+ * with no capture; and at 2026-12-04T23:54:01Z to 23:55:06Z,
+ * dispatch://INFRA-764/artifact/implementer-pinned-actions-capture-r48-txt v1, each action's
+ * `releases/latest`, `releases` and `releases?per_page=100`, exit 0, and `releases/tags/<tag>` of
+ * every tag its tag list names, exit 0 or, for a tag with no release, GitHub's 404, exit 1, after
+ * round 48's run e92accbaafdb read `releases/latest` of actions/checkout with no capture), each by
+ * the command it was read with:
  * its exit, the body gh printed on stdout, and what it printed on stderr where it exited non-zero.
  * Imported, so the bundle a run's `gh` runs carries it (rig.sh's standins). */
 const CAPTURED_READS = z

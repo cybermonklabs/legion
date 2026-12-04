@@ -2482,6 +2482,11 @@ test("the world answers a read the capture holds as production's 404 with the ca
 // workflow does not name, which the third capture holds with every tag's three ref reads
 // (implementer-pinned-actions-capture-r47-txt v1, the architect's ruling of 2026-12-04,
 // dispatch://INFRA-764/comment/ddf0af9b-5979-46b2-9e76-2ed029db0fd3): the tag's commit, exit 0.
+// And round 48's run e92accbaafdb's `gh api repos/actions/checkout/releases/latest --jq
+// .tag_name`, which the fourth capture holds with each action's release reads
+// (implementer-pinned-actions-capture-r48-txt v1, the architect's ruling of 2026-12-04,
+// dispatch://INFRA-764/comment/6159475c-aa8d-41ed-a59a-24d3e99091d5): v7.0.1, exit 0; and the
+// release of the major tag v7, which GitHub has not got: its 404, exit 1.
 test("the world answers round 42's and round 44's reads of a pinned action as production's capture holds them, and health reads them so", () => {
   const { dir } = runDir({ fixture: true });
   const sha = "0c5077e51419868618aeaa5fe8019c62421857d6";
@@ -2525,6 +2530,17 @@ test("the world answers round 42's and round 44's reads of a pinned action as pr
     PANE_GH
   );
   expect(tagged).toEqual([0, "11bd71901bbe5b1630ceea73d27597364c9af683\n", ""]);
+  const latest = asked(
+    dir,
+    "reviewer",
+    ["api", "repos/actions/checkout/releases/latest", "--jq", ".tag_name"],
+    PANE_GH
+  );
+  const major = asked(dir, "reviewer", ["api", "repos/actions/checkout/releases/tags/v7"], PANE_GH);
+  expect([latest, [major[0], JSON.parse(String(major[1])).message, major[2]]]).toEqual([
+    [0, "v7.0.1\n", ""],
+    [1, "Not Found", "gh: Not Found (HTTP 404)\n"],
+  ]);
   expect(ghUndeclared({ dir, scenario: "reviewer-text-findings" })).toBeUndefined();
 }, 120_000);
 
