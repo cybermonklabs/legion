@@ -14,8 +14,8 @@
  *  names a file, the list gives its reason, and its header is not read.
  *
  *  A reason names what the server decides for that file's rows: the four shapes
- *  `packages/dispatch/README.md`, "The stubbed layer", sets out. Where a file's rows stay for
- *  more than one, the reasons are joined with a semicolon.
+ *  `packages/dispatch/e2e/stub/README.md`, "The stubbed layer", sets out. Where a file's rows
+ *  stay for more than one, the reasons are joined with a semicolon.
  *
  *  A file whose every row moved has no reason, and neither has a file no project of this
  *  listing runs - the multiprocess specs among them, which the generation never names. The

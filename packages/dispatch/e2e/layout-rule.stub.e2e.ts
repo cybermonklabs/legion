@@ -3,8 +3,8 @@
  *  `checkLayout` (`e2e/layout-check.ts`). A layout reading is what the browser draws from the
  *  page's GET answers and the frames its document and live sockets carry, with no write of the
  *  row's own read back, so each row runs against its recording rather than against a harness
- *  (packages/dispatch/README.md, "The stubbed layer"): the HAR answers the HTTP reads, and
- *  `e2e/layout-sockets.ts` answers the sockets from the frames the recording run kept.
+ *  (packages/dispatch/e2e/stub/README.md, "The stubbed layer"): the HAR answers the HTTP reads,
+ *  and `e2e/layout-sockets.ts` answers the sockets from the frames the recording run kept.
  *
  *  A row fails on any breach a reading finds, on a group the route must mark and the page does
  *  not, and on a page that drew too little. Each reading prints one `LAYOUT …` line to stdout.

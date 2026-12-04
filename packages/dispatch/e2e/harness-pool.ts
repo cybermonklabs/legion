@@ -301,7 +301,7 @@ async function startPool(count: number, options: StackPoolOptions): Promise<read
     const given = (env.DATABASE_URL ?? "").trim();
     runDir = mkdtempSync(join(tmpdir(), "dispatch-e2e-run-"));
     // A run of one stack against the database the caller named starts no Postgres, which is what
-    // every other user of this harness does (packages/dispatch/README.md).
+    // every other user of this harness does (packages/dispatch/e2e/README.md, "End-to-end tests").
     const postgres =
       count === 1 && given !== ""
         ? undefined

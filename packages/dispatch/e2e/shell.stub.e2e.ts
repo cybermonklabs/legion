@@ -4,9 +4,9 @@
  *  Every row here is about the page: a chunk the browser could not download, a `whoami` the row
  *  itself refuses, a sidebar taller than the viewport, the gutter a route with no margin takes.
  *  None of it is a claim about what the server computes, so each runs against a recording rather
- *  than against a harness (packages/dispatch/README.md, "The stubbed layer"). Three of them run
- *  with no recording at all, and take no `scene`: their page never reaches the API, because the
- *  row answers `whoami` itself or the entry chunk never loads.
+ *  than against a harness (packages/dispatch/e2e/stub/README.md, "The stubbed layer"). Three of
+ *  them run with no recording at all, and take no `scene`: their page never reaches the API,
+ *  because the row answers `whoami` itself or the entry chunk never loads.
  *
  *  What stayed in `shell.e2e.ts`, and why, is written there.
  */

@@ -1,6 +1,6 @@
 /** A directive the schema does not know, drawn wherever the page draws a body: what the renderer
- *  does with one fixed answer, so it runs against a recording (packages/dispatch/README.md, "The
- *  stubbed layer").
+ *  does with one fixed answer, so it runs against a recording
+ *  (packages/dispatch/e2e/stub/README.md, "The stubbed layer").
  */
 import { expect } from "@playwright/test";
 
@@ -27,8 +27,8 @@ import { stubbed } from "./stub/stub-test";
 // turn id, so the bodies do not have to be told apart by their content.
 //
 // The row reads what the Conversation draws from bodies the server already stored, so it runs
-// against a recording rather than against a harness (packages/dispatch/README.md, "The stubbed
-// layer").
+// against a recording rather than against a harness (packages/dispatch/e2e/stub/README.md, "The
+// stubbed layer").
 
 const agent = {
   actor: { id: "e2e-directive-agent", kind: "session" as const },
