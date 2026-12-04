@@ -59,11 +59,18 @@
 #
 # A run keeps its progress beside the output, in <output>.work/ (mode 700; never the token): the
 # arguments it was given (args), the issue listing (issues.tsv), every request of every run
-# (requests.tsv) and, for each issue exported, its records and what it added to each count
-# (issue-<index>.jsonl and issue-<index>.counts; the .jsonl is renamed into place last, so it alone
-# marks the issue done). A run that fails or is interrupted keeps the directory and names it on
-# stderr, and the same command run again resumes it: it reads the listing kept there, skips each
-# issue already exported and says on stdout how many. A run with other arguments is refused; a run
+# (requests.tsv) and, for each issue exported, what it added to each count (issue-<index>.counts,
+# kept until the run succeeds) and, until it is joined, its records (issue-<index>.jsonl, renamed
+# into place last, so it alone marks the issue exported). Once every issue is exported, the run
+# joins their records in the listing's order into the records file it moves to the output
+# (records.jsonl), after the corpus record and before the project's own documents, and records how
+# far the join has gone (joined: the index of the issue joined last and the records file's size
+# then). Each issue's file is removed once that record names it, so the disk holds the export
+# once, and twice only the issue being appended. A run that fails or is interrupted keeps the
+# directory and names it on stderr, and the same command run again resumes it: it reads the
+# listing kept there, skips each issue already exported or joined and says on stdout how many, cuts
+# the records file back to the size the join recorded last, which drops a partial append and the
+# project's own documents, and goes on from there. A run with other arguments is refused; a run
 # without --to ends at the time it starts, so it never resumes another. The end record and stdout
 # count the requests of every run; the guard's baseline and its windows, those of the run in
 # progress. A run that succeeds writes the output and removes the directory.
@@ -118,7 +125,7 @@ done
 [[ -n "$project" && -n "$output" ]] || usage
 [[ "$parts" == 1 || "$parts" == 4 ]] || usage
 readonly project output from to parts
-for tool in python3 sha256sum; do
+for tool in python3 sha256sum truncate; do
   command -v "$tool" >/dev/null || { printf '%s is required\n' "$tool" >&2; exit 1; }
 done
 scripts_dir="$(cd "$(dirname "$0")" && pwd)"
@@ -518,10 +525,6 @@ readonly -a counters=(issue_count ask_count ask_event_count post_count document_
                      hidden_count versions_cut versions_refused withheld_unverified withheld_unestablished
                      versions_read versions_unread posts_body_skipped posts_history_skipped asks_after posts_after)
 for counter in "${counters[@]}"; do printf -v "$counter" '%d' 0; done
-records_file="$workdir/output.jsonl"
-jq -nc --arg project "$project" --arg from "$window_from" --arg to "$window_to" \
-  '{record: "corpus", format: "packages/envoy/internal/dispatch/askreplay/records.go",
-    project: $project, from: $from, to: $to}' >"$records_file"
 
 worker_pids=()
 work_kept=0
@@ -554,6 +557,7 @@ trap 'exit 143' TERM
 # The run's progress (the header says what each file holds). A run without --to reads the time it
 # started as its end, so its arguments match no earlier run's.
 readonly work="$output.work" run_args="$project --from $from --to $to --parts $parts"
+records_file="$work/records.jsonl"
 resumed=0
 if [[ -e "$work" ]]; then
   kept_args=""
@@ -567,6 +571,10 @@ else
 fi
 work_kept=1
 dispatch_requests_log "$work/requests.tsv"
+# How far a join has gone (join_issues): the index of the issue joined last, -1 before the first,
+# and the records file's size then.
+joined=-1 joined_size=0
+[[ ! -f "$work/joined" ]] || read -r joined joined_size <"$work/joined"
 if ((parts == 4)); then
   dispatch_guard_open
 fi
@@ -624,7 +632,7 @@ export_issue() {
 }
 
 # export_part PART exports each issue of the listing whose index is PART modulo parts and that no
-# run has exported yet, into its own records and counts in $work.
+# run has exported or joined yet, into its own records and counts in $work.
 export_part() {
   local part="$1" run_dir="$workdir"
   local workdir="$run_dir/part-$part"
@@ -633,7 +641,7 @@ export_part() {
   : >"$workdir/parents.tsv"
   while IFS=$'\t' read -r key made; do
     done_file="$work/issue-$index.jsonl"
-    if ((index % parts == part)) && [[ ! -f "$done_file" ]]; then
+    if ((index % parts == part && index > joined)) && [[ ! -f "$done_file" ]]; then
       records_file="$done_file.tmp"
       : >"$records_file"
       for counter in "${counters[@]}"; do printf -v "$counter" '%d' 0; done
@@ -662,17 +670,47 @@ export_parts() {
     ((status == 0)) || fail "issue part $((part + 1)) exited $status"
     worker_pids[part]=""
   done
-  # Each issue's counts, and its records in the listing's order, not the order the parts finished
-  # in, whichever run exported it.
+  # Each issue's counts, whichever run exported it.
   for ((index = 0; index < issue_total; index++)); do
     mapfile -t counts <"$work/issue-$index.counts"
     for i in "${!counters[@]}"; do
       counter="${counters[i]}"
       printf -v "$counter" '%d' "$((${!counter} + counts[i]))"
     done
-    printf '%s\0' "$work/issue-$index.jsonl"
-  done >"$workdir/issue-files"
-  xargs -0 -r cat <"$workdir/issue-files" >>"$records_file"
+  done
+}
+
+# record_joined INDEX records that the records file ends with the issue INDEX, and its size now,
+# written whole under another name and renamed, so a run stopped at any point leaves one whole.
+record_joined() {
+  printf '%d %d\n' "$1" "$(wc -c <"$records_file")" >"$work/joined.tmp"
+  mv "$work/joined.tmp" "$work/joined"
+}
+
+# join_issues appends each issue's records to the records file in the listing's order, not the
+# order the parts finished in, whichever run exported it, and removes the issue's file once its
+# place is recorded. The corpus record opens the file when the join starts. A join a run stopped
+# goes on from the issue after the one joined last, with the file cut back to the size it had then.
+join_issues() {
+  local index held=0
+  if [[ -f "$work/joined" ]]; then
+    [[ ! -f "$records_file" ]] || held="$(wc -c <"$records_file")"
+    ((held >= joined_size)) ||
+      fail "$records_file holds $held bytes, fewer than the $joined_size $work/joined records: remove $work to start again"
+    truncate -s "$joined_size" "$records_file"
+    # A run stopped between the record and the removal leaves the issue's file.
+    ((joined < 0)) || rm -f "$work/issue-$joined.jsonl"
+  else
+    jq -nc --arg project "$project" --arg from "$window_from" --arg to "$window_to" \
+      '{record: "corpus", format: "packages/envoy/internal/dispatch/askreplay/records.go",
+        project: $project, from: $from, to: $to}' >"$records_file"
+    record_joined -1
+  fi
+  for ((index = joined + 1; index < issue_total; index++)); do
+    cat "$work/issue-$index.jsonl" >>"$records_file"
+    record_joined "$index"
+    rm "$work/issue-$index.jsonl"
+  done
 }
 
 [[ -f "$work/issues.tsv" ]] || list_issues
@@ -682,15 +720,19 @@ awk -F'\t' '$3 == "false" { print $1 "\t" $2 }' "$work/issues.tsv" >"$workdir/is
 issues_after="$(awk -F'\t' '$3 != "false"' "$work/issues.tsv" | wc -l)"
 issue_total="$(wc -l <"$workdir/issues.tsv")"
 if ((resumed)); then
-  exported=0
-  for ((index = 0; index < issue_total; index++)); do
+  # The issues joined, and those exported and not joined yet.
+  exported=$((joined + 1))
+  for ((index = joined + 1; index < issue_total; index++)); do
     [[ ! -f "$work/issue-$index.jsonl" ]] || exported=$((exported + 1))
   done
   printf 'resumed: %d of %d issues already exported in %s\n' "$exported" "$issue_total" "$work"
 fi
 export_parts
+join_issues
 
-# The project's own documents, each with its own event log, asks and comments.
+# The project's own documents, each with its own event log, asks and comments. A run that resumes
+# a join that had reached them exports them again: the join cut the records file back to its last
+# issue.
 get "/projects/$(uri "$project")/artifacts" | jq -c '.[] | select(.issue_key == null)' >"$workdir/project-documents.jsonl"
 while IFS= read -r document; do
   : >"$workdir/ask-blocks.tsv"

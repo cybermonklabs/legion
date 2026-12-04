@@ -2,8 +2,8 @@
 # Tests the split replay's load guard and the export's resume. The guard's admission, monitor and
 # retries run with fake GET attempts and a fake clock, so the test need not wait ten minutes. get
 # goes through a running guard to a fake HTTP server; the version text refusals use a fake curl;
-# and the export of a tiny project on the same fake server is stopped by a failed request and then
-# resumed by the same command.
+# and the export of a tiny project on the same fake server is stopped by a failed request, or by a
+# write that fails part way through its join, and then resumed by the same command.
 set -euo pipefail
 
 script_dir="$(cd "$(dirname "$0")" && pwd)"
@@ -299,7 +299,8 @@ PY
 )
 
 # The fake Dispatch: the routes get's test reads, and a tiny project ACME for the export, in which
-# the token may not read ACME-3 and ACME-6 was made after the window. Each request is logged as
+# the token may not read ACME-3, ACME-6 was made after the window, and two documents, each with one
+# file version, are the project's own. Each request is logged as
 # "<connection number>\t<status>\t<path>"; a path written to the file `fail` is answered 400.
 fake="$workdir/fake"
 mkdir "$fake"
@@ -344,6 +345,14 @@ events = {
 }
 
 
+def document(number, slug, at):
+    return {"id": f"doc-{number}", "slug": slug, "name": f"{slug}.png", "kind": "file", "issue_key": None,
+            "created_at": at, "versions": [{"number": 1, "created_at": at, "mime": "image/png"}]}
+
+
+documents = [document(1, "context", "2026-11-07T10:00:00Z"), document(2, "layout", "2026-11-08T10:00:00Z")]
+
+
 def answer(path, query):
     global flaky
     if path == "/api/v1/ok":
@@ -361,6 +370,8 @@ def answer(path, query):
     if path == "/api/v1/references":
         return (404, {"error": "not found"}) if query.get("to") == ["dispatch://ACME-3"] else (200, {})
     if path == "/api/v1/projects/ACME/artifacts":
+        return 200, documents
+    if re.fullmatch(r"/api/v1/artifacts/doc-[0-9]+/events", path):
         return 200, []
     match = re.fullmatch(r"/api/v1/issues/([A-Z]+-[0-9]+)(/events)?", path)
     if match and match[1] in created:
@@ -486,11 +497,52 @@ summary() { awk '!/^(resumed|requests|bytes|sha256): /' "$1"; }
 fail() { printf 'FAIL: %s\n' "$*" >&2; exit 1; }
 window=(--from 2026-11-01T00:00:00Z --to 2026-12-01T00:00:00Z)
 
-export_run "$workdir/reference.jsonl" "${window[@]}" >"$workdir/reference.out" 2>"$workdir/reference.err" ||
+# The cat an export runs where $stubs is first on PATH: STUB_CAT, the real one, except that it
+# writes half of the file STUB_STOP names and fails, as a write fails part way on a full disk; and
+# where STUB_MEASURE names a file, it adds a line to it after each call: the bytes the output
+# STUB_OUTPUT and its .work/ hold in .jsonl files (the records), in the issue file the call
+# appended (0 for any other call), in every file, and in the counts files.
+stubs="$workdir/stubs" real_cat="$(type -P cat)"
+mkdir "$stubs"
+cat >"$stubs/cat" <<'STUB'
+#!/usr/bin/env bash
+if [[ -n "${STUB_STOP:-}" && $# == 1 && "$1" == "$STUB_STOP" ]]; then
+  head -c "$(($(wc -c <"$1") / 2))" "$1"
+  : >"$STUB_STOPPED"
+  exit 1
+fi
+status=0
+"$STUB_CAT" "$@" || status=$?
+if [[ -n "${STUB_MEASURE:-}" ]]; then
+  appended=0
+  [[ $# != 1 || "$1" != "$STUB_OUTPUT.work/issue-"*.jsonl ]] || appended="$(wc -c <"$1")"
+  find "$STUB_OUTPUT" "$STUB_OUTPUT.work" -maxdepth 1 -type f -printf '%f\t%s\n' 2>/dev/null |
+    awk -F'\t' -v appended="$appended" '{ all += $2 } $1 ~ /\.jsonl$/ { records += $2 }
+      $1 ~ /\.counts$/ { counts += $2 } END { printf "%d\t%d\t%d\t%d\n", records, appended, all, counts }' \
+      >>"$STUB_MEASURE"
+fi
+exit "$status"
+STUB
+chmod 700 "$stubs/cat"
+
+PATH="$stubs:$PATH" STUB_CAT="$real_cat" STUB_MEASURE="$workdir/measure.tsv" STUB_OUTPUT="$workdir/reference.jsonl" \
+  export_run "$workdir/reference.jsonl" "${window[@]}" >"$workdir/reference.out" 2>"$workdir/reference.err" ||
   fail "the uninterrupted export failed: $(<"$workdir/reference.err")"
 [[ "$(<"$workdir/reference.out")" == *"issues exported: 4 (hidden: 1)"*"filed after the window, not read: issues 1,"* ]] ||
   fail "the uninterrupted export did not read the fake project: $(<"$workdir/reference.out")"
 [[ ! -e "$workdir/reference.jsonl.work" ]] || fail "a run that succeeded kept its progress directory"
+
+# The join holds each issue's records once: at each issue it appends, the records the output and
+# its .work/ hold besides that issue's are the same, the corpus record and every issue once,
+# whichever issue the join has reached. A join that kept the issues joined would hold more at each.
+mapfile -t held < <(awk -F'\t' '$2 > 0 { print $1 - $2 }' "$workdir/measure.tsv" | sort -u)
+read -r appends largest peak counts < <(awk -F'\t' '$2 > 0 { n++; if ($2 > l) l = $2; if ($3 > p) p = $3; c = $4 }
+  END { print n + 0, l + 0, p + 0, c + 0 }' "$workdir/measure.tsv")
+one_copy="$(wc -c <"$workdir/reference.jsonl")"
+((appends == 5 && ${#held[@]} == 1 && held[0] < one_copy)) ||
+  fail "the join did not hold each issue once; <records> <issue appended> at each of its $appends appends: $(awk -F'\t' '$2 > 0 { print $1, $2 }' "$workdir/measure.tsv" | paste -sd,)"
+printf 'PASS: the join holds each issue once: at each of its %d appends, %d bytes of records besides the issue appended (at most %d), and at most %d bytes in all in the output and its .work/, %d of them in counts files; the output is %d bytes\n' \
+  "$appends" "${held[0]}" "$largest" "$peak" "$counts" "$one_copy"
 
 for parts in 1 4; do
   output="$workdir/resumed-$parts.jsonl" work="$workdir/resumed-$parts.jsonl.work"
@@ -547,3 +599,57 @@ for parts in 1 4; do
   printf 'PASS: --parts %s: a stopped export resumes, reads only the %s issues left, and writes the uninterrupted output\n' \
     "$parts" "$((5 - exported))"
 done
+
+# resumes_whole LABEL OUTPUT FIRST_REQUESTS: the same command resumes the run of OUTPUT that stopped
+# after it exported every issue, having made FIRST_REQUESTS requests. It finds every issue
+# exported, reads none of them again, and writes the uninterrupted run's output and stdout, its end
+# record counting the requests of both runs.
+resumes_whole() {
+  local label="$1" output="$2" first_requests="$3" work="$2.work" requests
+  : >"$fake/requests.log"
+  export_run "$output" "${window[@]}" >"$workdir/second.out" 2>"$workdir/second.err" ||
+    fail "$label: the resumed export failed: $(<"$workdir/second.err")"
+  [[ "$(head -n 1 "$workdir/second.out")" == "resumed: 5 of 5 issues already exported in $work" ]] ||
+    fail "$label: the resumed run said $(head -n 1 "$workdir/second.out")"
+  ! awk -F'\t' '$3 ~ /^\/api\/v1\/(issues(\/|\?)|references\?to=dispatch%3A%2F%2FACME-)/ { found = 1 } END { exit !found }' \
+    "$fake/requests.log" || fail "$label: the resumed run read an issue again: $(<"$fake/requests.log")"
+  [[ "$(records "$output")" == "$(records "$workdir/reference.jsonl")" ]] ||
+    fail "$label: the resumed output differs from the uninterrupted one"
+  [[ "$(summary "$workdir/second.out")" == "$(summary "$workdir/reference.out")" ]] ||
+    fail "$label: the resumed run's stdout differs from the uninterrupted one's"
+  requests=$((first_requests + $(wc -l <"$fake/requests.log")))
+  [[ "$(jq 'select(.record == "end") | .requests' "$output")" == "$requests" ]] ||
+    fail "$label: the end record does not count the $requests requests of both runs"
+  [[ ! -e "$work" && "$(stat -c %a "$output")" == 600 ]] ||
+    fail "$label: the resumed run did not write its output with mode 600 and remove $work"
+}
+
+# A write that fails part way through ACME-4, the fourth issue the join appends, stops the join
+# after it joined three; the same command cuts the partial append off and joins the rest.
+output="$workdir/join-stopped.jsonl" work="$workdir/join-stopped.jsonl.work"
+: >"$fake/requests.log"
+status=0
+PATH="$stubs:$PATH" STUB_CAT="$real_cat" STUB_STOP="$work/issue-3.jsonl" STUB_STOPPED="$workdir/join-stopped" \
+  export_run "$output" "${window[@]}" >"$workdir/first.out" 2>"$workdir/first.err" || status=$?
+((status != 0)) || fail "the export whose join a failed write stops succeeded"
+[[ -e "$workdir/join-stopped" && -d "$work" && ! -e "$output" ]] ||
+  fail "the join did not stop at ACME-4 and keep $work: $(<"$workdir/first.err")"
+! awk -F'\t' '$3 == "/api/v1/projects/ACME/artifacts" { found = 1 } END { exit !found }' "$fake/requests.log" ||
+  fail "the run whose join stopped read the project's documents"
+resumes_whole "a join stopped part way" "$output" "$(wc -l <"$fake/requests.log")"
+printf 'PASS: a join stopped part way through an issue resumes, reads no issue again, and writes the uninterrupted output\n'
+
+# A run stopped while it exports the project's own documents, after it joined every issue and
+# wrote the first document: the same command exports the documents again, each once.
+output="$workdir/documents-stopped.jsonl" work="$workdir/documents-stopped.jsonl.work"
+printf '/api/v1/artifacts/doc-2/events\n' >"$fake/fail"
+: >"$fake/requests.log"
+status=0
+export_run "$output" "${window[@]}" >"$workdir/first.out" 2>"$workdir/first.err" || status=$?
+((status != 0)) || fail "the export a 400 on the second document stops succeeded"
+[[ -d "$work" && ! -e "$output" ]] || fail "the run stopped in the project's documents did not keep $work"
+awk -F'\t' '$3 ~ /^\/api\/v1\/artifacts\/doc-1\/events/ { found = 1 } END { exit !found }' "$fake/requests.log" ||
+  fail "the run did not export the first document before it stopped: $(<"$fake/requests.log")"
+rm "$fake/fail"
+resumes_whole "a run stopped in the project's documents" "$output" "$(wc -l <"$fake/requests.log")"
+printf '%s\n' "PASS: a run stopped in the project's documents resumes, reads no issue again, and writes the uninterrupted output"
