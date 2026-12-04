@@ -46,8 +46,13 @@ const blobHashCacheSize = 65536
 // maxHaveCommits bounds how many known-present commit SHAs a repository caches in memory.
 const maxHaveCommits = 100_000
 
-// maintainTimeout bounds one maintenance pass, which no request's deadline governs.
-const maintainTimeout = 10 * time.Minute
+// maintainTimeout bounds one maintenance pass, which no request's deadline governs. A pass holds
+// the questions off only while it moves the loose objects aside, so a long repack costs them
+// nothing, while a pass the bound stops drops no loose object and leaves the clone to grow. In
+// dispatch://INFRA-7590's bound runs on the deployment repository's base, with the questions
+// asked beside it, a pass took 453 s and 600 s at 8 CPU, the second stopped at the old 10-minute
+// bound, and 472 s and 531 s at 16 CPU.
+const maintainTimeout = 30 * time.Minute
 
 // maintenanceTrash is the directory in a clone that holds each maintenance pass's trash: on the
 // clone's volume, so moving a loose-object directory there is a rename. git ignores a directory
