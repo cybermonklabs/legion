@@ -1560,9 +1560,12 @@ These are the steps of the boot that read such a directory, and none of them sto
 - The read for a clone an earlier daemon made, in `repos/github.com`, `workspaces` and `reviews` (`refuseWhatThePaneUserDoesNotOwn`), refuses only what no pane can make, as the paragraph above says, and passes everything else.
 
 - The boot gate runs Oh My Pi as the pane user over the Oh My Pi profile under that user's `HOME`, the profile every pane loads and can write: the check of each role's overlays, then the plugin verification.
-  It makes one attempt of the load probe, with no wait for a transient failure to pass, under the bound that the list of acts below gives, so a pane whose probe hangs, or that stops the gate's helper, holds the boot no longer than that bound.
-  Where it refuses or reaches that bound, the boot logs one warning that gives the gate's reason, and goes on.
-  Each launch then runs the whole gate again as the pane user before its pane starts, the same way and under the same bound.
+  The overlays' check runs Oh My Pi once for each overlay file it reads alone and once for each whole `PI_CONFIG_FILES` value of a role, each run under the bound of `run` in the list of acts below, two minutes, and a run that never answers does not stop the next.
+  The plugin verification then makes one attempt of the load probe, with no wait for a transient failure to pass, under the bound of `gate` there.
+  So the whole gate takes no longer than the sum of the `run` bounds of every overlay run and the `gate` bound, and of the end of each helper a pane stopped, even where a pane hangs the probe.
+  The end of a stopped helper is the two seconds of an orderly stop, then at most the end op's minute (`end`), then the two seconds the daemon gives its own sudo.
+  Where it refuses or reaches one of those bounds, the boot logs one warning that gives the gate's reason, and goes on.
+  Each launch then runs the whole gate again as the pane user before its pane starts, the same way and under the same bounds.
   Launches that ask while a run of the gate is in flight wait together for the one run that starts once it ends, so launches that ask at once, as every claim does on a boot that relaunches them all, start two runs between them at most, and each takes the answer of a run that began after it asked.
   A launch it refuses starts nothing and fails with the gate's reason, as a launch the runtime refuses fails, so the claim keeps that reason as its last start failure.
   Once the profile loads Legion's plugins again, the next launch passes, with no restart.

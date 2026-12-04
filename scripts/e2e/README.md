@@ -79,7 +79,9 @@ Each item below names a script, then what it proves.
   on the box `pane-user-sudo.sh` provisions, a daemon under `runtime.tmux.pane_user` whose worker pane is hostile, its stub planting, as the pane user, a symlink, a directory of its own, an empty `.git` and a `.git` at a name no repository has below `repos/github.com`, a symlink to a directory of its own at `panes/credentials`, and thirty symlinks at 250-byte names in `workspaces`;
   a launch whose gate helper the stub stops with SIGSTOP fails at its gate's bound, the claim's start failure and the daemon's log naming the gate op and the bound, the helper is gone afterwards, the daemon answers `/healthz` and a claims read throughout, and the retry starts its pane;
   the stub's write of long log lines on a gate helper's output through `/proc/<pid>/fd/1` is refused `Permission denied`, since that pipe is the daemon's user's, and the claim's pane starts;
-  with the stub's loop ended, `legion config check` as the daemon user passes the state directory as the pane left it, and a restart boots over it and serves, renaming the symlink at `panes/credentials` aside, naming the symlink below the shared clones, naming at most ten of the thirty workspaces entries and counting the rest in one line, with no line of the log longer than 8 KiB.
+  with the stub's loop ended, `legion config check` as the daemon user passes the state directory as the pane left it, and a restart boots over it and serves, renaming the symlink at `panes/credentials` aside, naming the symlink below the shared clones, naming at most ten of the thirty workspaces entries and counting the rest in one line, with no line of the log longer than 8 KiB;
+  with the stub's loop started again and forty clones of its own made below `repos/github.com`, a start of the daemon whose credential fix-up's helper the stub stops with SIGSTOP answers no `/healthz` while the helper stands stopped, serves no sooner than the fix-up's own deadline of two minutes and within that deadline, the end of the helper and a minute for the rest of the boot, logs one warning naming the `configure-credential` op and that deadline, and leaves no process of the pane user's stopped;
+  and a start whose boot probe's helper the stub kills logs one warning naming the op it killed and serves, a launch while the stub still kills is refused, its start failure naming the probe's reason, and the launch's next try, the stub's kills over, runs the probe again and starts its pane, the run's `launch_failure_limit` being 10 so that the kills fail no claim.
   Throwaway container only
 
 - `leak-guard-image-job.sh`
@@ -6507,7 +6509,7 @@ Each item below names a function, then what it does.
 
 - `pane_rig_daemon [PANE_USER]`
 
-  writes the stub Oh My Pi, this run's `legion.yaml` and the daemon's operator bearer, starts the outer tmux server and `legion start` inside it, and waits for the daemon to answer.
+  writes the stub Oh My Pi ([`lib/pane-stub.py`](#libpane-stubpy) after the line that names this run's instructions), this run's `legion.yaml` and the daemon's operator bearer, starts the outer tmux server and `legion start` inside it, and waits for the daemon to answer.
   With no PANE_USER it writes the plugin manifests the boot gate reads under the daemon's own `HOME`.
   With PANE_USER, `runtime.tmux.pane_user` names that user, and every directory the run made above what a pane reads is opened for that user to walk down.
   The gate runs as that user through the operator's sudo rule and reads the manifests of that user's own profile, which the caller installed as that user's own (`pane_user_box_provision`), so the run writes none and fails where it finds none.
@@ -6541,11 +6543,39 @@ Each item below names a function, then what it does.
 
 - `pane_rig_hostile ISSUE`, `pane_rig_hostile_act WORD` and `pane_rig_hostile_said ISSUE NAME`
 
-  the issue whose stub plants what a hostile pane leaves and then acts on gate helpers of its own user and on its own pi-legion manifest; the word that tells that loop what to do next (`stop`, `flood`, `idle` or `end`, or, for the manifest, `long-version`, `right-contract` or `put-back`); and a record (`planted`, `stopped`, `flooded`, `manifest-<word>` or `ended`) it wrote beside its report
+  the issue whose stub plants what a hostile pane leaves and then acts on helpers of its own user, on its own pi-legion manifest and below the shared clones; the word that tells that loop what to do next (`stop`, `flood`, `stop-fixup`, `kill-probe`, `idle` or `end`, or, for the manifest, `long-version`, `right-contract` or `put-back`, or `clones`); and a record (`planted`, `stopped`, `flooded`, `fixup-stopped`, `probe-killed`, `manifest-<word>`, `clones` or `ended`) it wrote beside its report.
+  [`lib/pane-stub.py`](#libpane-stubpy) says what each word does
 
-- `pane_rig_listed`, `pane_rig_stop_daemon`, `pane_rig_start_daemon` and `pane_rig_config_check`
+- `pane_rig_listed`, `pane_rig_stop_daemon`, `pane_rig_start_daemon`, `pane_rig_launch_daemon` and `pane_rig_config_check`
 
-  every claim the daemon serves, bounded to a minute; the stop and start of the run's daemon over the same state directory, database and nats-server; and `legion config check` as the daemon's user on the run's `legion.yaml`
+  every claim the daemon serves, bounded to a minute; the stop and start of the run's daemon over the same state directory, database and nats-server, and that start with no wait for the daemon to answer, for a caller that reads the boot while it runs; and `legion config check` as the daemon's user on the run's `legion.yaml`
+
+## lib/pane-stub.py
+
+The stub Oh My Pi of [`lib/pane-rig.sh`](#libpane-rigsh): the boot gate's probe, and a pane's agent.
+Python 3, standard library only.
+It is no program of its own: `pane_rig_write_stub` writes the stub every pane of a run launches from it, a `#!/usr/bin/env python3` line, the line `INSTRUCTIONS = '<path>'` that names the run's instructions, and this file after them.
+Under a pane user the stub runs as that user, which reads the stub the rig wrote under the run's own directory and never this file.
+
+It answers the gate's load probe as `stage1-skeleton.sh`'s stub does, and nothing else.
+Started as a pane's agent it writes a report of what it is and of what it could read, and sleeps.
+The stub of a hostile pane (`pane_rig_hostile`) plants entries of its own where the daemon makes and reads directories the pane user writes, and then runs a loop that does what the run's word says (`pane_rig_hostile_act`), with a record of each thing it did beside its report:
+
+- `stop` and `flood`
+
+  SIGSTOP to each helper of the boot gate's op (`legion worker-shim host gate`) of its own user that it finds by its `/proc/<pid>/cmdline`, or a flood of long lines on that helper's output through `/proc/<pid>/fd/1`, while the gate's load probe answers late, so the loop finds the helper alive
+
+- `stop-fixup` and `kill-probe`
+
+  SIGSTOP to each helper of the boot's credential fix-up (`configure-credential`), and SIGKILL to each helper of the boot probe of the pane user (`self-test` and `can-read`), reading `/proc` again with no pause, since such a helper answers within milliseconds of its start
+
+- `long-version`, `right-contract`, `put-back` and `clones`
+
+  each once: a version of a MiB and a contract no daemon speaks in its own pi-legion manifest, the contract put back, the manifest put back as it was, and forty clones of its own below `repos/github.com`, which git reads as repositories, so the next boot's credential fix-up has work that keeps its helper running for a second or more
+
+- `end`
+
+  ends the loop, and the first other word after it starts the loop again
 
 ## lib/pane-user-box.sh
 
@@ -6570,6 +6600,28 @@ The throwaway container provisioning and the start of the daemon user's run shar
 - `pane_user_box_nothing_left`, `pane_user_box_gone PID START` and `pane_user_box_ancestors_of DIR`
 
   whether `ps -u <pane user>` lists no process at all, whether one process identified by pid and start time is gone, and DIR's ancestors below `/`
+
+## lib/pane-user-hostile-reads.py
+
+The log, claim and filesystem readers of `pane-user-hostile.sh`.
+Python 3, standard library only.
+Each subcommand reads one condition of the proof, prints the observed lines or value, and exits 0 where the condition holds and 1 where it does not (2 on an unknown subcommand):
+
+- `claim-on`, `claims-count` and `probe-op`
+
+  the token of a claim on an issue and role from `legion claims list --json`, how many claims that list holds, and the op of a helper record the hostile stub wrote
+
+- `logged-since`, `longest`, `entries`, `fixup`, `boot-named` and `boot-named-nothing-under`
+
+  the lines logged from an offset holding every word, the longest line logged from an offset, the bounded named and counted entries of the workspaces row and of the credential fix-up, the records naming given paths, and the records naming nothing under given directories outside the fix-up's own lines
+
+- `version-held`, `launch-failure` and `gate-passed`
+
+  how many bytes of the hostile manifest's long version a text holds, the failed-launch records holding that version in full with the bytes cut named, and the relayed gate-pass line holding it to its bounds
+
+- `standing`, `standing-without` and `planted`
+
+  the owner, mode, link target and directory names read with no symlink followed, one standing document without a path, and whether the hostile stub's planted entries match the paths asked for and belong to the pane user
 
 ## lib/h2-settings.ts
 

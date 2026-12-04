@@ -546,7 +546,7 @@
     },
     {
       "script": "pane-user-hostile.sh",
-      "needs": "root in a throwaway Linux container, as pane-user-sudo.sh: useradd, sudo, tmux, go. It makes the same Unix accounts, sudo rule and PostgreSQL cluster (lib/pane-user-box.sh), and installs the pinned jj and Debian's gh there, which the boot resolves for the run's own project, so it runs on no shared box and in no GitHub-hosted job; a pane of the pane user's stops its own user's helpers, tries to write their output, rewrites its own pi-legion manifest and plants entries in the state directory, and the run restarts the daemon over them as the daemon user it makes"
+      "needs": "root in a throwaway Linux container, as pane-user-sudo.sh: useradd, sudo, tmux, go. It makes the same Unix accounts, sudo rule and PostgreSQL cluster (lib/pane-user-box.sh), and installs the pinned jj and Debian's gh there, which the boot resolves for the run's own project, so it runs on no shared box and in no GitHub-hosted job; a pane of the pane user's stops and kills its own user's helpers, tries to write their output, rewrites its own pi-legion manifest and plants entries and clones of its own in the state directory, and the run restarts the daemon over them three times as the daemon user it makes, one of those boots held for its credential fix-up's two-minute deadline"
     },
     {
       "script": "plan-pointer-drive.sh",
