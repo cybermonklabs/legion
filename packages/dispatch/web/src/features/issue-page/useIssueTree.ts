@@ -1,5 +1,5 @@
 import { hashKey, queryOptions, useQueries, useQuery } from "@tanstack/react-query";
-import { createContext, useContext, useLayoutEffect, useMemo, useRef } from "react";
+import { createContext, useContext, useLayoutEffect, useMemo, useRef, useState } from "react";
 
 import { api } from "../../api/client";
 import { primarySpec, roleDocument } from "../../api/issue-cache";
@@ -599,8 +599,6 @@ export function useIssueTree(issue: IssueDetails): IssueTreeView {
       viewer,
     ]
   );
-  const unnamed = useMemo(() => sharedTree(reads), [reads]);
-  const refs = useMemo(() => treeReferences(unnamed, asks.data), [unnamed, asks.data]);
   // One request for every name, not one per read that landed. Each of these reads adds nodes to
   // the tree as it arrives, so asking while any is still out would ask for the addresses known
   // so far and ask again for the rest: measured on this pod, that cost the first load two reads
@@ -620,6 +618,24 @@ export function useIssueTree(issue: IssueDetails): IssueTreeView {
     !results.isPending &&
     !who.isPending &&
     !documents.pending;
+  // No tree is built from a part of the reads: until `treeRead` first holds, no row draws (the
+  // page's first frame waits on it, `slots/first-frame.tsx`) and no address is asked for, so a
+  // tree built from each read as it lands - and walked for its addresses - would be built for
+  // nothing, once per read of a cold load. The tree stands at the issue alone meanwhile, one tree
+  // for every caller (`sharedTree`). Once `treeRead` has held it stays latched, so a read that
+  // runs again later (a Retry, a refresh) never puts the tree back: the page builds from every
+  // read that has answered, as it does for each later one.
+  const [everRead, setEverRead] = useState(treeRead);
+  if (treeRead && !everRead) setEverRead(true);
+  const built = treeRead || everRead;
+  const unnamed = useMemo(
+    () => sharedTree(built ? reads : { documents: [], issue }),
+    [built, issue, reads]
+  );
+  const refs = useMemo(
+    () => (built ? treeReferences(unnamed, asks.data) : NO_REFS),
+    [asks.data, built, unnamed]
+  );
   // The last answer stands while the next one loads and after it fails, because the key is the
   // set of addresses itself: one comment, message, ask or block arriving changes that set, and
   // without this the whole page would fall back to no names at all - every block row drawn with

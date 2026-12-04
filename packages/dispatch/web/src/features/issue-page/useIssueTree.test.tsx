@@ -507,6 +507,12 @@ test("The names are read in one batched request, after every other read has answ
       // out: no name is read yet.
       await waitFor(() => expect(view.result.current.fetching).toBe(1));
       expect(asked, `no names read while the ${read} read is out`).toEqual([]);
+      // Nor is a tree built from the reads that have answered: it holds the issue alone, which no
+      // row draws from before the page's first frame.
+      expect(
+        nodesInOrder(view.result.current.root).map((node) => node.id),
+        `a tree built from part of the reads while the ${read} read is out`
+      ).toEqual([KEY]);
 
       await act(async () => {
         out.resolve();
@@ -518,6 +524,12 @@ test("The names are read in one batched request, after every other read has answ
       expect(asked, `one names read after the ${read} read answers`).toHaveLength(1);
       expect(asked[0]).toContain(TASK_REF);
       expect(asked[0]).toContain(cited);
+      await waitFor(() =>
+        expect(
+          nodesInOrder(view.result.current.root).some((node) => node.id === `${PLAN}#b-t1`),
+          `the plan's task in the tree once the ${read} read has answered`
+        ).toBe(true)
+      );
       view.unmount();
     } finally {
       out.resolve();
@@ -1682,6 +1694,91 @@ test("blocks a failed refetch leaves in hand stay held while they stop counting 
     view.unmount();
   } finally {
     blocksOut.resolve();
+    for (const stub of stubs) stub.mockRestore();
+  }
+});
+
+// The tree is built from the reads once every one has answered or failed, and a failed read's
+// Retry, which puts it back in `pending`, shuts that gate again without taking the tree back to
+// the issue alone: what then arrives of the tree is still counted with the addresses the names
+// read was asked for, so no second names read is sent for it while the gate stands shut. The
+// names are read once more when the gate opens again, for all of them.
+test("a failed read's Retry that shuts the gate again leaves the tree built, and reads no names meanwhile", async () => {
+  const cited = "dispatch://CORE-9";
+  const arrived = {
+    anchor: null,
+    answer: null,
+    artifact_id: null,
+    asked_of: null,
+    asked_of_at: null,
+    asked_of_by: null,
+    author: { id: "session-1", kind: "session" },
+    block_id: null,
+    created_at: "2026-11-10T09:00:00Z",
+    edited_at: null,
+    id: "a-arrived",
+    issue_key: KEY,
+    kind: "question",
+    last_reply: null,
+    multiple: false,
+    options: null,
+    question: "Where does the box sit?",
+    resolution: {
+      actor: { id: "alice", kind: "user" },
+      at: "2026-11-13T09:00:00Z",
+      kind: "declined",
+      reason: `Ask about ${cited} first.`,
+    },
+    state: "resolved",
+    urgency: "normal",
+  } satisfies IssueAskRow;
+  const asked: string[][] = [];
+  const stubs = stubTreeReads(async (refs) => {
+    asked.push([...refs]);
+    return namedTargets(refs);
+  });
+  const listComments = api.listComments as Mock<typeof api.listComments>;
+  listComments.mockRejectedValue(new Error("the comments read failed"));
+  const client = new QueryClient({ defaultOptions: { queries: { retry: false } } });
+  const wrapper = ({ children }: { children: ReactNode }) => (
+    <QueryClientProvider client={client}>{children}</QueryClientProvider>
+  );
+  const again = Promise.withResolvers<void>();
+  try {
+    const view = renderHook(() => useIssueTree(issue).root, { wrapper });
+    // The failed read leaves nothing to wait for: the tree is built and its names are read.
+    await waitFor(() => expect(asked).toHaveLength(1));
+    await waitFor(() => expect(taskWords(view.result.current)).toBe(TASK_WORDS));
+
+    // The comments are read again and are out, which puts that read back in `pending`.
+    listComments.mockImplementation(async () => {
+      await again.promise;
+      return [];
+    });
+    await act(async () => {
+      void client.refetchQueries({ queryKey: ["comments", KEY] });
+    });
+    await waitFor(() => expect(client.getQueryState(["comments", KEY])?.status).toBe("pending"));
+
+    // An ask arrives meanwhile. The tree holds it and the names read is not sent for it yet.
+    await act(async () => {
+      client.setQueryData(["asks", KEY], [arrived]);
+    });
+    expect(
+      nodesInOrder(view.result.current).some((node) => node.id === arrived.id),
+      "the ask that arrived is in the tree"
+    ).toBe(true);
+    expect(asked, "a names read while the comments read is out").toHaveLength(1);
+
+    await act(async () => {
+      again.resolve();
+      await again.promise;
+    });
+    await waitFor(() => expect(asked).toHaveLength(2));
+    expect(asked[1], "the names read once the gate opened again").toContain(cited);
+    view.unmount();
+  } finally {
+    again.resolve();
     for (const stub of stubs) stub.mockRestore();
   }
 });

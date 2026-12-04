@@ -4098,6 +4098,40 @@ test("the first drawing holds the statements that fill two screens and marks the
   }
 });
 
+// A statement is a tall card - one of the views seed's is 12,000 words, several screens on its
+// own - so eight of them already fill two screens, and the first drawing draws the few that reach
+// the second screen's foot and not a whole chunk of them (`CHUNK_ROWS`) that the reader would
+// scroll past. happy-dom lays nothing out, so the tree's box is given a height from the statements
+// it holds.
+test("the first drawing of tall statements draws the few that reach the second screen's foot, fewer than a chunk, and the rest arrive in chunks", async () => {
+  const total = 200;
+  // A statement at this height is one of eight that fill two screens.
+  const height = Math.ceil((2 * window.innerHeight) / 8);
+  const boxes = spyOn(HTMLElement.prototype, "getBoundingClientRect").mockImplementation(function (
+    this: HTMLElement
+  ) {
+    return this.getAttribute("role") === "tree"
+      ? new DOMRect(0, 0, 800, this.querySelectorAll("[data-spec-statement]").length * height)
+      : new DOMRect();
+  });
+  const { read, view } = drawBody(manyStatements(total));
+  try {
+    const first = drawnStatementIds(view).length;
+    expect(first, "the first drawing drew a chunk of statements or more").toBeLessThan(CHUNK_ROWS);
+    expect(
+      first * height,
+      "the first drawing ended short of the second screen's foot"
+    ).toBeGreaterThanOrEqual(2 * window.innerHeight);
+    expect(rowsPending(view), "the tree did not say statements were still to come").toBe(true);
+    await waitFor(() => expect(drawnStatementIds(view).length).toBe(total));
+    await waitFor(() => expect(rowsPending(view)).toBe(false));
+  } finally {
+    view.unmount();
+    read.mockRestore();
+    boxes.mockRestore();
+  }
+});
+
 // A chunk draws its own statements and no other: each statement's words are drawn once while the
 // chunks arrive, not again at each chunk after it.
 test("a chunk draws the words of the statements it adds and of no statement drawn before it", async () => {

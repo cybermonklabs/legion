@@ -121,14 +121,6 @@ export function ViewPlanSlot({
     const node = reveal?.at(-1);
     return new Set(node === undefined ? [] : [node.id]);
   }, [reveal]);
-  // The whole plan's tasks, with no words filter on: the order and each bar's start are worked
-  // out from every task of the plan, and the words filter chooses which of its places the view
-  // draws. With no words filter on it is the view's own.
-  const whole = useMemo(() => presetView(root, "plan", "", named), [named, root]);
-  const view = useMemo(
-    () => (address.filter === "" ? whole : presetView(root, "plan", address.filter, named)),
-    [address.filter, named, root, whole]
-  );
   // Whether the view draws a row of the node the address names, which the stage is told by the
   // rule for refused reads (`useTellsAddressDrawn`). The view draws a line of its own for the
   // plan's blocks and the spec's (`watched`). It draws a row for a task alone - a step of the
@@ -139,17 +131,32 @@ export function ViewPlanSlot({
   // outline's place. Drawn outside the stage, the slot is handed no call and tells no one.
   const own = watched.flatMap(({ id }) => (id === undefined ? [] : [blocksKey(id)]));
   const tells = useTellsAddressDrawn(refusedLines, readsSettled, own, onAddressDrawn);
+  // The whole plan's tasks, with no words filter on: the order and each bar's start are worked
+  // out from every task of the plan, and the words filter chooses which of its places the view
+  // draws. With no words filter on it is the view's own. The body is drawn at the page's first
+  // frame (`useFirstFrame`), and the views are made then, and sooner only where the stage is to
+  // be told whether the view draws the task the address names (`tells`, `named`): with none
+  // named the answer is no, from no view.
+  const firstFrame = useFirstFrame();
+  const views = useMemo(() => {
+    if (!firstFrame && !(tells && named.size > 0)) return undefined;
+    const whole = presetView(root, "plan", "", named);
+    return {
+      view: address.filter === "" ? whole : presetView(root, "plan", address.filter, named),
+      whole,
+    };
+  }, [address.filter, firstFrame, named, root, tells]);
   useLayoutEffect(() => {
-    if (tells) onAddressDrawn?.(view.root.children.some(({ id }) => named.has(id)));
-  }, [named, onAddressDrawn, tells, view.root]);
-  const plan = whole.root.children;
+    if (tells) {
+      onAddressDrawn?.(views?.view.root.children.some(({ id }) => named.has(id)) === true);
+    }
+  }, [named, onAddressDrawn, tells, views]);
   const artifacts = useMemo(() => artifactsBySlug(issue), [issue]);
   const request = useOutlineRequest();
   // The document a step is being edited in, and that document's one editor, which the view draws
   // for the row to take onto its own stage: `IssuePresetPanels.tsx`'s `useOutlineEditing`, as the
   // outline's body reads it (`slots/body.tsx`).
   const { onEditing, panels } = useOutlineEditing(issue);
-  const firstFrame = useFirstFrame();
   const isClosed = issue.closed_at !== null;
   return (
     <NoTooltips>
@@ -159,10 +166,10 @@ export function ViewPlanSlot({
           first frame (`useFirstFrame`), the frame the view row draws its controls in, though it
           draws from fewer reads than the row waits on. */}
       <div className={`${pageColumn} flex min-w-0 flex-col`}>
-        {firstFrame ? (
+        {firstFrame && views !== undefined ? (
           <PlanFilterBody
             artifacts={artifacts}
-            context={view.context}
+            context={views.view.context}
             emptyLine={address.filter === "" ? EMPTY_STATE_LINES.plan : EMPTY_STATE_LINES.no_match}
             focusReveal
             // The words filter's Escape comes before the view is left.
@@ -170,13 +177,13 @@ export function ViewPlanSlot({
             isClosed={isClosed}
             namesLine={names}
             onEditing={onEditing}
-            plan={plan}
+            plan={views.whole.root.children}
             published={published}
             reads={reads}
             {...(request === undefined ? {} : { request })}
             reveal={reveal}
-            root={view.root}
-            rootRow={view.rootRow}
+            root={views.view.root}
+            rootRow={views.view.rootRow}
           />
         ) : null}
       </div>

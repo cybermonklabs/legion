@@ -101,7 +101,7 @@ import type { DrawnRow } from "../tree-fold";
 import { rowKeyOf } from "../tree-keys";
 import { type LineRead, useLineRefusals } from "../useLineRefusals";
 import { nodeEditable, type OnEditing, useNodeEditing } from "../useNodeEditing";
-import { useRowChunks } from "../useRowChunks";
+import { TALL_ROWS_FIRST_CHUNK, useRowChunks } from "../useRowChunks";
 import { moveToRow, useTreeKeymap } from "../useTreeKeymap";
 import {
   type FilterShown,
@@ -660,8 +660,14 @@ function SpecBody({
   // the reader to of its own accord - the one the address names and the one the Contents list
   // asked for - so the landing, the focus and the reader's place find their row in the first
   // frame; the rest come in chunks, each in a task of its own, below those. A key that goes to a
-  // statement not drawn yet draws through it first (`chunks.drawThrough`).
-  const chunks = useRowChunks(rows.length, rowsThrough(rows, [reveal, request?.id]), tree);
+  // statement not drawn yet draws through it first (`chunks.drawThrough`). A statement is a tall
+  // card, so the first commit draws `TALL_ROWS_FIRST_CHUNK` of them before it measures.
+  const chunks = useRowChunks(
+    rows.length,
+    rowsThrough(rows, [reveal, request?.id]),
+    tree,
+    TALL_ROWS_FIRST_CHUNK
+  );
   const drawnRows = useMemo(() => rows.slice(0, chunks.count), [chunks.count, rows]);
   const drawnStatements = useMemo(
     () => firstStatements({ groups, others }, chunks.count),

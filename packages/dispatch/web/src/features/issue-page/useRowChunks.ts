@@ -3,6 +3,12 @@ import { flushSync } from "react-dom";
 
 import { CHUNK_ROWS, fillsFirstScreens, firstRowCount } from "./row-chunks";
 
+/** The first chunk of a view whose rows are tall cards - a spec's statements, a decision's entry
+ *  - which stand several screens high at most: eight of them already fill two screens, so the
+ *  first commit draws that many and no more, where `CHUNK_ROWS` of them drew most of a chunk's
+ *  worth for the reader to scroll past. */
+export const TALL_ROWS_FIRST_CHUNK = 8;
+
 /** How many of the outline's rows to draw (`useRowChunks`). */
 export interface RowChunks {
   /** How many of the rows, from the first, to draw now: all of them once every row has been
@@ -24,15 +30,18 @@ export interface RowChunks {
  * answers, so no row drawn earlier moves or is drawn again: the rows are a prefix of the list,
  * and a chunk adds the next rows to the end of it.
  *
- * The first commit draws one chunk of rows (or the `needed`), and fills the two screens by
- * measuring: before the first paint, in a layout effect, the hook reads where the rows drawn end -
- * the bottom of `holder`, the element that holds them, in the viewport's coordinates - and while
- * that is above the foot of the second screen it draws one chunk more in the same layout phase, so
- * the first paint holds them. It never draws past `firstRowCount` rows: no row is shorter than the
- * least height that count is taken from, so that many fill the screens whatever the rows are, and
- * it is all the first commit draws where the document lays nothing out to measure. Rows that
- * stand several times that height - a spec's statements - end the second screen after a few
- * chunks' worth at most, and the rest wait for the chunks after the first paint.
+ * The first commit draws one chunk of rows (`firstChunk`, `CHUNK_ROWS` where the caller gives
+ * none) or the `needed`, and fills the two screens by measuring: before the first paint, in a
+ * layout effect, the hook reads where the rows drawn end - the bottom of `holder`, the element
+ * that holds them, in the viewport's coordinates - and while that is above the foot of the
+ * second screen it draws `CHUNK_ROWS` more in the same layout phase, so the first paint holds
+ * them. It never draws past `firstRowCount` rows: no row is shorter than the least height that
+ * count is taken from, so that many fill the screens whatever the rows are, and it is all the
+ * first commit draws where the document lays nothing out to measure. Rows that stand several
+ * times that height - a spec's statements - end the second screen after a few chunks' worth at
+ * most, and the rest wait for the chunks after the first paint. A view of such rows gives a
+ * `firstChunk` below `CHUNK_ROWS` (`TALL_ROWS_FIRST_CHUNK`), so its first commit draws no more
+ * of them than the first screens need.
  *
  * Every row is drawn once every row has been, and the count follows the list from then on: a
  * live update, a fold, a filter or a zoom draws its new list whole, as it always did, and never
@@ -46,9 +55,10 @@ export interface RowChunks {
 export function useRowChunks(
   total: number,
   needed: number,
-  holder: RefObject<HTMLElement | null>
+  holder: RefObject<HTMLElement | null>,
+  firstChunk = CHUNK_ROWS
 ): RowChunks {
-  const [limit, setLimit] = useState(() => Math.max(CHUNK_ROWS, needed));
+  const [limit, setLimit] = useState(() => Math.max(firstChunk, needed));
   const [done, setDone] = useState(false);
   if (!done && needed > limit) setLimit(needed);
   const wanted = Math.min(Math.max(limit, needed), total);

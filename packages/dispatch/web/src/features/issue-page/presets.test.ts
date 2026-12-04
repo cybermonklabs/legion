@@ -139,6 +139,58 @@ test("with no filter on the spec's memo callout is no row, unless the address na
   ]);
 });
 
+// One render of the page asks for the same view of the same tree from several of its parts, so
+// the view is made once for the arguments that make it (`presetView`): each argument that changes
+// the view still gets the view of its own, however the views were asked for before it.
+test("a view of one tree is made once for its arguments, and each argument that changes it asks another", () => {
+  const root = issue();
+  const rows = (view: { root: TreeNode }) => idsOf(treeRows(view.root));
+  const spec = presetView(root, "spec", "");
+  expect(presetView(root, "spec", "")).toBe(spec);
+  expect(presetView(root, "spec", "  ")).toBe(spec);
+  expect(presetView(root, "plan", "")).not.toBe(spec);
+
+  // The words are read as the view reads them: without case or the spaces around them.
+  const found = presetView(root, "spec", "B-R1");
+  expect(presetView(root, "spec", " b-r1 ")).toBe(found);
+  expect(rows(found)).toEqual(["CORE-1", "spec#b-r1"]);
+  expect(rows(found)).not.toEqual(rows(spec));
+
+  // Two sets of named nodes of one size are two views, and one set in two orders is one.
+  const comment = presetView(root, "spec", "", new Set(["comment-1"]));
+  const question = presetView(root, "spec", "", new Set(["ask-2"]));
+  expect(rows(comment)).toContain("comment-1");
+  expect(rows(comment)).not.toContain("ask-2");
+  expect(rows(question)).toContain("ask-2");
+  expect(rows(question)).not.toContain("comment-1");
+  const both = presetView(root, "spec", "", new Set(["comment-1", "ask-2"]));
+  expect(presetView(root, "spec", "", new Set(["ask-2", "comment-1"]))).toBe(both);
+  expect(rows(both)).toEqual(expect.arrayContaining(["comment-1", "ask-2"]));
+
+  // The memo is an argument of the view too.
+  const memo = node("spec#b-summary", "callout");
+  const withMemo = node("CORE-1", "issue", [memo, node("ask-1", "ask")]);
+  expect(rows(presetView(withMemo, "conversation", ""))).toEqual([
+    "CORE-1",
+    "spec#b-summary",
+    "ask-1",
+  ]);
+  expect(rows(presetView(withMemo, "conversation", "", new Set(), memo.id))).toEqual([
+    "CORE-1",
+    "ask-1",
+  ]);
+
+  // Another tree is another view, whatever was asked of this one.
+  const other = node("CORE-2", "issue", [statement("spec#b-r9")]);
+  expect(rows(presetView(other, "spec", ""))).toEqual(["CORE-2", "spec#b-r9"]);
+
+  // A tree kept in view of many words a reader typed draws the same after the earliest of them
+  // are no longer held.
+  for (let at = 0; at < 100; at++) presetView(root, "spec", `words ${at}`);
+  expect(presetView(root, "spec", "")).toEqual(spec);
+  expect(presetView(root, "spec", "b-r1")).toEqual(found);
+});
+
 test("a filter by words with no filter on opens the path down to what it matched", () => {
   const root = issue();
   const view = presetView(root, "conversation", "b-t2");

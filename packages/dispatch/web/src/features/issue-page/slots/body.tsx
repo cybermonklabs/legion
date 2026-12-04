@@ -129,9 +129,12 @@ export function BodySlot({ acts: given, issue, route }: BodySlotProps): ReactNod
     [addressNamed, recordedId]
   );
   const memo = useMemo(() => specSummary(root, specSlug ?? "")?.id, [root, specSlug]);
+  // The rows are drawn at the page's first frame (`useFirstFrame`), the frame the view row draws
+  // its controls in, so no view of the tree is made before it, which would be drawn by no one.
+  const firstFrame = useFirstFrame();
   const view = useMemo(
-    () => presetView(root, "conversation", address.filter, named, memo),
-    [address.filter, memo, named, root]
+    () => (firstFrame ? presetView(root, "conversation", address.filter, named, memo) : undefined),
+    [address.filter, firstFrame, memo, named, root]
   );
   const artifacts = useMemo(() => artifactsBySlug(issue), [issue]);
   const request = useOutlineRequest();
@@ -157,7 +160,6 @@ export function BodySlot({ acts: given, issue, route }: BodySlotProps): ReactNod
   // the body draws for the row to take onto its own stage (`useOutlineEditing`).
   const { onEditing, panels } = useOutlineEditing(issue);
   const isClosed = issue.closed_at !== null;
-  const firstFrame = useFirstFrame();
   return (
     <NoTooltips>
       {given === undefined && <ReaderActsWatch into={own} key={following} />}
@@ -170,7 +172,7 @@ export function BodySlot({ acts: given, issue, route }: BodySlotProps): ReactNod
           tree named as the outline is. Its rows are drawn at the page's first frame
           (`useFirstFrame`), the frame the view row draws its controls in. */}
       <div className={pageOutlineColumn} data-issue-body="" ref={box}>
-        {!firstFrame ? null : fallback?.kind === "landing" ? (
+        {view === undefined ? null : fallback?.kind === "landing" ? (
           // Keyed on the following, so a link to the same item followed again is drawn anew and
           // takes the focus again.
           <ItemFallback fallback={fallback} key={following} takesFocus={takesFocus} />

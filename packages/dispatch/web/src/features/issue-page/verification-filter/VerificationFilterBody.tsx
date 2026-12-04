@@ -1,4 +1,5 @@
 import {
+  createContext,
   Fragment,
   type KeyboardEvent,
   type MouseEvent,
@@ -6,6 +7,7 @@ import {
   type ReactNode,
   type RefObject,
   useCallback,
+  useContext,
   useLayoutEffect,
   useMemo,
   useRef,
@@ -717,24 +719,25 @@ function VerificationBody({
                 {matched ? EMPTY_STATE_LINES.verification_no_check : EMPTY_STATE_LINES.no_match}
               </p>
             ) : null}
-            {groups.slice(0, groupsDrawn).map((one) => (
-              <VerificationGroup
-                box={box}
-                context={context.has(one.id)}
-                group={one}
-                head={heads.get(one.id)}
-                issueKey={view.id}
-                key={one.id}
-                lineNames={lineNames}
-                looseKept={drawn.looseKept}
-                numbers={numbers}
-                onMore={showMore}
-                onPress={press}
-                presses={presses}
-                roving={rovingId}
-                served={served}
-              />
-            ))}
+            <OneLineBoxContext.Provider value={box}>
+              {groups.slice(0, groupsDrawn).map((one) => (
+                <VerificationGroup
+                  context={context.has(one.id)}
+                  group={one}
+                  head={heads.get(one.id)}
+                  issueKey={view.id}
+                  key={one.id}
+                  lineNames={lineNames}
+                  looseKept={drawn.looseKept}
+                  numbers={numbers}
+                  onMore={showMore}
+                  onPress={press}
+                  presses={presses}
+                  roving={rovingId}
+                  served={served}
+                />
+              ))}
+            </OneLineBoxContext.Provider>
             {othersDrawn.map((node) => (
               <OtherRow key={node.id} node={node} tabIndex={tabIndexFor(node.id)} />
             ))}
@@ -1097,6 +1100,13 @@ function headingWords(head: GroupHead): HeadingWords {
 /** The pixels a heading spends on its sides: its own side padding and its link's. */
 const HEADING_PADDING = 12 + 8;
 
+/** The list's one-line box (`useOneLineBox`), which a group's heading alone reads. It reaches the
+ *  headings through this context and not as a prop of the groups: the box is read in the layout
+ *  phase of the commit that first draws the list, and again at every resize and every face that
+ *  finishes loading, and as a prop it drew every group again with every check row of it, before
+ *  the first paint, to change the headings alone. */
+const OneLineBoxContext = createContext<OneLineBox | undefined>(undefined);
+
 /**
  * A group's one-line heading (design part 5.3). A statement's says its state before its first
  * line (the architect's rulings 2 and 3, `statedLine`): its number in bold, whole; its checks'
@@ -1115,18 +1125,17 @@ const HEADING_PADDING = 12 + 8;
  * names the group in its place (`GROUP_HEADS`).
  */
 function GroupHeading({
-  box,
   head,
   id,
   lineNames,
   to,
 }: {
-  box: OneLineBox | undefined;
   head: GroupHead;
   id: string;
   lineNames: LineNames;
   to: string | undefined;
 }): ReactNode {
+  const box = useContext(OneLineBoxContext);
   const drawn = useMemo(() => {
     if (head.pageWords) {
       const cut = headingLineCut({
@@ -1234,7 +1243,6 @@ function GroupHeading({
  * the body's own, the same from render to render, and each is called with this group's own id.
  */
 const VerificationGroup = memo(function VerificationGroup({
-  box,
   context,
   group,
   head,
@@ -1248,7 +1256,6 @@ const VerificationGroup = memo(function VerificationGroup({
   roving,
   served,
 }: {
-  box: OneLineBox | undefined;
   /** Whether the group's statement is drawn as context. */
   context: boolean;
   group: DrawnGroup<DrawnStatement>;
@@ -1275,7 +1282,6 @@ const VerificationGroup = memo(function VerificationGroup({
   const heading =
     head === undefined ? null : (
       <GroupHeading
-        box={box}
         head={head}
         id={id}
         lineNames={lineNames}

@@ -59,10 +59,6 @@ export function ViewSpecSlot({ acts, issue, onAddressDrawn, route }: ViewSlotPro
   // (`useAddressTarget`, as the outline reads it).
   const { named, reveal } = useAddressTarget(root, address);
   const revealed = reveal?.at(-1)?.id;
-  const view = useMemo(
-    () => presetView(root, "spec", address.filter, named),
-    [address.filter, named, root]
-  );
   // Whether the view draws a row of the node the address names, which the stage is told by the
   // rule for refused reads (`useTellsAddressDrawn`), from the outline's reads above. The body
   // draws a line of its own for the coverage, the spec's blocks, the results, the Verification
@@ -82,14 +78,29 @@ export function ViewSpecSlot({ acts, issue, onAddressDrawn, route }: ViewSlotPro
     ...documents.flatMap((one) => (one === undefined ? [] : [blocksKey(one.id)])),
   ];
   const tells = useTellsAddressDrawn(failed, readsSettled, own, onAddressDrawn);
+  // The body is drawn at the page's first frame (`useFirstFrame`), and the view of the tree it
+  // draws from is made then, and sooner only where the stage is to be told whether the view
+  // draws the node the address names (`tells`, `revealed`): with no node named the answer is no,
+  // from no view.
+  const firstFrame = useFirstFrame();
+  const view = useMemo(
+    () =>
+      firstFrame || (tells && revealed !== undefined)
+        ? presetView(root, "spec", address.filter, named)
+        : undefined,
+    [address.filter, firstFrame, named, revealed, root, tells]
+  );
   useLayoutEffect(() => {
     if (!tells) return;
-    const rows = nodesInOrder(view.root).slice(1);
-    onAddressDrawn(rows.some(({ id }) => id === revealed));
-  }, [onAddressDrawn, revealed, tells, view.root]);
+    const drawn =
+      view !== undefined &&
+      nodesInOrder(view.root)
+        .slice(1)
+        .some(({ id }) => id === revealed);
+    onAddressDrawn(drawn);
+  }, [onAddressDrawn, revealed, tells, view]);
   const request = useOutlineRequest();
   const { onEditing, panels } = useOutlineEditing(issue);
-  const firstFrame = useFirstFrame();
   return (
     <NoTooltips>
       {/* The view's measure: the width every view draws its content at (`pageColumn`), on a
@@ -99,7 +110,7 @@ export function ViewSpecSlot({ acts, issue, onAddressDrawn, route }: ViewSlotPro
           at the page's first frame (`useFirstFrame`), the frame the view row draws its controls
           in, though it draws from fewer reads than the row waits on. */}
       <div className={`${pageColumn} flex min-w-0 flex-col`}>
-        {firstFrame ? (
+        {firstFrame && view !== undefined ? (
           <SpecFilterBody
             // The reader's acts since the address was followed, which the stage watches and the
             // body's landing reads: a reader who acted keeps the page as they left it.

@@ -116,6 +116,18 @@ function holds(node: TreeNode, wanted: string): boolean {
   );
 }
 
+/** What `presetView` made of each tree, by the arguments it was given. A tree is one value for
+ *  every caller that reads the same answers (`useIssueTree`'s `sharedTree`), and one render of
+ *  the page asks for the same view of it from its row of counts, the Contents list, its three
+ *  things and the view's own slot, so the walk is made once. The answer is read-only, as the
+ *  tree is. */
+const viewsOfTree = new WeakMap<TreeNode, Map<string, PresetView>>();
+
+/** How many views `presetView` keeps of one tree, the oldest dropped first: the page's five
+ *  views and each words filter a reader types over the same tree make one each, so a long query
+ *  typed over a tree that does not change does not grow it for good. */
+const VIEWS_KEPT = 32;
+
 /**
  * The tree as `preset`, `query` and the address's own node leave it. With no filter on the root
  * is always drawn, because an issue whose words filter matches nothing still has to say so
@@ -133,9 +145,24 @@ export function presetView(
   memo?: string
 ): PresetView {
   const wanted = query.trim().toLowerCase();
-  return isFilter(preset)
+  const key = JSON.stringify([
+    preset,
+    wanted,
+    memo ?? "",
+    named.size > 0 ? [...named].sort() : undefined,
+  ]);
+  const kept = viewsOfTree.get(root);
+  const held = kept?.get(key);
+  if (held !== undefined) return held;
+  const view = isFilter(preset)
     ? filterView(root, preset, wanted, named)
     : conversationView(root, wanted, named, memo);
+  const views = kept ?? new Map<string, PresetView>();
+  if (kept === undefined) viewsOfTree.set(root, views);
+  views.set(key, view);
+  const oldest = views.keys().next();
+  if (views.size > VIEWS_KEPT && !oldest.done) views.delete(oldest.value);
+  return view;
 }
 
 /** The page with no filter on: the whole tree but the memo, or under a words filter each match

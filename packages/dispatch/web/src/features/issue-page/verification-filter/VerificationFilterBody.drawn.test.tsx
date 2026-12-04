@@ -947,6 +947,54 @@ test("a statement's group is marked as context and headed by its number and firs
   }
 });
 
+// The width of the column is read in the layout phase of the commit that first draws the list
+// (`useOneLineBox`), which draws again before the first paint to cut each group's heading to the
+// room it has. Only the heading reads it: the group's check rows are no part of that cut, so the
+// reading draws none of their words again, however many checks the group holds.
+test("reading the column's width cuts a group's heading to it and draws no check's words again", () => {
+  const long =
+    "Every word of this statement is read where it is cut to the room its heading has left, so a column of three hundred pixels draws only the first few of them.";
+  const own = [passing("c1-1"), passing("c1-2"), passing("c1-3")];
+  const statements = [statementNode("r1", long, own.map(checkNode))];
+  // The body drawn with its column `width` px wide, as a browser lays it out: the two reads of
+  // the layout that happy-dom does not answer are answered, the column's width and its words
+  // measured on a canvas, eight px a character. No width, no reading.
+  const drawnIn = (width: number) => {
+    const canvas = spyOn(HTMLCanvasElement.prototype, "getContext").mockImplementation((() => ({
+      font: "",
+      measureText: (text: string) => ({ width: text.length * 8 }),
+    })) as unknown as HTMLCanvasElement["getContext"]);
+    const boxes = spyOn(HTMLElement.prototype, "getBoundingClientRect").mockImplementation(
+      function (this: HTMLElement) {
+        return new DOMRect(0, 0, this.hasAttribute("data-verification-body") ? width : 0, 0);
+      }
+    );
+    const words = spyOn(rowTexts, "RowText");
+    const view = drawBody(statements, own);
+    try {
+      return {
+        checkWords: words.mock.calls.filter(([props]) =>
+          props.markdown.startsWith("The page draws")
+        ).length,
+        heading: textsOf(view, "[data-heading-words]")[0] ?? "",
+      };
+    } finally {
+      view.unmount();
+      words.mockRestore();
+      boxes.mockRestore();
+      canvas.mockRestore();
+    }
+  };
+  const unread = drawnIn(0);
+  const read = drawnIn(300);
+  expect(read.heading, "the heading draws nothing of the statement").not.toBe("");
+  expect(read.heading.length, "the heading was not cut to the column").toBeLessThan(
+    unread.heading.length
+  );
+  expect(unread.checkWords, "the checks' words were not drawn").toBeGreaterThan(0);
+  expect(read.checkWords, "reading the width drew the checks' words again").toBe(unread.checkWords);
+});
+
 /** A session nobody named, which the page calls by its word for an agent. */
 const UNTITLED: Actor = { id: "0f8e2c4a-1111-4222-8333-444455556666", kind: "session" };
 

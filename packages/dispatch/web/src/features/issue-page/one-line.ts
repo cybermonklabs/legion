@@ -36,6 +36,26 @@ export interface OneLineBox {
   readonly widthOf: (text: string, size: number, weight?: number) => number;
 }
 
+/** The offscreen canvas every list measures its words on, made when the first list asks, and
+ *  the context it last gave with the font that context was last set to. A list made one canvas
+ *  of its own each time it mounted, for every list of every page; they measure in turns and
+ *  never at once, so one serves them all, and the font is tracked here, beside the context
+ *  that holds it, and not per box: two boxes in different faces share the context, and each
+ *  measures in its own face by setting it whenever it is not the one the context holds. A
+ *  canvas gives its one context on every ask, so the context is the same for every list. */
+let measuringCanvas: HTMLCanvasElement | undefined;
+let measuring: { readonly context: CanvasRenderingContext2D; font: string } | undefined;
+
+/** The context every list measures on, and the font it holds: none where the page has no canvas
+ *  to measure on. */
+function sharedCanvasContext(): NonNullable<typeof measuring> | null {
+  measuringCanvas ??= document.createElement("canvas");
+  const context = measuringCanvas.getContext("2d");
+  if (context === null) return null;
+  if (measuring?.context !== context) measuring = { context, font: "" };
+  return measuring;
+}
+
 /**
  * The list's one reading of its own width, for its one-line entries: taken as the list is first
  * laid out, before it is painted, again whenever its box changes size, by one `ResizeObserver`
@@ -57,11 +77,14 @@ export function useOneLineBox(tree: RefObject<HTMLElement | null>): OneLineBox |
   useLayoutEffect(() => {
     const element = tree.current;
     if (element === null) return;
-    const context = document.createElement("canvas").getContext("2d");
-    if (context === null) return;
+    const shared = sharedCanvasContext();
+    if (shared === null) return;
     let width = element.getBoundingClientRect().width;
     // `faces`: the document's fonts changed, so the same family and width draw other widths.
     const read = (faces: boolean) => {
+      // A face that finished loading is set anew: the context's own font string is the same one,
+      // and the entries measure in the face that now draws it.
+      if (faces) shared.font = "";
       const family = window.getComputedStyle(element).fontFamily;
       const rem = Number.parseFloat(window.getComputedStyle(document.documentElement).fontSize);
       if (!(width > 0 && rem > 0)) return;
@@ -69,19 +92,18 @@ export function useOneLineBox(tree: RefObject<HTMLElement | null>): OneLineBox |
         if (!faces && held?.width === width && held.rem === rem && held.family === family) {
           return held;
         }
-        // Setting a canvas's font parses it, so a run of words in one size sets it once.
-        let set = "";
         return {
           family,
           rem,
           width,
           widthOf: (text, size, weight) => {
             const font = `${weight === undefined ? "" : `${weight} `}${size * rem}px ${family}`;
-            if (font !== set) {
-              context.font = font;
-              set = font;
+            // Setting a canvas's font parses it, so a run of words in one font sets it once.
+            if (font !== shared.font) {
+              shared.context.font = font;
+              shared.font = font;
             }
-            return context.measureText(text).width;
+            return shared.context.measureText(text).width;
           },
         };
       });

@@ -65,7 +65,7 @@ import { landOnGroup, useGroupLanding } from "../spec-filter/address-landing";
 import { focusIsLoose } from "../tree-focus";
 import type { DrawnRow } from "../tree-fold";
 import { nodesInOrder, rowKeyOf } from "../tree-keys";
-import { useRowChunks } from "../useRowChunks";
+import { TALL_ROWS_FIRST_CHUNK, useRowChunks } from "../useRowChunks";
 import { useTreeKeymap } from "../useTreeKeymap";
 import {
   type FilterShown,
@@ -408,7 +408,8 @@ function DecisionsBody({
   // the entries of its own that the count reaches, and the foot, which stands after every part
   // above it, once every entry of those parts is drawn. A key that goes to a row not drawn yet
   // draws through it first (`chunks.drawThrough`), and a press on a part's index line draws its
-  // landing's rows (`jumpToPart`).
+  // landing's rows (`jumpToPart`). An entry is a tall card, so the first commit draws
+  // `TALL_ROWS_FIRST_CHUNK` of them before it measures.
   const headed = headedRows(parts);
   const restated = reveal === undefined ? undefined : writeUps?.get(reveal);
   const revealed =
@@ -419,7 +420,8 @@ function DecisionsBody({
       rowsThrough(rows, [revealed, wanted, request?.id, stop]),
       group === undefined ? 0 : rowsForLanding(groupPlace(parts, group), window.innerHeight)
     ),
-    tree
+    tree,
+    TALL_ROWS_FIRST_CHUNK
   );
   const shown = useMemo(
     () => (chunks.pending ? firstEntries(parts, chunks.count) : parts),

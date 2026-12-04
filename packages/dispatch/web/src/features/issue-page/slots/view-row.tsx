@@ -100,14 +100,6 @@ export function ViewRowSlot(props: SlotProps): ReactNode {
   // The reader's login: the tree marks no decision `waiting` until it answers.
   const login = useQuery(whoAmIQuery());
   const viewer = login.data?.login;
-  // The four filter counts follow `?q=` and stay out until their reads are ready.
-  const signals = useMemo(
-    () =>
-      readsHeld && viewer !== undefined && (namesHeld || address.filter === "")
-        ? filterSignals(root, address.filter)
-        : undefined,
-    [address.filter, namesHeld, readsHeld, root, viewer]
-  );
   // The Threads control's count, by Threads' own rule over the reader's unread threads (R1).
   const waiting = useWaitingCount(issue.key, issue.project);
   const waitingSettled = useWaitingSettled(issue.key, issue.project);
@@ -116,6 +108,16 @@ export function ViewRowSlot(props: SlotProps): ReactNode {
   // leaves them at once; the other views' rows wait for the first frame, and draw the row in it.
   const standsAtOnce = on === "dashboard" || on === "threads";
   const counted = useOnceTrue(firstFrame && (!standsAtOnce || waitingSettled));
+  // The four filter counts follow `?q=` and stay out until their reads are ready, and are made
+  // no sooner than the row draws them (`counted`): the row hands them over at the first frame,
+  // and counts made before it are drawn by no one.
+  const signals = useMemo(
+    () =>
+      counted && readsHeld && viewer !== undefined && (namesHeld || address.filter === "")
+        ? filterSignals(root, address.filter)
+        : undefined,
+    [address.filter, counted, namesHeld, readsHeld, root, viewer]
+  );
   const pane = usePane();
   const row = useRef<HTMLDivElement | null>(null);
   useViewRowHeight(row);

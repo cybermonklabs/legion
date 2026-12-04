@@ -3218,6 +3218,40 @@ test("the first drawing holds the rows that fill two screens and marks the list,
   }
 });
 
+// An entry is a tall card, so eight of them already fill two screens, and the first drawing draws
+// the few rows that reach the second screen's foot and not a whole chunk of them (`CHUNK_ROWS`)
+// that the reader would scroll past. happy-dom lays nothing out, so the list's box is given a
+// height from the rows it holds.
+test("the first drawing of tall entries draws the few rows that reach the second screen's foot, fewer than a chunk, and the rest arrive in chunks", async () => {
+  const count = 30;
+  // An entry at this height is one of eight that fill two screens.
+  const height = Math.ceil((2 * window.innerHeight) / 8);
+  // On `Element.prototype`, as this file's other cases spy it: a spy on `HTMLElement.prototype`
+  // left behind as its own property would hide theirs.
+  const boxes = spyOn(Element.prototype, "getBoundingClientRect").mockImplementation(function (
+    this: Element
+  ) {
+    return this.getAttribute("role") === "tree"
+      ? new DOMRect(0, 0, 800, this.querySelectorAll("[data-node-row]").length * height)
+      : new DOMRect();
+  });
+  const view = renderBody(manyEntries(count));
+  try {
+    const first = drawnRowIds(view).length;
+    expect(first, "the first drawing drew a chunk of rows or more").toBeLessThan(CHUNK_ROWS);
+    expect(
+      first * height,
+      "the first drawing ended short of the second screen's foot"
+    ).toBeGreaterThanOrEqual(2 * window.innerHeight);
+    expect(rowsPending(view), "the list did not say rows were still to come").toBe(true);
+    await waitFor(() => expect(drawnRowIds(view).length).toBe(3 * count));
+    await waitFor(() => expect(rowsPending(view)).toBe(false));
+  } finally {
+    view.unmount();
+    boxes.mockRestore();
+  }
+});
+
 // A chunk draws its own rows and no other: a row's words are drawn when its chunk comes, and once
 // more at most, for the names the page publishes after the list's first drawing - never again at
 // each chunk after it.

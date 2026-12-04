@@ -60,19 +60,22 @@ export function ViewDecisionsSlot({
   // draws the outline in the view's place, which lands on the node or says that the issue holds
   // none of it or that its read failed.
   const tells = useTellsAddressDrawn(failed, readsSettled, ["decisions", "asks"], onAddressDrawn);
+  // The list is drawn at the page's first frame (`useFirstFrame`), and the view of the tree it
+  // draws from is made then and not before: the stage is told by the body (`onRevealDrawn`) and
+  // no part of the view is read sooner.
+  const firstFrame = useFirstFrame();
   const view = useMemo(
-    () => presetView(root, "decisions", address.filter, named),
-    [address.filter, named, root]
+    () => (firstFrame ? presetView(root, "decisions", address.filter, named) : undefined),
+    [address.filter, firstFrame, named, root]
   );
   const artifacts = useMemo(() => artifactsBySlug(issue), [issue]);
   // What the Contents list asks of the outline, which the view takes as the outline does.
   const request = useOutlineRequest();
-  const firstFrame = useFirstFrame();
   return (
     <NoTooltips>
       {/* The list is drawn at the page's first frame (`useFirstFrame`), the frame the view row
           draws its controls in. */}
-      {firstFrame ? (
+      {view === undefined ? null : (
         <DecisionsFilterBody
           // The reader's acts since the address was followed, which the stage watches and the
           // body's landing on a part reads: a reader who acted keeps the page as they left it.
@@ -97,7 +100,7 @@ export function ViewDecisionsSlot({
           root={root}
           view={view.root}
         />
-      ) : null}
+      )}
     </NoTooltips>
   );
 }
