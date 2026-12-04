@@ -5,6 +5,7 @@ import { linkFor } from "./dispatch-commands/links";
 import { openAskAge } from "./dispatch-commands/render-item";
 import { ownerTitle } from "./dispatch-owner";
 import { writeAtomically } from "./dispatch-session-directory";
+import type { EnvoyHarness } from "./envoy-config";
 
 export { openAskAge } from "./dispatch-commands/render-item";
 
@@ -102,7 +103,7 @@ export interface StaleAskLedger {
 
 /** The host whose turn the reminder continues. Codex reaches Dispatch through a tool rather than
  *  a shell command, so its reminder says how to run the commands it names. */
-export type StaleAskHost = "omp" | "claude" | "codex";
+export type StaleAskHost = Exclude<EnvoyHarness, "command">;
 
 /** What a host passes beside the snapshot and the ledger: the threshold
  *  (`staleAskThresholdSeconds`), the base each link is built on (`linkBaseOf`, or undefined to
@@ -397,6 +398,24 @@ function composePrompt(
 export const STALE_ASK_LEDGER_FILE = "stale-asks.json";
 
 /**
+ * Parses `value` as a ledger, returning undefined unless `value` is a non-array object whose
+ * `prompted` is also a non-array object. Any `prompted` entry whose value is not a string is
+ * dropped.
+ */
+export function staleAskLedgerOf(value: unknown): StaleAskLedger | undefined {
+  if (!isPlainObject(value) || !("prompted" in value) || !isPlainObject(value.prompted)) {
+    return undefined;
+  }
+  return {
+    prompted: Object.fromEntries(
+      Object.entries(value.prompted).filter(
+        (entry): entry is [string, string] => typeof entry[1] === "string"
+      )
+    ),
+  };
+}
+
+/**
  * The ledger in `dir`, or an empty one where the file is missing, unreadable or not an object
  * holding an object `prompted`. An entry whose time is not a string is dropped. A lost ledger
  * costs one reminder that names an ask early, never a turn that cannot end, so nothing here
@@ -409,16 +428,7 @@ export function readStaleAskLedger(dir: string): StaleAskLedger {
   } catch {
     return { prompted: {} };
   }
-  if (!isPlainObject(parsed) || !("prompted" in parsed) || !isPlainObject(parsed.prompted)) {
-    return { prompted: {} };
-  }
-  return {
-    prompted: Object.fromEntries(
-      Object.entries(parsed.prompted).filter(
-        (entry): entry is [string, string] => typeof entry[1] === "string"
-      )
-    ),
-  };
+  return staleAskLedgerOf(parsed) ?? { prompted: {} };
 }
 
 /** Writes `ledger` into `dir`, making the directory owner-only where it is missing, through a

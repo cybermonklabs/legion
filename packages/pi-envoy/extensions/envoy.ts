@@ -71,7 +71,6 @@ import {
   dispatchSettings,
 } from "@legion/envoy-client/dispatch-config";
 import { defaultExec } from "@legion/envoy-client/dispatch-cwd";
-import { linkBaseOf } from "@legion/envoy-client/dispatch-execute";
 import {
   dispatchFirstSkillFile,
   readDispatchFirstContext,
@@ -549,7 +548,7 @@ const ASK_SELF_CHECK_PROMPT = (
             .slice(0, askLimit)
             .map(
               (ask) =>
-                `- ${openAskAge(ask.age_seconds)} · ${sanitizeAskQuestionHead(ask.question, 120)}`
+                `- ${openAskAge(ask.age_seconds)} · ${sanitizeAskQuestionHead(ask.question)}`
             ),
           ...(asks.length > askLimit ? [`+${asks.length - askLimit} more`] : []),
         ].join("\n");
@@ -1147,9 +1146,7 @@ export default async function envoyExtension(hostApi: PiApi): Promise<void> {
       if (dispatch === undefined) return null;
       return {
         snapshot: await dispatch.client.openAsks(session),
-        // The API's address comes first and the dashboard's last, where one is set
-        // (`dispatchServerUrls`): a link is built on the address people open.
-        linkBase: linkBaseOf(dispatch.serverUrls.at(-1) ?? ""),
+        linkBase: dispatch.linkBase,
       };
     },
     shuttingDown: () => shuttingDown,

@@ -1,4 +1,4 @@
-import { afterEach, beforeAll, describe, expect, test } from "bun:test"
+import { afterEach, describe, expect, test } from "bun:test"
 import { randomUUID } from "node:crypto"
 import { mkdirSync, readFileSync } from "node:fs"
 import { join, resolve } from "node:path"
@@ -8,21 +8,18 @@ import { STALE_ASK_LEDGER_FILE } from "@legion/envoy-client/stale-asks"
 import { fixtureSecret } from "@legion/test-fixtures/fixture-secret"
 import { loopbackHost } from "@legion/test-fixtures/loopback-host"
 import { readStandinBody } from "@legion/test-fixtures/standin-body"
-import {
-  temporaryDirectories,
-  temporaryDirectory,
-} from "@legion/test-fixtures/temporary-directories"
+import { temporaryDirectories } from "@legion/test-fixtures/temporary-directories"
 import { settled } from "@legion/test-fixtures/wait"
 import { collected } from "./row-deadline"
 import { NO_TRANSPILER_CACHE } from "./transpiler-cache"
 
 // The turn-end stale-ask check (`hooks/session-hook.ts stop-open-asks`) on the real Claude Code
-// binary: Claude Code loads a fresh `scripts/build.ts --out` build of this tree (`--plugin-dir`),
-// with an isolated HOME, CLAUDE_CONFIG_DIR and DISPATCH_STATE_DIR, against one stand-in serving
-// both the Messages API (`ANTHROPIC_BASE_URL`) and Dispatch (`DISPATCH_URL`). LEGION_TEST_CLAUDE
-// names the pinned binary; without it the file skips, except on GitHub Actions, where a skip
-// would hide the only run of the check (`GITHUB_ACTIONS`, not `CI`: agent harnesses export
-// `CI=true`).
+// binary: Claude Code runs with this package as `--plugin-dir` (whose `dist/` CI extracts from
+// `verify-build` before the tests), with an isolated HOME, CLAUDE_CONFIG_DIR and
+// DISPATCH_STATE_DIR, against one stand-in serving both the Messages API (`ANTHROPIC_BASE_URL`)
+// and Dispatch (`DISPATCH_URL`). LEGION_TEST_CLAUDE names the pinned binary; without it the file
+// skips, except on GitHub Actions, where a skip would hide the only run of the check
+// (`GITHUB_ACTIONS`, not `CI`: agent harnesses export `CI=true`).
 const claude = process.env["LEGION_TEST_CLAUDE"]
 const onActions = process.env["GITHUB_ACTIONS"] === "true"
 const skipped = claude === undefined && !onActions
@@ -136,26 +133,11 @@ interface Standin {
 }
 
 describe.skipIf(skipped)("stop-open-asks on the real Claude Code binary", () => {
-  const buildRoot = temporaryDirectory("claude-envoy-stop-claude-build-")
-  const pluginDir = join(buildRoot, "plugin")
   const makeScratch = temporaryDirectories("claude-envoy-stop-claude-")
 
   const cleanup: (() => Promise<void>)[] = []
   afterEach(async () => {
     for (const step of cleanup.splice(0).reverse()) await step()
-  })
-
-  beforeAll(async () => {
-    const build = Bun.spawn(
-      [process.execPath, join(packageRoot, "scripts", "build.ts"), "--out", pluginDir],
-      { cwd: buildRoot, stdout: "ignore", stderr: "pipe" },
-    )
-    const stderr = collected(build.stderr)
-    const exitCode = await settled("scripts/build.ts --out", build.exited)
-    const err = await settled("scripts/build.ts stderr", stderr.ended)
-    if (exitCode !== 0) {
-      throw new Error(`scripts/build.ts --out exited ${exitCode}: ${err}`)
-    }
   })
 
   function serveStandin(session: string, initial: OpenAsksResponse): Standin {
@@ -251,7 +233,7 @@ describe.skipIf(skipped)("stop-open-asks on the real Claude Code binary", () => 
       [
         binary(),
         "--plugin-dir",
-        pluginDir,
+        packageRoot,
         "--permission-mode",
         "bypassPermissions",
         "-p",

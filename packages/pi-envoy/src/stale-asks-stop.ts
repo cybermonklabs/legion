@@ -3,6 +3,7 @@ import { messageFor } from "@legion/envoy-client/errors";
 import {
   evaluateStaleAsks,
   type StaleAskLedger,
+  staleAskLedgerOf,
   staleAskThresholdSeconds,
 } from "@legion/envoy-client/stale-asks";
 import type { PiApi, SessionContext, SessionStopEventResult } from "@legion/pi-shared/pi-types";
@@ -82,7 +83,7 @@ interface SharedState {
   readonly fallback: Map<string, Prompted>;
 }
 
-const STATE_KEY = Symbol.for("legion.pi-envoy.stale-asks-stop");
+const STATE_KEY = Symbol.for("legion.pi-envoy.stale-asks-stop.v1");
 
 interface GlobalStaleAsksStore {
   [key: symbol]: SharedState | undefined;
@@ -150,6 +151,11 @@ export function registerStaleAsksStop(pi: PiApi, deps: StaleAsksStopDeps): void 
       return undefined;
     }
     warnedSessionIDs.delete(sessionID);
+    // No ask old enough means no due ask can exist, and Oh My Pi ignores `nextLedger` without a
+    // prompt, so return before walking the session transcript.
+    if (!(read.snapshot.asks ?? []).some((ask) => ask.age_seconds >= thresholdSeconds)) {
+      return undefined;
+    }
     const evaluation = evaluateStaleAsks(
       read.snapshot,
       ledgerOf(context, sessionID, state.fallback.get(sessionID)),
@@ -209,23 +215,24 @@ function ledgerOf(
   const manager = context.sessionManager;
   const entries =
     typeof manager.getEntries === "function" ? manager.getEntries() : (manager.getBranch?.() ?? []);
-  let recorded: [string, string][] = [];
+  let recorded: Prompted = {};
   for (const data of customEntries(entries, STALE_ASKS_PROMPTED_ENTRY)) {
-    if (!isObject(data) || data.session_id !== sessionID || !isObject(data.prompted)) continue;
-    recorded = Object.entries(data.prompted).filter(
-      (entry): entry is [string, string] => typeof entry[1] === "string"
-    );
+    if (
+      typeof data !== "object" ||
+      data === null ||
+      !("session_id" in data) ||
+      data.session_id !== sessionID
+    ) {
+      continue;
+    }
+    const ledger = staleAskLedgerOf(data);
+    if (ledger !== undefined) recorded = ledger.prompted;
   }
-  const merged = new Map(recorded);
+  const merged = new Map(Object.entries(recorded));
   for (const [id, stamp] of Object.entries(fallback ?? {})) {
     const kept = merged.get(id);
     const keptMs = kept === undefined ? Number.NaN : Date.parse(kept);
     if (!Number.isFinite(keptMs) || Date.parse(stamp) > keptMs) merged.set(id, stamp);
   }
   return { prompted: Object.fromEntries(merged) };
-}
-
-/** An object that is no array: the shape an entry's data and its `prompted` take. */
-function isObject(value: unknown): value is Record<string, unknown> {
-  return typeof value === "object" && value !== null && !Array.isArray(value);
 }

@@ -2882,6 +2882,9 @@ export async function runEnvoyChannelServer(): Promise<void> {
   // bound. A pane given no task at all is the bound's to cover, and a later prompt costs
   // nothing — the step itself claims once however often it runs.
   let reportFirstTurn: (() => void) | undefined
+  // The live id, which follows a `/clear`: the marker is the session's own, in the state directory
+  // the turn-end stale-ask hook reads for the id its `Stop` names.
+  const sessionStateDirectory = (): string => dispatchSessionDirectory(process.env, identity.id)
   const phaseHook =
     pane === undefined || daemon === undefined
       ? undefined
@@ -2890,9 +2893,7 @@ export async function runEnvoyChannelServer(): Promise<void> {
           claim: () => claim?.capability(),
           booted: claimBooted.promise,
           firstTurnStarted: () => reportFirstTurn?.(),
-          // The live id, which follows a `/clear`: the marker is the session's own, in the state
-          // directory the turn-end stale-ask hook reads for the id its `Stop` names.
-          sessionStateDirectory: () => dispatchSessionDirectory(process.env, identity.id),
+          sessionStateDirectory,
           readOwed: (input, signal) => daemon.owed(input, { signal }),
           reportActivity: (input, signal) => daemon.activity(input, { signal }),
           inbox: inbox === undefined ? undefined : (text) => inbox.notification({ content: text }),
@@ -2935,7 +2936,7 @@ export async function runEnvoyChannelServer(): Promise<void> {
         request.params.arguments ?? {},
         {
           updateAnswered: () => phaseHook?.updateAnswered(),
-          sessionStateDirectory: () => dispatchSessionDirectory(process.env, identity.id),
+          sessionStateDirectory,
           warn: logLegionLine,
         },
         extra.signal,

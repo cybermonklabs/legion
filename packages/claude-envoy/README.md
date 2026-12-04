@@ -298,10 +298,11 @@ leave open each due ask (`@legion/envoy-client/stale-asks`).
 
 - **Threshold and cooldown:** 24 hours by default. `ENVOY_STALE_ASK_HOURS` (in hours) overrides
   both the age threshold and the per-ask cooldown; `0` turns the check off before any config read,
-  `!` token command, or HTTP request. Each session's cooldown stamps live in `stale-asks.json` in
-  its Dispatch state directory (`DISPATCH_STATE_DIR`, else
-  `${XDG_STATE_HOME:-~/.local/state}/dispatch/sessions/<session_id>`), written atomically before
-  the block is printed, so an ask left open is not named again until another full span has passed.
+  `!` token command, or HTTP request. Each session's Dispatch state directory is
+  `<root>/sessions/<session_id>`, where `<root>` is `DISPATCH_STATE_DIR`, else
+  `${XDG_STATE_HOME:-~/.local/state}/dispatch`. Its cooldown stamps live there in `stale-asks.json`,
+  written atomically before the block is printed, so an ask left open is not named again until
+  another full span has passed.
 - **When the hook stays quiet:** it exits 0 with empty stdout and skips Dispatch resolution, `!`
   token commands, and HTTP whenever `stop_hook_active` is `true` (so a continued turn never loops),
   whenever `ENVOY_STALE_ASK_HOURS` is `0`, and whenever the session's state directory holds the

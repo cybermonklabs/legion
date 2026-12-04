@@ -108,6 +108,7 @@
 
 import { appendFileSync, mkdirSync, readFileSync, rmSync, statSync, writeFileSync } from "node:fs"
 import { join } from "node:path"
+import { isDeepStrictEqual } from "node:util"
 import { deviceLoginFile, loginLockHeldBy } from "@legion/cipher-client/device-login-file"
 import { scrubProcessStreams } from "@legion/contracts/held-secrets"
 import { urlForText } from "@legion/contracts/log-text"
@@ -134,7 +135,6 @@ import {
 import {
   evaluateStaleAsks,
   readStaleAskLedger,
-  type StaleAskLedger,
   staleAskThresholdSeconds,
   writeStaleAskLedger,
 } from "@legion/envoy-client/stale-asks"
@@ -481,15 +481,6 @@ const StopInput = z.object({
   stop_hook_active: z.unknown(),
 })
 
-/** Whether `left` and `right` stamp the same asks at the same times. */
-function sameLedger(left: StaleAskLedger, right: StaleAskLedger): boolean {
-  const entries = Object.entries(left.prompted)
-  return (
-    entries.length === Object.keys(right.prompted).length &&
-    entries.every(([id, at]) => Object.hasOwn(right.prompted, id) && right.prompted[id] === at)
-  )
-}
-
 /** The stop-open-asks mode, the turn-end stale-ask check: prints the one block that continues the
  *  turn with the reminder of the session's old open asks, or nothing. It never throws: a failure
  *  is one `envoy:` line on stderr, with nothing on stdout. */
@@ -532,7 +523,9 @@ async function stopOpenAsks(text: string): Promise<void> {
     })
     // The stamps land before the reminder is printed, and a ledger that cannot be written
     // continues no turn: with no stamp kept, the end of every turn would name the same asks again.
-    if (!sameLedger(ledger, nextLedger)) writeStaleAskLedger(stateDirectory, nextLedger)
+    if (!isDeepStrictEqual(ledger.prompted, nextLedger.prompted)) {
+      writeStaleAskLedger(stateDirectory, nextLedger)
+    }
     if (prompt !== null) {
       process.stdout.write(JSON.stringify({ decision: "block", reason: prompt }))
     }
@@ -818,19 +811,14 @@ if (
 }
 const text = await Bun.stdin.text()
 if (mode === "answers") await answers(text)
-if (mode === "stop-open-asks") {
-  // Ends as open-asks does: a broker trade still pending would hold the process past its timeout,
-  // and a hook holding the device-login lock is left to finish its refresh.
-  await stopOpenAsks(text)
+if (mode === "dispatch-first") {
+  await dispatchFirst(JSON.parse(text))
+} else {
+  if (mode === "stop-open-asks") await stopOpenAsks(text)
+  else await openAsks(JSON.parse(text))
+  // Both modes can leave a broker trade pending past the hook's timeout; a hook holding the
+  // device-login lock is left to finish its refresh.
   await endOnceWritten([process.stdout, process.stderr], holdsDeviceLoginLock, (code) =>
     process.exit(code),
   )
-} else {
-  const input: unknown = JSON.parse(text)
-  if (mode === "open-asks") {
-    await openAsks(input)
-    await endOnceWritten([process.stdout, process.stderr], holdsDeviceLoginLock, (code) =>
-      process.exit(code),
-    )
-  } else await dispatchFirst(input)
 }

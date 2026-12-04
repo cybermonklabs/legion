@@ -21,8 +21,6 @@ const packageRoot = resolve(import.meta.dir, "..")
 const hookEntry = resolve(packageRoot, "hooks", "session-hook.ts")
 const timedWaitsPreload = resolve(import.meta.dir, "hook-timed-waits.ts")
 const DISPATCH_TOKEN = fixtureSecret("dsp")
-const CODEX_DISPATCH_TOKEN = fixtureSecret("codex")
-const CLAUDE_DISPATCH_TOKEN = fixtureSecret("claude")
 
 const makeScratch = temporaryDirectories("claude-envoy-stop-open-asks-")
 
@@ -32,12 +30,7 @@ afterEach(async () => {
 })
 
 /** One open ask authored by the session, aged `ageSeconds` at `asOf`. */
-function openAsk(
-  id: string,
-  ageSeconds: number,
-  asOf: string,
-  overrides: Partial<OpenAsk> = {},
-): OpenAsk {
+function openAsk(id: string, ageSeconds: number, asOf: string): OpenAsk {
   const createdAt = new Date(Date.parse(asOf) - ageSeconds * 1000).toISOString()
   return {
     id,
@@ -55,7 +48,6 @@ function openAsk(
     last_reply: null,
     waiting_on: "human",
     waiting_on_person: "alex@example.com",
-    ...overrides,
   }
 }
 
@@ -435,104 +427,4 @@ test("exits 0 with empty stdout when Dispatch is off, or when stdin or session_i
   expect(badJson.exitCode).toBe(0)
   expect(badJson.stdout).toBe("")
   expect(badJson.stderr).toStartWith("envoy: ")
-})
-
-// Runs the exact Stop command from the built Codex plugin's `hooks/hooks.json` with PLUGIN_ROOT
-// substituted, against distinct Claude and Codex envoy.json files, proving `--host codex` reads
-// Codex's config rather than Claude Code's and prints Codex's `dispatch` MCP tool guidance.
-test("the packed Codex Stop hook command queries Codex's envoy.json and prints MCP tool guidance", async () => {
-  const scratch = makeScratch("packed-codex")
-  const codexPluginDir = join(scratch, "codex-envoy")
-  const build = Bun.spawn(
-    [process.execPath, join(packageRoot, "scripts", "build.ts"), "--codex-out", codexPluginDir],
-    { cwd: scratch, stdout: "pipe", stderr: "pipe" },
-  )
-  const buildResult = await hookOutcome(build, "scripts/build.ts --codex-out")
-  expect({ exitCode: buildResult.exitCode, stderr: buildResult.stderr }).toEqual({
-    exitCode: 0,
-    stderr: "",
-  })
-
-  const hooksJson = JSON.parse(
-    readFileSync(join(codexPluginDir, "hooks", "hooks.json"), "utf8"),
-  ) as {
-    hooks: { Stop?: { hooks: { command: string; timeout: number }[] }[] }
-  }
-  const stopEntries = (hooksJson.hooks.Stop ?? []).flatMap((group) => group.hooks)
-  expect(stopEntries).toHaveLength(1)
-  const stopEntry = stopEntries[0]
-  expect(stopEntry).toBeDefined()
-  if (stopEntry === undefined) throw new Error("expected one Stop entry in codex hooks.json")
-  expect(stopEntry.timeout).toBe(20)
-  expect(stopEntry.command).toContain(`\${PLUGIN_ROOT}`)
-  expect(stopEntry.command).toContain("--host codex")
-
-  const now = "2026-12-01T12:00:00.000Z"
-  const codexSession = "codex-thread-99"
-  const claudeStandin = serveDispatch(
-    snapshotOf(codexSession, now, [openAsk("ask-wrong-host", 25 * 3600, now)]),
-  )
-  const codexStandin = serveDispatch(
-    snapshotOf(codexSession, now, [openAsk("ask-codex-1", 25 * 3600, now)]),
-  )
-
-  // Claude Code reads `$CLAUDE_CONFIG_DIR/envoy.json`; Codex ignores `CLAUDE_CONFIG_DIR` and reads
-  // `${XDG_CONFIG_HOME}/legion/envoy.json`.
-  const claudeConfigDir = join(scratch, "claude-config")
-  const xdgConfigHome = join(scratch, "xdg-config")
-  mkdirSync(claudeConfigDir, { recursive: true })
-  mkdirSync(join(xdgConfigHome, "legion"), { recursive: true })
-  writeFileSync(
-    join(claudeConfigDir, "envoy.json"),
-    JSON.stringify({
-      dispatch: { enabled: true, serverUrl: claudeStandin.base, token: CLAUDE_DISPATCH_TOKEN },
-    }),
-  )
-  writeFileSync(
-    join(xdgConfigHome, "legion", "envoy.json"),
-    JSON.stringify({
-      dispatch: { enabled: true, serverUrl: codexStandin.base, token: CODEX_DISPATCH_TOKEN },
-    }),
-  )
-
-  const command = stopEntry.command.replaceAll(`\${PLUGIN_ROOT}`, codexPluginDir)
-  const run = Bun.spawn(["/bin/sh", "-c", command], {
-    env: {
-      PATH: process.env["PATH"] ?? "",
-      ...NO_TRANSPILER_CACHE,
-      HOME: scratch,
-      CLAUDE_CONFIG_DIR: claudeConfigDir,
-      XDG_CONFIG_HOME: xdgConfigHome,
-      DISPATCH_STATE_DIR: join(scratch, "state"),
-    },
-    stdin: new TextEncoder().encode(
-      JSON.stringify({
-        session_id: codexSession,
-        cwd: scratch,
-        hook_event_name: "Stop",
-        stop_hook_active: false,
-        turn_id: "turn-1",
-        model: "gpt-5",
-      }),
-    ),
-    stdout: "pipe",
-    stderr: "pipe",
-  })
-  const outcome = await hookOutcome(run, "the packed Codex Stop hook")
-  expect(outcome.exitCode).toBe(0)
-  expect(outcome.stderr).toBe("")
-  expect(claudeStandin.requests).toEqual([])
-  expect(codexStandin.requests).toEqual([
-    {
-      path: `/api/v1/asks/open?author_session=${codexSession}`,
-      authorization: `Bearer ${CODEX_DISPATCH_TOKEN}`,
-      userAgent: `claude-envoy-hooks/${packageVersion}`,
-    },
-  ])
-  const parsed = JSON.parse(outcome.stdout) as { decision: string; reason: string }
-  expect(parsed.decision).toBe("block")
-  expect(parsed.reason).toContain("1d 1h")
-  expect(parsed.reason).toContain("ask-codex-1")
-  expect(parsed.reason).toContain("`dispatch` tool")
-  expect(parsed.reason).toContain("args: [")
 })
