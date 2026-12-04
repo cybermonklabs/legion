@@ -152,10 +152,30 @@ func (e *Engine) logDroppedSettlement(ctx context.Context, fact intake.PullReque
 // engine's clock where a fact carries none, so tests control it.
 const conflictConfirmWait = time.Minute
 
+// MergeStateReadLine is the line mergeability writes, once its fact commits, for each read of a
+// pull request's merge state whose pull request the record holds: whatever GitHub answered -
+// clean, a conflict or `unknown` - and whatever the engine then decides of it, a read it drops for
+// a head the record has left or for being older than the read the record holds included. It names
+// the issue, the repository and the pull request; the head GitHub answered for (head) and the one
+// the record stands at (recordedHead); the base branch GitHub named, else the record's (base); the
+// base commit GitHub's answer names (baseSha, intake.PullRequestMergeability.BaseSHA), empty where
+// it names none; GitHub's mergeability and merge state; and the moment the reader had the answer
+// in hand (readAt), zero for a fact that carries none. The base commit is the one the answer names,
+// not one GitHub says it computed the mergeability against (record.ConflictRead).
+//
+// A line is a read whose fact committed, not every call made to GitHub: a read whose fact rolled
+// back writes none, and its caller reads again; a fact applied again under an event id already
+// applied writes none, since no handler runs for it; a read of a pull request the record does not
+// hold writes none; and a fact minted by something that read no GitHub - a test's - writes one all
+// the same.
+const MergeStateReadLine = "workflow: GitHub's merge state of a pull request was read"
+
 // mergeability records what GitHub's last read found for whether the pull request's head can be
 // merged into its base (intake.PullRequestMergeability, readPullRequest's own GitHub answer), and
 // acts on a conflict only once a second read has confirmed it and R0's decision says the head
-// must be merged forward now (classify.ConflictNeedsMerge).
+// must be merged forward now (classify.ConflictNeedsMerge). Each read of a pull request the record
+// holds is logged before anything is decided of it, the reads dropped below included
+// (MergeStateReadLine).
 //
 // A head that conflicts with its base is judged in two reads (dispatch://INFRA-4374 R2). GitHub
 // computes mergeability in a background job and can answer CONFLICTING about a base it has not
@@ -232,6 +252,13 @@ func (e *Engine) mergeability(ctx context.Context, tx pgx.Tx, fact intake.PullRe
 	if err != nil || pr == nil {
 		return intake.Result{}, err
 	}
+	base := pr.Base
+	if fact.Base != "" {
+		base = fact.Base
+	}
+	e.logOnCommit(ctx, MergeStateReadLine,
+		"issue", pr.Issue, "repo", pr.Repo, "pullRequest", pr.Number, "head", fact.HeadSHA, "recordedHead", pr.HeadSHA,
+		"base", base, "baseSha", fact.BaseSHA, "mergeable", string(fact.Mergeable), "mergeState", string(fact.MergeState), "readAt", fact.ReadAt)
 	if fact.HeadSHA != pr.HeadSHA {
 		e.logOnCommit(ctx, "workflow: GitHub's merge state answered for a head the pull request has moved past; the read is dropped",
 			"issue", pr.Issue, "pullRequest", pr.Number, "answered", fact.HeadSHA, "head", pr.HeadSHA,
@@ -243,10 +270,6 @@ func (e *Engine) mergeability(ctx context.Context, tx pgx.Tx, fact intake.PullRe
 			"issue", pr.Issue, "pullRequest", pr.Number, "head", pr.HeadSHA, "readAt", fact.ReadAt, "stateReadAt", pr.StateReadAt,
 			"mergeable", string(fact.Mergeable), "mergeState", string(fact.MergeState))
 		return intake.Result{}, nil
-	}
-	base := pr.Base
-	if fact.Base != "" {
-		base = fact.Base
 	}
 	readAt := fact.ReadAt
 	if readAt.IsZero() {
@@ -325,18 +348,21 @@ func (e *Engine) mergeability(ctx context.Context, tx pgx.Tx, fact intake.PullRe
 	if err != nil || issue == nil {
 		return intake.Result{}, err
 	}
+	// The walk is read once, where the reviewer's row or the confirmed conflict's line reads it.
+	var w Walk
+	if issue.Phase == phase.Reviewing || decide {
+		if w, err = e.walk(ctx, tx, *issue); err != nil {
+			return intake.Result{}, err
+		}
+	}
 	var reviewer record.PhaseRow
 	if issue.Phase == phase.Reviewing {
-		reviewer, err = e.phaseRow(ctx, tx, issue.Key, claim.RoleReviewer)
+		reviewer, err = e.phaseRowOn(ctx, tx, *issue, w, claim.RoleReviewer)
 		if err != nil {
 			return intake.Result{}, err
 		}
 	}
 	if decide {
-		w, err := e.walk(ctx, tx, *issue)
-		if err != nil {
-			return intake.Result{}, err
-		}
 		green := classify.GreenContexts(*pr)
 		why := classify.ConflictNeedsMerge(*issue, w.Line, pr, &reviewer, fact.Rules, green)
 		if why != "" {
@@ -992,7 +1018,7 @@ func (e *Engine) review(ctx context.Context, tx pgx.Tx, fact intake.PullRequestR
 	if err != nil || issue == nil {
 		return intake.Result{}, err
 	}
-	reviewer, err := e.phaseRow(ctx, tx, issue.Key, claim.RoleReviewer)
+	reviewer, err := e.phaseRow(ctx, tx, *issue, claim.RoleReviewer)
 	if err != nil {
 		return intake.Result{}, err
 	}
@@ -1753,7 +1779,7 @@ func (e *Engine) mergeStateOwed(ctx context.Context, tx pgx.Tx, pr *record.PullR
 	// settlement that concludes the head's last check under a recorded `blocked` leaves in
 	// reviewing an approval the round now ends on, and GitHub's answer for the head, given with its
 	// checks concluded, is the fact that ends it (mergeability, then settleRound).
-	reviewer, err := e.phaseRow(ctx, tx, issue.Key, claim.RoleReviewer)
+	reviewer, err := e.phaseRow(ctx, tx, *issue, claim.RoleReviewer)
 	if err != nil {
 		return false, issue, err
 	}
@@ -1848,7 +1874,9 @@ func openMergeForHead(pr *record.PullRequest) bool {
 // waitingOn is the issue's open Dispatch children where they hold the start this request for
 // changes would make, so the issue goes to awaiting_children instead (dispatch://INFRA-3320 R10),
 // and empty otherwise. The round counts as any other, and the cap's message names the issue as
-// waiting on those children rather than as started.
+// waiting on those children rather than as started. Only the pr-blocked notice, which the
+// architect reads, then adds that a child of another project is not the architect's to release or
+// end (otherProjectChild); the post on the issue keeps the message alone.
 func (e *Engine) recordRound(ctx context.Context, tx pgx.Tx, issue record.Issue, task string, pr *record.PullRequest,
 	waitingOn []record.OpenChild,
 ) error {
@@ -1874,14 +1902,16 @@ func (e *Engine) recordRound(ctx context.Context, tx pgx.Tx, issue record.Issue,
 	if tell {
 		message := fmt.Sprintf("Issue reached review_round_cap=%d: %d rounds counted, %d conflict rounds not counted.",
 			e.cfg.ReviewRoundCap, counted, counts.ConflictRounds)
+		reason := message
 		if len(waitingOn) > 0 {
 			message += fmt.Sprintf(" %s waits on its open Dispatch children in awaiting_children, so no implementing round started: %s.",
 				issue.Key, openChildNames(waitingOn))
+			reason = message + " " + otherProjectChild
 		}
 		if err := e.enqueue(ctx, tx, issue.Key, record.MessagePost{Body: message}); err != nil {
 			return err
 		}
-		if err := e.notice(ctx, tx, issue.Key, record.Notice{Kind: "pr-blocked", Role: claim.RoleArchitect, Reason: message}); err != nil {
+		if err := e.notice(ctx, tx, issue.Key, record.Notice{Kind: "pr-blocked", Role: claim.RoleArchitect, Reason: reason}); err != nil {
 			return err
 		}
 	}
