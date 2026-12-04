@@ -128,9 +128,8 @@ type recorder struct {
 	written        int64
 	// Browser timing is opt-in. Only the final writer assigns the ID, outside the keyed answer
 	// whose headers a replay keeps.
-	browserTiming    bool
-	browserTimingGET bool
-	browserTimingID  string
+	browserTiming   bool
+	browserTimingID string
 	// request is the request's own context as net/http gave it, which net/http cancels when the
 	// connection stops reading or writing (MarkClosedByClient), and which no layer of Dispatch
 	// cancels.
@@ -209,8 +208,7 @@ func (rec *recorder) startResponse(status int) {
 		return
 	}
 	// A browser revalidating a cached response must replace its old timing ID.
-	if (status < http.StatusOK || status >= http.StatusMultipleChoices) &&
-		!(rec.browserTimingGET && status == http.StatusNotModified) {
+	if status != http.StatusNotModified && (status < http.StatusOK || status >= http.StatusMultipleChoices) {
 		return
 	}
 	rec.mu.Lock()
@@ -339,11 +337,10 @@ func Refused(w http.ResponseWriter, r *http.Request, refuse http.HandlerFunc) {
 func serveLogged(w http.ResponseWriter, r *http.Request, route string, address func(*http.Request) string, next http.Handler, clk clock.Clock) {
 	start := clk.Now()
 	rec := &recorder{
-		ResponseWriter:   w,
-		kind:             KindAnonymous,
-		request:          r.Context(),
-		browserTiming:    wantsBrowserTiming(r, route),
-		browserTimingGET: r.Method == http.MethodGet,
+		ResponseWriter: w,
+		kind:           KindAnonymous,
+		request:        r.Context(),
+		browserTiming:  wantsBrowserTiming(r, route),
 	}
 	completed := false
 	defer func() { rec.write(route, r, address(r), clk.Now().Sub(start), !completed) }()
