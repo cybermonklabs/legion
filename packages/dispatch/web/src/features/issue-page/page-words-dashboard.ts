@@ -20,8 +20,10 @@
  */
 import {
   ASK_ANSWER_FAILURE_WORDS,
+  ASK_ANSWER_OFFLINE,
   ASK_APPROVAL_WORDS,
   ASK_CARD_WORDS,
+  ASK_CLARIFICATION_OFFLINE,
   ASK_DECLINE_WORDS,
   ASK_FORM_WORDS,
   ASK_HAND_ON_WORDS,
@@ -160,15 +162,17 @@ export const ASK_BODY_WORDS = freeze({
   urgency: { ...ASK_SHARED_WORDS.urgency },
 } as const);
 
-/** The ask body's words that answer the reader's own act, and that it never draws on load. */
+/** The ask body's notices for a reader's act or an offline connection, absent on online load. */
 export const ASK_BODY_ANSWERS = freeze({
   approval: { diff_failed, diff_loading },
   card: { unsent_answer },
   decline: { again: declineAgain, declining, failed: declineFailed, stopped: declineStopped },
   form: {
     answering,
+    answer_offline: ASK_ANSWER_OFFLINE,
     changed,
     clarification_failed,
+    clarification_offline: ASK_CLARIFICATION_OFFLINE,
     failure: ASK_ANSWER_FAILURE_WORDS,
     refused,
     saving,

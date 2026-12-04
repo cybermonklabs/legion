@@ -2070,8 +2070,8 @@ export function Inbox({
         </p>
       )}
       {bulkBar}
-      {/* Always mounted, and empty while there is nothing to say, so a screen reader hears the
-          line as it appears; empty, it takes no room. */}
+      {/* Keep both regions mounted so a screen reader hears new text. The held region uses
+          `empty:sr-only` so it takes no space while empty. The arrivals region is always `sr-only`. */}
       <p
         aria-live="polite"
         className={`text-sm empty:sr-only ${textMutedOnCanvas}`}

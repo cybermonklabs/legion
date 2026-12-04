@@ -11,7 +11,7 @@ import { listing } from "./playwright-listing";
 const document = readFileSync(new URL("../../docs/accessibility.md", import.meta.url), "utf8");
 const webSource = fileURLToPath(new URL("../../web/src", import.meta.url));
 
-// R1 and c-document define these 19 paths independently of the contract document.
+// List the four areas' paths apart from the document so each list checks the other.
 const areas = {
   Shell: [
     "app.tsx",
@@ -78,7 +78,6 @@ const sampleValues = {
   key: "INFRA-1",
   reason: "Forbidden",
   what: "your answer",
-  noun: "answer",
   made: "saved",
   count: 2,
   label: "INFRA-1 set to done",
@@ -297,12 +296,12 @@ test("docs/accessibility.md states WCAG 2.2 level AA and uses unique valid brack
   expect(ids.size, "docs/accessibility.md repeats a contract id").toBe(contractLines.length);
 });
 
-test("every live region in spec v4's 19 area paths has a data-sr id in docs/accessibility.md, and no fixture leaks in", () => {
+test("every live region in the area paths has a data-sr id in docs/accessibility.md, and no fixture leaks in", () => {
   for (const [area, paths] of Object.entries(areas))
     expect(filesInArea(area).sort(), area).toEqual([...paths].sort());
   const sites = areaSources().flatMap(regionsIn);
   const regions = sites.filter(({ prop }) => prop === "data-sr").length;
-  if (regions === 0) throw new Error("UNKNOWN: the 19 area paths contain no live regions");
+  if (regions === 0) throw new Error("UNKNOWN: the area paths contain no live regions");
   const seen = new Set<string>();
   const unbound: string[] = [];
   for (const { where, prop, id, forwards } of sites) {
@@ -321,7 +320,7 @@ test("every live region in spec v4's 19 area paths has a data-sr id in docs/acce
       [
         `Found ${regions} live regions and ${sites.length - regions} primitive calls.`,
         ...unbound,
-        ...unused.map((id) => `[${id}]: no JSX binding in the 19 area paths`),
+        ...unused.map((id) => `[${id}]: no JSX binding in the area paths`),
       ].join("\n")
     );
   }

@@ -12,9 +12,9 @@ An `sr-` line names the file in backticks, with an optional symbol in backticks 
 
 Use paths relative to `web/src`. To reference a member of an exported object, use dots, for example `<module>#<export>.<member>`. Use JSON escapes for quotes and backslashes within the words. Copy the words exactly.
 
-For a template, put the arguments in call order in the reference, for example `features/writes/write-words.ts#offlineSurfaceText(what)`. Write each argument in the quote as `{name}`. The test substitutes the same sample value in the quote and in the function call: `time` = `"09:45"`, `n` = `2`, `band` = `"Waiting on agents"`, `key` = `"INFRA-1"`, `reason` = `"Forbidden"`, `what` = `"your answer"`, `noun` = `"answer"`, `made` = `"saved"`, `count` = `2`, `label` = `"INFRA-1 set to done"`.
+For a template, put the arguments in call order in the reference, for example `features/writes/write-words.ts#offlineSurfaceText(what)`. Write each argument in the quote as `{name}`. The test substitutes the same sample value in the quote and in the function call: `time` = `"09:45"`, `n` = `2`, `band` = `"Waiting on agents"`, `key` = `"INFRA-1"`, `reason` = `"Forbidden"`, `what` = `"your answer"`, `made` = `"saved"`, `count` = `2`, `label` = `"INFRA-1 set to done"`, `others` = `2`.
 
-`others` = `2` for the number of other reasons in a bulk-snooze refusal. A polite region that uses `aria-live` without an explicit role is listed as `status`.
+A polite region that uses `aria-live` without an explicit role is listed as `status`.
 
 An `off-` line uses `press offline: <behavior>; read offline: <result>`. A `focus-` line uses `<context> — <focus order or destination>`. Either line can use the same reference and quote format as an `sr-` line.
 
@@ -187,7 +187,7 @@ The Spec tab draws `CommentsTab`, `ThreadCard` and `MarginSheet` from `features/
 - [focus-after-answer] Answer an Inbox ask when another ask remains, at 1280 px or 1100 px — Focus moves to Question body and stays there when the next ask opens.
 - [focus-after-dismiss] Dismiss the selected Inbox thread with `e` at 1280 px — Focus falls to the page body. This fails WCAG 2.2 success criterion 2.4.3 (Focus Order). [INFRA-5612](dispatch://INFRA-5612) fixes it.
 - [focus-after-snooze] Choose a snooze for the selected Inbox ask at 1280 px — Focus falls to the page body. This fails WCAG 2.2 success criterion 2.4.3 (Focus Order). [INFRA-5612](dispatch://INFRA-5612) fixes it.
-- [focus-after-approval] Press Approve in the Inbox or on the Spec tab at 1280 px — In the Inbox, focus falls to the page body. On the Spec tab, focus also falls to the page body, not to the approval chip that now says Approved v1. Both cases fail WCAG 2.2 success criterion 2.4.3 (Focus Order). [INFRA-5612](dispatch://INFRA-5612) fixes both cases. [Pull request #6314](https://github.com/cybermonklabs/legion/pull/6314) changes how `ApprovalChip` passes focus.
+- [focus-after-approval] Press Approve in the Inbox or on the Spec tab at 1280 px — In the Inbox, focus falls to the page body. On the Spec tab, focus also falls to the page body, not to the approval chip that now says Approved v1. Both cases fail WCAG 2.2 success criterion 2.4.3 (Focus Order). [INFRA-5612](dispatch://INFRA-5612) fixes both cases.
 
 ## Offline write surfaces
 
