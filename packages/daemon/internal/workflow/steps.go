@@ -306,8 +306,8 @@ func (e *Engine) endRun(ctx context.Context, tx pgx.Tx, issue string, place reco
 	return true, e.enqueue(ctx, tx, issue, write)
 }
 
-// reportEndedStep writes report, the handoff role's completion of at named, onto the record of
-// the run of at's step that ended before that completion landed: a review the review event moved
+// reportEndedStep writes report, the handoff that the completion of row's role at at named, onto
+// the record of the run of at's step that ended before that completion landed: a review the review event moved
 // on, whose end the transition wrote with no report, since the reviewer had not completed yet. A
 // record's report is the handoff the ending role's completion named, whichever of the two lands
 // first. The run is the latest of the place the run row holds on the walk of issue's run

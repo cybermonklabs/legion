@@ -49,7 +49,8 @@ func (p completionPosition) roleRow(role claim.Role) record.PhaseRow {
 }
 
 // completingRun is the run a completion of a role is of, read from its position: that run's row
-// (record.CompletionRow), whose entry and move-back mark the entry fence reads (intake.EntryFence),
+// (record.CompletionRow), whose entry and move-back mark the entry fence reads (intake.EntryFence)
+// and whose last handoff the implementer's report is compared with (LastHandoff),
 // the highest entry another row of that role holds, another step's or the implementer's retro row
 // (record.OtherStepsEntry), and the place of its step where the task names the role at two places
 // (0 otherwise), which the completion's key names.

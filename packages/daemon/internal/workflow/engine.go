@@ -1224,6 +1224,14 @@ func (e *Engine) handoff(ctx context.Context, tx pgx.Tx, fact intake.HandoffComp
 	if err != nil {
 		return intake.Result{}, err
 	}
+	row := completionRowIn(rows, *issue, w, fact.Role, fact.Entry)
+	pr, err := e.store.PullRequestRow(ctx, tx, fact.Issue)
+	if err != nil {
+		return intake.Result{}, err
+	}
+	if refusal := intake.EntryFence(*issue, fact.Role, fact.Entry, row, record.OtherStepsEntry(rows, row), fact.Commit, pr, nil); refusal != nil {
+		return intake.Result{Refusal: refusal, Unspent: true}, nil
+	}
 	// A role can still be mid-turn in a phase the issue has left: the review event moves reviewing
 	// on, so a reviewer's own request for changes starts the implementer before the reviewer's
 	// handoff lands. Its completion is recorded on its own row and moves nothing (leftItsPhase),
@@ -1235,14 +1243,6 @@ func (e *Engine) handoff(ctx context.Context, tx pgx.Tx, fact intake.HandoffComp
 	// step, a completion is current where the role works the issue's phase (Issue.Works).
 	reported := phase.Of(fact.Role, issue.Phase)
 	current := issue.Works(fact.Role)
-	row := completionRowIn(rows, *issue, w, fact.Role, fact.Entry)
-	pr, err := e.store.PullRequestRow(ctx, tx, fact.Issue)
-	if err != nil {
-		return intake.Result{}, err
-	}
-	if refusal := intake.EntryFence(*issue, fact.Role, fact.Entry, row, record.OtherStepsEntry(rows, row), fact.Commit, pr, nil); refusal != nil {
-		return intake.Result{Refusal: refusal, Unspent: true}, nil
-	}
 	var late *intake.Refusal
 	if !current {
 		var now *intake.Refusal
