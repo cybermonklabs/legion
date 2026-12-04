@@ -30,9 +30,9 @@ import (
 // covers is an empty filesystem there, /proc is a procfs of the namespace's own, or in a microVM
 // pod the container's, as a microVM role keeps it, and the rest of /legion, where the clone is, is
 // as the container mounted it. The layout guard before the start (workspace.PackRefsCommand) is a
-// bound of its own: it refuses what leads a write or a removal outside the git directory, and a
-// HEAD, config or objects/info/alternates that is no regular file; git's other waits end at the
-// pack's time bound.
+// bound of its own: it refuses what leads a write or a removal outside the git directory, a HEAD,
+// config or objects/info/alternates that is no regular file, and an objects or objects/info that is
+// a symlink or no directory; git's other waits end at the pack's time bound.
 //
 // The namespace's init is this binary, `legion launcher pack-refs` (PackRefs), and git is its
 // child, never the init itself. The kernel delivers a signal an ancestor namespace sends to a PID

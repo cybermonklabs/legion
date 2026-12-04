@@ -193,10 +193,10 @@ func RemoveStaleGitLocks(workspace Workspace, now time.Time, log func(string)) e
 //   - a configuration that names a ref storage other than files (refusePackRefStorage): with the
 //     reftable store, git rewrites the tables under reftable/, which can be a link;
 //   - a HEAD or objects/info/alternates that is there and no regular file, since every git command
-//     opens both, and a symlink at objects or objects/info, through which this guard would read
-//     alternates; and a config that is there and no regular file, since this guard reads config for
-//     the ref-storage rule through an open that follows no link and cannot wait, so a config it
-//     cannot read that way is one it cannot clear (refusePackFiles).
+//     opens both, and a symlink or no directory at objects or objects/info, through which this
+//     guard would read alternates; and a config that is there and no regular file, since this guard
+//     reads config for the ref-storage rule through an open that follows no link and cannot wait,
+//     so a config it cannot read that way is one it cannot clear (refusePackFiles).
 //
 // The rest of what git reads and waits on is not this guard's: the files git opens depend on its
 // release, and the object store holds one for each object, so no list of refusals has an end.
@@ -403,39 +403,17 @@ func refusePackAlternates(clone, gitDir string) error {
 	}
 	defer unix.Close(dir)
 	path = filepath.Join(path, "alternates")
-	var stat unix.Stat_t
-	switch err := unix.Fstatat(dir, "alternates", &stat, unix.AT_SYMLINK_NOFOLLOW); {
+	mode, err := rolefile.ModeAt(dir, "alternates")
+	switch {
 	case errors.Is(err, fs.ErrNotExist):
 		return nil
 	case err != nil:
 		return refused(&fs.PathError{Op: "fstatat", Path: path, Err: err})
 	}
-	if mode := statType(&stat); !mode.IsRegular() {
+	if !mode.IsRegular() {
 		return fmt.Errorf("refusing to pack the refs of %s: %s is a %s, not a regular file", clone, path, rolefile.Kind(mode))
 	}
 	return nil
-}
-
-// statType is the type of the file stat describes, as fs.FileMode carries it, for rolefile.Kind to
-// name: fstatat answers the kernel's type bits, which are not fs.FileMode's.
-func statType(stat *unix.Stat_t) fs.FileMode {
-	switch stat.Mode & unix.S_IFMT {
-	case unix.S_IFREG:
-		return 0
-	case unix.S_IFDIR:
-		return fs.ModeDir
-	case unix.S_IFLNK:
-		return fs.ModeSymlink
-	case unix.S_IFIFO:
-		return fs.ModeNamedPipe
-	case unix.S_IFSOCK:
-		return fs.ModeSocket
-	case unix.S_IFCHR:
-		return fs.ModeDevice | fs.ModeCharDevice
-	case unix.S_IFBLK:
-		return fs.ModeDevice
-	}
-	return fs.ModeIrregular
 }
 
 // packConfigLimit bounds how much of the clone's .git/config refusePackRefStorage reads: git

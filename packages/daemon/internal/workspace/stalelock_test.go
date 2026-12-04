@@ -428,9 +428,10 @@ func answersWithin(t *testing.T, fifo, what string, call func()) {
 // directory git made: a symlink at any of them is refused before anything is answered, so no pack
 // runs in a directory a role pointed it at. So is a symlink at .git/refs, at .git/refs/jj and at
 // any entry under refs/jj, which git would follow while it reads loose refs and through which its
-// prune would delete files, and one at .git/objects and at .git/objects/info, through which the
-// guard would read objects/info/alternates. So is each other path git resolves for the pack that
-// would lead it outside the git directory or have it wait: a packed-refs, HEAD, config or
+// prune would delete files, and a symlink or anything else that is no directory (a fifo or a
+// regular file) at .git/objects and at .git/objects/info, through which the guard would read
+// objects/info/alternates. So is each other path git resolves for the pack that would lead it
+// outside the git directory or have it wait: a packed-refs, HEAD, config or
 // objects/info/alternates that is there and no regular file (each symlink names a missing path
 // outside, which a check that followed it would take for no file at all), a commondir of any
 // kind, and a configuration with a line that names refstorage other than as "\trefstorage =
@@ -526,6 +527,30 @@ func TestPackRefsCommandRefusesASymlinkedLayout(t *testing.T) {
 			return path, path + " is a fifo"
 		}
 	}
+	fifoNotDirAt := func(name string) func(*testing.T, Workspace) (string, string) {
+		return func(t *testing.T, ws Workspace) (string, string) {
+			path := at(t, ws, name)
+			if err := os.RemoveAll(path); err != nil {
+				t.Fatal(err)
+			}
+			if err := syscall.Mkfifo(path, 0o644); err != nil {
+				t.Fatal(err)
+			}
+			return path, path + " is no directory"
+		}
+	}
+	fileNotDirAt := func(name string) func(*testing.T, Workspace) (string, string) {
+		return func(t *testing.T, ws Workspace) (string, string) {
+			path := at(t, ws, name)
+			if err := os.RemoveAll(path); err != nil {
+				t.Fatal(err)
+			}
+			if err := os.WriteFile(path, []byte("not a directory\n"), 0o644); err != nil {
+				t.Fatal(err)
+			}
+			return path, path + " is no directory"
+		}
+	}
 	directoryAt := func(name string) func(*testing.T, Workspace) (string, string) {
 		return func(t *testing.T, ws Workspace) (string, string) {
 			path := at(t, ws, name)
@@ -557,6 +582,10 @@ func TestPackRefsCommandRefusesASymlinkedLayout(t *testing.T) {
 		{"a HEAD that is a fifo", fifoAt("HEAD")},
 		{"a config that is a symlink", symlinkAt("config")},
 		{"a config that is a fifo", fifoAt("config")},
+		{"an objects that is a fifo", fifoNotDirAt("objects")},
+		{"an objects that is a regular file", fileNotDirAt("objects")},
+		{"an objects/info that is a fifo", fifoNotDirAt("objects/info")},
+		{"an objects/info that is a regular file", fileNotDirAt("objects/info")},
 		{"an objects/info/alternates that is a symlink", symlinkAt("objects/info/alternates")},
 		{"an objects/info/alternates that is a fifo", fifoAt("objects/info/alternates")},
 		{"a commondir that is a file", func(t *testing.T, ws Workspace) (string, string) {

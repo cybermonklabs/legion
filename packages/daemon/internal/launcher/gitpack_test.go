@@ -1359,8 +1359,11 @@ func TestRefPackCountFollowsNoLink(t *testing.T) {
 // missing, and once each row's log names its clone by one placeholder the two rows' logs are the
 // same. A guard that read alternates by its path would follow the link: it would find nothing
 // through the link to the missing path and no directory through the link to the file, so whether
-// a line came would tell what the link names. The rows of each are serial, so the test compares
-// their logs once both have run.
+// a line came would tell what the link names. The link rows of each are serial, so the test
+// compares their logs once both have run. For each of the two, a fifo and a regular file in place
+// of the clone's directory are refused the same way, with no git started, packFailed set, the
+// pack's line naming the path as no directory, and the pass returning within
+// fixturegit.OperationBound (ReturnsWithin) so a fifo there makes nothing wait.
 func TestRefPackGuardFollowsNoLink(t *testing.T) {
 	t.Parallel()
 	for _, name := range []string{"objects", "objects/info"} {
@@ -1411,6 +1414,47 @@ func TestRefPackGuardFollowsNoLink(t *testing.T) {
 			}
 			if missing, file := logs[false], logs[true]; missing != file {
 				t.Fatalf("what a clock pass over a symlinked .git/%s wrote depends on what the link names:\na missing path:\n%s\na regular file:\n%s", name, missing, file)
+			}
+			for _, row := range []struct {
+				kind  string
+				plant func(t *testing.T, at string)
+			}{
+				{"a fifo", func(t *testing.T, at string) {
+					if err := syscall.Mkfifo(at, 0o644); err != nil {
+						t.Fatal(err)
+					}
+				}},
+				{"a regular file", func(t *testing.T, at string) {
+					if err := os.WriteFile(at, []byte("not a directory\n"), 0o644); err != nil {
+						t.Fatal(err)
+					}
+				}},
+			} {
+				t.Run(row.kind, func(t *testing.T) {
+					t.Parallel()
+					c := newPackClone(t)
+					git, started := recordingGit(t)
+					log := &lockedBuffer{}
+					s := c.sweep(log, procRoot(t, os.Getpid()))
+					s.git = git
+					at := filepath.Join(c.gitDir, filepath.FromSlash(name))
+					if err := os.RemoveAll(at); err != nil {
+						t.Fatal(err)
+					}
+					if info, err := os.Lstat(filepath.Dir(at)); err != nil || !info.IsDir() {
+						t.Fatalf("the parent of .git/%s is %v (%v), want a real directory", name, info, err)
+					}
+					row.plant(t, at)
+					what := "a clock pass over .git/" + name + " that is " + row.kind
+					fixturegit.ReturnsWithin(t, at, what, func() { s.pass(context.Background(), false) })
+					requireNoStart(t, started, log)
+					if !lineHolding(log, fmt.Sprintf("launcher: the pack of the refs under refs/jj of the clone %q did not start: ", s.ws.Clone), at+" is no directory") {
+						t.Fatalf("%s wrote no line saying the pack did not start, naming %s as no directory:\n%s", what, at, log.String())
+					}
+					if !s.packFailed {
+						t.Fatalf("a clock pass whose guard refused the pack left packFailed clear; the log:\n%s", log.String())
+					}
+				})
 			}
 		})
 	}
