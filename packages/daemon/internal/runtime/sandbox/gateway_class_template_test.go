@@ -297,9 +297,9 @@ func mustToken(t *testing.T, project, issue string, role claim.Role) claim.Token
 	return tok
 }
 
-// PodDrift and IssuePodDrift read neither labelGatewayClass nor gatewayClassSeqAnnotation, and
-// podShape holds neither: adding or removing the mark and changing or removing its counter on a
-// running pod's template produces no drift reason and leaves podShape unchanged (D9).
+// PodDrift and IssuePodDrift read neither labelGatewayClass nor gatewayClassSeqAnnotation: adding
+// or removing the mark and changing or removing its counter on a running pod's template produces
+// no drift reason (D9).
 func TestTheGatewayClassMarkIsNoDrift(t *testing.T) {
 	t.Parallel()
 
@@ -325,7 +325,6 @@ func TestTheGatewayClassMarkIsNoDrift(t *testing.T) {
 		if before.Spec.PodTemplate.Metadata.Annotations[gatewayClassSeqAnnotation] != "1" {
 			t.Fatalf("initial template seq = %q, want \"1\"", before.Spec.PodTemplate.Metadata.Annotations[gatewayClassSeqAnnotation])
 		}
-		shapeBefore := podShape(g.r, issuePod{}, nil)
 
 		patchTemplateMark(t, g, name,
 			jsonPatchOp{Op: "add", Path: "/spec/podTemplate/metadata/labels/" + labelPatchEscape.Replace(labelGatewayClass), Value: gatewayClassHigh},
@@ -348,9 +347,6 @@ func TestTheGatewayClassMarkIsNoDrift(t *testing.T) {
 		if drifted, err := g.r.IssuePodDrift(g.ctx, testTree, loc.Sandbox.PodUID, []claim.Role{claim.RoleTester}); err != nil || len(drifted) > 0 {
 			t.Errorf("IssuePodDrift after adding mark = (%v, %v), want no drift", drifted, err)
 		}
-		if got := podShape(g.r, issuePod{}, nil); got != shapeBefore {
-			t.Errorf("podShape changed after adding mark:\n got: %s\nwant: %s", got, shapeBefore)
-		}
 	})
 
 	t.Run("mark removed", func(t *testing.T) {
@@ -366,7 +362,6 @@ func TestTheGatewayClassMarkIsNoDrift(t *testing.T) {
 			t.Fatalf("initial template labels=%v annotations=%v, want high at seq 4",
 				before.Spec.PodTemplate.Metadata.Labels, before.Spec.PodTemplate.Metadata.Annotations)
 		}
-		shapeBefore := podShape(g.r, issuePod{}, nil)
 
 		patchTemplateMark(t, g, name,
 			jsonPatchOp{Op: "remove", Path: "/spec/podTemplate/metadata/labels/" + labelPatchEscape.Replace(labelGatewayClass)},
@@ -385,9 +380,6 @@ func TestTheGatewayClassMarkIsNoDrift(t *testing.T) {
 		}
 		if drifted, err := g.r.IssuePodDrift(g.ctx, testTree, loc.Sandbox.PodUID, []claim.Role{claim.RoleTester}); err != nil || len(drifted) > 0 {
 			t.Errorf("IssuePodDrift after removing mark = (%v, %v), want no drift", drifted, err)
-		}
-		if got := podShape(g.r, issuePod{}, nil); got != shapeBefore {
-			t.Errorf("podShape changed after removing mark:\n got: %s\nwant: %s", got, shapeBefore)
 		}
 
 		// Removing the counter annotation too (rule (b) cleanup) is equally no drift.

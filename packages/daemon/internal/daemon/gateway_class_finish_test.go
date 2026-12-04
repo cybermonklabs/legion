@@ -127,7 +127,11 @@ func TestAGatewayClassRowRunAgainAfterItsFinishFailedWritesTheCurrentRecord(t *t
 			// The first patch of the mark lands and its answer is held until the test holds the
 			// row, so the finish that follows waits on the test's lock.
 			patched, answer := make(chan struct{}), make(chan struct{})
-			var once sync.Once
+			// The held patch's answer goes out at the end of the test whatever way it ends: a test that
+			// fails first would leave the handler blocked, and the server's close would wait on it.
+			var answerOnce, once sync.Once
+			answerHeld := func() { answerOnce.Do(func() { close(answer) }) }
+			t.Cleanup(answerHeld)
 			api.held = func() {
 				first := false
 				once.Do(func() { first = true })
@@ -166,7 +170,7 @@ func TestAGatewayClassRowRunAgainAfterItsFinishFailedWritesTheCurrentRecord(t *t
 				string(record.OutboxKindGatewayClass), key).Scan(&row, &leaseUntil); err != nil {
 				t.Fatalf("hold the boot's row of %s: %v", key, err)
 			}
-			close(answer)
+			answerHeld()
 			testwait.Eventually(t, "the row's finish to wait on the test's lock", func() bool {
 				return daemonBackends(t, pool, application, lockwaittest.Waiting) >= 1
 			})

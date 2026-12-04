@@ -464,15 +464,18 @@ func TestALaunchAndAPriorityChangeEndAtTheRecordsMark(t *testing.T) {
 // first rows for the controller's launch, whose target is the controller.
 func TestALaunchWhoseMarkWriteIsRefusedLeavesTheMarkDue(t *testing.T) {
 	t.Parallel()
-	forbidden := func(*rig, k8stesting.Action) (bool, error) {
-		return true, capturedAnswer(t, "forbidden").statusError(t)
+	// The refusal is read here once: the answers below are given on the launch's goroutine, where a
+	// test cannot be failed with Fatal.
+	forbiddenAnswer := capturedAnswer(t, "forbidden").statusError(t)
+	forbidden := func(*testing.T, *rig, k8stesting.Action) (bool, error) {
+		return true, forbiddenAnswer
 	}
 	for name, tc := range map[string]struct {
 		controller bool
 		// pick chooses the patch answer answers, the first of its kind; at is the hold before it,
 		// where move runs.
 		pick   func(body string) bool
-		answer func(g *rig, a k8stesting.Action) (bool, error)
+		answer func(t *testing.T, g *rig, a k8stesting.Action) (bool, error)
 		at     string
 		move   func(t *testing.T, l *markLaunch)
 		reads  int
@@ -486,8 +489,10 @@ func TestALaunchWhoseMarkWriteIsRefusedLeavesTheMarkDue(t *testing.T) {
 			l.g.setTemplateMark(t, l.name, "", "")
 		}},
 		"an issue's write-back, another write landing first": {pick: markPatched, at: "before Running", reads: 2, code: 422,
-			answer: func(g *rig, _ k8stesting.Action) (bool, error) {
-				g.setTemplateMark(t, SandboxName(rootToken), gatewayClassHigh, "9")
+			answer: func(t *testing.T, g *rig, _ k8stesting.Action) (bool, error) {
+				if err := g.writeTemplateMark(SandboxName(rootToken), gatewayClassHigh, "9"); err != nil {
+					t.Errorf("set the template's mark: %v", err)
+				}
 				return false, nil
 			},
 			move: func(t *testing.T, l *markLaunch) { l.g.setTemplateMark(t, l.name, "", "") }},
@@ -508,7 +513,7 @@ func TestALaunchWhoseMarkWriteIsRefusedLeavesTheMarkDue(t *testing.T) {
 				if nth != 1 {
 					return false, nil
 				}
-				return tc.answer(l.g, a)
+				return tc.answer(t, l.g, a)
 			})
 			hold := map[string]*launchHold{"after the template": l.afterTemplate, "before Running": l.beforeRunning}[tc.at]
 			if hold != nil {
@@ -540,8 +545,8 @@ func TestALaunchWhoseMarkWriteIsRefusedLeavesTheMarkDue(t *testing.T) {
 
 // sameBuiltTemplate holds the template the daemon writes equal to the form the API server stores
 // it in (testdata/patch-answers: the golden root's manifest with the mark, as created, and as a GET
-// of it read it back), whatever label and counter of the mark either carries, and unequal to it
-// with another image, other volumes or another annotation of the launch's own.
+// of it read it back), whatever label and counter of the mark the stored form carries, and unequal
+// to it with another image, other volumes or another annotation of the launch's own.
 func TestABuiltTemplateEqualsItsStoredFormApartFromTheMark(t *testing.T) {
 	t.Parallel()
 	raw, err := os.ReadFile(filepath.Join("testdata", "patch-answers", "root-marked-sandbox.json"))
@@ -549,8 +554,10 @@ func TestABuiltTemplateEqualsItsStoredFormApartFromTheMark(t *testing.T) {
 		t.Fatal(err)
 	}
 	built := templateOf(t, raw).Spec.PodTemplate
-	stored := func() podTemplate { return templateOf(t, capturedAnswer(t, "stored-template").Body).Spec.PodTemplate }
-	if !sameBuiltTemplate(built, stored()) {
+	stored := func(t *testing.T) podTemplate {
+		return templateOf(t, capturedAnswer(t, "stored-template").Body).Spec.PodTemplate
+	}
+	if !sameBuiltTemplate(built, stored(t)) {
 		t.Error("the built template and its stored form differ apart from the mark")
 	}
 	for name, tc := range map[string]struct {
@@ -571,7 +578,7 @@ func TestABuiltTemplateEqualsItsStoredFormApartFromTheMark(t *testing.T) {
 	} {
 		t.Run(name, func(t *testing.T) {
 			t.Parallel()
-			edited := stored()
+			edited := stored(t)
 			tc.edit(&edited)
 			if got := sameBuiltTemplate(built, edited); got != tc.same {
 				t.Errorf("sameBuiltTemplate with %s = %t, want %t", name, got, tc.same)
@@ -600,7 +607,9 @@ func TestALaunchSetsRunningOnlyOnTheTemplateItBuilt(t *testing.T) {
 		if nth != 1 {
 			return false, nil
 		}
-		l.g.setTemplateMark(t, l.name, gatewayClassHigh, "1")
+		if err := l.g.writeTemplateMark(l.name, gatewayClassHigh, "1"); err != nil {
+			t.Errorf("set the template's mark: %v", err)
+		}
 		return true, apierrors.NewTimeoutError("the request did not complete in time", 0)
 	})
 	var mu sync.Mutex

@@ -2315,9 +2315,11 @@ func (g *rig) rigMarkClient() rest.Interface {
 	return markClientOver(g.t, g.marks)
 }
 
-// newMarkTransport is a mark transport (markTransport) that applies each request through dyn.
+// newMarkTransport is a mark transport (markTransport) that applies each request through dyn. It
+// reads the captured failed-test answer here, on the test's goroutine, since the transport runs on
+// the goroutine of the launch that sent a request, where a Fatal would end that goroutine alone.
 func newMarkTransport(t testing.TB, dyn *dynamicfake.FakeDynamicClient) *markTransport {
-	return &markTransport{t: t, dyn: dyn, mutations: map[string][]string{}}
+	return &markTransport{t: t, dyn: dyn, mutations: map[string][]string{}, failedTest: capturedAnswer(t, "test-failed-seq")}
 }
 
 // markClientOver is a mark client built as New builds one (markClient over requestConfig), whose
@@ -2352,6 +2354,8 @@ type markTransport struct {
 	// one the transport was sent whatever became of it; holds are the ones to hold.
 	mutations map[string][]string
 	holds     []*markHold
+	// failedTest is the captured answer to a JSON patch whose test failed (test-failed-seq.json).
+	failedTest patchAnswer
 }
 
 // markWrites are the bodies of the creates and patches the runtime's mark client sent for the
@@ -2484,7 +2488,7 @@ func (m *markTransport) refusal(req *http.Request, err error) (*http.Response, e
 		}
 		return markResponse(req, cmp.Or(int(answer.Code), http.StatusInternalServerError), header, raw), nil
 	case failedPatchTest(err):
-		return capturedAnswer(m.t, "test-failed-seq").response(req), nil
+		return m.failedTest.response(req), nil
 	}
 	return nil, err
 }

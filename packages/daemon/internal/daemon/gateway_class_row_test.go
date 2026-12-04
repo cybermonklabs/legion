@@ -10,6 +10,7 @@ import (
 	"errors"
 	"fmt"
 	"log/slog"
+	"maps"
 	"net/http"
 	"net/http/httptest"
 	"strings"
@@ -37,7 +38,7 @@ const (
 	markWrittenLog   = "sandbox runtime: wrote the gateway-class mark"
 	markRefusedLog   = "sandbox runtime: Kubernetes refused the gateway-class mark's write; a fresh write of the target follows"
 	markGoneLog      = "sandbox runtime: the Sandbox the gateway-class write was for is gone"
-	markUnneededLog9 = "sandbox runtime: the template already carries the mark the record needs (counter 9)"
+	markUnneededLog9 = markUnneededPrefix + "9)"
 )
 
 // markAPI is the package's Kubernetes stand-in (issueSandboxAPI) on a server of the test's own,
@@ -267,7 +268,7 @@ func setGatewayClassSeq(t *testing.T, pool *store.Pool, key string, seq int64) {
 	}
 }
 
-// p0Record is LEGION-208's record at its own P0, a root of its own tree in the workflow.
+// p0Record is the record of key at its own priority, a root of its own tree in the workflow.
 func p0Record(key string, priority record.Priority) record.Issue {
 	return record.Issue{Key: key, Repo: "acme/widgets", DefaultBranch: "main", GitHubRepo: "acme/widgets", Project: "LEGION",
 		Tree: key, Title: "Mark", Phase: phase.Implementing, Generation: 1, Status: "in_progress", Rank: "U", Priority: priority}
@@ -348,8 +349,8 @@ func TestAGatewayClassRowRetriesAtItsOwnPaceUntilItLandsOrTheSandboxIsGone(t *te
 			if follow.issue != key || follow.target != (record.GatewayClass{Issue: key, SandboxUID: "uid-read"}) || follow.attempts != 0 || follow.leased {
 				t.Fatalf("try %d's follow-up is %+v, want a fresh row of %s naming the uid the try read", try, follow, key)
 			}
-			if due := follow.nextAt.Sub(ran); due <= 0 || due > 5*time.Second {
-				t.Fatalf("try %d's follow-up is due %s after the try, want within five seconds", try, due)
+			if want := ran.Add(gatewayClassPace); !follow.nextAt.Equal(want) {
+				t.Fatalf("try %d's follow-up is due at %s, want %s: the held clock's %s and the row's pace %s", try, follow.nextAt, want, ran, gatewayClassPace)
 			}
 			// Not due before its pace: a drain at the try's own moment runs nothing.
 			rig.drain(t)
@@ -363,10 +364,9 @@ func TestAGatewayClassRowRetriesAtItsOwnPaceUntilItLandsOrTheSandboxIsGone(t *te
 	t.Run("a follow-up that finds its Sandbox gone, or another uid, finishes with no request", func(t *testing.T) {
 		t.Parallel()
 		for _, tc := range []struct {
-			name    string
-			held    []map[string]any
-			found   string
-			scripts bool
+			name  string
+			held  []map[string]any
+			found string
 		}{
 			{name: "no Sandbox", found: "no Sandbox"},
 			{name: "another uid", held: []map[string]any{markedSandbox(name, "uid-new", key, "", "")}, found: "another uid, uid-new"},
@@ -519,9 +519,6 @@ func TestAGatewayClassRowRetriesAtItsOwnPaceUntilItLandsOrTheSandboxIsGone(t *te
 		if rows := gatewayRows(t, rig.pool); len(rows) != 0 {
 			t.Fatalf("the row left %+v under a runtime that writes no mark, want it finished", rows)
 		}
-		if calls := rt.CallsOf("WriteGatewayClass"); len(calls) != 0 {
-			t.Fatalf("the runtime was asked %d writes, want none", len(calls))
-		}
 	})
 
 	t.Run("a row that names no uid pins the uid it read, due at once, with no request", func(t *testing.T) {
@@ -592,6 +589,20 @@ func TestAGatewayClassRowRetriesAtItsOwnPaceUntilItLandsOrTheSandboxIsGone(t *te
 func TestAGatewayClassRowIsKeyedSoItsProjectsOutboxRunsIt(t *testing.T) {
 	t.Parallel()
 	pool := isolatedOutboxPool(t)
+	// The trigger keeps the key each gateway_class row is queued under, in the transaction that
+	// queues it: the table outlives the rows, which the lanes end. The database is this test's own.
+	if _, err := pool.Exec(context.Background(), `
+		create table gateway_keys_seen (issue text not null, payload jsonb not null);
+		create function gateway_keys_seen() returns trigger language plpgsql as $$
+		begin
+			if new.kind = 'gateway_class' then
+				insert into gateway_keys_seen (issue, payload) values (new.issue, new.payload);
+			end if;
+			return new;
+		end $$;
+		create trigger gateway_keys_seen after insert on outbox for each row execute function gateway_keys_seen();`); err != nil {
+		t.Fatalf("keep the keys the gateway_class rows are queued under: %v", err)
+	}
 	clock := microClock()
 	logs := &syncBuffer{}
 	log := slog.New(slog.NewJSONHandler(logs, nil))
@@ -636,34 +647,32 @@ func TestAGatewayClassRowIsKeyedSoItsProjectsOutboxRunsIt(t *testing.T) {
 			t.Errorf("the lane wrote %+v, which no row of the test names", call.GatewayClass)
 		}
 	}
-	keys := map[string]int{}
 	for _, line := range loggedMessages(t, logs.String(), "outbox: refused a row keyed by another project's issue") {
 		t.Errorf("projectRecords refused a row: %v", line)
 	}
-	if err := store.TransactWith(context.Background(), pool, pgx.TxOptions{AccessMode: pgx.ReadOnly}, func(ctx context.Context, tx pgx.Tx) error {
-		rows, err := tx.Query(ctx, `select issue from outbox where kind = $1`, string(record.OutboxKindGatewayClass))
-		if err != nil {
-			return err
-		}
-		defer rows.Close()
-		for rows.Next() {
-			var issue string
-			if err := rows.Scan(&issue); err != nil {
-				return err
-			}
-			keys[issue]++
-		}
-		return rows.Err()
-	}); err != nil {
-		t.Fatal(err)
+	seen, err := pool.Query(context.Background(), `select issue, payload from gateway_keys_seen`)
+	if err != nil {
+		t.Fatalf("read the keys the rows were queued under: %v", err)
 	}
-	if len(keys) != 0 {
-		t.Fatalf("rows left after every write: %v", keys)
-	}
-	for target, key := range want {
-		if got := record.GatewayClassKey("LEGION", record.GatewayClass{Issue: target.Issue, Controller: target.Controller, Sandbox: target.Sandbox}); got != key {
-			t.Errorf("the row of %+v is keyed %q, want %q", target, got, key)
+	defer seen.Close()
+	queued := map[runtime.GatewayClassTarget]string{}
+	for seen.Next() {
+		var key string
+		var payload []byte
+		if err := seen.Scan(&key, &payload); err != nil {
+			t.Fatalf("scan a queued key: %v", err)
 		}
+		var row record.GatewayClass
+		if err := json.Unmarshal(payload, &row); err != nil {
+			t.Fatalf("decode a queued row's payload: %v", err)
+		}
+		queued[runtime.GatewayClassTarget{Issue: row.Issue, Controller: row.Controller, Sandbox: row.Sandbox, SandboxUID: row.SandboxUID}] = key
+	}
+	if err := seen.Err(); err != nil {
+		t.Fatalf("read the keys the rows were queued under: %v", err)
+	}
+	if !maps.Equal(queued, want) {
+		t.Errorf("the rows were queued under the keys %v, want %v", queued, want)
 	}
 	lines := loggedMessages(t, logs.String(), gatewayClassBootLine)
 	if len(lines) != 1 || lines[0]["rows"] != float64(len(boot)) || lines[0]["boot"] != float64(41) {

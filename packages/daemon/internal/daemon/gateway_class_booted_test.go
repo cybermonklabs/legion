@@ -469,6 +469,7 @@ func TestTheGatewayClassFollowsEachPriorityChangeBooted(t *testing.T) {
 	r.step("b-an-own-p1-to-p0-event-and-back", func() {
 		r.handOver(own, &liveDispatchPriority{own: new(1), resolved: new(1)})
 		r.requireResolved(own, "P1", "P1")
+		time.Sleep(liveSettle)
 		if writes := r.rt.writesOf(own, false); len(writes) != 0 {
 			t.Fatalf("a first record at P1 asked %d writes, want none", len(writes))
 		}

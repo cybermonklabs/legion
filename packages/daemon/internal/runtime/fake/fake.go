@@ -190,18 +190,17 @@ type Runtime struct {
 	// probesOf is the answers queued for the probes of one claim's locators alone (ScriptProbeOf).
 	probesOf map[claim.Token][]ProbeResult
 	// gatewayWrites are the answers set for WriteGatewayClass, by target with its uid cleared
-	// (ScriptGatewayClassWrite), and gatewayDifferences the answer of GatewayClassDifferences
-	// (ScriptGatewayClassDifferences).
-	gatewayWrites      map[runtime.GatewayClassTarget]gatewayWrite
-	gatewayDifferences gatewayWrite
+	// (ScriptGatewayClassWrite). gatewayDifferences and gatewayDifferencesErr are the answer of
+	// GatewayClassDifferences (ScriptGatewayClassDifferences).
+	gatewayWrites         map[runtime.GatewayClassTarget]gatewayWrite
+	gatewayDifferences    []runtime.GatewayClassTarget
+	gatewayDifferencesErr error
 }
 
-// gatewayWrite is one answer set for the gateway-class calls: a write's, or the differences'
-// targets, and an error.
+// gatewayWrite is one scripted answer to WriteGatewayClass.
 type gatewayWrite struct {
-	write   runtime.GatewayClassWrite
-	targets []runtime.GatewayClassTarget
-	err     error
+	write runtime.GatewayClassWrite
+	err   error
 }
 
 // NewRuntime is a fake ready to record: no script, controller launched by the daemon, real time.
@@ -543,7 +542,7 @@ func UnscriptedSandboxUID(target runtime.GatewayClassTarget) string {
 func (r *Runtime) ScriptGatewayClassDifferences(targets []runtime.GatewayClassTarget, err error) {
 	r.mu.Lock()
 	defer r.mu.Unlock()
-	r.gatewayDifferences = gatewayWrite{targets: slices.Clone(targets), err: err}
+	r.gatewayDifferences, r.gatewayDifferencesErr = slices.Clone(targets), err
 }
 
 // GatewayClassDifferences records its call, with its boot id, and answers what
@@ -552,7 +551,7 @@ func (r *Runtime) GatewayClassDifferences(_ context.Context, bootID int64) ([]ru
 	r.mu.Lock()
 	defer r.mu.Unlock()
 	r.calls = append(r.calls, Call{Method: "GatewayClassDifferences", BootID: bootID})
-	return slices.Clone(r.gatewayDifferences.targets), r.gatewayDifferences.err
+	return slices.Clone(r.gatewayDifferences), r.gatewayDifferencesErr
 }
 
 // HoldResume makes every later Resume run hold before it answers, which is where the Sandbox

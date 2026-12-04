@@ -1756,15 +1756,7 @@ func (r *Runtime) createSandbox(ctx context.Context, l launch) (*sandbox, error)
 	fields := append(markFields(l.name, uid, want),
 		"value", classValue(want.high()), "counter", strconv.FormatInt(want.counter(), 10), "cause", want.cause())
 	if err != nil {
-		var status apierrors.APIStatus
-		switch {
-		case !errors.As(err, &status):
-			r.log.Warn(markLostLine, append(fields, "error", err.Error())...)
-		case serverBusy(err):
-			r.log.Warn(markOverloadedLine, append(fields, "code", status.Status().Code, "answer", err.Error())...)
-		default:
-			r.log.Warn(markRefusedLine, append(fields, "code", status.Status().Code, "answer", err.Error())...)
-		}
+		r.warnMarkRefusal(err, fields)
 		return nil, &createAnswer{err: err}
 	}
 	if want.high() {
@@ -1910,7 +1902,7 @@ func (r *Runtime) launchRead(ctx context.Context, s *sandbox) (*sandbox, error) 
 		return nil, fmt.Errorf("read sandbox %s: %w", s.Name, err)
 	}
 	if gone := r.markGone(read, found, string(s.UID)); gone != "" {
-		r.log.Info(markGoneLine, "sandbox", s.Name, "uid", string(s.UID), "found", gone)
+		r.logMarkGone(s.Name, string(s.UID), gone)
 		return nil, fmt.Errorf("sandbox %s (uid %s): %w: %s", s.Name, s.UID, errLaunchSandboxGone, gone)
 	}
 	return read, nil

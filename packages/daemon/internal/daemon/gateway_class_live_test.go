@@ -26,8 +26,9 @@
 // first watch event (ADDED) is the pod as Agent Sandbox created it, and writes each event, each
 // observation and the daemon's own log to its evidence directory. GATEWAY_CLASS_CONTROL names the
 // negative control a driver was built as ("" for the checkout's), which picks the cases it runs
-// (gatewayClassLiveControls) and the project it runs them for: each control runs only the case it
-// must fail, and prints a `FAILING OBSERVATION <case> <kind>: …` line where it does.
+// (gatewayLiveControls) and the project it runs them for: each control runs only the case or cases
+// it must fail (control (a) runs two), and prints a `FAILING OBSERVATION <case> <kind>: …` line
+// where it does.
 package daemon
 
 import (
@@ -56,7 +57,6 @@ import (
 	apierrors "k8s.io/apimachinery/pkg/api/errors"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/apis/meta/v1/unstructured"
-	"k8s.io/apimachinery/pkg/runtime/schema"
 	"k8s.io/apimachinery/pkg/types"
 	"k8s.io/apimachinery/pkg/watch"
 	"k8s.io/client-go/dynamic"
@@ -84,9 +84,6 @@ const (
 	gatewayLiveHigh  = "high"
 	gatewayLiveSeq   = "legion.dev/gateway-class-seq"
 )
-
-// gatewayLiveSandboxes is the Sandbox resource at the Agent Sandbox version the runtime speaks.
-var gatewayLiveSandboxes = schema.GroupVersionResource{Group: "agents.x-k8s.io", Version: "v1beta1", Resource: "sandboxes"}
 
 // gatewayLivePolicy is case 8's ValidatingAdmissionPolicy and its binding, both of this name.
 const gatewayLivePolicy = "legion-gateway-class-refusal"
@@ -362,10 +359,12 @@ func (r *markLive) sandboxOf(t *testing.T, key string) string {
 }
 
 // controllerSandbox is the name of the project controller's Sandbox and of its pod.
-func (r *markLive) controllerSandbox() string { return sandbox.SandboxName(claim.ControllerToken(r.project)) }
+func (r *markLive) controllerSandbox() string {
+	return sandbox.SandboxName(claim.ControllerToken(r.project))
+}
 
 // boot boots the whole daemon from the loaded configuration, waits for its first /readyz 200, and
-// reads the boot's gateway-class step, whose count line case 2 waits for before anything launches.
+// requires the one count line of the boot's gateway-class step, which the daemon has logged by then.
 func (r *markLive) boot(t *testing.T) {
 	r.d = startDaemonLoggingFor(r.t, t, r.cfg, r.o, r.log)
 	// A launch held when the run ends is let go before the daemon's stop, which a cleanup
@@ -442,7 +441,7 @@ func (r *markLive) caseLaunch(t *testing.T) {
 	if !ok {
 		t.Fatalf("no line of the daemon's says the row of %s's record ran and found no Sandbox %s within a minute of its event", held, name)
 	}
-	if _, err := r.dyn.Resource(gatewayLiveSandboxes).Namespace(r.namespace).Get(r.ctx, name, metav1.GetOptions{}); !apierrors.IsNotFound(err) {
+	if _, err := r.dyn.Resource(controllerSweepLiveSandboxes).Namespace(r.namespace).Get(r.ctx, name, metav1.GetOptions{}); !apierrors.IsNotFound(err) {
 		t.Fatalf("Sandbox %s exists (read: %v) while the bound holds %s", name, err, held)
 	}
 	r.observe("case=2 issue=%s sandbox=%s sent=%s held_lines=%d row_ran_no_sandbox=%s found=%v", held, name, stamp(sent), len(holdLines), stamp(gone.at), gone.fields["found"])
@@ -642,7 +641,7 @@ func (r *markLive) caseOverlap(t *testing.T) {
 				return
 			}
 			labelled, ok := r.pods.await(t, time.Until(row.at.Add(markBound)), func(e liveEvent) bool {
-				return e.Name == name && e.UID == added.UID && e.wants(launch.high)
+				return e.Name == name && e.UID == added.UID && e.wants(launch.high) && !e.At.After(row.at.Add(markBound))
 			})
 			if !ok {
 				r.failAt(t, "case-5", "within-30s", "the pod %s (uid %s) of %s, whose change to %s committed at %s after its launch's last read, does not carry it by %s",
@@ -735,14 +734,13 @@ func (r *markLive) caseRestart(t *testing.T) {
 	for _, edit := range []struct {
 		name string
 		ops  string
-		high bool
 	}{
-		{p0, `[{"op":"remove","path":"` + path + `"}]`, false},
-		{controller, `[{"op":"remove","path":"` + path + `"}]`, false},
-		{p1, `[{"op":"add","path":"` + path + `","value":"high"}]`, true},
+		{p0, `[{"op":"remove","path":"` + path + `"}]`},
+		{controller, `[{"op":"remove","path":"` + path + `"}]`},
+		{p1, `[{"op":"add","path":"` + path + `","value":"high"}]`},
 	} {
 		before := r.sandbox(t, edit.name)
-		patched, err := r.dyn.Resource(gatewayLiveSandboxes).Namespace(r.namespace).Patch(r.ctx, edit.name, types.JSONPatchType, []byte(edit.ops), metav1.PatchOptions{})
+		patched, err := r.dyn.Resource(controllerSweepLiveSandboxes).Namespace(r.namespace).Patch(r.ctx, edit.name, types.JSONPatchType, []byte(edit.ops), metav1.PatchOptions{})
 		if err != nil {
 			t.Fatalf("patch Sandbox %s's template as an earlier release left it: %v", edit.name, err)
 		}
@@ -757,7 +755,9 @@ func (r *markLive) caseRestart(t *testing.T) {
 		high bool
 	}{{p0, false}, {controller, false}, {p1, true}} {
 		pod, _ := r.keptOf(edit.name)
-		if _, ok := r.pods.await(t, time.Minute, func(e liveEvent) bool { return e.Name == edit.name && e.UID == pod.podUID && e.At.After(stopped) && e.wants(edit.high) }); !ok {
+		if _, ok := r.pods.await(t, time.Minute, func(e liveEvent) bool {
+			return e.Name == edit.name && e.UID == pod.podUID && e.At.After(stopped) && e.wants(edit.high)
+		}); !ok {
 			t.Fatalf("Agent Sandbox did not copy the edited template label onto pod %s within a minute", edit.name)
 		}
 	}
@@ -841,7 +841,7 @@ func (r *markLive) caseRefused(t *testing.T) {
 	r.deleted[otherName] = true
 	r.mu.Unlock()
 	deleting := time.Now()
-	if err := r.dyn.Resource(gatewayLiveSandboxes).Namespace(r.namespace).Delete(r.ctx, otherName, metav1.DeleteOptions{}); err != nil {
+	if err := r.dyn.Resource(controllerSweepLiveSandboxes).Namespace(r.namespace).Delete(r.ctx, otherName, metav1.DeleteOptions{}); err != nil {
 		t.Fatalf("delete Sandbox %s: %v", otherName, err)
 	}
 	gone, ok := r.until2(t, markBound, func() (markLogLine, bool) {
@@ -864,7 +864,9 @@ func (r *markLive) caseRefused(t *testing.T) {
 
 	removed := r.removePolicy(t)
 	pod, _ := r.keptOf(name)
-	labelled, ok := r.pods.await(t, time.Until(removed.Add(markBound)), func(e liveEvent) bool { return e.Name == name && e.UID == pod.podUID && e.At.After(removed) && e.high() })
+	labelled, ok := r.pods.await(t, time.Until(removed.Add(markBound)), func(e liveEvent) bool {
+		return e.Name == name && e.UID == pod.podUID && e.At.After(removed) && e.high()
+	})
 	if !ok {
 		r.failAt(t, "case-8", "within-30s", "pod %s (uid %s) does not carry %s by %s, 30 seconds after the policy's removal", name, pod.podUID, gatewayLiveHigh, stamp(removed.Add(markBound)))
 	}
@@ -987,7 +989,7 @@ func (r *markLive) controlReplacedPod(t *testing.T) {
 // the only pods that carry it are the controller's and those of issues the record resolves to P0
 // now, as the run's events left them and as the state shows them.
 func (r *markLive) labelOnlyWhereDue(t *testing.T) {
-	sandboxes, err := r.dyn.Resource(gatewayLiveSandboxes).Namespace(r.namespace).List(r.ctx, metav1.ListOptions{})
+	sandboxes, err := r.dyn.Resource(controllerSweepLiveSandboxes).Namespace(r.namespace).List(r.ctx, metav1.ListOptions{})
 	if err != nil {
 		t.Fatalf("list the Sandboxes: %v", err)
 	}
@@ -1070,15 +1072,16 @@ func (r *markLive) writesHaveTheirLines(t *testing.T) {
 		name, _ := line.fields["sandbox"].(string)
 		value, _ := line.fields["value"].(string)
 		counter, _ := line.fields["counter"].(string)
-		if counter == "removed" {
-			counter = ""
-		}
 		_, issue := line.fields["issue"].(string)
 		controller, _ := line.fields["controller"].(bool)
 		cause, _ := line.fields["cause"].(string)
 		if name == "" || value == "" || counter == "" || cause == "" || (!issue && !controller) {
 			t.Errorf("a line of a write of the mark lacks its Sandbox, value, counter, cause, or issue or controller: %v", line.fields)
 			continue
+		}
+		// A write by rule (b) says its counter removed: the template then carries none.
+		if counter == "removed" {
+			counter = ""
 		}
 		state := markStateOf(value == gatewayLiveHigh, counter)
 		if !slices.ContainsFunc(events, func(e liveEvent) bool { return e.Name == name && e.markState() == state }) {
@@ -1108,8 +1111,13 @@ func (r *markLive) writesHaveTheirLines(t *testing.T) {
 		if e.high() {
 			value = gatewayLiveHigh
 		}
+		counter := e.Seq
+		if counter == "" {
+			// A write by rule (b) took the counter off with the label: its line says removed.
+			counter = "removed"
+		}
 		if !slices.ContainsFunc(written, func(line markLogLine) bool {
-			return line.fields["sandbox"] == e.Name && line.fields["value"] == value && line.fields["counter"] == e.Seq
+			return line.fields["sandbox"] == e.Name && line.fields["value"] == value && line.fields["counter"] == counter
 		}) {
 			t.Errorf("Sandbox %s's template took %s=%q at counter %s at %s, and no line of the daemon's names that write", e.Name, gatewayLiveLabel, e.Label, e.Seq, stamp(e.At))
 		}
@@ -1134,7 +1142,7 @@ func (r *markLive) measure(t *testing.T, which, what, key string, high bool, sen
 			priorityText(r.state(t).Issues[key].Priority), priorityText(r.state(t).Issues[key].ResolvedPriority))
 	}
 	labelled, ok := r.pods.await(t, time.Until(row.at.Add(markBound)), func(e liveEvent) bool {
-		return e.Name == name && e.UID == pod.podUID && !e.At.Before(row.at) && e.wants(high)
+		return e.Name == name && e.UID == pod.podUID && !e.At.Before(row.at) && e.wants(high) && !e.At.After(row.at.Add(markBound))
 	})
 	written, wrote := r.awaitWritten(t, name, row.at, high, 5*time.Second)
 	if !ok {
@@ -1204,7 +1212,7 @@ func (r *markLive) priorityEvent(t *testing.T, key string, priority *liveDispatc
 
 // olderPriorityEvent publishes the issue.updated of key at its next sequence as a Dispatch before
 // dispatch://INFRA-5793 sends it: own priority own, and no resolved_priority or priority_from, the
-// board answering the same.
+// board answering a read of key with none of the three keys.
 func (r *markLive) olderPriorityEvent(t *testing.T, key string, own int) time.Time {
 	t.Helper()
 	seq := r.nextSeq(key)
@@ -1663,7 +1671,7 @@ func (r *markLive) installPolicy(t *testing.T, name string) time.Time {
 	probe := []byte(`[{"op":"add","path":"` + path + `","value":"probe"}]`)
 	var answer error
 	if !r.until(t, time.Minute, func() bool {
-		_, answer = r.dyn.Resource(gatewayLiveSandboxes).Namespace(r.namespace).Patch(r.ctx, name, types.JSONPatchType, probe, metav1.PatchOptions{DryRun: []string{metav1.DryRunAll}})
+		_, answer = r.dyn.Resource(controllerSweepLiveSandboxes).Namespace(r.namespace).Patch(r.ctx, name, types.JSONPatchType, probe, metav1.PatchOptions{DryRun: []string{metav1.DryRunAll}})
 		return answer != nil && strings.Contains(answer.Error(), "ValidatingAdmissionPolicy")
 	}) {
 		t.Fatalf("the policy refused no dry run of a change of Sandbox %s's label within a minute: the last answered %v", name, answer)
@@ -1690,12 +1698,18 @@ func (r *markLive) removePolicy(t *testing.T) time.Time {
 	return removed
 }
 
-// unlabelledFor holds pod name to no label of the key for d.
+// unlabelledFor holds pod name to no label of the key for d: no event of it from the start of the
+// wait carries one, and the last event it ever had carries none.
 func (r *markLive) unlabelledFor(t *testing.T, name string, d time.Duration) {
 	t.Helper()
 	pod, _ := r.keptOf(name)
 	since := time.Now()
 	time.Sleep(d)
+	if seen, ok := r.pods.await(t, 0, func(e liveEvent) bool {
+		return e.Name == name && e.UID == pod.podUID && !e.At.Before(since) && e.Labelled
+	}); ok {
+		t.Fatalf("pod %s (uid %s) carried %s=%q at %s while the policy refuses every change of it", name, pod.podUID, gatewayLiveLabel, seen.Label, stamp(seen.At))
+	}
 	if last, ok := r.pods.last(name); ok && last.Labelled {
 		t.Fatalf("pod %s (uid %s) carries %s=%q at %s while the policy refuses every change of it", name, pod.podUID, gatewayLiveLabel, last.Label, stamp(last.At))
 	}
@@ -1705,7 +1719,7 @@ func (r *markLive) unlabelledFor(t *testing.T, name string, d time.Duration) {
 // sandbox is Sandbox name as the API server holds it now, as its watch event would show it.
 func (r *markLive) sandbox(t *testing.T, name string) liveEvent {
 	t.Helper()
-	s, err := r.dyn.Resource(gatewayLiveSandboxes).Namespace(r.namespace).Get(r.ctx, name, metav1.GetOptions{})
+	s, err := r.dyn.Resource(controllerSweepLiveSandboxes).Namespace(r.namespace).Get(r.ctx, name, metav1.GetOptions{})
 	if err != nil {
 		t.Fatalf("read Sandbox %s: %v", name, err)
 	}
@@ -1734,7 +1748,7 @@ func (r *markLive) read(t *testing.T, name string) (podKept, error) {
 	if err != nil {
 		return podKept{}, err
 	}
-	s, err := r.dyn.Resource(gatewayLiveSandboxes).Namespace(r.namespace).Get(r.ctx, name, metav1.GetOptions{})
+	s, err := r.dyn.Resource(controllerSweepLiveSandboxes).Namespace(r.namespace).Get(r.ctx, name, metav1.GetOptions{})
 	if err != nil {
 		return podKept{}, err
 	}
@@ -1937,9 +1951,11 @@ func (r *markLive) watch(t *testing.T, kind, path string) *liveEvents {
 			events.add(podEvent("LISTED", &list.Items[i]))
 		}
 		listed = list.ResourceVersion
-		watcher.WatchFuncWithContext = func(ctx context.Context, options metav1.ListOptions) (watch.Interface, error) { return pods.Watch(ctx, options) }
+		watcher.WatchFuncWithContext = func(ctx context.Context, options metav1.ListOptions) (watch.Interface, error) {
+			return pods.Watch(ctx, options)
+		}
 	default:
-		sandboxes := r.dyn.Resource(gatewayLiveSandboxes).Namespace(r.namespace)
+		sandboxes := r.dyn.Resource(controllerSweepLiveSandboxes).Namespace(r.namespace)
 		list, err := sandboxes.List(r.ctx, metav1.ListOptions{})
 		if err != nil {
 			t.Fatalf("list the Sandboxes of %s: %v", r.namespace, err)

@@ -367,26 +367,41 @@ func (r *Runtime) markDecision(ctx context.Context, m templateMark, want markWan
 // fields and the answer, saying that a fresh write of the target follows.
 func (r *Runtime) markAnswer(s *sandbox, err error, fields []any) markOutcome {
 	var status apierrors.APIStatus
+	if errors.As(err, &status) && status.Status().Reason == metav1.StatusReasonNotFound {
+		r.logMarkGone(s.Name, string(s.UID), "no Sandbox at the patch")
+		return markGoneAtPatch
+	}
+	if outcome := r.warnMarkRefusal(err, fields); outcome != markRefused {
+		return outcome
+	}
+	if testFailed(err) {
+		return markFenced
+	}
+	return markRefused
+}
+
+// warnMarkRefusal logs Kubernetes' refusal err of a write of the mark, or the error that stood for
+// a lost answer, as one Warn line naming fields and the answer, saying that a fresh write of the
+// target follows, and answers markOverloaded for an overloaded answer or markRefused otherwise.
+func (r *Runtime) warnMarkRefusal(err error, fields []any) markOutcome {
+	var status apierrors.APIStatus
 	if !errors.As(err, &status) {
 		r.log.Warn(markLostLine, append(fields, "error", err.Error())...)
 		return markRefused
 	}
-	answer := status.Status()
-	if answer.Reason == metav1.StatusReasonNotFound {
-		r.log.Info(markGoneLine, "sandbox", s.Name, "uid", string(s.UID), "found", "no Sandbox at the patch")
-		return markGoneAtPatch
-	}
-	fields = append(fields, "code", answer.Code, "answer", err.Error())
-	switch {
-	case testFailed(err):
-		r.log.Warn(markRefusedLine, fields...)
-		return markFenced
-	case serverBusy(err):
+	fields = append(fields, "code", status.Status().Code, "answer", err.Error())
+	if serverBusy(err) {
 		r.log.Warn(markOverloadedLine, fields...)
 		return markOverloaded
 	}
 	r.log.Warn(markRefusedLine, fields...)
 	return markRefused
+}
+
+// logMarkGone logs that the Sandbox a write of the mark was for is gone, naming it, its uid and
+// what the read or patch found in its place.
+func (r *Runtime) logMarkGone(name, uid, found string) {
+	r.log.Info(markGoneLine, "sandbox", name, "uid", uid, "found", found)
 }
 
 // testFailed is whether err is the API server's answer to a JSON patch whose test failed. A
@@ -551,7 +566,7 @@ func (r *Runtime) WriteGatewayClass(ctx context.Context, target runtime.GatewayC
 			return runtime.GatewayClassWrite{}, fmt.Errorf("sandbox runtime: read the Sandbox %s for its gateway-class mark: %w", name, err)
 		}
 		if gone := r.markGone(s, found, target.SandboxUID); gone != "" {
-			r.log.Info(markGoneLine, "sandbox", name, "uid", target.SandboxUID, "found", gone)
+			r.logMarkGone(name, target.SandboxUID, gone)
 			return runtime.GatewayClassWrite{Outcome: runtime.GatewayClassGone, SandboxUID: target.SandboxUID}, nil
 		}
 		refused := runtime.GatewayClassWrite{Outcome: runtime.GatewayClassRefused, SandboxUID: string(s.UID)}
@@ -842,7 +857,7 @@ func (r *Runtime) markDifference(ctx context.Context, s *sandbox, known *issueKe
 	}
 	byKey := runtime.GatewayClassTarget{Issue: key}
 	gc, recorded := known.records[key]
-	if !recorded || !gc.Recorded {
+	if !recorded {
 		return byKey, m.labelled, nil
 	}
 	return byKey, !m.agrees(gc.High) || m.seq > gc.Seq, nil

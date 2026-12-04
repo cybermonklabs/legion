@@ -261,7 +261,7 @@ func TestRaiseGatewayClassPassesTheTemplatesCounter(t *testing.T) {
 	st := migratedStore(t)
 	records := NewStore()
 
-	seed := func(key, project string, own Priority, resolved Resolved, seq int64) {
+	seed := func(t *testing.T, key, project string, own Priority, resolved Resolved, seq int64) {
 		t.Helper()
 		issue := issueFixture(key)
 		issue.Project = project
@@ -274,7 +274,7 @@ func TestRaiseGatewayClassPassesTheTemplatesCounter(t *testing.T) {
 			}
 		})
 	}
-	readSeq := func(key string) int64 {
+	readSeq := func(t *testing.T, key string) int64 {
 		t.Helper()
 		var seq int64
 		if err := st.Pool().QueryRow(ctx, `select gateway_class_seq from issues where key = $1`, key).Scan(&seq); err != nil {
@@ -283,10 +283,10 @@ func TestRaiseGatewayClassPassesTheTemplatesCounter(t *testing.T) {
 		return seq
 	}
 
-	seed("LEGION-10", "LEGION", P0, Resolved{Priority: P0, Known: true}, 3)
-	seed("LEGION-11", "LEGION", P1, Resolved{Priority: P1, Known: true}, 3)
-	seed("LEGION-12", "LEGION", NoPriority, Resolved{Priority: P0, From: "LEGION-1", Known: true}, 5)
-	seed("OTHER-1", "OTHER", P0, Resolved{Priority: P0, Known: true}, 3)
+	seed(t, "LEGION-10", "LEGION", P0, Resolved{Priority: P0, Known: true}, 3)
+	seed(t, "LEGION-11", "LEGION", P1, Resolved{Priority: P1, Known: true}, 3)
+	seed(t, "LEGION-12", "LEGION", NoPriority, Resolved{Priority: P0, From: "LEGION-1", Known: true}, 5)
+	seed(t, "OTHER-1", "OTHER", P0, Resolved{Priority: P0, Known: true}, 3)
 
 	t.Run("record at 3 and template at 3 with the record's label is unchanged", func(t *testing.T) {
 		got, err := st.RaiseGatewayClass(ctx, "legion", "LEGION-10", 3, true)
@@ -295,7 +295,7 @@ func TestRaiseGatewayClassPassesTheTemplatesCounter(t *testing.T) {
 		if got != want {
 			t.Fatalf("RaiseGatewayClass = %+v, want %+v", got, want)
 		}
-		if seq := readSeq("LEGION-10"); seq != 3 {
+		if seq := readSeq(t, "LEGION-10"); seq != 3 {
 			t.Fatalf("stored seq = %d, want 3", seq)
 		}
 	})
@@ -307,7 +307,7 @@ func TestRaiseGatewayClassPassesTheTemplatesCounter(t *testing.T) {
 		if got != want {
 			t.Fatalf("RaiseGatewayClass = %+v, want %+v", got, want)
 		}
-		if seq := readSeq("LEGION-10"); seq != 4 {
+		if seq := readSeq(t, "LEGION-10"); seq != 4 {
 			t.Fatalf("stored seq = %d, want 4", seq)
 		}
 	})
@@ -319,7 +319,7 @@ func TestRaiseGatewayClassPassesTheTemplatesCounter(t *testing.T) {
 		if got != want {
 			t.Fatalf("RaiseGatewayClass = %+v, want %+v", got, want)
 		}
-		if seq := readSeq("LEGION-11"); seq != 8 {
+		if seq := readSeq(t, "LEGION-11"); seq != 8 {
 			t.Fatalf("stored seq = %d, want 8", seq)
 		}
 		if stored := readIssue(t, st, records, "LEGION-11"); stored.StartsNow() {
@@ -334,7 +334,7 @@ func TestRaiseGatewayClassPassesTheTemplatesCounter(t *testing.T) {
 		if got != want || got.Cause() != "P0 from LEGION-1" {
 			t.Fatalf("RaiseGatewayClass = %+v (cause %q), want %+v", got, got.Cause(), want)
 		}
-		if seq := readSeq("LEGION-12"); seq != 5 {
+		if seq := readSeq(t, "LEGION-12"); seq != 5 {
 			t.Fatalf("stored seq = %d, want 5", seq)
 		}
 	})
@@ -347,7 +347,7 @@ func TestRaiseGatewayClassPassesTheTemplatesCounter(t *testing.T) {
 				t.Fatalf("RaiseGatewayClass(%s) = %+v (cause %q), want zero/no record", key, got, got.Cause())
 			}
 		}
-		if seq := readSeq("OTHER-1"); seq != 3 {
+		if seq := readSeq(t, "OTHER-1"); seq != 3 {
 			t.Fatalf("OTHER-1 seq = %d, want 3 unchanged", seq)
 		}
 		var count int
@@ -360,7 +360,7 @@ func TestRaiseGatewayClassPassesTheTemplatesCounter(t *testing.T) {
 	})
 
 	t.Run("raise holds the row lock against a concurrent PutIssue", func(t *testing.T) {
-		seed("LEGION-20", "LEGION", P1, Resolved{Priority: P1, Known: true}, 3)
+		seed(t, "LEGION-20", "LEGION", P1, Resolved{Priority: P1, Known: true}, 3)
 		locked := make(chan struct{})
 		release := make(chan struct{})
 		tx1Done := make(chan error, 1)
@@ -407,13 +407,13 @@ func TestRaiseGatewayClassPassesTheTemplatesCounter(t *testing.T) {
 		must(t, testwait.Receive(t, "tx2 PutIssue after tx1 committed", tx2Done))
 
 		// PutIssue ran after tx1 committed counter 8, so its P1->P0 write raised it to 9.
-		if got := readSeq("LEGION-20"); got != 9 {
+		if got := readSeq(t, "LEGION-20"); got != 9 {
 			t.Fatalf("gateway_class_seq after RaiseGatewayClass (3->8) then PutIssue (P1->P0) = %d, want 9", got)
 		}
 	})
 
 	t.Run("PutIssue holds the row lock against a concurrent RaiseGatewayClass", func(t *testing.T) {
-		seed("LEGION-21", "LEGION", P1, Resolved{Priority: P1, Known: true}, 3)
+		seed(t, "LEGION-21", "LEGION", P1, Resolved{Priority: P1, Known: true}, 3)
 		locked := make(chan struct{})
 		release := make(chan struct{})
 		tx1Done := make(chan error, 1)
@@ -463,7 +463,7 @@ func TestRaiseGatewayClassPassesTheTemplatesCounter(t *testing.T) {
 		if !res.got.Recorded || !res.got.High || res.got.Seq != 5 {
 			t.Fatalf("RaiseGatewayClass after concurrent PutIssue = %+v, want Recorded=true, High=true, Seq=5", res.got)
 		}
-		if got := readSeq("LEGION-21"); got != 5 {
+		if got := readSeq(t, "LEGION-21"); got != 5 {
 			t.Fatalf("stored seq = %d, want 5", got)
 		}
 	})

@@ -456,7 +456,7 @@ func TestTheGatewayClassWriteChangesOnlyItsLabel(t *testing.T) {
 				t.Fatalf("the write answered %+v, want refused with the uid read", got)
 			}
 			lines := markLines(t, &logs)
-			if len(lines) != 1 || lines[0].msg() != markRefusedLine || lines[0].num("code") != float64(refusal.Code) ||
+			if len(lines) != 1 || lines[0].msg() != markRefusedLine || lines[0].level() != "WARN" || lines[0].num("code") != float64(refusal.Code) ||
 				!strings.Contains(lines[0].str("answer"), refusal.statusError(t).Error()) {
 				t.Errorf("the write logged %v, want one Warn line with Kubernetes' %d answer", lines, refusal.Code)
 			}
@@ -750,7 +750,11 @@ func TestAMarkWriteIsSentOnceThroughTheRealClient(t *testing.T) {
 				w.WriteHeader(http.StatusGatewayTimeout)
 				_, _ = w.Write(raw)
 			default:
-				applyMarkOps(t, stored, body)
+				if err := applyMarkOps(stored, body); err != nil {
+					t.Errorf("apply the third patch: %v", err)
+					http.Error(w, err.Error(), http.StatusInternalServerError)
+					return
+				}
 				raw, _ := stored.MarshalJSON()
 				w.Header().Set("Content-Type", "application/json")
 				_, _ = w.Write(raw)
@@ -786,8 +790,9 @@ func TestAMarkWriteIsSentOnceThroughTheRealClient(t *testing.T) {
 		}
 	}
 	lines := markLines(t, &logs)
-	if len(lines) != 3 || lines[0].msg() != markOverloadedLine || lines[0].num("code") != 429 || lines[1].msg() != markOverloadedLine ||
-		lines[1].num("code") != 504 || lines[2].msg() != markWrittenLine || lines[2].str("value") != "removed" || lines[2].str("counter") != "3" {
+	if len(lines) != 3 || lines[0].msg() != markOverloadedLine || lines[0].level() != "WARN" || lines[0].num("code") != 429 ||
+		lines[1].msg() != markOverloadedLine || lines[1].level() != "WARN" || lines[1].num("code") != 504 ||
+		lines[2].msg() != markWrittenLine || lines[2].str("value") != "removed" || lines[2].str("counter") != "3" {
 		t.Errorf("the write logged %v, want a Warn line for the 429 and the 504, then the line of the demotion it wrote", lines)
 	}
 	if m := markOf(mustDecode(t, stored)); m.labelled || m.seqText != "3" {
@@ -801,7 +806,7 @@ func TestAMarkWriteIsSentOnceThroughTheRealClient(t *testing.T) {
 // that lands logs every field of R5; an overloaded answer, and a failed test, each log a Warn line
 // saying that a fresh write follows; a refusal logs one and leaves the write due; a Sandbox gone
 // before the fresh write logs that line. No line says whose write a template holds: every line is
-// one of the mark's five. The create of D5 step 0 and the launch's steps 1 to 3 log theirs the
+// one of the mark's six. The create of D5 step 0 and the launch's steps 1 to 3 log theirs the
 // same way: a create answered 503, then created afresh after a read by its name; a template write
 // answered 504, then written again; a pass of step 2 answered 504, 504 and then a failed test, then
 // its own outcome; and step 3's write-back of its last pass's mark, which reads the Sandbox alone.
@@ -809,8 +814,8 @@ func TestEachMarkWriteAttemptLogsItsOutcome(t *testing.T) {
 	t.Parallel()
 	const uid = "uid-sandbox-attempts"
 	timedOut := func() error { return apierrors.NewTimeoutError("the request did not complete in time", 0) }
-	// rig is a rig over the issue's Sandbox, unmarked with no counter, whose record is P0 at 2;
-	// answer answers its nth patch (from 1), or lets it through with false.
+	// attempts is a rig over the issue's Sandbox with its log, the order of its requests, and the
+	// issue's key and the Sandbox's name.
 	type attempts struct {
 		g    *rig
 		logs *testlog.Buffer
@@ -818,6 +823,8 @@ func TestEachMarkWriteAttemptLogsItsOutcome(t *testing.T) {
 		key  string
 		name string
 	}
+	// newAttempts is an attempts over the issue's Sandbox, unmarked with no counter, whose record is
+	// P0 at 2; answer answers its nth patch (from 1), or lets it through with false.
 	newAttempts := func(t *testing.T, answer func(g *rig, nth int, a k8stesting.Action) (bool, error)) attempts {
 		t.Helper()
 		key, sandboxName, labels := markTargetOf(t, "issue")
@@ -884,9 +891,8 @@ func TestEachMarkWriteAttemptLogsItsOutcome(t *testing.T) {
 					}
 				}
 			}
-			saysFresh := line.msg() == markRefusedLine || line.msg() == markOverloadedLine || line.msg() == markLostLine
-			if strings.Contains(line.msg(), "a fresh write of the target follows") != saysFresh {
-				t.Errorf("the line %q says a fresh write follows where it should not, or does not where it should", line.msg())
+			if warns := line.msg() == markRefusedLine || line.msg() == markOverloadedLine || line.msg() == markLostLine; warns && line.level() != "WARN" {
+				t.Errorf("the line %q is logged at %s, want WARN", line.msg(), line.level())
 			}
 		}
 		return lines
@@ -1048,9 +1054,8 @@ func TestEachMarkWriteAttemptLogsItsOutcome(t *testing.T) {
 					}
 				}
 			}
-			saysFresh := line.msg() == markRefusedLine || line.msg() == markOverloadedLine || line.msg() == markLostLine
-			if strings.Contains(line.msg(), "a fresh write of the target follows") != saysFresh {
-				t.Errorf("the line %q says a fresh write follows where it should not, or does not where it should", line.msg())
+			if warns := line.msg() == markRefusedLine || line.msg() == markOverloadedLine || line.msg() == markLostLine; warns && line.level() != "WARN" {
+				t.Errorf("the line %q is logged at %s, want WARN", line.msg(), line.level())
 			}
 		}
 		events := seq.all()
@@ -1137,6 +1142,7 @@ func TestEachMarkWriteAttemptLogsItsOutcome(t *testing.T) {
 	})
 	t.Run("the launch's step 2 answered 504, 504, then a failed test, then its own outcome", func(t *testing.T) {
 		t.Parallel()
+		failedTest := capturedAnswer(t, "test-failed-seq").statusError(t)
 		l, seq := launchAttempts(t, issueSeed(t, "", ""), func(l *markLaunch, kind string, nth int) (bool, error) {
 			if kind != "mark" {
 				return false, nil
@@ -1146,8 +1152,10 @@ func TestEachMarkWriteAttemptLogsItsOutcome(t *testing.T) {
 				return true, timedOut()
 			case 3:
 				l.record(p0(4))
-				l.g.setTemplateMark(t, l.name, gatewayClassHigh, "3")
-				return true, capturedAnswer(t, "test-failed-seq").statusError(t)
+				if err := l.g.writeTemplateMark(l.name, gatewayClassHigh, "3"); err != nil {
+					t.Errorf("set the template's mark: %v", err)
+				}
+				return true, failedTest
 			}
 			return false, nil
 		})
@@ -1251,7 +1259,7 @@ func TestTheGatewayClassWriteReadsKubernetesAnswers(t *testing.T) {
 				if err := json.Unmarshal(answer.Body, &status); err != nil {
 					t.Fatal(err)
 				}
-				if lines[0].num("code") != float64(answer.Code) || !strings.Contains(lines[0].str("answer"), status.Message) ||
+				if lines[0].level() != "WARN" || lines[0].num("code") != float64(answer.Code) || !strings.Contains(lines[0].str("answer"), status.Message) ||
 					lines[0].str("value") != gatewayClassHigh || lines[0].str("issue") != key {
 					t.Errorf("the Warn line is %v, want the mark's fields and Kubernetes' %d answer %q", lines[0], answer.Code, status.Message)
 				}
@@ -1289,7 +1297,9 @@ func TestTheGatewayClassWriteReadsKubernetesAnswers(t *testing.T) {
 		"step 1": {
 			"test-failed-seq, another counter": {answer: "test-failed-seq", counter: "1", lands: true, move: func(t *testing.T, l *markLaunch) {
 				l.record(p0(3))
-				l.g.setTemplateMark(t, l.name, "", "2")
+				if err := l.g.writeTemplateMark(l.name, "", "2"); err != nil {
+					t.Errorf("set the template's mark: %v", err)
+				}
 			}, lines: []string{markRefusedLine, markWrittenLine, fmt.Sprintf(markUnneededLine, 3)}},
 			"test-failed-resourceversion, another resourceVersion of a template with no counter": {answer: "test-failed-resourceversion", lands: true, move: movedRV,
 				lines: []string{markRefusedLine, markWrittenLine, fmt.Sprintf(markUnneededLine, 2)}},
@@ -1302,7 +1312,9 @@ func TestTheGatewayClassWriteReadsKubernetesAnswers(t *testing.T) {
 		"step 2": {
 			"test-failed-seq, another counter": {answer: "test-failed-seq", counter: "1", lands: true, move: func(t *testing.T, l *markLaunch) {
 				l.record(p0(3))
-				l.g.setTemplateMark(t, l.name, gatewayClassHigh, "2")
+				if err := l.g.writeTemplateMark(l.name, gatewayClassHigh, "2"); err != nil {
+					t.Errorf("set the template's mark: %v", err)
+				}
 			}, lines: []string{markWrittenLine, markRefusedLine, markWrittenLine, fmt.Sprintf(markUnneededLine, 3)}},
 			"test-failed-resourceversion, another resourceVersion of a template with no counter": {answer: "test-failed-resourceversion", lands: true, move: movedRV,
 				lines: []string{markWrittenLine, markRefusedLine, markWrittenLine, fmt.Sprintf(markUnneededLine, 2)}},
@@ -1336,6 +1348,7 @@ func TestTheGatewayClassWriteReadsKubernetesAnswers(t *testing.T) {
 					pick = markPatched
 				}
 				answer := capturedAnswer(t, tc.answer)
+				answered := answer.statusError(t)
 				l.answerPatches(pick, func(nth int, _ k8stesting.Action) (bool, error) {
 					if nth != 1 {
 						return false, nil
@@ -1343,7 +1356,7 @@ func TestTheGatewayClassWriteReadsKubernetesAnswers(t *testing.T) {
 					if tc.move != nil {
 						tc.move(t, l)
 					}
-					return true, answer.statusError(t)
+					return true, answered
 				})
 				hold := map[string]*launchHold{"step 2": l.afterTemplate, "step 3's write-back": l.beforeRunning}[step]
 				if hold != nil {
@@ -1371,7 +1384,7 @@ func TestTheGatewayClassWriteReadsKubernetesAnswers(t *testing.T) {
 					if err := json.Unmarshal(answer.Body, &status); err != nil {
 						t.Fatal(err)
 					}
-					if refused[0].num("code") != float64(answer.Code) || !strings.Contains(refused[0].str("answer"), status.Message) ||
+					if refused[0].level() != "WARN" || refused[0].num("code") != float64(answer.Code) || !strings.Contains(refused[0].str("answer"), status.Message) ||
 						refused[0].str("value") != gatewayClassHigh || refused[0].str("issue") != testTree {
 						t.Errorf("the Warn line is %v, want the mark's fields and Kubernetes' %d answer %q", refused[0], answer.Code, status.Message)
 					}
@@ -1663,12 +1676,20 @@ func markSandbox(t *testing.T, name, uid, mode string, labels map[string]string,
 
 // setTemplateMark writes the gateway-class label (none where label is "") and counter (none where
 // counter is "") on the template of the tracker's Sandbox name, under a new resourceVersion, as
-// another writer's patch leaves it.
+// another writer's patch leaves it, failing t on its error: for the test's own goroutine.
 func (g *rig) setTemplateMark(t *testing.T, name, label, counter string) {
 	t.Helper()
+	if err := g.writeTemplateMark(name, label, counter); err != nil {
+		t.Fatal(err)
+	}
+}
+
+// writeTemplateMark is setTemplateMark answering its error: a reactor answers a launch's request on
+// the launch's goroutine, off the test's, where a test cannot be failed with Fatal.
+func (g *rig) writeTemplateMark(name, label, counter string) error {
 	object, err := g.dyn.Tracker().Get(sandboxGVR, testNamespace, name)
 	if err != nil {
-		t.Fatal(err)
+		return err
 	}
 	u := object.(*unstructured.Unstructured).DeepCopy()
 	for key, value := range map[string]string{"labels." + labelGatewayClass: label, "annotations." + gatewayClassSeqAnnotation: counter} {
@@ -1677,13 +1698,11 @@ func (g *rig) setTemplateMark(t *testing.T, name, label, counter string) {
 		if value == "" {
 			unstructured.RemoveNestedField(u.Object, path...)
 		} else if err := unstructured.SetNestedField(u.Object, value, path...); err != nil {
-			t.Fatal(err)
+			return err
 		}
 	}
 	u.SetResourceVersion(nextRigVersion())
-	if err := g.dyn.Tracker().Update(sandboxGVR, u, testNamespace); err != nil {
-		t.Fatal(err)
-	}
+	return g.dyn.Tracker().Update(sandboxGVR, u, testNamespace)
 }
 
 // wantTemplateMark fails t unless the tracker's Sandbox name carries, on its template, the label
@@ -1834,7 +1853,7 @@ func markLines(t *testing.T, logs *testlog.Buffer) []logLine {
 // unneededPrefix is the part of markUnneededLine before its counter.
 var unneededPrefix = strings.TrimSuffix(markUnneededLine, "%d)")
 
-// isMarkLine is whether msg is one of the five lines an attempt of the mark's write ends in.
+// isMarkLine is whether msg is one of the six lines an attempt of the mark's write ends in.
 func isMarkLine(msg string) bool {
 	switch msg {
 	case markWrittenLine, markRefusedLine, markOverloadedLine, markLostLine, markGoneLine:
@@ -1854,12 +1873,12 @@ func linesWith(lines []logLine, msg string) []logLine {
 	return with
 }
 
-// patchOps are the operations of a JSON patch body.
+// patchOps are the operations of a JSON patch body, failing t where it is none.
 func patchOps(t *testing.T, body string) []jsonPatchOp {
 	t.Helper()
-	var ops []jsonPatchOp
-	if err := json.Unmarshal([]byte(body), &ops); err != nil {
-		t.Fatalf("the patch %q is no JSON patch: %v", body, err)
+	ops, ok := jsonPatchOf(body)
+	if !ok {
+		t.Fatalf("the patch %q is no JSON patch", body)
 	}
 	return ops
 }
@@ -1938,10 +1957,14 @@ func (s sequencedStore) GatewayClass(ctx context.Context, project, issue string)
 }
 
 // applyMarkOps applies the add and remove operations of a mark patch body to stored, the httptest
-// server's Sandbox, under a new resourceVersion.
-func applyMarkOps(t *testing.T, stored *unstructured.Unstructured, body string) {
-	t.Helper()
-	for _, op := range patchOps(t, body) {
+// server's Sandbox, under a new resourceVersion. It answers its error rather than failing a test:
+// the server's handler runs off the test's goroutine.
+func applyMarkOps(stored *unstructured.Unstructured, body string) error {
+	ops, ok := jsonPatchOf(body)
+	if !ok {
+		return fmt.Errorf("the patch %q is no JSON patch", body)
+	}
+	for _, op := range ops {
 		path := strings.Split(strings.TrimPrefix(op.Path, "/"), "/")
 		for i := range path {
 			path[i] = strings.NewReplacer("~1", "/", "~0", "~").Replace(path[i])
@@ -1955,11 +1978,12 @@ func applyMarkOps(t *testing.T, stored *unstructured.Unstructured, body string) 
 				value = maps.Clone(m)
 			}
 			if err := unstructured.SetNestedField(stored.Object, value, path...); err != nil {
-				t.Fatal(err)
+				return err
 			}
 		}
 	}
 	stored.SetResourceVersion(nextRigVersion())
+	return nil
 }
 
 // mustDecode is u as a Sandbox.

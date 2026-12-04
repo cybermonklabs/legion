@@ -247,6 +247,11 @@ func (c manifestCase) apply(r *Runtime) {
 	r.agentSecrets, r.sandboxConfig = c.agentSecrets, c.sandbox
 	r.pod.ControllerServiceAccount = c.controllerAccount
 	r.podShapes = podShapes(r)
+	c.applyGatewayClass(r)
+}
+
+// applyGatewayClass puts c's gateway-class record into r's fake store when c is an issue case.
+func (c manifestCase) applyGatewayClass(r *Runtime) {
 	if store, ok := r.store.(*fakeStore); ok && c.spec.Issue != "" {
 		store.setGatewayClass(c.spec.Issue, c.gatewayClass)
 	}
@@ -2600,9 +2605,7 @@ func TestAGVisorProjectRendersTodaysIssuePod(t *testing.T) {
 					// The case's enrollment and controller account alone: its sandbox, gVisor's, is
 					// the block's here.
 					r.agentSecrets, r.pod.ControllerServiceAccount = tc.agentSecrets, tc.controllerAccount
-					if store, ok := r.store.(*fakeStore); ok && tc.spec.Issue != "" {
-						store.setGatewayClass(tc.spec.Issue, tc.gatewayClass)
-					}
+					tc.applyGatewayClass(r)
 					checkGolden(t, name, manifestOf(t, r, tc.spec))
 					template := r.podTemplate(launchOf(t, r, tc.spec))
 					if got := renderedSandbox(t, template); got != SandboxGVisor {

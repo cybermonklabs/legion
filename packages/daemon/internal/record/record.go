@@ -3037,6 +3037,12 @@ type Store interface {
 	// It neither writes nor clears the merge snapshot (Issue.Merge): a whole new record of the
 	// issue keeps it.
 	PutIssue(ctx context.Context, tx pgx.Tx, issue Issue) error
+	// PutIssueNotingGatewayClass writes issue as PutIssue does, and answers the outbox key
+	// (OutboxRow.Issue) of the gateway_class row the write queued, where it is a first write of an
+	// issue that starts now (Issue.StartsNow) or a write that moves the issue's gateway class, or ""
+	// where it queued none: the daemon's writer wakes that row's lane on commit, and no lane for a
+	// write that queued no row.
+	PutIssueNotingGatewayClass(ctx context.Context, tx pgx.Tx, issue Issue) (string, error)
 	// MarkIssueMoved records at as when the daemon last saw key move (Issue.MovedAt), the one
 	// writer of that column: the write sites hand it the fact's own moment, and PutIssue names the
 	// column nowhere, so no stale copy of an issue can write a movement away.

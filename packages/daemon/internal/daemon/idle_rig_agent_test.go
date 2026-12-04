@@ -359,11 +359,7 @@ func (a *idleRigAgents) turn(w http.ResponseWriter, r *http.Request) {
 	}
 	a.mu.Lock()
 	key := idleRigKey(request.Pod, request.Role)
-	release, ok := a.turns[key]
-	if !ok {
-		release = make(chan struct{})
-		a.turns[key] = release
-	}
+	release := a.turnRelease(key)
 	a.held[key]++
 	a.mu.Unlock()
 	select {
@@ -372,6 +368,17 @@ func (a *idleRigAgents) turn(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	writeIdleRigJSON(w, map[string]string{})
+}
+
+// turnRelease is the release channel for key's held turns, creating it if absent. Called with mu
+// held.
+func (a *idleRigAgents) turnRelease(key string) chan struct{} {
+	release, ok := a.turns[key]
+	if !ok {
+		release = make(chan struct{})
+		a.turns[key] = release
+	}
+	return release
 }
 
 // heldTurns is how many held turns the role's processes have begun.
@@ -385,12 +392,7 @@ func (a *idleRigAgents) heldTurns(pod, role string) int {
 func (a *idleRigAgents) releaseTurn(pod, role string) {
 	a.mu.Lock()
 	defer a.mu.Unlock()
-	key := idleRigKey(pod, role)
-	release, ok := a.turns[key]
-	if !ok {
-		release = make(chan struct{})
-		a.turns[key] = release
-	}
+	release := a.turnRelease(idleRigKey(pod, role))
 	select {
 	case <-release:
 	default:

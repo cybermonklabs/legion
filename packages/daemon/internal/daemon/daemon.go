@@ -4078,9 +4078,9 @@ func stateSource(cfg config.Config, st *store.Store, records record.Store, start
 // to wake, or where the writer wakes its own lanes once it commits: the API-only daemon, the state
 // route's reads, the stranded report and the project's pause (projectPause.stopped).
 // A gateway_class row that record.Postgres.PutIssue queues when a write moves an issue's gateway
-// class wakes that key's LaneGatewayClass on commit here too (PutIssue, through
-// PutIssueNotingGatewayClass), only when PutIssue actually queued a row, so no other issue write
-// wakes a lane.
+// class wakes that key's LaneGatewayClass on commit here too (PutIssue and
+// PutIssueNotingGatewayClass, which answers the row's key), only when the write actually queued a
+// row, so no other issue write wakes a lane.
 //
 // And it is where the refresher learns that the live records may have changed: each write that can
 // add a record to the live set or take one out of it — PutIssue, which writes an issue's phase and
@@ -4103,22 +4103,23 @@ type projectRecords struct {
 }
 
 func (s projectRecords) PutIssue(ctx context.Context, tx pgx.Tx, issue record.Issue) error {
-	var gatewayKey string
-	if reporter, ok := s.Store.(interface {
-		PutIssueNotingGatewayClass(context.Context, pgx.Tx, record.Issue) (string, error)
-	}); ok {
-		var err error
-		if gatewayKey, err = reporter.PutIssueNotingGatewayClass(ctx, tx, issue); err != nil {
-			return err
-		}
-	} else if err := s.Store.PutIssue(ctx, tx, issue); err != nil {
-		return err
+	_, err := s.PutIssueNotingGatewayClass(ctx, tx, issue)
+	return err
+}
+
+// PutIssueNotingGatewayClass writes issue through the records it wraps and, once tx commits, wakes
+// the lane of the gateway_class row the write queued, where it queued one, and asks for a read of
+// the live records. PutIssue writes through it, so a caller of either method runs both.
+func (s projectRecords) PutIssueNotingGatewayClass(ctx context.Context, tx pgx.Tx, issue record.Issue) (string, error) {
+	gatewayKey, err := s.Store.PutIssueNotingGatewayClass(ctx, tx, issue)
+	if err != nil {
+		return "", err
 	}
 	if gatewayKey != "" {
 		s.wakeOnCommit(ctx, record.OutboxRow{Issue: gatewayKey, Kind: record.OutboxKindGatewayClass})
 	}
 	s.liveOnCommit(ctx)
-	return nil
+	return gatewayKey, nil
 }
 
 func (s projectRecords) ReleaseSlot(ctx context.Context, tx pgx.Tx, issue string) error {

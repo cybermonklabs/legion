@@ -495,7 +495,7 @@ func (r *outbox) RunOnce(ctx context.Context) error {
 		return fmt.Errorf("list due outbox rows: %w", err)
 	}
 	for _, row := range rows {
-		if row.Kind == record.OutboxKindProjectControllerPublish && r.putProjectController == nil || !r.runsLane(record.LaneOf(row.Kind)) {
+		if (row.Kind == record.OutboxKindProjectControllerPublish && r.putProjectController == nil) || !r.runsLane(record.LaneOf(row.Kind)) {
 			continue
 		}
 		// A claim that fails is logged by runRow and its row left for the next drain, as a lane leaves
@@ -1247,9 +1247,10 @@ const gatewayClassPace = 5 * time.Second
 // error, which settle retries on the outbox's backoff, as it retries every row's.
 func (r *outbox) gatewayClass(ctx context.Context, row record.OutboxRow, payload record.GatewayClass) error {
 	if r.marks == nil {
-		return r.finishGatewayClass(ctx, row, nil)
+		r.finishGatewayClass(ctx, row, nil)
+		return nil
 	}
-	target := runtime.GatewayClassTarget{Issue: payload.Issue, Controller: payload.Controller, Sandbox: payload.Sandbox, SandboxUID: payload.SandboxUID}
+	target := runtime.GatewayClassTarget(payload)
 	write, err := r.marks.WriteGatewayClass(ctx, target)
 	if err != nil {
 		return fmt.Errorf("outbox row %d: write the gateway-class mark of %+v: %w", row.ID, target, err)
@@ -1257,7 +1258,8 @@ func (r *outbox) gatewayClass(ctx context.Context, row record.OutboxRow, payload
 	due := r.now().UTC()
 	switch write.Outcome {
 	case runtime.GatewayClassWritten, runtime.GatewayClassNothingToWrite, runtime.GatewayClassGone:
-		return r.finishGatewayClass(ctx, row, nil)
+		r.finishGatewayClass(ctx, row, nil)
+		return nil
 	case runtime.GatewayClassUnpinned:
 	case runtime.GatewayClassRefused:
 		due = due.Add(gatewayClassPace)
@@ -1269,7 +1271,8 @@ func (r *outbox) gatewayClass(ctx context.Context, row record.OutboxRow, payload
 	if err != nil {
 		return fmt.Errorf("outbox row %d: the next gateway-class row of %+v: %w", row.ID, target, err)
 	}
-	return r.finishGatewayClass(ctx, row, &following)
+	r.finishGatewayClass(ctx, row, &following)
+	return nil
 }
 
 // finishGatewayClass finishes row under its lease and queues following, where the write's answer
@@ -1281,7 +1284,7 @@ func (r *outbox) gatewayClass(ctx context.Context, row record.OutboxRow, payload
 // lapses and the sweep runs it again, a fresh write of its target. A row another runner leases now
 // is that runner's to finish. It answers nothing: what became of the row is in the outbox and the
 // log, and settle, which finishes no gateway_class row, has nothing to record.
-func (r *outbox) finishGatewayClass(ctx context.Context, row record.OutboxRow, following *record.OutboxRow) error {
+func (r *outbox) finishGatewayClass(ctx context.Context, row record.OutboxRow, following *record.OutboxRow) {
 	finishing, cancel := settleContext(ctx)
 	defer cancel()
 	if err := store.Transact(finishing, r.pool, func(ctx context.Context, tx pgx.Tx) error {
@@ -1295,7 +1298,6 @@ func (r *outbox) finishGatewayClass(ctx context.Context, row record.OutboxRow, f
 	}); err != nil && !errors.Is(err, record.ErrOutboxLeaseLost) {
 		r.log.Error("outbox row finish not recorded; it runs again when its lease expires", "row", row.ID, "kind", row.Kind, "issue", row.Issue, "error", err)
 	}
-	return nil
 }
 
 // gatewayClassRow is the gateway_class outbox row that writes target's mark, due at at (D6 of
@@ -1304,7 +1306,7 @@ func (r *outbox) finishGatewayClass(ctx context.Context, row record.OutboxRow, f
 // controller, an issue of another project and a Sandbox named by its name. So the project's own
 // outbox runs every such row, and projectRecords.Enqueue refuses none of them (ownsKey).
 func gatewayClassRow(project string, target runtime.GatewayClassTarget, at time.Time) (record.OutboxRow, error) {
-	payload := record.GatewayClass{Issue: target.Issue, Controller: target.Controller, Sandbox: target.Sandbox, SandboxUID: target.SandboxUID}
+	payload := record.GatewayClass(target)
 	return record.NewOutboxRow(record.GatewayClassKey(project, payload), payload, at)
 }
 
