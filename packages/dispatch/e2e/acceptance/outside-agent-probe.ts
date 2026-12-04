@@ -149,7 +149,7 @@ interface Answer {
 
 /** One call with the session's credential, or `traded`'s: its status and its body, as JSON where
  *  it is JSON. */
-async function call(
+export async function call(
   method: string,
   url: string,
   body?: unknown,

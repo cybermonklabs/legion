@@ -71,7 +71,6 @@ require_env DISPATCH_URL MERGE_SHA LOGGING_PROJECT
 read_bearer
 require_commands curl gcloud gh jq od sleep sort
 
-# shellcheck disable=SC2031 # the DISPATCH_URL `cli` exports is its own; this one is the caller's
 readonly base="${DISPATCH_URL%/}"
 readonly merge="$MERGE_SHA"
 [[ "$merge" =~ ^[0-9a-f]{40}$ ]] || cannot_measure "MERGE_SHA is $merge, not a commit's 40 hex digits"
@@ -94,14 +93,14 @@ printf 'Authorization: Bearer %s\n' "$token" >"$work/auth"
 
 now() { date -u +%s; }
 
-# fetch OUT URL [CURL-ARGS...]: one GET of URL, its body in OUT. Sets `code`, 000 where no answer
-# came, and `elapsed_us`, curl's time_total in microseconds, the whole --max-time where curl wrote
-# none.
+# fetch OUT URL [REQUEST-OPTIONS...]: one GET of URL, its body in OUT. Sets `code`, 000 where no
+# answer came, and `elapsed_us`, curl's time_total in microseconds, the whole --max-time where
+# curl wrote none.
 fetch() {
   local out="$1" url="$2" total=''
   shift 2
-  curl --compressed --max-time "$max_time_s" -sS -o "$out" -w '%{http_code} %{time_total}\n' \
-    "$@" "$url" >"$work/written" 2>"$work/curl" </dev/null || true
+  dispatch_request "$out" "$url" --compressed --max-time "$max_time_s" \
+    --write-out '%{http_code} %{time_total}\n' --stderr "$work/curl" "$@" >"$work/written" || true
   read -r code total <"$work/written" || true
   [[ "$code" =~ ^[0-9]{3}$ ]] || code=000
   if [[ "$total" =~ ^([0-9]+)\.([0-9]+)$ ]]; then
@@ -144,7 +143,7 @@ if [[ -n "${PROBE_ID:-}${PROBE_AT:-}${PROBE_STOPPED:-}" ]]; then
   printf 'PROBE_ID given: this look sends nothing and reads back the lines of probe %s\n' "$probe_id"
 else
   # First: the commit every live server process serves, and whether it carries the merge.
-  fetch "$work/healthz" "$base/healthz"
+  fetch "$work/healthz" "$base/healthz" --no-credential
   fleet_commit "$code"
   readonly fleet
   carries "$fleet"
@@ -170,7 +169,7 @@ else
   fi
 
   # Third: the priority with the most open issues, and the probe's reads of it.
-  fetch "$work/priorities" "$base/api/v1/priorities" -H "@$work/auth"
+  fetch "$work/priorities" "$base/api/v1/priorities" --bearer-file "$work/auth"
   [[ "$code" == 200 ]] ||
     cannot_measure "GET /api/v1/priorities answered HTTP $code: $(head -c 300 "$work/priorities" 2>/dev/null)"
   largest="$(jq -r '[.priorities[]? | {id, open: ([.work.by_status[]?] | add // 0)}]
@@ -198,7 +197,7 @@ else
     slow=0
     : >"$work/client-$form"
     for ((i = 1; i <= reads_per_form; i++)); do
-      fetch "$work/body" "$base${path[$form]}" -H "@$work/auth" -A "$agent_prefix/$probe_id/$form"
+      fetch "$work/body" "$base${path[$form]}" --bearer-file "$work/auth" --user-agent "$agent_prefix/$probe_id/$form"
       client_reads[$form]=$i
       if ((i == 1)); then
         [[ "$code" == 200 ]] ||

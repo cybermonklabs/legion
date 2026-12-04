@@ -1829,18 +1829,22 @@ describe.skipIf(skipWithout("bash", "curl", "git", "base64", "bun"))(
     test(
       "the owner's acts by the owner's browser session, with the called origin's Origin: every row passes with no owner command; a write sent another Origin is refused 403 ORIGIN_REFUSED, which the rows name; and with neither, the rows read UNKNOWN naming both",
       async () => {
+        const origin = '--origin "$OUTSIDE_TAILNET_DISPATCH_URL"';
+        let originReplacements = 0;
         const [byCookie, otherOrigin, neither] = await runStandIns(
           browserRun({ ownerByCookie: true }),
           {
             ...browserRun({ ownerByCookie: true }),
-            legChange: (text) =>
-              text.replace(
-                '-H "Origin: $OUTSIDE_TAILNET_DISPATCH_URL"',
-                '-H "Origin: https://elsewhere.example"'
-              ),
+            legChange: (text) => {
+              // The copy hook also sees the files sourced by the tailnet leg.
+              if (!text.includes(origin)) return text;
+              originReplacements++;
+              return text.replace(origin, '--origin "https://elsewhere.example"');
+            },
           },
           { ...browserRun({ ownerByCookie: true }), cookie: "absent" }
         );
+        expect(originReplacements).toBe(1);
         if (byCookie === undefined || otherOrigin === undefined || neither === undefined) {
           throw new Error("three runs, want three");
         }

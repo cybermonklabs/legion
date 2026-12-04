@@ -611,14 +611,11 @@ fi
 # browser, with the origin's Origin as the dashboard sends it and the JSON file BODY; prints the
 # answer's status, 000 when none came, and leaves its body in OUT.
 browser() {
-  local status
   local -a data=()
-  [ -z "${4:-}" ] || data=(-H 'Content-Type: application/json' --data-binary "@$4")
-  status=$(curl -q -sS -g --noproxy '*' --max-time 15 -X "$1" -o "$3" -w '%{http_code}' \
-    -H "@$browser_header" -H "Origin: $OUTSIDE_TAILNET_DISPATCH_URL" ${data[@]+"${data[@]}"} \
-    "$OUTSIDE_TAILNET_DISPATCH_URL$2" 2>"$work/browser.err" </dev/null)
-  [ "${#status}" -eq 3 ] || status=000
-  printf '%s' "$status"
+  [ -z "${4:-}" ] || data=(--json-file "$4")
+  dispatch_request "$3" "$OUTSIDE_TAILNET_DISPATCH_URL$2" --method "$1" \
+    --cookie-file "$browser_header" --origin "$OUTSIDE_TAILNET_DISPATCH_URL" \
+    --max-time 15 --no-proxy --stderr "$work/browser.err" ${data[@]+"${data[@]}"} || :
 }
 if [ -z "$browser_problem" ]; then
   status=$(browser GET /api/v1/whoami "$work/full-whoami.json")

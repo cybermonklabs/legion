@@ -1,22 +1,78 @@
 # shellcheck shell=bash
-# The preamble the acceptance drivers share: the bearer each run reads, the directory it works in,
-# the lines it prints for a check, the CLI it runs and the steps of the two looks at production.
-# Sourced, never run. Each function that refuses prints why on stderr and exits the calling script
-# with 2; one that names its usage calls the caller's own `usage`.
-#
-# The functions below read what the run sets: `token` (read_bearer), `work` (work_dir), and
-# `bun_bin`, `saved_path`, `saved_tmpdir` and the `home` and `state` directories under $work
-# (cli_env). `cli` needs three more, which each driver sets itself and nothing here sets: the
-# `base` URL it talks to, the driver's own `session` and its `cli_entry`. `hold_roles` sends
-# through the driver's own `send` function, which nothing here defines either.
-#
-# The check vocabulary below (body, want_status, expect, query) reads the caller's own `work`,
-# `status`, `base` and `database_url`, which every driver sets after sourcing this file and before
-# its first check: a function resolves them when it runs, not when it is read. Those four are
-# named below so a reader of this file - and shellcheck, which reads one file at a time - sees what
-# it reads of its caller. The caller assigns each before its first check, and may make its own
-# readonly afterwards.
-: "${work:=}" "${status:=}" "${base:=}" "${database_url:=}"
+# The shell drivers' one Dispatch request function, dispatch_request, and the two production
+# looks' common steps: input checks, the bearer and scratch directory, and the fleet and log reads.
+# Sourced, never run. Input checks for the looks exit the calling script with 2; a check that names
+# its usage calls the driver's own `usage`.
+
+# dispatch_request OUT URL [options]: write the answer's body to OUT, print the write-out format
+# on stdout (default %{http_code}, 000 if no answer came), and return curl's status.
+# Choose exactly one credential: --bearer-file FILE, --cookie-file FILE with --origin URL, or
+# --no-credential. A header file holds the whole Authorization or Cookie header and is passed
+# by reference, never by value.
+# Other options: --method METHOD, --json-file FILE, --max-time SECONDS, --write-out FORMAT,
+# --compressed, --user-agent AGENT, --no-proxy, --stderr FILE.
+dispatch_request() {
+  if [ "$#" -lt 2 ]; then
+    printf 'dispatch_request: OUT and URL are required\n' >&2
+    return 2
+  fi
+  local out="$1" url="$2" credential='' origin='' write_out='%{http_code}' stderr=''
+  local -a args=(-q -sS -g -o "$out")
+  shift 2
+  while [ "$#" -gt 0 ]; do
+    case $1 in
+      --bearer-file | --cookie-file | --no-credential)
+        if [ -n "$credential" ]; then
+          printf 'dispatch_request: choose exactly one credential option (got %s and %s)\n' "$credential" "$1" >&2
+          return 2
+        fi
+        credential=$1
+        ;;
+    esac
+    case $1 in
+      --no-credential) shift; continue ;;
+      --compressed) args+=(--compressed); shift; continue ;;
+      --no-proxy) args+=(--noproxy '*'); shift; continue ;;
+      --bearer-file | --cookie-file | --origin | --method | --json-file | --max-time | --write-out | --user-agent | --stderr)
+        if [ "$#" -lt 2 ]; then
+          printf 'dispatch_request: %s requires a value\n' "$1" >&2
+          return 2
+        fi
+        ;;
+      *) printf 'dispatch_request: unknown option %s\n' "$1" >&2; return 2 ;;
+    esac
+    case $1 in
+      --bearer-file | --cookie-file) args+=(-H "@$2") ;;
+      --origin) origin=$2 ;;
+      --method) args+=(-X "$2") ;;
+      --json-file) args+=(-H 'Content-Type: application/json' --data-binary "@$2") ;;
+      --max-time) args+=(--max-time "$2") ;;
+      --write-out) write_out=$2 ;;
+      --user-agent) args+=(-A "$2") ;;
+      --stderr) stderr=$2 ;;
+    esac
+    shift 2
+  done
+  case $credential in
+    '')
+      printf 'dispatch_request: choose a credential: --bearer-file, --cookie-file or --no-credential\n' >&2
+      return 2
+      ;;
+    --cookie-file)
+      if [ -z "$origin" ]; then
+        printf 'dispatch_request: --cookie-file requires --origin\n' >&2
+        return 2
+      fi
+      args+=(-H "Origin: $origin")
+      ;;
+  esac
+  {
+    if [ -n "$stderr" ]; then
+      exec 3>"$stderr" || return
+    fi
+    curl "${args[@]}" -w "$write_out" -- "$url" 2>&3 3>&- </dev/null
+  } 3>&2
+}
 
 # require_env NAME…: refuses the first named environment variable that is unset or empty.
 require_env() {
@@ -28,31 +84,6 @@ require_env() {
       exit 2
     fi
   done
-}
-
-# loopback_database_url URL: succeeds only for a single loopback postgres URL authority.
-# Connection overrides and escaped parameter names are refused, and so is any `@` after the
-# authority: libpq reads user credentials up to the first `@` or `/`, not stopping at `?`, so a query
-# value holding `@` can name the host, and an override can replace even an explicit loopback one.
-loopback_database_url() {
-  local url="$1" authority host query parameter name
-  [[ "$url" == postgres://* || "$url" == postgresql://* ]] || return 1
-  [[ "$url" != *\#* ]] || return 1
-  authority="${url#*://}"
-  authority="${authority%%[/?]*}"
-  [[ "${url#*://"$authority"}" != *@* ]] || return 1
-  host="${authority#*@}"
-  [[ "$host" =~ ^(127\.0\.0\.1|localhost|\[::1\])(:[0-9]+)?$ ]] || return 1
-  if [[ "$url" == *\?* ]]; then
-    query="${url#*\?}"
-    while :; do
-      parameter="${query%%&*}"
-      name="${parameter%%=*}"
-      case "$name" in host | hostaddr | service | *%*) return 1 ;; esac
-      [[ "$query" == *'&'* ]] || break
-      query="${query#*&}"
-    done
-  fi
 }
 
 # require_commands COMMAND…: refuses the first named command that is not on PATH.
@@ -101,108 +132,9 @@ work_dir() {
   readonly work
 }
 
-# cli_env saves what `cli` needs from the environment it scrubs — the caller's `bun_bin`,
-# `saved_path` and `saved_tmpdir` — and makes the `home` and `state` directories under $work that
-# `cli` points the CLI at. A driver that runs the CLI calls it after work_dir.
-cli_env() {
-  bun_bin="$(command -v bun)"
-  readonly bun_bin
-  readonly saved_path="$PATH"
-  readonly saved_tmpdir="${TMPDIR:-}"
-  mkdir "$work/home" "$work/state"
-}
-
-pass() { printf 'PASS: %s %s\n' "$1" "$2"; }
-fail() {
-  printf 'FAIL: %s %s: %s\n' "$1" "$2" "$3" >&2
-  exit 1
-}
-skip() { printf 'SKIP: %s %s\n' "$1" "$2"; }
-
-# body: the head of the last answer's body, for a failure message.
-body() { head -c 600 "$work/body"; }
-
-# want_status CODE SECTION WHAT: the last answer's status is CODE.
-want_status() {
-  [[ "$status" == "$1" ]] || fail "$2" "$3" "HTTP $status, want $1: $(body)"
-}
-
-# expect SECTION WHAT WANT JQ-ARGS...: jq -cS JQ-ARGS over the last answer's body prints WANT.
-expect() {
-  local section="$1" what="$2" want="$3" got
-  shift 3
-  got="$(jq -cS "$@" "$work/body" 2>&1)" || fail "$section" "$what" "jq: $got; body: $(body)"
-  [[ "$got" == "$want" ]] || fail "$section" "$what" "got $got, want $want"
-  pass "$section" "$what"
-}
-
 # q VALUE: VALUE as one path or query component of a URL.
 # shellcheck disable=SC2016 # the jq filter names a jq variable, not a shell one
 q() { jq -rn --arg v "$1" '$v|@uri'; }
-
-# query SECTION WHAT SQL: one value of one row, read through DATABASE_URL into $answer. psql runs
-# without PGHOSTADDR, which libpq would otherwise connect to in place of the DSN's host, and without
-# PGSERVICE and PGSERVICEFILE, whose service entry can carry a hostaddr of its own: the DSN alone
-# names the server, as the loopback guard read it.
-# shellcheck disable=SC2034 # $answer is this function's answer, read by its caller
-query() {
-  local section="$1" what="$2" sql="$3"
-  answer="$(env -u PGHOSTADDR -u PGSERVICE -u PGSERVICEFILE psql "$database_url" -Atqc "$sql" 2>"$work/psql")" ||
-    fail "$section" "$what" "psql: $(<"$work/psql")"
-}
-
-# The real `dispatch` CLI as an agent session runs it, in an environment holding only what this
-# driver names: nothing a calling shell exported (its Dispatch URL, token file or Envoy config)
-# reaches it. It reads the caller's $base, $token, $session, $work, $cli_entry and what cli_env
-# saved.
-cli() {
-  (
-    set +x
-    local name
-    local -a exported
-    mapfile -t exported < <(compgen -e)
-    for name in "${exported[@]}"; do
-      unset "$name" 2>/dev/null || true
-    done
-    export PATH="$saved_path" HOME="$work/home" DISPATCH_STATE_DIR="$work/state"
-    if [[ -n "$saved_tmpdir" ]]; then
-      export TMPDIR="$saved_tmpdir"
-    fi
-    # shellcheck disable=SC2154 # session is set by the driver that sources this file
-    export DISPATCH_HOST=omp DISPATCH_SESSION_ID="$session" DISPATCH_URL="$base"
-    export DISPATCH_TOKEN="$token"
-    # shellcheck disable=SC2154 # cli_entry is set by the driver that sources this file
-    exec "$bun_bin" "$cli_entry" "$@"
-  )
-}
-
-# run SECTION WHAT ARGS...: runs the CLI with ARGS, its output in $work/out; a non-zero exit fails.
-run() {
-  local section="$1" what="$2"
-  shift 2
-  cli "$@" >"$work/out" 2>&1 || fail "$section" "$what" "dispatch $1 exited $?: $(<"$work/out")"
-}
-
-# hold_roles SECTION ISSUE ROLE=SESSION...: publishes the session that holds each named Legion role
-# of ISSUE, the issue's whole set, as the Legion daemon of ISSUE's project publishes it: PUT
-# /api/v1/issues/ISSUE/role-holders through the caller's own `send` (METHOD PATH JSON, over the
-# agent bearer), naming the session legion-daemon:<PROJECT>, <PROJECT> the key up to its first `-`.
-# Dispatch stores, as a result's role, the role its recording session holds on the issue it is
-# recorded on, so a driver that reads a role back gives its session that role before its first
-# result there. A server with DISPATCH_LEGION_STATUS_SCOPE on takes the write from a daemon's own
-# broker token alone, and a project with proven_sessions on from a credential that proves that
-# session, so the shared bearer publishes only where both are off, as on the local harness.
-# shellcheck disable=SC2016 # the jq filter names jq variables, not shell ones
-hold_roles() {
-  local section="$1" issue="$2"
-  shift 2
-  send PUT "/api/v1/issues/$issue/role-holders" "$(jq -nc --arg d "legion-daemon:${issue%%-*}" \
-    '{actor: {kind: "session", id: $d},
-      holders: [$ARGS.positional[] | split("=") | {role: .[0], session: (.[1:] | join("="))}]}' \
-    --args "$@")"
-  want_status 200 "$section" "give the roles of $issue: $*"
-  pass "$section" "gave the roles of $issue: $*"
-}
 
 # The two looks at production, priorities-production.sh and priority-list-production.sh, share
 # what follows: each reads Dispatch's access log in production's container logs, and only once
@@ -237,8 +169,11 @@ epoch() {
 # p90 FILE: the p90 of the numbers FILE holds, one a line: the value at rank ceil(0.9 n) of them in
 # ascending order.
 p90() {
-  local -a sorted
-  mapfile -t sorted < <(sort -n "$1")
+  local -a sorted=()
+  local line
+  while IFS= read -r line; do
+    sorted+=("$line")
+  done < <(sort -n "$1")
   local rank=$(((9 * ${#sorted[@]} + 9) / 10))
   printf '%s' "${sorted[rank - 1]}"
 }

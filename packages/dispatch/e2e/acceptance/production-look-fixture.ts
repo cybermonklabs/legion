@@ -96,6 +96,7 @@ export const curlArguments: readonly string[] = [
   "    -o) out=$2; shift ;;",
   "    -A) agent=$2; shift ;;",
   "    -w | -H | --max-time) shift ;;",
+  "    --) url=$2; break ;;",
   "    -*) ;;",
   "    *) url=$1 ;;",
   "  esac",

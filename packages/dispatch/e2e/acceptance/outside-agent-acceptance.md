@@ -14,19 +14,21 @@ The gate must pass before the deployment names a real person from outside on any
 | `outside-agent-codex-model.ts` | The Codex leg's keyless stand-in model, which speaks the Responses API and plays one scripted turn per run. It binds a port of the kernel's choosing and answers `/_ready` with the leg's nonce. |
 | `outside-agent-codex-provenance.ts` | The Codex leg's reads of row C0: the registry's record and provenance attestation of the plugin's release, and the byte comparison of two builds' bundles. |
 | `outside-agent-lib.sh` | What the legs share, sourced from beside them: input and tool checks, the text and JSON reads, the real-tool links, the scratch issue's title, `await_child`, which waits for a child's end and returns within a tenth of a second of it, and `reap`, which stops and waits for every background child a leg started. A leg's wait for something on its own machine (a child's end, a file, a socket, a screen, a line of its model's log) looks at it every tenth of a second, so it ends as that holds; its bound only says how long it may take. A read of a remote service (the edge's session list, a workflow run) keeps its own pace. |
-| `lib.sh` | Shell helpers shared by the acceptance scripts. |
+| `lib.sh` | The shell drivers' one Dispatch request function, `dispatch_request`, takes a bearer header file, a cookie header file with its Origin, or an explicit no-credential option. It also holds the two production looks' common steps. `outside-agent-lib.sh` sources it. |
 | `outside-agent-peer.sh` | The tailnet leg's peer of row P4 and its session outside the project of row P6. |
 | `outside-agent-sweep.sh` | The tailnet leg's half of the read sweep and its two controls. |
 | `outside-agent-pins.sh` | The tailnet leg's reads of the deployed pins and of the build Dispatch serves, for rows pins and pins-end. |
 | `outside-agent-probe.ts` | The calls that carry a broker credential (DPoP), which a shell cannot sign, the scripted peer, and the public session's keyless model. Both legs run it with `bun`. |
-| `OUTSIDE_PATH_REACH` | The path to the deployment repository's TCP reach check, which row P9 runs. |
+| `lib.test.ts` | The tests of `dispatch_request` against a stand-in Dispatch, including the credential headers, curl's arguments, and the answers the function passes back. |
+| `outside-agent-probe.test.ts` | The tests of `call` against a stand-in Dispatch, including the DPoP credential and the status and body the function passes back. |
 | `outside-agent-acceptance.test.ts` | The test that each leg prints UNKNOWN, never PASS, for a row whose target is absent, with its control; that `reap` stops each child shape the legs use and no other process; that `await_child` ends as its child ends and at its bound; and that the tailnet leg's own judgments hold against stand-ins. |
 | `outside-agent-public.test.ts` | The test that the public leg's own judgments (P6, P7, P9, P10 and T5's agent part) hold against stand-ins. |
 | `outside-agent-codex.test.ts` | The test that the Codex leg's rows hold against stand-ins, each beside the change that makes it fail, and that its stand-in model answers the requests Codex sends as the rows need. |
 | `outside-agent-fixture.ts` | What the test files share: where the legs are, the rows each prints, and the helpers that copy a leg and read its TSV. |
 | `outside-agent-tailnet-stand-ins.ts` | The stand-ins the tailnet leg's tests run it against: the checkout, the deployment repository and workflow behind a stand-in `gh`, the broker's tools, Dispatch, the sweep and the public leg. |
 | `outside-agent-stand-in-dispatch.ts` | The stand-in Dispatch those tests run in a process of its own, so no test worker's busy event loop holds its answers. It binds a port of the kernel's choosing and writes it to its state directory, and answers `/_ready` with a nonce the test passed it, so no other process can take its port first and no other run's stand-in passes for it. |
-| `host-fixtures.ts` | The closed ports the tests name are held bound and never listening by the test process, so no other process can take one. |
+| `host-fixtures.ts` | The host fixtures the tests share: `closedPort`, a port the test process holds bound and never listening so no other process can take it; `fakeHost`, the stand-in hosts of the edge check's tests; and `bash`, `curl` and `verdict`. |
+| `bounds.ts` | The bounds of the kept tests' children, and `rowGuard`, which gives each row time for its bounded waits and its own work. |
 
 ## What each leg prints
 
@@ -301,6 +303,8 @@ every one of its rows.
 | P9 | The deployment repository's TCP reach check named by `OUTSIDE_PATH_REACH` passes from the Dispatch edge origin. |
 | P10 | No live view of the outside session reaches Dispatch. A session's live view is its `agentstream` frames, which Dispatch reads for its own people's sessions. As the Oh My Pi session's own session id at the edge, a publish of `agentstream.<session>.frames` is refused 403 `topic_not_published`, an interest in `agentstream.>` 403 `topic_not_in_project`, and a relay-socket `sub` of `agentstream.<session>.>` `subject_not_granted`. Another answer reads FAIL; a 5xx or no readable answer reads UNKNOWN. It runs after P8, because its interest and its socket, made as that session, replace the session's own. |
 | T5-agent | After the first refused trade, every later trade is refused too, and the socket open at that refusal closes with the edge's own code, 4401 or 4403. A trade answered later reads FAIL; a later trade with no readable answer reads UNKNOWN, since whether it was refused is not read. With no socket open at the refusal (the removal came before one opened), or a close with another code, the socket part reads UNKNOWN. |
+
+The public leg runs the deployment repository's TCP reach check for P9 from the path `OUTSIDE_PATH_REACH` names.
 
 ## The Codex leg's rows
 

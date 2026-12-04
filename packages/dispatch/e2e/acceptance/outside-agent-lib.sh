@@ -1,9 +1,14 @@
 # shellcheck shell=bash
 # What the legs of the outside agent's acceptance share: outside-agent-public.sh,
 # outside-agent-tailnet.sh and outside-agent-codex.sh source this file from beside them. It is
-# written for bash 3.2, as the public leg is. It defines functions alone. They read two variables
-# of the leg that sources them: `allow_http`, OUTSIDE_ALLOW_HTTP's value, and `background`, the
-# pids of the leg's background children, which `reap` stops.
+# written for bash 3.2, as the public leg is, and sources lib.sh for dispatch_request. The
+# functions read two variables of the leg that sources them: `allow_http`, OUTSIDE_ALLOW_HTTP's
+# value, and `background`, the pids of the leg's background children, which `reap` stops.
+
+case ${BASH_SOURCE[0]} in
+  */*) . "${BASH_SOURCE[0]%/*}/lib.sh" ;;
+  *) . ./lib.sh ;;
+esac
 
 # outside_issue_title: the title of the scratch project's issue that names the repository the edge
 # relays: the tailnet leg finds or makes it (row issue), and the Codex leg comments on it (C3).

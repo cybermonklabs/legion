@@ -125,8 +125,8 @@ passed() {
   [ "${!name:-}" = PASS ]
 }
 say() { printf 'outside-agent-public: %s\n' "$1" >&2; }
-# stamp: this runner's clock in Unix ms, to the second, which bash 3.2's date can give.
-stamp() { printf '%s000' "$(date -u '+%s')"; }
+# unix_ms: this runner's clock in Unix ms, to the second, which bash 3.2's date can give.
+unix_ms() { printf '%s000' "$(date -u '+%s')"; }
 
 emit "row${tab}want${tab}got${tab}verdict"
 
@@ -547,13 +547,13 @@ EOF
   ping_sent=''
   reply_sent=''
   if [ -n "$ready" ] && [ -n "$session_id" ] && [ "$served" = true ]; then
-    ping_at=$(stamp)
+    ping_at=$(unix_ms)
     if p4_send "outside-e2e ping $nonce at $ping_at"; then
       ping_sent=yes
       pong_lag=$(wait_seen pong 240) || pong_lag=''
       [ -z "$pong_lag" ] || { hello_lag=$(wait_seen hello 240) || hello_lag=''; }
       if [ -n "$hello_lag" ]; then
-        reply_at=$(stamp)
+        reply_at=$(unix_ms)
         if p4_send "outside-e2e reply $nonce at $reply_at"; then
           reply_sent=yes
           done_lag=$(wait_seen 'done' 240) || done_lag=''
@@ -923,7 +923,7 @@ if [ -n "$problem" ]; then
 else
   opened=$(now)
   deadline=$((opened + t5_seconds))
-  told=$(probe send "$peer" "outside-e2e t5-open $nonce at $(stamp)")
+  told=$(probe send "$peer" "outside-e2e t5-open $nonce at $(unix_ms)")
   say "T5: window open for up to $t5_seconds s: $told"
   t5_driver=''
   if [ -n "${OUTSIDE_T5_COMMAND:-}" ]; then
