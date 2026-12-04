@@ -1302,7 +1302,7 @@ Before it builds, a process also drops each unfinished build of its own login, a
 That process stopped during the build; or a step failed and the process gave the build up, since a process whose build fails leaves the build on the server and goes on running; or the process lost its connection to the server's `postgres` database, and the build lock with it, while its migration, on a connection of its own, may still be writing the build.
 No process can still finish such a build: a process whose step failed gave it up, and the steps that end a build (ending its sessions, closing it to connections and renaming it) run on the process's connection to the server's `postgres` database, which a stopped or disconnected process no longer has.
 So the drop ends no build that could still finish.
-After it builds, it sweeps: it drops each other template of its own login that no running process holds, and writes `storetest: swept <name>, which no running test process holds` for each.
+After it builds, it sweeps: it drops each other `dispatch_shared_v1_` template of its own login that no running process holds, and writes `storetest: swept <name>, which no running test process holds` for each.
 So a server that outlives runs, such as the container of `packages/envoy/scripts/dev-postgres.sh` or a pod's test server, keeps the templates in use and the newest one.
 In CI the server of a job ends with the job.
 After its tests, where every drop ended, `Run` writes `storetest: shared templates on <host:port> after this binary's tests: <names>`, with each `dispatch_shared_v1_` database on the server.

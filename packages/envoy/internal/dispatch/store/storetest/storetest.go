@@ -967,12 +967,12 @@ func Main(m *testing.M) int { return Run(m.Run) }
 // wait, under the one bound, covers them all, so at the bound Run names every database whose drop
 // is still in flight, templates among them, with the statement it ran; a template's drop that
 // could start only after the clones' left every template unnamed and its drop unsent once a
-// clone's drop reached the bound. Each template is dropped through dropThenForce, as a test's
-// database is. At the bound Run reads once what the server's backends wait on (testdb.WaitingOn),
-// and returns the tests' exit code with the failures of the drops that ended, since every test has
-// reported by then. It leaves the admin pool open, because closing it waits for the connections
-// those drops hold; the process's exit closes them, and a database whose drop the server never
-// read stays on the server under the name Run printed.
+// clone's drop reached the bound. Each of those templates is dropped through dropThenForce, as a
+// test's database is. At the bound Run reads once what the server's backends wait on
+// (testdb.WaitingOn), and returns the tests' exit code with the failures of the drops that ended,
+// since every test has reported by then. It leaves the admin pool open, because closing it waits
+// for the connections those drops hold; the process's exit closes them, and a database whose drop
+// the server never read stays on the server under the name Run printed.
 //
 // Where every drop ended and the process opened a template connection, it then writes one more
 // line, read on that connection under the same bound (listSharedTemplates): `storetest: shared
@@ -1198,8 +1198,8 @@ func dropDatabase(name string) {
 }
 
 // dropThenForce drops name, a database of the kind what names ("isolated database", a test's, or
-// "template database", one of Run's templates), and answers the failure Run prints for it, "" where
-// the database was dropped.
+// "template database", one of the binary's own templates, which Run drops), and answers the failure
+// Run prints for it, "" where the database was dropped.
 //
 // Postgres ends each backend for `drop database ... with (force)` under TerminateOtherDBBackends's
 // rule: a login may end a backend of a role whose privileges it has, its own among them, or any
