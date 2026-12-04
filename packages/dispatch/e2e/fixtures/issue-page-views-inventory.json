@@ -1069,7 +1069,7 @@
           "text": "Because you said"
         },
         {
-          "ids": [],
+          "ids": ["SPEC_WORDS.because"],
           "text": "because:"
         },
         {
@@ -1137,11 +1137,11 @@
           "text": "no check"
         },
         {
-          "ids": [],
+          "ids": ["EMPTY_STATE_LINES.spec_no_decision_many"],
           "text": "No decision shaped these statements."
         },
         {
-          "ids": [],
+          "ids": ["EMPTY_STATE_LINES.spec_no_decision_one"],
           "text": "No decision shaped this statement."
         },
         {
@@ -1393,7 +1393,7 @@
           "text": "Children 0 of 3"
         },
         {
-          "ids": ["CONTROL_LABELS.handoff_fields.head"],
+          "ids": ["CONTROL_LABELS.handoff_fields.head", "VERIFICATION_WORDS.commit"],
           "text": "Commit"
         },
         {
@@ -1667,7 +1667,7 @@
           "text": "Children 0 of 3"
         },
         {
-          "ids": ["CONTROL_LABELS.handoff_fields.head"],
+          "ids": ["CONTROL_LABELS.handoff_fields.head", "VERIFICATION_WORDS.commit"],
           "text": "Commit"
         },
         {
@@ -2097,7 +2097,7 @@
           "text": "Details"
         },
         {
-          "ids": [],
+          "ids": ["PLAN_WORDS.no_size"],
           "text": "No size"
         },
         {
@@ -2837,7 +2837,7 @@
           "text": "Because you said"
         },
         {
-          "ids": [],
+          "ids": ["SPEC_WORDS.because"],
           "text": "because:"
         },
         {
@@ -2905,11 +2905,11 @@
           "text": "no check"
         },
         {
-          "ids": [],
+          "ids": ["EMPTY_STATE_LINES.spec_no_decision_many"],
           "text": "No decision shaped these statements."
         },
         {
-          "ids": [],
+          "ids": ["EMPTY_STATE_LINES.spec_no_decision_one"],
           "text": "No decision shaped this statement."
         },
         {
@@ -4177,7 +4177,7 @@
           "text": "Because you said"
         },
         {
-          "ids": [],
+          "ids": ["SPEC_WORDS.because"],
           "text": "because:"
         },
         {
@@ -4265,11 +4265,11 @@
           "text": "no check"
         },
         {
-          "ids": [],
+          "ids": ["EMPTY_STATE_LINES.spec_no_decision_many"],
           "text": "No decision shaped these statements."
         },
         {
-          "ids": [],
+          "ids": ["EMPTY_STATE_LINES.spec_no_decision_one"],
           "text": "No decision shaped this statement."
         },
         {
@@ -4613,7 +4613,7 @@
           "text": "Children 0 of 3"
         },
         {
-          "ids": ["CONTROL_LABELS.handoff_fields.head"],
+          "ids": ["CONTROL_LABELS.handoff_fields.head", "VERIFICATION_WORDS.commit"],
           "text": "Commit"
         },
         {
@@ -4999,7 +4999,7 @@
           "text": "Children 0 of 3"
         },
         {
-          "ids": ["CONTROL_LABELS.handoff_fields.head"],
+          "ids": ["CONTROL_LABELS.handoff_fields.head", "VERIFICATION_WORDS.commit"],
           "text": "Commit"
         },
         {
@@ -5557,7 +5557,7 @@
           "text": "Keys"
         },
         {
-          "ids": [],
+          "ids": ["PLAN_WORDS.no_size"],
           "text": "No size"
         },
         {
@@ -6577,7 +6577,7 @@
           "text": "Keys"
         },
         {
-          "ids": [],
+          "ids": ["PLAN_WORDS.no_size"],
           "text": "No size"
         },
         {
