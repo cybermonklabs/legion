@@ -83,6 +83,9 @@ function privateFields(attachment: Record<string, unknown>): unknown[] {
       ];
     case "relevant_memories":
       return blocks(attachment.memories).map(({ path }) => path);
+    case "instructions":
+      return [...blocks(attachment.files).map(({ path }) => path), ...list(attachment.removed)];
+    case "hook_success":
     case "hook_additional_context":
       return [attachment.hookName];
     case "hook_blocking_error":

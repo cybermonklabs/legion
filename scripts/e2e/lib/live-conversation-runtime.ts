@@ -22,6 +22,7 @@ export type Rig = {
   web: string;
   ccInbox: string;
   claudeReported: string;
+  nativeModelUrl?: string;
   pi: Runtime;
   cc: Runtime;
 };

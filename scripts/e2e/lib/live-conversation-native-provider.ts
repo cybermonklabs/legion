@@ -13,6 +13,11 @@ import {
   normalNativeTurns,
   planNativeTurns,
 } from "./live-conversation-native-inputs";
+import {
+  nativeResourceMarker,
+  nativeResourcePrompt,
+  nativeResourceReply,
+} from "./live-conversation-native-terminal";
 import { blocks, fields } from "./live-conversation-runtime";
 
 type Tool = { name: string; input: Record<string, unknown> };
@@ -114,7 +119,13 @@ async function prepareNormal(home: string): Promise<void> {
     ),
     Bun.write(
       join(home, "config", "settings.json"),
-      JSON.stringify({ autoMemoryEnabled: true, autoMemoryDirectory: memory, hooks })
+      JSON.stringify({
+        autoMemoryEnabled: true,
+        autoMemoryDirectory: memory,
+        hooks,
+        language: "Japanese",
+        outputStyle: "Explanatory",
+      })
     ),
     Bun.write(
       join(diagnostics, ".claude-plugin", "plugin.json"),
@@ -176,6 +187,7 @@ const turns = new Map(
   ])
 );
 turns.set(nativeStartupPrompt, "startup");
+if (profile === "normal") turns.set(nativeResourcePrompt, "terminal-resource");
 let serial = 0;
 const server = Bun.serve({
   hostname: "127.0.0.1",
@@ -228,6 +240,12 @@ const server = Bun.serve({
     }
     if (!turn || data.stream !== true) {
       return new Response("No scripted fixture turn", { status: 400 });
+    }
+    if (turn === "terminal-resource") {
+      if (!JSON.stringify(messages).includes(nativeResourceMarker)) {
+        return new Response("The terminal request did not include the resource", { status: 400 });
+      }
+      return messageStream(data.model, id, nativeResourceReply);
     }
     const toolId = `toolu_conversation_${turn.replaceAll("-", "_")}`;
     const used = messages.some(({ content }) =>

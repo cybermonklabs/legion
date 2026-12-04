@@ -17,6 +17,12 @@ import {
   planNativeTurns,
 } from "./live-conversation-native-inputs";
 import {
+  nativeInstructionsMarker,
+  nativeResourceMarker,
+  nativeResourceReply,
+  startNativeResourceTerminal,
+} from "./live-conversation-native-terminal";
+import {
   blocks,
   fields,
   idle,
@@ -97,7 +103,40 @@ const todo = nativeAttachment("write an unfinished todo, then leave it alone", {
   first: nativeMarkers.todo,
 });
 
+const normalStartup = [
+  nativeAttachment("start Claude Code with Explanatory output style", {
+    kind: "output_style_instructions",
+    role: "system",
+    first: "# Output Style: Explanatory",
+  }),
+  nativeAttachment("start Claude Code with Japanese as the response language", {
+    kind: "language",
+    role: "system",
+    first: "Always respond in Japanese.",
+  }),
+  nativeAttachment(
+    "keep the authored-ask hook's model-facing words",
+    {
+      kind: "hook_success",
+      role: "system",
+      first: "Dispatch authored-ask summary:",
+      withholdsMetadata: true,
+    },
+    (row) => text(fields(row.attachment).content).startsWith("Dispatch authored-ask summary:")
+  ),
+];
+
 const normalAttachments = [
+  nativeAttachment("begin a turn with a synthetic spending limit", {
+    kind: "budget_usd",
+    role: "system",
+    first: "USD budget:",
+  }),
+  nativeAttachment("begin a turn with Explanatory output style", {
+    kind: "output_style",
+    role: "system",
+    first: "Explanatory output style is active.",
+  }),
   nativeAttachment(
     "Read beside a nested instruction file that exactly fits the wire part",
     {
@@ -158,7 +197,13 @@ const snapshot = nativeAttachment(
   {
     kind: "prompt_snapshot",
   },
-  (row) => Array.isArray(fields(row.attachment).systemPrompt)
+  (row) => {
+    const prompt = fields(row.attachment).systemPrompt;
+    return (
+      Array.isArray(prompt) &&
+      prompt.some((part) => text(part).includes("CONVERSATION-SYSTEM-PROMPT-ONLY"))
+    );
+  }
 );
 
 export async function nativeAttachmentScenarios(
@@ -173,18 +218,19 @@ export async function nativeAttachmentScenarios(
     row.sessionId === runtime.id && row.isSidechain !== true && row.agentId === undefined;
   await idle(runtime, signal);
   await view.open(runtime.id);
-  const cases =
-    profile === "plan"
-      ? await checkPhase({
-          baseline,
-          journal,
-          view,
-          scope: (rows) => rows.filter(inSession),
-          phase: "Claude Code native plan startup",
-          mode: "replay",
-          cases: [planStartup, assistantControl(nativeStartupReply)],
-        })
-      : [];
+  const cases = await checkPhase({
+    baseline,
+    journal,
+    view,
+    scope: (rows) => rows.filter(inSession),
+    phase: `Claude Code native startup (${profile})`,
+    mode: "replay",
+    cases: [
+      snapshot,
+      ...(profile === "plan" ? [planStartup] : normalStartup),
+      assistantControl(nativeStartupReply),
+    ],
+  });
 
   const phase = `Claude Code native attachments (${profile})`;
   const floor = (await journal.read()).length;
@@ -216,7 +262,7 @@ export async function nativeAttachmentScenarios(
       scope: (rows) => rows.filter((row) => row.line > floor && inSession(row)),
       phase,
       mode: "frame",
-      cases: [...turns.map((turn) => assistantControl(nativeReply(turn))), ...events, snapshot],
+      cases: [...turns.map((turn) => assistantControl(nativeReply(turn))), ...events],
     }))
   );
   const exactIds = cases.flatMap((check) => check.nativeAttachment?.wireId ?? []);
@@ -230,8 +276,16 @@ export async function nativeAttachmentScenarios(
     });
   }
 
-  const nativeInventory = (await journal.read()).flatMap((row) =>
-    inSession(row) && row.type === "attachment" && isClaudeAppendUuid(row.uuid)
+  return { cases, nativeInventory: await inventory(journal, runtime.id) };
+}
+
+async function inventory(journal: Journal, id: string): Promise<NativeAttachmentInventoryEntry[]> {
+  return (await journal.read()).flatMap((row) =>
+    row.sessionId === id &&
+    row.isSidechain !== true &&
+    row.agentId === undefined &&
+    row.type === "attachment" &&
+    isClaudeAppendUuid(row.uuid)
       ? [
           {
             kind: text(fields(row.attachment).type),
@@ -242,5 +296,42 @@ export async function nativeAttachmentScenarios(
         ]
       : []
   );
-  return { cases, nativeInventory };
+}
+
+export async function nativeResourceScenario(
+  view: ConversationPage,
+  baseline: boolean,
+  options: Omit<Parameters<typeof startNativeResourceTerminal>[0], "signal">
+): Promise<{ cases: Report[]; nativeInventory: NativeAttachmentInventoryEntry[] }> {
+  const terminal = await startNativeResourceTerminal({ ...options, signal: view.signal });
+  try {
+    await view.open(terminal.id);
+    terminal.submitResource();
+    const cases = await checkPhase({
+      baseline,
+      journal: terminal.journal,
+      view,
+      scope: (rows) =>
+        rows.filter((row) => row.sessionId === terminal.id && row.isSidechain !== true),
+      phase: "Claude Code native terminal resource",
+      mode: "frame",
+      cases: [
+        nativeAttachment("type a native resource reference in the terminal", {
+          kind: "mcp_resource",
+          role: "system",
+          first: nativeResourceMarker,
+        }),
+        nativeAttachment("admit the locally configured terminal memory index", {
+          kind: "instructions",
+          role: "user",
+          first: nativeInstructionsMarker,
+          withholdsMetadata: true,
+        }),
+        assistantControl(nativeResourceReply),
+      ],
+    });
+    return { cases, nativeInventory: await inventory(terminal.journal, terminal.id) };
+  } finally {
+    await terminal.stop();
+  }
 }

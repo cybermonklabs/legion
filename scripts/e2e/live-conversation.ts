@@ -6,6 +6,7 @@ import type { Report } from "./lib/live-conversation-check";
 import {
   type NativeAttachmentInventoryEntry,
   nativeAttachmentScenarios,
+  nativeResourceScenario,
 } from "./lib/live-conversation-native";
 import { nativeClaudePin } from "./lib/live-conversation-native-inputs";
 import { type Rig, waitFor } from "./lib/live-conversation-runtime";
@@ -170,7 +171,20 @@ Exit 0: head passes. Exit 1: baseline omissions and misattribution proved. Exit 
           values.baseline === true,
           profile
         );
-        nativeInventory = result.nativeInventory;
+        ({ cases, nativeInventory } = result);
+        if (profile === "normal") {
+          if (!checkedRig.nativeModelUrl) throw new Error("The fixture's model URL is missing");
+          const resource = await nativeResourceScenario(view, values.baseline === true, {
+            // The Claude mod socket cannot bind below the deeper stack fixture directory.
+            scratch: temp,
+            cli: join(work, "bin/claude"),
+            plugin: join(work, "claude-envoy"),
+            envoyConfig: join(checkedRig.cc.home, "config/envoy.json"),
+            modelUrl: checkedRig.nativeModelUrl,
+          });
+          nativeInventory.push(...resource.nativeInventory);
+          result.cases.push(...resource.cases);
+        }
         return result.cases;
       }
     );

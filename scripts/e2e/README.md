@@ -4744,6 +4744,12 @@ The regular proof above keeps its own inputs and cases.
 | `normal` | `async_hook_response` | A Bash call with an asynchronous PostToolUse hook and a later prompt that admits `additionalContext` |
 | `normal` | `diagnostics` | A `Write` call, a diagnostic from a test language server, and a later prompt that admits it |
 | `normal` | `relevant_memories` | A `Read` call and a native memory selector request that chooses `rehearsal-color.md` |
+| `normal` | `mcp_resource` | A real terminal submits an `@` reference to a resource from a local Model Context Protocol server |
+| `normal` | `instructions` | The terminal admits its synthetic `MEMORY.md` under the local memory settings |
+| `normal` | `output_style_instructions` and `output_style` | Claude Code starts and takes turns with the Explanatory style |
+| `normal` | `language` | Claude Code starts with Japanese as the response language |
+| `normal` | `budget_usd` | A turn has a synthetic maximum spend of 50 cents |
+| `normal` | `hook_success` | The startup hook sends the authored-ask summary to the model |
 
 One nested memory row fits exactly in 16,000 characters after the path is removed.
 The other keeps its first marker and ends with `… truncated` before its native tail marker.
@@ -4751,7 +4757,8 @@ The blocking hook row shows stderr but does not show the hook name or command.
 The memory row shows the selected memory, not the index.
 
 The driver joins each case to `e:<append UUID>`, compares the exact public words and sender on the page and its socket, and checks the append order against neighboring assistant replies.
-It checks live delivery before reload, except for the startup plan, and checks each case again after reload.
+The driver checks startup rows in opening replay and later rows live.
+It checks both groups again after reload.
 The baseline must omit these rows even though the same native appends exist.
 Both profiles also require a real `prompt_snapshot` append and check that it stays off the wire and page.
 Private path fields stay out of the public text.
@@ -4760,16 +4767,12 @@ Each run prints the directory holding `<head|baseline>-native-<plan|normal>-trac
 The receipt records the reported binary version, whether it matches the exact pin, and whether the exact append UUIDs were observed.
 Its inventory records other real attachment IDs without claiming that Chromium checked their bodies.
 The startup kinds already covered by the regular proof use that proof's assertions.
-A separate exploratory auto-memory setup wrote `instructions` (UUID `a850a151-6d5b-4404-80c7-74b1baa2c9f9`) for its `MEMORY.md` index; that is not browser evidence for `relevant_memories`.
-See the [release census](dispatch://LINUX-2406/artifact/claude-code-native-conversation-census-md@v1) and [direct runtime witnesses](dispatch://LINUX-2406/artifact/claude-code-native-probe-witnesses-json) for the release branches and the observed append IDs.
 
-`mcp_resource` is not an assertion of these two bridge profiles.
-The native stdio MCP server exposed `ReadMcpResourceTool` to the headless client, but submitting `@nativefixture:test://conversation/readme` through stream-json produced no `mcp_resource` append.
-Calling that tool returns a tool result, not the attachment.
-The 2.1.311 executable's interactive resource lookup at byte offsets 251746710–251748622 needs the terminal's populated resource catalog.
-A separate real terminal probe populated that catalog with `resources/list` and typed the same reference.
-It produced native UUID `363620b0-0c1e-4eeb-b171-d9c9c1c39d7e` and sent the resource words to the model.
-That append is terminal evidence, not a browser result from either command above.
+The `normal` profile also starts an isolated Claude Code terminal on the same stack.
+The terminal waits for the fixture server to list its resource before it types the reference.
+The model stand-in only replies to that prompt if Claude Code includes the resource text in its request.
+The headless bridge does not use the terminal's resource catalogue.
+Calling `ReadMcpResourceTool` through the bridge returns a tool result, not a resource attachment.
 
 ## envoy-session-delivery.sh
 

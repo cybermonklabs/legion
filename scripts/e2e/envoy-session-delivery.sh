@@ -706,11 +706,28 @@ for argv_source in packages/daemon/internal/claudelaunch/claudelaunch.go package
   fi
 done
 use_plugins "$pi_plugin" "$claude_plugin"
-printf '#!/bin/sh\nexec bunx --package @anthropic-ai/claude-code@%s claude "$@"\n' "$claude_version" >"$work/bin/claude"
-chmod +x "$work/bin/claude"
+if [[ -n "$native_attachments" ]]; then
+  native_cli=${LEGION_TEST_CLAUDE:-}
+  if [[ -z "$native_cli" ]]; then
+    native_install="$work/native-claude"
+    mkdir -p "$native_install"
+    bun add --cwd "$native_install" --exact --no-save "@anthropic-ai/claude-code@$claude_version" \
+      >"$work/logs/build-native-claude.log" 2>&1 ||
+      fail "could not install Claude Code $claude_version; see $work/logs/build-native-claude.log"
+    native_cli="$native_install/node_modules/.bin/claude"
+  fi
+  [[ -x "$native_cli" ]] || fail "Claude Code is not executable at $native_cli"
+  ln -s -- "$(realpath -- "$native_cli")" "$work/bin/claude"
+else
+  printf '#!/bin/sh\nexec bunx --package @anthropic-ai/claude-code@%s claude "$@"\n' "$claude_version" >"$work/bin/claude"
+  chmod +x "$work/bin/claude"
+fi
 bun_bin=$(command -v bun)
 claude_reported=$("$work/bin/claude" --version 2>"$work/logs/claude-version.log") ||
-  fail "bunx could not run Claude Code $claude_version; see $work/logs/claude-version.log"
+  fail "could not run Claude Code $claude_version; see $work/logs/claude-version.log"
+if [[ -n "$native_attachments" && "$claude_reported" != "$claude_version (Claude Code)" ]]; then
+  fail "focused proof requires Claude Code $claude_version; observed $claude_reported"
+fi
 # A listener that takes ENVOY_LISTEN_FD serves on a keeper's socket; an earlier revision's binds the
 # number it is given (PORT), so it gets a picked one.
 listener_held=0
@@ -1153,7 +1170,8 @@ start_cc() {
         CLAUDE_CODE_TODO_REMINDER_MODE=baseline ENABLE_TOOL_SEARCH=false)
     else
       runtime_env+=(CLAUDE_CODE_DISABLE_AUTO_MEMORY=0 'CLAUDE_MEMORY_STORES=[]')
-      runtime_args+=(--settings "${home[cc]}/config/settings.json" --plugin-dir "${home[cc]}/diagnostics")
+      runtime_args+=(--settings "${home[cc]}/config/settings.json" --max-budget-usd 0.50
+        --plugin-dir "${home[cc]}/diagnostics")
     fi
   fi
   (cd "${home[cc]}/cwd" && isolated_exec "$keep" HOME="${home[cc]}/home" TMPDIR="${home[cc]}/tmp" CLAUDE_CONFIG_DIR="${home[cc]}/config" "${base_url_env[@]}" \
@@ -1289,9 +1307,9 @@ if [[ -n "$serve" ]]; then
       --arg piFifo "$(stdin_path pi)" --arg ccFifo "$(stdin_path cc)" \
       --arg piRpc "$(rpc_log pi)" --arg ccRpc "$(rpc_log cc)" \
       --arg piErr "$(err_log pi)" --arg ccErr "$(err_log cc)" \
-      --arg claudeReported "$claude_reported" \
+      --arg claudeReported "$claude_reported" --arg nativeModelUrl "$native_model_url" \
       '{url: $url, person: $person, listener: $listener, plugins: $plugins, web: $web, issue: $issue, ccInbox: $ccInbox,
-        claudeReported: $claudeReported,
+        claudeReported: $claudeReported, nativeModelUrl: $nativeModelUrl,
         pi: {id: $pi, transcript: $piFile, home: $piHome, fifo: $piFifo, rpcLog: $piRpc, stderr: $piErr},
         cc: {id: $cc, transcript: $ccFile, home: $ccHome, fifo: $ccFifo, rpcLog: $ccRpc, stderr: $ccErr}}' \
       >"$work/conversation.json.tmp"
