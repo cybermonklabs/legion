@@ -11,7 +11,7 @@ import {
   referenceTargetsQuery,
   whoAmIQuery,
 } from "../../api/queries";
-import type { IssueDetails } from "../../api/types";
+import type { ArtifactBlock, IssueDetails } from "../../api/types";
 import { issueDecisionsQuery } from "../doc/spec-marks";
 import { type PublishedReferences, usePublishReferenceNames } from "../refs/reference-names";
 import { EVENT_FRESH } from "../refs/reference-target";
@@ -151,7 +151,29 @@ export function treeDocumentIds(issue: IssueDetails): string[] {
  * cites (`asks`) is asked for here too. An ask is declined by the tree's own rule (`askState`):
  * the server stores a decline as a `resolved` ask whose resolution is of kind `declined`.
  */
-function treeReferences(root: TreeNode, asks: readonly TreeAsk[] = []): string[] {
+function treeReferences(root: TreeNode, asks?: readonly TreeAsk[]): readonly string[] {
+  let byAsks = referencesOfTree.get(root);
+  if (byAsks === undefined) {
+    byAsks = new Map();
+    referencesOfTree.set(root, byAsks);
+  }
+  let held = byAsks.get(asks);
+  if (held === undefined) {
+    held = collectTreeReferences(root, asks ?? []);
+    byAsks.set(asks, held);
+  }
+  return held;
+}
+
+/** What `treeReferences` answered for each tree, under each asks read it was given: a tree is
+ *  shared by every caller that reads the same answers (`sharedTree`), so the walk is made once
+ *  for all of them. The answer is read-only, as the tree is. */
+const referencesOfTree = new WeakMap<
+  TreeNode,
+  Map<readonly TreeAsk[] | undefined, readonly string[]>
+>();
+
+function collectTreeReferences(root: TreeNode, asks: readonly TreeAsk[]): string[] {
   const refs = new Set<string>();
   const walk = (node: TreeNode): void => {
     if (node.reference !== undefined) addAskedReference(refs, node.reference);
@@ -170,6 +192,98 @@ function treeReferences(root: TreeNode, asks: readonly TreeAsk[] = []): string[]
     }
   }
   return [...refs];
+}
+
+/** How many trees `sharedTree` keeps: the three one set of the reads builds (`unnamed`,
+ *  `firstTree` and `root` in `useIssueTree`) and those of the set before it, which a page
+ *  moving from one set of answers to the next still draws from, and two to spare. */
+const TREES_KEPT = 8;
+
+function sameEntries<T>(
+  one: readonly T[] | undefined,
+  other: readonly T[] | undefined,
+  same: (one: T, other: T) => boolean
+): boolean {
+  if (one === other) return true;
+  if (one === undefined || other === undefined || one.length !== other.length) return false;
+  return one.every((entry, index) => {
+    const against = other[index];
+    return against !== undefined && same(entry, against);
+  });
+}
+
+/**
+ * How a field of the reads a tree is built from is told to be the same as another caller's. A
+ * read is the same by reference: the answers' own data, which every caller of one query holds
+ * as one value. The documents are the same entry by entry, each by its artifact and its blocks
+ * by reference (`useDocumentBlocks`), and the names list entry by entry, since each caller makes
+ * its own list (`useIssueTree`'s `first` and `named`) of targets that are the reads' own, in
+ * one order. A field `IssueTreeReads` gains must be given its rule here, or this does not
+ * compile.
+ */
+const SAME_READ: {
+  readonly [Field in keyof IssueTreeReads]-?: (
+    one: IssueTreeReads[Field],
+    other: IssueTreeReads[Field]
+  ) => boolean;
+} = {
+  asks: Object.is,
+  comments: Object.is,
+  coverage: Object.is,
+  decisions: Object.is,
+  documents: (one, other) =>
+    sameEntries(
+      one,
+      other,
+      (document, against) =>
+        document.artifactId === against.artifactId && document.blocks === against.blocks
+    ),
+  issue: Object.is,
+  messages: Object.is,
+  results: Object.is,
+  targets: (one, other) => sameEntries(one, other, Object.is),
+  viewer: Object.is,
+};
+
+const READ_FIELDS = Object.keys(SAME_READ) as (keyof IssueTreeReads)[];
+
+/** The rule of `field`, which TypeScript reads as one function taking every field's type at once
+ *  where `Field` is a union, so it is given the one field's type here. */
+function sameRead<Field extends keyof IssueTreeReads>(
+  field: Field,
+  one: IssueTreeReads,
+  other: IssueTreeReads
+): boolean {
+  const same = SAME_READ[field] as (
+    one: IssueTreeReads[Field],
+    other: IssueTreeReads[Field]
+  ) => boolean;
+  return same(one[field], other[field]);
+}
+
+/** The trees `sharedTree` keeps, the oldest first, each with the reads it was built from. */
+const builtTrees: { readonly reads: IssueTreeReads; readonly tree: TreeNode }[] = [];
+
+/**
+ * The tree `buildIssueTree` makes of `reads`, made once for every caller that gives it the same
+ * reads. The page's components each call `useIssueTree` and read the same answers from the same
+ * query client, so each of them built the same whole tree in its own `useMemo`, and the page
+ * built it many times in one commit. The trees are kept in `builtTrees` (`TREES_KEPT` of them,
+ * the oldest dropped first); the callers' own `useMemo`s stay, so a caller's tree keeps its
+ * identity between renders.
+ *
+ * A tree is shared, so it is read-only: its types are `readonly` throughout, and every reader
+ * that sorts, reverses or appends to a list of its nodes does so on a copy of the list.
+ */
+function sharedTree(reads: IssueTreeReads): TreeNode {
+  const held = builtTrees.find((built) =>
+    READ_FIELDS.every((field) => sameRead(field, built.reads, reads))
+  );
+  if (held !== undefined) return held.tree;
+  const tree = buildIssueTree(reads);
+  builtTrees.push({ reads, tree });
+  if (builtTrees.length > TREES_KEPT) builtTrees.shift();
+  return tree;
 }
 
 /** The set of addresses the batched names read is given until the gate first opens: none, and
@@ -217,6 +331,40 @@ function useLastAnswer<T>(value: T | undefined): T | undefined {
 function useLastAnswered(refs: readonly string[], answered: boolean): readonly string[] {
   const last = useRef<readonly string[]>([]);
   if (answered) last.current = refs;
+  return last.current;
+}
+
+/** The blocks of a document whose read holds no answer: the one empty list, so two callers
+ *  whose read holds none give `sharedTree` the same value. */
+const NO_BLOCKS: readonly ArtifactBlock[] = [];
+
+/**
+ * One entry per document `ids` names, each with its answer's own data, and the same list for as
+ * long as no document's data changes. The answers' data is the one value every observer of a
+ * query holds, so the reads of two callers are the same by reference (`sharedTree`); a `combine`
+ * of `useQueries` is no way to it, since TanStack gives its answer the last one's references
+ * where they hold the same (`replaceEqualDeep`), which copies a list of blocks that grew or
+ * changed into an array of that observer's own. A document with no data holds `NO_BLOCKS`.
+ * The ref is written during render only with the list of that render, as `useLastAnswer`'s is.
+ */
+function useDocumentBlocks(
+  ids: readonly string[],
+  answers: readonly { readonly data: readonly ArtifactBlock[] | undefined }[]
+): readonly DocumentBlocks[] {
+  const last = useRef<readonly DocumentBlocks[]>([]);
+  const same =
+    last.current.length === ids.length &&
+    last.current.every(
+      (document, index) =>
+        document.artifactId === ids[index] &&
+        document.blocks === (answers[index]?.data ?? NO_BLOCKS)
+    );
+  if (!same) {
+    last.current = ids.map((id, index) => ({
+      artifactId: id,
+      blocks: answers[index]?.data ?? NO_BLOCKS,
+    }));
+  }
   return last.current;
 }
 
@@ -306,26 +454,20 @@ export function useIssueTree(issue: IssueDetails): IssueTreeView {
   const who = useQuery({ ...whoAmIQuery(), ...EVENT_FRESH });
   const viewer = who.data?.login;
   const documentIds = treeDocumentIds(issue);
-  // `combine` is what keeps one value for every document's blocks: TanStack holds its answer and
-  // replaces it only when a document's own read changes, where a map over the results would be a
-  // new array every render and build the tree again with it. It answers whether any of them is
-  // still waiting too, which is part of what holds the one batched name read back below, whether
-  // every one holds blocks the tree draws (`IssueTreeView.blocksHeld`), and whether every one
-  // has answered with its blocks (`IssueTreeView.blocksRead`).
-  const documents = useQueries({
-    combine: (
-      answers
-    ): { blocks: DocumentBlocks[]; held: boolean; pending: boolean; read: boolean } => ({
-      blocks: answers.map((answer, index) => ({
-        artifactId: documentIds[index] ?? "",
-        blocks: answer.data ?? [],
-      })),
-      held: answers.every((answer) => answer.data !== undefined),
-      pending: answers.some((answer) => answer.isPending),
-      read: answers.every((answer) => answer.isSuccess),
-    }),
+  // The answers are read as they are: a `combine` would hand the tree's key a copy of each
+  // document's blocks of the observer's own (`useDocumentBlocks`). The blocks, whether any
+  // document is still waiting - which is part of what holds the one batched name read back below
+  // - whether every one holds blocks the tree draws (`IssueTreeView.blocksHeld`), and whether
+  // every one has answered with its blocks (`IssueTreeView.blocksRead`), come from them.
+  const documentAnswers = useQueries({
     queries: documentIds.map((id) => ({ ...artifactBlocksQuery(id), ...EVENT_FRESH })),
   });
+  const documents = {
+    blocks: useDocumentBlocks(documentIds, documentAnswers),
+    held: documentAnswers.every((answer) => answer.data !== undefined),
+    pending: documentAnswers.some((answer) => answer.isPending),
+    read: documentAnswers.every((answer) => answer.isSuccess),
+  };
   // One value, so the model is given the reads and nothing else.
   const reads = useMemo<IssueTreeReads>(
     () => ({
@@ -351,7 +493,7 @@ export function useIssueTree(issue: IssueDetails): IssueTreeView {
       viewer,
     ]
   );
-  const unnamed = useMemo(() => buildIssueTree(reads), [reads]);
+  const unnamed = useMemo(() => sharedTree(reads), [reads]);
   const refs = useMemo(() => treeReferences(unnamed, asks.data), [unnamed, asks.data]);
   // One request for every name, not one per read that landed. Each of these reads adds nodes to
   // the tree as it arrives, so asking while any is still out would ask for the addresses known
@@ -414,7 +556,7 @@ export function useIssueTree(issue: IssueDetails): IssueTreeView {
     [firstAnswer]
   );
   const firstTree = useMemo(
-    () => (first === undefined ? unnamed : buildIssueTree({ ...reads, targets: first })),
+    () => (first === undefined ? unnamed : sharedTree({ ...reads, targets: first })),
     [first, reads, unnamed]
   );
   // What the named tree's words cite that the first read was not given: a typed block's words
@@ -562,9 +704,7 @@ export function useIssueTree(issue: IssueDetails): IssueTreeView {
   }, [namesSettled, tellNamesSettled]);
   const root = useMemo(
     () =>
-      named === undefined || named === first
-        ? firstTree
-        : buildIssueTree({ ...reads, targets: named }),
+      named === undefined || named === first ? firstTree : sharedTree({ ...reads, targets: named }),
     [first, firstTree, named, reads]
   );
   return useMemo(

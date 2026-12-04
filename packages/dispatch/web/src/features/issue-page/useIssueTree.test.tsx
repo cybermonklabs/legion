@@ -1761,6 +1761,49 @@ test("a tree mounted again past 30 s reads nothing, and a comment event reads th
   }
 });
 
+// The page's components each call `useIssueTree` for the issue they draw, and read the same
+// answers from the one client, so each built the whole tree for itself: seconds of a cold load
+// on a large issue. They are given the one tree, the blocks of the document that answer after
+// both mounted included, and the one new tree when a read answers again.
+test("two components reading one issue's answers are given one tree, a new one when a read answers again", async () => {
+  const stubs = stubTreeReads(async (refs) => namedTargets(refs));
+  const client = new QueryClient({ defaultOptions: { queries: { retry: false } } });
+  const wrapper = ({ children }: { children: ReactNode }) => (
+    <QueryClientProvider client={client}>{children}</QueryClientProvider>
+  );
+  const holdsComment = (root: TreeNode): boolean =>
+    nodesInOrder(root).some((node) => node.id === comment.id);
+  try {
+    // Both are mounted before any read has answered.
+    const one = renderHook(() => useIssueTree(issue).root, { wrapper });
+    const other = renderHook(() => useIssueTree(issue).root, { wrapper });
+    await waitFor(() => expect(taskWords(one.result.current)).toBe(TASK_WORDS));
+    await waitFor(() => expect(taskWords(other.result.current)).toBe(TASK_WORDS));
+    await waitFor(() => expect(client.isFetching()).toBe(0));
+    const before = one.result.current;
+    expect(other.result.current === before, "both components hold one tree").toBe(true);
+
+    await act(async () => {
+      client.setQueryData(["comments", KEY], [comment]);
+      await Promise.resolve();
+    });
+    await waitFor(() => {
+      expect(holdsComment(one.result.current) && holdsComment(other.result.current)).toBe(true);
+    });
+    await waitFor(() => expect(client.isFetching()).toBe(0));
+    expect(one.result.current !== before, "the first component is given a new tree").toBe(true);
+    expect(other.result.current !== before, "the second component is given a new tree").toBe(true);
+    expect(
+      other.result.current === one.result.current,
+      "both components hold the new tree as one"
+    ).toBe(true);
+    one.unmount();
+    other.unmount();
+  } finally {
+    for (const stub of stubs) stub.mockRestore();
+  }
+});
+
 /** An event of the feed on the issue, with the payload its rules read; `owner` puts it on another
  *  owner. The page's rows are not the contract's payloads, so it is cast as the feed's own tests
  *  cast theirs (`event-feed.test.ts`). */
