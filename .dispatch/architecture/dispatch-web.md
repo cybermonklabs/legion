@@ -19,6 +19,8 @@ It posts batches to Dispatch's `/api/v2/rum/forward`, not to Datadog from the br
 
 The expert-path marks record the first screen of the Inbox, issue page and agent live view.
 Each first screen uses the main content's Element Timing `renderTime` and marks it as `render_source: element`.
+The entry records a past paint, so the content need not still be visible when the observer delivers it.
+
 Once two visible animation frames give an estimate, Dispatch holds that estimate for up to 1 s.
 That window allows for callbacks observed 12 ms and 77 ms after paint without adding the wait to `duration_ms`.
 If no entry arrives in time, or the page becomes hidden first, Dispatch reports the existing estimate as `render_source: frame_bound`.

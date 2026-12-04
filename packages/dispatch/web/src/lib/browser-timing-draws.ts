@@ -158,6 +158,7 @@ export class BrowserDraws {
     const onVisibilityChange = () => {
       if (document.hidden) reportFrameBound();
     };
+    // For a first screen, the entry records what painted, not what is visible at delivery.
     const drawn = (entry: ElementPaint) => {
       if (
         !isCurrent() ||
@@ -166,7 +167,7 @@ export class BrowserDraws {
         entry.element === null ||
         !root.contains(entry.element) ||
         !entry.element.matches(selector) ||
-        !visible(entry.element)
+        (!firstScreen && !visible(entry.element))
       )
         return;
       if (
