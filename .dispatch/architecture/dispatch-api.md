@@ -78,6 +78,9 @@ A write route's transaction runs in two phases. Its read phase holds no transact
 
 `GET /api/v1/asks/{id}` resolves the caller once before it validates the id (`actingReader` in `getAsk`).
 `loadAsk` reads the row and its canonical opening event id in one statement, including at a past-time cut.
+`loadAskAnswersByAsk` materializes the `ask.answered` events for the requested ask IDs before it checks that the actor matches the answer's user.
+This lets PostgreSQL use `events_ask_payload_id` for the lookup.
+The query keeps the earliest event for each ask and answer time. At a past-time cut, it reads the `events` relation for that cut.
 `transitionAskTx` reads only the owner and checks that the ask has an identity before it locks the owner.
 After it takes the lock, it reads the full ask and resolves its identity again before it checks or changes the answer.
 
