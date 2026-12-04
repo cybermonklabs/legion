@@ -104,6 +104,11 @@ const SCANNED_ROOTS = ["packages/dispatch/web/src", "packages/proof-editor/src"]
  *  covered box mounts - rather than a box of its own, so the walk reads no box out of it. */
 const SHARED_FIELD = "packages/dispatch/web/src/features/conversation/MentionField.tsx";
 
+/** The editor library's own entry point. It supplies no writing box - `createProofEditor`
+ *  delegates to `constructProofEditor` - and only a host does, so the walk reads no box out of
+ *  it. */
+const EDITOR_LIBRARY = "packages/proof-editor/src/lib.ts";
+
 /** One construct of a box the walk looks for, as a file's syntax tree holds it
  *  (`constructSitesOf`), and the words a failure calls it by. */
 interface Construct {
@@ -118,12 +123,13 @@ interface Construct {
 }
 
 /** The two editors that host the picker in their own way: a document's body through
- *  `createProofEditor`, an agent's live conversation through assistant-ui's composer input. A box
- *  made of one picks its row beside the mount rather than on it (the document body's picker, the
- *  live conversation's triggers). Only a call is a mount, so `createProofEditor`'s own
- *  declaration in the editor package is none. */
+ *  `createProofEditor`, or `constructProofEditor` where the host binds the construction itself,
+ *  and an agent's live conversation through assistant-ui's composer input. A box made of one
+ *  picks its row beside the mount rather than on it (the document body's picker, the live
+ *  conversation's triggers). Only a call is a mount, so the declarations of `createProofEditor`
+ *  and `constructProofEditor` in the editor package are none. */
 const EDITOR_MOUNT: Construct = {
-  calls: ["createProofEditor"],
+  calls: ["createProofEditor", "constructProofEditor"],
   elements: ["ComposerPrimitive.Input"],
   name: "an editor mount",
 };
@@ -628,9 +634,9 @@ interface Site {
 }
 
 /** Every site of a box's construct, in every scanned file but the shared field's own
- *  (`SHARED_FIELD`). */
+ *  (`SHARED_FIELD`) and the editor library's entry point (`EDITOR_LIBRARY`). */
 const WRITING_SITES = [...TREE_BY_FILE.values()]
-  .filter((tree) => tree.fileName !== SHARED_FIELD)
+  .filter((tree) => tree.fileName !== SHARED_FIELD && tree.fileName !== EDITOR_LIBRARY)
   .flatMap((tree) => constructSitesOf(tree, WRITING_CONSTRUCTS));
 
 const WRITING_FILES = new Set(DISPATCH_WRITING_BOXES.flatMap((row) => row.files));

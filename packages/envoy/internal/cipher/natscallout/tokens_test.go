@@ -47,6 +47,7 @@ func issuedBy(issuer string) string {
 // token's verified email. A Google token whose email is not verified, a token of an issuer this
 // broker verifies no NATS tokens for, and a token whose verifier refuses it are each refused.
 func TestPlatformTokensVerifyWithTheIssuersVerifier(t *testing.T) {
+	t.Parallel()
 	now := time.Now()
 	k8s := &stubVerifier{kind: kubernetes.Kind, issuer: "https://cluster.example", caller: identity.Caller{
 		Account: identity.Account{Kind: kubernetes.Kind, Address: daemonAccount}, IssuedAt: now, Expiry: now.Add(time.Hour),
@@ -92,6 +93,7 @@ func TestPlatformTokensVerifyWithTheIssuersVerifier(t *testing.T) {
 // verifier of another issuer. An issuer with and without a scheme is not an exact match.
 // A Google token is verified by the Google verifier alone.
 func TestNATSPicksTheVerifierByTheTokensExactIssuer(t *testing.T) {
+	t.Parallel()
 	k8s := &stubVerifier{kind: kubernetes.Kind, issuer: "https://cluster.example"}
 	googleTokens := &stubVerifier{kind: google.Kind, issuer: "https://accounts.google.com", caller: identity.Caller{
 		Account: identity.Account{Kind: google.Kind, Address: measureAccount}, Expiry: time.Now().Add(time.Hour),
@@ -115,6 +117,7 @@ func TestNATSPicksTheVerifierByTheTokensExactIssuer(t *testing.T) {
 // When providers share an issuer and use distinct audiences, a refusal by the first
 // verifier does not stop the next. If none accepts, the first refusal is returned.
 func TestTwoProvidersOfOneIssuerAreEachTried(t *testing.T) {
+	t.Parallel()
 	const shared = "http://127.0.0.1:8080"
 	k8s := &stubVerifier{kind: kubernetes.Kind, issuer: shared, err: oidc.ErrAudience}
 	googleTokens := &stubVerifier{kind: google.Kind, issuer: shared, caller: identity.Caller{
@@ -134,6 +137,7 @@ func TestTwoProvidersOfOneIssuerAreEachTried(t *testing.T) {
 }
 
 func TestAGoogleTokenWithoutVerifiedEmailIsRefused(t *testing.T) {
+	t.Parallel()
 	ctx := context.Background()
 	issuer := oidctest.New(t)
 	key := issuer.PublishKey(t, "google-key")
