@@ -460,7 +460,7 @@ async function writeProfile(profile: string, base: string, overlay: string, conf
     configFiles = [deployedConfig, ...configFiles];
   }
   // The harness's single-model provider shape; keep the pod's config above intact.
-  await writeFile(join(agent, "models.yml"), standinModelsYml(base));
+  await writeFile(join(agent, "models.yml"), standinModelsYml(base, [{ provider: "standin", models: [model] }]));
   // deep-worker asks for the `deep` role, which the harness's default roles leave out.
   const roles = new Set([...STANDIN_MODEL_ROLES, "deep"]);
   const disabled = new Set([
@@ -587,17 +587,23 @@ async function driveRpc(
 // trailing slash or a symbolic link does not hide that a path is inside one.
 async function protectedRoots(): Promise<string[]> {
   const given = ["/tmp", checkout, process.env.HOME, process.env.LEGION_WORKSPACE]
-    .filter((root): root is string => Boolean(root) && isAbsolute(root as string))
+    .filter((root): root is string => typeof root === "string" && isAbsolute(root))
     .map((root) => resolve(root));
   const real = await Promise.all(given.map((root) => realpath(root).catch(() => root)));
   return [...new Set([...given, ...real])];
 }
 
-function isInside(roots: string[], path: string): boolean {
-  return roots.some((root) => {
-    const offset = relative(root, resolve(path));
-    return offset !== ".." && !offset.startsWith("../") && !isAbsolute(offset);
-  });
+// A path is protected when either its form as given or its real path (through every symbolic
+// link) lies inside a protected root.
+async function isProtected(roots: string[], path: string): Promise<boolean> {
+  const given = resolve(path);
+  const real = await realpath(given).catch(() => given);
+  return [given, real].some((candidate) =>
+    roots.some((root) => {
+      const offset = relative(root, candidate);
+      return offset !== ".." && !offset.startsWith("../") && !isAbsolute(offset);
+    })
+  );
 }
 
 async function run(options: Options): Promise<number> {
@@ -605,13 +611,12 @@ async function run(options: Options): Promise<number> {
   const configuredTmp = process.env.TMPDIR;
   if (!binary || !isAbsolute(binary)) throw new Error("LEGION_OMP_PATH must be absolute");
   const roots = await protectedRoots();
-  const tmpDir =
-    configuredTmp && isAbsolute(configuredTmp) ? await realpath(configuredTmp) : undefined;
-  if (!tmpDir || isInside(roots, tmpDir)) {
+  if (!configuredTmp || !isAbsolute(configuredTmp) || (await isProtected(roots, configuredTmp))) {
     throw new Error(
       "TMPDIR must name an absolute scratch directory outside /tmp, HOME, the checkout and LEGION_WORKSPACE"
     );
   }
+  const tmpDir = await realpath(configuredTmp);
   await access(binary, constants.X_OK);
   const deadline = performance.now() + runMs;
   const scratch = await mkdtemp(join(tmpDir, "codegraph-text."));
@@ -661,12 +666,7 @@ async function run(options: Options): Promise<number> {
     // Reuse the shared per-binary natives cache when it is outside the protected directories.
     // Otherwise keep the cache and its staging directory under this run's scratch root.
     const cache = process.env.XDG_CACHE_HOME;
-    if (
-      !cache ||
-      !isAbsolute(cache) ||
-      isInside(roots, cache) ||
-      isInside(roots, await realpath(cache).catch(() => cache))
-    ) {
+    if (!cache || !isAbsolute(cache) || (await isProtected(roots, cache))) {
       process.env.XDG_CACHE_HOME = scratch;
     }
     await linkOmpNatives(binary, home);
