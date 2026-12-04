@@ -39,5 +39,41 @@
       "quoteStyle": "double",
       "semicolons": "asNeeded"
     }
-  }
+  },
+  "overrides": [
+    {
+      "includes": [
+        "**/*.test.ts",
+        "**/*.test.tsx",
+        "**/*.e2e.ts",
+        "!tests/agent-stream-control.test.ts",
+        "!tests/answers-hook.test.ts",
+        "!tests/channel-fatal-exit.test.ts",
+        "!tests/channel-nats.test.ts",
+        "!tests/channel-startup-flush.test.ts",
+        "!tests/codex-delivery.test.ts",
+        "!tests/codex-owner.test.ts",
+        "!tests/codex-real.test.ts",
+        "!tests/codex-reopen.test.ts",
+        "!tests/codex-session.test.ts",
+        "!tests/codex-transcript.test.ts",
+        "!tests/envoy-channel-consumer-stop.test.ts",
+        "!tests/envoy-channel-handoff.test.ts",
+        "!tests/envoy-channel-registry.test.ts",
+        "!tests/envoy-channel-relay-loss.test.ts",
+        "!tests/envoy-channel-reopen.test.ts",
+        "!tests/envoy-channel-server.test.ts",
+        "!tests/envoy-channel-start-reopen.test.ts",
+        "!tests/envoy-channel-stop-gates.test.ts",
+        "!tests/envoy-role-reassertion.test.ts",
+        "!tests/legion-claim.test.ts",
+        "!tests/legion-phase-hook.test.ts",
+        "!tests/mod-link.test.ts",
+        "!tests/mod.test.ts",
+        "!tests/open-asks-hook.test.ts",
+        "!tests/process-exit.test.ts"
+      ],
+      "plugins": ["../../.github/biome/no-test-sleep.grit"]
+    }
+  ]
 }

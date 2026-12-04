@@ -1,0 +1,204 @@
+{
+  "entries": {
+    "packages/claude-envoy/tests/agent-stream-control.test.ts": {
+      "category": "outside-process-or-server",
+      "reason": "Pending conversion in INFRA-7832, whose later task rewrites these in-process waits and then removes this entry from the list."
+    },
+    "packages/claude-envoy/tests/answers-hook.test.ts": {
+      "category": "outside-process-or-server",
+      "reason": "Polls marker files and process entries written by a detached hook refresher subprocess and a live loopback server."
+    },
+    "packages/claude-envoy/tests/channel-fatal-exit.test.ts": {
+      "category": "outside-process-or-server",
+      "reason": "Coordinates real spawned channel server child processes and loopback socket hubs whose clocks no fake timer reaches."
+    },
+    "packages/claude-envoy/tests/channel-nats.test.ts": {
+      "category": "outside-process-or-server",
+      "reason": "Waits for a real loopback broker server HTTP token renewal that no in-process fake clock can advance."
+    },
+    "packages/claude-envoy/tests/channel-startup-flush.test.ts": {
+      "category": "outside-process-or-server",
+      "reason": "Pending conversion in INFRA-7832, whose later task rewrites these in-process waits and then removes this entry from the list."
+    },
+    "packages/claude-envoy/tests/codex-delivery.test.ts": {
+      "category": "outside-process-or-server",
+      "reason": "Pending conversion in INFRA-7832, whose later task rewrites these in-process waits and then removes this entry from the list."
+    },
+    "packages/claude-envoy/tests/codex-owner.test.ts": {
+      "category": "outside-process-or-server",
+      "reason": "Pending conversion in INFRA-7832, whose later task rewrites these in-process waits and then removes this entry from the list."
+    },
+    "packages/claude-envoy/tests/codex-real.test.ts": {
+      "category": "outside-process-or-server",
+      "reason": "Polls for the record written by a real spawned Codex CLI hook subprocess against a live loopback server."
+    },
+    "packages/claude-envoy/tests/codex-reopen.test.ts": {
+      "category": "outside-process-or-server",
+      "reason": "Bounds exit of spawned channel server subprocesses talking to loopback socket hubs across live restarts."
+    },
+    "packages/claude-envoy/tests/codex-session.test.ts": {
+      "category": "outside-process-or-server",
+      "reason": "Polls kernel process listings and procfs environment files of real spawned shell child processes after exec."
+    },
+    "packages/claude-envoy/tests/codex-transcript.test.ts": {
+      "category": "outside-process-or-server",
+      "reason": "Pending conversion in INFRA-7832, whose later task rewrites these in-process waits and then removes this entry from the list."
+    },
+    "packages/claude-envoy/tests/envoy-channel-consumer-stop.test.ts": {
+      "category": "outside-process-or-server",
+      "reason": "Pending conversion in INFRA-7832, whose later task rewrites these in-process waits and then removes this entry from the list."
+    },
+    "packages/claude-envoy/tests/envoy-channel-handoff.test.ts": {
+      "category": "outside-process-or-server",
+      "reason": "Pending conversion in INFRA-7832, whose later task rewrites these in-process waits and then removes this entry from the list."
+    },
+    "packages/claude-envoy/tests/envoy-channel-registry.test.ts": {
+      "category": "outside-process-or-server",
+      "reason": "Pending conversion in INFRA-7832, whose later task rewrites these in-process waits and then removes this entry from the list."
+    },
+    "packages/claude-envoy/tests/envoy-channel-relay-loss.test.ts": {
+      "category": "outside-process-or-server",
+      "reason": "Pending conversion in INFRA-7832, whose later task rewrites these in-process waits and then removes this entry from the list."
+    },
+    "packages/claude-envoy/tests/envoy-channel-reopen.test.ts": {
+      "category": "outside-process-or-server",
+      "reason": "Bounds exit and observes heartbeats of a real spawned channel server subprocess outside this process clock."
+    },
+    "packages/claude-envoy/tests/envoy-channel-server.test.ts": {
+      "category": "outside-process-or-server",
+      "reason": "Pending conversion in INFRA-7832, whose later task rewrites these in-process waits and then removes this entry from the list."
+    },
+    "packages/claude-envoy/tests/envoy-channel-start-reopen.test.ts": {
+      "category": "outside-process-or-server",
+      "reason": "Bounds exit of a real spawned channel server subprocess after a live reopen sequence."
+    },
+    "packages/claude-envoy/tests/envoy-channel-stop-gates.test.ts": {
+      "category": "outside-process-or-server",
+      "reason": "Pending conversion in INFRA-7832, whose later task rewrites these in-process waits and then removes this entry from the list."
+    },
+    "packages/claude-envoy/tests/envoy-role-reassertion.test.ts": {
+      "category": "outside-process-or-server",
+      "reason": "Pending conversion in INFRA-7832, whose later task rewrites these in-process waits and then removes this entry from the list."
+    },
+    "packages/claude-envoy/tests/legion-claim.test.ts": {
+      "category": "outside-process-or-server",
+      "reason": "Pending conversion in INFRA-7832, whose later task rewrites these in-process waits and then removes this entry from the list."
+    },
+    "packages/claude-envoy/tests/legion-phase-hook.test.ts": {
+      "category": "outside-process-or-server",
+      "reason": "Pending conversion in INFRA-7832, whose later task rewrites these in-process waits and then removes this entry from the list."
+    },
+    "packages/claude-envoy/tests/mod-link.test.ts": {
+      "category": "outside-process-or-server",
+      "reason": "Polls until a real HTTP POST crosses a live Unix domain socket into the running mod link server."
+    },
+    "packages/claude-envoy/tests/mod.test.ts": {
+      "category": "outside-process-or-server",
+      "reason": "Pending conversion in INFRA-7832, whose later task rewrites these in-process waits and then removes this entry from the list."
+    },
+    "packages/claude-envoy/tests/open-asks-hook.test.ts": {
+      "category": "outside-process-or-server",
+      "reason": "Paces reads from a real spawned hook subprocess standard output pipe so child writes fill the pipe."
+    },
+    "packages/claude-envoy/tests/process-exit.test.ts": {
+      "category": "outside-process-or-server",
+      "reason": "Polls for an exit marker file or process exit from a real spawned child process."
+    },
+    "packages/envoy-client/src/__tests__/ci-results.live.test.ts": {
+      "category": "outside-process-or-server",
+      "reason": "Polls real external broker and Dispatch server subprocesses and waits past a real server token expiry."
+    },
+    "packages/envoy-client/src/__tests__/dispatch-proxy-process.test.ts": {
+      "category": "outside-process-or-server",
+      "reason": "Coordinates a spawned proxy subprocess and its shell child over live Unix sockets, signals, and readiness files."
+    },
+    "packages/envoy-client/src/__tests__/dispatch-proxy.test.ts": {
+      "category": "outside-process-or-server",
+      "reason": "Spawns child processes and paces live Unix socket and raw TCP traffic across cross-process startup and expiry."
+    },
+    "packages/envoy-client/src/__tests__/dispatch-token-files.test.ts": {
+      "category": "outside-process-or-server",
+      "reason": "Polls a log file written by a real spawned renamer child process rotating credentials during live HTTP reads."
+    },
+    "packages/envoy-client/src/__tests__/envoy-config.test.ts": {
+      "category": "outside-process-or-server",
+      "reason": "Spawns child Bun and shell subprocesses to test kernel process-group termination on real OS signals."
+    },
+    "packages/envoy-client/src/__tests__/listener-relay.test.ts": {
+      "category": "outside-process-or-server",
+      "reason": "Pending conversion in INFRA-7832, whose later task rewrites these in-process waits and then removes this entry from the list."
+    },
+    "packages/envoy-client/src/__tests__/nats-credential.test.ts": {
+      "category": "outside-process-or-server",
+      "reason": "Polls live TCP reconnects and auth callout refusals against real spawned NATS server and Go auth subprocesses."
+    },
+    "packages/envoy-client/src/__tests__/nats-redial.test.ts": {
+      "category": "outside-process-or-server",
+      "reason": "Drives live NATS client TCP reconnect and backoff loops against a running loopback socket auth hub."
+    },
+    "packages/envoy-client/src/__tests__/session-reply-grant.test.ts": {
+      "category": "outside-process-or-server",
+      "reason": "Polls live NATS reply delivery and permission refusals across an external running NATS server process."
+    },
+    "packages/pi-envoy/extensions/askgate/askgate.test.ts": {
+      "category": "outside-process-or-server",
+      "reason": "Pending conversion in INFRA-7832, whose later task rewrites these in-process waits and then removes this entry from the list."
+    },
+    "packages/pi-envoy/extensions/askgate/decision-record.test.ts": {
+      "category": "outside-process-or-server",
+      "reason": "Pending conversion in INFRA-7832, whose later task rewrites these in-process waits and then removes this entry from the list."
+    },
+    "packages/pi-envoy/extensions/envoy.test.ts": {
+      "category": "outside-process-or-server",
+      "reason": "Polls live HTTP registration and NATS relay delivery against external NATS, Envoy listener, and stall proxy processes."
+    },
+    "packages/pi-envoy/extensions/stopping-registration.test.ts": {
+      "category": "outside-process-or-server",
+      "reason": "Pending conversion in INFRA-7832, whose later task rewrites these in-process waits and then removes this entry from the list."
+    },
+    "packages/pi-legion/extensions/legion-cyber-policy-ladder-omp.test.ts": {
+      "category": "outside-process-or-server",
+      "reason": "Keeps a real spawned Oh My Pi pane subprocess alive over a real linger window so late sends would appear."
+    },
+    "packages/pi-legion/extensions/legion-phase-stall-omp.test.ts": {
+      "category": "outside-process-or-server",
+      "reason": "Delays a loopback HTTP stand-in answer to a real spawned Oh My Pi subprocess checking its own wall-clock bound."
+    },
+    "packages/pi-legion/extensions/legion.test.ts": {
+      "category": "outside-process-or-server",
+      "reason": "Pending conversion in INFRA-7832, whose later task rewrites these in-process waits and then removes this entry from the list."
+    },
+    "packages/pi-legion/scripts/skill-scenarios/rig.test.ts": {
+      "category": "outside-process-or-server",
+      "reason": "Polls service environment files written by a real spawned shell harness subprocess; also excluded by INFRA-7798."
+    },
+    "packages/pi-legion/src/claim-session.test.ts": {
+      "category": "outside-process-or-server",
+      "reason": "Pending conversion in INFRA-7832, whose later task rewrites these in-process waits and then removes this entry from the list."
+    },
+    "packages/proof-editor/tests/collab-cursor-label.test.ts": {
+      "category": "outside-process-or-server",
+      "reason": "Pending conversion in INFRA-7832, whose later task rewrites these in-process waits and then removes this entry from the list."
+    },
+    "packages/proof-editor/tests/progressive-build-host.test.ts": {
+      "category": "outside-process-or-server",
+      "reason": "Pending conversion in INFRA-7832, whose later task rewrites these in-process waits and then removes this entry from the list."
+    },
+    "packages/test-fixtures/src/process-end.test.ts": {
+      "category": "outside-process-or-server",
+      "reason": "Polls Linux procfs state until the kernel delivers a stop signal to a real spawned parent shell process."
+    },
+    "scripts/dispatch/__tests__/ask-census.test.ts": {
+      "category": "outside-process-or-server",
+      "reason": "Pending conversion in INFRA-7832, whose later task rewrites these in-process waits and then removes this entry from the list."
+    },
+    "scripts/e2e/lib/dispatch-thread-pages.test.ts": {
+      "category": "outside-process-or-server",
+      "reason": "Delays loopback HTTP answers to a real spawned probe child process measuring page read latency on its own clock."
+    },
+    "scripts/e2e/lib/install-model-gateway.test.ts": {
+      "category": "outside-process-or-server",
+      "reason": "Staggers two real spawned shell subprocesses competing for a file lock under a wall-clock timeout inside the script."
+    }
+  }
+}

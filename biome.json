@@ -378,6 +378,73 @@
         "packages/dispatch/web/src/features/refs/routes.ts"
       ],
       "linter": { "rules": { "style": { "noRestrictedImports": "off" } } }
+    },
+    {
+      "includes": [
+        "packages/proof-editor/src/tests/block-ids.test.ts",
+        "packages/proof-editor/src/tests/block-schema.test.ts",
+        "packages/proof-editor/src/tests/dispatch-action-bar-position.test.ts",
+        "packages/proof-editor/src/tests/dispatch-links.test.ts",
+        "packages/proof-editor/src/tests/headless-no-dom.test.ts",
+        "packages/proof-editor/src/tests/raw-html-import.test.ts",
+        "packages/proof-editor/src/tests/soft-break-import.test.ts",
+        "packages/proof-editor/src/tests/typed-block-commands.test.ts"
+      ],
+      "linter": {
+        "enabled": true,
+        "rules": {
+          "preset": "none",
+          "suspicious": { "noImportCycles": "off" },
+          "nursery": { "noFloatingPromises": "off" }
+        }
+      }
+    },
+    {
+      "includes": [
+        "packages/**/*.test.ts",
+        "packages/**/*.test.tsx",
+        "packages/**/*.e2e.ts",
+        "scripts/**/*.test.ts",
+        "scripts/**/*.test.tsx",
+        "scripts/**/*.e2e.ts",
+        "tools/**/*.test.ts",
+        "tools/**/*.test.tsx",
+        "tools/**/*.e2e.ts",
+        "docs/**/*.test.ts",
+        "docs/**/*.test.tsx",
+        "docs/**/*.e2e.ts",
+        "*.test.ts",
+        "*.test.tsx",
+        "*.e2e.ts",
+        "!packages/dispatch/e2e/**",
+        "!packages/dispatch/web/src/**",
+        "!packages/claude-envoy/**",
+        "!packages/test-fixtures/**",
+        "!packages/envoy-client/src/__tests__/ci-results.live.test.ts",
+        "!packages/envoy-client/src/__tests__/dispatch-proxy-process.test.ts",
+        "!packages/envoy-client/src/__tests__/dispatch-proxy.test.ts",
+        "!packages/envoy-client/src/__tests__/dispatch-token-files.test.ts",
+        "!packages/envoy-client/src/__tests__/envoy-config.test.ts",
+        "!packages/envoy-client/src/__tests__/listener-relay.test.ts",
+        "!packages/envoy-client/src/__tests__/nats-credential.test.ts",
+        "!packages/envoy-client/src/__tests__/nats-redial.test.ts",
+        "!packages/envoy-client/src/__tests__/session-reply-grant.test.ts",
+        "!packages/pi-envoy/extensions/askgate/askgate.test.ts",
+        "!packages/pi-envoy/extensions/askgate/decision-record.test.ts",
+        "!packages/pi-envoy/extensions/envoy.test.ts",
+        "!packages/pi-envoy/extensions/stopping-registration.test.ts",
+        "!packages/pi-legion/extensions/legion-cyber-policy-ladder-omp.test.ts",
+        "!packages/pi-legion/extensions/legion-phase-stall-omp.test.ts",
+        "!packages/pi-legion/extensions/legion.test.ts",
+        "!packages/pi-legion/scripts/skill-scenarios/rig.test.ts",
+        "!packages/pi-legion/src/claim-session.test.ts",
+        "!packages/proof-editor/tests/collab-cursor-label.test.ts",
+        "!packages/proof-editor/tests/progressive-build-host.test.ts",
+        "!scripts/dispatch/__tests__/ask-census.test.ts",
+        "!scripts/e2e/lib/dispatch-thread-pages.test.ts",
+        "!scripts/e2e/lib/install-model-gateway.test.ts"
+      ],
+      "plugins": ["./.github/biome/no-test-sleep.grit"]
     }
   ]
 }

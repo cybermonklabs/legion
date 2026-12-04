@@ -247,15 +247,33 @@ test("W-22: a wait in product code is never handed to Biome, though the plugin w
   expect(handed.map((file) => file.path)).toEqual([webTest.path]);
 });
 
-test("W-24: the root biome.json holds no plugin, and the plugin's own config names it", () => {
-  const root = readFileSync(join(repositoryRoot, "biome.json"), "utf8");
-  expect(root).not.toContain('"plugins"');
-  expect(root).not.toContain(".grit");
+test("W-24: the root biome.json does not load the plugin, and the plugin's own config names it", () => {
+  type RootConfig = {
+    readonly plugins?: readonly string[];
+    readonly overrides?: readonly { readonly plugins?: readonly string[] }[];
+  };
+  const plugin = join(dirname(pluginConfig), "no-fixed-wait.grit");
+  // The root config's own `plugins` and each override's, each path read from the repository root,
+  // as Biome reads a plugin's path from the directory of the config that names it.
+  const loadsPlugin = (config: RootConfig): boolean =>
+    [config.plugins ?? [], ...(config.overrides ?? []).map((entry) => entry.plugins ?? [])]
+      .flat()
+      .some((path) => resolve(repositoryRoot, path) === plugin);
+  const root = JSON.parse(readFileSync(join(repositoryRoot, "biome.json"), "utf8")) as RootConfig;
+  expect(loadsPlugin(root)).toBe(false);
+  // Control: a root config that names the plugin, at its top level or in an override, is caught.
+  for (const path of [
+    "./packages/dispatch/biome/no-fixed-wait.grit",
+    "packages/dispatch/biome/no-fixed-wait.grit",
+  ]) {
+    expect(loadsPlugin({ ...root, plugins: [...(root.plugins ?? []), path] })).toBe(true);
+    expect(
+      loadsPlugin({ ...root, overrides: [...(root.overrides ?? []), { plugins: [path] }] })
+    ).toBe(true);
+  }
   const own = JSON.parse(readFileSync(pluginConfig, "utf8")) as { readonly plugins?: unknown };
   expect(own.plugins).toEqual(["./no-fixed-wait.grit"]);
-  expect(readFileSync(join(dirname(pluginConfig), "no-fixed-wait.grit"), "utf8")).toContain(
-    "register_diagnostic"
-  );
+  expect(readFileSync(plugin, "utf8")).toContain("register_diagnostic");
 });
 
 test("W-25: no stylesheet or JSON file reaches Biome, and a malformed code file still fails", async () => {

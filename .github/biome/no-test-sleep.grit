@@ -1,0 +1,170 @@
+engine biome(1.0)
+language js(typescript, jsx)
+
+predicate sleep($wait, $why) {
+  register_diagnostic(span=$wait, message=`no-test-sleep: $why in a test file; use a fake clock or wait for the fact itself.`)
+}
+
+pattern timers_module() {
+  or {
+    `"node:timers/promises"`,
+    `"timers/promises"`
+  }
+}
+
+pattern set_timeout_callee() {
+  or {
+    `setTimeout`,
+    `globalThis.setTimeout`,
+    `window.setTimeout`,
+    `global.setTimeout`
+  }
+}
+
+pattern scope() {
+  or {
+    JsFunctionBody(),
+    JsBlockStatement(),
+    JsModule(),
+    JsScript()
+  }
+}
+
+// A callback whose only job is to call `$r`: `() => $r(...)`, `() => { $r(...); }`, the function forms, or `$r` itself.
+// The callback forms come first: a bare `$r` would match any argument, a callback included.
+pattern gives_resolver($r) {
+  or {
+    JsArrowFunctionExpression(body=JsCallExpression(callee=$r)),
+    JsArrowFunctionExpression(body=JsFunctionBody(statements=[
+      JsExpressionStatement(expression=JsCallExpression(callee=$r))
+    ])),
+    JsFunctionExpression(body=JsFunctionBody(statements=[
+      JsExpressionStatement(expression=JsCallExpression(callee=$r))
+    ])),
+    $r
+  }
+}
+
+// For a resolver of Promise.withResolvers(): the resolver itself, or a callback that calls it with no value. A callback
+// that resolves with a value is a stand-in's delayed answer or a timeout guard, which does not only wait.
+pattern gives_plain_resolver($r) {
+  or {
+    JsArrowFunctionExpression(body=JsCallExpression(callee=$r, arguments=JsCallArguments(args=[]))),
+    JsArrowFunctionExpression(body=JsFunctionBody(statements=[
+      JsExpressionStatement(expression=JsCallExpression(callee=$r, arguments=JsCallArguments(args=[
+      ]))),
+    ])),
+    JsFunctionExpression(body=JsFunctionBody(statements=[
+      JsExpressionStatement(expression=JsCallExpression(callee=$r, arguments=JsCallArguments(args=[
+      ]))),
+    ])),
+    $r
+  }
+}
+
+pattern sleep_timeout_call($r) {
+  JsCallExpression(callee=set_timeout_callee(), arguments=JsCallArguments(args=[
+    gives_resolver($r), ...
+  ]))
+}
+
+pattern sleep_promise_body($r) {
+  or {
+    sleep_timeout_call($r),
+    `void $inner` where { $inner <: sleep_timeout_call($r) },
+    JsFunctionBody(statements=[JsExpressionStatement(expression=sleep_timeout_call($r))]),
+    JsFunctionBody(statements=[JsReturnStatement(argument=sleep_timeout_call($r))])
+  }
+}
+
+pattern sleep_promise_executor() {
+  or {
+    JsArrowFunctionExpression(parameters=JsParameters(items=[
+      JsFormalParameter(binding=JsIdentifierBinding() as $r), ...
+    ]), body=sleep_promise_body($r)),
+    JsArrowFunctionExpression(parameters=JsIdentifierBinding() as $r, body=sleep_promise_body($r)),
+    JsFunctionExpression(parameters=JsParameters(items=[
+      JsFormalParameter(binding=JsIdentifierBinding() as $r), ...
+    ]), body=sleep_promise_body($r))
+  }
+}
+
+pattern declares_resolver($resolver, $scope) {
+  JsVariableDeclarator(id=$binding, initializer=JsInitializerClause(expression=JsCallExpression(callee=`Promise.withResolvers`))) as $declarator where {
+    $resolver <: or {
+      JsIdentifierExpression() as $name where {
+        $binding <: contains or {
+          JsObjectBindingPatternShorthandProperty(identifier=JsIdentifierBinding() as $bound) where {
+            $bound <: `resolve`,
+            $bound <: $name
+          },
+          JsObjectBindingPatternProperty(member=or {
+            `resolve`,
+            `"resolve"`,
+            `'resolve'`
+          }) as $prop where {
+            $prop <: contains JsIdentifierBinding() as $bound where { $bound <: $name }
+          }
+        }
+      },
+      `$holder.resolve` where { $binding <: $holder }
+    },
+    $declarator <: within scope() as $own,
+    $own <: $scope
+  }
+}
+
+pattern calls_of($local) {
+  `$callee($...)` as $call where {
+    $callee <: $local,
+    sleep($call, `a call of the setTimeout of node:timers/promises`)
+  }
+}
+
+pattern timers_of($space) {
+  `$object.setTimeout($...)` as $call where {
+    $object <: $space,
+    sleep($call, `a call of the setTimeout of node:timers/promises`)
+  }
+}
+
+or {
+  JsCallExpression(callee=$callee) as $wait where {
+    $callee <: or {
+      `Bun.sleep`,
+      `Bun["sleep"]`,
+      `Bun?.sleep`,
+      `Bun.sleepSync`,
+      `$_.waitForTimeout`,
+      `waitForTimeout`,
+      `$_["waitForTimeout"]`
+    },
+    sleep($wait, `a call that sleeps on the real clock`)
+  },
+  JsNewExpression(callee=`Promise`, arguments=JsCallArguments(args=[
+    sleep_promise_executor()
+  ])) as $wait where { sleep($wait, `a promise that only waits for setTimeout`) },
+  JsCallExpression(callee=set_timeout_callee(), arguments=$arguments) as $wait where {
+    $arguments <: JsCallArguments(args=[gives_plain_resolver($resolver), ...]),
+    $resolver <: or {
+      JsIdentifierExpression(),
+      `$_.resolve`
+    },
+    $wait <: within scope() as $scope where {
+      $scope <: contains declares_resolver($resolver, $scope)
+    },
+    sleep($wait, `a resolver of Promise.withResolvers given to setTimeout`)
+  },
+  `import { $names } from $source` where {
+    $source <: timers_module(),
+    $names <: contains or {
+      `setTimeout as $local`,
+      `setTimeout` as $local
+    },
+    $program <: contains calls_of($local)
+  },
+  or {
+    `import * as $space from $source`,
+    `import $space from $source`
+  } where { $source <: timers_module(), $program <: contains timers_of($space) }
+}
