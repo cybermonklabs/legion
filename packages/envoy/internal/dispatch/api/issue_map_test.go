@@ -433,3 +433,35 @@ func TestIssueMapRepeatedWalkKeysKeepTheDrawnPriority(t *testing.T) {
 		})
 	}
 }
+
+// Repeated SQL rows must not spend the walk bound before all unique descendants are counted.
+func TestIssueMapWalkBoundCountsUniqueDescendantsInParentCycle(t *testing.T) {
+	t.Parallel()
+	for _, cycleParent := range []string{"R", "A"} {
+		t.Run("root_parent="+cycleParent, func(t *testing.T) {
+			f := newIssueMapFixtureWithOptions(t, testServerOptions{issueMapWalkLimit: 4})
+			root := f.create(t, "R", "", "")
+			parent := "R"
+			for _, name := range []string{"A", "B", "C", "D", "E", "F"} {
+				f.create(t, name, parent, "")
+				parent = name
+			}
+			// Commit the corrupt parent cycle directly: API writes refuse it.
+			if _, err := f.database.Pool.Exec(context.Background(),
+				`update issues set parent_key = $1 where key = $2`, f.keys[cycleParent], root); err != nil {
+				t.Fatal(err)
+			}
+			for _, version := range []string{"/api/v1", "/api/v2"} {
+				response := dispatchRequest(t, f.handler, http.MethodGet, version+"/issues/"+root+"/map", nil, "alice")
+				if response.Code != http.StatusUnprocessableEntity {
+					t.Errorf("%s over the unique-descendant bound: %d %s", version, response.Code, response.Body.String())
+					continue
+				}
+				answer := decodeBody[issueMapTooLarge](t, response)
+				if answer.Code != "MAP_TOO_LARGE" || answer.Found != 5 || answer.Limit != 4 || answer.Error == "" {
+					t.Errorf("%s bounded cycle refusal=%+v want MAP_TOO_LARGE found=5 limit=4", version, answer)
+				}
+			}
+		})
+	}
+}

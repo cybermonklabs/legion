@@ -12,18 +12,22 @@ import (
 
 // The limit on the outer read stops the recursive walk without sorting or aggregating its
 // whole result. Carrying the row's values through the walk avoids a second read of each issue.
+// Each issue has one parent, so a path that cannot revisit the root or an earlier key visits
+// every descendant once. The outer limit therefore counts unique issues even in a parent cycle.
 var issueMapWalkStatement = `
 	with recursive map_subtree as (
 		select i.key, i.parent_key, i.title, i.status, i.priority, i.rank,
-		       ` + issueClaimColumns + `, i.updated_at, 1 as depth
-		from issues i where i.parent_key = $1
-		union
+		       ` + issueClaimColumns + `, i.updated_at, 1 as depth, array[$1::text, i.key] as path
+		from issues i where i.parent_key = $1 and i.key <> $1
+		union all
 		select i.key, i.parent_key, i.title, i.status, i.priority, i.rank,
-		       ` + issueClaimColumns + `, i.updated_at, s.depth + 1
+		       ` + issueClaimColumns + `, i.updated_at, s.depth + 1, s.path || i.key
 		from issues i join map_subtree s on i.parent_key = s.key
-		where s.depth < ` + parentDepthCapSQL + `
+		where s.depth < ` + parentDepthCapSQL + ` and not (i.key = any(s.path))
 	)
-	select * from map_subtree limit $2`
+	select i.key, i.parent_key, i.title, i.status, i.priority, i.rank,
+	       ` + issueClaimColumns + `, i.updated_at, i.depth
+	from map_subtree i limit $2`
 
 var issueMapPrioritiesStatement = `
 	with recursive subjects as (select unnest($1::text[]) as key),
@@ -65,9 +69,6 @@ func (s *server) getIssueMap(w http.ResponseWriter, r *http.Request) {
 			if err := rows.Scan(&node.Key, &node.Parent, &node.Title, &node.Status,
 				&node.Priority, &node.Rank, &claim.actor, &claim.at, &node.UpdatedAt, &depth); err != nil {
 				return err
-			}
-			if _, seen := indexes[node.Key]; seen {
-				continue
 			}
 			if depth <= 2 {
 				var err error
