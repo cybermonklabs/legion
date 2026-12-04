@@ -631,3 +631,81 @@ func runEpochRouteRows(t *testing.T, effect epochRouteEffect) {
 		requireRefused(t, effect, rig, answer, role, claimedAgain, true)
 	})
 }
+
+// epochRouteNullBody is the body of effect id's request on role, as epochRouteEffects sends it
+// with no ordinary topic, whose holder_epochs names role with JSON null: a client that holds no
+// epoch for the role and writes the key anyway, as a JavaScript client writes an absent
+// holder_epoch it read off an answer. A Go map of uint64 cannot carry null, so the body is built
+// from the typed request and the key set by hand. It answers the route's path beside the body.
+func epochRouteNullBody(t *testing.T, id, role string) (string, map[string]any) {
+	t.Helper()
+	path, request := "/v1/interests/unsubscribe", any(nil)
+	switch id {
+	case "E1":
+		path = "/v1/interests/subscribe"
+		request = listenerwire.SubscribeRequest{
+			SessionID:        epochRouteHolder,
+			Topics:           []string{releaseKeptTopic},
+			ClientInstanceID: holdingProcess,
+			Delivery:         &listenerwire.SubscribeDelivery{Consumer: true, Epoch: "e"},
+		}
+	case "E2":
+		request = listenerwire.UnsubscribeRequest{SessionID: epochRouteHolder, Topics: lanes(false, role), ClientInstanceID: holdingProcess}
+	case "E3":
+		request = listenerwire.UnsubscribeRequest{SessionID: epochRouteHolder, Topics: lanes(false, role)}
+	case "E4":
+		request = listenerwire.UnsubscribeRequest{SessionID: epochRouteHolder, ClientInstanceID: holdingProcess}
+	default:
+		t.Fatalf("no request for route %s", id)
+	}
+	encoded, err := json.Marshal(request)
+	if err != nil {
+		t.Fatalf("encode %s's request: %v", id, err)
+	}
+	var body map[string]any
+	if err := json.Unmarshal(encoded, &body); err != nil {
+		t.Fatalf("decode %s's request %s: %v", id, encoded, err)
+	}
+	body["holder_epochs"] = map[string]any{role: nil}
+	return path, body
+}
+
+// An effect at an Envoy route on the list whose holder_epochs names its role with no epoch, as
+// JSON null or as 0, carries no epoch, and gets today's checks of session and process: the spec's
+// "An effect with no epoch ... gets today's checks" (dispatch://INFRA-7348/spec@v7, "The list of
+// effects"). 0 is no epoch anywhere else this change reads one: no raise gives it, a claim whose
+// RoleClaim.HolderEpoch is 0 carries none, and every answer leaves holder_epoch out for it. So the
+// holder's own renewal, release, hand-back and deregistration over its own claim, which no change
+// of holder followed, commit as they do with no holder_epochs at all; none is refused superseded.
+// At 12c9124240ce each of the eight rows is refused superseded and writes nothing: the holder's
+// renewal stops, so its claim lapses with no change of holder, and its release frees nothing.
+func TestARoleEffectStatingANullOrZeroEpochGetsTodaysChecks(t *testing.T) {
+	t.Parallel()
+	role := epochRouteRole
+	for _, effect := range epochRouteEffects() {
+		t.Run(effect.id, func(t *testing.T) {
+			t.Parallel()
+			t.Run("stating 0", func(t *testing.T) {
+				t.Parallel()
+				rig := newEpochRouteRig(t)
+				before := rig.seed(t, role)
+
+				answer := effect.send(t, rig, map[string]uint64{role: 0}, false, role)
+
+				requireNoRefusal(t, effect.id, answer)
+				effect.committed(t, rig, answer, role, before)
+			})
+			t.Run("stating null", func(t *testing.T) {
+				t.Parallel()
+				rig := newEpochRouteRig(t)
+				before := rig.seed(t, role)
+				path, body := epochRouteNullBody(t, effect.id, role)
+
+				answer := rig.post(t, path, body)
+
+				requireNoRefusal(t, effect.id, answer)
+				effect.committed(t, rig, answer, role, before)
+			})
+		})
+	}
+}
