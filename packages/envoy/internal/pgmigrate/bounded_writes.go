@@ -225,12 +225,12 @@ func (w *writeReading) touching(ctx context.Context, table string) ([]statement,
 // count the migration as a change of table (changedBy): an ALTER TABLE of table whose every
 // subcommand is ENABLE ROW LEVEL SECURITY, or a CREATE POLICY on table, each naming table as its
 // relation (writtenRelation), the two forms of row security catalogOnlyAlterTable and
-// catalogOnlyStatements admit, each read from the statement's typed parse tree. enables says
-// whether one of them enables row security, after which boundedWrites reads table as having it
-// (rowSecuredBy). Census asks it only of a migration it exempts from the limit as catalog-only
-// (TableSizeExemption), on whose statements no event trigger runs code of its own and whose every
-// other statement is a catalog-only kind too; a migration that does not parse, or none of whose
-// statements the census reads as touching table, is not one.
+// catalogOnlyStatements admit. enables says whether one of them enables row security, after which
+// boundedWrites reads table as having it (rowSecuredBy). Census asks it only of a migration it
+// exempts from the limit as catalog-only (TableSizeExemption), on whose statements no event
+// trigger runs code of its own and whose every other statement is a catalog-only kind too; a
+// migration that does not parse, or none of whose statements the census reads as touching table,
+// is not one.
 //
 // Neither form changes anything boundedWrites decides by, of what Catalog read 8 reads of table,
 // but relrowsecurity: ENABLE ROW LEVEL SECURITY sets relrowsecurity in pg_class, CREATE POLICY
