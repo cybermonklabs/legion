@@ -41,6 +41,6 @@ describe("the two-builds walk's route list", () => {
       if (!page) throw new Error(`No page component name for ${path}`);
       return [{ page, path }];
     });
-    expect(routerPages).toEqual(walkRoutes);
+    expect<readonly { page: string; path: string }[]>(routerPages).toEqual(walkRoutes);
   });
 });
