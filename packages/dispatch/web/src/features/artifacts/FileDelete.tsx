@@ -1,4 +1,4 @@
-import { linkedItemsCountLine, referencedByReference } from "@legion/contracts";
+import { linkedItemReferences, linkedItemsCountLine } from "@legion/contracts";
 import { useQuery, useQueryClient } from "@tanstack/react-query";
 import { type ReactNode, useState } from "react";
 import { Link } from "react-router-dom";
@@ -6,7 +6,7 @@ import { Link } from "react-router-dom";
 import { api, apiErrorMessage, isArtifactNotFound, removedEvenIfGone } from "../../api/client";
 import { waitingForPausedReads } from "../../api/query-client";
 import { useListReadBound } from "../../api/read-bound";
-import type { Artifact, ArtifactReferences, ArtifactScreenshot } from "../../api/types";
+import type { Artifact, ArtifactReferences } from "../../api/types";
 import { pressOfWrite, type WritePress } from "../../components/focus-place";
 import { RefusableButton } from "../../components/RefusableButton";
 import { useSubmitGuard } from "../../hooks/useSubmitGuard";
@@ -66,16 +66,13 @@ function linkedItemFromReference(key: string, reference: string): LinkedItem {
   return { href, key, label };
 }
 
-/** Every item that links to the file from `GET /api/v1/artifacts/{id}/references`: each edge in
- *  `referenced_by` and each check result in `screenshots`. */
+/** Every item that links to the file from `GET /api/v1/artifacts/{id}/references`, each edge in
+ *  `referenced_by` by the `ref` Dispatch built for it and each check result in `screenshots`
+ *  (`linkedItemReferences`, which `dispatch artifact-delete` prints too), each as a link. */
 export function linkedItemsOf(references: ArtifactReferences): LinkedItem[] {
-  const edges = (references.referenced_by ?? []).map((edge, index) =>
-    linkedItemFromReference(`edge:${edge.kind}:${edge.id}:${index}`, referencedByReference(edge))
+  return linkedItemReferences(references).map((reference, index) =>
+    linkedItemFromReference(`${index}:${reference}`, reference)
   );
-  const screenshots = (references.screenshots ?? []).map((shot: ArtifactScreenshot, index) =>
-    linkedItemFromReference(`screenshot:${shot.result_id}:${index}`, shot.ref)
-  );
-  return [...edges, ...screenshots];
 }
 
 /**

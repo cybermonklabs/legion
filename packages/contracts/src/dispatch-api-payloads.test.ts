@@ -7,6 +7,7 @@ import {
   ArtifactRemovedEventPayloadSchema,
   AskAnsweredEventPayloadSchema,
   DispatchEventSchema,
+  linkedItemReferences,
   type ReferenceTarget,
   VersionSchema,
 } from "./dispatch-api";
@@ -464,5 +465,58 @@ describe("deleted file versions, artifact.removed with version, and image refere
       deletedVersion.deleted_at,
       actor,
     ]);
+  });
+
+  test("linkedItemReferences lists each edge by the ref Dispatch built, then each screenshot's check", () => {
+    const references = {
+      outgoing: [],
+      referenced_by: [
+        {
+          kind: "comment",
+          id: "comment-1",
+          issue_key: null,
+          project: "DSP",
+          excerpt: "The diagram is out of date.",
+          ref: "dispatch://DSP/artifact/runbook-md/comment/comment-1",
+        },
+        {
+          kind: "ask",
+          id: "ask-1",
+          issue_key: null,
+          project: "DSP",
+          excerpt: "Do we keep the diagram?",
+          ref: "dispatch://DSP/artifact/runbook-md/ask/ask-1",
+        },
+        {
+          kind: "artifact",
+          id: "artifact-2",
+          issue_key: "DSP-1",
+          project: "DSP",
+          excerpt: "spec",
+          ref_key: "DSP-1/spec",
+          ref: "dispatch://DSP-1/spec",
+        },
+        // A message of no issue has no address, so Dispatch builds it no ref.
+        { kind: "message", id: "message-1", issue_key: null, project: "", excerpt: "See it." },
+      ],
+      screenshots: [
+        {
+          result_id: "res-1",
+          issue_key: "DSP-1",
+          check_issue_key: "DSP-1",
+          check_block_id: "k1",
+          ref: "dispatch://DSP-1/artifact/verification-md#b-k1",
+          screenshot: "dispatch://DSP-1/artifact/diagram-png@v1",
+        },
+      ],
+    } satisfies ArtifactReferences;
+    expect(linkedItemReferences(references)).toEqual([
+      "dispatch://DSP/artifact/runbook-md/comment/comment-1",
+      "dispatch://DSP/artifact/runbook-md/ask/ask-1",
+      "dispatch://DSP-1/spec",
+      "message message-1",
+      "dispatch://DSP-1/artifact/verification-md#b-k1",
+    ]);
+    expect(linkedItemReferences({ outgoing: [], referenced_by: [] })).toEqual([]);
   });
 });

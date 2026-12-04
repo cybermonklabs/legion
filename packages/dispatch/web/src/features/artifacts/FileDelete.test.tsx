@@ -210,8 +210,9 @@ test("row 2: pressing Delete opens the dialog with the spec's text and the linke
   }
 });
 
-// Row 3: open, read in flight -> the read answers items -> one link for each edge and each
-// screenshot, and the count line.
+// Row 3: open, read in flight -> the read answers items -> one link for each edge, by the ref
+// Dispatch built for it, a project document's comment among them, and each screenshot, and the
+// count line.
 test("row 3: linked items show one link per edge and screenshot with the count line", async () => {
   const user = userEvent.setup();
   const listArtifacts = spyOn(api, "listArtifacts").mockResolvedValue([fileArtifact()]);
@@ -224,6 +225,15 @@ test("row 3: linked items show one link per edge and screenshot with the count l
         issue_key: "CORE-1",
         kind: "comment",
         project: "CORE",
+        ref: "dispatch://CORE-1/comment/11111111-1111-4111-8111-111111111111",
+      },
+      {
+        excerpt: "The bundle is out of date",
+        id: "22222222-2222-4222-8222-222222222222",
+        issue_key: null,
+        kind: "comment",
+        project: "CORE",
+        ref: "dispatch://CORE/artifact/runbook-md/comment/22222222-2222-4222-8222-222222222222",
       },
     ],
     screenshots: [
@@ -244,14 +254,19 @@ test("row 3: linked items show one link per edge and screenshot with the count l
     await user.click(screen.getByRole("button", { name: "Delete" }));
 
     const dialog = screen.getByRole("dialog", { name: "Delete bundle.tar.gz?" });
-    expect(await within(dialog).findByText("2 items link to this file:")).not.toBeNull();
+    expect(await within(dialog).findByText("3 items link to this file:")).not.toBeNull();
     const links = within(dialog).getAllByRole("link");
-    expect(links).toHaveLength(2);
+    expect(links).toHaveLength(3);
     expect(links[0]).toHaveAttribute(
       "href",
       "/issues/CORE-1/comments/11111111-1111-4111-8111-111111111111"
     );
     expect(links[1]).toHaveAttribute(
+      "href",
+      "/projects/CORE/documents/runbook-md?comment=22222222-2222-4222-8222-222222222222"
+    );
+    expect(links[1]).toHaveTextContent("CORE/runbook-md comment");
+    expect(links[2]).toHaveAttribute(
       "href",
       "/issues/CORE-1/artifacts/verification-md#b-c-browser"
     );

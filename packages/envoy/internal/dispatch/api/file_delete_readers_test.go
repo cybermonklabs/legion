@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/json"
 	"fmt"
+	"maps"
 	"net/http"
 	"net/http/httptest"
 	"net/url"
@@ -44,11 +45,20 @@ type fileDeleteScreenshot struct {
 	Screenshot    string `json:"screenshot"`
 }
 
+// fileDeleteCiting is one item an artifact's references answer lists citing it (referenced_by at
+// /api/v1, an item of direction=in at /api/v2) as the wire carries it: its id, and ref, the
+// dispatch:// reference Dispatch built for it.
+type fileDeleteCiting struct {
+	ID  string `json:"id"`
+	Ref string `json:"ref"`
+}
+
 // fileReferencesAnswer is an artifact's references answer, at either version of the API, as the
-// tests of a file's links read it: the id of each item it lists citing the artifact, sorted, and
-// its screenshots member, nil where the answer carries none.
+// tests of a file's links read it: the id of each item it lists citing the artifact, sorted, the
+// ref each carries by its id, and its screenshots member, nil where the answer carries none.
 type fileReferencesAnswer struct {
 	citing      []string
+	refs        map[string]string
 	screenshots *[]fileDeleteScreenshot
 }
 
@@ -62,27 +72,29 @@ func readFileReferences(t *testing.T, handler http.Handler, version, id string) 
 }
 
 // decodeFileReferences reads response, an answer of GET /api/<version>/artifacts/{id}/references,
-// as the items it lists citing the artifact and its screenshots, failing the test where it is not
-// 200.
+// as the items it lists citing the artifact, with the ref of each, and its screenshots, failing
+// the test where it is not 200.
 func decodeFileReferences(t *testing.T, what string, response *httptest.ResponseRecorder) fileReferencesAnswer {
 	t.Helper()
 	if response.Code != http.StatusOK {
 		t.Fatalf("%s: status=%d body=%s", what, response.Code, response.Body.String())
 	}
 	var answer struct {
-		ReferencedBy []model.ReferencedBy    `json:"referenced_by"`
-		Items        []model.ReferencedBy    `json:"items"`
+		ReferencedBy []fileDeleteCiting      `json:"referenced_by"`
+		Items        []fileDeleteCiting      `json:"items"`
 		Screenshots  *[]fileDeleteScreenshot `json:"screenshots"`
 	}
 	if err := json.Unmarshal(response.Body.Bytes(), &answer); err != nil {
 		t.Fatalf("%s: decode %v: %s", what, err, response.Body.String())
 	}
 	var citing []string
+	refs := map[string]string{}
 	for _, row := range append(answer.ReferencedBy, answer.Items...) {
 		citing = append(citing, row.ID)
+		refs[row.ID] = row.Ref
 	}
 	slices.Sort(citing)
-	return fileReferencesAnswer{citing: citing, screenshots: answer.Screenshots}
+	return fileReferencesAnswer{citing: citing, refs: refs, screenshots: answer.Screenshots}
 }
 
 // postedID sends a create to path as alice and answers the id of what it created (createdID),
@@ -424,6 +436,52 @@ func TestFileDeleteLinkedItems(t *testing.T) {
 
 	requireDeleteAnswered(t, "delete the image", dispatchRequest(t, handler, http.MethodDelete, "/api/v1/artifacts/"+image.ID, nil, "alice"))
 	requireLinkedItems(t, "after the delete")
+}
+
+// TestFileDeleteLinkedItemRefs: each item an artifact's references answer lists citing it carries
+// ref, the dispatch:// reference Dispatch built for it (refs.ReferencedBy, from the graph node's
+// own Ref), at /api/v1 and at /api/v2, which the page links and dispatch artifact-delete prints. A
+// project file is cited by a comment and an ask of a project document, which name no issue and
+// are addressed under that document (dispatch://<project>/artifact/<slug>/comment/<id>), by the
+// document itself, addressed under its project, and by a comment of an issue, addressed under its
+// issue. The answer is the same after the file's delete, which changes no record that links to it.
+func TestFileDeleteLinkedItemRefs(t *testing.T) {
+	t.Parallel()
+	handler, _, _ := newTestServer(t, testServerOptions{})
+	const project = "FDIR"
+	issue := createInteractionIssue(t, handler, project, "A project file things link to", "The spec.\n").Key
+	projectOwner := "/api/v1/projects/" + project
+	file := uploadVersions(t, handler, projectOwner, "rubric.tar.gz", "application/gzip", []byte("A rubric.\n"))
+	ref := "dispatch://" + project + "/artifact/" + file.Slug
+
+	document := uploadDocument(t, handler, projectOwner, "runbook.md", "# Runbook\n\nThe rubric is "+ref+".\n").Artifact
+	comment := postedID(t, handler, "/api/v1/artifacts/"+document.ID+"/comments", map[string]any{"body": "The rubric is at " + ref + "."})
+	ask := postedID(t, handler, "/api/v1/artifacts/"+document.ID+"/asks", map[string]any{
+		"question": "Do we keep " + ref + "?", "options": []map[string]any{{"label": "Keep"}, {"label": "Drop"}},
+	})
+	issueComment := postedID(t, handler, "/api/v1/issues/"+issue+"/comments", map[string]any{"body": "See " + ref + " before the review."})
+	for _, link := range []string{document.ID, comment, ask, issueComment} {
+		awaitLinked(t, handler, ref, link)
+	}
+
+	under := "dispatch://" + project + "/artifact/" + document.Slug
+	want := map[string]string{
+		document.ID:  under,
+		comment:      under + "/comment/" + comment,
+		ask:          under + "/ask/" + ask,
+		issueComment: "dispatch://" + issue + "/comment/" + issueComment,
+	}
+	requireRefs := func(t *testing.T, when string) {
+		t.Helper()
+		for _, version := range []string{"v1", "v2"} {
+			if read := readFileReferences(t, handler, version, file.ID); !maps.Equal(read.refs, want) {
+				t.Errorf("%s, the items citing the file at /api/%s carry the refs %v, want %v", when, version, read.refs, want)
+			}
+		}
+	}
+	requireRefs(t, "before the delete")
+	requireDeleteAnswered(t, "delete the project's file", dispatchRequest(t, handler, http.MethodDelete, "/api/v1/artifacts/"+file.ID, nil, "alice"))
+	requireRefs(t, "after the delete")
 }
 
 // TestFileDeleteLinkedItemsOfAPrivateIssue: the screenshots member of an image's references answer

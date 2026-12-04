@@ -12,8 +12,10 @@ body: |-
   delete of one version names. The OpenAPI documents describe
   `DELETE /api/v1/artifacts/{id}/versions/{number}` and its `/api/v2` row, declare the references
   answer's optional `screenshots` (`ArtifactScreenshot`), the check results that name an image,
-  and list `ARTIFACT_VERSION_LATEST` and `ARTIFACT_VERSION_DOCUMENT` among the codes Dispatch
-  answers.
+  and the optional `ref` of each `referenced_by` edge, the `dispatch://` reference Dispatch built
+  for the citing item, and list `ARTIFACT_VERSION_LATEST` and `ARTIFACT_VERSION_DOCUMENT` among
+  the codes Dispatch answers. `linkedItemReferences` joins the edges' and the screenshots'
+  references into the list of items that link to a file.
 time: 2026-12-03T04:47:01Z
 custom:
     Issue: INFRA-4892

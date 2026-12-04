@@ -772,9 +772,11 @@ func mergePending[Key comparable, Target any](
 // of its current blocks, once per source, in the shape the document surfaces read (kind, id
 // order). A citing document, comment, message or ask is listed itself, not by the block holding
 // its link: an ask that cites the document from one of its parts alone — an option, or the
-// answer it was given — is listed as that ask, once. A source who may not see is listed to
-// nobody but its author. origins are the server's origins the caller reads with, whose dashboard
-// URLs each source's excerpt is cut around as references, as the graph read cuts them
+// answer it was given — is listed as that ask, once. Each carries its node's own dispatch://
+// address (itemRef, ArtifactRef), the one builder of every graph read, which the page and
+// dispatch artifact-delete link and print it by. A source who may not see is listed to nobody
+// but its author. origins are the server's origins the caller reads with, whose dashboard URLs
+// each source's excerpt is cut around as references, as the graph read cuts them
 // (Query.Origins).
 func ReferencedBy(ctx context.Context, q Queryer, who model.Actor, refKey string, origins text.Origins) ([]model.ReferencedBy, error) {
 	edges, err := resolveEdges(ctx, q, who, Query{
@@ -799,6 +801,7 @@ func ReferencedBy(ctx context.Context, q Queryer, who model.Actor, refKey string
 			IssueKey: edge.Node.IssueKey,
 			Project:  edge.Node.Project,
 			RefKey:   edge.refKey,
+			Ref:      edge.Node.Ref,
 		}
 		if edge.Excerpt != nil {
 			reference.Excerpt = edge.Excerpt.Text

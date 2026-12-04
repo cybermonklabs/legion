@@ -10,11 +10,7 @@
 // first by the target's mark before the delete (`resolved.artifact.deleted_at` for a whole
 // artifact, and the matching version's `deleted_at` for `--version`).
 
-import {
-  type ArtifactReferences,
-  linkedItemsCountLine,
-  referencedByReference,
-} from "@legion/contracts";
+import { linkedItemReferences, linkedItemsCountLine } from "@legion/contracts";
 import { actorText } from "../actor-text";
 import { commandLine } from "../dispatch-command";
 import { dispatchDocumentRef, documentLabel } from "../dispatch-owner";
@@ -46,23 +42,15 @@ function documentNames(resolved: ResolvedArtifact): {
     : { args: { issue: owner.issue, artifact: artifact.slug }, text: `${named} ${owner.issue}` };
 }
 
-/** The references of every item that links to a file or an image: each incoming edge in
- *  `referenced_by` and each check result in `screenshots` (its check block's reference). */
-function linkedItemReferences(references: ArtifactReferences): string[] {
-  return [
-    ...(references.referenced_by ?? []).map(referencedByReference),
-    ...(references.screenshots ?? []).map((shot) => shot.ref),
-  ];
-}
-
 /**
  * `dispatch artifact-delete`: deletes a document, a file or an image, or one earlier version of a
  * file or an image (`--version`). A target already deleted is deleted again, which Dispatch answers
  * 204 and which changes nothing, so the command says who deleted it and when and exits 0 either
  * way. For a document, the mark is read back from the owner's list of its deleted documents; a
  * list that does not hold it, as one of a Dispatch that predates the mark, leaves the line without
- * it. For a file or an image, the command also reads `GET /api/v1/artifacts/{id}/references` (edges
- * and image screenshots) and lists each item that links to it.
+ * it. For a file or an image, the command first reads `GET /api/v1/artifacts/{id}/references`
+ * (edges and image screenshots), which a delete does not change, and lists each item that links to
+ * it (`linkedItemReferences`); a read that fails stops the command before it sends the delete.
  */
 export async function artifactDeleteCommand(context: CommandContext): Promise<DispatchToolResult> {
   const { args, client, actor, documentOwner } = context;
@@ -103,12 +91,14 @@ export async function artifactDeleteCommand(context: CommandContext): Promise<Di
   const at = target?.deleted_at;
   const by = target?.deleted_by;
   const wasDeleted = at !== undefined;
+  // Read before the delete: the answer is the same after it, and a read that fails then leaves
+  // the file as it was rather than turning a delete that worked into a non-zero exit.
+  const linked = linkedItemReferences(await client.getArtifactReferences(resolved.artifact.id));
   if (version === undefined) {
     await client.deleteArtifact(resolved.artifact.id, actor);
   } else {
     await client.deleteArtifactVersion(resolved.artifact.id, version, actor);
   }
-  const linked = linkedItemReferences(await client.getArtifactReferences(resolved.artifact.id));
   const reference = dispatchDocumentRef(
     owner.kind === "project" ? owner.project : owner.issue,
     resolved.artifact.slug

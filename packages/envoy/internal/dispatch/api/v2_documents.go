@@ -869,13 +869,14 @@ type artifactReferencesV2Query struct {
 // artifact with every version. Kind is each's; the other members are the direction's own.
 type artifactReferenceV2 struct {
 	Kind string `json:"kind"`
-	// ID, IssueKey, Project, Excerpt and RefKey are the citing item's, on an item citing the
-	// document.
+	// ID, IssueKey, Project, Excerpt, RefKey and Ref are the citing item's, on an item citing the
+	// document: Ref its dispatch:// address, as /api/v1's row carries it (model.ReferencedBy).
 	ID       string  `json:"id,omitempty"`
 	IssueKey *string `json:"issue_key,omitempty"`
 	Project  string  `json:"project,omitempty"`
 	Excerpt  string  `json:"excerpt,omitempty"`
 	RefKey   string  `json:"ref_key,omitempty"`
+	Ref      string  `json:"ref,omitempty"`
 	// ToID is the cited item's id, and Artifact the cited document's row where it is one, on an
 	// item the document cites.
 	ToID     string      `json:"to_id,omitempty"`
@@ -931,7 +932,7 @@ func (s *server) listArtifactReferencesV2(w http.ResponseWriter, r *http.Request
 		items = make([]artifactReferenceV2, len(referencedBy))
 		for index, edge := range referencedBy {
 			items[index] = artifactReferenceV2{
-				Kind: edge.Kind, ID: edge.ID, IssueKey: edge.IssueKey, Project: edge.Project, Excerpt: edge.Excerpt, RefKey: edge.RefKey,
+				Kind: edge.Kind, ID: edge.ID, IssueKey: edge.IssueKey, Project: edge.Project, Excerpt: edge.Excerpt, RefKey: edge.RefKey, Ref: edge.Ref,
 			}
 		}
 		caller, _ := s.callerProject(r)

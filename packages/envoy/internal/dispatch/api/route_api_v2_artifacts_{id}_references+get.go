@@ -10,7 +10,8 @@ var _ = declareRow(func(s *server) routeRow {
 		Read: declaredRead("GET /api/v1/artifacts/{id}/references"),
 		Description: "The mentions of a document, by kind and id. direction=in (the default) lists the items that cite " +
 			"it, one row per citing item, " +
-			"an ask citing it from an option or an answer among them; " +
+			"an ask citing it from an option or an answer among them, each with ref, its dispatch:// reference (an ask " +
+			"or a comment of a project document under that document), absent for an item that has none; " +
 			"direction=out the items it cites, but a block of an ask, a comment or a message, " +
 			"which GET /api/v2/references lists; artifact is the cited document's row, or for a cited block the row of " +
 			"the document that holds it. limit 1 to 200 (default 50) and offset. " +

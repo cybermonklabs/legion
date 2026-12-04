@@ -8867,7 +8867,7 @@ Each item below names a path with its method and identity, then its purpose.
 
   Read an artifact's outgoing and incoming reference edges.
   A link a block of the artifact holds is outgoing from the artifact, a block target listed with its document as `artifact` while a current version holds the block;
-  every item and document citing the artifact or one of its current blocks is listed once, a document as itself.
+  every item and document citing the artifact or one of its current blocks is listed once, a document as itself, each in `referenced_by` with `ref`, its `dispatch://` reference as the graph read names its node (an ask or a comment of a project document under that document), absent for an item that has none, such as a message of no issue.
   For an image of an issue the answer adds `screenshots`, each check result whose screenshots name it, newest first, with its check's block reference (`ref`), which no reference edge records; it is empty for an image of a project or of an agent's conversation, which no result can name, and absent for any other artifact.
   A result is listed only where the caller may see the issue it was recorded on and its check's document, as an item citing the artifact is listed, and, for a credential that names one project, only where neither that issue nor the check's issue is in a private project the credential does not name.
   A file a delete took answers as it did live, since the delete changes no record that links to it, and the page and `dispatch artifact-delete` list its `referenced_by` and its `screenshots` before a file's delete.

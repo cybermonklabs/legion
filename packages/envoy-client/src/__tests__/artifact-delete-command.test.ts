@@ -40,6 +40,8 @@ interface LinkedReference {
   readonly project: string;
   readonly excerpt: string;
   readonly ref_key?: string;
+  /** The `dispatch://` reference Dispatch built for the item, absent for one with no address. */
+  readonly ref?: string;
 }
 
 interface LinkedScreenshot {
@@ -71,6 +73,8 @@ let requests: string[] = [];
 let stateDir = "";
 /** Whether the stand-in refuses a list asked `include_deleted=true`. */
 let refuseDeletedList = false;
+/** Whether the stand-in refuses `GET /api/v1/artifacts/{id}/references`. */
+let refuseReferences = false;
 
 beforeEach(() => {
   documents = [
@@ -122,6 +126,7 @@ beforeEach(() => {
           project: "DSP",
           excerpt: "design.md",
           ref_key: "DSP-1/design-md",
+          ref: "dispatch://DSP-1/artifact/design-md",
         },
         {
           kind: "comment",
@@ -129,6 +134,7 @@ beforeEach(() => {
           issue_key: "DSP-1",
           project: "DSP",
           excerpt: "See the diagram.",
+          ref: "dispatch://DSP-1/comment/comment-1",
         },
         {
           kind: "message",
@@ -136,6 +142,7 @@ beforeEach(() => {
           issue_key: "DSP-1",
           project: "DSP",
           excerpt: "Review the diagram.",
+          ref: "dispatch://DSP-1/message/message-1",
         },
       ],
       screenshots: [
@@ -191,6 +198,7 @@ beforeEach(() => {
   ];
   requests = [];
   refuseDeletedList = false;
+  refuseReferences = false;
   stateDir = makeDirectory();
   // Each run is its own process in production: nothing the library remembers carries over.
   resetAdviceMemory();
@@ -330,6 +338,12 @@ const stubDispatch = keyedLayer(async (input: string | URL | Request, init?: Req
       return mark === undefined ? Response.json(served(document)) : deletedAnswer(document, mark);
     }
     if (request.method === "GET" && byId[2] === "/references") {
+      if (refuseReferences) {
+        return Response.json(
+          { code: "BAD_REQUEST", error: "the references read failed" },
+          { status: 400 }
+        );
+      }
       return Response.json({
         outgoing: [],
         referenced_by: document.referencedBy ?? [],
@@ -688,8 +702,8 @@ describe("dispatch artifact-delete for a file or an image", () => {
     );
     expect(requests).toEqual([
       "GET /api/v1/issues/DSP-1",
-      "DELETE /api/v1/artifacts/tarball-4",
       "GET /api/v1/artifacts/tarball-4/references",
+      "DELETE /api/v1/artifacts/tarball-4",
     ]);
   });
 
@@ -714,6 +728,11 @@ describe("dispatch artifact-delete for a file or an image", () => {
         "",
       ].join("\n")
     );
+    expect(requests).toEqual([
+      "GET /api/v1/issues/DSP-1",
+      "GET /api/v1/artifacts/diagram-5/references",
+      "DELETE /api/v1/artifacts/diagram-5",
+    ]);
   });
 
   test("uses singular when exactly one item links to the file", async () => {
@@ -726,6 +745,7 @@ describe("dispatch artifact-delete for a file or an image", () => {
         issue_key: "DSP-1",
         project: "DSP",
         excerpt: "Uploaded tarball.",
+        ref: "dispatch://DSP-1/comment/comment-9",
       },
     ];
 
@@ -765,9 +785,74 @@ describe("dispatch artifact-delete for a file or an image", () => {
     expect(requests).toEqual([
       "GET /api/v1/projects/DSP/artifacts/rubric.tar.gz",
       "GET /api/v1/projects/DSP/artifacts?unlinked=true",
-      "DELETE /api/v1/artifacts/rubric-6",
       "GET /api/v1/artifacts/rubric-6/references",
+      "DELETE /api/v1/artifacts/rubric-6",
     ]);
+  });
+
+  test("lists a project document's comment and ask by the reference Dispatch built for each", async () => {
+    const target = documents.find((doc) => doc.id === "rubric-6");
+    if (target === undefined) throw new Error("missing rubric-6");
+    // A comment and an ask of a project document name no issue: Dispatch addresses each under
+    // the document that owns it.
+    target.referencedBy = [
+      {
+        kind: "ask",
+        id: "ask-7",
+        issue_key: null,
+        project: "DSP",
+        excerpt: "Do we keep the rubric?",
+        ref: "dispatch://DSP/artifact/runbook-md/ask/ask-7",
+      },
+      {
+        kind: "comment",
+        id: "comment-7",
+        issue_key: null,
+        project: "DSP",
+        excerpt: "The rubric is out of date.",
+        ref: "dispatch://DSP/artifact/runbook-md/comment/comment-7",
+      },
+    ];
+
+    const { code, stdout } = await run([
+      "artifact-delete",
+      "--project",
+      "DSP",
+      "--artifact",
+      "rubric.tar.gz",
+    ]);
+
+    expect(code, stdout).toBe(0);
+    expect(stdout).toBe(
+      [
+        "Deleted rubric.tar.gz (dispatch://DSP/artifact/rubric-tar-gz).",
+        "2 items link to this file:",
+        "dispatch://DSP/artifact/runbook-md/ask/ask-7",
+        "dispatch://DSP/artifact/runbook-md/comment/comment-7",
+        "",
+      ].join("\n")
+    );
+  });
+
+  test("a failed references read stops the command before it sends the delete", async () => {
+    refuseReferences = true;
+
+    const { code, stdout } = await run([
+      "artifact-delete",
+      "--issue",
+      "DSP-1",
+      "--artifact",
+      "slot-replay.tar.gz",
+    ]);
+
+    expect(code).not.toBe(0);
+    expect(stdout).toContain("BAD_REQUEST: the references read failed");
+    expect(requests).toEqual([
+      "GET /api/v1/issues/DSP-1",
+      "GET /api/v1/artifacts/tarball-4/references",
+    ]);
+    const target = documents.find((doc) => doc.id === "tarball-4");
+    expect(target?.versions?.map((version) => version.deleted)).toEqual([undefined, undefined]);
   });
 
   test("deletes one earlier version of an issue file with --version", async () => {
@@ -788,8 +873,8 @@ describe("dispatch artifact-delete for a file or an image", () => {
     );
     expect(requests).toEqual([
       "GET /api/v1/issues/DSP-1",
-      "DELETE /api/v1/artifacts/tarball-4/versions/1",
       "GET /api/v1/artifacts/tarball-4/references",
+      "DELETE /api/v1/artifacts/tarball-4/versions/1",
     ]);
   });
 
@@ -812,8 +897,8 @@ describe("dispatch artifact-delete for a file or an image", () => {
     expect(requests).toEqual([
       "GET /api/v1/projects/DSP/artifacts/rubric-tar-gz",
       "GET /api/v1/projects/DSP/artifacts?unlinked=true",
-      "DELETE /api/v1/artifacts/rubric-6/versions/1",
       "GET /api/v1/artifacts/rubric-6/references",
+      "DELETE /api/v1/artifacts/rubric-6/versions/1",
     ]);
   });
 
@@ -836,8 +921,8 @@ describe("dispatch artifact-delete for a file or an image", () => {
     expect(requests).toEqual([
       "GET /api/v1/issues/DSP-1",
       "GET /api/v1/issues/DSP-1/artifacts?include_deleted=true",
-      "DELETE /api/v1/artifacts/tarball-4",
       "GET /api/v1/artifacts/tarball-4/references",
+      "DELETE /api/v1/artifacts/tarball-4",
     ]);
   });
 
@@ -861,8 +946,8 @@ describe("dispatch artifact-delete for a file or an image", () => {
     );
     expect(requests).toEqual([
       "GET /api/v1/issues/DSP-1",
-      "DELETE /api/v1/artifacts/tarball-4/versions/1",
       "GET /api/v1/artifacts/tarball-4/references",
+      "DELETE /api/v1/artifacts/tarball-4/versions/1",
     ]);
   });
 

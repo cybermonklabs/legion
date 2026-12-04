@@ -4697,7 +4697,13 @@ type ProjectPlans struct {
 	FinishedTotal *int            `json:"finished_total,omitempty"`
 }
 
-// ReferencedBy identifies a post or artifact that mentions an artifact.
+// ReferencedBy identifies a post or artifact that mentions an artifact. Ref is the citing item's
+// dispatch:// address, as the graph read names its node (GraphNode.Ref): an issue's item under its
+// issue, an ask or a comment of a project document under that document
+// (`dispatch://<project>/artifact/<slug>/comment/<id>`), a document under its owner. A client
+// links and prints the item by it, so none rebuilds an address from the other members, which name
+// no document an item hangs on. It is absent for an item that has no address: a message of no
+// issue, and an item of an artifact whose owner a later schema adds (LEGION-541).
 type ReferencedBy struct {
 	Kind     string  `json:"kind"`
 	ID       string  `json:"id"`
@@ -4705,6 +4711,7 @@ type ReferencedBy struct {
 	Project  string  `json:"project"`
 	Excerpt  string  `json:"excerpt"`
 	RefKey   string  `json:"ref_key,omitempty"`
+	Ref      string  `json:"ref,omitempty"`
 }
 
 // ReferenceVia identifies the item or artifact through which a reference was reached.
