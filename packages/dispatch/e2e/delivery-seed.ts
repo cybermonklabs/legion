@@ -74,9 +74,30 @@ export async function shipAsALinearHistory(): Promise<void> {
   await sql(...SHIP_AS_A_LINEAR_HISTORY);
 }
 
+/** A deploy of the deploy repository from the route (`POST /api/v2/deploys`) a day before
+ *  `firstMerge`, the seed's first merge, which ships nothing: a pull request merged before its
+ *  repository's first recorded deploy, of any source, reads deployed all the same but counts no
+ *  lead time to production (delivery.PullRequestDeploy.LeadTimed), so a seed whose lead times a
+ *  page reads records one before its first merge, as the Go fixtures' recordDeployBefore
+ *  (api/delivery_deployed_test.go) does. A route's row has no run, so neither
+ *  SHIP_AS_A_LINEAR_HISTORY's attribution nor the timeline's deploys, which are runs, read it.
+ *  Its program is not the timeline's `delivery`; it is recorded when it deployed, before every
+ *  merge, so no pull request's attribution can take it; and it is written fanned out, so the
+ *  fan-out worker owes no deploy.recorded events for it, as for SHIP_AS_A_LINEAR_HISTORY's rows.
+ *  Its commit is `commit` in hexadecimal, padded with zeros to 40 (deploys_commit_sha_check), as
+ *  the Go fixture writes its own; each seed gives its own commit and time, since review-seed.ts
+ *  and the docs harness seed two of these fixtures into one database. */
+function routeDeployADayBefore(firstMerge: string, commit: number): string {
+  const deployedAt = new Date(Date.parse(firstMerge) - 24 * 60 * 60_000).toISOString();
+  return `INSERT INTO deploys (repo, program, commit_sha, deployed_at, source, recorded_at, recorded_by, fanned_out_at)
+   VALUES ('acme/widgets', 'widgets', '${commit.toString(16).padStart(40, "0")}', '${deployedAt}', 'route',
+     '${deployedAt}', ${SEED_ACTOR}, '${deployedAt}')`;
+}
+
 /** The slice 1 timeline's fixture, in 2024-06-01: two population pull requests (#1 shipped by
  *  deploy run 500 and attributed to ACME-1, a P0 issue; #2 waiting, a rework, with no issue),
- *  the deploy run with its jobs, and a failed run (501). */
+ *  the deploy run with its jobs, a failed run (501), and a deploy from the route the day before
+ *  #1's merge (routeDeployADayBefore). */
 export async function seedDeliveryFixture(): Promise<void> {
   await sql(
     SETTINGS,
@@ -105,6 +126,7 @@ export async function seedDeliveryFixture(): Promise<void> {
        ('acme/widgets', 501, 'build', '2024-06-01T12:00:00Z', '2024-06-01T12:05:00Z', 'success'),
        ('acme/widgets', 501, 'integration tests', '2024-06-01T12:05:00Z', '2024-06-01T12:20:00Z', 'failure'),
        ('acme/widgets', 501, 'widgets-release / widgets-release', null, null, 'skipped')`,
+    routeDeployADayBefore("2024-06-01T01:00:00Z", 0xea),
     ...SHIP_AS_A_LINEAR_HISTORY
   );
 }
@@ -155,7 +177,9 @@ export const FIXTURE_WINDOW = { from: "2026-08-30T00:00:00Z", to: "2026-09-27T20
  *  each run's production job (`widgets-release / widgets-release`) and failed jobs, and project
  *  ACME's four issues, ACME-103 the one open P0 with neither a claim nor a route. Every run is a
  *  push on main. Its expected measures are the prototype's own computeDora with each deploy derived
- *  by its own containment (LEGION-567 slice 2 plan, "How the expected values are produced"). */
+ *  by its own containment (LEGION-567 slice 2 plan, "How the expected values are produced"), which
+ *  counts every deployed pull request's lead time: a deploy from the route the day before #101's
+ *  merge, the fixture's first (routeDeployADayBefore), lets Dispatch count #101's too. */
 export async function seedMeasuresFixture(): Promise<void> {
   await sql(
     SETTINGS,
@@ -225,6 +249,7 @@ export async function seedMeasuresFixture(): Promise<void> {
        ('acme/widgets', 505, 'widgets-release / widgets-release', '2026-09-17T08:00:00Z', 'success'),
        ('acme/widgets', 506, 'integration-test', '2026-09-11T09:00:00Z', 'failure'),
        ('acme/widgets', 507, 'widgets-release / widgets-release', '2026-09-14T09:00:00Z', 'failure')`,
+    routeDeployADayBefore("2026-09-05T12:00:00Z", 0xeb),
     ...SHIP_AS_A_LINEAR_HISTORY
   );
 }
@@ -280,7 +305,9 @@ function pipelineRun(run: {
  *  seeds both): four push runs on main naming the three settings' jobs, plus a workflow_dispatch
  *  run and a push on feature/x no card counts. The settings name `staging-e2e / run`,
  *  `staging-release / apply` and the roll-up `checks-complete`. Two pull requests merged today:
- *  one shipped by run 601 (created 08:00, after its 07:10 merge), one still waiting. */
+ *  one shipped by run 601 (created 08:00, after its 07:10 merge), one still waiting; and a deploy
+ *  from the route the day before that 07:10 merge (routeDeployADayBefore), so the one shipped
+ *  counts its merge-to-production time. */
 export async function seedPipelineRows(): Promise<void> {
   const job = (name: string, minutes: number, conclusion: string | null = "success") => ({
     conclusion,
@@ -380,6 +407,7 @@ export async function seedPipelineRows(): Promise<void> {
      ) VALUES ${runs.map((r) => r.run).join(",\n")}`,
     `INSERT INTO delivery_run_jobs (repo, run_id, name, started_at, completed_at, conclusion) VALUES
        ${runs.flatMap((r) => r.jobs).join(",\n")}`,
+    routeDeployADayBefore(fixtureTime(32, 7, 10), 0xec),
     ...SHIP_AS_A_LINEAR_HISTORY
   );
 }
