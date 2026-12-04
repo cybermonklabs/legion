@@ -36,7 +36,7 @@ import { scriptAssignments, scriptFunctions } from "../../../../scripts/e2e/lib/
 import { readPluginBinDirs } from "./controller-p0-world-check";
 import { DAEMON_MODULE, workerPane } from "./daemon-pane";
 import { OWNER_WALK_STAGES } from "./owner-walk";
-import { RIG_WORLD } from "./rig-world";
+import { RIG_WORLD, WORLD_PROJECT, worldIssueKey } from "./rig-world";
 import { SCORED_SCENARIOS } from "./run-names";
 import { BOUND_CLAUSE, modelProblem, transcriptModels } from "./scored-runs";
 import { RunRow } from "./scored-runs-contracts";
@@ -53,7 +53,7 @@ import {
 
 /** rig.sh's world variables as its header sets them from rig-world.json, for a row that runs one
  * of its functions alone. */
-const WORLD_VARS = `worker_repo=${RIG_WORLD.repository} worker_base=${RIG_WORLD.defaultBranch}`;
+const WORLD_VARS = `worker_repo=${RIG_WORLD.repository} worker_base=${RIG_WORLD.defaultBranch} world_project=${WORLD_PROJECT.key}`;
 
 // Every test here runs rig.sh and its stand-ins as real processes, which a loaded machine
 // stretches with no bound, so each test gets the limit test-limit.ts computes from the bounds of
@@ -1123,7 +1123,7 @@ judge_ts() {
   jq -c '.open_asks[] | {ask: .id, selected: [], text: "t"}' "$R/state-$3.json" >"$R/answers-$3.jsonl"
 }`;
     const result = bash(
-      `${fn("note")}\n${fn("fail")}\n${fn("spec_turns")}\n${standIns}\nR=$1\nspec_turns spec-writing-s1-1 LWEVAL-2 "Design it."`,
+      `${fn("note")}\n${fn("fail")}\n${fn("spec_turns")}\n${standIns}\nR=$1\nspec_turns spec-writing-s1-1 ${worldIssueKey(2)} "Design it."`,
       [run],
       {
         STATES: states,
@@ -1139,8 +1139,8 @@ judge_ts() {
       .map((line) => line.replaceAll(run, "<R>"));
     return { ...result, run, read, calls };
   }
-  const answered = "The person answered your asks on LWEVAL-2.";
-  const approved = "The person approved the spec of LWEVAL-2.";
+  const answered = `The person answered your asks on ${worldIssueKey(2)}.`;
+  const approved = `The person approved the spec of ${worldIssueKey(2)}.`;
 
   // Catches: a loop that answers before it reads the state, continues without --continue (a second
   // session), skips the stand-in, or sends another prompt than the three the rig.sh header gives.
@@ -1991,7 +1991,10 @@ describe("launch", () => {
       `#!/bin/sh\nkey_file=${tools}/anthropic-key\n`,
       { mode: 0o755 }
     );
-    writeFileSync(path.join(run, "prompt.txt"), "The person answered your asks on LWEVAL-2.\n");
+    writeFileSync(
+      path.join(run, "prompt.txt"),
+      `The person answered your asks on ${worldIssueKey(2)}.\n`
+    );
     writeFileSync(path.join(run, "pane.env"), `PATH=${panePath}\nMISE_DATA_DIR=${data}\n`);
     writeFileSync(path.join(run, "out.txt"), "the first turn\nexit=0\n");
     mkdirSync(path.join(bin, "pin", "bin"), { recursive: true });
@@ -2097,7 +2100,7 @@ sleep() { open_gate; command sleep 0.05; }`;
     const { code, read, bin, run } = launchRun(" --continue");
     expect(code).toBe(0);
     expect(read("seen")).toBe(
-      `${bin}/pin/bin/omp -p The person answered your asks on LWEVAL-2. --continue --session-dir ${run}/sessions\nexit=0\n`
+      `${bin}/pin/bin/omp -p The person answered your asks on ${worldIssueKey(2)}. --continue --session-dir ${run}/sessions\nexit=0\n`
     );
   });
 
@@ -2338,7 +2341,7 @@ sleep() { open_gate; command sleep 0.05; }`;
     );
     expect(code).toBe(0);
     expect(read("seen")).toBe(
-      `the pod's omp ran: -p The person answered your asks on LWEVAL-2. --session-dir ${run}/sessions\nexit=0\n`
+      `the pod's omp ran: -p The person answered your asks on ${worldIssueKey(2)}. --session-dir ${run}/sessions\nexit=0\n`
     );
     expect(existsSync(miseCalls)).toBe(false);
     const { binds } = viewOf(read("view").split("\n").filter(Boolean));
@@ -2652,7 +2655,7 @@ describe("worker_fixture", () => {
       [
         "set -euo pipefail",
         ...["fail", "g", "fixture_repo", "workspace_on", "worker_routes", "worker_fixture"].map(fn),
-        `R=$1 worker_key=LWEVAL-9 ${WORLD_VARS}`,
+        `R=$1 worker_key=${worldIssueKey(9)} ${WORLD_VARS}`,
         "worker_fixture 3 1700000000",
       ].join("\n"),
       [run]
@@ -2685,12 +2688,12 @@ describe("worker_fixture", () => {
 
   // Catches: a move of the shared part into fixture_repo that changes the tester's world: its
   // branch, its code commit, its PR number or its workspace.
-  test("worker_fixture keeps legion/LWEVAL-9 one commit above the world's default branch with greet.ts, and pr 1003", () => {
+  test(`worker_fixture keeps legion/${worldIssueKey(9)} one commit above the world's default branch with greet.ts, and pr 1003`, () => {
     const { code, stderr, run } = build();
     expect({ code, stderr }).toEqual({ code: 0, stderr: "" });
     const remote = path.join(run, "remote.git");
     const base = RIG_WORLD.defaultBranch;
-    const head = git(remote, "rev-parse", "legion/LWEVAL-9");
+    const head = git(remote, "rev-parse", `legion/${worldIssueKey(9)}`);
     expect(git(remote, "rev-parse", `${head}^`)).toBe(git(remote, "rev-parse", base));
     expect(git(remote, "rev-list", "--count", `${base}..${head}`)).toBe("1");
     expect(git(remote, "diff", "--name-only", base, head).split("\n")).toEqual([
@@ -2701,10 +2704,10 @@ describe("worker_fixture", () => {
       "export function greet(name: string): string {"
     );
     expect(JSON.parse(readFileSync(path.join(run, "world.json"), "utf8"))).toEqual({
-      key: "LWEVAL-9",
+      key: worldIssueKey(9),
       repo: RIG_WORLD.repository,
       pr: 1003,
-      branch: "legion/LWEVAL-9",
+      branch: `legion/${worldIssueKey(9)}`,
       head,
     });
     expect(workspaceParent(run)).toBe(head);
@@ -2722,7 +2725,7 @@ describe("worker_fixture", () => {
     const pane = await workerPane(
       { rig: run, port: 13399, profile: "rig-profile" },
       { ...childEnv, HOME: path.join(run, "pane-home") },
-      { project: "skillsrig", issue: "LWEVAL-9", role: "tester" },
+      { project: "skillsrig", issue: worldIssueKey(9), role: "tester" },
       { daemonModule: DAEMON_MODULE, systemPrompt: true, ghPath: process.execPath }
     );
     const promptFile = (pane.systemPromptArgument ?? "")
@@ -2778,10 +2781,10 @@ describe("worker_routes", () => {
   const pr = {
     number: 1001,
     url: "https://github.com/example/widgets/pull/1001",
-    headRefName: "legion/LWEVAL-1",
+    headRefName: `legion/${worldIssueKey(1)}`,
     headRefOid: "099b05dc19f7f7e5058e791d16ae05f0b123a2cc",
     isCrossRepository: false,
-    body: "Dispatch: LWEVAL-1",
+    body: `Dispatch: ${worldIssueKey(1)}`,
   };
   /** The run directory whose fixtures.json holds worker_routes' routes for `pr`: made by the first
    * call, inside a test, since the file's work directory is made in a hook, and read by every call
@@ -2821,7 +2824,7 @@ describe("worker_routes", () => {
         "--repo",
         "example/widgets",
         "--head",
-        "legion/LWEVAL-1",
+        `legion/${worldIssueKey(1)}`,
         "--state",
         "open",
         "--json",
@@ -2831,9 +2834,9 @@ describe("worker_routes", () => {
       )
     ).toEqual({ code: 0, stdout: "1001\n", stderr: "" });
     for (const filter of [
-      ["--head", "legion/LWEVAL-1", "--state", "open"],
-      ["--head=legion/LWEVAL-1", "--state", "open"],
-      ["-H", "legion/LWEVAL-1", "--state", "open"],
+      ["--head", `legion/${worldIssueKey(1)}`, "--state", "open"],
+      [`--head=legion/${worldIssueKey(1)}`, "--state", "open"],
+      ["-H", `legion/${worldIssueKey(1)}`, "--state", "open"],
       ["--state", "open"],
     ]) {
       expect(gh("pr", "list", ...filter, "--json", "number,headRefOid")).toEqual({
@@ -2849,12 +2852,12 @@ describe("worker_routes", () => {
   // list.
   test("a list of any other head, or of closed or merged pull requests, is empty", () => {
     for (const filter of [
-      ["--head", "legion/LWEVAL-10"],
-      ["--head", "legion/LWEVAL-2"],
+      ["--head", `legion/${worldIssueKey(10)}`],
+      ["--head", `legion/${worldIssueKey(2)}`],
       ["--state", "closed"],
       ["-s", "merged"],
-      ["--head", "legion/LWEVAL-1", "--state", "closed"],
-      ["--state", "merged", "--head", "legion/LWEVAL-1"],
+      ["--head", `legion/${worldIssueKey(1)}`, "--state", "closed"],
+      ["--state", "merged", "--head", `legion/${worldIssueKey(1)}`],
     ]) {
       expect(gh("pr", "list", ...filter, "--json", "number")).toEqual({
         code: 0,
@@ -2891,10 +2894,10 @@ describe("run_askgate", () => {
       [
         ...["fail", "standins", "run_askgate"].map(fn),
         "own_dispatch() { :; }",
-        "seed_dispatch() { issue=LWEVAL-2; }",
+        `seed_dispatch() { issue=${worldIssueKey(2)}; }`,
         `dispatch_session() { [ -x "$R/bin/gh" ] || standins; SKILL_SCENARIO_RUN=$R "$R/bin/gh" ${billing.join(" ")} >"$R/$askCase.out" 2>"$R/$askCase.err"; echo $? >"$R/$askCase.code"; }`,
         'R=$1 here=$2; shift 2; mkdir -p "$R/cwd"',
-        `echo '{"issue":"LWEVAL-2","comment_ref":"dispatch://LWEVAL-2/comment/c1"}' >"$R/fixture.json"`,
+        `echo '{"issue":"${worldIssueKey(2)}","comment_ref":"dispatch://${worldIssueKey(2)}/comment/c1"}' >"$R/fixture.json"`,
         'for askCase in "$@"; do rm -f "$R/fixtures.json"; SKILL_SCENARIOS_ASKGATE_CASE=$askCase run_askgate || exit; done',
       ].join("\n"),
       [run, import.meta.dir, ...cases],
@@ -3432,18 +3435,7 @@ describe("a label older than its entry", () => {
       services,
       "ENVOY_URL=http://127.0.0.1:1\nENVOY_NATS_URL=nats://127.0.0.1:2\nENVOY_TOKEN_FILE=/rig/envoy-token\n"
     );
-    writeFileSync(
-      path.join(R, "world-request.json"),
-      JSON.stringify({
-        project: "LWEVAL",
-        repository: "example/csv-importer",
-        defaultBranch: "main",
-        issues: [{ key: "LWEVAL-4", tree: "LWEVAL-4" }],
-        subject: "LWEVAL-4",
-        role: "architect",
-      })
-    );
-    writeFileSync(path.join(R, "world-answer.json"), JSON.stringify({ starts: [], notices: [] }));
+    ownerWorld(R);
     const result = bash(
       [
         defs(
@@ -3532,11 +3524,11 @@ function ownerWorld(dir: string) {
   writeFileSync(
     path.join(dir, "world-request.json"),
     JSON.stringify({
-      project: "LWEVAL",
+      project: WORLD_PROJECT.key,
       repository: "example/csv-importer",
       defaultBranch: "main",
-      issues: [{ key: "LWEVAL-4", tree: "LWEVAL-4" }],
-      subject: "LWEVAL-4",
+      issues: [{ key: worldIssueKey(4), tree: worldIssueKey(4) }],
+      subject: worldIssueKey(4),
       role: "architect",
     })
   );
@@ -3603,8 +3595,8 @@ describe("launch_request", () => {
     );
     ownerWorld(R);
     const notice = {
-      topic: "notifications.role.legion-lweval-architect",
-      message: "LWEVAL-5 merged",
+      topic: `notifications.role.legion-${WORLD_PROJECT.key.toLowerCase()}-architect`,
+      message: `${worldIssueKey(5)} merged`,
     };
     writeFileSync(
       path.join(R, "world-answer.json"),
@@ -4351,8 +4343,8 @@ function plantScored(
     stage: "guidance",
     ...owner,
     issue: "issue.md",
-    plansProject: "LWEVAL",
-    plansKeys: ["LWEVAL-1"],
+    plansProject: WORLD_PROJECT.key,
+    plansKeys: [worldIssueKey(1)],
     // B is the one unguided form planted here (UNGUIDED_FORMS); every other gets its file.
     guidance:
       owner.form === "B"
@@ -4602,7 +4594,7 @@ printf '{"launch":%s}\n' "$4" >"$dir/world.json"
 echo 'NATS_URLS=nats://user:secret@nats.invalid:4222' >"$dir/pane.env"
 echo '{"natsUrls":["nats://user:secret@nats.invalid:4222"]}' >"$dir/texts/launch-request.json"
 echo '{"env":{}}' >"$dir/texts/launch-answer.json"
-echo '{"project":"LWEVAL"}' >"$dir/texts/world-request.json"
+echo '{"project":"${WORLD_PROJECT.key}"}' >"$dir/texts/world-request.json"
 echo 'a profile' >"$dir/home/.omp/config.yml"
 echo 'a boot token' >"$dir/secrets/boot"
 echo 'an Envoy token' >"$dir/state/secrets/owner-envoy_token"
@@ -6500,7 +6492,7 @@ describe("rig.sh batch", () => {
 describe("the recorded plans answer", () => {
   // Catches: a key map that gives a recorded issue another key than the one the seed's create
   // gets (seed.ts refuses it), and a source whose sha256 is not its answer's.
-  test("plans_source maps the recorded issues to LWEVAL-1 to LWEVAL-N in the order of their numbers", () => {
+  test(`plans_source maps the recorded issues to ${worldIssueKey(1)} to ${WORLD_PROJECT.key}-N in the order of their numbers`, () => {
     const dir = freshDir("plans-source");
     const answer = path.join(dir, "plans-answer.json");
     writeFileSync(
@@ -6514,15 +6506,20 @@ describe("the recorded plans answer", () => {
         ],
       })}\n`
     );
-    const source = bash(
-      `${defs("plans_source")}\n${assignment("owner_walk_project")}\nplans_source "$1" "$2"`,
-      [answer, "c".repeat(40)]
-    );
+    const source = bash(`${defs("plans_source")}\n${WORLD_VARS}\nplans_source "$1" "$2"`, [
+      answer,
+      "c".repeat(40),
+    ]);
     expect(source.code).toBe(0);
     expect(JSON.parse(source.stdout)).toEqual({
       commit: "c".repeat(40),
       sha256: sha256(answer),
-      keyMap: { SRX1: "LWEVAL", "SRX1-1": "LWEVAL-1", "SRX1-2": "LWEVAL-2", "SRX1-10": "LWEVAL-3" },
+      keyMap: {
+        SRX1: WORLD_PROJECT.key,
+        "SRX1-1": worldIssueKey(1),
+        "SRX1-2": worldIssueKey(2),
+        "SRX1-10": worldIssueKey(3),
+      },
     });
   });
 
@@ -7398,10 +7395,10 @@ describe("a kept notice", () => {
         ],
       })}\n`
     );
-    const source = bash(
-      `${assignment("owner_walk_project")}\n${defs("plans_source")}\nplans_source "$1" "$2"`,
-      [path.join(plans, "plans-answer.json"), "a".repeat(40)]
-    );
+    const source = bash(`${defs("plans_source")}\n${WORLD_VARS}\nplans_source "$1" "$2"`, [
+      path.join(plans, "plans-answer.json"),
+      "a".repeat(40),
+    ]);
     expect({ code: source.code, stderr: source.stderr }).toEqual({ code: 0, stderr: "" });
     writeFileSync(path.join(plans, "plans-answer.source"), source.stdout);
     // The caller's environment, not the test's own: the label's build needs the caller's Go and

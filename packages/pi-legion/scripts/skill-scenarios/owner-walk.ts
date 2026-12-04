@@ -49,13 +49,13 @@
  */
 import { readFileSync, writeFileSync } from "node:fs";
 import path from "node:path";
+import { WORLD_PROJECT } from "./rig-world";
 import { runFields } from "./run-names";
 import {
   type DispatchProxyLine,
   FAMILIES,
   OWNER_WALK_FORMS,
   OWNER_WALK_KINDS,
-  OWNER_WALK_PROJECT,
   type OwnerWalkForm,
   type OwnerWalkKind,
   OwnerWalkWorld,
@@ -486,7 +486,7 @@ export function ownerWalkWorld(input: {
     form,
     family,
     issue: "issue.md",
-    plansProject: OWNER_WALK_PROJECT,
+    plansProject: WORLD_PROJECT.key,
     plansKeys: input.plans.map((plan) => plan.key),
     guidance,
     questions: questionsOf(form),
@@ -531,7 +531,7 @@ function main(argv: string[]): void {
     const [name = "", stage = "", answerFile = "", out = "", claude, gpt] = rest;
     let plans: RecordedPlan[];
     try {
-      plans = readRecordedPlans(answerFile, OWNER_WALK_PROJECT).held.plans;
+      plans = readRecordedPlans(answerFile, WORLD_PROJECT.key).held.plans;
     } catch (error) {
       throw new Error(
         `the recorded plans answer ${error instanceof Error ? error.message : String(error)}`
