@@ -10,21 +10,35 @@
  * THE OWNER OF A READ, for a window that the test hook makes. A hook window is judged by the owner
  * its event names (dispatch://INFRA-7690/comment/c9393127-de0b-4809-a514-d6658f0c908c). The owner
  * of an event is its issue (`issue_key`) where it names one, else its project; an event of neither
- * has no owner. The owner of a read is read off its route (`ownerOfRead`): the first path parameter
- * of the template that follows an `issues`, `projects` or `artifacts` segment names an issue, a
- * project or a document (`/api/v1/issues/{key}/comments` is a read of issue `key`); a template with
- * none is narrowed by its query's `issue`, `project` or `artifact` where it carries one; and every
- * other read is a whole list, such as the Inbox, the roster, or an issues list narrowed to no
- * owner. A read is the event's own when it names the event's issue, or the document the event
- * names (`artifact_id`), or, for an event of a project and no issue, that project. So an issues
- * list of P is no read of an event of issue A: it is a list wider than A. A whole list is always
- * another owner's read.
+ * has no owner. The owner of a read is read off its route (`ownerOfRead`). The first path parameter
+ * of the template that follows an `issues`, `projects`, `artifacts` or `asks` segment names an
+ * issue, a project, a document or an ask (`/api/v1/issues/{key}/comments` is a read of issue `key`,
+ * `/api/v1/asks/{id}` a read of ask `id`). A template with none is narrowed by its query's `issue`,
+ * `project` or `artifact` where it carries one. Else a query of one `id` and of `kind` `artifact`
+ * or `issue` names that document or that issue (`/api/v1/references/questions?id=X&kind=artifact`
+ * is a read of document `X`). Every other read is a whole list, such as the Inbox, the roster, or an
+ * issues list narrowed to no owner. The spec reads, once for each id, the issue that holds each ask
+ * and each document a hook window's reads name, from the server as the reader (`ownerIssueRead`):
+ * an id the server does not answer, or that no issue holds, stays unresolved. A read is the event's
+ * own when it names the event's issue. It is the event's own when it names the document the event
+ * names (`artifact_id`). It is the event's own when it names an ask or a document that the server
+ * placed in the event's issue. For an event of a project and no issue, it is the event's own when
+ * it names that project. A read of an unresolved ask or document is another owner's read. So an
+ * issues list of P is no read of an event of issue A: it is a list wider than A. A whole list is
+ * always another owner's read.
  */
 
 import type { EventType } from "@legion/contracts";
 
 import type { TabWorkPage } from "./pages";
-import { parseReadKey, type ReadAnswer, type RequestKind, routeOf } from "./reads";
+import {
+  parseReadKey,
+  pathOf,
+  type ReadAnswer,
+  type RequestKind,
+  routeOf,
+  type TabAnswer,
+} from "./reads";
 import type { EventReading, SpanRead } from "./window";
 
 /** Every group of bounds, in the order the report prints them. */
@@ -103,13 +117,14 @@ function breach(
 // ---------------------------------------------------------------------------------------------
 // Owners
 
-/** Whose a read is: an issue's, a project's, a document's, or a whole list's. */
+/** Whose a read is: an issue's, a project's, a document's, an ask's, or a whole list's. */
 export type ReadOwner =
-  | { readonly ownerKind: "issue" | "project" | "artifact"; readonly ownerKey: string }
+  | { readonly ownerKind: "issue" | "project" | "artifact" | "ask"; readonly ownerKey: string }
   | { readonly ownerKind: "list" };
 
-const OWNER_SEGMENTS: Readonly<Record<string, "issue" | "project" | "artifact">> = {
+const OWNER_SEGMENTS: Readonly<Record<string, "issue" | "project" | "artifact" | "ask">> = {
   artifacts: "artifact",
+  asks: "ask",
   issues: "issue",
   projects: "project",
 };
@@ -118,6 +133,12 @@ const OWNER_QUERY: Readonly<Record<string, "issue" | "project" | "artifact">> = 
   artifact: "artifact",
   issue: "issue",
   project: "project",
+};
+
+/** The owner a query's `kind` names with its one `id`. */
+const OWNER_QUERY_KINDS: Readonly<Record<string, "issue" | "artifact">> = {
+  artifact: "artifact",
+  issue: "issue",
 };
 
 /** The owner of the read `key` (`readKey`'s form: `GET /path?query`). */
@@ -139,21 +160,82 @@ export function ownerOfRead(key: string): ReadOwner {
     const ownerKey = url.searchParams.get(name);
     if (ownerKey !== null && ownerKey !== "") return { ownerKey, ownerKind: kind };
   }
+  const kind = OWNER_QUERY_KINDS[url.searchParams.get("kind") ?? ""];
+  const ids = url.searchParams.getAll("id");
+  const ownerKey = ids[0];
+  if (kind !== undefined && ids.length === 1 && ownerKey !== undefined && ownerKey !== "") {
+    return { ownerKey, ownerKind: kind };
+  }
   return { ownerKind: "list" };
 }
 
-/** Whether the read `key` is a read of `event`'s own issue, document or project. */
-export function isOwnersRead(key: string, event: EventReading): boolean {
+/** The issue that holds each ask and document the reads of hook windows name, as the server
+ *  answered the reader, under `ownerIssueRead`'s `id`. An id the server did not answer, or that no
+ *  issue holds, is absent. */
+export type OwnerIssues = ReadonlyMap<string, string>;
+
+function heldId(kind: "ask" | "artifact", id: string): string {
+  return `${kind}:${id}`;
+}
+
+/** The read of the server that answers which issue holds an ask or a document: the id
+ *  `OwnerIssues` holds that issue under, the owner's kind, and the path to read. */
+export interface OwnerIssueRead {
+  readonly id: string;
+  readonly kind: "ask" | "artifact";
+  readonly path: string;
+}
+
+/** The read that answers which issue holds the ask or the document `owner` names; undefined for
+ *  an owner of another kind. */
+export function ownerIssueRead(owner: ReadOwner): OwnerIssueRead | undefined {
+  if (owner.ownerKind === "ask") {
+    return {
+      id: heldId("ask", owner.ownerKey),
+      kind: "ask",
+      path: pathOf("getApiV1AsksById", { id: owner.ownerKey }),
+    };
+  }
+  if (owner.ownerKind === "artifact") {
+    return {
+      id: heldId("artifact", owner.ownerKey),
+      kind: "artifact",
+      path: pathOf("getApiV1ArtifactsById", { id: owner.ownerKey }),
+    };
+  }
+  return undefined;
+}
+
+/** The field `name` of `value`, or undefined where `value` is no object. */
+function field(value: unknown, name: string): unknown {
+  return typeof value === "object" && value !== null ? Reflect.get(value, name) : undefined;
+}
+
+/** The issue the server's answer to `ownerIssueRead`'s path names: the ask's `ask.issue_key`, the
+ *  document's `issue_key`. Null for a refusal and for an answer that names none, such as a project
+ *  document's. */
+export function issueOfOwnerAnswer(kind: "ask" | "artifact", answer: TabAnswer): string | null {
+  if (answer.status !== 200) return null;
+  const held = field(kind === "ask" ? field(answer.body, "ask") : answer.body, "issue_key");
+  return typeof held === "string" && held !== "" ? held : null;
+}
+
+/** Whether the read `key` is a read of `event`'s own issue, document or project, with the issue
+ *  `ownerIssues` places each ask and document in. */
+export function isOwnersRead(key: string, event: EventReading, ownerIssues: OwnerIssues): boolean {
   const owner = ownerOfRead(key);
   if (owner.ownerKind === "list") return false;
-  if (owner.ownerKind === "issue")
-    return event.issueKey !== null && owner.ownerKey === event.issueKey;
-  if (owner.ownerKind === "artifact") {
-    return event.artifactId !== null && owner.ownerKey === event.artifactId;
+  if (owner.ownerKind === "project") {
+    return (
+      event.issueKey === null && event.projectKey !== null && owner.ownerKey === event.projectKey
+    );
   }
-  return (
-    event.issueKey === null && event.projectKey !== null && owner.ownerKey === event.projectKey
-  );
+  if (owner.ownerKind === "artifact" && owner.ownerKey === event.artifactId) return true;
+  const issue =
+    owner.ownerKind === "issue"
+      ? owner.ownerKey
+      : ownerIssues.get(heldId(owner.ownerKind, owner.ownerKey));
+  return event.issueKey !== null && issue === event.issueKey;
 }
 
 // ---------------------------------------------------------------------------------------------
@@ -171,11 +253,6 @@ function projectOfIssue(issueKey: string): string {
   return issueKey.slice(0, Math.max(0, issueKey.lastIndexOf("-")));
 }
 
-function payloadField(event: EventReading, field: string): unknown {
-  const payload = event.payload;
-  return typeof payload === "object" && payload !== null ? Reflect.get(payload, field) : undefined;
-}
-
 /** The two broad rules INFRA-7103's Decisions name. */
 export const BROAD_RULES: readonly BroadRule[] = [
   {
@@ -186,7 +263,8 @@ export const BROAD_RULES: readonly BroadRule[] = [
         owner.ownerKind === "list" ||
         (owner.ownerKind === "project" && owner.ownerKey === event.projectKey) ||
         (owner.ownerKind === "issue" && projectOfIssue(owner.ownerKey) === event.projectKey) ||
-        owner.ownerKind === "artifact"
+        owner.ownerKind === "artifact" ||
+        owner.ownerKind === "ask"
       );
     },
     reason: "a change of access can change any read of the project",
@@ -195,7 +273,7 @@ export const BROAD_RULES: readonly BroadRule[] = [
   {
     names: (event, key) => {
       if (event.eventType !== "artifact.version") return false;
-      const named = payloadField(event, "artifact_id");
+      const named = field(event.payload, "artifact_id");
       if (typeof named === "string" && named !== "") return false;
       const owner = ownerOfRead(key);
       if (owner.ownerKind === "artifact") return true;
@@ -246,6 +324,9 @@ export interface RequestsWindow {
   /** Why the class's window is UNKNOWN, or null where it counted. */
   readonly windowUnknown: string | null;
   readonly reads: readonly WindowRead[];
+  /** The issue that holds each ask and document a hook window's reads name, which the hook-window
+   *  rule reads to know a read of the event's own issue. */
+  readonly ownerIssues: OwnerIssues;
 }
 
 /** How `requests` reads one read of a window: the bound it is held to, and whether it is judged
@@ -255,7 +336,11 @@ export type ReadJudgment = "owner" | "changed" | "unchanged" | "unchanged-broad"
 /** How the read `read` of `window` is judged (the hook-window rule, the broad rules, the answer). */
 export function readJudgment(window: RequestsWindow, read: WindowRead): ReadJudgment {
   if (read.answer === "new") return "new";
-  if (window.source === "hook" && window.event !== null && isOwnersRead(read.key, window.event)) {
+  if (
+    window.source === "hook" &&
+    window.event !== null &&
+    isOwnersRead(read.key, window.event, window.ownerIssues)
+  ) {
     return "owner";
   }
   if (read.answer === "changed") return "changed";

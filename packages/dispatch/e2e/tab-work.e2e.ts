@@ -37,7 +37,7 @@ import {
 import { listedSession, setLiveSessions } from "./agents";
 import * as api from "./api";
 import { seedFakeGithub } from "./fake-github-helpers";
-import { openIssueDetails } from "./issue-details";
+import { issueDetailsButton, openIssueDetails } from "./issue-details";
 import { openAgentFromRail } from "./rail";
 import { shapeNamed } from "./shapes";
 import { parseTabWorkArgs, stepsOf, type TabWorkOptions } from "./tab-work/args";
@@ -46,6 +46,7 @@ import {
   type GroupUnknown,
   type GroupVerdict,
   type HiddenTab,
+  issueOfOwnerAnswer,
   judgeHidden,
   judgeLists,
   judgeLive,
@@ -57,6 +58,9 @@ import {
   type LiveTab,
   listFamilyOf,
   listItems,
+  type OwnerIssueRead,
+  ownerIssueRead,
+  ownerOfRead,
   type PollsTab,
   type RequestsWindow,
   readJudgment,
@@ -792,7 +796,14 @@ test("tab work of five pages, each event class, and the hidden, quiet and sign-i
     const html = (await opened?.text()) ?? "";
     const chunk = /<script\b[^>]*\btype="module"[^>]*\bsrc="([^"]+)"/u.exec(html)?.[1] ?? null;
     for (const step of entry.steps) {
-      if (step === "open-issue-details") await openIssueDetails(page);
+      if (step === "open-issue-details") {
+        // The issue page at a large shape draws its header later than `openIssueDetails` waits
+        // for its button, so the header gets as long as the page's mark below.
+        await expect(issueDetailsButton(page), `the ${name} page's issue header`).toBeVisible({
+          timeout: 120_000,
+        });
+        await openIssueDetails(page);
+      }
       if (step === "open-board-view")
         await page.getByRole("button", { exact: true, name: "Board" }).click();
       if (step === "open-agent-from-rail") await openAgentFromRail(page, viewed);
@@ -1231,6 +1242,33 @@ test("tab work of five pages, each event class, and the hidden, quiet and sign-i
   const signIn = steps.signIn ? await signInStep(browser, subjects) : null;
   if (signIn !== null) phase("the sign-in step");
 
+  // The issue that holds each ask and document the reads of a hook window name, read once for each
+  // id from the server as the reader: the hook-window rule judges a read of the event's own issue
+  // by it (`isOwnersRead`). An id the server does not answer, or that no issue holds, stays
+  // unresolved.
+  const ownerReads = new Map<string, OwnerIssueRead>();
+  for (const outcome of outcomes) {
+    if (outcome.classType === null || TAB_WORK_CLASSES[outcome.classType].source !== "hook")
+      continue;
+    for (const entry of log.slice(outcome.openedSeq, outcome.flushedSeq)) {
+      if (entry.entry !== "request") continue;
+      const url = new URL(entry.url);
+      if (requestKind(url, origin) !== "dispatch") continue;
+      const held = ownerIssueRead(ownerOfRead(readKey(entry.method, url)));
+      if (held !== undefined) ownerReads.set(held.id, held);
+    }
+  }
+  const ownerIssues = new Map<string, string>();
+  await eachLimited([...ownerReads.values()], 6, async (held) => {
+    const answered = await api.readAsTheTab(held.path, subjects.reader, {});
+    const issue = issueOfOwnerAnswer(held.kind, answered);
+    if (issue === null) {
+      diagnose(
+        `${held.id}: the server named no issue that holds it (status ${answered.status}), so a hook window reads it as another owner's`
+      );
+    } else ownerIssues.set(held.id, issue);
+  });
+
   // The lines, printed before any bound is judged.
   const loadRequestsOf = new Map<TabWorkPage, number>();
   const requestsWindows: RequestsWindow[] = [];
@@ -1280,6 +1318,7 @@ test("tab work of five pages, each event class, and the hidden, quiet and sign-i
         classType,
         event: outcome.state.classEvent,
         loadRequests,
+        ownerIssues,
         page,
         reads: reads.map(({ answer: judged, key, requests }) => ({
           answer: judged,

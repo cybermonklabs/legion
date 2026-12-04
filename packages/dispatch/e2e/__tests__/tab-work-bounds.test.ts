@@ -5,6 +5,7 @@ import {
   broadRuleLines,
   type HiddenTab,
   isOwnersRead,
+  issueOfOwnerAnswer,
   judgeHidden,
   judgeLists,
   judgeLive,
@@ -16,6 +17,8 @@ import {
   type LiveTab,
   listFamilyOf,
   listItems,
+  type OwnerIssues,
+  ownerIssueRead,
   ownerOfRead,
   type RequestsWindow,
   TAB_WORK_GROUPS,
@@ -39,11 +42,21 @@ const onA = (type: string): EventReading => ({
 const ISSUE_A = "GET /api/v1/issues/SHAPE-1";
 const COMMENTS_A = "GET /api/v1/issues/SHAPE-1/comments?limit=50";
 const INBOX = "GET /api/v1/inbox";
+const ASK_1 = "GET /api/v1/asks/ask-1";
+
+/** No ask or document resolved to an issue. */
+const NONE: OwnerIssues = new Map();
+/** The ask `ask-1` and the document `doc-1`, both of issue A. */
+const IN_A: OwnerIssues = new Map([
+  ["ask:ask-1", "SHAPE-1"],
+  ["artifact:doc-1", "SHAPE-1"],
+]);
 
 const window = (given: Partial<RequestsWindow>): RequestsWindow => ({
   classType: "comment.created",
   event: onA("comment.created"),
   loadRequests: 12,
+  ownerIssues: NONE,
   page: "issue",
   reads: [],
   source: "write",
@@ -92,18 +105,81 @@ describe("the owner of a read", () => {
     expect(ownerOfRead("GET /auth/whoami")).toEqual({ ownerKind: "list" });
   });
 
+  test("a path parameter after asks names an ask; a query of one id names the document or issue its kind names", () => {
+    expect(ownerOfRead(ASK_1)).toEqual({ ownerKey: "ask-1", ownerKind: "ask" });
+    expect(ownerOfRead("GET /api/v1/asks/ask-1/followers")).toEqual({
+      ownerKey: "ask-1",
+      ownerKind: "ask",
+    });
+    expect(ownerOfRead("GET /api/v1/references/questions?id=doc-1&kind=artifact")).toEqual({
+      ownerKey: "doc-1",
+      ownerKind: "artifact",
+    });
+    expect(ownerOfRead("GET /api/v2/me/marks?id=SHAPE-1&kind=issue")).toEqual({
+      ownerKey: "SHAPE-1",
+      ownerKind: "issue",
+    });
+    // Several ids, or a kind that names no owner, read a list wider than one owner.
+    expect(ownerOfRead("GET /api/v2/me/marks?id=SHAPE-1&id=SHAPE-2&kind=issue")).toEqual({
+      ownerKind: "list",
+    });
+    expect(ownerOfRead("GET /api/v1/references/questions?id=ask-1&kind=comment")).toEqual({
+      ownerKind: "list",
+    });
+  });
+
+  test("the issue that holds an ask or a document is the one the server's answer to its read names", () => {
+    expect(ownerIssueRead(ownerOfRead("GET /api/v1/asks/ask-1/followers"))).toEqual({
+      id: "ask:ask-1",
+      kind: "ask",
+      path: "/api/v1/asks/ask-1",
+    });
+    expect(
+      ownerIssueRead(ownerOfRead("GET /api/v1/references/questions?id=doc-1&kind=artifact"))
+    ).toEqual({ id: "artifact:doc-1", kind: "artifact", path: "/api/v1/artifacts/doc-1" });
+    expect(ownerIssueRead(ownerOfRead(ISSUE_A))).toBeUndefined();
+    expect(ownerIssueRead(ownerOfRead(INBOX))).toBeUndefined();
+    expect(
+      issueOfOwnerAnswer("ask", { body: { ask: { issue_key: "SHAPE-1" } }, status: 200 })
+    ).toBe("SHAPE-1");
+    expect(issueOfOwnerAnswer("artifact", { body: { issue_key: "SHAPE-1" }, status: 200 })).toBe(
+      "SHAPE-1"
+    );
+    // A project document, and an id the server does not answer, have no issue.
+    expect(issueOfOwnerAnswer("artifact", { body: { issue_key: null }, status: 200 })).toBeNull();
+    expect(issueOfOwnerAnswer("ask", { body: { code: "NOT_FOUND" }, status: 404 })).toBeNull();
+  });
+
   test("a read is the event's own when it names the event's issue or document, or its project for a project's event", () => {
-    expect(isOwnersRead(ISSUE_A, onA("comment.created"))).toBe(true);
-    expect(isOwnersRead("GET /api/v1/issues/SHAPE-2", onA("comment.created"))).toBe(false);
+    expect(isOwnersRead(ISSUE_A, onA("comment.created"), NONE)).toBe(true);
+    expect(isOwnersRead("GET /api/v1/issues/SHAPE-2", onA("comment.created"), NONE)).toBe(false);
     // An issues list of A's project is a list wider than A.
-    expect(isOwnersRead("GET /api/v1/issues?project=SHAPE", onA("comment.created"))).toBe(false);
-    expect(isOwnersRead(INBOX, onA("ask.opened"))).toBe(false);
+    expect(isOwnersRead("GET /api/v1/issues?project=SHAPE", onA("comment.created"), NONE)).toBe(
+      false
+    );
+    expect(isOwnersRead(INBOX, onA("ask.opened"), NONE)).toBe(false);
     const ofDocument = { ...onA("artifact.version"), artifactId: "doc-1" };
-    expect(isOwnersRead("GET /api/v1/artifacts/doc-1/text", ofDocument)).toBe(true);
-    expect(isOwnersRead("GET /api/v1/artifacts/doc-2/text", ofDocument)).toBe(false);
+    expect(isOwnersRead("GET /api/v1/artifacts/doc-1/text", ofDocument, NONE)).toBe(true);
+    expect(isOwnersRead("GET /api/v1/artifacts/doc-2/text", ofDocument, NONE)).toBe(false);
     const ofProject = { ...onA("project.updated"), issueKey: null };
-    expect(isOwnersRead("GET /api/v1/issues?project=SHAPE", ofProject)).toBe(true);
-    expect(isOwnersRead(ISSUE_A, ofProject)).toBe(false);
+    expect(isOwnersRead("GET /api/v1/issues?project=SHAPE", ofProject, NONE)).toBe(true);
+    expect(isOwnersRead(ISSUE_A, ofProject, NONE)).toBe(false);
+  });
+
+  test("an ask or a document the server places in the event's issue is the event's own; an unresolved one is another owner's", () => {
+    const reads = [
+      ASK_1,
+      "GET /api/v1/artifacts/doc-1",
+      "GET /api/v1/artifacts/doc-1/text",
+      "GET /api/v1/references/questions?id=doc-1&kind=artifact",
+    ];
+    // An event of A that names no document.
+    const ofA = onA("ask.handed_back");
+    const ofB = { ...onA("ask.handed_back"), issueKey: "SHAPE-2" };
+    expect(reads.filter((key) => isOwnersRead(key, ofA, IN_A))).toEqual(reads);
+    expect(reads.filter((key) => isOwnersRead(key, ofB, IN_A))).toEqual([]);
+    expect(reads.filter((key) => isOwnersRead(key, ofA, NONE))).toEqual([]);
+    expect(isOwnersRead("GET /api/v1/asks/ask-2", ofA, IN_A)).toBe(false);
   });
 });
 
@@ -194,6 +270,33 @@ describe("requests", () => {
     ]);
   });
 
+  test("hook window: a read of an ask the server places in the event's issue is the event's own, one request at most", () => {
+    const hook = (requests: number, ownerIssues: OwnerIssues) =>
+      window({
+        classType: "ask.handed_back",
+        event: onA("ask.handed_back"),
+        ownerIssues,
+        reads: [{ answer: "unchanged", key: ASK_1, requests }],
+        source: "hook",
+      });
+    expect(judgeRequests([hook(1, IN_A)]).breaches).toEqual([]);
+    expect(judgeRequests([hook(2, IN_A)]).breaches).toEqual([
+      {
+        classType: "ask.handed_back",
+        count: 2,
+        group: "requests",
+        hookWindow: true,
+        page: "issue",
+        read: ASK_1,
+        why: "more than one request to a read of the published event's owner",
+      },
+    ]);
+    // An ask the server placed in no issue is another owner's read.
+    expect(judgeRequests([hook(1, NONE)]).breaches.map((item) => item.why)).toEqual([
+      "a request to a read that a published event did not change",
+    ]);
+  });
+
   test("hook window: one request to a read of another owner, or to the whole Inbox, breaches", () => {
     const hook = window({
       classType: "ask.opened",
@@ -231,6 +334,8 @@ describe("requests", () => {
       reads: [{ answer: "unchanged", key: ISSUE_A, requests: 1 }],
     });
     expect(judgeRequests([allowed]).breaches).toEqual([]);
+    // A change of access names an ask read as it names a document read.
+    expect(BROAD_RULES.some((rule) => rule.names(access, ASK_1))).toBe(true);
     const twice = window({
       ...allowed,
       reads: [{ answer: "unchanged", key: ISSUE_A, requests: 2 }],
