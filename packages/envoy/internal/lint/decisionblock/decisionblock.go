@@ -1,8 +1,7 @@
-// Package decisionblock holds R2 of the decision block's refusal (dispatch://INFRA-1201): a body
-// a person reads is refused when it holds a decision block, the rule written once, in the shared
-// check itemblocks.Check and the one helper that words its answer, api's blockBoundError
-// (internal/dispatch/api/server.go), so DECISION_BLOCK_IN_BODY is one refusal with one wording
-// and a writer added later gets it.
+// Package decisionblock holds R2 of the decision block's refusal: a body a person reads is refused
+// when it holds a decision block, the rule written once, in the shared check itemblocks.Check and
+// the one helper that words its answer, api's blockBoundError (internal/dispatch/api/server.go), so
+// DECISION_BLOCK_IN_BODY is one refusal with one wording and a writer added later gets it.
 //
 // The rule reads the server program as package program summarises it, in each root pass (a main
 // package, a test package) whose closure holds package api, and each route of api's table (package
@@ -64,8 +63,8 @@ type Exemption struct {
 	Route, Reason string
 }
 
-// askExemption is why Exempt leaves the ask creates unrefused: the decision recorded as "An ask's
-// own question, its options and its answers are left alone" (dispatch://INFRA-1201/artifact/decisions-md).
+// askExemption is why Exempt leaves the ask creates unrefused: an ask's own question, its options
+// and its answers are left alone.
 const askExemption = "an ask's question and options are held by validateAskWording, and a decision block in an ask is left alone (dispatch://INFRA-1201/artifact/decisions-md)"
 
 // askEditExemption is why Exempt leaves the ask edits unrefused.
@@ -83,13 +82,13 @@ const handoffExemption = "the body is one JSON object, held to contracts.Dispatc
 // member of its own is read by no walk, so this list is kept by hand there, and nothing derives
 // it or fails when a later route joins it.
 //
-// The five ask writes are left alone by one decision (dispatch://INFRA-1201/artifact/decisions-md):
-// the same card is drawn for a decision block written in an ask's question, an option's label, an
-// answer's text or a resolution's reason, and none of those writes is refused, because an ask
-// already reaches a person, so a block inside one is ugly rather than silent; because that wording
-// is held by the ask's own check (validateAskWording, asks.go) and not by the body bound this rule
-// sits beside; and because refusing a person's answer text would stop the one act the issue exists
-// to protect. Each /api/v2 route of the same writes is left alone for its /api/v1 route's reason.
+// The five ask writes are left alone by one decision: the same card is drawn for a decision block
+// written in an ask's question, an option's label, an answer's text or a resolution's reason, and
+// none of those writes is refused, because an ask already reaches a person, so a block inside one
+// is ugly rather than silent; because that wording is held by the ask's own check
+// (validateAskWording, asks.go) and not by the body bound this rule sits beside; and because
+// refusing a person's answer text would stop the one act the issue exists to protect. Each /api/v2
+// route of the same writes is left alone for its /api/v1 route's reason.
 var Exempt = []Exemption{
 	{"POST /api/v1/issues/{key}/handoffs/{phase}", handoffExemption},
 	// Its /api/v2 route, the same write with the phase in the body
@@ -148,12 +147,7 @@ func run(pass *analysis.Pass, census Census) error {
 	if api == nil {
 		return nil
 	}
-	for _, unread := range result.Routes.Unreadable {
-		program.Report(pass, unread.Site, "the route reader cannot read a declaration of package api (%s), so the rule cannot tell whether its route is keyed, what serves it or what it takes", unread.Why)
-	}
-	for unread := range result.Routes.UnreadFields(unreadFields...) {
-		program.Report(pass, unread.Site, "the route reader cannot read the %s of a route of package api (%s), so the rule cannot tell whether the route is keyed, what serves it or what it takes", unread.Field, unread.Why)
-	}
+	program.ReportUnread(pass, result.Routes, "whether %s is keyed, what serves it or what it takes", unreadFields...)
 	gone := false
 	for _, check := range []struct{ name, path string }{{program.DecisionBlockCheck, itemblocksPackage}, {program.DecisionBlockRefusal, apiPackage}} {
 		if len(p.Named(check.name)) > 0 {

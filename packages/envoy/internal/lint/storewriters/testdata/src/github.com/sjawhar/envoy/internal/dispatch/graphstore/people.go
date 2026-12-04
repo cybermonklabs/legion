@@ -6,7 +6,7 @@ func QueueAuthored(batch any) error {
 }
 
 // QueueReached no longer runs a writer.
-func QueueReached(batch any) error { // want `^storewriters: lockstep\.StoreWriteCallSites lists graphstore/people\.go#QueueReached, and no file of the module holds a call of a store writer there any more: take it off the list, since the proofs of the writers rest on it naming the ones there are$`
+func QueueReached(batch any) error { // want `^storewriters: graphstoretest\.StoreWriteCallSites lists graphstore/people\.go#QueueReached, and no file of the module holds a call of a store writer there any more: take it off the list, since the proofs of the writers rest on it naming the ones there are$`
 	return nil
 }
 

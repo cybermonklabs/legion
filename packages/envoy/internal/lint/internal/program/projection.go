@@ -11,14 +11,14 @@ import (
 	"strings"
 
 	"github.com/sjawhar/envoy/internal/dispatch/graphcensus/censustest"
+	"github.com/sjawhar/envoy/internal/lint/internal/sqltext"
 )
 
-// The writes of a projected table a function's body holds, read as the deleted source scan of
-// TestNoProjectionRowIsWrittenWithoutTheStore read them (projection_store_test.go): each string
-// literal that writes one of the tables censustest.ProjectedColumns names, and each write whose
-// table is built at run time, the part of a + chain after a literal ending at a write's head or
-// the argument of a fmt.Sprintf verb at one. What such a write sets, and whether a store write
-// must cover it, is the rule's to read from the text kept here.
+// The writes of a projected table a function's body holds: each string literal that writes one of
+// the tables censustest.ProjectedColumns names, and each write whose table is built at run time,
+// the part of a + chain after a literal ending at a write's head or the argument of a fmt.Sprintf
+// verb at one. What such a write sets, and whether a store write must cover it, is the rule's
+// (projectionwrites) to read from the text kept here.
 
 // ProjectionWriteHead matches the head of every statement that writes a projected table: an
 // insert or a delete, which makes or unmakes a row, and an update, which changes columns of a row
@@ -35,13 +35,10 @@ func literalAlternation(words []string) string {
 	return strings.Join(quoted, "|")
 }
 
-// runtimeTableHead matches a literal that ends where a write's table begins, the expression after
-// it in a concatenation naming that table; formattedTableHead matches the head of a write whose
-// table a format's verb names.
-var (
-	runtimeTableHead   = regexp.MustCompile(`(?is)\b(insert\s+into|delete\s+from|update)\s+(?:only\s+)?$`)
-	formattedTableHead = regexp.MustCompile(`(?is)\b(insert\s+into|delete\s+from|update)\s+(?:only\s+)?%[sv]`)
-)
+// runtimeTableHead matches text that ends where a write's table begins: a literal of a
+// concatenation, the expression after it naming that table, or the text of a format before the
+// verb whose argument names it.
+var runtimeTableHead = regexp.MustCompile(`(?is)\b(insert\s+into|delete\s+from|update)\s+(?:only\s+)?$`)
 
 // How a statement's text goes on past its table, by its verb's first word: an update's alias and
 // set (UpdateGoesOn, which ends at the set), a delete's alias and where, using or returning or
@@ -141,7 +138,8 @@ func (b *builder) concatenatedTableWrites(parts []ast.Expr) []RuntimeWrite {
 }
 
 // formattedTableWrites finds each write in a fmt.Sprintf format whose table one of the format's
-// verbs names: `update %s set ...`, the table being the argument that verb takes.
+// %s or %v verbs names: `update %s set ...` or `update %[2]s set ...`, the table being the argument
+// that verb takes as fmt reads the format (sqltext.Printf).
 func (b *builder) formattedTableWrites(call *ast.CallExpr) []RuntimeWrite {
 	if len(call.Args) == 0 {
 		return nil
@@ -151,33 +149,31 @@ func (b *builder) formattedTableWrites(call *ast.CallExpr) []RuntimeWrite {
 		return nil
 	}
 	var found []RuntimeWrite
-	for _, head := range formattedTableHead.FindAllStringSubmatchIndex(format, -1) {
-		rest := format[head[1]:]
+	var reading sqltext.Printf
+	for at := 0; at < len(format); at++ {
+		if format[at] != '%' {
+			continue
+		}
+		directive, end, argument := reading.Directive(format, at)
+		start := at
+		at = end - 1
+		if directive != 's' && directive != 'v' {
+			continue
+		}
+		head := runtimeTableHead.FindStringSubmatchIndex(format[:start])
+		if head == nil {
+			continue
+		}
+		rest := format[end:]
 		verb := VerbOf(format[head[2]:head[3]])
 		if !goesOn(verb, rest) {
 			continue
 		}
 		table := "an argument the call does not pass"
-		if argument := 1 + formatVerbs(format[:head[1]-2]); argument < len(call.Args) {
-			table = types.ExprString(call.Args[argument])
+		if 1+argument < len(call.Args) {
+			table = types.ExprString(call.Args[1+argument])
 		}
 		found = append(found, RuntimeWrite{At: b.literalAt(literal, format, head[0]), Verb: verb, Table: table, Rest: rest})
 	}
 	return found
-}
-
-// formatVerbs counts the verbs of a format, each of which takes one argument; %% takes none.
-func formatVerbs(format string) int {
-	verbs := 0
-	for index := 0; index < len(format); index++ {
-		if format[index] != '%' {
-			continue
-		}
-		if index+1 < len(format) && format[index+1] == '%' {
-			index++
-			continue
-		}
-		verbs++
-	}
-	return verbs
 }

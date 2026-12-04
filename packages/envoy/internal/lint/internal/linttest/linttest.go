@@ -1,7 +1,8 @@
 // Package linttest holds what the code-rule analyzers' tests share: a recorder that takes
 // analysistest's complaints in place of a *testing.T, the run of a rule judged in a package's test
-// pass alone, and the runs that judge a diagnostic a root reports in a file analysistest cannot
-// match to a // want row.
+// pass alone, the run that answers the diagnostics a root reports in a file analysistest cannot
+// match to a // want row, the run of a tree that holds no // want row, and the check that each
+// package a rule reads is a package of the module.
 package linttest
 
 import (
@@ -17,10 +18,9 @@ import (
 
 	"golang.org/x/tools/go/analysis"
 	"golang.org/x/tools/go/analysis/analysistest"
-)
 
-// modulePath is the import path of the module the analyzers' testdata lay their packages under.
-const modulePath = "github.com/sjawhar/envoy"
+	"github.com/sjawhar/envoy/internal/lint/internal/report"
+)
 
 // Recorder takes analysistest's complaints in place of a *testing.T, so a test can judge them.
 type Recorder struct {
@@ -101,18 +101,36 @@ func RunTestPass(t *testing.T, dir string, a *analysis.Analyzer, path string) {
 	}
 }
 
+// A Filter picks the diagnostics of a pass that Reported answers: unmatched is whether no // want
+// row of the pass's own files matches the diagnostic, so that analysistest takes it for
+// unexpected.
+type Filter func(pass *analysis.Pass, diagnostic analysis.Diagnostic, unmatched bool) bool
+
+// Unmatched picks each diagnostic no // want row matches. It is the filter of a root that reports
+// in a file a package of the same run reads too (api's own test variant and the plain api pass),
+// held here rather than by // want rows the other pass would miss.
+func Unmatched(_ *analysis.Pass, _ analysis.Diagnostic, unmatched bool) bool {
+	return unmatched
+}
+
+// Elsewhere picks each diagnostic in a file of another package than the pass's: analysistest
+// matches a diagnostic to the // want rows of the reporting pass's own files alone, so it takes
+// each of those for unexpected.
+func Elsewhere(pass *analysis.Pass, diagnostic analysis.Diagnostic, _ bool) bool {
+	name := pass.Fset.Position(diagnostic.Pos).Filename
+	return !slices.ContainsFunc(pass.Files, func(file *ast.File) bool { return pass.Fset.File(file.Pos()).Name() == name })
+}
+
 // Reported runs a over patterns of dir, holding each // want row of a pass's own files as
-// analysistest holds it, and returns each other diagnostic as "<pass>: <file>:<line>: <message>",
-// the pass named by its package's ID and the file by its path in the module, each less the
-// module's path, sorted. A diagnostic no // want row matches is one analysistest calls
-// unexpected; each such complaint is taken as that diagnostic, and any other complaint fails the
-// test. A root that reports in a file a package of the same run reads too (api's own test variant
-// and the plain api pass) is held here rather than by // want rows the other pass would miss.
-func Reported(t *testing.T, dir string, a *analysis.Analyzer, patterns ...string) []string {
+// analysistest holds it, and returns each diagnostic keep picks as "<pass>: <file>:<line>:
+// <message>", the pass named by its package's ID and the file by its path in the module, each
+// less the module's path, sorted. analysistest's complaint of each such diagnostic, when it makes
+// one, is taken as that diagnostic, and any other complaint fails the test.
+func Reported(t *testing.T, dir string, a *analysis.Analyzer, keep Filter, patterns ...string) []string {
 	t.Helper()
 	var complaints Recorder
 	results := analysistest.Run(&complaints, dir, a, patterns...)
-	module := filepath.Join(dir, "src", filepath.FromSlash(modulePath))
+	module := filepath.Join(dir, "src", filepath.FromSlash(report.ModulePath))
 	unexpected := map[string]int{}
 	for _, complaint := range complaints.Complaints {
 		unexpected[complaint]++
@@ -126,63 +144,22 @@ func Reported(t *testing.T, dir string, a *analysis.Analyzer, patterns ...string
 			at := result.Pass.Fset.Position(diagnostic.Pos)
 			gopath := filepath.ToSlash(strings.TrimPrefix(at.Filename, filepath.Join(dir, "src")+string(filepath.Separator)))
 			complaint := fmt.Sprintf("%s:%d:%d: unexpected diagnostic: %s", gopath, at.Line, at.Column, diagnostic.Message)
-			if unexpected[complaint] == 0 {
+			if !keep(result.Pass, diagnostic, unexpected[complaint] > 0) {
 				continue
 			}
-			unexpected[complaint]--
+			if unexpected[complaint] > 0 {
+				unexpected[complaint]--
+			}
 			file, err := filepath.Rel(module, at.Filename)
 			if err != nil {
 				t.Fatal(err)
 			}
-			pass := strings.ReplaceAll(result.Action.Package.ID, modulePath+"/", "")
+			pass := strings.ReplaceAll(result.Action.Package.ID, report.ModulePath+"/", "")
 			got = append(got, fmt.Sprintf("%s: %s:%d: %s", pass, filepath.ToSlash(file), at.Line, diagnostic.Message))
 		}
 	}
 	for complaint, count := range unexpected {
 		if count > 0 {
-			t.Errorf("analysistest: %s", complaint)
-		}
-	}
-	slices.Sort(got)
-	return got
-}
-
-// ReportedElsewhere runs a over patterns of dir, holding each // want row of a pass's own files as
-// analysistest holds it, and returns each diagnostic a pass reports in a file of another package
-// as "<pass>: <file>:<line>: <message>", the pass named by its package's ID and the file by its
-// path in the module, each less the module's path, sorted. analysistest matches a diagnostic to
-// the // want rows of the reporting pass's own files alone, so it takes each of those for
-// unexpected; anything else it says fails the test.
-func ReportedElsewhere(t *testing.T, dir string, a *analysis.Analyzer, patterns ...string) []string {
-	t.Helper()
-	var complaints Recorder
-	results := analysistest.Run(&complaints, dir, a, patterns...)
-	module := filepath.Join(dir, "src", filepath.FromSlash(modulePath))
-	var got, elsewhere []string
-	for _, result := range results {
-		if result.Pass == nil {
-			continue
-		}
-		own := map[string]bool{}
-		for _, file := range result.Pass.Files {
-			own[result.Pass.Fset.File(file.Pos()).Name()] = true
-		}
-		for _, diagnostic := range result.Diagnostics {
-			at := result.Pass.Fset.Position(diagnostic.Pos)
-			if own[at.Filename] {
-				continue
-			}
-			file, err := filepath.Rel(module, at.Filename)
-			if err != nil {
-				t.Fatal(err)
-			}
-			pass := strings.ReplaceAll(result.Action.Package.ID, modulePath+"/", "")
-			got = append(got, fmt.Sprintf("%s: %s:%d: %s", pass, filepath.ToSlash(file), at.Line, diagnostic.Message))
-			elsewhere = append(elsewhere, fmt.Sprintf(":%d:%d: unexpected diagnostic: %s", at.Line, at.Column, diagnostic.Message))
-		}
-	}
-	for _, complaint := range complaints.Complaints {
-		if !slices.ContainsFunc(elsewhere, func(suffix string) bool { return strings.HasSuffix(complaint, suffix) }) {
 			t.Errorf("analysistest: %s", complaint)
 		}
 	}
@@ -202,5 +179,83 @@ func Expect(t *testing.T, got []string, want ...string) {
 	}
 	if !matches {
 		t.Errorf("the roots report\n\t%s\nwant lines starting\n\t%s", strings.Join(got, "\n\t"), strings.Join(want, "\n\t"))
+	}
+}
+
+// Diagnostics runs a under a recorder over the packages of the tree at dir that pattern names, a
+// tree that holds no // want row, and answers each diagnostic of each pass as "<package id> <file
+// relative to the module directory>:<line>: <message>", sorted, and the number of distinct
+// positions it reports at in each file it names. It fails the test on any complaint of
+// analysistest but an unexpected diagnostic of a, which a diagnostic in a file the build leaves
+// out is too, since analysistest reads no // want row of such a file.
+func Diagnostics(t *testing.T, dir string, a *analysis.Analyzer, pattern string) (found []string, counts map[string]int) {
+	t.Helper()
+	unexpected := regexp.MustCompile(`^\S+:\d+:\d+: unexpected diagnostic: ` + regexp.QuoteMeta(a.Name) + `: `)
+	moduleDir := filepath.Join(dir, "src", filepath.FromSlash(report.ModulePath))
+	var complaints Recorder
+	results := analysistest.Run(&complaints, dir, a, pattern)
+	for _, complaint := range complaints.Complaints {
+		if !unexpected.MatchString(complaint) {
+			t.Errorf("analysistest: %s", complaint)
+		}
+	}
+	counts = map[string]int{}
+	positions := map[string]bool{}
+	for _, result := range results {
+		if result.Pass == nil {
+			t.Errorf("analysistest ran no pass of %s", result.Action)
+			continue
+		}
+		for _, diagnostic := range result.Diagnostics {
+			position := result.Pass.Fset.Position(diagnostic.Pos)
+			file, err := filepath.Rel(moduleDir, position.Filename)
+			if err != nil {
+				t.Fatal(err)
+			}
+			file = filepath.ToSlash(file)
+			found = append(found, fmt.Sprintf("%s %s:%d: %s", result.Action.Package.ID, file, position.Line, diagnostic.Message))
+			if key := position.String(); !positions[key] {
+				positions[key] = true
+				counts[file]++
+			}
+		}
+	}
+	slices.Sort(found)
+	return found, counts
+}
+
+// PackageDir is the directory of the module's package at path, from the directory of an
+// analyzer's package (internal/lint/<name>), which go test runs its tests in. Where path is no
+// package path of the module it fails the test, and ok is false.
+func PackageDir(t *testing.T, path string) (dir string, ok bool) {
+	t.Helper()
+	within, ok := strings.CutPrefix(path, report.ModulePath+"/")
+	if !ok {
+		t.Errorf("the rule names %s, which is no package of the module", path)
+		return "", false
+	}
+	return filepath.Join("..", "..", "..", filepath.FromSlash(within)), true
+}
+
+// RequirePackages holds that each of paths, the packages a rule reads, is a package of the module,
+// packages/envoy, whose directory holds a non-test Go file, so a package that was moved or deleted
+// fails the test: a rule that returns for any other package would pass by reading nothing.
+func RequirePackages(t *testing.T, paths ...string) {
+	t.Helper()
+	for _, path := range paths {
+		dir, ok := PackageDir(t, path)
+		if !ok {
+			continue
+		}
+		entries, err := os.ReadDir(dir)
+		if err != nil {
+			t.Errorf("the rule reads %s, which is no directory of the module: %v", path, err)
+			continue
+		}
+		if !slices.ContainsFunc(entries, func(entry os.DirEntry) bool {
+			return entry.Type().IsRegular() && strings.HasSuffix(entry.Name(), ".go") && !strings.HasSuffix(entry.Name(), "_test.go")
+		}) {
+			t.Errorf("the rule reads %s, whose directory holds no non-test Go file", path)
+		}
 	}
 }

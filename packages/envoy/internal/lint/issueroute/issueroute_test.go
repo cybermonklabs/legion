@@ -10,12 +10,11 @@ import (
 	"github.com/sjawhar/envoy/internal/lint/issueroute"
 )
 
-// The Go half of the deleted TestOnlyTheIssuePatchWritesTheRoute, with the rows of its control
-// TestTheRouteWriterGuardSeesAPlantedWriter: a statement that writes an issue's route (the plant
-// in lockCommentOwner, an update over several lines, an insert, a copy and updates under an alias,
-// only and a schema, one built from a constant and one around a call) and a set("route", ...)
-// call outside the PATCH, in api or another package, are reported; the PATCH's one call, another
-// column, a read of the route, a test file, a method named set and the rule's own pattern are not.
+// A statement that writes an issue's route (the plant in lockCommentOwner, an update over several
+// lines, an insert, a copy and updates under an alias, only and a schema, one built from a
+// constant and one around a call) and a set("route", ...) call outside the PATCH, in api or
+// another package, are reported; the PATCH's one call, another column, a read of the route, a test
+// file, a method named set and the rule's own pattern are not.
 func TestAWriteOfTheRouteOutsideThePatchIsReported(t *testing.T) {
 	t.Parallel()
 	analysistest.Run(t, analysistest.TestData(), issueroute.Analyzer,

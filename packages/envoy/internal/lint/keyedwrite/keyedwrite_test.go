@@ -14,21 +14,20 @@ import (
 	"github.com/sjawhar/envoy/internal/lint/keyedwrite"
 )
 
-// In two roots
-// that hold api, a main package and a test package: from the handlers of the keyed routes (a
-// POST, a test hook's POST, a PUT of a row /api/v2 binds, a POST of a row /api/v2 alone serves),
-// each bare write on the shared pool or another pool is reported where it is made, in the
+// In two roots that hold api, a main package and a test package: from the handlers of the keyed
+// routes (a POST, a test hook's POST, a PUT of a row /api/v2 binds, a POST of a row /api/v2 alone
+// serves), each bare write on the shared pool or another pool is reported where it is made, in the
 // handler, in a function literal handed to a Go method or a go statement, through the caller that
 // names the SQL of a function that takes it as a parameter, a select of a SQL function that
 // writes, an unreadable statement, a CopyFrom, a SendBatch and a transaction begun on another
-// pool; the plant of the deleted rule, in createStoredMessage, is reported. A function a main
-// package stores in a variable a handler calls through is reported by the main package's pass
-// alone, at its // want row. What the rule leaves is not: a stop, an allowed write, detached work,
-// reads, a select of SQL functions that write nothing, the shared pool's transaction, a read-only
-// one, the routes that are no keyed route (a GET, a PUT of /api/v1, a DELETE of the INFRA-979
-// tree), and a store a test file makes. Nor is the row write of specresults.Insert, which the test
-// package's root resolves to the QueryRow of horizontest's dialed connection, a stop that names
-// the interface method it implements.
+// pool; the plant, in createStoredMessage, is reported. A function a main package stores in a
+// variable a handler calls through is reported by the main package's pass alone, at its // want
+// row. What the rule leaves is not: a stop, an allowed write, detached work, reads, a select of
+// SQL functions that write nothing, the shared pool's transaction, a read-only one, the routes
+// that are no keyed route (a GET, a PUT of /api/v1, a DELETE of the INFRA-979 tree), and a store a
+// test file makes. Nor is the row write of specresults.Insert, which the test package's root
+// resolves to the QueryRow of horizontest's dialed connection, a stop that names the interface
+// method it implements.
 func TestEachBareWriteAKeyedHandlerReachesIsReported(t *testing.T) {
 	t.Parallel()
 	var want []string
@@ -50,7 +49,7 @@ func TestEachBareWriteAKeyedHandlerReachesIsReported(t *testing.T) {
 			at(97, "api.server.reset, a bare write: truncate notes"),
 		)
 	}
-	linttest.Expect(t, linttest.ReportedElsewhere(t, analysistest.TestData(), keyedwrite.Analyzer, "github.com/sjawhar/envoy/cmd/tool", "github.com/sjawhar/envoy/internal/dispatch/apitest"), want...)
+	linttest.Expect(t, linttest.Reported(t, analysistest.TestData(), keyedwrite.Analyzer, linttest.Elsewhere, "github.com/sjawhar/envoy/cmd/tool", "github.com/sjawhar/envoy/internal/dispatch/apitest"), want...)
 }
 
 // The stale entries of the rule's censuses: writeComment renamed (the plant) and persistSuggestions, the
@@ -62,7 +61,7 @@ func TestEachBareWriteAKeyedHandlerReachesIsReported(t *testing.T) {
 // value.
 func TestAStaleEntryOfACensusIsReported(t *testing.T) {
 	t.Parallel()
-	linttest.Expect(t, linttest.ReportedElsewhere(t, filepath.Join(analysistest.TestData(), "stale"), keyedwrite.Analyzer, "github.com/sjawhar/envoy/cmd/tool"),
+	linttest.Expect(t, linttest.Reported(t, filepath.Join(analysistest.TestData(), "stale"), keyedwrite.Analyzer, linttest.Elsewhere, "github.com/sjawhar/envoy/cmd/tool"),
 		"cmd/tool: internal/dispatch/api/api.go:35: keyedwrite: the route reader cannot read the Method of a route of package api",
 		"cmd/tool: internal/dispatch/api/api.go:5: keyedwrite: the rule finds no function api.server.persistSuggestions, which a census of keyedwrite names",
 		"cmd/tool: internal/dispatch/api/api.go:5: keyedwrite: the rule finds no function api.server.writeComment, which a census of keyedwrite names",
@@ -83,7 +82,7 @@ func TestAStaleEntryOfACensusIsReported(t *testing.T) {
 // horizontest's.
 func TestAStopThatNoLongerImplementsItsInterfaceIsReported(t *testing.T) {
 	t.Parallel()
-	got := linttest.ReportedElsewhere(t, filepath.Join(analysistest.TestData(), "unimplemented"), keyedwrite.Analyzer, "github.com/sjawhar/envoy/cmd/tool")
+	got := linttest.Reported(t, filepath.Join(analysistest.TestData(), "unimplemented"), keyedwrite.Analyzer, linttest.Elsewhere, "github.com/sjawhar/envoy/cmd/tool")
 	got = slices.DeleteFunc(got, func(line string) bool { return !strings.Contains(line, "internal/dispatch/horizontest/") })
 	linttest.Expect(t, got,
 		"cmd/tool: internal/dispatch/horizontest/horizontest.go:16: keyedwrite: keyedwrite.Stops stops at horizontest.dialed.QueryRow as an implementation of specresults.RowQueryer.QueryRow, and no call of that method in the program resolves to it",
@@ -91,8 +90,7 @@ func TestAStopThatNoLongerImplementsItsInterfaceIsReported(t *testing.T) {
 }
 
 // The SQL functions the migrations define to write make a select of them a write, and a select of
-// SQL functions that write nothing is none: the statements of the deleted control
-// TestTheKeyedWriteGuardSeesWhatItGuards.
+// SQL functions that write nothing is none.
 func TestASelectOfAWritingSQLFunctionIsAWrite(t *testing.T) {
 	t.Parallel()
 	for _, statement := range []string{

@@ -13,8 +13,8 @@
 // seed, a hold written through the store's writer - stays in the _test.go files of the package
 // that uses it.
 //
-// It also holds the register of the store's writers, each beside the test that drives its lock
-// steps (StoreWriteCallSites), which graphcensus's tests and the code-rule analyzer storewriters read.
+// The register of the store's writers, each beside the test that drives its lock steps through
+// this package, is graphstoretest.StoreWriteCallSites.
 package lockstep
 
 import (

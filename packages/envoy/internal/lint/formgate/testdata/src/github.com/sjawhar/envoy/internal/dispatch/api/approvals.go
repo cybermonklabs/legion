@@ -1,5 +1,5 @@
-// Package api holds the form gate's call sites, the writers that open an ask, and plants of each
-// shape the deleted test's controls planted.
+// Package api holds the form gate's call sites, the writers that open an ask, and a plant of each
+// shape the rule reports.
 package api
 
 import "github.com/sjawhar/envoy/internal/dispatch/docs"

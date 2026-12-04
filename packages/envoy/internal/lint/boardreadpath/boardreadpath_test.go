@@ -17,8 +17,8 @@ import (
 // field of server whose type holds the facts or their population (a map of legionfacts.Row, a
 // *metrics.Population, a slice of Row, a struct holding a map of Row). The close's own lines, a
 // length that names no stored fact, a method call through a value, a field of a type other than
-// server, a field a comment names the facts beside, the files off the read path (the controls of
-// the deleted test: legionfacts/facts.go, legion/legiontest), and a close whose length is made in
+// server, a field a comment names the facts beside, the files off the read path
+// (legionfacts/facts.go, legion/legiontest), and a close whose length is made in
 // legion/metrics' grow.go, which legionfacts reads through its fact, are not.
 func TestAFactComputedOnTheReadPathIsReported(t *testing.T) {
 	t.Parallel()

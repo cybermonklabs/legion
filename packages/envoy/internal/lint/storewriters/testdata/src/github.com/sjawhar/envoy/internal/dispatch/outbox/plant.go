@@ -10,7 +10,7 @@ func (writer) Write(batch any) error { return nil }
 
 // plantedStoreWrite is the plant: a writer of the store the register does not list.
 func plantedStoreWrite(batch any) error {
-	return graphstore.Write(batch) // want `^storewriters: outbox/plant\.go#plantedStoreWrite writes the store \(graphstore\.Write at internal/dispatch/outbox/plant\.go:13\) and lockstep\.StoreWriteCallSites does not list it`
+	return graphstore.Write(batch) // want `^storewriters: outbox/plant\.go#plantedStoreWrite writes the store \(graphstore\.Write at internal/dispatch/outbox/plant\.go:13\) and graphstoretest\.StoreWriteCallSites does not list it`
 }
 
 // passOn hands a writer on as a value.

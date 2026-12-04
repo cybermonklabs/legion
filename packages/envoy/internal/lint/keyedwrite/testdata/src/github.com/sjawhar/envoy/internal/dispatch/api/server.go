@@ -112,7 +112,7 @@ func (s *server) postMessage(w http.ResponseWriter, r *http.Request) {
 	_, _ = s.messageDeliveryRoute(ctx)
 }
 
-// createStoredMessage holds the plant of the deleted guard's rule as its first statement.
+// createStoredMessage holds the plant, a bare write on the shared pool, as its first statement.
 func (s *server) createStoredMessage(ctx context.Context, issueKey string) {
 	_ = s.pool.Exec(ctx, "update issues set updated_at = now() where key = $1", issueKey)
 	_ = s.pool.Begin(ctx)

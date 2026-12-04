@@ -108,8 +108,8 @@ func run(pass *analysis.Pass) (any, error) {
 		return nil, nil
 	}
 	read := pass.ResultOf[routes.Analyzer].(*routes.Result)
-	for _, unknown := range read.Unknown(routes.FieldHandler, routes.FieldQuery, routes.FieldShape, routes.FieldBody) {
-		report.Absence(pass, unknown.Pos, "a route declaration whose handler or parameters the rule cannot read: %s", unknown.Why)
+	for unknown := range read.Table.Unread(routes.FieldHandler, routes.FieldQuery, routes.FieldShape, routes.FieldBody) {
+		report.Absence(pass, unknown.Pos(), "a route declaration whose handler or parameters the rule cannot read: %s", unknown.Why)
 	}
 	namedByFile, namedAnywhere := namedByRoutes(pass, read.Declared)
 

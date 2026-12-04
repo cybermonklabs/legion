@@ -18,11 +18,11 @@ import (
 
 	"github.com/sjawhar/envoy/internal/cmdtest"
 	"github.com/sjawhar/envoy/internal/dispatch/graphstore"
+	"github.com/sjawhar/envoy/internal/dispatch/graphstore/graphstoretest"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/refs"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
-	"github.com/sjawhar/envoy/internal/dispatch/store/storetest/lockstep"
 	"github.com/sjawhar/envoy/internal/testwait"
 	"github.com/sjawhar/envoy/lockwaittest"
 )
@@ -39,9 +39,9 @@ type StoreDrive struct {
 	// Name is the drive as a failure names it: the site it drives, and what it drives that site
 	// over where the test drives one site twice.
 	Name string
-	// Sites are the sites of the register of the store's writers (lockstep.StoreWriteCallSites)
-	// whose real code the drive runs: the site Name names, and every listed site that one runs in
-	// turn.
+	// Sites are the sites of the register of the store's writers
+	// (graphstoretest.StoreWriteCallSites) whose real code the drive runs: the site Name names, and
+	// every listed site that one runs in turn.
 	Sites []string
 	// Database is the database the drive writes, which its tuples are read off.
 	Database *store.Store
@@ -67,7 +67,7 @@ var ImportedDrives func(*testing.T) []StoreDrive
 // passes; and on every site a drive says it runs that the register does not list.
 func requireEveryListedSiteDriven(t *testing.T, drives []StoreDrive) {
 	t.Helper()
-	listed := lockstep.StoreWriteCallSites()
+	listed := graphstoretest.StoreWriteCallSites()
 	driven := map[string][]string{}
 	for _, drive := range drives {
 		for _, site := range drive.Sites {
@@ -76,13 +76,13 @@ func requireEveryListedSiteDriven(t *testing.T, drives []StoreDrive) {
 	}
 	for _, site := range slices.Sorted(maps.Keys(listed)) {
 		if len(driven[site]) == 0 {
-			t.Errorf("the register of the store's writers (lockstep.StoreWriteCallSites) lists %s, and no drive of this test runs it: drive its real code here and read off graph_tuples what it appends, so a kind it appends cannot go uncounted",
+			t.Errorf("the register of the store's writers (graphstoretest.StoreWriteCallSites) lists %s, and no drive of this test runs it: drive its real code here and read off graph_tuples what it appends, so a kind it appends cannot go uncounted",
 				site)
 		}
 	}
 	for _, site := range slices.Sorted(maps.Keys(driven)) {
 		if _, ok := listed[site]; !ok {
-			t.Errorf("%s says it runs %s, which the register of the store's writers (lockstep.StoreWriteCallSites) does not list",
+			t.Errorf("%s says it runs %s, which the register of the store's writers (graphstoretest.StoreWriteCallSites) does not list",
 				strings.Join(driven[site], " and "), site)
 		}
 	}

@@ -61,7 +61,7 @@ func TestEachRawQueryReadAV2HandlerReachesIsReported(t *testing.T) {
 		want = append(want, reads(root)...)
 	}
 	slices.Sort(want)
-	linttest.Expect(t, linttest.Reported(t, analysistest.TestData(), newAnalyzer(census), roots...), want...)
+	linttest.Expect(t, linttest.Reported(t, analysistest.TestData(), newAnalyzer(census), linttest.Unmatched, roots...), want...)
 }
 
 // Each census check: a reader the census lists that reads no raw query (each), and one that is
@@ -95,7 +95,7 @@ func TestAStaleEntryOfACensusIsReported(t *testing.T) {
 		at("server.go", 71, "api.linkSuccessor builds a successorWriter at internal/dispatch/api/server.go:71, which v2rawquery.V1OnlyWriters holds to api.pageSize (held to another)"),
 	)
 	slices.Sort(want)
-	linttest.Expect(t, linttest.Reported(t, analysistest.TestData(), newAnalyzer(stale), "github.com/sjawhar/envoy/cmd/server"), want...)
+	linttest.Expect(t, linttest.Reported(t, analysistest.TestData(), newAnalyzer(stale), linttest.Unmatched, "github.com/sjawhar/envoy/cmd/server"), want...)
 }
 
 // A rule that reaches no index from the /api/v2 handlers says so and judges nothing more, since it
@@ -105,7 +105,7 @@ func TestAnIndexTheRuleDoesNotReachStopsIt(t *testing.T) {
 	t.Parallel()
 	unreached := census
 	unreached.Index = Function{serverFile, "server.listIssues"}
-	linttest.Expect(t, linttest.Reported(t, analysistest.TestData(), newAnalyzer(unreached), "github.com/sjawhar/envoy/cmd/server"),
+	linttest.Expect(t, linttest.Reported(t, analysistest.TestData(), newAnalyzer(unreached), linttest.Unmatched, "github.com/sjawhar/envoy/cmd/server"),
 		"cmd/server: internal/dispatch/api/server.go:17: v2rawquery: the rule reads 2 /api/v2 handlers and does not reach api.server.listIssues, GET /api/v2's (v2rawquery.Index)")
 }
 
@@ -114,7 +114,7 @@ func TestAnIndexTheRuleDoesNotReachStopsIt(t *testing.T) {
 // /api/v2 handler is reported at api's clause, where the index is gone.
 func TestATableTheReaderCannotReadIsReported(t *testing.T) {
 	t.Parallel()
-	linttest.Expect(t, linttest.Reported(t, filepath.Join(analysistest.TestData(), "noroutes"), Analyzer, "github.com/sjawhar/envoy/cmd/server"),
+	linttest.Expect(t, linttest.Reported(t, filepath.Join(analysistest.TestData(), "noroutes"), Analyzer, linttest.Unmatched, "github.com/sjawhar/envoy/cmd/server"),
 		"cmd/server: internal/dispatch/api/api.go:3: v2rawquery: the rule reads 0 /api/v2 handlers and does not reach api.server.getRouteIndexV2, GET /api/v2's (v2rawquery.Index)")
 }
 

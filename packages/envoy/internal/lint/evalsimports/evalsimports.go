@@ -2,8 +2,8 @@
 // internal/dispatch/evals/independent, and its command, internal/dispatch/evals/independent/cmd,
 // import no package of this module but the reading itself.
 //
-// The reading is the second side of R6's check of dispatch://INFRA-2916, which compares every
-// Legion measure the eval routes answer against a reading of the requirement's words
+// The reading is the second side of R6's check, which compares every Legion measure the eval
+// routes answer against a reading of the requirement's words
 // (internal/dispatch/evals/independent/independent.go). A check whose two sides are one function
 // can never fail: a reading that imported legion/metrics, legionfacts or evals, or a constant of
 // a package they read, would share the rules it checks. So each import of a non-test file of the

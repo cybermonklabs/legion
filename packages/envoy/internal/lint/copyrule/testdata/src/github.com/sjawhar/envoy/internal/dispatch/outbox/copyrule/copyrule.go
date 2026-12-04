@@ -8,7 +8,7 @@ func Holder(query func(string, ...any) *model.MentionCopyHolder, eventID int64, 
 	return query(model.MentionCopyRuleSQL, eventID, key) // allowed: the body of Holder, the rule's one reader
 }
 
-// plantedHolderReader is the deleted control's second reader beside Holder.
+// plantedHolderReader is a second reader beside Holder.
 func plantedHolderReader(query func(string, ...any)) {
 	query(model.MentionCopyHolderSQL, 1, "") // want `^copyrule: internal/dispatch/outbox/copyrule/copyrule\.go names model\.MentionCopyHolderSQL`
 }

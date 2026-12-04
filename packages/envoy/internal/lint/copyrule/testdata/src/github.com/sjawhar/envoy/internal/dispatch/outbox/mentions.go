@@ -16,7 +16,7 @@ func copyHolder(query func(string, ...any) *model.MentionCopyHolder, eventID int
 	return copyrule.Holder(query, eventID, key) // allowed: the road reads the rule through Holder
 }
 
-// plantedText is the deleted control's inlined copy of the rule's SQL.
+// plantedText is an inlined copy of the rule's SQL.
 const plantedText = `select k.id from events k where k.owed_keys && $1` // want `^copyrule: internal/dispatch/outbox/mentions\.go holds the rule's SQL \(the overlap test of an event's owed_keys\)`
 
 // The rule's own patterns, their words apart by \s+, hold no fragment of the rule's SQL.

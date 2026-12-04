@@ -1,4 +1,4 @@
-// Command dispatch holds the deleted control's second setter of the form gate.
+// Command dispatch holds a second setter of the form gate.
 package main
 
 import "github.com/sjawhar/envoy/internal/dispatch/docs"

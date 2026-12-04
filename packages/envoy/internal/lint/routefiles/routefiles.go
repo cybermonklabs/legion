@@ -41,8 +41,8 @@ func run(pass *analysis.Pass) (any, error) {
 		return nil, nil
 	}
 	read := pass.ResultOf[routes.Analyzer].(*routes.Result)
-	for _, unknown := range read.Unknown(routes.FieldMethod, routes.FieldPattern) {
-		report.Absence(pass, unknown.Pos, "a route declaration whose route the rule cannot read: %s", unknown.Why)
+	for unknown := range read.Table.Unread(routes.FieldMethod, routes.FieldPattern) {
+		report.Absence(pass, unknown.Pos(), "a route declaration whose route the rule cannot read: %s", unknown.Why)
 	}
 	// Each route a declaration the rule can read declares, and the routes each route file
 	// declares. A routeRow's route is its /api/v2 mount, at /api/v2 and its version-free pattern.

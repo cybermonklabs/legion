@@ -1,7 +1,6 @@
-// Package specwriter holds R1 of the spec writer's check (dispatch://INFRA-4764): on a Legion-run
-// issue, a version of the spec or the Verification document from a writer who is no person and no
-// architect is refused on every route that writes one, by api's refuseSpecWriter
-// (internal/dispatch/api/spec_writer.go).
+// Package specwriter holds R1 of the spec writer's check: on a Legion-run issue, a version of the
+// spec or the Verification document from a writer who is no person and no architect is refused on
+// every route that writes one, by api's refuseSpecWriter (internal/dispatch/api/spec_writer.go).
 //
 // The rule reads the server program as package program summarises it, in each root pass (a main
 // package, a test package) whose closure holds package api, and every route of api's table
@@ -77,8 +76,8 @@ var Sinks = []string{
 	"WriteIssueAskStates",
 }
 
-// anchoredWriteExemption is why Exempt leaves the four anchored comment and ask routes unchecked
-// (dispatch://INFRA-4764/spec, Design, "The two writes R1 leaves as they are").
+// anchoredWriteExemption is why Exempt leaves the four anchored comment and ask routes unchecked:
+// R1 leaves those two writes as they are.
 const anchoredWriteExemption = "an anchored comment, ask or suggestion writes a version (MarkQuote and SnapshotVersion, anchors.go) " +
 	"that adds only its writer's mark around words others wrote, and a comment or a suggestion is how a worker " +
 	"proposes a change to the architect; dispatch suggest posts on the two comment routes " +
@@ -123,12 +122,7 @@ func run(pass *analysis.Pass, census Census) error {
 	if api == nil {
 		return nil
 	}
-	for _, unread := range result.Routes.Unreadable {
-		program.Report(pass, unread.Site, "the route reader cannot read a declaration of package api (%s), so the rule cannot tell what its route serves or what scope it needs", unread.Why)
-	}
-	for unread := range result.Routes.UnreadFields(unreadFields...) {
-		program.Report(pass, unread.Site, "the route reader cannot read the %s of a route of package api (%s), so the rule cannot tell what the route serves or what scope it needs", unread.Field, unread.Why)
-	}
+	program.ReportUnread(pass, result.Routes, "what %s serves or what scope it needs", unreadFields...)
 	if len(p.Named(program.SpecWriterCheck)) == 0 {
 		program.Report(pass, program.Stale(nil, api), "%s, the check every route that writes a checked document calls, is not declared: write it (spec_writer.go), or point the rule at its replacement", program.SpecWriterCheck)
 	}

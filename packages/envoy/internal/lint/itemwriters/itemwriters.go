@@ -4,13 +4,12 @@
 //
 // Every writer of an item row takes that item's owner lock first (store.LockOwner, through
 // refs.LockItemOwner, api's lockedComment and lockCommentOwner, docs' lockArtifactOwner,
-// internal/dispatch/store/ownerlock.go). main held it with a row lock: a writer of the item took
-// the item's row `for no key update`, so it excluded every other writer of that row, whether or
-// not that writer took the owner's lock. The advisory lock excludes only the writers that take
-// it, so the one thing the row lock covered and this lock does not is a writer that changes or
-// deletes the item row without taking its owner. What this rule keeps out is a writer arriving
-// unnamed: a delete of a comment added tomorrow (dispatch://INFRA-1523) is reported until its
-// function is on the census with the lock it takes.
+// internal/dispatch/store/ownerlock.go). A row lock, the item's row taken `for no key update`,
+// would exclude every other writer of that row, whether or not that writer took the owner's lock;
+// the advisory lock excludes only the writers that take it, so the one thing a row lock covers and
+// this lock does not is a writer that changes or deletes the item row without taking its owner.
+// What this rule keeps out is a writer arriving unnamed: a delete of a comment added later is
+// reported until its function is on the census with the lock it takes.
 //
 // What it catches is a missing name, in either direction: a writer the rule finds that no entry
 // names, and an entry whose function no longer writes an item row. What it does not catch is the

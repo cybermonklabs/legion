@@ -1,11 +1,12 @@
 // Package graphstoretest holds what the tests of more than one package read of the node and
 // tuple store and no code of the store reads: the tuple kinds of the base attributes
 // (BaseAttributes), the store writers the source scans hold every write of the store to
-// (WriteFunctions), and the visibility a test's write reserves a node for its author under
-// (VisibilityFor). It is an ordinary package rather than a _test.go file because Go cannot share
-// test-only code across packages, and it imports nothing of graphstore, so graphstore's own tests
-// can import it: they hold each copy kept here of a value of graphstore to that value
-// (graphstore's TestGraphstoretestBaseAttributesAreTheStoresOwn and
+// (WriteFunctions), the register of those writers' call sites, each beside the test that drives
+// its lock steps (StoreWriteCallSites), and the visibility a test's write reserves a node for its
+// author under (VisibilityFor). It is an ordinary package rather than a _test.go file because Go
+// cannot share test-only code across packages, and it imports nothing of graphstore, so
+// graphstore's own tests can import it: they hold each copy kept here of a value of graphstore to
+// that value (graphstore's TestGraphstoretestBaseAttributesAreTheStoresOwn and
 // TestGraphstoretestVisibilitiesAreTheStoresOwn).
 package graphstoretest
 
@@ -25,11 +26,11 @@ func BaseAttributes() []string { return []string{"visibility", "state", "project
 // statement; and QueueAuthored, QueueReached and QueueSessionRecorded, which queue those arms for
 // the writers that record an author, a reached session and a session an ask names. Each is a
 // function of the package, never a method, so a call of one is named by the package wherever it
-// is made. It is the one list the source scans that hold the store's writers read: graphstore's
-// register of their call sites (the code-rule analyzer storewriters), the code-rule analyzer
-// indexwriters, and the scan of the writers of the projected tables (the code-rule analyzer
-// projectionwrites). The list holds FillScopes too, the backfill's
-// fill of the project of a node stored with none.
+// is made. It is the one list the source scans that hold the store's writers read: the register
+// of their call sites (StoreWriteCallSites, which the code-rule analyzer storewriters holds), the
+// code-rule analyzer indexwriters, and the scan of the writers of the projected tables (the
+// code-rule analyzer projectionwrites). The list holds FillScopes too, the backfill's fill of the
+// project of a node stored with none.
 func WriteFunctions() []string {
 	return []string{"Write", "WriteArms", "WriteArmsUncaused", "Caused",
 		"QueueWrite", "QueueNodes", "QueueCaused",

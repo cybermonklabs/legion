@@ -1,6 +1,6 @@
-// Package docs holds copies of the rule outside ask_rows.go, each reported: the deleted test's
-// planted Go rows, a copy of the join, and a copy in a comment, which the rule reads as the file's
-// text.
+// Package docs holds copies of the rule outside ask_rows.go, each reported: a copy in each
+// spelling the rule reads, a copy of the join, and a copy in a comment, which the rule reads as the
+// file's text.
 package docs
 
 import "regexp"

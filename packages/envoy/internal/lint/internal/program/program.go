@@ -1,12 +1,17 @@
-// Package program summarises the Dispatch server's program for the code rules that are about it
-// as a whole: the order the copy lock is taken in, the writes a keyed route reaches, the raw
-// query a /api/v2 handler reads, the decision-block and spec-writer checks a route reaches, the
-// projected tables a store write covers, and the fixture writers the server imports. Those rules
-// read one call graph of the server from its source: every function, method and function literal of
-// the module's packages that `go list -deps ./cmd/dispatch` lists, read from their non-test
-// files; each call resolved to what the type checker says it names, an interface method call to
-// the method of every type of the module that implements it, and a call through a variable or a
-// field to every function the module stores in it; and each function body read in path order.
+// Package program summarises the programs of the module for the code rules that are about the
+// Dispatch server's program as a whole: the order the copy lock is taken in, the writes a keyed
+// route reaches, the raw query a /api/v2 handler reads, the decision-block and spec-writer checks
+// a route reaches, the projected tables a store write covers, and the fixture writers the server
+// imports. Those rules read one call graph of each root (IsRoot) from its source: every function,
+// method and function literal of the module's packages in the root's closure, read from their
+// non-test files. The closure of a main package is every package its non-test files import,
+// directly or through another; the closure of a package's test variant or external test package
+// holds besides every package its test files import, test helpers among them, so a rule judged
+// there reads those helpers' functions too (keyedwrite.Stops names horizontest's dialed.QueryRow
+// for it). Each call is resolved to what the type checker says it names, an interface method call
+// to the method of every type of the closure that implements it, and a call through a variable or
+// a field to every function the closure stores in it; and each function body is read in path
+// order.
 //
 // A go vet pass sees one package, so the graph is carried as a package fact: the pass of each
 // package of the module exports a Summary of its own non-test files and of every package the
@@ -30,6 +35,7 @@
 package program
 
 import (
+	"fmt"
 	"go/token"
 	"reflect"
 	"strings"
@@ -80,6 +86,22 @@ func IsRoot(pass *analysis.Pass) bool {
 func Report(pass *analysis.Pass, site report.Site, format string, args ...any) {
 	if err := report.At(pass, site, format, args...); err != nil {
 		report.Absence(pass, token.NoPos, format, args...)
+	}
+}
+
+// ReportUnread reports, in a root pass, each declaration of the route table the route reader
+// could not read at all and each field it could not read of one that is one of fields
+// (routes.Table.Unread), at its site: a rule that reads those fields from the table cannot judge
+// such a route, and never passes it over. cannot is what the rule cannot tell then, with a %s
+// where the route is named ("whether %s is keyed or what serves it"): "its route" for a
+// declaration, "the route" for a field.
+func ReportUnread(pass *analysis.Pass, table *routes.Table, cannot string, fields ...string) {
+	for unread := range table.Unread(fields...) {
+		if unread.Field == "" {
+			Report(pass, unread.Site, "the route reader cannot read a declaration of package api (%s), so the rule cannot tell %s", unread.Why, fmt.Sprintf(cannot, "its route"))
+			continue
+		}
+		Report(pass, unread.Site, "the route reader cannot read the %s of a route of package api (%s), so the rule cannot tell %s", unread.Field, unread.Why, fmt.Sprintf(cannot, "the route"))
 	}
 }
 
@@ -192,11 +214,11 @@ type Import struct {
 // Function is one function the summary keeps: a function or method with a body, or a function
 // literal.
 type Function struct {
-	// Name is a declared function's name in its package, "F" or "Recv.M"; empty for a literal.
+	// Name is a declared function's name in its package, "F" or "Recv.M" (astread.FuncName);
+	// empty for a literal.
 	Name string
-	// Receiver is a method's receiver type as its declaration writes it, "*server" or "Service",
-	// and "?" for a form other than a name, a pointer to a name or an instantiated name; empty
-	// for a function and a literal.
+	// Receiver is a method's receiver: its base type's name (astread.Receiver), with a '*' before
+	// it for a pointer receiver, "*server" or "Service"; empty for a function and a literal.
 	Receiver string
 	// Declaring is, for a literal, the index + 1 in Functions of the declared function whose body
 	// holds it, which the summary keeps with it; 0 for a literal of a package-level declaration

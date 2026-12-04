@@ -1,8 +1,9 @@
 // Package astread reads what more than one code-rule analyzer reads of a package's syntax: a
 // package-level variable's value (a census a test file declares), a census's composite literal and
 // the string constants it holds, the declaration a stale census entry is reported at, the name a
-// call is written by, a file by its base name, and the files of a package the build leaves out. A
-// census written in a form a rule cannot read is reported where it is, through package report.
+// declared function or method goes by and the name a call is written by, a file by its base name,
+// and the files of a package the build leaves out. A census written in a form a rule cannot read
+// is reported where it is, through package report.
 package astread
 
 import (
@@ -118,6 +119,42 @@ func DeclarationOf(file *ast.File, function string) token.Pos {
 		}
 	}
 	return file.Package
+}
+
+// FuncName is the name a declared function goes by in its package, as every rule names one: its
+// own name, or "Recv.Name" for a method, Recv its receiver's base type (Receiver).
+func FuncName(fn *ast.FuncDecl) string {
+	if receiver, _, ok := Receiver(fn); ok {
+		return receiver + "." + fn.Name.Name
+	}
+	return fn.Name.Name
+}
+
+// Receiver is the base type of a method's receiver, by its name, with each parenthesis, the
+// pointer and the type parameters around it taken off (*T, (T), T[P] and (*T[P, Q]) are all T),
+// and whether the receiver is a pointer to it. ok is false for a function, and for a receiver of
+// any other form, which no package that type-checks declares.
+func Receiver(fn *ast.FuncDecl) (name string, pointer, ok bool) {
+	if fn.Recv == nil || len(fn.Recv.List) == 0 {
+		return "", false, false
+	}
+	receiver := fn.Recv.List[0].Type
+	for {
+		switch x := receiver.(type) {
+		case *ast.StarExpr:
+			receiver, pointer = x.X, true
+		case *ast.ParenExpr:
+			receiver = x.X
+		case *ast.IndexExpr:
+			receiver = x.X
+		case *ast.IndexListExpr:
+			receiver = x.X
+		case *ast.Ident:
+			return x.Name, pointer, true
+		default:
+			return "", false, false
+		}
+	}
 }
 
 // CalledName is the name a call's function fun is written by: an identifier, or a selector's last

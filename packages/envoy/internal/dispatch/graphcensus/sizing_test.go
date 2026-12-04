@@ -22,6 +22,7 @@ import (
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/dispatch/events"
 	"github.com/sjawhar/envoy/internal/dispatch/graphstore"
+	"github.com/sjawhar/envoy/internal/dispatch/graphstore/graphstoretest"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/outbox"
 	"github.com/sjawhar/envoy/internal/dispatch/pmdoc"
@@ -30,7 +31,6 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/refs"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
-	"github.com/sjawhar/envoy/internal/dispatch/store/storetest/lockstep"
 	"github.com/sjawhar/envoy/internal/dispatch/text"
 	"github.com/sjawhar/envoy/internal/pgmigrate"
 	"github.com/sjawhar/envoy/internal/testwait"
@@ -644,8 +644,8 @@ func compareWritten(a, b writtenKind) int {
 }
 
 // The drives of the store's writers over the history seedSizedHistory wrote, each named by the
-// site of the register of the store's writers it drives (lockstep.StoreWriteCallSites), and by
-// what it drives that site over where the test drives one site twice.
+// site of the register of the store's writers it drives (graphstoretest.StoreWriteCallSites), and
+// by what it drives that site over where the test drives one site twice.
 const (
 	archiveIndexDrive  = "refs/blocks.go#Queue, over the archive's three versions"
 	blockBatchDrive    = "graphcensus/backfill_blocks.go#writeBlockBatch"
@@ -926,7 +926,7 @@ func writeTheStore(t *testing.T, database *store.Store) (map[writtenKind]int64, 
 			wrote[drive.Name] = strings.Join(kinds, ", ")
 		}
 	}
-	for _, site := range slices.Sorted(maps.Keys(lockstep.StoreWriteCallSites())) {
+	for _, site := range slices.Sorted(maps.Keys(graphstoretest.StoreWriteCallSites())) {
 		for _, drive := range drives {
 			if slices.Contains(drive.Sites, site) {
 				t.Logf("store writer %s, run by the drive %s, which appended %s", site, drive.Name, wrote[drive.Name])

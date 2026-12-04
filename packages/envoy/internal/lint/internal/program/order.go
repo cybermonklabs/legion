@@ -6,14 +6,13 @@ import (
 	"math/bits"
 )
 
-// pathWalk reads one function body in path order, as the deleted copy-lock guard's statement
-// walk read it (orderCheck, copy_lock_order_test.go): each statement from what can come before
-// it, an if, a for, a range, a switch and a select each merging what their branches leave, a
-// path ending at a return and at a call of panic, a go and a defer statement passed over, and a
-// for's and a range's body read twice, the second time from what the first left. Where the guard
-// carried the locks taken so far, the walk carries the calls read so far, and records at each
-// call every call that can come before it on some path: a rule then asks of those calls what the
-// guard asked of the locks, once it knows what each call runs.
+// pathWalk reads one function body in path order: each statement from what can come before it,
+// an if, a for, a range, a switch and a select each merging what their branches leave, a path
+// ending at a return and at a call of panic, a go and a defer statement passed over, and a for's
+// and a range's body read twice, the second time from what the first left. The walk carries the
+// calls read so far, and records at each call every call that can come before it on some path: a
+// rule then asks of those calls what it asks of the order of the locks they take (copylockorder),
+// once it knows what each call runs.
 type pathWalk struct {
 	calls map[*ast.CallExpr]*call
 	next  int

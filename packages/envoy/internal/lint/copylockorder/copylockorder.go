@@ -314,8 +314,8 @@ func reportOffences(pass *analysis.Pass, fn *program.Func, reach map[*program.Fu
 	}
 }
 
-// called names what call calls, as the deleted guard named it: the function or method, or the
-// expression the source calls through.
+// called names what call calls in a message: the function or method, or the expression the source
+// calls through.
 func called(call *program.CallSite) string {
 	switch {
 	case call.Name != "":

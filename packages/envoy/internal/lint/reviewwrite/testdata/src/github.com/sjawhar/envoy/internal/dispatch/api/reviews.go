@@ -13,9 +13,9 @@ func loadReviews(query func(string, ...any)) {
 	_ = "insert into artifact_reviews (id) values ($1)"                             // want `^reviewwrite: a write of artifact_reviews outside docs\.QueueReview \(internal/dispatch/docs/approval_review\.go\): "insert into artifact_reviews \(id\) values \(\$1\)"\. Record a review through docs\.QueueReview instead`
 }
 
-// names holds a write under each name a statement gives the table, as the deleted control
-// TestTheReviewWriterPatternsReadEveryNameOfTheTable listed them, and a statement of each shape
-// it listed as no write of the table.
+// names holds a write under each name a statement gives the table, each reported, and a
+// statement of each shape that is no write of the table, which the rule
+// allows.
 func names(query func(string, ...any)) {
 	query(`insert into artifact_reviews (id) values ($1)`)                            // want `^reviewwrite: a write of artifact_reviews outside`
 	query(`INSERT INTO public.artifact_reviews (id) values ($1)`)                     // want `^reviewwrite: a write of artifact_reviews outside`
@@ -31,7 +31,7 @@ func names(query func(string, ...any)) {
 	query(`select * from artifact_reviews`)                                           // allowed: a read
 }
 
-// The identifiers of the deleted control TestTheReviewWriterScanFindsAnIdentifierNamingTheTable.
+// Identifiers that name the table.
 var (
 	reviews = pgx.Identifier{"artifact_reviews"}         // want `^reviewwrite: a pgx\.Identifier naming artifact_reviews, which a CopyFrom writes rows into, outside docs\.QueueReview`
 	others  = pgx.Identifier{"artifact_reviews_archive"} // allowed: an identifier naming another table

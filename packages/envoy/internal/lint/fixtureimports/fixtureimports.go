@@ -1,9 +1,8 @@
 // Package fixtureimports holds the exemption of issuecolumns.Writers that rests on what the
-// server imports: a writer whose reason ends issuecolumns.ServerImportsNone may write an issue's
-// status, labels or parent past R26's guard only because no request reaches it, since no package
-// of the server imports its package (today the delivery history fixture,
-// internal/dispatch/delivery/deliveryseed). A server package that imported it would let a request
-// reach writes R26 never judges.
+// server imports: a writer marked ServerImportsNone may write an issue's status, labels or parent
+// past R26's guard only because no request reaches it, since no package of the server imports its
+// package (today the delivery history fixture, internal/dispatch/delivery/deliveryseed). A server
+// package that imported it would let a request reach writes R26 never judges.
 //
 // The rule is judged in the pass of the server, cmd/dispatch, alone: the server program is every
 // package of the module its non-test files import, directly or through another (package
@@ -51,7 +50,7 @@ func run(pass *analysis.Pass, writers []issuecolumns.Writer) error {
 	type exempt struct{ writer, pkg string }
 	var fixtures []exempt
 	for _, writer := range writers {
-		if strings.HasSuffix(writer.Reason, issuecolumns.ServerImportsNone) {
+		if writer.ServerImportsNone {
 			fixtures = append(fixtures, exempt{writer: writer.Path, pkg: program.PackageOf(writer.Path)})
 		}
 	}

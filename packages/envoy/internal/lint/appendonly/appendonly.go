@@ -29,11 +29,11 @@ import (
 	"slices"
 	"strconv"
 	"strings"
-	"unicode/utf8"
 
 	"golang.org/x/tools/go/analysis"
 
 	"github.com/sjawhar/envoy/internal/lint/internal/report"
+	"github.com/sjawhar/envoy/internal/lint/internal/sqltext"
 	"github.com/sjawhar/envoy/internal/pgmigrate"
 )
 
@@ -549,9 +549,9 @@ func stringValue(object *types.Const) (string, bool) {
 }
 
 // formatted is every string a call of a formatting function of fmt may make: its format, with
-// each %s and %v replaced by what the argument it takes may hold, each %q by that quoted, and
-// each other verb by a placeholder, since a number or an error names no table. An argument is
-// borrowed: the analyzer reads it where it is written, as the string it holds alone.
+// each %s and %v replaced by what the argument it takes (sqltext.Printf) may hold, each %q by that
+// quoted, and each other verb by a placeholder, since a number or an error names no table. An
+// argument is borrowed: the analyzer reads it where it is written, as the string it holds alone.
 func (e evaluation) formatted(call *ast.CallExpr, at int) []built {
 	arguments := call.Args[at+1:]
 	if call.Ellipsis.IsValid() {
@@ -566,34 +566,27 @@ func (e evaluation) formatted(call *ast.CallExpr, at int) []built {
 	var answer []built
 	for _, format := range e.value(call.Args[at]) {
 		made := []built{nil}
-		next := 0
+		var reading sqltext.Printf
 		for _, piece := range format {
 			from := 0
 			for i := 0; i < len(piece.text); i++ {
 				if piece.text[i] != '%' {
 					continue
 				}
-				verb, end, stars, explicit := printfVerb(piece.text, i)
+				verb, end, taken := reading.Directive(piece.text, i)
 				made = joined(made, []built{{piece.slice(from, i)}}, nil)
-				next += stars
-				if explicit >= 0 {
-					next = explicit
-				}
 				var substituted []built
 				switch verb {
 				case '%':
 					substituted = []built{{piece.slice(i+1, end)}}
 				case 's', 'v':
-					substituted = argument(next)
-					next++
+					substituted = argument(taken)
 				case 'q':
-					for _, value := range argument(next) {
+					for _, value := range argument(taken) {
 						substituted = append(substituted, built{{text: strconv.Quote(value.text()), line: e.line(call), pos: call.Pos(), borrowed: true}})
 					}
-					next++
 				default:
 					substituted = e.unseen(call)
-					next++
 				}
 				made = joined(made, substituted, e.unseen(call))
 				from, i = end, end-1
@@ -603,50 +596,6 @@ func (e evaluation) formatted(call *ast.CallExpr, at int) []built {
 		answer = append(answer, made...)
 	}
 	return distinct(answer)
-}
-
-// printfVerb reads the directive of a format that starts at text[at], a '%': the verb that ends
-// it, where the text after it starts, how many arguments a * of its width and precision take,
-// and the argument an explicit [n] makes it take, -1 where it names none.
-func printfVerb(text string, at int) (verb rune, end, stars, explicit int) {
-	explicit = -1
-	i := at + 1
-	index := func() {
-		if i < len(text) && text[i] == '[' {
-			if closing := strings.IndexByte(text[i:], ']'); closing > 0 {
-				if n, err := strconv.Atoi(text[i+1 : i+closing]); err == nil {
-					explicit = n - 1
-				}
-				i += closing + 1
-			}
-		}
-	}
-	number := func() {
-		if i < len(text) && text[i] == '*' {
-			stars++
-			i++
-			return
-		}
-		for i < len(text) && '0' <= text[i] && text[i] <= '9' {
-			i++
-		}
-	}
-	for i < len(text) && strings.IndexByte("+-# 0", text[i]) >= 0 {
-		i++
-	}
-	index()
-	number()
-	if i < len(text) && text[i] == '.' {
-		i++
-		index()
-		number()
-	}
-	index()
-	if i >= len(text) {
-		return 0, i, stars, explicit
-	}
-	verb, size := utf8.DecodeRuneInString(text[i:])
-	return verb, i + size, stars, explicit
 }
 
 // borrowed is values, each read as one borrowed piece on the line of at, where it is used.

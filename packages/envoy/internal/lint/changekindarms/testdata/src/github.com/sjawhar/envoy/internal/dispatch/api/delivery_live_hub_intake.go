@@ -7,7 +7,7 @@ type deliveryView struct {
 	reads bool
 }
 
-// touchedBy has no arm of delivery.ChangeKindIssueFilings (the plant of the deleted test), names
+// touchedBy has no arm of delivery.ChangeKindIssueFilings (the plant), names
 // ChangeKindNested only in a switch nested in another statement, and ChangeKindRunKindArm only in
 // a switch on the change's RunKind; ChangeKindOtherFile is named only by a classifier of another
 // file.

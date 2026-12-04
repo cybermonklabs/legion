@@ -10,11 +10,10 @@ import (
 	"github.com/sjawhar/envoy/internal/lint/eventinsert"
 )
 
-// An insert of a row of events outside the two writers is reported, as the deleted
-// TestOnlyTheBrokerInsertsEvents refused it: in a constant (the plant), in any case and
-// whitespace, built from a constant, from another package's variable, and around a call whose
-// literals fill the gap. Each writer's one insert, a test file's, another table's and a read are
-// not.
+// An insert of a row of events outside the two writers is reported: in a constant (the plant), in
+// any case and whitespace, built from a constant, from another package's variable, and around a
+// call whose literals fill the gap. Each writer's one insert, a test file's, another table's and a
+// read are not.
 func TestAnInsertOutsideTheBrokerIsReported(t *testing.T) {
 	t.Parallel()
 	analysistest.Run(t, analysistest.TestData(), eventinsert.Analyzer,

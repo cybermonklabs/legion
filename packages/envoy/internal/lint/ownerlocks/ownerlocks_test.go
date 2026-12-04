@@ -10,12 +10,12 @@ import (
 	"github.com/sjawhar/envoy/internal/lint/ownerlocks"
 )
 
-// The two prohibitions of the deleted TestNoForUpdateOnOwnerTables: a lock at the update level
-// of issues, artifacts, projects or asks anywhere, an allowed site's included (the plant at
-// handoff_bodies.go among them), and a row lock of any level on issues, artifacts or projects
-// outside OwnerRowLockSites, through constants, another package's variable and the literals of
-// an unresolved operand. A weaker lock of asks, an owner-row lock site's own locks, a test
-// file's, another table's and the rule's own pattern are not reported.
+// The rule's two prohibitions: a lock at the update level of issues, artifacts, projects or asks
+// anywhere, an allowed site's included (the plant at handoff_bodies.go among them), and a row lock
+// of any level on issues, artifacts or projects outside OwnerRowLockSites, through constants,
+// another package's variable and the literals of an unresolved operand. A weaker lock of asks, an
+// owner-row lock site's own locks, a test file's, another table's and the rule's own pattern are
+// not reported.
 func TestARefusedLockOfAnOwnerRowIsReported(t *testing.T) {
 	t.Parallel()
 	analysistest.Run(t, analysistest.TestData(), ownerlocks.Analyzer,

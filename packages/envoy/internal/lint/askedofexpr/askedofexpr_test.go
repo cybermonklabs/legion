@@ -10,9 +10,8 @@ import (
 	"github.com/sjawhar/envoy/internal/lint/askedofexpr"
 )
 
-// The Go half of the deleted TestOneExpressionDecidesWhoWaitsInOneSpelling, with its planted Go
-// rows: a read of the six that spells the rule in place of the constant (the plant in handAskOn)
-// is reported at its name and at its copy, and a copy of the rule outside ask_rows.go in each
+// A read of the six that spells the rule in place of the constant (the plant in handAskOn) is
+// reported at its name and at its copy, and a copy of the rule outside ask_rows.go in each
 // spelling the needle reads (no qualifier, spaced, a quoted qualifier holding a doubled quote, one
 // past ASCII, a schema and a table in capitals, a comment) and a copy of its join are reported;
 // the rule and its join in ask_rows.go, the reads that name the constant, another column, an

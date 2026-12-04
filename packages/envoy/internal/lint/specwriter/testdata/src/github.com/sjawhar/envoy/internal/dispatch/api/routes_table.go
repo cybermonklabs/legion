@@ -1,6 +1,6 @@
 // Package api stands in for the server's package api: its route table, as the route reader reads
-// one, and its handlers. Its routes are the planted ones of the deleted control
-// TestTheSpecWriterGuardSeesAPlantedWriter, at this table's patterns.
+// one, and its handlers. Its routes are planted ones, each a shape the rule reads, at this table's
+// patterns.
 package api
 
 import "net/http"

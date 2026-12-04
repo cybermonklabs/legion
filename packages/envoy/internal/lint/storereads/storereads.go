@@ -145,11 +145,7 @@ func storeReads(source []*ast.File) []read {
 			if !queries {
 				continue
 			}
-			name := function.Name.Name
-			if function.Recv != nil {
-				name = strings.TrimPrefix(types.ExprString(function.Recv.List[0].Type), "*") + "." + name
-			}
-			reads = append(reads, read{name: name, at: function.Pos(), viewer: viewer})
+			reads = append(reads, read{name: astread.FuncName(function), at: function.Pos(), viewer: viewer})
 		}
 	}
 	return reads

@@ -11,4 +11,4 @@ func IsAnswerAttribute(name string) bool { return false } // want `^deletedwrite
 func (n *Node) setAskServerAttributes() {} // want `^deletedwriters: pmdoc declares setAskServerAttributes, a writer`
 
 // IsAnswer is another name.
-func IsAnswer(name string) bool { return name == "answer" } // allowed: no writer the change deleted
+func IsAnswer(name string) bool { return name == "answer" } // allowed: no writer of a second copy of the answer

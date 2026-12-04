@@ -15,8 +15,8 @@ func loadReviews(query func(string, ...any)) {
 // old is the order migration 0120 replaced.
 const old = "created_at desc, id desc"
 
-// orders holds a statement of each shape the deleted control TestTheReviewOrderGuardReadsBothOrders
-// judged, each written as the repository writes one: raw string lines spliced with the
+// orders holds a statement of each shape of order the rule reads, each written as the repository
+// writes one: raw string lines spliced with the
 // ReviewOrder constant.
 func orders(query func(string, ...any)) {
 	query("select id from artifact_reviews where artifact_id = $1 order by " +

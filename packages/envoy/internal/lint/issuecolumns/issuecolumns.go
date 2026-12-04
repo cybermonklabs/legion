@@ -1,5 +1,5 @@
-// Package issuecolumns holds R26 of dispatch://INFRA-3320 to every write it judges: only the
-// writers Writers names write an issue's status, labels or parent.
+// Package issuecolumns holds R26, the guard of a Legion issue's status, labels and parent, to
+// every write it judges: only the writers Writers names write an issue's status, labels or parent.
 //
 // R26 refuses a write of a Legion issue's status, the removal of the legion label and a move of a
 // Legion issue out from under every labelled issue, from a credential that holds neither the
@@ -73,26 +73,25 @@ const legionStatusGuard = "refuseLegionStatusWrite"
 
 // Writer is a place of the module that may write an issue's status, labels or parent: a file by
 // its path within packages/envoy, or, where Path ends in a slash, a directory, every Go file under
-// which is that writer, with the reason it may.
+// which is that writer, with the reason it may. ServerImportsNone marks a writer that no request
+// reaches only because no package of the server imports its package, which the code-rule analyzer
+// fixtureimports (internal/lint/fixtureimports) holds to the server's own packages; its Reason
+// says so for the reader.
 type Writer struct {
-	Path, Reason string
+	Path, Reason      string
+	ServerImportsNone bool
 }
 
 // Writers is every place of the module that may write an issue's status, labels or parent.
 var Writers = []Writer{
-	{judgedIssueWriter, "the PATCH's write core, whose every write R26 judges: it calls " + issueWritePlanCheck + ", which opens with " + legionStatusGuard + ", before its first write"},
-	{"internal/dispatch/api/issue_create.go", "the creation of an issue, which R26 never refuses: it writes the new issue's parent and labels, and no status"},
-	{"cmd/dispatch-seed/", "the seeding tool, which fills an empty database before a server runs on it, and which no request reaches"},
-	{"internal/dispatch/delivery/deliveryseed/deliveryseed.go", "the delivery history fixture: it seeds synthetic issues, with their statuses, into a database that tests (through deliverytest.Seed) write for a check to count over, " +
-		ServerImportsNone},
-	{"internal/dispatch/legion/legiontest/legiontest.go", "the Legion test fixture: it seeds synthetic issues, with their statuses and parents, into a test database for the tests that import it. It is no _test.go file only because Go cannot share test-only code across packages; no non-test file imports it and no request reaches it"},
-	{"internal/dispatch/mergewindow/mergewindowtest/harness.go", "the merge window test fixture: it seeds synthetic issues, with their statuses, into a test database for the tests that import it. It is no _test.go file only because Go cannot share test-only code across packages; no non-test file imports it and no request reaches it"},
+	{Path: judgedIssueWriter, Reason: "the PATCH's write core, whose every write R26 judges: it calls " + issueWritePlanCheck + ", which opens with " + legionStatusGuard + ", before its first write"},
+	{Path: "internal/dispatch/api/issue_create.go", Reason: "the creation of an issue, which R26 never refuses: it writes the new issue's parent and labels, and no status"},
+	{Path: "cmd/dispatch-seed/", Reason: "the seeding tool, which fills an empty database before a server runs on it, and which no request reaches"},
+	{Path: "internal/dispatch/delivery/deliveryseed/deliveryseed.go", Reason: "the delivery history fixture: it seeds synthetic issues, with their statuses, into a database that tests (through deliverytest.Seed) write for a check to count over, and which no request reaches: no package of the server imports it",
+		ServerImportsNone: true},
+	{Path: "internal/dispatch/legion/legiontest/legiontest.go", Reason: "the Legion test fixture: it seeds synthetic issues, with their statuses and parents, into a test database for the tests that import it. It is no _test.go file only because Go cannot share test-only code across packages; no non-test file imports it and no request reaches it"},
+	{Path: "internal/dispatch/mergewindow/mergewindowtest/harness.go", Reason: "the merge window test fixture: it seeds synthetic issues, with their statuses, into a test database for the tests that import it. It is no _test.go file only because Go cannot share test-only code across packages; no non-test file imports it and no request reaches it"},
 }
-
-// ServerImportsNone ends the reason of each writer of Writers that no request reaches because the
-// server does not import its package, which the code-rule analyzer fixtureimports
-// (internal/lint/fixtureimports) holds to the server's own packages.
-const ServerImportsNone = "and which no request reaches: no package of the server imports it"
 
 // judgedIssueColumns is the three columns of Dispatch's issues table whose write R26 judges, as
 // the alternation of a regular expression.

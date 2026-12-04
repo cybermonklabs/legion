@@ -253,12 +253,7 @@ func run(pass *analysis.Pass) (any, error) {
 	if p.Package(apiPackage) == nil {
 		return nil, nil
 	}
-	for _, unread := range result.Routes.Unreadable {
-		program.Report(pass, unread.Site, "the route reader cannot read a declaration of package api (%s), so the rule cannot tell whether its route is keyed or what serves it", unread.Why)
-	}
-	for unread := range result.Routes.UnreadFields(unreadFields...) {
-		program.Report(pass, unread.Site, "the route reader cannot read the %s of a route of package api (%s), so the rule cannot tell whether the route is keyed or what serves it", unread.Field, unread.Why)
-	}
+	program.ReportUnread(pass, result.Routes, "whether %s is keyed or what serves it", unreadFields...)
 	g := &guard{
 		program:  p,
 		stops:    resolve(p, Stops),

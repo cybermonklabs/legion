@@ -8,7 +8,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/docs"
 )
 
-// The deleted control's writers the census must name, each reported at its name.
+// Writers the census must name, each reported at its name.
 
 func plantedReopen(exec func(string, ...any), id string) { // want `^formgate: plantedReopen in internal/dispatch/api/planted\.go writes a statement that opens an ask`
 	exec(`update asks set state = 'open' where id = $1`, id)
@@ -34,7 +34,7 @@ func plantedNarrow(exec func(string, ...any), id string) {
 	exec(`update asks set body = $2 where id = $1 returning state`, id) // allowed: the state after the set list is no assignment
 }
 
-// The deleted control's second callers the caller part must refuse, each reported at its call.
+// Second callers the caller part must refuse, each reported at its call.
 
 func plantedApprove() error {
 	return docs.QueueReview(docs.ReviewKindPerson) // want `^formgate: the calls the form gate's census rests on moved: docs\.QueueReview\(person\) is called from plantedApprove, plantedLedgerApprove, queueApprovalReviews; formgate\.ApprovalCallers says queueApprovalReviews`
@@ -52,7 +52,7 @@ func plantedPlanReview() error {
 	return docs.QueueReview(docs.ReviewKindPlanReview) // allowed: a plan review's write is no person's review
 }
 
-// plantedReopenChange is the deleted control's second builder of a reopen of an ask.
+// plantedReopenChange is a second builder of a reopen of an ask.
 func plantedReopenChange(id string) asks.Settled {
 	return asks.Settle(id, asks.Reopened()) // want `^formgate: asks\.Reopened: plantedReopenChange in internal/dispatch/api/planted\.go builds a change of an ask's answer state that can leave the ask open`
 }

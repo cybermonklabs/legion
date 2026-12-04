@@ -10,12 +10,11 @@
 // two snapshots, or drift from it, and a copy would then pass an earlier event that the rule
 // holds it behind.
 //
-// The rule reads every non-test file of the module, as the source walk of the deleted
-// TestOnlyHolderReadsTheCopyRule did: outside the definitions of the rule's statements in
-// model.go and the body of Holder, no identifier names one of the three statements, qualified or
-// not, and no string literal holds a fragment of their SQL; and packages api and outbox each name
-// copyrule.Holder. A test reads the rule's statements on purpose, to run them on rows of its own,
-// so test files are outside it.
+// The rule reads every non-test file of the module: outside the definitions of the rule's
+// statements in model.go and the body of Holder, no identifier names one of the three statements,
+// qualified or not, and no string literal holds a fragment of their SQL; and packages api and
+// outbox each name copyrule.Holder. A test reads the rule's statements on purpose, to run them on
+// rows of its own, so test files are outside it.
 package copyrule
 
 import (

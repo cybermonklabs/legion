@@ -7,7 +7,7 @@ func lockCommentOwner(query func(string, ...any)) {
 	query(`update issues set route = route where key = $1 returning route`, "A-1") // want `^issueroute: a write of an issue's route outside the PATCH of an issue: "update issues set route = route where key = \$1 returning route"\. Append an event of the issue in the same transaction`
 }
 
-// move is the deleted control's planted Go writer: an update over several lines, in any case,
+// move is the planted Go writer: an update over several lines, in any case,
 // and a set("route", ...) call outside the PATCH.
 func move(exec func(string, ...any), key string) {
 	exec(
@@ -17,7 +17,7 @@ func move(exec func(string, ...any), key string) {
 	set("route", "session:s1") // want `^issueroute: internal/dispatch/api/comment_create\.go names the route column in a set\("route", \.\.\.\) call; only internal/dispatch/api/issue_patch\.go may write it`
 }
 
-// shapes holds the deleted control's statements that write the route, each reported, and those
+// shapes holds statements that write the route, each reported, and those
 // that write no route.
 func shapes(exec func(string, ...any)) {
 	exec("insert into issues (key, project_key, route) values ('A-1', 'A', 'session:s1');")     // want `^issueroute: a write of an issue's route`

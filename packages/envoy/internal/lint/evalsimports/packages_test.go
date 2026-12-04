@@ -2,10 +2,9 @@ package evalsimports
 
 import (
 	"os"
-	"path/filepath"
-	"slices"
-	"strings"
 	"testing"
+
+	"github.com/sjawhar/envoy/internal/lint/internal/linttest"
 )
 
 // The reading and its command are packages of the module, packages/envoy, each with a non-test Go
@@ -14,31 +13,9 @@ import (
 // returns for any package but the reading and its command, and would pass by reading nothing.
 func TestEveryPackageItReadsIsAPackageOfTheModule(t *testing.T) {
 	t.Parallel()
-	dir := func(path string) (string, bool) {
-		within, ok := strings.CutPrefix(path, module)
-		if !ok {
-			t.Errorf("the rule names %s, which is no package of the module", path)
-		}
-		return filepath.Join("..", "..", "..", filepath.FromSlash(within)), ok
-	}
-	for _, path := range []string{reading, command} {
-		at, ok := dir(path)
-		if !ok {
-			continue
-		}
-		entries, err := os.ReadDir(at)
-		if err != nil {
-			t.Errorf("the rule reads %s, which is no directory of the module: %v", path, err)
-			continue
-		}
-		if !slices.ContainsFunc(entries, func(entry os.DirEntry) bool {
-			return entry.Type().IsRegular() && strings.HasSuffix(entry.Name(), ".go") && !strings.HasSuffix(entry.Name(), "_test.go")
-		}) {
-			t.Errorf("the rule reads %s, whose directory holds no non-test Go file", path)
-		}
-	}
+	linttest.RequirePackages(t, reading, command)
 	for _, path := range computations {
-		at, ok := dir(path)
+		at, ok := linttest.PackageDir(t, path)
 		if !ok {
 			continue
 		}

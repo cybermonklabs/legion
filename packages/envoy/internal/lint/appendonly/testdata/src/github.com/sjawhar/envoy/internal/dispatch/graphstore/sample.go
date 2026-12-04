@@ -2,7 +2,7 @@ package graphstore
 
 import "fmt"
 
-// The deleted scan's Go self-check (removalSample): a constant's removal, a local variable's, a
+// Removals the rule reads through Go's own values: a constant's removal, a local variable's, a
 // formatted statement's and a ranged name's, each built from a table name the analyzer can see. A
 // parameter it cannot see, a drop trigger and an update remove nothing, and a constant used again
 // is found where its statement is written, not a second time where it is used.

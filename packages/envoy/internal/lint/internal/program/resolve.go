@@ -37,10 +37,10 @@ type Func struct {
 	// Package is the package that declares it, and Function its summary.
 	Package  *Package
 	Function *Function
-	// Name is its name as the deleted graph names it: "<package name>.<Function.Name>" for a
-	// declared function ("docs.Service.SettleCopiesOf"), "the function literal at <file>:<line>
-	// in <declaring name>" for a literal, its declaring name "package <package name>" in a
-	// package-level declaration.
+	// Name is its name in the rules' messages and censuses: "<package name>.<Function.Name>" for
+	// a declared function ("docs.Service.SettleCopiesOf"), "the function literal at
+	// <file>:<line> in <declaring name>" for a literal, its declaring name "package <package
+	// name>" in a package-level declaration.
 	Name string
 	// Declaring is the declared function whose body holds a literal; nil for a declared
 	// function and for a literal of a package-level declaration.
@@ -57,10 +57,10 @@ type CallSite struct {
 	// Callee is the function or method the call names, by its package's path and its name
 	// there, an interface method by its interface's; zero for a call that names none.
 	Callee Ref
-	// Name is the deleted graph's name of what the call names (calledFunctionName): "<package
-	// name>.<name>", a function of a package outside the closure, whose name no summary carries,
-	// "<package path>.<name>", and an interface method by its interface's name; empty for a call
-	// that names none.
+	// Name is the name of what the call names (calledFunctionName): "<package name>.<name>", a
+	// function of a package outside the closure, whose name no summary carries, "<package
+	// path>.<name>", and an interface method by its interface's name; empty for a call that names
+	// none.
 	Name string
 	// Named is what the call names runs: the function's body, the literal's, or the method of
 	// each type of the closure that implements the interface. Stored is what the variable or
@@ -197,7 +197,7 @@ func newProgram(packages []*Package) *Program {
 	return p
 }
 
-// name is fn's name as the deleted graph names it.
+// name is fn's name as Func.Name gives it.
 func (p *Program) name(fn *Func, nodes []*Func) string {
 	pkg := fn.Package
 	if fn.Function.Name != "" {
@@ -269,8 +269,8 @@ func (fn *Func) Declared() *Func {
 	return fn.Declaring
 }
 
-// Named is each function the deleted graph names name ("docs.Service.SettleCopiesOf"): more than
-// one where two packages of one name declare it.
+// Named is each function whose Func.Name is name ("docs.Service.SettleCopiesOf"): more than one
+// where two packages of one name declare it.
 func (p *Program) Named(name string) []*Func {
 	return p.byName[name]
 }
@@ -284,7 +284,7 @@ func (p *Program) Package(path string) *Package {
 	return p.Packages[index]
 }
 
-// callee is what value names, by path and name, and its deleted graph's name.
+// callee is what value names, by path and name, and its name as CallSite.Name gives it.
 func (p *Program) callee(pkg *Package, value Value) (Ref, string) {
 	switch {
 	case value.Func > 0 && value.Func <= len(pkg.Functions):
@@ -445,8 +445,7 @@ func (p *Program) String() string {
 	return strings.Join(parts, " | ")
 }
 
-// short is fn's name in a rendering: its deleted graph's name, a literal's as
-// "<declaring name>.func@<line>".
+// short is fn's name in a rendering: its Func.Name, a literal's as "<declaring name>.func@<line>".
 func short(fn *Func) string {
 	if fn.Function.Name != "" {
 		return fn.Name

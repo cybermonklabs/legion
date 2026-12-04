@@ -12,9 +12,7 @@ import (
 // refsPackage holds the fence and the writer outside it.
 const refsPackage = "github.com/sjawhar/envoy/internal/dispatch/refs"
 
-// The rule of requireOnlyTheFenceWritesTheOwedRow and requireNoRevisionTestOutsideTheFence, the
-// source-reading calls of the deleted end of TestAStaleWriteCannotAssertAParentANewerEditReplaced:
-// a statement that writes a revision into document_block_versions outside the fence is reported
+// A statement that writes a revision into document_block_versions outside the fence is reported
 // (the plant plantedFenceWrite; an insert whose column list names version, one with no column list,
 // one whose table has an alias, one whose conflict arm sets version, one whose list names version
 // though its arm sets it null; an update's parenthesized target list; one in another case over

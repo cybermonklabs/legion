@@ -4,11 +4,8 @@ import (
 	"io/fs"
 	"os"
 	"path/filepath"
-	"slices"
 	"strings"
 	"testing"
-
-	"golang.org/x/tools/go/analysis"
 
 	"github.com/sjawhar/envoy/internal/lint"
 )
@@ -24,13 +21,12 @@ type deletedTest struct {
 	analyzer string
 }
 
-// deletedTests is every test that dispatch://INFRA-7379 deletes, or cuts to the part that reads
-// no Go source, because an analyzer holds its rule: each test that checked a rule of Go code by
-// parsing the source or reading it as text, each control that proved such a test saw a planted
-// fault, the t.Parallel rule of package testparallel, and the import rule of specgraph. The
-// sections follow the issue's plan.
+// deletedTests is every test deleted, or cut to the part that reads no Go source, because an
+// analyzer holds its rule: each test that checked a rule of Go code by parsing the source or
+// reading it as text, each control that proved such a test saw a planted fault, the t.Parallel
+// rule of package testparallel, and the import rule of specgraph.
 var deletedTests = []deletedTest{
-	// Section 2: the files that imported go/parser or go/ast.
+	// The files that imported go/parser or go/ast.
 	{"cmd/dispatch/one_answer_test.go", "TestAnAnswerIsHeldOnceOnTheAskNode", "deletedwriters"},
 	{"internal/dispatch/api/api_codes_test.go", "TestNoSourceMakesACodeOrAnErrorBodyOutsideItsWriters", "errorbody"},
 	{"internal/dispatch/api/comment_mention_lock_sites_test.go", "TestTheLockSiteListNamesTheSendersLocks", "senderlocks"},
@@ -79,13 +75,14 @@ var deletedTests = []deletedTest{
 	{"internal/dispatch/specform/boundary_test.go", "TestEveryPatternOfTheRulesIsBuiltThroughTheGuard", "regexguard"},
 	{"internal/dispatch/specgraph/members_test.go", "TestEachHistoryOfThePackageIsAnInputType", "historytypes"},
 
-	// Section 2a: the files main added that import go/ast.
+	// The files that imported go/ast to read the change kinds, the change log's lock takers and
+	// the callers of runSearch.
 	{"internal/dispatch/api/delivery_live_issue_facts_test.go", "TestTouchedByHasAnArmForEveryChangeKind", "changekindarms"},
 	{"internal/dispatch/api/search_record_test.go", "TestEveryCallerOfRunSearchIsAnEntryPointTheRecordTestDrives", "searchcallers"},
 	{"internal/dispatch/delivery/change_outbox_test.go", "TestEveryChangeKindIsAdmittedByTheChangeLog", "changekinds"},
 	{"internal/dispatch/delivery/change_outbox_test.go", "TestEveryTakerOfTheChangeLogLockIsListed", "changelocktakers"},
 
-	// Section 2b: the server tests that read Go source by other means.
+	// The server tests that read Go source by other means.
 	{"internal/dispatch/api/comment_names_test.go", "TestEveryGateNameACommentNamesExists", "gatenames"},
 	{"internal/dispatch/api/legion_board_read_path_test.go", "TestNoCodeOnTheBoardsReadPathComputesAFact", "boardreadpath"},
 	{"internal/dispatch/api/node_visibility_test.go", "TestNoReadAnswersANodeTheActingPersonMayNotSee", "goingauthorrule"},
@@ -93,8 +90,8 @@ var deletedTests = []deletedTest{
 	{"internal/dispatch/docs/block_index_writers_test.go", "TestTheIndexPassesAreStoreWritersAndNoRepairExists", "indexwriters"},
 	{"internal/dispatch/graphstore/lock_order_test.go", "TestEveryStoreWriteTakesOneLockOrder", "lockorderdoc"},
 
-	// Section 2b: the t.Parallel rule of package testparallel, one test in each package of the
-	// module that called that package's Require.
+	// The t.Parallel rule of package testparallel, one test in each package of the module that
+	// called that package's Require.
 	{"cmd/cipherd/parallel_rule_test.go", "TestEveryTestCallsParallelOrSaysWhyNot", "paralleltests"},
 	{"cmd/listener/parallel_rule_test.go", "TestEveryTestCallsParallelOrSaysWhyNot", "paralleltests"},
 	{"internal/bus/parallel_rule_test.go", "TestEveryTestCallsParallelOrSaysWhyNot", "paralleltests"},
@@ -126,7 +123,7 @@ var deletedTests = []deletedTest{
 	{"natsversion/cmd/natsfloor/parallel_rule_test.go", "TestEveryTestCallsParallelOrSaysWhyNot", "paralleltests"},
 	{"natsversion/parallel_rule_test.go", "TestEveryTestCallsParallelOrSaysWhyNot", "paralleltests"},
 
-	// The spec's import rule of specgraph, which go list -deps checked.
+	// The import rule of specgraph, which go list -deps checked.
 	{"internal/dispatch/specgraph/imports_test.go", "TestSpecgraphReachesNoStore", "specgraphimports"},
 }
 
@@ -148,48 +145,6 @@ func TestEachDeletedTestHasItsAnalyzer(t *testing.T) {
 		rows[key] = true
 		if !analyzers[row.analyzer] {
 			t.Errorf("%s %s: its rule's analyzer %s is not in lint.Analyzers", row.file, row.test, row.analyzer)
-		}
-	}
-}
-
-// TestFactAnalyzersAreEveryAnalyzerThatDeclaresFacts holds that lint.FactAnalyzers, which
-// cmd/code-rules runs alone where go vet asks a package for its facts, is every analyzer of
-// lint.Analyzers or of what they require that declares a fact type: one left out would leave its
-// facts unwritten for every package that imports the one it analyses.
-func TestFactAnalyzersAreEveryAnalyzerThatDeclaresFacts(t *testing.T) {
-	t.Parallel()
-	// declaring is each analyzer that declares a fact type, in the order the walk reaches it.
-	var declaring []*analysis.Analyzer
-	seen := make(map[*analysis.Analyzer]bool)
-	var visit func(analyzer *analysis.Analyzer)
-	visit = func(analyzer *analysis.Analyzer) {
-		if seen[analyzer] {
-			return
-		}
-		seen[analyzer] = true
-		if len(analyzer.FactTypes) > 0 {
-			declaring = append(declaring, analyzer)
-		}
-		for _, required := range analyzer.Requires {
-			visit(required)
-		}
-	}
-	for _, analyzer := range lint.Analyzers {
-		visit(analyzer)
-	}
-	listed := make(map[*analysis.Analyzer]bool, len(lint.FactAnalyzers))
-	for _, analyzer := range lint.FactAnalyzers {
-		if listed[analyzer] {
-			t.Errorf("lint.FactAnalyzers names %s twice", analyzer.Name)
-		}
-		listed[analyzer] = true
-		if !slices.Contains(declaring, analyzer) {
-			t.Errorf("lint.FactAnalyzers names %s, which no analyzer of lint.Analyzers is or requires with a fact type", analyzer.Name)
-		}
-	}
-	for _, analyzer := range declaring {
-		if !listed[analyzer] {
-			t.Errorf("%s declares a fact type and lint.Analyzers reaches it, but lint.FactAnalyzers leaves it out", analyzer.Name)
 		}
 	}
 }

@@ -128,9 +128,7 @@ func run(pass *analysis.Pass, census Census) error {
 	if api == nil {
 		return nil
 	}
-	for _, unread := range result.Routes.Unreadable {
-		program.Report(pass, unread.Site, "the route reader cannot read a declaration of package api (%s), so the rule cannot tell whether its route is a /api/v2 one or what serves it", unread.Why)
-	}
+	program.ReportUnread(pass, result.Routes, "whether %s is a /api/v2 one or what serves it", unreadFields...)
 	mounts := map[*routes.Declaration][]routes.Route{}
 	for _, route := range result.Routes.Routes() {
 		mounts[route.Declaration] = append(mounts[route.Declaration], route)
@@ -144,11 +142,6 @@ func run(pass *analysis.Pass, census Census) error {
 	v2Handlers := 0
 	for index := range result.Routes.Declarations {
 		declaration := &result.Routes.Declarations[index]
-		for _, unread := range declaration.Unread {
-			if slices.Contains(unreadFields, unread.Field) {
-				program.Report(pass, unread.Site, "the route reader cannot read the %s of a route of package api (%s), so the rule cannot tell whether the route is a /api/v2 one or what serves it", unread.Field, unread.Why)
-			}
-		}
 		mounted := mounts[declaration]
 		if len(mounted) == 0 || declaration.Unknown(routes.FieldHandler) {
 			continue

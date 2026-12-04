@@ -25,11 +25,10 @@ func TestAHandleOfTheSchemaChannelIsReported(t *testing.T) {
 	analysistest.Run(t, analysistest.TestData(), schemawake.Analyzer, packages...)
 }
 
-// Each other branch of the deleted rule: schemanodes making a Handle and two Wakes, a main.go
-// that registers the wake on another hub and builds no installer, a RegisterWake that makes no
-// Wake, a package with no RegisterWake and no Wake, a server with no main.go, an installer whose
-// OnSwitch closes no socket (the plant of requireTheServerClosesItsSocketsOnASwitch) or closes
-// them twice, and two installers, are each reported.
+// Each other branch of the rule: schemanodes making a Handle and two Wakes, a main.go that
+// registers the wake on another hub and builds no installer, a RegisterWake that makes no Wake, a
+// package with no RegisterWake and no Wake, a server with no main.go, an installer whose OnSwitch
+// closes no socket (the plant) or closes them twice, and two installers, are each reported.
 func TestEachOtherBranchIsReported(t *testing.T) {
 	t.Parallel()
 	for _, tree := range []string{"handles", "stale", "plant", "twice", "two"} {

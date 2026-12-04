@@ -1,5 +1,4 @@
-// Package lockstep holds the register of the store's writers.
-package lockstep
+package graphstoretest
 
 // storeWriteCallSites is the register, each site beside its driver.
 var storeWriteCallSites = map[string]string{

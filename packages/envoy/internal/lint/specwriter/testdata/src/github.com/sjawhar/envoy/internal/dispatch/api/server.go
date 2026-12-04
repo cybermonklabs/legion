@@ -38,8 +38,8 @@ func (s *server) inTransaction(write func() error) { _ = write() }
 
 func (s *server) read(w http.ResponseWriter, r *http.Request) {} // allowed: a route that writes no document
 
-// getRouteIndexV2 holds the plant of the deleted rule: GET /api/v2's handler rebuilds a document
-// through the service itself.
+// getRouteIndexV2 holds the plant: GET /api/v2's handler rebuilds a document through the service
+// itself.
 func (s *server) getRouteIndexV2(w http.ResponseWriter, r *http.Request) {
 	_ = s.service.RebuildDocument("spec")
 }

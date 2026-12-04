@@ -21,10 +21,10 @@ type MentionCopyHolder struct{ ID int64 }
 // declares one of the three is the rule's own.
 const plantedRuleText = MentionCopyRolesSQL // want `^copyrule: internal/dispatch/model/model\.go names model\.MentionCopyRolesSQL outside the rule's definitions`
 
-// plantedRuleCopy is the deleted control's copy of the rule's SQL beside its definitions.
+// plantedRuleCopy is a copy of the rule's SQL beside its definitions.
 const plantedRuleCopy = `select owed.owed_key from events k cross join lateral unnest(k.owed_keys) as owed(owed_key)` // want `^copyrule: internal/dispatch/model/model\.go holds the rule's SQL \(an event's owed key unnested as owed\)`
 
-// plantedRuleReader is the deleted control's second reader beside the rule's definitions.
+// plantedRuleReader is a second reader beside the rule's definitions.
 func plantedRuleReader(query func(string, ...any)) {
 	query(MentionCopyRolesSQL, 1) // want `^copyrule: internal/dispatch/model/model\.go names model\.MentionCopyRolesSQL`
 }

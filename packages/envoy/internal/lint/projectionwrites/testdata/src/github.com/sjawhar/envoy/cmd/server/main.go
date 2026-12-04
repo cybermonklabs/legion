@@ -88,6 +88,13 @@ func rawRuntime(table string) {
 	update ` + table + ` set block_id = $1 where id = $2` // want `^projectionwrites: update table inside main\.rawRuntime: the statement's table is built at run time`
 }
 
+// formatted builds writes whose table a format's verb names as fmt reads it: through an explicit
+// index, and past a verb whose width a star takes from an argument of its own.
+func formatted(id, table string, width, batch int) {
+	_ = fmt.Sprintf("update %[2]s set block_id = $1 where id = %[1]s", id, table)        // want `^projectionwrites: update table inside main\.formatted: the statement's table is built at run time`
+	_ = fmt.Sprintf("/* batch %*d */ delete from %s where id = $1", width, batch, table) // want `^projectionwrites: delete from table inside main\.formatted: the statement's table is built at run time`
+}
+
 // blocksAt is a site of RuntimeTableSites that reaches document_blocks, so it is held as a delete
 // of document_blocks is.
 func blocksAt(table string) {

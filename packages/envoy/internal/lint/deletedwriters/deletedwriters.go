@@ -1,15 +1,16 @@
-// Package deletedwriters holds the rule that the writers of an ask's answer that
-// dispatch://INFRA-5570 deleted stay deleted, and that the two functions it kept stay.
+// Package deletedwriters holds the rule that the two writers of a second copy of an ask's answer
+// stay undeclared, and that the two functions kept beside them stay declared.
 //
 // An answer is held once, on the ask node (cmd/dispatch/one_answer_test.go,
-// TestAnAnswerIsHeldOnceOnTheAskNode, holds a whole release of it end to end). The change deleted
-// the two writers that held a second copy of it on the ask's block: setAskServerAttributes and
-// IsAnswerAttribute, so neither package internal/dispatch/docs nor internal/dispatch/pmdoc declares
-// a function or method of either name again. It kept rollWindowAskAttributes
-// (internal/dispatch/docs/ask_roll_window.go), which keeps the block's copy in step with the asks
-// row while two builds serve, so it opens with its fleet guard, `if !<ident> { return nil }`, and
-// returns nothing on a fleet of one build; and it kept restoresApprovedText
-// (internal/dispatch/docs/approval_carry.go). Either may be declared in docs or in pmdoc.
+// TestAnAnswerIsHeldOnceOnTheAskNode, holds a whole release of it end to end). No function holds a
+// second copy of it on the ask's block, so neither package internal/dispatch/docs nor
+// internal/dispatch/pmdoc declares a function or method named setAskServerAttributes or
+// IsAnswerAttribute, the two writers that held one. Two functions stay beside them:
+// rollWindowAskAttributes (internal/dispatch/docs/ask_roll_window.go), which keeps the block's
+// copy in step with the asks row while two builds serve, so it opens with its fleet guard,
+// `if !<ident> { return nil }`, and returns nothing on a fleet of one build; and
+// restoresApprovedText (internal/dispatch/docs/approval_carry.go). Either may be declared in docs
+// or in pmdoc.
 //
 // The rule reads the non-test files of the two packages. Package pmdoc gives the pass of docs,
 // which imports it, the kept functions it declares as a fact, so the pass of docs judges whether

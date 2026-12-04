@@ -5,7 +5,6 @@ import (
 	"maps"
 	"os"
 	"path/filepath"
-	"regexp"
 	"slices"
 	"strings"
 	"testing"
@@ -29,51 +28,6 @@ func analyzer(t *testing.T, helperPackages map[string]string) *analysis.Analyzer
 		t.Fatalf("testdata/sleeps.txt: %v", err)
 	}
 	return newAnalyzer(Census{Allowed: allowed, HelperPackages: helperPackages})
-}
-
-// unexpected is analysistest's complaint for a diagnostic no // want row matched: the
-// diagnostic's file, from the tree's src, its line and its column. A diagnostic in a file the build
-// leaves out is one, since analysistest reads no // want row of such a file.
-var unexpected = regexp.MustCompile(`^(\S+):\d+:\d+: unexpected diagnostic: testsleep: `)
-
-// diagnostics runs the analyzer under a recorder over the packages of the tree at dir that pattern
-// names, and answers each diagnostic of each pass as "<package id> <file relative to the module
-// directory>:<line>: <message>", sorted, with each file named by a diagnostic counted once per
-// distinct position. It fails the test on any complaint of analysistest but an unexpected
-// diagnostic: the tree holds no // want row.
-func diagnostics(t *testing.T, dir, pattern string) (found []string, counts map[string]int) {
-	t.Helper()
-	moduleDir := filepath.Join(dir, "src", filepath.FromSlash(module))
-	var complaints linttest.Recorder
-	results := analysistest.Run(&complaints, dir, analyzer(t, nil), pattern)
-	for _, complaint := range complaints.Complaints {
-		if !unexpected.MatchString(complaint) {
-			t.Errorf("analysistest: %s", complaint)
-		}
-	}
-	counts = map[string]int{}
-	positions := map[string]bool{}
-	for _, result := range results {
-		if result.Pass == nil {
-			t.Errorf("analysistest ran no pass of %s", result.Action)
-			continue
-		}
-		for _, diagnostic := range result.Diagnostics {
-			position := result.Pass.Fset.Position(diagnostic.Pos)
-			file, err := filepath.Rel(moduleDir, position.Filename)
-			if err != nil {
-				t.Fatal(err)
-			}
-			file = filepath.ToSlash(file)
-			found = append(found, fmt.Sprintf("%s %s:%d: %s", result.Action.Package.ID, file, position.Line, diagnostic.Message))
-			if key := position.String(); !positions[key] {
-				positions[key] = true
-				counts[file]++
-			}
-		}
-	}
-	slices.Sort(found)
-	return found, counts
 }
 
 // Each form of a sleep in a server test file the list does not name is reported: time.Sleep,
@@ -118,7 +72,7 @@ func TestASleepInAFileTheBuildLeavesOutIsReported(t *testing.T) {
 			id+" "+dir+"race_external_test.go:11: testsleep: "+dir+"race_external_test.go"+fmt.Sprintf(message, "<-time.After"))
 	}
 	slices.Sort(want)
-	got, _ := diagnostics(t, analysistest.TestData(), plain)
+	got, _ := linttest.Diagnostics(t, analysistest.TestData(), analyzer(t, nil), plain)
 	if !slices.Equal(got, want) {
 		t.Errorf("the diagnostics are\n%s\nwant\n%s", strings.Join(got, "\n"), strings.Join(want, "\n"))
 	}
@@ -146,7 +100,7 @@ func TestTheGeneratorAndTheAnalyzerCountTheSameSleeps(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	_, analyzed := diagnostics(t, dir, module+"/internal/dispatch/clocktest")
+	_, analyzed := linttest.Diagnostics(t, dir, analyzer(t, nil), module+"/internal/dispatch/clocktest")
 	if !maps.Equal(generated, want) {
 		t.Errorf("the generator counts %v, want %v", generated, want)
 	}

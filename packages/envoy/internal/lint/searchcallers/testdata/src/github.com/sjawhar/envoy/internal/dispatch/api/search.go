@@ -31,7 +31,7 @@ func (s *server) valueSearch() func(context.Context, string, searchParameters) (
 	return s.runSearch // allowed: a method value in an entry point the census names
 }
 
-// plantedSearch is the deleted test's planted caller, which the census does not name.
+// plantedSearch is the planted caller, which the census does not name.
 func (s *server) plantedSearch(ctx context.Context) {
 	_, _ = s.runSearch(ctx, "", searchParameters{}) // want `^searchcallers: plantedSearch calls runSearch and searchEntryPoints does not name it, so no record test drives its searches: name it with the source of each search it makes, which TestEverySearchEntryPointWritesOneRecord then drives$`
 }

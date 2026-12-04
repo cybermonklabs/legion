@@ -1,4 +1,5 @@
-// Package graphstoretest seeds the store in tests, below its directory.
+// Package graphstoretest seeds the store in tests, below its directory, and holds the register of
+// the store's writers.
 package graphstoretest
 
 // seed is a statement a test helper below the store's directory holds.

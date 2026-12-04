@@ -1,11 +1,9 @@
 package paralleltests_test
 
 import (
-	"fmt"
 	"io/fs"
 	"os"
 	"path/filepath"
-	"regexp"
 	"slices"
 	"strings"
 	"testing"
@@ -13,70 +11,33 @@ import (
 	"golang.org/x/tools/go/analysis/analysistest"
 
 	"github.com/sjawhar/envoy/internal/lint/internal/linttest"
+	"github.com/sjawhar/envoy/internal/lint/internal/report"
 	"github.com/sjawhar/envoy/internal/lint/paralleltests"
 )
 
 // module is the import path of this module, packages/envoy.
-const module = "github.com/sjawhar/envoy"
+const module = report.ModulePath
 
-// In each package of
-// paralleltests.Packages, over a census package's internal and external test files: a test that
-// neither calls t.Parallel() first nor gives a reason is reported (one that calls it after another
-// statement, on another test's *testing.T, in a defer or in a subtest alone, one whose marker gives
-// no reason, one whose reason is on the marker's next line, follows an empty // line, follows a
-// statement or another comment, or stands above the test, one with an unnamed parameter, an empty
-// one, one under another import name of testing or a dot import, one of the external test
-// package), and so are a test that says it is not parallel and calls t.Parallel() first, after
-// another statement, behind an if, through a method value or in a closure over its t, and a test
-// whose reason names a line (logtest.go:36, logtest.go#L36, a bare :85 after a space or in
-// parentheses, line 85, line and 85 split by a tab, lines 85-90 across a line break, a citation on
-// the comment's second line). t.Parallel() first, in parentheses or on a parenthesized t, a reason
-// that names a call, an address with its host and a time of day, a subtest's own t.Parallel()
-// under a serial test, a parameter under another import name or a dot import, a function go test
-// does not run, a non-test file's function and every test of a package outside the census are not
-// reported.
+// In each package of paralleltests.Packages, over a census package's internal and external test
+// files: a test that neither calls t.Parallel() first nor gives a reason is reported (one that
+// calls it after another statement, on another test's *testing.T, in a defer or in a subtest
+// alone, one whose marker gives no reason, one whose reason is on the marker's next line, follows
+// an empty // line, follows a statement or another comment, or stands above the test, one with an
+// unnamed parameter, an empty one, one under another import name of testing or a dot import, one
+// of the external test package), and so are a test that says it is not parallel and calls
+// t.Parallel() first, after another statement, behind an if, through a method value or in a
+// closure over its t, and a test whose reason names a line (logtest.go:36, logtest.go#L36, a bare
+// :85 after a space or in parentheses, line 85, line and 85 split by a tab, lines 85-90 across a
+// line break, a citation on the comment's second line). t.Parallel() first, in parentheses or on a
+// parenthesized t, a reason that names a call, an address with its host and a time of day, a
+// subtest's own t.Parallel() under a serial test, a parameter under another import name or a dot
+// import, a function go test does not run, a non-test file's function and every test of a package
+// outside the census are not reported.
 func TestEachTestThatBreaksTheRuleIsReported(t *testing.T) {
 	t.Parallel()
 	analysistest.Run(t, analysistest.TestData(), paralleltests.Analyzer,
 		module+"/internal/bus",
 		module+"/internal/other")
-}
-
-// unexpected is analysistest's complaint for a diagnostic no // want row matched. A diagnostic in
-// a file the build leaves out is one, since analysistest reads no // want row of such a file.
-var unexpected = regexp.MustCompile(`^(\S+):\d+:\d+: unexpected diagnostic: paralleltests: `)
-
-// diagnostics runs the analyzer under a recorder over the package of the tree at dir that pattern
-// names, and answers each diagnostic of each pass as "<package id> <file relative to the module
-// directory>:<line>: <message>", sorted. It fails the test on any complaint of analysistest but an
-// unexpected diagnostic: the tree holds no // want row.
-func diagnostics(t *testing.T, dir, pattern string) []string {
-	t.Helper()
-	moduleDir := filepath.Join(dir, "src", filepath.FromSlash(module))
-	var complaints linttest.Recorder
-	results := analysistest.Run(&complaints, dir, paralleltests.Analyzer, pattern)
-	for _, complaint := range complaints.Complaints {
-		if !unexpected.MatchString(complaint) {
-			t.Errorf("analysistest: %s", complaint)
-		}
-	}
-	var found []string
-	for _, result := range results {
-		if result.Pass == nil {
-			t.Errorf("analysistest ran no pass of %s", result.Action)
-			continue
-		}
-		for _, diagnostic := range result.Diagnostics {
-			position := result.Pass.Fset.Position(diagnostic.Pos)
-			file, err := filepath.Rel(moduleDir, position.Filename)
-			if err != nil {
-				t.Fatal(err)
-			}
-			found = append(found, fmt.Sprintf("%s %s:%d: %s", result.Action.Package.ID, filepath.ToSlash(file), position.Line, diagnostic.Message))
-		}
-	}
-	slices.Sort(found)
-	return found
 }
 
 // A test in a file the build leaves out (//go:build odatrace, which no linux tag set of CI selects)
@@ -102,14 +63,13 @@ func TestATestInAFileTheBuildLeavesOutIsReported(t *testing.T) {
 			id+" "+dir+"odatrace_external_test.go:9: paralleltests: TestBreaksOutsideBehindATag"+message)
 	}
 	slices.Sort(want)
-	if got := diagnostics(t, analysistest.TestData(), plain); !slices.Equal(got, want) {
+	if got, _ := linttest.Diagnostics(t, analysistest.TestData(), paralleltests.Analyzer, plain); !slices.Equal(got, want) {
 		t.Errorf("the diagnostics are\n%s\nwant\n%s", strings.Join(got, "\n"), strings.Join(want, "\n"))
 	}
 }
 
 // A test file the build leaves out that does not parse is reported at the package clause of the
-// package's first file, as the deleted test failed on a test file it could not parse: a rule that
-// cannot read a file passes nothing in it.
+// package's first file: a rule that cannot read a file passes nothing in it.
 func TestATestFileTheRuleCannotParseIsReported(t *testing.T) {
 	t.Parallel()
 	dir := t.TempDir()
@@ -126,16 +86,15 @@ func TestATestFileTheRuleCannotParseIsReported(t *testing.T) {
 		}
 	}
 	const want = module + "/cmd/listener cmd/listener/main.go:1: paralleltests: the rule cannot parse garbled_test.go, a test file the build leaves out: "
-	got := diagnostics(t, dir, module+"/cmd/listener")
+	got, _ := linttest.Diagnostics(t, dir, paralleltests.Analyzer, module+"/cmd/listener")
 	if len(got) != 1 || !strings.HasPrefix(got[0], want) {
 		t.Errorf("the diagnostics are\n%s\nwant one that starts\n%s", strings.Join(got, "\n"), want)
 	}
 }
 
 // Each path of paralleltests.Packages names a directory of the module that holds a _test.go file,
-// so an entry whose package was moved, deleted or left with no test fails here, as the deleted
-// test failed a directory where it read no test: a rule that judges a package with no test file
-// passes nothing. It reads the names in each directory, not the files.
+// so an entry whose package was moved, deleted or left with no test fails here: a rule that judges
+// a package with no test file passes nothing. It reads the names in each directory, not the files.
 func TestEveryCensusPackageHasATest(t *testing.T) {
 	t.Parallel()
 	moduleDir := filepath.Join("..", "..", "..")

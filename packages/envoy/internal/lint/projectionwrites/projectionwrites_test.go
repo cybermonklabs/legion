@@ -38,22 +38,22 @@ var census = Census{
 // not api, and a test package that imports a test helper.
 var roots = []string{"github.com/sjawhar/envoy/cmd/server", "github.com/sjawhar/envoy/internal/dispatch/refs", "github.com/sjawhar/envoy/internal/tested"}
 
-// The // want
-// rows of the main package cmd/server hold each branch (an insert, a delete, an update of a
-// projected column, an unreadable set list and assignment, an anchor's artifact_id key, a write in
-// a literal, a write whose table is built at run time unnamed, named and held, named with other
-// sets, and stale, and a writer of comments unlisted and stale), and its allowed forms (a write
-// a store write covers, directly, through a call and through a literal, an update of no projected
-// column or of an anchor key its tuple does not state, a read, prose after a write's head, and a
-// named runtime site that reaches no projected table). The plant of the c-rules control, a purge
-// of a comments row in a test helper, is reported twice by the test package that imports it, at
-// the helper's line; the same shape in that test's own _test.go file is not. refs' queueStamp,
-// which CoveredAbove names, is reported by no root: the test package of refs takes it as covered,
-// and the main package sees api's answerCommentDelivery cover it.
+// The // want rows of the main package cmd/server hold each branch (an insert, a delete, an update
+// of a projected column, an unreadable set list and assignment, an anchor's artifact_id key, a
+// write in a literal, a write whose table is built at run time unnamed, named and held, named with
+// other sets, and stale, a format's verb that names the table through an explicit index and one
+// after a verb whose width a star takes, and a writer of comments unlisted and stale), and its
+// allowed forms (a write a store write covers, directly, through a call and through a literal, an
+// update of no projected column or of an anchor key its tuple does not state, a read, prose after
+// a write's head, and a named runtime site that reaches no projected table). The plant of the
+// c-rules control, a purge of a comments row in a test helper, is reported twice by the test
+// package that imports it, at the helper's line; the same shape in that test's own _test.go file
+// is not. refs' queueStamp, which CoveredAbove names, is reported by no root: the test package of
+// refs takes it as covered, and the main package sees api's answerCommentDelivery cover it.
 func TestEveryHeldWriteIsCoveredByAStoreWrite(t *testing.T) {
 	t.Parallel()
 	helper := "internal/tested [internal/tested.test]: internal/helper/helper.go:7: projectionwrites: "
-	linttest.Expect(t, linttest.ReportedElsewhere(t, analysistest.TestData(), newAnalyzer(census), roots...),
+	linttest.Expect(t, linttest.Reported(t, analysistest.TestData(), newAnalyzer(census), linttest.Elsewhere, roots...),
 		helper+"delete from comments inside helper.PlantedCommentPurge, which no store write reaches",
 		helper+"internal/helper/helper.go#helper.PlantedCommentPurge makes, unmakes or sets a projected column of a comments row (delete from comments at line 7), and it is none of the 3 writers of comments the rule names",
 	)
@@ -91,7 +91,7 @@ func TestAWriterCoveredAboveWithNoEntryIsReportedBelow(t *testing.T) {
 	t.Parallel()
 	uncovered := census
 	uncovered.CoveredAbove = nil
-	got := linttest.ReportedElsewhere(t, analysistest.TestData(), newAnalyzer(uncovered), roots...)
+	got := linttest.Reported(t, analysistest.TestData(), newAnalyzer(uncovered), linttest.Elsewhere, roots...)
 	got = slices.DeleteFunc(got, func(line string) bool { return strings.HasPrefix(line, "internal/tested ") })
 	linttest.Expect(t, got,
 		"internal/dispatch/refs_test [internal/dispatch/refs.test]: internal/dispatch/refs/refs.go:7: projectionwrites: update block_refs setting source_seq (the link's tuple, as its legacy_source_seq) inside refs.queueStamp, which no store write reaches: "+
@@ -110,7 +110,7 @@ func TestAStaleEntryOfCoveredAboveIsReportedWhereTheCallerIs(t *testing.T) {
 		{Writer: Function{"internal/dispatch/refs/refs.go", "refs.queueOther"}, Caller: Function{"internal/dispatch/api/api.go", "api.*server.otherDelivery"}, Through: "refs.QueueOther"},
 	}}
 	root := "cmd/server: internal/dispatch/"
-	linttest.Expect(t, linttest.ReportedElsewhere(t, filepath.Join(analysistest.TestData(), "stale"), newAnalyzer(stale),
+	linttest.Expect(t, linttest.Reported(t, filepath.Join(analysistest.TestData(), "stale"), newAnalyzer(stale), linttest.Elsewhere,
 		"github.com/sjawhar/envoy/cmd/server", "github.com/sjawhar/envoy/internal/dispatch/refs"),
 		root+"api/api.go:12: projectionwrites: projectionwrites.CoveredAbove names internal/dispatch/api/api.go#api.*server.answerCommentDelivery as covering internal/dispatch/refs/refs.go#refs.queueStamp, and it no longer calls a store writer",
 		root+"api/api.go:17: projectionwrites: projectionwrites.CoveredAbove names internal/dispatch/api/api.go#api.*server.otherDelivery as covering internal/dispatch/refs/refs.go#refs.queueOther through refs.QueueOther, and it no longer reaches that writer",

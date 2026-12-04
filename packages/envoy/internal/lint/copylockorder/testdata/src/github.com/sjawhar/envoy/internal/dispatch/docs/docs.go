@@ -1,6 +1,6 @@
 // Package docs stands in for the document service: it declares the copy lock's statement and each
 // function of docs that copylockorder.LockTakers and copylockorder.OwnTransactionFunctions name,
-// each taking what the census says, and the plant of the deleted guard's control.
+// each taking what the census says, and the plant.
 package docs
 
 // projectCopiesLock is the statement the copy lock is taken with.
@@ -72,7 +72,7 @@ type Ledger struct{}
 
 func (l *Ledger) Commit() error { return clearSettlementPending() }
 
-// copiedAskSources is the plant of the deleted guard's control: a pending row cleared before the
+// copiedAskSources is the plant: a pending row cleared before the
 // copy lock, which each root that holds this package reports.
 func copiedAskSources() error {
 	if err := clearSettlementPending(); err != nil {

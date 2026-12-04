@@ -63,7 +63,7 @@ func (s *server) validate(body string) *apiError {
 	return answer
 }
 
-// editComment holds the plant of the deleted rule: the check deleted from the edit.
+// editComment is the plant: a keyed route's handler that takes a body and checks nothing.
 func (s *server) editComment(w http.ResponseWriter, r *http.Request) {
 	_ = r.FormValue("body")
 }

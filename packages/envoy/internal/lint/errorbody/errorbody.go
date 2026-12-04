@@ -82,9 +82,9 @@ func run(pass *analysis.Pass) (any, error) {
 					if kind.Name != "errorBody" {
 						break
 					}
-					// writeVersionedError is the writer in api alone, as the deleted test counted
-					// its literals across both packages and wanted one; testHookFailure is exempt
-					// in either.
+					// writeVersionedError writes errorBody literals in api alone, since api and
+					// routes hold one writer of them between them; testHookFailure is exempt in
+					// either.
 					if function == hookWriter || function == writer && pass.Pkg.Path() == apiPackage {
 						if function == writer {
 							written++

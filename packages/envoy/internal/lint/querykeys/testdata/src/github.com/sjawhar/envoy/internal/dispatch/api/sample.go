@@ -3,7 +3,7 @@ package api
 import "net/http"
 
 // sample serves a route that names no key, and reads one in each form this package reads a key
-// in: the planted source of the deleted TestTheQueryKeyWalkSeesEveryFormThisPackageReadsAKeyIn.
+// in.
 func (s *server) sample(w http.ResponseWriter, r *http.Request) {
 	query := r.URL.Query()
 	_ = query.Get("by_get")               // want `^querykeys: sample\.go reads the query key "by_get"`

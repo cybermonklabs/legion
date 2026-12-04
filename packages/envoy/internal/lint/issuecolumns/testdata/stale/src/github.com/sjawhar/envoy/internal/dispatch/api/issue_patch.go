@@ -4,8 +4,8 @@ type server struct{}
 
 func (s *server) refuseIssueWritePlanLater(writer, plan string) {}
 
-// writeIssue writes no judged column, and names the plan's check in no call of it: the deleted
-// control's mention in a string, its method value and a call of another name.
+// writeIssue writes no judged column, and names the plan's check in no call of it: a mention in a
+// string, its method value and a call of another name.
 func (s *server) writeIssue(log func(string), title string) {
 	log("refuseIssueWritePlan")
 	judge := s.refuseIssueWritePlan

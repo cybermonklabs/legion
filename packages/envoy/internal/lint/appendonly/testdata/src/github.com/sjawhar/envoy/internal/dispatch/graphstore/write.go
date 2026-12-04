@@ -10,8 +10,8 @@ import (
 // plantedRemoval is the plant: a removal of the nodes the analyzer reports where it is written.
 const plantedRemoval = "delete from graph_nodes where kind = $1" // want `^appendonly: delete from graph_nodes: the store is append-only, so no statement takes a node or a tuple out of it; a relation that ends is a tuple with Asserted false appended after the one that stated it$`
 
-// statements holds a statement of each shape the deleted scan's self-check read, each a string a
-// Go file holds.
+// statements holds a statement of each shape of removal the rule reads, each a string a Go file
+// holds.
 func statements() {
 	_ = "delete from graph_nodes where kind = $1"                                     // want `^appendonly: delete from graph_nodes: `
 	_ = "DELETE FROM ONLY public.graph_tuples"                                        // want `^appendonly: DELETE FROM ONLY public\.graph_tuples: `

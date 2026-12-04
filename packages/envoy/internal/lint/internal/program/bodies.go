@@ -11,11 +11,10 @@ import (
 	"github.com/sjawhar/envoy/internal/lint/internal/routes"
 )
 
-// The request types of api's route table that carry a body a person reads, as the deleted
-// decision-block guard read them (requestCarriesBody, decision_block_route_guard_test.go) off the
-// zero value of each type a route's request may be: its request (routes.Declaration.Request), or
-// each arm of a union body (routes.Declaration.Arms). The route table carries each type by its
-// name alone, and a root pass has no type to read a member off, so api's own pass reads them.
+// The request types of api's route table that carry a body a person reads, read off each type a
+// route's request may be: its request (routes.Declaration.Request), or each arm of a union body
+// (routes.Declaration.Arms). The route table carries each type by its name alone, and a root pass
+// has no type to read a member off, so api's own pass reads them.
 
 // bodyMember is the JSON member every stored comment, message, broadcast and handoff body is
 // written into.
@@ -94,12 +93,12 @@ func (b *builder) armTypes(body ast.Expr, values map[*types.Var]ast.Expr) []type
 	return found
 }
 
-// carriesBody reports whether t carries a JSON member body of type string, as the deleted guard's
-// carriesBodyString read a request's reflect.Type: a pointer is read through, since a body a route
-// takes as optional is a *string; an embedded field that names no JSON member is read through,
-// since a member it promotes is a member of the request body; and a field is the member body
-// where its json tag's name is body and its type, through any pointer, is of kind string. seen
-// holds each struct type read on the way, so a type that embeds a pointer to itself ends.
+// carriesBody reports whether t, a request type, carries a JSON member body of type string: a
+// pointer is read through, since a body a route takes as optional is a *string; an embedded field
+// that names no JSON member is read through, since a member it promotes is a member of the
+// request body; and a field is the member body where its json tag's name is body and its type,
+// through any pointer, is of kind string. seen holds each struct type read on the way, so a type
+// that embeds a pointer to itself ends.
 func carriesBody(t types.Type, seen map[types.Type]bool) bool {
 	t = throughPointers(t)
 	structure, ok := t.Underlying().(*types.Struct)

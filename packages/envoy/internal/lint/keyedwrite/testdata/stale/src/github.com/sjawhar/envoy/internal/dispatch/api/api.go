@@ -1,5 +1,5 @@
-// Package api holds stale entries of keyedwrite's censuses: writeComment renamed (the deleted
-// control's plant), persistSuggestions gone, deliverResolvedCommentMention no longer reached,
+// Package api holds stale entries of keyedwrite's censuses: writeComment renamed (the plant),
+// persistSuggestions gone, deliverResolvedCommentMention no longer reached,
 // messageDeliveryRoute reading through no pool statement, resolveBroadcastSessions starting no
 // goroutine, and a route whose method the route reader cannot read.
 package api

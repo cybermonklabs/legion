@@ -14,8 +14,8 @@ const asksRoute = http.MethodGet + " /api/v2/asks"
 // meRoute is a variable of the package written the same way.
 var meRoute = http.MethodGet + " /api/v2/me/marks"
 
-// The control of the deleted test: a table keyed by three /api/v2 routes, each spelled another
-// way, beside an /api/v1 route.
+// The plant: a table keyed by three /api/v2 routes, each spelled another way, beside an /api/v1
+// route.
 var classes = map[string]int{
 	"GET /api/v2/me": 1, // want `^routefacts: a key of a table outside the route files names the /api/v2 route "GET /api/v2/me": move the fact into a field of its route's row, in its row file$`
 	asksRoute:        2, // want `^routefacts: a key of a table outside the route files names the /api/v2 route "GET /api/v2/asks"`

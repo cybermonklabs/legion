@@ -10,8 +10,7 @@
 // apiRoute.v2Bound (decode_v2.go) compute them (Table.Routes).
 //
 // A declaration, or a field of one, in a form the reader does not know is never a row it passes
-// over: the table lists it (Table.Unreadable, Declaration.Unread), and each rule that reads the
-// table reports it.
+// over: the table lists it (Table.Unread), and each rule that reads the table reports it.
 //
 // Analyzer holds no rule and reports nothing. Its pass of package api exports the table as a
 // package fact, and the pass of every package that imports a package carrying the table carries it
@@ -150,11 +149,18 @@ func (d *Declaration) Unknown(field string) bool {
 	return slices.ContainsFunc(d.Unread, func(unread Unread) bool { return unread.Field == field })
 }
 
-// UnreadFields is each field the reader could not read of each declaration of the table that is
-// one of fields, in the table's order and then each declaration's: what a rule that reads those
-// fields reports, never passing a row over. A declaration read not at all is in Unreadable.
-func (t *Table) UnreadFields(fields ...string) iter.Seq[Unread] {
+// Unread is each call of declareRoute or declareRow the reader could not read as a declaration at
+// all, and each of the two functions the package does not declare (Table.Unreadable), then each
+// field it could not read of each declaration of the table that is one of fields, in the table's
+// order and then each declaration's: what a rule that reads those fields reports, never passing a
+// row over.
+func (t *Table) Unread(fields ...string) iter.Seq[Unread] {
 	return func(yield func(Unread) bool) {
+		for _, unread := range t.Unreadable {
+			if !yield(unread) {
+				return
+			}
+		}
 		for index := range t.Declarations {
 			for _, unread := range t.Declarations[index].Unread {
 				if slices.Contains(fields, unread.Field) && !yield(unread) {
@@ -222,6 +228,17 @@ type Unread struct {
 	Field string
 	// Why says what the reader found and what it knows instead.
 	Why string
+	// pos is Site as a position of the pass of package api, the one that read the table (Pos).
+	// It is unexported because it means nothing in another pass's file set, and a package fact
+	// carries no unexported field.
+	pos token.Pos
+}
+
+// Pos is where the unread declaration or field is in the pass of package api, which reads the
+// table, token.NoPos for a function the package does not declare: what a rule judged in that pass
+// reports at. A rule judged in another pass reports at Site.
+func (u Unread) Pos() token.Pos {
+	return u.pos
 }
 
 // Route is one route the server mounts with its test hooks in, as routes() builds the table of a
@@ -312,24 +329,6 @@ type Result struct {
 	// Declared is each declaration of Table with its syntax and what go/types says of it, one per
 	// Table.Declarations in its order: on the pass of package api alone.
 	Declared []Declared
-	// Unreadable is Table.Unreadable at its positions in the pass's files, token.NoPos for a
-	// function the package does not declare: on the pass of package api alone.
-	Unreadable []Unknown
-}
-
-// Unknown is each declaration of the pass's files the reader could not read at all, and each
-// field it could not read of the others that is one of fields: what a rule that reads those
-// fields reports, never passing a row over.
-func (r *Result) Unknown(fields ...string) []Unknown {
-	unknown := slices.Clone(r.Unreadable)
-	for _, declared := range r.Declared {
-		for _, unread := range declared.Unread {
-			if slices.Contains(fields, unread.Field) {
-				unknown = append(unknown, unread)
-			}
-		}
-	}
-	return unknown
 }
 
 // Declared is one declaration of the pass's own files.
@@ -347,16 +346,6 @@ type Declared struct {
 	// none.
 	Query   types.Type
 	Request types.Type
-	// Unread is Declaration.Unread at its positions.
-	Unread []Unknown
-}
-
-// Unknown is an Unread at its position in the pass's files.
-type Unknown struct {
-	// Pos is where it is, token.NoPos for a function the package does not declare.
-	Pos   token.Pos
-	Field string
-	Why   string
 }
 
 func run(pass *analysis.Pass) (any, error) {
@@ -472,8 +461,7 @@ func (r *reader) table() {
 
 // unreadable lists a declaration the reader could not read at all.
 func (r *reader) unreadable(at token.Pos, why string) {
-	r.result.Unreadable = append(r.result.Unreadable, Unknown{Pos: at, Why: why})
-	r.result.Table.Unreadable = append(r.result.Table.Unreadable, Unread{Site: r.site(at), Why: why})
+	r.result.Table.Unreadable = append(r.result.Table.Unreadable, Unread{Site: r.site(at), Why: why, pos: at})
 }
 
 // site is at as a report.Site, the zero Site where at is token.NoPos.
@@ -530,8 +518,7 @@ func (r *reader) declaration(file string, call *ast.CallExpr, row bool) {
 		if at != nil {
 			pos = at.Pos()
 		}
-		read.Unread = append(read.Unread, Unknown{Pos: pos, Field: field, Why: why})
-		declaration.Unread = append(declaration.Unread, Unread{Site: r.site(pos), Field: field, Why: why})
+		declaration.Unread = append(declaration.Unread, Unread{Site: r.site(pos), Field: field, Why: why, pos: pos})
 	}
 
 	if method, ok := fields[FieldMethod]; !ok {

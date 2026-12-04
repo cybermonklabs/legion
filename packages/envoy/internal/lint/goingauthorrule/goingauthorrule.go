@@ -43,7 +43,7 @@ const (
 	// apiPackage is the package of the going routes, and routesFile their file.
 	apiPackage = routes.APIPackage
 	routesFile = "going_routes.go"
-	// copyOfTheRule is the function a copy of the author rule was once declared as.
+	// copyOfTheRule is the function a copy of the author rule in the going routes is declared as.
 	copyOfTheRule = "goingActorNamesSomebody"
 	// graphstore is the name the routes call the store's tests through.
 	graphstore = "graphstore"

@@ -6,7 +6,8 @@
 // whichever package of the module declares it, and a package-level variable of another package
 // from the fact its own package's pass exports. Only the module's own files are read, so a
 // package of another module gives the fold no text: its constants and variables are no part of a
-// statement's known text.
+// statement's known text. Printf reads the directives of a printf format as package fmt does, for
+// the rules that read a statement a formatting function of fmt builds.
 //
 // Analyzer holds no rule and reports nothing. The rules that read folded text require it and
 // read its Result; it stays out of lint.Analyzers, and the multichecker runs it because they
@@ -28,6 +29,7 @@ import (
 
 	"golang.org/x/tools/go/analysis"
 
+	"github.com/sjawhar/envoy/internal/lint/internal/astread"
 	"github.com/sjawhar/envoy/internal/lint/internal/report"
 )
 
@@ -85,8 +87,8 @@ type Statement struct {
 	// own.
 	Expr ast.Expr
 	// Function is the function declared at the top level of the file whose declaration holds the
-	// statement, its function literals included, by its name, or as "Recv.Name" for a method;
-	// empty outside any function.
+	// statement, its function literals included, by the name it goes by in its package
+	// (astread.FuncName: "F", or "Recv.Name" for a method); empty outside any function.
 	Function string
 	// Value is the name of the package-level constant or variable whose declaration holds the
 	// statement outside any function, the names of a declaration of several comma-joined where its
@@ -230,7 +232,7 @@ func (f *folder) statementsOf(file *ast.File) []Statement {
 		if !ok {
 			function := ""
 			if fn, ok := declared.(*ast.FuncDecl); ok {
-				function = functionName(fn)
+				function = astread.FuncName(fn)
 			}
 			locate(declared, function, "")
 			continue
@@ -263,34 +265,6 @@ func (f *folder) statementsOf(file *ast.File) []Statement {
 		}
 	}
 	return statements
-}
-
-// functionName is the name a statement's Function gives fn: its own, or "Recv.Name" for a
-// method, Recv its receiver's type name.
-func functionName(fn *ast.FuncDecl) string {
-	if fn.Recv == nil || len(fn.Recv.List) == 0 {
-		return fn.Name.Name
-	}
-	receiver := fn.Recv.List[0].Type
-	for {
-		switch x := receiver.(type) {
-		case *ast.StarExpr:
-			receiver = x.X
-			continue
-		case *ast.ParenExpr:
-			receiver = x.X
-			continue
-		case *ast.IndexExpr:
-			receiver = x.X
-			continue
-		case *ast.IndexListExpr:
-			receiver = x.X
-			continue
-		case *ast.Ident:
-			return x.Name + "." + fn.Name.Name
-		}
-		return fn.Name.Name
-	}
 }
 
 // statementsIn is every statement under node, each in function or value: each outermost

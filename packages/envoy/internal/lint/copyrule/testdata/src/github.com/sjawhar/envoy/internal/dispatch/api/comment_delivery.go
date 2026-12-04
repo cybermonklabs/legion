@@ -10,7 +10,7 @@ import (
 // mentionCopyHolder is Holder, which the send calls.
 var mentionCopyHolder = copyrule.Holder // allowed: the road reads the rule through Holder
 
-// plantedRule is the deleted control's caller that runs a statement of the rule itself.
+// plantedRule is a caller that runs a statement of the rule itself.
 func plantedRule(query func(string, ...any)) {
 	query(model.MentionCopyRolesSQL, 1) // want `^copyrule: internal/dispatch/api/comment_delivery\.go names model\.MentionCopyRolesSQL`
 }

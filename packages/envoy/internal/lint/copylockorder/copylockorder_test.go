@@ -11,19 +11,18 @@ import (
 	"github.com/sjawhar/envoy/internal/lint/internal/linttest"
 )
 
-// The rule in the roots that hold
-// each shape: the // want rows of the two main packages cmd/server and cmd/dispatch read the order
-// through an if, a switch, a loop, a deferred call, a go statement, a function passed to a call, to
-// time.AfterFunc and to a Go method, an interface call, a literal and a function that runs in a
-// transaction of its own. The plant of the deleted guard's control, a pending row cleared before
-// the copy lock in docs' copiedAskSources, is reported by each of the three roots that hold docs,
-// at docs' own line; a helper package no main package imports is reported by the test package
-// that imports it, at the helper's line; and the same shape in that test's own _test.go file is
-// not reported.
+// The rule in the roots that hold each shape: the // want rows of the two main packages cmd/server
+// and cmd/dispatch read the order through an if, a switch, a loop, a deferred call, a go
+// statement, a function passed to a call, to time.AfterFunc and to a Go method, an interface
+// call, a literal and a function that runs in a transaction of its own. The plant, a pending row
+// cleared before the copy lock in docs' copiedAskSources, is reported by each of the three roots
+// that hold docs, at docs' own line; a helper package no main package imports is reported by the
+// test package that imports it, at the helper's line; and the same shape in that test's own
+// _test.go file is not reported.
 func TestEachRootReportsTheCopyLockTakenAfterAPendingRowOrAnEvent(t *testing.T) {
 	t.Parallel()
 	plant := "copylockorder: docs.copiedAskSources calls docs.lockProjectCopies, which takes the copy lock, after docs.clearSettlementPending, which takes a pending row (internal/dispatch/docs/docs.go:78:12)."
-	linttest.Expect(t, linttest.ReportedElsewhere(t, analysistest.TestData(), copylockorder.Analyzer, "github.com/sjawhar/envoy/cmd/server", "github.com/sjawhar/envoy/cmd/dispatch", "github.com/sjawhar/envoy/internal/tested"),
+	linttest.Expect(t, linttest.Reported(t, analysistest.TestData(), copylockorder.Analyzer, linttest.Elsewhere, "github.com/sjawhar/envoy/cmd/server", "github.com/sjawhar/envoy/cmd/dispatch", "github.com/sjawhar/envoy/internal/tested"),
 		"cmd/dispatch: internal/dispatch/docs/docs.go:81: "+plant,
 		"cmd/server: internal/dispatch/docs/docs.go:81: "+plant,
 		"internal/tested [internal/tested.test]: internal/dispatch/docs/docs.go:81: "+plant,
@@ -38,7 +37,7 @@ func TestEachRootReportsTheCopyLockTakenAfterAPendingRowOrAnEvent(t *testing.T) 
 func TestAStaleEntryOfACensusIsReported(t *testing.T) {
 	t.Parallel()
 	gone := "cmd/server: internal/dispatch/docs/docs.go:3: copylockorder: "
-	linttest.Expect(t, linttest.ReportedElsewhere(t, filepath.Join(analysistest.TestData(), "stale"), copylockorder.Analyzer, "github.com/sjawhar/envoy/cmd/server"),
+	linttest.Expect(t, linttest.Reported(t, filepath.Join(analysistest.TestData(), "stale"), copylockorder.Analyzer, linttest.Elsewhere, "github.com/sjawhar/envoy/cmd/server"),
 		"cmd/server: internal/dispatch/docs/docs.go:28: copylockorder: the rule sees docs.Service.settleRoomWithin take the copy lock, a pending row, and copylockorder.LockTakers says it takes the copy lock, a pending row, an event append",
 		gone+"docs.Service.settleOwedNow, which copylockorder.OwnTransactionFunctions lists as running in a transaction of its own, is gone",
 		gone+"the rule finds no function docs.Ledger.Commit, which copylockorder.LockTakers names as taking a pending row",
@@ -51,9 +50,9 @@ func TestAStaleEntryOfACensusIsReported(t *testing.T) {
 // program summary does not keep, is reported at the constant.
 func TestACopyLockTheRuleCannotTellIsReported(t *testing.T) {
 	t.Parallel()
-	linttest.Expect(t, linttest.ReportedElsewhere(t, filepath.Join(analysistest.TestData(), "nolock"), copylockorder.Analyzer, "github.com/sjawhar/envoy/cmd/server"),
+	linttest.Expect(t, linttest.Reported(t, filepath.Join(analysistest.TestData(), "nolock"), copylockorder.Analyzer, linttest.Elsewhere, "github.com/sjawhar/envoy/cmd/server"),
 		"cmd/server: internal/dispatch/docs/docs.go:2: copylockorder: docs.projectCopiesLock, the statement the copy lock is taken with, is gone")
-	linttest.Expect(t, linttest.ReportedElsewhere(t, filepath.Join(analysistest.TestData(), "noadvisory"), copylockorder.Analyzer, "github.com/sjawhar/envoy/cmd/server"),
+	linttest.Expect(t, linttest.Reported(t, filepath.Join(analysistest.TestData(), "noadvisory"), copylockorder.Analyzer, linttest.Elsewhere, "github.com/sjawhar/envoy/cmd/server"),
 		`cmd/server: internal/dispatch/docs/docs.go:5: copylockorder: docs.projectCopiesLock, "select lock_project_copies($1)", holds no pg_advisory`)
 }
 

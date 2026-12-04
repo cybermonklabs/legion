@@ -1,9 +1,9 @@
 // Package storewriters holds the register of the writers of the graph store's tables,
 // graph_nodes and graph_tuples: every function of a non-test file of the module that names one of
 // graphstore's writers (graphstoretest.WriteFunctions), called or passed on as a value, is a site
-// lockstep.StoreWriteCallSites lists (internal/dispatch/store/storetest/lockstep/sites.go), each
-// listed site still names one, each names beside it a test of a package that declares it, and no
-// file outside internal/dispatch/graphstore writes those tables with a statement of its own.
+// graphstoretest.StoreWriteCallSites lists (internal/dispatch/graphstore/graphstoretest/sites.go),
+// each listed site still names one, each names beside it a test of a package that declares it, and
+// no file outside internal/dispatch/graphstore writes those tables with a statement of its own.
 //
 // A writer of the store takes the lock order written on api/inbox_read.go's
 // markInboxReadThreads, and a test of its own package proves it: the test the register names beside
@@ -28,9 +28,9 @@
 // holds the package's internal test files, which reads those files and each test file the run's
 // tags leave out, whichever a build with no tag selects; an external test package's file is read
 // only where the package has no internal test file. A malformed driver is reported at its entry in
-// lockstep's pass, a stale entry by the pass of the site's package at the function's declaration,
-// and a driver whose test is missing at the package clause of the first test file of its package.
-// An entry whose file or package directory is gone is reported by this package's
+// graphstoretest's pass, a stale entry by the pass of the site's package at the function's
+// declaration, and a driver whose test is missing at the package clause of the first test file of
+// its package. An entry whose file or package directory is gone is reported by this package's
 // TestEveryEntryNamesAFileOfTheModule.
 //
 // The rule reads a driver's test in the test files the build leaves out (pass.IgnoredFiles) too,
@@ -60,7 +60,6 @@ import (
 	"golang.org/x/tools/go/analysis"
 
 	"github.com/sjawhar/envoy/internal/dispatch/graphstore/graphstoretest"
-	"github.com/sjawhar/envoy/internal/dispatch/store/storetest/lockstep"
 	"github.com/sjawhar/envoy/internal/lint/internal/astread"
 	"github.com/sjawhar/envoy/internal/lint/internal/report"
 	"github.com/sjawhar/envoy/internal/lint/internal/sqltext"
@@ -71,7 +70,7 @@ import (
 // each statement outside graphstore that writes the store's tables.
 var Analyzer = &analysis.Analyzer{
 	Name:     "storewriters",
-	Doc:      "reports a function that names a writer of graphstore and lockstep.StoreWriteCallSites does not list, a listed site that names none, a driver of the register that names no test of its package, and a statement outside internal/dispatch/graphstore that writes graph_nodes or graph_tuples",
+	Doc:      "reports a function that names a writer of graphstore and graphstoretest.StoreWriteCallSites does not list, a listed site that names none, a driver of the register that names no test of its package, and a statement outside internal/dispatch/graphstore that writes graph_nodes or graph_tuples",
 	Run:      run,
 	Requires: []*analysis.Analyzer{sqltext.Analyzer},
 }
@@ -85,15 +84,15 @@ const (
 	graphstoreDirectory  = "internal/dispatch/graphstore"
 	// dispatchPrefix is the prefix a site's file and a driver's directory drop.
 	dispatchPrefix = "internal/dispatch/"
-	// lockstepPackage holds the register, and census is its variable.
-	lockstepPackage = module + "internal/dispatch/store/storetest/lockstep"
+	// registerPackage holds the register, and census is its variable.
+	registerPackage = module + "internal/dispatch/graphstore/graphstoretest"
 	census          = "storeWriteCallSites"
 	// packageLevel names a site outside any function.
 	packageLevel = "package-level declaration"
 )
 
 // CallSites is the register of the store's writers, each site with its driver, read once.
-var CallSites = lockstep.StoreWriteCallSites()
+var CallSites = graphstoretest.StoreWriteCallSites()
 
 // writeFunctions are the writers of the store a site names.
 var writeFunctions = graphstoretest.WriteFunctions()
@@ -118,7 +117,7 @@ func run(pass *analysis.Pass) (any, error) {
 	if !ok {
 		return nil, nil
 	}
-	if pass.Pkg.Path() == lockstepPackage {
+	if pass.Pkg.Path() == registerPackage {
 		judgeDrivers(pass)
 	}
 	folded := pass.ResultOf[sqltext.Analyzer].(*sqltext.Result)
@@ -177,7 +176,7 @@ func run(pass *analysis.Pass) (any, error) {
 		for _, call := range found[site] {
 			calls = append(calls, call.text)
 		}
-		report.Reportf(pass, found[site][0].at, "%s writes the store (%s) and lockstep.StoreWriteCallSites does not list it: a new writer of graph_nodes and graph_tuples takes the lock order written on api/inbox_read.go's markInboxReadThreads, so a test of its own package drives its steps and then the site is listed in internal/dispatch/store/storetest/lockstep/sites.go beside that test",
+		report.Reportf(pass, found[site][0].at, "%s writes the store (%s) and graphstoretest.StoreWriteCallSites does not list it: a new writer of graph_nodes and graph_tuples takes the lock order written on api/inbox_read.go's markInboxReadThreads, so a test of its own package drives its steps and then the site is listed in internal/dispatch/graphstore/graphstoretest/sites.go beside that test",
 			site, strings.Join(calls, ", "))
 	}
 	if len(files) > 0 {
@@ -190,7 +189,7 @@ func run(pass *analysis.Pass) (any, error) {
 			if _, ok := found[site]; ok {
 				continue
 			}
-			report.Absence(pass, astread.DeclarationOf(files[file], function), "lockstep.StoreWriteCallSites lists %s, and no file of the module holds a call of a store writer there any more: take it off the list, since the proofs of the writers rest on it naming the ones there are", site)
+			report.Absence(pass, astread.DeclarationOf(files[file], function), "graphstoretest.StoreWriteCallSites lists %s, and no file of the module holds a call of a store writer there any more: take it off the list, since the proofs of the writers rest on it naming the ones there are", site)
 		}
 	}
 	judgeDriverTests(pass, within)
@@ -279,7 +278,7 @@ func siteKey(relative, function string) string {
 	return strings.TrimPrefix(relative, dispatchPrefix) + "#" + function
 }
 
-// judgeDrivers reports, in lockstep's pass, each entry of the register whose driver is no
+// judgeDrivers reports, in graphstoretest's pass, each entry of the register whose driver is no
 // "<package dir>#<TestName>", at the driver.
 func judgeDrivers(pass *analysis.Pass) {
 	var source []*ast.File
@@ -391,7 +390,7 @@ func judgeDriverTests(pass *analysis.Pass, within string) {
 		driver := CallSites[site]
 		directory, test, _ := strings.Cut(driver, "#")
 		if !declared[test] {
-			report.Reportf(pass, first.Package, "lockstep.StoreWriteCallSites names %s as the test that drives the lock steps of %s, and no _test.go file of %s that `go test` builds with no build tag declares func %s(*testing.T): c-lock-order's run drives no test of %s until one does",
+			report.Reportf(pass, first.Package, "graphstoretest.StoreWriteCallSites names %s as the test that drives the lock steps of %s, and no _test.go file of %s that `go test` builds with no build tag declares func %s(*testing.T): c-lock-order's run drives no test of %s until one does",
 				driver, site, directory, test, site)
 		}
 	}

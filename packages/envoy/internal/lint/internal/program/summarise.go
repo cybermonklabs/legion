@@ -15,6 +15,7 @@ import (
 	"golang.org/x/tools/go/types/objectpath"
 
 	"github.com/sjawhar/envoy/internal/dispatch/graphstore/graphstoretest"
+	"github.com/sjawhar/envoy/internal/lint/internal/astread"
 	"github.com/sjawhar/envoy/internal/lint/internal/report"
 	"github.com/sjawhar/envoy/internal/lint/internal/routes"
 	"github.com/sjawhar/envoy/internal/lint/internal/sqltext"
@@ -226,7 +227,7 @@ func (b *builder) declare() {
 				if !ok {
 					continue
 				}
-				n := &node{object: object, body: decl.Body, at: decl.Pos(), name: functionName(object), receiver: receiverName(decl.Recv)}
+				n := &node{object: object, body: decl.Body, at: decl.Pos(), name: functionName(object), receiver: receiverOf(decl)}
 				b.nodes = append(b.nodes, n)
 				b.declared[object] = n
 				b.addLiterals(decl.Body, n)
@@ -247,8 +248,9 @@ func (b *builder) addLiterals(root ast.Node, declaring *node) {
 	})
 }
 
-// functionName is a declared function's name in its package: "F", or "Recv.M" for a method,
-// Recv its receiver's type name.
+// functionName is a function's name in its package as astread.FuncName names its declaration:
+// "F", or "Recv.M" for a method, Recv its receiver's base type. It reads the function's type, so a
+// callee of another package, whose declaration the pass does not hold, is named so too.
 func functionName(fn *types.Func) string {
 	if receiver := fn.Signature().Recv(); receiver != nil {
 		recv := receiver.Type()
@@ -262,8 +264,8 @@ func functionName(fn *types.Func) string {
 	return fn.Name()
 }
 
-// guardName is a function's name as the deleted graph names it: its package's name, then
-// functionName.
+// guardName is a function's name in the rules' messages and censuses: its package's name, then
+// functionName ("docs.Service.SettleCopiesOf").
 func guardName(fn *types.Func) string {
 	if fn.Pkg() == nil {
 		return functionName(fn)
@@ -271,28 +273,14 @@ func guardName(fn *types.Func) string {
 	return fn.Pkg().Name() + "." + functionName(fn)
 }
 
-// receiverName is a method's receiver type as its declaration writes it: a name, a pointer to
-// one, or an instantiated name, and "?" for any other form.
-func receiverName(fields *ast.FieldList) string {
-	if fields == nil {
-		return ""
+// receiverOf is a method's receiver as Function.Receiver gives it: its base type's name
+// (astread.Receiver), with a '*' before it for a pointer receiver; empty for a function.
+func receiverOf(decl *ast.FuncDecl) string {
+	name, pointer, ok := astread.Receiver(decl)
+	if ok && pointer {
+		return "*" + name
 	}
-	if len(fields.List) == 0 {
-		return "?"
-	}
-	switch receiver := fields.List[0].Type.(type) {
-	case *ast.Ident:
-		return receiver.Name
-	case *ast.StarExpr:
-		if named, ok := receiver.X.(*ast.Ident); ok {
-			return "*" + named.Name
-		}
-	case *ast.IndexExpr:
-		if named, ok := receiver.X.(*ast.Ident); ok {
-			return named.Name
-		}
-	}
-	return "?"
+	return name
 }
 
 // collectCalls reads every call of n's own body, a go or a defer statement's marked, and what
@@ -414,8 +402,8 @@ func (b *builder) calledFunction(c *ast.CallExpr) *types.Func {
 	return fn
 }
 
-// calledName is the deleted graph's name of the function call names (calledFunctionName): empty
-// for none, or for one of no package.
+// calledName is the name of the function call names, as guardName gives it (calledFunctionName):
+// empty for none, or for one of no package.
 func (b *builder) calledName(c *ast.CallExpr) string {
 	if fn := b.calledFunction(c); fn != nil && fn.Pkg() != nil {
 		return guardName(fn)

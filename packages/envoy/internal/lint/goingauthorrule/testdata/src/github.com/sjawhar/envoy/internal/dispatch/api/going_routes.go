@@ -19,7 +19,7 @@ func goingRunIsTheCallers(author, caller graphstore.Actor) bool {
 // goingActorNamesSomebody is the plant: a copy of the author rule.
 func goingActorNamesSomebody(a graphstore.Actor) bool { return a.ID != "" } // want `^goingauthorrule: the going routes keep a copy of the author rule \(func goingActorNamesSomebody\): ask graphstore\.ProvesAuthor for the asker and graphstore\.NamesCredential for a run's owner, so no second copy exists to drift from the store's rule$`
 
-// goingActorNamesSomebody of a type is not the function the copy was declared as.
+// goingActorNamesSomebody of a type is a method, not the function a copy is declared as.
 func (s *server) goingActorNamesSomebody() bool { return false } // allowed: a method of the name is no copy of the function
 
 // goingWriter asks the author rule a second time.

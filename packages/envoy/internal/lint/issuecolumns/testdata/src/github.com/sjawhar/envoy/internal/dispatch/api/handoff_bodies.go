@@ -12,7 +12,7 @@ func readHandoffBodies(exec func(string, ...any), key string) {
 	exec("select body from handoffs where issue_key = $1", key)   // allowed: a read
 }
 
-// planted holds the deleted control's writer of each shape the rule reads, each reported once.
+// planted holds a writer of each shape the rule reads, each reported once.
 func planted(exec func(string, ...any), tx pgx.Conn, columns []string, key, status, labels, parent, title, placeholder string) {
 	exec("UPDATE issues SET status = $2 WHERE key = $1", key, status)                               // want `^issuecolumns: internal/dispatch/api/handoff_bodies\.go writes an issue's status, labels or parent \("update issues set status = \$2 where key = \$1"\)`
 	exec("update issues as i set title = $3, labels = $2 where i.key = $1", key, labels, title)     // want `^issuecolumns: .* writes an issue's status, labels or parent`
@@ -28,7 +28,7 @@ func planted(exec func(string, ...any), tx pgx.Conn, columns []string, key, stat
 	_ = sets
 }
 
-// quiet holds the deleted control's code that writes none of the three columns.
+// quiet holds code that writes none of the three columns.
 func quiet(exec func(string, ...any), tx pgx.Conn, get func(string), key, session, login, kind, target, title string) {
 	exec("update issues set claimed_by = $2 where key = $1", key, session)                               // allowed: another column
 	exec("select status, labels, parent_key from issues where key = $1", key)                            // allowed: a read of the three

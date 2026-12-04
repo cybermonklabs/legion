@@ -12,8 +12,8 @@
 // operand's place; and beside them the Method constants of net/http that a key of the package is
 // spelled with (http.MethodGet + " /api/v2/asks"), which are no constants of the module. A
 // variable of another package of the module written from one is read through the fact its own
-// package's pass exports of it, as the deleted test read every package's constants and variables
-// with those methods among them.
+// package's pass exports of it, so a key spelled with a constant or a variable of any package of
+// the module, with those methods among them, is read.
 package routefacts
 
 import (

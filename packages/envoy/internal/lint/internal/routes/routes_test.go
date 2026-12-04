@@ -12,19 +12,20 @@ import (
 	"github.com/sjawhar/envoy/internal/lint/internal/routes"
 )
 
-// probe reports, at each declaration the reader read in its pass, the declaration (its String),
-// the base name of its file and each route the server mounts from it, with " keyed" where register
-// keys it and " v2bound" where the rules of /api/v2 bind it; and each form the reader does not
-// know, as "unknown <field>: <why>" ("declaration" for a whole one).
+// probe reports, in the pass of package api, at each declaration the reader read, the declaration
+// (its String), the base name of its file and each route the server mounts from it, with " keyed"
+// where register keys it and " v2bound" where the rules of /api/v2 bind it; and each form the
+// reader does not know, as "unknown <field>: <why>" ("declaration" for a whole one), at its
+// position in that pass.
 var probe = &analysis.Analyzer{
 	Name:     "probe",
 	Doc:      "reports what the route reader reads of each declaration and each form it does not know",
 	Requires: []*analysis.Analyzer{routes.Analyzer},
 	Run: func(pass *analysis.Pass) (any, error) {
-		read := pass.ResultOf[routes.Analyzer].(*routes.Result)
-		if read.Table == nil {
+		if pass.Pkg.Path() != routes.APIPackage {
 			return nil, nil
 		}
+		read := pass.ResultOf[routes.Analyzer].(*routes.Result)
 		mounted := read.Table.Routes()
 		for _, declared := range read.Declared {
 			var mounts []string
@@ -45,12 +46,12 @@ var probe = &analysis.Analyzer{
 		}
 		fields := []string{routes.FieldMethod, routes.FieldPattern, routes.FieldHandler, routes.FieldOAuthScopes, routes.FieldTestHook,
 			routes.FieldVersions, routes.FieldOfINFRA979, routes.FieldQuery, routes.FieldBody, routes.FieldShape}
-		for _, unknown := range read.Unknown(fields...) {
+		for unknown := range read.Table.Unread(fields...) {
 			field := unknown.Field
 			if field == "" {
 				field = "declaration"
 			}
-			report.Absence(pass, unknown.Pos, "unknown %s: %s", field, unknown.Why)
+			report.Absence(pass, unknown.Pos(), "unknown %s: %s", field, unknown.Why)
 		}
 		return nil, nil
 	},

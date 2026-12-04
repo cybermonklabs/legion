@@ -38,7 +38,7 @@ func (s *server) getRouteIndexV2(w http.ResponseWriter, r *http.Request) {
 	w.WriteHeader(http.StatusOK)
 }
 
-// listUsersV2 holds the plant of the deleted rule.
+// listUsersV2 holds the plant: a /api/v2 handler that reads the raw query.
 func (s *server) listUsersV2(w http.ResponseWriter, r *http.Request) {
 	_ = r.URL.Query().Get("x")
 	shared(r)

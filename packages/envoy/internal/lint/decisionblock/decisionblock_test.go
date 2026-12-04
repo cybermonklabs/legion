@@ -70,7 +70,7 @@ func TestEachKeyedRouteThatTakesABodyAndReachesNoCheckIsReported(t *testing.T) {
 		)
 	}
 	slices.Sort(want)
-	linttest.Expect(t, linttest.Reported(t, analysistest.TestData(), newAnalyzer(census), roots...), want...)
+	linttest.Expect(t, linttest.Reported(t, analysistest.TestData(), newAnalyzer(census), linttest.Unmatched, roots...), want...)
 }
 
 // A seen route the
@@ -94,7 +94,7 @@ func TestASeenRouteTheRuleDoesNotSeeIsReported(t *testing.T) {
 		unchecked(root, 99, "POST /api/v1/wordings"),
 	}
 	slices.Sort(want)
-	linttest.Expect(t, linttest.Reported(t, analysistest.TestData(), newAnalyzer(blind), "github.com/sjawhar/envoy/cmd/server"), want...)
+	linttest.Expect(t, linttest.Reported(t, analysistest.TestData(), newAnalyzer(blind), linttest.Unmatched, "github.com/sjawhar/envoy/cmd/server"), want...)
 }
 
 // A check the rule reads a body route by that is gone, itemblocks.Check, is reported at its
@@ -103,7 +103,7 @@ func TestASeenRouteTheRuleDoesNotSeeIsReported(t *testing.T) {
 // reader misses has no place of its own.
 func TestAGoneCheckIsReported(t *testing.T) {
 	t.Parallel()
-	linttest.Expect(t, linttest.Reported(t, filepath.Join(analysistest.TestData(), "nocheck"), Analyzer, "github.com/sjawhar/envoy/cmd/server"),
+	linttest.Expect(t, linttest.Reported(t, filepath.Join(analysistest.TestData(), "nocheck"), Analyzer, linttest.Unmatched, "github.com/sjawhar/envoy/cmd/server"),
 		"cmd/server: internal/dispatch/itemblocks/itemblocks.go:3: decisionblock: itemblocks.Check, the check the rule reads a body route by, is gone")
 }
 
@@ -111,6 +111,6 @@ func TestAGoneCheckIsReported(t *testing.T) {
 // nothing: that is reported at api's clause, and the rule judges no census against it.
 func TestATableWithNoKeyedRouteIsReported(t *testing.T) {
 	t.Parallel()
-	linttest.Expect(t, linttest.Reported(t, filepath.Join(analysistest.TestData(), "nokeyed"), Analyzer, "github.com/sjawhar/envoy/cmd/server"),
+	linttest.Expect(t, linttest.Reported(t, filepath.Join(analysistest.TestData(), "nokeyed"), Analyzer, linttest.Unmatched, "github.com/sjawhar/envoy/cmd/server"),
 		"cmd/server: internal/dispatch/api/api.go:3: decisionblock: the rule reads no keyed route off api's route table")
 }

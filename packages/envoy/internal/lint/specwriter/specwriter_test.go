@@ -45,14 +45,11 @@ func rows(root string) []string {
 	}
 }
 
-// The rules of the deleted TestEveryRouteThatWritesADocumentChecksItsWriter and
-// TestTheSpecWriterExemptionsStillHold, with the planted routes of the deleted control
-// TestTheSpecWriterGuardSeesAPlantedWriter, in each root that holds api: a route that writes
-// through docs.API in a function literal of api, one that writes through a plain function of docs
-// (as an upload reaches ReplaceText through docs.WriteDocumentText), and GET /api/v2, whose handler
-// rebuilds a document through docs.Service (the plant of the deleted rule), are reported at their
-// declarations; so is an exempt route whose path calls the check (the plant of the exemption
-// test), and, at api's clause, an exempt route the table does not declare. What the rule leaves is
+// In each root that holds api: a route that writes through docs.API in a function literal of api,
+// one that writes through a plain function of docs (as an upload reaches ReplaceText through
+// docs.WriteDocumentText), and GET /api/v2, whose handler rebuilds a document through docs.Service
+// (the plant), are reported at their declarations; so is an exempt route whose path calls the
+// check, and, at api's clause, an exempt route the table does not declare. What the rule leaves is
 // not: a route whose path checks its writer, under a condition; one that declares the person
 // scope; an exempt route that writes unchecked; routes that write nothing; a route that calls a
 // method of docs, which the walk does not enter, at both its mounts; and a route api's own test
@@ -64,7 +61,7 @@ func TestEachRouteThatWritesADocumentAndChecksNoWriterIsReported(t *testing.T) {
 		want = append(want, rows(root)...)
 	}
 	slices.Sort(want)
-	linttest.Expect(t, linttest.Reported(t, analysistest.TestData(), newAnalyzer(census), roots...), want...)
+	linttest.Expect(t, linttest.Reported(t, analysistest.TestData(), newAnalyzer(census), linttest.Unmatched, roots...), want...)
 }
 
 // The rule's census of sinks, which holds it to what it must see: a sink of docs.Service no route
@@ -79,17 +76,16 @@ func TestAStaleSinkIsReported(t *testing.T) {
 		"cmd/server: internal/dispatch/docs/docs.go:3: specwriter: docs.Service.Gone, a document write the rule looks for, is gone",
 	)
 	slices.Sort(want)
-	linttest.Expect(t, linttest.Reported(t, analysistest.TestData(), newAnalyzer(stale), "github.com/sjawhar/envoy/cmd/server"), want...)
+	linttest.Expect(t, linttest.Reported(t, analysistest.TestData(), newAnalyzer(stale), linttest.Unmatched, "github.com/sjawhar/envoy/cmd/server"), want...)
 }
 
 // A check of a spec's writer that is not declared is reported at api's clause; a route the table
 // declares twice, at the second declaration, since the rule reads one route for each method and
-// pattern (the deleted rule's count of the routes it read against the routes the server mounts);
-// and a route table the reader cannot read whole at the root's own package clause (its // want
-// row), where the function the reader misses has no place of its own.
+// pattern; and a route table the reader cannot read whole at the root's own package clause (its
+// // want row), where the function the reader misses has no place of its own.
 func TestAnUndeclaredCheckIsReported(t *testing.T) {
 	t.Parallel()
-	linttest.Expect(t, linttest.Reported(t, filepath.Join(analysistest.TestData(), "nocheck"), newAnalyzer(Census{}), "github.com/sjawhar/envoy/cmd/server"),
+	linttest.Expect(t, linttest.Reported(t, filepath.Join(analysistest.TestData(), "nocheck"), newAnalyzer(Census{}), linttest.Unmatched, "github.com/sjawhar/envoy/cmd/server"),
 		"cmd/server: internal/dispatch/api/api.go:19: specwriter: GET /api/v1/read is mounted by a second declaration, beside the one at internal/dispatch/api/api.go:17:",
 		"cmd/server: internal/dispatch/api/api.go:3: specwriter: api.refuseSpecWriter, the check every route that writes a checked document calls, is not declared")
 }
@@ -98,6 +94,6 @@ func TestAnUndeclaredCheckIsReported(t *testing.T) {
 // nothing: that is reported at api's clause.
 func TestATableWithNoRouteIsReported(t *testing.T) {
 	t.Parallel()
-	linttest.Expect(t, linttest.Reported(t, filepath.Join(analysistest.TestData(), "empty"), Analyzer, "github.com/sjawhar/envoy/cmd/server"),
+	linttest.Expect(t, linttest.Reported(t, filepath.Join(analysistest.TestData(), "empty"), Analyzer, linttest.Unmatched, "github.com/sjawhar/envoy/cmd/server"),
 		"cmd/server: internal/dispatch/api/api.go:2: specwriter: the rule reads no route off api's route table")
 }

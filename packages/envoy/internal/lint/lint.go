@@ -6,6 +6,9 @@
 package lint
 
 import (
+	"slices"
+	"strings"
+
 	"golang.org/x/tools/go/analysis"
 
 	"github.com/sjawhar/envoy/internal/lint/appendonly"
@@ -30,9 +33,6 @@ import (
 	"github.com/sjawhar/envoy/internal/lint/headsreads"
 	"github.com/sjawhar/envoy/internal/lint/historytypes"
 	"github.com/sjawhar/envoy/internal/lint/indexwriters"
-	"github.com/sjawhar/envoy/internal/lint/internal/program"
-	"github.com/sjawhar/envoy/internal/lint/internal/routes"
-	"github.com/sjawhar/envoy/internal/lint/internal/sqltext"
 	"github.com/sjawhar/envoy/internal/lint/issuecolumns"
 	"github.com/sjawhar/envoy/internal/lint/issueroute"
 	"github.com/sjawhar/envoy/internal/lint/itemwriters"
@@ -118,14 +118,31 @@ var Analyzers = []*analysis.Analyzer{
 // FactAnalyzers is every analyzer that declares facts and that an analyzer of Analyzers is or
 // requires, sorted by name. cmd/code-rules runs only these in go vet's facts-only run of a package
 // that a vetted package imports: no other analyzer exports a fact, and go vet drops what that run
-// reports.
-var FactAnalyzers = []*analysis.Analyzer{
-	boardreadpath.Analyzer,
-	deletedwriters.Analyzer,
-	gatenames.Analyzer,
-	program.Analyzer,
-	routefacts.Analyzer,
-	routes.Analyzer,
-	specgraphimports.Analyzer,
-	sqltext.Analyzer,
+// reports. One left out would leave its facts unwritten for every package that imports the one it
+// analyses, so the list is read off Analyzers and what each requires.
+var FactAnalyzers = declaringFacts(Analyzers)
+
+// declaringFacts is each analyzer of analyzers, or one any of them requires at any depth, that
+// declares a fact type, each once, sorted by name.
+func declaringFacts(analyzers []*analysis.Analyzer) []*analysis.Analyzer {
+	var declaring []*analysis.Analyzer
+	seen := make(map[*analysis.Analyzer]bool)
+	var visit func(analyzer *analysis.Analyzer)
+	visit = func(analyzer *analysis.Analyzer) {
+		if seen[analyzer] {
+			return
+		}
+		seen[analyzer] = true
+		if len(analyzer.FactTypes) > 0 {
+			declaring = append(declaring, analyzer)
+		}
+		for _, required := range analyzer.Requires {
+			visit(required)
+		}
+	}
+	for _, analyzer := range analyzers {
+		visit(analyzer)
+	}
+	slices.SortFunc(declaring, func(a, b *analysis.Analyzer) int { return strings.Compare(a.Name, b.Name) })
+	return declaring
 }

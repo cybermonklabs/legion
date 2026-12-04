@@ -378,10 +378,7 @@ func readSource(files []*ast.File) *source {
 		for _, declaration := range file.Decls {
 			switch declaration := declaration.(type) {
 			case *ast.FuncDecl:
-				key := declaration.Name.Name
-				if declaration.Recv != nil && len(declaration.Recv.List) > 0 {
-					key = receiverName(declaration.Recv.List[0].Type) + "." + declaration.Name.Name
-				}
+				key := astread.FuncName(declaration)
 				s.functions = append(s.functions, packageFunction{key: key, decl: declaration})
 				s.declare(declaration.Name.Name, key, declaration.Body)
 			case *ast.GenDecl:
@@ -555,16 +552,16 @@ func typeMentions(expr ast.Expr) map[string]bool {
 	return mentioned
 }
 
-// receiverName is the name of a method's receiver type, without its pointer or its type
-// parameters.
-func receiverName(expr ast.Expr) string {
+// typeName is the name of the type expr names, without its pointer or its type parameters; empty
+// for a type of any other form.
+func typeName(expr ast.Expr) string {
 	switch expr := expr.(type) {
 	case *ast.StarExpr:
-		return receiverName(expr.X)
+		return typeName(expr.X)
 	case *ast.IndexExpr:
-		return receiverName(expr.X)
+		return typeName(expr.X)
 	case *ast.IndexListExpr:
-		return receiverName(expr.X)
+		return typeName(expr.X)
 	case *ast.Ident:
 		return expr.Name
 	}
@@ -588,5 +585,5 @@ func fieldNames(field *ast.Field) []string {
 	if selector, isSelector := embedded.(*ast.SelectorExpr); isSelector {
 		return []string{selector.Sel.Name}
 	}
-	return []string{receiverName(embedded)}
+	return []string{typeName(embedded)}
 }
