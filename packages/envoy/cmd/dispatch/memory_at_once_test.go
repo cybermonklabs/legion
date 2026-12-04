@@ -3,11 +3,8 @@
 package main
 
 import (
-	"bytes"
 	"errors"
 	"fmt"
-	"os"
-	"slices"
 	"strconv"
 	"testing"
 	"time"
@@ -28,7 +25,6 @@ type memoryWindow struct {
 	name    string
 	harness *memoryHarness
 	kind    memoryWindowKind
-	env     []string
 	during  func(*memoryServer) error
 	kill    bool
 
@@ -74,9 +70,9 @@ func atOnce(t *testing.T) *memoryWindowGroup { return &memoryWindowGroup{t: t} }
 func (g *memoryWindowGroup) start(windows ...*memoryWindow) {
 	g.t.Helper()
 	for _, w := range windows {
-		env := w.env
+		var env []string
 		if w.kind == liveHeapWindow {
-			env = slices.Concat(env, liveHeapServerEnv)
+			env = liveHeapServerEnv
 		}
 		w.server = w.harness.launch(g.t, env...)
 		if w.onLaunch != nil {
@@ -112,7 +108,7 @@ func (w *memoryWindow) run(t *testing.T) {
 
 func (g *memoryWindowGroup) join(w *memoryWindow) {
 	g.t.Helper()
-	testwait.Returns(g.t, "the "+w.name+" window to close and its server to exit", func() { <-w.done })
+	testwait.Receive(g.t, "the "+w.name+" window to close and its server to exit", w.done)
 	w.joined = true
 }
 
@@ -203,9 +199,7 @@ func TestAtOnceClosesEachWindowWhenItsOwnRequestReturns(t *testing.T) {
 	if err := testwait.Receive(t, "the third window's /healthz answer", thirdAnswered); err != nil {
 		t.Fatal(err)
 	}
-	timer := time.NewTimer(500 * time.Millisecond)
-	defer timer.Stop()
-	testwait.Receive(t, "500 ms after the third window's request answered", timer.C)
+	testwait.Span(t, 500*time.Millisecond, "the third window to stay open while its operation waits past the HTTP response")
 	thirdReleasedAt := time.Now()
 	close(finishThird)
 	group.wait()
@@ -252,8 +246,7 @@ func TestAtOnceClosesEachWindowWhenItsOwnRequestReturns(t *testing.T) {
 		}
 		group := atOnce(t)
 		group.start(held)
-		seed := seededMemoryTemplate(t)
-		snapshot := memorySnapshot(t, memorySnapshotRunKey(t), &seed, func(t *testing.T, h *memoryHarness) memoryProcessLaunch {
+		snapshot := memorySnapshotFromSeed(t, memorySnapshotRunKey(t), func(t *testing.T, h *memoryHarness) memoryProcessLaunch {
 			builder := h.launch(t)
 			launch := recordMemoryProcessLaunch(t, builder)
 			if err := builder.awaitReady(t, nil); err != nil {
@@ -294,15 +287,12 @@ type memoryProcessLaunch struct {
 func recordMemoryProcessLaunch(t *testing.T, p *memoryServer) memoryProcessLaunch {
 	t.Helper()
 	path := fmt.Sprintf("/proc/%d/stat", p.pid)
-	stat, err := os.ReadFile(path)
+	fields, err := procStatFields(p.pid)
 	if err != nil {
 		t.Fatal(err)
 	}
-	// The command name can contain spaces and parentheses. The next field is field 3.
-	i := bytes.LastIndexByte(stat, ')')
-	fields := bytes.Fields(stat[i+1:])
-	if i < 0 || len(fields) <= 19 {
-		t.Fatalf("%s has no start time (field 22): %s", path, stat)
+	if len(fields) <= 19 {
+		t.Fatalf("%s has no start time (field 22): %s", path, fields)
 	}
 	ticks, err := strconv.ParseUint(string(fields[19]), 10, 64)
 	if err != nil {

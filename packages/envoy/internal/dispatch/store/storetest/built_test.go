@@ -12,24 +12,13 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 )
 
-// builtRuns numbers the templates this file's rows make. A Built's template is made once per key
-// in the test binary, so a row that named the same key in each run under -count would make it in
-// its first run only, and every later run would read what the first one made.
-var builtRuns atomic.Int64
-
-// builtKey is a key that no other test names, nor another run of t's row: t's name and the run's
-// number.
-func builtKey(t *testing.T) string {
-	return fmt.Sprintf("%s #%d", t.Name(), builtRuns.Add(1))
-}
-
 // A Built's template is a copy of its From's template, brought on by its own Build, so a clone
 // holds what both wrote; and it is made once per key, so a second OpenBuilt clones it again and
 // runs neither Build.
 func TestABuiltTemplateHoldsWhatItsFromAndItsBuildWrote(t *testing.T) {
 	t.Parallel()
 	var fromBuilds, ownBuilds atomic.Int64
-	from := Built{Key: builtKey(t), Build: func(ctx context.Context, databaseURL string) error {
+	from := Built{Key: filledKey(t), Build: func(ctx context.Context, databaseURL string) error {
 		fromBuilds.Add(1)
 		database, err := store.Open(ctx, databaseURL)
 		if err != nil {
@@ -42,7 +31,7 @@ func TestABuiltTemplateHoldsWhatItsFromAndItsBuildWrote(t *testing.T) {
 		_, err = database.Pool.Exec(ctx, "insert into built_template_rows values (1)")
 		return err
 	}}
-	built := Built{Key: builtKey(t), From: &from, Build: func(ctx context.Context, databaseURL string) error {
+	built := Built{Key: filledKey(t), From: &from, Build: func(ctx context.Context, databaseURL string) error {
 		ownBuilds.Add(1)
 		database, err := store.Open(ctx, databaseURL)
 		if err != nil {
@@ -86,11 +75,11 @@ func TestABuiltWhoseFromFailedFailsWithItsError(t *testing.T) {
 	ready(t) // Skip on the test goroutine if the database URL is unset, not inside fatalOf.
 	buildErr := errors.New("the source build failed")
 	var fromBuilds atomic.Int64
-	from := Built{Key: builtKey(t), Build: func(context.Context, string) error {
+	from := Built{Key: filledKey(t), Build: func(context.Context, string) error {
 		fromBuilds.Add(1)
 		return buildErr
 	}}
-	built := Built{Key: builtKey(t), From: &from, Build: func(context.Context, string) error {
+	built := Built{Key: filledKey(t), From: &from, Build: func(context.Context, string) error {
 		return errors.New("the dependent Build ran despite its source's failure")
 	}}
 

@@ -12,6 +12,7 @@ import (
 	"slices"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"testing"
 
 	"github.com/jackc/pgx/v5"
@@ -28,10 +29,10 @@ import (
 // OpenBuilt has passed that template's sync.Once, including when they open a snapshot of it.
 var seededMemoryIssue string
 
-// seededMemoryTemplate creates MEM and its first issue through the same routes as a memory server.
-func seededMemoryTemplate(t *testing.T) storetest.Built {
-	t.Helper()
-	return storetest.Built{Key: "cmd/dispatch memory: project MEM and its issue", Build: func(ctx context.Context, databaseURL string) error {
+// seededMemory creates MEM and its first issue through the same routes as a memory server.
+var seededMemory = storetest.Built{
+	Key: "cmd/dispatch memory: project MEM and its issue",
+	Build: func(ctx context.Context, databaseURL string) error {
 		database, err := store.Open(ctx, databaseURL)
 		if err != nil {
 			return fmt.Errorf("open the seeded memory template: %w", err)
@@ -39,17 +40,15 @@ func seededMemoryTemplate(t *testing.T) storetest.Built {
 		defer database.Pool.Close()
 
 		var issue createdIssue
-		err = withMemorySeedRouter(t, database, func(handler http.Handler) error {
+		err = withMemorySeedRouter(database, func(handler http.Handler) error {
 			project := postMemorySeed(handler, "/api/v1/projects", `{"key":"MEM","name":"Memory"}`)
 			if project.Code != http.StatusCreated {
 				return fmt.Errorf("POST /api/v1/projects: status %d body %s", project.Code, project.Body.Bytes())
 			}
-			created := postMemorySeed(handler, "/api/v1/issues", `{"project":"MEM","title":"Memory bound"}`)
-			if created.Code != http.StatusCreated {
-				return fmt.Errorf("POST /api/v1/issues: status %d body %s", created.Code, created.Body.Bytes())
-			}
-			if err := json.Unmarshal(created.Body.Bytes(), &issue); err != nil {
-				return fmt.Errorf("decode /api/v1/issues: %w", err)
+			var err error
+			issue, err = createSeedIssue(handler, `{"project":"MEM","title":"Memory bound"}`)
+			if err != nil {
+				return err
 			}
 			if issue.Key == "" {
 				return errors.New("POST /api/v1/issues returned no issue key")
@@ -61,13 +60,12 @@ func seededMemoryTemplate(t *testing.T) storetest.Built {
 		}
 		seededMemoryIssue = issue.Key
 		return nil
-	}}
+	},
 }
 
 // withMemorySeedRouter serves seed requests in process and ends the router's lifetime before
 // returning, so the template's store can close with no background work still using it.
-func withMemorySeedRouter(t *testing.T, database *store.Store, seed func(http.Handler) error) (err error) {
-	t.Helper()
+func withMemorySeedRouter(database *store.Store, seed func(http.Handler) error) (err error) {
 	boot, err := resolveBootConfig(bootEnvironment(map[string]string{
 		"DATABASE_URL":                     database.Pool.Config().ConnString(),
 		"DISPATCH_IDENTITY":                "header:X-Dispatch-User",
@@ -131,6 +129,21 @@ func postMemorySeed(handler http.Handler, path, body string) *httptest.ResponseR
 	return answer
 }
 
+func createSeedIssue(handler http.Handler, body string) (createdIssue, error) {
+	created := postMemorySeed(handler, "/api/v1/issues", body)
+	var issue createdIssue
+	var err error
+	if created.Code != http.StatusCreated {
+		err = fmt.Errorf("POST /api/v1/issues: status %d body %s", created.Code, created.Body.Bytes())
+	} else if decodeErr := json.Unmarshal(created.Body.Bytes(), &issue); decodeErr != nil {
+		err = fmt.Errorf("decode /api/v1/issues: %w", decodeErr)
+	}
+	if err != nil || issue.PrimaryArtifactID == "" {
+		issue.seedReply = &response{status: created.Code, body: created.Body.Bytes()}
+	}
+	return issue, err
+}
+
 // memoryTemplate is a database snapshot with a typed result shared by callers of that key.
 type memoryTemplate[T any] struct {
 	built storetest.Built
@@ -154,15 +167,16 @@ func memorySnapshot[T any](t *testing.T, key string, from *storetest.Built, buil
 		}
 		defer database.Pool.Close()
 
-		issue := ""
-		if from != nil {
-			issue = seededMemoryIssue
-		}
-		h := &memoryHarness{t: t, database: database, issue: issue}
+		h := harnessOn(database, from != nil)
 		result := build(t, h)
 		memorySnapshotResults.Store(key, &result)
 		return nil
 	}}}
+}
+
+func memorySnapshotFromSeed[T any](t *testing.T, key string, build func(*testing.T, *memoryHarness) T) memoryTemplate[T] {
+	t.Helper()
+	return memorySnapshot(t, key, &seededMemory, build)
 }
 
 // open clones the snapshot and then reads the result published by its Build. Open shared templates
@@ -170,11 +184,7 @@ func memorySnapshot[T any](t *testing.T, key string, from *storetest.Built, buil
 func (s memoryTemplate[T]) open(t *testing.T) (*memoryHarness, T) {
 	t.Helper()
 	database := storetest.OpenBuilt(t, s.built)
-	issue := ""
-	if s.built.From != nil {
-		issue = seededMemoryIssue
-	}
-	return &memoryHarness{t: t, database: database, issue: issue}, s.result(t)
+	return harnessOn(database, s.built.From != nil), s.result(t)
 }
 
 // result reads the holder after OpenBuilt has returned and the key's Build has finished.
@@ -187,20 +197,12 @@ func (s memoryTemplate[T]) result(t *testing.T) T {
 	return *value.(*T)
 }
 
-// memorySnapshotRuns counts starts by test name, including starts under -count.
-var memorySnapshotRuns = struct {
-	sync.Mutex
-	byName map[string]int
-}{byName: make(map[string]int)}
+// memorySnapshotRuns counts starts across tests, including starts under -count.
+var memorySnapshotRuns atomic.Int64
 
 // memorySnapshotRunKey makes the snapshot build run again when the same test is repeated.
 func memorySnapshotRunKey(t *testing.T) string {
-	name := t.Name()
-	memorySnapshotRuns.Lock()
-	memorySnapshotRuns.byName[name]++
-	n := memorySnapshotRuns.byName[name]
-	memorySnapshotRuns.Unlock()
-	return fmt.Sprintf("%s #%d", name, n)
+	return fmt.Sprintf("%s #%d", t.Name(), memorySnapshotRuns.Add(1))
 }
 
 // TestTwoSnapshotsBuiltAtOnceKeepTheirOwnResults guards against a shared result holder: one

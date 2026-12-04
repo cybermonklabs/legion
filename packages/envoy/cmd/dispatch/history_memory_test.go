@@ -121,12 +121,11 @@ func TestAStoredHistoryCostsAColdReadOnlyTheDocumentItLeaves(t *testing.T) {
 		t.Run(history.name, func(t *testing.T) {
 			t.Parallel()
 			run := memorySnapshotRunKey(t)
-			seed := seededMemoryTemplate(t)
-			writes := memorySnapshot(t, "writes "+run, &seed, func(t *testing.T, memory *memoryHarness) createdIssue {
+			writes := memorySnapshotFromSeed(t, "writes "+run, func(t *testing.T, memory *memoryHarness) createdIssue {
 				writer := memory.start(t)
 				issue := history.write(t, writer)
 				artifactID := issue.PrimaryArtifactID
-				memory.waitForSettlement(t, uploadResult{status: http.StatusCreated, artifactID: artifactID})
+				memory.waitForSettled(t, artifactID)
 				writer.kill(t)
 				t.Logf("stored before reading: %d bytes", memory.storedUpdateBytes(t, artifactID))
 				return issue
@@ -168,7 +167,7 @@ func TestAStoredHistoryCostsAColdReadOnlyTheDocumentItLeaves(t *testing.T) {
 					if answer.status != http.StatusOK {
 						return fmt.Errorf("edit: status %d body %.300s", answer.status, answer.body)
 					}
-					return memory.tryWaitForSettlement(p.waitCtx, p.testName, uploadResult{status: http.StatusCreated, artifactID: artifactID})
+					return memory.tryWaitForSettled(p.waitCtx, p.testName, artifactID)
 				},
 			}
 			group.start(edit)

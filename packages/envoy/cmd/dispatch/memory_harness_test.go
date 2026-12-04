@@ -71,7 +71,6 @@ const memoryTestSigningKey = "memory-test-signing-key"
 
 // memoryHarness is the database and the issue the memory tests' servers share.
 type memoryHarness struct {
-	t        *testing.T
 	database *store.Store
 	issue    string
 	// env is added to every server's environment.
@@ -84,8 +83,15 @@ type memoryHarness struct {
 func newMemoryHarness(t *testing.T) *memoryHarness {
 	t.Helper()
 	requireMemoryLinux(t)
-	database := storetest.OpenBuilt(t, seededMemoryTemplate(t))
-	return &memoryHarness{t: t, database: database, issue: seededMemoryIssue}
+	return harnessOn(storetest.OpenBuilt(t, seededMemory), true)
+}
+
+func harnessOn(database *store.Store, seeded bool) *memoryHarness {
+	h := &memoryHarness{database: database}
+	if seeded {
+		h.issue = seededMemoryIssue
+	}
+	return h
 }
 
 // requireMemoryLinux keeps the process memory tests on hosts with Linux's /proc.
@@ -99,16 +105,9 @@ func requireMemoryLinux(t *testing.T) {
 // waitForSettlement waits until the document a stored upload wrote has settled.
 func (h *memoryHarness) waitForSettlement(t *testing.T, upload uploadResult) {
 	t.Helper()
-	if err := h.tryWaitForSettlement(testwait.Context(t), t.Name(), upload); err != nil {
-		t.Fatal(err)
-	}
-}
-
-func (h *memoryHarness) tryWaitForSettlement(ctx context.Context, testName string, upload uploadResult) error {
 	if upload.status == http.StatusCreated {
-		return h.tryWaitForSettled(ctx, testName, upload.artifactID)
+		h.waitForSettled(t, upload.artifactID)
 	}
-	return nil
 }
 
 // waitForSettled waits, through the shared wait, until a document has settled every write it has
@@ -675,35 +674,34 @@ func (p *memoryServer) endReadings() (served time.Duration, cpuSec, busyShare fl
 	return served, readProcCPUSeconds(p.pid), cpuBusyShare(p.startCPU, readHostCPUTicks())
 }
 
-// readProcCPUSeconds returns -1 when the process's CPU time cannot be read.
-func readProcCPUSeconds(pid int) float64 {
-	stat, err := os.ReadFile("/proc/" + strconv.Itoa(pid) + "/stat")
+// procStatFields returns the fields of /proc/<pid>/stat starting at field 3.
+func procStatFields(pid int) ([][]byte, error) {
+	path := "/proc/" + strconv.Itoa(pid) + "/stat"
+	stat, err := os.ReadFile(path)
 	if err != nil {
-		return -1
+		return nil, err
 	}
 	// The command name can contain spaces and parentheses, so start after its last ')'.
 	end := bytes.LastIndexByte(stat, ')')
 	if end < 0 {
+		return nil, fmt.Errorf("%s has no start time (field 22): %s", path, stat)
+	}
+	return bytes.Fields(stat[end+1:]), nil
+}
+
+// readProcCPUSeconds returns -1 when the process's CPU time cannot be read.
+func readProcCPUSeconds(pid int) float64 {
+	fields, err := procStatFields(pid)
+	if err != nil || len(fields) <= 12 {
 		return -1
 	}
-	var ticks uint64
-	i := 0
-	for field := range bytes.FieldsSeq(stat[end+1:]) {
-		// The remaining fields begin at field 3, so utime and stime are at indexes 11 and 12.
-		if i == 11 || i == 12 {
-			value, err := strconv.ParseUint(string(field), 10, 64)
-			if err != nil {
-				return -1
-			}
-			ticks += value
-			if i == 12 {
-				// Linux exports these counts in USER_HZ, 100 ticks per second on the test runners.
-				return float64(ticks) / 100.0
-			}
-		}
-		i++
+	utime, userErr := strconv.ParseUint(string(fields[11]), 10, 64)
+	stime, systemErr := strconv.ParseUint(string(fields[12]), 10, 64)
+	if userErr != nil || systemErr != nil {
+		return -1
 	}
-	return -1
+	// Linux exports these counts in USER_HZ, 100 ticks per second on the test runners.
+	return float64(utime+stime) / 100.0
 }
 
 type hostCPUTicks struct {
@@ -753,17 +751,8 @@ func cpuBusyShare(start, end hostCPUTicks) float64 {
 	return float64(deltaTotal-deltaIdle) / float64(deltaTotal)
 }
 
-// collect asks the server for a collection (collectOnSignal), waits until the server has reported
-// it, and returns it with the length of the server's output up to the end of its report.
-func (p *memoryServer) collect(t *testing.T) (collection, int) {
-	t.Helper()
-	reported, end, err := p.tryCollect()
-	if err != nil {
-		t.Fatal(err)
-	}
-	return reported, end
-}
-
+// tryCollect asks the server for a collection (collectOnSignal), waits until the server has
+// reported it, and returns it with the length of the server's output up to the end of its report.
 func (p *memoryServer) tryCollect() (collection, int, error) {
 	offset := p.output.Len()
 	if err := p.command.Process.Signal(syscall.SIGUSR1); err != nil {
@@ -797,19 +786,9 @@ func (p *memoryServer) tryCollect() (collection, int, error) {
 	return reported, end, err
 }
 
-// resident is the server's resident memory in bytes, VmRSS now or VmHWM its peak.
-func (p *memoryServer) resident(t *testing.T, field string) int64 {
-	t.Helper()
-	value, _, err := p.tryResident(field)
-	if err != nil {
-		t.Fatal(err)
-	}
-	return value
-}
-
 // tryResident reads both the memory and its PID from the same status file.
 func (p *memoryServer) tryResident(field string) (int64, int, error) {
-	status, err := os.ReadFile(fmt.Sprintf("/proc/%d/status", p.command.Process.Pid))
+	status, err := os.ReadFile(fmt.Sprintf("/proc/%d/status", p.pid))
 	if err != nil {
 		return 0, 0, fmt.Errorf("read the server's memory (has it died?): %w\n%s", err, p.outputTail())
 	}
@@ -855,7 +834,7 @@ func (p *memoryServer) peakAboveIdle(t *testing.T, during func()) int64 {
 
 func (p *memoryServer) tryPeakAboveIdle(during func() error, onClose func()) (int64, error) {
 	// Writing 5 to clear_refs resets the peak (VmHWM) to the memory resident now.
-	if err := os.WriteFile(fmt.Sprintf("/proc/%d/clear_refs", p.command.Process.Pid), []byte("5"), 0); err != nil {
+	if err := os.WriteFile(fmt.Sprintf("/proc/%d/clear_refs", p.pid), []byte("5"), 0); err != nil {
 		return 0, fmt.Errorf("reset the server's peak memory: %w", err)
 	}
 	written := p.output.Len()
@@ -1383,6 +1362,9 @@ func (p *memoryServer) blockAsks(t *testing.T, issueKey string, count int) []str
 type createdIssue struct {
 	Key               string `json:"key"`
 	PrimaryArtifactID string `json:"primary_artifact_id"`
+
+	// seedReply keeps the raw answer when the quoted issue cannot use its primary document.
+	seedReply *response
 }
 
 // createIssue creates an issue of the memory harness's project whose spec is spec, past the

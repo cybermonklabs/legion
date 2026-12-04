@@ -26,8 +26,7 @@ func storedCopy(t *testing.T, shape admittedShape, onBuilt func(storedReading)) 
 	t.Helper()
 	requireMemoryLinux(t)
 	key := fmt.Sprintf("stored %s #%d", shape.name, storedMemoryRun.Load())
-	seed := seededMemoryTemplate(t)
-	return memorySnapshot(t, key, &seed, func(t *testing.T, h *memoryHarness) string {
+	return memorySnapshotFromSeed(t, key, func(t *testing.T, h *memoryHarness) string {
 		markdown := withSentinelWord(t, shape.markdown)
 		requireStoredCopyWeight(t, shape, markdown)
 		writer := h.start(t)

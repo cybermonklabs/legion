@@ -415,13 +415,13 @@ func TestEveryQuoteAtTheCapStaysWithinTheMemoryBound(t *testing.T) {
 
 func quotedMemoryIssue(t *testing.T) memoryTemplate[createdIssue] {
 	t.Helper()
-	seed := seededMemoryTemplate(t)
-	return memorySnapshot(t, "quoted issue", &seed, func(t *testing.T, h *memoryHarness) createdIssue {
+	return memorySnapshotFromSeed(t, "quoted issue", func(t *testing.T, h *memoryHarness) createdIssue {
 		var issue createdIssue
-		err := withMemorySeedRouter(t, h.database, func(handler http.Handler) error {
-			created := postMemorySeed(handler, "/api/v1/issues", `{"project":"MEM","title":"Quotes","spec":"Before.\n"}`)
-			if created.Code != http.StatusCreated || json.Unmarshal(created.Body.Bytes(), &issue) != nil || issue.PrimaryArtifactID == "" {
-				return fmt.Errorf("create the quoted issue: status %d body %.300s", created.Code, created.Body.Bytes())
+		err := withMemorySeedRouter(h.database, func(handler http.Handler) error {
+			var err error
+			issue, err = createSeedIssue(handler, `{"project":"MEM","title":"Quotes","spec":"Before.\n"}`)
+			if err != nil || issue.PrimaryArtifactID == "" {
+				return fmt.Errorf("create the quoted issue: status %d body %.300s", issue.seedReply.status, issue.seedReply.body)
 			}
 			return nil
 		})
@@ -695,8 +695,7 @@ func TestReturnedAnswersCannotGrowADocumentPastWhatOneUploadMayHold(t *testing.T
 	t.Parallel()
 	requireMemoryLinux(t)
 	run := memorySnapshotRunKey(t)
-	seed := seededMemoryTemplate(t)
-	writes := memorySnapshot(t, "writes "+run, &seed, writeReturnedAnswers)
+	writes := memorySnapshotFromSeed(t, "writes "+run, writeReturnedAnswers)
 	coldPeaks(t, "returned answers", run, writes, true)
 }
 
@@ -814,8 +813,7 @@ func TestTheMarginStaysWithinTheMemoryBound(t *testing.T) {
 		t.Run(shape.name, func(t *testing.T) {
 			t.Parallel()
 			run := memorySnapshotRunKey(t)
-			seed := seededMemoryTemplate(t)
-			writes := memorySnapshot(t, "writes "+run, &seed, func(t *testing.T, memory *memoryHarness) createdIssue {
+			writes := memorySnapshotFromSeed(t, "writes "+run, func(t *testing.T, memory *memoryHarness) createdIssue {
 				server := memory.start(t)
 				issue := server.createIssue(t, "Margin of "+shape.name, spec.String())
 				var roots []string
