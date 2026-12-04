@@ -21,8 +21,8 @@ const priorityMembersFillRetry = 30 * time.Second
 // Why it takes no lease and reserves no connection of store.LeasePoolSize: a session lease exists
 // to keep a second process from walking the same range for hours behind the first (as the
 // embeddings and search items fills do). Here, each batch is a short transaction on the shared
-// pool that acquires the same advisory transaction lock the triggers take
-// (`priority_members_lock()`, migration 20261203101732) and locks the singleton
+// pool that takes, exclusively, the advisory key the triggers' recompute takes
+// (`priority_members_lock()`, which carries no dependency-lock marker here) and locks the singleton
 // cursor row (`priority_members_fill for update`), holding no connection between batches. Two
 // processes running at boot therefore serialize batch by batch, share the remaining cursor range
 // without repeating work, and both exit as soon as `done` reads true.
