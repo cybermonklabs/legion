@@ -2124,8 +2124,8 @@ type Machine struct {
 	// where one did (compacting.ended). letGo and build clear it, and so does a turn starting over
 	// the claim (turnStarted, turnStartedWhileBusy) or ending and taking it out of working
 	// (turnEnded); a verdict that finds the process alive after all gives it back to the claim
-	// and clears it, and the sweep's report of it at a stale address, whose repoint replaces the
-	// process, puts back only a compaction whose end is still to come (judge, ReadProcess,
+	// and clears it, and the sweep's report of it at a stale address, whose process a relaunch
+	// replaces, puts back only a compaction whose end is still to come (judge, ReadProcess,
 	// returnDroppedCompaction). The verdict drops the compaction before the death or the
 	// displacement records what the process ended, and a relaunch the wake pacing parks lets the
 	// process go a wake's turn later with the claim still in the working the compaction took it
@@ -6025,24 +6025,16 @@ func (m *Machine) letGo(ctx context.Context, cause string) afterRecord {
 // whole.
 //
 // A running verdict over a process a gone verdict took for dead during a compaction gives the
-// claim that compaction back (returnDroppedCompaction): the compaction itself, where its end is
-// still to come, at a verdict of alive and at a stale address, whose repoint below replaces the
-// process the compaction runs on, or the claim given back with that end, where it came while the
-// compaction was dropped, which writes the claim and sends the task it owes. That give-back is
-// made only where the verdict is runtime.Alive: a stale address goes to repoint below, whose
-// relaunch the task waits for rather than going to the process that relaunch replaces, so the
-// kept end stays on the machine until a turn starts or ends over the claim (turnStarted,
-// turnStartedWhileBusy, turnEnded) or the relaunch's let-go clears it (Machine.lostCompaction,
-// letGo), and the relaunch's ready sends the task. The return is made after the death's relaunch
-// is dropped and the clear written, so the task reaches the process kept rather than waiting on a
-// launch that no longer comes, and before the guard, since a launch that waits for any other
-// cause holds the task back itself (sendPending's launchWaits). A clear whose write the rule owes
-// ends the report before it, and the next report that finds the process running makes it; one
-// the store refused builds the machine again from the store, which forgets the dropped compaction
-// (returnDroppedCompaction says what becomes of the claim then). A give-back that lets the
-// process go — a held suspension it runs, or a stale plugin's relaunch held for the compaction's
-// end (afterTurn) — leaves this an observation of a process the claim no longer records, which
-// decides nothing more, as the fence decides one (Machine.fence).
+// claim that compaction back (returnDroppedCompaction, which says at which verdicts and what each
+// gives back). The return is made after the death's relaunch is dropped and the clear written, so
+// the task a give-back owes reaches the process kept rather than waiting on a launch that no
+// longer comes, and before the guard, since a launch that waits for any other cause holds the
+// task back itself (sendPending's launchWaits). A clear whose write failed ends the report before
+// the return (returnDroppedCompaction says when a later verdict makes it, and what a refused write
+// leaves). A give-back that lets the process go — a held suspension it runs, or a stale plugin's
+// relaunch held for the compaction's end (afterTurn) — leaves this an observation of a process the
+// claim no longer records, so judge returns nil there: such an observation decides nothing more,
+// as the fence decides one (Machine.fence).
 func (m *Machine) judge(ctx context.Context, observation runtime.Observation, alive func(context.Context) error, again TimerKind, after time.Duration) error {
 	waitingRelaunch := m.launchWaits() && m.wake.deathRelaunch && m.claim.chargedDeath()
 	if cleared, delivery := m.reportedProcess(observation); cleared {
@@ -6054,7 +6046,7 @@ func (m *Machine) judge(ctx context.Context, observation runtime.Observation, al
 		}
 	}
 	incarnation := m.claim.Locator.Incarnation
-	if err := m.returnDroppedCompaction(ctx, observation.Kind, observation.Kind == runtime.StaleAddress, false); err != nil {
+	if err := m.returnDroppedCompaction(ctx, observation.Kind, false); err != nil {
 		return err
 	}
 	if loc := m.claim.Locator; loc == nil || loc.Incarnation != incarnation {

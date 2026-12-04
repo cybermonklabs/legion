@@ -1035,10 +1035,15 @@ For a claim the daemon records as working it reads that claim's process at the r
 moment of the request, rather than the daemon's memory of an older report, which a daemon restart
 forgets, and that read records what it finds as the sweep's report of the process would: where
 it finds the process running and clears a death charge, it writes the claim as the daemon holds
-it, as that report's write does, and it stops, suspends, forgets, takes back and starts nothing.
+it, as that report's write does.
+Where it finds the process alive over a compaction a false death dropped whose end already came,
+it gives the claim back and sends the task the claim owes, or runs a suspension held over the
+claim, which suspends it; otherwise it stops, suspends, forgets, takes back and starts nothing.
 A process that read finds running is refused
 `CLAIM_IN_A_TURN`, because Oh My Pi refuses a handoff in a turn, and that turn may be the one
-ending the run of refusals. A claim whose session is being compacted takes that code too. A
+ending the run of refusals. A claim whose session is being compacted takes that code too.
+A claim no longer stored working after that read, as one the read gave back is, still takes
+`CLAIM_IN_A_TURN`, with a sentence that says it is no longer stored working and names its state. A
 claim whose process the runtime would not answer for, and a claim that records no process to
 read, are refused `CLAIM_UNSETTLED` instead, each left exactly as the request found it, since
 nobody read whether a turn of it runs. A claim stored working that no process stands behind is

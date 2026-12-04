@@ -665,17 +665,7 @@ func TestACompactionAFalseDeathDroppedGivesTheClaimBackAtTheRunningVerdict(t *te
 			}
 		}},
 		{"a door's read after a refused relaunch", func(t *testing.T, h *harness, waiting WakeWaiting, kept runtime.Locator) {
-			// The store cannot answer the lifecycle recheck at the launch's turn, so the relaunch
-			// is refused and the claim keeps its process with no wake left (runWake,
-			// relaunchRefused); a door's read is then what finds the process running.
-			store := &unansweredCheckLaunchStore{memStore: h.store, failing: true}
-			h.m.deps.Store = store
-			h.advance(waiting.At.Sub(h.clock.Now()))
-			store.failing = false
-			if view := h.m.View(); view.State != StateWorking || view.Locator == nil || *view.Locator != kept || view.WakeWaiting != nil {
-				t.Fatalf("premise: after the refused relaunch the claim is %s over %+v naming wake %+v, want it working over %+v naming none",
-					view.State, view.Locator, view.WakeWaiting, kept)
-			}
+			refuseParkedRelaunch(t, h, waiting, kept)
 			readRunning(t, h)
 		}},
 	}
@@ -796,6 +786,63 @@ func TestACompactionEndKeptOverAStaleAddressWaitsForTheRelaunchsReady(t *testing
 	}
 }
 
+// A compaction a false death dropped whose end is still to come is put back in flight at the
+// runtime's report of its process alive at a stale address, as at a report of it alive: the
+// process runs on until the relaunch that replaces it lets it go, so the compaction runs over a
+// live session and its end is the claim's own again (returnDroppedCompaction, ownsCompaction). The
+// false death drops the compaction and the pacing parks its relaunch, and the report at the stale
+// address then drops the death's relaunch, puts the compaction back and raises repoint's
+// relaunch, which the pacing parks too (judge, repoint). The compaction's end then answers nil and
+// gives the claim back idle, as the compaction found it (compactEnded), and the task that end owes
+// waits for the relaunch rather than going to the process at the stale address (sendPending's
+// launchWaits): the relaunched agent's ready sends it once.
+//
+// The negative control is returnDroppedCompaction putting a compaction whose end is still to come
+// back at runtime.Alive alone: the stale address report leaves the compaction dropped, so the
+// claim reports none, and its end answers ErrCompactProcessGone and leaves the claim working.
+func TestAStaleAddressReportRestoresAnUnendedCompactionAFalseDeathDroppedAndHoldsItsTaskForTheRelaunch(t *testing.T) {
+	notices := 0
+	h := ladderStuck(t, &notices, pacedDeps(wakeRate))
+	owed := h.pending().ID
+	release, compacted := h.compactHeld()
+
+	// A claim of the wave takes the turn the limiter had saved, so the relaunch this death
+	// charges waits for the next one rather than running where it is raised.
+	queueAhead(h, 1)
+	h.observe(runtime.Gone)
+	h.wantWaitingWake(WakeLaunch)
+	h.wantPrompts(ladderSends)
+
+	h.observe(runtime.StaleAddress)
+	waiting := h.wantWaitingWake(WakeLaunch)
+	if !h.m.View().Compacting {
+		t.Error("after the stale address report the claim reports no compaction, want the one the false death dropped back in flight")
+	}
+	h.wantPrompts(ladderSends)
+
+	release()
+	if err := <-compacted; err != nil {
+		t.Errorf("the compaction that ended after the stale address report answered %v, want nil: it ran over a live session", err)
+	}
+	h.m.Wait()
+	h.wantState(StateIdle)
+	h.wantWakeDueAt(waiting)
+	h.wantPrompts(ladderSends)
+
+	h.advance(waiting.At.Sub(h.clock.Now()))
+	h.wantState(StateLaunching)
+	h.connect()
+	h.register()
+	h.m.Wait()
+	h.wantPrompts(ladderSends)
+	h.ready()
+	h.m.Wait()
+	prompts := h.wantPrompts(ladderSends + 1)
+	if got := prompts[ladderSends].DeliveryID; got != owed {
+		t.Errorf("the relaunched claim was sent %q at its ready, want the task it owed, %q", got, owed)
+	}
+}
+
 // A door's read that finds the process alive at a stale address leaves a compaction a false death
 // dropped where it is, though its end is still to come: the read makes no repoint, so no relaunch
 // follows it, and a compaction put back there would give the claim back at its end and prompt the
@@ -808,10 +855,10 @@ func TestACompactionEndKeptOverAStaleAddressWaitsForTheRelaunchsReady(t *testing
 // and the claim stays working and is sent nothing. The sweep's report of the stale address raises
 // repoint's relaunch, and the relaunched agent's ready sends the owed task once.
 //
-// The negative control is the read putting the compaction back at a stale address
-// (returnDroppedCompaction with relaunchFollows read as true for ReadProcess): the end is the
-// claim's own again, answers nil, gives the claim back idle and prompts the process at the stale
-// address, so prompts sent is ladderSends+1 before any relaunch.
+// The negative control is ReadProcess calling returnDroppedCompaction without its runtime.Alive
+// guard: the read puts the compaction back at the stale address, so its end is the claim's own
+// again, answers nil, gives the claim back idle and prompts the process at the stale address, and
+// prompts sent is ladderSends+1 before any relaunch.
 func TestADoorsReadAtAStaleAddressLeavesTheCompactionAFalseDeathDroppedToTheRelaunch(t *testing.T) {
 	notices := 0
 	h := ladderStuck(t, &notices, pacedDeps(wakeRate))

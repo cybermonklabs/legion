@@ -86,28 +86,21 @@ const processReadBound = 5 * time.Second
 // read as from outside the pod would be charged as the death that is over (judgedDeath).
 //
 // A running verdict over a process a gone verdict took for dead during a compaction also gives
-// the claim that compaction back, as the sweep's report of it does, once the clear's write is
-// made, where the verdict is runtime.Alive (returnDroppedCompaction): the compaction is the one in
-// flight again where its end is still to come, and where that end came while the compaction was
-// dropped, the claim is given back with it here, which writes the claim and sends the task it
-// owes. A process at a stale address is one repoint relaunches, which this read does not, so the
-// read leaves a dropped compaction dropped there, whether its end has come or not: the fence keeps
-// on it an end that comes (Machine.fence, compacting.ended), and that end waits for the relaunch
-// the sweep's report of the process raises, until a turn that starts or ends over the claim or
-// that relaunch's let-go clears it, and the relaunch's ready sends the task (judge, repoint,
-// letGo). A give-back that fails is logged, as a clear whose write failed is.
+// the claim that compaction back, as the sweep's report of it does (returnDroppedCompaction, which
+// says what each verdict gives back, and frames the give-back as Handle frames a decision, since
+// this read makes it outside Handle: outsideHandle). The read makes the give-back once the clear's
+// write is made, and only where the verdict is runtime.Alive: a process at a stale address is one
+// a relaunch replaces, and this read raises none, so it leaves a dropped compaction dropped there,
+// whether its end has come or not, for the relaunch the sweep's report of the process raises
+// (judge, repoint). A give-back that fails is logged, as a clear whose write failed is.
 //
-// The give-back is a decision made outside Handle, as StartedBy's start is, so it is framed as
-// Handle frames a decision: a project pause's hold whose pause has ended is dropped and the
-// pending task settled before it (dropEndedPauseHold, settle), a settle that fails or leaves a
-// refusal standing skips it, logged, and the task is settled again after it where no refusal
-// stands, as after every row. It is the compaction's end, owed since the false death and made
-// where the death is found false, and it does not meet what a door does next: the doors act only
-// on a read that found the process gone, and refuse a process found running with the code
-// CLAIM_IN_A_TURN (api's refuseWorkingClaim) — a claim still stored working after this read as a
-// claim in a turn (api's refuseInATurn), and one no longer working after it, as this give-back can
-// leave it, with a sentence that says the claim is no longer stored working and names the state it
-// is in (api's refuseNoLongerWorking) — so no caller acts on the claim this give-back left.
+// The give-back is the compaction's end, owed since the false death and made where the death is
+// found false, and it does not meet what a door does next: the doors act only on a read that
+// found the process gone, and refuse a process found running with the code CLAIM_IN_A_TURN (api's
+// refuseWorkingClaim) — a claim still stored working after this read as a claim in a turn (api's
+// refuseInATurn), and one no longer working after it, as this give-back can leave it, with a
+// sentence that says the claim is no longer stored working and names the state it is in (api's
+// refuseNoLongerWorking) — so no caller acts on the claim this give-back left.
 //
 // The read is not the refusal a caller gives on its answer (dispatch://INFRA-3161 R3): that
 // refusal stops, suspends, forgets, takes back and starts nothing (api's refuseWorkingClaim).
@@ -168,13 +161,8 @@ func (m *Machine) ReadProcess(ctx context.Context) ProcessRead {
 	// The give-back can let the process go, as a held suspension it runs does, so the log names
 	// the process the read was of.
 	incarnation := m.claim.Locator.Incarnation
-	if clearErr == nil {
-		// A compaction a gone verdict dropped with the process this read found running comes
-		// back where the verdict is alive, as judge gives it back for the sweep's report, framed
-		// as a decision since this read is none (returnDroppedCompaction). At a stale address it
-		// stays dropped: no relaunch follows this read. A clear whose write failed ends the read
-		// before it, as it ends judge's report.
-		if err := m.returnDroppedCompaction(ctx, observation.Kind, false, true); err != nil {
+	if clearErr == nil && observation.Kind == runtime.Alive {
+		if err := m.returnDroppedCompaction(ctx, observation.Kind, true); err != nil {
 			m.log.Error("supervise: the read of the claim's process found it running and the give-back of the compaction its false death dropped was not made or did not finish",
 				"incarnation", incarnation, "error", err)
 		}
