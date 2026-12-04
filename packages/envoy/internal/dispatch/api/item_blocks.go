@@ -80,15 +80,12 @@ func (s *server) itemBlocks(ctx context.Context, who model.Actor, kind refs.Item
 	return answer, nil
 }
 
-// queuedCommentBlocks has a separate error for each result. A comment thread
-// answers before its optional blocks, and an unindexed item needs no embedding.
+// A comment thread can ignore an embedding error if the comment has no indexed blocks.
 type queuedCommentBlocks struct {
 	id           string
 	stored       storedItemBlocks
 	item         model.GraphNode
 	embedding    map[string]string
-	rowsErr      error
-	nodeErr      error
 	embeddingErr error
 }
 
@@ -96,27 +93,22 @@ func queueCommentBlocks(b *pgx.Batch, who model.Actor, id string) *queuedComment
 	const kind = refs.ItemComment
 	read := &queuedCommentBlocks{id: id}
 	b.Queue(itemBlockRowsQueries[kind], id).QueryRow(func(row pgx.Row) error {
-		read.stored, read.rowsErr = scanItemBlockRows(row, kind, id)
-		return read.rowsErr
+		var err error
+		read.stored, err = scanItemBlockRows(row, kind, id)
+		return err
 	})
-	refs.QueueCommentNode(b, who, id, &read.item, &read.nodeErr)
+	refs.QueueCommentNode(b, who, id, &read.item)
 	refs.QueueBlockEmbeddingStates(b, kind.WindowKind(), kind.WindowOwnerKey(id), &read.embedding, &read.embeddingErr)
 	return read
 }
 
-func (read *queuedCommentBlocks) failedWith(err error) bool {
-	return read != nil && (errors.Is(err, read.rowsErr) || errors.Is(err, read.nodeErr) || errors.Is(err, read.embeddingErr))
+func (read *queuedCommentBlocks) embeddingFailedWith(err error) bool {
+	return read != nil && errors.Is(err, read.embeddingErr)
 }
 
 func (read *queuedCommentBlocks) answer() (*model.ItemBlocks, error) {
 	if read == nil {
 		return nil, nil
-	}
-	if read.rowsErr != nil {
-		return nil, read.rowsErr
-	}
-	if read.nodeErr != nil {
-		return nil, read.nodeErr
 	}
 	answer, err := buildItemBlocks(refs.ItemComment, read.id, read.stored, read.item)
 	if err != nil {

@@ -144,7 +144,8 @@ func inboxStages() []readStage {
 
 func TestEachAskThreadAndInboxReadHasARoundTripRow(t *testing.T) {
 	t.Parallel()
-	// R1's list is independent of the measurement table, so deleting a row cannot shorten it.
+	// List the routes that must send a fixed number of round trips independently of the
+	// measurement table, so deleting a measurement row cannot shorten the list.
 	want := map[string][]string{
 		singleAskRoute: {""}, v2AskRoute: {"", "include=thread"},
 		issueAsksRoute: {"", "thread=1", activityForm}, v2IssueAsksRoute: {"", "include=thread"},
@@ -172,7 +173,7 @@ func TestEachAskThreadAndInboxReadHasARoundTripRow(t *testing.T) {
 		}
 		seen[key] = true
 		if row.gates != (row.method == http.MethodGet && slices.Contains(want[row.pattern], row.query)) {
-			t.Errorf("%s: gates R1 = %t, disagrees with R1's list", row.label(), row.gates)
+			t.Errorf("%s: gates fixed round trips = %t, disagrees with the required route list", row.label(), row.gates)
 		}
 	}
 	for pattern, forms := range want {

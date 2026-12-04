@@ -457,8 +457,7 @@ func graphReads(ctx context.Context, database *store.Store, linked string) []gra
 		record("QueueCommentNode", "QueueCommentNode of a missing comment", func() error {
 			var batch pgx.Batch
 			var node model.GraphNode
-			var readErr error
-			QueueCommentNode(&batch, who, "00000000-0000-4000-8000-000000000002", &node, &readErr)
+			QueueCommentNode(&batch, who, "00000000-0000-4000-8000-000000000002", &node)
 			err := sendQueued(recorder, &batch)
 			if errors.Is(err, pgx.ErrNoRows) {
 				return nil

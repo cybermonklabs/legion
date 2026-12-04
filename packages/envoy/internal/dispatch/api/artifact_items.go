@@ -4,8 +4,6 @@ import (
 	"net/http"
 
 	"github.com/jackc/pgx/v5"
-
-	"github.com/sjawhar/envoy/internal/dispatch/model"
 )
 
 func (s *server) documentOwnerForHandler(w http.ResponseWriter, r *http.Request) (owner, bool) {
@@ -29,14 +27,9 @@ func (s *server) listArtifactAsks(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	var first pgx.Batch
-	var artifact model.Artifact
-	queueDocumentAskOwner(&first, id, &artifact)
+	var owner owner
+	queueDocumentAskOwner(&first, r, id, &owner)
 	if err := s.deps.Store.Pool.SendBatchInOneTrip(ctx, &first).Close(); err != nil {
-		s.writeHandlerError(w, r, err)
-		return
-	}
-	owner, err := documentItemOwner(r, artifact)
-	if err != nil {
 		s.writeHandlerError(w, r, err)
 		return
 	}
@@ -62,11 +55,17 @@ func (s *server) listArtifactAsks(w http.ResponseWriter, r *http.Request) {
 	WriteJSON(w, http.StatusOK, reads)
 }
 
-// queueDocumentAskOwner reads the row used to validate the owner of the ask list.
-func queueDocumentAskOwner(b *pgx.Batch, id string, artifact *model.Artifact) {
+// queueDocumentAskOwner reads the document row and checks that it can own an ask list.
+func queueDocumentAskOwner(b *pgx.Batch, r *http.Request, id string, dest *owner) {
 	b.Queue(artifactByIDStatement, id).QueryRow(func(row pgx.Row) error {
-		var err error
-		*artifact, err = scanArtifactOrNotFound(row)
+		artifact, err := scanArtifactOrNotFound(row)
+		if err != nil {
+			return err
+		}
+		checked, err := documentItemOwner(r, artifact)
+		if dest != nil {
+			*dest = checked
+		}
 		return err
 	})
 }

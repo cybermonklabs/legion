@@ -897,8 +897,7 @@ func (s *server) listOpenAsks(w http.ResponseWriter, r *http.Request) {
 		since = &value
 	}
 
-	// At a cut the answer stands at the cut: as_of is the cut, and each ask's age counts from it
-	// (decision 12 of INFRA-4620's plan).
+	// At a cut, as_of is the cut, and each ask's age counts from it.
 	args := []any{sessionID, since, project}
 	cut, atCut := asof.CutFrom(r.Context())
 	if atCut {

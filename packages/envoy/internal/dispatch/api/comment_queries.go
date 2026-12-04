@@ -314,7 +314,7 @@ func (s *server) readCommentThread(ctx context.Context, who model.Actor, id stri
 	if opts.includeBlocks {
 		blockRead = queueCommentBlocks(&first, who, id)
 	}
-	if err := s.deps.Store.Pool.SendBatchInOneTrip(ctx, &first).Close(); err != nil && !blockRead.failedWith(err) {
+	if err := s.deps.Store.Pool.SendBatchInOneTrip(ctx, &first).Close(); err != nil && !blockRead.embeddingFailedWith(err) {
 		return commentRead{}, nil, err
 	}
 	blocks, err := blockRead.answer()

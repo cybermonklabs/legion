@@ -89,15 +89,12 @@ func QueueBacklinkCounts(ctx context.Context, b *pgx.Batch, who model.Actor, toK
 // whose source who may not see raises no count, by the same test the list of those edges binds
 // (readEdgeRows), so a count and its list cannot disagree.
 //
-// A count of one address binds that address itself and not an array of one, which is the
-// statement every page read of a single node runs (the issue read's own count). An array tells
-// the planner nothing about how many addresses it holds, so it costs the generic plan at ten
-// of them and keeps choosing a custom plan instead: measured on this pod over the read-cost
-// corpus, this child's issue count planned itself again on every execution, 4.1 ms of planning
-// against 0.7 ms of execution, and spent 10.8 ms on the sixth execution of each connection
-// building the generic plan it then threw away. With the one address bound as itself the
-// generic plan is the cheaper one, Postgres keeps it from that sixth execution on, and planning
-// falls to 0.06 ms a read.
+// A count of one address binds the address itself, not an array of one. PostgreSQL estimates
+// ten addresses for an array parameter in a generic plan and prefers a custom plan for this
+// count. For the issue read's prepared single-address statement, PostgreSQL keeps the cheaper
+// generic plan from its sixth execution, and planning falls to 0.06 ms a read on the read-cost
+// corpus. The single-ask read sends the count as an unnamed statement in a one-trip batch, so
+// PostgreSQL plans it on every execution.
 func backlinkCountStatement(ctx context.Context, who model.Actor, toKind string, ids, excludeKinds []string) (string, []any, error) {
 	one := len(ids) == 1
 	statement, ok := backlinkCountSQL(toKind, excludeKinds, one)

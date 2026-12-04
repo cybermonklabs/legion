@@ -202,27 +202,19 @@ type rosterFetch struct {
 // as storeRouteRoster counts it - and it is the answer the read would have waited for had it
 // reached the lock a moment sooner.
 //
-// The time a read takes - its read of the stored row and any wait on a fetch - goes on its
-// request's access-log line as roster_wait_ms (accesslog.Timing), so an operator can tell a list
-// that waited on the listener from one that waited on the database; a read with no listener
-// configured reads no roster and adds nothing. The fetch itself runs on the server's lifetime, so
-// its listener call and its write of the stored row add nothing to any request's line.
+// The time a read takes goes on its request's access-log line as roster_wait_ms
+// (accesslog.Timing): the stored row's read, or only its scan if queued beside other reads,
+// and any wait on a fetch. A read with no listener configured adds nothing. A shared fetch runs
+// on the server's lifetime, so its listener call and write add nothing to any request's line.
 func (s *server) readRouteRoster(ctx context.Context) (routeRoster, error) {
-	if s.deps.Envoy == nil {
-		return routeRoster{reason: model.RouteReasonUnreachable}, nil
+	var b pgx.Batch
+	read := s.queueRouteRoster(&b)
+	if b.Len() != 0 {
+		started := time.Now()
+		read.err = s.deps.Store.Pool.SendBatch(ctx, &b).Close()
+		read.readTime = time.Since(started)
 	}
-	started := time.Now()
-	defer func() { accesslog.TimingOf(ctx).AddRosterWait(time.Since(started)) }()
-	if s.deps.ListenerRosterUncached {
-		// An end-to-end test process: every read asks the listener itself, with no stored answer,
-		// no shared fetch and nothing kept.
-		return s.listRouteRoster(ctx), nil
-	}
-	roster, fresh, now, seen, err := s.storedRouteRoster(ctx)
-	if err != nil {
-		return routeRoster{}, fmt.Errorf("read the stored listener answer: %w", err)
-	}
-	return s.finishRouteRoster(ctx, roster, fresh, now, seen), nil
+	return read.finish(ctx, s)
 }
 
 func (s *server) finishRouteRoster(ctx context.Context, roster routeRoster, fresh bool, now, seen time.Time) routeRoster {
@@ -307,31 +299,51 @@ type queuedRouteRoster struct {
 	fresh    bool
 	now      time.Time
 	sent     time.Time
+	uncached bool
 	err      error
-	scanTime time.Duration
+	readTime time.Duration
 }
 
-// queueRouteRoster must be called last in the stage: this read's failure does not
-// fail the side-table reads. A stale result can start a listener call after Close.
+// Queue the stored row only when using the shared roster. Queue it last so its failure
+// cannot prevent the side-table reads. Finish after the batch releases its connection.
 func (s *server) queueRouteRoster(b *pgx.Batch) *queuedRouteRoster {
+	if s.deps.Envoy == nil {
+		return nil
+	}
+	if s.deps.ListenerRosterUncached {
+		return &queuedRouteRoster{uncached: true}
+	}
 	read := new(queuedRouteRoster)
 	built, known := s.rosters.storedBasis()
 	b.Queue(routeRosterQuery, known).QueryRow(func(row pgx.Row) error {
 		start := time.Now()
 		read.roster, read.fresh, read.now, read.sent, read.err = s.rosters.scanStored(row, built)
-		read.scanTime = time.Since(start)
+		if read.err == nil {
+			read.readTime = time.Since(start)
+		}
 		return read.err
 	})
 	return read
 }
 
-func (s *server) finishQueuedRouteRoster(ctx context.Context, read *queuedRouteRoster) routeRoster {
-	if read.err != nil {
-		return routeRosterOrUnknown(ctx, routeRoster{}, fmt.Errorf("read the stored listener answer: %w", read.err))
+func (read *queuedRouteRoster) finish(ctx context.Context, s *server) (routeRoster, error) {
+	if read == nil {
+		return routeRoster{reason: model.RouteReasonUnreachable}, nil
 	}
-	start := time.Now()
-	defer func() { accesslog.TimingOf(ctx).AddRosterWait(read.scanTime + time.Since(start)) }()
-	return s.finishRouteRoster(ctx, read.roster, read.fresh, read.now, read.sent)
+	wait := read.readTime
+	defer func() { accesslog.TimingOf(ctx).AddRosterWait(wait) }()
+	if read.err != nil {
+		return routeRoster{}, fmt.Errorf("read the stored listener answer: %w", read.err)
+	}
+	started := time.Now()
+	var roster routeRoster
+	if read.uncached {
+		roster = s.listRouteRoster(ctx)
+	} else {
+		roster = s.finishRouteRoster(ctx, read.roster, read.fresh, read.now, read.sent)
+	}
+	wait += time.Since(started)
+	return roster, nil
 }
 
 func (cache *rosterCache) storedBasis() (routeRoster, *time.Time) {

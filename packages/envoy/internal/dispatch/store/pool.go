@@ -224,7 +224,8 @@ func logRefusal() {
 // one of them goes as the caller wrote it. Under a context with no cut, the pool sends each
 // statement as the caller wrote it.
 type Pool struct {
-	pool *pgxpool.Pool
+	pool        *pgxpool.Pool
+	batchTracer pgx.BatchTracer
 	// mu guards each separate pool's creation against this pool's close: one lock, so a
 	// caller that loses the race is told the pool is closed rather than opening one nothing
 	// will ever close.
@@ -250,7 +251,8 @@ type Pool struct {
 
 // NewPool wraps an open pgx pool.
 func NewPool(pool *pgxpool.Pool) *Pool {
-	return &Pool{pool: pool}
+	tracer, _ := pool.Config().ConnConfig.Tracer.(pgx.BatchTracer)
+	return &Pool{pool: pool, batchTracer: tracer}
 }
 
 // sharedPoolSize bounds the shared pool, deliberately and in code. pgx's default,

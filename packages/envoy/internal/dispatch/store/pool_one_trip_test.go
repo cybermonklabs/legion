@@ -381,9 +381,9 @@ func TestSendBatchInOneTripSendsOneExchange(t *testing.T) {
 			t.Fatal(err)
 		}
 		before := at()
-		mustClose(t, store.SendTxBatchInOneTrip(ctx, tx, &pgx.Batch{}))
+		mustClose(t, pool.SendTxBatchInOneTrip(ctx, tx, &pgx.Batch{}))
 		readBody(t, func(ctx context.Context, batch *pgx.Batch) pgx.BatchResults {
-			return store.SendTxBatchInOneTrip(ctx, tx, batch)
+			return pool.SendTxBatchInOneTrip(ctx, tx, batch)
 		}, atCut, initial)
 		checkTrips(t, before, []string{bodySQL, first})
 		if err := tx.Commit(ctx); err != nil {
@@ -392,7 +392,7 @@ func TestSendBatchInOneTripSendsOneExchange(t *testing.T) {
 		before = at()
 		var batch pgx.Batch
 		batch.Queue(first, 1)
-		if err := store.SendTxBatchInOneTrip(ctx, tx, &batch).Close(); !errors.Is(err, pgx.ErrTxClosed) {
+		if err := pool.SendTxBatchInOneTrip(ctx, tx, &batch).Close(); !errors.Is(err, pgx.ErrTxClosed) {
 			t.Fatalf("send after commit: got %v, want %v", err, pgx.ErrTxClosed)
 		}
 		checkTrips(t, before)
@@ -412,7 +412,7 @@ func TestSendBatchInOneTripSendsOneExchange(t *testing.T) {
 				defer func() { _ = tx.Rollback(ctx) }()
 				before := at()
 				readBody(t, func(ctx context.Context, batch *pgx.Batch) pgx.BatchResults {
-					return store.SendTxBatchInOneTrip(ctx, tx, batch)
+					return pool.SendTxBatchInOneTrip(ctx, tx, batch)
 				}, ctx, "old body")
 				trips = checkTrips(t, before, []string{bound}, []string{first})
 			} else {

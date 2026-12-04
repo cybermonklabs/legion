@@ -188,7 +188,6 @@ func (s *server) readAskThreadSides(ctx context.Context, who model.Actor, replie
 			}
 		}
 	}
-	readRoster := routed && s.deps.Envoy != nil && !s.deps.ListenerRosterUncached
 	var sides pgx.Batch
 	var applySides func()
 	if len(replies) != 0 {
@@ -200,7 +199,7 @@ func (s *server) readAskThreadSides(ctx context.Context, who model.Actor, replie
 	}
 	applyCut := queueCommentsAtTheCut(ctx, &sides, replies, at, trees)
 	var roster *queuedRouteRoster
-	if readRoster {
+	if routed {
 		roster = s.queueRouteRoster(&sides)
 	}
 	if sides.Len() != 0 {
@@ -214,12 +213,8 @@ func (s *server) readAskThreadSides(ctx context.Context, who model.Actor, replie
 	}
 	applyCut()
 	if routed {
-		var got routeRoster
-		if roster != nil {
-			got = s.finishQueuedRouteRoster(ctx, roster)
-		} else {
-			got = s.routeRosterOrUnknown(ctx)
-		}
+		got, err := roster.finish(ctx, s)
+		got = routeRosterOrUnknown(ctx, got, err)
 		for id, reach := range reaches {
 			reach.IssueRouteReach = got.reach(reach.Route)
 			reaches[id] = reach

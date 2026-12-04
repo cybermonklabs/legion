@@ -15,6 +15,7 @@ import (
 	"time"
 
 	"github.com/jackc/pgx/v5"
+	"github.com/jackc/pgx/v5/pgxpool"
 
 	"github.com/sjawhar/envoy/internal/dispatch/benchtime"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
@@ -167,6 +168,7 @@ const readSizeExplain = "explain (analyze, buffers, settings, format json) "
 // sampling and earlier calls can fill the cache, so each call also records its buffer reads.
 type readSize struct {
 	t               *testing.T
+	pool            *store.Pool
 	conn            *pgx.Conn
 	pass, out, head string
 	measurements    []readSizeMeasurement
@@ -211,20 +213,28 @@ func openReadSize(t *testing.T) *readSize {
 	if b.pass != "cold" && b.pass != "warm" {
 		t.Fatalf("DISPATCH_BENCH_PASS = %q; want cold or warm", b.pass)
 	}
-	config, err := store.ConnConfig(dsn)
+	config, err := store.PoolConfig(dsn)
 	if err != nil {
 		t.Fatalf("read %s: %v", benchtime.DatabaseURLEnv, err)
 	}
 	// Use benchtime.Open's connection settings without drawing its unrelated search subjects.
-	config.DefaultQueryExecMode = pgx.QueryExecModeDescribeExec
-	config.RuntimeParams["jit"] = "off"
-	config.RuntimeParams["default_transaction_read_only"] = "on"
-	config.RuntimeParams["plan_cache_mode"] = "force_custom_plan"
-	b.conn, err = pgx.ConnectConfig(t.Context(), config)
+	config.MaxConns = 1
+	config.ConnConfig.DefaultQueryExecMode = pgx.QueryExecModeDescribeExec
+	config.ConnConfig.RuntimeParams["jit"] = "off"
+	config.ConnConfig.RuntimeParams["default_transaction_read_only"] = "on"
+	config.ConnConfig.RuntimeParams["plan_cache_mode"] = "force_custom_plan"
+	opened, err := pgxpool.NewWithConfig(t.Context(), config)
 	if err != nil {
 		t.Fatalf("connect to the measurement database: %v", err)
 	}
-	t.Cleanup(func() { _ = b.conn.Close(context.Background()) })
+	b.pool = store.NewPool(opened)
+	t.Cleanup(b.pool.Close)
+	conn, err := b.pool.Acquire(t.Context())
+	if err != nil {
+		t.Fatalf("connect to the measurement database: %v", err)
+	}
+	t.Cleanup(conn.Release)
+	b.conn = conn.Conn()
 	return b
 }
 
@@ -368,7 +378,7 @@ func (b *readSize) replayLoaderGroup(group readSizeGroup) float64 {
 	}
 	defer func() { _ = tx.Rollback(ctx) }()
 	started := time.Now()
-	if err := store.SendTxBatchInOneTrip(ctx, tx, &batch).Close(); err != nil {
+	if err := b.pool.SendTxBatchInOneTrip(ctx, tx, &batch).Close(); err != nil {
 		b.t.Fatalf("replay loaders for %s as %s: %v", group.subject, group.reader, err)
 	}
 	return float64(time.Since(started)) / float64(time.Millisecond)

@@ -713,16 +713,11 @@ func (s *server) readMyReplies(ctx context.Context, caller model.Actor, read myR
 			return err
 		})
 	}
-	if err := store.SendTxBatchInOneTrip(ctx, tx, &first).Close(); err != nil {
+	if err := s.deps.Store.Pool.SendTxBatchInOneTrip(ctx, tx, &first).Close(); err != nil {
 		return model.MyRepliesResponse{}, err
 	}
 	response.Total = replyTotal + agentTotal
-	rows := replyRows
-	if len(rows) == 0 {
-		rows = agentRows
-	} else {
-		rows = append(rows, agentRows...)
-	}
+	rows := append(replyRows, agentRows...)
 	// An unpaged read of either kind read every matching row, so the rows in hand are the total,
 	// taken before the offset cut below throws any away. The Dismissed view's total is the page it
 	// answers, so it is taken after that cut, below.
@@ -763,7 +758,7 @@ func (s *server) readMyReplies(ctx context.Context, caller model.Actor, read myR
 		return scanMyReplyAnswers(result, answerRows, s.deps.Origins)
 	})
 	applySessionNames := queueAgentSessionNames(&second, rows)
-	if err := store.SendTxBatchInOneTrip(ctx, tx, &second).Close(); err != nil {
+	if err := s.deps.Store.Pool.SendTxBatchInOneTrip(ctx, tx, &second).Close(); err != nil {
 		return model.MyRepliesResponse{}, err
 	}
 	applySessionNames()

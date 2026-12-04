@@ -1289,11 +1289,10 @@ func olderBuildReadsTheGraph(t *testing.T) {
 // readRelations are the tables the plans of each read's statements name, alone or in a batch,
 // which is its plan as this test holds it: a read that gained a join, lost an index or started
 // reading the store would name a different set. They are pinned rather than derived, because a
-// derivation from the same statement would move with it. The artifact-blocks list is the full
-// set measured at base 7481eb71 with a recorder that sees batches, and is unchanged at the head.
-// The comment read adds the tables of the two reply-block statements (refs.QueueReplyBlocks),
-// queued with empty ID lists when a thread names no block, so that the statement count stays
-// fixed (dispatch://INFRA-7291/comment/18b1e3f6-13c1-4a10-b8d5-af36b2475580).
+// derivation from the same statement would move with it.
+// The comment read adds the tables of the two reply-block statements (refs.QueueReplyBlocks).
+// It queues those statements with empty ID lists when a thread names no block, so the statement
+// count stays fixed.
 var readRelations = map[string][]string{
 	"GET /api/v1/comments/{id}":         {"artifacts", "ask_blocks", "asks", "comment_blocks", "comment_deliveries", "comment_mentions", "comments", "doc_updates", "graph_nodes", "issues"},
 	"GET /api/v1/artifacts/{id}/blocks": {"artifact_reviews", "artifact_versions", "artifacts", "asks", "comments", "doc_updates", "embeddings", "graph_tuples"},

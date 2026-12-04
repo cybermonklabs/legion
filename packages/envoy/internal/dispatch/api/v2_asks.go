@@ -25,7 +25,6 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/pmdoc"
 	"github.com/sjawhar/envoy/internal/dispatch/refs"
-	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/dispatch/text"
 )
 
@@ -589,9 +588,13 @@ func (s *server) requireIssueV2(w http.ResponseWriter, r *http.Request, key stri
 		return false
 	}
 	if !held {
-		s.writeHandlerError(w, r, errorf(apicode.IssueNotFound, "no issue %s", key))
+		s.writeHandlerError(w, r, issueNotFoundV2(key))
 	}
 	return held
+}
+
+func issueNotFoundV2(key string) error {
+	return errorf(apicode.IssueNotFound, "no issue %s", key)
 }
 
 // askListOrder is the ORDER BY of a sort of GET /api/v2/asks. priority is the Inbox's order
@@ -760,7 +763,7 @@ func (s *server) listAsksV2(w http.ResponseWriter, r *http.Request) {
 			})
 		}
 		queueAskV2Rows(&b, read, page, &rows)
-		return store.SendTxBatchInOneTrip(r.Context(), tx, &b).Close()
+		return s.deps.Store.Pool.SendTxBatchInOneTrip(r.Context(), tx, &b).Close()
 	})
 	if err != nil {
 		s.writeHandlerError(w, r, err)
@@ -1070,7 +1073,7 @@ func (s *server) listIssueAsksV2(w http.ResponseWriter, r *http.Request) {
 	}
 	var b pgx.Batch
 	if !heldChecked {
-		queueHeldV2(&b, key, "issue", issueHeldV2Query, errorf(apicode.IssueNotFound, "no issue %s", key))
+		queueHeldV2(&b, key, "issue", issueHeldV2Query, issueNotFoundV2(key))
 	}
 	var total int
 	b.Queue(read.ownerCountQuery(), read.arguments...).QueryRow(func(row pgx.Row) error {

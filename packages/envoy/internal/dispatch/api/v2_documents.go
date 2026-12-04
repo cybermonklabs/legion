@@ -619,16 +619,10 @@ func (s *server) listArtifactAsksV2(w http.ResponseWriter, r *http.Request) {
 	}
 	query := v2Query[artifactAsksV2Query](r)
 	var b pgx.Batch
-	var artifact model.Artifact
-	queueDocumentAskOwner(&b, id, &artifact)
+	queueDocumentAskOwner(&b, r, id, nil)
 	// Validate the document owner before checking for the person a mark requires.
-	ownerChecked := slices.Contains(query.Include, "mark")
-	if ownerChecked {
+	if slices.Contains(query.Include, "mark") {
 		if err := s.deps.Store.Pool.SendBatchInOneTrip(ctx, &b).Close(); err != nil {
-			s.writeHandlerError(w, r, err)
-			return
-		}
-		if _, err := documentItemOwner(r, artifact); err != nil {
 			s.writeHandlerError(w, r, err)
 			return
 		}
@@ -645,11 +639,6 @@ func (s *server) listArtifactAsksV2(w http.ResponseWriter, r *http.Request) {
 	}
 	var total int
 	b.Queue(read.ownerCountQuery(), read.arguments...).QueryRow(func(row pgx.Row) error {
-		if !ownerChecked {
-			if _, err := documentItemOwner(r, artifact); err != nil {
-				return err
-			}
-		}
 		if err := row.Scan(&total); err != nil {
 			return fmt.Errorf("count the document's asks: %w", err)
 		}

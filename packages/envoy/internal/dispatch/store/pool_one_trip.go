@@ -57,14 +57,14 @@ func (p *Pool) SendBatchInOneTrip(ctx context.Context, batch *pgx.Batch) pgx.Bat
 			return errBatchResults{err: err}
 		}
 	}
-	return startOneTrip(ctx, batch, statements, oneTripTarget{
+	return startOneTrip(ctx, batch, statements, p.batchTracer, oneTripTarget{
 		conn: conn, pooled: pooled, ownTx: ownTx, atCut: atCut, release: release,
 	})
 }
 
-// SendTxBatchInOneTrip sends the batch on the caller's transaction without ending it. The
-// transaction's cut, if any, determines how to bind and send the batch, not the call's context.
-func SendTxBatchInOneTrip(ctx context.Context, tx pgx.Tx, batch *pgx.Batch) pgx.BatchResults {
+// SendTxBatchInOneTrip sends the batch on a transaction opened on this pool without ending it.
+// The transaction's cut, if any, determines how to bind and send the batch, not the call's context.
+func (p *Pool) SendTxBatchInOneTrip(ctx context.Context, tx pgx.Tx, batch *pgx.Batch) pgx.BatchResults {
 	var cut *asof.Cut
 unwrap:
 	for {
@@ -93,7 +93,7 @@ unwrap:
 	if err := prepareOneTrip(ctx, conn, statements, rewrites, cut); err != nil {
 		return errBatchResults{err: err}
 	}
-	return startOneTrip(ctx, batch, statements, oneTripTarget{conn: conn, atCut: cut != nil})
+	return startOneTrip(ctx, batch, statements, p.batchTracer, oneTripTarget{conn: conn, atCut: cut != nil})
 }
 
 type oneTripRewrite struct {
@@ -180,12 +180,11 @@ type oneTripTarget struct {
 	release func()
 }
 
-func startOneTrip(ctx context.Context, batch *pgx.Batch, statements []cutStatement, target oneTripTarget) pgx.BatchResults {
+func startOneTrip(ctx context.Context, batch *pgx.Batch, statements []cutStatement, tracer pgx.BatchTracer, target oneTripTarget) pgx.BatchResults {
 	conn := target.conn
-	wire := &oneTripWire{ctx: ctx, conn: conn, pooled: target.pooled, release: target.release}
+	wire := &oneTripWire{ctx: ctx, conn: conn, pooled: target.pooled, release: target.release, tracer: tracer}
 	results := &cutBatchResults{ctx: ctx, tx: target.ownTx, own: target.ownTx != nil, statements: statements, wire: wire}
-	if tracer, ok := conn.Config().Tracer.(pgx.BatchTracer); ok {
-		wire.tracer = tracer
+	if tracer != nil {
 		// The batch timer needs each statement, but the argument releaser must not mark
 		// this connection: only this call's builder holds the encoded arguments.
 		queries := make([]pgx.QueuedQuery, batch.Len())

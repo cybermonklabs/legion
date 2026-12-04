@@ -1171,26 +1171,28 @@ func scanAskNodes(rows pgx.Rows, nodes map[[2]string]resolvedNode) error {
 // Its joins to issues and artifacts are lateral probes by key (resolveNodes).
 func loadCommentNodes(read nodeRead, kind string, _ bool, ids []string, nodes map[[2]string]resolvedNode) error {
 	return read.query(kind, commentNodesStatement(), func(rows pgx.Rows) error {
-		return scanCommentNodes(rows, func(id string, node resolvedNode) {
-			nodes[[2]string{kind, id}] = node
-		})
+		return scanCommentNodes(rows, kind, nodes)
 	}, ids, read.credential)
 }
 
 // QueueCommentNode resolves one comment as Node does, beside the other reads of its item blocks.
-func QueueCommentNode(b *pgx.Batch, who model.Actor, id string, node *model.GraphNode, readErr *error) {
-	b.Queue(commentNodesStatement(), []string{id}, VisibilityArg(who)).Fn = func(results pgx.BatchResults) error {
-		rows, err := results.Query()
-		if err != nil {
-			*readErr = fmt.Errorf("load comment nodes: %w", err)
-			return *readErr
+func QueueCommentNode(b *pgx.Batch, who model.Actor, id string, node *model.GraphNode) {
+	const kind = "comment"
+	nodes := make(map[[2]string]resolvedNode, 1)
+	read := nodeRead{batch: b, credential: VisibilityArg(who)}
+	_ = loadCommentNodes(read, kind, false, []string{id}, nodes)
+	queued := b.QueuedQueries[b.Len()-1]
+	load := queued.Fn
+	queued.Fn = func(results pgx.BatchResults) error {
+		if err := load(results); err != nil {
+			return err
 		}
-		defer rows.Close()
-		*readErr = scanCommentNodes(rows, func(_ string, resolved resolvedNode) { *node = resolved.GraphNode })
-		if *readErr == nil && node.ID == "" {
-			*readErr = pgx.ErrNoRows
+		resolved, found := nodes[[2]string{kind, id}]
+		if !found {
+			return pgx.ErrNoRows
 		}
-		return *readErr
+		*node = resolved.GraphNode
+		return nil
 	}
 }
 
@@ -1210,7 +1212,7 @@ var commentNodesStatement = sync.OnceValue(func() string {
 		where c.id::text = any($1) and ` + VisibleKind("comment", "c.id::text", "$2")
 })
 
-func scanCommentNodes(rows pgx.Rows, apply func(string, resolvedNode)) error {
+func scanCommentNodes(rows pgx.Rows, kind string, nodes map[[2]string]resolvedNode) error {
 	for rows.Next() {
 		var id, project, slug, name, body string
 		var issueKey, replyTo, replyBlock, askID *string
@@ -1243,7 +1245,7 @@ func scanCommentNodes(rows pgx.Rows, apply func(string, resolvedNode)) error {
 		default:
 			node.Parent = issueParent(issueKey)
 		}
-		apply(id, resolvedNode{GraphNode: node, text: body, documentName: projectDocumentName(issueKey, project, slug, name)})
+		nodes[[2]string{kind, id}] = resolvedNode{GraphNode: node, text: body, documentName: projectDocumentName(issueKey, project, slug, name)}
 	}
 	return rows.Err()
 }
