@@ -1,9 +1,10 @@
 import { useQueryClient } from "@tanstack/react-query";
 
-import { api } from "../../api/client";
+import { askHandOnRequest } from "../../api/client";
 import { inboxQuery, whoAmIQuery } from "../../api/queries";
 import type { Ask, InboxRow } from "../../api/types";
 import { askWritten } from "../../api/write-events";
+import { stoppedWriteNote } from "../writes/keyed-write";
 import { livePress, stoppedNote, useKeyedWrite } from "../writes/useKeyedWrite";
 import { invalidateOwnerReads } from "./owner-reads";
 
@@ -13,6 +14,13 @@ export interface AskHandOnWrite {
   error: string | undefined;
   /** True after a hand-on failed until the next attempt starts. */
   failed: boolean;
+  /** A hand-on of this ask a reload ended without Dispatch's verdict, which the control drawn
+   *  for the ask takes up from Pending changes while it is drawn (`KeyedWriteResult.kept`): what
+   *  it says - not sent, or not confirmed - and its Retry, under its own key, and Discard;
+   *  `undefined` while none is kept. */
+  kept:
+    | { readonly discard: () => void; readonly note: string; readonly retry: () => void }
+    | undefined;
   /** The ask the newest hand-on is of while that write is in flight or failed, which the list
    *  around the card holds (`hand-on-live.ts`, `useLiveRegistration`); `undefined` while none
    *  is. */
@@ -23,6 +31,14 @@ export interface AskHandOnWrite {
   /** Hands the ask to `askedOf`, the email of somebody who has signed in. */
   submit: (askedOf: string) => void;
 }
+
+/** What a hand-on that ended without Dispatch's verdict says of itself (`stoppedWriteNote`):
+ *  what it is, what it does once it lands, and the control that drops one a reload kept. */
+export const HAND_ON_STOPPED_WORDS = {
+  discard: "Discard",
+  made: "made",
+  what: "the hand-on of this question",
+} as const;
 
 /**
  * The one way the SPA hands an ask to a person. The new person lands on every inbox cache at
@@ -39,11 +55,16 @@ export interface AskHandOnWrite {
  * any card can be pressed, and a hand-on made without it leaves the pair unnamed until the
  * refetch answers.
  *
- * Each press carries the ask it hands on: `retry()` runs the newest render's `write` and
+ * Each press carries the ask it hands on: `retry()` runs the newest render's `request` and
  * callbacks with the press's own values (`useKeyedWrite`), and a host may draw one card for one
  * ask after another, so a Retry hands the stopped press's ask to the person picked for it, and
  * what it patches, reads again and holds in the list while it is live (`liveAskId`) are that
  * ask's, whichever ask the hook is rendered for by then.
+ *
+ * The hand-on is made from its request alone, so the store keeps it from the press, and the
+ * ask's (`hand-on:<ask id>`): after a reload that ended it without Dispatch's verdict, the control
+ * drawn for the ask says it was not sent, or that Dispatch has not confirmed it, with Retry and
+ * Discard (`kept`), and Pending changes names it only while no such control is drawn.
  */
 export function useAskHandOn(ask: Ask): AskHandOnWrite {
   const queryClient = useQueryClient();
@@ -52,13 +73,14 @@ export function useAskHandOn(ask: Ask): AskHandOnWrite {
   // asked while the hand-on is out waits until Dispatch has taken it (its answer or the ask's
   // `ask.asked_of` event): Dispatch can answer it before, with the person from before the press.
   const mutation = useKeyedWrite({
-    method: "PUT",
-    write: (press: { ask: Ask; askedOf: string }, bounds) =>
-      api.handAskTo(press.ask.id, press.askedOf, bounds),
-    holds: (press) => ({ endsOn: askWritten(press.ask.id, ["ask.asked_of"]), keys: [inboxKey] }),
+    drawnFor: `hand-on:${ask.id}`,
+    holds: (press: { ask: Ask; askedOf: string }) => ({
+      endsOn: askWritten(press.ask.id, ["ask.asked_of"]),
+      keys: [inboxKey],
+    }),
     inline: true,
     label: ({ askedOf }) => `Ask handed to ${askedOf}`,
-    made: "made",
+    made: HAND_ON_STOPPED_WORDS.made,
     onMutate: async (press) => {
       await queryClient.cancelQueries({ queryKey: inboxKey });
       const previous = queryClient.getQueriesData<InboxRow[]>({ queryKey: inboxKey });
@@ -100,12 +122,29 @@ export function useAskHandOn(ask: Ask): AskHandOnWrite {
       // moves it, and whose own subject is the reads that carry an ask besides its own thread.
       void queryClient.invalidateQueries({ queryKey: ["ask-thread", press.ask.id] });
     },
+    request: (press) => askHandOnRequest(press.ask.id, press.askedOf),
+    subject: (press) => `hand-on:${press.ask.id}`,
+    target: () => undefined,
   });
+  const { kept } = mutation;
   return {
     // A hand-on the reader stopped may have been made, and Retry makes it again (`retry`): the
     // error's own words are a composer's, of a message.
-    error: stoppedNote(mutation, "the hand-on of this question", "made") ?? mutation.error?.message,
+    error:
+      stoppedNote(mutation, HAND_ON_STOPPED_WORDS.what, HAND_ON_STOPPED_WORDS.made) ??
+      mutation.error?.message,
     failed: mutation.isError,
+    kept:
+      kept === undefined
+        ? undefined
+        : {
+            discard: kept.discard,
+            note: stoppedWriteNote(HAND_ON_STOPPED_WORDS.what, HAND_ON_STOPPED_WORDS.made, {
+              method: kept.method,
+              stopped: kept.refusal,
+            }),
+            retry: kept.retry,
+          },
     liveAskId: livePress(mutation)?.ask.id,
     pending: mutation.isPending,
     retry: mutation.retry,

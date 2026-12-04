@@ -15,7 +15,6 @@ import {
   answerAskRequest,
   apiErrorMessage,
   isSpecFormRefusal,
-  type WriteBounds,
   type WriteMethod,
 } from "../../api/client";
 import { whoAmIQuery } from "../../api/queries";
@@ -29,7 +28,6 @@ import type {
   AskRead,
   AskWithTrees,
   Comment,
-  CreateCommentInput,
 } from "../../api/types";
 import { useTooltips } from "../../components/tooltips";
 import { type SubmitGuard, useSubmitGuard } from "../../hooks/useSubmitGuard";
@@ -50,7 +48,7 @@ import { isViewer } from "../refs/actor";
 import { type KeyedWriteResult, stoppedNote, useKeyedWrite } from "../writes/useKeyedWrite";
 import { answerAskInput } from "./answer-ask";
 import { setAnswerDraft, useAnswerDraft } from "./answer-drafts";
-import { postAskComment } from "./ask-comment";
+import { askCommentRequest } from "./ask-comment";
 import { emptyDraftRefusal } from "./draft-store";
 import { type AskPress, useOutstandingAnswerWrite } from "./outstanding-answers";
 import { invalidateOwnerReads } from "./owner-reads";
@@ -60,11 +58,6 @@ import { useAskThreadRead } from "./useAskThreadRead";
 
 interface UseAskAnswerFormOptions {
   ask: AskWithTrees;
-  createReply: (
-    issueKey: string,
-    input: CreateCommentInput,
-    bounds: WriteBounds
-  ) => Promise<Comment>;
   getAskThread: (id: string) => Promise<AskRead>;
   /** Data the Inbox response already hydrated for this card's first render. */
   initialThread?: AskRead;
@@ -282,7 +275,6 @@ function answerFailure(answer: {
 
 export function useAskAnswerForm({
   ask,
-  createReply,
   getAskThread,
   initialThread,
   initialThreadUpdatedAt,
@@ -475,16 +467,22 @@ export function useAskAnswerForm({
       invalidateOwnerReads(queryClient, press.ask);
     },
   });
-  // A question back carries its ask as an answer does, for the same reason.
+  // A question back carries its ask as an answer does, for the same reason. It is the ask's
+  // (`clarification:<ask id>`), so a card drawn for the ask after a reload takes up one the
+  // reload ended without Dispatch's verdict (`kept`), with Retry under its own key.
   const clarification = useKeyedWrite({
+    drawnFor: `clarification:${ask.id}`,
     inline: true,
     // The same line of the Writes indicator: `write-label` again (see above).
     label: (press: ClarificationPress) => `Question back on “${press.questionWords}”`,
-    method: "POST",
-    // The clarification is a comment, so a session the reader mentioned in its words is
-    // delivered it; the words are frozen with the attempt.
-    write: (press: ClarificationPress, bounds) =>
-      postAskComment(press.ask, press.text, bounds, createReply),
+    made: ASK_FORM_WORDS.stopped.clarification_done,
+    // A kept question back that lands from its Retry here does what a press's own landing does.
+    onKeptSuccess: () => {
+      setAnswerTextOf(ask.id, "");
+      setQuestionChoice(false);
+      void queryClient.invalidateQueries({ queryKey: ["ask-thread", ask.id] });
+      invalidateOwnerReads(queryClient, ask);
+    },
     onSettled: () => {
       submitGuard.release();
     },
@@ -497,6 +495,12 @@ export function useAskAnswerForm({
       // not just the Inbox.
       invalidateOwnerReads(queryClient, press.ask);
     },
+    // The clarification is a comment, so a session the reader mentioned in its words is
+    // delivered it; the words are frozen with the press. It is made from its request alone, so
+    // the store keeps it from the press and a reload before it went out still holds it.
+    request: (press: ClarificationPress) => askCommentRequest(press.ask, press.text),
+    subject: (press: ClarificationPress) => `clarification:${press.ask.id}`,
+    target: () => undefined,
   });
 
   // The thread read is the truth once the question changed under the draft, and once the ask

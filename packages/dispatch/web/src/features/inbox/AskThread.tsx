@@ -3,15 +3,8 @@ import type { UseQueryResult } from "@tanstack/react-query";
 import { useQueryClient } from "@tanstack/react-query";
 import { type ReactNode, useState } from "react";
 
-import { type ArtifactOwner, api, type WriteBounds } from "../../api/client";
-import type {
-  Ask,
-  AskRead,
-  Comment,
-  CommentWithTrees,
-  CreateCommentInput,
-  OpenAskOwner,
-} from "../../api/types";
+import type { ArtifactOwner } from "../../api/client";
+import type { Ask, AskRead, CommentWithTrees, OpenAskOwner } from "../../api/types";
 import { QueryError } from "../../components/QueryError";
 import { RefusableButton } from "../../components/RefusableButton";
 import { useTooltips } from "../../components/tooltips";
@@ -40,24 +33,16 @@ import type { DwellRef } from "../shell/useDwell";
 import { EarlierReplies } from "../threads/EarlierReplies";
 import { threadLayout } from "../threads/thread-layout";
 import type { ThreadOrder } from "../threads/thread-order";
+import { stoppedWriteNote } from "../writes/keyed-write";
 import { stoppedNote, useKeyedWrite } from "../writes/useKeyedWrite";
 import { AskAnswerArea } from "./AskAnswerArea";
-import { postAskComment } from "./ask-comment";
+import { askCommentRequest } from "./ask-comment";
 import { emptyDraftRefusal } from "./draft-store";
 import type { AskPress } from "./outstanding-answers";
 import { useQuestionLabel } from "./question-label";
 import { clearReplyDraft, setReplyDraft, useReplyDraft } from "./reply-drafts";
 import { ThreadOn } from "./ThreadOn";
 import { UnsentText } from "./UnsentText";
-
-export type CreateReply = (
-  issueKey: string,
-  input: CreateCommentInput,
-  bounds: WriteBounds
-) => Promise<Comment>;
-
-const createReply: CreateReply = (issueKey, input, bounds) =>
-  api.createComment(issueKey, input, bounds);
 
 function AskReply({
   comment,
@@ -184,6 +169,16 @@ export function useUnsentReply(ask: Pick<Ask, "id" | "state">): string {
 const UNSENT_REPLY_WHY =
   "This question opened again before you sent your reply, so it was not sent. Your text is here to copy.";
 
+/** What the reply composer says of its write: Dispatch's refusal, what a reply that ended
+ *  without Dispatch's verdict is and what it does once it lands (`stoppedWriteNote`), and the
+ *  control that drops one a reload kept. */
+const REPLY_WORDS = {
+  discard: "Discard",
+  failed: "Could not post your reply.",
+  made: "posted",
+  what: "your reply",
+} as const;
+
 /**
  * Each colour the unsent box draws inside `NoTooltips`, the new issue page's: its rule the
  * page's, what happened to the reader's text in the quiet grey, and that text in the ink. They
@@ -254,14 +249,17 @@ export function UnsentReply({ className, text }: { className?: string; text: str
  * to this ask is out, every composer for it, including one mounted since, shows the draft
  * disabled. A file pasted or dropped into the field uploads to `uploadOwner` and its text joins
  * the draft.
+ *
+ * A reply a reload ended without Dispatch's verdict is the ask's as well (`reply:<ask id>`): the
+ * composer drawn for that ask takes it up from Pending changes while it is drawn, says that it
+ * was not sent or that Dispatch has not confirmed it, and offers Retry under its own key and
+ * Discard (`useKeyedWrite`'s `kept`).
  */
 export function AskReplyComposer({
   ask,
-  createReply: reply = createReply,
   uploadOwner,
 }: {
   ask: Ask;
-  createReply?: CreateReply;
   /** Where a file pasted or dropped into the reply goes: the ask's issue, or its document's
    *  project. Without one the field takes a paste as text. */
   uploadOwner?: ArtifactOwner;
@@ -293,20 +291,30 @@ export function AskReplyComposer({
   // the draft and the thread its landing clears and reads again, are that ask's, whichever ask a
   // host draws this composer for by then.
   const submit = useKeyedWrite({
-    method: "POST",
-    write: (press: ReplyPress, bounds) => postAskComment(press.ask, press.text, bounds, reply),
+    drawnFor: `reply:${ask.id}`,
     inline: true,
     // The question goes in as its plain-text projection, the words the card draws: the reading
     // list's `write-label` (`DISPATCH_READING_SURFACES`) says why. Each press carries the line as
     // it reads at the press, while the composer is drawn for that ask, so a Retry made once a host
     // has drawn the composer for the next one names the question it answers.
     label: (press: ReplyPress) => `Reply on “${press.questionWords}”`,
-    made: "posted",
+    made: REPLY_WORDS.made,
     mutationKey,
+    // A reply a reload kept lands from its Retry here: the draft it was sent from goes, as a
+    // press's own landing lets it go, and the thread shows the reply.
+    onKeptSuccess: (comment) => {
+      if (comment !== null) clearReplyDraft(ask.id, comment.body);
+      void queryClient.invalidateQueries({ queryKey: ["ask-thread", ask.id] });
+    },
     onSuccess: (_comment, press) => {
       clearReplyDraft(press.ask.id, press.text);
       void queryClient.invalidateQueries({ queryKey: ["ask-thread", press.ask.id] });
     },
+    // Made from its request alone, so the store keeps it from the press and a reload before it
+    // went out still holds it, to say it was not sent.
+    request: (press: ReplyPress) => askCommentRequest(press.ask, press.text),
+    subject: (press: ReplyPress) => `reply:${press.ask.id}`,
+    target: () => undefined,
   });
   /** Why Reply refuses the draft as it stands: it posts what the box holds. */
   const refusal = emptyDraftRefusal(draft.text);
@@ -366,11 +374,24 @@ export function AskReplyComposer({
       />
       {submit.isError ? (
         <QueryError
-          message={stoppedNote(submit, "your reply", "posted") ?? "Could not post your reply."}
+          message={stoppedNote(submit, REPLY_WORDS.what, REPLY_WORDS.made) ?? REPLY_WORDS.failed}
           onRetry={submit.retry}
           retrying={submit.isPending}
         />
-      ) : null}
+      ) : submit.kept === undefined ? null : (
+        <div className="flex flex-wrap items-center gap-3">
+          <QueryError
+            message={stoppedWriteNote(REPLY_WORDS.what, REPLY_WORDS.made, {
+              method: submit.kept.method,
+              stopped: submit.kept.refusal,
+            })}
+            onRetry={submit.kept.retry}
+          />
+          <RefusableButton look="secondary-compact" onPress={submit.kept.discard} refusal={null}>
+            {REPLY_WORDS.discard}
+          </RefusableButton>
+        </div>
+      )}
     </form>
   );
 }
@@ -380,7 +401,6 @@ export interface AskThreadProps {
   /** The read of the ask's thread its host holds (`useAskThreadRead`); this component never
    *  requests thread data itself. */
   thread: AskThreadQuery;
-  createReply?: CreateReply;
   /** False where the caller renders the reply composer itself: a collapsed thread
    *  (Conversation, decision blocks) puts it after its own Write a reply control. */
   showComposer?: boolean;
@@ -429,7 +449,6 @@ export interface AskThreadProps {
 export function AskThread({
   ask,
   thread,
-  createReply: reply = createReply,
   showComposer = true,
   embedded = false,
   uploadOwner,
@@ -494,7 +513,7 @@ export function AskThread({
   );
   const unsentReply = useUnsentReply(ask);
   const composer = !showComposer ? null : repliesWhileOpen || takesReply(ask) ? (
-    <AskReplyComposer ask={ask} createReply={reply} uploadOwner={uploadOwner} />
+    <AskReplyComposer ask={ask} uploadOwner={uploadOwner} />
   ) : unsentReply === "" ? null : (
     <UnsentReply text={unsentReply} />
   );

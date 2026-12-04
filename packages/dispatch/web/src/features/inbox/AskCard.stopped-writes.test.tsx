@@ -4,7 +4,11 @@ import { act, fireEvent, screen, waitFor, within } from "@testing-library/react"
 import userEvent from "@testing-library/user-event";
 
 import { realClock, tick } from "../../__tests__/fake-clock";
-import { answerAskAnswers } from "../../__tests__/send-answers";
+import {
+  answerAskAnswers,
+  answerAskHandOns,
+  answerIssueComments,
+} from "../../__tests__/send-answers";
 import { stopTheLateWrite, untilAttempted } from "../../__tests__/stop-late-write";
 import { userOnFakeClock } from "../../__tests__/user";
 import { api, NetworkError, type WriteBounds } from "../../api/client";
@@ -43,7 +47,7 @@ beforeAll(warmMarkdownRenderer);
 // composer's and speak of a message: it says what its Retry does with the hand-on.
 test("a hand-on the reader stopped says what Retry does, not a message's words", async () => {
   const open = answeredAsk({ answer: null, state: "open" });
-  const handAskTo = spyOn(api, "handAskTo").mockRejectedValue(
+  const handAskTo = answerAskHandOns().mockRejectedValue(
     new NetworkError("/api/v1/asks/ask-1/asked-of", new TypeError("Failed to fetch"))
   );
   const listUsers = spyOn(api, "listUsers").mockResolvedValue([
@@ -157,7 +161,7 @@ test("an answer stopped on a question that closed promises no Retry the card doe
 // A question back the reader stopped may have been sent: the card says so, and that its Retry
 // asks again under its key, rather than a failure it cannot know of.
 test("a clarification the reader stopped says Retry asks again under its key, not that it failed", async () => {
-  const createComment = spyOn(api, "createComment").mockRejectedValue(
+  const createComment = answerIssueComments().mockRejectedValue(
     dropped("/api/v1/issues/CORE-1/comments")
   );
   const open = answeredAsk({ answer: null, state: "open" });
@@ -187,7 +191,7 @@ test("a clarification the reader stopped says Retry asks again under its key, no
 // A reply the reader stopped on an answered question may have been posted: the composer says so,
 // and that its Retry asks again under its key, rather than a failure it cannot know of.
 test("a reply the reader stopped says Retry asks again under its key", async () => {
-  const createComment = spyOn(api, "createComment").mockRejectedValue(
+  const createComment = answerIssueComments().mockRejectedValue(
     dropped("/api/v1/issues/CORE-1/comments")
   );
   const answered = answeredAsk();
@@ -252,9 +256,7 @@ function answersOnTheClock<T>(answer: T): () => Promise<T> {
 test("a stopped hand-on's Retry after the card moves to another ask hands on the ask it was pressed on", async () => {
   const open = answeredAsk({ answer: null, state: "open" });
   const next = nextQuestion();
-  const handAskTo = spyOn(api, "handAskTo").mockRejectedValue(
-    dropped("/api/v1/asks/ask-1/asked-of")
-  );
+  const handAskTo = answerAskHandOns().mockRejectedValue(dropped("/api/v1/asks/ask-1/asked-of"));
   const listUsers = spyOn(api, "listUsers").mockResolvedValue([
     { login: "alice" },
     { login: "bob" },
@@ -281,7 +283,7 @@ test("a stopped hand-on's Retry after the card moves to another ask hands on the
     expect(handAskTo).toHaveBeenCalledTimes(stopped + 1);
     const again = handAskTo.mock.calls.at(-1);
     expect(again?.[0]).toBe("ask-1");
-    expect(again?.[1]).toBe("bob");
+    expect(again?.[1]).toEqual({ asked_of: "bob" });
   } finally {
     realClock();
     view.unmount();
@@ -365,7 +367,7 @@ test("an answer that lands after the card moves to another ask leaves that ask's
 // A question back's Retry posts the stopped text on the first ask's issue, under its key, and its
 // landing drops that text from the first ask's draft, where it was written.
 test("a stopped question back's Retry after the card moves to another ask posts on the ask it was pressed on", async () => {
-  const createComment = spyOn(api, "createComment").mockRejectedValue(
+  const createComment = answerIssueComments().mockRejectedValue(
     dropped("/api/v1/issues/CORE-1/comments")
   );
   const open = answeredAsk({ answer: null, state: "open" });

@@ -1,12 +1,12 @@
 import { useQueryClient } from "@tanstack/react-query";
 import { useState } from "react";
 
-import { api, askSnoozeRequest } from "../../api/client";
+import { askSnoozeRequest, askUnsnoozeRequest, type WriteRequest } from "../../api/client";
 import { inboxQuery } from "../../api/queries";
 import { holdBackReads } from "../../api/query-client";
 import type { InboxRow } from "../../api/types";
 import { snoozeWritten } from "../../api/write-events";
-import { refusedByDispatch, SendStoppedError } from "../writes/keyed-write";
+import { refusedByDispatch, SendStoppedError, stoppedWriteNote } from "../writes/keyed-write";
 import { livePress, stoppedNote, useKeyedWrite } from "../writes/useKeyedWrite";
 import { plainWrite, useWrites } from "../writes/write-store";
 
@@ -16,6 +16,13 @@ export interface AskSnoozeWrite {
   error: string | undefined;
   /** True after a save failed until the next attempt starts. */
   failed: boolean;
+  /** A snooze of this ask a reload ended without Dispatch's verdict, which the control drawn for
+   *  the ask takes up from Pending changes while it is drawn (`KeyedWriteResult.kept`): what it
+   *  says - not sent, or not confirmed - and its Retry and Discard; `undefined` while none is
+   *  kept. */
+  kept:
+    | { readonly discard: () => void; readonly note: string; readonly retry: () => void }
+    | undefined;
   /** The ask the newest save is of while that save is in flight or failed, which the list around
    *  the row holds (`useLiveRegistration`); `undefined` while none is. */
   liveAskId: string | undefined;
@@ -37,17 +44,30 @@ interface AskSnoozePress {
   readonly until: string | null;
 }
 
+/** What a snooze that ended without Dispatch's verdict says of itself (`stoppedWriteNote`):
+ *  which way it went - a snooze, or bringing the row back - and what it does once it lands. */
+const SNOOZE_STOPPED_WORDS = {
+  made: "saved",
+  snooze: "the snooze",
+  unsnooze: "the un-snooze",
+} as const;
+
 /**
  * The one way the SPA writes a row's snooze. The new moment lands on every inbox cache at once,
  * so the row drops into `Later` (or climbs back out) on the click, rolls back if the server
  * refuses, and the list refetches once the save settles - the same shape as the issue field
  * writes, without their cross-surface caches: a snooze is on the ask and shows nowhere else.
  *
- * Each press carries the ask it is of: `retry()` runs the newest render's `write` with the
+ * Each press carries the ask it is of: `retry()` runs the newest render's `request` with the
  * press's own values (`useKeyedWrite`), so every byte a Retry sends rides in the press. A host
  * may draw the row's control for one ask after another, so the Retry of a press the reader
  * stopped is of that press's ask, and so is the ask the save holds in the list while it is live
  * (`liveAskId`), whichever ask the hook is rendered for by then.
+ *
+ * The save is made from its request alone, so the store keeps it from the press, and the ask's
+ * (`snooze:<ask id>`): after a reload that ended it without Dispatch's verdict, the control drawn
+ * for the ask says it was not sent, or that Dispatch has not confirmed it, with Retry and Discard
+ * (`kept`), and Pending changes names it only while no such control is drawn.
  */
 export function useAskSnooze(askId: string): AskSnoozeWrite {
   const queryClient = useQueryClient();
@@ -56,16 +76,11 @@ export function useAskSnooze(askId: string): AskSnoozeWrite {
   // asked while the snooze is out waits until Dispatch has taken it (its answer or the viewer's
   // snooze event): Dispatch can answer it before, with the row's moment from before the press.
   const mutation = useKeyedWrite({
+    drawnFor: `snooze:${askId}`,
     holds: () => ({ endsOn: snoozeWritten, keys: [inboxKey] }),
-    // A snooze is a `PUT`, and bringing the row back a `DELETE`.
-    method: ({ until }: AskSnoozePress) => (until === null ? "DELETE" : "PUT"),
-    write: (press: AskSnoozePress, bounds) =>
-      press.until === null
-        ? api.unsnoozeAsk(press.askId, bounds)
-        : api.snoozeAsk(press.askId, press.until, bounds).then(() => undefined),
     inline: true,
-    label: ({ until }) => (until === null ? "Ask brought back now" : "Ask snoozed"),
-    made: "saved",
+    label: ({ until }: AskSnoozePress) => (until === null ? "Ask brought back now" : "Ask snoozed"),
+    made: SNOOZE_STOPPED_WORDS.made,
     onMutate: async (press) => {
       await queryClient.cancelQueries({ queryKey: inboxKey });
       const previous = queryClient.getQueriesData<InboxRow[]>({ queryKey: inboxKey });
@@ -84,17 +99,42 @@ export function useAskSnooze(askId: string): AskSnoozeWrite {
     onSettled: () => {
       void queryClient.invalidateQueries({ queryKey: inboxKey });
     },
+    // A snooze is a `PUT`, and bringing the row back a `DELETE`.
+    request: (press): WriteRequest =>
+      press.until === null
+        ? askUnsnoozeRequest(press.askId)
+        : askSnoozeRequest(press.askId, press.until),
+    subject: (press) => `snooze:${press.askId}`,
+    target: () => undefined,
   });
+  const { kept } = mutation;
   return {
     // A save the reader stopped may have been made, and Retry makes it again (`retry`): the
     // error's own words are a composer's, of a message.
     error:
       stoppedNote(
         mutation,
-        mutation.variables?.until === null ? "the un-snooze" : "the snooze",
-        "saved"
+        mutation.variables?.until === null
+          ? SNOOZE_STOPPED_WORDS.unsnooze
+          : SNOOZE_STOPPED_WORDS.snooze,
+        SNOOZE_STOPPED_WORDS.made
       ) ?? mutation.error?.message,
     failed: mutation.isError,
+    kept:
+      kept === undefined
+        ? undefined
+        : {
+            discard: kept.discard,
+            // A kept write is read back as its request, whose method says which way it went.
+            note: stoppedWriteNote(
+              kept.method === "DELETE"
+                ? SNOOZE_STOPPED_WORDS.unsnooze
+                : SNOOZE_STOPPED_WORDS.snooze,
+              SNOOZE_STOPPED_WORDS.made,
+              { method: kept.method, stopped: kept.refusal }
+            ),
+            retry: kept.retry,
+          },
     liveAskId: livePress(mutation)?.askId,
     pending: mutation.isPending,
     pendingUntil: mutation.isPending ? mutation.variables?.until : undefined,

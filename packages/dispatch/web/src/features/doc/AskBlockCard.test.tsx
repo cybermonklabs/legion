@@ -16,9 +16,13 @@ import { type Node as ProseMirrorNode, Schema } from "prosemirror-model";
 import { MemoryRouter } from "react-router-dom";
 
 import { commentDeliveryFields } from "../../__tests__/comment-fixture";
-import { answerAskAnswers } from "../../__tests__/send-answers";
+import {
+  answerArtifactComments,
+  answerAskAnswers,
+  answerIssueComments,
+} from "../../__tests__/send-answers";
 import { api, type WriteBounds } from "../../api/client";
-import type { AnswerAskInput, Ask, AskRead, Comment } from "../../api/types";
+import type { AnswerAskInput, Ask, AskRead, Comment, CreateCommentInput } from "../../api/types";
 import { warmMarkdownRenderer } from "../refs/markdown-engine";
 import type { DocumentOwner } from "../refs/routes";
 import { AskBlockCard } from "./AskBlockCard";
@@ -168,25 +172,26 @@ function threadRead(of: Ask, replies: Comment[] = []): AskRead {
 // same method hands back this spy with those calls already counted.
 let answerAsk: Mock<(id: string, input: AnswerAskInput, bounds: WriteBounds) => Promise<Ask>>;
 const getAsk = spyOn(api, "getAsk");
-const createComment = spyOn(api, "createComment");
-const createArtifactComment = spyOn(api, "createArtifactComment");
+/** Ask back's comment, of the ask's issue or of its document, by what the route is called with. */
+type PostComment = (on: string, input: CreateCommentInput, bounds: WriteBounds) => Promise<Comment>;
+let createComment: Mock<PostComment>;
+let createArtifactComment: Mock<PostComment>;
 /** The bounds every write the card makes carries: its press's key, which a retry reuses. */
 const keyedAttempt = expect.objectContaining({ key: expect.any(String) });
 
 beforeEach(() => {
   answerAsk = answerAskAnswers();
+  // Ask back is a comment of the ask's issue, or of its document, which each test answers.
+  createComment = answerIssueComments();
+  createArtifactComment = answerArtifactComments();
 });
 
 afterEach(() => {
   getAsk.mockReset();
-  createComment.mockReset();
-  createArtifactComment.mockReset();
 });
 
 afterAll(() => {
   getAsk.mockRestore();
-  createComment.mockRestore();
-  createArtifactComment.mockRestore();
 });
 
 function renderCard({

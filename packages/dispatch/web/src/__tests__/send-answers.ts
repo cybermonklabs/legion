@@ -14,7 +14,9 @@ import type {
   ArtifactReview,
   Ask,
   AskSnooze,
+  Comment,
   CreateAgentMessageInput,
+  CreateCommentInput,
   InboxDismissRequest,
   InboxDismissResponse,
   InboxReadRequest,
@@ -236,6 +238,40 @@ export const answerAskSnoozes = () =>
   answerRoute<
     (id: string, body: { snoozed_until: string }, bounds: WriteBounds) => Promise<AskSnooze>
   >("PUT", "/api/v1/me/asks/*/snooze");
+
+/** `DELETE /api/v1/me/asks/{id}/snooze` (`askUnsnoozeRequest`): called with the ask's id, no body
+ *  and the bounds. */
+export const answerAskUnsnoozes = () =>
+  answerRoute<(id: string, body: undefined, bounds: WriteBounds) => Promise<void>>(
+    "DELETE",
+    "/api/v1/me/asks/*/snooze"
+  );
+
+/** `PUT /api/v1/asks/{id}/asked-of` (`askHandOnRequest`): a hand-on, called with the ask's id,
+ *  the body that names whom it is handed to and the bounds. */
+export const answerAskHandOns = () =>
+  answerRoute<(id: string, body: { asked_of: string }, bounds: WriteBounds) => Promise<Ask>>(
+    "PUT",
+    "/api/v1/asks/*/asked-of"
+  );
+
+/** `POST /api/v1/issues/{key}/comments` (`createCommentRequest`): a comment of an issue - a reply
+ *  to an ask, Ask back, a decision's Change, a composer's comment - called with the issue's key,
+ *  the comment and the bounds. */
+export const answerIssueComments = () =>
+  answerRoute<(key: string, input: CreateCommentInput, bounds: WriteBounds) => Promise<Comment>>(
+    "POST",
+    "/api/v1/issues/*/comments"
+  );
+
+/** `POST /api/v1/artifacts/{id}/comments` (`createArtifactCommentRequest`): a comment of a
+ *  document, called with the document's id, the comment and the bounds. */
+export const answerArtifactComments = () =>
+  answerRoute<(id: string, input: CreateCommentInput, bounds: WriteBounds) => Promise<Comment>>(
+    "POST",
+    "/api/v1/artifacts/*/comments"
+  );
+
 /** `POST /api/v1/agents/{session}/messages` (`agentMessageRequest`). */
 export const answerAgentMessages = () =>
   answerRoute<

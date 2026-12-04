@@ -9,7 +9,7 @@ import { MemoryRouter } from "react-router-dom";
 import { commentDeliveryFields } from "../../__tests__/comment-fixture";
 import { graphNode } from "../../__tests__/graph-fixture";
 import { architectureTree } from "../../__tests__/search-fixture";
-import { answerAskAnswers } from "../../__tests__/send-answers";
+import { answerAskAnswers, answerIssueComments } from "../../__tests__/send-answers";
 import { api } from "../../api/client";
 import type { Agent, Ask, AskRead, Comment, CreateCommentInput } from "../../api/types";
 import { ASK_FORM_WORDS } from "../ask-body/ask-body-words";
@@ -182,16 +182,11 @@ test("Ask back posts the picked session as a mention, and Answer sends a draft t
     answered.push(answerInput);
     return input;
   });
-  const view = renderWithClient(
-    <AskCard
-      ask={input}
-      createReply={async (_issueKey, commentInput) => {
-        posted.push(commentInput);
-        return comment({ body: commentInput.body });
-      }}
-      getAskThread={async () => thread(input)}
-    />
-  );
+  answerIssueComments().mockImplementation(async (_issueKey, commentInput) => {
+    posted.push(commentInput);
+    return comment({ body: commentInput.body });
+  });
+  const view = renderWithClient(<AskCard ask={input} getAskThread={async () => thread(input)} />);
 
   try {
     const field = (await view.findByLabelText("Your answer")) as HTMLTextAreaElement;
@@ -249,16 +244,11 @@ test("opening the ask's @ picker reads the registry again, so a session started 
 test("a draft whose box closes and opens again still posts its picked mention", async () => {
   const input = ask();
   const posted: CreateCommentInput[] = [];
-  const card = (
-    <AskCard
-      ask={input}
-      createReply={async (_issueKey, commentInput) => {
-        posted.push(commentInput);
-        return comment({ body: commentInput.body });
-      }}
-      getAskThread={async () => thread(input)}
-    />
-  );
+  answerIssueComments().mockImplementation(async (_issueKey, commentInput) => {
+    posted.push(commentInput);
+    return comment({ body: commentInput.body });
+  });
+  const card = <AskCard ask={input} getAskThread={async () => thread(input)} />;
   const first = renderWithClient(card);
   const field = (await first.findByLabelText("Your answer")) as HTMLTextAreaElement;
   await pickPlanner(first, field, "Ask ");
@@ -283,15 +273,11 @@ test("the reply box under an answered ask posts the picked session as a mention"
     state: "answered",
   });
   const posted: CreateCommentInput[] = [];
-  const view = renderWithClient(
-    <AskReplyComposer
-      ask={input}
-      createReply={async (_issueKey, commentInput) => {
-        posted.push(commentInput);
-        return comment({ body: commentInput.body });
-      }}
-    />
-  );
+  answerIssueComments().mockImplementation(async (_issueKey, commentInput) => {
+    posted.push(commentInput);
+    return comment({ body: commentInput.body });
+  });
+  const view = renderWithClient(<AskReplyComposer ask={input} />);
 
   try {
     const field = view.getByLabelText("Reply") as HTMLTextAreaElement;
@@ -333,16 +319,11 @@ test("an empty answer area refuses Answer and Ask back, sends nothing, and keeps
     answered.push(answerInput);
     return input;
   });
-  const view = renderWithClient(
-    <AskCard
-      ask={input}
-      createReply={async (_issueKey, commentInput) => {
-        posted.push(commentInput);
-        return comment({ body: commentInput.body });
-      }}
-      getAskThread={async () => thread(input)}
-    />
-  );
+  answerIssueComments().mockImplementation(async (_issueKey, commentInput) => {
+    posted.push(commentInput);
+    return comment({ body: commentInput.body });
+  });
+  const view = renderWithClient(<AskCard ask={input} getAskThread={async () => thread(input)} />);
 
   try {
     await view.findByLabelText("Your answer");

@@ -14,7 +14,7 @@ import { type FakeDocumentRuntime, fakeDocumentRuntime } from "../../__tests__/d
 import { realClock, tick } from "../../__tests__/fake-clock";
 import { messageCorrectionFields } from "../../__tests__/message-fixture";
 import { installResizeObserver } from "../../__tests__/scroll-box";
-import { answerAskAnswers } from "../../__tests__/send-answers";
+import { answerAskAnswers, answerAskHandOns, answerAskSnoozes } from "../../__tests__/send-answers";
 import { ApiError, api } from "../../api/client";
 import type {
   Agent,
@@ -2030,7 +2030,7 @@ test("a question in no document is today's card", async () => {
 test("the head's Snooze registers its write, so the list keeps the row the column is on", async () => {
   const user = userEvent.setup();
   const held = Promise.withResolvers<AskSnooze>();
-  const snoozeAsk = spyOn(api, "snoozeAsk").mockImplementation(() => held.promise);
+  const snoozeAsk = answerAskSnoozes().mockImplementation(() => held.promise);
   const { snoozeLiveness, view } = renderPane({ ask: issueAsk() });
 
   try {
@@ -2056,7 +2056,7 @@ test("the column's card registers its hand-on, so the list keeps the row the col
     issue: { assignee: "bob", key: "CORE-1", title: "Bob's issue" },
   });
   const held = Promise.withResolvers<InboxRow>();
-  const handAskTo = spyOn(api, "handAskTo").mockImplementation(() => held.promise);
+  const handAskTo = answerAskHandOns().mockImplementation(() => held.promise);
   // The control reads the people as the reader reaches for it, bob among them.
   const listUsers = spyOn(api, "listUsers").mockResolvedValue([
     { login: "alice" },

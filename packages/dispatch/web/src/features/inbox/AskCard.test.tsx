@@ -13,7 +13,12 @@ import { dwellOn, installIntersectionObserver } from "../../__tests__/intersecti
 import { keyedAttempt } from "../../__tests__/keyed-attempt";
 import { expectSameElements } from "../../__tests__/same-elements";
 import { architectureTree, issueCollaborators, plannerAgent } from "../../__tests__/search-fixture";
-import { answerAskAnswers, answerThreadReads } from "../../__tests__/send-answers";
+import {
+  answerAskAnswers,
+  answerAskHandOns,
+  answerIssueComments,
+  answerThreadReads,
+} from "../../__tests__/send-answers";
 import { ApiError, api } from "../../api/client";
 import { askThreadQuery, myRepliesOwnerQuery } from "../../api/queries";
 import { DispatchQueryClient } from "../../api/query-client";
@@ -745,12 +750,13 @@ function resolvedAsk(kind: string, overrides: Partial<Ask> = {}): Ask {
   });
 }
 
-/** A `createReply` that records what it was asked to post, and answers the comment posted. */
-function recordingReply(sent: [string, CreateCommentInput][]) {
-  return async (issueKey: string, input: CreateCommentInput): Promise<Comment> => {
+/** Answers each reply the page posts on an issue (`answerIssueComments`), recording what it was
+ *  asked to post, with the comment posted. */
+function recordReplies(sent: [string, CreateCommentInput][]): void {
+  answerIssueComments().mockImplementation(async (issueKey, input): Promise<Comment> => {
     sent.push([issueKey, input]);
     return { ...askReply(`reply-${sent.length}`, "2026-10-08T04:00:00Z"), body: input.body ?? "" };
-  };
+  });
 }
 
 // The collapsed thread the Conversation and a decision block draw (`AskThreadDisclosure`) keeps
@@ -761,10 +767,10 @@ test("a collapsed thread under a resolved ask offers Write a reply, and its repl
   for (const kind of ["resolved", "retracted", "declined", "withdrawn"]) {
     const resolved = resolvedAsk(kind);
     const sent: [string, CreateCommentInput][] = [];
+    recordReplies(sent);
     const { view } = renderCard(
       <AskCard
         ask={resolved}
-        createReply={recordingReply(sent)}
         getAskThread={async () => thread(resolved)}
         initialThread={thread(resolved)}
         thread="collapsed"
@@ -794,9 +800,8 @@ test("a reply draft outlives its ask resolving and its card remounting, and goes
   const retracted = resolvedAsk("retracted", { answer: firstAnswer });
   const typed = "One more thing before this closes.";
   const sent: [string, CreateCommentInput][] = [];
-  const first = renderCard(
-    <AskCard ask={answered} createReply={recordingReply(sent)} initialThread={thread(answered)} />
-  );
+  recordReplies(sent);
+  const first = renderCard(<AskCard ask={answered} initialThread={thread(answered)} />);
   try {
     const card = within(first.view.container);
     await user.click(await card.findByRole("textbox", { name: "Reply" }));
@@ -818,7 +823,6 @@ test("a reply draft outlives its ask resolving and its card remounting, and goes
   const again = renderCard(
     <AskCard
       ask={retracted}
-      createReply={recordingReply(sent)}
       getAskThread={async () => thread(retracted)}
       initialThread={thread(retracted)}
     />
@@ -1149,7 +1153,7 @@ test("a hand-on reads the ask's thread again, so a card reading that thread foll
     threadReads += 1;
     return thread(handed ? handedOn : open, []);
   });
-  const handAskTo = spyOn(api, "handAskTo").mockImplementation(async () => {
+  const handAskTo = answerAskHandOns().mockImplementation(async () => {
     handed = true;
     return handedOn;
   });

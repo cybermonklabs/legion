@@ -3,7 +3,7 @@ import type { ReactNode } from "react";
 import type { AskWithTrees, IssueAskRow } from "../../api/types";
 import { AskBody } from "../ask-body/AskBody";
 import type { AskPalette } from "../ask-body/ask-text";
-import { createReply, getAskThread } from "../ask-body/ask-writes";
+import { getAskThread } from "../ask-body/ask-writes";
 import { useAskAnswerForm } from "../inbox/useAskAnswerForm";
 import { authorText } from "../issue-page/page-structure";
 import { rowText, textMarks } from "./row-text";
@@ -25,7 +25,6 @@ export function DashboardAskBody({
 }): ReactNode {
   const form = useAskAnswerForm({
     ask,
-    createReply,
     getAskThread,
     readThread: false,
   });

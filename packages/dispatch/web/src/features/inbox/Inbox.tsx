@@ -19,6 +19,8 @@ import type { InboxRow, MyReplyRow } from "../../api/types";
 import { EmptyState } from "../../components/EmptyState";
 import { LoadingSkeleton } from "../../components/LoadingSkeleton";
 import { LabelPill, pillClassName } from "../../components/Pill";
+import { QueryError } from "../../components/QueryError";
+import { RefusableButton } from "../../components/RefusableButton";
 import { TruncatedText } from "../../components/TruncatedText";
 import { capSearchQuery } from "../../lib/query-param";
 import { textMutedOnCanvas } from "../../theme/classes";
@@ -2037,16 +2039,30 @@ export function Inbox({
   );
   // What the reader's own writes left to say, and the marks they hold: a dismiss the server
   // refused - the rows are back where they were, and the page says so here, because the control
-  // that sent it was on a row this write had already taken off the page - and the bulk bar. A
-  // sibling of the header rather than part of it, so the reading view below 1280 px, which
-  // hides the header with the list, still shows both where the reader is: a Dismiss pressed in
-  // the view's head is refused there, and `h` with rows marked reaches the bar's Snooze.
+  // that sent it was on a row this write had already taken off the page - a dismiss of this view
+  // a reload ended without Dispatch's verdict, said here for the same reason, with Retry and
+  // Discard, and the bulk bar. A sibling of the header rather than part of it, so the reading
+  // view below 1280 px, which hides the header with the list, still shows both where the reader
+  // is: a Dismiss pressed in the view's head is refused there, and `h` with rows marked reaches
+  // the bar's Snooze.
   const notices = (
     <>
       {dismissWrite.refusal === undefined ? null : (
         <p className={`text-sm ${dangerText}`} data-inbox-dismiss-refused="" role="alert">
           {dismissWrite.refusal}
         </p>
+      )}
+      {dismissWrite.kept === undefined ? null : (
+        <div className="flex flex-wrap items-center gap-3" data-inbox-dismiss-kept="">
+          <QueryError message={dismissWrite.kept.note} onRetry={dismissWrite.kept.retry} />
+          <RefusableButton
+            look="secondary-compact"
+            onPress={dismissWrite.kept.discard}
+            refusal={null}
+          >
+            Discard
+          </RefusableButton>
+        </div>
       )}
       {bulkBar}
       {/* Always mounted, and empty while there is nothing to say, so a screen reader hears the

@@ -1,18 +1,22 @@
 import { beforeAll, expect, spyOn, test } from "bun:test";
 import { QueryClient, QueryClientProvider, useQuery } from "@tanstack/react-query";
-import { render, waitFor } from "@testing-library/react";
+import { act, type RenderResult, render, screen, waitFor, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import type { ReactNode } from "react";
 import { MemoryRouter } from "react-router-dom";
 
 import { commentDeliveryFields } from "../../__tests__/comment-fixture";
 import { correction, correctionFeed, DELETION, EDITED_AT } from "../../__tests__/correction-feed";
+import { keptWriteOf, reloadWith, signedInClient } from "../../__tests__/reloaded-write";
+import { answerIssueComments } from "../../__tests__/send-answers";
 import { api } from "../../api/client";
 import { useEventFeed } from "../../api/event-feed";
 import { askThreadQuery, whoAmIQuery } from "../../api/queries";
 import type { Ask, AskRead, Comment, CreateCommentInput, IssueAskRow } from "../../api/types";
 import { warmMarkdownRenderer } from "../refs/markdown-engine";
-import { AskThread, type AskThreadQuery, type CreateReply } from "./AskThread";
+import { PendingWritesIndicator } from "../writes/PendingWritesIndicator";
+import { writesOf } from "../writes/write-store";
+import { AskThread, type AskThreadQuery } from "./AskThread";
 
 beforeAll(async () => {
   await warmMarkdownRenderer();
@@ -306,10 +310,10 @@ test("a resolved ask's thread takes a reply on that ask, whichever way it was re
       state: "resolved",
     };
     const sent: [string, CreateCommentInput][] = [];
-    const createReply: CreateReply = async (issueKey, input) => {
+    answerIssueComments().mockImplementation(async (issueKey, input) => {
       sent.push([issueKey, input]);
       return { ...reply, body: input.body ?? "", id: `reply-${kind}` };
-    };
+    });
     const queryClient = new QueryClient({
       defaultOptions: { mutations: { retry: false }, queries: { retry: false } },
     });
@@ -317,7 +321,7 @@ test("a resolved ask's thread takes a reply on that ask, whichever way it was re
     const view = render(
       <MemoryRouter>
         <QueryClientProvider client={queryClient}>
-          <AskThread ask={resolved} createReply={createReply} order="oldest" thread={thread} />
+          <AskThread ask={resolved} order="oldest" thread={thread} />
         </QueryClientProvider>
       </MemoryRouter>
     );
@@ -334,5 +338,123 @@ test("a resolved ask's thread takes a reply on that ask, whichever way it was re
     } finally {
       view.unmount();
     }
+  }
+});
+
+/** What a reply a reload ended says after its request went out (S3), and before any did (S4),
+ *  each with what its Retry does under the reply's own key. */
+const S3_REPLY =
+  "Dispatch has not confirmed your reply: it may have been posted. Retry sends it again. If you retry within 24 hours of the first try, Dispatch keeps it only once. After 24 hours, a Retry is a new write, and it can be posted twice.";
+const S4_REPLY =
+  "Not sent: this page was closed before your reply went out. Retry sends it again. If you retry within 24 hours of the first try, Dispatch keeps it only once. After 24 hours, a Retry is a new write, and it can be posted twice.";
+
+/** The answered ask's thread with its reply composer, beside the shell's Pending changes, as a
+ *  page of the app draws them over `client`. */
+function replyPage(client: QueryClient): ReactNode {
+  const thread = { data: { ...read, replies: [] } } as unknown as AskThreadQuery;
+  return (
+    <MemoryRouter>
+      <QueryClientProvider client={client}>
+        <PendingWritesIndicator />
+        <AskThread ask={answeredAsk} order="oldest" thread={thread} />
+      </QueryClientProvider>
+    </MemoryRouter>
+  );
+}
+
+/** Writes `text` in the reply composer page 1 draws, and presses Reply. */
+async function pressReply(view: RenderResult, text: string): Promise<void> {
+  const user = userEvent.setup();
+  await user.click(view.getByRole("textbox", { name: "Reply" }));
+  await user.paste(text);
+  await user.click(view.getByRole("button", { name: "Reply" }));
+}
+
+// A reply a reload interrupted before any request of it went out reached nothing: the composer
+// drawn for its ask after the reload says it was not sent, and its Retry sends it under its key.
+test("nothing went out: a reply a reload interrupted before its request went out says Not sent, and its Retry sends it", async () => {
+  const posted = answerIssueComments().mockResolvedValue(reply);
+  // Page 1: another tab's sign-out holds alice's writes, so Reply keeps its request and sends
+  // nothing (`carried: null`).
+  const before = signedInClient();
+  const beforeWrites = writesOf(before);
+  beforeWrites.holdFor("alice");
+  const first = render(replyPage(before));
+  let key = "";
+  let kept: Record<string, unknown> = {};
+  try {
+    await pressReply(first, "Shipped on Friday.");
+    await waitFor(() => expect(beforeWrites.rows()).toHaveLength(1));
+    expect(posted).not.toHaveBeenCalled();
+    key = beforeWrites.rows()[0]?.key ?? "";
+    kept = keptWriteOf(key);
+    expect(kept.carried).toBeNull();
+    expect(kept.subject).toBe("reply:ask-1");
+  } finally {
+    first.unmount();
+    beforeWrites.clear();
+  }
+
+  // Page 2, after the reload.
+  const { client, writes } = reloadWith(key, kept);
+  const second = render(replyPage(client));
+  try {
+    const alert = await screen.findByRole("alert");
+    expect(alert.querySelector("p")?.textContent).toBe(S4_REPLY);
+    expect(within(second.container).getByRole("button", { name: "Discard" })).toBeDefined();
+    expect(screen.queryByTestId("pending-writes")).toBeNull();
+    const landed = Promise.withResolvers<Comment>();
+    posted.mockImplementation(() => landed.promise);
+    await userEvent.setup().click(within(alert).getByRole("button", { name: "Retry" }));
+    await waitFor(() => expect(posted).toHaveBeenCalledTimes(1));
+    expect(posted.mock.calls[0]?.[0]).toBe("CORE-1");
+    expect(posted.mock.calls[0]?.[1]).toEqual({ ask_id: "ask-1", body: "Shipped on Friday." });
+    expect(posted.mock.calls[0]?.[2].key).toBe(key);
+    await act(async () => landed.resolve({ ...reply, body: "Shipped on Friday." }));
+    await waitFor(() => expect(screen.queryByRole("alert")).toBeNull());
+  } finally {
+    second.unmount();
+    writes.clear();
+  }
+});
+
+// A reply a reload interrupted after its request went out may have been posted: the composer
+// drawn for its ask says Dispatch has not confirmed it, Pending changes does not name it a second
+// time while the composer is drawn, and its Retry goes under the reply's own key.
+test("unknown outcome: a reply a reload interrupted after its request went out says Dispatch has not confirmed it, and its Retry keeps its key", async () => {
+  const posted = answerIssueComments().mockImplementation(() => new Promise<never>(() => {}));
+  const before = signedInClient();
+  const first = render(replyPage(before));
+  let key = "";
+  let kept: Record<string, unknown> = {};
+  try {
+    await pressReply(first, "Shipped on Friday.");
+    await waitFor(() => expect(posted).toHaveBeenCalledTimes(1));
+    key = posted.mock.calls[0]?.[2].key ?? "";
+    kept = keptWriteOf(key);
+    expect(kept.carried).toBe("POST");
+    expect(kept.subject).toBe("reply:ask-1");
+  } finally {
+    first.unmount();
+    writesOf(before).clear();
+  }
+
+  const { client, writes } = reloadWith(key, kept);
+  const second = render(replyPage(client));
+  try {
+    const alert = await screen.findByRole("alert");
+    expect(alert.querySelector("p")?.textContent).toBe(S3_REPLY);
+    expect(screen.queryByTestId("pending-writes")).toBeNull();
+    const landed = Promise.withResolvers<Comment>();
+    posted.mockImplementation(() => landed.promise);
+    await userEvent.setup().click(within(alert).getByRole("button", { name: "Retry" }));
+    await waitFor(() => expect(posted).toHaveBeenCalledTimes(2));
+    expect(posted.mock.calls[1]?.[2].key).toBe(key);
+    await act(async () => landed.resolve({ ...reply, body: "Shipped on Friday." }));
+    await waitFor(() => expect(screen.queryByRole("alert")).toBeNull());
+    expect(writes.rows()).toEqual([]);
+  } finally {
+    second.unmount();
+    writes.clear();
   }
 });

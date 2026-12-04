@@ -30,7 +30,12 @@ import { realClock, tick } from "./fake-clock";
 import { graphNode } from "./graph-fixture";
 import { keyedAttempt } from "./keyed-attempt";
 import { architectureTree, issueCollaborators } from "./search-fixture";
-import { answerArtifactReviews, answerAskAnswers } from "./send-answers";
+import {
+  answerArtifactComments,
+  answerArtifactReviews,
+  answerAskAnswers,
+  answerIssueComments,
+} from "./send-answers";
 import { specFormRefusal, specFormRefusalBody } from "./spec-form-fixture";
 import { userOnFakeClock } from "./user";
 
@@ -932,16 +937,11 @@ test("AskCard offers to ask back for a question-shaped answer without closing th
     answerCalls.push(submission);
     return answered(input, submission.selected, submission.text ?? null);
   });
-  const { view } = renderCard(
-    <AskCard
-      ask={input}
-      createReply={async (issueKey, replyInput) => {
-        replyCalls.push({ issueKey, input: replyInput });
-        return reply({ ask_id: replyInput.ask_id, body: replyInput.body });
-      }}
-      getAskThread={emptyThread(input)}
-    />
-  );
+  answerIssueComments().mockImplementation(async (issueKey, replyInput) => {
+    replyCalls.push({ issueKey, input: replyInput });
+    return reply({ ask_id: replyInput.ask_id, body: replyInput.body });
+  });
+  const { view } = renderCard(<AskCard ask={input} getAskThread={emptyThread(input)} />);
 
   try {
     await user.click(view.getByLabelText("Your answer"));
@@ -1035,16 +1035,11 @@ test("the question-shaped pair waits for a picture still uploading", async () =>
     submitted.push(submission);
     return answered(input, submission.selected, submission.text ?? null);
   });
-  const { view } = renderCard(
-    <AskCard
-      ask={input}
-      createReply={async (_issueKey, replyInput) => {
-        replyCalls.push(replyInput);
-        return reply({ ask_id: replyInput.ask_id, body: replyInput.body });
-      }}
-      getAskThread={emptyThread(input)}
-    />
-  );
+  answerIssueComments().mockImplementation(async (_issueKey, replyInput) => {
+    replyCalls.push(replyInput);
+    return reply({ ask_id: replyInput.ask_id, body: replyInput.body });
+  });
+  const { view } = renderCard(<AskCard ask={input} getAskThread={emptyThread(input)} />);
 
   try {
     const field = view.getByLabelText("Your answer") as HTMLTextAreaElement;
@@ -2372,16 +2367,11 @@ test("AskCard asks back from its answer field and clears the text without cleari
     body: string | undefined;
     askId: string | null | undefined;
   }> = [];
-  const { view } = renderCard(
-    <AskCard
-      ask={input}
-      createReply={async (issueKey, body) => {
-        posted.push({ issueKey, body: body.body, askId: body.ask_id });
-        return reply({ body: body.body });
-      }}
-      getAskThread={emptyThread(input)}
-    />
-  );
+  answerIssueComments().mockImplementation(async (issueKey, body) => {
+    posted.push({ issueKey, body: body.body, askId: body.ask_id });
+    return reply({ body: body.body });
+  });
+  const { view } = renderCard(<AskCard ask={input} getAskThread={emptyThread(input)} />);
 
   try {
     const ship = await view.findByRole("radio", { name: "Ship" });
@@ -2405,19 +2395,14 @@ test("AskCard surfaces a retryable error when asking back fails", async () => {
   const user = userEvent.setup();
   let attempts = 0;
   const input = ask();
-  const { view } = renderCard(
-    <AskCard
-      ask={input}
-      createReply={async (_issueKey, body) => {
-        attempts += 1;
-        if (attempts === 1) {
-          throw new Error("offline");
-        }
-        return reply({ body: body.body });
-      }}
-      getAskThread={emptyThread(input)}
-    />
-  );
+  answerIssueComments().mockImplementation(async (_issueKey, body) => {
+    attempts += 1;
+    if (attempts === 1) {
+      throw new Error("offline");
+    }
+    return reply({ body: body.body });
+  });
+  const { view } = renderCard(<AskCard ask={input} getAskThread={emptyThread(input)} />);
 
   try {
     await user.click(view.getByLabelText("Your answer"));
@@ -2488,22 +2473,16 @@ test("AskCard shows the newest two replies, expands the earlier ones, and puts a
     route_holder: null,
     route_status_reason: null,
   });
-  const { view } = renderCard(
-    <AskCard
-      ask={input}
-      createReply={async () => {
-        const fresh = reply({
-          body: "Fresh reply",
-          created_at: "2026-09-09T00:06:00Z",
-          id: "comment-6",
-        });
-        replies = [...replies, fresh];
-        return fresh;
-      }}
-      getAskThread={thread}
-      thread="collapsed"
-    />
-  );
+  answerIssueComments().mockImplementation(async () => {
+    const fresh = reply({
+      body: "Fresh reply",
+      created_at: "2026-09-09T00:06:00Z",
+      id: "comment-6",
+    });
+    replies = [...replies, fresh];
+    return fresh;
+  });
+  const { view } = renderCard(<AskCard ask={input} getAskThread={thread} thread="collapsed" />);
 
   try {
     const threadElement = await view.findByTestId("thread-ask-1");
@@ -2797,16 +2776,16 @@ test("a reply composer remounted while its send is out shows the draft disabled 
   const input = answered(ask(), []);
   const sent = Promise.withResolvers<Comment>();
   const bodies: (string | undefined)[] = [];
-  const createReply = async (_issueKey: string, body: CreateCommentInput) => {
+  answerIssueComments().mockImplementation(async (_issueKey, body) => {
     bodies.push(body.body);
     return sent.promise;
-  };
+  });
   const queryClient = new QueryClient({
     defaultOptions: { mutations: { retry: false }, queries: { retry: false } },
   });
   const composer = () => (
     <QueryClientProvider client={queryClient}>
-      <AskReplyComposer ask={input} createReply={createReply} />
+      <AskReplyComposer ask={input} />
     </QueryClientProvider>
   );
   const first = render(composer());
@@ -2845,15 +2824,15 @@ test("two reply composers for one ask share its draft and its send", async () =>
   const input = answered(ask(), []);
   const sent = Promise.withResolvers<Comment>();
   const bodies: (string | undefined)[] = [];
-  const createReply = async (_issueKey: string, body: CreateCommentInput) => {
+  answerIssueComments().mockImplementation(async (_issueKey, body) => {
     bodies.push(body.body);
     return sent.promise;
-  };
+  });
   // The margin's inline composer and a Conversation or decision-block composer, on one page.
   const { view } = renderCard(
     <>
-      <AskReplyComposer ask={input} createReply={createReply} />
-      <AskReplyComposer ask={input} createReply={createReply} />
+      <AskReplyComposer ask={input} />
+      <AskReplyComposer ask={input} />
     </>
   );
   try {
@@ -2889,13 +2868,11 @@ test("a picture pasted into a reply composer joins its draft and holds the send 
   });
   const input = answered(ask(), []);
   const bodies: (string | undefined)[] = [];
-  const createReply = async (_issueKey: string, body: CreateCommentInput) => {
+  answerIssueComments().mockImplementation(async (_issueKey, body) => {
     bodies.push(body.body);
     return reply({ body: body.body });
-  };
-  const { view } = renderCard(
-    <AskReplyComposer ask={input} createReply={createReply} uploadOwner={{ issue: "CORE-1" }} />
-  );
+  });
+  const { view } = renderCard(<AskReplyComposer ask={input} uploadOwner={{ issue: "CORE-1" }} />);
   try {
     const field = view.getByRole("textbox", { name: "Reply" }) as HTMLTextAreaElement;
     await user.click(field);
@@ -3118,9 +3095,7 @@ test("asking back from a document ask posts an artifact comment and keeps the se
     issue_key: null,
     options: [{ label: "Ship" }, { label: "Hold" }],
   });
-  const createArtifactComment = spyOn(api, "createArtifactComment").mockResolvedValue(
-    reply() as never
-  );
+  const createArtifactComment = answerArtifactComments().mockResolvedValue(reply());
   const { view } = renderCard(<AskCard ask={input} getAskThread={emptyThread(input)} />);
 
   try {
@@ -3335,16 +3310,11 @@ test("while one of the card's writes is out, its other sends are held and send n
     answers.push(submission);
     return answerOut.promise;
   });
-  const { view } = renderCard(
-    <AskCard
-      ask={input}
-      createReply={(_issueKey, body) => {
-        questions.push(body.body ?? "");
-        return questionOut.promise;
-      }}
-      getAskThread={emptyThread(input)}
-    />
-  );
+  answerIssueComments().mockImplementation((_issueKey, body) => {
+    questions.push(body.body ?? "");
+    return questionOut.promise;
+  });
+  const { view } = renderCard(<AskCard ask={input} getAskThread={emptyThread(input)} />);
 
   try {
     const field = view.getByLabelText("Your answer");

@@ -75,7 +75,6 @@ function Body({
 }): ReactNode {
   const form = useAskAnswerForm({
     ask,
-    createReply: refuse,
     getAskThread: refuse,
     readThread: false,
   });

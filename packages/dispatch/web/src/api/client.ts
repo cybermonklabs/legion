@@ -739,6 +739,29 @@ export function createArtifactReviewRequest(id: string, input: CreateArtifactRev
   return writeRequest("post", "/api/v1/artifacts/{id}/reviews", { id }, input);
 }
 
+/** `POST /api/v1/issues/{key}/comments`: a comment of an issue - a reply to an ask, Ask back, or
+ *  a decision's Change among them (`createComment`). */
+export function createCommentRequest(
+  key: string,
+  input: Body<"/api/v1/issues/{key}/comments", "post">
+) {
+  return writeRequest("post", "/api/v1/issues/{key}/comments", { key }, input);
+}
+
+/** `POST /api/v1/artifacts/{id}/comments`: a comment of a document, which a project document's
+ *  ask is replied to and asked back on (`createArtifactComment`). */
+export function createArtifactCommentRequest(
+  id: string,
+  input: Body<"/api/v1/artifacts/{id}/comments", "post">
+) {
+  return writeRequest("post", "/api/v1/artifacts/{id}/comments", { id }, input);
+}
+
+/** `PUT /api/v1/asks/{id}/asked-of`: hand an open ask to `askedOf` (`handAskTo`). */
+export function askHandOnRequest(id: string, askedOf: string) {
+  return writeRequest("put", "/api/v1/asks/{id}/asked-of", { id }, { asked_of: askedOf });
+}
+
 /** `PUT /api/v1/me/asks/{id}/snooze` (`snoozeAsk`). */
 export function askSnoozeRequest(id: string, snoozedUntil: string) {
   return writeRequest(
@@ -747,6 +770,11 @@ export function askSnoozeRequest(id: string, snoozedUntil: string) {
     { id },
     { snoozed_until: snoozedUntil }
   );
+}
+
+/** `DELETE /api/v1/me/asks/{id}/snooze`: bring a snoozed row back now (`unsnoozeAsk`). */
+export function askUnsnoozeRequest(id: string) {
+  return writeRequest("delete", "/api/v1/me/asks/{id}/snooze", { id });
 }
 
 /** `PUT /api/v1/me/threads/{id}/read`: a thread's read mark (`markThreadRead`). */
@@ -1512,7 +1540,7 @@ export class DispatchApiClient {
   /** `DELETE /api/v1/me/asks/{id}/snooze`: bring the row back now. A row that is not snoozed
    *  answers the same 204. */
   async unsnoozeAsk(id: string, bounds: WriteBounds): Promise<void> {
-    await this.remove("/api/v1/me/asks/{id}/snooze", { id }, bounds);
+    await this.send(askUnsnoozeRequest(id), bounds);
   }
 
   /** `PUT /api/v1/asks/{id}/asked-of`: hand an open ask to `askedOf`, the email of somebody who
@@ -1521,7 +1549,7 @@ export class DispatchApiClient {
    *  back to whoever holds that issue. Needs the `person` scope: handing a question on is one
    *  person asking another. */
   handAskTo(id: string, askedOf: string, bounds: WriteBounds) {
-    return this.put("/api/v1/asks/{id}/asked-of", { id }, { asked_of: askedOf }, bounds);
+    return this.send(askHandOnRequest(id, askedOf), bounds);
   }
 
   listAgents() {
@@ -1687,7 +1715,7 @@ export class DispatchApiClient {
     input: Body<"/api/v1/issues/{key}/comments", "post">,
     bounds: WriteBounds
   ) {
-    return this.post("/api/v1/issues/{key}/comments", { key }, input, bounds);
+    return this.send(createCommentRequest(key, input), bounds);
   }
 
   getComment(id: string) {
@@ -2029,7 +2057,7 @@ export class DispatchApiClient {
     input: Body<"/api/v1/artifacts/{id}/comments", "post">,
     bounds: WriteBounds
   ) {
-    return this.post("/api/v1/artifacts/{id}/comments", { id }, input, bounds);
+    return this.send(createArtifactCommentRequest(id, input), bounds);
   }
 
   getArtifactSubscribers(id: string) {

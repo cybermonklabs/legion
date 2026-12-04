@@ -27,7 +27,7 @@ import {
 import { useQueryClient } from "@tanstack/react-query";
 import { useState } from "react";
 
-import { inboxDismissRequest } from "../../api/client";
+import { inboxDismissRequest, type WriteMethod } from "../../api/client";
 import {
   dismissedThreadsQuery,
   inboxThreadsQuery,
@@ -44,8 +44,10 @@ import type {
 } from "../../api/types";
 import { inboxThreadsWritten } from "../../api/write-events";
 import { compareTimestamps } from "../../lib/timestamps";
+import type { InboxShow } from "../refs/routes";
 import { SendStoppedError, stoppedWriteNote } from "../writes/keyed-write";
 import { useKeyedWrite } from "../writes/useKeyedWrite";
+import { useWrites } from "../writes/write-store";
 import type { InboxFilters } from "./InboxBar";
 import { type InboxListRow, rowId } from "./list-row";
 import { inboxWriteScope, inWriteScope } from "./write-scope";
@@ -150,18 +152,55 @@ export function dismissRefusalText(count: number, restore: boolean, reason: stri
   return `Could not ${what}: ${reason}.`;
 }
 
+/** What a press does once it lands, in the reader's words (`WriteSpec.made`). */
+const DISMISS_MADE = "made";
+
+/**
+ * What one press is called where the page says it ended without Dispatch's verdict
+ * (`stoppedWriteNote`): the dismissal of the `count` threads it names, or their move back to the
+ * Inbox (`restore`). A press that names no thread (`count` undefined) is the paged Dismissed
+ * view's **Select all** (`dismissPick`), which moves every thread its narrowing holds back to the
+ * Inbox and so has no count the page could say: the move of every selected thread back.
+ */
+function dismissalOf(count: number | undefined, restore: boolean): string {
+  if (count === undefined) return "the move of every selected thread back to the Inbox";
+  return restore
+    ? `the move of ${threadsOf(count)} back to the Inbox`
+    : `the dismissal of ${threadsOf(count)}`;
+}
+
 /** What the page says about a press the reader stopped (`SendStoppedError`): the rows are back,
  *  as after a refusal, but Dispatch may have made it, and the next press is one of its own, under
- *  a key of its own. The error's own words are a composer's, of a message and its Retry. */
-export function dismissStoppedText(count: number, restore: boolean): string {
+ *  a key of its own. The error's own words are a composer's, of a message and its Retry. `count`
+ *  is how many threads the press names, undefined for one under the narrowing (`dismissalOf`). */
+export function dismissStoppedText(
+  count: number | undefined,
+  restore: boolean,
+  stopped: SendStoppedError
+): string {
   const them = count === 1 ? "it" : "them";
-  return restore
-    ? stoppedWriteNote(`the move of ${threadsOf(count)} back to the Inbox`, "made", {
-        anew: `Moving ${them} back again sends a new write.`,
-      })
-    : stoppedWriteNote(`the dismissal of ${threadsOf(count)}`, "made", {
-        anew: `Dismissing ${them} again sends a new write.`,
-      });
+  return stoppedWriteNote(dismissalOf(count, restore), DISMISS_MADE, {
+    anew: restore
+      ? `Moving ${them} back again sends a new write.`
+      : `Dismissing ${them} again sends a new write.`,
+    stopped,
+  });
+}
+
+/** What the page says about a press a reload ended without Dispatch's verdict, read back from
+ *  the request it was kept as (`body`): that it was not sent, or that Dispatch has not confirmed
+ *  it and it may have been made, and what its Retry does - the same press asked again under its
+ *  own key (`stoppedWriteNote`, by its `method`). */
+export function dismissKeptText(
+  body: InboxDismissRequest,
+  method: WriteMethod,
+  stopped: SendStoppedError
+): string {
+  const threads = body.threads ?? undefined;
+  return stoppedWriteNote(dismissalOf(threads?.length, body.restore === true), DISMISS_MADE, {
+    method,
+    stopped,
+  });
 }
 
 /** One row a press took out of a cached read, and where it stood in it, so a refusal puts it back
@@ -239,6 +278,13 @@ export interface InboxDismiss {
   readonly pending: ReadonlySet<string>;
   /** What the reader is told about the last refused press, until the next one starts. */
   readonly refusal: string | undefined;
+  /** A press of this list's view a reload ended without Dispatch's verdict, which the list takes
+   *  up from Pending changes while it is drawn (`KeyedWriteResult.kept`): what it says - not
+   *  sent, or not confirmed - and its Retry, under its own key, and Discard; `undefined` while
+   *  none is kept. */
+  readonly kept:
+    | { readonly discard: () => void; readonly note: string; readonly retry: () => void }
+    | undefined;
   /** Dismisses, or restores, the rows one press names. */
   readonly submit: (input: InboxDismissInput) => void;
 }
@@ -252,13 +298,22 @@ export interface InboxDismiss {
  * `onSettled` is told the rows one press named once Dispatch has decided it, either way: the
  * Inbox keeps those rows out of its hand-hold while the press is out, and a row the rollback put
  * back is an ordinary row again.
+ *
+ * Each press is the view's it was made in (`dismiss:inbox` for a dismissal, `dismiss:dismissed`
+ * for a move back): a list drawn for that view (`show`) takes up a press of it a reload ended
+ * without Dispatch's verdict, says it was not sent, or that Dispatch has not confirmed it, and
+ * offers Retry under its own key and Discard (`kept`). A list drawn for no view takes none.
  */
 export function useInboxDismiss({
   onSettled,
+  show,
 }: {
   readonly onSettled?: (ids: readonly string[]) => void;
+  /** The view the list this write is drawn for shows (`InboxShow`). */
+  readonly show?: InboxShow;
 } = {}): InboxDismiss {
   const queryClient = useQueryClient();
+  const writes = useWrites();
   const [pending, setPending] = useState<ReadonlySet<string>>(() => new Set());
   const [refusal, setRefusal] = useState<string | undefined>(undefined);
   const inboxKey = inboxThreadsQuery().queryKey;
@@ -277,22 +332,29 @@ export function useInboxDismiss({
   };
 
   const write = useKeyedWrite<InboxDismissResponse, InboxDismissInput, DismissRollback>({
+    drawnFor: show === undefined ? undefined : `dismiss:${show}`,
     // A read of either view or the count asked while the press is out waits until Dispatch has
     // taken it (its answer or its thread-state event): Dispatch can answer it before, with the
     // rows it took out still in.
     holds: () => ({ endsOn: inboxThreadsWritten, keys: [inboxKey, dismissedKey, countKey] }),
     inline: true,
     label: (input) => (input.restore === true ? "Threads moved to the Inbox" : "Threads dismissed"),
-    made: "made",
+    made: DISMISS_MADE,
     onError: (error, input, rollback) => {
       // What the press did not do, which is what the reader is told. A press under the
       // narrowing names no row, and a restore's rows come out of the Dismissed read rather than
-      // the Inbox's, so the count is every row the optimistic apply took out, either side.
-      const taken = "rows" in input ? input.rows.length : droppedRows(rollback).length;
+      // the Inbox's, so the count a refusal names is every row the optimistic apply took out,
+      // either side. One the reader stopped may have been made, and by the server's own count,
+      // which the page cannot know: it names every selected thread instead (`dismissalOf`).
+      const named = "rows" in input ? input.rows.length : undefined;
       setRefusal(
         error instanceof SendStoppedError
-          ? dismissStoppedText(taken, input.restore === true)
-          : dismissRefusalText(taken, input.restore === true, error.message)
+          ? dismissStoppedText(named, input.restore === true, error)
+          : dismissRefusalText(
+              named ?? droppedRows(rollback).length,
+              input.restore === true,
+              error.message
+            )
       );
       if (rollback === undefined) return;
       queryClient.setQueryData<MyRepliesResponse>(inboxKey, (current) =>
@@ -374,10 +436,27 @@ export function useInboxDismiss({
       onSettled?.(droppedRows(context).map(({ row }) => rowId({ kind: "thread", thread: row })));
     },
     request: (input) => inboxDismissRequest(inboxDismissBody(input)),
+    subject: (input) => `dismiss:${input.restore === true ? "dismissed" : "inbox"}`,
     target: () => "inbox:dismiss",
   });
+  const { kept } = write;
+  // A kept press is read back as the request it was kept as, which says how many threads it
+  // names and which way it moves them.
+  const keptBody = kept === undefined ? undefined : writes.requestOf(kept.id)?.body;
 
   return {
+    kept:
+      kept === undefined
+        ? undefined
+        : {
+            discard: kept.discard,
+            note: dismissKeptText(
+              (keptBody ?? {}) as InboxDismissRequest,
+              kept.method,
+              kept.refusal
+            ),
+            retry: kept.retry,
+          },
     pending,
     refusal,
     submit: (input) => {

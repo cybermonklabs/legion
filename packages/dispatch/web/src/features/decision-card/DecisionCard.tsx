@@ -3,6 +3,7 @@ import { type FormEvent, type ReactNode, useState } from "react";
 import { Link } from "react-router-dom";
 
 import type { Actor, DisplayTree } from "../../api/types";
+import { QueryError } from "../../components/QueryError";
 import { PAGE_LOOKS } from "../../components/RefusableButton";
 import { Dot, KindBullet } from "../../components/RowMarks";
 import type { PageWords } from "../../components/tooltips";
@@ -36,7 +37,8 @@ import { MentionField } from "../conversation/MentionField";
 import { useAgentText } from "../refs/AgentName";
 import { usePlainHeadline } from "../refs/plain-text";
 import { Timestamp } from "../refs/Timestamp";
-import { SendStoppedError, stoppedWriteNote } from "../writes/keyed-write";
+import { SendInterruptedError, SendStoppedError, stoppedWriteNote } from "../writes/keyed-write";
+import type { KeptSurfaceWrite } from "../writes/useKeyedWrite";
 import {
   DECISION_ACT_WORDS,
   DECISION_KIND_WORDS,
@@ -181,11 +183,19 @@ export interface CardKeepAct {
   readonly pending: boolean;
 }
 
+/** A Change of the decision a reload ended without Dispatch's verdict, which the card takes up
+ *  from Pending changes while it is drawn (`KeyedWriteResult.kept`), with the reader's words it
+ *  carried (`body`), which its Send posts again as a new comment; `undefined` where its request
+ *  holds none. */
+export type CardKeptChange = KeptSurfaceWrite & { readonly body: string | undefined };
+
 /** Change, as the caller makes it. */
 export interface CardChangeAct {
   /** Sends the change `body`. `sent` runs once the write lands. */
   readonly change: (body: string, sent: () => void) => void;
   readonly error: Error | null;
+  /** A Change of this decision a reload kept (`CardKeptChange`); none while nothing is kept. */
+  readonly kept?: CardKeptChange;
   readonly pending: boolean;
   /** The decision's words the change is anchored on, which the form quotes. */
   readonly quote: string;
@@ -562,6 +572,57 @@ function DecisionActs({
             : keep.error.message}
         </p>
       )}
+      {/* A Change a reload kept is the decision's, whether or not its form is open. One that
+          was not sent offers Retry under its own key, since nothing of it went out; one Dispatch
+          has not confirmed may have been posted, so its Send is a new comment, as the form's is,
+          and the form opens to show how that send goes. */}
+      {change?.kept === undefined ? null : (
+        <div className="flex flex-wrap items-center gap-3">
+          {change.kept.refusal instanceof SendInterruptedError ? (
+            <QueryError
+              message={stoppedWriteNote(stopped.change, stopped.change_done, {
+                method: change.kept.method,
+                stopped: change.kept.refusal,
+              })}
+              onRetry={change.kept.retry}
+            />
+          ) : (
+            <>
+              <QueryError
+                message={stoppedWriteNote(stopped.change, stopped.change_done, {
+                  anew: stopped.change_anew,
+                  stopped: change.kept.refusal,
+                })}
+              />
+              {change.kept.body === undefined ? null : (
+                <button
+                  className={tones.filled}
+                  disabled={change.pending}
+                  onClick={() => {
+                    const kept = change.kept;
+                    if (kept?.body === undefined) return;
+                    kept.discard();
+                    setChanging(true);
+                    change.change(kept.body, () => setChanging(false));
+                  }}
+                  type="button"
+                  {...marks?.pageChrome}
+                >
+                  {DECISION_ACT_WORDS.send_change}
+                </button>
+              )}
+            </>
+          )}
+          <button
+            className={tones.secondary}
+            onClick={change.kept.discard}
+            type="button"
+            {...marks?.pageChrome}
+          >
+            {stopped.discard}
+          </button>
+        </div>
+      )}
       {changing && change !== undefined ? (
         <ChangeForm
           change={change}
@@ -634,7 +695,10 @@ function ChangeForm({
           {/* A change the reader stopped may have been posted, and Send change is a press of
               its own, under a key of its own. */}
           {change.error instanceof SendStoppedError
-            ? stoppedWriteNote(stopped.change, stopped.change_done, { anew: stopped.change_anew })
+            ? stoppedWriteNote(stopped.change, stopped.change_done, {
+                anew: stopped.change_anew,
+                stopped: change.error,
+              })
             : change.error.message}
         </p>
       )}

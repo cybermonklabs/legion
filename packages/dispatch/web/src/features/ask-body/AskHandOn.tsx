@@ -4,12 +4,13 @@ import { type ReactNode, useContext, useState } from "react";
 import { usersQuery } from "../../api/queries";
 import type { Ask } from "../../api/types";
 import { QueryError } from "../../components/QueryError";
+import { RefusableButton } from "../../components/RefusableButton";
 import { usePageWords } from "../../components/tooltips";
 import { badgeLow, badgePrimary, pageLabelChip, pagePaneBg } from "../../theme/classes";
 import { pageQuietText, textMutedOnSurface } from "../../theme/shell-classes";
 import { AskHandOnLiveContext } from "../inbox/hand-on-live";
 import { askWaitingOnPerson } from "../inbox/list-row";
-import { useAskHandOn } from "../inbox/useAskHandOn";
+import { HAND_ON_STOPPED_WORDS, useAskHandOn } from "../inbox/useAskHandOn";
 import {
   badgeSelectBadge,
   badgeSelectOverlay,
@@ -43,7 +44,9 @@ import { authored, type TextMarks } from "./ask-text";
  *
  * Under it, where somebody has already handed the ask on, who did it and when
  * (`asked_of_by`, `asked_of_at`). A refusal shows the server's reason with Retry where the
- * reader pressed it, as `AssignToMe` and `SnoozeControl` do - and, as those two do, it asks
+ * reader pressed it, as `AssignToMe` and `SnoozeControl` do; a hand-on of this ask a reload ended
+ * without Dispatch's verdict shows there too, taken up from Pending changes while the control is
+ * drawn (`useAskHandOn`'s `kept`), with Retry and Discard - and, as those two do, it asks
  * the list drawing it to hold the ask while that write is live (pending or failed), because
  * the optimistic `waiting_on_person` takes the row out of the Inbox's own list the moment the
  * write starts (`isMine`, `inAssigneeFilter`): without the hold this card would be unmounted
@@ -195,6 +198,15 @@ export function AskHandOn({
           />
         </span>
       ) : null}
+      {/* The body's own words, as the form's kept answer draws them (`AskBody`). */}
+      {write.kept === undefined ? null : (
+        <span className="flex basis-full flex-wrap items-center gap-3">
+          <QueryError message={write.kept.note} onRetry={write.kept.retry} />
+          <RefusableButton look="secondary-compact" onPress={write.kept.discard} refusal={null}>
+            {HAND_ON_STOPPED_WORDS.discard}
+          </RefusableButton>
+        </span>
+      )}
     </div>
   );
 }

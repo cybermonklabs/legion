@@ -1,6 +1,7 @@
 import type { ReactNode } from "react";
 
 import { QueryError } from "../../components/QueryError";
+import { RefusableButton } from "../../components/RefusableButton";
 import { badgeLow, textMutedOnCanvas } from "../../theme/classes";
 import { secondaryButtonCompact } from "../../theme/shell-classes";
 import { badgeSelectBadge, badgeSelectOverlay, badgeSelectWrapper } from "../issue/badge-select";
@@ -22,7 +23,9 @@ import { useAskSnooze } from "./useAskSnooze";
  * assignment that can drop a row out of the assignee filter, it tells the Inbox while its write
  * is live and the Inbox keeps the row rendered until it settles. The fold is the feedback for a
  * snooze that lands; a snooze the
- * server refuses rolls the row back with the reason still attached to it.
+ * server refuses rolls the row back with the reason still attached to it. A snooze of this ask a
+ * reload ended without Dispatch's verdict is said where the reader pressed it too, taken up from
+ * Pending changes while the control is drawn (`useAskSnooze`'s `kept`), with Retry and Discard.
  *
  * `label` names the row for assistive tech; the Inbox passes the issue key or the document.
  */
@@ -54,7 +57,14 @@ export function SnoozeControl({
         retrying={write.pending}
       />
     </div>
-  ) : null;
+  ) : write.kept === undefined ? null : (
+    <div className="flex basis-full flex-wrap items-center gap-3">
+      <QueryError message={write.kept.note} onRetry={write.kept.retry} />
+      <RefusableButton look="secondary-compact" onPress={write.kept.discard} refusal={null}>
+        Discard
+      </RefusableButton>
+    </div>
+  );
   // Which band the row sits in is the optimistic update's answer and is right either way -
   // a snooze in flight already shows the return time it is saving. What the row cannot say is
   // which way the reader is going, so the in-flight label comes from the write's own variable

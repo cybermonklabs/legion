@@ -10,8 +10,14 @@ import {
   useState,
 } from "react";
 
-import { api } from "../../api/client";
-import type { Artifact, Decision, DisplayTree, IssueDecisions } from "../../api/types";
+import { api, createCommentRequest } from "../../api/client";
+import type {
+  Artifact,
+  CreateCommentInput,
+  Decision,
+  DisplayTree,
+  IssueDecisions,
+} from "../../api/types";
 import { useTooltips } from "../../components/tooltips";
 import {
   focusBorder,
@@ -38,12 +44,15 @@ import {
   keptDecisions,
   readChangeAnchor,
 } from "../decision-card/change-anchor";
+import { DECISION_ACT_WORDS } from "../decision-card/decision-card-words";
 import { issueDecisionsQuery } from "../doc/spec-marks";
 import { useDecisionHeadingWords } from "../issue/decision-heading";
 import { usePlainHeadline } from "../refs/plain-text";
 import { EVENT_FRESH } from "../refs/reference-target";
 import { type TextSource, textSourceOf } from "../refs/text-references";
+import { SendInterruptedError, SendStoppedError } from "../writes/keyed-write";
 import { useKeyedWrite } from "../writes/useKeyedWrite";
+import { useWrites } from "../writes/write-store";
 import { useNoteOwnAct } from "./own-act";
 import { authorText, pageChrome } from "./page-structure";
 import { ANSWER_LINES, CONTROL_LABELS } from "./page-words";
@@ -107,6 +116,43 @@ const TONES = {
 function keepFocusOnRow(control: HTMLElement): void {
   if (!control.contains(document.activeElement)) return;
   control.closest<HTMLElement>("[data-node-row]")?.focus({ preventScroll: true });
+}
+
+/** One press of a Change: the decision's words it is anchored on, and the reader's own. */
+interface ChangeInput {
+  readonly anchor: ChangeAnchor;
+  readonly body: string;
+}
+
+/** The press a Change's kept request (`changeCommentInput`) was made of, which its Send posts
+ *  again as a new comment; `undefined` for a request that is no Change's. */
+function changeInputOf(body: unknown): ChangeInput | undefined {
+  const input = body as CreateCommentInput | undefined;
+  const quote = input?.anchor?.quote;
+  if (typeof quote !== "string" || typeof input?.body !== "string") return undefined;
+  return { anchor: { occurrence: input.anchor?.occurrence, quote }, body: input.body };
+}
+
+/**
+ * The Change of `decision` as one write, which the composer presses (`ChangeComposer`) and the
+ * decision's controls take up after a reload that ended it without Dispatch's verdict
+ * (`DecisionControls`): a comment of the issue, anchored to the decision's own words, made from
+ * its request alone so the store keeps it from the press, and named for the decision
+ * (`change:<decision address>`), as the decision card's Change is (`useDecisionWrites`). `name`
+ * is the heading as plain words (`useDecisionHeadingWords`): a write's label holds no markup, the
+ * reading list's `decision-heading-words`.
+ */
+function changeWrite(decision: Decision, documentId: string, issueKey: string, name: string) {
+  return {
+    inline: true,
+    issue: issueKey,
+    label: () => `${CONTROL_LABELS.change_decision} ${name}`,
+    made: DECISION_ACT_WORDS.stopped.change_done,
+    request: (input: ChangeInput) =>
+      createCommentRequest(issueKey, changeCommentInput(documentId, input)),
+    subject: () => `change:${decision.ref}`,
+    target: () => undefined,
+  };
 }
 
 /**
@@ -235,6 +281,30 @@ function DecisionControls({
       );
     },
   });
+  // A Change of this decision a reload ended without Dispatch's verdict is taken up here, where
+  // the decision's controls are drawn whether or not its form is open, and Pending changes names
+  // a kept one only while no decision that holds its Change is drawn for it. The form presses
+  // each Change the reader writes itself (`ChangeComposer`); this write presses only the Send of
+  // a kept one, which is a new comment under a key of its own, since a Change's Retry is.
+  const resend = useKeyedWrite({
+    ...changeWrite(decision, documentId, issueKey, name),
+    drawnFor: quote === undefined ? undefined : `change:${decision.ref}`,
+    onSuccess: () => {
+      void queryClient.invalidateQueries({ exact: true, queryKey: ["comments", issueKey] });
+    },
+  });
+  const writes = useWrites();
+  const kept = resend.kept;
+  // What a kept Change carried, read back from the request it was kept as, which its Send posts
+  // again; none where that request is not a Change's.
+  const keptInput = kept === undefined ? undefined : changeInputOf(writes.requestOf(kept.id)?.body);
+  /** Posts the words of a Change that ended without Dispatch's verdict as a new comment, and lets
+   *  go of the one kept, which the new press stands for. */
+  const sendAgain = (input: ChangeInput, keptId?: number) => {
+    if (keptId !== undefined) writes.discard(keptId);
+    resend.mutate(input);
+  };
+  const lineButton = `rounded border px-1 text-xs ${tones.rule} ${tones.muted}`;
   return (
     <>
       {reads}
@@ -276,6 +346,58 @@ function DecisionControls({
         <p className={`text-xs ${tones.failed}`} role="alert" {...pageChrome}>
           {keep.error.message}
         </p>
+      )}
+      {kept !== undefined ? (
+        // One sentence, as every answer of the page is (R22): not sent, with Retry, which sends
+        // what never went out; or not confirmed, with Send, a new comment, since the first may
+        // have been posted. A line a reader acts on, as the open form is, so its controls take
+        // the tab order while it is drawn.
+        <div className="flex min-w-0 flex-wrap items-baseline gap-2" role="alert">
+          <p className={`text-xs ${tones.failed}`} {...pageChrome}>
+            {kept.refusal instanceof SendInterruptedError
+              ? ANSWER_LINES.change_interrupted
+              : ANSWER_LINES.change_not_confirmed}
+          </p>
+          {kept.refusal instanceof SendInterruptedError ? (
+            <button className={lineButton} onClick={kept.retry} type="button" {...pageChrome}>
+              {CONTROL_LABELS.retry}
+            </button>
+          ) : keptInput === undefined ? null : (
+            <button
+              className={lineButton}
+              onClick={() => sendAgain(keptInput, kept.id)}
+              type="button"
+              {...pageChrome}
+            >
+              {CONTROL_LABELS.send_change}
+            </button>
+          )}
+          <button className={lineButton} onClick={kept.discard} type="button" {...pageChrome}>
+            {DECISION_ACT_WORDS.stopped.discard}
+          </button>
+        </div>
+      ) : resend.error === null ? null : (
+        // The Send of a kept Change, refused or itself unconfirmed, says so as the form does.
+        <div className="flex min-w-0 flex-wrap items-baseline gap-2" role="alert">
+          <p className={`text-xs ${tones.failed}`} {...pageChrome}>
+            {resend.error instanceof SendStoppedError
+              ? ANSWER_LINES.change_not_confirmed
+              : ANSWER_LINES.change_not_sent}
+          </p>
+          {resend.error instanceof SendStoppedError && resend.variables !== undefined ? (
+            <button
+              className={lineButton}
+              disabled={resend.isPending}
+              onClick={() => {
+                if (resend.variables !== undefined) sendAgain(resend.variables);
+              }}
+              type="button"
+              {...pageChrome}
+            >
+              {CONTROL_LABELS.send_change}
+            </button>
+          ) : null}
+        </div>
       )}
       {changing && quote !== undefined ? (
         <ChangeComposer
@@ -343,14 +465,7 @@ function ChangeComposer({
   const tones = TONES[useTooltips() ? "main" : "page"];
   const field = useRef<MentionFieldHandle | null>(null);
   const send = useKeyedWrite({
-    inline: true,
-    issue: issueKey,
-    // A write's label holds no markup: the reading list's `decision-heading-words`.
-    label: () => `${CONTROL_LABELS.change_decision} ${name}`,
-    made: "posted",
-    method: "POST",
-    write: (input: { anchor: ChangeAnchor; body: string }, bounds) =>
-      api.createComment(issueKey, changeCommentInput(documentId, input), bounds),
+    ...changeWrite(decision, documentId, issueKey, name),
     // The change is a comment of the issue's, and the comments read is what tells the page a
     // decision was changed (`decision-review.ts`): read again, so the decision says so, leaves
     // the review list and draws the change under it as soon as the comment lands.
@@ -438,7 +553,11 @@ function ChangeComposer({
       />
       {send.error === null ? null : (
         <p className={`text-xs ${tones.failed}`} role="alert" {...pageChrome}>
-          {ANSWER_LINES.change_not_sent}
+          {/* A send the reader stopped may have been posted, and Send change is a new comment;
+              one Dispatch refused was not, and its words stay in the field. */}
+          {send.error instanceof SendStoppedError
+            ? ANSWER_LINES.change_not_confirmed
+            : ANSWER_LINES.change_not_sent}
         </p>
       )}
       <p className="flex min-w-0 flex-wrap items-baseline gap-2">

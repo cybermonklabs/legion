@@ -494,6 +494,31 @@ export function AskBody({
     />
   );
 
+  // A question back a reload ended without Dispatch's verdict, which the form takes up from
+  // Pending changes while it is drawn for its ask (`clarification.kept`): not sent, or not
+  // confirmed, with Retry under its own key and Discard. It is a comment on the ask, which the ask
+  // takes whether or not it has closed since, so the record below the form offers the same.
+  const keptClarification =
+    clarification.kept === undefined ? null : (
+      <div className="flex flex-wrap items-center gap-3">
+        <QueryError
+          message={stoppedWriteNote(
+            ASK_FORM_WORDS.stopped.clarification,
+            ASK_FORM_WORDS.stopped.clarification_done,
+            { method: clarification.kept.method, stopped: clarification.kept.refusal }
+          )}
+          onRetry={clarification.kept.retry}
+        />
+        <RefusableButton
+          look="secondary-compact"
+          onPress={clarification.kept.discard}
+          refusal={null}
+        >
+          {ASK_FORM_WORDS.stopped.discard}
+        </RefusableButton>
+      </div>
+    );
+
   if (completed !== null) {
     return (
       <>
@@ -557,6 +582,7 @@ export function AskBody({
             </RefusableButton>
           </div>
         )}
+        {keptClarification === null ? null : <div className="mt-3">{keptClarification}</div>}
       </>
     );
   }
@@ -782,7 +808,9 @@ export function AskBody({
             onRetry={() => submitGuard.retryLast(clarification)}
             retrying={clarification.isPending}
           />
-        ) : null}
+        ) : (
+          keptClarification
+        )}
       </form>
       {/* The person's way out of a question they will not answer, under the form that answers
           it. An approval request draws none: it is answered with Approve or Request changes. */}

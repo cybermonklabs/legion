@@ -21,6 +21,7 @@ import { artifact as specDocument } from "../../__tests__/proof-document";
 import {
   answerArtifactReviews,
   answerAskAnswers,
+  answerIssueComments,
   answerIssuePatches,
 } from "../../__tests__/send-answers";
 import { ApiError, api } from "../../api/client";
@@ -6340,7 +6341,7 @@ for (const control of ASK_CARD_CONTROLS) {
         const answered = Promise.withResolvers<Ask>();
         const answerAsk = answerAskAnswers().mockImplementation(() => answered.promise);
         const said = Promise.withResolvers<Comment>();
-        const createComment = spyOn(api, "createComment").mockImplementation(() => said.promise);
+        const createComment = answerIssueComments().mockImplementation(() => said.promise);
         const sent = control.write === "answer" ? answerAsk : createComment;
         const view = draw(<AskRow ask={ask} changing={control.changing} />, surface);
         try {
@@ -6584,7 +6585,7 @@ test("inside NoTooltips Ask back keeps the focus until the ask is read again", a
     const ask = openAsk({ id: `ask-${surface}` });
     const reads = askReads(ask);
     const said = Promise.withResolvers<Comment>();
-    const createComment = spyOn(api, "createComment").mockImplementation(() => said.promise);
+    const createComment = answerIssueComments().mockImplementation(() => said.promise);
     const view = draw(<AskRow ask={ask} getAskThread={reads.read} />, surface);
     try {
       const scope = within(view.container);
@@ -6661,7 +6662,7 @@ test("inside NoTooltips Ask back instead keeps the focus until the ask is read a
     const ask = openAsk({ id: `ask-${surface}` });
     const reads = askReads(ask);
     const said = Promise.withResolvers<Comment>();
-    const createComment = spyOn(api, "createComment").mockImplementation(() => said.promise);
+    const createComment = answerIssueComments().mockImplementation(() => said.promise);
     const view = draw(<AskRow ask={ask} getAskThread={reads.read} />, surface);
     try {
       const scope = within(view.container);
@@ -6725,7 +6726,7 @@ test("outside NoTooltips AskCard sends an answer pressed while the ask is read a
     const ask = openAsk({ id: `ask-${surface}` });
     const reads = askReads(ask);
     const said = Promise.withResolvers<Comment>();
-    const createComment = spyOn(api, "createComment").mockImplementation(() => said.promise);
+    const createComment = answerIssueComments().mockImplementation(() => said.promise);
     const answered = Promise.withResolvers<Ask>();
     const answerAsk = answerAskAnswers().mockImplementation(() => answered.promise);
     const view = draw(<AskRow ask={ask} getAskThread={reads.read} />, surface);

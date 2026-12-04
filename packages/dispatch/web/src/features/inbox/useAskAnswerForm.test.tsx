@@ -1,13 +1,15 @@
 import { beforeAll, expect, jest, test } from "bun:test";
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import { act, render, screen, waitFor, within } from "@testing-library/react";
+import userEvent from "@testing-library/user-event";
 import { MemoryRouter } from "react-router-dom";
 
 import { realClock, tick } from "../../__tests__/fake-clock";
-import { answerAskAnswers } from "../../__tests__/send-answers";
+import { keptWriteOf, reloadWith } from "../../__tests__/reloaded-write";
+import { answerAskAnswers, answerIssueComments } from "../../__tests__/send-answers";
 import { userOnFakeClock } from "../../__tests__/user";
 import { ApiError, NetworkError } from "../../api/client";
-import type { Ask } from "../../api/types";
+import type { Ask, Comment } from "../../api/types";
 import { warmMarkdownRenderer } from "../refs/markdown-engine";
 import { SEND_DEADLINE_MS } from "../writes/keyed-write";
 import { PendingWritesIndicator } from "../writes/PendingWritesIndicator";
@@ -399,5 +401,124 @@ test("nothing went out: a kept answer interrupted before any request went out sa
     afterWrites.clear();
     after.view.unmount();
     realClock();
+  }
+});
+
+/** What a question back a reload ended says after its request went out (S3), and before any did
+ *  (S4), each with what its Retry does under its own key. */
+const S3_CLARIFICATION =
+  "Dispatch has not confirmed your clarification: it may have been sent. Retry sends it again. If you retry within 24 hours of the first try, Dispatch keeps it only once. After 24 hours, a Retry is a new write, and it can be sent twice.";
+const S4_CLARIFICATION =
+  "Not sent: this page was closed before your clarification went out. Retry sends it again. If you retry within 24 hours of the first try, Dispatch keeps it only once. After 24 hours, a Retry is a new write, and it can be sent twice.";
+
+/** The open question's card beside the shell's Pending changes, as a page draws them over
+ *  `client`. */
+function clarificationPage(client: QueryClient, open: Ask) {
+  return (
+    <MemoryRouter>
+      <QueryClientProvider client={client}>
+        <PendingWritesIndicator />
+        <AskCard
+          ask={open}
+          getAskThread={async () => thread(open, [])}
+          initialThread={thread(open, [])}
+        />
+      </QueryClientProvider>
+    </MemoryRouter>
+  );
+}
+
+/** Writes `text` in the card's answer box and presses Ask back. */
+async function askBack(text: string): Promise<void> {
+  const user = userEvent.setup();
+  await user.click(await screen.findByLabelText("Your answer"));
+  await user.paste(text);
+  await user.click(screen.getByRole("button", { name: "Ask back" }));
+}
+
+// A question back a reload interrupted before any request of it went out reached nothing: the
+// card drawn for its ask after the reload says it was not sent, and its Retry sends it.
+test("nothing went out: a question back a reload interrupted before its request went out says Not sent, and its Retry sends it", async () => {
+  const open = answeredAsk({ answer: null, state: "open" });
+  const posted = answerIssueComments();
+  const before = signedInClient();
+  const beforeWrites = writesOf(before);
+  // Another tab's sign-out holds alice's writes: Ask back keeps its request and sends nothing.
+  beforeWrites.holdFor("alice");
+  const first = render(clarificationPage(before, open));
+  let key = "";
+  let kept: Record<string, unknown> = {};
+  try {
+    await askBack("Ship what, exactly?");
+    await waitFor(() => expect(beforeWrites.rows()).toHaveLength(1));
+    expect(posted).not.toHaveBeenCalled();
+    key = beforeWrites.rows()[0]?.key ?? "";
+    kept = keptWriteOf(key);
+    expect(kept.carried).toBeNull();
+    expect(kept.subject).toBe(`clarification:${open.id}`);
+  } finally {
+    first.unmount();
+    beforeWrites.clear();
+  }
+
+  const { client, writes } = reloadWith(key, kept);
+  const second = render(clarificationPage(client, open));
+  try {
+    const alert = await screen.findByRole("alert");
+    expect(alert.querySelector("p")?.textContent).toBe(S4_CLARIFICATION);
+    expect(screen.queryByTestId("pending-writes")).toBeNull();
+    const landed = Promise.withResolvers<Comment>();
+    posted.mockImplementation(() => landed.promise);
+    await userEvent.setup().click(within(alert).getByRole("button", { name: "Retry" }));
+    await waitFor(() => expect(posted).toHaveBeenCalledTimes(1));
+    expect(posted.mock.calls[0]?.[0]).toBe("CORE-1");
+    expect(posted.mock.calls[0]?.[1]).toEqual({ ask_id: open.id, body: "Ship what, exactly?" });
+    expect(posted.mock.calls[0]?.[2].key).toBe(key);
+    await act(async () => landed.resolve({} as Comment));
+    await waitFor(() => expect(screen.queryByRole("alert")).toBeNull());
+  } finally {
+    second.unmount();
+    writes.clear();
+  }
+});
+
+// A question back a reload interrupted after its request went out may have been sent: the card
+// says Dispatch has not confirmed it, Pending changes does not name it while the card is drawn,
+// and its Retry goes under the question back's own key.
+test("unknown outcome: a question back a reload interrupted after its request went out says Dispatch has not confirmed it, and its Retry keeps its key", async () => {
+  const open = answeredAsk({ answer: null, state: "open" });
+  const posted = answerIssueComments().mockImplementation(() => new Promise<never>(() => {}));
+  const before = signedInClient();
+  const first = render(clarificationPage(before, open));
+  let key = "";
+  let kept: Record<string, unknown> = {};
+  try {
+    await askBack("Ship what, exactly?");
+    await waitFor(() => expect(posted).toHaveBeenCalledTimes(1));
+    key = posted.mock.calls[0]?.[2].key ?? "";
+    kept = keptWriteOf(key);
+    expect(kept.carried).toBe("POST");
+    expect(kept.subject).toBe(`clarification:${open.id}`);
+  } finally {
+    first.unmount();
+    writesOf(before).clear();
+  }
+
+  const { client, writes } = reloadWith(key, kept);
+  const second = render(clarificationPage(client, open));
+  try {
+    const alert = await screen.findByRole("alert");
+    expect(alert.querySelector("p")?.textContent).toBe(S3_CLARIFICATION);
+    expect(screen.queryByTestId("pending-writes")).toBeNull();
+    const landed = Promise.withResolvers<Comment>();
+    posted.mockImplementation(() => landed.promise);
+    await userEvent.setup().click(within(alert).getByRole("button", { name: "Retry" }));
+    await waitFor(() => expect(posted).toHaveBeenCalledTimes(2));
+    expect(posted.mock.calls[1]?.[2].key).toBe(key);
+    await act(async () => landed.resolve({} as Comment));
+    await waitFor(() => expect(screen.queryByRole("alert")).toBeNull());
+  } finally {
+    second.unmount();
+    writes.clear();
   }
 });

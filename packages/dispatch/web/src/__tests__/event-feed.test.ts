@@ -2441,9 +2441,6 @@ test("a claim that moves while the Inbox is in flight sends that issue's later c
       () =>
         useAskAnswerForm({
           ask: row,
-          createReply: async () => {
-            throw new Error("no reply in this test");
-          },
           getAskThread,
           initialThread: threadOf(row),
           initialThreadUpdatedAt: Date.now(),
