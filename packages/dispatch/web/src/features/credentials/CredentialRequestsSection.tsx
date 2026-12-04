@@ -123,6 +123,7 @@ function ExpiredRowLines({ row }: { row: CredentialPendingRow }): ReactNode {
   const dismiss = useKeyedWrite({
     inline: true,
     label: (press: { readonly label: string; readonly recordId: string }) => press.label,
+    what: "the dismissal of this request",
     onSettled: () => {
       submitGuard.release();
       void queryClient.invalidateQueries({ queryKey: credentialPendingQuery().queryKey });

@@ -500,6 +500,7 @@ export function ProofDocument({
     method: "POST",
     inline: true,
     label: () => `New version of ${artifact.name}`,
+    what: "the new version",
     onSuccess: (created) => {
       // Made either way, so the dialog closes and a second press names nothing twice; with no
       // answer to give, the store has read the document again.
@@ -523,6 +524,7 @@ export function ProofDocument({
   const rebuild = useKeyedWrite({
     inline: true,
     label: () => `Rebuild of ${artifact.name}`,
+    what: `the rebuild of ${artifact.name}`,
     onSuccess: () => {
       const reread = queryClient.invalidateQueries({ queryKey: ["artifact", artifact.id] });
       // Outside `NoTooltips` the rebuild stops pending as it lands and the document's reads go on

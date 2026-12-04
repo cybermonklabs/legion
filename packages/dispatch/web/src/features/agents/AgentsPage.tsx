@@ -120,6 +120,7 @@ import {
 } from "../shell/useDialog";
 import { useDocumentTitle } from "../shell/useDocumentTitle";
 import { useKeyedWrite } from "../writes/useKeyedWrite";
+import { DEFAULT_WRITE_WHAT } from "../writes/write-words";
 import { AgentMessageComposer, type AgentReply, agentSendKey } from "./AgentMessageComposer";
 import { AGENT_GROUP_LABELS, AGENT_GROUPS, type AgentGroup, agentGroup } from "./agent-groups";
 import {
@@ -221,6 +222,7 @@ function AgentExchangeReply({
   const retry = useKeyedWrite({
     label: (delivery: MessageDeliveryMode) =>
       `Delivery to ${label} again, as ${MODE_LABELS[delivery]}`,
+    what: DEFAULT_WRITE_WHAT,
     // Pending through the read that draws the new attempt: Retry and the mode changes stay held
     // (`DeliveryRetry`), so the pressed one keeps the focus until that read takes them away. The
     // read settles either way, and a failed one lets them go. A read that has not settled by the
@@ -318,6 +320,7 @@ function AgentTargetedMessage({
   const retry = useKeyedWrite({
     label: (delivery: MessageDeliveryMode) =>
       `Delivery to ${label} again, as ${MODE_LABELS[delivery]}`,
+    what: DEFAULT_WRITE_WHAT,
     // Pending through the read that draws the new attempt, as a reply's retry is, and bounded
     // the same way.
     onMutate: pressOfWrite,
@@ -460,6 +463,7 @@ function AgentMessageList({
     write: (cutoff: string, bounds) =>
       api.putAgentState(agent.session_id, { cleared_before: cutoff }, bounds),
     label: () => `Conversation with ${label} cleared`,
+    what: DEFAULT_WRITE_WHAT,
     // A landing with no answer to give has the store read every query again.
     onSuccess: (next) => {
       setShowCleared(false);

@@ -6,6 +6,7 @@ import { agentMessagesQuery } from "../../api/queries";
 import type { BroadcastCreated } from "../../api/types";
 import { type Shape, shape } from "../writes/tab-storage";
 import { defineWriteKind, ofKind, type Write, type Writes } from "../writes/write-store";
+import { DEFAULT_WRITE_WHAT } from "../writes/write-words";
 import type { BroadcastRequest } from "./broadcast-plan";
 
 /** What one press of Send handed the queue: the request, the key it goes under, and the selection
@@ -143,6 +144,7 @@ export function enqueueBroadcast(writes: Writes, send: BroadcastSend): void {
       key: send.key,
       kind: broadcastSend,
       label: `Broadcast to ${send.input.session_ids.length}`,
+      what: DEFAULT_WRITE_WHAT,
       presentation: "composer",
       target: "broadcast",
       method: "POST",

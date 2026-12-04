@@ -84,6 +84,7 @@ export function ProjectsSection(): ReactNode {
   const createProject = useKeyedWrite({
     inline: true,
     label: (input: CreateProjectInput) => `New project ${input.key}`,
+    what: "the new project",
     method: "POST",
     write: (input, bounds) => api.createProject(input, bounds),
     onSettled: () => projectSubmitGuard.release(),
@@ -440,6 +441,7 @@ function useProjectSettingWrite<TAnswer extends object, TValue, TRows>({
     // The row shows its newest save's refusal itself, beside the control it was refused over.
     inline: true,
     label: (pick) => label(pick.value),
+    what,
     method,
     write: async (pick, bounds): Promise<TAnswer | SettingSuperseded> => {
       // The cache lists mutations in the order they were made, so the last pending one is the

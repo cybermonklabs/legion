@@ -132,6 +132,7 @@ export function LegionDaemonsSection(): ReactNode {
     write: ({ project: named, state_url: url }, bounds) => api.putLegionDaemon(named, url, bounds),
     inline: true,
     label: ({ project: named }) => `${named}'s Legion daemon`,
+    what: ({ project }) => `the Legion daemon of ${project}`,
     onError: (error, variables, context) => {
       queryClient.setQueryData(daemonKey(variables.project), context?.previous);
       setFailedAction({
@@ -181,6 +182,7 @@ export function LegionDaemonsSection(): ReactNode {
     write: (named: string, bounds) => api.deleteLegionDaemon(named, bounds),
     inline: true,
     label: (named) => `${named}'s Legion daemon removed`,
+    what: (named) => `the removal of ${named}'s Legion daemon`,
     onError: (error, named, context) => {
       queryClient.setQueryData(daemonKey(named), context?.previous);
       setFailedAction({

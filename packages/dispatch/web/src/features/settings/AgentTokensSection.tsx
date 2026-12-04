@@ -47,6 +47,7 @@ import { useDispatchSignIn } from "../credentials/logic/capabilities";
 import { Timestamp } from "../refs/Timestamp";
 import { LandedWithoutAnswer } from "../writes/LandedWithoutAnswer";
 import { stoppedNote, useKeyedWrite } from "../writes/useKeyedWrite";
+import { DEFAULT_WRITE_WHAT } from "../writes/write-words";
 import { settingsSubmitButton } from "./classes";
 import {
   ACT_AS_YOU,
@@ -261,6 +262,7 @@ export function AgentTokensSection(): ReactNode {
   // The form shows a refused mint beside the name it was refused over.
   const createToken = useKeyedWrite({
     inline: true,
+    what: "the new agent token",
     label: (input: {
       name: string;
       before: readonly string[];
@@ -296,6 +298,7 @@ export function AgentTokensSection(): ReactNode {
   });
   const revokeToken = useKeyedWrite({
     label: (id: string) => `Agent token ${id} revoked`,
+    what: DEFAULT_WRITE_WHAT,
     method: "DELETE",
     write: (id: string, bounds) => api.revokeAgentToken(id, bounds),
     onSuccess: (_result, id) => {
@@ -313,6 +316,7 @@ export function AgentTokensSection(): ReactNode {
   const setTokenScopes = useKeyedWrite({
     label: (input: { id: string; name: string; scopes: DispatchScope[] }) =>
       `What agent token ${input.name} may do`,
+    what: DEFAULT_WRITE_WHAT,
     method: "PATCH",
     write: (input, bounds) => api.setAgentTokenScopes(input.id, input.scopes, bounds),
     onSuccess: (updated, input) => {

@@ -52,11 +52,13 @@ export function useDecisionWrites({
   const decisionsKey = issueDecisionsQuery(issueKey, true).queryKey;
   // Read once per answer of the decisions read, which is when the decision is a new object.
   const quote = useMemo(() => anchorQuote(decision), [decision]);
+  const { stopped } = DECISION_ACT_WORDS;
   const keep = useKeyedWrite({
     inline: true,
     issue: issueKey,
     // A write's label holds no markup: the reading list's `decision-heading-words`.
     label: () => `${DECISION_ACT_WORDS.keep} ${name}`,
+    what: `${stopped.keep.before}${name}${stopped.keep.after}`,
     method: "POST",
     write: (id: string, bounds) =>
       api.keepDecision(id, decision.block_id, decision.text_sha256, bounds),
@@ -75,6 +77,7 @@ export function useDecisionWrites({
     // A write's label holds no markup: the reading list's `decision-heading-words`. It names the
     // write as today's Decisions tab named it on `main`: "Change to <heading>".
     label: () => `${DECISION_ACT_WORDS.change_to} ${name}`,
+    what: stopped.change,
     method: "POST",
     write: (input: { anchor: ChangeAnchor; body: string }, bounds) =>
       api.createComment(issueKey, changeCommentInput(documentId, input), bounds),

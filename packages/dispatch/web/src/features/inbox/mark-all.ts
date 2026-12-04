@@ -166,6 +166,7 @@ export function useMarkAllRead({
     holds: () => ({ endsOn: inboxThreadsWritten, keys: [threadsKey, countKey] }),
     inline: true,
     label: () => "Inbox marked read",
+    what: "the read mark",
     onError: (error, _input, rollback) => {
       // A press the reader stopped may have marked the rows, so they are not drawn unread again:
       // what Dispatch holds is read instead.

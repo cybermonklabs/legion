@@ -141,6 +141,7 @@ export function MachineLoginPage(): ReactNode {
   const lookup = useKeyedWrite<RecordResponse, string>({
     inline: true,
     label: () => "Lookup of a machine login code",
+    what: "the lookup of that code",
     onSettled: () => submitGuard.release(),
     // A sign-in's boxes start ticked for the asked scopes the page knows, but p0: it and a scope
     // drawn as a bare word start unticked (signInScopeStartsTicked).
@@ -170,6 +171,7 @@ export function MachineLoginPage(): ReactNode {
       ),
     inline: true,
     label: () => "Approval of a machine login",
+    what: "the approval",
     onSettled: () => submitGuard.release(),
     onSuccess: (decided, press) => {
       if (boxApprove) {
@@ -206,6 +208,7 @@ export function MachineLoginPage(): ReactNode {
       api.denyCredentialRecord(record?.record_id ?? "", { code: lookedUpCode }, bounds),
     inline: true,
     label: () => "Denial of a machine login",
+    what: "the denial",
     onSettled: () => submitGuard.release(),
     onSuccess: (decided) => {
       if (!boxApprove) {

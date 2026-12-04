@@ -74,6 +74,7 @@ export function CreateIssueDialog({
     // An issue's title goes in as the characters it is: the reading list's `write-label`
     // (`DISPATCH_READING_SURFACES`) says why.
     label: (input: CreateIssueInput) => `New issue “${input.title}”`,
+    what: "the new issue",
     onSettled: () => submitGuard.release(),
     method: "POST",
     write: create,

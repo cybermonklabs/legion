@@ -267,6 +267,7 @@ export function useParentStatusMove(): ParentStatusMove {
   const change = useKeyedWrite({
     inline: true,
     label: ({ input, key }: StatusChangePress) => `${key} set to ${statusText(input.status)}`,
+    what: "this status change",
     target: ({ key }) => `issue:${key}`,
     request: ({ input, key }) => statusChangeRequest(key, input),
   });

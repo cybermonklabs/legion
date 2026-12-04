@@ -41,6 +41,7 @@ function DocumentSubscribers({ artifact }: { readonly artifact: Artifact }): Rea
   const unsubscribe = useKeyedWrite({
     label: ({ name, sessionId }: { artifactId: string; name: string; sessionId: string }) =>
       `${agentText.sessionText(sessionId, subscribers.data?.find((row) => row.session_id === sessionId)?.title)} unsubscribed from ${name}`,
+    what: ({ name }) => `this agent's unsubscribe from “${name}”`,
     // An unsubscribe made again after one that landed finds the session no longer subscribed
     // (`404 SUBSCRIBER_NOT_FOUND`), which is the unsubscribe done (`removedEvenIfGone`).
     method: "DELETE",

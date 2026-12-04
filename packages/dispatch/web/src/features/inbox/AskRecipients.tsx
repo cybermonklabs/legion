@@ -285,6 +285,7 @@ export function AskRecipients({
     write: (press: { askId: string; sessionId: string }, bounds) =>
       removedEvenIfGone(removeFollower(press.askId, press.sessionId, bounds), isFollowerNotFound),
     label: (press) => `${text.sessionText(press.sessionId, undefined)} taken off this ask`,
+    what: "the unfollow",
     onSuccess: (_result, press) =>
       queryClient.invalidateQueries({ queryKey: ["ask-thread", press.askId] }),
   });
@@ -304,6 +305,7 @@ export function AskRecipients({
     },
     label: (press) =>
       `${text.sessionText(press.sessionId, subscribers.find((row) => row.session_id === press.sessionId)?.title)} unsubscribed from ${press.subscription?.label ?? "this ask"}`,
+    what: "the unsubscribe",
     onSuccess: (_result, press) =>
       queryClient.invalidateQueries({ queryKey: ["subscribers", press.subscription?.id] }),
   });

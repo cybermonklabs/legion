@@ -346,6 +346,7 @@ export function useDraftUpload<Draft = void>(
     file: ({ file }) => file,
     inline: true,
     label: ({ file }) => `Upload of ${file.name || "a file"}`,
+    what: STOPPED_UPLOAD_WORDS.what,
     // Stored either way; with no answer to give, its reference cannot be added to the draft, and
     // the field says so (`upload.unanswered`).
     onSuccess: (landed, { draft, file, owner }) => {
@@ -565,6 +566,7 @@ export function useArtifactUpload(
     file: ({ file }) => file,
     inline: true,
     label: ({ file }) => `Upload of ${file.name || "a file"}`,
+    what: "the upload",
     onSettled: () => pressGuard.release(),
     onSuccess: (result) => {
       // Stored either way: the staged file and its summary go, so a second press sends nothing;

@@ -377,6 +377,7 @@ export function useAskAnswerForm({
     // A write's label is one line the Writes indicator reads as text, so it holds the question's
     // plain-text projection: the reading list's `write-label` (`DISPATCH_READING_SURFACES`).
     label: (press: AnswerPress) => `Answer to “${press.questionWords}”`,
+    what: "your answer",
     method: "POST",
     write: (press: AnswerPress, bounds) => answer(press.ask.id, press.input, bounds),
     // A change to an answer the server has already recorded leaves the Inbox alone: the ask has
@@ -460,6 +461,7 @@ export function useAskAnswerForm({
     inline: true,
     // The same line of the Writes indicator: `write-label` again (see above).
     label: (press: ClarificationPress) => `Question back on “${press.questionWords}”`,
+    what: ASK_FORM_WORDS.stopped.clarification,
     method: "POST",
     // The clarification is a comment, so a session the reader mentioned in its words is
     // delivered it; the words are frozen with the attempt.

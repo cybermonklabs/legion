@@ -1,4 +1,5 @@
 import { afterEach, beforeAll, describe, expect, jest, spyOn, test } from "bun:test";
+import { until } from "@legion/test-fixtures/wait";
 import { onlineManager, QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import { act, render, renderHook, screen, waitFor, within } from "@testing-library/react";
 import userEvent, { type UserEvent } from "@testing-library/user-event";
@@ -2864,20 +2865,21 @@ test("a bulk action keeps at most eight writes in flight", async () => {
 
 /** Puts what `replacement` makes of the page storage's own `name` method in place of that
  *  method, and returns what puts the real one back. `replacement` is handed the real method, so
- *  it never reads `localStorage[name]` itself, which would find the replacement and call itself.
- *  happy-dom's `localStorage` is a Proxy that copies each method of `Storage.prototype` onto
+ *  it never reads `storage[name]` itself, which would find the replacement and call itself.
+ *  happy-dom's storage is a Proxy that copies each method of `Storage.prototype` onto
  *  itself, bound, the first time anything reads it: a spy on the prototype reaches the storage
  *  only when nothing in the process has read that method yet, and then stays its method after
  *  `mockRestore`, a mock that no longer reaches the real method. `Object.defineProperty` passes
  *  the Proxy's trap onto the storage itself, where every later read finds it. */
-function onLocalStorage<Name extends "getItem" | "setItem">(
+function onStorage<Name extends "getItem" | "setItem">(
+  storage: Storage,
   name: Name,
   replacement: (real: Storage[Name]) => Storage[Name]
 ): () => void {
-  const real = localStorage[name];
+  const real = storage[name];
   const descriptor = { configurable: true, writable: true };
-  Object.defineProperty(localStorage, name, { ...descriptor, value: replacement(real) });
-  return () => Object.defineProperty(localStorage, name, { ...descriptor, value: real });
+  Object.defineProperty(storage, name, { ...descriptor, value: replacement(real) });
+  return () => Object.defineProperty(storage, name, { ...descriptor, value: real });
 }
 
 // A browser that refuses local storage loses the saved layout and the interrupted-action
@@ -2887,11 +2889,11 @@ test("a browser that refuses storage still renders the table and runs an action"
   const refuse = (key: string) => {
     if (key.startsWith("dispatch.project-table.")) throw new Error("Storage refused");
   };
-  const restoreRead = onLocalStorage("getItem", (read) => (key) => {
+  const restoreRead = onStorage(localStorage, "getItem", (read) => (key) => {
     refuse(key);
     return read(key);
   });
-  const restoreWrite = onLocalStorage("setItem", (write) => (key, value) => {
+  const restoreWrite = onStorage(localStorage, "setItem", (write) => (key, value) => {
     refuse(key);
     write(key, value);
   });
@@ -2912,6 +2914,46 @@ test("a browser that refuses storage still renders the table and runs an action"
       within(screen.getByRole("region", { name: "Project issues" })).getByRole("status").textContent
     ).toContain("now starts next")
   );
+});
+
+test("an issues-table write that storage refused names its own issue while the batch is still out (will not survive a reload)", async () => {
+  const user = userEvent.setup();
+  restores.push(
+    onStorage(sessionStorage, "setItem", (write) => (key, value) => {
+      if (key.startsWith("dispatch.write:") && JSON.parse(value).issue === "CORE-1") {
+        throw new Error("Storage refused");
+      }
+      write(key, value);
+    })
+  );
+  const answer = Promise.withResolvers<void>();
+  const send = spyOn(api, "send").mockImplementation(async (request) => {
+    await answer.promise;
+    return savedIssue(request.path.endsWith("/CORE-1") ? "CORE-1" : "CORE-2") as never;
+  });
+  restores.push(() => send.mockRestore());
+  const { client } = table([issue("CORE-1"), issue("CORE-2")]);
+  try {
+    await user.click(await screen.findByRole("checkbox", { name: "Select CORE-1" }));
+    await user.click(screen.getByRole("checkbox", { name: "Select CORE-2" }));
+    await user.click(screen.getByRole("button", { name: "Take out of epic" }));
+    await until("both issue changes to go out", () => send.mock.calls.length === 2);
+
+    const rows = writesOf(client).rows();
+    expect(rows).toHaveLength(2);
+    expect(rows.find(({ issue }) => issue === "CORE-1")).toMatchObject({
+      status: "sending",
+      storageRefused: true,
+      what: "the change to CORE-1",
+    });
+    expect(rows.find(({ issue }) => issue === "CORE-2")).toMatchObject({
+      status: "sending",
+      storageRefused: false,
+      what: "the change to CORE-2",
+    });
+  } finally {
+    await act(async () => answer.resolve());
+  }
 });
 
 // The box is measured when its contents change height. A scroll alone must read no layout: the
@@ -5356,7 +5398,7 @@ test("Start next writes the store once for the whole batch", async () => {
     await user.click(screen.getByRole("checkbox", { name: `Select ${key}` }));
   const written: string[] = [];
   restores.push(
-    onLocalStorage("setItem", (write) => (key, value) => {
+    onStorage(localStorage, "setItem", (write) => (key, value) => {
       written.push(value);
       write(key, value);
     })

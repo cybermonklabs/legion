@@ -98,6 +98,7 @@ export function useCommentActionQueue<TContext = undefined>({
     inline: true,
     issue,
     label: ({ kind }) => ACTION_LABELS[kind],
+    what: "this action",
     holds,
     // Every action is a `POST` of its own route (`submitCommentAction`).
     method: "POST",

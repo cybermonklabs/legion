@@ -84,6 +84,7 @@ export function CreateDocument({
   const create = useKeyedWrite({
     inline: true,
     label: (name: string) => `New document ${name}`,
+    what: (title) => `the document “${title}”`,
     method: "POST",
     write: (name: string, bounds) => api.uploadArtifact(owner, { name }, bounds),
     onSettled: () => submitGuard.release(),

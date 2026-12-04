@@ -210,6 +210,7 @@ export function useIssueFieldWrite<F extends IssueField>(
       key,
       kind: issueFieldWrite,
       label: pickLabel(pick),
+      what: `the ${FIELD_WORDS[pick.field]} of ${pick.issueKey}`,
       presentation: "indicator",
       replaces,
       request,

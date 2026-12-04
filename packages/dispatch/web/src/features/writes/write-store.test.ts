@@ -3336,7 +3336,7 @@ test("a stopped write stays kept for every inline caller and shows in Pending ch
               void snooze.submit(["ask-1"], "2026-12-05T09:00:00Z");
               break;
             case "search offer":
-              void pressOffer(writes, "Search offer", "PATCH", (bounds) =>
+              void pressOffer(writes, "Search offer", "this change", "PATCH", (bounds) =>
                 api.send(patch, bounds)
               ).catch(() => {});
               break;

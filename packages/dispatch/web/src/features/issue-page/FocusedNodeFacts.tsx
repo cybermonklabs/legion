@@ -44,6 +44,7 @@ import { type AgentPart, AgentParts, useAgentText } from "../refs/AgentName";
 import { postDeletion } from "../refs/post-marks";
 import { standsFailed } from "../refs/reference-target";
 import { useKeyedWrite } from "../writes/useKeyedWrite";
+import { DEFAULT_WRITE_WHAT } from "../writes/write-words";
 import { DetailsErrorLine, retryRead, useRetryHandOff } from "./details-error";
 import type { FocusedNode } from "./focused-node";
 import { recipient } from "./history-model";
@@ -368,6 +369,7 @@ function ItemControls({
   });
   const retry = useKeyedWrite({
     label: () => CONTROL_LABELS.retry_delivery,
+    what: DEFAULT_WRITE_WHAT,
     method: "POST",
     // The write stays out until the reads it set off have landed, failed or not, so that its
     // Retry reads busy until the page shows what it did.

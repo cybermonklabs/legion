@@ -150,6 +150,7 @@ export function IssuePriorityLine({
     // The line says why a write was refused, beside the control it came from.
     inline: true,
     label: () => `Advances of ${issue.key}`,
+    what: "what this issue advances",
     // One write to the issue, in press order with every other (`issue:<KEY>`).
     target: () => `issue:${issue.key}`,
     // The set and the revision of the read it was drawn from, both taken when the picker

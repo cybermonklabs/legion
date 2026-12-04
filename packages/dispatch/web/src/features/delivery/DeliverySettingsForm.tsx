@@ -308,6 +308,7 @@ function DeliverySettingsFields({
     write: (input: DeliverySettingsInput, bounds) => api.putDeliverySettings(input, bounds),
     inline: true,
     label: () => "Delivery settings saved",
+    what: "the delivery settings",
     onSettled: () => submitGuard.release(),
     // The press the save began under, which its holds after the answer keep live (`pressOfWrite`).
     onMutate: pressOfWrite,

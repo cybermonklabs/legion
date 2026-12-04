@@ -17,6 +17,7 @@ import {
   useWrites,
   type Write,
 } from "../writes/write-store";
+import { DEFAULT_WRITE_WHAT } from "../writes/write-words";
 import { NOTHING_KEPT, type WriteAnswer } from "./field-arrival";
 
 /** One write of an existing priority's owner or order: its id, what it changes, and the words the
@@ -578,12 +579,14 @@ export function usePriorityWrites(
     detail: (input: CreatePriorityInput) => input.title,
     kind: newPriorityWrite,
     label: (input) => `New priority “${input.title}”`,
+    what: DEFAULT_WRITE_WHAT,
     method: "POST",
     write: (input, bounds) => api.createPriority(input, bounds),
     onSettled: () => void refresh(),
   });
   const patch = useKeyedWrite({
     label: (patch_: PriorityPatch) => patch_.label,
+    what: DEFAULT_WRITE_WHAT,
     target: (patch_) => `priority:${patch_.id}`,
     request: (patch_) => priorityPatchRequest(patch_.id, patch_.input),
     onSettled: () => void refresh(),
@@ -592,6 +595,7 @@ export function usePriorityWrites(
     detail: (press: TextPress) => press.write,
     kind: priorityTextWrite,
     label: (press) => press.label,
+    what: DEFAULT_WRITE_WHAT,
     target: (press) => `priority:${press.write.id}`,
     request: ({ write }) => textRequest(write),
     // Counted here, on every write, rather than in the press's own callbacks, which TanStack

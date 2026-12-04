@@ -65,6 +65,7 @@ export function useAskSnooze(askId: string): AskSnoozeWrite {
         : api.snoozeAsk(press.askId, press.until, bounds).then(() => undefined),
     inline: true,
     label: ({ until }) => (until === null ? "Ask brought back now" : "Ask snoozed"),
+    what: ({ until }) => (until === null ? "the un-snooze" : "the snooze"),
     onMutate: async (press) => {
       await queryClient.cancelQueries({ queryKey: inboxKey });
       const previous = queryClient.getQueriesData<InboxRow[]>({ queryKey: inboxKey });
@@ -145,6 +146,7 @@ export function useAskSnoozeMany(): AskSnoozeManyWrite {
       // optimistic write with `pending` raised and no row rolled back. No caller sends an empty
       // id, so this is where that stays true rather than a case to handle.
       const writeOf = ids.map((id) => ({ id, request: askSnoozeRequest(id, until) }));
+      const what = ids.length === 1 ? "the snooze of 1 ask" : `the snooze of ${ids.length} asks`;
       setPending((count) => count + 1);
       const release = holdBackReads(queryClient, {
         endsOn: snoozeWritten,
@@ -169,6 +171,7 @@ export function useAskSnoozeMany(): AskSnoozeManyWrite {
               inline: true,
               kind: plainWrite,
               label: "Ask snoozed",
+              what,
               presentation: "indicator",
               request,
               target: `ask-snooze:${id}`,

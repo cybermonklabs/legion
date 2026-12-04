@@ -31,6 +31,7 @@ import {
 } from "../issue/parent-status/useParentStatusMove";
 import { retriesUnderItsKey, SendStoppedError, stoppedWriteNote } from "../writes/keyed-write";
 import { plainWrite, useWrites } from "../writes/write-store";
+import { DEFAULT_WRITE_WHAT } from "../writes/write-words";
 import { IN_WORK_STATUSES, statusText } from "./board-model";
 import type { TableAction } from "./issues-table-action-storage";
 import { type IssueListing, listingName } from "./issues-table-data";
@@ -244,13 +245,20 @@ export function useIssueTableActions({
       ? api.listIssues({ project: listing.project })
       : api.listIssues(advancesIssuesParams(listing));
 
-  const request = <T>(value: WriteRequest<T>, label: string, issue: string, key: string) => {
+  const request = <T>(
+    value: WriteRequest<T>,
+    label: string,
+    what: string,
+    issue: string,
+    key: string
+  ) => {
     actionWriteBegins(actionPress.current);
     const answer = writes.run({
       kind: plainWrite,
       detail: null,
       key,
       label,
+      what,
       presentation: "indicator",
       request: value,
       target: `issue:${issue}`,
@@ -283,6 +291,7 @@ export function useIssueTableActions({
         const answer = await request(
           issuePatchRequest(key, input),
           `Update ${key} from the issues table`,
+          `the change to ${key}`,
           key,
           write
         ).catch((error: unknown) => {
@@ -471,6 +480,7 @@ export function useIssueTableActions({
       const answer = await request(
         statusChangeRequest(epic, INTO_WORK),
         `Move ${epic} into work from the issues table`,
+        `the move of ${epic} into work`,
         epic,
         write
       );
@@ -819,6 +829,7 @@ export function useIssueTableActions({
           detail: recoveryKey,
           key,
           label: `Create epic “${title}”`,
+          what: `the epic “${title}”`,
           presentation: "indicator",
           method: "POST",
           write: (bounds) =>
@@ -953,6 +964,7 @@ export function useIssueTableActions({
           body: { body },
         },
         `Record the merge reason on ${from}`,
+        DEFAULT_WRITE_WHAT,
         from,
         reason
       );

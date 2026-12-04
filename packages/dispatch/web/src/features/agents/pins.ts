@@ -20,6 +20,7 @@ import { agentStateWritten } from "../../api/write-events";
 import { compareTimestamps, isTimestamp } from "../../lib/timestamps";
 import { useAgentText } from "../refs/AgentName";
 import { useKeyedWrite } from "../writes/useKeyedWrite";
+import { DEFAULT_WRITE_WHAT } from "../writes/write-words";
 import { storeAgentState } from "./unread";
 
 /** One press of a pin control: the session, and what the press makes of it. */
@@ -108,6 +109,7 @@ export function useAgentPinWrite(): (sessionId: string, pinned: boolean) => Prom
     }),
     label: ({ pinned, sessionId }) =>
       `${pinned ? "Pin" : "Unpin"} ${text.sessionText(sessionId, undefined)}`,
+    what: DEFAULT_WRITE_WHAT,
     onError: reread,
     onMutate: ({ pinned, sessionId }) => {
       const at = new Date().toISOString();

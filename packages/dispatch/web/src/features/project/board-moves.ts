@@ -139,6 +139,7 @@ export function useBoardMoves(
   const write = {
     inline: true,
     label: ({ key }: BoardMoveVariables) => `${key} moved on the board`,
+    what: ({ key }: BoardMoveVariables) => `the move of ${key}`,
     target: ({ key }: BoardMoveVariables) => `issue:${key}`,
     request: ({ input, key }: BoardMoveVariables) => issuePatchRequest(key, input),
     mutationKey: boardMoveMutationKey(project),

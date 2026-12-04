@@ -53,6 +53,7 @@ export const barNoteClassName = `shrink-0 px-3 py-2 text-xs ${textMutedOnSurface
 export function press<T>(
   writes: Writes,
   label: string,
+  what: string,
   method: WriteMethod,
   write: Attempt<T>
 ): Promise<T | null> {
@@ -61,6 +62,7 @@ export function press<T>(
     inline: true,
     kind: plainWrite,
     label,
+    what,
     method,
     presentation: "indicator",
     write,

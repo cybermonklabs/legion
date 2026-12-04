@@ -43,6 +43,7 @@ import { Timestamp } from "../refs/Timestamp";
 import { useKeymap, useKeymapScope } from "../shell/keymap";
 import { closestMatching, roveFocus } from "../shell/roving";
 import { useKeyedWrite } from "../writes/useKeyedWrite";
+import { DEFAULT_WRITE_WHAT } from "../writes/write-words";
 import { AttachmentLists, type AttachmentView } from "./AttachmentLists";
 import { ComponentDetails } from "./ComponentDetails";
 import {
@@ -122,6 +123,7 @@ export function ArchitecturePage({ project }: { project: string }): ReactNode {
   // every other write's (`PendingWritesIndicator`).
   const refresh = useKeyedWrite({
     label: (repo: string) => `Refresh of ${project}'s architecture source ${repo}`,
+    what: DEFAULT_WRITE_WHAT,
     method: "POST",
     write: (repo, bounds) => api.syncArchitectureSource(project, repo, bounds),
     onSettled: () => {

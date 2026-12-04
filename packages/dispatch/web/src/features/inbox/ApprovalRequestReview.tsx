@@ -218,6 +218,7 @@ export function ApprovalRequestReview({
   const chipShowsFormRefusal = chipRead.key === formRefusalKey && chipRead.versions === versions;
   const approve = useOutstandingAnswerWrite<Ask, ApprovePress>({
     label: (press) => `Approval of ${press.names}`,
+    what: "your approval",
     method: "POST",
     write: (press, bounds) =>
       api.answerAsk(press.ask.id, answerAskInput(press.ask, ["Approve"], ""), bounds),
