@@ -1984,7 +1984,11 @@ func (a *Admission) readmit(ctx context.Context, tx pgx.Tx, stored record.Issue,
 		// A new generation starts at admitted with nothing held: the start a parent held in
 		// awaiting_children goes with the generation that held it (record.Issue.ChildrenWait),
 		// as the hold and the wait on a person go. Its first phase waits on its open children
-		// under the children-first rule, as any re-admitted root's does.
+		// under the children-first rule, as any re-admitted root's does. A task held with the issue
+		// at the generation it leaves runs again where it stands (workflow's ReleaseHeldTasks).
+		if err := a.engine.ReleaseHeldTasks(ctx, tx, stored); err != nil {
+			return fmt.Errorf("release the held tasks of re-admitted %s: %w", stored.Key, err)
+		}
 		stored.Phase, stored.Hold, stored.Awaiting, stored.ChildrenWait = phase.Admitted, nil, nil, nil
 		// Another tree's work arriving without its run: the run it had was that tree's.
 		if !claim.IsTreeRoot(stored.Key, oldTree) {
@@ -4013,6 +4017,9 @@ func (a *Admission) startMidPhaseMembers(ctx context.Context, tx pgx.Tx, root re
 		// (accepting), a phase no step runs at, a member in awaiting_children, and a merging
 		// member whose pull request has merged.
 		owners []claim.Role
+		// scopes are the scopes the owners start on, one for each owner in its order: the scope of
+		// the task of the owner's step (workflow's PromotedScope).
+		scopes []workflow.TaskScope
 		roles  []roleToken
 		// carriedSlot is k12's exemption of the member's carried start, which the root's walk
 		// alone carries.
@@ -4073,6 +4080,15 @@ func (a *Admission) startMidPhaseMembers(ctx context.Context, tx pgx.Tx, root re
 			}
 		}
 		standing := midPhaseMember{issue: member, owners: owners, carriedSlot: carried}
+		// Each owner starts on the scope of the task of its step (workflow's PromotedScope), whose
+		// copy stands in that task's phase.
+		for _, owner := range owners {
+			scope, err := a.engine.PromotedScope(ctx, tx, member, owner)
+			if err != nil {
+				return err
+			}
+			standing.scopes = append(standing.scopes, scope)
+		}
 		for _, role := range claim.Roles {
 			// The tree's architect is promotion's own start, with the task that hands it its
 			// tree; a member's own architect, which the daemon started with that member's first
@@ -4082,9 +4098,9 @@ func (a *Admission) startMidPhaseMembers(ctx context.Context, tx pgx.Tx, root re
 			}
 			var token claim.Token
 			var err error
-			owner := slices.Contains(owners, role)
-			if owner {
-				token, err = a.engine.PromotedWorkerClaim(ctx, tx, member, role)
+			owner := slices.Index(owners, role)
+			if owner >= 0 {
+				token, err = workflow.PromotedWorkerClaim(standing.scopes[owner], role)
 			} else {
 				token, err = claim.NewToken(project, member.Key, role)
 			}
@@ -4094,7 +4110,7 @@ func (a *Admission) startMidPhaseMembers(ctx context.Context, tx pgx.Tx, root re
 				// slot repair passes over such an issue rather than failing the whole fact
 				// (resumeSlottedWorkers). The phase's own role is the member's work rather than
 				// a session brought back, and its token's refusal stays the fact's, as it was.
-				if !owner {
+				if owner < 0 {
 					continue
 				}
 				return err
@@ -4137,13 +4153,13 @@ func (a *Admission) startMidPhaseMembers(ctx context.Context, tx pgx.Tx, root re
 		// R9 judges the member before any role of it comes back, as startMidPhaseMembers' doc says.
 		var held, started bool
 		var err error
-		for _, owner := range standing.owners {
+		for i, owner := range standing.owners {
 			at := slices.IndexFunc(standing.roles, func(r roleToken) bool { return r.role == owner })
 			if held || at < 0 || !workflow.StartFor(runs[standing.roles[at].token], root, member.Generation, member.Phase) {
 				continue
 			}
 			started = true
-			if held, err = a.engine.StartPromotedWorker(ctx, tx, member, owner, standing.carriedSlot); err != nil {
+			if held, err = a.engine.StartPromotedWorker(ctx, tx, standing.scopes[i], owner, standing.carriedSlot); err != nil {
 				return err
 			}
 		}
@@ -4766,7 +4782,13 @@ func (a *Admission) resumeSlottedWorkers(ctx context.Context, tx pgx.Tx, issues 
 			startedArchitect(role.Issue.Key)
 			store.OnCommit(ctx, behind)
 		case sendPhaseEntry:
-			if err := a.engine.SendOwedEntry(ctx, tx, role.Issue, role.Role, role.Row); err != nil {
+			// The worker is sent its entry's work on the scope of its role's step's task
+			// (workflow's PromotedScope), as the promotion's start is.
+			scope, err := a.engine.PromotedScope(ctx, tx, role.Issue, role.Role)
+			if err != nil {
+				return err
+			}
+			if err := a.engine.SendOwedEntry(ctx, tx, scope, role.Role, role.Row); err != nil {
 				return fmt.Errorf("start the worker of slotted issue %s again: %w", role.Issue.Key, err)
 			}
 			store.OnCommit(ctx, behind)

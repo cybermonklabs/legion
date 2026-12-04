@@ -79,7 +79,6 @@ async function links(copy: string): Promise<Record<string, string | null>> {
   return found
 }
 
-/** What every entry of a checkout's skills/ links to: the tracked links, as they stand there. */
 function tracked(): Record<string, string> {
   return Object.fromEntries(skillNames.map((name) => [name, `../../../skills/${name}`]))
 }
@@ -116,13 +115,11 @@ afterAll(async () => {
   await rm(scratch, { recursive: true, force: true })
 }, 60_000)
 
-/** The tarball's members, one name a line. */
 async function members(tar: string): Promise<string[]> {
   const listed = await ran(["tar", "-tzf", tar], scratch)
   return listed.stdout.split("\n").filter((line) => line.length > 0)
 }
 
-/** <dir>/package packed as a tarball of its own, for the tarballs the check must refuse. */
 async function packDirectory(name: string): Promise<string> {
   const tar = join(scratch, `${name}.tgz`)
   await ran(["tar", "-czf", tar, "-C", join(scratch, name), "package"], scratch)
@@ -301,7 +298,6 @@ test("a prepack refused by a files pattern it cannot set the modes of leaves eve
 
 test("a prepack whose chmod fails after the swap puts every link back", async () => {
   const copy = await copyPackage("chmod-fails")
-  // A chmod first on PATH that fails: the prepack's last step, after every link is swapped.
   const shims = join(scratch, "chmod-fails-shims")
   await mkdir(shims)
   await Bun.write(join(shims, "chmod"), "#!/bin/sh\necho planted chmod failure >&2\nexit 1\n")

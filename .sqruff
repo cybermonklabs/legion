@@ -1,5 +1,3 @@
-# sqruff's configuration for the quality report (tools/quality): SQLFluff's rules, in Rust. Each
-# change from a default says why.
 [sqruff]
 dialect = postgres
 # Every rule, so that the ambiguity and reference rules (AM09, RF02, ...) run; the default is the

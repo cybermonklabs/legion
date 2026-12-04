@@ -154,7 +154,8 @@ func TestAMemberInAcceptingIsHeldByItsParentsArchitectWhateverItsCallerHandedOve
 // spec's news: the keyed agent's claim is named its holder, the reconcile queues the member's
 // news-only start naming that claim, since a start naming none reads back as the tester's own
 // token (record.SuperviseRequest.ClaimOf), and that start hands the news to the keyed agent's
-// claim. The tester's own claim is told nothing.
+// claim. The tester's own claim is told nothing. The start names the plan task of the step its
+// holder's row runs (record.OwedHolder.PlanTask), as every news-only start of a step does.
 func TestADesignNewsOfAStepAKeyedAgentWorksReachesThatAgentsClaim(t *testing.T) {
 	t.Parallel()
 	r := newNewsReconcileRig(t)
@@ -194,7 +195,7 @@ func TestADesignNewsOfAStepAKeyedAgentWorksReachesThatAgentsClaim(t *testing.T) 
 		t.Fatalf("reconcile the tree's news: %v", err)
 	}
 	starts := r.newsStarts()
-	want := record.SuperviseRequest{Op: "start", Tree: reconcileRoot, Role: claim.RoleTester, Claim: keyed, Generation: 1, Phase: phase.Testing, News: true}
+	want := record.SuperviseRequest{Op: "start", Tree: reconcileRoot, Role: claim.RoleTester, Claim: keyed, Generation: 1, Phase: phase.Testing, PlanTask: "t", News: true}
 	if len(starts) != 1 || starts[0].row.Issue != reconcileRoot || !reflect.DeepEqual(starts[0].request, want) {
 		t.Fatalf("the news-only starts = %+v, want one %+v on %s", starts, want, reconcileRoot)
 	}

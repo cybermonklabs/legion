@@ -1,10 +1,3 @@
-// The control subject a viewer takes a session's live view on (`agentStreamControlSubject`), over
-// the view's life, for both live views: Claude Code's (`./agent-stream-runner`) and Codex's
-// (`./codex/codex-agent-stream`). It takes the subject only once the session's connection is
-// admitted as the session (`admitted`), takes it again a moment after its subscription ended,
-// moves it when the view moves to another session id or the server swaps in a new connection, and
-// takes nothing on a connection closed for good or once the view stopped. What a control message
-// is answered with is each view's own (`answer`).
 import { type AgentStreamControlMessage, agentStreamControlSubject } from "@legion/contracts"
 import { messageFor } from "@legion/envoy-client/errors"
 import type { ChannelConnection, ChannelTopicSubscription } from "./channel-topics"
@@ -38,14 +31,7 @@ export interface ControlSubscriptionOptions {
    * the view's publisher, and no frame goes out. True by default.
    */
   readonly liveView?: boolean
-  /** Where a failure that must not stop the session is written. */
   readonly warn: (text: string) => void
-  /**
-   * Answers one `replay` or `watch` message on the control subject of `forSession`, the session
-   * the subscription was taken for: what goes to the message's reply inbox, if anything.
-   * `replying` says whether the message carries one. A throw is warned of, and the next message
-   * is read.
-   */
   readonly answer: (
     request: AgentStreamControlMessage,
     replying: boolean,
@@ -54,23 +40,17 @@ export interface ControlSubscriptionOptions {
 }
 
 export interface ControlSubscription {
-  /** Whether the view stopped: it takes no subject, and its frames go nowhere, from then on. */
   readonly stopped: boolean
   /** Publishes on the connection held now, unless the view stopped. A closed connection throws on
    *  a publish, and a throw here would end the view's reader for good, so its frames are dropped
    *  until the server swaps in a new connection; the ring keeps them for a replay. */
   publish(subject: string, payload: string): void
-  /** Takes the view's first control subject. */
   start(): void
-  /** The view moved to the session id `session` names now: the old id's subject goes at once, and
-   *  the new id's is taken once the connection may take it, so a later move before then takes its
-   *  own. */
   moved(): void
   /** The session's NATS connection closed for good and the server opened `connection` in its
    *  place (`channelReopener`): frames go out on it from now on, and the control subject is taken
    *  on it again once the connection is admitted as the session. */
   useConnection(connection: ChannelConnection): void
-  /** Stops answering the control subject. */
   stop(): void
 }
 
@@ -105,7 +85,6 @@ export function controlSubscription(options: ControlSubscriptionOptions): Contro
     if (subscription === taken) subscription = undefined
     if (stopped || options.session() !== forSession) return
     const retry = setTimeout(() => {
-      // Taken again meanwhile: by a new id's subject, or on the connection the server swapped in.
       if (stopped || options.session() !== forSession || subscription !== undefined) return
       subscribeWhenAdmitted(forSession)
     }, RESUBSCRIBE_MS)

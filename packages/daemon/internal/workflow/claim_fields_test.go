@@ -44,7 +44,7 @@ func TestAHookPromptNamesTheAgentOfItsRolesStep(t *testing.T) {
 			engine := testEngine(config.DesignGateRootIssues, nil)
 			hook := Hook{Name: "review-again", On: HookEventWorkBack, Every: 1, Roles: []claim.Role{claim.RoleTester}, Prompt: "Test it again."}
 			applyInTx(t, pool, engine, func(ctx context.Context, tx pgx.Tx) error {
-				return engine.fireHook(ctx, tx, issue, hook, phase.Reviewing, phase.Testing, 1, map[string]int{"reviewing-testing": 1}, nil)
+				return engine.fireHook(ctx, tx, noPlanScope(issue), hook, phase.Reviewing, phase.Testing, 1, map[string]int{"reviewing-testing": 1}, nil)
 			})
 			rows := issueOutboxOf(t, pool, issue.Key, string(record.OutboxKindHookPrompt))
 			if len(rows) != 1 {

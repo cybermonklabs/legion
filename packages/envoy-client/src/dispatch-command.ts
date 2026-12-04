@@ -20,14 +20,18 @@ import { goSpaceAtEnds, pathNamesNothingPattern } from "./go-space";
  * and `commandsHelp`, the refusal of an unknown command and the docs generator read them here.
  *
  * A field's kind decides its flags:
- * - string or enum: `--<field> <value>`, and `--<field>-file <path>` (`-` reads stdin, and one
- *   flag of a call may read it); `--<field> -` is refused, except `dispatch artifact --path`,
- *   whose value names a local file;
+ * - string or enum: `--<field> <value>`, and `--<field>-file <path>` (`-`, `/dev/stdin`,
+ *   `/dev/fd/0` and `/proc/self/fd/0` each read stdin, and one flag of a call may read it);
+ *   `--<field> -` is refused, except `dispatch artifact --path`, whose value names a local file
+ *   (`-` names the local file `-`, while `/dev/stdin`, `/dev/fd/0` and `/proc/self/fd/0` count as
+ *   a stdin reader whether `--path` gives it or `--path-file` reads it);
  * - integer or number: `--<field> <n>`;
  * - boolean: `--<field>` (true) and `--no-<field>` (false);
  * - nullable: `--clear-<field>` sends null;
  * - array of scalars: the singular flag, repeated (`--label a --label b`), and `--clear-<field>`
- *   sends an empty list; in an array of numbers that admits null, `none` is null;
+ *   sends an empty list; in an array of numbers that admits null, `none` is null; an `--image`
+ *   item names a local picture file, so `/dev/stdin`, `/dev/fd/0` and `/proc/self/fd/0` there
+ *   count as a stdin reader too, while `-` names the local file `-`;
  * - `options`: `--option "Label: description"`, repeated, split at the first ": "; and
  *   `--options-json <json>` for a list whose labels hold ": " themselves, which `commandLine`
  *   writes for such a list so every list round-trips;
@@ -167,6 +171,16 @@ export interface CommandFlagRow {
 }
 
 const STDIN = "-";
+/** The paths `parseCommand` counts as stdin, compared as written, so that only one flag of a call
+ *  reads it: `-` for `-file` flags (`readFileText` reads file descriptor 0), and `/dev/stdin`,
+ *  `/dev/fd/0` and `/proc/self/fd/0`, which `-file` flags, `dispatch artifact`'s upload path
+ *  (whether `--path` gives it or `--path-file` reads it) and `--image` pictures open as files. */
+const STDIN_PATHS: ReadonlySet<string> = new Set([
+  STDIN,
+  "/dev/stdin",
+  "/dev/fd/0",
+  "/proc/self/fd/0",
+]);
 /** What every `--<field>-file` and `--<field>-json-file` flag's help says of its bytes
  *  (`readFileText`, `parseCommand`'s `unstorable` parse). */
 const FILE_BYTES_RULE =
@@ -176,10 +190,20 @@ const OPTION_SEPARATOR = ": ";
 
 /**
  * The one text field whose value names a local file, so `--path -` names a file and is not
- * refused: `artifactCommand` in `packages/envoy-client/src/dispatch-commands/documents.ts`
- * uploads the file `--path` names.
+ * refused, while `/dev/stdin`, `/dev/fd/0` and `/proc/self/fd/0` count as a stdin reader whether
+ * `--path` gives the path or `--path-file` reads it: `artifactCommand` in
+ * `packages/envoy-client/src/dispatch-commands/documents.ts` uploads the file that path names.
  */
 const LOCAL_FILE_FIELD = { tool: "dispatch_artifact", field: "path" } as const;
+
+/**
+ * The field whose every item names a local picture file that the call opens as it sends
+ * (`localPicture` in `dispatch-picture-tools.ts`), so an item that names stdin counts as a stdin
+ * reader and `-` names the local file `-`: `imagesArgument` in
+ * `packages/contracts/src/dispatch-tools.ts` defines it, for `dispatch ask`, `comment` and
+ * `message`.
+ */
+const LOCAL_PICTURES_FIELD = "images";
 
 /** `dispatch_issue_update` → `issue-update`. */
 export function commandName(tool: string): string {
@@ -493,18 +517,28 @@ export function parseCommand(
   const bareDashes = new Set<string>();
   let help = false;
   let dryRun = false;
-  let stdinFlag: string | undefined;
+  // The first stdin reader as the refusal names it (e.g. `--run-file -`).
+  let stdinReader: string | undefined;
   // The field and the bytes of the first file or stdin a flag read whose bytes are not UTF-8.
   let unstorable: { readonly field: string; readonly bytes: Uint8Array } | undefined;
 
-  const read = (flag: string, field: string, path: string): string | undefined => {
-    if (path === STDIN) {
-      if (stdinFlag !== undefined) {
-        problems.push(`${stdinFlag} and ${flag} both read stdin (-); only one flag can`);
-        return undefined;
-      }
-      stdinFlag = flag;
+  // A second read of stdin from a pipe gets nothing, since the first took all of it, so the
+  // second flag is refused and not read.
+  const takesStdin = (reader: string): boolean => {
+    if (stdinReader !== undefined) {
+      problems.push(`${stdinReader} and ${reader} both read stdin; only one flag can`);
+      return false;
     }
+    stdinReader = reader;
+    return true;
+  };
+  // A path an upload opens (`dispatch artifact`'s file, or an `--image` picture) reads stdin when
+  // it names stdin, whichever flag gave it; `-` there names the local file `-`.
+  const uploadReadsStdin = (reader: string, path: string): void => {
+    if (path !== STDIN && STDIN_PATHS.has(path)) takesStdin(reader);
+  };
+  const read = (flag: string, field: string, path: string): string | undefined => {
+    if (STDIN_PATHS.has(path) && !takesStdin(`${flag} ${path}`)) return undefined;
     try {
       return io.readText(path);
     } catch (error) {
@@ -618,21 +652,18 @@ export function parseCommand(
       value = next;
       index++;
     }
+    const isLocalFile = tool === LOCAL_FILE_FIELD.tool && field === LOCAL_FILE_FIELD.field;
     switch (action) {
       case "set": {
         // Claimed whatever the value, so a repeat is named even after a value that did not parse.
         const claimed = claim(field, flag, false);
         const parsed = info.kind === "number" ? number(flag, value) : value;
         if (claimed && parsed !== undefined) args[field] = parsed;
+        if (claimed && isLocalFile) uploadReadsStdin(`${flag} ${value}`, value);
         // A bare `-` meant as stdin would go out as the one character, so it is refused, naming
         // the `-file` twin that reads stdin. It is still claimed and stored above, so a later
         // bare issue key reads `--issue is already -`.
-        if (
-          info.kind === "string" &&
-          value === STDIN &&
-          !(tool === LOCAL_FILE_FIELD.tool && field === LOCAL_FILE_FIELD.field) &&
-          !bareDashes.has(flag)
-        ) {
+        if (info.kind === "string" && value === STDIN && !isLocalFile && !bareDashes.has(flag)) {
           bareDashes.add(flag);
           problems.push(
             `${flag} - sends the one character "-". ${flag}-file <path> reads ${flag} from a file, and ${flag}-file - reads it from stdin. One flag of a call may read stdin.`
@@ -642,7 +673,10 @@ export function parseCommand(
       }
       case "file": {
         const text = read(flag, field, value);
-        if (text !== undefined && claim(field, flag, false)) args[field] = text;
+        if (text !== undefined && claim(field, flag, false)) {
+          args[field] = text;
+          if (isLocalFile) uploadReadsStdin(`${flag} ${value} (which holds ${text})`, text);
+        }
         break;
       }
       case "json":
@@ -654,6 +688,7 @@ export function parseCommand(
       }
       case "append": {
         if (!claim(field, flag, true)) break;
+        if (field === LOCAL_PICTURES_FIELD) uploadReadsStdin(`${flag} ${value}`, value);
         const { prefix } = entry;
         // The prefix alone names nobody: `--mention-role ''` would send `role:`. A value that
         // carries the prefix itself would send it twice (`role:role:x`), which the schema refuses

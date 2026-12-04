@@ -51,11 +51,12 @@ func OwedNewsItems(news TreeNews, root string) []OwedNewsItem {
 // the send and the root architect's summary all name it (NewsClaims.HolderOf): the claim of the
 // role of the member's step that takes work and that agent works (PhaseHolder), or, for a member
 // in accepting, the architect that owns it. Issue is the issue whose role that claim holds, the
-// member itself or the issue the owning architect's token names, Role is that role, and Token is
-// the claim's.
+// member itself or the issue the owning architect's token names, Role is that role, Phase is the
+// phase of that running step (empty for an architect), and Token is the claim's.
 type NewsHolder struct {
 	Issue Issue
 	Role  claim.Role
+	Phase phase.Phase
 	Token claim.Token
 }
 
@@ -77,7 +78,8 @@ func PhaseHolder(ctx context.Context, tx pgx.Tx, c *NewsClaims, phases PhaseRead
 	if at < 0 {
 		return NewsHolder{}, false, nil
 	}
-	role := running[at].Role
+	step := running[at]
+	role := step.Role
 	if _, err := claim.NewToken(c.project, member.Key, role); err != nil {
 		return NewsHolder{}, false, nil
 	}
@@ -89,7 +91,7 @@ func PhaseHolder(ctx context.Context, tx pgx.Tx, c *NewsClaims, phases PhaseRead
 	if err != nil {
 		return NewsHolder{}, false, fmt.Errorf("resolve the worker claim of %s's %s step: %w", member.Key, role, err)
 	}
-	return NewsHolder{Issue: member, Role: role, Token: token}, true, nil
+	return NewsHolder{Issue: member, Role: role, Phase: step.Phase, Token: token}, true, nil
 }
 
 // NewsClaims names the holder of each member of one tree (HolderOf). project is the tree's project
@@ -298,13 +300,16 @@ func (c *NewsClaims) RootArchitect() (NewsHolder, bool) {
 
 // OwedHolder is the holder of one told row news owes (NewsHolder), with what the record holds of
 // its claim: Entry, the entry its role's phases row names, read for every owed holder, 0 where the
-// row names none, and its run (RoleRun: its queued starts and its claim). An architect's entry is
-// read as a phase worker's is: a root's architect holds a phases row that states the work it is
-// owed, and a child's own architect, which no start hands an entry, holds none.
+// row names none, PlanTask, the plan task that row runs (PhaseRow.StepTask, empty for a run with
+// no plan rows and for an architect), and its run (RoleRun: its queued starts and its claim). An
+// architect's entry is read as a phase worker's is: a root's architect holds a phases row that
+// states the work it is owed, and a child's own architect, which no start hands an entry, holds
+// none.
 type OwedHolder struct {
 	NewsHolder
-	Entry int64
-	Run   RoleRun
+	Entry    int64
+	PlanTask string
+	Run      RoleRun
 }
 
 // ReadOwedHolders is the one read of who is told each told row of keys, rows owed news: the holder
@@ -346,7 +351,11 @@ func ReadOwedHolders(ctx context.Context, tx pgx.Tx, records Store, claims *News
 		if err != nil {
 			return nil, err
 		}
-		holder.Entry = PhaseRowOf(rows, holder.Role).Entry
+		row := PhaseRowOf(rows, holder.Role)
+		holder.Entry = row.Entry
+		if holder.Role != claim.RoleArchitect {
+			holder.PlanTask = row.StepTask
+		}
 		holders[key] = holder
 		runKeys = append(runKeys, RoleRunKey{Token: holder.Token, Issue: holder.Issue.Key, Role: holder.Role, Generation: holder.Issue.Generation})
 	}
