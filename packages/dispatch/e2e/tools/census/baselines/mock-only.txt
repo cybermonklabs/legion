@@ -13,6 +13,7 @@ packages/dispatch/web/src/features/agents/BroadcastPage.test.tsx	a refused mark 
 packages/dispatch/web/src/features/agents/BroadcastPage.test.tsx	opening a broadcast marks the recipient's answers read by id, and only the session's own
 packages/dispatch/web/src/features/architecture/ArchitecturePage.test.tsx	the Not architectural… form on an Unassigned row PATCHes none with the reason
 packages/dispatch/web/src/features/conversation/MentionComposer.test.tsx	Ctrl+Enter sends while Enter, whitespace, and IME composition leave the draft intact
+packages/dispatch/web/src/features/conversation/MentionComposer.test.tsx	a Ctrl+Enter that ends an IME composition in Safari, at keyCode 229, sends nothing
 packages/dispatch/web/src/features/conversation/MentionComposer.test.tsx	a command on a plain legacy reply stays verbatim and sends no delivery
 packages/dispatch/web/src/features/conversation/MentionComposer.test.tsx	a command overrides a targeted legacy reply's inherited delivery
 packages/dispatch/web/src/features/conversation/MentionComposer.test.tsx	a comment that names nobody preserves /btw and omits delivery
@@ -32,8 +33,8 @@ packages/dispatch/web/src/features/doc/ApprovalChip.test.tsx	clicking Approve po
 packages/dispatch/web/src/features/going/ConversationView.test.tsx	Copy of an answer gives each time in it as the words it shows, never its link	#3924
 packages/dispatch/web/src/features/inbox/AskAnswerArea.test.tsx	opening the ask's @ picker reads the registry again, so a session started since the last poll is offered
 packages/dispatch/web/src/features/inbox/AskRecipients.test.tsx	the recipients are read again once their injected staleness passes, not before	#7125
-packages/dispatch/web/src/features/inbox/AssigneeFilter.test.tsx	the people are read on the first open and then kept, never on a render
 packages/dispatch/web/src/features/inbox/Inbox.test.tsx	an unchanged old Inbox cache does not refetch every thread on remount
+packages/dispatch/web/src/features/inbox/Inbox.test.tsx	the people are read on the assignee control's first open and then kept, never on a render
 packages/dispatch/web/src/features/inbox/ReadingPane.test.tsx	on a phone the item names the waiting lead document while the second is still being read
 packages/dispatch/web/src/features/inbox/ReadingPane.test.tsx	on a phone the item shows no approval state while the second document is still being read
 packages/dispatch/web/src/features/issue-page/IssueMargin.test.tsx	a value set elsewhere for Add's last entry shuts its open menu, so Add comes back with its menu closed
@@ -52,7 +53,6 @@ packages/dispatch/web/src/features/issue/IssuePage.test.tsx	IssuePage does not s
 packages/dispatch/web/src/features/issue/IssuePage.test.tsx	IssuePage opens the issue's collaborators at their own address	#2813
 packages/dispatch/web/src/features/issue/IssuePage.test.tsx	IssuePage reads no document's text on the Spec filter, nor an image's when it opens	#2813
 packages/dispatch/web/src/features/issue/RelatedItems.test.tsx	a title below the floor and a dialog with no project ask nothing
-packages/dispatch/web/src/features/issue/RepoControl.test.tsx	RepoControl sends null for an emptied box
 packages/dispatch/web/src/features/issue/issue-writes.test.tsx	IssuePage does not retry an empty title draft after a failed save
 packages/dispatch/web/src/features/issue/issue-writes.test.tsx	IssuePage does not retry an invalid route draft after a failed save
 packages/dispatch/web/src/features/issue/issue-writes.test.tsx	IssuePage drains a title draft after a different issue write settles
@@ -60,6 +60,7 @@ packages/dispatch/web/src/features/issue/issue-writes.test.tsx	IssuePage ignores
 packages/dispatch/web/src/features/issue/issue-writes.test.tsx	IssuePage ignores a same-task duplicate title save
 packages/dispatch/web/src/features/issue/issue-writes.test.tsx	IssuePage ignores same-task duplicate route saves
 packages/dispatch/web/src/features/issue/issue-writes.test.tsx	IssuePage retries a failed drained title before sending the queued route
+packages/dispatch/web/src/features/issue/parent-status/status-writers.test.tsx	every status writer of the page asks > `the header's ${name}, held while its question checks, keeps the focus and sends nothing more`
 packages/dispatch/web/src/features/issue/parent-status/status-writers.test.tsx	every status writer of the page asks > the issues table's New epic, over an issue in work, before its create
 packages/dispatch/web/src/features/margin/MentionComposer.margin.test.tsx	Composer posts a document ask and comment to the artifact routes
 packages/dispatch/web/src/features/margin/MentionComposer.margin.test.tsx	edit Composer saves the text in the field at Save time, not the text of the last render

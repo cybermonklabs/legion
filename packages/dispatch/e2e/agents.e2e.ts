@@ -44,7 +44,7 @@ import { distinctKeys, type KeyedWrite, keyedWrite } from "./keyed-writes";
 import { setCreatedAt } from "./seed";
 import { sessionIds } from "./session-ids";
 import { closeControlPanel } from "./table-controls";
-import { expect, type Locator, type Page, test } from "./test";
+import { type Browser, expect, type Locator, type Page, test } from "./test";
 import { assertPageFits } from "./unclipped";
 import { asUser } from "./users";
 
@@ -341,8 +341,8 @@ test("Agents puts who needs you first, groups the rest by what each is doing, sh
       new RegExp(`\\?agent=${planner.session_id}&${selected}assignee=everyone$`, "u")
     );
     const inbox = page.locator("main");
-    const chip = inbox.getByRole("link", { name: "Clear agent filter" });
-    await expect(chip).toHaveText("Asks from Planner · clear");
+    const chip = inbox.getByRole("button", { name: "Clear agent filter" });
+    await expect(chip).toHaveText("Asks from Planner×");
     await expect(inbox.locator('[data-inbox-section="agent"]')).toHaveCount(2);
     await expect(list.getByText("Second", { exact: true })).toBeVisible();
     await expect(list.getByText("Fourth", { exact: true })).toBeVisible();
@@ -354,7 +354,7 @@ test("Agents puts who needs you first, groups the rest by what each is doing, sh
     // Clearing the agent keeps the filter the pill arrived with, and the row it was reading.
     await chip.click();
     await expect(page).toHaveURL(new RegExp(`/\\?${selected}assignee=everyone$`, "u"));
-    await expect(inbox.getByRole("link", { name: "Clear agent filter" })).toHaveCount(0);
+    await expect(inbox.getByRole("button", { name: "Clear agent filter" })).toHaveCount(0);
   } finally {
     await alice.close();
   }
@@ -882,6 +882,66 @@ test("the header checkbox selects and clears only the rows the filters match, by
   } finally {
     await alice.close();
   }
+});
+
+/** The select-all header's height before a tick and once Clear selection is drawn, at 1024x768
+ *  in a context with touch or with a mouse; and the first row of the list does not move. Below
+ *  1280 px, where a pointer of the device is coarse, every button keeps its 44 px floor
+ *  (`styles.css`'s `touch-floor`), so a header lower than that would grow under Clear selection
+ *  as it appears and move every row of the list (R4). Chromium reads touch as a coarse pointer. */
+async function headerAcrossATick(
+  browser: Browser,
+  hasTouch: boolean
+): Promise<{ after: number; before: number }> {
+  const session = (id: string, title: string): FakeSession => ({
+    capabilities: ["aside", "btw"],
+    dir: `/workspaces/${id}`,
+    machine_id: "build-host",
+    roles: ["planner"],
+    session_id: `${id}-session`,
+    title,
+  });
+  await setLiveSessions([session("planner-a", "Planner A"), session("planner-b", "Planner B")]);
+  const alice = await asUser(browser, "alice", { hasTouch });
+  try {
+    const page = await alice.newPage();
+    await page.setViewportSize({ height: 768, width: 1024 });
+    await page.goto("/agents");
+    const agents = page.getByRole("region", { name: "Agents" });
+    const header = agents
+      .getByRole("checkbox", { name: "Select all matching agents" })
+      .locator("xpath=..");
+    const height = async () => Math.round((await header.boundingBox())?.height ?? Number.NaN);
+    const first = shownAgentRows(page).first();
+    await expect(first).toBeVisible();
+    const top = async () => Math.round((await first.boundingBox())?.y ?? Number.NaN);
+    const before = await top();
+    const heightBefore = await height();
+    await agents.getByRole("checkbox", { name: "Select Planner B for broadcast" }).check();
+    await expect(agents.getByRole("button", { name: "Clear selection" })).toBeVisible();
+    await expect.poll(top, { message: "ticking a row moved the first row" }).toBe(before);
+    return { after: await height(), before: heightBefore };
+  } finally {
+    await alice.close();
+  }
+}
+
+test("at 1024 px ticking a row moves no row: the select-all header keeps its height as Clear selection appears", async ({
+  browser,
+}) => {
+  expect(
+    await headerAcrossATick(browser, true),
+    "with touch the select-all header is not Clear selection's 44 px before and after a tick"
+  ).toEqual({ after: 44, before: 44 });
+});
+
+test("at 1024 px ticking a row moves no row with a mouse: the select-all header stays 32 px", async ({
+  browser,
+}) => {
+  expect(
+    await headerAcrossATick(browser, false),
+    "with a mouse the select-all header is not its own 32 px before and after a tick"
+  ).toEqual({ after: 32, before: 32 });
 });
 
 // Select-all ticks rows in `toggleMatching`'s order, and the chips name the selection in the order

@@ -1,3 +1,4 @@
+packages/dispatch/web/src/components/DisplayMenu.test.tsx	a host's trigger class and row height take the place of the menu's own, and only a section with a heading draws a legend
 packages/dispatch/web/src/features/ask-body/AskHeader.test.tsx	the card says when it was asked in one time, short under 32rem of body and long wider, and a record says it long
 packages/dispatch/web/src/features/delivery/Sparkbars.test.tsx	Sparkbars colours a bar that meets the target met and one that misses it missed
 packages/dispatch/web/src/features/delivery/Sparkbars.test.tsx	Sparkbars draws a bar per day and one dashed target line
@@ -21,7 +22,6 @@ packages/dispatch/web/src/features/issue-page/shared-controls.options.test.tsx	t
 packages/dispatch/web/src/features/issue-page/shared-controls.options.test.tsx	the priorities' trigger has the height of its siblings in Details
 packages/dispatch/web/src/features/issue-page/shared-controls.tooltips.test.tsx	inside NoTooltips AgentName's link draws in the page's ink with its underline
 packages/dispatch/web/src/features/issue-page/shared-controls.tooltips.test.tsx	inside NoTooltips the components picker's trigger draws in the page's colours
-packages/dispatch/web/src/features/issue-page/shared-controls.tooltips.test.tsx	inside NoTooltips the repository's clear control is described by what its title said, and a refusal is the page's failed red
 packages/dispatch/web/src/features/priorities/PrioritiesPage.test.tsx	a 94-character title shows whole on its row, with no clamp and no cut
 packages/dispatch/web/src/features/priorities/PrioritiesPage.test.tsx	a row counts the work in flight, waiting and in backlog or icebox, shows its newest event, and what closed when asked
 packages/dispatch/web/src/features/refs/AgentName.test.tsx	the control variant keeps the host control around a user or system actor's id

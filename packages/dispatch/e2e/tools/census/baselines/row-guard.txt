@@ -276,27 +276,27 @@ packages/dispatch/e2e/__tests__/replace-blocks-guard.test.ts	a scratch database 
 packages/dispatch/e2e/__tests__/replace-blocks-guard.test.ts	a start that fails prints the instance's log without the hand-over message
 packages/dispatch/e2e/__tests__/report-gate.test.ts	%s	#7142
 packages/dispatch/e2e/__tests__/report-gate.test.ts	%s	#7142
+packages/dispatch/e2e/__tests__/report-gate.test.ts	`${input} chooses ${mode}`	#7142
+packages/dispatch/e2e/__tests__/report-gate.test.ts	`a planted test.setTimeout(300_000) in a row titled by an identifier fails the gate (${ earlierTree ? "earlier tree" : "directory" })`	#7142
+packages/dispatch/e2e/__tests__/report-gate.test.ts	`one title of four that one call builds renamed at the head: its old key ${ mode === "this tree" ? "fails the gate" : "is passed over" } (${mode})`	#7142
+packages/dispatch/e2e/__tests__/report-gate.test.ts	`rows passed over are counted and listed without failure (${ earlierTree ? "earlier tree" : "directory" })`	#7142
+packages/dispatch/e2e/__tests__/report-gate.test.ts	`this tree's report refuses an unresolved passing row ${hasCommit ? "with" : "without"} gitCommit metadata`	#7142
 packages/dispatch/e2e/__tests__/report-gate.test.ts	a base with no list runs no comparison and says so; a head with no list is refused	#7142
 packages/dispatch/e2e/__tests__/report-gate.test.ts	a directory holding report.json and report-html/ is one report (single mode)	#7142
 packages/dispatch/e2e/__tests__/report-gate.test.ts	a key added to either allow-list fails only-shrink, including a same-size swap	#7142
 packages/dispatch/e2e/__tests__/report-gate.test.ts	a key removed from a list, with the row fixed, passes	#7142
-packages/dispatch/e2e/__tests__/report-gate.test.ts	a planted test.setTimeout(300_000) in a row titled by an identifier fails both modes	#7142
 packages/dispatch/e2e/__tests__/report-gate.test.ts	a row of the head's own report that resolves is never passed over	#7142
 packages/dispatch/e2e/__tests__/report-gate.test.ts	a row resolves to its call through the listing after a line is inserted above it	#7142
 packages/dispatch/e2e/__tests__/report-gate.test.ts	a row with no passing result is judged by no rule	#7142
 packages/dispatch/e2e/__tests__/report-gate.test.ts	an unmarked row of 2 s or more that the slow-row allow-list names passes	#7142
 packages/dispatch/e2e/__tests__/report-gate.test.ts	directory mode takes the slowest passing result across reports and reads no record	#7142
-packages/dispatch/e2e/__tests__/report-gate.test.ts	earlier-tree and directory reads count and list rows passed over without failure	#7142
 packages/dispatch/e2e/__tests__/report-gate.test.ts	inventory plant: removing a fixture file from the listing names all its keys	#7142
-packages/dispatch/e2e/__tests__/report-gate.test.ts	one report, a directory holding one, and a directory of two or more choose the mode	#7142
-packages/dispatch/e2e/__tests__/report-gate.test.ts	one title of four that one call builds renamed at the head fails this tree and is passed over in earlier reads	#7142
 packages/dispatch/e2e/__tests__/report-gate.test.ts	record over a directory writes every row's slowest passing result, not failed attempts	#7142
-packages/dispatch/e2e/__tests__/report-gate.test.ts	rowLimit("short", "listing", "listing", "listing", "listing")	#7142
-packages/dispatch/e2e/__tests__/report-gate.test.ts	rowLimit("short", "short", "listing", "listing")	#7142
+packages/dispatch/e2e/__tests__/report-gate.test.ts	rowLimit("short", "short", "listing")	#7142
+packages/dispatch/e2e/__tests__/report-gate.test.ts	rowLimit("short", { atOnce: ["listing", "listing"] })	#7142
 packages/dispatch/e2e/__tests__/report-gate.test.ts	the CLI writes the verdict and errors to the runner summary and exits 2 for usage	#7142
 packages/dispatch/e2e/__tests__/report-gate.test.ts	the record names each run it read	#7142
 packages/dispatch/e2e/__tests__/report-gate.test.ts	the rows read are counted per job tag, including both sign-in rows and a tag across files	#7142
-packages/dispatch/e2e/__tests__/report-gate.test.ts	this tree's report refuses an unresolved passing row with gitCommit metadata and without it	#7142
 packages/dispatch/e2e/__tests__/report-gate.test.ts	timeout: a report-only override marks this tree, earlier reads ignore it, and a last failure uses source	#7142
 packages/dispatch/e2e/__tests__/report-gate.test.ts	timeout: this tree's real report decides conditional, computed-member and serial retry timeouts	#7142
 packages/dispatch/e2e/__tests__/round-robin-proxy.test.ts	DISPATCH_E2E_PROCESSES > A's and B's ports join the collision check in two-process mode only

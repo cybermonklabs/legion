@@ -40,6 +40,7 @@ packages/dispatch/web/src/features/inbox/AskRecipients.stopped-writes.test.tsx	s
 packages/dispatch/web/src/features/inbox/AskRecipients.stopped-writes.test.tsx	stoppedWriteNote("the unsubscribe", "made", { stopped: new SendStoppedError(), })	#6606
 packages/dispatch/web/src/features/inbox/DeclineControl.test.tsx	stoppedWriteNote("your decline", "made", { anew: "Pressing Decline to answer again sends a new decline.", })
 packages/dispatch/web/src/features/inbox/Inbox.test.tsx	stoppedWriteNote("the snooze", "saved", { method: "PUT", stopped: new SendStoppedError(), })
+packages/dispatch/web/src/features/inbox/Inbox.test.tsx	stoppedWriteNote("the snooze", "saved", { method: "PUT", stopped: new SendStoppedError(), })
 packages/dispatch/web/src/features/inbox/Inbox.test.tsx	stoppedWriteNote("the snooze", "saved", { stopped: new SendStoppedError(), })	#6606
 packages/dispatch/web/src/features/inbox/dismiss.test.tsx	stoppedWriteNote("the dismissal of 1 thread", "made", { anew: "Dismissing it again sends a new write.", })
 packages/dispatch/web/src/features/inbox/dismiss.test.tsx	stoppedWriteNote("the move of 1 thread back to the Inbox", "made", { anew: "Moving it back again sends a new write.", })
