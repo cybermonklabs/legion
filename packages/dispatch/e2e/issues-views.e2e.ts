@@ -36,9 +36,11 @@ import {
   type BoardParts,
   boardFacts,
   cardsOf,
+  type DrawnLines,
   EVERY_COL,
   issuesTable,
   measuredWork,
+  readDrawnLines,
   readFilter,
   routeLive,
   rowKeys,
@@ -2211,79 +2213,19 @@ test("one Escape closes a measure header's tooltip shown while a filter's panel 
   }
 });
 
-/** What a cell draws: its lines, each its characters from left to right, and its width in px. */
-interface CellLines {
-  lines: string[];
-  width: number;
-}
-
-/** The lines the Created by cell of each creator of `ids` draws, by the creator's session id,
- *  read off the characters the cell draws as `chipLines` in `priorities.e2e.ts` reads a claim
- *  chip's: two characters on one line when their tops lie within half a line of each other, each
- *  line from left to right, spaces left out. A character counts only where its box's centre lies
- *  inside the box of its nearest ancestor that clips it, so a line the cell's clamp cuts away is
- *  no line of the cell. A creator whose cell the table does not draw now is left out. */
+/** The lines the Created by cell of each creator of `ids` draws (`readDrawnLines`), by the
+ *  creator's session id: the cell that holds the creator's name, its lines parted by the name's
+ *  line height, and a line the cell's clamp cuts away no line of it (`clip`). A creator whose
+ *  cell the table does not draw now is left out. */
 function createdByLines(
   table: Locator,
   ids: readonly string[]
-): Promise<Record<string, CellLines>> {
-  return table.evaluate((element, creators) => {
-    const read: Record<string, CellLines> = {};
-    for (const id of creators) {
-      const name = element.querySelector(`tbody [data-agent-name="${id}"]`);
-      const cell = name?.closest("td");
-      if (name === null || cell === null || cell === undefined) continue;
-      const half = Number.parseFloat(getComputedStyle(name).lineHeight) / 2 || 8;
-      const drawn: { char: string; left: number; top: number }[] = [];
-      const walker = document.createTreeWalker(cell, NodeFilter.SHOW_TEXT);
-      for (let node = walker.nextNode(); node !== null; node = walker.nextNode()) {
-        // The box that clips this text: its nearest ancestor, the cell at the farthest, whose
-        // overflow is not visible, such as the cell's line clamp.
-        let clip: DOMRect | undefined;
-        for (let box = node.parentElement; box !== null; box = box.parentElement) {
-          const style = getComputedStyle(box);
-          if (style.overflowX !== "visible" || style.overflowY !== "visible") {
-            clip = box.getBoundingClientRect();
-            break;
-          }
-          if (box === cell) break;
-        }
-        let end = 0;
-        for (const char of node.textContent ?? "") {
-          const start = end;
-          end += char.length;
-          if (char.trim() === "") continue;
-          const range = document.createRange();
-          range.setStart(node, start);
-          range.setEnd(node, end);
-          const rect = range.getBoundingClientRect();
-          if (rect.width === 0 || rect.height === 0) continue;
-          const x = rect.left + rect.width / 2;
-          const y = rect.top + rect.height / 2;
-          const clipped =
-            clip !== undefined &&
-            (x < clip.left || x > clip.right || y < clip.top || y > clip.bottom);
-          if (!clipped) drawn.push({ char, left: rect.left, top: rect.top });
-        }
-      }
-      const lines: (typeof drawn)[] = [];
-      for (const one of [...drawn].sort((a, b) => a.top - b.top)) {
-        const line = lines[lines.length - 1];
-        if (line !== undefined && one.top - (line[0]?.top ?? one.top) <= half) line.push(one);
-        else lines.push([one]);
-      }
-      read[id] = {
-        lines: lines.map((line) =>
-          [...line]
-            .sort((a, b) => a.left - b.left)
-            .map((one) => one.char)
-            .join("")
-        ),
-        width: Math.round(cell.getBoundingClientRect().width),
-      };
-    }
-    return read;
-  }, ids);
+): Promise<Record<string, DrawnLines>> {
+  return table.evaluate(readDrawnLines, {
+    around: "td",
+    boxes: Object.fromEntries(ids.map((id) => [id, `tbody [data-agent-name="${id}"]`])),
+    clip: true,
+  });
 }
 
 // dispatch://INFRA-3221 (the architect's decisions of comments 2b0fd08c and b45e5326): a Legion
@@ -2339,7 +2281,7 @@ test('a Created by cell at 1440 draws its creator\'s key whole, and no line of i
     // or the box can scroll no further.
     const ids = creators.map((creator) => creator.id);
     const scroller = page.getByTestId("issues-table-scroll");
-    const cells: Record<string, CellLines> = {};
+    const cells: Record<string, DrawnLines> = {};
     for (let pass = 1; pass <= 20 && ids.some((id) => cells[id] === undefined); pass++) {
       Object.assign(
         cells,

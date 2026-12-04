@@ -324,10 +324,19 @@ export function AgentName(props: AgentNameProps): ReactNode {
   );
 }
 
-/** A name as `AgentName` draws it: a no-break space in place of each run of whitespace before a
- *  "·", so no line of the name starts with the dot a title parts its words with. */
+/** The dot a session's title parts its words with ("Legion architect · INFRA-3320"), and that
+ *  Dispatch's own words part a name from what follows it with ("Claimed by <holder> · since"). */
+export const MIDDLE_DOT = "·";
+
+/** Each run of whitespace before a `MIDDLE_DOT`, the place no line of drawn text breaks at. */
+const BEFORE_MIDDLE_DOT = new RegExp(String.raw`\s+(?=${MIDDLE_DOT})`, "g");
+
+/** Text as Dispatch draws it: a no-break space in place of each run of whitespace before a "·"
+ *  (`MIDDLE_DOT`), so no line of it starts with that dot: a name as `AgentName` draws it, whose
+ *  title parts its words with one, and a sentence that names one, as a claim's tooltip does
+ *  (`ClaimChip`), whose own "·" parts the holder's name from the claim's age. */
 export function noBreakBeforeMiddleDot(text: string): string {
-  return text.replace(/\s+(?=·)/g, "\u00a0");
+  return text.replace(BEFORE_MIDDLE_DOT, "\u00a0");
 }
 
 function SessionAgentName({

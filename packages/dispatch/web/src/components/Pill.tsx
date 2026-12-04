@@ -80,16 +80,29 @@ export function pillClassName(
   return `${shape} ${pillToneClassName(tone, onPage)}`;
 }
 
+/** Whether `element`'s own words take more than one line, read off the drawn element: no CSS
+ *  reads how many lines an element's words take, so its content box's height - its box's, less
+ *  its padding and borders above and below - is read against one of its lines, and more than one
+ *  and a half lines is more than one. Where nothing is laid out (happy-dom) it is one line. */
+export function takesMoreThanOneLine(element: HTMLElement): boolean {
+  const style = getComputedStyle(element);
+  const edges = [
+    style.paddingTop,
+    style.paddingBottom,
+    style.borderTopWidth,
+    style.borderBottomWidth,
+  ].reduce((sum, value) => sum + (Number.parseFloat(value) || 0), 0);
+  return element.getBoundingClientRect().height - edges > Number.parseFloat(style.lineHeight) * 1.5;
+}
+
 /**
  * Whether a pill drawn in the shape that wraps (`pillClassName`'s `wraps`) takes more than one
- * line, for its corners, read off the drawn pill (`ref`): no CSS reads how many lines an
- * element's own words take, so its content box's height is read against one of its lines, and
- * more than one and a half lines is more than one. Read before the first paint, and again each
- * time the pill's size changes - its column narrowed or widened, a name or an age arrived - in
- * the render that change schedules, batched with the page's own rather than forced inside the
- * frame: forcing it would draw, in that frame, every other update the page has waiting too. A
- * pill not in that shape (`wraps` false) is on one line, and so is one where nothing is laid
- * out: happy-dom, which has no `ResizeObserver` either.
+ * line, for its corners, read off the drawn pill (`ref`, `takesMoreThanOneLine`). Read before the
+ * first paint, and again each time the pill's size changes - its column narrowed or widened, a
+ * name or an age arrived - in the render that change schedules, batched with the page's own
+ * rather than forced inside the frame: forcing it would draw, in that frame, every other update
+ * the page has waiting too. A pill not in that shape (`wraps` false) is on one line, and so is
+ * one where nothing is laid out: happy-dom, which has no `ResizeObserver` either.
  */
 export function usePillWrapped(wraps: boolean): {
   readonly ref: RefObject<HTMLSpanElement | null>;
@@ -100,18 +113,7 @@ export function usePillWrapped(wraps: boolean): {
   useLayoutEffect(() => {
     const pill = ref.current;
     if (!wraps || pill === null) return;
-    const measure = () => {
-      const style = getComputedStyle(pill);
-      const edges = [
-        style.paddingTop,
-        style.paddingBottom,
-        style.borderTopWidth,
-        style.borderBottomWidth,
-      ].reduce((sum, value) => sum + (Number.parseFloat(value) || 0), 0);
-      setWrapped(
-        pill.getBoundingClientRect().height - edges > Number.parseFloat(style.lineHeight) * 1.5
-      );
-    };
+    const measure = () => setWrapped(takesMoreThanOneLine(pill));
     measure();
     if (typeof ResizeObserver === "undefined") return;
     const sizes = new ResizeObserver(measure);

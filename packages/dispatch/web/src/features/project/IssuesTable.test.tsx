@@ -6560,9 +6560,13 @@ test("a project's table with no daemon opens with Open's columns, and ticks neit
 });
 
 test("the widths a layout names reach the layout it builds, over the registry's and the listing columns'", () => {
-  const built = issueTableLayout(["project", "moved"], ["key", "title", "moved"], {
-    claim: { min: 112, size: 112 },
-    moved: { min: 104, size: 120 },
+  const built = issueTableLayout({
+    columns: ["project", "moved"],
+    opens: ["key", "title", "moved"],
+    widths: {
+      claim: { min: 112, size: 112 },
+      moved: { min: 104, size: 120 },
+    },
   });
   expect([built.sizes?.claim, built.minimums?.claim]).toEqual([112, 112]);
   expect([built.sizes?.moved, built.minimums?.moved]).toEqual([120, 104]);
@@ -6575,7 +6579,7 @@ test("the widths a layout names reach the layout it builds, over the registry's 
 });
 
 test("a project's table keeps the registry's opening set, sizes and minimums", () => {
-  const built = issueTableLayout([]);
+  const built = issueTableLayout({ columns: [] });
   expect(built.ids).toEqual(ISSUE_TABLE_COLUMNS.ids);
   expect(built.hiddenByDefault).toEqual(ISSUE_TABLE_COLUMNS.hiddenByDefault);
   expect(built.sizes).toEqual(ISSUE_TABLE_COLUMNS.sizes);
@@ -6594,7 +6598,7 @@ test("a project's table keeps the registry's opening set, sizes and minimums", (
 // borders and beside its scrollbar, never below its 116 px minimum. One sizing path: the layout
 // declares it (`fills`) and `useTableLayout` applies it.
 test("a layout's Title fills a desktop box with what the other shown columns and the row's actions leave", () => {
-  const narrow = issueTableLayout(["project"], ["key", "title", "status"]);
+  const narrow = issueTableLayout({ columns: ["project"], opens: ["key", "title", "status"] });
   expect([narrow.fills, narrow.trailing]).toEqual(["title", 104]);
   const wide = renderHook(() => useTableLayout("fills-narrow", narrow, []));
   expect(wide.result.current.boxWidth).toBe(1000);
@@ -6606,10 +6610,10 @@ test("a layout's Title fills a desktop box with what the other shown columns and
   const full = renderHook(() =>
     useTableLayout(
       "fills-full",
-      issueTableLayout(
-        ["project"],
-        ["key", "title", "status", "assignee", "claim", "updated", "project"]
-      ),
+      issueTableLayout({
+        columns: ["project"],
+        opens: ["key", "title", "status", "assignee", "claim", "updated", "project"],
+      }),
       []
     )
   );

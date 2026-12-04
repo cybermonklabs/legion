@@ -9,7 +9,12 @@ import { type ReactNode, type RefObject, useLayoutEffect, useRef, useState } fro
 
 import { AGENT_LIST_REFILLING } from "../../api/client";
 import type { IssueClaim } from "../../api/types";
-import { pillClassName, pillToneClassName, usePillWrapped } from "../../components/Pill";
+import {
+  pillClassName,
+  pillToneClassName,
+  takesMoreThanOneLine,
+  usePillWrapped,
+} from "../../components/Pill";
 import { Tooltip, useTooltip } from "../../components/Tooltip";
 import { TruncatedText } from "../../components/TruncatedText";
 import { usePageWords, useTooltips } from "../../components/tooltips";
@@ -215,11 +220,12 @@ const SEPARATOR_ROOM_PX = 24;
 
 /**
  * Whether the pill that wraps (`on`) draws its age and state under its holder (`split`) rather
- * than beside it, read off the drawn chip (`ref`) and its two parts (`holder`, `state`), as
- * `ClaimChip` says. Read before the first paint, again before the paint after each change of
- * `split` or of what the chip draws (`drawn`), and each time the pill or its host changes size, in
- * the render that change schedules. Not `on`, or where nothing is laid out (happy-dom, which has
- * no `ResizeObserver` either), the pill is on one line.
+ * than beside it, read off the drawn chip (`ref`) and its two parts (`holder`, `state`), each
+ * one's lines as `takesMoreThanOneLine` reads them, as `ClaimChip` says. Read before the first
+ * paint, again before the paint after each change of `split` or of what the chip draws (`drawn`),
+ * and each time the pill or its host changes size, in the render that change schedules. Not
+ * `on`, or where nothing is laid out (happy-dom, which has no `ResizeObserver` either), the pill
+ * is on one line.
  */
 function useClaimLines(
   on: boolean,
@@ -248,16 +254,8 @@ function useClaimLines(
     const pill = ref.current;
     if (!on || pill === null) return;
     const read = () => {
-      const style = getComputedStyle(pill);
-      const line = Number.parseFloat(style.lineHeight);
       if (!split) {
-        const height =
-          pill.getBoundingClientRect().height -
-          pixels(style.paddingTop) -
-          pixels(style.paddingBottom) -
-          pixels(style.borderTopWidth) -
-          pixels(style.borderBottomWidth);
-        if (height > line * 1.5) {
+        if (takesMoreThanOneLine(pill)) {
           splitAt.current = roomFor(pill);
           setSplit(true);
         }
@@ -265,16 +263,16 @@ function useClaimLines(
       }
       const room = roomFor(pill);
       if (room <= splitAt.current + 1) return;
-      const parts = [holder.current, state.current].map((part) => part?.getBoundingClientRect());
+      const style = getComputedStyle(pill);
       const edges =
         pixels(style.paddingLeft) +
         pixels(style.paddingRight) +
         pixels(style.borderLeftWidth) +
         pixels(style.borderRightWidth);
       let width = SEPARATOR_ROOM_PX + edges;
-      for (const part of parts) {
-        if (part === undefined || part.height > line * 1.5) return;
-        width += part.width;
+      for (const part of [holder.current, state.current]) {
+        if (part === null || takesMoreThanOneLine(part)) return;
+        width += part.getBoundingClientRect().width;
       }
       if (width <= room) setSplit(false);
     };
@@ -356,11 +354,12 @@ function HeldClaimChip({
   const lines = useClaimLines(wrapsPill, drawn.join("\n"));
   // What the chip's tooltip says, built only where a tooltip is drawn: who holds the claim,
   // named whole, and since when, then what a claim is and whether its session still runs. The
-  // holder is named as `AgentName` draws a name, and a no-break space stands before "· since",
-  // so no line of the tooltip starts with a "·", the holder's own or the one before "since".
+  // sentence is drawn as `AgentName` draws a name (`noBreakBeforeMiddleDot`), so no line of the
+  // tooltip starts with a "·", the holder's own or the one before "since".
   const claimHelp = () => {
-    const holderName = noBreakBeforeMiddleDot(text.label(claim.actor));
-    const since = `Claimed by ${holderName}\u00a0· since ${new Date(claim.at).toLocaleString()}.`;
+    const since = noBreakBeforeMiddleDot(
+      `Claimed by ${text.label(claim.actor)} · since ${new Date(claim.at).toLocaleString()}.`
+    );
     const explains =
       "A claim marks who is implementing this issue, so two agents never take the same work.";
     const lapsedNote = lapsed ? " That session is no longer running, so anyone may claim it." : "";
@@ -508,39 +507,29 @@ function HeldClaimChip({
   if (wrapsPill) {
     // Inside `NoTooltips` the pill's tone is the new issue page's (`pillClassName`'s `onPage`),
     // and it wraps there as where the host asks it to. Its two parts, and when it draws one under
-    // the other, are the doc comment's.
-    const holder = (
-      <span className="min-w-0" ref={lines.holder}>
-        <span {...page?.pageChrome}>{page?.PROPERTY_LABELS.claim ?? "Claimed by"}</span>{" "}
-        <AgentName actor={claim.actor} author={author} inline />
-      </span>
-    );
-    const ageAndState = (
-      <span className="min-w-0" ref={lines.state}>
-        {state}
-      </span>
-    );
-    return lines.split ? (
+    // the other, are the doc comment's: split, the pill stacks them, with no separator between.
+    return (
       <span
         {...root}
-        className={`inline-flex min-w-0 max-w-full flex-col items-start gap-0.5 rounded-lg px-2 py-1 text-xs font-medium [overflow-wrap:anywhere] ${pillToneClassName(tone, page !== null)}${focusRing}`}
+        className={
+          lines.split
+            ? `inline-flex min-w-0 max-w-full flex-col items-start gap-0.5 rounded-lg px-2 py-1 text-xs font-medium [overflow-wrap:anywhere] ${pillToneClassName(tone, page !== null)}${focusRing}`
+            : `${pillClassName(tone, page !== null, true)} min-w-0 max-w-full gap-1${focusRing}`
+        }
         style={{ flexShrink: 1 }}
       >
-        {holder}
-        {ageAndState}
-        {help}
-      </span>
-    ) : (
-      <span
-        {...root}
-        className={`${pillClassName(tone, page !== null, true)} min-w-0 max-w-full gap-1${focusRing}`}
-        style={{ flexShrink: 1 }}
-      >
-        {holder}
-        <span aria-hidden="true" className={part} {...page?.pageChrome}>
-          ·
+        <span className="min-w-0" ref={lines.holder}>
+          <span {...page?.pageChrome}>{page?.PROPERTY_LABELS.claim ?? "Claimed by"}</span>{" "}
+          <AgentName actor={claim.actor} author={author} inline />
         </span>
-        {ageAndState}
+        {lines.split ? null : (
+          <span aria-hidden="true" className={part} {...page?.pageChrome}>
+            ·
+          </span>
+        )}
+        <span className="min-w-0" ref={lines.state}>
+          {state}
+        </span>
         {help}
       </span>
     );

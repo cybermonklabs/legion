@@ -18,7 +18,7 @@ import {
 } from "../issue/parent-status/useParentStatusMove";
 import { SendStoppedError, stoppedWriteNote } from "../writes/keyed-write";
 import { useKeyedWrite } from "../writes/useKeyedWrite";
-import type { BoardChange } from "./board-model";
+import type { BoardChange, MovePlan } from "./board-model";
 import { projectIssuesQueryKey } from "./issue-filters";
 
 /** The issue as a move leaves it on the page until the server answers: its new status, its new
@@ -62,33 +62,32 @@ export interface BoardMoveVariables {
   readonly key: string;
 }
 
-/** What a function plan answers where the Board's rules refuse the move: the text that says
- *  why. */
-interface MoveRefused {
-  readonly refused: string;
-}
+/** A move the Board's rules take (`MovePlan`): its change, and where the rank puts the card in
+ *  its cell (`position`). */
+type TakenMove = Extract<MovePlan, { kind: "move" }>;
 
 /** A move as the Board plans it: its change, or a function that plans it once a confirmed status
  *  change is known (`null` while none is). A move of a card whose status change moves other issues
  *  with it - a parent and its open children - is planned again with those issues in their new
- *  cells, so the card's rank names the neighbours Dispatch now holds. A function answers
- *  undefined where the card would not move, and the text that says why where the Board's rules
- *  refuse the move (`MoveRefused`). */
-type BoardMovePlan =
-  | BoardChange
-  | ((answer: StatusChangeAnswer | null) => BoardChange | MoveRefused | undefined);
+ *  cells, so the card's rank names the neighbours Dispatch now holds. A function answers the
+ *  Board's plan (`MovePlan`) - the move, or the refusal with the text that says why where the
+ *  Board's rules refuse it - and undefined where the card would not move. */
+type BoardMovePlan = BoardChange | ((answer: StatusChangeAnswer | null) => MovePlan | undefined);
 
 /** One PATCH of a move, made by a keyed write of the Board's. */
 type MoveWrite = (variables: BoardMoveVariables) => Promise<Issue | null>;
 
-/** Told each time a move places its card: in the call itself, before its PATCH goes out, for a
- *  card the Board knows no parent or open child of (`cardHasParentOrOpenChild`), and at once for a
- *  move that leaves the card where it is; once the rule's dry run answered that it asks nothing,
- *  where the move planned again then still moves the card; and once a choice of the rule's
- *  question landed, with each other issue that choice moved already in its cell. A move that ends
- *  with its card not placed - kept, cancelled, refused before it was placed, or none once planned
- *  again after the dry run - does not tell it. A keyboard move says then where the card landed. */
-type OnPlaced = () => void;
+/** Told each time a move places its card, with where the rank puts it in its cell, as the plan
+ *  that placed it says (`MovePlan`'s `position`), and undefined where the view's sort puts it or
+ *  no plan of the Board's says: in the call itself, before its PATCH goes out, for a card the
+ *  Board knows no parent or open child of (`cardHasParentOrOpenChild`), and at once, with no
+ *  place, for a move that leaves the card where it is; once the rule's dry run answered that it
+ *  asks nothing, where the move planned again then still moves the card; and once a choice of
+ *  the rule's question landed, with each other issue that choice moved already in its cell. A
+ *  move that ends with its card not placed - kept, cancelled, refused before it was placed, or
+ *  none once planned again after the dry run - does not tell it. A keyboard move says then where
+ *  the card landed. */
+type OnPlaced = (position: TakenMove["position"]) => void;
 
 /** Told the text of a refusal by the Board's rules, where a move planned again before it placed
  *  its card or wrote anything is refused: at once, or after the rule's dry run. The move then
@@ -107,12 +106,14 @@ function moveFailure(cause: unknown, key: string): string {
   return cause instanceof ApiError ? cause.message : "Could not move the card.";
 }
 
-/** The change `plan` makes, once `answer` is known. */
+/** The move `plan` makes of the card `key`, once `answer` is known: a change alone is a move whose
+ *  place no plan says. */
 function planned(
   plan: BoardMovePlan,
-  answer: StatusChangeAnswer | null
-): BoardChange | MoveRefused | undefined {
-  return typeof plan === "function" ? plan(answer) : plan;
+  answer: StatusChangeAnswer | null,
+  key: string
+): MovePlan | undefined {
+  return typeof plan === "function" ? plan(answer) : { kind: "move", key, change: plan };
 }
 
 /** A listing query under the project's issues that holds one of the issues a move touches: its
@@ -210,15 +211,15 @@ export function useBoardMoves(project: string): {
     () => queryClient.invalidateQueries({ queryKey: projectIssuesQueryKey(project) }),
     [project, queryClient]
   );
-  /** Places the card `key` as `change` leaves it, in every listing that holds it, and each other
-   *  issue `answer` names as the status change left it; tells `onPlaced`; and sends `body`, where
-   *  there is one, through `send`. On a refusal puts the listings back and says why - but for the
-   *  rule's refusal, which the question that follows says. Answers whether it landed, and the
-   *  refusal. */
+  /** Places the card `key` as the move `taken` leaves it, in every listing that holds it, and
+   *  each other issue `answer` names as the status change left it; tells `onPlaced` where the
+   *  move's rank puts it; and sends `body`, where there is one, through `send`. On a refusal puts
+   *  the listings back and says why - but for the rule's refusal, which the question that follows
+   *  says. Answers whether it landed, and the refusal. */
   const place = useCallback(
     async (
       key: string,
-      change: BoardChange,
+      taken: TakenMove,
       body: UpdateIssueInput | undefined,
       send: MoveWrite,
       onPlaced?: OnPlaced,
@@ -233,13 +234,13 @@ export function useBoardMoves(project: string): {
         queryClient.setQueryData(
           queryKey,
           issues.map((issue) => {
-            if (issue.key === key) return movedIssue(issue, change);
+            if (issue.key === key) return movedIssue(issue, taken.change);
             const entry = others.get(issue.key);
             return entry === undefined ? issue : asChanged(issue, entry);
           })
         );
       }
-      onPlaced?.();
+      onPlaced?.(taken.position);
       if (body === undefined) {
         setError(undefined);
         return { landed: true };
@@ -273,11 +274,11 @@ export function useBoardMoves(project: string): {
       answer: StatusChangeAnswer | null,
       onPlaced?: OnPlaced
     ) => {
-      const change = planned(plan, answer);
-      if (change === undefined || "refused" in change) return;
-      const { status: _status, ...rest } = change.input;
+      const taken = planned(plan, answer, key);
+      if (taken === undefined || taken.kind === "refused") return;
+      const { status: _status, ...rest } = taken.change.input;
       const body = Object.keys(rest).length === 0 ? undefined : rest;
-      await place(key, change, body, placedMove, onPlaced, answer);
+      await place(key, taken, body, placedMove, onPlaced, answer);
     },
     [place, placedMove]
   );
@@ -312,13 +313,13 @@ export function useBoardMoves(project: string): {
           // Planned again: the Board may have changed while the dry run was out. A move that is
           // none now places nothing and tells no one, and one the Board's rules refuse now says
           // why.
-          const change = planned(plan, null);
-          if (change === undefined) return;
-          if ("refused" in change) {
-            onRefused?.(change.refused);
+          const taken = planned(plan, null, key);
+          if (taken === undefined) return;
+          if (taken.kind === "refused") {
+            onRefused?.(taken.text);
             return;
           }
-          const { refusal } = await place(key, change, change.input, placedMove, onPlaced);
+          const { refusal } = await place(key, taken, taken.change.input, placedMove, onPlaced);
           if (isParentStatusConflict(refusal)) await asked(key, status, plan, refusal, onPlaced);
         },
         related: true,
@@ -331,18 +332,19 @@ export function useBoardMoves(project: string): {
   );
   const move = useCallback(
     async (key: string, plan: BoardMovePlan, onPlaced?: OnPlaced, onRefused?: OnRefused) => {
-      const change = planned(plan, null);
-      if (change === undefined) {
-        onPlaced?.();
+      const taken = planned(plan, null, key);
+      if (taken === undefined) {
+        onPlaced?.(undefined);
         return;
       }
-      if ("refused" in change) {
-        onRefused?.(change.refused);
+      if (taken.kind === "refused") {
+        onRefused?.(taken.text);
         return;
       }
       // The status the move writes, where it moves the card to another column. Only such a move
       // reads the card, from the first listing that holds it: each listing answered holds it.
-      const status = typeof change.input.status === "string" ? change.input.status : undefined;
+      const { input } = taken.change;
+      const status = typeof input.status === "string" ? input.status : undefined;
       const card =
         status === undefined
           ? undefined
@@ -354,7 +356,7 @@ export function useBoardMoves(project: string): {
         await refetch();
         return;
       }
-      const { refusal } = await place(key, change, change.input, patchMove, onPlaced);
+      const { refusal } = await place(key, taken, input, patchMove, onPlaced);
       await refetch();
       if (status !== undefined && isParentStatusConflict(refusal)) {
         await inScope(() => asked(key, status, plan, refusal, onPlaced));

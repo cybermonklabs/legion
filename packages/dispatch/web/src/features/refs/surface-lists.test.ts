@@ -2303,7 +2303,7 @@ const NOT_STORED_TEXTS: readonly { file: string; written: string; holds: string 
   {
     file: `${FEATURES}/project/issues-table-actions.ts`,
     holds:
-      "the notice `issues-table-frame.tsx` draws for what a table action did: the List's own line, which names the epic the action moved rows into or out of by its title, joined to the List's words for a list read that has not settled (`ISSUES_NOT_LOADED`) and the server's own reason for it",
+      "the notice `issues-table-frame.tsx` draws for what a table action did: the List's own line, which names the issue Start next moved by its key and title, or the issues it moved by their count (`named`), joined to the List's words for a list read that has not settled (`ISSUES_NOT_LOADED`) and the server's own reason for it",
     written: "notice.text",
   },
   {

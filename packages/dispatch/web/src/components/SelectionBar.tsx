@@ -219,18 +219,18 @@ export interface MarkedList {
  * the parked mark, or another leaving row the reader's key moved it into - or on the body because
  * the control that held it went with its row, the landing stays owed, as in Owed, and is made
  * once those rows have gone; the table is asked to draw its row again then. A row the list names
- * need not go: Take out of epic with no Epic filter keeps its rows listed. So where no row is
- * named leaving any more and the row the read found the focus in is still a row of the list, with
- * the focus still in it, that row did not go: the act's end stands, nothing lands, and that row's
- * later going owes nothing. Otherwise nothing of this follows the reader after that. A settle
- * before the read - a new landing owed, or the hook's unmount - ends it unmade. A window `blur`
- * ends the wait for a keyup or a pointerup without a read and removes its listeners, even if that
- * keyup or pointerup never comes.
+ * need not go: the project List's Start next names each row it moves up, and keeps its rows
+ * listed. So where no row is named leaving any more and the row the read found the focus in is
+ * still a row of the list, with the focus still in it, that row did not go: the act's end stands,
+ * nothing lands, and that row's later going owes nothing. Otherwise nothing of this follows the
+ * reader after that. A settle before the read - a new landing owed, or the hook's unmount - ends
+ * it unmade. A window `blur` ends the wait for a keyup or a pointerup without a read and removes
+ * its listeners, even if that keyup or pointerup never comes.
  *
  * **Handed on.** The page's own hand-off, or any move of the focus to a control that stays that
  * the hand-off did not make, ends what is owed, and the hand-off never takes the focus back from
- * such a control: on the project List, the question dialog of a Move to epic whose dry run is out
- * takes the focus while the bar's going, both marks unticked by the reader, owes a landing too.
+ * such a control: on the project List, the page's own move of the focus to the mark of a row that
+ * stays, while Start next's rows are leaving, keeps the focus there, and nothing lands.
  * A component's hand-off that a press on a row's mark armed moves nothing while a landing is
  * owed (Landed), so it hands nothing on.
  * Where the focus stands is noted once the landing is owed, and again

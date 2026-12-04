@@ -61,7 +61,7 @@ import { appKeymap, useKeymapScope } from "../shell/keymap";
 import { useDialog } from "../shell/useDialog";
 import { userPreferenceStorageKey } from "../shell/userPreference";
 import { stoppedWriteNote } from "../writes/keyed-write";
-import { DAEMON_SETS_PHASE } from "./board-model";
+import { DAEMON_SETS_PHASE, type MovePlan } from "./board-model";
 import { useBoardMoves } from "./board-moves";
 import { IssuesTable } from "./IssuesTable";
 import { LEGION_PHASES, type LegionPhase } from "./issues-legion";
@@ -2231,9 +2231,13 @@ test("board: checking - a move the Board's rules refuse once the dry run answers
   const placed = jest.fn();
   const refused = jest.fn();
   // The plan as the move starts, then the plan once the dry run answers.
-  const plans = [
-    move({ rank: { after: "CORE-3" }, status: "in_progress" }, "c\u0000"),
-    { refused: DAEMON_SETS_PHASE },
+  const plans: MovePlan[] = [
+    {
+      kind: "move",
+      key: "CORE-1",
+      change: move({ rank: { after: "CORE-3" }, status: "in_progress" }, "c\u0000"),
+    },
+    { kind: "refused", text: DAEMON_SETS_PHASE },
   ];
   try {
     await act(() => hook.result.current.move("CORE-1", () => plans.shift(), placed, refused));

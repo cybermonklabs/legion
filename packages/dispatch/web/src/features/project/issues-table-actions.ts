@@ -335,7 +335,9 @@ export function useIssueTableActions(listing: IssueListing): IssueTableActions {
       `${named(queued, items)} now ${queued.length === 1 ? "starts" : "start"} next.`,
       queued,
       async () => {
-        // Refused here too: another tab can begin a move while the confirm is open.
+        // Refused here too: another tab can begin a move while the confirm is open. A move that
+        // ran to its end answers what it moved, so its record ends while this tab still holds the
+        // listing's lock (`recovery.begin`), and no tab finds it left behind.
         const begun = await recovery.begin({ kind: "startNext", keys: queued }, async (record) => {
           const ran = await runStartNext(record, items, (remaining, error) => {
             // One step goes at a time, so the first of `remaining` is the one `apply` wrote. One
@@ -346,12 +348,10 @@ export function useIssueTableActions(listing: IssueListing): IssueTableActions {
             const why = error instanceof Error ? error.message : String(error);
             return unmoved.length === 0 ? why : `Did not move up: ${unmoved.join(", ")}. ${why}`;
           });
-          // Ended while this tab still holds the listing's lock, so no tab finds it left behind.
-          if (ran) recovery.end(record.id);
-          return ran;
+          return ran ? queued : undefined;
         });
         if (begun.kind === "refused") throw new Error(begun.text);
-        return begun.moved ? queued : undefined;
+        return begun.moved;
       },
       clearSelection
     );
@@ -434,9 +434,9 @@ export function useIssueTableActions(listing: IssueListing): IssueTableActions {
             record,
             buildItems(current, () => "")
           );
-          if (!recovery.active(record.id)) return undefined;
-          recovery.end(record.id);
-          return record.keys;
+          // Ran to its end while the record is still the one in hand: what it moved, so the
+          // record ends while this tab still holds the listing's lock (`recovery.resume`).
+          return recovery.active(record.id) ? record.keys : undefined;
         }),
       clearSelection
     ).finally(unwatch);

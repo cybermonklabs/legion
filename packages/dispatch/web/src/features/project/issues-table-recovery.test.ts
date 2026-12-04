@@ -194,21 +194,22 @@ test("of two tabs that begin at once on one listing, the second is refused and t
   expect(record?.keys).toEqual(["CORE-1", "CORE-2"]);
 });
 
-// R14: a tab's end takes out the record of its own move and no other. In a browser with no lock
-// manager another tab can dismiss a move that still runs (`isLeftBehind`) and begin its own. Its
-// record is in the store before the `storage` event that tells this tab of it, so this tab's
-// move can end in between. That record stays, and this tab takes it in.
+// R14: a tab's end takes out the record of its own move and no other. A move that answers what
+// it moved has ended, and `begin` ends its record. In a browser with no lock manager another tab
+// can dismiss a move that still runs (`isLeftBehind`) and begin its own. Its record is in the
+// store before the `storage` event that tells this tab of it, so this tab's move can end in
+// between. That record stays, and this tab takes it in.
 test("a tab's end leaves the record another tab kept in place of its own", async () => {
   const client = new QueryClient();
   undraws.push(() => client.clear());
   const table = tableIn("tab-one", client);
   const { promise: moving, resolve: moved } = Promise.withResolvers<void>();
   undraws.push(moved);
-  let begun: Promise<Begun<void>> | undefined;
+  let begun: Promise<Begun<readonly string[]>> | undefined;
   act(() => {
     begun = table.current.begin({ kind: "startNext", keys: ["CORE-1"] }, async (record) => {
       await moving;
-      table.current.end(record.id);
+      return record.keys;
     });
   });
   expect(readTableAction("CORE")?.tab).toBe("tab-one");
@@ -418,12 +419,12 @@ test.each(["resume", "dismiss"] as const)(
   }
 );
 
-// The same rule holds for the end of this tab's own move, which runs under the listing's lock.
-// Another tab's record, left behind, reached this tab's store while that move ran, in place of
-// the move's own record. The move's end leaves that record in the store, and takes it in, and
-// looks at its lock, only once the lock goes, so it offers to Finish or Dismiss it. The browser
-// here answers no wait for the lock, so an offer this tab withdrew to wait for its own lock would
-// stay withdrawn.
+// The same rule holds for the end of this tab's own move, which runs under the listing's lock: a
+// move that answers what it moved has ended. Another tab's record, left behind, reached this
+// tab's store while that move ran, in place of the move's own record. The move's end leaves that
+// record in the store, and takes it in, and looks at its lock, only once the lock goes, so it
+// offers to Finish or Dismiss it. The browser here answers no wait for the lock, so an offer this
+// tab withdrew to wait for its own lock would stay withdrawn.
 test("an end that finds another tab's record left behind in place of its own offers to Finish or Dismiss that record", async () => {
   const client = new QueryClient();
   undraws.push(() => client.clear());
@@ -431,11 +432,11 @@ test("an end that finds another tab's record left behind in place of its own off
   const table = tableIn("tab-one", client, locks);
   const { promise: moving, resolve: moved } = Promise.withResolvers<void>();
   undraws.push(moved);
-  let begun: Promise<Begun<void>> | undefined;
+  let begun: Promise<Begun<readonly string[]>> | undefined;
   act(() => {
     begun = table.current.begin({ kind: "startNext", keys: ["CORE-1"] }, async (record) => {
       await moving;
-      table.current.end(record.id);
+      return record.keys;
     });
   });
   await waitFor(() => expect(readTableAction("CORE")?.tab).toBe("tab-one"));
@@ -453,6 +454,55 @@ test("an end that finds another tab's record left behind in place of its own off
   await act(async () => {
     moved();
     await begun;
+  });
+  // Every lock request and query the browser answers is answered and drawn before the reading.
+  await act(settle);
+  expect(readTableAction("CORE")).toEqual(other);
+  expect(table.current.action).toEqual(other);
+  expect(table.current.leftBehind).toEqual(other);
+});
+
+// The same rule holds for the end of a Finish, which runs under the listing's lock too: a Finish
+// that answers what it moved has ended. Another tab's record, left behind, reached this tab's
+// store while the Finish ran, in place of the record it took up. The Finish's end leaves that
+// record in the store, and takes it in, and looks at its lock, only once the lock goes, so it
+// offers to Finish or Dismiss it. The browser here answers no wait for the lock, so an offer this
+// tab withdrew to wait for its own lock would stay withdrawn.
+test("a Finish's end that finds another tab's record left behind in place of the one it took up offers to Finish or Dismiss that record", async () => {
+  const client = new QueryClient();
+  undraws.push(() => client.clear());
+  const locks = locksAnsweringNoWait(browserLocks());
+  const left: TableAction = {
+    id: "left-behind",
+    kind: "startNext",
+    project: "CORE",
+    keys: ["CORE-1"],
+    tab: "tab-closed",
+    startedAt: Date.now() - 60_000,
+    writes: {},
+  };
+  const key = tableStorageKey("CORE");
+  localStorage.setItem(key, JSON.stringify({ ...LAYOUT, action: left }));
+  const table = tableIn("tab-one", client, locks);
+  await waitFor(() => expect(table.current.leftBehind).toEqual(left));
+  const { promise: finishing, resolve: finished } = Promise.withResolvers<void>();
+  undraws.push(finished);
+  let resumed: Promise<readonly string[] | undefined> | undefined;
+  act(() => {
+    resumed = table.current.resume(left.id, async () => {
+      await finishing;
+      return left.keys;
+    });
+  });
+  await waitFor(() =>
+    expect(readTableAction("CORE")?.startedAt).toBeGreaterThan(left.startedAt ?? 0)
+  );
+  const other: TableAction = { ...left, id: "other-left-behind", keys: ["CORE-2"], tab: "tab-two" };
+  localStorage.setItem(key, JSON.stringify({ ...LAYOUT, action: other }));
+
+  await act(async () => {
+    finished();
+    await resumed;
   });
   // Every lock request and query the browser answers is answered and drawn before the reading.
   await act(settle);

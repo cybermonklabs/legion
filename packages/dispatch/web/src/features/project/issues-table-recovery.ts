@@ -104,7 +104,8 @@ function actionLockName(project: string): string {
   return `dispatch-table-action:${tableStorageKey(project)}`;
 }
 
-/** A bulk action begun, with what its move answered, or refused, with the text that says why. */
+/** A bulk action begun, with what its move answered - what it moved, or `undefined` where it
+ *  stopped before its end - or refused, with the text that says why. */
 export type Begun<T> =
   | { readonly kind: "begun"; readonly moved: T }
   | { readonly kind: "refused"; readonly text: string };
@@ -158,9 +159,6 @@ export function useTableRecovery(
   /** Calls off this tab's wait for the listing's lock, which it waits on for the record it looked
    *  at last. */
   const waiting = useRef<AbortController | undefined>(undefined);
-  /** The record `end` found in the store in place of the one it ended, which the holder of the
-   *  listing's lock takes into this table once the lock request settles (`withListingLock`). */
-  const endFound = useRef<UnderLock<unknown>["takeIn"]>(undefined);
   /** Looks at whether a tab holds the listing's lock. The tab that runs the move of `record`, the
    *  record in hand, holds it, and so does any tab, this one too, while its `begin`, `resume` or
    *  `dismiss` reads the store. So a look while this tab holds the lock finds it held, and draws
@@ -338,12 +336,24 @@ export function useTableRecovery(
     if (other !== undefined) adopt(other);
     return text;
   };
+  /** Ends the record `id` of the move this tab ran, once the move is done, and answers `result`.
+   *  Called while this tab holds the listing's lock (`begin`, `resume`), so no tab finds the
+   *  record left behind. The record goes only while the store still holds it. Another tab's
+   *  record can stand in its place: in a browser with no lock manager another tab can dismiss the
+   *  move and keep a record of its own meanwhile (`isLeftBehind`), and another tab's write can
+   *  reach this tab's store late. That record stays, and is answered to take in (`takeIn`). */
+  const end = <R>(id: string, result: R): UnderLock<R> => {
+    const stored = readTableAction(project);
+    if (stored?.id !== id) return { result, takeIn: { stored } };
+    remember(undefined);
+    return { result };
+  };
   /** Runs `run` with `free` true while this tab holds the listing's lock, which it takes only
    *  where no tab holds it, and with `free` false where one does, and answers its `result`. A
    *  browser with no lock manager runs it as free. The record `run` answers to take in
-   *  (`takeIn`), or the one `end` found under the lock (`endFound`), is taken into this table
-   *  once the lock request settles: under the lock, its `look` would find the lock held, by this
-   *  tab, and withdraw the offer to Finish or Dismiss that record until the lock goes. */
+   *  (`takeIn`) is taken into this table once the lock request settles: under the lock, its
+   *  `look` would find the lock held, by this tab, and withdraw the offer to Finish or Dismiss
+   *  that record until the lock goes. */
   const withListingLock = async <R>(
     run: (free: boolean) => UnderLock<R> | Promise<UnderLock<R>>
   ): Promise<R> => {
@@ -358,9 +368,7 @@ export function useTableRecovery(
       takeIn = answer.takeIn;
       return answer.result;
     } finally {
-      const found = takeIn ?? endFound.current;
-      endFound.current = undefined;
-      if (found !== undefined) adopt(found.stored);
+      if (takeIn !== undefined) adopt(takeIn.stored);
     }
   };
   return {
@@ -378,9 +386,11 @@ export function useTableRecovery(
      *  runs `move` on it while the lock is held. So of two tabs that begin at once, the second
      *  finds the lock held and is refused, also where the first's record has not reached its
      *  store. A tab that reads the record finds its lock held from the start, so no tab offers to
-     *  end the move while it runs. Another tab's record found in the store is taken into this
-     *  table once the lock goes (`withListingLock`). A browser with no lock manager reads the
-     *  store alone, so there two tabs that begin at once can both begin. */
+     *  end the move while it runs. A `move` that answers what it moved is done, and its record
+     *  ends while the lock is still held (`end`); one that answers `undefined` stopped before its
+     *  end, and its record stays for a Finish. Another tab's record found in the store is taken
+     *  into this table once the lock goes (`withListingLock`). A browser with no lock manager
+     *  reads the store alone, so there two tabs that begin at once can both begin. */
     begin: async <T>(
       record: Omit<TableAction, "id" | "project" | "tab" | "writes" | "startedAt">,
       move: (record: TableAction) => Promise<T>
@@ -404,7 +414,9 @@ export function useTableRecovery(
           writes: {},
         };
         remember(next);
-        return { result: { kind: "begun", moved: await move(next) } };
+        const moved = await move(next);
+        const result: Begun<T> = { kind: "begun", moved };
+        return moved === undefined ? { result } : end(next.id, result);
       };
       return withListingLock<Begun<T>>((free) =>
         free ? keepAndMove() : { result: { kind: "refused", text: MOVING_ACTION } }
@@ -412,7 +424,9 @@ export function useTableRecovery(
     },
     /** Runs `move`, a Finish of the record `id` left behind, while this tab holds the listing's
      *  lock. The record is stamped as taken up now, so every other tab hears of it (`storage`)
-     *  and offers it no more. While another tab holds the lock, or where the record is no longer
+     *  and offers it no more. A `move` that answers what it moved is done, and the record ends
+     *  while the lock is still held (`end`); one that answers `undefined` stopped before its end,
+     *  and the record stays. While another tab holds the lock, or where the record is no longer
      *  in the store, it is not this tab's to finish: `move` does not run, the answer is
      *  `undefined`, and once the lock request settles this tab takes in the record the store
      *  holds and looks at the lock again. */
@@ -425,7 +439,8 @@ export function useTableRecovery(
         }
         remember({ ...stored, startedAt: Date.now() });
         look(stored);
-        return { result: await move() };
+        const moved = await move();
+        return moved === undefined ? { result: moved } : end(id, moved);
       };
       return withListingLock(run);
     },
@@ -488,17 +503,6 @@ export function useTableRecovery(
       const [, results] = await Promise.all([Promise.all(waiting), retried]);
       const refused = results.find((result) => result.status === "rejected");
       if (refused?.status === "rejected") throw refused.reason;
-    },
-    /** Ends the record `id` of the move this tab ran, once the move is done. Called while this
-     *  tab holds the listing's lock. The record goes only while the store still holds it.
-     *  Another tab's record can stand in its place: in a browser with no lock manager another tab
-     *  can dismiss the move and keep a record of its own meanwhile (`isLeftBehind`), and another
-     *  tab's write can reach this tab's store late. That record stays, and this table takes it in
-     *  once the lock request settles (`withListingLock`). */
-    end: (id: string) => {
-      const stored = readTableAction(project);
-      if (stored?.id === id) remember(undefined);
-      else endFound.current = { stored };
     },
     /** The reader's Dismiss of a record left behind. The offer goes at once, and the record goes
      *  once this tab holds the listing's lock: a move another tab took up meanwhile runs on, and

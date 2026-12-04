@@ -740,8 +740,8 @@ function TableHeaderCell<TData>({
  * it, else to the main content's own stop with no scroll (`useFocusPlace`). A group's heading line
  * is a row to this hand-off too (`HAND_OFF_CONTAINER`), though the row keys never stop on it and it
  * takes no focus itself. A row or a heading that leaves altogether under the reader's own press -
- * an epic's heading once a merge has moved its last issue out - walks the focus back from where
- * it stood in the main content (`walkBackInRegion`).
+ * a row of a later page of the List once its Start next has moved its issue up onto an earlier
+ * one - walks the focus back from where it stood in the main content (`walkBackInRegion`).
  * A focused row the box scrolls out of its drawn window is no case of a hand-off: it goes with
  * the focus, which is left on the page rather than pulling the box back to where the row was.
  *

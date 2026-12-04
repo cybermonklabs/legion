@@ -77,7 +77,6 @@ import {
 import {
   type BoardBy,
   type BoardCell,
-  type BoardChange,
   type BoardColumn,
   type BoardLine,
   type BoardPlace,
@@ -962,10 +961,10 @@ export function IssueBoard({
     setAnnouncement(text);
   };
   /** Takes a planned move to `to`: a refusal says why, and a move is written. `placed` is told
-   *  each time the move places its card, with the place the rank gives it in its cell, or
-   *  undefined where the view's sort puts it. A move the Board's rules refuse once it is planned
-   *  again, before it has placed or written anything, says why too. A move answers once its write
-   *  and the listings' reads after it are done. */
+   *  each time the move places its card, with the place the rank gives it in its cell, as the
+   *  plan that placed it says, or undefined where the view's sort puts it. A move the Board's
+   *  rules refuse once it is planned again, before it has placed or written anything, says why
+   *  too. A move answers once its write and the listings' reads after it are done. */
   const take = (
     plan: MovePlan | undefined,
     to: BoardPlace,
@@ -978,13 +977,10 @@ export function IssueBoard({
     }
     setRefusal(undefined);
     const { key } = plan;
-    let { position } = plan;
     // A status change that moves other issues with the card - its open children - moves them into
     // cells of the Board, so the move is planned again with those issues there: the rank then
     // names a neighbour Dispatch holds, and the place the card lands counts them.
-    const planAgain = (
-      answer: StatusChangeAnswer | null
-    ): BoardChange | { readonly refused: string } | undefined => {
+    const planAgain = (answer: StatusChangeAnswer | null): MovePlan | undefined => {
       const now = latest.current;
       const others = othersMoved(answer, key);
       const items =
@@ -994,18 +990,14 @@ export function IssueBoard({
               const entry = others.get(item.issue.key);
               return entry === undefined ? item : { ...item, issue: asChanged(item.issue, entry) };
             });
-      const again = planMove(
+      return planMove(
         boardLines(items, now.columns, now.rules.by, now.rules.lanes),
         now.rules,
         key,
         to
       );
-      if (again === undefined) return undefined;
-      if (again.kind === "refused") return { refused: again.text };
-      position = again.position;
-      return again.change;
     };
-    return move(key, planAgain, placed === undefined ? undefined : () => placed(position), refuse);
+    return move(key, planAgain, placed, refuse);
   };
   const onDragEnd = ({ active, over }: DragEndEvent) => {
     landCard();

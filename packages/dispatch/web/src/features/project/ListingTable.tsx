@@ -109,13 +109,13 @@ export function ListingTable({
   const rowActions = listsQueued(listing) && ownLayout?.rowActions !== false;
   // The columns this table has - the listing columns its listing gives a use (`listingColumns`)
   // beside the registry's - which it opens with and at which widths.
-  const columnsLayout = issueTableLayout(
-    listingColumns(listing, priorityTitles !== undefined),
-    ownLayout?.opens,
-    ownLayout?.widths,
-    rowActions ? ROW_ACTIONS_WIDTH : 0,
-    ownLayout?.pins
-  );
+  const columnsLayout = issueTableLayout({
+    columns: listingColumns(listing, priorityTitles !== undefined),
+    opens: ownLayout?.opens,
+    widths: ownLayout?.widths,
+    actions: rowActions ? ROW_ACTIONS_WIDTH : 0,
+    pins: ownLayout?.pins,
+  });
   // One stored layout per layout a caller names, and one for every other scoped table: the work
   // advancing any priority is one table, so a reader who drags a column on it drags it for every
   // priority, and not once per priority.

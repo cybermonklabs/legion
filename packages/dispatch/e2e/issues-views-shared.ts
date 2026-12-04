@@ -3,7 +3,9 @@
 // counted with `page.routeWebSocket`, the requests a page makes, the tabs, the rows, a column's
 // filter and the Board's columns as the page draws them, Open's Queue order, an issue's Legion
 // facts and the words the page writes a span or hours in, the lines of Time per phase's tooltip,
-// a saved view, and a whole-card drag on the Board, whose two waits `board.e2e.ts` uses too.
+// the lines a box draws, read off its characters, which `priorities.e2e.ts` reads a claim chip's
+// and its tooltip's by too, a saved view, and a whole-card drag on the Board, whose two waits
+// `board.e2e.ts` uses too.
 //
 // ACME is seeded with `seedLegionFixture`, its daemon named at a `startFakeLegionDaemon`, and
 // with `seedLegionMetricsCorpus`. The fake daemon answers 404 to every route, so every pass of
@@ -295,6 +297,113 @@ export function tooltipLines(
       };
     })
   );
+}
+
+/** What `readDrawnLines` reads of a box: each line it draws, its characters from left to right
+ *  with spaces left out; for each of those lines, the marks it holds a character of
+ *  (`DrawnLinesOptions.marks`); and the box's width in px, rounded. */
+export interface DrawnLines {
+  readonly lines: string[];
+  readonly marked: string[][];
+  readonly width: number;
+}
+
+/** How `readDrawnLines` reads a box's characters. */
+export interface DrawnLinesOptions {
+  /** Counts a character only where its box's centre lies inside the box of its nearest ancestor
+   *  that clips it, one whose overflow is not visible, the read box at the farthest: a line the
+   *  box's line clamp cuts away is no line of the box. */
+  readonly clip?: boolean;
+  /** Marks a character carries, by name: each the selector of an element inside the box, the
+   *  first it finds there, which marks every character it holds. */
+  readonly marks?: Readonly<Record<string, string>>;
+}
+
+/** What `readDrawnLines` reads, and where. */
+export interface DrawnLinesRequest extends DrawnLinesOptions {
+  /** Each box to read, by the key its read is answered under: the selector of an element inside
+   *  the root, or `null` for the root itself, whose line height parts the box's lines. */
+  readonly boxes: Readonly<Record<string, string | null>>;
+  /** The selector of each box as the nearest ancestor of its element (`Element.closest`), where
+   *  the box is not the element itself. */
+  readonly around?: string;
+}
+
+/**
+ * The lines each box of `boxes` inside `root` draws, read off the characters it draws: two
+ * characters on one line when their tops lie within half a line of each other, each line from
+ * left to right, spaces left out, and a character with no box no character drawn. A box whose
+ * element `root` does not hold now is left out. Self-contained, with no closure over this module,
+ * so Playwright sends it to the page as it stands: `locator.evaluate(readDrawnLines, request)`.
+ */
+export function readDrawnLines(
+  root: Element,
+  { around, boxes, clip = false, marks = {} }: DrawnLinesRequest
+): Record<string, DrawnLines> {
+  const read: Record<string, DrawnLines> = {};
+  for (const [key, selector] of Object.entries(boxes)) {
+    const element = selector === null ? root : root.querySelector(selector);
+    const box = around === undefined ? element : element?.closest(around);
+    if (element === null || box === null || box === undefined) continue;
+    const half = Number.parseFloat(getComputedStyle(element).lineHeight) / 2 || 8;
+    const marking = Object.entries(marks).map(
+      ([mark, inside]) => [mark, box.querySelector(inside)] as const
+    );
+    const drawn: { char: string; left: number; marks: string[]; top: number }[] = [];
+    const walker = document.createTreeWalker(box, NodeFilter.SHOW_TEXT);
+    for (let node = walker.nextNode(); node !== null; node = walker.nextNode()) {
+      // The box that clips this text, where `clip` asks for it: its nearest ancestor, the read
+      // box at the farthest, whose overflow is not visible, such as a line clamp.
+      let clipped: DOMRect | undefined;
+      for (let up = clip ? node.parentElement : null; up !== null; up = up.parentElement) {
+        const style = getComputedStyle(up);
+        if (style.overflowX !== "visible" || style.overflowY !== "visible") {
+          clipped = up.getBoundingClientRect();
+          break;
+        }
+        if (up === box) break;
+      }
+      const carried = marking.flatMap(([mark, holder]) =>
+        holder?.contains(node) === true ? [mark] : []
+      );
+      let end = 0;
+      for (const char of node.textContent ?? "") {
+        const start = end;
+        end += char.length;
+        if (char.trim() === "") continue;
+        const range = document.createRange();
+        range.setStart(node, start);
+        range.setEnd(node, end);
+        const rect = range.getBoundingClientRect();
+        if (rect.width === 0 || rect.height === 0) continue;
+        const x = rect.left + rect.width / 2;
+        const y = rect.top + rect.height / 2;
+        const cut =
+          clipped !== undefined &&
+          (x < clipped.left || x > clipped.right || y < clipped.top || y > clipped.bottom);
+        if (!cut) drawn.push({ char, left: rect.left, marks: carried, top: rect.top });
+      }
+    }
+    const lines: (typeof drawn)[] = [];
+    for (const one of [...drawn].sort((a, b) => a.top - b.top)) {
+      const line = lines[lines.length - 1];
+      if (line !== undefined && one.top - (line[0]?.top ?? one.top) <= half) line.push(one);
+      else lines.push([one]);
+    }
+    const ordered = lines.map((line) => [...line].sort((a, b) => a.left - b.left));
+    read[key] = {
+      lines: ordered.map((line) => line.map((one) => one.char).join("")),
+      marked: ordered.map((line) => [...new Set(line.flatMap((one) => one.marks))]),
+      width: Math.round(box.getBoundingClientRect().width),
+    };
+  }
+  return read;
+}
+
+/** The lines `box` draws (`readDrawnLines`), parted by its own line height. */
+export async function boxLines(box: Locator, options: DrawnLinesOptions = {}): Promise<DrawnLines> {
+  const { drawn } = await box.evaluate(readDrawnLines, { ...options, boxes: { drawn: null } });
+  return drawn;
 }
 
 /** One filter's options as its list draws them: each option's words and count, in order. */

@@ -31,6 +31,7 @@ import {
 } from "./api";
 import { actionBar, placeCaretAtEnd } from "./editor";
 import { issueDetailsRow, openIssueDetails } from "./issue-details";
+import { boxLines } from "./issues-views-shared";
 import { pendingWrites } from "./keyed-writes";
 import { pauseClock } from "./page-clock";
 import { settledValue } from "./settled";
@@ -2762,51 +2763,19 @@ test("a claim chip that wraps on a fault tab at 1440 starts no line with its sep
         .locator(`tr[data-issue-row][aria-label^="${key} "]`)
         .getByTestId("issue-claim");
       await expect(chip).toContainText("not running");
-      const read = await settledValue(`the ${tab} tab's claim chip`, () =>
-        chip.evaluate((element) => {
-          const holderName = element.querySelector("[data-agent-name]");
-          const age = element.querySelector("time");
-          const half = Number.parseFloat(getComputedStyle(element).lineHeight) / 2 || 8;
-          const drawn: { age: boolean; char: string; left: number; name: boolean; top: number }[] =
-            [];
-          const walker = document.createTreeWalker(element, NodeFilter.SHOW_TEXT);
-          for (let node = walker.nextNode(); node !== null; node = walker.nextNode()) {
-            let end = 0;
-            for (const char of node.textContent ?? "") {
-              const start = end;
-              end += char.length;
-              if (char.trim() === "") continue;
-              const range = document.createRange();
-              range.setStart(node, start);
-              range.setEnd(node, end);
-              const rect = range.getBoundingClientRect();
-              if (rect.width === 0 || rect.height === 0) continue;
-              drawn.push({
-                age: age?.contains(node) === true,
-                char,
-                left: rect.left,
-                name: holderName?.contains(node) === true,
-                top: rect.top,
-              });
-            }
-          }
-          // The chip's lines: its drawn characters by their tops, two on one line when their tops
-          // lie within half a line of each other, each line's characters from left to right.
-          const lines: (typeof drawn)[] = [];
-          for (const one of [...drawn].sort((a, b) => a.top - b.top)) {
-            const line = lines[lines.length - 1];
-            if (line !== undefined && one.top - (line[0]?.top ?? one.top) <= half) line.push(one);
-            else lines.push([one]);
-          }
-          const ordered = lines.map((line) => [...line].sort((a, b) => a.left - b.left));
-          return {
-            lines: ordered.map((line) => line.map((one) => one.char).join("")),
-            nameBesideAge: ordered.some(
-              (line) => line.some((one) => one.age) && line.some((one) => one.name)
-            ),
-          };
-        })
-      );
+      // The chip's lines, each with the marks it holds a character of: the claim's age, and the
+      // holder's name.
+      const read = await settledValue(`the ${tab} tab's claim chip`, async () => {
+        const drawn = await boxLines(chip, {
+          marks: { age: "time", name: "[data-agent-name]" },
+        });
+        return {
+          lines: drawn.lines,
+          nameBesideAge: drawn.marked.some(
+            (marks) => marks.includes("age") && marks.includes("name")
+          ),
+        };
+      });
       const drawnLines = read.lines.join(" | ");
       soft(
         read.lines.length,
@@ -2825,43 +2794,6 @@ test("a claim chip that wraps on a fault tab at 1440 starts no line with its sep
     await context.close();
   }
 });
-
-/** The lines a claim chip draws, read off the characters it draws: two characters on one line
- *  when their tops lie within half a line of each other, each line from left to right, spaces
- *  left out. */
-function chipLines(chip: Locator): Promise<string[]> {
-  return chip.evaluate((element) => {
-    const half = Number.parseFloat(getComputedStyle(element).lineHeight) / 2 || 8;
-    const drawn: { char: string; left: number; top: number }[] = [];
-    const walker = document.createTreeWalker(element, NodeFilter.SHOW_TEXT);
-    for (let node = walker.nextNode(); node !== null; node = walker.nextNode()) {
-      let end = 0;
-      for (const char of node.textContent ?? "") {
-        const start = end;
-        end += char.length;
-        if (char.trim() === "") continue;
-        const range = document.createRange();
-        range.setStart(node, start);
-        range.setEnd(node, end);
-        const rect = range.getBoundingClientRect();
-        if (rect.width === 0 || rect.height === 0) continue;
-        drawn.push({ char, left: rect.left, top: rect.top });
-      }
-    }
-    const lines: (typeof drawn)[] = [];
-    for (const one of [...drawn].sort((a, b) => a.top - b.top)) {
-      const line = lines[lines.length - 1];
-      if (line !== undefined && one.top - (line[0]?.top ?? one.top) <= half) line.push(one);
-      else lines.push([one]);
-    }
-    return lines.map((line) =>
-      [...line]
-        .sort((a, b) => a.left - b.left)
-        .map((one) => one.char)
-        .join("")
-    );
-  });
-}
 
 // dispatch://INFRA-3221 (the architect's decision of comment 8b253417, item 5: "A line that opens
 // with '·' is a defect in a component this change draws (`ClaimChip`)"), found by INFRA-3221's
@@ -2913,7 +2845,10 @@ test("a claim chip whose holder's title holds a separator starts no line with it
     for (const [index, key] of keys.entries()) {
       const chip = table.locator(`tr[data-issue-row="${key}"]`).getByTestId("issue-claim");
       await expect(chip).toContainText(titles[index]?.split(" · ")[1] ?? "");
-      const lines = await settledValue(`${key}'s claim chip`, () => chipLines(chip));
+      const lines = await settledValue(
+        `${key}'s claim chip`,
+        async () => (await boxLines(chip)).lines
+      );
       const drawn = lines.join(" | ");
       soft(lines.length, `${key}'s claim chip wraps (${drawn})`).toBeGreaterThanOrEqual(2);
       soft(
@@ -2980,8 +2915,9 @@ test("a claim chip's tooltip on a fault tab at 1440 starts no line with its sepa
       await chip.scrollIntoViewIfNeeded();
       await chip.hover();
       await expect(tooltip).toContainText("Claimed by");
-      const lines = await settledValue(`${key}'s claim tooltip`, () =>
-        chipLines(tooltip.locator("p").first())
+      const lines = await settledValue(
+        `${key}'s claim tooltip`,
+        async () => (await boxLines(tooltip.locator("p").first())).lines
       );
       soft(
         lines.filter((line) => line.startsWith("·")),
