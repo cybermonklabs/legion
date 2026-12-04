@@ -32,9 +32,10 @@
 # clone), and the bucket is reached with the namespace's own Google account through the metadata
 # server.
 #
-# Sizing (references/sizing.md): no run of these kinds (theorem.dev/kind
-# infra-7548-issue-list-<mode>) has been measured, so every number is [placeholder], each with the
-# figures it was estimated from, here and in the render's table of modes. The load mode is a timed
+# Sizing (references/sizing.md), here and in the render's table of modes: a number no run of its
+# kind (theorem.dev/kind infra-7548-issue-list-<mode>) has measured is [placeholder], with the
+# figures it was estimated from, and a measured one is [measured], beside what it was read from
+# (for a mode row's number, the run). The mode rows hold both. The load mode is a timed
 # comparison of the base and the head, whose latency must not move with the pods beside it, so its
 # render sets the container's CPU request equal to its limit, gives the pod template the label
 # theorem.dev/cpu-qos "guaranteed", so the CPU-burst policy keeps that request, and deletes

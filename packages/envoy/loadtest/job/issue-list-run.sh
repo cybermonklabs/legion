@@ -60,9 +60,9 @@
 #                 V1IssueListFormAnswersTheBaseBytes and TestTheV1CompareMatrixCoversEveryIssueList
 #                 QueryKey in cmd/dispatch at the head with DISPATCH_BASE_SERVER at that server,
 #                 DISPATCH_TEST_DATABASE_URL at the Job's own Postgres and ISSUE_LIST_V1_SCALE=1,
-#                 which turns on the Scale(7558) and Scale(75580) part, under go test -timeout of the
-#                 test runs' (2 h), inside the mode's 3-hour deadline less its setup, so a test that
-#                 hangs prints its panic and its log reaches the bucket.
+#                 which turns on the Scale(7558) and Scale(75580) part, under go test -timeout of
+#                 3 h 20 min (ISSUE_LIST_TEST_TIMEOUT), inside the mode's 4-hour deadline less its
+#                 setup, so a test that hangs prints its panic and its log reaches the bucket.
 #   lint-counts   c-quality's counts. golangci-lint at the quality adapter's pin
 #                 (tools/quality/internal/tools/golangci.go, GolangciVersion), installed as the
 #                 adapter installs it, with the base's .golangci.yml, over ./internal/dispatch/... and
@@ -100,8 +100,9 @@
 #   ISSUE_LIST_CPUS         the container's CPU limit: Dispatch's GOMAXPROCS (LOADTEST_GOMAXPROCS)
 #   ISSUE_LIST_CPU_REQUESTED, ISSUE_LIST_MEMORY_BYTES  the CPU request and the memory limit, recorded
 #   ISSUE_LIST_WORK         default /scratch, the build scratch claim
-#   ISSUE_LIST_TEST_TIMEOUT default 2h, each test run's -test.timeout and v1-same's go test -timeout,
-#                           below v1-same's 3-hour deadline less its setup
+#   ISSUE_LIST_TEST_TIMEOUT each test run's -test.timeout and v1-same's go test -timeout. Unset, it
+#                           is 2h, and 3h20m for v1-same, below its 4-hour deadline less its
+#                           setup; set, it is every mode's
 #   ISSUE_LIST_EVENTS, ISSUE_LIST_SESSIONS, ISSUE_LIST_WARMUP, ISSUE_LIST_DURATION
 #                           load's writes a second, sessions, warm-up and window: 20.6, 1000, 5m, 30m
 #   LOADTEST_MAX_BUSY_BEFORE  default 1: the Job's node is shared, so the quiet-box gate would read
@@ -165,8 +166,9 @@ note() { printf 'issue-list-run: %s\n' "$*" >&2; }
 # ---- render: the submitter's side ---------------------------------------------------------------
 
 # render_mode MODE: the mode's compute class, deadline and size, which render fills the manifest
-# with. No run of these kinds has been measured, so every number is [placeholder], each with the
-# figures it was estimated from; a measured run replaces it (references/sizing.md).
+# with. A number no run of its kind has measured is [placeholder], with the figures it was
+# estimated from; a measured number is [measured], with the run it was read from
+# (references/sizing.md).
 render_mode() {
   case $1 in
     load)
@@ -208,13 +210,20 @@ render_mode() {
       ;;
     v1-same)
       # class: Spot, as check-stream.
-      # deadline: [placeholder] about 1 h estimated: the base server's build, the cmd/dispatch test
-      # binary, the head build the test boots, and the Production, Scale(7558) and Scale(75580)
-      # corpora read from both servers; 3 h is three times that.
+      # deadline: [measured] in the run v1-same-1, on 8 CPUs: about 3 min from the container's
+      # start to the test binary's (the clone, the Job's Postgres, the base server's build and the
+      # cmd/dispatch test binary's); then each corpus with its own seed: Production about 19 min
+      # (1,159.82 s), Scale(7558) about 1 min (67.64 s) and Scale(75580) about 1 h 50 min: its seed
+      # about 18 min, 16 present reads of 6 to 12 s and 16 reads at a cut of about 4 to 6.5 min
+      # each (261 to 383 s on either build: such a read stays buffered on both, so its time is the
+      # base's), where the run's 2-hour go test timeout stopped it at 5,942.60 s, in the 16th. That
+      # is about 2 h 15 min in all; 4 h is the most the Spot class's use rule gives a pod that
+      # cannot resume, and go test has 3h20m of it (test_timeout), so Go's own timeout prints the
+      # goroutines before Kubernetes ends the pod.
       # cpu: [placeholder] 4 requested and 8 at most: the builds, then two servers and Postgres.
       # memory: [placeholder] the builds, two servers each answering the 75,580-issue listing (the
       # base buffers it whole), and Postgres with gVisor's page cache.
-      class=spot deadline=10800 cpu_request=4 cpu_limit=8 memory=16Gi
+      class=spot deadline=14400 cpu_request=4 cpu_limit=8 memory=16Gi
       ;;
     lint-counts)
       # class: Spot, as check-stream.
@@ -1249,7 +1258,13 @@ run=${ISSUE_LIST_RUN:-}
 quality=${ISSUE_LIST_QUALITY_REPORT:-}
 cpus=${ISSUE_LIST_CPUS:-}
 work=${ISSUE_LIST_WORK:-/scratch}
-test_timeout=${ISSUE_LIST_TEST_TIMEOUT:-2h}
+# v1-same's go test reads its whole matrix, which outlasts 2 h (render_mode's row has the run that
+# measured it), so its default is 3h20m, under its 4-hour deadline less its setup, and Go's own
+# timeout prints its goroutines before Kubernetes ends the pod.
+case $mode in
+  v1-same) test_timeout=${ISSUE_LIST_TEST_TIMEOUT:-3h20m} ;;
+  *) test_timeout=${ISSUE_LIST_TEST_TIMEOUT:-2h} ;;
+esac
 events=${ISSUE_LIST_EVENTS:-20.6}
 sessions=${ISSUE_LIST_SESSIONS:-1000}
 warmup=${ISSUE_LIST_WARMUP:-5m}
