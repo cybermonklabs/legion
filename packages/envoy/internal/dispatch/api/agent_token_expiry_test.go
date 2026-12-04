@@ -52,12 +52,13 @@ var agentTokenCalls = map[string]func(t *testing.T, handler http.Handler, patter
 	"PATCH /api/v2/me/agent-tokens/{id}": patchTheWritingToken,
 }
 
-// TestEveryAgentTokenAnswerCarriesItsExpiry checks "each token list of /api/v1 and /api/v2" over
-// every route whose answer holds a personal token, found by the Go type its declaration says it
-// answers (routesAnsweringAgentTokens): the lists, the mints and the scope patches of both
-// versions. Each route is called for a token that writes and a read-only one (scopes [read]), and
-// each token item of each answer must carry expires_at as a non-zero RFC 3339 instant after
-// created_at, so that a client reads when the token stops working from the answer itself.
+// TestEveryAgentTokenAnswerCarriesItsExpiry checks that every answer holding a personal token
+// carries expires_at, over every route whose answer holds one, found by the Go type its
+// declaration says it answers (routesAnsweringAgentTokens): the lists, the mints and the scope
+// patches of both versions. Each route is called for a token that writes and a read-only one
+// (scopes [read]), and each token item of each answer must carry expires_at as a non-zero RFC 3339
+// instant after created_at, so that a client reads when the token stops working from the answer
+// itself.
 //
 // The scope patch answers the token that writes alone: no token changes to or from read only, so a
 // patch of the read-only one is refused 400 TOKEN_SCOPES_INPUT and its answer holds no token
@@ -401,9 +402,9 @@ func setTokenExpiry(t *testing.T, database *store.Store, kind tokenKind, id stri
 	}
 }
 
-// "A mint that names none gets 90 days after the mint": the mint of each version, of a token that
-// writes and of a read-only one, answers an expires_at 90 days after its created_at by the
-// database's own arithmetic, and the list of each version answers the same.
+// A mint that names no expiry gets one 90 days after the mint: the mint of each version, of a
+// token that writes and of a read-only one, answers an expires_at 90 days after its created_at by
+// the database's own arithmetic, and the list of each version answers the same.
 func TestAMintThatNamesNoExpiryGetsNinetyDays(t *testing.T) {
 	t.Parallel()
 	handler, database := newTestHandlerWithStore(t)
@@ -426,9 +427,9 @@ func TestAMintThatNamesNoExpiryGetsNinetyDays(t *testing.T) {
 	}
 }
 
-// "A mint may name it as expires_at": the mint of each version, of a token that writes and of a
-// read-only one, that names an expiry 10 days ahead answers that time to the microsecond, and the
-// list of each version answers the same.
+// A mint may name the token's expiry as expires_at: the mint of each version, of a token that
+// writes and of a read-only one, that names an expiry 10 days ahead answers that time to the
+// microsecond, and the list of each version answers the same.
 func TestAMintThatNamesAnExpiryStoresIt(t *testing.T) {
 	t.Parallel()
 	handler, database := newTestHandlerWithStore(t)
@@ -450,12 +451,12 @@ func TestAMintThatNamesAnExpiryStoresIt(t *testing.T) {
 	}
 }
 
-// "A time that is not in the future, or that is more than 366 days after the mint, gets 400
-// AGENT_TOKEN_INPUT", judged by the database's clock: every mint here runs on a database whose
-// now() stands at one moment (databaseClockAt), so each row stands exactly where it says. Now and
-// one second ago are refused, and so is 366 days and one second ahead; 366 days ahead to the
-// microsecond and 30 seconds ahead are minted with the time named. Each row runs on both versions'
-// mints and for both kinds of token, and a refused mint leaves no token behind.
+// A mint naming an expiry that is not in the future, or that is more than 366 days after the
+// mint, is refused 400 AGENT_TOKEN_INPUT, judged by the database's clock: every mint here runs on
+// a database whose now() stands at one moment (databaseClockAt), so each row stands exactly where
+// it says. Now and one second ago are refused, and so is 366 days and one second ahead; 366 days
+// ahead to the microsecond and 30 seconds ahead are minted with the time named. Each row runs on
+// both versions' mints and for both kinds of token, and a refused mint leaves no token behind.
 func TestAMintRefusesAnExpiryNotInTheFutureOrPast366Days(t *testing.T) {
 	t.Parallel()
 	database := storetest.Open(t)
@@ -507,7 +508,7 @@ func TestAMintRefusesAnExpiryNotInTheFutureOrPast366Days(t *testing.T) {
 	}
 }
 
-// "From its expiry on, the token gets 401 TOKEN_EXPIRED on each request": a token that writes and
+// From its expiry on, a token gets 401 TOKEN_EXPIRED on each request: a token that writes and
 // a read-only one, each with its expiry moved by SQL to an hour ahead, answer GET
 // /api/v1/whoami 200 a microsecond before it, and 401 TOKEN_EXPIRED at it and a minute after it,
 // with a message that names the expiry. Each moment is read through a server of its own, on a
@@ -567,7 +568,7 @@ func TestATokenFromItsExpiryOnGets401TokenExpired(t *testing.T) {
 	})
 }
 
-// "A change of a token's scopes keeps its expiry": the scope patch of each version, of a token
+// A change of a token's scopes keeps its expiry: the scope patch of each version, of a token
 // minted naming an expiry and of one minted with the default, answers the expires_at the token
 // had, and the list of each version answers it after the patch too.
 func TestAScopeChangeKeepsTheExpiry(t *testing.T) {

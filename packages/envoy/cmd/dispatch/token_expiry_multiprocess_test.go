@@ -1,8 +1,11 @@
 //go:build multiprocess
 
-// A personal token's expiry on one real envoy-dispatch built from this tree: one row for each
-// runtime clause, while TestATokenTheBaseMintedExpiresNinetyDaysAfterTheHeadsMigration
-// (twobuild_token_expiry_test.go) holds the migration clause.
+// A personal token's expiry on one real envoy-dispatch built from this tree: from its expiry on a
+// token is refused 401 TOKEN_EXPIRED and the live socket it opened closes, a mint naming no expiry
+// gets one 90 days ahead, a mint naming one more than 366 days ahead or in the past is refused 400
+// AGENT_TOKEN_INPUT, and a change of a token's scopes keeps its expiry. That a token minted before
+// the expiry migration ends 90 days after the migration ran is held by the two-build test
+// TestATokenTheBaseMintedExpiresNinetyDaysAfterTheHeadsMigration (twobuild_token_expiry_test.go).
 
 package main
 
@@ -47,7 +50,8 @@ type expiringToken struct {
 //   - a token whose scopes change keeps its expires_at, in the patch's answer and in both lists.
 //
 // The wait for the expiry reads the database's clock, the one the server judges by, and is bounded
-// by the test binary's deadline alone; the 10 seconds after it are the socket revocation bound.
+// by the test binary's deadline alone; the socket then has 10 seconds to close (revokeBound), as
+// the socket of a revoked credential does.
 func TestAPersonalTokensExpiryOnTheRunningServer(t *testing.T) {
 	t.Parallel()
 	database := storetest.Open(t)

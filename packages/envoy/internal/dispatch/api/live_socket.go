@@ -319,20 +319,21 @@ func (socket *liveSocket) closeUnserved(code int, reason string) {
 	}
 }
 
-// write sends the page each queued frame, the hub's queue ahead of the stream, and every heartbeat
-// a ping beside a heartbeat frame (a browser shows the page no ping), until the reader ends,
-// something closes the socket, or the socket reaches its age, which aged receives. No stream frame
-// goes out ahead of a hub frame queued before it: a sub the read loop replaces has every frame the
-// hub sends it queued before the replacement starts (Unsubscribe takes the hub's lock, which the
-// hub sends under), so the replacement's frames follow the replaced view's last answer.
+// write sends the page each queued frame, the hub's queue ahead of the stream, and every
+// defaultStreamHeartbeat a ping beside a heartbeat frame (a browser shows the page no ping), until
+// the reader ends, something closes the socket, or the socket reaches its age, which aged receives.
+// No stream frame goes out ahead of a hub frame queued before it: a sub the read loop replaces has
+// every frame the hub sends it queued before the replacement starts (Unsubscribe takes the hub's
+// lock, which the hub sends under), so the replacement's frames follow the replaced view's last
+// answer.
 //
 // ctx is the request's, which whileCallerResolves cancels at the check that refuses the caller.
 // Go's select picks at random among the cases ready at once, so a frame queued when the cancel
 // lands could otherwise go out after it: the writer reads ctx before each frame it writes, a hub
 // frame, a stream frame, one the pick took out of the stream earlier, and a heartbeat's ping and
 // frame, and once it is done closes as its own case does (closeForCaller) and writes nothing more.
-func (socket *liveSocket) write(ctx context.Context, lifetime <-chan struct{}, heartbeat time.Duration, pings clock.Clock, aged <-chan time.Time, readerDone <-chan struct{}) {
-	ticker := clock.NewTicker(cmp.Or[clock.Clock](pings, clock.Real()), heartbeat, false)
+func (socket *liveSocket) write(ctx context.Context, lifetime <-chan struct{}, pings clock.Clock, aged <-chan time.Time, readerDone <-chan struct{}) {
+	ticker := clock.NewTicker(cmp.Or[clock.Clock](pings, clock.Real()), defaultStreamHeartbeat, false)
 	defer ticker.Stop()
 	// taken is a stream frame the pick took while a hub frame waited; its from is nil while it
 	// holds none. It goes out once the hub's queue is empty.
@@ -512,7 +513,7 @@ func (s *server) serveLiveSocket(w http.ResponseWriter, r *http.Request) {
 	go func() {
 		defer close(writerDone)
 		defer socket.ended()
-		socket.write(r.Context(), s.lifetime.Done(), defaultStreamHeartbeat, s.deps.LiveSocketPingClock, aged.C(), readerDone)
+		socket.write(r.Context(), s.lifetime.Done(), s.deps.LiveSocketPingClock, aged.C(), readerDone)
 	}()
 
 	var readErr error

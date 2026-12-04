@@ -30,9 +30,11 @@ function latestExpiry(now: number): number {
 /**
  * A token's `expires_at` as a time, or undefined where it does not read as a finite one. A
  * Dispatch without token expiry lists its tokens with no `expires_at`, and a tab holding this
- * build reads such a list during a rolling deploy or after a rollback. Every reader of a token's
- * expiry goes through this, so none of them draws a date, the days left or a warning for an
- * expiry it cannot read: the date formats throw on an invalid date.
+ * build reads such a list during a rolling deploy or after a rollback. Every date, days-left count
+ * and warning the page draws for a token's expiry reads it through this, `expiryState` included,
+ * so none of them is drawn for an expiry it cannot read: the date formats throw on an invalid
+ * date. A lost mint's replacement (`replaceLost`) draws nothing and sends the listed `expires_at`
+ * to the new mint as it is, where an absent one leaves `expires_at` out of the mint's body.
  */
 export function readExpiry(expiresAt: string | undefined): Date | undefined {
   if (typeof expiresAt !== "string") return undefined;
