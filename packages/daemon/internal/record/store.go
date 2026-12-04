@@ -4659,11 +4659,12 @@ func (s *Postgres) QueuedConflictNotice(ctx context.Context, tx pgx.Tx, issue st
 }
 
 // outboxColumns is an outbox row as scanOutbox reads it. held_by_pause is read as 0 for the null
-// of a row no pause held (OutboxRow.HeldByPause), and the three state columns are null on every
-// row but a committed state row's (OutboxRow.StateSeq). The seven wait columns are the row's wait
-// (OutboxRow.Wait), whose two moments are null on a row that waits for nothing.
+// of a row no pause held (OutboxRow.HeldByPause), awaits_pod_since is null on every row whose last
+// try did not end in a wait for its pod (OutboxRow.AwaitsPodSince), and the three state columns
+// are null on every row but a committed state row's (OutboxRow.StateSeq). The seven wait columns
+// are the row's wait (OutboxRow.Wait), whose two moments are null on a row that waits for nothing.
 const outboxColumns = `id, kind, issue, payload, attempts, next_at, last_error, created_at, lease_token, lease_until,
-	coalesce(held_by_pause, 0) as held_by_pause, state_seq, state_at, state_tx,
+	coalesce(held_by_pause, 0) as held_by_pause, awaits_pod_since, state_seq, state_at, state_tx,
 	wait_since, wait_logged, wait_step, wait_ready, wait_launch, wait_for, wait_woken`
 
 func (s *Postgres) Enqueue(ctx context.Context, tx pgx.Tx, row OutboxRow) error {
@@ -6250,7 +6251,7 @@ func scanOutbox(row scanner, extra ...any) (OutboxRow, error) {
 	var stateAt, waitSince, waitReady *time.Time
 	wait := &out.Wait
 	if err := row.Scan(append([]any{&out.ID, &kind, &out.Issue, &payload, &out.Attempts, &out.NextAt, &out.LastError,
-		&out.CreatedAt, &out.LeaseToken, &out.LeaseUntil, &out.HeldByPause, &stateSeq, &stateAt, &stateTx,
+		&out.CreatedAt, &out.LeaseToken, &out.LeaseUntil, &out.HeldByPause, &out.AwaitsPodSince, &stateSeq, &stateAt, &stateTx,
 		&waitSince, &wait.WaitLogged, &wait.WaitStep, &waitReady, &wait.WaitLaunch, &wait.WaitFor, &wait.WaitWoken}, extra...)...); err != nil {
 		return OutboxRow{}, err
 	}

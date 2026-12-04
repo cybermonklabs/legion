@@ -1369,8 +1369,17 @@ func eventWaitTaskChangedInTheJoin(t *testing.T) {
 // is gone, released or replaced by its update round (roleWaitsForItsPod). Its end is the pod's
 // absence from the pods the runtime watches in the cluster (runtime.IssuePodRoles), a fact of the
 // cluster's rather than one the daemon records, so the row keeps the outbox's backoff at each run.
+// The issue's implementer records its process in that pod, so the walk owns the pod and its update
+// round ends the wait, and the fence tells the controller nothing (podlessWaitNotice): the row's
+// runs are the wait alone.
 func eventWaitPodLacksTheRole(t *testing.T) {
-	runner, _, _, issue := podWaitRunner(t, map[claim.Role]string{"checker": "pod-1"})
+	runner, sup, _, issue := podWaitRunner(t, map[claim.Role]string{"checker": "pod-1"})
+	implementer := mustClaimToken(t, issue.Key, claim.RoleImplementer)
+	if err := sup.store.PutClaim(context.Background(), supervise.Claim{Token: implementer, Project: "legion", Tree: issue.Tree,
+		Issue: issue.Key, Role: claim.RoleImplementer, TreeEpoch: 1, Generation: 1, State: supervise.StateIdle,
+		Locator: podUpdateLocator(implementer, issue.Key, "pod-1")}); err != nil {
+		t.Fatalf("store the implementer's claim in pod-1: %v", err)
+	}
 	clock := microClock()
 	logs := &syncBuffer{}
 	runner.now, runner.log = clock.Now, debugLogTo(logs)
@@ -1378,6 +1387,9 @@ func eventWaitPodLacksTheRole(t *testing.T) {
 		Role: "checker", Task: "Check it.", Generation: issue.Generation}, clock.Now()))
 	row := &eventWaitRow{t: t, runner: runner, pool: runner.pool, clock: clock, id: id}
 	row.keepsTheOutboxBackoff(eventWaitBackoffRuns, logs)
+	if notices := outboxPodWaitHeld(t, runner, issue.Key); len(notices) != 0 {
+		t.Fatalf("the start's waits queued %d pod-wait-held notices, want none: the walk owns the pod", len(notices))
+	}
 }
 
 // stopAndGive is the store writes of the owner's stop of task d and of version of the plan, which
