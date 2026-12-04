@@ -88,11 +88,11 @@ func TestWaveReleaseRecordsAndStartsAChildDispatchAlreadyShowsTodo(t *testing.T)
 }
 
 // A todo child whose repository cannot be read before it is recorded (the daemon's preparation
-// reads Dispatch's issue detail, the repository's Apps and its default branch from GitHub) is not
-// released: the answer names the read that failed, whatever answered it, and records nothing, so
-// the architect's retry of release_children records it. A child held back for GitHub's rate limit
-// on its repository's default-branch read (intake.RetryLater) is answered the release's backoff,
-// naming the wait.
+// reads the issue's row (IssueRow) from Dispatch, the repository's Apps and its default branch from
+// GitHub) is not released: the answer names the read that failed, whatever answered it, and records
+// nothing, so the architect's retry of release_children records it. A child held back for GitHub's
+// rate limit on its repository's default-branch read (intake.RetryLater) is answered the release's
+// backoff, naming the wait.
 func TestWaveReleaseNamesTheRepositoryReadThatFailed(t *testing.T) {
 	for _, tc := range []struct {
 		name, code, want string
@@ -298,7 +298,7 @@ func TestWaveReleaseGoesOnPastAChildLeftForAnUnreadRepository(t *testing.T) {
 			t.Fatalf("%s has a release-retry record, want none", key)
 		}
 	}
-	if want := []statusWrite{{issue: q, status: "todo"}}; !slices.Equal(u.statuses.writes, want) {
+	if want := []statusWrite{{issue: q, status: "todo", seq: 3}}; !slices.Equal(u.statuses.writes, want) {
 		t.Fatalf("Dispatch writes = %#v, want only %s's: %s waits for %s", u.statuses.writes, q, g, c)
 	}
 	if want := []string{"zeta/tools " + unreadRoot + " " + c, "zeta/tools " + unreadRoot + " " + g}; !slices.Equal(u.awaited, want) {
@@ -503,7 +503,7 @@ func TestWaveReleaseRecordsATodoChildOfAChildTheSameWaveReleases(t *testing.T) {
 			if got := recordedChild(t, h, child); got == nil || got.Tree != root || got.LastDispatchSeq != 5 {
 				t.Fatalf("the child after the release = %#v, want it recorded in %s's tree at Dispatch's sequence 5", got, root)
 			}
-			if want := []statusWrite{{issue: parent, status: "todo"}}; len(statuses.writes) != 1 || statuses.writes[0] != want[0] {
+			if want := []statusWrite{{issue: parent, status: "todo", seq: 2}}; len(statuses.writes) != 1 || statuses.writes[0] != want[0] {
 				t.Fatalf("Dispatch writes = %#v, want only the parent's release", statuses.writes)
 			}
 		})

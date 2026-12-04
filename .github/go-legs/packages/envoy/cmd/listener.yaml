@@ -349,7 +349,6 @@
   - TestIdempotencyKey_BackwardsCompat  # 0.0 s
   - TestIdempotencyKey_Send  # 0.4 s
   - TestInterestSubscribeLeavesAControllerEveryPrivateSubjectButItsOwnLane  # 0.3 s
-  - TestInterestSubscribeStoresOnlyTheAgentSubjectWhenEveryTopicIsUncaptured  # 0.3 s
   - TestInterestSubscribeStoresOnlyTopicsThatCannotReachAnotherSessionsInbox  # 0.3 s
   - TestInterestSubscribeStoresTheControllerLaneOfTheRoleTheSessionHolds  # 0.3 s
   - TestIsControlTopic  # 0.0 s
@@ -515,6 +514,7 @@
   - TestTheListenerBinaryRefusesAnAccountListThatNamesNoAccount  # 0.4 s
   - TestTheListenerDerivesItsInactiveThresholdFromItsOwnWindows  # 0.4 s
   - TestTheListenerOpensV1AndPicksUpTheBucketItMayNotOpenYet  # 4.0 s
+  - TestTheListenerRefusesAGhostWisprWebhookAtItsStart  # 1.8 s
   - TestTheListenerServesWhileItsIssuersCannotBeDiscovered  # 5.2 s
   - TestTheListenerShutdownEndsItsKVWatchersBeforeTheDrain  # 20.7 s
   - TestTheListenerStartConnectsOnceTheServersHaveReloaded  # 5.0 s
@@ -569,6 +569,7 @@
   - TestUnwiredRepositoryWarningSkipsWildcardRepositorySegment  # 0.0 s
   - TestV1RoutesAnswerAKeyNATSWouldRefuseWith4xx  # 0.3 s
   - TestVersionAtLeastComparesEachPartAsANumber  # 0.0 s
+  - TestWithEveryWebhookProviderEnabledGhostWisprAnswers404  # 0.0 s
 2:
   - TestAChunkedRecordKeepsNoTopicTheFilterLeavesOut  # 2.0 s
   - TestAClaimNamingAnIDNoConsumerCanBeNamedForIsRefused400  # 0.4 s
@@ -838,7 +839,6 @@
   - TestHubListenerStartupProbePassesOnlyOnceV1Serves  # 0.4 s
   - TestIdempotencyKey_Publish  # 0.0 s
   - TestInterestSubscribeCleansAStoredRowOfTopicsReachingPrivateStreamSubjects  # 0.3 s
-  - TestInterestSubscribeDropsAnUncapturedTopicAndStoresTheRest  # 0.4 s
   - TestInterestSubscribeLeavesOutEveryPrivateStreamSubject  # 0.3 s
   - TestInterestSubscribeWarnsAboutAnUncapturedTopicAndAPrivateOneTogether  # 0.3 s
   - TestLegionAgentRoutesAnswerAnAbsence  # 0.1 s
@@ -947,7 +947,6 @@
   - TestSessionsHandler_ReportsSelfSubscribedSession  # 0.3 s
   - TestSpentProofsRefuseAProofTheBucketAlreadyHolds  # 0.0 s
   - TestSubscribeHandlerDoesNotBlockOnUnwiredRepositoryCheck  # 1.1 s
-  - TestSubscribeHandlerDropsAnUncapturedNotificationTopicByName  # 0.4 s
   - TestSubscribeHandlerNamesThePrivateRuleBeforeTheUncapturedOne  # 0.5 s
   - TestSubscribeHandlerStoresAndListsThePluginAndItsVersion  # 0.3 s
   - TestSubscribeHandlerWarnsWhenAGitHubTopicSpellsARepositoryWithADot  # 0.6 s
@@ -973,6 +972,7 @@
   - TestTheMessageRoutesAnswerExpectsReplyInTheRequestsOwnDialect  # 0.3 s
   - TestTheOutboxHandsACopyOverPastTheCursorTheListenersDrainWrote  # 0.5 s
   - TestTheRecipientCountsShortcutLeavesOutNothingTheFullFilterWould  # 0.3 s
+  - TestTheRecordersGhostWisprPublishIsStoredOnce  # 2.0 s
   - TestTheRelayLoopHoldsAFrameWhoseAdmissionWasForgotten  # 0.4 s
   - TestTheRelaySendsAFollowedTopicTheDurablePathAlsoReads  # 1.5 s
   - TestTheRetryOfAnUnsubscribeThatEmptiedTheRecordAnswers200  # 4.5 s

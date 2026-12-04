@@ -230,33 +230,6 @@ export function useRefusalOfSubject<TVariables>(
   return write.isError && !gone;
 }
 
-/** The variables of `write`'s newest press while that press is out or refused: the press the
- *  surface still shows, with its `…ing` or its refusal and Retry; `undefined` once Dispatch has
- *  decided it, or before any press. A host may draw one control for one subject after another,
- *  so what a live write asks the list around it to hold is this press's subject, never the one
- *  the control is drawn for by then (`useLiveRegistration`). */
-export function livePress<TVariables>(write: {
-  readonly isError: boolean;
-  readonly isPending: boolean;
-  readonly variables: TVariables | undefined;
-}): TVariables | undefined {
-  return write.isPending || write.isError ? write.variables : undefined;
-}
-
-/** Registers `subject` with `register` while a write of it is live: `true` once it is, and
- *  `false` once the write is decided, the subject changes, or the surface goes. `subject` is the
- *  live press's own (`livePress`), and `undefined` registers nothing. */
-export function useLiveRegistration(
-  subject: string | undefined,
-  register: (subject: string, live: boolean) => void
-): void {
-  useEffect(() => {
-    if (subject === undefined) return;
-    register(subject, true);
-    return () => register(subject, false);
-  }, [register, subject]);
-}
-
 /** The callbacks a surface hands one `mutate`, as TanStack calls them with the press the hook made
  *  of it: each is handed that press's variables, as it would be from a `useMutation` of its own. */
 function pressCallbacks<TData, TVariables, TContext>(
@@ -519,12 +492,14 @@ export function useKeyedWrite<TData, TVariables = void, TContext = unknown, D = 
   // A held press the shell's Retry lands (the hook's doc says what follows): it is let go, and
   // where it is the press the hook made last, its error is cleared. That is read from the press as
   // it was made (`newestMade`) and not as React last drew it, so a press made just before the
-  // landing, which React has not drawn yet, keeps its own state.
+  // landing, which React has not drawn yet, keeps its own state. The landing is known by the key
+  // the write was pressed under (`Write.pressedKey`), which the write its kind made in its place
+  // keeps though it went under a key of its own (`WriteKind.fallback`).
   const { reset } = mutation;
   useEffect(
     () =>
       writes.onOutcome((outcome) => {
-        const { key } = outcome.write;
+        const key = outcome.write.pressedKey;
         if (outcome.kind !== "landed" || !held.current.some((press) => press.key === key)) return;
         held.current = held.current.filter((press) => press.key !== key);
         if (key === newestMade.current?.key) reset();

@@ -89,7 +89,7 @@ func TestAWholeTreeRerunRaisesTheTreeGeneration(t *testing.T) {
 		t.Fatalf("the root's tree generation after its write at generation 2 = %d, want 1: only the clear of the whole tree raises it", got)
 	}
 	inTx(t, st, func(tx pgx.Tx) {
-		_, err := records.ClearTreeGeneration(ctx, tx, runRoot, forgetNothing)
+		_, err := records.ClearTreeGeneration(ctx, tx, runRoot, 1, forgetNothing)
 		must(t, err)
 	})
 	if got := runGenerationOf(t, st, runRoot); got != 2 {

@@ -26,7 +26,7 @@ import (
 //   - the results at the newest merge's final head (IssueResultsAt, the record's Merge.Head), only
 //     where a before_merge check has subjects and none of them is at that head: another pull
 //     request of the issue is open, and the close takes only that check's answer at the head;
-//   - the issue's children (GetIssue), which the close reads beside its record;
+//   - the issue's children (IssueChildren), which the close reads beside its record;
 //   - the Verification document's newest approved version and its latest version, each version's
 //     blocks as Dispatch reads them from its own text (Approval, ApprovedVersionBefore and
 //     PlanDocument), so the close can tell a check removed or reworded since the approval.
@@ -80,11 +80,11 @@ func (r *outbox) readCloseChecks(ctx context.Context, issue, mergeHead string) (
 		}
 		answer.AtMergeHead = &atHead
 	}
-	read, err := r.dispatch.GetIssue(ctx, issue)
+	children, err := r.dispatch.IssueChildren(ctx, issue)
 	if err != nil {
 		return record.CheckReadAnswer{}, fmt.Errorf("read the children of %s: %w", issue, err)
 	}
-	answer.Children = read.Children
+	answer.Children = children
 	if results.VerificationArtifactID != "" {
 		approval, err := r.readCheckApproval(ctx, results.VerificationArtifactID)
 		if err != nil {

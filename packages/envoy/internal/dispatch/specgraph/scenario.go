@@ -32,15 +32,11 @@ type Scenario struct {
 	Units    []Unit
 }
 
-// ScenarioSubject is one subject of a scenario, in the form of subjects.json: the subject and the
-// time that the states at it are derived at.
 type ScenarioSubject struct {
 	Point
 	Now time.Time `json:"now" input:"nonzero"`
 }
 
-// ScenarioError is a fault of one file of a scenario: the file's path inside the scenario, the
-// line of a spec file that does not parse (0 for none), and the fault.
 type ScenarioError struct {
 	File string
 	Line int
@@ -69,20 +65,12 @@ var (
 	}
 )
 
-// scenarioResult is one result of results.json: a Result, whose members its own JSON names give,
-// with check_version in the place of its CheckDigest, which names the approved version of the check
-// that ran, and Leg nil where the file leaves it out, which readResults refuses, since "" is the
-// leg of no matrix.
 type scenarioResult struct {
 	Result
 	Leg          *string `json:"leg" input:"present: \"\" is the leg of no matrix, which the results of a job from before its matrix give"`
 	CheckVersion int     `json:"check_version" input:"nonzero"`
 }
 
-// The forms of the JSON files of a scenario that ReadScenario reads itself, with the type of each
-// value, as decodeJSON names them for a value of another type: the form of one element of each
-// array file, whose own form is "[<element>, …]", and the form of uncited.json. A time is timeForm,
-// the one text of a time of the package's forms, as approvedForm writes it.
 const (
 	subjectForm = `{"commit":"<commit>","branch":"<branch>","deploy":"<deploy>","graph_tx":"<transaction>","now":"` + timeForm + `"}`
 	resultForm  = `{"check":"<check id>","check_version":<whole number from 1>,"kind":"<run or failing_example>","outcome":"<pass, fail or could_not_run>","commit":"<commit>","deploy":"<deploy>","graph_tx":"<transaction>","job":"<job>","leg":"<leg>","attempt":<whole number>,"at":"` + timeForm + `","seq":<whole number from 1>,"fault_author":"<author>","test_authors":["<author>", …],"test_commit":"<commit>","planted_on":"<commit>","fault_paths":["<repository path>", …]}`
@@ -124,13 +112,14 @@ const (
 //     has a letter or a digit;
 //   - ties.json, {"<commit>":{"<check id>":["<path or pattern>", …]}}, as ReadCommitTies reads it:
 //     a check that the object of a commit does not name has a tie that is not known at that commit,
-//     and so has each check at a commit that the file does not name. A run of a check of the code
-//     counts only at the commit that it read, and a failing example at the commit that it counts
-//     from, its planted_on for a program check of the code; a failing example that its test caught,
-//     or a run of the test of a program check of production or of the graph, counts at another
-//     commit only when the check's tie is known at both commits and no path that changed between
-//     them reaches the tie at either commit, which covers it or holds a path under it, and one that
-//     its test missed never does;
+//     and so has each check at a commit that the file does not name. A tie says which paths a
+//     fault planted at its commit may change, and decides nowhere where a result counts: a run of
+//     a check of the code counts only at the commit that it read, a failing example at the commit
+//     that it counts from, and a run of the test of a program check of production or of the graph
+//     only where the commit of that test is the subject's (R8). For a program check of the code a
+//     failing example counts from its planted_on when history.json holds that commit, and from its
+//     own commit, which CI tested, otherwise: when it has no planted_on, and when its planted_on
+//     names no commit of the history (unplacedAt);
 //   - results.json, [{"check","check_version","kind","outcome","commit","deploy","graph_tx","job",
 //     "leg","attempt","at","seq","fault_author","test_authors","test_commit","planted_on",
 //     "fault_paths"}]: check_version names an approved version of the check, whose Digest the
@@ -221,14 +210,12 @@ func ReadScenario(fsys fs.FS) (Scenario, error) {
 	return s, nil
 }
 
-// Input is the input of the derivation at subject i of the scenario.
 func (s Scenario) Input(i int) Input {
 	subject := s.Subjects[i]
 	return Input{Files: s.Files[subject.Commit], Approved: s.Approved, Results: s.Results, JobRuns: s.JobRuns,
 		Ties: s.Ties, History: s.History, Subject: subject.Point, Now: subject.Now, Uncited: s.Uncited}
 }
 
-// readSubjects reads subjects.json.
 func readSubjects(fsys fs.FS) ([]ScenarioSubject, error) {
 	subjects, err := readEach[ScenarioSubject](fsys, "subjects.json", "subject", subjectForm)
 	if err != nil {
@@ -309,7 +296,6 @@ func readScenarioFiles(fsys fs.FS, subjects []ScenarioSubject) (map[string]Tree,
 	return trees, nil
 }
 
-// readWith reads the file name with read, and names the file in its fault.
 func readWith[T any](fsys fs.FS, name string, read func(io.Reader) (T, error)) (T, error) {
 	f, err := fsys.Open(name)
 	if err != nil {
@@ -324,10 +310,6 @@ func readWith[T any](fsys fs.FS, name string, read func(io.Reader) (T, error)) (
 	return v, nil
 }
 
-// readResults reads results.json, each result carrying the Digest of the approved version of its
-// check that check_version names, and the text of that version of each, and refuses a result that
-// leaves out its leg, one that Result.fault refuses by that text, and two results that
-// sameRecordFault names.
 func readResults(fsys fs.FS, approved Approved) ([]Result, []*Check, error) {
 	read, err := readEach[scenarioResult](fsys, "results.json", "result", resultForm)
 	if err != nil {
@@ -358,8 +340,6 @@ func readResults(fsys fs.FS, approved Approved) ([]Result, []*Check, error) {
 	return results, procedures, nil
 }
 
-// checkVersion is the text of version v of the check id in the approved spec, and whether the
-// approved spec holds that version of a check.
 func checkVersion(approved Approved, id string, v int) (Check, bool) {
 	i := slices.IndexFunc(approved.Nodes[id].Versions, func(av ApprovedVersion) bool { return av.Version == v })
 	if i < 0 {
@@ -372,8 +352,6 @@ func checkVersion(approved Approved, id string, v int) (Check, bool) {
 	return text.Checks[0], true
 }
 
-// readJobRuns reads jobs.json, and refuses a run that leaves out its leg or ended
-// (jobRunFile.unsetFault), and one that JobRun.fault refuses.
 func readJobRuns(fsys fs.FS) ([]JobRun, error) {
 	read, err := readEach[jobRunFile](fsys, "jobs.json", "job run", jobRunForm)
 	if err != nil {
@@ -429,9 +407,6 @@ func readUnits(fsys fs.FS, approved Approved) ([]Unit, error) {
 	return units, nil
 }
 
-// readEach reads the JSON array of the file name, each element a T in the form form as decodeJSON
-// reads it, so the file is in the form "[<form>, …]"; a fault of an element names it as
-// "<noun> <n>", from 1, and a place in it from the element.
 func readEach[T any](fsys fs.FS, name, noun, form string) ([]T, error) {
 	var raw []jsontext.Value
 	if err := readJSON(fsys, name, &raw, "["+form+", …]"); err != nil {
@@ -446,7 +421,6 @@ func readEach[T any](fsys fs.FS, name, noun, form string) ([]T, error) {
 	return all, nil
 }
 
-// readJSON decodes the file name into v with decodeJSON, in the form form.
 func readJSON(fsys fs.FS, name string, v any, form string) error {
 	content, err := readScenarioFile(fsys, name, fileBound)
 	if err != nil {
@@ -458,7 +432,6 @@ func readJSON(fsys fs.FS, name string, v any, form string) error {
 	return nil
 }
 
-// readScenarioFile is the file name of fsys, at most bound bytes of it (readBounded).
 func readScenarioFile(fsys fs.FS, name string, bound int) ([]byte, error) {
 	f, err := fsys.Open(name)
 	if err != nil {
@@ -468,7 +441,6 @@ func readScenarioFile(fsys fs.FS, name string, bound int) ([]byte, error) {
 	return readBounded(f, bound)
 }
 
-// scenarioFault is the fault of the file name, the format filled with args.
 func scenarioFault(name, format string, args ...any) *ScenarioError {
 	return &ScenarioError{File: name, Err: fmt.Errorf(format, args...)}
 }

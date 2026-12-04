@@ -109,6 +109,8 @@ jobs:
           go-download-base-url: https://go.dev/dl
           token: ''
           cache: false
+      - name: Install gotestsum
+        uses: ./.github/actions/install-gotestsum
 
       # go-daemon, shared with typecheck, daemon-go, step-models-chain and pi-legion: this step
       # compiles internal/daemon's test binary, with no race detector, on the dependencies that
@@ -131,8 +133,16 @@ jobs:
       # daemon-go race step's `-skip` from PLUGIN_PACK_TESTS and holds both steps to what it
       # builds.
       - name: Pack the plugin releases and run the prompt probes on the real Oh My Pi
-        run: go test -count=1 -timeout 15m -run '^(TestTheAgentModelCheckOnTheRealOhMyPi|TestTheImageProbeResolvesTheAgentsTheDaemonsPromptsName|TestTheRealPluginsOnTheRealOhMyPi)$' ./internal/daemon/
+        run: gotestsum --jsonfile "$RUNNER_TEMP/go-test-events/plugin-pack.jsonl" --format standard-quiet --raw-command -- go test -json -count=1 -timeout 15m -run '^(TestTheAgentModelCheckOnTheRealOhMyPi|TestTheImageProbeResolvesTheAgentsTheDaemonsPromptsName|TestTheRealPluginsOnTheRealOhMyPi)$' ./internal/daemon/
         working-directory: packages/daemon
+
+      # Keep each Go run's test2json events, including on failure.
+      # why: docs/testing.md#which-tests-a-ci-job-ran
+      - name: Upload the go test events
+        if: always()
+        uses: ./.github/actions/go-test-events-upload
+        with:
+          check-run-id: ${{ job.check_run_id }}
 
       - name: Report ci-ok when this job decides a merge-group run
         if: always()
@@ -160,8 +170,8 @@ jobs:
   #
   # The step runs the daemon's e2e tag, which no other job of ci.yaml runs, and selects with
   # -run. So internal/daemon's untagged tests run in "Test the concurrent packages under the race
-  # detector", the step of the daemon-go-race-legs matrix that daemon-go-race passes only when
-  # every leg passed (ci_job_reads.py's TAG_RUNS)
+  # detector", the step of the daemon-go-race-legs matrix, whose legs ci-ok reads through ci.yaml's
+  # daemon-go (the TAG_RUNS entry of .github/ci-gates/step-models-chain.py)
   # (.github/ci-notes/ci.md#why-the-step-models-chain-is-a-job-of-its-own).
   step-models-chain:
     if: inputs.job == 'step-models-chain'
@@ -184,7 +194,7 @@ jobs:
         ports:
           - 5432:5432
         # Its settings, its /dev/shm and its health check: .github/scripts/postgres-service-settings.sh's header.
-        command: postgres -c fsync=off -c full_page_writes=off -c synchronous_commit=off -c max_connections=1000 -c max_prepared_transactions=10
+        command: postgres -c fsync=off -c full_page_writes=off -c synchronous_commit=off -c max_connections=1015 -c max_prepared_transactions=10
         options: >-
           --shm-size=1g
           --health-cmd "pg_isready -h 127.0.0.1 -U postgres"
@@ -260,6 +270,9 @@ jobs:
       # .github/scripts/postgres-service-settings.sh's header says why each one is set.
       - name: Read the service's settings back
         timeout-minutes: 2
+        env:
+          WORKFLOW_REPOSITORY: ${{ job.workflow_repository }}
+          WORKFLOW_SHA: ${{ job.workflow_sha }}
         run: .github/scripts/postgres-service-settings.sh "${{ job.services.postgres.id }}" postgres
 
       # The test starts a Dispatch process, and one such process opens up to

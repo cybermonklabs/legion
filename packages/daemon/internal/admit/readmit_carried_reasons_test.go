@@ -101,7 +101,7 @@ func rcMerge(t *testing.T, pool *pgxpool.Pool, admission *Admission, key string,
 // result otherwise.
 func rcCheck(key string, number int, result string) dispatch.CheckBlock {
 	block := dispatch.CheckBlock{BlockID: "c-after", ArtifactID: "verification-" + key, When: dispatch.CheckAfterMerge,
-		ComparedWith: []dispatch.CheckBasis{{Kind: dispatch.BasisBranch, Branch: "main", MergeCommit: rcMergeOf(number)}},
+		ComparedWith: []dispatch.CheckBasis{{Kind: dispatch.CheckBasisBranch, Branch: "main", MergeCommit: rcMergeOf(number)}},
 		PassStands:   dispatch.PassStands{Answer: dispatch.PassStandsYes}}
 	if result != "" {
 		block.PassStands = dispatch.PassStands{Answer: dispatch.PassStandsNo, Reason: dispatch.PassStandsReasonFail, Results: []string{result},

@@ -83,6 +83,18 @@ type Store struct {
 	// scheduled for deletion), so releasing the same secret again within gcpHeldFor costs no
 	// metadata read whatever the verdict was.
 	held *heldCache
+	// Words words the store's failures: the broker's (BrokerWords with the status code alone,
+	// gcpErr) where it is unset, or the agent-secrets CLI's (secretstore.ClientWords), which the
+	// GCP writer sets. It changes how a failure reads, never which reads fail.
+	Words secretstore.Words
+}
+
+// words is g.Words, or the broker's where it is unset.
+func (g Store) words() secretstore.Words {
+	if g.Words == nil {
+		return secretstore.BrokerWords{Reduce: gcpErr}
+	}
+	return g.Words
 }
 
 // gcpHeldFor is how long Read trusts its last metadata verdict on a secret. Value releases cost
@@ -213,10 +225,11 @@ func (g Store) ValidName(id string) error {
 // List lists every secret of the prefix's project whose id starts with the prefix's id prefix:
 // ListSecrets' name filter (name:<id prefix>) is a case-insensitive substring match, so a listed
 // secret whose full name does not start with prefix, byte for byte, is dropped here before any
-// call is made for it, as is one with an expire_time, scheduled for deletion. It reads every page,
-// then each kept secret's latest version with one GetSecretVersion for its state and key. A failed
-// call fails the whole List.
-func (g Store) List(ctx context.Context, prefix string) ([]secretstore.Listing, error) {
+// call is made for it, as is one with an expire_time, scheduled for deletion, unless
+// opts.IncludeDeleted asks for it. It reads every page, then each kept secret's latest version
+// with one GetSecretVersion for its state and key, and with opts.Versions its versions with one
+// ListSecretVersions. A failed call fails the whole List.
+func (g Store) List(ctx context.Context, prefix string, opts secretstore.ReadOptions) ([]secretstore.Listing, error) {
 	parent, idPrefix, ok := strings.Cut(prefix, "/secrets/")
 	if !ok {
 		return nil, fmt.Errorf("list secrets under %s: not a Secret Manager prefix", prefix)
@@ -225,14 +238,14 @@ func (g Store) List(ctx context.Context, prefix string) ([]secretstore.Listing, 
 	it := g.Client.ListSecrets(ctx, &secretmanagerpb.ListSecretsRequest{Parent: parent, Filter: "name:" + idPrefix})
 	for secret, err := range it.All() {
 		if err != nil {
-			return nil, fmt.Errorf("list secrets under %s: %w", prefix, gcpErr(err))
+			return nil, g.words().Failed("list secrets under "+prefix, err)
 		}
-		if !strings.HasPrefix(secret.GetName(), prefix) || secret.GetExpireTime() != nil {
+		if !strings.HasPrefix(secret.GetName(), prefix) || secret.GetExpireTime() != nil && !opts.IncludeDeleted {
 			continue
 		}
-		ls, err := g.listing(ctx, secret)
+		ls, err := g.listing(ctx, secret, opts)
 		if err != nil {
-			return nil, err
+			return nil, g.words().OfSecret(secret.GetName(), err)
 		}
 		listings = append(listings, ls)
 	}
@@ -240,28 +253,31 @@ func (g Store) List(ctx context.Context, prefix string) ([]secretstore.Listing, 
 }
 
 // Describe reads one secret with GetSecret, then its latest version with GetSecretVersion:
-// ErrNotFound for one Secret Manager does not hold, and for one with an expire_time:
-// `agent-secrets secret delete` schedules a deletion by setting one (Secret Manager deletes the
-// secret, with every version, when that time comes), so a secret with one is the counterpart of a
-// Secrets Manager secret in its recovery window, which the broker stops serving at once.
-func (g Store) Describe(ctx context.Context, id string) (secretstore.Listing, error) {
+// ErrNotFound for one Secret Manager does not hold, and, unless opts.IncludeDeleted asks for it,
+// for one with an expire_time: `agent-secrets secret delete` schedules a deletion by setting one
+// (Secret Manager deletes the secret, with every version, when that time comes), so a secret with
+// one is the counterpart of a Secrets Manager secret in its recovery window, which the broker stops
+// serving at once.
+func (g Store) Describe(ctx context.Context, id string, opts secretstore.ReadOptions) (secretstore.Listing, error) {
 	secret, err := g.Client.GetSecret(ctx, &secretmanagerpb.GetSecretRequest{Name: id})
 	if status.Code(err) == codes.NotFound {
-		return secretstore.Listing{}, secretstore.ErrNotFound
+		return secretstore.Listing{}, g.words().Missing(err)
 	}
 	if err != nil {
-		return secretstore.Listing{}, fmt.Errorf("describe %s: %w", id, gcpErr(err))
+		return secretstore.Listing{}, g.words().Failed("describe "+id, err)
 	}
-	if secret.GetExpireTime() != nil {
+	if secret.GetExpireTime() != nil && !opts.IncludeDeleted {
 		return secretstore.Listing{}, secretstore.ErrNotFound
 	}
-	return g.listing(ctx, secret)
+	return g.listing(ctx, secret, opts)
 }
 
 // listing is the Listing of one Secret the API answered, with its latest version read: its state
 // and key, and, when it is ENABLED, its number (the last segment of the version's resource name,
-// which GetSecretVersion answers for the latest one), the Listing's Version.
-func (g Store) listing(ctx context.Context, secret *secretmanagerpb.Secret) (secretstore.Listing, error) {
+// which GetSecretVersion answers for the latest one), the Listing's Version. Its expire_time, the
+// moment Secret Manager deletes it, is its Deleted; with opts.Versions its versions are listed,
+// each number to its state.
+func (g Store) listing(ctx context.Context, secret *secretmanagerpb.Secret, opts secretstore.ReadOptions) (secretstore.Listing, error) {
 	name := secret.GetName()
 	ls := secretstore.Listing{ID: name, Source: name, Tags: secret.GetAnnotations()}
 	if ls.Tags == nil {
@@ -269,6 +285,9 @@ func (g Store) listing(ctx context.Context, secret *secretmanagerpb.Secret) (sec
 	}
 	if created := secret.GetCreateTime(); created != nil {
 		ls.Created = created.AsTime()
+	}
+	if expires := secret.GetExpireTime(); expires != nil {
+		ls.Deleted = expires.AsTime()
 	}
 	latest := name + "/versions/" + gcpLatest
 	version, err := g.Client.GetSecretVersion(ctx, &secretmanagerpb.GetSecretVersionRequest{Name: latest})
@@ -290,10 +309,29 @@ func (g Store) listing(ctx context.Context, secret *secretmanagerpb.Secret) (sec
 		onKey = secret.GetReplication().GetAutomatic().GetCustomerManagedEncryption().GetKmsKeyName() == g.KeyName
 		_, ls.Unfilled = secret.GetLabels()[secretstore.CreateLabel]
 	default:
-		return secretstore.Listing{}, fmt.Errorf("describe %s: %w", latest, gcpErr(err))
+		return secretstore.Listing{}, g.words().Failed("describe "+latest, err)
 	}
 	ls.OnKey = func(context.Context) (bool, error) { return onKey, nil }
+	if opts.Versions {
+		if ls.Versions, err = g.versionStates(ctx, name); err != nil {
+			return secretstore.Listing{}, g.words().Failed("list the versions of "+name, err)
+		}
+	}
 	return ls, nil
+}
+
+// versionStates maps each of the secret name's version numbers to its one-element state (ENABLED,
+// DISABLED, DESTROYED), the GCP counterpart of AWS's version-to-stages map: what a listing with
+// ReadOptions.Versions holds, and what the writer counts a create's versions from.
+func (g Store) versionStates(ctx context.Context, name string) (map[string][]string, error) {
+	versions := map[string][]string{}
+	for v, err := range g.Client.ListSecretVersions(ctx, &secretmanagerpb.ListSecretVersionsRequest{Parent: name}).All() {
+		if err != nil {
+			return nil, err
+		}
+		versions[v.GetName()[strings.LastIndex(v.GetName(), "/")+1:]] = []string{v.GetState().String()}
+	}
+	return versions, nil
 }
 
 // onKey reports whether keyVersion, a version's kms_key_version_name
@@ -318,31 +356,39 @@ func (g Store) onKey(keyVersion string) bool {
 // ErrNotFound when Secret Manager holds no such secret or no version (NOT_FOUND), when the
 // secret has an expire_time, or when the latest version is disabled or destroyed
 // (FAILED_PRECONDITION), all the same answer to the caller: the secret is not readable. The value
-// must be non-empty UTF-8, since the broker injects it into an environment, and one that is not
-// wraps ErrValueNotText; an error names the secret and never the bytes.
-func (g Store) Read(ctx context.Context, source string) (string, error) {
-	if err := g.held.verdict(source, func() error {
-		secret, err := g.Client.GetSecret(ctx, &secretmanagerpb.GetSecretRequest{Name: source})
-		switch status.Code(err) {
-		case codes.OK:
-			if secret.GetExpireTime() != nil {
-				return secretstore.ErrNotFound
+// must be non-empty UTF-8, since the broker injects it into an environment, and one that is not is
+// refused as ErrValueNotText; an error names the secret and never the bytes. The broker's store
+// and the CLI's take this one path; Words changes only how its failures read. opts.IncludeDeleted,
+// which the broker never sets and the CLI's retag does, skips the GetSecret that refuses a secret
+// scheduled for deletion, so the read is AccessSecretVersion's alone, as main's CLI made it: Secret
+// Manager serves such a secret's value until its expire_time. No verdict of that read is held, so
+// the broker's held verdicts stay its own.
+func (g Store) Read(ctx context.Context, source string, opts secretstore.ReadOptions) (string, error) {
+	words := g.words()
+	if !opts.IncludeDeleted {
+		if err := g.held.verdict(source, func() error {
+			secret, err := g.Client.GetSecret(ctx, &secretmanagerpb.GetSecretRequest{Name: source})
+			switch status.Code(err) {
+			case codes.OK:
+				if secret.GetExpireTime() != nil {
+					return secretstore.ErrNotFound
+				}
+				return nil
+			case codes.NotFound:
+				return words.Missing(err)
+			default:
+				return words.Failed("secret manager "+source, err)
 			}
-			return nil
-		case codes.NotFound:
-			return secretstore.ErrNotFound
-		default:
-			return fmt.Errorf("secret manager %s: %w", source, gcpErr(err))
+		}); err != nil {
+			return "", err
 		}
-	}); err != nil {
-		return "", err
 	}
 	latest := source + "/versions/" + gcpLatest
 	out, err := g.Client.AccessSecretVersion(ctx, &secretmanagerpb.AccessSecretVersionRequest{Name: latest})
 	switch status.Code(err) {
 	case codes.OK:
 	case codes.NotFound:
-		return "", secretstore.ErrNotFound
+		return "", words.Missing(err)
 	case codes.FailedPrecondition:
 		// A disabled or destroyed latest version answers FAILED_PRECONDITION, and that is the
 		// secret having no value. Google does not document it as the code's only meaning (an
@@ -355,19 +401,19 @@ func (g Store) Read(ctx context.Context, source string) (string, error) {
 		if err := g.held.verdict(latest, func() error {
 			version, err := g.Client.GetSecretVersion(ctx, &secretmanagerpb.GetSecretVersionRequest{Name: latest})
 			if err == nil && (version.GetState() == secretmanagerpb.SecretVersion_DISABLED || version.GetState() == secretmanagerpb.SecretVersion_DESTROYED) {
-				return secretstore.ErrNotFound
+				return words.Missing(accessErr)
 			}
-			return fmt.Errorf("secret manager %s: %w", latest, gcpErr(accessErr))
+			return words.Failed("secret manager "+latest, accessErr)
 		}); err != nil {
 			return "", err
 		}
-		return "", fmt.Errorf("secret manager %s: %w", latest, gcpErr(accessErr))
+		return "", words.Failed("secret manager "+latest, accessErr)
 	default:
-		return "", fmt.Errorf("secret manager %s: %w", latest, gcpErr(err))
+		return "", words.Failed("secret manager "+latest, err)
 	}
 	data := out.GetPayload().GetData()
 	if len(data) == 0 || !utf8.Valid(data) {
-		return "", fmt.Errorf("secret manager %s: %w", latest, secretstore.ErrValueNotText)
+		return "", words.NotText("secret manager "+latest, "a non-empty UTF-8 string")
 	}
 	return string(data), nil
 }

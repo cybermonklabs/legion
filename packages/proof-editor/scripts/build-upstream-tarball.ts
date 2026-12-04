@@ -54,17 +54,14 @@ const HEADERS = {
  */
 const FULL_SHA = /^[0-9a-f]{40}$/;
 
-/** What `packUpstream` writes and where it reads it from. */
 export interface PackOptions {
   /** The upstream tree: the directory holding `src/`, `package.json` and `LICENSE`. */
   sourceDir: string;
   /** The mtime of every entry, a date GNU tar parses (the commit's author date). */
   mtime: string;
-  /** The `.tgz` to write. */
   outputPath: string;
 }
 
-/** The upstream tree a commit's tarball extracted to, and the date its entries are stamped with. */
 interface Upstream {
   sourceDir: string;
   mtime: string;
@@ -156,7 +153,6 @@ async function get(url: string): Promise<Response> {
   return response;
 }
 
-/** Downloads and extracts a commit's upstream tree, and reads the date its entries are stamped with. */
 async function fetchUpstream(commit: string, workDir: string): Promise<Upstream> {
   const tarball = join(workDir, "upstream.tgz");
   await Bun.write(tarball, await get(`${API}/tarball/${commit}`));

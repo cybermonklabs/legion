@@ -26,7 +26,7 @@ import (
 // wantEndedTold is whether the claim's record of what its last let-go ended has been told, and by
 // the confirmation of which delivery (EndedWork.ToldBy), as the machine holds it and as the store
 // holds it: confirmCarrying writes the mark with the confirmation. by "" names no delivery: a
-// record still untold, or one the abandonment of its session told (forgetSession), which no
+// record still untold, or one the abandonment of its session told (forgetStored), which no
 // take-back of a confirmation untells.
 func (h *harness) wantEndedTold(told bool, by, when string) {
 	h.t.Helper()
@@ -131,13 +131,14 @@ func TestARelaunchSentenceSaysTheTasksTurnOnlyInFrontOfTheTaskTakenBack(t *testi
 		task = "implement the plan"
 		next = "review it"
 	)
-	died := endDied(deathCause(runtime.Observation{Kind: runtime.Gone}))
+	died := endDied(runtime.Observation{Kind: runtime.Gone})
 	for _, tc := range []struct {
 		name, cause string
 		// letGo lets the process go in the turn of its task and brings the next process up to
 		// ready; it answers the task that process is sent first.
 		letGo       func(h *harness) string
 		interrupted bool
+		died        bool
 		// because is the sentence's statement of why the process ended, says the statement it
 		// makes of the turn cut off, and saysNot the one it must not make.
 		because, says, saysNot string
@@ -170,6 +171,7 @@ func TestARelaunchSentenceSaysTheTasksTurnOnlyInFrontOfTheTaskTakenBack(t *testi
 				return task
 			},
 			interrupted: true,
+			died:        true,
 			because:     "Your process ended because " + died + ".",
 			says:        saysTaskTurn, saysNot: saysTurnCut,
 		},
@@ -186,7 +188,7 @@ func TestARelaunchSentenceSaysTheTasksTurnOnlyInFrontOfTheTaskTakenBack(t *testi
 
 			want := tc.letGo(h)
 
-			h.wantEnded(EndedWork{At: at, Cause: tc.cause, Generation: cut, Turn: true, TaskTurn: true,
+			h.wantEnded(EndedWork{At: at, Cause: tc.cause, Died: tc.died, Generation: cut, Turn: true, TaskTurn: true,
 				Background: true, Kinds: []string{"subagent"}, Reported: true})
 			sent, p := h.wantPrompts(2)[1], h.pending()
 			if sent.DeliveryID != p.ID || p.Task != want || p.Interrupted != tc.interrupted ||
@@ -271,7 +273,7 @@ func TestARelaunchSentenceIsTheWholeOfTheRelaunchDelivery(t *testing.T) {
 
 // A fresh session is not told the old session's record of what the last let-go of its process
 // ended: the operator's forget of the session ends that record, told by no delivery
-// (forgetSession), and the abandoned session's sentence says that everything of the old session
+// (forgetStored), and the abandoned session's sentence says that everything of the old session
 // is gone. So the claim gets no delivery of the daemon's own at its ready, and its first task
 // carries the abandoned session's sentence and not the record's. The turn that takes that task
 // tells the abandonment and leaves the record as the forget left it.
@@ -304,7 +306,7 @@ func TestARelaunchSentenceGivesWayToTheAbandonedSession(t *testing.T) {
 }
 
 // A claim whose record of its last let-go still tells is given a fresh session, and that session
-// is never told the record (forgetSession). The relaunch that finds its session in no store
+// is never told the record (forgetStored). The relaunch that finds its session in no store
 // forgets it in the launch itself (startFresh), after the launch let the old process go and
 // recorded what it ended; the forget marks that record told by no delivery, in memory and in the
 // store.
@@ -485,7 +487,7 @@ func TestARelaunchSentenceOfTheFreshProcessFollowsTheAbandonedSentence(t *testin
 func TestARelaunchSentenceGoesAloneWhenTheHeldTaskIsDropped(t *testing.T) {
 	h := newBareHarness(t)
 	holds := true
-	h.deps.PhaseHolds = func(context.Context, string, phase.Phase, uint64) (bool, error) { return holds, nil }
+	h.deps.PhaseHolds = func(context.Context, Claim, Delivery) (bool, error) { return holds, nil }
 	if err := h.store.PutClaim(h.ctx, queuedClaim()); err != nil {
 		t.Fatal(err)
 	}
@@ -796,7 +798,7 @@ func TestARelaunchSentenceStaysToldWhenTheTurnThatReadItIsInterrupted(t *testing
 		// end ends the task's turn and lets the process go.
 		end func(t *testing.T, h *harness)
 	}{
-		{name: "the process dies in that turn", cause: endDied(deathCause(runtime.Observation{Kind: runtime.Gone})),
+		{name: "the process dies in that turn", cause: endDied(runtime.Observation{Kind: runtime.Gone}),
 			end: func(t *testing.T, h *harness) {
 				h.observe(runtime.Gone)
 			}},
@@ -890,7 +892,7 @@ func TestARelaunchSentenceIsToldAgainWhenATurnTakenBeforeItsPromptsResultIsCutOf
 		// brings the claim back to send again.
 		cut, idle, resend func(t *testing.T, h *harness)
 	}{
-		{name: "the process dies in the turn", cause: endDied(deathCause(runtime.Observation{Kind: runtime.Gone})),
+		{name: "the process dies in the turn", cause: endDied(runtime.Observation{Kind: runtime.Gone}),
 			cut: func(t *testing.T, h *harness) {
 				gone := runtime.Observation{Locator: h.locator(), Kind: runtime.Gone, At: h.clock.Now()}
 				if err := h.m.Handle(h.ctx, RuntimeObservation{Observation: gone}); err != nil {

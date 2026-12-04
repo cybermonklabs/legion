@@ -44,7 +44,7 @@ var (
 		if branch == "" {
 			branch = "legion/WIDGETS-12"
 		}
-		_, err := Create(context.Background(), widgets(g.serve(t)), ghrepo.MustParse("acme/widgets"), branch, "main", rules)
+		err := Create(context.Background(), widgets(g.serve(t)), ghrepo.MustParse("acme/widgets"), branch, "main", rules)
 		return err
 	}
 	resetting write = func(t *testing.T, g *github, rules *leakguard.RuleSet, branch string) error {
@@ -75,6 +75,7 @@ func TestEachRefusalForGoodNamesItsKind(t *testing.T) {
 		return func() (int, string) { return status, body }
 	}
 	atMerge := func() map[string]string { return map[string]string{"main": baseHead, resetBranch: mergedCommit} }
+	const moving = "move refs/heads/" + resetBranch + " on acme/widgets from "
 	for _, tc := range []struct {
 		name   string
 		write  write
@@ -82,29 +83,39 @@ func TestEachRefusalForGoodNamesItsKind(t *testing.T) {
 		rules  *leakguard.RuleSet
 		branch string
 		want   RefusalKind
+		prefix string
 	}{
 		{name: "a create of a name the rules match", write: creating, g: &github{refs: map[string]string{"main": baseCommit}, create: created},
-			rules: rules, branch: "legion/" + leakguardtest.RulesHost, want: RefusedName},
+			rules: rules, branch: "legion/" + leakguardtest.RulesHost, want: RefusedName, prefix: "create a branch of acme/widgets: "},
 		{name: "a move of a name the rules match", write: resetting, g: &github{refs: atMerge()},
-			rules: rules, branch: "legion/" + leakguardtest.RulesHost, want: RefusedName},
+			rules: rules, branch: "legion/" + leakguardtest.RulesHost, want: RefusedName, prefix: "reset a branch of acme/widgets: "},
 		{name: "a create GitHub forbids", write: creating, g: &github{refs: map[string]string{"main": baseCommit},
-			create: refusedCreate(http.StatusForbidden, `{"message":"Resource not accessible by integration","status":"403"}`)}, want: RefusedForbidden},
+			create: refusedCreate(http.StatusForbidden, `{"message":"Resource not accessible by integration","status":"403"}`)}, want: RefusedForbidden,
+			prefix: "create refs/heads/legion/WIDGETS-12 on acme/widgets at "},
 		{name: "a create GitHub cannot process", write: creating, g: &github{refs: map[string]string{"main": baseCommit},
-			create: refusedCreate(http.StatusUnprocessableEntity, `{"message":"Reference name is invalid","status":"422"}`)}, want: RefusedUnprocessable},
-		{name: "a create at a base GitHub does not have", write: creating, g: &github{refs: map[string]string{}, create: created}, want: RefusedNotFound},
+			create: refusedCreate(http.StatusUnprocessableEntity, `{"message":"Reference name is invalid","status":"422"}`)}, want: RefusedUnprocessable,
+			prefix: "create refs/heads/legion/WIDGETS-12 on acme/widgets at "},
+		{name: "a create at a base GitHub does not have", write: creating, g: &github{refs: map[string]string{}, create: created}, want: RefusedNotFound,
+			prefix: "read refs/heads/main of acme/widgets: "},
 		{name: "a create in a repository with no commit", write: creating, g: &github{refs: map[string]string{"main": baseCommit}, create: created,
-			answer: answering(http.MethodGet, mainRefPath, http.StatusConflict, `{"message":"Git Repository is empty.","status":"409"}`)}, want: RefusedConflict},
+			answer: answering(http.MethodGet, mainRefPath, http.StatusConflict, `{"message":"Git Repository is empty.","status":"409"}`)}, want: RefusedConflict,
+			prefix: "read refs/heads/main of acme/widgets: "},
 		{name: "a create at a base ref with no commit", write: creating, g: &github{refs: map[string]string{"main": baseCommit}, create: created,
-			answer: answering(http.MethodGet, mainRefPath, http.StatusOK, `{"ref":"refs/heads/main","object":{"type":"commit"}}`)}, want: RefusedNoCommit},
+			answer: answering(http.MethodGet, mainRefPath, http.StatusOK, `{"ref":"refs/heads/main","object":{"type":"commit"}}`)}, want: RefusedNoCommit,
+			prefix: "read refs/heads/main of acme/widgets: "},
 		// The repository is one GitHub shows, naming its default branch as every such repository
 		// does: Reset reads it before it names the base missing, so a hidden repository is not-found.
-		{name: "a move with neither its base nor its fallback", write: resetting, g: &github{refs: map[string]string{resetBranch: mergedCommit}, defaultBranch: "main"}, want: RefusedNoBase},
+		{name: "a move with neither its base nor its fallback", write: resetting, g: &github{refs: map[string]string{resetBranch: mergedCommit}, defaultBranch: "main"}, want: RefusedNoBase,
+			prefix: "read refs/heads/main of acme/widgets: "},
 		{name: "a move whose base ref names no commit", write: resetting, g: &github{refs: atMerge(),
-			answer: answering(http.MethodGet, mainRefPath, http.StatusOK, `{"ref":"refs/heads/main","object":{"type":"commit"}}`)}, want: RefusedNoCommit},
+			answer: answering(http.MethodGet, mainRefPath, http.StatusOK, `{"ref":"refs/heads/main","object":{"type":"commit"}}`)}, want: RefusedNoCommit,
+			prefix: "read refs/heads/main of acme/widgets: "},
 		{name: "a move whose repository names no node id", write: resetting, g: &github{refs: atMerge(),
-			answer: answering(http.MethodGet, repositoryPath, http.StatusOK, `{"full_name":"acme/widgets","default_branch":"main"}`)}, want: RefusedNoNodeID},
+			answer: answering(http.MethodGet, repositoryPath, http.StatusOK, `{"full_name":"acme/widgets","default_branch":"main"}`)}, want: RefusedNoNodeID,
+			prefix: "read the node id of acme/widgets: "},
 		{name: "a move whose repository GitHub does not show", write: resetting, g: &github{refs: atMerge(),
-			answer: answering(http.MethodGet, repositoryPath, http.StatusNotFound, `{"message":"Not Found","status":"404"}`)}, want: RefusedNotFound},
+			answer: answering(http.MethodGet, repositoryPath, http.StatusNotFound, `{"message":"Not Found","status":"404"}`)}, want: RefusedNotFound,
+			prefix: "read the node id of acme/widgets: "},
 		// A token that cannot see the repository is answered 404 for every read under it, which
 		// is GitHub hiding the repository, not a branch it lacks: not-found, as a create names it,
 		// never no-base, which would send the architect after a base nobody deleted.
@@ -114,21 +125,27 @@ func TestEachRefusalForGoodNamesItsKind(t *testing.T) {
 					return 0, "", false
 				}
 				return http.StatusNotFound, `{"message":"Not Found","status":"404"}`, true
-			}}, want: RefusedNotFound},
+			}}, want: RefusedNotFound, prefix: "read the default branch of acme/widgets: "},
 		{name: "a move the GraphQL endpoint forbids", write: resetting, g: &github{refs: atMerge(),
-			answer: answering(http.MethodPost, graphQLPath, http.StatusForbidden, `{"message":"Resource not accessible by integration"}`)}, want: RefusedGraphQLForbidden},
+			answer: answering(http.MethodPost, graphQLPath, http.StatusForbidden, `{"message":"Resource not accessible by integration"}`)}, want: RefusedGraphQLForbidden,
+			prefix: moving},
 		{name: "a move with no GraphQL endpoint", write: resetting, g: &github{refs: atMerge(),
-			answer: answering(http.MethodPost, graphQLPath, http.StatusNotFound, `{"message":"Not Found"}`)}, want: RefusedGraphQLNotFound},
+			answer: answering(http.MethodPost, graphQLPath, http.StatusNotFound, `{"message":"Not Found"}`)}, want: RefusedGraphQLNotFound,
+			prefix: moving},
 		{name: "a move updateRefs forbids", write: resetting, g: &github{refs: atMerge(),
 			answer: answering(http.MethodPost, graphQLPath, http.StatusOK,
-				`{"data":{"updateRefs":null},"errors":[{"type":"FORBIDDEN","path":["updateRefs"],"message":"Resource not accessible by integration"}]}`)}, want: RefusedGraphQLForbidden},
+				`{"data":{"updateRefs":null},"errors":[{"type":"FORBIDDEN","path":["updateRefs"],"message":"Resource not accessible by integration"}]}`)}, want: RefusedGraphQLForbidden,
+			prefix: moving},
 		{name: "a move updateRefs does not find", write: resetting, g: &github{refs: atMerge(),
 			answer: answering(http.MethodPost, graphQLPath, http.StatusOK,
-				`{"data":{"updateRefs":null},"errors":[{"type":"NOT_FOUND","path":["updateRefs"],"message":"Could not resolve to a node with the global id of 'R_kgDOwidgets'"}]}`)}, want: RefusedGraphQLNotFound},
+				`{"data":{"updateRefs":null},"errors":[{"type":"NOT_FOUND","path":["updateRefs"],"message":"Could not resolve to a node with the global id of 'R_kgDOwidgets'"}]}`)}, want: RefusedGraphQLNotFound,
+			prefix: moving},
 		{name: "a move whose missing branch GitHub forbids to make", write: resetting, g: &github{refs: map[string]string{"main": baseHead},
-			create: refusedCreate(http.StatusForbidden, `{"message":"Resource not accessible by integration","status":"403"}`)}, want: RefusedForbidden},
+			create: refusedCreate(http.StatusForbidden, `{"message":"Resource not accessible by integration","status":"403"}`)}, want: RefusedForbidden,
+			prefix: "create refs/heads/" + resetBranch + " on acme/widgets at "},
 		{name: "a move whose compare answers a status nobody reads", write: resetting, g: &github{refs: map[string]string{"main": baseHead, resetBranch: laterCommit},
-			compared: map[string]string{baseHead + "..." + laterCommit: "unrelated"}}, want: RefusedCompareStatus},
+			compared: map[string]string{baseHead + "..." + laterCommit: "unrelated"}}, want: RefusedCompareStatus,
+			prefix: "compare " + laterCommit + " with " + baseHead + " on acme/widgets: "},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			err := tc.write(t, tc.g, tc.rules, tc.branch)
@@ -140,8 +157,11 @@ func TestEachRefusalForGoodNamesItsKind(t *testing.T) {
 				t.Fatalf("PermanentRefusal(%q) = %q, %v; want %q", err, kind, refused, tc.want)
 			}
 			var refusal *Refusal
-			if !errors.As(err, &refusal) || refusal.Err == nil || refusal.Error() != refusal.Err.Error() {
+			if !errors.As(err, &refusal) || refusal.Err == nil {
 				t.Fatalf("the refusal %#v does not carry the failure it names", refusal)
+			}
+			if !strings.HasPrefix(refusal.Error(), tc.prefix) {
+				t.Fatalf("the refusal's error %q does not start with %q, the call it failed in", refusal.Error(), tc.prefix)
 			}
 		})
 	}
@@ -190,7 +210,7 @@ func TestAFailureARetryMayPassIsNoRefusal(t *testing.T) {
 			return resetting(t, &github{refs: atMerge(), refuse: "Something went wrong while executing your query."}, nil, "")
 		}},
 		{name: "no answer at all", cause: "connection refused", call: func(t *testing.T) error {
-			_, err := Create(context.Background(), githubrest.Client{Token: "installation-token", API: githubrest.RepositoryAPI(closed.URL, ghrepo.MustParse("acme/widgets"))},
+			err := Create(context.Background(), githubrest.Client{Token: "installation-token", API: githubrest.RepositoryAPI(closed.URL, ghrepo.MustParse("acme/widgets"))},
 				ghrepo.MustParse("acme/widgets"), "legion/WIDGETS-12", "main", nil)
 			return err
 		}},

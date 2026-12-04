@@ -181,11 +181,11 @@ func (e *Engine) waitOf(issue record.Issue, view closeView, old record.StoredWai
 			if state == "" || check.Generation == 0 {
 				continue
 			}
-			item := record.WaitProduction{State: state, Generation: check.Generation, Merge: check.MergeSHA, OpenedAt: &check.OpenedAt, Since: now}
+			item := record.WaitProduction{State: state, Generation: check.Generation, MergeSHA: check.MergeSHA, OpenedAt: &check.OpenedAt, Since: now}
 			if check.Open() {
 				item.NextLookAt = check.WakeAt
 			} else {
-				item.Outcome = string(check.Outcome)
+				item.Outcome = check.Outcome
 			}
 			for _, was := range oldHolds {
 				if sameHold(was, item) {
@@ -196,7 +196,7 @@ func (e *Engine) waitOf(issue record.Issue, view closeView, old record.StoredWai
 			stored.ProductionChecks = append(stored.ProductionChecks, item)
 		}
 		if wait.Production == record.ProductionOpening || wait.Production == record.ProductionAwaitingChange {
-			item := record.WaitProduction{State: wait.Production, Generation: issue.Generation, Merge: issue.Merge.SHA, Since: now}
+			item := record.WaitProduction{State: wait.Production, Generation: issue.Generation, MergeSHA: issue.Merge.SHA, Since: now}
 			if was := old.Production; was != nil && sameHold(*was, item) {
 				item.Since = was.Since
 			}
@@ -488,7 +488,7 @@ func (e *Engine) closeChecksRead(ctx context.Context, tx pgx.Tx, fact intake.Clo
 // (D6): a read that counts, made after the issue's newest entry into verifying with each check's
 // basis at the newest merge (record.CloseWait.Unread), with nothing beneath it in the workflow, no
 // reason of a next change waiting, a reported one or a check Dispatch computes as failed, and no
-// change open, where no check of the issue's generation and merge stands (openCheck). So the
+// change open, where no check of the issue's generation and merge stands (checkOfMerge, openCheck). So the
 // bound never counts from a read that names an earlier merge, and a fail's next change opens the
 // check of its own merge. A merged root whose children still run opens its check at the read its
 // last child's leave queues, so its bound counts from that open. A project that runs no
@@ -508,7 +508,9 @@ func (e *Engine) openCheckAtRead(ctx context.Context, tx pgx.Tx, issue record.Is
 	if len(view.wait.Beneath) > 0 || len(changeReasons(issue, view)) > 0 || failed || view.facts.OpenChange {
 		return nil
 	}
-	if slices.ContainsFunc(view.facts.Production, func(check record.ProductionCheck) bool { return check.OfMerge(issue.Merge) }) {
+	if slices.ContainsFunc(view.facts.Production, func(check record.ProductionCheck) bool {
+		return e.checkOfMerge(check, issue.Generation, issue.Merge)
+	}) {
 		return nil
 	}
 	lingers, err := record.TreeLingers(ctx, e.store, tx, issue.Tree)
@@ -673,7 +675,7 @@ func (e *Engine) productionCheckOfMerge(ctx context.Context, tx pgx.Tx, issue re
 // sameHold matches a stored production term to its successor. A legacy term with no opening
 // matches by state, generation and merge, the identity fields it carried.
 func sameHold(was, item record.WaitProduction) bool {
-	return was.State == item.State && was.Generation == item.Generation && was.Merge == item.Merge &&
+	return was.State == item.State && was.Generation == item.Generation && was.MergeSHA == item.MergeSHA &&
 		(was.OpenedAt == nil || (item.OpenedAt != nil && was.OpenedAt.Equal(*item.OpenedAt)))
 }
 
@@ -1078,11 +1080,11 @@ func standingTerms(issue record.Issue, stored record.StoredWait, lingers bool) [
 		state := production.State
 		switch {
 		case production.Outcome != "":
-			state = "closed as " + production.Outcome
+			state = "closed as " + string(production.Outcome)
 		case production.NextLookAt != nil:
 			state = "open, its next look at " + since(*production.NextLookAt)
 		}
-		terms = append(terms, fmt.Sprintf("Its production check of generation %d at merge commit %s is %s since %s.", production.Generation, production.Merge, state, since(production.Since)),
+		terms = append(terms, fmt.Sprintf("Its production check of generation %d at merge commit %s is %s since %s.", production.Generation, production.MergeSHA, state, since(production.Since)),
 			"Its way out is a pass at its look, one more look after a late result or after a read in which each check passes, or the next change of a fail.")
 	}
 	for _, defect := range stored.Defects {
@@ -1106,7 +1108,7 @@ func waitedFor(issue record.Issue) []string {
 		items = append(items, fmt.Sprintf("check %s (%s)", check.ID, strings.Trim(check.Answer+", "+check.Reason, ", ")))
 	}
 	for _, production := range stored.ProductionHolds() {
-		items = append(items, fmt.Sprintf("the production check, %s (merge %s)", production.State, production.Merge))
+		items = append(items, fmt.Sprintf("the production check, %s (merge %s)", production.State, production.MergeSHA))
 	}
 	for _, beneath := range stored.Beneath {
 		items = append(items, fmt.Sprintf("%s beneath it (%s)", beneath.Key, beneath.Status))
@@ -1185,8 +1187,11 @@ func (e *Engine) closesByChecks(ctx context.Context, tx pgx.Tx, issue record.Iss
 // waits in verifying, where a next change of it runs (record.OnNextChange), or where its pull
 // request row merged: each clear of a generation deletes every row that is not open
 // (clearPullRequests), so a merged row is this generation's, as it is for an issue whose pull
-// request merged before it reached merging. It is the one statement of the rule for a child's
-// architect's done (closesByChecks) and a root's close_root (closeRoot).
+// request merged before it reached merging. A row whose merge was recorded as one into another
+// issue's branch (record.PullRequest.MergedIntoIssueBase) is no merge of the issue: it moved no
+// phase, and its architect ends the issue with done (otherIssueBaseReason). It is the one
+// statement of the rule for a child's architect's done (closesByChecks) and a root's close_root
+// (closeRootRefusal, which closeRoot and the route's CloseRootRefusal both call).
 func (e *Engine) mergedThisGeneration(ctx context.Context, tx pgx.Tx, issue record.Issue) (bool, error) {
 	if issue.Phase == phase.Verifying || record.OnNextChange(issue) {
 		return true, nil
@@ -1196,7 +1201,7 @@ func (e *Engine) mergedThisGeneration(ctx context.Context, tx pgx.Tx, issue reco
 		return false, err
 	}
 	row, ok := rows[issue.Key]
-	return ok && row.State == record.PullRequestMerged, nil
+	return ok && record.IssueMerged(&row), nil
 }
 
 // architectsDoneSetBack tells the architect whose session wrote done on issue, a merged child, that

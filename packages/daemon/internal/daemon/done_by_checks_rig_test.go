@@ -167,7 +167,7 @@ func newDoneByChecksRigWith(t *testing.T, options doneByChecksOptions) *doneByCh
 		}, http.StatusOK, nil)
 		t.Logf("Dispatch reads GitHub at %s: delivery settings saved for %s", standIn.url, liveRepo)
 	}
-	made := make([]createdIssue, len(options.issues))
+	made := make([]madeIssue, len(options.issues))
 	for place, issue := range options.issues {
 		made[place] = r.makeIssue(issue)
 	}
@@ -224,14 +224,20 @@ func (r *doneByChecksRig) registerController() {
 	t.Logf("the project's controller is registered as %s (claim %s) and holds its role at the listener", session, registered.ClaimToken)
 }
 
-// makeIssue makes issue in Dispatch, with its documents, its Verification document, and its status
-// and the legion label. The documents are written before the status, so the sequence the daemon is
-// seeded with (createdIssue.LastSeq) is past their events. It adds the issue to the run's issues
-// and answers it as Dispatch made it.
-func (r *doneByChecksRig) makeIssue(issue doneByChecksIssueSpec) createdIssue {
+// madeIssue is an issue of the run as Dispatch made it (makeIssue), with the id of its spec, which
+// the person approved and which the seed opens its gate on (stepRecordsRig.seed).
+type madeIssue struct {
+	createdIssue
+	spec string
+}
+
+// makeIssue makes issue in Dispatch with its spec, which the person approves (approvedIssue), its
+// documents, its Verification document, and its status and the legion label. The documents are
+// written before the status, so the sequence the daemon is seeded with (createdIssue.LastSeq) is
+// past their events. It adds the issue to the run's issues and answers it as Dispatch made it.
+func (r *doneByChecksRig) makeIssue(issue doneByChecksIssueSpec) madeIssue {
 	r.t.Helper()
-	var created createdIssue
-	r.person(http.MethodPost, "/api/v1/issues", map[string]string{"project": r.cfg.Project, "title": issue.title}, http.StatusCreated, &created)
+	created, spec := r.approvedIssue(issue.title)
 	r.documents(created.Key, issue)
 	status := "in_progress"
 	if issue.reviewing {
@@ -239,7 +245,7 @@ func (r *doneByChecksRig) makeIssue(issue doneByChecksIssueSpec) createdIssue {
 	}
 	r.person(http.MethodPatch, "/api/v1/issues/"+created.Key, map[string]any{"status": status, "labels": []string{"legion"}}, http.StatusOK, &created)
 	r.issues = append(r.issues, walkIssue{key: created.Key, title: issue.title, number: issue.number})
-	return created
+	return madeIssue{createdIssue: created, spec: spec}
 }
 
 // documents writes the documents issue names on key in Dispatch as the run's person, in the order
@@ -267,13 +273,13 @@ func (r *doneByChecksRig) documents(key string, issue doneByChecksIssueSpec) {
 // of the release before, and its reviewer's launch is one that release began and never recorded,
 // which the boot relaunches as it relaunches the architect's: the boot starts no role of a phase
 // the record already stands in. Every other root stands at admitted.
-func (r *doneByChecksRig) seedIssue(issue doneByChecksIssueSpec, created createdIssue) {
+func (r *doneByChecksRig) seedIssue(issue doneByChecksIssueSpec, created madeIssue) {
 	t := r.t
 	t.Helper()
 	ctx := context.Background()
 	pull := stepRecordsPullRequest(r.key, issue.number)
 	pull.HeadSHA = issue.head
-	r.seed(created.Rank, created.LastSeq)
+	r.seed(created.Rank, created.LastSeq, created.spec)
 	if err := store.Transact(ctx, r.st.Pool(), func(ctx context.Context, tx pgx.Tx) error {
 		if issue.reviewing {
 			seeded, err := r.records.Issue(ctx, tx, r.key)
@@ -939,7 +945,7 @@ func (read doneByChecksRead) String() string {
 // mainMergeCommit is the merge_commit block's branch basis of main names, "" for none.
 func mainMergeCommit(block dispatch.CheckBlock) string {
 	for _, basis := range block.ComparedWith {
-		if basis.Kind == dispatch.BasisBranch && basis.Branch == "main" && (basis.Repo == "" || basis.Repo == liveRepo) {
+		if basis.Kind == dispatch.CheckBasisBranch && basis.Branch == "main" && (basis.Repo == "" || basis.Repo == liveRepo) {
 			return basis.MergeCommit
 		}
 	}
@@ -1043,15 +1049,20 @@ func (r *doneByChecksRig) storedWait(issue string) record.StoredWait {
 
 // lookOf waits for c, the claimant of the checking role of the walk's issue, to be told look of its
 // production check (taskWithin bound), with that look open and its start row done, and starts the
-// turn that works it. It answers the check's opening the task names (check_opened_at), which the
-// look's report names, read from the task and never from the store.
-func (r *doneByChecksRig) lookOf(c *stepClaimant, look int, bound time.Duration) time.Time {
+// turn that works it. It answers the check's opening the task names (check_opened_at) and the look
+// id the task gives (lookIDOf), which the look's report names, both read from the task and never
+// from the store.
+func (r *doneByChecksRig) lookOf(c *stepClaimant, look int, bound time.Duration) (time.Time, string) {
 	t := r.t
 	t.Helper()
 	prompt := r.taskWithin(c, bound)
 	opened, err := checkOpenedAt(prompt.Message)
 	if err != nil {
 		t.Fatalf("the task of look %d of %s's production check %v", look, r.key, err)
+	}
+	lookID, err := lookIDOf(prompt.Message)
+	if err != nil {
+		t.Fatalf("the task of look %d of %s's production check %v: %s", look, r.key, err, prompt.Message)
 	}
 	check := readProductionCheck(t, r.st.Pool(), r.records, r.key)
 	if check.Looks != look || !check.LookOpen || !check.Open() || !check.OpenedAt.Equal(opened) {
@@ -1069,16 +1080,17 @@ func (r *doneByChecksRig) lookOf(c *stepClaimant, look int, bound time.Duration)
 	}
 	t.Logf("look %d of %s's production check (generation %d, merge %s, opened %s) started: its start row done, its task delivered to %s",
 		look, r.key, check.Generation, check.MergeSHA, opened.UTC().Format(time.RFC3339Nano), c.token)
-	return opened
+	return opened, lookID
 }
 
 // reportLook is c's report of verdict on look of the walk's issue's production check, which opened
-// at opened, and the daemon's processed_events row of it (source api, the report's event id),
-// whose time it answers. A pending names wake as its next look. The caller holds c in a turn.
-func (r *doneByChecksRig) reportLook(c *stepClaimant, opened time.Time, look int, verdict string, wake *time.Time) time.Time {
+// at opened, with lookID, the look id that look's task gave (lookOf), and the daemon's
+// processed_events row of it (source api, the report's event id), whose time it answers. A pending
+// names wake as its next look. The caller holds c in a turn.
+func (r *doneByChecksRig) reportLook(c *stepClaimant, opened time.Time, look int, lookID, verdict string, wake *time.Time) time.Time {
 	t := r.t
 	t.Helper()
-	if status, body := r.complete(c, api.HandoffCompleteRequest{Summary: "production reads " + verdict, Verdict: verdict, CheckOpenedAt: &opened, WakeAt: wake}); status != http.StatusOK {
+	if status, body := r.complete(c, api.HandoffCompleteRequest{Summary: "production reads " + verdict, Verdict: verdict, CheckOpenedAt: &opened, LookID: lookID, WakeAt: wake}); status != http.StatusOK {
 		t.Fatalf("the report of %s on look %d of %s's production check = %d %s, want 200", verdict, look, r.key, status, body)
 	}
 	event := fmt.Sprintf("check:%s:%d:%d:%s", r.key, opened.UnixMicro(), look, verdict)
@@ -1240,10 +1252,13 @@ func (r *doneByChecksRig) controllerNotices(kind string) []listenerPublish {
 }
 
 // sessionStatus is c's session writing status on issue in Dispatch with the agent bearer, as a
-// role's `dispatch` call writes it, and answers the sequence of that write on the issue.
+// role's `dispatch` call writes it, and answers the sequence of that write on the issue. It first
+// waits for Dispatch to name c's session in its role (awaitHolds), since Dispatch judges an
+// architect's status write on a Legion issue below its own by the holders the daemon published.
 func (r *doneByChecksRig) sessionStatus(issue string, c *stepClaimant, status string) int64 {
 	t := r.t
 	t.Helper()
+	r.awaitHolds(c)
 	code, body := r.agent(http.MethodPatch, "/api/v1/issues/"+issue, map[string]any{
 		"status": status, "actor": map[string]string{"kind": "session", "id": c.session},
 	})
@@ -1256,6 +1271,33 @@ func (r *doneByChecksRig) sessionStatus(issue string, c *stepClaimant, status st
 	}
 	t.Logf("%s (session %s) wrote %s on %s in Dispatch: seq %d", c.token, c.session, status, issue, written.LastSeq)
 	return written.LastSeq
+}
+
+// awaitHolds waits for Dispatch to name c's session as the holder of c's role on c's issue (GET
+// /api/v1/issues/{key}/role-holders) and logs how long that took. Dispatch judges a write a session
+// makes in its role, such as an architect's create of a child or its status write on one, by the
+// holders the daemon publishes (record.RoleHoldersPublish), and that publication can land long
+// after the claim's ready. The daemon's boot queues a publication of each issue with a recent
+// claim. When its run is in flight as the claim readies, the ready rotates the row's lease token
+// (store.EnqueueRoleHolders): the run's finish then deletes nothing, and the row, which now names
+// the session, runs only once that lease lapses, outboxLease after the run took it, at the next
+// wake or sweep of the issue's board lane. A write made in that window is refused.
+func (r *doneByChecksRig) awaitHolds(c *stepClaimant) {
+	t := r.t
+	t.Helper()
+	want := dispatch.RoleHolder{Role: string(c.role), Session: c.session}
+	began := time.Now()
+	var held struct {
+		Holders []dispatch.RoleHolder `json:"holders"`
+	}
+	testwait.WithinPolling(t, stepRecordsWait, 200*time.Millisecond, fmt.Sprintf("Dispatch to name %s the %s of %s", c.session, c.role, c.issue), func() bool {
+		held.Holders = nil
+		if err := r.personRead("/api/v1/issues/"+c.issue+"/role-holders", &held); err != nil {
+			return false
+		}
+		return slices.Contains(held.Holders, want)
+	})
+	t.Logf("Dispatch names %s the %s of %s %s after the wait began", c.session, c.role, c.issue, time.Since(began).Round(time.Millisecond))
 }
 
 // editDocument is c's session writing content as a new version of issue's document name, over the
@@ -1282,7 +1324,7 @@ func (r *doneByChecksRig) editDocument(issue string, c *stepClaimant, name, cont
 // reads Dispatch's answer: yes, with main's merge_commit M. Then a fail at C1, a later commit of
 // main that holds M, and the answer: no, for reason fail, naming the fail, at C1. Dispatch reads
 // GitHub at the rig's stand-in, and the log names each request the stand-in was sent. When the
-// issue closes is no part of it: the daemon of main closes it at its merge.
+// issue closes is no part of it: this test stops at Dispatch's own check answer and attribution.
 func TestTheDoneByChecksRigDrivesAnIssueToItsMerge(t *testing.T) {
 	t.Parallel()
 	r := newDoneByChecksRig(t)

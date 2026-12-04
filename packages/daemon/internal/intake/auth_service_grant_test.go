@@ -33,10 +33,13 @@ const daemonGrantAccount = "system:serviceaccount:legion-example:legion-daemon"
 
 // daemonGrantCalls is natsgrant.Daemon() as data: each entry of the daemon's grant, by its
 // direction and subject, with the call of the daemon's that needs it and the test whose run makes
-// that call under the grant the auth service answers. Every NATS call the daemon makes today is
-// one of these: its intake consumers' JetStream API requests and acknowledgements, the role-lane
-// exceptions subscription, and the replies every request is answered on. Its notices go over HTTP
-// (internal/notify, HTTPPublisher.Publish), so it publishes no core subject.
+// that call under the grant the auth service answers. Every NATS call the daemon makes today but
+// one is one of these: its intake consumers' JetStream API requests and acknowledgements, the
+// role-lane exceptions subscription, and the replies every request is answered on. Its notices go
+// over HTTP (internal/notify, HTTPPublisher.Publish), so it publishes no core subject. The one is
+// each start's delete of the consumers its earlier releases made (deletePreviousConsumers), which
+// the grant does not hold, since it names no project: the hub refuses it, and the start goes on
+// (TestAStartDeletesTheConsumersOfItsEarlierReleasesAndNoOther).
 // TestTheConsumersRunUnderTheAuthServicesDaemonGrant fails on an entry of the grant this table does
 // not map, so an entry added to the grant names the call that needs it and the test that makes it.
 var daemonGrantCalls = []daemonGrantCall{
@@ -102,16 +105,23 @@ func daemonGrantTokenFile(t *testing.T) string {
 }
 
 // daemonGrantRefusals is every line in which the daemon's log (LogEvents) or the hub's server log
-// names a permission the server refused the daemon's connection, the subject among them, joined.
-func daemonGrantRefusals(logs *lockedBuffer, hub *testnatscallout.Hub) string {
+// names a permission the server refused the daemon's connection, the subject among them, joined,
+// but the lines naming the delete of one of project's earlier consumers (consumerDeleteSubject),
+// which natsgrant.Daemon() does not hold.
+func daemonGrantRefusals(logs *lockedBuffer, hub *testnatscallout.Hub, project string) string {
+	earlierDelete := func(line string) bool {
+		return slices.ContainsFunc(previousConsumerNames(project), func(name string) bool {
+			return strings.Contains(line, consumerDeleteSubject(name))
+		})
+	}
 	var lines []string
 	for line := range strings.SplitSeq(logs.String(), "\n") {
-		if strings.Contains(line, "NATS refused the daemon a permission") {
+		if strings.Contains(line, "NATS refused the daemon a permission") && !earlierDelete(line) {
 			lines = append(lines, line)
 		}
 	}
 	for line := range strings.SplitSeq(hub.ServerLog(), "\n") {
-		if strings.Contains(line, "Publish Violation") || strings.Contains(line, "Subscription Violation") {
+		if (strings.Contains(line, "Publish Violation") || strings.Contains(line, "Subscription Violation")) && !earlierDelete(line) {
 			lines = append(lines, line)
 		}
 	}
@@ -136,9 +146,11 @@ func daemonGrantRefusals(logs *lockedBuffer, hub *testnatscallout.Hub) string {
 //   - Run, with a handler that fails its first call, naks that fact and then applies and
 //     acknowledges each, and each consumer's ack floor moves to its event.
 //
-// Nothing is refused: no "NATS refused the daemon a permission" line in the daemon's log, no
-// "Permissions Violation" in the hub's, and no read of the stream's store that went unanswered. A
-// call the grant lacks fails the test naming the refused subject, from both logs.
+// Nothing is refused but each start's delete of the consumer its earlier releases made, which the
+// grant does not hold: no other "NATS refused the daemon a permission" line in the daemon's log, no
+// other "Publish Violation" or "Subscription Violation" in the hub's, and no read of the stream's
+// store that went unanswered. A call the grant lacks fails the test naming the refused subject,
+// from both logs.
 func TestTheConsumersRunUnderTheAuthServicesDaemonGrant(t *testing.T) {
 	// Not parallel: its Lag and position readings hold only while each NATS read beats consumerOldestBound, 1 s, a wall-clock bound the load of tests beside it can cross.
 	grant := natsgrant.Daemon()
@@ -176,7 +188,7 @@ func TestTheConsumersRunUnderTheAuthServicesDaemonGrant(t *testing.T) {
 	logs := &lockedBuffer{}
 	spec := consumerSpec(logs)
 	pool := migratedPool(t)
-	refusals := func() string { return daemonGrantRefusals(logs, hub) }
+	refusals := func() string { return daemonGrantRefusals(logs, hub, spec.Project) }
 	connect := func(which string) jetstream.JetStream {
 		t.Helper()
 		conn, err := natsauth.ConnectService([]string{hub.URL()}, file, natsauth.ServiceTokenFileKey, t.Name()+" "+which,

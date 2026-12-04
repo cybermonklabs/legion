@@ -1,4 +1,4 @@
-import { pageLineBorder, pageMutedText } from "../../theme/classes";
+import { pageLineBorder, pageMutedText } from "../../theme/shell-classes";
 
 /** The reply quote's colours on the new issue page (`ReplyQuote`'s `palette`): the page's line
  *  rule and its muted words, as the page's own composer draws the post it answers

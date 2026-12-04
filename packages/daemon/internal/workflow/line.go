@@ -15,7 +15,8 @@ import (
 
 // Walk is the line of phases an issue's run walks, and where its task stands on it. A run with
 // plan rows (record.Store.Plan at the issue's generation) walks the line of its one task's steps
-// (record.Line): each step runs as the phase of its role, then Legion's own retro and merge. A run
+// (record.Line): each step runs as the phase of its role, step for a role the deployment defines,
+// then Legion's own retro and merge. A run
 // with none, which is every issue that ran before plan rows existed, walks today's line,
 // phase.Order, as the steps of the task default (todaysSteps), with Stored false, and its table is
 // Table, row for row. Every behaviour that differs from today reads Stored and nothing else; the
@@ -29,6 +30,10 @@ type Walk struct {
 	// Task is the id of the run's one task: the plan's, or defaultTask where the run has none,
 	// which is the task its steps are recorded under (StepID).
 	Task string
+	// Branch is the GitHub branch the task works on (record.PlanTask.BranchOf), whose working copy
+	// each start of the task names (taskWorkingCopy); "" where the run has no plan rows, which
+	// works on the issue's own branch.
+	Branch string
 	// Text is the text of the task's block (record.PlanTask.BlockText), which a step's worker is
 	// told (standingPart); "" where the run has no plan rows.
 	Text string
@@ -65,8 +70,8 @@ func todaysWalk() Walk { return Walk{Task: defaultTask, Steps: todaysSteps, Line
 
 // walk is the walk of issue's run: its plan rows, or today's line with Stored false
 // (todaysWalk). A run whose rows hold no task or more than one (record.StoredPlan.Task, the one
-// rule for the task a run is on), or a step whose role runs as no phase, is an error: no plan
-// this release takes writes one (plan.Validate, plan.Supported).
+// rule for the task a run is on) is an error: no plan this release takes writes one
+// (plan.Validate, plan.Supported). So is a task with two steps that run as step (oneStepOfStep).
 func (e *Engine) walk(ctx context.Context, tx pgx.Tx, issue record.Issue) (Walk, error) {
 	return readWalk(ctx, e.store, tx, issue)
 }
@@ -92,27 +97,36 @@ func readWalk(ctx context.Context, store record.Store, tx pgx.Tx, issue record.I
 	}
 	steps := stored.Steps[task.Task]
 	line := record.Line(steps)
-	if at := slices.Index(line, ""); at >= 0 {
-		return Walk{}, fmt.Errorf("walk %s at generation %d: step %d of task %s names the role %q, which runs as no phase", issue.Key, issue.Generation, at+1, task.Task, steps[at].Role)
+	if err := oneStepOfStep(line, steps); err != nil {
+		return Walk{}, fmt.Errorf("walk %s at generation %d: %w", issue.Key, issue.Generation, err)
 	}
-	return Walk{Stored: true, Task: task.Task, Text: task.BlockText, Steps: steps, Needs: task.Needs, Line: line, State: task.State, Place: task.Place,
-		StoppedReason: task.StoppedReason, Version: stored.Version}, nil
+	return Walk{Stored: true, Task: task.Task, Branch: task.BranchOf(issue.Key), Text: task.BlockText, Steps: steps, Needs: task.Needs, Line: line,
+		State: task.State, Place: task.Place, StoppedReason: task.StoppedReason, Version: stored.Version}, nil
 }
 
-// PlaceOf is where the task stands while its issue stands in p: the step of the line that runs
-// as p, at its place from 1, or the retro or the merge at place 0. A phase the line does not hold
-// has no place.
+// oneStepOfStep refuses a line that holds the phase step at two places: two steps of roles the
+// deployment defines, which both run as step. The table of a line moves by phases (TableOf), and a
+// role runs at most one step of a task, so each phase stands at one place of a line of Legion's
+// own roles; two steps of step would read as one place, and the pass of the first would start it
+// again rather than move the task on. This release walks one step of step in a task, and refuses
+// the walk of two rather than run it wrong.
+func oneStepOfStep(line []phase.Phase, steps []record.PlanStep) error {
+	first := slices.Index(line, phase.Step)
+	if first < 0 {
+		return nil
+	}
+	if again := slices.Index(line[first+1:], phase.Step); again >= 0 {
+		second := first + 1 + again
+		return fmt.Errorf("steps %d (%s) and %d (%s) of task %s both run as step, and this release walks one step of a role the deployment defines in a task",
+			first+1, steps[first].Role, second+1, steps[second].Role, steps[first].Task)
+	}
+	return nil
+}
+
+// PlaceOf is where the task stands while its issue stands in p, on the walk's line
+// (record.PlaceOn).
 func (w Walk) PlaceOf(p phase.Phase) (record.TaskPlace, bool) {
-	switch p {
-	case phase.Retro:
-		return record.TaskPlace{Kind: record.PlaceRetro}, true
-	case phase.Merging:
-		return record.TaskPlace{Kind: record.PlaceMerge}, true
-	}
-	if at := slices.Index(w.steps(), p); at >= 0 {
-		return record.TaskPlace{Kind: record.PlaceStep, Position: at + 1}, true
-	}
-	return record.TaskPlace{}, false
+	return record.PlaceOn(w.Line, p)
 }
 
 // steps is the part of the line each step runs: all of it but the retro and the merge
@@ -123,9 +137,10 @@ func (w Walk) steps() []phase.Phase {
 
 // MovesBack says whether a move of w's task from the phase from to the phase to goes back by the
 // task's own order: to stands before from on w's line, its steps in the task's order, then the
-// retro, then the merge. Each role runs at most one step of a task, so each phase stands at one
-// place of the line. A phase the line does not hold goes back nowhere, and nothing goes back into
-// it. A run with no plan rows walks today's line, phase.Order, so this is phase.MovesBack for it.
+// retro, then the merge. Each role runs at most one step of a task, and a task holds one step that
+// runs as step (oneStepOfStep), so each phase stands at one place of the line. A phase the line
+// does not hold goes back nowhere, and nothing goes back into it. A run with no plan rows walks
+// today's line, phase.Order, so this is phase.MovesBack for it.
 // A task in another order than today's so counts its move back from testing to reviewing (the
 // steps `implementer reviewer tester`), and not the review's approval from reviewing to testing,
 // which moves it on.
@@ -136,16 +151,23 @@ func (w Walk) MovesBack(from, to phase.Phase) bool {
 // moveTask is the one writer of where a task stands: it moves w's task to the place of to in state
 // (record.Store.MoveTask), keeping its place on a move to done and standing it at no act on a move
 // to admitted, where a task waits for its first step (waitForFirstStep), and sets issue.Phase to the
-// phase that place derives (record.PhaseAt), in the caller's transaction and before the caller's write
-// of issue (WriteIssue). w then stands where the task does, for whatever the caller reads of it after
-// the move. A move to verifying keeps the task's place too, done at its merge, and the issue stands
-// in verifying over it: the task's work merged, and what the issue waits for is its close
-// (enterVerifying). A run with no plan rows has no task to move, and issue.Phase is to, as it always
-// was. A move to where the task already stands writes nothing. The caller clears or keeps
-// issue.Hold itself.
+// phase that place derives (record.PhaseAt) and issue.Running to the running steps a fresh read
+// of the issue standing there gives (record.Store.RunningSteps), in the caller's transaction and
+// before the caller's write of issue (WriteIssue), so a caller that reads the issue after the move
+// reads the steps a fresh read gives: the moved task's step at its new place, with the role and
+// the phase of that place, and none for a task moved to no act, done or left. The steps are read
+// with no hold, whatever hold issue carries into the move: each caller clears that hold after the
+// move, or sets one from the phase the move reached, and a hold from that phase reads the same
+// steps, whether a step is held being the issue's hold. w then stands where the task does, for
+// whatever the caller reads of it after the move. A move to verifying keeps the task's place too,
+// done at its merge, and the issue stands in verifying over it: the task's work merged, and what
+// the issue waits for is its close (enterVerifying). A run with no plan rows has no task to move:
+// issue.Phase is to, as it always was, and its one running step stands at to (record.RunningOf).
+// A move to where the task already stands writes nothing.
 func (e *Engine) moveTask(ctx context.Context, tx pgx.Tx, issue *record.Issue, w *Walk, to phase.Phase, state record.TaskState) error {
 	if !w.Stored {
 		issue.Phase = to
+		issue.Running = record.RunningOf(unheld(*issue), false, nil)
 		return nil
 	}
 	place := w.Place
@@ -170,7 +192,18 @@ func (e *Engine) moveTask(ctx context.Context, tx pgx.Tx, issue *record.Issue, w
 	if to == phase.Verifying && issue.Phase == phase.Done {
 		issue.Phase = phase.Verifying
 	}
+	running, err := e.store.RunningSteps(ctx, tx, unheld(*issue))
+	if err != nil {
+		return err
+	}
+	issue.Running = running
 	return nil
+}
+
+// unheld is issue with no hold, standing in its own phase.
+func unheld(issue record.Issue) record.Issue {
+	issue.Hold = nil
+	return issue
 }
 
 // WriteIssue writes issue (record.Store.PutIssue), and is the one write of an issue of the workflow
@@ -244,10 +277,10 @@ func (w Walk) row(from phase.Phase, trigger TriggerKind, target phase.Phase, sna
 }
 
 // returnsWork says whether trigger is a failed step returning its task's work to an earlier step:
-// the tester's fail and a review's request for changes. A backward move names its own
-// target, which a backward row of the line serves.
+// the tester's fail, a review's request for changes and the fail of a step that runs as step. A
+// backward move names its own target, which a backward row of the line serves.
 func returnsWork(trigger TriggerKind) bool {
-	return trigger == TriggerTesterFailed || trigger == TriggerReviewRejected
+	return trigger == TriggerTesterFailed || trigger == TriggerReviewRejected || trigger == TriggerStepFailed
 }
 
 // returnRow is the return of the failed step standing at from to the earlier step of w's task

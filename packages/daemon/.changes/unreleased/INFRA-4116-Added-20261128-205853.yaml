@@ -4,7 +4,7 @@ body: |-
   generation before closing the issue. A report, wake, bound or claim failure affects the check
   it identifies. A carried hand-over keeps both recorded passes and outstanding checks. An
   upgrade binds queued check deadlines to the check they already serve. State and issue records
-  list open checks under `productionChecks` in entry `20261128205853`. `legion state` counts them
+  list open checks under `productionChecks` in entry `20261204060000`. `legion state` counts them
   all. Before rolling back, follow the migration's way back and review the issues whose older
   checks it removes.
   A claim that fails before its pending look starts counts against the pending look's check.

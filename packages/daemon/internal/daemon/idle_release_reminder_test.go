@@ -11,6 +11,7 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/phase"
 	"github.com/sjawhar/legion/daemon/internal/pods"
 	"github.com/sjawhar/legion/daemon/internal/record"
+	"github.com/sjawhar/legion/daemon/internal/runtime"
 	"github.com/sjawhar/legion/daemon/internal/store"
 	"github.com/sjawhar/legion/daemon/internal/supervise"
 	"github.com/sjawhar/legion/daemon/internal/workflow"
@@ -241,7 +242,7 @@ func (r *pauseRig) idleDecisionWithPastDueReminder(c supervise.Claim) (workflow.
 	var got workflow.IdleDecision
 	var read pods.IdleClaim
 	if _, err := r.st.ReleaseIdleIssue(r.ctx, "legion", pauseIssue, func(view pods.IdleView) (store.IdleReleaseMark, error) {
-		got = workflow.IdleRelease(view, time.Now(), 10*time.Minute, true, false, contract)
+		got = workflow.IdleRelease(view, time.Now(), 10*time.Minute, runtime.PodImageConfigured, false)
 		for _, viewed := range view.Claims {
 			if viewed.Role == c.Role {
 				read = viewed

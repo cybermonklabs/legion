@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/json"
 	"reflect"
+	"slices"
 	"strings"
 	"testing"
 	"time"
@@ -182,7 +183,17 @@ func TestEachRowOfACheckActsOnTheCheckItNames(t *testing.T) {
 				factTx(t, rig.pool, rig.engine, func(ctx context.Context, tx pgx.Tx) error {
 					return rig.engine.ReenterChild(ctx, tx, child, intake.DispatchIssue{Key: child.Key, Parent: root.Key, Status: "todo", Title: child.Title, Seq: 2})
 				})
-			}, closed},
+			}, func(t *testing.T, rig *waitRig, first, second record.ProductionCheck) {
+				retired := superviseRowsOf(t, rig.pool, waitRoot, "retire_look")
+				for _, check := range []record.ProductionCheck{first, second} {
+					unchanged(t, rig, check)
+					if !slices.ContainsFunc(retired, func(row record.SuperviseRequest) bool {
+						return row.CheckOpenedAt.Equal(check.OpenedAt) && row.CheckLook == check.Looks
+					}) {
+						t.Errorf("re-entry did not retire the task of check %s", check.OpenedAt)
+					}
+				}
+			}},
 		{"next change",
 			func(t *testing.T, rig *waitRig, _, _ record.ProductionCheck) {
 				issue := rig.issue(waitRoot)
@@ -219,7 +230,7 @@ func TestTheCloseWaitsForEachCheckOfTheGeneration(t *testing.T) {
 	rig.read(waitRoot, answer)
 	second := productionCheck(t, rig.pool, waitRoot)
 	stored := rig.stored(waitRoot)
-	if len(stored.ProductionChecks) != 2 || stored.ProductionChecks[0].Merge != waitRootMerge || stored.ProductionChecks[1].Merge != waitLaterMerge {
+	if len(stored.ProductionChecks) != 2 || stored.ProductionChecks[0].MergeSHA != waitRootMerge || stored.ProductionChecks[1].MergeSHA != waitLaterMerge {
 		t.Fatalf("stored wait = %+v, want both checks oldest first", stored.ProductionChecks)
 	}
 	doc, err := record.CloseWaitDocument(rig.issue(waitRoot))
@@ -234,7 +245,7 @@ func TestTheCloseWaitsForEachCheckOfTheGeneration(t *testing.T) {
 	rig.fact(intake.CheckReport{Issue: waitRoot, Look: 1, OpenedAt: second.OpenedAt, Verdict: "pass"})
 	rig.read(waitRoot, answer)
 	rig.stands(waitRoot, phase.Verifying, "testing")
-	if holds := rig.stored(waitRoot).ProductionChecks; len(holds) != 1 || holds[0].Merge != first.MergeSHA {
+	if holds := rig.stored(waitRoot).ProductionChecks; len(holds) != 1 || holds[0].MergeSHA != first.MergeSHA {
 		t.Fatalf("stored wait after the newer merge passes = %+v, want the earlier check alone", holds)
 	}
 	rig.fact(intake.CheckReport{Issue: waitRoot, Look: 1, OpenedAt: first.OpenedAt, Verdict: "pass"})

@@ -2,26 +2,24 @@ package shim_test
 
 import (
 	"path/filepath"
-	"reflect"
 	"strings"
 	"testing"
 
-	"github.com/sjawhar/legion/daemon/internal/fixtureenv"
 	"github.com/sjawhar/legion/daemon/internal/shimwire"
 )
 
 // The start of a next change's working copy, answered by the real shim with real jj in an issue
-// pod's layout. The pod's working copy holds a change of the role's own on the issue's branch. Then
-// GitHub merges the branch into main, and the daemon moves the branch to main's new head. The
-// daemon's frame arrives, the shim fetches and starts a new working copy on the moved branch in
-// the workspace its environment names, and its answer carries the old working copy's commit and
-// the branch's. The start is the shim's own: Oh My Pi reads nothing of it. A frame with an id that
-// the shim cannot act on is answered with its reason.
+// pod's layout. The pod's working copy stands on the issue's branch and holds nothing of its own.
+// Then GitHub merges the branch into main, and the branch moves to main's new head for the issue's
+// next change. The daemon's frame arrives, the shim fetches and starts a new working copy on the
+// moved branch in the workspace its environment names, and its answer carries the old working
+// copy's commit and the branch's. The start is the shim's own: Oh My Pi reads nothing of it. A frame
+// with an id that the shim cannot act on is answered with its reason.
 func TestStartAtBranchAnswersTheDaemon(t *testing.T) {
 	f := newWorkFixture(t)
 	branch := "legion/" + workIssue
-	f.write("notes.txt")
 	old := f.jj(f.ws, "log", "-R", f.ws, "-r", "@", "--no-graph", "-T", "commit_id")
+	mergedHead := f.jjRead(branch)
 	seed := filepath.Join(f.root, "seed")
 	f.writeIn(seed, "merged.txt")
 	f.git(seed, "add", "-A")
@@ -30,7 +28,7 @@ func TestStartAtBranchAnswersTheDaemon(t *testing.T) {
 	f.git(seed, "push", "--quiet", "--force", "origin", "main:refs/heads/"+branch)
 	merged := f.git(seed, "rev-parse", "HEAD")
 
-	got := f.startAt(shimwire.StartAtBranch{ID: "start-1", Bookmark: branch, Base: "main", TimeoutMs: 120_000},
+	got := f.startAt(shimwire.StartAtBranch{ID: "start-1", Bookmark: branch, Base: "main", MergedHead: mergedHead, TimeoutMs: 120_000},
 		shimwire.StartAtBranch{ID: "start-2", Bookmark: branch, TimeoutMs: 120_000})
 	if want := (shimwire.StartAtBranchResult{ID: "start-1", OK: true, Moved: true, From: old, At: merged}); got[0] != want {
 		t.Fatalf("the shim answered %#v, want %#v", got[0], want)
@@ -46,33 +44,58 @@ func TestStartAtBranchAnswersTheDaemon(t *testing.T) {
 	}
 }
 
+// A start names only the issue's own branch, the one branch the issue's working copy takes: a start
+// at the branch of a task of the shim's own issue (legion/<KEY>.<slug>) or at another issue's branch
+// is refused with the reason an adoption of that branch gets, before any command runs. Each branch
+// is on origin at a commit the working copy could move to, and the working copy holds a file its
+// role has not snapshotted, so any jj command the shim ran there, a read included, would snapshot
+// it and record an operation.
+func TestStartAtBranchRefusesABranchThatIsNotTheIssuesOwn(t *testing.T) {
+	f := newWorkFixture(t)
+	mergedHead := f.jjRead("legion/" + workIssue)
+	seed := filepath.Join(f.root, "seed")
+	f.writeIn(seed, "task.txt")
+	f.git(seed, "add", "-A")
+	f.git(seed, "commit", "--quiet", "-m", "feat: a task's change")
+	task, other := "legion/"+workIssue+".d", "legion/OTHER-2"
+	f.git(seed, "push", "--quiet", "origin", "HEAD:refs/heads/"+task, "HEAD:refs/heads/"+other)
+	f.write("unsnapshotted.txt")
+	operation := func() string {
+		return f.jj(f.ws, "op", "log", "-R", f.ws, "--ignore-working-copy", "-n", "1", "--no-graph", "-T", "id")
+	}
+	before, parents := operation(), f.jjRead("parents(@)")
+
+	got := f.startAt(
+		shimwire.StartAtBranch{ID: "start-task", Bookmark: task, Base: "main", MergedHead: mergedHead, TimeoutMs: 120_000},
+		shimwire.StartAtBranch{ID: "start-other", Bookmark: other, Base: "main", MergedHead: mergedHead, TimeoutMs: 120_000})
+	for i, branch := range []string{task, other} {
+		if got[i].OK || !strings.Contains(got[i].Error, branch) || !strings.Contains(got[i].Error, "this shim adopts only its issue's own branch") {
+			t.Fatalf("the start at %s answered %#v, want a refusal naming it and saying the shim takes only its issue's own branch", branch, got[i])
+		}
+	}
+	if after := operation(); after != before {
+		t.Fatalf("the refused starts ran a jj command in the issue's working copy: its operation moved from %s to %s, want the refusal before any command runs", before, after)
+	}
+	if now := f.jjRead("parents(@)"); now != parents {
+		t.Fatalf("the working copy's parents are %s after the refused starts, want %s as before", now, parents)
+	}
+}
+
 // startAt is the real shim's answer to each request, asked in order over the daemon's end of the
 // worker stream, with the shim's environment naming the fixture's workspace. It also holds that Oh
 // My Pi read nothing of them.
 func (f *workFixture) startAt(requests ...shimwire.StartAtBranch) []shimwire.StartAtBranchResult {
 	f.t.Helper()
-	path := socketPath(f.t)
-	daemon := listen(f.t, path)
-	child := newOMP(f.t)
-	cfg := config(f.t, path, child)
-	cfg.Env = append(fixtureenv.Isolated(f.home), fakeOMPEnv+"=1", "FAKE_OMP_MARKER="+child.marker,
-		"FAKE_OMP_LOG="+child.log, "LEGION_WORKSPACE="+f.ws, "JJ_USER=tester", "JJ_EMAIL=tester@example.test")
-	run(f.t, cfg, newClock())
-	p := daemon.accept(f.t)
-	p.open(f.t)
 	var answers []shimwire.StartAtBranchResult
-	for _, request := range requests {
-		p.send(f.t, request)
-		got, ok := p.next(f.t).(shimwire.StartAtBranchResult)
-		if !ok || got.ID != request.ID {
-			f.t.Fatalf("the shim answered %#v, want the result of %s", got, request.ID)
+	f.ask(shimwire.TypeStartAtBranch, func(p *peer) {
+		for _, request := range requests {
+			p.send(f.t, request)
+			got, ok := p.next(f.t).(shimwire.StartAtBranchResult)
+			if !ok || got.ID != request.ID {
+				f.t.Fatalf("the shim answered %#v, want the result of %s", got, request.ID)
+			}
+			answers = append(answers, got)
 		}
-		answers = append(answers, got)
-	}
-	p.send(f.t, shimwire.GetState{ID: "after"})
-	p.next(f.t)
-	if types := frameTypes(child.received(f.t)); !reflect.DeepEqual(types, []string{shimwire.TypeGetState}) {
-		f.t.Fatalf("OMP read %v; start-at-branch is the shim's own", types)
-	}
+	})
 	return answers
 }

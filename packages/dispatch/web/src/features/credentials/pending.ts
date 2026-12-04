@@ -7,7 +7,7 @@ import type { CredentialPendingResponse, CredentialPendingRow } from "../../api/
  *  short enough that an approver waiting on it never feels the wait, long enough that one GET a
  *  tick, per open tab, is unremarkable broker load (`useAgents.ts` polls its own list at the same
  *  cadence, for the same reason, but the two are independent constants - nothing ties them). */
-const CREDENTIAL_POLL_INTERVAL_MS = 15_000;
+export const CREDENTIAL_POLL_INTERVAL_MS = 15_000;
 
 /** `null` is a Dispatch with no secrets broker; anything else - even an empty list - is one that
  *  answered. `enabled` and `refetchInterval` below both gate on this one fact through this one
@@ -59,7 +59,8 @@ export interface CredentialRequests {
 
 /** The one reading of the credential-request list. The section that lists the requests, the
  *  Inbox's empty state and every `Needs you` count read it here, so none of them can count a
- *  request another does not show. */
+ *  request another does not show; and a list still `loading` or `failed` is counted by none of
+ *  them, which draw no number until it is `listed`. */
 export function useCredentialRequests(): CredentialRequests {
   const pending = useQuery(credentialPendingQuery());
   if (pending.isPending) return { requests: [], status: "loading" };

@@ -246,6 +246,40 @@ func TestTheTeardownIsCancelledByAPhaseStartQueuedAfterTheReleaseAndNotByAStartO
 	}
 }
 
+// A start that waits because the issue's pod was built before its role, queued above the
+// release's rows, does not cancel the teardown either: the pod cannot run it, and the release is
+// one of the two things that let it start (idleWaitingRow, pods.StartWaitsForPodSQL). A teardown
+// that read it as the pod being used again would cancel the very release it waits for, and the
+// start would wait on until the pod's update round. The wait is the row's awaits_pod_since, which
+// its try recorded: the same start whose try ended another way is the pod being used again, and
+// cancels the release, with an empty last error or with one that reads as the wait.
+func TestTheTeardownIsNotCancelledByAStartThatWaitsForItsPod(t *testing.T) {
+	t.Parallel()
+	for _, tc := range []struct {
+		name      string
+		lastError string
+		awaitsPod bool
+		want      ReleaseAct
+	}{
+		{name: "a start that waits for its pod", lastError: waitText("checker"), awaitsPod: true, want: ReleaseActs},
+		{name: "control: the same start, its try recording no wait", lastError: "", want: ReleaseCancel},
+		{name: "the same start, its last error reading as the wait and none recorded", lastError: waitText("checker"), want: ReleaseCancel},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			st := migratedStore(t)
+			ctx := context.Background()
+			openRunningTree(t, st)
+			markRelease(t, st, 5, 6, 10, 0)
+			suspendedImplementer(t, st, supervise.SuspendedByReleased)
+			queueTriedStart(t, st, 30, "checker", tc.lastError, tc.awaitsPod)
+			release := IssueReleased{Issue: rootIssue, Tree: rootIssue, IssueGeneration: 1, TreeGeneration: 1, Row: 10}
+			if decision, err := st.IssueRelease(ctx, "legion", release, record.OutOfWorkflow); err != nil || decision.Act != tc.want {
+				t.Fatalf("the teardown with %s queued after the release's rows = %s (%s), %v; want %s", tc.name, decision.Act, decision.Cause, err, tc.want)
+			}
+		})
+	}
+}
+
 // A close and a release order against each other: each waits on the other's role stops, which is
 // what adding 'release' to both op fences buys. A release row below a close's own row makes the
 // close wait, exactly as one of its own suspends would.
@@ -274,7 +308,8 @@ func TestACloseWaitsForAReleasesRoleStops(t *testing.T) {
 // mark's first_row and its last_row, so a task, notice, message or start of the issue outside
 // that range — queued by a transaction already in flight when the mark was written, or queued
 // once the mark stood — reached a pod every role of which was still running: it cancels the
-// release at the boundary. A claim started since the mark, or one holding a process, cancels it
+// release at the boundary, a start that waits for its pod excepted.
+// A claim started since the mark, or one holding a process, cancels it
 // at any of the release's role stops. A row no mark holds does nothing.
 //
 // The mark stands through every one of those answers: the cancel is carried out by

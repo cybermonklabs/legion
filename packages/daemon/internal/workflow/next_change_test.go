@@ -360,8 +360,62 @@ func TestAComputedFailStartsTheNextChangeOfAChild(t *testing.T) {
 	if !ok || id < ids[0] {
 		t.Fatalf("the first worker start of %s = %d %+v (%t), want one after the branch row %d", waitChild, id, start, ok, ids[0])
 	}
-	if start.StartAt == nil || *start.StartAt != (record.StartAt{Bookmark: claim.IssueBranch(waitChild), Base: "main"}) {
-		t.Fatalf("the first worker start of %s starts its working copy at %+v, want %s from main", waitChild, start.StartAt, claim.IssueBranch(waitChild))
+	if start.StartAt == nil || *start.StartAt != (record.StartAt{Bookmark: claim.IssueBranch(waitChild), Base: "main", MergedHead: headTwo}) {
+		t.Fatalf("the first worker start of %s starts its working copy at %+v, want %s from main past the merged head %s", waitChild, start.StartAt, claim.IssueBranch(waitChild), headTwo)
+	}
+}
+
+// The operator's retry of the next change's first worker, while that worker's start still waits in
+// the outbox behind the branch row, writes its start in that start's place (record.Store.EnqueueStart).
+// The one start that stands carries the retry's task, still comes after the branch row, and still
+// moves the working copy to the branch first (record.StartAt): the start it replaced never ran, so
+// no start at the branch has run in the change's generation, and the worker would work on whatever
+// working copy it held. The retry names that place itself (started reads the issue's mark of the
+// generation whose start at the branch ran, record.Issue.BranchStartedGeneration), and the row it
+// is written over would hand it on in any case (record.Store.EnqueueStart, whose own test is
+// record's TestAStartThatReplacesAnOwedStartKeepsItsStartAtTheBranch).
+func TestARetryWhileTheFirstStartWaitsKeepsItsStartAtTheBranch(t *testing.T) {
+	t.Parallel()
+	rig := newWaitRig(t, "")
+	mergedChild(t, rig)
+	approvedGate(t, rig, waitChild)
+	rig.read(waitChild, answerOf(waitChild, nil, failing("c-after", waitChildMerge)))
+	rig.started(waitChild, changeGeneration, 1)
+	firstStep(t, rig.pool, rig.engine, waitChild)
+	ids, branches := rig.branchRows(waitChild)
+	if len(branches) != 1 {
+		t.Fatalf("the branch rows of %s = %+v, want one", waitChild, branches)
+	}
+	first, start, ok := rig.workerStart(waitChild, changeGeneration)
+	if !ok || first < ids[0] || start.StartAt == nil {
+		t.Fatalf("the first worker start of %s = %d %+v (%t), want one after the branch row %d that starts the working copy at the branch",
+			waitChild, first, start, ok, ids[0])
+	}
+
+	if result := rig.fact(intake.RestartPhase{Issue: waitChild, Role: start.Role}); result.Refusal != nil {
+		t.Fatalf("the operator's retry of %s's %s = %+v, want it applied", waitChild, start.Role, result.Refusal)
+	}
+
+	// The retry's start is the one start of a phase worker that hands the entry its row already
+	// names at a person's request (restart): marked a resend and decided.
+	var starts []int64
+	var retry record.SuperviseRequest
+	for _, row := range issueOutboxOf(t, rig.pool, waitChild, "supervise") {
+		request := decodeSupervise(t, row)
+		if request.Op == "start" && request.Task != "" && request.Phase != "" && request.Generation == changeGeneration && request.CheckLook == 0 {
+			starts, retry = append(starts, row.id), request
+		}
+	}
+	if len(starts) != 1 || starts[0] <= first || !retry.ResendEntry || !retry.Decided {
+		t.Fatalf("the worker starts of %s at generation %d = %v, the last %+v; want one, the retry's decided resend, written in place of the first start %d",
+			waitChild, changeGeneration, starts, retry, first)
+	}
+	if starts[0] < ids[0] {
+		t.Fatalf("the retry's start %d of %s comes before the branch row %d, want it after", starts[0], waitChild, ids[0])
+	}
+	if retry.StartAt == nil || *retry.StartAt != (record.StartAt{Bookmark: claim.IssueBranch(waitChild), Base: "main", MergedHead: headTwo}) {
+		t.Fatalf("the retry's start of %s starts its working copy at %+v, want %s from main past the merged head %s, as the start it replaced did",
+			waitChild, retry.StartAt, claim.IssueBranch(waitChild), headTwo)
 	}
 }
 
@@ -401,6 +455,76 @@ func TestAComputedFailStartsTheNextChangeOfARoot(t *testing.T) {
 	}
 }
 
+// A next change of an issue whose implementer ran a step of its task and then its retro starts,
+// and its clear leaves the implementer one row. The implementer keeps a phases row for each place
+// of the task it ran, its step's and its retro's at place 0 (record.RoleRowAt), and the change's
+// clear takes the step from each row it clears (record.Store.ClearChangeGeneration), so it folds
+// the two first into the row with the highest entry, the retro's, whose number the role's next
+// entry rises above, and clears its report. A child's own architect is folded the same way. A
+// tree root's architect runs on the tree's run, which the change leaves, so each of its rows
+// stands as it was, with its step and its entry's task. Without the fold the clear fails on the
+// key of phases, and the read that starts the change fails with it; a fold over every row of the
+// root folds its architect's rows too.
+func TestANextChangeLeavesTheImplementerOfAStepAndItsRetroOneRow(t *testing.T) {
+	t.Parallel()
+	type kept struct {
+		role      claim.Role
+		task      string
+		place     int
+		entry     int64
+		entryTask string
+		completed bool
+	}
+	seeded := []record.PhaseRow{
+		{Role: claim.RoleImplementer, Claim: "implementer", StepTask: "t", StepPlace: 1, HandoffCommit: headOne, Entry: 2, EntryTask: "Implement the change."},
+		{Role: claim.RoleImplementer, Claim: "implementer", StepTask: "t", StepPlace: 0, HandoffCommit: headTwo, Entry: 4, EntryTask: "Write the retro."},
+		{Role: claim.RoleArchitect, Claim: "architect", StepTask: "t", StepPlace: 3, Entry: 3, EntryTask: "Accept the first step."},
+		{Role: claim.RoleArchitect, Claim: "architect", StepTask: "t", StepPlace: 5, Entry: 5, EntryTask: "Accept the last step."},
+	}
+	implementer := kept{claim.RoleImplementer, "", 0, 4, "", false}
+	for _, tc := range []struct {
+		name   string
+		issue  string
+		merged func(*testing.T, *waitRig)
+		merge  string
+		want   []kept
+	}{
+		{name: "a child", issue: waitChild, merged: mergedChild, merge: waitChildMerge,
+			want: []kept{{claim.RoleArchitect, "", 0, 5, "", false}, implementer}},
+		{name: "a tree root", issue: waitRoot, merged: mergedRoot, merge: waitRootMerge,
+			want: []kept{{claim.RoleArchitect, "t", 3, 3, "Accept the first step.", false}, {claim.RoleArchitect, "t", 5, 5, "Accept the last step.", false}, implementer}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			rig := newWaitRig(t, "")
+			tc.merged(t, rig)
+			for _, row := range seeded {
+				row.Issue = tc.issue
+				seedPhase(t, rig.pool, row)
+			}
+
+			rig.read(tc.issue, answerOf(tc.issue, nil, failing("c-after", tc.merge)))
+
+			rig.started(tc.issue, changeGeneration, 1)
+			var rows []record.PhaseRow
+			seedRecord(t, rig.pool, func(tx pgx.Tx) error {
+				var err error
+				rows, err = record.NewStore().Phases(t.Context(), tx, tc.issue)
+				return err
+			})
+			var got []kept
+			for _, row := range rows {
+				if row.Role == claim.RoleImplementer || row.Role == claim.RoleArchitect {
+					got = append(got, kept{row.Role, row.StepTask, row.StepPlace, row.Entry, row.EntryTask, row.Completed()})
+				}
+			}
+			if !reflect.DeepEqual(got, tc.want) {
+				t.Fatalf("the implementer's and the architect's rows of %s after its next change = %+v, want %+v", tc.issue, got, tc.want)
+			}
+		})
+	}
+}
+
 // memberRows is everything of key a root's next change must leave: the record, its phase rows, its
 // pull request, its gate and its claims, each row as JSON.
 func memberRows(t *testing.T, rig *waitRig, key string) map[string][]string {
@@ -408,7 +532,7 @@ func memberRows(t *testing.T, rig *waitRig, key string) map[string][]string {
 	rows := map[string][]string{}
 	for table, query := range map[string]string{
 		"issues":        "select to_jsonb(t)::text from issues t where key = $1",
-		"phases":        "select to_jsonb(t)::text from phases t where issue = $1 order by role",
+		"phases":        "select to_jsonb(t)::text from phases t where issue = $1 order by role, step_task, step_place",
 		"pull_requests": "select to_jsonb(t)::text from pull_requests t where issue = $1",
 		"design_gates":  "select to_jsonb(t)::text from design_gates t where issue = $1 order by step",
 		"claims":        "select to_jsonb(t)::text from claims t where issue = $1 order by role",

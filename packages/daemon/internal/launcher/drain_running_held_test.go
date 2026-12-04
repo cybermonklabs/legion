@@ -111,7 +111,7 @@ exit 5`, "sh", started, finished, released)
 				return false
 			}
 			member, err := strconv.Atoi(strings.TrimSpace(string(body)))
-			ppid, _, ok := statParentAndGroup("/proc", member)
+			_, ppid, _, ok := statStateParentAndGroup("/proc", member)
 			return err == nil && ok && ppid == 1
 		})
 		m.cleanExitedGeneration()
@@ -290,7 +290,7 @@ func TestGuardReapsAHeldGroupsOrphanPIDOneHelper(t *testing.T) {
 					return false
 				}
 				orphan, err = strconv.Atoi(strings.TrimSpace(string(body)))
-				ppid, _, ok := statParentAndGroup("/proc", orphan)
+				_, ppid, _, ok := statStateParentAndGroup("/proc", orphan)
 				return err == nil && ok && ppid == 1 && zombie(pid)
 			})
 			if err := os.WriteFile(released, nil, 0o600); err != nil {

@@ -75,7 +75,7 @@ func (r *waitRig) report(issue string, look int, verdict, summary string, wake *
 		r.t.Fatalf("the look's task names look %d of the check opened %s, want look %d of the check opened %s", named.CheckLook, named.CheckOpenedAt,
 			look, r.check(issue).OpenedAt)
 	}
-	return r.fact(intake.CheckReport{Issue: issue, Look: look, Verdict: verdict, Summary: summary, WakeAt: wake})
+	return r.fact(intake.CheckReport{Issue: issue, Look: look, OpenedAt: named.CheckOpenedAt, Verdict: verdict, Summary: summary, WakeAt: wake})
 }
 
 // lastLook comes to the check's bound and starts its last look. A look still open first ends at
@@ -351,16 +351,18 @@ func lingerTree(t *testing.T, rig *waitRig) {
 	seedIssue(t, rig.pool, root)
 }
 
-// A check of the issue that waits in verifying is deferred while its next change runs: RunsAgain
-// is true in implementing of the next generation and false in verifying, and a wake that comes due
-// in implementing starts no look.
-func TestALookIsDeferredWhileTheNextChangeRuns(t *testing.T) {
+// A check of the issue that waits in verifying is deferred while a rerun of the issue runs:
+// RunsAgain is true in implementing of a later generation and false in verifying, and a wake that
+// comes due in implementing starts no look. The rerun names no next change (Issue.NextChange),
+// whose start closes the check as not run instead
+// (TestANextChangeStartingWhileALookIsOpenClosesTheCheckAsNotRun).
+func TestALookIsDeferredWhileARerunOfTheIssueRuns(t *testing.T) {
 	t.Parallel()
 	if record.RunsAgain(record.Issue{Phase: phase.Verifying, Status: "testing"}) {
 		t.Fatalf("RunsAgain is true in verifying, want false: the looks run while the issue waits")
 	}
 	if !record.RunsAgain(record.Issue{Phase: phase.Implementing, Status: "in_progress", Generation: waitGeneration + 1}) {
-		t.Fatalf("RunsAgain is false in implementing, want true: a next change runs")
+		t.Fatalf("RunsAgain is false in implementing, want true: a rerun of the issue runs")
 	}
 	rig := newWaitRig(t, claim.RoleTester)
 	mergedRoot(t, rig)
@@ -374,7 +376,35 @@ func TestALookIsDeferredWhileTheNextChangeRuns(t *testing.T) {
 	check := rig.check(waitRoot)
 	rig.fact(intake.CheckWakeDue{Issue: waitRoot, Look: 1, OpenedAt: check.OpenedAt, WakeAt: wake, Reason: "production runs yesterday's build"})
 	if got := len(rig.lookStarts(waitRoot)); got != 1 {
-		t.Fatalf("look starts after a wake in the next change = %d, want the first alone: the look is deferred", got)
+		t.Fatalf("look starts after a wake in the rerun = %d, want the first alone: the look is deferred", got)
+	}
+}
+
+// A next change that starts while a look of the issue's production check is open closes the check
+// as not run, in the transaction that starts the change (StartNextChange): the change's own roles
+// work in the pod, so no look of the check waits for the change. A read whose check fails after
+// the merge starts the change while look 1 is open. The record names the open change, and neither
+// look 1's bound nor the check's bound starts a look after the close.
+func TestANextChangeStartingWhileALookIsOpenClosesTheCheckAsNotRun(t *testing.T) {
+	t.Parallel()
+	rig := newWaitRig(t, claim.RoleTester)
+	mergedRoot(t, rig)
+	rig.read(waitRoot, answerOf(waitRoot, nil, noResult("c-after", waitRootMerge)))
+	opened := rig.check(waitRoot)
+	if !opened.Open() || opened.Looks != 1 || !opened.LookOpen {
+		t.Fatalf("the check after the first read = %+v, want it open at look 1, the look open", opened)
+	}
+	rig.read(waitRoot, answerOf(waitRoot, nil, check("c-after", waitRootMerge, dispatch.PassStandsNo, dispatch.PassStandsReasonFail)))
+	if closed := rig.check(waitRoot); closed.Open() || closed.Outcome != record.CheckNotRun || closed.LookOpen {
+		t.Fatalf("the check after the next change started = %+v, want it closed not_run with no look open", closed)
+	}
+	rig.started(waitRoot, waitGeneration+1, 1)
+	rig.now = rig.now.Add(CheckLookBound)
+	rig.fact(intake.CheckLookEnded{Issue: waitRoot, Look: 1, Cause: "look bound", OpenedAt: opened.OpenedAt})
+	rig.now = opened.BoundAt.Add(time.Second)
+	rig.fact(intake.CheckBound{Issue: waitRoot})
+	if got := len(rig.lookStarts(waitRoot)); got != 1 {
+		t.Fatalf("look starts after the next change started = %d, want look 1 alone: no look waits for the change", got)
 	}
 }
 
@@ -687,8 +717,8 @@ func TestProductionOnlyWaitIsVisibleAndReconciled(t *testing.T) {
 			t.Fatalf("the check after a read made before its close = %+v, want it closed not_run: only a read after the close opens a look", check)
 		}
 		stored := rig.stored(waitRoot)
-		if stored.Production == nil || stored.Production.Generation != waitGeneration || stored.Production.Merge != waitRootMerge ||
-			stored.Production.Outcome != string(record.CheckNotRun) || len(stored.Checks) != 0 {
+		if stored.Production == nil || stored.Production.Generation != waitGeneration || stored.Production.MergeSHA != waitRootMerge ||
+			stored.Production.Outcome != record.CheckNotRun || len(stored.Checks) != 0 {
 			t.Fatalf("the stored wait = %+v, want the production check alone, not_run, at generation %d and %s", stored, waitGeneration, waitRootMerge)
 		}
 		document, err := record.CloseWaitDocument(rig.issue(waitRoot))

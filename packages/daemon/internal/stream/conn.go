@@ -411,12 +411,12 @@ func (c *Conn) Shutdown(ctx context.Context) error {
 	return c.write(shimwire.Shutdown{})
 }
 
-// AdoptWorkingCopy asks the shim to set the author of its workspace's working copy. The shim
-// runs the command within timeout; the answer is awaited for that plus the RPC timeout, the
-// round trip (worker-rpc.ts:492-505).
-func (c *Conn) AdoptWorkingCopy(ctx context.Context, identity runtime.GitIdentity, timeout time.Duration) error {
+// AdoptWorkingCopy asks the shim to set the author of the working copy of the task whose branch
+// is branch, "" for the issue's own. The shim runs the command within timeout; the answer is
+// awaited for that plus the RPC timeout, the round trip (worker-rpc.ts:492-505).
+func (c *Conn) AdoptWorkingCopy(ctx context.Context, identity runtime.GitIdentity, branch string, timeout time.Duration) error {
 	id := rand.Text()
-	frame := shimwire.AdoptWorkingCopy{ID: id, JJUser: identity.Name, JJEmail: identity.Email, TimeoutMs: int(timeout.Milliseconds())}
+	frame := shimwire.AdoptWorkingCopy{ID: id, JJUser: identity.Name, JJEmail: identity.Email, TimeoutMs: int(timeout.Milliseconds()), Branch: branch}
 	if err := frame.Validate(); err != nil {
 		return fmt.Errorf("worker-stream: %s: %w", c.claim, err)
 	}
@@ -440,14 +440,14 @@ func (c *Conn) AdoptWorkingCopy(ctx context.Context, identity runtime.GitIdentit
 	return fmt.Errorf("worker-stream: %s %s answered by a %s frame", c.claim, shimwire.TypeAdoptWorkingCopy, answer.FrameType())
 }
 
-// StartAtBranch asks the shim to start its workspace's working copy at the issue's branch, which
-// the daemon moved for the issue's next change, and answers what the shim did. The shim runs its
-// fetch and its jj commands within timeout; the answer is awaited for that plus the RPC timeout,
-// the round trip. A shim built before the start forwards it to OMP, whose unknown-command answer
-// is a refusal like the shim's own.
+// StartAtBranch asks the shim to start its workspace's working copy at the issue's branch, for the
+// issue's next change, and answers what the shim did. The shim runs its fetch and its jj commands
+// within timeout; the answer is awaited for that plus the RPC timeout, the round trip. A shim built
+// before the start forwards it to OMP, whose unknown-command answer is a refusal like the shim's
+// own.
 func (c *Conn) StartAtBranch(ctx context.Context, at runtime.StartAt, timeout time.Duration) (runtime.StartedAt, error) {
 	id := rand.Text()
-	frame := shimwire.StartAtBranch{ID: id, Bookmark: at.Bookmark, Base: at.Base, TimeoutMs: int(timeout.Milliseconds())}
+	frame := shimwire.StartAtBranch{ID: id, Bookmark: at.Bookmark, Base: at.Base, MergedHead: at.MergedHead, TimeoutMs: int(timeout.Milliseconds())}
 	if err := frame.Validate(); err != nil {
 		return runtime.StartedAt{}, fmt.Errorf("worker-stream: %s: %w", c.claim, err)
 	}
@@ -461,14 +461,14 @@ func (c *Conn) StartAtBranch(ctx context.Context, at runtime.StartAt, timeout ti
 			return runtime.StartedAt{}, fmt.Errorf("worker-stream: %s: %w", c.claim, err)
 		}
 		if !answer.OK {
-			return runtime.StartedAt{}, &RefusedError{Claim: c.claim, Command: shimwire.TypeStartAtBranch, Reason: answer.Error}
+			return runtime.StartedAt{}, c.refusal(shimwire.TypeStartAtBranch, answer.Error, "")
 		}
 		return runtime.StartedAt{Moved: answer.Moved, From: answer.From, At: answer.At, BehindBase: answer.BehindBase}, nil
 	case shimwire.Response:
 		// A shim that does not answer the frame itself forwards it, and OMP refuses a command
 		// it does not know.
 		if !answer.Success {
-			return runtime.StartedAt{}, &RefusedError{Claim: c.claim, Command: shimwire.TypeStartAtBranch, Reason: answer.Error}
+			return runtime.StartedAt{}, c.refusal(shimwire.TypeStartAtBranch, answer.Error, answer.Code)
 		}
 	}
 	return runtime.StartedAt{}, fmt.Errorf("worker-stream: %s %s answered by a %s frame", c.claim, shimwire.TypeStartAtBranch, answer.FrameType())

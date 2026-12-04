@@ -16,11 +16,14 @@ package api
 
 import (
 	"context"
+	"fmt"
 	"net/http"
 	"net/http/httptest"
 	"slices"
 	"testing"
 	"time"
+
+	"github.com/jackc/pgx/v5"
 
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
@@ -110,6 +113,24 @@ func databaseNow(t *testing.T, into queryer) time.Time {
 		t.Fatalf("read the transaction's own now(): %v", err)
 	}
 	return at
+}
+
+// awaitWaitersBehind waits until want backends queue behind a lock holder's transaction owns
+// (storetest.LockWaiters, read through holder's own connection), until the shared wait gives up.
+// Each reading first calls answeredEarly, which fails the test, named by what answered, when a
+// call the row holds behind that lock has already answered: a call that answers before it queues
+// is the row's red. what names the wait, and behind names the lock in the reading and the
+// failures.
+func awaitWaitersBehind(t *testing.T, holder pgx.Tx, want int, what, behind string, answeredEarly func()) {
+	t.Helper()
+	testwait.Until(t, what, func() (string, bool) {
+		answeredEarly()
+		waiters, err := storetest.LockWaiters(context.Background(), holder)
+		if err != nil {
+			t.Fatalf("count the backends queued behind %s: %v", behind, err)
+		}
+		return fmt.Sprintf("%d backends queued behind %s", waiters, behind), waiters >= want
+	})
 }
 
 // The Agent half's dismissal is cleared by the trigger of migration 20261105093507, in the
@@ -340,7 +361,7 @@ func TestDismissLeavesAThreadRepliedToWhileItRan(t *testing.T) {
 	named.dismissed = 1
 	filtered.body = func(t *testing.T, seed inboxReadSeed) map[string]any {
 		return map[string]any{
-			"dismiss_through": time.Now().UTC().Format(time.RFC3339Nano),
+			"dismiss_through": databaseNow(t, seed.database.Pool).UTC().Format(time.RFC3339Nano),
 			"kind":            []string{myReplyKindReply},
 		}
 	}
@@ -370,6 +391,7 @@ func TestDismissLeavesAThreadRepliedToWhileItRan(t *testing.T) {
 		},
 	} {
 		t.Run(name, func(t *testing.T) {
+			t.Parallel()
 			seed := seedHeldInboxRead(t)
 			database := seed.database
 			// The body is built here rather than in the goroutine below: it reads what the page
@@ -471,9 +493,17 @@ func TestADismissHoldingTheAgentRootGivesTheThreadBackOnTheReply(t *testing.T) {
 	storetest.WaitForStatementBehind(t, database, held.tx, inboxReadLockThreads)
 	replied := make(chan *httptest.ResponseRecorder, 1)
 	go func() { replied <- replyTo(t, handler, seed.agent, "And another thing.") }()
-	// The reply's queue is waited for until the binary's deadline, the one bound the held dismiss
-	// has too (seedHeldInboxRead), so a reply that never queues fails the row by this wait's name.
-	storetest.WaitForLockWaiters(t, held.tx, 2)
+	// The held dismiss has no bound but the shared wait's either (seedHeldInboxRead's
+	// inboxStatementBound is past any run).
+	awaitWaitersBehind(t, held.tx, 2, "the dismiss and the reply to queue behind the gate row", "the gate row", func() {
+		select {
+		case response := <-answered:
+			t.Fatalf("the dismiss answered %d %s before the reply queued behind it", response.Code, response.Body.String())
+		case reply := <-replied:
+			t.Fatalf("the reply answered %d %s without queuing at the root the dismiss holds", reply.Code, reply.Body.String())
+		default:
+		}
+	})
 	held.release()
 
 	response := testwait.Receive(t, "the dismiss to answer", answered)
@@ -552,9 +582,17 @@ func TestADismissHoldingTheAgentRootGivesTheThreadBackOnAnOlderReply(t *testing.
 	go func() { answered <- postInboxDismiss(t, handler, "alice", body) }()
 	storetest.WaitForStatementBehind(t, database, held.tx, inboxReadLockThreads)
 	written := writeAgentReplyBehind(replying.tx, seed.agentReply, "session", "s1", stamp)
-	// The reply's queue is waited for until the binary's deadline, the one bound the held dismiss
-	// has too (seedHeldInboxRead), so a reply that never queues fails the row by this wait's name.
-	storetest.WaitForLockWaiters(t, held.tx, 2)
+	// The held dismiss has no bound but the shared wait's either (seedHeldInboxRead's
+	// inboxStatementBound is past any run).
+	awaitWaitersBehind(t, held.tx, 2, "the dismiss and the reply to queue behind the gate row", "the gate row", func() {
+		select {
+		case response := <-answered:
+			t.Fatalf("the dismiss answered %d %s before the reply queued behind it", response.Code, response.Body.String())
+		case err := <-written:
+			t.Fatalf("the reply's write ended (%v) without queuing at the root the dismiss holds", err)
+		default:
+		}
+	})
 	held.release()
 
 	response := testwait.Receive(t, "the dismiss to answer", answered)

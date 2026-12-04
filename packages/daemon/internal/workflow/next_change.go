@@ -119,7 +119,7 @@ func (e *Engine) StartNextChange(ctx context.Context, tx pgx.Tx, issue record.Is
 	if err := e.store.MarkIssueMoved(ctx, tx, started.Key, now); err != nil {
 		return err
 	}
-	if err := e.store.ClearChangeGeneration(ctx, tx, started.Key); err != nil {
+	if err := e.store.ClearChangeGeneration(ctx, tx, started.Key, issue.Generation); err != nil {
 		return err
 	}
 	if err := e.publishWait(ctx, tx, started); err != nil {
@@ -486,8 +486,9 @@ func (e *Engine) changeMerged(ctx context.Context, tx pgx.Tx, issue record.Issue
 // (changeMerged), at GitHub's merged_at where the snapshot holds it and at now otherwise, and
 // whether the merger's completion of the generation that merged is still owed
 // (Issue.MergerCompletionOwed): the merger was started on its step (an entry's task stands on its
-// phases row) and its completion has not landed. Both entries into verifying from a merge take
-// it, the table's (enterVerifying) and a lingering tree's (closeMerged).
+// phases row) and its completion has not landed, and with the check an earlier run of the issue
+// left open closed, replaced by this merge (closeEarlierCheck). Both entries into verifying from a
+// merge take it, the table's (enterVerifying) and a lingering tree's (closeMerged).
 func (e *Engine) mergedEntry(ctx context.Context, tx pgx.Tx, issue record.Issue, pr *record.PullRequest, now time.Time) (record.Issue, *record.WaitChangeEnd, error) {
 	at := issue.Merge.MergedAt
 	if at.IsZero() {
@@ -497,7 +498,10 @@ func (e *Engine) mergedEntry(ctx context.Context, tx pgx.Tx, issue record.Issue,
 	if err != nil {
 		return issue, nil, err
 	}
-	merger, err := e.phaseRow(ctx, tx, issue.Key, claim.RoleMerger)
+	if err := e.closeEarlierCheck(ctx, tx, issue); err != nil {
+		return issue, nil, err
+	}
+	merger, err := e.phaseRow(ctx, tx, issue, claim.RoleMerger)
 	if err != nil {
 		return issue, nil, err
 	}
@@ -718,12 +722,16 @@ func withChangeReasons(reason string, carried []record.Defect) string {
 	return withNamed(reason, "This next change carries these reasons, which its work takes:", carried)
 }
 
-// firstStartAt is where the working copy of issue's first start of a next change starts
-// (record.StartAt): the issue's branch, legion/<KEY>, and the base its last pull request merged
-// into, or its recorded default branch where the snapshot names none. Only the gate's opening of a
-// generation that is a next change (record.OnNextChange) names one; every other move names none.
-func firstStartAt(trigger TriggerKind, issue record.Issue) *record.StartAt {
-	if trigger != TriggerGateOpened || !record.OnNextChange(issue) {
+// nextChangeStartAt is where the working copy of a start of issue's next change starts
+// (record.StartAt): the issue's branch, legion/<KEY>, the base its last pull request merged into, or
+// its recorded default branch where the snapshot names none, and the final head that merge recorded
+// (issue.Merge.Head), empty where the snapshot names only the pull request, which the start's caller
+// then reads from GitHub (the daemon's supervise). It is nil where the issue stands on no next
+// change (record.OnNextChange) or knows no base, since the shim fetches both before it moves the
+// working copy (workspace.StartAtBranch). Every start of a phase worker reads it until the start at
+// the branch has run in the issue's generation (started).
+func nextChangeStartAt(issue record.Issue) *record.StartAt {
+	if !record.OnNextChange(issue) {
 		return nil
 	}
 	base := issue.Merge.Base
@@ -733,5 +741,5 @@ func firstStartAt(trigger TriggerKind, issue record.Issue) *record.StartAt {
 	if base == "" {
 		return nil
 	}
-	return &record.StartAt{Bookmark: claim.IssueBranch(issue.Key), Base: base}
+	return &record.StartAt{Bookmark: claim.IssueBranch(issue.Key), Base: base, MergedHead: issue.Merge.Head}
 }

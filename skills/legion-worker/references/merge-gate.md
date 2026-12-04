@@ -1,12 +1,12 @@
 # The merge gate: review and the production check
 
 Read it when you review or approve, or work a look of a merged issue's production check.
-Your role prompt gives the review submission, its footer, the thread rule, the CI read and the forward-merge confirmation; this page gives the rest.
+Your role prompt gives the review submission, its footer, the thread rule and the CI read; this page gives the rest.
 The merger's steps are all in its role prompt.
 
 ## The reviewer
 
-1. Read CI on GitHub and the issue's results with `dispatch results --issue <issue>`, never from a handoff.
+1. Read CI on GitHub, and the results recorded against the issue's checks with `dispatch results --issue <issue>`, never from a handoff.
 2. When the diff the round reads touches runtime code (the whole change, or the difference from the commit your task names), run `task(agent="thermonuclear-deep-review")` and `task(agent="thermonuclear-code-quality")` once at the head the round reviews, and `wait` for each result: each runs as a job of its own.
    Each agent reviews only the diff its task supplies: name in each task the commit, the head and `git diff <sha> <head>`, or the whole change, or, for a merge of the base, the merge's resolution (`git show --remerge-diff <merge>`) and this change's own commits since that commit.
    The last two sentences of your task, `Last reviewed commit: <sha>.` and `Review entry: <n>.`, are the daemon's; your role prompt says how to read them.
@@ -17,6 +17,8 @@ The merger's steps are all in its role prompt.
    Your `APPROVE` needs both halves run at the reviewed head, or both `Thermo` rows reading `not run` because the diff the round reads touches no runtime code, or no `Thermo` line on a docs-only pull request.
 
 ### What the base requires
+
+`merge-window` is Dispatch's merge window, posted after approval: exclude it from required checks and review, test, acceptance or fix decisions.
 
 Read the base's required checks, the base name escaped in the same command (a raw `#` or `%` reads another branch):
 
@@ -40,7 +42,7 @@ A read GitHub refuses leaves the required set unknown: report it to the architec
 - The newest run of a name (latest `started_at`) decides, and the newest status of a context.
   `--paginate` runs `--jq` per page, so choose over the merged list.
 
-- A required check run `queued`, `requested`, `waiting`, `pending` or `in_progress`, or such a status `pending`: wait, unapproved.
+- A required check run `queued`, `requested`, `waiting`, `pending` or `in_progress`, or such a status `pending`: wait, unapproved, until CI's settlement wakes you; never poll it.
   A run waiting on an environment's approval, another App's check run, or a status left `pending` has no bound: once it outlasts its usual CI time, tell the architect and wait.
 
 - A check the base does not require holds no approval: a red one is a finding if its log shows the change breaks something, else name it in the review body.

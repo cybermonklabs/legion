@@ -12,7 +12,7 @@ import {
   type LegionClaimState,
   type LegionPhase,
 } from "@legion/contracts/legion-api";
-import type { Actor } from "../web/src/api/types";
+import type { Actor, HandoffSummary } from "../web/src/api/types";
 import { checkStanding } from "../web/src/features/issue-page/statement-rules";
 import { compareTimestamps } from "../web/src/lib/timestamps";
 import {
@@ -44,10 +44,9 @@ import {
 } from "./api";
 import { seedFakeGithub } from "./fake-github-helpers";
 import { awaitBlockAsk, pause } from "./issue-layout-seed-support";
-import { LEGION_PROJECT, seedLegionDaemon } from "./legion-seed";
+import { LEGION_PROJECT } from "./legion-seed";
+import { seedLegionState as writeLegionState } from "./legion-state-seed";
 import { ONE_PIXEL_PNG } from "./one-pixel-png";
-import { sql } from "./psql";
-import { sqlLiteral } from "./seed";
 
 /** The person every Dashboard row signs in as: the assignee of each seeded issue, so every open
  *  question of it waits on her unless it is handed on. */
@@ -62,10 +61,6 @@ export const QUIET_PROJECT = "QUIET";
 /** The session the Legion daemon of the Dashboard project writes as (`legionDaemonSessionOf` in
  *  `packages/envoy/internal/dispatch/api/issue_role_holders.go`). */
 export const DAEMON_SESSION = `legion-daemon:${DASHBOARD_PROJECT}`;
-
-/** The daemon's state address: a port nothing listens on, so the sampler's own reads fail at
- *  once, write no observation, and leave the rows `seedLegionState` writes standing. */
-const NOTHING_ANSWERS = "http://127.0.0.1:9";
 
 /** The agent that plans the issue, asks its questions, writes its decisions and replies. */
 const PLANNER: Actor = {
@@ -103,11 +98,11 @@ const EARLIER_PULL_NUMBER = 8;
 
 /** What the server this run addresses holds of the two parts that change Dashboard's reads. */
 export interface MainHolds {
-  /** dispatch://INFRA-1150 is on `main`: a new `decisions.md` is refused `409
+  /** The part that makes decisions nodes is on `main`: a new `decisions.md` is refused `409
    *  DECISIONS_ARE_NODES`, and a decision is a `decision` block of the spec. */
   readonly decisionsAreNodes: boolean;
-  /** dispatch://INFRA-1253 is on `main`: `GET /api/v1/issues/{key}/tree` answers, and an issue is
-   *  born converted. */
+  /** The part that adds the tree read is on `main`: `GET /api/v1/issues/{key}/tree` answers,
+   *  and an issue is born converted. */
   readonly treeRead: boolean;
 }
 
@@ -182,55 +177,22 @@ export const EVERY_CLAIM_STATE: readonly SeededRole[] = [
 ];
 
 /**
- * Writes `key`'s Legion state as the sampler writes a read of its project's daemon that answered
- * (`legion.RecordRead`, `packages/envoy/internal/dispatch/legion/store.go`): the project's daemon
- * setting, named with an address nothing answers (`e2e/legion-seed.ts`) and left out where
- * `configured` is false; one `legion_observations` row for each field that moved - `phase` with
- * the JSON string of the phase and `claim.<role>` with the JSON string of each role's claim state
- * (`legion.State.Observations`) - and a `null` row for each field of the issue whose newest row
- * holds a value and that this state does not carry (`recordObservations`), the trigger
- * `legion_observations_current` keeping `legion_current`; a `legion_reads` row that says the read
- * succeeded, in the same statement, so the two commit together as `RecordRead`'s transaction
- * makes them; and the notification an open page's live view of the issue moves on
- * (`legion.NotifyRead`).
+ * Writes `key`'s Legion state through `e2e/legion-state-seed.ts`, the one function that writes
+ * an issue's Legion state as the sampler writes a read of its project's daemon that answered
+ * (`legion.RecordRead`): the project's daemon setting, left out where `configured` is false; the
+ * phase, and each role of `roles` as that role's claim in its state; and a good read. Where
+ * `configured` is true the issue is of `LEGION_PROJECT`, the project `e2e/legion-seed.ts` names.
  */
 export async function seedLegionState(key: string, legion: LegionStateSeed): Promise<void> {
   const project = key.slice(0, key.indexOf("-"));
-  if (legion.configured) {
-    if (project !== LEGION_PROJECT) {
-      throw new Error(`${key} is not of ${LEGION_PROJECT}, the project e2e/legion-seed.ts names`);
-    }
-    // Each row starts from an emptied database (`e2e/test.ts`'s `freshDatabase`), and seeds one
-    // issue's Legion state, so the project names no daemon yet.
-    await seedLegionDaemon(NOTHING_ANSWERS);
+  if (legion.configured && project !== LEGION_PROJECT) {
+    throw new Error(`${key} is not of ${LEGION_PROJECT}, the project e2e/legion-seed.ts names`);
   }
-  const observed = [
-    ...(legion.phase === null ? [] : [{ field: "phase", value: legion.phase }]),
-    ...legion.roles.map(({ role, state }) => ({ field: `claim.${role}`, value: state })),
-  ];
-  const fields = observed.map(({ field }) => sqlLiteral(field)).join(", ");
-  const values = observed.map(({ value }) => sqlLiteral(JSON.stringify(value))).join(", ");
-  const sent = Buffer.byteLength(JSON.stringify(observed));
-  await sql(
-    `WITH found AS (
-       SELECT observed.field, observed.value::jsonb AS value
-         FROM unnest(ARRAY[${fields}]::text[], ARRAY[${values}]::text[]) AS observed(field, value)
-     ), newest AS (
-       SELECT field, value FROM legion_current
-        WHERE project = ${sqlLiteral(project)} AND issue_key = ${sqlLiteral(key)}
-          AND value <> 'null'::jsonb
-     ), written AS (
-       INSERT INTO legion_observations (project, issue_key, field, value, observed_at)
-       SELECT ${sqlLiteral(project)}, ${sqlLiteral(key)}, coalesce(found.field, newest.field),
-              coalesce(found.value, 'null'::jsonb), now()
-         FROM found FULL JOIN newest ON newest.field = found.field
-        WHERE coalesce(newest.value, 'null'::jsonb) IS DISTINCT FROM coalesce(found.value, 'null'::jsonb)
-       RETURNING 1
-     )
-     INSERT INTO legion_reads (project, read_at, ok, error, bytes)
-     VALUES (${sqlLiteral(project)}, now(), true, NULL, ${sent})`,
-    `SELECT pg_notify('dispatch_legion_state', ${sqlLiteral(project)})`
-  );
+  await writeLegionState(key, {
+    claims: Object.fromEntries(legion.roles.map(({ role, state }) => [role, state])),
+    configured: legion.configured,
+    phase: legion.phase,
+  });
 }
 
 // ---------------------------------------------------------------------------------------------
@@ -249,14 +211,28 @@ export const ROUNDS: Readonly<Record<HandoffPhase, number>> = {
   test: 1,
 };
 
+/** The ids of the handoffs `writeRounds` recorded, by phase, oldest first: the last of a phase is
+ *  its newest, and Reviewing's list is empty. */
+export type RoundIds = Readonly<Record<HandoffPhase, readonly string[]>>;
+
+/** The summary each seeded handoff of `phase` on `key` carries. */
+export function roundSummary(key: string, phase: HandoffPhase): string {
+  return `A ${phase} round of ${key}.`;
+}
+
 /** Records the next handoff of `phase` on `key` as an agent records one: under `token`, a
  *  personal agent token the reader minted, naming the planner's session, since the route refuses
- *  a cookie caller (`POST /api/v1/issues/{key}/handoffs/{phase}`, 403 HANDOFF_FORBIDDEN). */
-export async function writeHandoff(key: string, phase: HandoffPhase, token: string): Promise<void> {
+ *  a cookie caller (`POST /api/v1/issues/{key}/handoffs/{phase}`, 403 HANDOFF_FORBIDDEN). Answers
+ *  the id of the handoff recorded, from the route's 201 answer (`HandoffSummary`). */
+export async function writeHandoff(
+  key: string,
+  phase: HandoffPhase,
+  token: string
+): Promise<string> {
   const answer = await fetch(new URL(`/api/v1/issues/${key}/handoffs/${phase}`, baseUrl), {
     body: JSON.stringify({
       actor: PLANNER,
-      body: JSON.stringify({ phase, schemaVersion: 1, summary: `A ${phase} round of ${key}.` }),
+      body: JSON.stringify({ phase, schemaVersion: 1, summary: roundSummary(key, phase) }),
     }),
     headers: { Authorization: `Bearer ${token}`, "Content-Type": "application/json" },
     method: "POST",
@@ -266,15 +242,21 @@ export async function writeHandoff(key: string, phase: HandoffPhase, token: stri
       `the ${phase} handoff of ${key} answered ${answer.status}: ${await answer.text()}`
     );
   }
+  return ((await answer.json()) as Pick<HandoffSummary, "id">).id;
 }
 
 /** The seed's rounds: Planning 2, Implementing 3, Testing 1 and Reviewing none, in that order,
- *  each under the one agent token the reader mints for them. */
-export async function writeRounds(key: string): Promise<void> {
+ *  each under the one agent token the reader mints for them. Answers each phase's ids, oldest
+ *  first (`RoundIds`). */
+export async function writeRounds(key: string): Promise<RoundIds> {
   const token = await mintAgentToken(`dashboard-rounds-${randomUUID().slice(0, 8)}`, READER);
+  const ids: Record<HandoffPhase, string[]> = { implement: [], plan: [], review: [], test: [] };
   for (const phase of ["plan", "implement", "test", "review"] as const) {
-    for (let round = 0; round < ROUNDS[phase]; round += 1) await writeHandoff(key, phase, token);
+    for (let round = 0; round < ROUNDS[phase]; round += 1) {
+      ids[phase].push(await writeHandoff(key, phase, token));
+    }
   }
+  return ids;
 }
 
 // ---------------------------------------------------------------------------------------------
@@ -570,9 +552,9 @@ async function readDecisions(key: string, holds: MainHolds): Promise<readonly De
   ).filter((entry) => entry !== undefined);
 }
 
-/** One entry of dispatch://INFRA-1150's decisions read, which this main's types do not hold, read
- *  for the fields the seed waits on: undefined for an entry that is no block of a document, such
- *  as an ask's. */
+/** One entry of the decisions read where decisions are nodes, which this main's types do not
+ *  hold, read for the fields the seed waits on: undefined for an entry that is no block of a
+ *  document, such as an ask's. */
 function entryRead(entry: unknown): DecisionRead | undefined {
   if (typeof entry !== "object" || entry === null || !("document" in entry)) return undefined;
   const document = entry.document;
@@ -712,7 +694,8 @@ export async function seedDashboard(
     },
   });
   if (holds.treeRead) {
-    // dispatch://INFRA-1253: the issue is born converted, and the rows read its converted path.
+    // Where `main` holds the tree read, the issue is born converted, and the rows read its
+    // converted path.
     const tree = await fetch(new URL(`/api/v1/issues/${key}/tree`, baseUrl), {
       headers: await userHeaders(READER),
     });
@@ -973,7 +956,7 @@ function decisionSection(decision: SeededDecision): string {
 
 /** The decisions as first written: on a bare main a `decisions.md`, and where decisions are
  *  nodes `decision` blocks of the spec's `## Decisions` part, with the person's decision an
- *  answered ask block that carries a `shaped` tie (dispatch://INFRA-1150). */
+ *  answered ask block that carries a `shaped` tie. */
 async function writeDecisions(
   key: string,
   specArtifactId: string,

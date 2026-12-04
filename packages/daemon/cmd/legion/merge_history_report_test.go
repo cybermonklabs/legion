@@ -13,54 +13,63 @@ import (
 
 	"github.com/sjawhar/legion/daemon/internal/store"
 	"github.com/sjawhar/legion/daemon/internal/store/migrations"
+	"github.com/sjawhar/legion/daemon/internal/testpg"
 	"github.com/sjawhar/legion/daemon/internal/testpg/testdb"
 )
 
-// mainsNewestAtTheChainsMerge is the newest migration main carried at the last forward merge of
-// the branch this census ships on: the merge holds' kind list. Main's schema, which a deployment
-// runs until this release, is every embedded migration up to it. The migrations above it are this
-// branch's, the merge snapshot's columns among them.
-const mainsNewestAtTheChainsMerge = 20261126110259
+// firstVersionTheCensusReads is 20261201223437_done_by_checks, the first migration whose schema
+// the census reads: it adds the merge snapshot's columns, and 20261201223438_merged_new_work above
+// it the never-merged confirmation. The schema of every embedded migration below it holds neither,
+// which is the older schema the census must read too.
+const firstVersionTheCensusReads = 20261201223437
 
 // mergeHistoryDatabase is a database of its own, as a URL a daemon's postgres_dsn takes, and a
-// store open on it. With main it holds main's schema, every embedded migration up to
-// mainsNewestAtTheChainsMerge, each applied and its version recorded as Migrate records it, so a
-// Migrate of it would apply this branch's own migrations alone, as it would on a deployment's
-// database; without it, every migration, as Migrate leaves it.
+// store open on it. When main is true it holds the schema of every embedded migration below
+// firstVersionTheCensusReads, each applied and its version recorded as Migrate records it, so a
+// Migrate of it would apply every embedded migration from that version on; when false, every
+// migration, as a clone of the package's migrated template holds it.
 func mergeHistoryDatabase(t *testing.T, main bool) (string, *store.Store) {
 	t.Helper()
 	ctx := context.Background()
+	if !main {
+		dsn := testpg.Clone(t, "legion_merge_history")
+		st, err := store.Open(ctx, dsn)
+		if err != nil {
+			t.Fatalf("open the store: %v", err)
+		}
+		t.Cleanup(st.Close)
+		return dsn, st
+	}
 	dsn := testdb.Database(t, "legion_merge_history")
 	st, err := store.Open(ctx, dsn)
 	if err != nil {
 		t.Fatalf("open the store: %v", err)
 	}
 	t.Cleanup(st.Close)
-	if !main {
-		if _, err := st.Migrate(ctx); err != nil {
-			t.Fatalf("migrate: %v", err)
-		}
-		return dsn, st
-	}
 	all, err := migrations.All()
 	if err != nil {
 		t.Fatalf("read the embedded migrations: %v", err)
 	}
 	var versions []int64
+	first := 0 // the first embedded version the database does not hold
 	for _, migration := range all {
-		if migration.Version > mainsNewestAtTheChainsMerge {
-			continue
+		if migration.Version >= firstVersionTheCensusReads {
+			first = migration.Version
+			break
 		}
 		if err := store.Transact(ctx, st.Pool(), func(ctx context.Context, tx pgx.Tx) error {
 			_, err := tx.Exec(ctx, migration.SQL)
 			return err
 		}); err != nil {
-			t.Fatalf("apply %s as main's run did: %v", migration.Name, err)
+			t.Fatalf("apply %s to a database of every migration below %d: %v", migration.Name, firstVersionTheCensusReads, err)
 		}
 		versions = append(versions, int64(migration.Version))
 	}
+	if first != firstVersionTheCensusReads {
+		t.Fatalf("firstVersionTheCensusReads, %d, names no embedded migration: the first embedded version at or above it is %d (0 for none)", firstVersionTheCensusReads, first)
+	}
 	if len(versions) == 0 {
-		t.Fatalf("no embedded migration stands at or below %d, so this database is not main's", mainsNewestAtTheChainsMerge)
+		t.Fatalf("no embedded migration stands below %d, so none was applied", firstVersionTheCensusReads)
 	}
 	// A timestamp version is past int4, so Migrate widens the column at the first one it records.
 	if err := store.Transact(ctx, st.Pool(), func(ctx context.Context, tx pgx.Tx) error {
@@ -70,7 +79,7 @@ func mergeHistoryDatabase(t *testing.T, main bool) (string, *store.Store) {
 		_, err := tx.Exec(ctx, "insert into schema_version (version) select unnest($1::bigint[])", versions)
 		return err
 	}); err != nil {
-		t.Fatalf("record main's versions: %v", err)
+		t.Fatalf("record the versions below %d: %v", firstVersionTheCensusReads, err)
 	}
 	return dsn, st
 }
@@ -100,7 +109,8 @@ func execAll(t *testing.T, st *store.Store, statements ...string) {
 	}
 }
 
-// The inserts of the census's fixtures, in the columns main's schema and this branch's both hold.
+// The inserts of the census's fixtures, in the columns both the schema of every migration below
+// 20261201223437 and the full schema hold.
 
 // historyIssue records key of project on repo, in phase with Dispatch showing dispatchStatus.
 func historyIssue(key, project, repo, phase, dispatchStatus string) string {
@@ -285,13 +295,13 @@ func catalogText(t *testing.T, st *store.Store) []string {
 	return text
 }
 
-// The census reads the schema of main's release, which a deployment runs until this one: it has
-// no merge snapshot's columns, and the missing columns grant no evidence. Two positive merges (a
-// retained merged row and a closed production check of a pull request), three rows that prove
-// none (an open pull request, a clock a clear kept and a check of pull request 0) and a silent
-// issue count two ANSWERED, three PARTIAL and one NONE. The command reads in a read-only
-// transaction: no catalog entry and no row changes, so it migrated nothing. A database whose
-// catalog holds no record is no old schema of zero issues: it counts nothing and prints UNKNOWN.
+// The census reads the schema of every migration below 20261201223437: it has no merge snapshot's
+// columns, and the missing columns grant no evidence. Two positive merges (a retained merged row
+// and a closed production check of a pull request), three rows that prove none (an open pull
+// request, a clock a clear kept and a check of pull request 0) and a silent issue count two
+// ANSWERED, three PARTIAL and one NONE. The command reads in a read-only transaction: no catalog
+// entry and no row changes, so it migrated nothing. A database whose catalog holds no record is no
+// older schema of zero issues: it counts nothing and prints UNKNOWN.
 func TestMergeHistoryReportReadsTheMainSchema(t *testing.T) {
 	t.Parallel()
 	dsn, st := mergeHistoryDatabase(t, true)
@@ -313,7 +323,7 @@ func TestMergeHistoryReportReadsTheMainSchema(t *testing.T) {
 	catalog, rows := catalogText(t, st), testdb.TableRows(t, st.Pool())
 
 	read := runCensus(t, "--config", config, "--project", "ACME")
-	read.expect(t, "main's schema", 0, map[string][4]string{
+	read.expect(t, "the schema of every migration below 20261201223437", 0, map[string][4]string{
 		"ANSWERED": {"2", "2", "0", "1"},
 		"PARTIAL":  {"3", "3", "1", "0"},
 		"NONE":     {"1", "1", "0", "0"},

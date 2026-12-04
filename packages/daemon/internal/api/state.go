@@ -22,7 +22,6 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/appauth"
 	"github.com/sjawhar/legion/daemon/internal/capabilities"
 	"github.com/sjawhar/legion/daemon/internal/claim"
-	"github.com/sjawhar/legion/daemon/internal/classify"
 	"github.com/sjawhar/legion/daemon/internal/controller"
 	"github.com/sjawhar/legion/daemon/internal/intake"
 	"github.com/sjawhar/legion/daemon/internal/phase"
@@ -48,7 +47,7 @@ type State struct {
 	// served whole and says by this which contract it was built at.
 	Contract            *ContractView        `json:"contract,omitempty"`
 	Admission           Admission            `json:"admission"`
-	Issues              map[string]Issue     `json:"issues"` // the issue record, keyed by issue key
+	Issues              map[string]Issue     `json:"issues"`
 	PendingStatusWrites []PendingStatusWrite `json:"pendingStatusWrites"`
 	// HeldOutboxRows is every due lifecycle outbox row held behind its issue's running lifecycle
 	// row (record.Store.HeldRows), in the order the store lists them: next_at, then id. Never null;
@@ -701,10 +700,10 @@ type Admission struct {
 	// retro and merging hold none, and a step after accepting whose phase keeps one waits for one
 	// again — except while it waits on another issue (record.KeepsSlot, blockers.waitsOf). So one tree with three started children holds
 	// three of these, and an issue at work, one held and one waiting on a person are each here,
-	// while one in accepting, retro or merging — a merger at work in merging, one in merging whose start a
-	// closed design gate holds (the outbox's mergerWaitsForTheDesignGate) and a merged root
-	// standing in merging while the rest of its tree runs — and one whose phase has left the
-	// workflow, done or a status Dispatch took it out of the workflow with, are in neither list.
+	// while one in accepting, retro or merging — a merger at work in merging, and one in merging
+	// whose start a closed design gate holds (the outbox's mergerWaitsForTheDesignGate) — and one
+	// whose phase has left the workflow, done or a status Dispatch took it out of the workflow with,
+	// are in neither list.
 	// An issue the daemon has started that waits on another issue in a phase that keeps a slot is
 	// missing from here too, other than the three roots that keep their slot through such a wait
 	// (blockers.waitsOf): it holds no slot while it waits (record.Issue.ReleasedForWaitAt,
@@ -744,6 +743,13 @@ type Admission struct {
 	// under `at_work`, which no other issue holds (record.HeldAtWork says which issues read it).
 	// Never null; empty when every issue of the workflow runs or waits in the line.
 	Held []HeldIssue `json:"held,omitzero"`
+	// Slots is what the slots in use are spent on (SlotsReading): the holders counted by what
+	// each is doing (record.HolderState), the two readings of started work that waits without a
+	// slot, the holders that rank below the first issue that waits for one, and the sentence
+	// `legion state` prints for it as the first line after its admission count. The controller's
+	// tick notice carries the same reading (record.Notice.Slots). Absent where the daemon read
+	// none.
+	Slots *SlotsReading `json:"slots,omitempty"`
 	// treesHidden is set on the copy the state route serves a caller whose plugin is older than
 	// the contract that added Trees (api's withoutTrees, below shaping.go's treeContract): that
 	// reader knows no `trees` and refuses the key as surely when it is empty as when it names a
@@ -766,6 +772,11 @@ type BlockedIssue = record.BlockedIssue
 // record.BlockedIssue: the state's `admission.held` and the controller tick's notice are the
 // same list read two ways, and the row is declared once, under both.
 type HeldIssue = record.HeldIssue
+
+// SlotsReading is the state's reading of the slots in use. It is record.SlotsReading, as
+// BlockedIssue is record.BlockedIssue: the state's `admission.slots` and a tick controller
+// notice's `slots` are one reading read two ways, and it is declared once, under both.
+type SlotsReading = record.SlotsReading
 
 // MarshalJSON keeps `active`, `waiting`, `trees`, `blocked` and `held` arrays on the wire, empty
 // rather than `null` — except on an admission whose trees are hidden, which carries no `trees`
@@ -820,6 +831,11 @@ type Issue struct {
 	Key        string      `json:"key"`
 	Generation uint64      `json:"generation"`
 	Phase      phase.Phase `json:"phase"`
+	// StepRole is the role that works the issue's running step where the issue stands at step or
+	// its hold took it out of step (record.Issue.ObservedStepRole): a role of the deployment, which no
+	// phase names, so the phase alone does not say who works the issue. Absent at every other
+	// phase, whose role the phase names (phase.RoleFor).
+	StepRole string `json:"stepRole,omitempty"`
 	// Status is the status the daemon means the issue to have and writes to Dispatch
 	// (record.Issue.Status). It is not the status Dispatch shows: that is
 	// record.Issue.DispatchStatus, which this state does not carry. The two differ while a status
@@ -832,6 +848,14 @@ type Issue struct {
 	// find the members of a tree that lingers. Absent on an issue the workflow does not record
 	// (an operator's claim, Unrecorded), which stands in no tree.
 	Tree string `json:"tree,omitempty"`
+	// Rank is the issue's Dispatch board rank (record.Issue.Rank) and RootRank its tree root's,
+	// the two keys the line orders its starting part by and a holder is placed against the first
+	// issue that waits for a slot by (record.RankLess over the root's record and then the
+	// issue's), so a reader can check `admission.slots`' count of holders below that issue from
+	// the body alone. Absent where the record holds no rank, and on an issue the workflow does
+	// not record.
+	Rank     string `json:"rank,omitempty"`
+	RootRank string `json:"rootRank,omitempty"`
 	// TreeRuns is whether the tree this root roots is running under the workflow, as the daemon's
 	// own rule answers it (record.TreeRuns): its lifecycle stands open under the workflow, the
 	// root does not linger, and the root does not wait in the line for that tree to be opened
@@ -979,7 +1003,8 @@ type Issue struct {
 	MemoryDrawMode string     `json:"memoryDrawMode,omitempty"`
 	MemoryDrawnAt  *time.Time `json:"memoryDrawnAt,omitempty"`
 	// PhaseEntry is the number of the phase entry the role of the issue's current phase stands on
-	// (record.PhaseRow.Entry, the role phase.RoleFor names for that phase), and GivenEntry the
+	// (record.PhaseRow.Entry, the role phase.RoleFor names for that phase, and at step the role
+	// of the running step, StepRole), and GivenEntry the
 	// entry of the last task that role's claim was queued (supervise.Claim.GivenEntry). The daemon
 	// sends the entry's own work to a role whose given number is below the entry its row names, on
 	// every admission pass and on a sweep of its own each minute (workflow.OwedEntry, admit's
@@ -1068,13 +1093,13 @@ type Issue struct {
 	// verifying, and for one in retro or merging, or held from either, that holds a reported
 	// defect (report_defect). It is the issue's stored wait, which close-wait.md renders
 	// (record.StoredWait), read in this state's own snapshot. Absent from every issue of the body
-	// served a caller below the defect-calls entry (withoutCloseWait).
+	// served a caller below the verifying entry (withoutCloseWait).
 	CloseWait *CloseWaitView `json:"closeWait,omitempty"`
 	// BranchRefused is the refusal for good of the issue's branch row at the generation it stands
-	// in now (BranchRefusedView): GitHub, or the deployment's rules, refused the create or the move
-	// of its branch in a way a retry meets again, so the row ended and the owning architect was
-	// told once. Absent while no such refusal stands, and from every issue of the body served a
-	// caller below the branch-refused entry (withoutBranchRefused).
+	// in now (BranchRefusedView): the create or the move of its branch was refused in a way a retry
+	// meets again, so the row ended rather than retried. Absent while no such refusal stands, and
+	// from every issue of the body served a caller below the branch-refused entry
+	// (withoutBranchRefused).
 	BranchRefused *BranchRefusedView `json:"branchRefused,omitempty"`
 	// ClaimLeft is why the newest claim release that judged the issue's Dispatch holder left that
 	// holder's claim (record.Issue.ClaimLeft): absent where the record holds none, since a release
@@ -1083,17 +1108,24 @@ type Issue struct {
 	// every issue of the body the route serves a caller below claimLeftContract (shapeIssue,
 	// withoutClaimLeft).
 	ClaimLeft *ClaimLeftView `json:"claimLeft,omitempty"`
+	// StartWaitsForPod are the roles whose start waits because the issue's pod was built before
+	// the deployment defined them (record.Store.StartsWaitingForPod), each once in the order their
+	// starts were queued: the pod runs no process of theirs yet, and only the pod's update round
+	// or its release lets them start. A role whose claim exists already, a resume's or a retry's,
+	// is under `workers` too. Absent where none waits, and absent from every issue of the body the
+	// route serves a caller below startWaitsForPodContract (shapeIssue, withoutStartWaitsForPod).
+	StartWaitsForPod []string `json:"startWaitsForPod,omitempty"`
 }
 
 // BranchRefusedView is a branch row refused for good, as the state shows it (record.BranchRefusal):
-// the outbox row, what it wrote (`create` or `move`), the refusal's kind (ghbranch.RefusalKind),
-// the row's error as the row kept it, and when it was refused.
+// the outbox row, what it wrote (`create` or `move`), the refusal's kind, the row's error as the
+// row kept it, and when it was refused.
 type BranchRefusedView struct {
-	Row    int64     `json:"row"`
-	Write  string    `json:"write"`
-	Kind   string    `json:"kind"`
-	Reason string    `json:"reason"`
-	At     time.Time `json:"at"`
+	Row    int64              `json:"row"`
+	Write  record.BranchWrite `json:"write"`
+	Kind   string             `json:"kind"`
+	Reason string             `json:"reason"`
+	At     time.Time          `json:"at"`
 }
 
 // PodHoldView is one pod's standing hold as the state shows it (store.PodHold): Reason, the idle
@@ -1133,10 +1165,10 @@ func PodHoldViewOf(hold store.PodHold) *PodHoldView {
 // the workflow and each open child Dispatch holds, each check of its Verification document with
 // no pass, its production check where it holds the close, each reported defect, the count of the
 // next changes the issue has started, the checks a person must approve and a read of the checks
-// that does not count. Each item says since when it stands. An issue in retro or merging carries
-// only its reported defects, `since` and `nextChanges`: nothing else of the close is read before
-// the merge. No plugin code reads a member of it, so none is enumerated: each word is the daemon's
-// own, as close-wait.md writes it.
+// that does not count. Each item says since when it stands. An issue in retro or merging, or held
+// from either, carries only its reported defects, `nextChanges` and `since` where set: nothing else
+// of the close is read before the merge. No plugin code reads a member of it, so none is
+// enumerated: each word is the daemon's own, as close-wait.md writes it.
 type CloseWaitView struct {
 	Since            *time.Time                `json:"since,omitempty"`
 	Beneath          []CloseWaitIssueView      `json:"beneath,omitempty"`
@@ -1180,9 +1212,10 @@ type CloseWaitProductionView struct {
 	Since      time.Time  `json:"since"`
 }
 
-// CloseWaitDefectView is a reported defect that holds the close: its id as report_defect answers
-// it, its kind, the role that reported it, its text, the head it was seen at and the check it
-// names, where it names one (record.WaitReason).
+// CloseWaitDefectView is a reported defect that holds the close: its id as the decimal string of
+// the number the stored wait holds (record.WaitReason.ID); its kind, the role that reported it,
+// its text, the head it was seen at and the check it names, where it names one
+// (record.WaitReason).
 type CloseWaitDefectView struct {
 	ID    string    `json:"id"`
 	Kind  string    `json:"kind"`
@@ -1196,7 +1229,7 @@ type CloseWaitDefectView struct {
 // CloseWaitUnapprovedView names each check changed since the approved Verification document,
 // which a person must approve (record.WaitUnapproved).
 type CloseWaitUnapprovedView struct {
-	Checks []string  `json:"checks"`
+	Checks []string  `json:"checks,omitempty"`
 	Since  time.Time `json:"since"`
 }
 
@@ -1656,8 +1689,9 @@ type HandoffRecordView struct {
 // stays through implementing and testing, and an approval through retro and every phase after
 // it; absent until a review in a round decides.
 // State is whether the pull request is open, merged, or closed unmerged, always one of the three:
-// a merged root waits in merging for the rest of its tree, so an operator reads the merge
-// here rather than guessing at it.
+// a merged issue waits in verifying for the checks of its goal and for the issues beneath it, a
+// root for the rest of its tree (workflow's closeMerged), so an operator reads the merge here
+// rather than guessing at it.
 // MergeState is GitHub's own merge state for the head, in GitHub's lowercase spelling, as the
 // daemon's last read of the pull request found it (record.PullRequest.MergeState); absent until
 // that read has run. It is what says whether GitHub would merge the head now ("clean") or holds
@@ -1708,10 +1742,14 @@ func (p PullRequestView) MarshalJSON() ([]byte, error) {
 }
 
 // GateView is the design gate: the spec document, the version Dispatch currently holds, and the
-// version a human approved. ApprovedVersion is nil until someone approves one; the gate is open
-// exactly when it equals CurrentVersion. A spec step that stands open on an ancestor's approval
-// (dispatch://INFRA-3320, R1) holds the version its root registered there, which no person
-// approved: the step's entry in GatedSteps reads `open_on_basis` and names that approval.
+// version a human approved. ApprovedVersion is nil until someone approves one. With a Dispatch that
+// sends no digest verdict the gate is open exactly when it equals CurrentVersion; with one that
+// does, the gate can stand open with ApprovedVersion below CurrentVersion, where Dispatch reports
+// that approval current for the latest version (dispatch://INFRA-6065, R1 and R5), so a reader of
+// whether the gate is open reads the step's status in GatedSteps, not these two numbers. A spec
+// step that stands open on an ancestor's approval (dispatch://INFRA-3320, R1) holds the version its
+// root registered there, which no person approved: the step's entry in GatedSteps reads
+// `open_on_basis` and names that approval.
 type GateView struct {
 	ArtifactID      string `json:"artifactId"`
 	CurrentVersion  int    `json:"currentVersion"`
@@ -1729,10 +1767,15 @@ const (
 	GatedStepUnregistered GatedStepStatus = "unregistered"
 	// GatedStepWaiting is a registered step whose current document version no person has reviewed:
 	// the approval or the changes request it records, if any, is of a version below the current
-	// one, which a newer version of the document left behind. It waits on a person.
+	// one, which a newer version of the document left behind, and no digest verdict of Dispatch
+	// reports that approval current for it. It waits on a person.
 	GatedStepWaiting GatedStepStatus = "waiting"
-	// GatedStepApproved is a step a person approved at its current document version, which lets
-	// the tree's work past the step (classify.DesignGateOpen).
+	// GatedStepApproved is a step whose approval by a person stands for its current document
+	// version, which lets the tree's work past the step: an approval of that version, or, with a
+	// Dispatch that sends a digest verdict, an approval of an older version (ApprovedVersion below
+	// CurrentVersion) that Dispatch reports current for it (dispatch://INFRA-6065, R1 and R5). It is
+	// the standing the daemon last told (record.ToldStanding), so a step whose newer version owes
+	// Dispatch's digest keeps the word until the digest settles it.
 	GatedStepApproved GatedStepStatus = "approved"
 	// GatedStepChangesRequested is a step whose reviewer asked for changes at its current document
 	// version, which the architect was told of; ChangesReason carries the reason the reviewer gave.
@@ -1753,10 +1796,12 @@ const (
 // the step, the document its architect registered for the step, that document's current version,
 // the version a person approved, where the step stands and, for a step whose reviewer asked for
 // changes, the reason they gave. A step nobody has registered carries no document, no version and
-// no approval. A step open on an ancestor's approval carries the root's version registered as its
-// ApprovedVersion, which the planner reads as the version its tree works from, and Basis beside it
-// says that no person approved that version; a step pending on an ancestor's request carries the
-// version a person approved of the root's own document, if any, and Basis names the request.
+// no approval. A step `approved` can carry an ApprovedVersion below its CurrentVersion, where
+// Dispatch reports that approval current for the current version (GatedStepApproved). A step open
+// on an ancestor's approval carries the root's version registered as its ApprovedVersion, which the
+// planner reads as the version its tree works from, and Basis beside it says that no person
+// approved that version; a step pending on an ancestor's request carries the version a person
+// approved of the root's own document, if any, and Basis names the request.
 type GatedStepView struct {
 	Step            record.DesignStep `json:"step"`
 	ArtifactID      string            `json:"artifactId,omitempty"`
@@ -1768,10 +1813,14 @@ type GatedStepView struct {
 }
 
 // GatedStepBasis is the ancestor's approval a step stands open on, or the ancestor's open approval
-// request it waits on (record.GateBasis): the ancestor issue, its document and the version a
-// person approved or is asked to approve; for an approval, who gave it as Dispatch names an actor
-// and Dispatch's time of it, where Dispatch gave one; for a request, its ask id. It is present only
-// on a step whose status is GatedStepOpenOnBasis or GatedStepPendingOnBasis.
+// request it waits on (record.GateBasis): the ancestor issue, its document and a version of it. For
+// an approval, Version is the ancestor's latest version when the root registered, whose approval by
+// a person Dispatch reported standing then: the version that person approved, or, with a Dispatch
+// that sends a digest verdict, a later one Dispatch reported that approval current for
+// (dispatch://INFRA-6065, R5), so it names no version a person approved; who gave the approval as
+// Dispatch names an actor and Dispatch's time of it, where Dispatch gave one, ride beside it. For a
+// request, Version is the version the request asks a person to approve, beside its ask id. It is
+// present only on a step whose status is GatedStepOpenOnBasis or GatedStepPendingOnBasis.
 type GatedStepBasis struct {
 	Issue      string     `json:"issue"`
 	ArtifactID string     `json:"artifactId"`
@@ -1808,6 +1857,13 @@ func gatedStepBasisOf(basis record.GateBasis) *GatedStepBasis {
 // never answered `approved`, the word for a person's approval, and a step waiting on the
 // ancestor's request never `waiting`, which would send its architect to ask a person for an
 // approval of its own (dispatch://INFRA-3320, R2).
+//
+// A step reads open by the standing the daemon last told (record.ToldStanding), the standing its
+// architect and its tree were told, rather than by the rule the work it holds reads
+// (record.GateOpen): with a Dispatch that sends a digest verdict, a newer version that owes its
+// digest holds the work while the told standing stays as it was, so the step keeps the word it
+// was last told, `approved` or `open_on_basis`, until the digest settles it (dispatch://INFRA-6065,
+// R3). With a Dispatch that sends none the two are one rule.
 func GatedStepViewsOf(steps []record.DesignStep, gates map[record.DesignStep]record.DesignGate) []GatedStepView {
 	views := make([]GatedStepView, 0, len(steps))
 	for _, step := range steps {
@@ -1826,9 +1882,9 @@ func GatedStepViewsOf(steps []record.DesignStep, gates map[record.DesignStep]rec
 		switch {
 		case gate.PendingOnBasis():
 			view.Status, view.Basis = GatedStepPendingOnBasis, gatedStepBasisOf(*gate.Basis)
-		case gate.OnBasis() && classify.DesignGateOpen(gate):
+		case gate.OnBasis() && record.ToldStanding(gate):
 			view.Status, view.Basis = GatedStepOpenOnBasis, gatedStepBasisOf(*gate.Basis)
-		case classify.DesignGateOpen(gate):
+		case record.ToldStanding(gate):
 			view.Status = GatedStepApproved
 		case gate.ToldChangesVersion != nil && *gate.ToldChangesVersion == gate.LatestVersion:
 			view.Status, view.ChangesReason = GatedStepChangesRequested, gate.ToldChangesReason
@@ -1838,10 +1894,14 @@ func GatedStepViewsOf(steps []record.DesignStep, gates map[record.DesignStep]rec
 	return views
 }
 
-// SlotView is the admission slot the issue occupies and when it took it.
+// SlotView is the admission slot the issue occupies and when it took it, and what the issue is
+// doing with it: its holder state (record.HolderState, the word `admission.slots` counts it
+// under) and when it entered that state, absent where the record holds no such time.
 type SlotView struct {
-	Index      int       `json:"index"`
-	AdmittedAt time.Time `json:"admittedAt"`
+	Index      int        `json:"index"`
+	AdmittedAt time.Time  `json:"admittedAt"`
+	State      string     `json:"state,omitempty"`
+	Since      *time.Time `json:"since,omitempty"`
 }
 
 // WaitingLineField is the name `waitingLine` carries on the wire, read from here by a test that
@@ -1914,9 +1974,11 @@ type WhyView struct {
 // covers (version.go), since a reader before it parses the four with a strict enum.
 type WhyState string
 
-// The four states WhyView.State carries: the issue's claim has stopped (WhyClaimStopped), it
-// waits in the admission line (WhyWaiting), something holds it where it stands (WhyBlocked), or
-// it stands in neither the line nor the work at all (WhyUnlisted).
+// The four states WhyView.State carries: the issue's claim has stopped (WhyClaimStopped); it waits
+// (WhyWaiting): in the admission line, as a merged issue in verifying whose close waits, or as an
+// issue of `admission.active` whose next change's start waits for the head its last pull request
+// merged; something holds it where it stands (WhyBlocked); or it stands in neither the line nor
+// the work at all (WhyUnlisted).
 const (
 	WhyClaimStopped WhyState = "claim_stopped"
 	WhyWaiting      WhyState = "waiting"
@@ -2280,9 +2342,11 @@ func WakesWaitingOf(held []supervise.WaitingWake, queued []WakeWaiting) []WakeWa
 // `GET /legion/v1/state?view=observed` (stateSeqContract's entry): what Dispatch reads of a daemon
 // and nothing more. Daemon, Settings and Admission are the full state's own blocks, read in the
 // same kind of repeatable-read snapshot: the same DaemonInfo, stateSeq, stateId and stateRun
-// included, the same settings, and the same admission block, unfiltered and in the same order.
-// Issues lists every issue the full state lists, and each carries only the members Dispatch
-// observes (ObservedIssue). The route serves it at the caller's contract (shaping.go's
+// included, the same settings, and the same admission block, unfiltered and in the same order, but
+// for one key: `slots`, the slots reading (Admission.Slots), which only the full state serves,
+// since it is for `legion state` alone and reading it costs the holders' claims and the stranded
+// judgement. Issues lists every issue the full state lists, and each carries only the members
+// Dispatch observes (ObservedIssue). The route serves it at the caller's contract (shaping.go's
 // observedFor).
 type ObservedState struct {
 	Daemon    DaemonInfo               `json:"daemon"`
@@ -2303,11 +2367,13 @@ func (s ObservedState) MarshalJSON() ([]byte, error) {
 
 // ObservedIssue is one issue of the observed view: the members of the full view's issue (Issue) that
 // Dispatch observes, each spelled and valued as the full view spells and values it. Tree, Slot,
-// WaitingOn and Architect are absent where the full view leaves them absent, and Workers is absent
-// where the full view's `workers` is empty. The full view's other members are not served.
+// WaitingOn, StepRole and Architect are absent where the full view leaves them absent, and Workers
+// is absent where the full view's `workers` is empty. The full view's other members are not
+// served.
 type ObservedIssue struct {
 	Key       string                        `json:"key"`
 	Phase     phase.Phase                   `json:"phase"`
+	StepRole  string                        `json:"stepRole,omitempty"`
 	Tree      string                        `json:"tree,omitempty"`
 	Slot      *ObservedSlot                 `json:"slot,omitempty"`
 	WaitingOn *WaitingOnView                `json:"waitingOn,omitempty"`
@@ -2334,15 +2400,18 @@ type ObservedWorker struct {
 }
 
 // observedOf is state's observed view, issue for issue: each member Dispatch observes, as the full
-// view serves it, and the full view's daemon block, settings and admission block. It is the one
-// reading of which members of the full view the observed view carries: the route serves the
-// observed view through it (shaping.go's observedFor), and the observed view's golden is written
-// through it (TestObservedStateGolden).
+// view serves it, and the full view's daemon block, settings and admission block, the last but for
+// its slots reading (Admission.Slots), which only the full view serves. It is the one reading of
+// which members of the full view the observed view carries: the route serves the observed view
+// through it (shaping.go's observedFor), and the observed view's golden is written through it
+// (TestObservedStateGolden).
 func observedOf(state State) ObservedState {
-	observed := ObservedState{Daemon: state.Daemon, Settings: state.Settings, Admission: state.Admission,
+	admission := state.Admission
+	admission.Slots = nil
+	observed := ObservedState{Daemon: state.Daemon, Settings: state.Settings, Admission: admission,
 		Issues: make(map[string]ObservedIssue, len(state.Issues))}
 	for key, issue := range state.Issues {
-		view := ObservedIssue{Key: issue.Key, Phase: issue.Phase, Tree: issue.Tree, WaitingOn: issue.WaitingOn}
+		view := ObservedIssue{Key: issue.Key, Phase: issue.Phase, StepRole: issue.StepRole, Tree: issue.Tree, WaitingOn: issue.WaitingOn}
 		if issue.Slot != nil {
 			view.Slot = &ObservedSlot{Index: issue.Slot.Index}
 		}

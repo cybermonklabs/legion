@@ -11,9 +11,9 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/treelifecycle"
 )
 
-// The rules beneath a merged issue (D10 of dispatch://INFRA-5580/artifact/plan-md): a child's next
-// change under an accepted ancestor is not held, and a child whose close waits in verifying holds
-// its parent's close and not its parent's own first phase.
+// The rules beneath a merged issue (D10): a child's next change under an accepted ancestor is not
+// held, and a child whose close waits in verifying holds its parent's close and not its parent's
+// own first phase.
 
 // A child's next change starts under an ancestor the daemon has already accepted: the change
 // follows a merge that is on the base already, so the hold that keeps an ancestor from merging a

@@ -1,6 +1,6 @@
 import { execFile } from "node:child_process";
 import { promisify } from "node:util";
-import { DISPATCH_KEY_PATTERN, type LegionRole } from "@legion/contracts";
+import { DISPATCH_KEY_PATTERN, type LegionRole, type LegionStepRole } from "@legion/contracts";
 import type { LegionPhase } from "@legion/contracts/legion-api";
 import { DispatchClient, DispatchServiceError } from "@legion/envoy-client/dispatch-http";
 import { messageFor } from "@legion/envoy-client/errors";
@@ -105,8 +105,8 @@ export interface HandoffReport {
 export interface HandoffReportInput {
   /** The issue's phase, from its record (`read_record`'s `phase`). */
   readonly phase: LegionPhase;
-  /** The session's claim role. */
-  readonly role: LegionRole;
+  /** The session's claim role: one of Legion's six, or a role of the deployment. */
+  readonly role: LegionStepRole;
   /** The pane's environment: `LEGION_WORKSPACE` and `LEGION_ISSUE`. */
   readonly env: NodeJS.ProcessEnv;
   /** The pane's Dispatch (`paneLatestHandoff`). */
@@ -152,13 +152,16 @@ export const pathJj: JjRunner = async (args, cwd) => {
  * The pane's Dispatch as its `dispatch` command reaches it: `file` is the session's envoy.json (the
  * one its plugin hands its shell as `ENVOY_CONFIG_FILE`), read again on each call with `env`, so a
  * file that moved its server takes effect without a restart. A pane whose Dispatch is off throws
- * why. `session` is the session this pane acts as, which a broker trade writes under.
+ * why. `session` is the session this pane acts as, which a broker trade writes under. `userAgent`
+ * is what the read names its program as: the plugin that
+ * calls says which it is.
  */
 export function paneLatestHandoff(
   file: SessionConfigFile,
   env: NodeJS.ProcessEnv,
   cwd: string,
   session: string,
+  userAgent: string,
   fetchImpl: typeof fetch = fetch
 ): LatestHandoff {
   return async (issue, word) => {
@@ -166,28 +169,29 @@ export function paneLatestHandoff(
     if (!dispatch.enabled) {
       throw new Error(`Dispatch is off for this pane: ${dispatch.error ?? dispatch.notice}`);
     }
-    return new DispatchClient(dispatch.url, dispatch.credential, fetchImpl).latestHandoff(
-      issue,
-      word
-    );
+    return new DispatchClient(dispatch.url, dispatch.credential, fetchImpl, {
+      userAgent,
+    }).latestHandoff(issue, word);
   };
 }
 
 /** What a completion by `role` reports in the pane while the issue stands at `phase`
  * (`findHandoffReport` with the pane's environment `env` and its Dispatch,
- * `paneLatestHandoff(file, env, cwd, session)`), as each harness's `legion` tool asks it. */
+ * `paneLatestHandoff(file, env, cwd, session, userAgent)`), as each harness's `legion` tool asks
+ * it. */
 export function paneHandoffReport(
   file: SessionConfigFile,
   env: NodeJS.ProcessEnv,
   cwd: string,
-  session: string
-): (phase: LegionPhase, role: LegionRole) => Promise<HandoffReport> {
+  session: string,
+  userAgent: string
+): (phase: LegionPhase, role: LegionStepRole) => Promise<HandoffReport> {
   return (phase, role) =>
     findHandoffReport({
       phase,
       role,
       env,
-      latestHandoff: paneLatestHandoff(file, env, cwd, session),
+      latestHandoff: paneLatestHandoff(file, env, cwd, session, userAgent),
     });
 }
 
@@ -272,9 +276,12 @@ export async function findPushedBranchHead(input: {
  * works implementing and retro, and has left retro once the issue stands past it: in merging
  * (`phase.MovesBack(at, retro)`) and in verifying, where a merged issue's close waits, which
  * `phase.LeftBy` names beside it since verifying is outside `phase.Order`; and implementing
- * anywhere else; the architect leaves no phase, so its answer is the issue's.
+ * anywhere else; the architect leaves no phase, so its answer is the issue's; and every other
+ * role, a role the deployment defines, works step alone, so step is its answer wherever the issue
+ * stands (`phase.LeftBy`). Step ends with no handoff (`FILE_BACKED` holds none), so such a role's
+ * completion goes with the commit the workspace stands on.
  */
-function completedPhase(role: LegionRole, at: LegionPhase): LegionPhase {
+function completedPhase(role: LegionStepRole, at: LegionPhase): LegionPhase {
   switch (role) {
     case "planner":
       return "planning";
@@ -289,6 +296,8 @@ function completedPhase(role: LegionRole, at: LegionPhase): LegionPhase {
       return at === "merging" || at === "verifying" ? "retro" : "implementing";
     case "architect":
       return at;
+    default:
+      return "step";
   }
 }
 

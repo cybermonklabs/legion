@@ -57,34 +57,41 @@ func (s *MergeReadSlot) Transact(ctx context.Context, write func(ctx context.Con
 	return TransactWith(ctx, s.conn, pgx.TxOptions{}, write)
 }
 
-// Release gives the slot back once the request it held has ended. A holder whose ctx ended — a
-// cancelled turn, a stopping daemon — closes the slot's connection, which ends its session and the
-// lock with it, as an unlock that could not run would leave the lock held. Otherwise it unlocks and
-// returns the connection to the pool, and closes it where the unlock fails.
+// Release gives the slot back once the request it held has ended, and runs once: a second call
+// does nothing, so a backstop defer cannot panic on a connection pgx has already released. A
+// holder whose ctx ended — a cancelled turn, a stopping daemon — closes the slot's connection,
+// which ends its session and the lock with it, as an unlock that could not run would leave the
+// lock held. Otherwise it unlocks and returns the connection to the pool. Where the unlock fails
+// — as it does where the server ended the session, which pgx learns only at this statement — it
+// logs a WARN that the lock ended before the request did and another holder may have taken the
+// slot, and closes the connection, which gives the lock back.
 func (s *MergeReadSlot) Release(ctx context.Context) {
-	if ctx.Err() != nil || s.conn.Conn().IsClosed() {
+	if s.conn == nil {
+		return
+	}
+	if ctx.Err() != nil {
 		s.close(ctx)
 		return
 	}
 	var unlocked bool
 	if err := s.conn.QueryRow(ctx, fmt.Sprintf(mergeReadLock, "pg_advisory_unlock")).Scan(&unlocked); err != nil || !unlocked {
-		slog.Warn("store: the merge read's slot did not unlock, so its connection is closed, which gives the lock back",
+		slog.Warn("store: the merge read's slot did not unlock, so its connection is closed, which gives the lock back; where the session had ended, the lock ended before the request did and another holder may have taken the slot",
 			"unlocked", unlocked, "error", err)
 		s.close(ctx)
 		return
 	}
 	s.conn.Release()
 	s.release()
+	s.conn = nil
 }
 
 // close closes the slot's connection, on a context ctx's end does not cancel, bounded by
-// sessionResetBound, and removes it from the pool: the server ends the session, and the lock with
-// it.
+// sessionResetBound, removes it from the pool — the server ends the session, and the lock with
+// it — and clears conn, so a second Release does nothing.
 func (s *MergeReadSlot) close(ctx context.Context) {
-	closing, cancel := context.WithTimeout(context.WithoutCancel(ctx), sessionResetBound)
-	defer cancel()
-	_ = s.conn.Hijack().Close(closing)
+	closeHijacked(ctx, s.conn)
 	s.release()
+	s.conn = nil
 }
 
 // CheckpointMergeRead writes progress, a merge read's saved progress (the record's
