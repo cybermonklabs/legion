@@ -1231,12 +1231,24 @@ reads a worker fixture is seen by neither the row map nor the replay (`e2e/tools
 tool. CI generates the map in each run of `dispatch-ui-harness`, the job of
 `.github/workflows/ci-job-dispatch-ui.yaml` that runs that test.
 
-`e2e/stub/real-stack-reasons.ts` keeps the reasons of the real-stack spec files that were there
-when its list closed. A change to one of those reasons is made in `real-stack-reasons.ts`.
-A new real-stack spec file gives its reason to `real-stack-reasons.ts` in a `/** … */` comment at
-the very start of the file. A stub file gives its reason to `e2e/tools/row-map.ts` the same way.
-A real-stack file's reason says what the server decides for its rows. A stub file's reason says
-why a recording can answer its rows.
+Each spec file declares in its own header whether its rows run stubbed or on the real stack: a
+JSDoc tag that is the last part of the `/**` comment starting at the file's first byte.
+`@stack real` is followed by the server behaviour its rows need, and `@stack stub` by why a
+recording or a builder can answer them. The text runs to the end of the comment, so doc text may
+stand before the tag:
+
+```ts
+/** @stack real a claim is taken, refused and released by the server, and the page reads back
+ *  what it decided */
+```
+
+The name still routes the file: a `*.stub.e2e.ts` file runs in the `stub` and `stub-phone`
+projects and declares `@stack stub`, and every other spec file, each `*.multiprocess.e2e.ts` file
+among them, declares `@stack real`. `e2e/stub/stack-declaration.ts` is the one reader of the tag.
+The row map's generation reads every spec file's declaration before it lists a row, and refuses a
+file with no declaration, a declaration with no text, two declarations, or a choice its name does
+not agree with, naming each file and its fault.
+`bun e2e/stub/stack-declaration.ts` prints each spec file with its choice and its text as JSON.
 
 Each open part of the new issue page adds its words in `page-words-<letter>.ts`, a file of its own
 beside `web/src/features/issue-page/page-words.ts`. A part's `page-words-<letter>.ts` holds the
