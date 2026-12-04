@@ -584,10 +584,11 @@ func TestTheV2PagerPagesByChangedThroughToChangedComplete(t *testing.T) {
 // which the Job's v2-tenfold mode compares each page's total (job/issue-list-run.sh, v2_totals).
 const v2TenfoldCountsName = "routes-INFRA-7548-v2-tenfold.counts.sql"
 
-// v2TenfoldCountVariables are the psql variables v2_totals sets for the counts file, from the
-// corpus, each as the load client's placeholder renders it (v2TenfoldCountValues).
+// v2TenfoldCountVariables are the psql variables v2_totals sets for the counts file: from the
+// corpus, each as the load client's placeholder renders it, and from the listener's roster
+// (v2TenfoldCountValues).
 var v2TenfoldCountVariables = []string{"big_project", "parent_20", "leaf", "largest_subtree", "largest_priority",
-	"updated_from", "updated_to", "closed_from", "closed_to", "pinned_by", "keys"}
+	"updated_from", "updated_to", "closed_from", "closed_to", "pinned_by", "keys", "reached_sessions", "held_roles"}
 
 // countStatement is one statement of the counts file: the row it names, a form of the mix or a
 // check of the readers (check:<what>), and its text.
@@ -628,11 +629,13 @@ func readCountStatements(t *testing.T) []countStatement {
 
 // v2TenfoldCountValues are the counts file's psql variables over corpus, as v2_totals sets them:
 // each corpus value as the load client's placeholder renders it (issueListValues) before its URL
-// escape, the pins' person, and the 100 keys as one text[] literal.
+// escape, the pins' person, and the 100 keys as one text[] literal; and the roster of a listener
+// that lists no session, no session reached and no role held.
 func v2TenfoldCountValues(t *testing.T, corpus issuelistseed.Corpus) map[string]string {
 	t.Helper()
 	rendered := issueListValues(corpus)
-	values := map[string]string{"pinned_by": corpus.PinnedBy, "keys": "{" + strings.Join(corpus.Keys, ",") + "}"}
+	values := map[string]string{"pinned_by": corpus.PinnedBy, "keys": "{" + strings.Join(corpus.Keys, ",") + "}",
+		"reached_sessions": "{}", "held_roles": "{}"}
 	for name, hole := range map[string]string{
 		"big_project": "il_big_project", "parent_20": "il_parent_20", "leaf": "il_leaf", "largest_subtree": "il_largest_subtree",
 		"largest_priority": largestPriorityHole, "updated_from": "il_updated_from", "updated_to": "il_updated_to",
@@ -708,8 +711,11 @@ func TestTheV2TenfoldCountsHoldOneStatementForEachForm(t *testing.T) {
 // routes, the corpus's subtree size and the issues whose parent chain climbs to the anchor within
 // 32 links, a walk up from each issue in place of the statement's walk down. Beside them open=
 // (the corpus's open issues, of each route), advances= (its largest priority's list), pinned=
-// (its pins, each of an open issue) and key= (its 100 keys). The Job's v2-tenfold run proves the
-// other statements first-hand, against the totals the server answers.
+// (its pins, each of an open issue) and key= (its 100 keys). route_status=no_holder's statement
+// takes the listener's roster: with none, every open issue with a route; with the role its routes
+// name held, the open issues routed to a session; with that role held and every session its routes
+// name reached, none. The Job's v2-tenfold run proves the other statements first-hand, against the
+// totals the server answers.
 func TestTheV2TenfoldCountsCountWhatTheFormsKeep(t *testing.T) {
 	ctx := context.Background()
 	db := storetest.Open(t)
@@ -718,8 +724,9 @@ func TestTheV2TenfoldCountsCountWhatTheFormsKeep(t *testing.T) {
 		t.Fatal(err)
 	}
 	values := v2TenfoldCountValues(t, corpus)
-	got := map[string]*int64{}
-	for _, s := range readCountStatements(t) {
+	// run runs statement s with the variables of values, and answers the row it names and its total.
+	run := func(s countStatement, values map[string]string) (string, *int64) {
+		t.Helper()
 		text := psqlVariablePattern.ReplaceAllStringFunc(s.text, func(m string) string {
 			return "'" + strings.ReplaceAll(values[psqlVariablePattern.FindStringSubmatch(m)[1]], "'", "''") + "'"
 		})
@@ -728,7 +735,16 @@ func TestTheV2TenfoldCountsCountWhatTheFormsKeep(t *testing.T) {
 		if err := db.Pool.QueryRow(ctx, text).Scan(&row, &total); err != nil {
 			t.Fatalf("the statement of %s: %v\n%s", s.name, err, text)
 		}
+		return row, total
+	}
+	got := map[string]*int64{}
+	var routeStatus countStatement
+	for _, s := range readCountStatements(t) {
+		row, total := run(s, values)
 		got[row] = total
+		if row == "v2-route-status" {
+			routeStatus = s
+		}
 		switch {
 		case strings.HasPrefix(row, "check:") && (total == nil || *total != 0):
 			t.Errorf("%s answers %v over Production's corpus, want 0", row, total)
@@ -795,6 +811,42 @@ func TestTheV2TenfoldCountsCountWhatTheFormsKeep(t *testing.T) {
 				t.Errorf("%s counts %d, and another way counts %d", c.row, n, want)
 			}
 		}
+	}
+
+	// route_status=no_holder over the roster: none (the run above), the corpus's one role held, and
+	// that role held with every session the corpus routes to reached.
+	var roles, sessions []string
+	if err := db.Pool.QueryRow(ctx, `
+		select coalesce(array_agg(distinct substr(route, 6)) filter (where route like 'role:%'), '{}'),
+		       coalesce(array_agg(distinct substr(route, 9)) filter (where route like 'session:%'), '{}')
+		from issues where route is not null`).Scan(&roles, &sessions); err != nil {
+		t.Fatal(err)
+	}
+	if len(roles) != 1 || len(sessions) == 0 {
+		t.Fatalf("the corpus routes to the roles %v and %d sessions, want one role and some sessions", roles, len(sessions))
+	}
+	routed := func(prefix string) int64 {
+		return other("the open issues routed "+prefix, `select count(*) from issues where closed_at is null and route like $1 || '%'`, prefix)
+	}
+	held := maps.Clone(values)
+	held["held_roles"] = "{" + roles[0] + "}"
+	reached := maps.Clone(held)
+	reached["reached_sessions"] = "{" + strings.Join(sessions, ",") + "}"
+	for _, c := range []struct {
+		what   string
+		values map[string]string
+		want   int64
+	}{
+		{"no roster", values, routed("")},
+		{"role " + roles[0] + " held", held, routed("session:")},
+		{"role " + roles[0] + " held and every session reached", reached, 0},
+	} {
+		if _, n := run(routeStatus, c.values); n == nil || *n != c.want {
+			t.Errorf("route_status=no_holder over %s counts %v, want %d", c.what, n, c.want)
+		}
+	}
+	if routed("") == 0 || routed("session:") == 0 || routed("session:") == routed("") {
+		t.Errorf("the corpus's open routed issues are %d, %d of them to a session: the roster's three cases do not differ", routed(""), routed("session:"))
 	}
 }
 

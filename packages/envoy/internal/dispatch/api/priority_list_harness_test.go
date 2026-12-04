@@ -23,12 +23,23 @@ import (
 // TestAPriorityListAnswersWithinItsBoundOnEveryPlan, TestAPriorityListAnswersAsTheMergeBaseAnswers,
 // TestNoListingRequestReadsMoreOnTheGenericPlan and TestNoListingShapeReadsMoreThanMainsText.
 
-// listingStatements are the eight statement texts the issue listings send: the four listIssues
-// sends (issueSummaryQuery), and the four GET /api/v2/issues sends over the filters of /api/v2
-// (listIssuesV2Query and the three beside it), which issueListingQuery writes as it writes the four.
-var listingStatements = []string{
+// listingStatements are the statement texts that read an issue listing's rows: the four listIssues
+// sends (issueSummaryQuery), and the keys read of each plain GET /api/v2/issues page
+// (issuePlainListingV2Query), the one statement of such a page that reads the list its filters
+// keep, which the page's count and the read of its items' summaries follow in its transaction.
+var listingStatements = append([]string{
 	listIssuesQuery, listPinnedIssuesQuery, listIssuesPageQuery, listPinnedIssuesPageQuery,
-	listIssuesV2Query, listPinnedIssuesV2Query, listIssuesV2PageQuery, listPinnedIssuesV2PageQuery,
+}, plainV2KeysTexts()...)
+
+// plainV2KeysTexts are the keys texts of the plain /api/v2 set the builder writes.
+func plainV2KeysTexts() []string {
+	var texts []string
+	for key, text := range v2IssueListBuiltByKey {
+		if !key.filters.hasFilter() && !key.count && !key.routes {
+			texts = append(texts, text)
+		}
+	}
+	return texts
 }
 
 // listingRequest makes one GET of target as alice on a context trace counts, holds it to 200 OK,

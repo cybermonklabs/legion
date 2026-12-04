@@ -175,12 +175,13 @@ var issueComponentsTerms = issueComponentsTermsWith(issueComponentsWalk, false)
 //     read of several issues (issueRowsStatement), the architecture tree and the delivery
 //     timeline's issue facts sort many keys, so that reason does not cover them: they keep the
 //     collated form, and the byte order is unmeasured on them.
-//   - byteOrder true, the byte-order form, which the listing's statements take (issueListingQuery:
-//     every listing of /api/v1 and /api/v2, pinned or not, paged or not, and at a cut): comp_owner
-//     sorts the keys in byte order (collate "C"), comp_members groups the members of those owners
-//     alone by owner key in byte order, and comp joins each owner to its group. comp_owner is read
-//     twice here, by comp_members and by comp, so Postgres materializes it, one store for the
-//     statement, as is wanted: inlined, its distinct on would run twice.
+//   - byteOrder true, the byte-order form, which /api/v1's listing statements take
+//     (issueSummaryQuery: every listing of /api/v1, pinned or not, paged or not, and at a cut):
+//     comp_owner sorts the keys in byte order (collate "C"), comp_members groups the members of
+//     those owners alone by owner key in byte order, and comp joins each owner to its group.
+//     comp_owner is read twice here, by comp_members and by comp, so Postgres materializes it, one
+//     store for the statement, as is wanted: inlined, its distinct on would run twice. A /api/v2
+//     page reads each of its items' owner and members by key instead (issueKeyedSummaryTerms).
 //
 // The answers are the same because the database's collation is deterministic: two keys are equal
 // under it exactly when their bytes are, so each subject's rows of the walk, and so its owner, are
@@ -291,8 +292,8 @@ func issueComponentsTermsAtCutWith(chain string, byteOrder bool) string {
 
 // issueComponentsTermsOn and issueComponentsTermsAtCutOn are issueComponentsTerms and
 // issueComponentsTermsAtCut over chain, the name of a refs.IssueChainTerm the statement defines
-// before them, as refs.IssueRepoTermsOn are IssueRepoTerms over one, in byte order: the listing,
-// their one caller, reads its rows' components so (issueListingQuery), for the reason
+// before them, as refs.IssueRepoTermsOn are IssueRepoTerms over one, in byte order: /api/v1's
+// listing, their one caller, reads its rows' components so (issueSummaryQuery), for the reason
 // issueComponentsTermsWith gives.
 func issueComponentsTermsOn(chain string) string {
 	return issueComponentsTermsWith(issueComponentsChainOf(chain), true)

@@ -120,7 +120,10 @@ spec:
       nodeSelector:
         # The mode's (the render's table): the on-demand class default for load, heap-only,
         # v2-explain and v2-tenfold, which cannot resume and whose one rerun from scratch would cost
-        # the whole run; the Spot class spot for the shorter modes (references/sizing.md, "Which class").
+        # the whole run; the Spot class spot for check-stream, v1-same and lint-counts: each is
+        # cheap to rerun, one pod of it ends inside the 4 hours the Spot class's use rule gives a
+        # pod that cannot resume, and its deadline holds one full rerun after a reclaim
+        # (references/sizing.md, "Which class").
         cloud.google.com/compute-class: ${ISSUE_LIST_CLASS}
       volumes:
         - name: scratch

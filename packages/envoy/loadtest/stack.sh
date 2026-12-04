@@ -41,6 +41,11 @@
 #   stack.sh restart-dispatch
 #                           stop Dispatch by its pid and start it again as the last reset or seed did
 #                           (same environment, its log appended), wait for /healthz, record the new pid.
+#   stack.sh start-dispatch [LOG]
+#                           start Dispatch, which is not running (a step's end stops it), as reset starts
+#                           it after its clone, on the database stack.json records it last ran on
+#                           (dispatch_db) as that database stands: no clone, and NATS and the listener
+#                           keep running; its log to LOG, and wait for /healthz.
 #   stack.sh stop [NAME...] stop dispatch, envoy_proxy, listener, nats, proxy and postgres (or the named
 #                           ones).
 #   stack.sh status         the stack's ports and the stack.json that records them; each process:
@@ -138,11 +143,11 @@
 # stopped by the pid in its pidfile ($LOADTEST_ROOT/run/<name>.pid), never by name. replay-get alone
 # reads DISPATCH_URL and DISPATCH_TOKEN_FILE, in this shell, for its downloads.
 #
-# setup, start, seed, reset, restart-dispatch, stop, replay-seed-patch-check, replay-seed,
-# replay-get and replay-prepare take the root's run lock (common.sh) for their run, and are refused
-# while another run holds it; run-step.sh's and run-series.sh's own calls pass, and so does
-# loadgen's restart-dispatch inside a step (loadgen inherits the run's lock descriptor and gets its
-# token). status, build-info, loadgen and replay-manifest take no lock.
+# setup, start, seed, reset, restart-dispatch, start-dispatch, stop, replay-seed-patch-check,
+# replay-seed, replay-get and replay-prepare take the root's run lock (common.sh) for their run,
+# and are refused while another run holds it; run-step.sh's and run-series.sh's own calls pass, and
+# so does loadgen's restart-dispatch inside a step (loadgen inherits the run's lock descriptor and
+# gets its token). status, build-info, loadgen and replay-manifest take no lock.
 set -euo pipefail
 
 here=$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")" && pwd)
@@ -1236,6 +1241,23 @@ cmd_restart_dispatch() {
   note "restart-dispatch: pid $old -> $(pid_of dispatch) in $((SECONDS - started)) s"
 }
 
+# cmd_start_dispatch [LOG] starts Dispatch, which must not be running, as cmd_reset starts it after
+# its clone (start_dispatch: the stack's build, the Postgres path LOADTEST_PG_DIRECT names, the
+# listener path LOADTEST_ENVOY_RTT names, and the same /healthz wait), on the database stack.json
+# records as the one Dispatch last ran on (dispatch_db) as that database stands: no clone, and NATS
+# and the listener, with the sessions they hold, keep running. Its log is LOG, $LOGS/dispatch.log by
+# default, as reset's.
+cmd_start_dispatch() {
+  [ $# -le 1 ] || die "start-dispatch takes at most one argument, its LOG; got $#"
+  local log=${1:-$LOGS/dispatch.log} db
+  need_stack
+  running dispatch && die "Dispatch is already running (pid $(pid_of dispatch)); stack.sh restart-dispatch starts it again"
+  running postgres || die "Postgres is not running; stack.sh start first"
+  db=$(jq -r '.dispatch_db // "dispatch"' "$STACK")
+  db_exists "$db" || die "no database $db, which $STACK records Dispatch last ran on; stack.sh reset makes one"
+  start_dispatch "$log" "$BIN/envoy-dispatch" "$db"
+}
+
 cmd_stop() {
   [ -f "$STACK" ] || return 0
   local names=("$@") p
@@ -1271,7 +1293,7 @@ cmd_status() {
 }
 
 case ${1:-} in
-  setup | start | seed | reset | restart-dispatch | stop | replay-seed-patch-check | replay-seed | replay-get | replay-prepare) lock_root "$ROOT" ;;
+  setup | start | seed | reset | restart-dispatch | start-dispatch | stop | replay-seed-patch-check | replay-seed | replay-get | replay-prepare) lock_root "$ROOT" ;;
 esac
 case ${1:-} in
   stop | status | build-info | '') ;;
@@ -1281,12 +1303,12 @@ esac
 # processes' before it stops any of them (a reset stops NATS, the listener and Dispatch first), and
 # one that starts Dispatch on a LOADTEST_GOMAXPROCS that is not that list's CPU count (gomaxprocs).
 case ${1:-} in
-  start | seed | reset | restart-dispatch | replay-seed | replay-get | replay-prepare)
+  start | seed | reset | restart-dispatch | start-dispatch | replay-seed | replay-get | replay-prepare)
     [ ! -f "$STACK" ] || server_cpus_check "stack.sh $1"
     ;;
 esac
 case ${1:-} in
-  seed | reset | restart-dispatch | replay-seed | replay-prepare) gomaxprocs >/dev/null ;;
+  seed | reset | restart-dispatch | start-dispatch | replay-seed | replay-prepare) gomaxprocs >/dev/null ;;
 esac
 case ${1:-} in
   setup) cmd_setup ;;
@@ -1294,6 +1316,7 @@ case ${1:-} in
   seed) cmd_seed "${@:2}" ;;
   reset) cmd_reset "${@:2}" ;;
   restart-dispatch) cmd_restart_dispatch ;;
+  start-dispatch) cmd_start_dispatch "${@:2}" ;;
   stop) cmd_stop "${@:2}" ;;
   replay-seed-patch-check) cmd_replay_seed_patch_check "${@:2}" ;;
   replay-seed) cmd_replay_seed "${@:2}" ;;

@@ -1372,28 +1372,6 @@ func TestEveryV2IssueListAnswersOnlyTheIssuesItsReaderMayRead(t *testing.T) {
 
 	inventory := []textRow{
 		{
-			name: "plain_paged", target: "/api/v2/issues",
-			expected: func(c accessCred) []storedIssueMeta {
-				return filterOracle(c, func(storedIssueMeta) bool { return true })
-			},
-		},
-		{
-			name: "plain_pinned_paged", target: "/api/v2/issues?pinned=true", pinned: true,
-			expected: func(c accessCred) []storedIssueMeta {
-				return filterOracle(c, func(m storedIssueMeta) bool { return isPinned(c, m) })
-			},
-		},
-		{
-			name: "plain_unpaged", target: "/api/v2/issues?route_status=live",
-			expected: func(c accessCred) []storedIssueMeta { return filterOracle(c, isLiveRoute) },
-		},
-		{
-			name: "plain_pinned_unpaged", target: "/api/v2/issues?pinned=true&route_status=live", pinned: true,
-			expected: func(c accessCred) []storedIssueMeta {
-				return filterOracle(c, func(m storedIssueMeta) bool { return isPinned(c, m) && isLiveRoute(m) })
-			},
-		},
-		{
 			name: "key_paged", target: "/api/v2/issues?" + keyPair,
 			expected: func(c accessCred) []storedIssueMeta {
 				return filterOracle(c, func(m storedIssueMeta) bool { return m.Key == paDesc || m.Key == pbDesc })
@@ -1473,6 +1451,47 @@ func TestEveryV2IssueListAnswersOnlyTheIssuesItsReaderMayRead(t *testing.T) {
 				})
 			},
 		},
+	}
+	// The plain set's texts, each across every project and over the private project alone
+	// (project=PB, of which a reader who may not read PB reads nothing): its keys and its count
+	// under open=true, a filter the index texts do not take; its index keys and count with no
+	// filter; its routes under route_status=live; and its pinned keys, count and routes.
+	for _, scope := range []struct {
+		prefix, query string
+		keep          func(storedIssueMeta) bool
+	}{
+		{"plain", "", func(storedIssueMeta) bool { return true }},
+		{"plain_project", "project=" + corpus.PrivateProject, func(m storedIssueMeta) bool { return m.Project == corpus.PrivateProject }},
+	} {
+		for _, text := range []struct {
+			suffixes []string
+			query    string
+			pinned   bool
+			keep     func(accessCred, storedIssueMeta) bool
+		}{
+			{[]string{"_keys", "_count"}, "open=true", false, func(_ accessCred, m storedIssueMeta) bool { return m.ClosedAt == nil }},
+			{[]string{"_index_keys", "_index_count"}, "", false, func(accessCred, storedIssueMeta) bool { return true }},
+			{[]string{"_routes"}, "route_status=live", false, func(_ accessCred, m storedIssueMeta) bool { return isLiveRoute(m) }},
+			{[]string{"_pinned_keys", "_pinned_count"}, "pinned=true", true, isPinned},
+			{[]string{"_pinned_routes"}, "pinned=true&route_status=live", true, func(c accessCred, m storedIssueMeta) bool {
+				return isPinned(c, m) && isLiveRoute(m)
+			}},
+		} {
+			target := "/api/v2/issues"
+			for _, query := range []string{scope.query, text.query} {
+				if query != "" {
+					target = withQuery(target, query)
+				}
+			}
+			for _, suffix := range text.suffixes {
+				inventory = append(inventory, textRow{
+					name: scope.prefix + suffix, target: target, pinned: text.pinned,
+					expected: func(c accessCred) []storedIssueMeta {
+						return filterOracle(c, func(m storedIssueMeta) bool { return scope.keep(m) && text.keep(c, m) })
+					},
+				})
+			}
+		}
 	}
 	isKeyPair := func(m storedIssueMeta) bool { return m.Key == paDesc || m.Key == pbDesc }
 	for _, set := range []struct {
@@ -2686,14 +2705,14 @@ func TestTheChangedAfterFilterAnswersEachIssueChangedAfterTheCursor(t *testing.T
 			}
 		}
 
-		// The control: the plain text tests priority= by priority_candidates, the terms over the
-		// whole project, which read every issue of P02.
+		// The control: the plain page's keys read (plain_keys) tests priority= by
+		// priority_candidates, the terms over the whole project, which read every issue of P02.
 		arguments := []any{
 			[]string{"P02"}, []string{}, "", (*time.Time)(nil), []string{}, false, []int16{1}, false,
 			(*time.Time)(nil), (*time.Time)(nil), []string{}, false, false, false, false, "", "",
 			(*time.Time)(nil), access.VisibilityArgument(model.Viewer{All: true, Open: true}), 50, 0,
 		}
-		control := analyzeStatementsIssuesScans(t, database, []speedStatement{{sql: listIssuesV2PageQuery, arguments: arguments}}, false)
+		control := analyzeStatementsIssuesScans(t, database, []speedStatement{{sql: v2IssueListBuiltByKey[v2IssueListTextKey{}], arguments: arguments}}, false)
 		if read := totalIssueRows(control, "custom"); read < float64(len(fixture.flat)) || len(control.unclassified()) == 0 {
 			t.Errorf("control: the project-wide priority terms read %.0f issue rows with %d scans outside the rule, want every issue of P02 (%d) and a flagged scan\n%s",
 				read, len(control.unclassified()), len(fixture.flat), control.summary())

@@ -18,8 +18,8 @@ import (
 // shared roster fetch is no fault of the server's and is logged 499 (accesslog.StatusClientClosed),
 // and a listener that does not answer is still the 503 ENVOY_UNAVAILABLE it always was. Such a
 // listing answers its own fixed 503 when the roster is not answered (readIssueListing on /api/v1,
-// resolveRosterForListing on /api/v2), so it marks the leaving itself, as writeEnvoyError does for
-// the agents list.
+// admitListingRoster on /api/v2), so it marks the leaving itself, as writeEnvoyError does for the
+// agents list.
 
 // judgedRouteStatusListings are the issue listings that filter by a judged route_status, each
 // read over project TEST, which holds one routed issue.

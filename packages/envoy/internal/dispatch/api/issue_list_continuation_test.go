@@ -1065,7 +1065,7 @@ func keyStatementTexts(texts map[string]string) map[string]bool {
 // of a request without continuation, before its page statement, and requires requireNothingKept to
 // fail, naming the statement.
 //
-// Base verdict: fails at the base commit (the builder writes no plain_continued text, the key
+// Base verdict: fails at the base commit (the builder writes no ancestor_continued text, the key
 // statement the negative control runs, and a first page with continuation=true opens no
 // transaction).
 func TestAFirstPageThatNeedsNoContinuationKeepsNothingAndSendsNoMoreStatements(t *testing.T) {
@@ -1192,19 +1192,23 @@ func TestAFirstPageThatNeedsNoContinuationKeepsNothingAndSendsNoMoreStatements(t
 	})
 
 	t.Run("negative control: a hook that runs the key statement on a request without continuation", func(t *testing.T) {
-		keyText, ok := texts["plain_continued"]
+		keyText, ok := texts["ancestor_continued"]
 		if !ok {
-			t.Fatalf("the builder writes no plain_continued text, the key statement the control runs")
+			t.Fatalf("the builder writes no ancestor_continued text, the key statement the control runs")
 		}
-		const filters = "limit=5"
+		// An ancestor= page without route_status reads on the pool, outside the read-only
+		// transaction of a plain page (readOneSnapshot), so the key statement's insert can run on its
+		// connection; both bind the list's parameters ($1 to $19), then the anchor.
+		filters := "limit=5&ancestor=" + corpus.ThreeBelowRoot
+		pagedText := v2IssueListBuiltByKey[v2IssueListTextKey{filters: v2IssueFilterSet{Ancestor: true}}]
 		plain := rig.get(t, reader, "/api/v2/issues?"+filters)
 		ran := false
 		rig.trace.setHook(func(hookCtx context.Context, connection *pgx.Conn, sql string, arguments []any) {
-			if sql != listIssuesV2PageQuery {
+			if sql != pagedText {
 				return
 			}
 			rig.trace.setHook(nil)
-			keyArguments := append(slices.Clone(arguments[:issueListFiltersV2WithAccessParameters]), 5,
+			keyArguments := append(slices.Clone(arguments[:issueListFiltersV2WithAccessParameters+1]), 5,
 				uuid.NewString(), model.CanonicalLogin(reader), "GET /api/v2/issues", "", strings.Repeat("0", 64))
 			var total int
 			var pageKeys []string

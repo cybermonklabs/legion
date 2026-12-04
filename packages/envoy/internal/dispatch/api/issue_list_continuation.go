@@ -125,7 +125,7 @@ func (s *server) answerContinuedIssueListV2(w http.ResponseWriter, r *http.Reque
 	items := page.items
 	if read.routeStatus == "" {
 		var ok bool
-		if items, ok = s.enrichIssueListV2(w, r, items, ""); !ok {
+		if items, ok = s.enrichIssueListV2(w, r, items); !ok {
 			return
 		}
 	}
@@ -186,7 +186,9 @@ func readContinuedFirstPage(ctx context.Context, tx pgx.Tx, read v2IssueListRead
 		return continuedFirstPage{}, errFirstPageKeysUnread
 	}
 	if read.routeStatus != "" {
-		items = applyRouteRoster(items, roster, "")
+		for i := range items {
+			items[i].IssueRouteReach = roster.reach(items[i].Route)
+		}
 	}
 	page.items = items
 	return page, nil
@@ -524,7 +526,7 @@ func (s *server) answerLaterIssueListV2(w http.ResponseWriter, r *http.Request, 
 		writeError(w, r, apicode.PageTokenExpired, pageTokenLostMessage)
 		return
 	}
-	if items, ok = s.enrichIssueListV2(w, r, items, ""); !ok {
+	if items, ok = s.enrichIssueListV2(w, r, items); !ok {
 		return
 	}
 	if next := place + len(items); next < total {
