@@ -1,0 +1,14 @@
+kind: Fixed
+body: |-
+  Dispatch bounds shutdown waits that a stalled NATS write can hold. It stops waiting
+  for live agent subscriptions at the exit deadline and reports how many are still
+  running. It waits at most two seconds each for the agent-stream connection and
+  publisher to close, and logs a warning if either wait times out. Healthy connections
+  still flush on close.
+  Dispatch also stops waiting for publishes that queue messages for unknown sessions
+  at the exit deadline. If the publisher has not answered, Dispatch logs the cutoff
+  and records that the message may have been stored. Refusals of oversized publishes
+  do not wait for the connection lock and include the last observed payload limit when known.
+time: 2026-12-04T07:22:30Z
+custom:
+    Issue: dispatch-nats-exit-close

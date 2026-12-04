@@ -79,6 +79,47 @@ const quickHTTPDrain = 3 * time.Second
 // view names a session uuid.
 const streamedSessionID = "01a0e090-4848-7473-acc5-fc96e6a646d3"
 
+func TestDispatchArmsNATSExitBeforeClosingHTTPListener(t *testing.T) {
+	t.Parallel()
+	database := storetest.Open(t)
+	listener, err := net.Listen("tcp", "127.0.0.1:0")
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer listener.Close()
+	server := &http.Server{Handler: http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		w.WriteHeader(http.StatusNoContent)
+	})}
+	ctx, stop := context.WithCancel(t.Context())
+	stop()
+	var armed time.Time
+	arm := func(deadline time.Time) {
+		armed = deadline
+		probe, cancel := context.WithTimeout(t.Context(), promptShutdown)
+		defer cancel()
+		request, err := http.NewRequestWithContext(probe, http.MethodGet, "http://"+listener.Addr().String(), nil)
+		if err != nil {
+			t.Error(err)
+			return
+		}
+		response, err := http.DefaultClient.Do(request)
+		if err != nil {
+			t.Errorf("HTTP listener was not serving when the NATS exit deadline was armed: %v", err)
+			return
+		}
+		response.Body.Close()
+		if response.StatusCode != http.StatusNoContent {
+			t.Errorf("the listener returned %d when the NATS exit deadline was armed", response.StatusCode)
+		}
+	}
+	service := docs.New(docs.Deps{Store: database, Events: events.NewBroker()})
+	deadline, err := serveUntilStopped(ctx, stop, server, listener, service, database.Pool,
+		arm, func() {}, func() {}, func() {}, nil, nil, httpDrainBeforeDocuments)
+	if err != nil || armed.IsZero() || !armed.Equal(deadline) {
+		t.Fatalf("shutdown returned deadline %v and error %v, arm received %v", deadline, err, armed)
+	}
+}
+
 // A deploy stops Dispatch while people have the dashboard open: every tab holds a live socket
 // subscribed to the event feed, and one on an agent's page holds that conversation's agent view on
 // its socket too. SIGTERM closes each socket with 1012, ending every subscription it carries, so
@@ -877,8 +918,9 @@ func TestShutdownWaitsForAnIntakeHandlerBeforeClosingThePool(t *testing.T) {
 	go func() {
 		// As main does: the stop of the intakes, which begins as ctx is cancelled, is what shutdown
 		// waits for beside the delivery sockets.
-		served <- serveUntilStopped(ctx, cancel, &http.Server{Handler: http.NotFoundHandler()}, listener, documentService,
-			database.Pool, func() {}, stopIntakes, func() {}, nil, nil, httpDrainBeforeDocuments)
+		_, err := serveUntilStopped(ctx, cancel, &http.Server{Handler: http.NotFoundHandler()}, listener, documentService,
+			database.Pool, func(time.Time) {}, func() {}, stopIntakes, func() {}, nil, nil, httpDrainBeforeDocuments)
+		served <- err
 	}()
 	cancel()
 	select {

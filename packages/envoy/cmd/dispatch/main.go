@@ -533,7 +533,7 @@ func main() {
 			slog.Error("dispatch: connect NATS", "error", err)
 			os.Exit(1)
 		}
-		defer natsClient.Close()
+		defer closeNATSOnExit("publisher", natsClient.Close)
 	}
 
 	// The live agent conversation relay takes a connection of its own: a viewer's core
@@ -554,7 +554,7 @@ func main() {
 			slog.Error("dispatch: connect the agent conversation relay", "error", err)
 			os.Exit(1)
 		}
-		defer streamConn.Close()
+		defer closeNATSOnExit("agent-stream", streamConn.Close)
 		agentStream = agentstream.NewNATS(streamConn)
 	}
 
@@ -1480,7 +1480,8 @@ func main() {
 	// Close, so it runs first at the shutdown, while the connection still carries the delete of
 	// its consumer.
 	ciVerifyWatch := newCIVerifyWatch()
-	defer endCIVerifyWatch(ciVerifyWatch)
+	var exitDeadline time.Time
+	defer func() { endCIVerifyWatch(ciVerifyWatch.End, exitDeadline) }()
 	reconciler, err := ciReconciler(natsClient, database, appCfg, boot.GitHubAPIBase, boot.VerdictAppID, ciReconcileInterval, ciInstance, gitHubCalls, ciVerifyWatch)
 	if err != nil {
 		slog.Error("dispatch: open the CI reconcile pass", "error", err)
@@ -1860,8 +1861,9 @@ func main() {
 		waitCounts()
 	}
 	httpDrain := cmp.Or(boot.HTTPDrain, httpDrainBeforeDocuments)
-	if err := serveUntilStopped(ctx, cancel, server, listener, documentService, database.Pool, waitBackground, waitIntakes,
-		deregisterAfterDrain(registration), registration.Lost(), outboxStopped, httpDrain); err != nil {
+	exitDeadline, err = serveUntilStopped(ctx, cancel, server, listener, documentService, database.Pool, background.ArmExit, waitBackground, waitIntakes,
+		deregisterAfterDrain(registration), registration.Lost(), outboxStopped, httpDrain)
+	if err != nil {
 		slog.Error("dispatch: serve", "error", err)
 		os.Exit(1)
 	}

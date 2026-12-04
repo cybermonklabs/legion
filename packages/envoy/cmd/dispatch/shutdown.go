@@ -22,6 +22,33 @@ import (
 // when the pod's budget stops covering it).
 const stopGrace = 30 * time.Second
 
+const natsExitCloseBound = 2 * time.Second
+
+// shutdownExitReserve leaves time for both NATS closes and 1 s for exit.
+const shutdownExitReserve = 2*natsExitCloseBound + time.Second
+
+// closeNATSOnExit lets a healthy client flush as it closes, but does not wait past the bound
+// for a write holding nats.go's connection lock. The process exit closes any socket left open.
+func closeNATSOnExit(client string, closeClient func()) {
+	timer := time.NewTimer(natsExitCloseBound)
+	defer timer.Stop()
+	closed := make(chan struct{})
+	go func() {
+		closeClient()
+		close(closed)
+	}()
+	select {
+	case <-closed:
+	case <-timer.C:
+		select {
+		case <-closed:
+			return
+		default:
+		}
+		slog.Warn("dispatch: NATS close timed out at exit", "client", client, "bound", natsExitCloseBound)
+	}
+}
+
 // documentShutdownTimeout is the document service's own budget: docs.Service.Shutdown spends up to
 // its drain budget waiting for durable appends and running settlements, sized so a burst of writes
 // still landing when shutdown begins has room to finish, not only the ones already queued - and
@@ -44,7 +71,7 @@ const documentShutdownReserve = 5 * time.Second
 // 5 s inside stopGrace. An open live socket holds none of it: HTTP shutdown never waits for a
 // hijacked connection, and every live socket closes with the process context (the lifetime
 // api.Register takes), which is cancelled before shutdown starts.
-const httpDrainBeforeDocuments = stopGrace - 5*time.Second - documentShutdownTimeout
+const httpDrainBeforeDocuments = stopGrace - shutdownExitReserve - documentShutdownTimeout
 
 // silentProbes is how many health probes (store.Pool.Healthy, two seconds each) in a row must fail,
 // with no connection of the shared, document-rooms or room-appends pool taken back meanwhile,
@@ -86,9 +113,10 @@ var processStarted = time.Now()
 // refused to count this process as live again beside a live process whose signing keys it does not
 // share (lost, processes.Registration.Lost). Either cancels ctx, so the stop is the one a signal
 // makes: the listener closes at once, the requests in flight are answered, the intakes stop, and
-// the registry's row is deleted.
+// the registry's row is deleted. The exit deadline bounds agent-stream subscription joins and
+// queued-message publishes, and is returned to main to bound the CI verify watch's end.
 func serveUntilStopped(ctx context.Context, cancel context.CancelFunc, server *http.Server, listener net.Listener,
-	documentService *docs.Service, pool *store.Pool, waitBackground, waitIntakes, deregister func(), lost <-chan error, outboxStopped <-chan struct{}, httpDrain time.Duration) error {
+	documentService *docs.Service, pool *store.Pool, armExit func(time.Time), waitBackground, waitIntakes, deregister func(), lost <-chan error, outboxStopped <-chan struct{}, httpDrain time.Duration) (time.Time, error) {
 	serveErr := make(chan error, 1)
 	go func() {
 		slog.Info("dispatch: listening", "addr", listener.Addr().String(), "since_start_ms", time.Since(processStarted).Milliseconds())
@@ -105,25 +133,29 @@ func serveUntilStopped(ctx context.Context, cancel context.CancelFunc, server *h
 		slog.Error("dispatch: this server process no longer shares its signing keys with a live server process", "error", refused)
 		cancel()
 	}
+	exitDeadline := time.Now().Add(stopGrace - shutdownExitReserve)
+	armExit(exitDeadline)
 	slog.Info("dispatch: shutting down")
 	shutdown(clock.Real(), server, documentService, pool, waitBackground, waitIntakes, deregister, outboxStopped, httpDrain)
 	select {
 	case err := <-serveErr:
-		return err
+		return exitDeadline, err
 	default:
-		return refused
+		return exitDeadline, refused
 	}
 }
 
-// shutdown stops Dispatch once its process context is cancelled. HTTP drains the requests in flight
-// first, with no deadline of its own: a message send among them finishes, bounded by the listener
-// client's receipt timeout. The document service settles the documents owed within
-// documentShutdownTimeout once those requests are done, or httpDrain after the signal with some
-// still running: httpDrainBeforeDocuments in a deployment, and no longer in a test process
-// (bootConfig.HTTPDrain, which resolveBootConfig refuses past httpDrainBeforeDocuments).
-// waitBackground then waits for the delivery hub, every live socket and the subscriptions they ran
-// to finish their Lifetime-driven shutdown, and waitIntakes for the
-// intakes to finish their stop (the GitHub intakes' delivery.StartIntakes stop and the Legion state
+// shutdown stops Dispatch once its process context is cancelled. HTTP first drains the requests
+// in flight without changing their handlers' contexts. A message send waits on the listener's
+// receipt timeout and may also queue a copy through the publisher. The document service settles
+// the documents owed within documentShutdownTimeout once those requests are done, or httpDrain
+// after the signal with some still running. Deployments use httpDrainBeforeDocuments; a test
+// process can use a shorter wait (bootConfig.HTTPDrain).
+// waitBackground then waits for the delivery hub, every live socket and their subscriptions to
+// finish their lifetime-driven shutdown. The exit deadline ends agent-stream joins and any
+// queued-message publish still waiting on NATS; the wait still joins delivery's database work.
+// waitIntakes waits for the intakes to finish their stop (the GitHub intakes'
+// delivery.StartIntakes stop and the Legion state
 // intake's legion.StartIntake stop, both held durables), which began at the signal beside the HTTP
 // drain and document shutdown. A message in its handler finishes and is acknowledged, or is
 // given up and handed back to NATS, delivery's intakeStopBudget (15 s) after the signal at the latest.
