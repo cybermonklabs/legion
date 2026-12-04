@@ -213,11 +213,11 @@ type LiveAgentFrame struct {
 // LiveBacklinkCount says the stored count of what references Issue moved, under some definition
 // of the count, or that the subscription Sub has just started. A subscription's first frame, sent
 // once the subscription is registered with the relay, carries Count: the subscribing reader's
-// stored count of the issue, as GET /api/v1/issues/{key} answers it for that reader, or null where
-// none is stored, so a page whose number is that count reads nothing more. Every later frame, a
-// notice, carries no count member at all, so no notice can show a reader a number of a count it may
-// not read: the page reads the issue again for the number. It is no event: it moves no cursor of
-// the event feed.
+// stored count of the issue, as GET /api/v1/issues/{key}?referenced_by_count=stored answers it for
+// that reader, or null where none is stored, so a page whose number is that count reads nothing
+// more. Every later frame, a notice, carries no count member at all, so no notice can show a reader
+// a number of a count it may not read: the page reads the issue again for the number. It is no
+// event: it moves no cursor of the event feed.
 type LiveBacklinkCount struct {
 	Type  string                 `json:"type"`
 	Sub   string                 `json:"sub"`

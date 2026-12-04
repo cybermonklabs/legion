@@ -432,7 +432,6 @@ test("a backlink_count subscription's first frame names its subscription, its is
   // Every later frame of the subscription is a notice, which carries no count member at all.
   const noticeKeys = SERVER_FRAME_KEYS.backlink_count.filter((key) => key !== "count");
   expect(keysOf(backlinkCount)).toEqual(sorted(noticeKeys));
-  expect(backlinkCount).not.toHaveProperty("count");
   expect(backlinkCount.type).toBe("backlink_count");
   expect(backlinkCount.issue).toBe(subscribeBacklinkCount.view.issue);
   expect(backlinkCount.sub).toBe(subscribeBacklinkCount.sub);

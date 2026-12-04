@@ -17,6 +17,7 @@ import { StringDecoder } from "node:string_decoder";
 import { setTimeout as sleep } from "node:timers/promises";
 import { promisify } from "node:util";
 
+import { issuePageCountForm } from "../web/src/api/issue-cache";
 import type { LiveServerFrame } from "../web/src/api/types";
 import {
   baseUrl,
@@ -46,7 +47,7 @@ import { withIssuePage } from "./issue-page-option";
 import { isLiveSocket } from "./live-socket-watch";
 import { resetSession, sql } from "./psql";
 import type { ProxiedSocket } from "./round-robin-proxy";
-import { watchApiRequests } from "./traffic";
+import { expectLoadSettled, watchApiRequests } from "./traffic";
 
 const execFileAsync = promisify(execFile);
 
@@ -60,13 +61,6 @@ const FIRST_FRAME_DRAW_LIMIT_MS = 1_000;
 // How long the page must have had no `/api/` request in flight before its first load is counted
 // finished (Verification v35's `c-lag`).
 const FIRST_LOAD_QUIET_MS = 500;
-
-/** The `referenced_by_count` form each page sends with its read of the issue itself: the stored
- *  count or the live one on today's page, the stored count or null on the new page. */
-const PAGE_COUNT_FORM = {
-  new: "stored",
-  today: "stored_or_live",
-} as const satisfies Record<IssuePageKind, string>;
 
 interface SentinelWindow extends Window {
   __dispatchNoReloadToken?: string;
@@ -1187,7 +1181,7 @@ for (const issue of LAG_ISSUES) {
     }) => {
       const logs = readAndAssertProcessLogs();
       const host = corpusHostOf(issue);
-      const form = PAGE_COUNT_FORM[pageKind];
+      const form = issuePageCountForm(pageKind === "new");
       const holdPath = `/api/v1/_test/backlink-subscribe-hold?issue=${encodeURIComponent(issue)}`;
 
       // Arm the hold on process B, which serves the page's live socket, before the page opens:
@@ -1353,7 +1347,7 @@ for (const issue of LAG_ISSUES) {
       page,
     }) => {
       readAndAssertProcessLogs();
-      const form = PAGE_COUNT_FORM[pageKind];
+      const form = issuePageCountForm(pageKind === "new");
       const storedBefore = (await readStoredCounts([issue]))[issue];
 
       // Both watches start before the page opens, so the load's first read and its socket's first
@@ -1367,13 +1361,11 @@ for (const issue of LAG_ISSUES) {
           timeout: 15_000,
         })
         .toBe(true);
-      await expect
-        .poll(() => requests.quietFor(FIRST_LOAD_QUIET_MS), {
-          intervals: [100],
-          message: `the page never went quiet after the first frame of ${issue}`,
-          timeout: 30_000,
-        })
-        .toBe(true);
+      await expectLoadSettled(
+        requests,
+        FIRST_LOAD_QUIET_MS,
+        `the page never went quiet after the first frame of ${issue}`
+      );
 
       const frame = firstFrame() as FirstCountFrame;
       const reads = requests.requests.filter((request) =>

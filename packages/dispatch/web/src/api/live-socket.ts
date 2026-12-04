@@ -171,7 +171,7 @@ export interface BacklinkCountHandlers {
    *  that differs from the number it shows, or is `null`. Every later frame (a notice: the issue's
    *  stored count moved), and every frame of a build that predates the count, carries none
    *  (`undefined`): the page reads the issue again for the number. */
-  onNotice(count: number | null | undefined): void;
+  onFrame(count: number | null | undefined): void;
   /** An error frame for this subscription: the issue is one the caller may not read, or the
    *  process is of a build that serves no such view. Terminal: the page drops the subscription,
    *  never sends it again, and keeps the socket and the event feed, whose refresh reads the issue
@@ -584,7 +584,7 @@ export function createLiveSocket(queryClient: QueryClient): LiveSocket {
       case "agent":
         return onAgent(frame);
       case "backlink_count":
-        return held(frame.sub, "backlink_count")?.handlers.onNotice(frame.count);
+        return held(frame.sub, "backlink_count")?.handlers.onFrame(frame.count);
       case "ended":
         return onEnded(frame);
       case "error":

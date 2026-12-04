@@ -94,12 +94,12 @@ export interface AgentLiveView {
 }
 /** One issue's count of what references it, as Dispatch keeps it in the background. Dispatch
  *  registers the subscription first and then sends its first `backlink_count` frame, which carries
- *  the reader's stored count of the issue (`count`), as `GET /api/v1/issues/{key}` answers it for
- *  that reader, or `null` where none is stored; then one frame each time a count of the issue is
- *  stored, which carries no count, so the page reads the issue again for the number. It names its
- *  issue and nothing else, and takes no resume. Dispatch refuses an issue that does not exist and
- *  one the socket's caller may not read alike, `NOT_FOUND`; a build that predates the view refuses
- *  it `INVALID_FRAME`. */
+ *  the reader's stored count of the issue (`count`), as
+ *  `GET /api/v1/issues/{key}?referenced_by_count=stored` answers it for that reader, or `null`
+ *  where none is stored; then one frame each time a count of the issue is stored, which carries no
+ *  count, so the page reads the issue again for the number. It names its issue and nothing else,
+ *  and takes no resume. Dispatch refuses an issue that does not exist and one the socket's caller
+ *  may not read alike, `NOT_FOUND`; a build that predates the view refuses it `INVALID_FRAME`. */
 export interface BacklinkCountLiveView {
   readonly kind: "backlink_count";
   /** The issue's key. */
@@ -237,11 +237,11 @@ export interface LiveBacklinkCount {
   readonly sub: string;
   readonly issue: string;
   /** On the subscription's first frame only: the reader's stored count of the issue, as
-   *  `GET /api/v1/issues/{key}` answers it for that reader, read once the subscription is
-   *  registered, or `null` where none is stored, so a page that shows that number reads nothing
-   *  more. Absent from every later frame (a notice), on which the page reads the issue again for
-   *  the number, and from every frame of a server that predates it, whose first frame the page
-   *  reads the issue again on as well. */
+   *  `GET /api/v1/issues/{key}?referenced_by_count=stored` answers it for that reader, read once
+   *  the subscription is registered, or `null` where none is stored, so a page that shows that
+   *  number reads nothing more. Absent from every later frame (a notice), on which the page reads
+   *  the issue again for the number, and from every frame of a server that predates it, whose
+   *  first frame the page reads the issue again on as well. */
   readonly count?: number | null;
 }
 /** Dispatch ended this one subscription: it fell behind (`behind`), or the relay dropped the

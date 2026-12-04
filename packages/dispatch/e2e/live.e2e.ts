@@ -16,7 +16,7 @@ import {
 } from "./api";
 import { seedFakeGithub } from "./fake-github-helpers";
 import { inboxRow } from "./inbox-pane";
-import { isLiveSocketUrl } from "./live-socket-watch";
+import { isLiveSocketUrl, untilCountSettled } from "./live-socket-watch";
 import { expect, type Locator, test, type WebSocket } from "./test";
 import { asUser } from "./users";
 
@@ -589,6 +589,11 @@ test("live: a fresh page load opens the socket at the current head and stays wit
   for (let index = 0; index < 5; index += 1) {
     await createMessage(issue.key, { body: `Backlog message ${index}` }, bob);
   }
+  // The issue's count is stored before the load, with the count work the messages left done, so
+  // the backlink_count view's first frame carries the number the page's first read answered, no
+  // leftover mark sends a notice during the load, and the page reads the issue once
+  // (useBacklinkCountNotice).
+  await untilCountSettled(issue.key);
 
   const alice = await asUser(browser, "alice");
   const page = await alice.newPage();
@@ -636,10 +641,7 @@ test("live: a fresh page load opens the socket at the current head and stays wit
     "/api/v1/issues?pinned=true",
     "/api/v1/projects",
     "/api/v1/me/state",
-    // The issue's detail, with the count form today's issue page asks for, twice: the page reads
-    // it again at once on its backlink_count view's first frame, which closes the gap between its
-    // first read and its subscription (useBacklinkCountNotice).
-    `/api/v1/issues/${issue.key}?referenced_by_count=stored_or_live`,
+    // The issue's detail, with the count form today's issue page asks for.
     `/api/v1/issues/${issue.key}?referenced_by_count=stored_or_live`,
     // The active-sessions read.
     "/api/v1/agents",

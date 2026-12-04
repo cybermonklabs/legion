@@ -44,6 +44,7 @@ import {
   CORPUS_ARM_NAMES,
   CORPUS_ISSUES,
   CORPUS_PROJECTS,
+  COUNT_WORK_SQL,
   type CorpusArmDelta,
   type CorpusFixture,
   type CorpusIssueArms,
@@ -85,7 +86,7 @@ import { sql } from "./psql";
 import { navigateInApp, pastePicture } from "./sends";
 import { sessionIds } from "./session-ids";
 import { expandedState, settledState, settledValue } from "./settled";
-import { type ApiRequests, expectLoadSettled, watchApiRequests } from "./traffic";
+import { expectLoadSettled, type QuietWatch, watchApiRequests, watchInFlight } from "./traffic";
 
 const PRIMARY_ISSUE = CORPUS_ISSUES[0] ?? "SHAPEA-1";
 const PRIMARY_HOST = corpusHostOf(PRIMARY_ISSUE);
@@ -928,8 +929,8 @@ interface AwaitedRun {
   readonly tag: string;
   /** The page's live sockets since the case began (`watchLiveSockets`). */
   readonly liveSockets: LiveSockets;
-  /** What the page has had in flight since the case began (`watchApiRequests`). */
-  readonly traffic: ApiRequests;
+  /** What the page has had in flight since the case began (`watchInFlight`). */
+  readonly traffic: QuietWatch;
 }
 
 /** The three limits of 200 ms each that hold an act whose result needs reads the page does not
@@ -1189,13 +1190,11 @@ async function removeUpload(
 ): Promise<void> {
   await Promise.all([removalFrame(liveSockets, artifact.id), removeTestArtifact(artifact.id)]);
   if (gone !== undefined) await expect(gone).toHaveCount(0);
-  await expect
-    .poll(() => traffic.quietFor(REMOVAL_QUIET_MS), {
-      intervals: [100],
-      message: `the page never went quiet after it took in the removal of ${artifact.slug}`,
-      timeout: 30_000,
-    })
-    .toBe(true);
+  await expectLoadSettled(
+    traffic,
+    REMOVAL_QUIET_MS,
+    `the page never went quiet after it took in the removal of ${artifact.slug}`
+  );
 }
 
 /**
@@ -2052,19 +2051,6 @@ function expectReadLimits(run: string, { limits }: PageClockTimes): void {
   }
 }
 
-/** The backlink count work the head's server has still to do: each mark no count definition has
- *  taken yet, each issue a taken mark still leaves to count, and a fill or a sweep of the newest
- *  definition that has started and not ended. */
-const COUNT_WORK_SQL = `select
-  (select count(*) from public.backlink_marks m
-    where not exists (select 1 from public.backlink_mark_takes t where t.mark_id = m.id))
-  + (select count(*) from public.backlink_issue_marks)
-  + (select count(*) from (
-      select * from public.backlink_count_definitions order by registered_at desc limit 1
-    ) d
-    where (d.fill_started_at is not null and d.fill_ended_at is null)
-      or d.last_sweep_started_at > coalesce(d.last_sweep_ended_at, '-infinity'::timestamptz))`;
-
 /** Waits until the head's backlink count work is quiet (`COUNT_WORK_SQL` reads 0), reading it every
  *  25 ms for up to 30 s, and answers how long the wait took, in ms. `main` has no such tables. */
 async function countWorkQuiet(step: string): Promise<number> {
@@ -2191,7 +2177,7 @@ test.describe("awaited saves", () => {
         const liveSockets = watchLiveSockets(page);
         // What the page has in flight, from before it loads anything, so an act's `after` can wait
         // for the page to go quiet (`removeUpload`).
-        const traffic = watchApiRequests(page);
+        const traffic = { quietFor: watchInFlight(page) };
         const width = await assertProjectViewport(page, testInfo);
         const act = AWAITED_ACTS[row.id];
         if (act === undefined) throw new Error(`no act drives the awaited-save row "${row.id}"`);

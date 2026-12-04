@@ -40,10 +40,21 @@ func (s *server) backlinkSubscribeHeld(w http.ResponseWriter, r *http.Request) {
 	if !s.requireAuthenticated(w, r) {
 		return
 	}
-	issue := r.URL.Query().Get("issue")
-	if issue == "" {
-		writeError(w, r, apicode.InvalidQuery, "issue names the issue whose held backlink_count subscription the hook reads")
+	issue, ok := subscribeHoldIssue(w, r, "reads")
+	if !ok {
 		return
 	}
 	WriteJSON(w, http.StatusOK, backlinkSubscribeHoldState{Held: s.backlinkRelay.subscribeHeld(issue)})
+}
+
+// subscribeHoldIssue is the ?issue= GET and DELETE of /api/v1/_test/backlink-subscribe-hold read,
+// or false once it has answered 400 INVALID_QUERY for none: what names what the hook does with the
+// held subscription, for that refusal.
+func subscribeHoldIssue(w http.ResponseWriter, r *http.Request, what string) (string, bool) {
+	issue := r.URL.Query().Get("issue")
+	if issue == "" {
+		writeError(w, r, apicode.InvalidQuery, "issue names the issue whose held backlink_count subscription the hook "+what)
+		return "", false
+	}
+	return issue, true
 }

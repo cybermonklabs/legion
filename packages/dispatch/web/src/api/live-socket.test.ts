@@ -1409,19 +1409,17 @@ test("an agent error frame reaches onUnavailable and is not retried", () => {
   }
 });
 
-/** An issue's backlink count notice as a page keeps one: `notices` counts the frames Dispatch
- *  sent it, `counts` holds the count each carried as the handler was given it, and `refusals`
- *  holds each error frame it was refused with. */
+/** An issue's backlink count notice as a page keeps one: `counts` holds the count each frame
+ *  Dispatch sent it carried, as the handler was given it, one entry a frame, and `refusals` holds
+ *  each error frame it was refused with. */
 function backlinkCountView() {
   const counts: (number | null | undefined)[] = [];
   const refusals: { code: string; message: string }[] = [];
-  const view = {
+  return {
     counts,
-    notices: 0,
     refusals,
     handlers: {
-      onNotice: (count: number | null | undefined) => {
-        view.notices += 1;
+      onFrame: (count: number | null | undefined) => {
         counts.push(count);
       },
       onRefused: (code: string, message: string) => {
@@ -1429,7 +1427,6 @@ function backlinkCountView() {
       },
     } satisfies BacklinkCountHandlers,
   };
-  return view;
 }
 
 /** The subscribe frame `socket` sent last for `issue`'s backlink count view. */
@@ -1463,10 +1460,9 @@ test("a backlink_count frame calls its subscription's handler", () => {
     // subscription's first frame carries the reader's stored count, a number or null for none, and
     // a notice carries none, on which the page reads the issue again for the number.
     socket.receive({ type: "backlink_count", sub: one.sub, issue: "ACME-1", count: 3 });
-    expect([first.notices, second.notices]).toEqual([1, 0]);
+    expect([first.counts.length, second.counts.length]).toEqual([1, 0]);
     socket.receive({ type: "backlink_count", sub: one.sub, issue: "ACME-1" });
     socket.receive({ type: "backlink_count", sub: two.sub, issue: "ACME-2", count: null });
-    expect([first.notices, second.notices]).toEqual([2, 1]);
     expect(first.counts).toEqual([3, undefined]);
     expect(second.counts).toEqual([null]);
     expect(first.refusals).toEqual([]);
@@ -1475,7 +1471,7 @@ test("a backlink_count frame calls its subscription's handler", () => {
     stopFirst();
     expect(socket.unsubscribes()).toEqual([{ type: "unsubscribe", sub: one.sub }]);
     socket.receive({ type: "backlink_count", sub: one.sub, issue: "ACME-1" });
-    expect(first.notices).toBe(2);
+    expect(first.counts).toHaveLength(2);
     expect(socket.closedWith).toBeUndefined();
   } finally {
     stopSecond();
@@ -1503,7 +1499,7 @@ for (const refusal of [
       const { sub } = backlinkSubscription(socket, "ACME-1");
       socket.receive({ type: "error", sub, ...refusal });
       expect(count.refusals).toEqual([refusal]);
-      expect(count.notices).toBe(0);
+      expect(count.counts).toEqual([]);
 
       // The socket and the event feed stay: the page reads the issue as it did before the view.
       expect(socket.closedWith).toBeUndefined();

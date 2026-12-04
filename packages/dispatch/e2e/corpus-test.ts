@@ -230,6 +230,19 @@ export async function readStoredCounts(
   return JSON.parse(raw || "{}") as Record<string, CorpusStoredStatus>;
 }
 
+/** The backlink count work the server has still to do: each mark no count definition has taken
+ *  yet, each issue a taken mark still leaves to count, and a fill or a sweep of the newest
+ *  definition that has started and not ended. It reads 0 once that work is quiet. */
+export const COUNT_WORK_SQL = `select
+  (select count(*) from public.backlink_marks m
+    where not exists (select 1 from public.backlink_mark_takes t where t.mark_id = m.id))
+  + (select count(*) from public.backlink_issue_marks)
+  + (select count(*) from (
+      select * from public.backlink_count_definitions order by registered_at desc limit 1
+    ) d
+    where (d.fill_started_at is not null and d.fill_ended_at is null)
+      or d.last_sweep_started_at > coalesce(d.last_sweep_ended_at, '-infinity'::timestamptz))`;
+
 /** Parses a baseline JSON file written by the corpus settle Job (`DISPATCH_E2E_CORPUS_BASELINE`).
  *  Accepts either `{ issues: { "SHAPEA-1": { ... } } }` or `{ "SHAPEA-1": { ... } }`. */
 export function loadCorpusBaseline(path: string): Record<string, CorpusIssueArms> {

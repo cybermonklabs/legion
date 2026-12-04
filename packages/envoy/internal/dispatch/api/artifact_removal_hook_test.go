@@ -21,17 +21,23 @@ func removeWithTheHook(t *testing.T, handler http.Handler, artifactID string) *h
 	return dispatchRequest(t, handler, http.MethodPost, "/api/v1/artifacts/"+artifactID+"/_test/remove", nil, "alice")
 }
 
+// artifactRowHeld reports whether the artifacts table still holds the row of id.
+func artifactRowHeld(t *testing.T, database *store.Store, id string) bool {
+	t.Helper()
+	var held bool
+	if err := database.Pool.QueryRow(context.Background(),
+		`select exists(select 1 from artifacts where id = $1)`, id).Scan(&held); err != nil {
+		t.Fatalf("read the artifact row of %s: %v", id, err)
+	}
+	return held
+}
+
 // assertRemovedWhole fails unless the artifact went as a removal takes one: no artifact row and no
 // row of the catalogue naming it (assertNoRowNamesTheDocument), one artifact.removed event on its
 // issue carrying it, and its node stated gone under that event.
 func assertRemovedWhole(t *testing.T, handler http.Handler, database *store.Store, issueKey string, artifact model.Artifact) {
 	t.Helper()
-	var held bool
-	if err := database.Pool.QueryRow(context.Background(),
-		`select exists(select 1 from artifacts where id = $1)`, artifact.ID).Scan(&held); err != nil {
-		t.Fatalf("read the artifact row of %s: %v", artifact.Slug, err)
-	}
-	if held {
+	if artifactRowHeld(t, database, artifact.ID) {
 		t.Fatalf("the artifact row of %s is still there after the removal", artifact.Slug)
 	}
 	if read := dispatchRequest(t, handler, http.MethodGet, "/api/v1/artifacts/"+artifact.ID, nil, "alice"); read.Code != http.StatusNotFound ||
@@ -61,31 +67,23 @@ func assertRemovedWhole(t *testing.T, handler http.Handler, database *store.Stor
 
 // requireBlockNodesGone fails unless every block node of blocks, a removed document's as they
 // stood before the removal, is gone, and each of them that was live then is caused by the
-// removal's event and states gone as its newest state, under that event and by alice, who
-// removed the document.
+// removal's event and states gone as its newest state (requireNode), under that event and by
+// alice, who removed the document.
 func requireBlockNodesGone(t *testing.T, database *store.Store, blocks []graphstore.Node, event int64) {
 	t.Helper()
-	ctx := context.Background()
 	for _, block := range blocks {
-		node, held, err := graphstore.ReadNode(ctx, database.Pool, refs.BlockNodeKind, block.ID)
+		if block.State == graphstore.StateLive {
+			if newest := requireNode(t, database, refs.BlockNodeKind, block.ID, graphstore.StateGone, event); newest.Who.ID != "alice" {
+				t.Errorf("the newest state tuple of block %s is stated by %+v, want alice", block.ID, newest.Who)
+			}
+			continue
+		}
+		node, held, err := graphstore.ReadNode(context.Background(), database.Pool, refs.BlockNodeKind, block.ID)
 		if err != nil || !held {
 			t.Fatalf("the store holds no node of block %s (held %t, %v)", block.ID, held, err)
 		}
 		if node.State != graphstore.StateGone {
 			t.Errorf("block %s of the removed document is %s, want gone", block.ID, node.State)
-		}
-		if block.State != graphstore.StateLive {
-			continue
-		}
-		if node.SourceEvent != event {
-			t.Errorf("block %s is caused by event %d, want the removal's %d", block.ID, node.SourceEvent, event)
-		}
-		history, err := graphstore.History(ctx, database.Pool, refs.BlockNodeKind, block.ID, graphstore.AttributeState)
-		if err != nil || len(history) == 0 {
-			t.Fatalf("read the state history of block %s: %d tuple(s), %v", block.ID, len(history), err)
-		}
-		if newest := history[len(history)-1]; newest.ToID != graphstore.StateGone || newest.SourceEvent != event || newest.Who.ID != "alice" {
-			t.Errorf("the newest state tuple of block %s is %+v, want gone under the removal's event %d, stated by alice", block.ID, newest, event)
 		}
 	}
 }
@@ -242,10 +240,8 @@ func TestTheRemovalHookRemovesAWrittenDocumentAndAPictureWhole(t *testing.T) {
 				t.Errorf("the hook's removal of %s: status=%d body=%s, want %d %s %q",
 					refused.what, response.Code, response.Body.String(), refused.status, refused.code, refused.sentence)
 			}
-			var held bool
-			if err := database.Pool.QueryRow(context.Background(),
-				`select exists(select 1 from artifacts where id = $1)`, refused.artifact.ID).Scan(&held); err != nil || !held {
-				t.Errorf("%s after the refusal: held %t (%v), want its row still there", refused.what, held, err)
+			if !artifactRowHeld(t, database, refused.artifact.ID) {
+				t.Errorf("%s after the refusal: its row is gone, want it still there", refused.what)
 			}
 		}
 	})

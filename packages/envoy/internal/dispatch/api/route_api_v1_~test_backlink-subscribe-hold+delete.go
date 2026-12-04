@@ -2,8 +2,6 @@ package api
 
 import (
 	"net/http"
-
-	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
 )
 
 var _ = declareRoute(routeDecl{
@@ -24,9 +22,8 @@ func (s *server) releaseBacklinkSubscribe(w http.ResponseWriter, r *http.Request
 	if !s.requireAuthenticated(w, r) {
 		return
 	}
-	issue := r.URL.Query().Get("issue")
-	if issue == "" {
-		writeError(w, r, apicode.InvalidQuery, "issue names the issue whose held backlink_count subscription the hook lets go")
+	issue, ok := subscribeHoldIssue(w, r, "lets go")
+	if !ok {
 		return
 	}
 	s.backlinkRelay.releaseSubscribe(issue)

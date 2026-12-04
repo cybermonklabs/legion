@@ -39,13 +39,15 @@ func (s *server) removeArtifact(w http.ResponseWriter, r *http.Request) {
 // order, which is the one docs/persistence.go states: the owner's lock first, then the room, as a
 // settlement takes them, and a room's own writers take no owner lock, so this joins no lock cycle.
 //
-// Four refusals read the artifact row alone: the kind, the role, the issue's spec and a
-// project's document (artifactRowIsUntouched); the test hook's removal reads them but the kind
-// (artifactRowIsRemovable). The removal answers them from the row
-// beginArtifactWrite re-read, before the room's lock. A DELETE of the spec, of a role document
-// or of a picture then waits for no room lock that a room's batch, a compaction or a snapshot
-// holds, and it frees the issue's owner lock at once for every comment, ask and upload of that
-// issue.
+// Four tests read the artifact row alone: the kind, the role, the issue's spec and the owner,
+// which refuses a project's document and an artifact of an agent's conversation
+// (artifactRowIsUntouched); the test hook's removal reads them but the kind
+// (artifactRowIsRemovable), so it alone meets the refusal of an agent's conversation
+// (ARTIFACT_AGENT_OWNED), an artifact that is never a document and that DELETE refuses by its
+// kind. The removal answers them from the row beginArtifactWrite re-read, before the room's lock.
+// A DELETE of the spec, of a role document or of a picture then waits for no room lock that a
+// room's batch, a compaction or a snapshot holds, and it frees the issue's owner lock at once for
+// every comment, ask and upload of that issue.
 //
 // What the document holds needs the room's lock and is read under it (artifactIsUntouched),
 // inside this transaction and from the row this transaction re-read: a version written, an edit
@@ -97,7 +99,8 @@ func (s *server) removeArtifact(w http.ResponseWriter, r *http.Request) {
 // the cascade takes the row. The retraction keeps the link out of the store's current reads as
 // well - the store census's block_ref kind and a stale index pass's heldDocumentBlocks - when a
 // later document takes the address again and its version brings a block of the same id back live.
-// DELETE reads none of it: an untouched document holds no block.
+// DELETE reads none of it, since an untouched document holds no block, and the hook reads none of
+// it for a file or a picture, which holds none either.
 //
 // The room is closed on every process that holds one, through the room-sync notification this
 // transaction sends before it commits (docs.AnnounceDocumentRemoved): a room left open on
@@ -121,10 +124,13 @@ func (s *server) runArtifactRemoval(w http.ResponseWriter, r *http.Request, unto
 	defer tx.Rollback(r.Context())
 	// The refusals the artifact row alone answers, judged before the room's lock: the removal of
 	// the spec, of a role document or of anything that is no document waits for no lock a room's
-	// own writers hold. The test hook's removal reads them but the kind.
-	refusal := artifactRowIsRemovable(artifact)
+	// own writers hold. The test hook's removal reads them but the kind, so it alone meets the
+	// refusal of an agent's conversation (ARTIFACT_AGENT_OWNED).
+	var refusal error
 	if untouched {
 		refusal = artifactRowIsUntouched(artifact)
+	} else {
+		refusal = artifactRowIsRemovable(artifact)
 	}
 	if refusal != nil {
 		s.writeHandlerError(w, r, refusal)
@@ -155,7 +161,7 @@ func (s *server) runArtifactRemoval(w http.ResponseWriter, r *http.Request, unto
 	var held bool
 	var removedAt time.Time
 	// goneNodes are the block nodes the test hook's removal states gone, and then the document's
-	// own; retracted the links out of those blocks it retracts.
+	// own; retracted is the links out of those blocks that the removal retracts.
 	var goneNodes []graphstore.Node
 	var retracted []graphstore.UncausedTuple
 	if fits {
@@ -175,8 +181,8 @@ func (s *server) runArtifactRemoval(w http.ResponseWriter, r *http.Request, unto
 		// removal states every one of them gone, and retracts every link out of them, as a
 		// version holding none of them would, at the time and by the person of the document's
 		// own gone statement (refs.RemovedDocumentBlocks). An untouched document holds no block,
-		// so DELETE reads none.
-		if !untouched {
+		// so DELETE reads none, and a file or a picture holds none either.
+		if !untouched && artifact.Kind == "doc" {
 			project, parties := graphstore.SessionScope(artifact.Project, deref(artifact.SessionID))
 			record := refs.IndexedVersion{RefKey: artifact.RefKey, Writer: actor, Project: project, Parties: parties}
 			if goneNodes, retracted, err = refs.RemovedDocumentBlocks(r.Context(), tx, record, removedAt); err != nil {

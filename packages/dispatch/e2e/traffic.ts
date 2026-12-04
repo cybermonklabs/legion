@@ -55,7 +55,7 @@ function withoutFragment(url: string): string {
  * change of URL ends no count. The live socket's upgrade (`isLiveSocket`) never counts at all:
  * Playwright can report it as a request in flight for as long as the socket is open.
  */
-function watchInFlight(page: Page): (ms: number) => boolean {
+export function watchInFlight(page: Page): (ms: number) => boolean {
   /** Each request in flight, by the frame whose next commit of a new document ends its count.
    *  The navigation's own request is under none: it belongs to the document it loads, so that
    *  document's commit must not end it. */
@@ -226,15 +226,24 @@ export function watchApiRequests(page: Page): ApiRequests {
  *  navigation and network idle (nothing in flight for 1500 ms)"). */
 export const LOAD_QUIET_MS = 1_500;
 
-/** Fails unless the page has gone quiet, which is the moment a load's cost is read at. Measured
- *  on this pod, the same unchanged page counted 39, 35 and 38 requests when the count was taken
- *  at Playwright's `networkidle` instead: that window closes after 500 ms of quiet, which is
- *  less than a read waiting on another read's answer takes under load, so what it yields is
- *  whatever had arrived by then rather than what the load costs. */
-export async function expectLoadSettled(traffic: ApiRequests): Promise<void> {
+/** What a wait for a page's quiet reads of its traffic (`expectLoadSettled`): every watcher here
+ *  answers it, and `{ quietFor: watchInFlight(page) }` does with no request list kept. */
+export type QuietWatch = Pick<ApiRequests, "quietFor">;
+
+/** Fails unless the page has had nothing in flight for `quietMs` within 30 s, with `message` as
+ *  the failure's words. By default the window is a load's (`LOAD_QUIET_MS`), which is the moment a
+ *  load's cost is read at. Measured on this pod, the same unchanged page counted 39, 35 and 38
+ *  requests when the count was taken at Playwright's `networkidle` instead: that window closes
+ *  after 500 ms of quiet, which is less than a read waiting on another read's answer takes under
+ *  load, so what it yields is whatever had arrived by then rather than what the load costs. */
+export async function expectLoadSettled(
+  traffic: QuietWatch,
+  quietMs = LOAD_QUIET_MS,
+  message = "the page never went quiet, so its first load has no settled cost"
+): Promise<void> {
   await expect
-    .poll(() => traffic.quietFor(LOAD_QUIET_MS), {
-      message: "the page never went quiet, so its first load has no settled cost",
+    .poll(() => traffic.quietFor(quietMs), {
+      message,
       // The predicate reads only local state. Avoid the default one-second
       // polling backoff after the required quiet window has elapsed.
       intervals: [100],

@@ -126,7 +126,7 @@ function useBacklinkCountNotice(issueKey: string | undefined): void {
       }
     };
 
-    const onNotice = (count: number | null | undefined) => {
+    const onFrame = (count: number | null | undefined) => {
       if (!active) return;
       if (!focusManager.isFocused()) {
         heldCount = count;
@@ -144,7 +144,7 @@ function useBacklinkCountNotice(issueKey: string | undefined): void {
     };
 
     const unsubscribe = liveSocketFor(queryClient).subscribeBacklinkCount(issueKey, {
-      onNotice,
+      onFrame,
       onRefused: () => undefined,
     });
 
