@@ -8,6 +8,7 @@ import {
   say,
   scriptChat,
   scriptDecision,
+  warmTheDecisionPath,
 } from "./fake-models-helpers";
 import {
   ANSWER_ENDS_MS,
@@ -731,6 +732,7 @@ test("Enter on the line Do keeps its conversation in the bar, and opens no panel
 }) => {
   modelsLane();
   test.setTimeout(120_000);
+  await warmTheDecisionPath();
   await seedList();
   await scriptDecision({ default: decided("dispatch_issue_update", 0.99) });
   const words = "mark the comet work as started";

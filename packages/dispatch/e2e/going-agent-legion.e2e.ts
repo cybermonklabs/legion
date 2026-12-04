@@ -16,6 +16,7 @@ import {
   say,
   scriptChat,
   scriptDecision,
+  warmTheDecisionPath,
 } from "./fake-models-helpers";
 import {
   askTheAgent,
@@ -119,6 +120,7 @@ test("with a session set for new issues, Enter on File as a new issue files it a
 }) => {
   modelsLane();
   test.setTimeout(120_000);
+  await warmTheDecisionPath();
   await createProject({ key: "CORE", name: "Core" });
   await setLiveSessions([{ session_id: "new-issue-session", title: "New issues" }]);
   await setNewIssueSettings({ label: "", session: "new-issue-session" });

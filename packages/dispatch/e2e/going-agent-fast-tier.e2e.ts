@@ -9,6 +9,7 @@ import {
   releaseDecisions,
   scriptChat,
   scriptDecision,
+  warmTheDecisionPath,
 } from "./fake-models-helpers";
 import { bar, lineOnTop, newestRun, openBarOver, RUN_STEPS_MS, searchBox } from "./going-locators";
 import { seedCoreIssue, seedIssues } from "./going-panel";
@@ -75,6 +76,7 @@ test("Jev answers none: Ask", async ({ browser }) => {
 // SLOW(>=2s): a seeded issue and Jev's answer.
 test("Jev answering dispatch_issue_update makes the line on top Do", async ({ browser }) => {
   modelsLane();
+  await warmTheDecisionPath();
   await seedCoreIssue("Polish the telescope");
   await scriptDecision({ default: decided("dispatch_issue_update", 0.99) });
   await scriptChat({ default: prose("On it.") });
@@ -90,6 +92,7 @@ test("Jev answering dispatch_issue makes the line on top File as a new issue", a
   browser,
 }) => {
   modelsLane();
+  await warmTheDecisionPath();
   await seedCoreIssue("Polish the telescope");
   await scriptDecision({ default: decided("dispatch_issue", 0.99) });
   await scriptChat({ default: prose("A new issue.") });
@@ -105,6 +108,7 @@ test("on an issue's page Jev answering dispatch_issue makes the line on top File
   browser,
 }) => {
   modelsLane();
+  await warmTheDecisionPath();
   // The page: DEMO-7, the seventh issue of the project DEMO.
   const seeded = await seedIssues(
     [

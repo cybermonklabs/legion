@@ -3,7 +3,7 @@ import { request } from "node:https";
 import { fileURLToPath } from "node:url";
 
 import { test } from "@playwright/test";
-
+import { askGoingAndRead } from "./api";
 import type {
   ChatCallRecord,
   ChatReply,
@@ -218,4 +218,21 @@ export async function resetFakeModels(): Promise<void> {
     fixture("fakeChatModel", "PUT", "/__fixture/reset", {}),
     fixture("fakeDecisionModel", "PUT", "/__fixture/reset", {}),
   ]);
+}
+
+/** Makes this stack's first decision before a row reads the line a decision gives. A fresh
+ *  stack's first decision takes about twice as long as a later one, near the 500 ms after the
+ *  pause past which the bar drops Jev's answer (`LINE_WAIT_MS`), so a row whose own decision is
+ *  its stack's first can read Ask where it scripted Do. This asks one short answer as bob, whose
+ *  answers no row of alice's reads, reads it to its end, and clears both fakes again, so the
+ *  row's own scripts and counts start empty. */
+export async function warmTheDecisionPath(): Promise<void> {
+  if (!usesFakeModels) return;
+  await scriptDecision({ default: decided("none", 0.99) });
+  await scriptChat({ default: prose("Warm.") });
+  const stream = await askGoingAndRead("warm the decision path", { login: "bob" });
+  if (!/^event: end$/m.test(stream)) {
+    throw new Error(`the warm-up's short answer did not end: ${stream.slice(-300)}`);
+  }
+  await resetFakeModels();
 }

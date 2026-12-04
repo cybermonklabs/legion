@@ -17,6 +17,7 @@ import {
   say,
   scriptChat,
   scriptDecision,
+  warmTheDecisionPath,
 } from "./fake-models-helpers";
 import {
   approveAndFinish,
@@ -173,6 +174,7 @@ test("Undo of a new issue that has a route closes it, and the issue holds no mes
 }) => {
   modelsLane();
   test.setTimeout(120_000);
+  await warmTheDecisionPath();
   await createProject({ key: "CORE", name: "Core" });
   await setLiveSessions([{ session_id: "new-issue-owner", title: "Owner of new issues" }]);
   await setNewIssueSettings({ label: "", session: "new-issue-owner" });

@@ -11,6 +11,7 @@ import {
   runCalls,
   scriptChat,
   scriptDecision,
+  warmTheDecisionPath,
 } from "./fake-models-helpers";
 import {
   bar,
@@ -37,6 +38,7 @@ test("Esc in the bar's empty box while a Do run works stops it, and the bar stay
 }) => {
   modelsLane();
   test.setTimeout(120_000);
+  await warmTheDecisionPath();
   await createProject({ key: "CORE", name: "Core" });
   const key = (await createIssue({ project: "CORE", title: "Track the comet" })).key;
   await scriptDecision({ default: decided("dispatch_issue_update", 0.99) });

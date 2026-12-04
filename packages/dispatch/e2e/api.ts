@@ -520,6 +520,28 @@ export function getGoingCapability(options: ApiOptions = {}) {
   return get("/api/v1/going/capability", {}, options);
 }
 
+/** `POST /api/v1/going/requests`, then `GET /api/v1/going/requests/{id}/stream` read to its end:
+ *  one short answer to `words`, asked as the bar's pause asks it. It resolves with the stream's
+ *  text once the server has written its end or error frame. */
+export async function askGoingAndRead(words: string, options: ApiOptions = {}): Promise<string> {
+  const asked = await post("/api/v1/going/requests", { body: { words } }, options);
+  const headers = await userHeaders(options.login, options.process);
+  if (options.process !== undefined) Object.assign(headers, pinnedTo(options.process));
+  const response = await fetch(
+    new URL(
+      routeUrl("/api/v1/going/requests/{id}/stream", { id: asked.id }),
+      options.baseUrl ?? baseUrl
+    ),
+    { headers }
+  );
+  if (!response.ok) {
+    throw new Error(
+      `GET the stream of the going request ${asked.id} failed: ${response.status} ${await response.text()}`
+    );
+  }
+  return response.text();
+}
+
 /** `GET /api/v1/me/going-runs`: the caller's own command-bar runs, newest first, each with every
  *  part its record keeps. */
 export function listMyGoingRuns(
