@@ -5,12 +5,15 @@ import (
 	"encoding/json"
 	"log/slog"
 	"net/http"
+	"net/http/httptest"
+	"net/url"
 	"slices"
 	"strings"
 	"testing"
 
 	"github.com/sjawhar/envoy/internal/dispatch/graphcensus"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
+	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
 	"github.com/sjawhar/envoy/internal/logtest"
 	"github.com/sjawhar/envoy/internal/testwait"
@@ -139,6 +142,151 @@ func TestThePrioritiesReadSendsTheStoredStatementOnlyOnTheFastPath(t *testing.T)
 	if storedRows != 4 {
 		t.Errorf("the system pool holds %d priority_members rows of %s, want 4", storedRows, priority)
 	}
+}
+
+// TestAPriorityListForAViewerOfAPrivateProjectAnswersAsTheWalk checks that, with the fill of
+// priority_members done, a listing that names an `advances` key answers a viewer off the fast
+// path as the walk answers it. priority_members' policy passes its rows to the request role only
+// on the fast path (model.Viewer.ReadsEveryRow), so such a viewer reads no row of the table, and
+// the stored texts would drop each of its issues from the filter and list each with no `advances`
+// ids. Over the corpus of production's counts (seedListCorpus), with PRD01 made private and alice
+// (rlsOwner) its owner, so she sees every project and is off the fast path, each `advances` form
+// the merge base comparison drives (one id, two, none, any, a keyword beside an id) is asked of
+// /api/v1/issues unpaged and on two pages and of /api/v2/issues on its default page and another.
+// Each request must send the walking text, and answer the bytes that text answers under alice's
+// viewer on the same arguments. Each form matches issues there, and each form whose count the
+// corpus was built to answers that count, so no comparison is between two empty answers and the
+// walk reads every project's issues.
+//
+// Negative control: a storedListing that reads the fill alone (priorityMembersFilled), as main's
+// does, sends alice the stored texts, and fails this test on every request, on the statement sent
+// and on the answer.
+func TestAPriorityListForAViewerOfAPrivateProjectAnswersAsTheWalk(t *testing.T) {
+	t.Parallel()
+	corpus := seedListCorpus(t)
+	ctx := context.Background()
+	if _, err := corpus.database.Pool.Exec(ctx, `update priority_members_fill set done = true`); err != nil {
+		t.Fatalf("write the fill of priority_members done: %v", err)
+	}
+	t.Log(corpus.String())
+	trace := &speedTrace{}
+	handler, _, deps, served := newRegisteredTestServer(t, testServerOptions{store: corpus.database, tracer: trace, identity: headerIdentity(corpus.database)})
+	const private = "PRD01"
+	makeRLSPrivate(t, corpus.database, deps.Events, private)
+	requirePriorityMembersRead(t, served, true, "the list corpus with "+private+" private")
+	viewer := personViewer(t, corpus.database, rlsOwner)
+	if viewer.ReadsEveryRow() || !viewer.SeesProject(private) {
+		t.Fatalf("%s's viewer reads every row = %t and sees %s = %t, want a viewer off the fast path who sees it",
+			rlsOwner, viewer.ReadsEveryRow(), private, viewer.SeesProject(private))
+	}
+	asAlice := store.WithViewer(ctx, viewer)
+	walker := &server{deps: Deps{Store: storetest.Request(t, corpus.database)}}
+
+	largest, second, third := corpus.priorities[0], corpus.priorities[1], corpus.priorities[2]
+	for _, form := range []struct {
+		query string
+		// total is the count the walking text's answer must carry, 0 for any count above none.
+		total int
+	}{
+		{query: "advances=" + largest, total: listCorpusLargest},
+		{query: "advances=" + largest + "&advances=" + second},
+		{query: "advances=none", total: listCorpusIssues - listCorpusAdvancing},
+		{query: "advances=any", total: listCorpusAdvancing},
+		{query: "advances=none&advances=" + third},
+		{query: "advances=any&advances=" + third, total: listCorpusAdvancing},
+	} {
+		for _, request := range []struct{ target, walking string }{
+			{"/api/v1/issues?" + form.query, listIssuesQuery},
+			{"/api/v1/issues?" + form.query + "&limit=50", listIssuesPageQuery},
+			{"/api/v1/issues?" + form.query + "&limit=50&offset=100", listIssuesPageQuery},
+			{"/api/v2/issues?" + form.query, listIssuesV2PageQuery},
+			{"/api/v2/issues?" + form.query + "&limit=50&offset=100", listIssuesV2PageQuery},
+		} {
+			response, sent := listingRequest(t, handler, trace, request.target)
+			if sent.sql != request.walking {
+				t.Errorf("%s sent a statement that is not the walking text, to a viewer who reads no row of priority_members", request.target)
+			}
+			walked := viewedListingAnswer(t, asAlice, walker, request.target, request.walking, sent.arguments)
+			switch {
+			case walked.total == 0:
+				t.Errorf("%s answers no issue in the walking text, so its comparison proves nothing", request.target)
+			case form.total != 0 && walked.total != form.total:
+				t.Errorf("%s answers %d issues in the walking text, want the corpus's %d", request.target, walked.total, form.total)
+			}
+			holdToAnswer(t, request.target, "the server's answer", "the walking text's", servedListingAnswer(t, request.target, response.Body.Bytes()), walked)
+		}
+	}
+}
+
+// viewedListingAnswer runs statement on s's connections under ctx's viewer, through the scan the
+// route of target reads it with, and encodes the rows as that route writes them: /api/v2's page
+// of the limit and offset the last two arguments bind (newPage), and /api/v1's page beside its
+// count where target names one, or every row.
+func viewedListingAnswer(t *testing.T, ctx context.Context, s *server, target, statement string, arguments []any) listAnswer {
+	t.Helper()
+	parsed, err := url.Parse(target)
+	if err != nil {
+		t.Fatalf("parse %s: %v", target, err)
+	}
+	var cut *issuePage
+	v2 := strings.HasPrefix(parsed.Path, "/api/v2/")
+	if !v2 {
+		if cut, err = parseIssuePage(parsed.Query()); err != nil {
+			t.Fatalf("read the page of %s: %v", target, err)
+		}
+	}
+	var (
+		issues []model.IssueSummary
+		total  int
+	)
+	if v2 || cut != nil {
+		issues, total, err = s.scanIssuePage(ctx, statement, arguments)
+	} else {
+		issues, err = s.scanIssueSummaries(ctx, statement, arguments)
+		total = len(issues)
+	}
+	if err != nil {
+		t.Fatalf("run the listing statement of %s: %v", target, err)
+	}
+	response := httptest.NewRecorder()
+	switch {
+	case v2:
+		limit, limited := arguments[len(arguments)-2].(int)
+		offset, offsetted := arguments[len(arguments)-1].(int)
+		if !limited || !offsetted {
+			t.Fatalf("%s's last two arguments are %v and %v, want its page's limit and offset", target, arguments[len(arguments)-2], arguments[len(arguments)-1])
+		}
+		WriteJSON(response, http.StatusOK, newPage(issues, total, pageQuery{Limit: limit, Offset: offset}))
+	case cut != nil:
+		WriteJSON(response, http.StatusOK, cut.holding(issues, total))
+	default:
+		WriteJSON(response, http.StatusOK, issues)
+	}
+	answer := listAnswer{body: response.Body.Bytes(), total: total}
+	for _, issue := range issues {
+		answer.keys = append(answer.keys, issue.Key)
+	}
+	return answer
+}
+
+// servedListingAnswer is the answer the route of target wrote as body, with its issues' keys and
+// its count: an /api/v2 page's items and total, or /api/v1's listing (listAnswerKeys).
+func servedListingAnswer(t *testing.T, target string, body []byte) listAnswer {
+	t.Helper()
+	answer := listAnswer{body: body}
+	if !strings.HasPrefix(target, "/api/v2/") {
+		answer.keys, answer.total = listAnswerKeys(t, body, strings.Contains(target, "limit="))
+		return answer
+	}
+	var served page[model.IssueSummary]
+	if err := json.Unmarshal(body, &served); err != nil {
+		t.Fatalf("decode the page %s answered: %v", target, err)
+	}
+	answer.total = served.Total
+	for _, issue := range served.Items {
+		answer.keys = append(answer.keys, issue.Key)
+	}
+	return answer
 }
 
 // TestRunPriorityMembersFillRunsAsSystemWork verifies that RunPriorityMembersFill populates

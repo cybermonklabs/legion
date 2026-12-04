@@ -56,12 +56,15 @@ var (
 )
 
 // Once the fill of priority_members has recorded itself done (server.priorityMembersFilled), a
-// listing of the present whose request names an `advances` key takes the filter's members and
-// each row's `advances` from that table, in the stored texts below (server.storedListing). Until
-// then, at a cut, and for a request that names no `advances` key, it sends the walking texts
-// above, which walk issues.parent_key. The two answer the same bytes:
-// TestAPriorityListAnswersAsTheMergeBaseAnswers holds the stored texts to main's, and
-// TestAPriorityListAnswersAsTheMergeBaseAnswersBeforeTheFill the walking ones.
+// listing of the present whose request names an `advances` key, for a reader that sees every row
+// of that table, takes the filter's members and each row's `advances` from it, in the stored texts
+// below (server.storedListing). Until then, at a cut, for every other viewer, which reads no row
+// of priority_members, and for a request that names no `advances` key, it sends the walking texts
+// above, which walk issues.parent_key. For a reader that sees every row the two answer the same
+// bytes: TestAPriorityListAnswersAsTheMergeBaseAnswers holds the stored texts to main's, and
+// TestAPriorityListAnswersAsTheMergeBaseAnswersBeforeTheFill the walking ones;
+// TestAPriorityListForAViewerOfAPrivateProjectAnswersAsTheWalk holds a viewer of a private
+// project to the walking texts.
 var (
 	listIssuesStoredQuery           = issueSummaryQuery(false, false, true, listingStored)
 	listPinnedIssuesStoredQuery     = issueSummaryQuery(true, false, true, listingStored)
@@ -115,7 +118,9 @@ var (
 
 // selectText is the text a listing of the present sends: the paged one where SQL cuts the page,
 // the pinned one where the request lists the reader's pinned issues alone, and the stored one
-// where it reads the `advances` membership from priority_members (server.storedListing).
+// where it reads the `advances` membership from priority_members, which server.storedListing
+// answers only for a reader that sees every row of that table: any other viewer reads no row of
+// it.
 func (texts listingTexts) selectText(pinned, paged, stored bool) string {
 	switch {
 	case stored && pinned && paged:
@@ -136,14 +141,18 @@ func (texts listingTexts) selectText(pinned, paged, stored bool) string {
 	return texts.unpaged
 }
 
-// storedListing says whether a listing of the present sends the stored text: the fill of
-// priority_members is done (priorityMembersFilled) and the request names an `advances` key (an
-// id, `none` or `any`), the filter the stored members serve. `own=true` alone names none, and
-// filters nothing. A listing that names none keeps the walking text, which computes each row's
-// `advances` from the chain it already climbs: the stored text would scan priority_members for
-// the rows it lists, work that filters no row, and can make the generic plan read more.
+// storedListing says whether a listing of the present sends the stored text: the request names an
+// `advances` key (an id, `none` or `any`), the filter the stored members serve, and the read takes
+// the membership from priority_members (readsPriorityMembers): its reader sees every row of the
+// table and the fill is done. Every other viewer reads no row of priority_members, so the stored
+// text would drop each of its issues from the filter and list each with no `advances` ids; it
+// keeps the walking text, which reads the issues and relations the viewer sees. `own=true` alone
+// names no key, and filters nothing. A listing that names none keeps the walking text, which
+// computes each row's `advances` from the chain it already climbs: the stored text would scan
+// priority_members for the rows it lists, work that filters no row, and can make the generic plan
+// read more.
 func (s *server) storedListing(ctx context.Context, namesAdvances bool) bool {
-	return namesAdvances && s.priorityMembersFilled(ctx)
+	return namesAdvances && s.readsPriorityMembers(ctx)
 }
 
 // issueSummaryQuery writes one listing statement. `matched` applies every filter to `issues i`
@@ -673,14 +682,15 @@ func issueAdvancesFilterTermsJoining(live string) string {
 // issueAdvancesFilterTermsStored are issueAdvancesFilterTerms read from priority_members rather
 // than walked: the same two terms `matched` tests, over the same parameters ($11 the ids named,
 // $12 none, $13 any, $15 own). The server sends them only for a request that names an `advances`
-// key (server.storedListing), and each arm reads rows only for the keys it answers. A row of the
-// table is an issue that advances a priority, by its own relation or by one above it, so
-// `advancing` is its rows for the live priorities (priorityMembersLive): those of a named id,
-// `named`, and, where the request asks for none or any, the rest too, not `named`, as the walk's
-// seeds are every relation then. `advances_originating` is the issues whose own relation to a
-// live priority no issue 1 to parentDepthCap links above them states too: the stored row's `own`
-// and not its `inherited`, which the table reads over the same climb as advancesOriginTerms. It
-// is read only under `?own=true`.
+// key, from a reader that sees every row of the table (server.storedListing), and each arm reads
+// rows only for the keys it answers. A row of the table is an issue that advances a priority, by
+// its own relation or by one above it, so `advancing` is its rows for the live priorities
+// (priorityMembersLive): those of a named id, `named`, and, where the request asks for none or
+// any, the rest too, not `named`, as the walk's seeds are every relation then.
+// `advances_originating` is the issues whose own relation to a live priority no issue 1 to
+// parentDepthCap links above them states too: the stored row's `own` and not its `inherited`,
+// which the table reads over the same climb as advancesOriginTerms. It is read only under
+// `?own=true`.
 var issueAdvancesFilterTermsStored = `advances_originating as (
 		select m.issue_key as key, bool_or(m.priority_id = any($11::text[])) as named
 		from priority_members m

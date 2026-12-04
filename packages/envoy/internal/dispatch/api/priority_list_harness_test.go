@@ -19,10 +19,11 @@ import (
 
 // The harness the listing's tests share: the request that reads back the listing statement it
 // sent, a server whose one connection runs every statement under a forced plan, and that
-// statement's plan and counts on that connection. Its readers are the seven tests
+// statement's plan and counts on that connection. Its readers are the eight tests
 // TestAPriorityListAnswersWithinItsBoundOnEveryPlan,
 // TestAPriorityListAnswersAsTheMergeBaseAnswers,
 // TestAPriorityListAnswersAsTheMergeBaseAnswersBeforeTheFill,
+// TestAPriorityListForAViewerOfAPrivateProjectAnswersAsTheWalk,
 // TestAPriorityListStatementPrefixStopsAtTheFirstParameterOrConstant,
 // TestNoListingRequestReadsMoreOnTheGenericPlan and TestNoListingShapeReadsMoreThanMainsText, and
 // TestListIssuesOrderMatchesEnUSOnKeysAndRanksThatSortApart.
@@ -31,7 +32,8 @@ import (
 // sends (issueSummaryQuery), and the four GET /api/v2/issues sends over the filters of /api/v2
 // (listIssuesV2Query and the three beside it), which issueListingQuery writes as it writes the
 // four, each of them as walked and as read from priority_members (the stored texts, which the
-// server sends once the fill is done, and only for a request that names an `advances` key).
+// server sends once the fill is done, only for a request that names an `advances` key and only to
+// a reader that sees every row of priority_members).
 var listingStatements = []string{
 	listIssuesQuery, listPinnedIssuesQuery, listIssuesPageQuery, listPinnedIssuesPageQuery,
 	listIssuesV2Query, listPinnedIssuesV2Query, listIssuesV2PageQuery, listPinnedIssuesV2PageQuery,
