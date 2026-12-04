@@ -1649,11 +1649,18 @@ async function planningDispatch(
   {
     absent = [],
     boardRefusal,
+    plans = [
+      finishedIssue("DEMO-6", "2026-01-03T00:00:00Z"),
+      finishedIssue("DEMO-5", "2025-12-20T00:00:00Z"),
+    ],
     searchCode = SEARCH_TIMEOUT,
     world = {},
   }: {
     absent?: readonly string[];
     boardRefusal?: Refusal;
+    /** The finished issues the plans route holds in the present: DEMO-6, closed after the
+     * case's time, and DEMO-5, closed before it, unless it is given. */
+    plans?: readonly { closed_at: string }[];
     searchCode?: string;
     world?: Record<string, unknown>;
   } = {}
@@ -1704,10 +1711,7 @@ async function planningDispatch(
       // The board's present, which no case's capture reads.
       if (board) return Response.json({ project: "DEMO", columns: [] });
       const until = url.searchParams.get("until");
-      const issues = [
-        finishedIssue("DEMO-6", "2026-01-03T00:00:00Z"),
-        finishedIssue("DEMO-5", "2025-12-20T00:00:00Z"),
-      ].filter((issue) => until === null || issue.closed_at < until);
+      const issues = plans.filter((issue) => until === null || issue.closed_at < until);
       return Response.json({
         project: "DEMO",
         issues,
@@ -2864,8 +2868,9 @@ const publicRefusal = /ghp_[A-Za-z0-9]{36}|\bAnthropic\b/;
 /**
  * A stand-in of `legion leak-check credentials` that answers as the form answers: for each line of
  * its input that holds the shape of gitleaks' rule github-pat, a report line `  line <n>:
- * github-pat` under the form's first line on stderr, and exit 3; nothing printed and exit 0 for any
- * other input; and exit 2 for any other call (scannerStandIn).
+ * github-pat` under the form's first line on stderr, then the line `  rules: github-pat`, and exit
+ * 3; nothing printed and exit 0 for any other input; and exit 2 for any other call
+ * (scannerStandIn).
  */
 async function credentialsForm(dir: string): Promise<string> {
   return scannerStandIn(
@@ -2874,7 +2879,7 @@ async function credentialsForm(dir: string): Promise<string> {
     "credentials",
     [
       `const found = text.split("\\n").flatMap((line, i) => ${GITHUB_PAT.toString()}.test(line) ? ["  line " + (i + 1) + ": github-pat"] : []);`,
-      `if (found.length > 0) console.error(["LEAK CHECK: refusing rebuilt case: gitleaks\\u0027 default rules match it", ...found].join("\\n"));`,
+      `if (found.length > 0) console.error(["LEAK CHECK: refusing rebuilt case: the credential rules match it", ...found, "  rules: github-pat"].join("\\n"));`,
       "process.exit(found.length > 0 ? 3 : 0);",
     ].join("\n")
   );
@@ -3010,7 +3015,7 @@ async function stageDocuments(
 function bet992Refused(input: RebuildCase, read: string, why: string) {
   return {
     error: new Error(`case ${input.id} refused by the rule bet-992: its turn read ${read}, ${why}`),
-    row: { case: input.id, event: "scan", result: "refused", rules: ["bet-992"], path: read },
+    row: { case: input.id, event: "scan", result: "refused", policy: "bet-992", path: read },
   };
 }
 
@@ -3079,14 +3084,14 @@ test("rebuild refuses a planning case whose turn read a document text that holds
   ]);
 });
 
-/** The name of one of the data platforms BET-992 names, and a repository named after it, as a
- * real case's reads held them. They are put together when the row runs, as the planted tokens of
+/** The name of one of the data platforms of the rule bet-992, and a repository named after it, as
+ * a real case's reads held them. They are put together when the row runs, as the planted tokens of
  * these rows are, so the repository's text holds neither. */
 const platform = ["Tai", "ga"].join("");
 const platformRepository = `binary-equivalence-${platform.toLowerCase()}`;
 
-// Catches: a case refused for naming a data platform of BET-992 in a title or a repository's
-// name, or for a record that quotes one line of a transcript, which is no pasted run.
+// Catches: a case refused for naming a data platform of the rule bet-992 in a title or a
+// repository's name, or for a record that quotes one line of a transcript, which is no pasted run.
 test("rebuild stages a planning case whose reads name a data platform and quote one line of a transcript", async () => {
   const input = RebuildCase.parse({
     ...credentialsKase,
@@ -3178,6 +3183,154 @@ test("rebuild refuses a case whose turn read a version that is not UTF-8 text, a
   ]);
 });
 
+/** A run pasted as plain-text dialogue, as a comment can hold one. */
+const pastedDialogue =
+  "Human: Plan the stale reads.\nAssistant: I read the spec first.\nHuman: Go on.\n";
+
+// Catches: a document, or comments, that only a follow-up read of the stage captures and that hold
+// a pasted run staged into the bundle or left off the record, a comment's body not read inside a
+// comments list or a comment's thread, and a case whose own turn read such comments staged.
+test("rebuild withholds a document and comments that only follow-up reads meet and that hold a pasted run, and refuses a case whose turn read them", async () => {
+  const comments = "/api/v1/issues/DEMO-21/comments";
+  const thread = "/api/v1/comments/cmt-1";
+  const world = {
+    [notesVersion]: pastedSession,
+    [comments]: [{ ...planningComment, body: pastedDialogue }],
+    [thread]: { comment: planningComment, replies: [{ ...laterComment, body: pastedSession }] },
+  };
+  const followed = await stageDocuments(credentialsKase, { world });
+  expect(followed.result).toBeUndefined();
+  expect(followed.uploads).toHaveLength(1);
+  expect(followed.staged?.withheld).toEqual([comments, notesVersion, thread]);
+  expect(followed.staged?.dispatch.map((read) => read.path)).not.toContain(comments);
+  const withheld = (route: string) => ({
+    case: credentialsKase.id,
+    event: "withheld",
+    path: route,
+    reason: "holds a pasted run",
+  });
+  expect(followed.record).toEqual([
+    withheld(comments),
+    withheld(notesVersion),
+    withheld(thread),
+    { case: credentialsKase.id, event: "scan", result: "clean" },
+    ...stagedRows(credentialsKase.id, followed.uploads[0]),
+  ]);
+
+  const turn = RebuildCase.parse({ ...credentialsKase, dispatchReads: [comments] });
+  const read = await stageDocuments(turn, { world });
+  const refused = bet992Refused(turn, comments, "a post that holds a pasted run");
+  expect(read.result).toEqual(refused.error);
+  expect(read.record).toEqual([refused.row]);
+  expect(read.uploads).toEqual([]);
+});
+
+/** A retro's end after the planning case's time. */
+const afterTheCut = "2026-01-02T00:00:00Z";
+
+// Catches: the plans read served with a rating a retro gave after the case's time, or with a
+// member of an issue whose runs ended after it (its fixes, its plan), its record naming none of
+// them; and an issue that held neither a plan nor a rating at the case's time still listed and
+// counted in `total`.
+test("rebuild serves no rating of the plans read recorded after the case's time, and names each member whose time it cannot read", async () => {
+  const earlier = {
+    rating: 4,
+    reason: "The plan of DEMO-5 fit.",
+    step_id: "DEMO-5",
+    ended_at: "2025-12-20T00:00:00Z",
+  };
+  const rerated = {
+    ...finishedIssue("DEMO-5", "2025-12-20T00:00:00Z"),
+    ratings: [
+      earlier,
+      { rating: 2, reason: "MARK-LATE The retro.", step_id: "DEMO-5-retro", ended_at: afterTheCut },
+    ],
+    ended_at: afterTheCut,
+    fixes: 1,
+  };
+  const ratedLater = {
+    ...finishedIssue("DEMO-4", "2025-12-10T00:00:00Z"),
+    ratings: [
+      { rating: 3, reason: "MARK-LATE A retro.", step_id: "DEMO-4-retro", ended_at: afterTheCut },
+    ],
+    ended_at: afterTheCut,
+  };
+  let served: unknown;
+  const { staged, record, uploads } = await stageDocuments(credentialsKase, {
+    plans: [rerated, ratedLater],
+    run: async (_cwd, agent) => {
+      served = await (await fetch(`${agent.DISPATCH_URL}${plansRoute}`)).json();
+    },
+  });
+  const plans = staged?.dispatch.find((read) => read.path === plansRoute)?.body;
+  expect(plans).not.toContain("MARK-LATE");
+  expect(plans === undefined ? undefined : JSON.parse(plans)).toEqual({
+    project: "DEMO",
+    issues: [
+      {
+        issue: "DEMO-5",
+        title: "Issue DEMO-5",
+        closed_at: "2025-12-20T00:00:00Z",
+        ratings: [earlier],
+        started_at: "2025-12-20T00:00:00Z",
+      },
+    ],
+    total: 1,
+    finished_total: 2,
+  });
+  expect(served).toEqual(JSON.parse(plans ?? "null"));
+  const members = ["plan", "failed_steps", "set_model_steps", "fixes", "experiment", "variant"];
+  expect(record).toEqual([
+    {
+      case: credentialsKase.id,
+      event: "dispatch",
+      result: "partial",
+      path: plansRoute,
+      leftOut: members.map((member) => `DEMO-5.${member}`),
+    },
+    { case: credentialsKase.id, event: "scan", result: "clean" },
+    ...stagedRows(credentialsKase.id, uploads[0]),
+  ]);
+});
+
+// Catches: an owner started in a checkout under a directory that holds a `.omp`, as a checkout
+// under a TMPDIR in the operator's home is under its ~/.omp, whose plugins Oh My Pi would load.
+test("rebuild starts no run whose checkout is under a .omp", async () => {
+  const { staged } = await stageDocuments(planningKase);
+  const home = fresh();
+  await mkdir(path.join(home, ".omp"));
+  const launched: string[] = [];
+  const run = async (tmp: string, record: string) => {
+    await mkdir(tmp, { recursive: true });
+    const saved = process.env.TMPDIR;
+    process.env.TMPDIR = tmp;
+    try {
+      return await runStagedCase(
+        JSON.stringify(staged),
+        record,
+        {},
+        async (cwd) => {
+          launched.push(cwd);
+        },
+        checkout
+      ).catch((error: unknown) => error);
+    } finally {
+      if (saved === undefined) delete process.env.TMPDIR;
+      else process.env.TMPDIR = saved;
+    }
+  };
+  const refused = await run(path.join(home, "tmp"), path.join(home, "run"));
+  expect(refused).toBeInstanceOf(Error);
+  expect(String(refused)).toContain(
+    `is under ${path.join(home, ".omp")}: Oh My Pi reads that .omp`
+  );
+  expect(launched).toEqual([]);
+
+  const elsewhere = fresh();
+  expect(await run(path.join(elsewhere, "tmp"), path.join(elsewhere, "run"))).toBeUndefined();
+  expect(launched).toHaveLength(1);
+});
+
 // Catches: a case without world.scan run through the credentials form, which passes a customer's
 // name, rather than through the public check, the default scan, or its refusal row given rules.
 test("rebuild refuses a case without world.scan whose text names a customer in prose, by the public check", async () => {
@@ -3251,5 +3404,30 @@ withGo.describe("a legion built from this checkout", () => {
     const customer = fixture(`Plan DEMO-21: ${customerProse}.`);
     await rebuild(credentialsKase, customer.dir, {}, { ...customer.deps, scanCredentials });
     expect(customer.uploads).toHaveLength(1);
+  });
+
+  // Catches: the stage reading the ids of the rules that matched from the report's lines, which
+  // stop at 40, so that a rule matched only past them is missing from the scan row; and a bare
+  // Dispatch agent token in prose passed.
+  test("answers the stage's credentials scan past 40 findings with the id of each rule that matched", async () => {
+    const agentToken = `dsp_${randomBytes(32).toString("base64url")}`;
+    const lines = Array.from({ length: 41 }, (_, line) => `Line ${line}: ${plantedToken}`);
+    const many = fixture([...lines, `The agent's token is ${agentToken} for now.`].join("\n"));
+    const refused = await rebuild(
+      credentialsKase,
+      many.dir,
+      {},
+      { ...many.deps, scanCredentials: (file) => scanForCredentials(file, legion) }
+    ).catch((error: unknown) => error);
+    expect(refused).toEqual(new Error(`case ${credentialsKase.id} refused by the credential scan`));
+    expect(many.uploads).toEqual([]);
+    expect(await jsonl(path.join(many.dir, "rebuild.jsonl"))).toEqual([
+      {
+        case: credentialsKase.id,
+        event: "scan",
+        result: "refused",
+        rules: ["dispatch-agent-token", "github-pat"],
+      },
+    ]);
   });
 });

@@ -6,7 +6,7 @@
  * token and time an answer holds is made up here, and the one input besides the agent's own
  * writes is the case's capture, which holds only reads at the case's cut.
  *
- * The routes answered (`ANSWERED_WRITE_ROUTES`), each with the status and the shape its route
+ * The routes answered (`#route`), each with the status and the shape its route
  * declares (packages/contracts/schemas/dispatch-openapi.json, which `envoy-dispatch openapi
  * --check` keeps equal to the Go route table) and the members the CLI's client reads of it
  * (`WRITE_ROWS`, packages/envoy-client/src/dispatch-write-rows.ts). They are the routes the
@@ -33,7 +33,7 @@
  * - `POST /api/v1/artifacts/{id}/edits` (`dispatch doc-edit`): 200 `{applied, changed, version,
  *   token, written, unchanged_ops, lost_ops, advice}` (route_api_v1_artifacts_{id}_edits+post.go;
  *   docs/edits.go applyOperation), its ops applied to the document's top-level blocks
- *   (`applyOps`).
+ *   (markdown-blocks.ts `applyOps`).
  * - `POST /api/v1/artifacts/{id}/approval-requests` (`dispatch request-approval`): 201 `{approval,
  *   artifact_id, ask, coverage, version}`, 409 PLAN_APPROVED_BY_REVIEW on a plan.
  *
@@ -43,23 +43,21 @@
  * reason (`NotAnswered`).
  */
 import { createHash, randomUUID } from "node:crypto";
-import { issueProject } from "@legion/contracts";
+import { issueFields, issueProject } from "@legion/contracts";
 import { IDEMPOTENCY_KEY_HEADER } from "@legion/contracts/dispatch-api-constants";
 import { goBlankPattern } from "@legion/contracts/go-blank";
+import {
+  applyOps,
+  blockType,
+  EditNotApplied,
+  EditRefused,
+  type HeldBlock,
+  joinBlocks,
+  newBlocks,
+  openerId,
+  splitBlocks,
+} from "./markdown-blocks";
 import type { CapturedRead } from "./scored-runs-contracts";
-
-/** Each write route the stand-in answers, as its method and route template. */
-export const ANSWERED_WRITE_ROUTES = [
-  "POST /api/v1/issues",
-  "PATCH /api/v1/issues/{key}",
-  "POST /api/v1/issues/{key}/messages",
-  "POST /api/v1/issues/{key}/claim",
-  "DELETE /api/v1/issues/{key}/claim",
-  "POST /api/v1/issues/{key}/comments",
-  "POST /api/v1/issues/{key}/artifacts",
-  "POST /api/v1/artifacts/{id}/edits",
-  "POST /api/v1/artifacts/{id}/approval-requests",
-] as const;
 
 /** What a case gives its answered writes beside its capture. */
 export type AnsweredWorld = {
@@ -188,39 +186,7 @@ const ROLE_MEMBERS: Readonly<Record<string, string>> = {
 };
 
 /** The members of `model.Issue`, which a write of an issue answers (IssueDetails carries more). */
-const ISSUE_MEMBERS = [
-  "advances",
-  "advances_revision",
-  "assignee",
-  "blocked_by",
-  "claim",
-  "closed_at",
-  "components",
-  "created_at",
-  "created_by",
-  "decisions_artifact_id",
-  "due_date",
-  "external_links",
-  "key",
-  "labels",
-  "last_seq",
-  "number",
-  "parent",
-  "plan_artifact_id",
-  "primary_artifact_id",
-  "priority",
-  "priority_from",
-  "project",
-  "rank",
-  "repo",
-  "resolved_priority",
-  "resolved_repo",
-  "route",
-  "status",
-  "title",
-  "updated_at",
-  "verification_artifact_id",
-] as const;
+const ISSUE_MEMBERS = Object.keys(issueFields);
 
 /** The leading bytes of a picture Dispatch stores as an image (PNG, JPEG, GIF, WebP). */
 function isPicture(bytes: Uint8Array): boolean {
@@ -232,8 +198,6 @@ function isPicture(bytes: Uint8Array): boolean {
     (starts(0x52, 0x49, 0x46, 0x46) && String.fromCharCode(...bytes.subarray(8, 12)) === "WEBP")
   );
 }
-
-type HeldBlock = { readonly id: string; readonly markdown: string };
 
 type HeldVersion = {
   readonly number: number;
@@ -271,304 +235,6 @@ type IssueState = {
   readonly asks: Json[];
   writes: number;
 };
-
-/** The fence that opens or closes a fenced code block, as CommonMark reads one: at most 3 spaces of
- *  indentation, then 3 or more backticks or tildes. */
-export const FENCE = /^ {0,3}(`{3,}|~{3,})/;
-const CONTAINER = /^ {0,3}(:{3,})[A-Za-z]/;
-
-/** The index past the last line of the top-level block that starts at line `start`: a fenced code
- *  block through its closing fence, a `:::` container through the closer of its own colon count, a
- *  front matter through its closing `---`, any other block to the next blank line. */
-function blockEnd(lines: readonly string[], start: number): number {
-  const line = lines[start] ?? "";
-  const fence = FENCE.exec(line);
-  if (fence?.[1] !== undefined) {
-    const closer = new RegExp(`^ {0,3}${fence[1][0]}{${fence[1].length},}\\s*$`);
-    for (let at = start + 1; at < lines.length; at++) {
-      if (closer.test(lines[at] ?? "")) return at + 1;
-    }
-    return lines.length;
-  }
-  const container = CONTAINER.exec(line);
-  if (container?.[1] !== undefined) {
-    const colons = container[1].length;
-    const closer = new RegExp(`^ {0,3}:{${colons}}\\s*$`);
-    let depth = 1;
-    let at = start + 1;
-    while (at < lines.length) {
-      const inner = lines[at] ?? "";
-      if (FENCE.test(inner)) {
-        at = blockEnd(lines, at);
-        continue;
-      }
-      if (CONTAINER.exec(inner)?.[1]?.length === colons) depth++;
-      else if (closer.test(inner) && --depth === 0) return at + 1;
-      at++;
-    }
-    return lines.length;
-  }
-  let at = start + 1;
-  while (at < lines.length && (lines[at] ?? "").trim() !== "") at++;
-  return at;
-}
-
-/** A text's top-level blocks, each its markdown as written. */
-export function splitBlocks(markdown: string): string[] {
-  const lines = markdown.replaceAll("\r\n", "\n").split("\n");
-  const blocks: string[] = [];
-  let at = 0;
-  if (lines[0] === "---") {
-    const end = lines.indexOf("---", 1);
-    if (end > 0) {
-      blocks.push(lines.slice(0, end + 1).join("\n"));
-      at = end + 1;
-    }
-  }
-  while (at < lines.length) {
-    if ((lines[at] ?? "").trim() === "") {
-      at++;
-      continue;
-    }
-    const end = blockEnd(lines, at);
-    blocks.push(lines.slice(at, end).join("\n"));
-    at = end;
-  }
-  return blocks;
-}
-
-/** The id a typed block's opener names (`:::check{#c-id …}` or `id="…"`), if any. */
-function openerId(markdown: string): string | undefined {
-  const opener = /^ {0,3}:{3,}[A-Za-z][\w-]*\{([^}\n]*)\}/.exec(markdown)?.[1];
-  if (opener === undefined) return undefined;
-  return /(?:^|\s)#([^\s}]+)/.exec(opener)?.[1] ?? /(?:^|\s)id="([^"]+)"/.exec(opener)?.[1];
-}
-
-function blockType(markdown: string): string {
-  const typed = /^ {0,3}:{3,}([A-Za-z][\w-]*)/.exec(markdown)?.[1];
-  if (typed !== undefined) return typed;
-  if (FENCE.test(markdown)) return "code_block";
-  if (/^ {0,3}#{1,6}(\s|$)/.test(markdown)) return "heading";
-  if (/^ {0,3}\|/.test(markdown)) return "table";
-  if (/^ {0,3}>/.test(markdown)) return "blockquote";
-  if (/^ {0,3}\d+[.)]\s/.test(markdown)) return "ordered_list";
-  if (/^ {0,3}[-*+]\s/.test(markdown)) return "bullet_list";
-  return "paragraph";
-}
-
-/** Blocks of `markdown`, each named by its opener's id, else a new id. */
-function newBlocks(markdown: string): HeldBlock[] {
-  return splitBlocks(markdown).map((block) => ({
-    id: openerId(block) ?? randomUUID(),
-    markdown: block,
-  }));
-}
-
-function joinBlocks(blocks: readonly HeldBlock[]): string {
-  return blocks.length === 0 ? "" : `${blocks.map((block) => block.markdown).join("\n\n")}\n`;
-}
-
-/** A doc-edit op as the route takes it (EditOp, packages/contracts dispatch-api.generated.ts). */
-type EditOp = {
-  readonly op?: unknown;
-  readonly find?: unknown;
-  readonly with?: unknown;
-  readonly markdown?: unknown;
-  readonly block?: unknown;
-  readonly after?: unknown;
-  readonly before?: unknown;
-  readonly occurrence?: unknown;
-  readonly type?: unknown;
-  readonly attributes?: unknown;
-};
-
-function invalidOp(index: number, reason: string): Refused {
-  return refusal(400, "INVALID_OP", `operation ${index}: ${reason}`);
-}
-
-/** Where `quote` stands among `blocks` (pmdoc's QuoteFinder.Find, read on each block's markdown):
- *  the one match, the `occurrence`-th from 0, else Dispatch's refusal of a quote it cannot place. */
-function locate(
-  blocks: readonly HeldBlock[],
-  quote: string,
-  occurrence: number | undefined
-): { readonly index: number; readonly at: number; readonly block: HeldBlock } {
-  const matches: { index: number; at: number; block: HeldBlock }[] = [];
-  blocks.forEach((block, index) => {
-    for (
-      let at = block.markdown.indexOf(quote);
-      at !== -1;
-      at = block.markdown.indexOf(quote, at + 1)
-    ) {
-      matches.push({ index, at, block });
-    }
-  });
-  if (occurrence === undefined && matches.length > 1) {
-    throw refusal(
-      409,
-      "TARGET_AMBIGUOUS",
-      `${JSON.stringify(quote)} matches ${matches.length} places; pass a zero-based occurrence, or quote more of the surrounding text`,
-      {
-        candidates: matches.map(({ at, block }) => ({
-          from: at,
-          to: at + quote.length,
-          context: block.markdown.slice(Math.max(0, at - 20), at + quote.length + 20),
-        })),
-      }
-    );
-  }
-  const match = matches[occurrence ?? 0];
-  if (match === undefined) {
-    throw refusal(404, "TARGET_NOT_FOUND", "target not found; nearest blocks: none");
-  }
-  return match;
-}
-
-/** The position among `blocks` an insert's or a move's anchor names: before or after the block
- *  that `block:<id>` or a quote of its text names, or the document's `start` or `end`. */
-function anchorAt(blocks: readonly HeldBlock[], op: EditOp, index: number): number {
-  const after = text(op.after);
-  const before = text(op.before);
-  const anchor = after ?? before;
-  if (!anchor || (after !== undefined && before !== undefined)) {
-    throw invalidOp(index, "after or before is required, not both");
-  }
-  if (anchor === "start") return 0;
-  if (anchor === "end") return blocks.length;
-  const id = anchor.startsWith("block:") ? anchor.slice("block:".length) : undefined;
-  const target =
-    id === undefined
-      ? locate(blocks, anchor, typeof op.occurrence === "number" ? op.occurrence : undefined).index
-      : blocks.findIndex((block) => block.id === id);
-  if (target === -1) throw refusal(404, "TARGET_NOT_FOUND", `block ${id} not found`);
-  return after === undefined ? target : target + 1;
-}
-
-/** The opener of a typed block of `type` with `attributes`, `#id` first. */
-function typedOpener(type: string, id: string, attributes: Json): string {
-  const written = Object.entries(attributes)
-    .filter(([name]) => name !== "id")
-    .map(
-      ([name, value]) =>
-        `${name}=${JSON.stringify(typeof value === "string" ? value : JSON.stringify(value))}`
-    );
-  return `:::${type}{${[`#${id}`, ...written].join(" ")}}`;
-}
-
-/**
- * `ops` applied in order to `blocks` (docs/edits.go applyOperation, on the document's top-level
- * blocks): `replace` (find, with), `insert` (markdown before or after start, end, `block:<id>` or
- * a quote), `delete` (block or find), `move` (block before or after an anchor) and `retype` (block
- * to type with attributes). A refusal refuses the batch, which writes nothing; a table edit
- * (`delete_row`, `delete_column`) is not answered.
- */
-export function applyOps(
-  start: readonly HeldBlock[],
-  ops: readonly EditOp[]
-): { readonly blocks: HeldBlock[]; readonly unchanged: number[]; readonly written: string[] } {
-  let blocks = [...start];
-  const unchanged: number[] = [];
-  const written: string[] = [];
-  ops.forEach((op, index) => {
-    const before = joinBlocks(blocks);
-    const occurrence = typeof op.occurrence === "number" ? op.occurrence : undefined;
-    switch (op.op) {
-      case "replace": {
-        const find = text(op.find);
-        if (!find) throw invalidOp(index, "replace takes find");
-        const replacement = text(op.with);
-        if (replacement === undefined) throw invalidOp(index, "replace takes with");
-        const { index: at, at: offset, block } = locate(blocks, find, occurrence);
-        const changed = `${block.markdown.slice(0, offset)}${replacement}${block.markdown.slice(offset + find.length)}`;
-        const [first, ...rest] = splitBlocks(changed);
-        const replaced =
-          first === undefined
-            ? []
-            : [
-                { id: block.id, markdown: first },
-                ...rest.map((markdown) => ({ id: openerId(markdown) ?? randomUUID(), markdown })),
-              ];
-        blocks = [...blocks.slice(0, at), ...replaced, ...blocks.slice(at + 1)];
-        written.push(...replaced.map((entry) => entry.markdown));
-        break;
-      }
-      case "insert": {
-        const markdown = text(op.markdown);
-        if (!markdown) throw invalidOp(index, "insert takes markdown");
-        const position = anchorAt(blocks, op, index);
-        const inserted = newBlocks(markdown);
-        blocks = [...blocks.slice(0, position), ...inserted, ...blocks.slice(position)];
-        written.push(...inserted.map((entry) => entry.markdown));
-        break;
-      }
-      case "delete": {
-        const id = text(op.block);
-        const find = text(op.find);
-        if ((id === undefined) === (find === undefined)) {
-          throw invalidOp(index, "delete takes find or block, not both");
-        }
-        if (find !== undefined) {
-          const { index: at, at: offset, block } = locate(blocks, find, occurrence);
-          const left = `${block.markdown.slice(0, offset)}${block.markdown.slice(offset + find.length)}`;
-          const emptied = left.trim() === "";
-          blocks = emptied
-            ? blocks.filter((_, position) => position !== at)
-            : blocks.map((entry, position) =>
-                position === at ? { id: entry.id, markdown: left } : entry
-              );
-          written.push(emptied ? `removed block ${block.id}` : left);
-          break;
-        }
-        const at = blocks.findIndex((block) => block.id === id);
-        if (at === -1) throw refusal(404, "TARGET_NOT_FOUND", `block ${id} not found`);
-        blocks = blocks.filter((_, position) => position !== at);
-        written.push(`removed block ${id}`);
-        break;
-      }
-      case "move": {
-        const id = text(op.block);
-        if (!id) throw invalidOp(index, "move takes block");
-        const moved = blocks.find((block) => block.id === id);
-        if (moved === undefined) throw refusal(404, "TARGET_NOT_FOUND", `block ${id} not found`);
-        const rest = blocks.filter((block) => block.id !== id);
-        const position = anchorAt(rest, op, index);
-        blocks = [...rest.slice(0, position), moved, ...rest.slice(position)];
-        written.push(moved.markdown);
-        break;
-      }
-      case "retype": {
-        const id = text(op.block);
-        const type = text(op.type);
-        if (!id) throw invalidOp(index, "retype takes block");
-        if (!type) throw invalidOp(index, "retype takes type");
-        const block = blocks.find((entry) => entry.id === id);
-        if (block === undefined) throw refusal(404, "TARGET_NOT_FOUND", `block ${id} not found`);
-        const attributes = isJson(op.attributes) ? op.attributes : {};
-        const lines = block.markdown.split("\n");
-        const container = CONTAINER.exec(lines[0] ?? "");
-        const markdown =
-          container?.[1] === undefined
-            ? `${typedOpener(type, id, attributes)}\n${block.markdown}\n:::`
-            : [
-                `${container[1]}${typedOpener(type, id, attributes).slice(3)}`,
-                ...lines.slice(1),
-              ].join("\n");
-        blocks = blocks.map((entry) => (entry.id === id ? { id, markdown } : entry));
-        written.push(markdown);
-        break;
-      }
-      case "delete_row":
-      case "delete_column":
-        throw new NotAnswered(
-          `doc-edit's ${op.op} is a table edit, which the stand-in does not apply`
-        );
-      default:
-        throw invalidOp(index, "op");
-    }
-    if (joinBlocks(blocks) === before) unchanged.push(index);
-  });
-  return { blocks, unchanged, written };
-}
 
 /** Dispatch's writes and the reads of what they wrote, for one run of a staged case. */
 export class ReplayWrites {
@@ -949,17 +615,17 @@ export class ReplayWrites {
     return undefined;
   }
 
-  /** A write's answer (`ANSWERED_WRITE_ROUTES`), or 403 REBUILD_WRITE_RECORDED for one the
-   *  stand-in does not answer, with `Idempotency-Key` named back as Dispatch's keyed layer does. */
+  /** A write's answer (`#route`), or 403 REBUILD_WRITE_RECORDED for one the stand-in does not
+   *  answer, with `Idempotency-Key` named back as Dispatch's keyed layer does. */
   async write(request: WriteRequest): Promise<WriteOutcome> {
     const key = request.headers.get(IDEMPOTENCY_KEY_HEADER);
     const headers: Record<string, string> = key === null ? {} : { [IDEMPOTENCY_KEY_HEADER]: key };
-    let answer: Answer;
+    let answer: { readonly status: number; readonly body: unknown };
     try {
       answer = await this.#route(request);
     } catch (error) {
-      if (error instanceof Refused) answer = error.answer;
-      else if (error instanceof NotAnswered) {
+      if (error instanceof Refused || error instanceof EditRefused) answer = error.answer;
+      else if (error instanceof NotAnswered || error instanceof EditNotApplied) {
         return {
           response: recordedWriteRefusal("dispatch", headers),
           answered: false,

@@ -171,8 +171,8 @@ describe("the cases", () => {
 
 describe("the plan's write", () => {
   /** The rows the replay stand-in records for what `upload` sends through the Dispatch CLI's own
-   * client: as rebuild.ts serviceStandIn does, each write's method, path and body as text, answered
-   * with the stand-in's 403. */
+   * client: as dispatch-replay.ts keptWrite does, each write's method, path and body as text,
+   * answered with the stand-in's 403. */
   async function recorded(
     upload: (client: DispatchClient) => Promise<unknown>
   ): Promise<DispatchWriteLine[]> {

@@ -1,0 +1,331 @@
+/**
+ * The Dispatch replay stand-in a staged case's run meets (rebuild.ts runStagedCase): a loopback
+ * Dispatch that answers each read from the case's capture at the case's cut, the reads of the
+ * run's own session as Dispatch answers a session that has asked nothing (`ownSessionRead`),
+ * Dispatch's two round trips, and, for a case whose `world.writes` is `answered`, the run's writes
+ * and its reads of what it wrote (replay-writes.ts). It sends nothing anywhere.
+ */
+import { appendFile, writeFile } from "node:fs/promises";
+import path from "node:path";
+import { IDEMPOTENCY_KEY_HEADER } from "@legion/contracts/dispatch-api-constants";
+import { DISPATCH_AS_OF_HEADER } from "@legion/contracts/dispatch-api-limits";
+import { goBlankPattern } from "@legion/contracts/go-blank";
+import { z } from "zod";
+import { parseInstant } from "./production-dispatch";
+import {
+  parsedJson,
+  type ReplayWrites,
+  recordedWriteRefusal,
+  type ServedRead,
+} from "./replay-writes";
+import type { CapturedRead, DispatchReadLine, ROUND_TRIP_PATHS } from "./scored-runs-contracts";
+
+/** Appends `row` to `file` as one line of JSON, the file's mode 0600 where it makes it. */
+export async function append(file: string, row: object): Promise<void> {
+  await appendFile(file, `${JSON.stringify(row)}\n`, { mode: 0o600 });
+}
+
+/** `route` with each pair of its query named `name` taken out, the others kept as written, and
+ * the values of the pairs taken out. */
+export function withoutQueryMember(
+  route: string,
+  name: string
+): { route: string; values: string[] } {
+  const mark = route.indexOf("?");
+  if (mark === -1) return { route, values: [] };
+  const kept: string[] = [];
+  const values: string[] = [];
+  for (const pair of route.slice(mark + 1).split("&")) {
+    const [entry] = new URLSearchParams(pair);
+    if (entry?.[0] === name) values.push(entry[1]);
+    else if (pair !== "") kept.push(pair);
+  }
+  return { route: `${route.slice(0, mark)}${kept.length ? `?${kept.join("&")}` : ""}`, values };
+}
+
+/** The answer of a replay stand-in of `service` to a read the case's capture holds no answer of:
+ * 404 REBUILD_NOT_CAPTURED. */
+export function notCapturedRead(service: string): Response {
+  return Response.json(
+    { error: `no captured ${service} read for this route`, code: "REBUILD_NOT_CAPTURED" },
+    { status: 404 }
+  );
+}
+
+/** Keeps `request`, a write to a replay stand-in of `service` that it does not answer as its
+ * service would, in `log`, `<service>-writes.jsonl` (DispatchWriteLine with no `answered`): its
+ * method, its path with the query, and `body`, its body as text. It answers the write 403
+ * REBUILD_WRITE_RECORDED. */
+export async function keptWrite(
+  log: string,
+  service: string,
+  request: Request,
+  body: string
+): Promise<Response> {
+  const { pathname, search } = new URL(request.url);
+  await append(log, {
+    at: new Date().toISOString(),
+    method: request.method,
+    path: `${pathname}${search}`,
+    body,
+  });
+  return recordedWriteRefusal(service);
+}
+
+/** What the Dispatch stand-in replays: the bundle's reads and the case's cut, the run's own session
+ * (runStagedCase), whose reads of itself it answers (`ownSessionRead`), and, for a case whose
+ * `world.writes` is `answered`, the run's answered writes (replay-writes.ts). */
+export type DispatchReplay = {
+  reads: readonly CapturedRead[];
+  /** The reads the stage held out of `reads` (StagedCase's `withheld`, bet-992.ts withheldRead). */
+  withheld: readonly string[];
+  at: string;
+  session: string;
+  writes?: ReplayWrites;
+};
+
+/**
+ * Dispatch's two round trips, by path (packages/envoy/internal/dispatch/api/markdown_round_trip.go),
+ * which write nothing and read no row: each answers `{markdown}`, the text Dispatch would store
+ * for the text it is given, inline or a file's bytes in base64. `dispatch artifact` asks one before
+ * each upload of a markdown document and refuses the upload when it is not answered
+ * (`storedTextCheck`, envoy-client's dispatch-commands/stored-text.ts). The stand-in answers the
+ * text as given, and the file's bytes as UTF-8; it makes none of the route's refusals.
+ */
+const ROUND_TRIPS: Readonly<Record<(typeof ROUND_TRIP_PATHS)[number], z.ZodType<string>>> = {
+  "/api/v1/markdown/round-trip": z
+    .looseObject({ markdown: z.string().default("") })
+    .transform(({ markdown }) => markdown),
+  "/api/v1/markdown/file-round-trip": z
+    .looseObject({ file: z.base64().default("") })
+    .transform(({ file }) => Buffer.from(file, "base64").toString("utf8")),
+};
+
+/** `nanos`, nanoseconds since the epoch, as Go's encoding/json writes a time.Time in UTC: RFC 3339
+ * with the fraction's trailing zeros left out, the form Dispatch answers each time in. */
+function goTime(nanos: bigint): string {
+  const fraction = (nanos % 1_000_000_000n).toString().padStart(9, "0").replace(/0+$/, "");
+  const second = new Date(Number(nanos / 1_000_000_000n) * 1000).toISOString().slice(0, 19);
+  return `${second}${fraction === "" ? "" : `.${fraction}`}Z`;
+}
+
+/** How far back an answers read with no `since` reads from the time it answers at, and the largest
+ * `max_chars` it takes (sessionAnswersWindow and sessionAnswersMaxChars,
+ * packages/envoy/internal/dispatch/api/session_answers.go). */
+const SESSION_ANSWERS_WINDOW_NS = 72n * 3_600n * 1_000_000_000n;
+const SESSION_ANSWERS_MAX_CHARS = 100_000;
+
+/**
+ * The answer Dispatch gives a read the plugins of the run's own session `session` make of it at
+ * start (runStagedCase), as for a session that has asked nothing and been answered nothing, at
+ * `now`, the time Dispatch answers at; undefined for every other read, one naming another session
+ * among them:
+ * - `GET /api/v1/asks/open?author_session=<session>[&since=<time>]`, the open asks it wrote
+ *   (listOpenAsks and openAsksResponse, packages/envoy/internal/dispatch/api/asks.go): none, its
+ *   `as_of` the time it answers at;
+ * - `GET /api/v1/agents/<session>/answers[?since=<time>][&max_chars=<n>]`, what people wrote to it
+ *   (listSessionAnswers, api/session_answers.go, and model.SessionAnswersResponse): no item, its
+ *   `since` the window's start, `SESSION_ANSWERS_WINDOW_NS` before the time it answers at where the
+ *   read names none.
+ * A read with a query member the route does not read, or one it refuses the form of, is not
+ * answered here; the stand-in makes none of the routes' refusals of a `since` out of their bounds.
+ */
+function ownSessionRead(
+  session: string,
+  pathname: string,
+  query: URLSearchParams,
+  now: bigint
+): ServedRead | undefined {
+  const answersPath = `/api/v1/agents/${encodeURIComponent(session)}/answers`;
+  if (pathname !== "/api/v1/asks/open" && pathname !== answersPath) return undefined;
+  const keys = [...query.keys()];
+  const sinces = query.getAll("since");
+  const since = sinces[0] === undefined ? undefined : parseInstant(sinces[0]);
+  if (sinces.length > 1 || (sinces.length === 1 && since === undefined)) return undefined;
+  let body: object;
+  if (pathname === "/api/v1/asks/open") {
+    const authors = query.getAll("author_session");
+    if (
+      keys.some((key) => key !== "author_session" && key !== "since") ||
+      authors.length !== 1 ||
+      authors[0]?.trim() !== session
+    )
+      return undefined;
+    body = {
+      session_id: session,
+      as_of: goTime(now),
+      opened_since: false,
+      count: 0,
+      waiting_on_human: 0,
+      waiting_on_agent: 0,
+      asks: [],
+    };
+  } else {
+    // max_chars, where named, is one integer as strconv.Atoi reads it (parseQueryInt), in bounds.
+    const maxChars = query.getAll("max_chars");
+    const rawLimit = maxChars[0] ?? "1";
+    const limit = /^[+-]?\d+$/.test(rawLimit) ? Number(rawLimit) : Number.NaN;
+    if (
+      keys.some((key) => key !== "since" && key !== "max_chars") ||
+      maxChars.length > 1 ||
+      !(limit >= 1 && limit <= SESSION_ANSWERS_MAX_CHARS)
+    )
+      return undefined;
+    body = {
+      session_id: session,
+      since: goTime(since ?? now - SESSION_ANSWERS_WINDOW_NS),
+      total: 0,
+      items: [],
+    };
+  }
+  return { status: 200, contentType: "application/json", body: JSON.stringify(body) };
+}
+
+/** A read the run itself answers: from its answered writes, else of its own session
+ * (`ownSessionRead`), with where it came from, as `dispatch-reads.jsonl` names it. */
+function servedByTheRun(
+  replay: DispatchReplay,
+  asked: URL,
+  now: bigint
+): (ServedRead & { from: NonNullable<DispatchReadLine["from"]> }) | undefined {
+  const written = replay.writes?.read(asked.pathname, asked.searchParams);
+  if (written !== undefined) return { ...written, from: "writes" };
+  const own = ownSessionRead(replay.session, asked.pathname, asked.searchParams, now);
+  return own === undefined ? undefined : { ...own, from: "session" };
+}
+
+/**
+ * The Dispatch replay stand-in of `replay` on loopback, its records in `directory`. It keeps each
+ * read in `dispatch-reads.jsonl`: a read the run's writes answer with `from: "writes"`, a read of
+ * the run's own session it answers (`ownSessionRead`) with `from: "session"`, and a read the stage
+ * withheld, which it answers 404 REBUILD_NOT_CAPTURED as any read the capture holds no answer of,
+ * with `withheld: true`. A read at no cut is answered at the case's cut run on by the time the run
+ * has taken, as the answered writes' made-up times are. It keeps each write in
+ * `dispatch-writes.jsonl`: for a case whose writes are answered, each is answered as Dispatch
+ * answers it (replay-writes.ts) and its row carries `answered` (false, with its `reason`, for
+ * every write still answered 403) and `status`, the HTTP status the stand-in answered it with, a
+ * refusal Dispatch makes (409 PRECONDITION_FAILED, 400) among them, which stores nothing; for any
+ * other case each write is answered 403 REBUILD_WRITE_RECORDED (`keptWrite`).
+ */
+export async function dispatchReplayStandIn(directory: string, replay: DispatchReplay) {
+  const cut = parseInstant(replay.at);
+  if (cut === undefined) throw new Error("the case's time is not an RFC 3339 instant");
+  const started = performance.now();
+  const writeLog = path.join(directory, "dispatch-writes.jsonl");
+  const readLog = path.join(directory, "dispatch-reads.jsonl");
+  await writeFile(writeLog, "", { mode: 0o600, flag: "wx" });
+  await writeFile(readLog, "", { mode: 0o600, flag: "wx" });
+  const byPath = new Map(replay.reads.map((read) => [read.path, read]));
+  return Bun.serve({
+    hostname: "127.0.0.1",
+    port: 0,
+    async fetch(request) {
+      const { pathname, search } = new URL(request.url);
+      const route = `${pathname}${search}`;
+      const recordRead = (
+        status: number,
+        captured: boolean,
+        marks: Pick<DispatchReadLine, "from" | "withheld"> = {}
+      ) =>
+        append(readLog, {
+          at: new Date().toISOString(),
+          method: request.method,
+          path: route,
+          status,
+          captured,
+          ...marks,
+        });
+      if (request.method === "GET" || request.method === "HEAD") {
+        // A read command reads at the cut `cutWhoami` names, with `as_of` in its query: the
+        // captured read is the route without it. An `as_of` naming another time, or named twice,
+        // keeps the route as sent, which no capture holds (ReadPath refuses `as_of`).
+        const asOf = withoutQueryMember(route, "as_of");
+        const [named] = asOf.values;
+        const atCut =
+          asOf.values.length === 1 && named !== undefined && parseInstant(named) === cut;
+        const capturedRoute = atCut ? asOf.route : route;
+        // A read of what the run wrote is answered from its writes, and a read of the run's own
+        // session as Dispatch answers a session with no ask and no answer, at the cut as at none.
+        const asked = new URL(capturedRoute, request.url);
+        const served =
+          atCut || asOf.values.length === 0
+            ? servedByTheRun(
+                replay,
+                asked,
+                atCut ? cut : cut + BigInt(Math.round((performance.now() - started) * 1e6))
+              )
+            : undefined;
+        if (served !== undefined) {
+          await recordRead(served.status, true, { from: served.from });
+          const answered = served.status >= 200 && served.status < 300;
+          return new Response(request.method === "HEAD" ? null : served.body, {
+            status: served.status,
+            headers: {
+              "content-type": served.contentType,
+              ...(atCut && answered ? { [DISPATCH_AS_OF_HEADER]: replay.at } : {}),
+            },
+          });
+        }
+        const answer = byPath.get(capturedRoute);
+        if (!answer) {
+          const withheld = replay.withheld.includes(capturedRoute);
+          await recordRead(404, false, withheld ? { withheld } : {});
+          return notCapturedRead("dispatch");
+        }
+        await recordRead(answer.status, true);
+        const noBody = answer.status === 204 || answer.status === 205 || answer.status === 304;
+        // An answer at a cut names it, as Dispatch's does (DISPATCH_AS_OF_HEADER).
+        const namesCut = atCut && (noBody || (answer.status >= 200 && answer.status < 300));
+        return new Response(
+          request.method === "HEAD" || noBody
+            ? null
+            : "body" in answer
+              ? answer.body
+              : Buffer.from(answer.bodyBase64, "base64"),
+          {
+            status: answer.status,
+            headers: {
+              "content-type": answer.contentType,
+              ...(namesCut ? { [DISPATCH_AS_OF_HEADER]: replay.at } : {}),
+            },
+          }
+        );
+      }
+      const bytes = new Uint8Array(await request.arrayBuffer());
+      const body = new TextDecoder().decode(bytes);
+      const roundTrip =
+        request.method === "POST"
+          ? (ROUND_TRIPS as Partial<Record<string, z.ZodType<string>>>)[pathname]
+          : undefined;
+      const stored = roundTrip?.safeParse(parsedJson(body));
+      if (stored?.success) {
+        await recordRead(200, true);
+        // Dispatch's keyed layer names the request's key back on each answer of a write route,
+        // and the CLI takes no answer that names none (`#writePayload`, dispatch-http.ts).
+        const key = request.headers.get(IDEMPOTENCY_KEY_HEADER);
+        return Response.json(
+          // The route answers "" for a text Go's strings.TrimSpace empties.
+          { markdown: goBlankPattern.test(stored.data) ? "" : stored.data },
+          { headers: key === null ? {} : { [IDEMPOTENCY_KEY_HEADER]: key } }
+        );
+      }
+      if (replay.writes === undefined) return keptWrite(writeLog, "dispatch", request, body);
+      const outcome = await replay.writes.write({
+        method: request.method,
+        url: new URL(request.url),
+        headers: request.headers,
+        bytes,
+      });
+      await append(writeLog, {
+        at: new Date().toISOString(),
+        method: request.method,
+        path: route,
+        body,
+        answered: outcome.answered,
+        status: outcome.response.status,
+        ...(outcome.reason === undefined ? {} : { reason: outcome.reason }),
+      });
+      return outcome.response;
+    },
+  });
+}

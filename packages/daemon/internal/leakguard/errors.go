@@ -15,12 +15,13 @@ type RefusedBy string
 
 // The three sentences a refusal names the refusing check by. byRules is this package's rule pass
 // over the deployment's private-name rules; bySharedCheck is the shared public leak check, whose
-// own report the refusal carries; byCredentialRules is the pass of gitleaks' own default rules
-// (CheckCredentials), which runs alone.
+// own report the refusal carries; byCredentialRules is the pass of the credential rules,
+// gitleaks' own default rules and the rule of Dispatch's agent token (CheckCredentials), which
+// runs alone.
 const (
 	byRules           RefusedBy = "the deployment's private-name rules match it"
 	bySharedCheck     RefusedBy = "the shared public leak check refused it"
-	byCredentialRules RefusedBy = "gitleaks' default rules match it"
+	byCredentialRules RefusedBy = "the credential rules match it"
 )
 
 // Refusal is a write refused because of the text it carries. It is one of the three answers this
@@ -36,8 +37,9 @@ type Refusal struct {
 	// record, the class the deployment's rule gives it, the text that matched and the line it
 	// stands on, within the bounds RuleSet.scan names, with a record about a file named by its
 	// path, each label as shownText shows it. A refusal by the shared check carries that check's own report
-	// instead, which is the only account of it anyone gets. A refusal by gitleaks' default rules
-	// names each line and rule id alone, within the same bounds (CheckCredentials).
+	// instead, which is the only account of it anyone gets. A refusal by the credential rules
+	// names each line and rule id alone, within the same bounds, and last the id of every rule that
+	// matched (CheckCredentials).
 	Lines []string
 }
 

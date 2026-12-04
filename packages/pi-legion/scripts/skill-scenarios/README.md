@@ -81,7 +81,12 @@ Dispatch refuses the plans route any cut, because the route keeps no history.
 So the tool reads each `/api/v1/projects/<PROJECT>/plans` path in the present, with `until=<at>` set in the query it sends, which keeps the issues closed before the case's time.
 By default it reads that path with the broker's read-only token with no cut; in the query mode, with the session's own settings.
 It requires no `Dispatch-As-Of` for that answer and records it under the path without `until`.
-The ratings and counts in that answer are as Dispatch holds them when the tool reads them, not as they were at `at`.
+The stage then leaves out of that answer what was recorded after `at`, so the read holds what Dispatch would have answered at `at`, as far as the answer's own times tell it.
+A rating whose retro's run ended after `at` is left out, and so are an issue's `started_at` and `ended_at` where they are after `at`, with its `duration_seconds`.
+Where every run of an issue started after `at`, the members its runs give (`plan`, `failed_steps`, `set_model_steps`, `fixes`, `experiment` and `variant`) are left out too.
+Where a run of an issue ended after `at` and another started before it, the answer cannot tell what of those members `at` held: each is left out, and `rebuild.jsonl` gets one row for the read naming each such member, for example `{"event": "dispatch", "result": "partial", "path": "/api/v1/projects/INFRA/plans?planned_or_rated=true&limit=20", "leftOut": ["INFRA-12.plan", "INFRA-12.fixes"]}`; a rating whose end the answer does not give is left out and named as `<KEY>.ratings`.
+On the default read (`planned_or_rated=true`), an issue that held neither a plan nor a rating other than 0 at `at` is left out and `total` counts one fewer; where the answer cannot tell, `total` is left out and named, and where the read's `limit` left issues out, `issues` is named, since `at` would list one of them that the capture does not hold.
+`dispatch plans` prints `left out by Dispatch` in place of a plan, ratings, time or count of failed steps the answer left out.
 
 A planning case's bundle also answers `GET /api/v1/whoami` as Dispatch answers a read-only token cut at `at`, with no identity in it.
 Each read command of `dispatch` reads whoami first and then reads at the cut it names: it adds `as_of=<at>` to each read of a route that keeps history, and leaves out the parts that only a route without history answers (the issue's references, the reference graph, coverage, whether a session runs), printing `Left out at <at>: …` and `left out at <at>` in their place.
@@ -112,21 +117,23 @@ Optional `world.scan: "credentials"`, which only a planning case can carry, chan
 The default scan is the shared public leak check, which refuses customers' names, private names and private code as well as credentials.
 The bundle goes only to the build bucket, which other builds of the company read, so for such a case the stage refuses credentials and private keys alone.
 It runs `legion leak-check credentials "rebuilt case"` over the same lines as the default scan.
-That form runs gitleaks' own default rule set with one allowlist, and exits 0 when no rule matches, 3 when one does, and 2 when it cannot scan.
-The allowlist clears a Dispatch document token, `sha256:` and 64 lowercase hexadecimal digits, which a case's captured documents hold and which the rule `generic-api-key` matches after the word `token`.
-That rule takes the 64 digits alone as the secret, so the allowlist reads the rule's whole match and allows it only where the match ends in `sha256:` and exactly those 64 digits; any other secret on the same line is still refused.
-Its refusal lists the line and the id of each rule that matched, never the text, and the scan's row in `rebuild.jsonl` keeps those ids as `rules`, for example `{"event": "scan", "result": "refused", "rules": ["github-pat"]}`.
+That form runs gitleaks' own default rule set and one rule of its own, `dispatch-agent-token`, for Dispatch's agent token (`dsp_` and 43 URL-safe base64 characters), which `generic-api-key` matches only after a keyword and an assignment; it has three allowlists, and exits 0 when no rule matches, 3 when one does, and 2 when it cannot scan.
+It scans the text in fragments of whole lines of at most 256 KiB, each starting at least 32 KiB before the end of the one before it, past the longest multi-line match of its rules (a PEM private key), and reports each finding once at its line in the whole text.
+The allowlists clear three shapes no secret has, each of which the rule `generic-api-key` matches after a keyword and an assignment, taking a part of it as the secret: a Dispatch document token, `sha256:` and 64 lowercase hexadecimal digits, which a case's captured documents hold; a personal token's id in a Dispatch act, the JSON member `"token_id":"<uuid>"`, the id of the token and not the token; and an SSH key's fingerprint after the word key, `key SHA256:` and 43 base64 characters.
+Each reads the rule's whole match and allows it only where the match is that shape and nothing more, so a UUID as the value of any other name (a share link's `?token=<uuid>`) is still refused, and any other secret on the same line is still refused.
+Its refusal lists the line and the id of each rule that matched, to 40 lines, and ends with a line `rules: <id>,<id>` that names every rule that matched, however many findings there are, never the text.
+The stage reads that last line, and the scan's row in `rebuild.jsonl` keeps those ids as `rules`, for example `{"event": "scan", "result": "refused", "rules": ["github-pat"]}`; a refusal without that line stops the stage as a scan that could not be read.
 The stage runs the `legion` that `SKILL_REBUILD_LEGION` names, else the first `legion` on `PATH`.
-A `legion` released before this form does not have it and exits 2, so in the pod build one from this checkout and name it: `(cd packages/daemon && go build -o "$TMPDIR/legion" ./cmd/legion)`, then set `SKILL_REBUILD_LEGION="$TMPDIR/legion"`.
+A `legion` without this form exits 2, so in the pod build one from this checkout and name it: `(cd packages/daemon && go build -o "$TMPDIR/legion" ./cmd/legion)`, then set `SKILL_REBUILD_LEGION="$TMPDIR/legion"`.
 This scan runs no shared check, so it needs no `LEGION_LEAK_CHECKER_MANIFEST_SHA256`.
 
 Before that scan, the stage holds every case to the rule `bet-992`.
 Dispatch issue BET-992 names data platforms whose raw content (run downloads, saved transcripts and submissions, regrade inputs and kits) may stay outside them for at most 7 days, and a staged case can outlive that in the bucket and in its runs' records.
 A name or prose that names a platform is no such content, so the stage refuses no case for a word.
-A read of a document's text or version whose answer is not UTF-8 text, as a raw run's archive is, is not put in the bundle.
-The bundle names its path in `withheld`, the run's read of it answers `404 REBUILD_NOT_CAPTURED` with `withheld: true` on its row in `dispatch-reads.jsonl`, and `rebuild.jsonl` gets a row for it, for example `{"event": "withheld", "path": "/api/v1/artifacts/<id>/versions/1", "reason": "not UTF-8 text"}`.
-A case is not staged when a read of its own turn (`dispatchReads`) is such a version, or a document's text or version that holds a pasted run; its scan row names the read, for example `{"event": "scan", "result": "refused", "rules": ["bet-992"], "path": "/api/v1/artifacts/<id>/versions/1"}`, and nothing is uploaded.
-The stage tells a pasted run by its shape, in the document's `markdown`, or in a file's text (`isPastedRun`).
+A read of a document's text or version whose answer is not UTF-8 text, as a raw run's archive is, is not put in the bundle, and neither is a read of a document, or of posts (an issue's comments, a comment's thread, an issue's message), whose text holds a pasted run: a document's `markdown` or a file's text, and each post's `body`.
+The bundle names its path in `withheld`, the run's read of it answers `404 REBUILD_NOT_CAPTURED` with `withheld: true` on its row in `dispatch-reads.jsonl`, and `rebuild.jsonl` gets a row for it with its reason, for example `{"event": "withheld", "path": "/api/v1/artifacts/<id>/versions/1", "reason": "not UTF-8 text"}` or `"reason": "holds a pasted run"`.
+A case is not staged when a read of its own turn (`dispatchReads`) is such a read; its scan row names the rule and the read, and no gitleaks rule, for example `{"event": "scan", "result": "refused", "policy": "bet-992", "path": "/api/v1/artifacts/<id>/versions/1"}`, and nothing is uploaded.
+The stage tells a pasted run by its shape (`isPastedRun`, `bet-992.ts`).
 JSON (the whole text, each line of a JSON Lines text, or the body of a fenced code block) is one when it holds at least 3 message records, objects whose `role` is `user`, `assistant`, `system`, `tool` or `human` and that have a `content` or `text` member, of at least 2 roles; a record nested in a session entry counts.
 Plain-text dialogue is one when at least 3 of its lines start with `Human:`, `User:`, `H:`, `Assistant:` or `A:`, at least one from each side.
 A record that quotes one message or one line of a run holds fewer than 3, and passes.
@@ -158,6 +165,7 @@ bun scripts/skill-scenarios/rebuild.ts run /path/to/downloaded-case.json /path/t
 ```
 
 The launcher runs in a detached checkout whose `origin` is a bare repository (`remote.git`) in the run's record directory.
+The run is refused before its launcher starts when that checkout, under `TMPDIR`, or a directory above it holds a `.omp`, as `rig.sh` refuses such a work directory: Oh My Pi reads that `.omp` as the configuration of the launcher's cwd, so an operator's `~/.omp` above a `TMPDIR` in the home would give the run the operator's plugins.
 The stored task is for the Job's trusted step to check the case's role and moment against its row. `rebuild.ts run` requires a disposable local copy that is a regular file with no symbolic or hard links. It unlinks that copy before starting the launcher. The agent gets the task that the head's label daemon writes for the case's moment.
 For a case whose `world.task` is `stored`, the launcher's `SKILL_REBUILD_TASK_FILE` names a file in the run's scratch directory, outside its record, that holds the stored task text with mode 0600; the file is deleted with the scratch directory when the launcher ends.
 If the bundle carries a patch, the Job applies it with the patch author's name, email, and date as the committer's, so every run gets the same head.

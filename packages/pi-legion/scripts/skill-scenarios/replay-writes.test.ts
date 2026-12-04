@@ -7,7 +7,9 @@ import {
   routeOf,
 } from "@legion/envoy-client/test/route-answers";
 import { z } from "zod";
-import { applyOps, ReplayWrites, splitBlocks } from "./replay-writes";
+import { applyOps, openerId, splitBlocks } from "./markdown-blocks";
+import { planTaskBlocks } from "./owner-walk";
+import { ReplayWrites } from "./replay-writes";
 import type { CapturedRead } from "./scored-runs-contracts";
 
 const at = "2026-01-01T00:00:00Z";
@@ -357,6 +359,36 @@ test("replay writes apply doc-edit ops to a document's top-level blocks", () => 
   ] as const) {
     expect(refusalOf(() => applyOps(twice, ops)).body.code).toBe(code);
   }
+});
+
+// Catches: the stand-in and the scorer reading one plan into different blocks: a backtick line
+// indented 4 spaces taken for a fence, though it is indented code to CommonMark and to Dispatch; a
+// backtick line with text after it taken for the fence's close; or a fence indented 3 spaces not
+// taken for one.
+test("the stand-in's blocks and the scorer's task blocks read a fence by one rule", () => {
+  const task = (id: string) => `:::plan_task{#${id} steps="implementer reviewer"}\nThe task.\n:::`;
+  const plan = [
+    "# Plan",
+    "",
+    "    ```",
+    "",
+    task("after-code"),
+    "",
+    "   ```md",
+    task("quoted"),
+    "```js",
+    "```",
+    "",
+    task("after-fence"),
+    "",
+  ].join("\n");
+  const ids = ["after-code", "after-fence"];
+  expect(planTaskBlocks(plan).map((block) => block.id)).toEqual(ids);
+  expect(
+    splitBlocks(plan)
+      .filter((block) => block.startsWith(":::plan_task"))
+      .map((block) => openerId(block))
+  ).toEqual(ids);
 });
 
 const realFetch = globalThis.fetch;

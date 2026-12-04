@@ -12,46 +12,94 @@ import (
 	"github.com/zricethezav/gitleaks/v8/regexp"
 )
 
-// CredentialRules is gitleaks' own default rule set: the gitleaks.toml that the linked release of
+// CredentialRules is gitleaks' own default rule set, the gitleaks.toml that the linked release of
 // gitleaks embeds (config.DefaultConfig), the rules `gitleaks detect` runs when no configuration
-// names others. Those rules detect credentials and private keys and nothing else: no private name,
-// no customer, none of the deployment's rules and no shared check. Nobody here writes or keeps a
-// list of credential shapes; the release packages/daemon/go.mod pins, which
-// .github/scripts/check-gitleaks-version.sh holds, decides what the set holds. The one value it
-// allows that a default rule matches is a Dispatch document token (documentTokenAllowlist).
+// names others, and one rule of this package's own beside them, for Dispatch's agent token
+// (dispatchAgentTokenRule). Those rules detect credentials and private keys and nothing else: no
+// private name, no customer, none of the deployment's rules and no shared check. Nobody here keeps
+// a list of gitleaks' credential shapes; the release packages/daemon/go.mod pins, which
+// .github/scripts/check-gitleaks-version.sh holds, decides what the default set holds. The values
+// it allows that a rule matches are three shapes no secret has (credentialAllowlists): a Dispatch
+// document token, a personal token's id in a Dispatch act, and an SSH key's fingerprint.
 //
 // It is compiled as a deployment's rule file is (LoadRules): through a viper of this package's own,
 // never the process's, and with the engine's inline `gitleaks:allow` escape turned off, so a text
 // cannot exempt one of its own lines.
 func CredentialRules() (*RuleSet, error) {
-	rules, err := LoadRules([]byte(config.DefaultConfig))
+	rules, err := LoadRules([]byte(config.DefaultConfig + dispatchAgentTokenRule))
 	if err != nil {
 		return nil, err
 	}
-	allowlist := documentTokenAllowlist()
-	if err := allowlist.Validate(); err != nil {
-		return nil, fmt.Errorf("the document token's allowlist: %w", err)
+	for _, allowlist := range credentialAllowlists() {
+		if err := allowlist.Validate(); err != nil {
+			return nil, fmt.Errorf("the allowlist of %s: %w", allowlist.Description, err)
+		}
+		rules.detector.Config.Allowlists = append(rules.detector.Config.Allowlists, allowlist)
 	}
-	rules.detector.Config.Allowlists = append(rules.detector.Config.Allowlists, allowlist)
 	return rules, nil
 }
 
-// documentTokenAllowlist allows a Dispatch document token, `sha256:` and 64 lowercase hexadecimal
-// digits, the token a document's version, text and blocks carry, which a rebuilt case's captured
-// Dispatch text holds wherever it read a document. gitleaks' rule generic-api-key matches it after
-// the word token ("token sha256:<64 digits>"): it reads `sha256` as the end of the key's name and
-// the colon as its assignment, so the secret it finds is the 64 digits alone, without the prefix.
-// So the allowlist reads the rule's whole match (regexTarget "match"), not that secret: the match
-// must end in `sha256:`, exactly 64 lowercase hexadecimal digits and at most the one character
-// the rule ends a secret on, which leaves the secret those 64 digits after `sha256:` and nothing
-// else. Any other secret, on the same line as such a token or not, is matched as before. It is a
-// global allowlist, so it holds for every rule, and every default rule stays. Each call makes a
-// new one, since Validate writes into it.
-func documentTokenAllowlist() *config.Allowlist {
-	return &config.Allowlist{
-		Description: "a Dispatch document token: sha256: and 64 lowercase hexadecimal digits",
-		RegexTarget: "match",
-		Regexes:     []*regexp.Regexp{regexp.MustCompile(`sha256:[0-9a-f]{64}(?:[\x60'"\s;]|\\[nr])?$`)},
+// dispatchAgentTokenRule is the rule CredentialRules adds to gitleaks' default set, as a table of
+// its rule file: a Dispatch agent token, `dsp_` and the 43 characters 32 random bytes take in
+// URL-safe base64 with no padding (newAgentToken, packages/envoy/internal/dispatch/api/
+// agent_tokens.go), the credential captured Dispatch text is the likeliest to hold. gitleaks'
+// generic-api-key matches one only after a keyword and an assignment, so a bare one in prose
+// passes the default set. The token is matched whole: between the start of a line or a character
+// no token holds, and the end of a line or such a character, so 42 or 44 of its characters, or
+// another prefix, are no match. The end of a line is tried first, so the newline after a token is
+// left for a token at the start of the next line.
+const dispatchAgentTokenRule = `
+[[rules]]
+id = "dispatch-agent-token"
+description = "A Dispatch agent token: dsp_ and 43 URL-safe base64 characters."
+regex = '''(?m)(?:^|[^0-9A-Za-z_-])(dsp_[0-9A-Za-z_-]{43})(?:$|[^0-9A-Za-z_-])'''
+secretGroup = 1
+keywords = ["dsp_"]
+`
+
+// credentialAllowlists are the allowlists CredentialRules adds to gitleaks' own, each a shape
+// gitleaks' rule generic-api-key matches after a keyword (token, key) and an assignment, and that
+// no secret has: the rule reads the word before the assignment as a key's name and what follows
+// as its secret. Each reads the rule's whole match (regexTarget "match"), not the secret it found,
+// and allows a match that is the shape and nothing around it: so any other secret, on the same
+// line as such a shape or not, is matched as before. Each is a global allowlist, so it holds for
+// every rule, and every rule stays. Each call makes new ones, since Validate writes into them.
+//
+//   - A Dispatch document token, `sha256:` and 64 lowercase hexadecimal digits, the token a
+//     document's version, text and blocks carry, which a rebuilt case's captured Dispatch text
+//     holds wherever it read a document. The rule matches it after the word token ("token
+//     sha256:<64 digits>"), reading `sha256` as the end of the key's name and the colon as its
+//     assignment, so the secret it finds is the 64 digits alone. The match must end in `sha256:`,
+//     exactly 64 lowercase hexadecimal digits and at most the one character the rule ends a secret
+//     on, which leaves the secret those 64 digits after `sha256:` and nothing else.
+//   - A personal token's id in a Dispatch act, the JSON member `"token_id":"<uuid>"`
+//     (model.ActorAct's TokenID, packages/envoy/internal/dispatch/model/model.go): the id of the
+//     token an actor acted under, not the token. The match must be the member's name, its colon
+//     and the canonical lowercase UUID in quotes, from its start, so the UUID as the value of any
+//     other name (a share link's `?token=<uuid>`, `my_token_id`) is matched as before.
+//   - An SSH key's fingerprint after the word key, `key SHA256:` and the 43 base64 characters of
+//     a public key's hash, as `ssh-keygen -l` and GitHub write one. The match must be the word key,
+//     white space, `SHA256:` and exactly 43 base64 characters, from its start, and at most the one
+//     character the rule ends a secret on.
+func credentialAllowlists() []*config.Allowlist {
+	const end = `(?:[\x60'"\s;]|\\[nr])?$`
+	return []*config.Allowlist{
+		{
+			Description: "a Dispatch document token: sha256: and 64 lowercase hexadecimal digits",
+			RegexTarget: "match",
+			Regexes:     []*regexp.Regexp{regexp.MustCompile(`sha256:[0-9a-f]{64}` + end)},
+		},
+		{
+			Description: `a personal token's id in a Dispatch act: "token_id":"<uuid>"`,
+			RegexTarget: "match",
+			Regexes: []*regexp.Regexp{regexp.MustCompile(
+				`^token_id"\s*:\s*"[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}"?$`)},
+		},
+		{
+			Description: "an SSH key's fingerprint: key SHA256: and 43 base64 characters",
+			RegexTarget: "match",
+			Regexes:     []*regexp.Regexp{regexp.MustCompile(`^(?i:key)[ \t]+SHA256:[A-Za-z0-9+/]{43}` + end)},
+		},
 	}
 }
 
@@ -69,18 +117,49 @@ type CredentialFinding struct {
 // rule of the set matches it. Its error is a scan that did not finish: the context ended under it,
 // which stops the engine's own loop and leaves it answering no finding, so the error is answered
 // rather than a text that holds nothing (RuleSet.scan).
+//
+// It scans the text in fragments (credentialFragments) of at most credentialFragmentBytes, each
+// after the first starting at least credentialOverlapBytes before the end of the one before it: the
+// engine places each match it finds by a walk over every newline of the fragment
+// (gitleaks' detect.location), so a match costs the fragment's lines, and over a whole text of
+// many mebibytes and many matches that walk is the scan's time. A match the overlap holds is found
+// in two fragments and reported once.
 func (r *RuleSet) Credentials(ctx context.Context, text string) ([]CredentialFinding, error) {
-	findings := r.detector.DetectContext(ctx, detect.Fragment{Raw: text})
-	if err := ctx.Err(); err != nil {
-		return nil, err
+	return r.credentials(ctx, text, credentialFragmentBytes, credentialOverlapBytes)
+}
+
+// The bounds of the fragments Credentials scans a text in. A fragment holds at most 256 KiB, but
+// for one line longer than that, which is a fragment of its own. The overlap of two fragments
+// holds at least 32 KiB of whole lines, past the longest match of a multi-line rule of the set:
+// private-key's PEM key, whose regex stops at the first `KEY-----` after its 64 characters or more,
+// and which for the largest RSA key OpenSSL writes, 16384 bits, is about 12.6 KB; the curl rules,
+// which span the curl line and at most 5 more; and kubernetes-secret-yaml, which spans about 300
+// bytes and the white space after them.
+const (
+	credentialFragmentBytes = 256 << 10
+	credentialOverlapBytes  = 32 << 10
+)
+
+// credentials is Credentials with the fragments' bounds given: each fragment at most bound bytes,
+// and the overlap of two at least overlap bytes.
+func (r *RuleSet) credentials(ctx context.Context, text string, bound, overlap int) ([]CredentialFinding, error) {
+	var found []CredentialFinding
+	for _, fragment := range credentialFragments(newRecordText(text), bound, overlap) {
+		findings := r.detector.DetectContext(ctx, detect.Fragment{Raw: fragment.text})
+		if err := ctx.Err(); err != nil {
+			return nil, err
+		}
+		if len(findings) == 0 {
+			continue
+		}
+		lines := newRecordText(fragment.text)
+		for i := range findings {
+			line := fragment.firstLine + r.place(lines, &findings[i]).line + 1
+			found = append(found, CredentialFinding{Rule: findings[i].RuleID, Line: line})
+		}
 	}
-	if len(findings) == 0 {
+	if len(found) == 0 {
 		return nil, nil
-	}
-	lines := newRecordText(text)
-	found := make([]CredentialFinding, len(findings))
-	for i := range findings {
-		found[i] = CredentialFinding{Rule: findings[i].RuleID, Line: r.place(lines, &findings[i]).line + 1}
 	}
 	slices.SortFunc(found, func(a, b CredentialFinding) int {
 		return cmp.Or(cmp.Compare(a.Line, b.Line), strings.Compare(a.Rule, b.Rule))
@@ -88,32 +167,78 @@ func (r *RuleSet) Credentials(ctx context.Context, text string) ([]CredentialFin
 	return slices.Compact(found), nil
 }
 
-// CheckCredentials is the check of text, a write of what, by gitleaks' default rule set with the
-// one allowlist of a Dispatch document token (CredentialRules): no shared check, no private-name
-// rule, no visibility read and no read of any environment. `legion leak-check credentials` runs it
-// over a text that may stay inside the company but must hold no secret, such as a rebuilt case a
-// build bucket holds for its runs.
+// textFragment is a run of whole lines of a text: the line it starts on, counted from 0, and its
+// text, the newline of its last line included.
+type textFragment struct {
+	firstLine int
+	text      string
+}
+
+// credentialFragments cuts whole into fragments of whole lines, each of at most bound bytes but
+// for one line longer than that, which is one fragment alone. Each fragment after the first starts
+// at the latest line whose start leaves at least overlap bytes of the fragment before it in both,
+// or at the second line of the fragment before it where that one holds fewer; so a match of at
+// most overlap bytes that starts in one fragment and ends past it is whole in the next. A text of
+// at most bound bytes is one fragment, the whole text.
+func credentialFragments(whole *recordText, bound, overlap int) []textFragment {
+	lines := len(whole.newlines) + 1
+	// past is the offset past line k, its newline included.
+	past := func(k int) int {
+		if k < len(whole.newlines) {
+			return whole.newlines[k] + 1
+		}
+		return len(whole.text)
+	}
+	var fragments []textFragment
+	for first := 0; ; {
+		begin, last := whole.start(first), first
+		for last+1 < lines && past(last+1)-begin <= bound {
+			last++
+		}
+		fragments = append(fragments, textFragment{firstLine: first, text: whole.text[begin:past(last)]})
+		if last+1 == lines {
+			return fragments
+		}
+		next := last + 1
+		for next > first+1 && past(last)-whole.start(next) < overlap {
+			next--
+		}
+		first = next
+	}
+}
+
+// CheckCredentials is the check of text, a write of what, by gitleaks' default rule set and the rule
+// of Dispatch's agent token, with the allowlists of a Dispatch document token, a personal token's
+// id and an SSH key's fingerprint (CredentialRules):
+// no shared check, no private-name rule, no visibility read and no read of any environment.
+// `legion leak-check credentials` runs it over a text that may stay inside the company but must
+// hold no secret, such as a rebuilt case a build bucket holds for its runs.
 //
 // It answers nil where no rule matches; a *Refusal by byCredentialRules whose report is one line
 // for each finding, "line <n>: <rule id>", to maxLinesShown lines and one more that counts the rest
-// (shownReport), never the text that matched or the line it stands on, since a caller may keep the
-// report where the text must not go; and a *SetupFailure where the rules did not compile or the
-// scan did not finish.
+// (shownReport), then "rules: <id>,<id>", the id of every rule that matched, each once and in
+// order, however many findings there are; never the text that matched or the line it stands on,
+// since a caller may keep the report where the text must not go; and a *SetupFailure where the
+// rules did not compile or the scan did not finish.
 func CheckCredentials(ctx context.Context, what, text string) error {
 	rules, err := CredentialRules()
 	if err != nil {
-		return &SetupFailure{What: what, Why: "gitleaks' default rules did not compile", Err: err}
+		return &SetupFailure{What: what, Why: "the credential rules did not compile", Err: err}
 	}
 	found, err := rules.Credentials(ctx, text)
 	if err != nil {
-		return &SetupFailure{What: what, Why: "gitleaks' default rules did not finish", Err: err}
+		return &SetupFailure{What: what, Why: "the credential rules did not finish", Err: err}
 	}
 	if len(found) == 0 {
 		return nil
 	}
 	var report shownReport
-	for _, finding := range found {
+	ids := make([]string, len(found))
+	for i, finding := range found {
 		report.add(fmt.Sprintf("line %d: %s", finding.Line, finding.Rule))
+		ids[i] = finding.Rule
 	}
-	return &Refusal{What: what, By: byCredentialRules, Lines: report.lines()}
+	slices.Sort(ids)
+	lines := append(report.lines(), "rules: "+strings.Join(slices.Compact(ids), ","))
+	return &Refusal{What: what, By: byCredentialRules, Lines: lines}
 }

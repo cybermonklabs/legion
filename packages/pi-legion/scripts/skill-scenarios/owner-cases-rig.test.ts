@@ -105,7 +105,7 @@ const TASK = "Phase: planning. Plan INFRA-6680 before its first implementation t
 /** The session id a case's replay hands the owner's session (rebuild.ts runStagedCase). */
 const REPLAY_SESSION = "0190a1b2-c3d4-4e5f-8a6b-7c8d9e0f1a2b";
 
-/** One captured answer of a staged case (rebuild.ts RecordedRead). */
+/** One captured answer of a staged case (scored-runs-contracts.ts CapturedRead). */
 const answer = (route: string, body: unknown) => ({
   path: route,
   status: 200,

@@ -16,7 +16,7 @@ import (
 const (
 	leakCheckPrePushUsage     = "usage: legion leak-check pre-push <remote> <url>  (git's pre-push hook runs it, never a person: git's update lines on standard input, the repository as the working directory)"
 	leakCheckTextUsage        = "usage: legion leak-check text <kind>  (the text on standard input, <kind> what a refusal calls the write)"
-	leakCheckCredentialsUsage = "usage: legion leak-check credentials <kind>  (the text on standard input, <kind> what a refusal calls the write; gitleaks' default rule set with the one allowlist of a Dispatch document token)"
+	leakCheckCredentialsUsage = "usage: legion leak-check credentials <kind>  (the text on standard input, <kind> what a refusal calls the write; gitleaks' default rule set and a rule for Dispatch's agent token, with the allowlists of a Dispatch document token, a personal token's id (\"token_id\":\"<uuid>\") and an SSH key's fingerprint (key SHA256:<43 base64>); a refusal ends with the line `rules: <id>,<id>`)"
 )
 
 // leakCheckStdin is where the command reads the write it checks — git's update lines for a
@@ -32,7 +32,8 @@ var leakCheckStdin io.Reader = os.Stdin
 // The pre-push form clears with no check a push that can only write to a path on this machine,
 // and the guard reads no such push (runLeakCheckPrePush). The third, credentials, is no write to a
 // public place: it scans a text that may stay inside the company but must hold no secret with
-// gitleaks' default rule set with the one allowlist of a Dispatch document token
+// gitleaks' default rule set and a rule for Dispatch's agent token, with the allowlists of a
+// Dispatch document token, a personal token's id and an SSH key's fingerprint
 // (runLeakCheckCredentials).
 func newLeakCheckCommand(stderr io.Writer) *cobra.Command {
 	return group(&cobra.Command{
@@ -42,7 +43,7 @@ func newLeakCheckCommand(stderr io.Writer) *cobra.Command {
 	},
 		leakCheckCommand("pre-push <remote> <url>", 2, leakCheckPrePushUsage, "check a push before git makes it, and clear with no check one that can only write to a path on this machine", runLeakCheckPrePush, stderr),
 		leakCheckCommand("text <kind>", 1, leakCheckTextUsage, "check a text about to be published", runLeakCheckText, stderr),
-		leakCheckCommand("credentials <kind>", 1, leakCheckCredentialsUsage, "check a text for credentials and private keys alone, by gitleaks' default rules", runLeakCheckCredentials, stderr),
+		leakCheckCommand("credentials <kind>", 1, leakCheckCredentialsUsage, "check a text for credentials and private keys alone, by gitleaks' default rules and a rule for Dispatch's agent token", runLeakCheckCredentials, stderr),
 	)
 }
 
@@ -141,16 +142,19 @@ func runLeakCheckText(ctx context.Context, args []string, stderr io.Writer) int 
 }
 
 // runLeakCheckCredentials is the credentials half: the whole of standard input is the text, and
-// kind is what a refusal calls it ("rebuilt case"). It runs gitleaks' own default rule set with
-// the one allowlist of a Dispatch document token, and nothing else (leakguard.CheckCredentials):
-// no shared check, no private-name rule file, no visibility read, so a customer's name, a private
-// name or private code passes it, and a credential or a private key does not. Its caller is the
-// rebuild tool's stage
-// (packages/pi-legion/scripts/skill-scenarios/rebuild.ts), for a planning case that opts in: the
-// case goes to a build bucket that other builds of the company read and that must hold no secret,
-// not to a public place. A refusal names the line and the id of each rule that matched and never
-// the text, so the stage can keep the ids in its record (leakCheckReport prints it); its statuses
-// are the text form's.
+// kind is what a refusal calls it ("rebuilt case"). It runs gitleaks' own default rule set and a
+// rule for Dispatch's agent token, `dsp_` and 43 URL-safe base64 characters, with the allowlists
+// of a Dispatch document token, a personal token's id in a Dispatch act (`"token_id":"<uuid>"`)
+// and an SSH key's fingerprint after the word key (`key SHA256:<43 base64>`), and nothing else
+// (leakguard.CheckCredentials): no shared
+// check, no private-name rule file, no visibility read, so a customer's name, a private name or
+// private code passes it, and a credential or a private key does not. Its caller is the rebuild
+// tool's stage (packages/pi-legion/scripts/skill-scenarios/rebuild.ts), for a planning case that
+// opts in: the case goes to a build bucket that other builds of the company read and that must
+// hold no secret, not to a public place. A refusal names the line and the id of each rule that
+// matched, to 40 lines, then the line `rules: <id>,<id>` with the id of every rule that matched,
+// and never the text, so the stage keeps every id in its record however many findings there are
+// (leakCheckReport prints it); its statuses are the text form's.
 func runLeakCheckCredentials(ctx context.Context, args []string, stderr io.Writer) int {
 	kind := args[0]
 	text, err := io.ReadAll(leakCheckStdin)
@@ -171,8 +175,9 @@ func runLeakCheckCredentials(ctx context.Context, args []string, stderr io.Write
 // file, which LEGION_PRIVATE_NAME_RULES_FILE names — shows, for each finding, the record, the
 // rule's description, the text that matched and the line it stands on: the agent about to make
 // the write wrote that text, so there is nothing in it to hide from the agent the refusal is shown
-// to. One by gitleaks' default rules (the credentials form) shows, for each finding, the line and
-// the rule's id alone, since its caller keeps the report where the text must not go. A setup
+// to. One by the credential rules (the credentials form) shows, for each finding, the line and
+// the rule's id alone, and last the ids of every rule that matched, since its caller keeps the
+// report where the text must not go. A setup
 // failure prints the guard's own line, which says it is one, so a person reading a log
 // tells a broken pod from a write that names something private; and a not-found prints the
 // guard's line for a destination GitHub answers 404 for, which is neither.

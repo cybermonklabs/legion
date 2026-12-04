@@ -30,29 +30,9 @@
 import { readFile, unlink, writeFile } from "node:fs/promises";
 import path from "node:path";
 import { z } from "zod";
-import type { Environment } from "./rebuild";
-import { OwnerCase, OwnerCasesRun } from "./scored-runs-contracts";
+import type { Environment, StagedCase } from "./rebuild";
+import { type CapturedRead, OwnerCase, OwnerCasesRun } from "./scored-runs-contracts";
 import { modelFailure, session } from "./transcript";
-
-/** One captured answer of the staged case (rebuild.ts RecordedRead), kept as it is. */
-const CapturedRead = z.looseObject({ path: z.string(), status: z.number() });
-type CapturedRead = z.infer<typeof CapturedRead>;
-
-/** The staged case (rebuild.ts StagedCase), as far as this tool reads it; runStagedCase reads and
- * checks it whole. */
-const StagedBundle = z.looseObject({
-  issue: z.looseObject({ key: z.string() }),
-  commit: z.string(),
-  at: z.string(),
-  dispatch: z.array(CapturedRead),
-  world: z.looseObject({
-    task: z.string().optional(),
-    owner: z.string().optional(),
-    plans: z.array(z.string()).optional(),
-    fact: z.string().optional(),
-  }),
-});
-type StagedBundle = z.infer<typeof StagedBundle>;
 
 /** A refusal of this tool's own, printed with the rig's prefix (the header). */
 class Refusal extends Error {}
@@ -76,7 +56,7 @@ const REPLAY_VARIABLES = {
  * fact the rebuilt case changed, null for a case that changed none. */
 function caseRecord(
   kase: OwnerCase,
-  bundle: StagedBundle,
+  bundle: StagedCase,
   arm: string,
   family: string
 ): OwnerCasesRun {
@@ -94,23 +74,25 @@ function caseRecord(
 }
 
 const ISSUE_READ = /^\/api\/v1\/issues\/([^/?]+)(?:\/comments|\/artifacts)?$/;
-const DOCUMENT_OR_COMMENT =
-  /^\/api\/v1\/(?:artifacts\/[^/?]+\/(?:text|versions\/\d+)|comments\/[^/?]+)$/;
+/** A read of one comment with its thread. */
+const COMMENT_READ = /^\/api\/v1\/comments\/[^/?]+$/;
 
 /** The members of a captured issue read that the ancestor walk follows. */
 const IssueParent = z.looseObject({ parent: z.string().min(1).nullish() });
 
-/** What `run` takes of the replay's modules, which it alone loads: the plans read's route
- * (rebuild.ts PLANS_ROUTE) and the parse of an answer's JSON (replay-writes.ts parsedJson). */
+/** What `run` takes of the replay's modules, which it alone loads: the staged case's schema
+ * (rebuild.ts StagedCase), the plans read's route (rebuild.ts PLANS_ROUTE), the document reads'
+ * (bet-992.ts DOCUMENT_READ) and the parse of an answer's JSON (replay-writes.ts parsedJson). */
 interface ReplayReads {
   plansRoute: RegExp;
+  documentRead: RegExp;
   parsedJson: (text: string) => unknown;
 }
 
 /** The parent an issue read of the bundle names, or undefined. */
-function parentOf(bundle: StagedBundle, key: string, replay: ReplayReads): string | undefined {
+function parentOf(bundle: StagedCase, key: string, replay: ReplayReads): string | undefined {
   const read = bundle.dispatch.find((each) => each.path === `/api/v1/issues/${key}`);
-  if (read === undefined || read.status !== 200 || typeof read.body !== "string") return undefined;
+  if (read === undefined || read.status !== 200 || !("body" in read)) return undefined;
   return IssueParent.safeParse(replay.parsedJson(read.body)).data?.parent ?? undefined;
 }
 
@@ -119,7 +101,7 @@ function parentOf(bundle: StagedBundle, key: string, replay: ReplayReads): strin
  * planned issue (`world.plans`, else the case's issue), of the owner's issue (`world.owner`, else
  * the case's issue) and of each of their ancestors (the `parent` chain of the captured issue
  * reads); every read of a document or a comment; and every plans read. */
-function capturedReads(bundle: StagedBundle, replay: ReplayReads): CapturedRead[] {
+function capturedReads(bundle: StagedCase, replay: ReplayReads): CapturedRead[] {
   const keys = new Set([
     ...(bundle.world.plans ?? [bundle.issue.key]),
     bundle.world.owner ?? bundle.issue.key,
@@ -136,7 +118,8 @@ function capturedReads(bundle: StagedBundle, replay: ReplayReads): CapturedRead[
     const issue = ISSUE_READ.exec(read.path)?.[1];
     return (
       (issue !== undefined && keys.has(issue)) ||
-      DOCUMENT_OR_COMMENT.test(read.path) ||
+      replay.documentRead.test(read.path) ||
+      COMMENT_READ.test(read.path) ||
       replay.plansRoute.test(read.path)
     );
   });
@@ -179,7 +162,18 @@ async function runCase(
   const text = await readFile(bundleFile, "utf8");
   await unlink(bundleFile);
   const kase = OwnerCase.parse(JSON.parse(caseText));
-  const bundle = StagedBundle.parse(JSON.parse(text));
+  const [
+    { checkoutFrom, PLANS_ROUTE, runStagedCase, StagedCase },
+    { DOCUMENT_READ },
+    { parsedJson },
+    { gitEnvironment },
+  ] = await Promise.all([
+    import("./rebuild"),
+    import("./bet-992"),
+    import("./replay-writes"),
+    import("./case-patch"),
+  ]);
+  const bundle = StagedCase.parse(JSON.parse(text));
   if (bundle.issue.key !== kase.issue) {
     throw new Refusal(
       `the staged case of ${kase.case} is a case of ${bundle.issue.key}, not of ${kase.issue}`
@@ -190,8 +184,6 @@ async function runCase(
       `the staged case of ${kase.case} holds no stored task for its owner (its world.task is not "stored"), so the run would start with no task`
     );
   }
-  const [{ checkoutFrom, PLANS_ROUTE, runStagedCase }, { parsedJson }, { gitEnvironment }] =
-    await Promise.all([import("./rebuild"), import("./replay-writes"), import("./case-patch")]);
   // SKILL_SCENARIOS_OWNER_CASES_ORIGIN (the header) is a local repository, which git reads with the
   // file protocol; unset, runStagedCase fetches from GitHub.
   const origin = process.env.SKILL_SCENARIOS_OWNER_CASES_ORIGIN;
@@ -208,7 +200,9 @@ async function runCase(
   await writeFile(path.join(runDir, "case.json"), json(caseRecord(kase, bundle, arm, family)));
   await writeFile(
     path.join(runDir, "captured-reads.json"),
-    json(capturedReads(bundle, { plansRoute: PLANS_ROUTE, parsedJson }))
+    json(
+      capturedReads(bundle, { plansRoute: PLANS_ROUTE, documentRead: DOCUMENT_READ, parsedJson })
+    )
   );
 }
 

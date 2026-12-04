@@ -549,12 +549,13 @@ func TestLeakCheckTextRefusalShowsMatch(t *testing.T) {
 	}
 }
 
-// `legion leak-check credentials` runs gitleaks' default rules over what it is piped, and nothing
-// else: a credential is refused, exit 3, with the line and the rule's id on standard error and
-// never the token or its line; a customer's name in prose passes, exit 0 and nothing printed; and
-// so does the fixture's host while the fixture's rule file is named and the shared check named
-// refuses everything, since the form reads neither. A call it cannot read is 2, as the text
-// form's is (TestLeakCheckRefusesACallItCannotRead).
+// `legion leak-check credentials` runs the credential rules, gitleaks' default rules and the rule
+// of Dispatch's agent token, over what it is piped, and nothing else: a credential is refused,
+// exit 3, with the line and the rule's id on standard error, then the ids of every rule that
+// matched, and never the token or its line; a customer's name in prose passes, exit 0 and nothing
+// printed; and so does the fixture's host while the fixture's rule file is named and the shared
+// check named refuses everything, since the form reads neither. A call it cannot read is 2, as the
+// text form's is (TestLeakCheckRefusesACallItCannotRead).
 func TestLeakCheckCredentialsRunsGitleaksDefaultRulesAlone(t *testing.T) {
 	// Not parallel: it sets environment variables of the whole process; it sets the package variable leakCheckStdin (leakCheck).
 	sum := sha256.Sum256([]byte("a token the credentials form's test plants"))
@@ -563,7 +564,7 @@ func TestLeakCheckCredentialsRunsGitleaksDefaultRulesAlone(t *testing.T) {
 	t.Setenv("PUBLIC_LEAK_CHECK", leakguardtest.Write(t, t.TempDir(), leakguardtest.Refuses))
 	t.Setenv(leakguard.RulesFileVar, leakguardtest.WriteRules(t, t.TempDir()))
 	code, printed := leakCheck(t, "a first line of no interest\nthe token is "+token+" for now\n", "credentials", kind)
-	if want := "LEAK CHECK: refusing " + kind + ": gitleaks' default rules match it\n  line 2: github-pat\n"; code != 3 || printed != want {
+	if want := "LEAK CHECK: refusing " + kind + ": the credential rules match it\n  line 2: github-pat\n  rules: github-pat\n"; code != 3 || printed != want {
 		t.Errorf("legion leak-check credentials over a token = exit %d, stderr %q; want exit 3 and %q", code, printed, want)
 	}
 	for _, text := range []string{

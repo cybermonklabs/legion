@@ -619,12 +619,11 @@ export type Captured = z.infer<typeof Captured>;
 
 // C5b. owner-cases: real owners on real cases, each case rebuilt by rebuild.ts (owner-cases.ts).
 
-/** The arms of owner-cases, Verification v15's (H), (N), (D) and (E): owner-cases.ts ARMS gives
- * each its label and its texts. */
+/** The arms of owner-cases, `h`, `n`, `d` and `e`: owner-cases.ts ARMS gives each its label and its
+ * texts. */
 export const OWNER_CASES_ARMS = ["h", "n", "d", "e"] as const;
 export type OwnerCasesArm = (typeof OWNER_CASES_ARMS)[number];
-/** The sets of owner-cases' cases: the 12 turns of step 12 of
- * dispatch://INFRA-4115/artifact/real-cases-md@v5, and its five B2 cases. */
+/** The sets of owner-cases' cases: the twelve owners' planning turns, and the five cases of B2. */
 const OWNER_CASES_SETS = ["twelve", "b2"] as const;
 export type OwnerCasesSet = (typeof OWNER_CASES_SETS)[number];
 /** A case's name: its first planned issue's key in lower case, without its hyphen (`infra5690`). */
@@ -683,22 +682,21 @@ export const OwnerCasesRun = z.strictObject({
 });
 export type OwnerCasesRun = z.infer<typeof OwnerCasesRun>;
 
-/** The two round trips of Dispatch that the replay stand-in answers (rebuild.ts serviceStandIn):
- * `POST`s that write nothing, kept as reads. */
+/** The two round trips of Dispatch that the replay stand-in answers (dispatch-replay.ts
+ * dispatchReplayStandIn): `POST`s that write nothing, kept as reads. */
 export const ROUND_TRIP_PATHS = [
   "/api/v1/markdown/round-trip",
   "/api/v1/markdown/file-round-trip",
 ] as const;
-/** A line of the replay stand-in's `dispatch-reads.jsonl` (rebuild.ts): one GET or HEAD, or one of
- * Dispatch's round trips (a POST of ROUND_TRIP_PATHS), its status, whether the case's records held an
- * answer for it (`captured: false` for a 404 `REBUILD_NOT_CAPTURED`), and where the stand-in took
- * an answer the records do not hold from: `from: "writes"` for a read the run's own answered
+/** A line of the replay stand-in's `dispatch-reads.jsonl` (dispatch-replay.ts): one GET or HEAD, or
+ * one of Dispatch's round trips (a POST of ROUND_TRIP_PATHS), its status, whether the case's records
+ * held an answer for it (`captured: false` for a 404 `REBUILD_NOT_CAPTURED`), and where the stand-in
+ * took an answer the records do not hold from: `from: "writes"` for a read the run's own answered
  * writes served (replay-writes.ts), and `from: "session"` for a read of the run's own session,
  * which the stand-in answers as Dispatch answers a session that has asked nothing and been
- * answered nothing (rebuild.ts ownSessionRead). `withheld: true` marks a read of a document the
- * stage held out of the case's records, its answer not UTF-8 text (rebuild.ts withheldRead),
- * which the stand-in answers `REBUILD_NOT_CAPTURED` as well. `path` holds the query, as the
- * request sent it. */
+ * answered nothing (dispatch-replay.ts ownSessionRead). `withheld: true` marks a read the stage
+ * held out of the case's records under the rule bet-992 (bet-992.ts withheldRead), which the
+ * stand-in answers `REBUILD_NOT_CAPTURED` as well. `path` holds the query, as the request sent it. */
 export const DispatchReadLine = z
   .strictObject({
     at: instant,
@@ -725,7 +723,7 @@ const writeLine = {
   path: absolutePath,
   body: z.string(),
 };
-/** A line of a replay stand-in's `<service>-writes.jsonl` (rebuild.ts serviceStandIn): one write,
+/** A line of a replay stand-in's `<service>-writes.jsonl` (dispatch-replay.ts keptWrite): one write,
  * recorded and never sent. `path` holds the query, and `body` is the request's body as text. A
  * case whose writes are answered (`world.writes: "answered"`) gives each Dispatch write
  * `answered` and `status`, the HTTP status the stand-in answered it with: `answered: true` for
@@ -744,22 +742,31 @@ export const DispatchWriteLine = z.union([
 ]);
 export type DispatchWriteLine = z.infer<typeof DispatchWriteLine>;
 
-/** One of a case's captured Dispatch answers, as the staged case holds it (rebuild.ts
- * RecordedRead): the path the CLI sends, with its query, the status and content type Dispatch
- * answered, and its body as text when it is UTF-8, else its bytes in base64. */
+/** A Dispatch read's path as the CLI sends it: `/api/v1/…` in printable ASCII, written as a URL
+ * writes it, with its query and no fragment, and without `as_of`, which the stage sets. */
+export const ReadPath = z
+  .string()
+  .regex(/^\/api\/v1\/[!-~]+$/)
+  .refine((value) => {
+    const url = new URL(value, "http://localhost");
+    return (
+      `${url.pathname}${url.search}` === value && url.hash === "" && !url.searchParams.has("as_of")
+    );
+  });
+const capturedAnswer = {
+  path: ReadPath,
+  // The status Dispatch answered, of those the stage's capture keeps (rebuild.ts captureDispatch):
+  // a 2xx, a 304 or a 404, so within 200 to 499. The capture refuses the case on any other.
+  status: z.number().int().min(200).max(499),
+  contentType: z.string(),
+};
+/** One of a case's captured Dispatch answers: as the stage's capture records it, as the staged case
+ * holds it, and as `captured-reads.json` quotes it. The path the CLI sends (ReadPath), the status
+ * and content type Dispatch answered, and its body as text when it is UTF-8, else its bytes in
+ * base64. */
 export const CapturedRead = z.union([
-  z.strictObject({
-    path: absolutePath,
-    status: httpStatus,
-    contentType: z.string(),
-    body: z.string(),
-  }),
-  z.strictObject({
-    path: absolutePath,
-    status: httpStatus,
-    contentType: z.string(),
-    bodyBase64: z.base64(),
-  }),
+  z.strictObject({ ...capturedAnswer, body: z.string() }),
+  z.strictObject({ ...capturedAnswer, bodyBase64: z.base64() }),
 ]);
 export type CapturedRead = z.infer<typeof CapturedRead>;
 /** `captured-reads.json` of an owner-cases run, which its launcher writes: the case's captured
