@@ -237,8 +237,8 @@ func specWriterReadSQL(start string) string {
 		coalesce((select pr.proven_sessions from projects pr join project p on p.key = pr.key), false),
 		coalesce((select p.key from project p), ''),
 		coalesce((select h.role from issue_role_session_holders h join subject s on s.key = h.issue_key where h.session = $1), ''),
-		coalesce((select array_agg(a.session order by a.depth) from architects a), '{}'),
-		coalesce((select array_agg(a.key order by a.depth) from architects a), '{}')`
+		coalesce((select array_agg(a.session order by a.depth, a.session) from architects a), '{}'),
+		coalesce((select array_agg(a.key order by a.depth, a.session) from architects a), '{}')`
 }
 
 var (

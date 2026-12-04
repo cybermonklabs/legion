@@ -1,15 +1,15 @@
 package api
 
 import (
+	"context"
 	"net/http"
-	"strings"
 	"testing"
 )
 
-// publishRoleHolderSet publishes an issue's whole by-session set through PUT
+// publishRoleHolderSessionSet publishes an issue's whole by-session set through PUT
 // /api/v2/issues/{key}/role-holder-session-set as the daemon of project ACME does, and answers the set
 // stored.
-func publishRoleHolderSet(t *testing.T, handler http.Handler, issueKey string, holders []issueRoleHolderSetEntry) issueRoleHolderSet {
+func publishRoleHolderSessionSet(t *testing.T, handler http.Handler, issueKey string, holders []issueRoleHolderSetEntry) issueRoleHolderSet {
 	t.Helper()
 	response := bearerRequest(t, handler, http.MethodPut, "/api/v2/issues/"+issueKey+"/role-holder-session-set",
 		map[string]any{"holders": holders, "actor": daemonSessionOf("ACME")})
@@ -19,9 +19,9 @@ func publishRoleHolderSet(t *testing.T, handler http.Handler, issueKey string, h
 	return decodeBody[issueRoleHolderSet](t, response)
 }
 
-// readRoleHolderSet reads an issue's stored by-session set back off GET
+// readRoleHolderSessionSet reads an issue's stored by-session set back off GET
 // /api/v2/issues/{key}/role-holder-session-set.
-func readRoleHolderSet(t *testing.T, handler http.Handler, issueKey string) issueRoleHolderSet {
+func readRoleHolderSessionSet(t *testing.T, handler http.Handler, issueKey string) issueRoleHolderSet {
 	t.Helper()
 	response := dispatchRequest(t, handler, http.MethodGet, "/api/v2/issues/"+issueKey+"/role-holder-session-set", nil, "alice")
 	if response.Code != http.StatusOK {
@@ -41,13 +41,13 @@ func TestV2RoleHolderSetCarriesClaimAndWorksStep(t *testing.T) {
 	t.Parallel()
 	handler, database, _ := newTestServer(t, testServerOptions{})
 	issue := roleHolderIssue(t, handler)
-	tok := func(role string) string { return "legion-acme-" + strings.ToLower(issue) + "-" + role }
+	tok := func(role string) string { return claimTokenOf(issue, role) }
 	set := []issueRoleHolderSetEntry{
 		{Role: "architect", Session: "ses-arch", Claim: tok("architect"), WorksStep: true},
 		{Role: "tester", Session: "ses-own", Claim: tok("tester")},
 		{Role: "tester", Session: "ses-keyed", Claim: tok("implementer"), WorksStep: true},
 	}
-	published := publishRoleHolderSet(t, handler, issue, set)
+	published := publishRoleHolderSessionSet(t, handler, issue, set)
 	want := []issueRoleHolderSetRecord{
 		{Role: "architect", Session: "ses-arch", Claim: tok("architect"), WorksStep: true},
 		{Role: "tester", Session: "ses-keyed", Claim: tok("implementer"), WorksStep: true},
@@ -62,7 +62,7 @@ func TestV2RoleHolderSetCarriesClaimAndWorksStep(t *testing.T) {
 			t.Fatalf("holder %d = %+v, want %+v", i, got, holder)
 		}
 	}
-	if read := readRoleHolderSet(t, handler, issue); len(read.Holders) != 3 || read.Holders[1].Session != "ses-keyed" || !read.Holders[1].WorksStep {
+	if read := readRoleHolderSessionSet(t, handler, issue); len(read.Holders) != 3 || read.Holders[1].Session != "ses-keyed" || !read.Holders[1].WorksStep {
 		t.Fatalf("the GET answered %+v, want the three holders by session with the keyed tester working the step", read.Holders)
 	}
 
@@ -84,7 +84,7 @@ func TestV2RoleHolderSetCarriesClaimAndWorksStep(t *testing.T) {
 		{Role: "tester", Session: "ses-own", Claim: tok("tester"), WorksStep: true},
 		{Role: "tester", Session: "ses-keyed", Claim: tok("implementer")},
 	}
-	moved := publishRoleHolderSet(t, handler, issue, flipped)
+	moved := publishRoleHolderSessionSet(t, handler, issue, flipped)
 	// The fold now names the tester's own session, which works the step.
 	if moved.Holders[1].Session != "ses-keyed" || moved.Holders[1].WorksStep {
 		t.Fatalf("after the flip the keyed tester = %+v, want works_step false", moved.Holders[1])
@@ -101,13 +101,13 @@ func TestV2RoleHolderSetRefusesABadClaim(t *testing.T) {
 	t.Parallel()
 	handler, _, _ := newTestServer(t, testServerOptions{})
 	issue := roleHolderIssue(t, handler)
-	tester := "legion-acme-" + strings.ToLower(issue) + "-tester"
+	tester := claimTokenOf(issue, "tester")
 	refused := map[string][]issueRoleHolderSetEntry{
 		"a claim named twice": {
 			{Role: "tester", Session: "ses-a", Claim: tester},
 			{Role: "implementer", Session: "ses-b", Claim: tester},
 		},
-		"a claim of another issue":       {{Role: "tester", Session: "ses-a", Claim: "legion-acme-acme-999-tester"}},
+		"a claim of another issue":       {{Role: "tester", Session: "ses-a", Claim: claimTokenOf("ACME-999", "tester")}},
 		"a claim that is no claim token": {{Role: "tester", Session: "ses-a", Claim: "tester"}},
 	}
 	for name, holders := range refused {
@@ -118,7 +118,7 @@ func TestV2RoleHolderSetRefusesABadClaim(t *testing.T) {
 			t.Errorf("%s: status=%d body=%s, want 400 INVALID_ROLE_HOLDER", name, response.Code, response.Body.String())
 		}
 	}
-	if set := readRoleHolderSet(t, handler, issue); len(set.Holders) != 0 {
+	if set := readRoleHolderSessionSet(t, handler, issue); len(set.Holders) != 0 {
 		t.Fatalf("the set holds %+v after the refusals, want none", set.Holders)
 	}
 }
@@ -127,14 +127,14 @@ func TestV2RoleHolderSetRefusesABadClaim(t *testing.T) {
 // one-session-per-role fold, but not to the whole by-session set, is a change: it clears a session
 // the fold hides. Here two testers are published by session, ses-a working the step (the fold's
 // winner) and ses-b not (the fold drops it); the role-holder-set PUT of ses-a alone, which equals
-// the fold, removes ses-b. A check reading only issue_role_holders (today's) answers 200 and leaves
+// the fold, removes ses-b. A check reading only issue_role_holders answers 200 and leaves
 // ses-b.
 func TestRoleHolderSetClearsASessionTheFoldHides(t *testing.T) {
 	t.Parallel()
 	handler, database, _ := newTestServer(t, testServerOptions{})
 	issue := roleHolderIssue(t, handler)
-	tok := "legion-acme-" + strings.ToLower(issue) + "-tester"
-	publishRoleHolderSet(t, handler, issue, []issueRoleHolderSetEntry{
+	tok := claimTokenOf(issue, "tester")
+	publishRoleHolderSessionSet(t, handler, issue, []issueRoleHolderSetEntry{
 		{Role: "tester", Session: "ses-a", Claim: tok, WorksStep: true},
 		{Role: "tester", Session: "ses-b"},
 	})
@@ -146,7 +146,7 @@ func TestRoleHolderSetClearsASessionTheFoldHides(t *testing.T) {
 		t.Fatalf("role-holder-set of the fold: status=%d body=%s", response.Code, response.Body.String())
 	}
 	requireHeldRole(t, database, issue, "ses-b", "")
-	if set := readRoleHolderSet(t, handler, issue); len(set.Holders) != 1 || set.Holders[0].Session != "ses-a" {
+	if set := readRoleHolderSessionSet(t, handler, issue); len(set.Holders) != 1 || set.Holders[0].Session != "ses-a" {
 		t.Fatalf("after the role-holder-set the by-session set holds %+v, want ses-a alone", set.Holders)
 	}
 }
@@ -166,7 +166,67 @@ func TestRoleHolderSetRefusesADoubledRole(t *testing.T) {
 	if response.Code != http.StatusBadRequest || code != "INVALID_ROLE_HOLDER" {
 		t.Fatalf("a doubled role to role-holder-set: status=%d body=%s, want 400 INVALID_ROLE_HOLDER", response.Code, response.Body.String())
 	}
-	if set := readRoleHolderSet(t, handler, issue); len(set.Holders) != 0 {
+	if set := readRoleHolderSessionSet(t, handler, issue); len(set.Holders) != 0 {
 		t.Fatalf("after the refusal the by-session set holds %+v, want none", set.Holders)
+	}
+}
+
+// A mixed roll can drift the fold from the by-session set: a by-session publication stores
+// {architect ses-k (claim, works_step), architect ses-o} and the fold stores ses-k; then a write
+// of the release before removes ses-k from issue_role_holders, and the mirror trigger's DELETE arm
+// removes ses-k from the by-session set too, leaving ses-o there alone and the fold with no
+// architect. Both v2 routes' checks for an unchanged set compare the body with the by-session set
+// and the stored fold with the fold of that set, so a PUT of {architect ses-o}, equal to the
+// by-session set, is a change that rewrites the fold to name ses-o. Control: a check that compares
+// the by-session set alone answers 200 and leaves the fold with no architect.
+func TestRoleHolderV2ChecksRepairADriftedFold(t *testing.T) {
+	t.Parallel()
+	for _, tc := range []struct {
+		name  string
+		route string
+		body  any
+	}{
+		{"role-holder-set", "/role-holder-set", []issueRoleHolder{{Role: "architect", Session: "ses-o"}}},
+		{"role-holder-session-set", "/role-holder-session-set", []issueRoleHolderSetEntry{{Role: "architect", Session: "ses-o"}}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			handler, database, _ := newTestServer(t, testServerOptions{})
+			issue := roleHolderIssue(t, handler)
+			// ses-k works the step by its claim (the fold's winner); ses-o holds none (the fold drops it).
+			publishRoleHolderSessionSet(t, handler, issue, []issueRoleHolderSetEntry{
+				{Role: "architect", Session: "ses-k", Claim: claimTokenOf(issue, "architect"), WorksStep: true},
+				{Role: "architect", Session: "ses-o"},
+			})
+			// The release before's own write of an issue whose set names no holder removes ses-k from the
+			// fold (origin/main's putIssueRoleHoldersFrom, the delete of the omitted pairs), with no
+			// legion.role_holders_by_session setting, so the mirror trigger's DELETE arm removes ses-k from
+			// the by-session set too, leaving ses-o alone and the fold with no architect.
+			if _, err := database.Pool.Exec(context.Background(), `
+				delete from issue_role_holders
+				where issue_key = $1
+				  and (role, session) not in (select * from unnest($2::text[], $3::text[]))
+			`, issue, []string{}, []string{}); err != nil {
+				t.Fatalf("the release before's write removing ses-k: %v", err)
+			}
+			requireHeldRole(t, database, issue, "ses-k", "")
+			if v1 := readRoleHolders(t, handler, issue); len(v1.Holders) != 0 {
+				t.Fatalf("the fold names %+v after the drift, want no architect", v1.Holders)
+			}
+			if set := readRoleHolderSessionSet(t, handler, issue); len(set.Holders) != 1 || set.Holders[0].Session != "ses-o" {
+				t.Fatalf("the by-session set holds %+v after the drift, want ses-o alone", set.Holders)
+			}
+
+			// A PUT of {architect ses-o} equals the by-session set, but the stored fold drifted from it,
+			// so the check takes the write and the fold names ses-o.
+			response := bearerRequest(t, handler, http.MethodPut, "/api/v2/issues/"+issue+tc.route,
+				map[string]any{"holders": tc.body, "actor": daemonSessionOf("ACME")})
+			if response.Code != http.StatusOK {
+				t.Fatalf("%s of ses-o: status=%d body=%s", tc.name, response.Code, response.Body.String())
+			}
+			if v1 := readRoleHolders(t, handler, issue); len(v1.Holders) != 1 || v1.Holders[0].Role != "architect" || v1.Holders[0].Session != "ses-o" {
+				t.Fatalf("the fold names %+v after the %s of ses-o, want architect ses-o", v1.Holders, tc.name)
+			}
+		})
 	}
 }

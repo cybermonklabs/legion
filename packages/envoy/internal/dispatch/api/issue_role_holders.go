@@ -29,8 +29,7 @@ import (
 // results route reads the set in the write transaction of a result (resultRoleOf), so the stored
 // role of a result is the role that its session holds on the recording issue, and no role for a
 // session that holds none or, on a project that records proven sessions, for a credential that
-// does not prove the session (dispatch://INFRA-3994). The release before it stored the role the
-// request named.
+// does not prove the session.
 //
 // With DISPATCH_LEGION_STATUS_SCOPE on, only a Legion daemon's own broker token can publish. It
 // must hold model.ScopeLegionStatus. It must prove session legion-daemon:<project> of the issue's
@@ -75,15 +74,15 @@ import (
 // (packages/daemon's internal/daemon/outbox_lanes.go, the lanes' comment).
 //
 // Each write that changes the fold appends one issue event, issue.role_holders_changed
-// (issueRoleHoldersChange), in the transaction that stores the set: the set before the write and
-// the set it stored, each in the order the routes answer, as the daemon's session and at the time
-// of the write, which is the event's own time. So the issue's event log says which session held
-// each role at a past time, which the set alone cannot: a reader that judges a comment by the role
-// its author held when it wrote it, such as a review gate that counts an approval of a parent's
-// architect, reads the newest such event at or before that comment. The log starts at the release
-// that writes the event: a change made before it has no event. A write that stores the set already
-// stored, as the daemon's publication at each boot does, appends nothing, so a republished set
-// moves no issue's sequence or activity feed. The event is quiet (events.Quiet), since it is the
+// (issueRoleHoldersChange), in the transaction that stores the set: the fold before the write and
+// the fold it stored, each in the order the v1 routes answer, as the daemon's session and at the
+// time of the write, which is the event's own time. So the issue's event log says which session
+// held each role at a past time, which the fold alone cannot: a reader that judges a comment by the
+// role its author held when it wrote it, such as a review gate that counts an approval of a
+// parent's architect, reads the newest such event at or before that comment. The log starts at the
+// release that writes the event: a change made before it has no event. A write that leaves the fold
+// as it stands, as the daemon's publication at each boot does, appends nothing, so a republication
+// that does not change the fold moves no issue's sequence or activity feed. The event is quiet (events.Quiet), since it is the
 // daemon's own record of what it did: it wakes nobody, and the daemon's intake reads no fact from
 // it (packages/daemon's intake.decodeDispatchEvent passes over a type it does not act on). It
 // moves the issue's sequence, as every issue event does, so a fenced daemon write that read the
@@ -151,19 +150,6 @@ func (in issueRoleHoldersInput) pairs() *[]roleHolderPair {
 		pairs = append(pairs, roleHolderPair{Role: holder.Role, Session: holder.Session})
 	}
 	return &pairs
-}
-
-// sorted is the body in role-then-session order, so putChangesNothing compares it with the stored
-// set, read in that order, member by member.
-func (in issueRoleHoldersInput) sorted() issueRoleHoldersInput {
-	if in.Holders == nil {
-		return in
-	}
-	holders := append([]issueRoleHolder(nil), *in.Holders...)
-	slices.SortFunc(holders, func(a, b issueRoleHolder) int {
-		return compareRoleHolderOrder(a.Role, a.Session, b.Role, b.Session)
-	})
-	return issueRoleHoldersInput{Holders: &holders, Actor: in.Actor}
 }
 
 // asSetInput maps a v1-shaped body (role-holder-set's) to the by-session body the write stores it
@@ -239,17 +225,6 @@ func (in issueRoleHolderSetInput) sorted() issueRoleHolderSetInput {
 		return compareRoleHolderOrder(a.Role, a.Session, b.Role, b.Session)
 	})
 	return issueRoleHolderSetInput{Holders: &holders, Actor: in.Actor}
-}
-
-// asInput maps a stored v1 set into the body type a PUT answers it with, its holders in role-then-
-// session order (the order the set is read in) and actor the body's, so putChangesNothing compares
-// the pairs alone.
-func (set issueRoleHolders) asInput(actor *model.Actor) issueRoleHoldersInput {
-	holders := make([]issueRoleHolder, len(set.Holders))
-	for index, holder := range set.Holders {
-		holders[index] = issueRoleHolder{Role: holder.Role, Session: holder.Session}
-	}
-	return issueRoleHoldersInput{Holders: &holders, Actor: actor}
 }
 
 // asInput maps a stored by-session set into the body type its PUT answers it with, its holders in
@@ -477,9 +452,7 @@ func sessionRoleHoldersAnswer(issue string, _ []issueRoleHolderRecord, storedSes
 
 // roleHolderShape is what a role-holder PUT route decides by its shape: whether it folds to one
 // session per role (oneSessionPerRole), and how it answers the set it stored (answer). The two
-// travel as one value, so a route cannot fold one way and answer the other, and a later change
-// that serves the v1 answer from the by-session set keeps one setting in step, not two at three
-// call sites.
+// travel as one value, so a route cannot fold one way and answer the other.
 type roleHolderShape[A any] struct {
 	oneSessionPerRole bool
 	answer            func(issue string, storedV1 []issueRoleHolderRecord, storedSession []issueRoleHolderSetRecord) A
@@ -507,12 +480,15 @@ func (s *server) putIssueRoleHolders(w http.ResponseWriter, r *http.Request) {
 
 // putIssueRoleHoldersV2 answers PUT /api/v2/issues/{key}/role-holder-set: the /api/v2 successor of
 // the /api/v1 publication, one session per role and no claim, which the release before serves too,
-// so its body and answer keep that shape. Its no-op rule maps the body to the by-session entries
-// the write stores (no claim, works_step false) and compares them with the stored by-session set,
-// which the write replaces, so a republication equal to that whole set writes nothing, while one
-// that equals the fold alone but would drop a session the fold hides is a change. The by-session
-// set, with each holder's claim and whether it works the step, is the new route
-// putIssueRoleHolderSessionSet answers, which the release before does not serve.
+// so its body and answer keep that shape. It takes one by-session read and calls the set unchanged
+// only when the body, mapped to the by-session entries the write stores (no claim, works_step
+// false), equals that whole set and the stored fold equals foldRoleHolders of that set, the fold
+// the write would store for a republication. So a republication equal to the whole by-session set
+// whose fold is in step writes nothing, while one that equals the fold alone but would drop a
+// session the fold hides, or one whose stored fold drifted from that set during a mixed roll, is a
+// change. It answers the fold of that one by-session read, so the comparison and the answer read
+// one snapshot. The by-session set, with each holder's claim and whether it works the step, is the
+// new route putIssueRoleHolderSessionSet answers, which the release before does not serve.
 func (s *server) putIssueRoleHoldersV2(w http.ResponseWriter, r *http.Request) {
 	if !s.requireAuthenticated(w, r) || !s.requireIssueV2(w, r, r.PathValue("key")) {
 		return
@@ -520,15 +496,18 @@ func (s *server) putIssueRoleHoldersV2(w http.ResponseWriter, r *http.Request) {
 	key := r.PathValue("key")
 	body := v2Body[issueRoleHoldersInput](r)
 	noop := func(ctx context.Context, q queryer) (bool, issueRoleHolders, error) {
-		storedV1, found, err := readIssueRoleHolders(ctx, q, key)
+		storedSession, found, err := readIssueRoleHolderSet(ctx, q, key)
 		if err != nil || !found {
-			return false, storedV1, err
+			return false, issueRoleHolders{}, err
 		}
-		storedSession, _, err := readIssueRoleHolderSet(ctx, q, key)
+		fold := storedSession.fold()
+		storedV1, _, err := readIssueRoleHolders(ctx, q, key)
 		if err != nil {
-			return false, storedV1, err
+			return false, issueRoleHolders{}, err
 		}
-		return putChangesNothing(body.asSetInput().sorted(), storedSession.asInput(body.Actor), noSetterRecorded, ""), storedV1, nil
+		unchanged := putChangesNothing(body.asSetInput().sorted(), storedSession.asInput(body.Actor), noSetterRecorded, "") &&
+			sameRoleHolders(storedV1.Holders, fold)
+		return unchanged, issueRoleHolders{Issue: storedSession.Issue, Holders: fold}, nil
 	}
 	putIssueRoleHoldersFrom(s, w, r, body.Actor, body.pairs(), v1RoleHolderShape, noop)
 }
@@ -536,10 +515,12 @@ func (s *server) putIssueRoleHoldersV2(w http.ResponseWriter, r *http.Request) {
 // putIssueRoleHolderSessionSet answers PUT /api/v2/issues/{key}/role-holder-session-set: the
 // by-session publication, each pair with the claim it holds the role by and whether that claim
 // works the role's step. It is a new /api/v2 singleton the release before does not serve, so a
-// publication of a role two sessions hold that an old server does not serve answers its router's
+// role two sessions hold that an old server does not serve is answered with its router's
 // 404 NO_ROUTE, a wait, and never the coded 400 role-holder-set would answer it. A role is named once
-// per session, so two sessions of one role are taken; its no-op rule compares every member of the
-// stored set, claim and works_step among them.
+// per session, so two sessions of one role are taken. It takes one by-session read and calls the
+// set unchanged only when the body equals that set, claim and works_step among its members, and the
+// stored fold equals foldRoleHolders of that set, so a republication whose stored fold drifted from
+// the set during a mixed roll is a change.
 func (s *server) putIssueRoleHolderSessionSet(w http.ResponseWriter, r *http.Request) {
 	if !s.requireAuthenticated(w, r) || !s.requireIssueV2(w, r, r.PathValue("key")) {
 		return
@@ -551,7 +532,13 @@ func (s *server) putIssueRoleHolderSessionSet(w http.ResponseWriter, r *http.Req
 		if err != nil || !found {
 			return false, stored, err
 		}
-		return putChangesNothing(body.sorted(), stored.asInput(body.Actor), noSetterRecorded, ""), stored, nil
+		storedV1, _, err := readIssueRoleHolders(ctx, q, key)
+		if err != nil {
+			return false, stored, err
+		}
+		unchanged := putChangesNothing(body.sorted(), stored.asInput(body.Actor), noSetterRecorded, "") &&
+			sameRoleHolders(storedV1.Holders, stored.fold())
+		return unchanged, stored, nil
 	}
 	putIssueRoleHoldersFrom(s, w, r, body.Actor, body.pairs(), sessionRoleHolderShape, noop)
 }
@@ -608,6 +595,19 @@ func foldRoleHolders(pairs []roleHolderPair, recordedAts []time.Time) []issueRol
 		return compareRoleHolderOrder(a.Role, a.Session, b.Role, b.Session)
 	})
 	return fold
+}
+
+// fold is the v1 fold of this stored by-session set, foldRoleHolders of its pairs with their
+// stored recorded times: the one row per role issue_role_holders would store for a republication
+// of the set, so a no-op check reads the fold the write it skips would write.
+func (set issueRoleHolderSet) fold() []issueRoleHolderRecord {
+	pairs := make([]roleHolderPair, len(set.Holders))
+	recordedAts := make([]time.Time, len(set.Holders))
+	for index, holder := range set.Holders {
+		pairs[index] = roleHolderPair{Role: holder.Role, Session: holder.Session, Claim: holder.Claim, WorksStep: holder.WorksStep}
+		recordedAts[index] = holder.RecordedAt
+	}
+	return foldRoleHolders(pairs, recordedAts)
 }
 
 // putIssueRoleHoldersFrom publishes the session of each role of an issue, the set holders names,

@@ -833,7 +833,7 @@ func (rig *specWriterRig) publish(t *testing.T, issue string, holders []issueRol
 }
 
 // publishSession publishes issue's whole by-session set through the role-holder-session-set route,
-// as the daemon of the issue's project does, so a role can hold two sessions.
+// so a role can hold two sessions.
 func (rig *specWriterRig) publishSession(t *testing.T, issue string, holders []issueRoleHolderSetEntry) {
 	t.Helper()
 	project := legionProjectOf(issue)
@@ -2953,11 +2953,7 @@ func TestSpecWriteLetsASecondArchitectSessionWriteTheSpec(t *testing.T) {
 	t.Parallel()
 	server := newSpecWriterServer(t, testServerOptions{})
 	rig := server.rig(t, specWriterRigShape{noVerification: true, noWorkerAsks: true})
-	// A second architect session on C, published by session beside C's architect. C's architect
-	// works the step by its claim, so it wins the one-session-per-role fold; the second holds no
-	// claim and loses it. issue_role_holders names only C's architect, so a check reading the fold
-	// would refuse the second, while issue_role_session_holders names both.
-	claim := "legion-" + strings.ToLower(legionProjectOf(rig.c.key)) + "-" + strings.ToLower(rig.c.key) + "-architect"
+	claim := claimTokenOf(rig.c.key, "architect")
 	second := "ses-2nd-architect-" + strings.ToLower(rig.project)
 	rig.publishSession(t, rig.c.key, []issueRoleHolderSetEntry{
 		{Role: "architect", Session: rig.cArchitect, Claim: claim, WorksStep: true},
@@ -2966,8 +2962,6 @@ func TestSpecWriteLetsASecondArchitectSessionWriteTheSpec(t *testing.T) {
 	})
 	rig.quiet(t)
 	requireHeldRole(t, rig.database, rig.c.key, second, "architect")
-	// The fold names only C's architect: the second is no architect row of issue_role_holders, so a
-	// guard reading the fold would refuse it.
 	var foldArchitect string
 	if err := rig.database.Pool.QueryRow(context.Background(),
 		`select session from issue_role_holders where issue_key = $1 and role = 'architect'`, rig.c.key).Scan(&foldArchitect); err != nil {

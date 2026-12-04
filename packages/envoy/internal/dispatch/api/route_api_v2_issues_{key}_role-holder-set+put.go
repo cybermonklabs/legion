@@ -43,9 +43,14 @@ var _ = declareRow(func(s *server) routeRow {
 			"Each write the route takes marks the issue's project, and from then on a "+
 			"write of the spec or the Verification document of an issue of the project that Legion runs needs a "+
 			"person or an architect of the issue or of an issue above it (403 DOCUMENT_WRITER_NOT_ARCHITECT). "+
-			"Answers 200 the set this write stored, %s; a body naming the set already stored, in any order, on a "+
-			"project a write has marked, whose every pair already records what this write's credential would record, "+
-			"answers that set and writes nothing. A body without holders, a "+
+			"Answers 200 the fold of its stored by-session set, one session per role, %s. Its unchanged-set "+
+			"check compares the body, mapped to the by-session entries the write stores (no claim, works_step "+
+			"false), with the whole stored by-session set it replaces, not the one-per-role set it answers, and "+
+			"the stored fold with the fold of that set; so a body equal to GET /api/v2/issues/{key}/role-holder-set "+
+			"writes when the set by session holds a claim, works_step true, a session the fold hides, or a fold "+
+			"that drifted during a mixed roll. It writes nothing only when that whole set and its fold match, on a "+
+			"project a write has marked, whose every pair already records what this write's credential would "+
+			"record. A body without holders, a "+
 			"session that "+
 			"is not a session id or is over %d bytes, a role or a session named twice and an empty session are each "+
 			"400 INVALID_ROLE_HOLDER, and nothing is stored. The session of an ended claim keeps its role until the "+

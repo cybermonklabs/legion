@@ -14,9 +14,6 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
 )
 
-// roleHolderWriteWindow is the xid window every role-holder write route shares: it writes both
-// role-holder tables and the project's mark, then the new set and its fold, then the event, then
-// the COMMIT (putIssueRoleHoldersFrom).
 const roleHolderWriteWindow = "the clear of both role-holder tables and the mark of the project, " +
 	"the insert of the new set and its fold, the batch appending issue.role_holders_changed and the COMMIT ending them"
 
@@ -182,33 +179,11 @@ var issueRouteXidWindows = []routeXidWindowCase{
 	},
 }
 
-// readyRoleHolderRoute drives a /api/v2 role-holder write route (routePath) as readyRoleHolders
-// drives the /api/v1 route: it seeds the issue's tester with ses-a through the route, publishes
-// ses-b, and asserts the one fold row and that ses-b holds the tester. holder builds the body's one
-// holder from a session, the shape the route's PUT takes.
+// readyRoleHolderRoute drives a /api/v2 role-holder write route at routePath as readyRoleHolders
+// drives the /api/v1 route (roleHolderRouteWrite).
 func readyRoleHolderRoute(t *testing.T, base routeFixture, routePath string, holder func(session string) any) lockedItemWrite {
 	t.Helper()
-	fixture := base.issue(t, "Role holder "+routePath)
-	project := legionProjectOf(fixture.issueKey)
-	publish := func(handler http.Handler, session string) *httptest.ResponseRecorder {
-		return bearerRequest(t, handler, http.MethodPut, "/api/v2/issues/"+fixture.issueKey+routePath,
-			map[string]any{"holders": []any{holder(session)}, "actor": daemonSessionOf(project)})
-	}
-	if seeded := publish(fixture.handler, "ses-a"); seeded.Code != http.StatusOK {
-		t.Fatalf("seed the issue's tester: status=%d body=%s", seeded.Code, seeded.Body.String())
-	}
-	return fixture.routeWrite(t, "the issue's role holders",
-		func(handler http.Handler) *httptest.ResponseRecorder { return publish(handler, "ses-b") },
-		func(t *testing.T, answer *httptest.ResponseRecorder) {
-			if answer.Code != http.StatusOK {
-				t.Fatalf("publish the role holders once the lock was released: status=%d body=%s",
-					answer.Code, answer.Body.String())
-			}
-			if holders := fixture.rowCount(t, `select count(*) from issue_role_holders where issue_key = $1`, fixture.issueKey); holders != 1 {
-				t.Fatalf("the issue holds %d role holders, want the one the route published", holders)
-			}
-			requireHeldRole(t, fixture.database, fixture.issueKey, "ses-b", "tester")
-		})
+	return roleHolderRouteWrite(t, base, "/api/v2/issues/{key}"+routePath, holder)
 }
 
 // readyRoleHolderSet drives PUT /api/v2/issues/{key}/role-holder-set, the v1-shaped set.

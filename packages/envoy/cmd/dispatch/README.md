@@ -7257,7 +7257,7 @@ Each item below names a path with its method and identity, then its purpose.
   - A priority of `0` needs the `p0` scope or the project's registered controller on its own broker credential.
     A new issue with no priority of its own takes the priority its parent reads (`resolved_priority`).
     Under a P0 parent, the same requirement applies unless the writer is the parent's architect (`refuseNewChildP0WithoutScope` in `internal/dispatch/api/p0_scope.go`).
-    That session is the one that the parent's own `architect` row of `issue_role_session_holders` names (`PUT /api/v1/issues/{key}/role-holders`, below), in whatever project the parent is.
+    That architect is a session that one of the parent's own `architect` rows of `issue_role_session_holders` names (`PUT /api/v1/issues/{key}/role-holders`, below), in whatever project the parent is.
     While the parent's project's proven-sessions setting is on, that session counts only on a credential that proves it (`model.Actor.Proven`).
     The architect of an issue further above, a session that holds another role of the parent, and the holder of the parent's claim do not count.
     If no exception applies and the credential lacks `p0`, Dispatch returns `403 OAUTH_SCOPE_REQUIRED` naming `p0` before the duplicate check and writes nothing.
@@ -8128,7 +8128,7 @@ Each item below names a path with its method and identity, then its purpose.
   A role may name two sessions, the agent that works a role's step beside that role's own claim among them, so the set holds both; `claim` is the Legion claim token the session holds its role by, and `works_step` whether that claim works the role's step.
   The previous release does not serve the route, so a publication there that reaches it is `404 NO_ROUTE`, a wait.
   The `PUT` writes as `PUT /api/v1/issues/{key}/role-holders` does, both role-holder tables and the project's mark, and folds to the one-session-per-role set the `/api/v1` and `role-holder-set` routes answer; its no-op rule compares every member of the stored set, `claim` and `works_step` among them.
-  A `claim` that is no claim token of the issue, a claim named twice, a role or a session named twice, and the refusals of `role-holders`, are each `400 INVALID_ROLE_HOLDER`.
+  A session or a `claim` named twice, a `claim` that is no claim token of the issue, and an empty session or one that is no session id, are each `400 INVALID_ROLE_HOLDER`, as are the `role-holders` refusals this route shares but for the doubled role: a role that is no role of an issue.
 
 - `/api/v1/handoffs/{id}` (GET; cookie, trusted header, or bearer)
 
