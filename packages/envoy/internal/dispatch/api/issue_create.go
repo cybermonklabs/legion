@@ -359,8 +359,15 @@ func (s *server) createIssueFrom(w http.ResponseWriter, r *http.Request, input c
 			return
 		}
 	} else if len(advances) > 0 {
-		// The recompute reads and writes only this new root, which no other transaction can see.
-		if err := markDependencyLocks(r.Context(), tx); err != nil {
+		// The recompute reads and writes only this new root, which no other transaction can see,
+		// so it needs no tree lock; it marks the transaction on the same terms as a dependency
+		// write, after the same fleet read and shared try of the dependency gate.
+		earlier, err := store.EarlierDependencyLockFleet(r.Context(), tx)
+		if err == nil {
+			noteDependencyLockMode(earlier)
+			err = s.markDependencyLocks(r.Context(), tx, earlier)
+		}
+		if err != nil {
 			s.writeHandlerError(w, r, err)
 			return
 		}

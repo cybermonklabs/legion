@@ -26,6 +26,7 @@ type dependencyFault uint8
 const (
 	faultParentTreeShared   dependencyFault = 1
 	faultNoAdvancesTreeLock dependencyFault = 2
+	faultMarkBesideEarlier  dependencyFault = 3
 )
 
 type treeLockMode uint8
@@ -91,8 +92,9 @@ type dependencyVerdicts struct {
 // It then reads the fleet outside the rounds' savepoint so a rollback cannot release
 // the arrival gate. Beside a live or arriving earlier process, a write that
 // the earlier protocol locks takes those locks before reading any root.
-// After the tree rounds succeed, the transaction records that it holds their locks
-// so the deferred priority_members recompute can take its deployment key shared.
+// After the tree rounds succeed, a write whose fleet read found no earlier build
+// records that it holds their locks, so the deferred priority_members recompute can
+// take its deployment key shared (markDependencyLocks).
 func (s *server) lockDependencyWrite(ctx context.Context, tx pgx.Tx, project, caller string, change dependencyChange) (dependencyVerdicts, error) {
 	foreign, err := foreignDependencyTargets(ctx, tx, project, caller, change.blockers, change.newParent)
 	if err != nil {
@@ -112,10 +114,18 @@ func (s *server) lockDependencyWrite(ctx context.Context, tx pgx.Tx, project, ca
 	if err != nil {
 		return dependencyVerdicts{}, err
 	}
-	return verdicts, markDependencyLocks(ctx, tx)
+	return verdicts, s.markDependencyLocks(ctx, tx, earlier)
 }
 
-func markDependencyLocks(ctx context.Context, tx pgx.Tx) error {
+// markDependencyLocks records, for the rest of the transaction, that it holds the tree lock of
+// every tree its priority_members recompute reads, so priority_members_lock takes its key shared.
+// Beside a live or arriving earlier build it records nothing: that build's writes take no tree
+// lock and can move an ancestor out of a tree this write holds, so the recompute takes the key
+// exclusively, as at the base.
+func (s *server) markDependencyLocks(ctx context.Context, tx pgx.Tx, earlier bool) error {
+	if earlier && s.dependencyFault != faultMarkBesideEarlier {
+		return nil
+	}
 	_, err := tx.Exec(ctx, `select pg_catalog.set_config('dispatch.dependency_locks', 'tree', true)`)
 	return err
 }
@@ -138,9 +148,9 @@ func noteDependencyLockMode(earlier bool) {
 		return
 	}
 	if earlier {
-		slog.Info("dependency writes now take the earlier protocol's locks too")
+		slog.Info("an earlier dependency-lock build is live or arriving: the dependency writes it locks take its locks too, and priority_members recomputes take their key exclusively")
 	} else {
-		slog.Info("dependency writes take the earlier protocol's locks no longer")
+		slog.Info("no earlier dependency-lock build is live or arriving: dependency writes take tree locks alone")
 	}
 }
 

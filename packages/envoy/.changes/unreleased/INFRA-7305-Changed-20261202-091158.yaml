@@ -6,8 +6,9 @@ body: |-
   `503 DEPENDENCY_CONTENDED` with `Retry-After: 1`. A walk that exceeds the tree-lock limit
   is refused with "the dependency graph reads more than 256 issue trees".
   An `advances` write now locks its issue's tree, and the stored priority membership's
-  recompute takes its lock shared for these writes, so a create under a parent or a reparent
-  in one tree no longer waits at its commit on a write in another tree.
+  recompute takes its lock shared for these writes while no earlier build is live or arriving,
+  so a create under a parent or a reparent in one tree no longer waits at its commit on a write
+  in another tree.
 time: 2026-12-02T09:11:58Z
 custom:
     Issue: INFRA-7305

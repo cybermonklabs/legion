@@ -185,7 +185,8 @@ const (
 		from unnest($2::bigint[]) as pr(number) order by key offset 0) keys`
 	mergeWindowPostBudgetSQL = `select pg_advisory_xact_lock($1,hashtext($2))`
 	// PriorityMembersSQL calls the function that spells the lock's key, priority_members_lock
-	// (migration 20261203101732), as every writer of priority_members takes it.
+	// (migration 20261204022000), as every writer of priority_members takes it; this statement
+	// carries no dependency-lock marker, so it takes the key exclusively.
 	PriorityMembersSQL = `select public.priority_members_lock()`
 )
 
@@ -435,7 +436,7 @@ var (
 	PriorityMembers = Row{
 		Name: "priority-members", Key: pair(hashName("dispatch-priority-members"), literal(0)), Modes: Exclusive | Shared, Scopes: Transaction, Extent: Deployment,
 		Guards:        "Every write of priority_members: each recompute (priority_members_recompute, which the deferred triggers on issues and priority_tuples call at commit) and each batch of the boot fill (store.FillPriorityMembers) takes it before it reads a source row.",
-		Why:           "Orders the stored priority_members projection against writers that hold no tree lock. A marked write of this build takes the key shared so unrelated trees do not wait on each other here. An earlier build's write, the boot fill, cmd/dispatch-seed and outside SQL take it exclusively.",
+		Why:           "Orders the stored priority_members projection against writers that hold no tree lock. A write of this build that holds its tree locks, where its fleet read found no earlier build live or arriving, takes the key shared so unrelated trees do not wait on each other here. An earlier build's write, a write of this build beside an earlier build, the boot fill, cmd/dispatch-seed and outside SQL take it exclusively.",
 		ReachedBy:     "Deferred triggers on issues and priority_tuples call priority_members_recompute, which calls priority_members_lock() in shared mode when dispatch.dependency_locks is 'tree' and in exclusive mode otherwise.",
 		KeyCapturedAt: "3dbd603c",
 		Statements:    []Statement{{Exclusive, Transaction, PriorityMembersSQL}},
