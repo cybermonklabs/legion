@@ -1,4 +1,5 @@
 import type { dispatchToolSpecs } from "@legion/contracts";
+import { answerCommand } from "./answer";
 import { apiCommand } from "./api";
 import { askCommand, editAskCommand, openAsksCommand, resolveAskCommand } from "./asks";
 import type {
@@ -167,6 +168,7 @@ export const dispatchCommands: Record<DispatchToolName, DispatchCommand> = {
   dispatch_ask: acting(askCommand),
   dispatch_edit_ask: acting(editAskCommand),
   dispatch_resolve_ask: acting(resolveAskCommand),
+  dispatch_answer: acting(answerCommand),
   dispatch_follow: acting(followCommand),
   dispatch_unfollow: acting(unfollowCommand),
   dispatch_open_asks: readingOnSession(openAsksCommand),
