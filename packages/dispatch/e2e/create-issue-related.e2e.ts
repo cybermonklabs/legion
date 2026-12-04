@@ -1,7 +1,15 @@
 import { setTimeout as sleep } from "node:timers/promises";
+import { IDEMPOTENCY_KEY_COMMITTED } from "@legion/contracts";
 
 import { RELATED_DEBOUNCE_MS } from "../web/src/features/issue/related-timing";
-import { createIssue, createProject } from "./api";
+import { SAME_KEY_RETRY_WORDS } from "../web/src/features/writes/write-words";
+import { createIssue, createProject, listIssues } from "./api";
+import { pressDialogBackdrop } from "./dialog-backdrop";
+import { iconRail } from "./issue-page";
+import { pendingWrites } from "./keyed-writes";
+import { stopOfflineWrite } from "./offline-writes";
+import { stopTrying } from "./pick-writes";
+import { answeredPost, holdPosts } from "./sends";
 import { expect, type Locator, type Page, test } from "./test";
 import { asUser } from "./users";
 
@@ -157,6 +165,233 @@ test("the dialog's own actions stay in the window once the section fills", async
     const anyway = dialog.getByRole("button", { name: "Create anyway" });
     await expect(anyway).toBeAttached();
     await expectReachable(anyway, page, "Create anyway");
+  } finally {
+    await context.close();
+  }
+});
+
+// A create pressed while the browser cannot send keeps trying under its key, and at the send
+// deadline (`SEND_DEADLINE_MS`) the shell's Pending changes offers Stop trying for it, behind the
+// dialog. Escape closes the dialog while the create is out, and once the reader stops the create
+// at the shell, Pending changes still says, outside any dialog, that Dispatch has not confirmed
+// the issue, with Retry and Discard. The `Not saved` assertion fails where the store lets go of a
+// stopped create as one its dialog shows itself (`inline`, CreateIssueDialog.tsx): the shell
+// unmounts the dialog on close (`app.tsx`), so nothing would say what became of it.
+test("a create pressed offline lets its dialog close, and the stopped create is still shown in the shell's pending writes", async ({
+  browser,
+}) => {
+  await createProject({ key: "CORE", name: "Core" });
+  const context = await asUser(browser, "alice");
+  try {
+    const page = await context.newPage();
+    await page.clock.install();
+    await page.goto("/");
+    await expect(page.getByRole("heading", { name: "Inbox" })).toBeVisible();
+    const draft = "Filed while the network is down";
+    const { dialog, title } = await openCreateDialog(page);
+    await expect(dialog.getByRole("combobox", { name: "Project" })).toHaveValue("CORE");
+    await title.fill(draft);
+    const label = `New issue “${draft}”`;
+    const line = pendingWrites(page).getByRole("listitem").filter({ hasText: label });
+    await stopOfflineWrite(page, {
+      busy: "Creating…",
+      dialog,
+      press: "Create",
+      stop: stopTrying(page, label),
+      // The reader stopped the create at the shell, and the shell's line says, outside any
+      // dialog, that Dispatch has not confirmed the issue, with a Retry under its key and Discard.
+      stopped: async () => {
+        await expect(line, "the stopped create is shown nowhere").toContainText(
+          `Not saved: New issue “${draft}”`
+        );
+        await expect(line).toContainText(SAME_KEY_RETRY_WORDS.before);
+        await expect(line.getByRole("button", { exact: true, name: "Retry" })).toBeVisible();
+        await expect(line.getByRole("button", { exact: true, name: "Discard" })).toBeVisible();
+      },
+    });
+    // Dispatch never had the create.
+    expect((await listIssues("CORE")).map((issue) => issue.title)).not.toContain(draft);
+  } finally {
+    await context.close();
+  }
+});
+
+// A create that lands closes only the dialog that sent it. The reader closes the dialog while its
+// create is out, here held at the route, and opens it again to write another draft; the first
+// create then lands with its answer. The page opens the new issue, and the dialog opened again
+// stays open with its draft. The assertion that the dialog opened again is still visible fails
+// where a landing calls `onClose` whichever dialog is drawn (`CreateIssueDialog.tsx`): that closes
+// the dialog the reader opened since, and its draft goes with it.
+test("a create that lands after its dialog closed opens its issue and leaves the dialog opened again since open with its draft", async ({
+  browser,
+}) => {
+  await createProject({ key: "CORE", name: "Core" });
+  const context = await asUser(browser, "alice");
+  try {
+    const page = await context.newPage();
+    // The create waits at the route until the row lets it through.
+    const creates = await holdPosts(page, "**/api/v1/issues");
+    await page.goto("/");
+    await expect(page.getByRole("heading", { name: "Inbox" })).toBeVisible();
+    const first = await openCreateDialog(page);
+    await expect(first.dialog.getByRole("combobox", { name: "Project" })).toHaveValue("CORE");
+    await first.title.fill("Filed first");
+    await first.dialog.getByRole("button", { exact: true, name: "Create" }).click();
+    await expect(
+      first.dialog.getByRole("button", { exact: true, name: "Creating…" })
+    ).toBeVisible();
+    await expect.poll(() => creates.posts()).toBe(1);
+    await page.keyboard.press("Escape");
+    await expect(first.dialog).toHaveCount(0);
+
+    // Opened again, with a draft of its own, while the first create is still out.
+    const second = await openCreateDialog(page);
+    await second.title.fill("Second draft");
+    const created = answeredPost(page, "/api/v1/issues", 201);
+    creates.release();
+    const answer = await created;
+    expect(answer.ok()).toBe(true);
+    const filed = (await answer.json()) as { key: string };
+    await expect(page).toHaveURL(new RegExp(`/issues/${filed.key}$`));
+    await expect(
+      second.dialog,
+      "the first create's landing closed the dialog opened again since"
+    ).toBeVisible();
+    await expect(second.title).toHaveValue("Second draft");
+    expect(creates.posts()).toBe(1);
+  } finally {
+    await context.close();
+  }
+});
+
+/** Every way out the create dialog offers while a create is out: it draws no Close, so the
+ *  reader leaves it by Cancel, by Escape or by the backdrop (`CreateIssueDialog.tsx`). */
+const CREATE_WAYS_OUT = ["cancel", "escape", "backdrop"] as const;
+
+/** What each way out is called in the row's message, so a failure says which one dropped the
+ *  focus. */
+const createWayOutSaid: Readonly<Record<(typeof CREATE_WAYS_OUT)[number], string>> = {
+  backdrop: "the backdrop while the create is out",
+  cancel: "Cancel while the create is out",
+  escape: "Escape while the create is out",
+};
+
+// The new issue page draws an icon rail in place of the sidebar, and the rail's foot control,
+// Open navigation, opens the whole navigation over the page; New issue stands in that
+// navigation, and pressing it closes the navigation and opens the create dialog in one handler
+// (`app.tsx`). The control the dialog opened from goes with the navigation, so the dialog takes
+// over what the navigation was to give the focus back to (`handOverFocus`,
+// `features/shell/useDialog.ts`): Open navigation, the one control of the rail that leads back
+// to New issue. Here the reader presses Create with the create held at the route and leaves the
+// dialog each way it offers while that create is out, and each time the focus is back on Open
+// navigation. The focus assertion fails where a dialog opened as another closed leaves the
+// reader on the page's body.
+// SLOW(>=2s): an issue written, a sign-in, one load of its new page, and three creates held at
+// the route until the row lets them through.
+test("every way out of the New issue dialog opened from the issue page's rail while the create is out gives the focus back to the rail's Open navigation", async ({
+  browser,
+}) => {
+  await createProject({ key: "CORE", name: "Core" });
+  const issue = await createIssue({ project: "CORE", title: "The rail opens a create" });
+  const context = await asUser(browser, "alice");
+  try {
+    const page = await context.newPage();
+    // Wide enough for the frame to draw its icon rail rather than the shell's own bar.
+    await page.setViewportSize({ width: 1440, height: 900 });
+    // Every create waits at the route, so each way out is taken with one still out.
+    const creates = await holdPosts(page, "**/api/v1/issues");
+    await page.goto(`/issues/${issue.key}?issue_page=new`);
+    await expect(page.getByRole("heading", { level: 1, name: issue.title })).toBeVisible();
+    const rail = iconRail(page).getByRole("button", { exact: true, name: "Open navigation" });
+    const dialog = page.getByRole("dialog", { name: "Create issue" });
+    for (const way of CREATE_WAYS_OUT) {
+      await rail.click();
+      await page
+        .getByRole("dialog", { name: "Navigation" })
+        .getByRole("button", { name: "New issue" })
+        .click();
+      const title = dialog.getByRole("textbox", { name: "Title" });
+      await expect(title).toBeFocused();
+      await title.fill(`Held create, left by ${way}`);
+      await dialog.getByRole("button", { exact: true, name: "Create" }).click();
+      await expect(dialog.getByRole("button", { exact: true, name: "Creating…" })).toBeVisible();
+      if (way === "cancel") {
+        await dialog.getByRole("button", { exact: true, name: "Cancel" }).click();
+      } else if (way === "escape") {
+        await page.keyboard.press("Escape");
+      } else {
+        await pressDialogBackdrop(page);
+      }
+      await expect(dialog).toHaveCount(0);
+      await expect(
+        rail,
+        `${createWayOutSaid[way]}: the focus did not come back to the rail's Open navigation`
+      ).toBeFocused();
+    }
+    await expect.poll(() => creates.posts()).toBe(CREATE_WAYS_OUT.length);
+    creates.release();
+    await creates.settled();
+  } finally {
+    await context.close();
+  }
+});
+
+// An issue Dispatch made once its create dialog had closed, with its answer lost: the create
+// reaches Dispatch, which makes the issue, and the page is answered as Dispatch answers a repeat
+// of a write it made and lost the answer to (`409 KEY_COMMITTED`). The shell's status corner says
+// what was made until the reader dismisses it, and the Dismiss, pressed by keyboard, hands the
+// focus to the main content's own stop as it goes with the note. A note with no way to go fails
+// the assertion that it offers a Dismiss.
+test("an issue made with no answer once its dialog closed is said in the status corner until the reader dismisses it", async ({
+  browser,
+}) => {
+  await createProject({ key: "CORE", name: "Core" });
+  const context = await asUser(browser, "alice");
+  try {
+    const page = await context.newPage();
+    // The create waits at the route until the dialog has closed, then reaches Dispatch, and the
+    // page is told it was made with no answer.
+    const { promise: closed, resolve: letThrough } = Promise.withResolvers<void>();
+    let creates = 0;
+    await page.route("**/api/v1/issues", async (route) => {
+      if (route.request().method() !== "POST") return route.fallback();
+      creates += 1;
+      await closed;
+      await route.fetch();
+      return route.fulfill({
+        json: { code: IDEMPOTENCY_KEY_COMMITTED, error: "the create already landed" },
+        status: 409,
+      });
+    });
+    await page.goto("/");
+    await expect(page.getByRole("heading", { name: "Inbox" })).toBeVisible();
+    const draft = "Made with no answer";
+    const { dialog, title } = await openCreateDialog(page);
+    await expect(dialog.getByRole("combobox", { name: "Project" })).toHaveValue("CORE");
+    await title.fill(draft);
+    await dialog.getByRole("button", { exact: true, name: "Create" }).click();
+    await expect.poll(() => creates).toBe(1);
+    await page.keyboard.press("Escape");
+    await expect(dialog).toHaveCount(0);
+    letThrough();
+
+    const made = page.getByTestId("landed-without-answer");
+    await expect(made).toContainText(`The issue “${draft}” was made, but Dispatch lost its answer`);
+    await expect
+      .poll(async () => (await listIssues("CORE")).map((issue) => issue.title))
+      .toContain(draft);
+    const dismiss = page
+      .getByTestId("issue-made-unanswered")
+      .getByRole("button", { exact: true, name: "Dismiss" });
+    await expect(
+      dismiss,
+      "the note on the issue made with no answer offers no Dismiss"
+    ).toBeVisible();
+    await dismiss.focus();
+    await page.keyboard.press("Enter");
+    await expect(made).toHaveCount(0);
+    await expect(page.getByTestId("main-content")).toBeFocused();
+    expect(creates).toBe(1);
   } finally {
     await context.close();
   }

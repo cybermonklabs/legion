@@ -4,6 +4,7 @@ import { type FormEvent, type ReactNode, useId, useState } from "react";
 import { api, apiErrorMessage } from "../../api/client";
 import { deliverySettingsQuery } from "../../api/queries";
 import { isLiveQuery } from "../../api/query-refresh";
+import { unsettledLine } from "../../api/read-bound";
 import type { DeliverySettings, DeliverySettingsInput } from "../../api/types";
 import { pressOfWrite, type WritePress } from "../../components/focus-place";
 import { heldField } from "../../components/held-press";
@@ -180,6 +181,12 @@ interface DeliverySettingsFormProps {
 /** What the form says when its record's read failed. */
 const DELIVERY_SETTINGS_NOT_LOADED = "Couldn't load the delivery settings.";
 
+/** The Delivery page's reads that draw the timeline in the form's place once a save configures
+ *  it, an entry per view (`deliveryTimelineQuery`): a caller that holds the record is that page,
+ *  and the Retry of the line that says why the timeline is not drawn reads them again
+ *  (`useHoldUntilDrawn`). */
+const TIMELINE_READS = ["delivery", "timeline"];
+
 /**
  * The delivery timeline's configuration record as a form: the deploy repository, its deploy and
  * pull-request-check workflow paths, the deploy workflow's production jobs (one per line) and
@@ -251,8 +258,9 @@ export function DeliverySettingsForm({ initial }: DeliverySettingsFormProps): Re
  * stays where the reader pressed; a form the caller replaces goes while Save is held, so the
  * control the reader pressed from keeps the focus until the form goes. A caller that has not
  * replaced the form by the write deadline after the save landed lets them go then, with the
- * reason its timeline is not drawn under the form (`useHoldUntilDrawn`). A refusal lets them go at
- * once, with its reason under the form.
+ * reason its timeline is not drawn under the form and a Retry that reads the timeline again and
+ * never saves again (`useHoldUntilDrawn`). A refusal lets them go at once, with its reason under
+ * the form.
  */
 function DeliverySettingsFields({
   record,
@@ -299,9 +307,14 @@ function DeliverySettingsFields({
   const version = record?.updated_at ?? null;
   // The write time of the record the newest press was made over.
   const [pressedOver, setPressedOver] = useState(version);
-  // `undrawn` is why the timeline a save brings is not drawn once the hold for it ran out, which
-  // only a caller that holds the record puts on.
-  const [drawing, holdUntilDrawn, undrawn] = useHoldUntilDrawn(version);
+  // `timelineRead` says why the timeline a save brings is not drawn once the hold for it ran out,
+  // which only a caller that holds the record puts on, with its Retry, which reads the caller's
+  // timeline again (`TIMELINE_READS`), held while that read is out.
+  const {
+    held: drawing,
+    hold: holdUntilDrawn,
+    ...timelineRead
+  } = useHoldUntilDrawn(version, TIMELINE_READS);
   // The form shows its own refusal, under the fields it was refused over.
   const save = useKeyedWrite({
     method: "PUT",
@@ -369,6 +382,7 @@ function DeliverySettingsFields({
       });
     });
   };
+  const undrawn = unsettledLine(DELIVERY_TIMELINE_NOT_LOADED, timelineRead);
 
   return (
     <>
@@ -560,8 +574,9 @@ function DeliverySettingsFields({
       ) : undrawn === undefined ? null : (
         <div className="mt-4">
           {/* The timeline the save brings and is not drawn is said in the words the page says
-              for a read of it that failed. */}
-          <QueryError message={`${DELIVERY_TIMELINE_NOT_LOADED} ${undrawn}.`} />
+              for a read of it that failed. Retry reads the timeline again (`readAgain`), held
+              while that read is out, and never saves again. */}
+          <QueryError {...undrawn} />
         </div>
       )}
     </>

@@ -26,6 +26,16 @@ const CHOICE_LABELS: Readonly<Record<ParentStatusOption, string>> = {
   unlink_children: "Unlink them",
 };
 
+/** What the question's ways out say. While no chosen write is out, Keep as it is and Cancel each
+ *  close it, and nothing is written. While one is out, Close stands in their place, as it does in
+ *  the Decline dialog (`ASK_DECLINE_WORDS.close`): the question closes and the write goes on,
+ *  which the shell's Stop trying ends. */
+export const WAY_OUT_LABELS = Object.freeze({
+  cancel: "Cancel",
+  close: "Close",
+  keep: "Keep as it is",
+} as const);
+
 /** What each choice does, in a sentence under its button. Move them with it moves only the open
  *  issues whose status is in another group than `status` (not started, in work, done): an open
  *  issue is either not started or in work. */
@@ -100,26 +110,30 @@ function ChoiceRow({
 /**
  * The question a status write asks when Dispatch's rule would refuse it (R24): a sibling of
  * `ConfirmDialog` on `useDialog`, so it traps focus, closes on Escape and gives focus back to the
- * control the person came from. A navigation closes it too, as Keep as it is does
- * (`useCloseOnNavigation`). It names the issues that hold the write, offers each choice those
- * issues allow with what its dry run says it changes, and "Keep as it is" and Cancel, which write
- * nothing. A choice is pressed only once its dry run has answered.
+ * control the person came from. A navigation closes it too, as its buttons and the backdrop do
+ * (`useCloseOnNavigation`). Every way out closes the question at any time, including while a
+ * chosen write is out: the write goes on without the dialog so the reader can reach Stop trying in
+ * Pending changes, and a later refusal is shown by the surface outside any dialog. It names the
+ * issues that hold the write, offers each choice those issues allow with what its dry run says it
+ * changes, and "Keep as it is" and Cancel, which write nothing; while a chosen write is out, one
+ * Close stands in their place, since closing then leaves that write going. A choice is pressed
+ * only once its dry run has answered.
  */
 export function ParentStatusDialog({ question }: { question: ParentStatusQuestion }): ReactNode {
-  const keepRef = useRef<HTMLButtonElement>(null);
+  const wayOutRef = useRef<HTMLButtonElement>(null);
   const dialog = useDialog<HTMLDivElement>({
-    initialFocusRef: keepRef,
+    initialFocusRef: wayOutRef,
     onClose: question.close,
     open: true,
   });
   useCloseOnNavigation(true, question.close);
   const title = `Move ${question.key} to ${statusText(question.status)}?`;
-  const closing = question.writing !== undefined;
   return (
     <>
       <div
         aria-hidden="true"
         className={`fixed inset-0 z-40 ${backdrop50}`}
+        data-testid="dialog-backdrop"
         onClick={question.close}
       />
       <div className="pointer-events-none fixed inset-0 z-50 flex items-start justify-center xl:p-4 xl:pt-20">
@@ -170,21 +184,17 @@ export function ParentStatusDialog({ question }: { question: ParentStatusQuestio
           <div className="flex items-center justify-end gap-2">
             <button
               className={secondaryButton}
-              disabled={closing}
               onClick={question.close}
-              ref={keepRef}
+              ref={wayOutRef}
               type="button"
             >
-              Keep as it is
+              {question.writing === undefined ? WAY_OUT_LABELS.keep : WAY_OUT_LABELS.close}
             </button>
-            <button
-              className={secondaryButton}
-              disabled={closing}
-              onClick={question.close}
-              type="button"
-            >
-              Cancel
-            </button>
+            {question.writing === undefined ? (
+              <button className={secondaryButton} onClick={question.close} type="button">
+                {WAY_OUT_LABELS.cancel}
+              </button>
+            ) : null}
           </div>
         </div>
       </div>

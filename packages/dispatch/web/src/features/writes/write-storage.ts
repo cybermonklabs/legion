@@ -5,7 +5,13 @@ import {
   type WriteMethod,
   type WriteRequest,
 } from "../../api/client";
-import { keySpent, SendExpiredError, SendInterruptedError, SendStoppedError } from "./keyed-write";
+import {
+  keySpent,
+  SendExpiredError,
+  SendInterruptedError,
+  SendStoppedError,
+  WriteRefusedHere,
+} from "./keyed-write";
 import { entryNames, pageStorage, readEntry, removeEntry, type Shape, shape } from "./tab-storage";
 
 /**
@@ -22,7 +28,8 @@ import { entryNames, pageStorage, readEntry, removeEntry, type Shape, shape } fr
  * An entry that does not parse - another version's, or damaged - is dropped when the page loads,
  * as is every entry of another person's. While any of them the reader sees is unconfirmed the
  * page asks the browser to confirm leaving (`beforeunload`), since a closed tab would lose it; a
- * quiet one (a read mark) is never shown, so it never asks.
+ * quiet one (a read mark) is never shown, and one shown only once refused (a board's not-kept
+ * mark) is not shown while it is out, so neither asks.
  */
 
 const ENTRY_PREFIX = "dispatch.write:";
@@ -33,7 +40,9 @@ const FORMAT_VERSION = 1;
 /** How long after its press a write a reload interrupted is made again on its own. One kept longer
  *  comes back refused (`SendInterruptedError`), for the reader to Retry under its key or discard:
  *  something they did that long ago may no longer be what they mean. A write the reader never
- *  sees (`quiet`) is let go instead. */
+ *  sees (`quiet`) is let go instead. A write of a kind whose attempt sends nothing has no request
+ *  to mean, and is made again on its own however long ago it was pressed
+ *  (`WriteKind.resumesAtAnyAge`). */
 export const KEPT_SEND_RESUME_MS = 5 * 60_000;
 
 /** Whether a write pressed at `pressedAt` that a reload interrupted is made again on its own now. */
@@ -42,14 +51,31 @@ export function resumesOnItsOwn(pressedAt: number, now = Date.now()): boolean {
 }
 
 /** Where a write shows: a composer's own held state (`composer`), the shell's pending-writes
- *  indicator (`indicator`), or nowhere at all (`quiet`: a read mark, tried and kept like any write,
- *  and let go unconfirmed five minutes after its press). */
-export const PRESENTATIONS = ["composer", "indicator", "quiet"] as const;
+ *  indicator (`indicator`), that indicator only once the write is refused (`once-refused`: a board's
+ *  not-kept mark, which waits its turn behind its change and says nothing before its refusal says
+ *  the place was not kept, so nothing of it is named, counted or asked about until then), or
+ *  nowhere at all (`quiet`: a read mark, tried and kept like any write, and let go unconfirmed five
+ *  minutes after its press).
+ *
+ *  `once-refused` is a member a release older than this one cannot read, and the format's version
+ *  stands still for it, as it does for a refusal the page made itself (`KeptRefusal`): such a
+ *  release drops an entry of it as the page loads, as it drops a write whose kind it does not
+ *  know (`Writes.resume`). The one write kept so, a board's not-kept mark, sends nothing, so
+ *  nothing is lost with it but its words. */
+export const PRESENTATIONS = ["composer", "indicator", "once-refused", "quiet"] as const;
 
 export type Presentation = (typeof PRESENTATIONS)[number];
 
 /** A refusal as it is kept: the reader stopped the write, a reload interrupted it too long ago to
- *  be made again on its own, Dispatch refused it, or another error. */
+ *  be made again on its own, Dispatch refused it, the page refused it itself in its own words
+ *  (`here`, `WriteRefusedHere`: a place the board gave up), or another error.
+ *
+ *  The page's own is the one member a release older than this one cannot read, and the format's
+ *  version stands still for it all the same (`FORMAT_VERSION`): a version of its own would have
+ *  this release drop every entry an older one wrote, losing each write a reader has out at the
+ *  reload that brings this release in, while an older release reading an entry of this one
+ *  drops only a write the page refused itself - never sent, so nothing of it is lost but the
+ *  words - as it already drops a write whose kind that release does not know (`Writes.resume`). */
 export type KeptRefusal =
   | { readonly kind: "interrupted" }
   | { readonly kind: "stopped" }
@@ -59,6 +85,7 @@ export type KeptRefusal =
       readonly code: string | null;
       readonly message: string;
     }
+  | { readonly kind: "here"; readonly message: string }
   | { readonly kind: "error"; readonly message: string };
 
 /** Where a kept write stood when it was last written: waiting its turn behind an earlier write to
@@ -128,7 +155,7 @@ const keptRefusalShape = shape.either(
     message: shape.string,
     status: shape.number,
   }),
-  shape.record({ kind: shape.oneOf("error"), message: shape.string })
+  shape.record({ kind: shape.oneOf("error", "here"), message: shape.string })
 ) satisfies Shape<KeptRefusal>;
 
 const keptStateShape = shape.either(
@@ -183,13 +210,16 @@ const keptEntryShape = shape.record({
   version: shape.oneOf(FORMAT_VERSION),
 }) satisfies Shape<KeptEntry>;
 
-/** How `error`, a write's refusal, is kept. */
+/** How `error`, a write's refusal, is kept. One the page refused itself carries the page's own
+ *  words for why, which the shell's line says again once a reload has taken it up
+ *  (`refusalReason`), so it is kept as that rather than as a plain error. */
 export function keptRefusal(error: Error): KeptRefusal {
   if (error instanceof SendInterruptedError) return { kind: "interrupted" };
   if (error instanceof SendStoppedError) return { kind: "stopped" };
   if (error instanceof ApiError) {
     return { code: error.code ?? null, kind: "api", message: error.message, status: error.status };
   }
+  if (error instanceof WriteRefusedHere) return { kind: "here", message: error.message };
   return { kind: "error", message: error.message };
 }
 
@@ -216,6 +246,8 @@ export function refusalFrom(
       return spent ? new SendExpiredError() : new SendStoppedError();
     case "api":
       return new ApiError(kept.status, { code: kept.code ?? undefined, error: kept.message });
+    case "here":
+      return new WriteRefusedHere(kept.message);
     case "error":
       return new Error(kept.message);
   }
@@ -251,7 +283,8 @@ export class WriteStorage {
   readonly #storage: Storage | undefined;
   readonly #unload: EventTarget;
   /** The keys of the writes still out - queued, sending, late or stopping - that the reader sees:
-   *  a quiet one (a read mark) is never shown, so leaving never asks for it. */
+   *  a quiet one (a read mark) is never shown, and one shown only once refused (`once-refused`) is not
+   *  shown while it is out, so leaving never asks for either. */
   readonly #unconfirmed = new Set<string>();
   #retired = false;
   /** Whether the page is leaving for the sign-in and coming back to this tab (`letLeave`). */
@@ -265,9 +298,14 @@ export class WriteStorage {
   }
 
   /** Whether leaving no longer asks for `write`: one Dispatch has refused is the reader's to
-   *  retry or discard rather than one still out, and a quiet one is never shown at all. */
+   *  retry or discard rather than one still out, a quiet one is never shown at all, and one shown
+   *  only once refused is not shown before then. */
   static #settled(write: Pick<KeptWrite, "presentation" | "state">): boolean {
-    return write.state.status === "refused" || write.presentation === "quiet";
+    return (
+      write.state.status === "refused" ||
+      write.presentation === "quiet" ||
+      write.presentation === "once-refused"
+    );
   }
 
   /** Keeps `write` under its key, replacing what was kept there. One the storage refuses to write

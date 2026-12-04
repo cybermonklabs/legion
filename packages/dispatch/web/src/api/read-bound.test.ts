@@ -48,30 +48,22 @@ test("a read that fails ends the wait at once with no reason", async () => {
   });
 });
 
-/** Runs `body` on the fake clock with a client of its own whose issues list an observer reads,
- *  once that read has settled and the browser has gone offline. The client is cleared before the
- *  browser comes back online, so a read still paused goes with it and starts no request after the
- *  test. */
+/** Runs `body` on the fake clock with a client of its own whose issues list an observer reads
+ *  (`listedIssues`), once that read has settled and the browser has gone offline. The client is
+ *  cleared before the browser comes back online, so a read still paused goes with it and starts
+ *  no request after the test. */
 async function onOfflineIssues(
   body: (queryClient: DispatchQueryClient) => Promise<void>
 ): Promise<void> {
-  const queryClient = new DispatchQueryClient({ defaultOptions: { queries: { retry: false } } });
-  queryClient.mount();
-  const observer = new QueryObserver(queryClient, {
-    queryFn: () => Promise.resolve("listed"),
-    queryKey: ["issues"],
-  });
-  const unsubscribe = observer.subscribe(() => {});
+  const issues = listedIssues();
   try {
     await onFakeClock(async () => {
       await settle();
       onlineManager.setOnline(false);
-      await body(queryClient);
+      await body(issues.client);
     });
   } finally {
-    unsubscribe();
-    queryClient.clear();
-    queryClient.unmount();
+    issues.close();
     onlineManager.setOnline(true);
   }
 }
@@ -174,34 +166,34 @@ test("useReadBound shows why a hold's read has not settled until that read settl
     let held = true;
     // No press of the reader's made the writes these holds are over (`null`).
     act(() => {
-      void hook.result.current[1](read.promise, null).then(() => {
+      void hook.result.current.holdThrough(read.promise, null).then(() => {
         held = false;
       });
     });
     await tick(REQUEST_DEADLINE_MS - 2);
-    expect({ held, unsettled: hook.result.current[0] }).toEqual({
+    expect({ held, unsettled: hook.result.current.unsettled }).toEqual({
       held: true,
       unsettled: undefined,
     });
 
     await tick(1);
-    expect({ held, unsettled: hook.result.current[0] }).toEqual({
+    expect({ held, unsettled: hook.result.current.unsettled }).toEqual({
       held: false,
       unsettled: "Dispatch could not be reached",
     });
 
     await act(async () => read.resolve());
-    expect(hook.result.current[0]).toBeUndefined();
+    expect(hook.result.current.unsettled).toBeUndefined();
 
     let quick = true;
     act(() => {
-      void hook.result.current[1](Promise.resolve(), null).then(() => {
+      void hook.result.current.holdThrough(Promise.resolve(), null).then(() => {
         quick = false;
       });
     });
     // The hold's end is drawn, inside `act`: the hook reads it from the query client's holds.
     await act(settle);
-    expect({ quick, unsettled: hook.result.current[0] }).toEqual({
+    expect({ quick, unsettled: hook.result.current.unsettled }).toEqual({
       quick: false,
       unsettled: undefined,
     });
@@ -224,26 +216,26 @@ test("useReadBound forgets an earlier hold's reason as a later hold begins", asy
   try {
     // No press of the reader's made the writes these holds are over (`null`).
     act(() => {
-      void hook.result.current[1](Promise.withResolvers<void>().promise, null);
+      void hook.result.current.holdThrough(Promise.withResolvers<void>().promise, null);
     });
     await tick(REQUEST_DEADLINE_MS);
-    expect(hook.result.current[0]).toBe(NOT_ANSWERED);
+    expect(hook.result.current.unsettled).toBe(NOT_ANSWERED);
 
     const later = Promise.withResolvers<void>();
     let held = true;
     act(() => {
-      void hook.result.current[1](later.promise, null).then(() => {
+      void hook.result.current.holdThrough(later.promise, null).then(() => {
         held = false;
       });
     });
     expect(
-      { held, unsettled: hook.result.current[0] },
+      { held, unsettled: hook.result.current.unsettled },
       "the earlier hold's reason outlived the start of a later hold"
     ).toEqual({ held: true, unsettled: undefined });
 
     await act(async () => later.resolve());
     await settle();
-    expect({ held, unsettled: hook.result.current[0] }).toEqual({
+    expect({ held, unsettled: hook.result.current.unsettled }).toEqual({
       held: false,
       unsettled: undefined,
     });
@@ -263,27 +255,27 @@ test("useReadBound keeps the later hold's state when an earlier hold's bound end
   try {
     const earlier = Promise.withResolvers<void>();
     act(() => {
-      void hook.result.current[1](earlier.promise, null);
+      void hook.result.current.holdThrough(earlier.promise, null);
     });
     await tick(REQUEST_DEADLINE_MS / 2);
     const later = Promise.withResolvers<void>();
     act(() => {
-      void hook.result.current[1](later.promise, null);
+      void hook.result.current.holdThrough(later.promise, null);
     });
 
     await tick(REQUEST_DEADLINE_MS / 2);
     expect(
-      hook.result.current[0],
+      hook.result.current.unsettled,
       "the earlier hold's bound put its reason over the later hold"
     ).toBeUndefined();
 
     await tick(REQUEST_DEADLINE_MS / 2);
-    expect(hook.result.current[0]).toBe(NOT_ANSWERED);
+    expect(hook.result.current.unsettled).toBe(NOT_ANSWERED);
     await act(async () => earlier.resolve());
-    expect(hook.result.current[0]).toBe(NOT_ANSWERED);
+    expect(hook.result.current.unsettled).toBe(NOT_ANSWERED);
 
     await act(async () => later.resolve());
-    expect(hook.result.current[0]).toBeUndefined();
+    expect(hook.result.current.unsettled).toBeUndefined();
   } finally {
     hook.unmount();
     realClock();
@@ -299,23 +291,24 @@ test("useReadBound keeps the later hold's reason when an earlier hold's read set
   try {
     const earlier = Promise.withResolvers<void>();
     act(() => {
-      void hook.result.current[1](earlier.promise, null);
+      void hook.result.current.holdThrough(earlier.promise, null);
     });
     await tick(REQUEST_DEADLINE_MS);
     const later = Promise.withResolvers<void>();
     act(() => {
-      void hook.result.current[1](later.promise, null);
+      void hook.result.current.holdThrough(later.promise, null);
     });
     await tick(REQUEST_DEADLINE_MS);
-    expect(hook.result.current[0]).toBe(NOT_ANSWERED);
+    expect(hook.result.current.unsettled).toBe(NOT_ANSWERED);
 
     await act(async () => earlier.resolve());
-    expect(hook.result.current[0], "an earlier read settling took the later hold's reason").toBe(
-      NOT_ANSWERED
-    );
+    expect(
+      hook.result.current.unsettled,
+      "an earlier read settling took the later hold's reason"
+    ).toBe(NOT_ANSWERED);
 
     await act(async () => later.resolve());
-    expect(hook.result.current[0]).toBeUndefined();
+    expect(hook.result.current.unsettled).toBeUndefined();
   } finally {
     hook.unmount();
     realClock();
@@ -333,14 +326,14 @@ test("every caller of one read shows that read's one hold, and a hold of another
   const second = renderHook(() => useReadBound(ISSUES), { wrapper });
   const other = renderHook(() => useReadBound(["priorities"]), { wrapper });
   const shown = () => ({
-    first: first.result.current[0],
-    other: other.result.current[0],
-    second: second.result.current[0],
+    first: first.result.current.unsettled,
+    other: other.result.current.unsettled,
+    second: second.result.current.unsettled,
   });
   try {
     act(() => {
-      void first.result.current[1](Promise.withResolvers<void>().promise, null);
-      void other.result.current[1](Promise.withResolvers<void>().promise, null);
+      void first.result.current.holdThrough(Promise.withResolvers<void>().promise, null);
+      void other.result.current.holdThrough(Promise.withResolvers<void>().promise, null);
     });
     await tick(REQUEST_DEADLINE_MS);
     expect(shown(), "the second caller of the issues read did not show its hold").toEqual({
@@ -351,7 +344,7 @@ test("every caller of one read shows that read's one hold, and a hold of another
 
     const later = Promise.withResolvers<void>();
     act(() => {
-      void second.result.current[1](later.promise, null);
+      void second.result.current.holdThrough(later.promise, null);
     });
     expect(shown(), "the first caller's reason outlived the second caller's hold").toEqual({
       first: undefined,
@@ -378,17 +371,17 @@ test("a caller drawn again while its read is out finds why the read has not sett
   const drawn = renderHook(() => useReadBound(ISSUES), { wrapper });
   const read = Promise.withResolvers<void>();
   act(() => {
-    void drawn.result.current[1](read.promise, null);
+    void drawn.result.current.holdThrough(read.promise, null);
   });
   drawn.unmount();
   const again = renderHook(() => useReadBound(ISSUES), { wrapper });
   try {
     await tick(REQUEST_DEADLINE_MS);
-    expect(again.result.current[0], "the caller drawn again lost the read's reason").toBe(
+    expect(again.result.current.unsettled, "the caller drawn again lost the read's reason").toBe(
       NOT_ANSWERED
     );
     await act(async () => read.resolve());
-    expect(again.result.current[0]).toBeUndefined();
+    expect(again.result.current.unsettled).toBeUndefined();
   } finally {
     again.unmount();
     realClock();
@@ -403,22 +396,26 @@ test("a caller drawn again while its read is out finds why the read has not sett
 test("useListReadBound says why the latest read has not settled for the row whose press made it alone", async () => {
   jest.useFakeTimers();
   const wrapper = under();
-  const firstRow = renderHook(() => useListReadBound(ISSUES), { wrapper });
-  const secondRow = renderHook(() => useListReadBound(ISSUES), { wrapper });
+  const firstRow = renderHook(() => useListReadBound(ISSUES, "first"), { wrapper });
+  const secondRow = renderHook(() => useListReadBound(ISSUES, "second"), { wrapper });
   const shown = () => ({
-    first: firstRow.result.current[0]("first"),
-    second: secondRow.result.current[0]("second"),
+    first: firstRow.result.current.unsettled,
+    second: secondRow.result.current.unsettled,
   });
   try {
     act(() => {
-      void firstRow.result.current[1]("first", Promise.withResolvers<void>().promise, null);
+      void firstRow.result.current.holdThrough(
+        "first",
+        Promise.withResolvers<void>().promise,
+        null
+      );
     });
     await tick(REQUEST_DEADLINE_MS);
     expect(shown()).toEqual({ first: NOT_ANSWERED, second: undefined });
 
     const later = Promise.withResolvers<void>();
     act(() => {
-      void secondRow.result.current[1]("second", later.promise, null);
+      void secondRow.result.current.holdThrough("second", later.promise, null);
     });
     expect(shown(), "the first row's reason outlived the second row's hold").toEqual({
       first: undefined,
@@ -432,6 +429,213 @@ test("useListReadBound says why the latest read has not settled for the row whos
   } finally {
     firstRow.unmount();
     secondRow.unmount();
+    realClock();
+  }
+});
+
+// A row of a list whose press made no hold is not drawn again as another row's hold begins, runs
+// out and lets its reason go: it reads that hold as none, the same `undefined` each time
+// (`useListReadBound`), while the row whose press made it is drawn at each change.
+test("useListReadBound draws a row again for its own hold alone", async () => {
+  jest.useFakeTimers();
+  const wrapper = under();
+  const drawn = { first: 0, second: 0 };
+  const firstRow = renderHook(
+    () => {
+      drawn.first += 1;
+      return useListReadBound(ISSUES, "first");
+    },
+    { wrapper }
+  );
+  const secondRow = renderHook(
+    () => {
+      drawn.second += 1;
+      return useListReadBound(ISSUES, "second");
+    },
+    { wrapper }
+  );
+  try {
+    const before = { ...drawn };
+    const read = Promise.withResolvers<void>();
+    act(() => {
+      void firstRow.result.current.holdThrough("first", read.promise, null);
+    });
+    await tick(REQUEST_DEADLINE_MS);
+    expect(firstRow.result.current.unsettled).toBe(NOT_ANSWERED);
+    await act(async () => read.resolve());
+    expect(firstRow.result.current.unsettled).toBeUndefined();
+    expect(drawn.first).toBeGreaterThan(before.first);
+    expect(drawn.second, "another row's hold drew the second row again").toBe(before.second);
+  } finally {
+    firstRow.unmount();
+    secondRow.unmount();
+    realClock();
+  }
+});
+
+/** A query client of its own, mounted, whose issues list an observer reads and Dispatch answers
+ *  at once whenever the browser can send the read: the read a hold waits on and a Retry makes
+ *  again (`readAgain`). `close` clears the client before the browser comes back online, so a read
+ *  still paused goes with it and starts no request after the test. */
+function listedIssues(): { client: DispatchQueryClient; close: () => void } {
+  const client = new DispatchQueryClient({ defaultOptions: { queries: { retry: false } } });
+  client.mount();
+  const observer = new QueryObserver(client, {
+    queryFn: () => Promise.resolve("listed"),
+    queryKey: ISSUES,
+  });
+  const unsubscribe = observer.subscribe(() => {});
+  return {
+    client,
+    close: () => {
+      unsubscribe();
+      client.clear();
+      client.unmount();
+    },
+  };
+}
+
+/** The network's reason, as `readWithinBound` gives it while the browser is offline. */
+const NOT_REACHED = "Dispatch could not be reached";
+
+// The Retry of a read whose hold ran out (`readAgain`) reads it again under a hold of its own,
+// and the line that says why stays from the press on, its Retry held (`retrying`), rather than
+// going at the press with the focused Retry in it. Offline, that read is a fetch the network
+// pauses: the bound lets the Retry go again and says why anew, here the network rather than the
+// timeout the line said before. Back online, the read lands and the line goes.
+test("readAgain keeps why the read has not settled while its read is out, says it anew at its bound, and lets it go once the read lands", async () => {
+  const online = onlineManager.isOnline();
+  jest.useFakeTimers();
+  const issues = listedIssues();
+  const hook = renderHook(() => useReadBound(ISSUES), { wrapper: under(issues.client) });
+  const shown = () => ({
+    retrying: hook.result.current.retrying,
+    unsettled: hook.result.current.unsettled,
+  });
+  try {
+    await settle();
+    // No press of the reader's made the write this hold is over (`null`).
+    act(() => {
+      void hook.result.current.holdThrough(Promise.withResolvers<void>().promise, null);
+    });
+    await tick(REQUEST_DEADLINE_MS);
+    expect(shown()).toEqual({ retrying: false, unsettled: NOT_ANSWERED });
+
+    act(() => onlineManager.setOnline(false));
+    act(() => hook.result.current.readAgain());
+    expect(shown(), "the Retry's press took away the line it is in").toEqual({
+      retrying: true,
+      unsettled: NOT_ANSWERED,
+    });
+    await tick(REQUEST_DEADLINE_MS - 2);
+    expect(shown()).toEqual({ retrying: true, unsettled: NOT_ANSWERED });
+    await tick(1);
+    expect(shown(), "the bound did not let the Retry go again").toEqual({
+      retrying: false,
+      unsettled: NOT_REACHED,
+    });
+
+    act(() => hook.result.current.readAgain());
+    expect(shown()).toEqual({ retrying: true, unsettled: NOT_REACHED });
+    // The paused fetch is sent as the browser comes back, and the read again follows it
+    // (`DispatchQueryClient`): both answer at once.
+    await act(async () => {
+      onlineManager.setOnline(true);
+      await settle();
+    });
+    expect(shown(), "the read landed and the line stayed").toEqual({
+      retrying: false,
+      unsettled: undefined,
+    });
+  } finally {
+    hook.unmount();
+    issues.close();
+    onlineManager.setOnline(online);
+    realClock();
+  }
+});
+
+// The reason a read again keeps is still forgotten as a later hold begins - a write's, whose
+// read the page shows by its own hold - and that read again's bound ending afterwards puts no
+// reason back: what is shown is the later hold's alone.
+test("a hold begun while a read again is out forgets the reason the read again keeps", async () => {
+  const online = onlineManager.isOnline();
+  jest.useFakeTimers();
+  const issues = listedIssues();
+  const hook = renderHook(() => useReadBound(ISSUES), { wrapper: under(issues.client) });
+  try {
+    await settle();
+    act(() => {
+      void hook.result.current.holdThrough(Promise.withResolvers<void>().promise, null);
+    });
+    await tick(REQUEST_DEADLINE_MS);
+    act(() => onlineManager.setOnline(false));
+    act(() => hook.result.current.readAgain());
+    expect(hook.result.current.unsettled).toBe(NOT_ANSWERED);
+
+    const later = Promise.withResolvers<void>();
+    act(() => {
+      void hook.result.current.holdThrough(later.promise, null);
+    });
+    expect(
+      hook.result.current.unsettled,
+      "the read again's reason outlived a later hold"
+    ).toBeUndefined();
+    await tick(REQUEST_DEADLINE_MS / 2);
+    await act(async () => later.resolve());
+    await tick(REQUEST_DEADLINE_MS);
+    const { retrying, unsettled } = hook.result.current;
+    expect({ retrying, unsettled }).toEqual({
+      retrying: false,
+      unsettled: undefined,
+    });
+  } finally {
+    hook.unmount();
+    issues.close();
+    onlineManager.setOnline(online);
+    realClock();
+  }
+});
+
+// A list's read again keeps the reason on the row whose press made the read whose hold ran out,
+// whichever row's caller makes it, and says it on no other row (`useListReadBound`).
+test("useListReadBound's read again keeps the reason on the row whose press made the read", async () => {
+  const online = onlineManager.isOnline();
+  jest.useFakeTimers();
+  const issues = listedIssues();
+  const wrapper = under(issues.client);
+  const firstRow = renderHook(() => useListReadBound(ISSUES, "first"), { wrapper });
+  const secondRow = renderHook(() => useListReadBound(ISSUES, "second"), { wrapper });
+  const shown = () => ({
+    first: firstRow.result.current.unsettled,
+    retrying: firstRow.result.current.retrying,
+    second: secondRow.result.current.unsettled,
+  });
+  try {
+    await settle();
+    act(() => {
+      void firstRow.result.current.holdThrough(
+        "first",
+        Promise.withResolvers<void>().promise,
+        null
+      );
+    });
+    await tick(REQUEST_DEADLINE_MS);
+    act(() => onlineManager.setOnline(false));
+    act(() => secondRow.result.current.readAgain());
+    expect(shown(), "the read again moved the reason off the first row").toEqual({
+      first: NOT_ANSWERED,
+      retrying: true,
+      second: undefined,
+    });
+
+    await tick(REQUEST_DEADLINE_MS);
+    expect(shown()).toEqual({ first: NOT_REACHED, retrying: false, second: undefined });
+  } finally {
+    firstRow.unmount();
+    secondRow.unmount();
+    issues.close();
+    onlineManager.setOnline(online);
     realClock();
   }
 });

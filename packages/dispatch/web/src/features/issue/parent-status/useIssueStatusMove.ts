@@ -29,8 +29,8 @@ export interface IssueStatusMove {
   readonly pending: string | undefined;
   /** The question while it is open, which `IssueStatusNotes` draws. */
   readonly question: ParentStatusQuestion | undefined;
-  /** Why the dry run of the newest status write was refused, which put the status back, until
-   *  the next one: `IssueStatusNotes` says it. */
+  /** Why the dry run of the newest status write was refused, or why a chosen write was refused or
+   *  stopped after the question closed, until the next move: `IssueStatusNotes` says it. */
   readonly refusal: unknown;
 }
 

@@ -10,6 +10,7 @@ import type { CreateIssueInput, Issue } from "../../api/types";
 import { QueryError } from "../../components/QueryError";
 import { RefusableButton } from "../../components/RefusableButton";
 import { submitOnModifiedEnter } from "../../hooks/submitOnModifiedEnter";
+import { useMountedRef } from "../../hooks/useMountedRef";
 import { useSubmitGuard } from "../../hooks/useSubmitGuard";
 import { textPrimaryOnSurface } from "../../theme/classes";
 import {
@@ -33,6 +34,13 @@ import { RelatedItems } from "./RelatedItems";
 const createIssue = (input: CreateIssueInput, bounds: WriteBounds): Promise<Issue> =>
   api.createIssue(input, bounds);
 
+/** What the dialog says of `press`, an issue Dispatch made and had no answer to give for
+ *  (`LandedWithoutAnswer`): in the dialog while it is open, and in the shell's status corner where
+ *  the create landed once the reader had closed it (`onMadeUnanswered`). */
+export function IssueMadeWithoutAnswer({ press }: { readonly press: CreateIssueInput }): ReactNode {
+  return <LandedWithoutAnswer what={`The issue “${press.title}”`} />;
+}
+
 /**
  * The `c` shortcut's minimal create-issue dialog: project (preselecting the route's project),
  * title, and an optional first spec line. Mounted only while open, so its draft and error state
@@ -41,13 +49,31 @@ const createIssue = (input: CreateIssueInput, bounds: WriteBounds): Promise<Issu
  * **Create anyway** (`force`), the same path an agent takes. Success opens the new issue. While
  * a person types a title, the dialog lists the related items the check finds for it, so a
  * duplicate is seen before it is filed.
+ *
+ * The reader closes the dialog while a create is out too (Cancel, Escape, the backdrop), and the
+ * create goes on without it: one that keeps trying - offline, say - offers Stop trying past
+ * `SEND_DEADLINE_MS` in the shell's Pending changes, which the dialog's backdrop and focus trap
+ * keep out of reach while it stands. What becomes of it is still said once the dialog has gone: a
+ * refusal - Dispatch's, or the stop - stays in Pending changes, with Retry and Discard, and a
+ * landing with no answer is told to the host (`onMadeUnanswered`), which says so in the shell's
+ * status corner. Neither is said beside a control, since the dialog opens from the `c` key and the
+ * palette as well as from the navigation's New issue, which a narrow window keeps in a drawer; and
+ * the shell's Retry makes a stopped create again under its own key, so it makes one issue at most,
+ * where the dialog's Create, gone with its draft, would be a press of its own under a new key. A
+ * landing with an answer opens the new issue, as it does from the open dialog, and closes no
+ * dialog: the reader may have opened the dialog again since, and that one holds a draft of its
+ * own, which goes with its own close or its own create.
  */
 export function CreateIssueDialog({
   onClose,
+  onMadeUnanswered,
   createIssue: create = createIssue,
   newPage = false,
 }: {
   onClose: () => void;
+  /** Told the press of a create that landed with no answer to give once the dialog had closed, so
+   *  the host says what was made outside it (`IssueMadeWithoutAnswer`). */
+  onMadeUnanswered?: (press: CreateIssueInput) => void;
   /** Write seam for tests; defaults to the real API. */
   createIssue?: (input: CreateIssueInput, bounds: WriteBounds) => Promise<Issue>;
   /** Whether the reader draws the new issue page (`useIssuePageChoice`). Where they do not, an
@@ -67,26 +93,36 @@ export function CreateIssueDialog({
   const [title, setTitle] = useState("");
   const [spec, setSpec] = useState("");
   const submitGuard = useSubmitGuard();
+  /** Whether the dialog is still drawn, as a create's settling reads it: the host unmounts it on
+   *  close, and a create that is out goes on past that. */
+  const shown = useMountedRef();
   const refusalId = useId();
-  // The dialog shows a refusal itself, beside the draft it was refused over.
+  // The dialog shows a refusal itself, beside the draft it was refused over, while it is drawn;
+  // one that comes once it has gone is the shell's Pending changes' (the dialog's doc says why).
   const mutation = useKeyedWrite({
-    inline: true,
+    inline: () => shown.current,
     // An issue's title goes in as the characters it is: the reading list's `write-label`
     // (`DISPATCH_READING_SURFACES`) says why.
     label: (input: CreateIssueInput) => `New issue “${input.title}”`,
     onSettled: () => submitGuard.release(),
     method: "POST",
     write: create,
-    onSuccess: (issue) => {
+    onSuccess: (issue, input) => {
       void queryClient.invalidateQueries({ queryKey: ["issues"] });
       void queryClient.invalidateQueries({ queryKey: projectsQuery().queryKey });
       if (issue !== null) {
-        onClose();
+        // A landing closes only the dialog that sent it, while it is still drawn: a dialog the
+        // reader opened again since is another mount, with a draft of its own.
+        if (shown.current) onClose();
         navigate(buildIssuePath({ key: issue.key, kind: "issue" }));
         return;
       }
       // Made, with no answer to open: the draft goes, so a second press makes nothing, and the
-      // dialog says what was made (`mutation.unanswered`).
+      // dialog says what was made (`mutation.unanswered`) - or, once it has gone, the host does.
+      if (!shown.current) {
+        onMadeUnanswered?.(input);
+        return;
+      }
       setTitle("");
       setSpec("");
     },
@@ -128,7 +164,12 @@ export function CreateIssueDialog({
 
   return (
     <>
-      <div aria-hidden="true" className={`fixed inset-0 z-40 ${backdrop50}`} onClick={onClose} />
+      <div
+        aria-hidden="true"
+        className={`fixed inset-0 z-40 ${backdrop50}`}
+        data-testid="dialog-backdrop"
+        onClick={onClose}
+      />
       <div className="pointer-events-none fixed inset-0 z-50 flex items-start justify-center xl:p-4 xl:pt-20">
         {/* The dialog scrolls: the related section grows with what the check finds, and below
             `xl` the dialog is a full-bleed sheet, so without this the Create row - and the
@@ -198,7 +239,7 @@ export function CreateIssueDialog({
           />
           <RelatedItems project={selectedProject} title={title} />
           {mutation.unanswered === undefined ? null : (
-            <LandedWithoutAnswer what={`The issue “${mutation.unanswered.variables.title}”`} />
+            <IssueMadeWithoutAnswer press={mutation.unanswered.variables} />
           )}
           {mutation.isError ? (
             duplicate === undefined ? (

@@ -8,8 +8,11 @@ import {
   removedEvenIfGone,
   type WriteBounds,
 } from "../../api/client";
+import { invalidateWaitingForPaused } from "../../api/query-client";
+import { unsettledLine, useListReadBound } from "../../api/read-bound";
 import type { Ask, AskFollower, IssueDetails, Subscriber } from "../../api/types";
 import { DisclosureToggle } from "../../components/DisclosureToggle";
+import { pressOfWrite, type WritePress } from "../../components/focus-place";
 import { QueryError } from "../../components/QueryError";
 import { useIsHuman } from "../../hooks/useIsHuman";
 import { textMutedOnSurface } from "../../theme/shell-classes";
@@ -23,6 +26,15 @@ const removeAskFollower = (askId: string, sessionId: string, bounds: WriteBounds
   api.removeAskFollower(askId, sessionId, bounds);
 
 const EMPTY_SUBSCRIBERS: readonly Subscriber[] = [];
+
+/** What the card says when the read of the ask's thread after an Unfollow has not settled, before
+ *  why it has not (`useListReadBound`). */
+export const FOLLOWERS_NOT_LOADED = "Could not load the followers.";
+
+/** What the card says when the read of the owner's subscribers after an Unsubscribe has not
+ *  settled, before why it has not (`useListReadBound`): the words that open the line of a failed
+ *  subscribers read, which goes on to name the Envoy listener as why. */
+export const SUBSCRIBERS_NOT_LOADED = "Subscribers unavailable.";
 
 /** The ask's owner, whose topic subscribers also hear every event on the ask. An ask on an
  *  issue (including one in an issue-linked document) routes through the issue's topics; an
@@ -220,11 +232,13 @@ type Confirming =
  * a subscriber's Unsubscribe each confirm first, name what still reaches the session (a
  * subscription, the claim or the route, or that a role route nobody is known to hold may, while
  * its reach is unknown), and then cut the route that actually delivers; the claim and route rows
- * have no control, since both change on the issue. A subscriber whose only matching topic is
- * wider than this owner (e.g. `notifications.dispatch.>`) names that topic and has no control,
- * as the header's Subscribed agents panel does. When the subscribers fetch fails, the card says
- * so with a retry - the shared refilling notice while Envoy's agent list refills - and counts
- * nobody, instead of passing the follower count off as the whole set.
+ * have no control, since both change on the issue. Each is held until the card has read again
+ * what it cut, or until the read bound ends that wait, when the card says why that read has not
+ * settled, with a Retry that reads it again. A subscriber whose only matching topic is wider than
+ * this owner (e.g. `notifications.dispatch.>`) names that topic and has no control, as the
+ * header's Subscribed agents panel does. When the subscribers fetch fails, the card says so with
+ * a retry - the shared refilling notice while Envoy's agent list refills - and counts nobody,
+ * instead of passing the follower count off as the whole set.
  */
 export function AskRecipients({
   askId,
@@ -273,25 +287,48 @@ export function AskRecipients({
   const counted = !subscribersQuery.isError;
   const [confirming, setConfirming] = useState<Confirming | undefined>(undefined);
   const [open, setOpen] = useState(false);
+  // An Unfollow reads the ask's thread again, and an Unsubscribe the owner's subscribers, which
+  // the header and every card of the owner's asks read too. Every card takes each read's one
+  // hold, by the ask it shows (`useListReadBound`): the thread's read is that ask's own, so every
+  // card of the ask says why it has not settled, and the subscribers' read is the owner's, so the
+  // cards of the ask whose press made it say why, and no card of the owner's other asks does.
+  const followersRead = useListReadBound(["ask-thread", askId], askId);
+  const subscribersRead = useListReadBound(["subscribers", subscription?.id], askId);
   // Each is a `DELETE`: made again after one that landed, it finds the session off the ask
   // already (`404 FOLLOWER_NOT_FOUND`, `404 SUBSCRIBER_NOT_FOUND`), which is the change done
-  // (`removedEvenIfGone`). Each press carries the ask, or the owner's subscription, it is of:
-  // `retry()` runs the newest render's `write` with the press's own values (`useKeyedWrite`),
-  // and a host may draw one card for one ask after another, so the Retry of a press the reader
-  // stopped, and what its landing reads again, are of that press's ask, not of the one the card
-  // shows.
+  // (`removedEvenIfGone`). Each press carries the ask it is of, and an Unsubscribe the owner's
+  // subscription too: `retry()` runs the newest render's `write` with the press's own values
+  // (`useKeyedWrite`), and a host may draw one card for one ask after another, so the Retry of a
+  // press the reader stopped, and what its landing reads again, are of that press's ask, not of
+  // the one the card shows. Its landing's hold is the newest render's too: it is kept with the
+  // read of the ask, or the owner, the card shows by then, for the press's ask as its row. So
+  // where the card has moved to another ask, no card says why an Unfollow's read has not settled,
+  // and the press's ask's cards say it of an Unsubscribe's only where both asks have one owner.
+  //
+  // Each is pending, and every Unfollow or every Unsubscribe held, through the read that draws
+  // what it cut. That read settles either way, and a failed one lets it go. A read that has not
+  // settled by the request deadline (`REQUEST_DEADLINE_MS`) - one paused while the browser is
+  // offline - lets it go then, and the card says why that read has not settled, with a Retry that
+  // reads it again and never cuts again (`useListReadBound`), until that read settles or another
+  // press makes the next one. The read waits on a fetch the network had already paused, which
+  // that deadline ends too. The hold is the press's the write began under (`pressOfWrite`).
   const unfollow = useKeyedWrite({
     method: "DELETE",
     write: (press: { askId: string; sessionId: string }, bounds) =>
       removedEvenIfGone(removeFollower(press.askId, press.sessionId, bounds), isFollowerNotFound),
     label: (press) => `${text.sessionText(press.sessionId, undefined)} taken off this ask`,
-    onSuccess: (_result, press) =>
-      queryClient.invalidateQueries({ queryKey: ["ask-thread", press.askId] }),
+    onMutate: pressOfWrite,
+    onSuccess: (_result, pressed, press: WritePress) =>
+      followersRead.holdThrough(
+        pressed.askId,
+        invalidateWaitingForPaused(queryClient, ["ask-thread", pressed.askId]),
+        press
+      ),
   });
   const unsubscribe = useKeyedWrite({
     method: "DELETE",
     write: async (
-      press: { sessionId: string; subscription: OwnerSubscription | undefined },
+      press: { askId: string; sessionId: string; subscription: OwnerSubscription | undefined },
       bounds
     ) => {
       if (press.subscription === undefined) {
@@ -304,8 +341,13 @@ export function AskRecipients({
     },
     label: (press) =>
       `${text.sessionText(press.sessionId, subscribers.find((row) => row.session_id === press.sessionId)?.title)} unsubscribed from ${press.subscription?.label ?? "this ask"}`,
-    onSuccess: (_result, press) =>
-      queryClient.invalidateQueries({ queryKey: ["subscribers", press.subscription?.id] }),
+    onMutate: pressOfWrite,
+    onSuccess: (_result, pressed, press: WritePress) =>
+      subscribersRead.holdThrough(
+        pressed.askId,
+        invalidateWaitingForPaused(queryClient, ["subscribers", pressed.subscription?.id]),
+        press
+      ),
   });
 
   if (
@@ -342,6 +384,8 @@ export function AskRecipients({
     }
     return issueReach(sessionId) ?? "Its answer and replies will no longer reach them.";
   };
+  const followersUnsettled = unsettledLine(FOLLOWERS_NOT_LOADED, followersRead);
+  const subscribersUnsettled = unsettledLine(SUBSCRIBERS_NOT_LOADED, subscribersRead);
 
   return (
     <section aria-label="Recipients" className="mt-2">
@@ -458,7 +502,14 @@ export function AskRecipients({
             retrying={unfollow.isPending}
           />
         </div>
-      ) : null}
+      ) : followersUnsettled === undefined ? null : (
+        <div className="mt-2">
+          {/* The unfollow landed, and the read of the ask's thread that draws it has not
+              settled: Retry reads it again (`readAgain`), held while that read is out, and never
+              unfollows again. */}
+          <QueryError {...followersUnsettled} />
+        </div>
+      )}
       {unsubscribe.isError ? (
         <div className="mt-2">
           <QueryError
@@ -469,7 +520,14 @@ export function AskRecipients({
             retrying={unsubscribe.isPending}
           />
         </div>
-      ) : null}
+      ) : subscribersUnsettled === undefined ? null : (
+        <div className="mt-2">
+          {/* The unsubscribe landed, and the read of the owner's subscribers that draws it has
+              not settled: Retry reads them again (`readAgain`), held while that read is out, and
+              never unsubscribes again. */}
+          <QueryError {...subscribersUnsettled} />
+        </div>
+      )}
       {confirming === undefined ? null : confirming.kind === "follower" ? (
         // Unfollowing cuts the follower route only: a session that is also the claimant, the
         // route session, or subscribed to the owner still hears the ask, and the card then shows
@@ -498,7 +556,7 @@ export function AskRecipients({
             .join(" ")}
           onCancel={() => setConfirming(undefined)}
           onConfirm={() => {
-            unsubscribe.mutate({ sessionId: confirming.sessionId, subscription });
+            unsubscribe.mutate({ askId, sessionId: confirming.sessionId, subscription });
             setConfirming(undefined);
           }}
         />

@@ -59,6 +59,7 @@ import { referenceTriggerProps } from "../refs/reference-trigger";
 import { buildDispatchReference } from "../refs/routes";
 import { useKeymap, useKeymapScope } from "../shell/keymap";
 import { closestMatching, focusOnDocument } from "../shell/roving";
+import { dialogOpen } from "../shell/useDialog";
 import { useUserPreference } from "../shell/userPreference";
 import {
   announceMove,
@@ -356,19 +357,28 @@ const BoardLaneRow = memo(function BoardLaneRow({
 /**
  * Draws nothing. While the rule's question is open, `tookFocusFrom` holds the element the question
  * took the focus from as it opened, which the question gives the focus back to as it closes
- * (`useDialog`). Once the question has closed, it holds `null`. The board draws this just before
- * the question, in one fragment with it. A commit runs the layout effects of siblings in their
- * order, so this effect reads the focus before the question's own effect takes it. A development
- * build's StrictMode runs the effects of a new subtree a second time, the whole fragment at once:
- * the question has given the focus back by then, so the second read finds the same element.
+ * (`useDialog`). Once the question has closed, it holds `null`, and `gaveFocusBackTo` holds that
+ * element, kept for a move whose question closed while its chosen change was out: the move is told
+ * once its card is drawn, after the close. The board draws this just before the question, in one
+ * fragment with it. A commit runs the layout effects of siblings in their order, so this effect
+ * reads the focus before the question's own effect takes it. A development build's StrictMode runs
+ * the effects of a new subtree a second time, the whole fragment at once: the question has given
+ * the focus back by then, so the second read finds the same element.
  */
-function QuestionOpening({ tookFocusFrom }: { tookFocusFrom: RefObject<Element | null> }): null {
+function QuestionOpening({
+  gaveFocusBackTo,
+  tookFocusFrom,
+}: {
+  gaveFocusBackTo: RefObject<Element | null>;
+  tookFocusFrom: RefObject<Element | null>;
+}): null {
   useLayoutEffect(() => {
     tookFocusFrom.current = document.activeElement;
     return () => {
+      gaveFocusBackTo.current = tookFocusFrom.current;
       tookFocusFrom.current = null;
     };
-  }, [tookFocusFrom]);
+  }, [gaveFocusBackTo, tookFocusFrom]);
   return null;
 }
 
@@ -573,17 +583,28 @@ export function IssueBoard({
   // (`useDialog`). The plan's `from` is the element the focus stood on in that card, or the one
   // the question took it from. Another dialog gives a move no focus, and nor does a question that
   // took the focus from the body or from another control. The move reads this as it places the
-  // card, before the board draws the card in its new place and so takes the focus off that card.
-  // So a move that ends without placing the card takes no focus later, and nor does a move the
-  // rule's dry run checks first, placed once the dry run answers, where the reader has moved the
-  // focus out of the card by then - a key to another card, a Tab out of the card, a click, a
-  // click on a blank spot that leaves the focus on the body too. A move that takes no focus
-  // leaves the plan of an earlier move as it is: the effect checks that plan against its own
-  // press. The effect runs on the `columns`/`boardLanes` render - the announcement's own render
-  // comes first, before the query observer has notified, and would focus the doomed node. It
-  // moves the focus only while the focus still stands on the plan's `from`, or on the body where
-  // that element's going with the card left it, or where the question's hand-back left it once
-  // that element had gone.
+  // card - or, for a move whose question closed while its chosen change was out, as the first
+  // read after that close writes the card in its new cell - before the board draws the card in
+  // its new place and so takes the focus off that card. Where a draw took the card's old node
+  // away before the move is told - a read drew the card in another cell, its new one or a third,
+  // after the question opened - the focus on that node, or the question's hand-back to it, fell
+  // on the body. The move takes the focus then only where the question took it from that card or
+  // from a control inside it, which the question keeps for the move as it closes
+  // (`questionGaveFocusBackTo`), and only while no dialog is open: at once where the board draws
+  // the card in its new cell already, as at the change's landing, since no later draw comes to
+  // run the effect; else through the plan, once the board draws it there, so the card's node
+  // still in its old cell, about to go, takes none of it. So a move that ends
+  // without placing the card, and without a landed change drawn in its new cell, takes no focus
+  // later, and nor does a move the rule's dry run checks first, placed once the dry run answers,
+  // or a given-up landing told once the card is drawn in its new cell, where the reader has moved
+  // the focus out of the card by then - a key to another card, a Tab out of the card, a click, a
+  // click on a blank spot that leaves the focus on the body too. A move that takes no
+  // focus leaves the plan of an earlier move as it is: the effect checks that plan against its
+  // own press. The effect runs on the `columns`/`boardLanes` render - the announcement's own
+  // render comes first, before the query observer has notified, and would focus the doomed node.
+  // It moves the focus only while the focus still stands on the plan's `from`, or on the body
+  // where that element's going with the card left it, or where the question's hand-back left it
+  // once that element had gone.
   const [announcement, setAnnouncement] = useState("");
   const focusAfterMove = useRef<{
     key: string;
@@ -594,6 +615,11 @@ export function IssueBoard({
   /** The element the rule's question took the focus from as it opened, while the question is
    *  open, else `null` (`QuestionOpening`). */
   const questionTookFocusFrom = useRef<Element | null>(null);
+  /** The element the rule's question that closed last gave the focus back to as it closed: the
+   *  one it took the focus from (`QuestionOpening`). A move whose question closed while its chosen
+   *  change was out reads it once its card is drawn (`placed`). Each keyboard move's press clears
+   *  it, so a move reads it only from a question that closed after its press. */
+  const questionGaveFocusBackTo = useRef<Element | null>(null);
   const boardNode = (selector: string) => boardRef.current?.querySelector<HTMLElement>(selector);
   /** The `data-board-column` selector for `status`, scoped to `laneId` (`null` outside a
    *  swimlane). */
@@ -601,7 +627,14 @@ export function IssueBoard({
     laneId === null
       ? `[data-board-column="${status}"]`
       : `[data-board-column="${status}"][data-board-lane="${laneId}"]`;
-  // biome-ignore lint/correctness/useExhaustiveDependencies: `columns`/`boardLanes` are the trigger, not a read; `boardNode` reads a ref
+  /** Focuses the card `key`, or, where the board draws no node of it - a card in a rail has none -
+   *  the column of `status` in `laneId`. */
+  const focusCardOrColumn = (key: string, status: IssueStatus, laneId: string | null) => {
+    (
+      boardNode(`[data-board-card="${key}"]`) ?? boardNode(laneColumnSelector(status, laneId))
+    )?.focus();
+  };
+  // biome-ignore lint/correctness/useExhaustiveDependencies: `columns`/`boardLanes` are the trigger, not a read; `focusCardOrColumn` reads a ref
   useEffect(() => {
     const pending = focusAfterMove.current;
     if (pending === null) {
@@ -611,10 +644,7 @@ export function IssueBoard({
     const { from } = pending;
     const stands = document.activeElement === from || (!from?.isConnected && focusOnDocument());
     if (!stands) return;
-    (
-      boardNode(`[data-board-card="${pending.key}"]`) ??
-      boardNode(laneColumnSelector(pending.status, pending.laneId))
-    )?.focus();
+    focusCardOrColumn(pending.key, pending.status, pending.laneId);
   }, [columns, boardLanes]);
   /** The columns `j`/`k`/`h`/`l` and `Shift+J/K/H/L` act on: the swimlane holding the current
    *  focus (by its `data-board-lane` key) while lanes are on, the board's flat columns
@@ -678,15 +708,19 @@ export function IssueBoard({
     }
     // Each move function tells `placed` (its `onPlaced`) once it has placed the card in the cache:
     // in the call itself, before its request goes out, or, for a move the rule's question checks
-    // first, after the dry run or a choice of the question. So the announcement reads the
-    // optimistic position - the one the user sees - and, after a choice, each other issue it
-    // moved is already in its cell, so the count holds them. A move that ends without placing
-    // the card (kept, cancelled or refused) says nothing and takes no focus.
+    // first, after the dry run or a choice of the question; a move whose question closed while its
+    // chosen change was out tells it once the card is drawn in its new cell, whichever comes
+    // first: the read that writes it there, just before the board draws it, or the change's
+    // landing, where a read drew it there before. So the announcement reads the position the
+    // user sees - the optimistic one, or that read's - and, after a choice, each other issue it
+    // moved is already in its cell, so the count holds them. A move that ends without placing the
+    // card (kept, cancelled or refused) says nothing and takes no focus.
     const lane: PriorityLane | undefined = laneId === null ? undefined : laneFromKey(laneId);
     /** Says where the card stands now - its position and count in the visible cell, the one the
      *  user sees, or nothing while it is not in that cell - and, while the focus stands in the
-     *  card the press moved, has focus follow the card once the board has drawn it there
-     *  (`focusAfterMove`). */
+     *  card the press moved, or fell on the body from the question's hand-back to that card once
+     *  a draw took it away, has focus follow the card once the board has drawn it there
+     *  (`focusAfterMove`), or at once where the board drew it there already. */
     const placed = () => {
       const column = (queryClient.getQueryData<IssueSummary[]>(queryKey) ?? []).filter(
         (issue) =>
@@ -698,6 +732,31 @@ export function IssueBoard({
       if (position !== -1) {
         setAnnouncement(announceMove(key, target.status, position + 1, column.length));
       }
+      // A given-up move told after a draw took the press's card away: a read drew the card in
+      // another cell after its question opened, so the focus on that card, or the question's
+      // hand-back to it, fell on the body. That body is the question's hand-back only where the
+      // question took the focus from inside that card (`questionGaveFocusBackTo`): one that took
+      // it from the body or from another control gives the move none, and nor does another
+      // dialog open now. The card takes it at once where the board draws it in its new cell
+      // already, as no later draw comes to run the effect. Where the card's node still stands in
+      // another cell, about to go, the effect gives the focus to the card once the board draws it
+      // in its new one.
+      const handedBack = questionGaveFocusBackTo.current;
+      if (
+        !pressed.isConnected &&
+        pressed.contains(handedBack) &&
+        focusOnDocument() &&
+        !dialogOpen()
+      ) {
+        const node = boardNode(`[data-board-card="${key}"]`) ?? null;
+        const cell = boardNode(laneColumnSelector(target.status, laneId));
+        if (node !== null && cell?.contains(node) !== true) {
+          focusAfterMove.current = { from: handedBack, key, laneId, status: target.status };
+        } else {
+          focusCardOrColumn(key, target.status, laneId);
+        }
+        return;
+      }
       // Read now, before the query observer notifies the board: the draw that follows takes the
       // focus off the press's card, so after it a focus on the body cannot tell that draw from a
       // reader's click. A choice of the question places the card while the question is still
@@ -708,6 +767,8 @@ export function IssueBoard({
         focusAfterMove.current = { from: stood, key, laneId, status: target.status };
       }
     };
+    // A question that closed before this press gave the focus back for an earlier move.
+    questionGaveFocusBackTo.current = null;
     if (lanes && lane !== undefined) {
       void moveCardToLane(key, target.status, lane, target.insertionIndex, placed);
     } else {
@@ -939,7 +1000,10 @@ export function IssueBoard({
   const questionDialog =
     question === undefined ? null : (
       <>
-        <QuestionOpening tookFocusFrom={questionTookFocusFrom} />
+        <QuestionOpening
+          gaveFocusBackTo={questionGaveFocusBackTo}
+          tookFocusFrom={questionTookFocusFrom}
+        />
         <ParentStatusDialog question={question} />
       </>
     );

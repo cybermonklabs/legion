@@ -1,6 +1,8 @@
 import { useQuery, useQueryClient } from "@tanstack/react-query";
 import { type ReactNode, useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
 
+import { joinReadOut } from "../../api/query-client";
+import { unsettledLine } from "../../api/read-bound";
 import type { Actor } from "../../api/types";
 import { pageComposer } from "../../theme/classes";
 import {
@@ -15,13 +17,15 @@ import {
   type OutlineKind,
   type OutlineLook,
   type OutlineNames,
+  OutlineTargetLine,
 } from "../conversation/MentionComposer";
-import { type StatementAnchor, sameStatement, saveCommentEdit } from "../conversation/send-request";
+import { type StatementAnchor, sameStatement } from "../conversation/send-request";
 import { AgentName } from "../refs/AgentName";
 import type { RefPickerWords } from "../refs/ref-picker";
 import { EVENT_FRESH } from "../refs/reference-target";
 import type { AgentStateWords } from "../refs/SessionName";
 import { useMediaQuery } from "../shell/useDialog";
+import { DetailsErrorLine } from "./details-error";
 import {
   FOOT_BOX_ATTRIBUTE,
   FOOT_BOX_TEST_ID,
@@ -47,9 +51,11 @@ import {
   CONTROL_LABELS,
   NODE_TYPE_NAMES,
   type NodeType,
+  STATE_LINES,
 } from "./page-words";
 import { TAB_STOP_ROW } from "./tree-focus";
 import { nodesInOrder } from "./tree-keys";
+import { useEditReadHold } from "./useEditReadHold";
 import { issueCommentsQuery, issueMessagesQuery } from "./useIssueTree";
 
 /** The kinds the line writes, as its chips before Send, in this order: a comment, which is on at
@@ -565,8 +571,10 @@ function drawnTargets(root: TreeNode): {
 }
 
 /** The reader's own comment, edited in the line: its words in the box, Save writes them back,
- *  and the outline draws the comment again from the read that answers after and takes the
- *  reader back to its row. */
+ *  and Save stays held until the outline draws the comment again from the read that answers
+ *  after, and then takes the reader back to its row. Where that read's bound ends first, the line
+ *  lets Save go and says in its place why the read has not settled, with a Retry that reads it
+ *  again, until it settles. */
 function EditLine({
   editing,
   issueKey,
@@ -588,10 +596,24 @@ function EditLine({
     () => [...writer.sendKey, "edit", editing.id],
     [editing.id, writer.sendKey]
   );
-  // Escape, the target line's control, and a save that landed: the edit ends, and the reader is
-  // back on the comment's row.
+  // Escape, the target line's control, and a save whose read settled: the edit ends, and the
+  // reader is back on the comment's row.
   const back = () =>
     finish(writer, place, { to: "self", under: { id: editing.id, kind: "comment" } });
+  // The save reads the comments again, which the outline and the focused row's facts draw the
+  // comment from, under the one hold of that read the facts take for each of their rows
+  // (`useEditReadHold`): past its bound, the line and the facts of the comment's row both say why
+  // that read has not settled, each with that hold's Retry. The line says it where the reader
+  // saved, since the facts are in Details, which a reader on a phone closes to write in the line:
+  // there Details is a sheet over the page that holds the focus (`Margin.tsx`'s `DetailsDrawer`).
+  // The read is the one the save's landing set off, joined rather than asked again
+  // (`joinReadOut`).
+  const { holdAfterSave, onSent, saved, ...commentsRead } = useEditReadHold({
+    commentId: editing.id,
+    issueKey,
+    leave: back,
+    readAfterSave: () => joinReadOut(queryClient, issueCommentsQuery(issueKey).queryKey),
+  });
   const look: OutlineLook = {
     answers: ANSWERS,
     cancelReply: CONTROL_LABELS.write_on_issue,
@@ -609,20 +631,31 @@ function EditLine({
     uploadedUnanswered: ANSWER_LINES.uploaded_unanswered,
     uploading: ANSWER_LINES.uploading,
   };
+  if (saved) {
+    const unsettled = unsettledLine(STATE_LINES.comments_unreadable, commentsRead);
+    return unsettled === undefined ? null : (
+      <div className={pageComposer.box}>
+        <OutlineTargetLine clearLabel={look.cancelReply} mark={look.endMark} onClear={back}>
+          {look.target}
+        </OutlineTargetLine>
+        <DetailsErrorLine {...unsettled} />
+      </div>
+    );
+  }
   return (
     <MentionComposer
       box="issue-page-composer"
       edit={editing}
+      // The save is the write alone, so the send's deadline counts nothing past its landing, and
+      // the line holds Save from there through the read of the comments, waiting on a fetch the
+      // network has paused, until it settles or the request deadline (`REQUEST_DEADLINE_MS`) has
+      // passed since the landing (`saved`).
+      holdAfterSave={holdAfterSave}
       mutationKey={mutationKey}
       onClose={back}
-      onSent={back}
+      onSent={onSent}
       outline={look}
       owner={owner}
-      saveEdit={async (id, body, carried, bounds) => {
-        const saved = await saveCommentEdit(id, body, carried, bounds);
-        await queryClient.invalidateQueries({ queryKey: issueCommentsQuery(issueKey).queryKey });
-        return saved;
-      }}
     />
   );
 }

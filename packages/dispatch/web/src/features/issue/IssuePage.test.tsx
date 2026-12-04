@@ -15,6 +15,7 @@ import { correction } from "../../__tests__/correction-feed";
 import { fakeDocumentRuntime, markedText } from "../../__tests__/document-runtime";
 import { onFakeClock, tick } from "../../__tests__/fake-clock";
 import { graphNode } from "../../__tests__/graph-fixture";
+import { pressHeld } from "../../__tests__/held-press";
 import { ALICE_DETAILS_KEY, openIssueDetails } from "../../__tests__/issue-details";
 import { keyedAttempt } from "../../__tests__/keyed-attempt";
 import { pickNamed } from "../../__tests__/list-picks";
@@ -2896,14 +2897,16 @@ test("IssuePage closes an issue and reopens it into Backlog", async () => {
     const openStatus = (await screen.findByLabelText("Status")) as HTMLSelectElement;
     expect([...openStatus.options].map((option) => option.value)).not.toContain("done");
 
-    await user.click(screen.getByRole("button", { name: "Close issue" }));
-    await waitFor(() =>
-      expect(patchIssue).toHaveBeenCalledWith("CORE-1", { status: "done" }, keyedAttempt)
-    );
-    // While the write is in flight the control is disabled: no second close can be queued.
-    expect(
-      (screen.getByRole("button", { name: "Close issue" }) as HTMLButtonElement).disabled
-    ).toBe(true);
+    // The pressed control is held while its write is out, not disabled (`heldPress`): it keeps
+    // the focus the press left on it, so the rule's question can give that focus back as it
+    // closes, and a second press queues no second write. `pressHeld` presses it and checks each
+    // of those, under the fix-up that drops the focus of a control that turns disabled, which
+    // happy-dom does not do on its own.
+    await pressHeld(user, screen.getByRole("button", { name: "Close issue" }), {
+      name: "Close issue",
+      sent: () => patchIssue.mock.calls.length,
+    });
+    expect(patchIssue).toHaveBeenCalledWith("CORE-1", { status: "done" }, keyedAttempt);
     await act(async () => {
       closeSave.resolve({ ...issue, closed_at: "2026-09-12T10:00:00Z", status: "done" });
       await closeSave.promise;
@@ -2914,13 +2917,12 @@ test("IssuePage closes an issue and reopens it into Backlog", async () => {
     expect(closedStatus.disabled).toBe(true);
     expect(closedStatus.value).toBe("done");
 
-    await user.click(screen.getByRole("button", { name: "Reopen issue" }));
-    await waitFor(() =>
-      expect(patchIssue).toHaveBeenLastCalledWith("CORE-1", { status: "backlog" }, keyedAttempt)
-    );
-    expect(
-      (screen.getByRole("button", { name: "Reopen issue" }) as HTMLButtonElement).disabled
-    ).toBe(true);
+    // The close's PATCH is counted already, so the reopen's own is the one over it.
+    await pressHeld(user, screen.getByRole("button", { name: "Reopen issue" }), {
+      name: "Reopen issue",
+      sent: () => patchIssue.mock.calls.length - 1,
+    });
+    expect(patchIssue).toHaveBeenLastCalledWith("CORE-1", { status: "backlog" }, keyedAttempt);
     await act(async () => {
       reopenSave.resolve({ ...issue, status: "backlog" });
       await reopenSave.promise;

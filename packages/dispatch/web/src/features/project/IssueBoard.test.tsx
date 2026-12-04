@@ -1,4 +1,4 @@
-import { beforeAll, describe, expect, jest, spyOn, test } from "bun:test";
+import { beforeAll, describe, expect, jest, type Mock, spyOn, test } from "bun:test";
 import { SEARCH_QUERY_MAX } from "@legion/contracts/dispatch-tools";
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import {
@@ -15,6 +15,7 @@ import userEvent, { type UserEvent } from "@testing-library/user-event";
 import type { ReactNode } from "react";
 import { MemoryRouter, useLocation } from "react-router-dom";
 
+import { expectKeptInPendingChanges, renderBesideShell } from "../../__tests__/beside-shell";
 import { installCountingStorage } from "../../__tests__/counting-storage";
 import { realClock, settle, tick } from "../../__tests__/fake-clock";
 import { afterFrameAndTasks } from "../../__tests__/frames";
@@ -38,14 +39,21 @@ import {
   fixtureAnswer,
   fixtureRefusal,
 } from "../issue/parent-status/status-change-fixtures";
+import {
+  type ParentStatusQuestion,
+  stoppedStatusChangeNote,
+} from "../issue/parent-status/useParentStatusMove";
 import { warmMarkdownRenderer } from "../refs/markdown-engine";
 import { KeymapProvider } from "../shell/KeymapProvider";
 import { appKeymap } from "../shell/keymap";
 import { useDialog } from "../shell/useDialog";
 import { userPreferenceStorageKey } from "../shell/userPreference";
-import { stoppedWriteNote } from "../writes/keyed-write";
+import { SendStoppedError, stoppedWriteNote } from "../writes/keyed-write";
+import { writesOf } from "../writes/write-store";
+import * as boardKeys from "./board-keys";
 import { issueStatuses } from "./board-model";
 import { staleBoardMessage, useBoardMoves } from "./board-moves";
+import { markGivenUpPlace, movedOnTheBoard, placeNotKeptMessage } from "./board-place";
 import { IssueBoard } from "./IssueBoard";
 
 // The rows draw through the shared renderer, whose Markdown engine loads lazily, and they run in
@@ -386,6 +394,56 @@ test("any other failure shows the server's message and still refetches", async (
     expect(queryClient.getQueryState(queryKey)?.isInvalidated).toBe(true);
   } finally {
     hook.unmount();
+    patchIssue.mockRestore();
+  }
+});
+
+// While the board is drawn it says why a move was refused, so its writes are inline then, and
+// the shell's Pending changes does not say it again. Once the reader has left the board nobody
+// is left to say it: a move refused then - one still out as the reader left - stays in Pending
+// changes, with Retry and Discard. Board writes inline whatever happens (`inline: true`) leave
+// that refusal for the store to let go of, with nothing left to say what became of the move.
+test("board: a move refused while the board is drawn is said on the board alone, and one refused once the board has gone stays in the shell's Pending changes", async () => {
+  const queryClient = new QueryClient({ defaultOptions: { queries: { retry: false } } });
+  queryClient.setQueryData(["issues", "project", "CORE"], issues);
+  const held = Promise.withResolvers<Issue>();
+  const patchIssue = answerIssuePatches()
+    .mockRejectedValueOnce(new ApiError(403, { code: "FORBIDDEN", error: "not your project" }))
+    .mockImplementationOnce(() => held.promise);
+  // The move each press makes: CORE-1 into Todo, as the board drawn last makes it.
+  let moveToTodo = (): Promise<void> => Promise.reject(new Error("the board has not rendered"));
+  function Board(): ReactNode {
+    const { error, moveCard } = useBoardMoves("CORE");
+    moveToTodo = () => moveCard("CORE-1", "todo", 1);
+    return error === undefined ? null : <p role="alert">{error}</p>;
+  }
+  // The board beside the shell's Pending changes, as the page draws them; without the board, the
+  // shell is still drawn, as it is once the reader has left the board's page.
+  const { leave, view } = renderBesideShell(<Board />, queryClient, { shell: true });
+  try {
+    await act(() => moveToTodo());
+    expect(screen.getByRole("alert")).toHaveTextContent("not your project");
+    expect(
+      screen.queryByRole("region", { name: "Pending changes" }),
+      "the board's refusal is said in Pending changes too"
+    ).toBeNull();
+
+    let moved: Promise<void> = Promise.resolve();
+    await act(async () => {
+      moved = moveToTodo();
+      await settle();
+    });
+    await waitFor(() => expect(patchIssue).toHaveBeenCalledTimes(2));
+    leave();
+    await act(async () => {
+      held.reject(new ApiError(403, { code: "FORBIDDEN", error: "not your project" }));
+      await moved;
+    });
+    // The write store keeps the refused row before the PATCH rejects, so Pending changes already
+    // shows it once `moved` has settled.
+    expectKeptInPendingChanges("Not saved: CORE-1 moved on the board — not your project");
+  } finally {
+    view.unmount();
     patchIssue.mockRestore();
   }
 });
@@ -2410,6 +2468,49 @@ test("board: checking - the dry run answers 200, and the move goes as today", as
   }
 });
 
+// A checked move's PATCH goes once its dry run answers, and only while the person who pressed the
+// move is the one signed in. Here another person signs in in this tab while alice's dry run is
+// out: the PATCH of her drop is refused before it is built, so nothing of it goes out under bob's
+// login, nothing of it enters the write store, and the board says nothing of it.
+test("board: checking - a dry run that answers after another person signed in sends no PATCH of the move", async () => {
+  const queryClient = new QueryClient({ defaultOptions: { queries: { retry: false } } });
+  queryClient.setQueryData(["whoami"], { event_head: "0", kind: "user", login: "alice" });
+  queryClient.setQueryData(["issues", "project", "CORE"], parentIssues);
+  const dryRun = Promise.withResolvers<StatusChangeAnswer>();
+  const statusChanges = answerStatusChanges().mockImplementation(() => dryRun.promise);
+  const patchIssue = answerIssuePatches().mockResolvedValue(patched);
+  const hook = renderMoves(queryClient);
+  try {
+    let moved: Promise<void> = Promise.resolve();
+    await act(async () => {
+      moved = hook.result.current.moveCard("CORE-1", "in_progress", 1);
+      await settle();
+    });
+    expect(statusChanges).toHaveBeenCalledTimes(1);
+    // Bob signs in in this tab while alice's dry run is out.
+    queryClient.setQueryData(["whoami"], { event_head: "0", kind: "user", login: "bob" });
+
+    await act(async () => {
+      dryRun.resolve(fixtureAnswer("dry-run"));
+      await moved;
+    });
+    expect(patchIssue, "alice's move went out under bob's login").not.toHaveBeenCalled();
+    expect(writesOf(queryClient).rows(), "alice's move entered the write store").toEqual([]);
+    expect(hook.result.current.error).toBeUndefined();
+    // Nothing of alice's move was drawn under bob's login: the card stands as it was seeded.
+    expect(
+      queryClient
+        .getQueryData<IssueSummary[]>(["issues", "project", "CORE"])
+        ?.find((entry) => entry.key === "CORE-1")?.status,
+      "alice's drop was drawn under bob's login"
+    ).toBe(parentIssues.find((entry) => entry.key === "CORE-1")?.status);
+  } finally {
+    hook.unmount();
+    patchIssue.mockRestore();
+    statusChanges.mockRestore();
+  }
+});
+
 test("board: writing - a choice that lands sends the status change, then the card's rank PATCH, and the card moves", async () => {
   const queryClient = new QueryClient({ defaultOptions: { queries: { retry: false } } });
   const queryKey = ["issues", "project", "CORE"] as const;
@@ -2594,6 +2695,45 @@ test("board: asking - a list read that fails while the question is open leaves t
     await waitFor(() => expect(boardMovesPending(queryClient)).toBe(0));
     expect(screen.queryByRole("dialog")).toBeNull();
     expect(patchIssue).not.toHaveBeenCalled();
+    expect(statusChanges.mock.calls.filter(([, input]) => input.dry_run !== true)).toEqual([]);
+  } finally {
+    cleanup();
+    patchIssue.mockRestore();
+    statusChanges.mockRestore();
+  }
+});
+
+// A PATCH of a card the board knew no parent or open child of, refused by the rule, is followed
+// by a read of the list, and the question opens without waiting for it: here the read never
+// answers, as a read the browser cannot send does not while it is offline. The question's answer
+// ends the move, and the read still out does not hold it.
+test("board: a PATCH refused by the rule asks at once, whatever the list read that follows it does", async () => {
+  const user = userEvent.setup();
+  const statusChanges = answerTheQuestion(() => new Promise<StatusChangeAnswer>(() => {}));
+  const patchIssue = answerIssuePatches().mockRejectedValue(fixtureRefusal("conflict"));
+  const { cleanup, listIssues, queryClient } = renderBoard({}, undefined, parentIssues);
+  try {
+    const shown = await screen.findByRole("region", { name: "Project board" });
+    expect(listIssues).toHaveBeenCalledTimes(1);
+    listIssues.mockImplementation(() => new Promise<IssueSummary[]>(() => {}));
+    act(() => within(shown).getByRole("article", { name: "CORE-2 Bravo" }).focus());
+    await user.keyboard("{Shift>}L{/Shift}");
+    const question = await screen.findByRole("dialog", { name: "Move CORE-2 to In progress?" });
+    expect(patchIssue).toHaveBeenCalledTimes(1);
+    // The read the refusal started is still out.
+    expect(listIssues).toHaveBeenCalledTimes(2);
+    expect(queryClient.getQueryState(["issues", "project", "CORE"])?.fetchStatus).toBe("fetching");
+    // No dry run of the move itself went first: the board took the card for one the rule could
+    // not refuse.
+    expect(statusChanges.mock.calls.map(([key, input]) => [key, statusChangeOf(input)])).toEqual([
+      ["CORE-2", "dry run with include_children"],
+      ["CORE-2", "dry run with another option"],
+    ]);
+
+    await user.click(within(question).getByRole("button", { name: "Keep as it is" }));
+    await waitFor(() => expect(boardMovesPending(queryClient)).toBe(0));
+    expect(screen.queryByRole("dialog")).toBeNull();
+    expect(patchIssue).toHaveBeenCalledTimes(1);
     expect(statusChanges.mock.calls.filter(([, input]) => input.dry_run !== true)).toEqual([]);
   } finally {
     cleanup();
@@ -2797,6 +2937,688 @@ test("Shift+H of a card with an open child, its question's Move them with it lan
     statusChanges.mockRestore();
   }
 });
+
+/** What `chooseAndClose` reads of a board whose hook is rendered (`renderMoves`): its question,
+ *  read again after each step. */
+interface MovesHook {
+  readonly result: { readonly current: { readonly question: ParentStatusQuestion | undefined } };
+}
+
+/** The move `move` makes, its question answered with Move them with it and then closed while that
+ *  chosen change is out, each step in an `act` of its own. `whileWriting` is what a row reads
+ *  while the chosen change is out, before the question closes. The move ends as the question
+ *  closes (`writing`), which this waits for. */
+async function chooseAndClose(
+  hook: MovesHook,
+  move: () => Promise<void>,
+  steps: { readonly whileWriting?: () => void } = {}
+): Promise<void> {
+  let moved: Promise<void> = Promise.resolve();
+  await act(async () => {
+    moved = move();
+    await settle();
+  });
+  await act(async () => {
+    hook.result.current.question?.choose("include_children");
+    await settle();
+  });
+  steps.whileWriting?.();
+  await act(async () => {
+    hook.result.current.question?.close();
+    await moved;
+  });
+}
+
+// Closing the board's parent-status question while a chosen write is out ends the move without
+// placing the card, so the board's scope and list reads are not held, and a later stop or
+// refusal is shown in the board's alert outside any dialog until the next move. A stopped change
+// may have been made, so the mark of the drop's given-up place, which knows nothing that settles
+// it, says after the stopped note that the place was not kept, in words that do not say it landed.
+test("board: writing - closing the question while a chosen write is out ends the move, and a later stop shows the stopped note until the next move", async () => {
+  const queryClient = new QueryClient({ defaultOptions: { queries: { retry: false } } });
+  const queryKey = ["issues", "project", "CORE"] as const;
+  queryClient.setQueryData(queryKey, parentIssues);
+  const write = Promise.withResolvers<StatusChangeAnswer>();
+  const statusChanges = answerTheQuestion(() => write.promise);
+  const patchIssue = answerIssuePatches().mockResolvedValue(patched);
+  const hook = renderMoves(queryClient);
+  try {
+    await chooseAndClose(hook, () => hook.result.current.moveCard("CORE-1", "in_progress", 1), {
+      whileWriting: () => {
+        expect(hook.result.current.question?.writing).toBe("include_children");
+        expect(boardMovesPending(queryClient)).toBe(1);
+      },
+    });
+    expect(hook.result.current.question).toBeUndefined();
+    expect(boardMovesPending(queryClient)).toBe(0);
+    expect(patchIssue).not.toHaveBeenCalled();
+
+    await act(async () => {
+      write.reject(new SendStoppedError());
+      await settle();
+    });
+    await waitFor(() =>
+      expect(hook.result.current.error).toBe(
+        `${stoppedStatusChangeNote()} ${placeNotKeptMessage("CORE-1", "not landed")}`
+      )
+    );
+    expect(queryClient.getQueryState(queryKey)?.isInvalidated).toBe(true);
+
+    // The next move clears the stopped note.
+    await act(() => hook.result.current.moveCard("CORE-2", "todo", 0));
+    expect(hook.result.current.error).toBeUndefined();
+  } finally {
+    hook.unmount();
+    patchIssue.mockRestore();
+    statusChanges.mockRestore();
+  }
+});
+
+/** CORE-1 among the cards of the P0 lane's In progress, which Charlie, at P0, holds: the list a
+ *  lane drop of CORE-1 into that cell moves over. */
+const laneDropIssues = parentIssues.map((entry) =>
+  entry.key === "CORE-3" ? { ...entry, priority: 0, resolved_priority: 0 } : entry
+);
+
+// A chosen write that lands once the question has closed goes on, and the drop's place is given
+// up: no PATCH of it goes - neither its rank nor its lane's priority - the lists are read again so
+// the card is drawn where Dispatch holds it, and the board says the place was not kept, so the
+// reader can move the card again. Nothing of the drop is drawn meanwhile. The board is drawn, so
+// it says so itself, and the shell's Pending changes keeps nothing of it.
+test("board: writing - a lane drop whose chosen write lands after the question closed sends no place PATCH, reads the lists again and says the place was not kept", async () => {
+  const queryClient = new QueryClient({ defaultOptions: { queries: { retry: false } } });
+  const queryKey = ["issues", "project", "CORE"] as const;
+  queryClient.setQueryData(queryKey, laneDropIssues);
+  const write = Promise.withResolvers<StatusChangeAnswer>();
+  const statusChanges = answerTheQuestion(() => write.promise);
+  const patchIssue = answerIssuePatches().mockResolvedValue(patched);
+  const hook = renderMoves(queryClient);
+  try {
+    await chooseAndClose(hook, () =>
+      hook.result.current.moveCardToLane("CORE-1", "in_progress", 0, 1)
+    );
+    expect(hook.result.current.error).toBeUndefined();
+
+    await act(async () => {
+      write.resolve(fixtureAnswer("changed"));
+      await settle();
+    });
+    await waitFor(() =>
+      expect(hook.result.current.error).toBe(placeNotKeptMessage("CORE-1", "landed"))
+    );
+    expect(
+      patchIssue,
+      "the drop's place went out after its question closed"
+    ).not.toHaveBeenCalled();
+    expect(queryClient.getQueryState(queryKey)?.isInvalidated).toBe(true);
+    const card = queryClient
+      .getQueryData<IssueSummary[]>(queryKey)
+      ?.find((entry) => entry.key === "CORE-1");
+    expect(
+      [card?.rank, card?.priority],
+      "the board drew the drop's rank or its lane's priority"
+    ).toEqual(["a", null]);
+    expect(
+      writesOf(queryClient).rows(),
+      "the board's own words were kept in Pending changes too"
+    ).toEqual([]);
+  } finally {
+    hook.unmount();
+    patchIssue.mockRestore();
+    statusChanges.mockRestore();
+  }
+});
+
+/** That the shell's Pending changes says the place of CORE-1 the board gave up, in the board's
+ *  words, with Discard and no Retry: a Retry would be refused the same way. */
+async function expectGivenUpInPendingChanges(): Promise<void> {
+  await waitFor(() =>
+    expect(screen.getByRole("region", { name: "Pending changes" })).toHaveTextContent(
+      `Not saved: CORE-1 moved on the board — ${placeNotKeptMessage("CORE-1", "landed")}`
+    )
+  );
+  const pending = screen.getByRole("region", { name: "Pending changes" });
+  expect(
+    within(pending).queryByRole("button", { name: "Retry" }),
+    "Pending changes offered a Retry of a given-up place"
+  ).toBeNull();
+  expect(within(pending).getByRole("button", { name: "Discard" })).toBeEnabled();
+}
+
+/** That the shell's Pending changes says nothing of the mark of CORE-1's given-up place while its
+ *  change is out: it counts the change alone as saving, and names no line - no move of the board
+ *  waiting to send, and no Discard of one. */
+function expectMarkUnsaidInPendingChanges(): void {
+  const pending = screen.getByRole("region", { name: "Pending changes" });
+  expect(within(pending).getByRole("status")).toHaveTextContent("Saving 1 change…");
+  expect(pending, "Pending changes named the mark while its change was out").not.toHaveTextContent(
+    movedOnTheBoard("CORE-1")
+  );
+  expect(within(pending).queryAllByRole("listitem")).toEqual([]);
+}
+
+// While the board is drawn it says the place was not kept, so the write that says it is inline
+// then. Once the reader has left the board nobody is left to say it there, so the store keeps
+// that write's refusal for the shell's Pending changes, in the board's words, with Discard and no
+// Retry: the reader moves the card again on the board to place it. Until then the write waits
+// behind the change and sends nothing, and Pending changes says nothing of it, the board drawn or
+// gone: no line says a move of the board waits to send.
+test("board: writing - a place given up once the board has gone is said in the shell's Pending changes, with Discard and no Retry", async () => {
+  const queryClient = new QueryClient({ defaultOptions: { queries: { retry: false } } });
+  queryClient.setQueryData(["issues", "project", "CORE"], laneDropIssues);
+  const write = Promise.withResolvers<StatusChangeAnswer>();
+  const statusChanges = answerTheQuestion(() => write.promise);
+  const patchIssue = answerIssuePatches().mockResolvedValue(patched);
+  let question: ParentStatusQuestion | undefined;
+  let dropInLane = (): Promise<void> => Promise.reject(new Error("the board has not rendered"));
+  function Board(): ReactNode {
+    const moves = useBoardMoves("CORE");
+    question = moves.question;
+    dropInLane = () => moves.moveCardToLane("CORE-1", "in_progress", 0, 1);
+    return null;
+  }
+  const { leave, view } = renderBesideShell(<Board />, queryClient, { shell: true });
+  try {
+    let moved: Promise<void> = Promise.resolve();
+    await act(async () => {
+      moved = dropInLane();
+      await settle();
+    });
+    await act(async () => {
+      question?.choose("include_children");
+      await settle();
+    });
+    await act(async () => {
+      question?.close();
+      await moved;
+    });
+    expectMarkUnsaidInPendingChanges();
+    // The reader leaves the board, and the chosen change lands with no board drawn.
+    leave();
+    expectMarkUnsaidInPendingChanges();
+    await act(async () => {
+      write.resolve(fixtureAnswer("changed"));
+      await settle();
+    });
+
+    await expectGivenUpInPendingChanges();
+    expect(
+      patchIssue,
+      "the drop's place went out after its question closed"
+    ).not.toHaveBeenCalled();
+  } finally {
+    view.unmount();
+    patchIssue.mockRestore();
+    statusChanges.mockRestore();
+  }
+});
+
+// A place the board gave up is kept as a refusal of the page's own (`keptRefusal`), so the page a
+// reload brings up says the board's words for it in Pending changes, with Discard and no Retry -
+// not the words of a write that could not reach Dispatch, which nothing of this one tried to.
+// Here the place's mark is refused before the reload: its change had landed, and the board had
+// gone.
+test("board: writing - a place the board gave up, taken up after a reload, still says the board's words in Pending changes", async () => {
+  const before = new QueryClient({ defaultOptions: { queries: { retry: false } } });
+  before.setQueryData(["whoami"], { event_head: "0", kind: "user", login: "alice" });
+  act(() => {
+    const place = { change: "the-landed-change", key: "CORE-1" };
+    const landing = Promise.resolve({ answer: null, kind: "landed" } as const);
+    void markGivenUpPlace(before, place, landing, () => false).catch(() => undefined);
+  });
+  await waitFor(() => expect(writesOf(before).rows()[0]?.status).toBe("refused"));
+  // The reader reloads: the page's own store takes up what the tab kept.
+  const after = new QueryClient({ defaultOptions: { queries: { retry: false } } });
+  after.setQueryData(["whoami"], { event_head: "0", kind: "user", login: "alice" });
+  const { view } = renderBesideShell(null, after, { shell: true });
+  try {
+    act(() => writesOf(after).resume("alice"));
+    await expectGivenUpInPendingChanges();
+  } finally {
+    view.unmount();
+    before.clear();
+    after.clear();
+  }
+});
+
+// A chosen change refused after its question closed is said on the board's line alone: the board
+// is drawn, so the write store lets the refusal go. A move pressed before that refusal came leaves
+// it on the line as it lands, since only a press clears the line. The second `error` assertion
+// holds that rule: a landing that clears the line takes the refusal off the board, and nothing
+// says it anywhere.
+test("board: writing - a chosen change refused after its question closed stays on the board's line once a move pressed before that refusal lands", async () => {
+  const queryClient = new QueryClient({ defaultOptions: { queries: { retry: false } } });
+  queryClient.setQueryData(["issues", "project", "CORE"], parentIssues);
+  const write = Promise.withResolvers<StatusChangeAnswer>();
+  const statusChanges = answerTheQuestion(() => write.promise);
+  const bravoLands = Promise.withResolvers<Issue>();
+  const patchIssue = answerIssuePatches().mockImplementationOnce(() => bravoLands.promise);
+  const hook = renderMoves(queryClient);
+  try {
+    await chooseAndClose(hook, () => hook.result.current.moveCard("CORE-1", "in_progress", 1));
+    // The reader moves Bravo, and its PATCH is out.
+    let bravoMoved: Promise<void> = Promise.resolve();
+    await act(async () => {
+      bravoMoved = hook.result.current.moveCard("CORE-2", "in_progress", 0);
+      await settle();
+    });
+    await waitFor(() => expect(patchIssue).toHaveBeenCalledTimes(1));
+
+    // CORE-1's change is refused after Bravo's press.
+    const refusal = fixtureRefusal("browser-only");
+    await act(async () => {
+      write.reject(refusal);
+      await settle();
+    });
+    expect(hook.result.current.error).toBe(refusal.message);
+
+    await act(async () => {
+      bravoLands.resolve({ ...patched, key: "CORE-2", status: "in_progress" });
+      await bravoMoved;
+    });
+    expect(
+      hook.result.current.error,
+      "the landing of a move pressed before the refusal cleared it from the board's line"
+    ).toBe(refusal.message);
+  } finally {
+    hook.unmount();
+    patchIssue.mockRestore();
+    statusChanges.mockRestore();
+  }
+});
+
+/** `parentIssues` as Dispatch holds them once CORE-1's chosen change has been made: CORE-1 in In
+ *  progress. */
+const parentMoved: IssueSummary[] = parentIssues.map((entry) =>
+  entry.key === "CORE-1" ? { ...entry, status: "in_progress" } : entry
+);
+
+/** `parentIssues` with CORE-1 in Backlog, where another writer moved it. */
+const parentInBacklog: IssueSummary[] = parentIssues.map((entry) =>
+  entry.key === "CORE-1" ? { ...entry, status: "backlog" } : entry
+);
+
+/** Shift+L on CORE-1 of `parentIssues` on the drawn board `board`, its question answered with
+ *  Move them with it, whose change the row holds: the question stays open while that change is
+ *  out. Answers the card the press moved and the question. */
+async function chooseByKey(
+  user: UserEvent,
+  board: HTMLElement
+): Promise<{ pressed: HTMLElement; question: HTMLElement }> {
+  const pressed = within(board).getByRole("article", { name: "CORE-1 Parent" });
+  act(() => pressed.focus());
+  await user.keyboard("{Shift>}L{/Shift}");
+  const question = await screen.findByRole("dialog", { name: "Move CORE-1 to In progress?" });
+  const moveThem = within(question).getByRole("button", { name: "Move them with it" });
+  await waitFor(() => expect(moveThem).toBeEnabled());
+  await user.click(moveThem);
+  await within(question).findByRole("button", { name: "Close" });
+  return { pressed, question };
+}
+
+/** A read of the board's list that goes out now and answers once the row resolves it, so a move
+ *  pressed after it does not hold it back. */
+async function readOnTheWire(listIssues: Mock<typeof api.listIssues>, queryClient: QueryClient) {
+  const read = Promise.withResolvers<IssueSummary[]>();
+  listIssues.mockImplementationOnce(() => read.promise);
+  const reads = listIssues.mock.calls.length;
+  await act(async () => {
+    void queryClient.invalidateQueries({ queryKey: ["issues"] });
+  });
+  await waitFor(() => expect(listIssues).toHaveBeenCalledTimes(reads + 1));
+  return read;
+}
+
+// A keyboard move whose question closed while its chosen change was out gives its card the focus
+// once the card is drawn in its new column, whichever comes first: the read that draws it there,
+// or the change's answer. Dispatch can make the change and tell the page's live socket before that
+// answer reaches the page, and the read that event starts then draws the card in In progress
+// first, which takes the card's node in Todo, and the focus on it, away. The wait starts as the
+// question closes, so that read tells the move just before the board draws it, and the focus
+// follows the card; the answer that lands after it tells nothing more. Each tell says where the
+// card stands (`IssueBoard`'s `placed`, `announceMove`), and these rows tell none while the card
+// is out of its new cell, so the sentences said of CORE-1 count them.
+test("board: writing - a keyboard move whose question closed while its chosen change was out keeps the focus in the card where the board's live read draws it in its new column before the change's answer lands", async () => {
+  const user = userEvent.setup();
+  const write = Promise.withResolvers<StatusChangeAnswer>();
+  const statusChanges = answerTheQuestion(() => write.promise);
+  const patchIssue = patchInFlight();
+  const announced = spyOn(boardKeys, "announceMove");
+  const { cleanup, listIssues, queryClient } = renderBoard({}, undefined, parentIssues);
+  try {
+    const board = await screen.findByRole("region", { name: "Project board" });
+    const { pressed, question } = await chooseByKey(user, board);
+    await user.click(within(question).getByRole("button", { name: "Close" }));
+    await waitFor(() => expect(screen.queryByRole("dialog")).toBeNull());
+    await waitFor(() => expect(pressed).toHaveFocus());
+
+    // Dispatch makes the change and tells the page's live socket: the read that event starts
+    // draws the card in In progress while the change's answer is still out.
+    listIssues.mockResolvedValue(parentMoved);
+    await act(async () => {
+      void queryClient.invalidateQueries({ queryKey: ["issues"] });
+      await settle();
+    });
+    const inProgress = within(board).getByRole("region", { name: "In progress" });
+    await waitFor(() =>
+      expect(within(inProgress).getByRole("article", { name: "CORE-1 Parent" })).toBeDefined()
+    );
+    expect(pressed).not.toBeInTheDocument();
+
+    // The change's answer lands, and so does the read its landing starts.
+    await act(async () => {
+      write.resolve(fixtureAnswer("changed"));
+      await settle();
+    });
+    await waitFor(() => expect(queryClient.getQueryState(boardListKey)?.fetchStatus).toBe("idle"));
+    await afterFrameAndTasks();
+    expect(
+      boardFocus(),
+      "the focus stayed on the page's body once the change's answer landed after the board's live read had drawn the card in its new column"
+    ).toBe("CORE-1 Parent in in_progress");
+    expect(
+      announced.mock.calls.filter(([key]) => key === "CORE-1"),
+      "the move's hand-off was told other than once"
+    ).toHaveLength(1);
+  } finally {
+    announced.mockRestore();
+    cleanup();
+    patchIssue.mockRestore();
+    statusChanges.mockRestore();
+  }
+});
+
+// The other way round: a read of the board already on the wire as the move was pressed draws the
+// card in In progress while the question is open, so the question gives the focus back to a card
+// that has gone, and the body takes it. Once the question has closed, the change's answer is the
+// first to come, and it tells the move, which gives the card the focus where the board drew it. The
+// read that answer's landing starts never answers here, so only the answer can tell the move.
+test("board: writing - a keyboard move whose question closed while its chosen change was out gives the card the focus as the change's answer lands, where a read drew the card in its new column before the question closed", async () => {
+  const user = userEvent.setup();
+  const write = Promise.withResolvers<StatusChangeAnswer>();
+  const statusChanges = answerTheQuestion(() => write.promise);
+  const patchIssue = patchInFlight();
+  const announced = spyOn(boardKeys, "announceMove");
+  const { cleanup, listIssues, queryClient } = renderBoard({}, undefined, parentIssues);
+  try {
+    const board = await screen.findByRole("region", { name: "Project board" });
+    const early = await readOnTheWire(listIssues, queryClient);
+    const { pressed, question } = await chooseByKey(user, board);
+
+    // Dispatch has made the change by the time it answers that read.
+    await act(async () => {
+      early.resolve(parentMoved);
+      await settle();
+    });
+    const inProgress = within(board).getByRole("region", { name: "In progress" });
+    await waitFor(() =>
+      expect(within(inProgress).getByRole("article", { name: "CORE-1 Parent" })).toBeDefined()
+    );
+    expect(pressed).not.toBeInTheDocument();
+    await user.click(within(question).getByRole("button", { name: "Close" }));
+    await waitFor(() => expect(screen.queryByRole("dialog")).toBeNull());
+    expect(boardFocus()).toBe("the body");
+
+    listIssues.mockImplementation(() => new Promise<IssueSummary[]>(() => {}));
+    await act(async () => {
+      write.resolve(fixtureAnswer("changed"));
+      await settle();
+    });
+    await afterFrameAndTasks();
+    expect(
+      boardFocus(),
+      "the focus stayed on the page's body once the change's answer landed after a read had drawn the card in its new column"
+    ).toBe("CORE-1 Parent in in_progress");
+    expect(
+      announced.mock.calls.filter(([key]) => key === "CORE-1"),
+      "the move's hand-off was told other than once"
+    ).toHaveLength(1);
+  } finally {
+    announced.mockRestore();
+    cleanup();
+    patchIssue.mockRestore();
+    statusChanges.mockRestore();
+  }
+});
+
+// A question that took the focus from the body, or from a control outside the board, gives a
+// keyboard move no focus, one whose question closed while its chosen change was out too. Here a
+// read on the wire as the move was pressed draws the card in In progress while the question is
+// open, so the card's node in Todo has gone as the question closes, and the focus is on the body
+// as the change's answer lands: the question gave it back to the body, or to that control, which
+// has left the page since. The answer tells the move, which says where the card stands and leaves
+// the focus where it is.
+for (const opener of [
+  "the body",
+  "a control outside the board that then leaves the page",
+] as const) {
+  test(`board: writing - a keyboard move whose question closed while its chosen change was out takes no focus as the change's answer lands where the question opened on ${opener}`, async () => {
+    const user = userEvent.setup();
+    const refusal = Promise.withResolvers<void>();
+    const write = Promise.withResolvers<StatusChangeAnswer>();
+    const statusChanges = answerTheQuestion(() => write.promise, refusal.promise);
+    const patchIssue = patchInFlight();
+    const announced = spyOn(boardKeys, "announceMove");
+    const { cleanup, listIssues, queryClient } = renderBoard({}, undefined, parentIssues);
+    let outside: { unmount: () => void } | undefined;
+    try {
+      const board = await screen.findByRole("region", { name: "Project board" });
+      const early = await readOnTheWire(listIssues, queryClient);
+      const pressed = within(board).getByRole("article", { name: "CORE-1 Parent" });
+      act(() => pressed.focus());
+      await user.keyboard("{Shift>}L{/Shift}");
+      await waitFor(() => expect(statusChanges).toHaveBeenCalledTimes(1));
+      // The reader puts the focus off the card while the move's dry run is out.
+      if (opener === "the body") {
+        act(() => pressed.blur());
+      } else {
+        outside = render(<button type="button">Outside the board</button>);
+        act(() => screen.getByRole("button", { name: "Outside the board" }).focus());
+      }
+      refusal.resolve();
+      const question = await screen.findByRole("dialog", { name: "Move CORE-1 to In progress?" });
+      const moveThem = within(question).getByRole("button", { name: "Move them with it" });
+      await waitFor(() => expect(moveThem).toBeEnabled());
+      await user.click(moveThem);
+      const close = await within(question).findByRole("button", { name: "Close" });
+
+      // Dispatch has made the change by the time it answers that read.
+      await act(async () => {
+        early.resolve(parentMoved);
+        await settle();
+      });
+      const inProgress = within(board).getByRole("region", { name: "In progress" });
+      await waitFor(() =>
+        expect(within(inProgress).getByRole("article", { name: "CORE-1 Parent" })).toBeDefined()
+      );
+      expect(pressed).not.toBeInTheDocument();
+      await user.click(close);
+      await waitFor(() => expect(screen.queryByRole("dialog")).toBeNull());
+      outside?.unmount();
+      expect(boardFocus()).toBe("the body");
+
+      listIssues.mockImplementation(() => new Promise<IssueSummary[]>(() => {}));
+      await act(async () => {
+        write.resolve(fixtureAnswer("changed"));
+        await settle();
+      });
+      await afterFrameAndTasks();
+      expect(
+        announced.mock.calls.filter(([key]) => key === "CORE-1"),
+        "the change's answer did not tell the move"
+      ).toHaveLength(1);
+      expect(
+        boardFocus(),
+        `the card took the focus from the body once the change's answer landed, where the question opened on ${opener}`
+      ).toBe("the body");
+    } finally {
+      outside?.unmount();
+      announced.mockRestore();
+      cleanup();
+      patchIssue.mockRestore();
+      statusChanges.mockRestore();
+    }
+  });
+}
+
+// A read on the wire as the move was pressed draws the card in Backlog while the question is open
+// - another writer moved it there - so the question gives the focus back to a card that has gone,
+// and the body takes it. The read that follows the question's close draws the card in In
+// progress, where the move puts it, and tells the move just before the board draws it: the card's
+// node in Backlog, about to go, takes none of the focus, and the card takes it once the board has
+// drawn it in In progress. The change's answer that lands after tells nothing more.
+test("board: writing - a keyboard move whose question closed while its chosen change was out gives the focus to its card once the board draws it in its new column, not to the card's node still in another", async () => {
+  const user = userEvent.setup();
+  const write = Promise.withResolvers<StatusChangeAnswer>();
+  const statusChanges = answerTheQuestion(() => write.promise);
+  const patchIssue = patchInFlight();
+  const announced = spyOn(boardKeys, "announceMove");
+  const { cleanup, listIssues, queryClient } = renderBoard({}, undefined, parentIssues);
+  try {
+    const board = await screen.findByRole("region", { name: "Project board" });
+    const early = await readOnTheWire(listIssues, queryClient);
+    const { pressed, question } = await chooseByKey(user, board);
+
+    await act(async () => {
+      early.resolve(parentInBacklog);
+      await settle();
+    });
+    const backlog = within(board).getByRole("region", { name: "Backlog" });
+    await waitFor(() =>
+      expect(within(backlog).getByRole("article", { name: "CORE-1 Parent" })).toBeDefined()
+    );
+    expect(pressed).not.toBeInTheDocument();
+    await user.click(within(question).getByRole("button", { name: "Close" }));
+    await waitFor(() => expect(screen.queryByRole("dialog")).toBeNull());
+    expect(boardFocus()).toBe("the body");
+
+    // Dispatch makes the change and tells the page's live socket: the read that event starts
+    // draws the card in In progress while the change's answer is still out.
+    listIssues.mockResolvedValue(parentMoved);
+    await act(async () => {
+      void queryClient.invalidateQueries({ queryKey: ["issues"] });
+      await settle();
+    });
+    const inProgress = within(board).getByRole("region", { name: "In progress" });
+    await waitFor(() =>
+      expect(within(inProgress).getByRole("article", { name: "CORE-1 Parent" })).toBeDefined()
+    );
+
+    // The change's answer lands, and so does the read its landing starts.
+    await act(async () => {
+      write.resolve(fixtureAnswer("changed"));
+      await settle();
+    });
+    await waitFor(() => expect(queryClient.getQueryState(boardListKey)?.fetchStatus).toBe("idle"));
+    await afterFrameAndTasks();
+    expect(
+      boardFocus(),
+      "the focus went to the card's node in Backlog, which the board's draw of the card in In progress took away"
+    ).toBe("CORE-1 Parent in in_progress");
+    expect(
+      announced.mock.calls.filter(([key]) => key === "CORE-1"),
+      "the move's hand-off was told other than once"
+    ).toHaveLength(1);
+  } finally {
+    announced.mockRestore();
+    cleanup();
+    patchIssue.mockRestore();
+    statusChanges.mockRestore();
+  }
+});
+
+// A move whose question closed while its chosen change was out waits for its card to be drawn at
+// the move's status, where the move puts it. A read that draws the card at a third status - here
+// another writer's move of it to Backlog - tells the move nothing, and nor does the change's
+// landing while the list the board reads still holds the card there: the move is told once a read
+// draws the card in In progress.
+test("board: writing - a move whose question closed while its chosen change was out is told once a read draws its card at the move's status, not at another", async () => {
+  const queryClient = new QueryClient({ defaultOptions: { queries: { retry: false } } });
+  queryClient.setQueryData(boardListKey, parentIssues);
+  const write = Promise.withResolvers<StatusChangeAnswer>();
+  const statusChanges = answerTheQuestion(() => write.promise);
+  const patchIssue = answerIssuePatches().mockResolvedValue(patched);
+  const placed = jest.fn();
+  const hook = renderMoves(queryClient);
+  try {
+    await chooseAndClose(hook, () =>
+      hook.result.current.moveCard("CORE-1", "in_progress", 1, placed)
+    );
+    act(() => {
+      queryClient.setQueryData(boardListKey, parentInBacklog);
+    });
+    expect(placed, "a read that drew the card in Backlog told the move").not.toHaveBeenCalled();
+
+    await act(async () => {
+      write.resolve(fixtureAnswer("changed"));
+      await settle();
+    });
+    expect(
+      placed,
+      "the change's landing told the move while the list held the card in Backlog"
+    ).not.toHaveBeenCalled();
+
+    act(() => {
+      queryClient.setQueryData(boardListKey, parentMoved);
+    });
+    expect(placed).toHaveBeenCalledTimes(1);
+  } finally {
+    hook.unmount();
+    patchIssue.mockRestore();
+    statusChanges.mockRestore();
+  }
+});
+
+// The board going ends the wait of a move whose question closed while its chosen change was out,
+// and no wait starts once it has gone: nothing of the board listens to the list, or is told,
+// after that. It goes here once the question has closed, or with the question open, which its
+// going closes as Close does (`writing`).
+for (const gone of ["once the question has closed", "with the question open"] as const) {
+  test(`board: writing - a board gone ${gone} is told nothing of a move whose chosen change was out, when a read then draws the card where the move puts it`, async () => {
+    const queryClient = new QueryClient({ defaultOptions: { queries: { retry: false } } });
+    queryClient.setQueryData(boardListKey, parentIssues);
+    const write = Promise.withResolvers<StatusChangeAnswer>();
+    const statusChanges = answerTheQuestion(() => write.promise);
+    const patchIssue = answerIssuePatches().mockResolvedValue(patched);
+    const placed = jest.fn();
+    const hook = renderMoves(queryClient);
+    const move = () => hook.result.current.moveCard("CORE-1", "in_progress", 1, placed);
+    try {
+      if (gone === "once the question has closed") {
+        await chooseAndClose(hook, move);
+        hook.unmount();
+      } else {
+        let moved: Promise<void> = Promise.resolve();
+        await act(async () => {
+          moved = move();
+          await settle();
+        });
+        await act(async () => {
+          hook.result.current.question?.choose("include_children");
+          await settle();
+        });
+        expect(hook.result.current.question?.writing).toBe("include_children");
+        hook.unmount();
+        await act(async () => {
+          await moved;
+        });
+      }
+
+      act(() => {
+        queryClient.setQueryData(boardListKey, parentMoved);
+      });
+      await act(async () => {
+        write.resolve(fixtureAnswer("changed"));
+        await settle();
+      });
+      expect(placed, `the board gone ${gone} was told of the move`).not.toHaveBeenCalled();
+    } finally {
+      hook.unmount();
+      patchIssue.mockRestore();
+      statusChanges.mockRestore();
+    }
+  });
+}
 
 // With the focus on the board's `tabindex="-1"` scroller (or a swimlane's scroller) after a
 // pointer press on empty space, the page's keys (`j`, `k`, `h`, `l` and global `?`) answer as

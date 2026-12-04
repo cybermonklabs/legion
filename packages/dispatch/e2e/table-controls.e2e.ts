@@ -74,6 +74,7 @@ import { nextFrames, settledScrollTop } from "./frames";
 import { focusThePage } from "./issue-page-g";
 import { seedLegionDaemon } from "./legion-seed";
 import { isLiveSocketUrl } from "./live-socket-watch";
+import { goOffline } from "./offline-writes";
 import { sql } from "./psql";
 import { sessionIds } from "./session-ids";
 import { expandedState, settledValue } from "./settled";
@@ -2588,8 +2589,7 @@ test("Save delivery settings keeps the keyboard focus through a save whose re-re
   await page.route("**/api/v1/settings/delivery", async (route) => {
     if (route.request().method() !== "PUT") return route.fallback();
     const response = await route.fetch();
-    await context.setOffline(true);
-    await page.waitForFunction(() => !navigator.onLine);
+    await goOffline(page);
     await route.fulfill({ response });
   });
   try {

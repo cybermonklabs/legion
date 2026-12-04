@@ -24,11 +24,11 @@ import {
  *
  * What it is for: `useOutstandingAnswerWrite` below drops the answered row from the `["inbox"]`
  * read the moment the answer goes out, so without this hold the column would hand the selection
- * on at once and unmount the card that wrote - and that card is the only surface a refused
- * answer is shown on, since `useKeyedWrite({inline: true})` lets a refused write go from the
- * store. The hold is the rule a deferred row already follows (`snoozing` in `Inbox.tsx`): the
- * write's own liveness keeps the question where the reader pressed it, released once the server
- * decides it.
+ * on at once and unmount the card that wrote - and while it is drawn that card is the only
+ * surface a refused answer is shown on, since the write is inline (`useKeyedWrite`) and the store
+ * lets a refused one go. The hold is the rule a deferred row already follows (`snoozing` in
+ * `Inbox.tsx`): the write's own liveness keeps the question where the reader pressed it, released
+ * once the server decides it.
  *
  * No listeners: the column reads this at the commit the row leaves, which is a commit the
  * optimistic removal itself causes, and the write's own state re-renders every surface showing it.
@@ -72,6 +72,10 @@ export interface OutstandingAnswerWriteOptions<TData, TVariables extends AskPres
   /** The method of the request `write` makes (`KeyedWriteMade`). */
   readonly method: WriteMethod;
   readonly write: (variables: TVariables, bounds: WriteBounds) => Promise<TData>;
+  /** Whether the surface that wrote shows a refusal itself (`useKeyedWrite`'s `inline`): always,
+   *  by default. A surface that can go while its write is out says when, so a refusal that comes
+   *  once it has gone stays in the shell's Pending changes. */
+  readonly inline?: boolean | ((variables: TVariables, refusal: Error) => boolean);
   /** Whether a press takes its ask's row out of the Inbox and holds the ask: false for one that
    *  leaves both alone. Read as each press goes - for its hold on the Inbox's reads, then for the
    *  removal, in the one step - so a refusal restores exactly what that press took out. Every
@@ -93,17 +97,18 @@ export interface OutstandingAnswerWriteOptions<TData, TVariables extends AskPres
  * column reads the hold at the commit the removal below makes, and a hold arriving later would
  * reach it once the card about to show a refusal had been unmounted with the question.
  *
- * The write is inline (`useKeyedWrite`): the surface that wrote shows the refusal itself, over
- * what the reader wrote, so the shell's indicator carries the write only while it is out. The
- * hold lasts the same `pending || failed` liveness the snooze reports its own write by
- * (`SnoozeControl`), let go when the server decides the answer, when the form is reset, and when
- * the card goes. A write that takes the row out holds the Inbox's reads until Dispatch has taken
- * it (`holds`: its answer, or the ask's `ask.answered` or `ask.resolved` event, and at most
- * `SEND_DEADLINE_MS`): one asked before could be answered with the row still in it. The Inbox
- * lists the asks other people open, so the hold ends on the event rather than wait out an answer
- * that is late.
+ * The write is inline (`useKeyedWrite`) unless the caller says when it is not (`inline`): the
+ * surface that wrote shows the refusal itself, over what the reader wrote, so the shell's
+ * indicator carries the write only while it is out. The hold lasts the same `pending || failed`
+ * liveness the snooze reports its own write by (`SnoozeControl`), let go when the server decides
+ * the answer, when the form is reset, and when the card goes. A write that takes the row out
+ * holds the Inbox's reads until Dispatch has taken it (`holds`: its answer, or the ask's
+ * `ask.answered` or `ask.resolved` event, and at most `SEND_DEADLINE_MS`): one asked before could
+ * be answered with the row still in it. The Inbox lists the asks other people open, so the hold
+ * ends on the event rather than wait out an answer that is late.
  */
 export function useOutstandingAnswerWrite<TData, TVariables extends AskPress>({
+  inline = true,
   label,
   method,
   onError,
@@ -122,7 +127,7 @@ export function useOutstandingAnswerWrite<TData, TVariables extends AskPress>({
       endsOn: askWritten(press.ask.id, ["ask.answered", "ask.resolved"]),
       keys: removesRow === undefined || removesRow(press) ? [inboxQuery().queryKey] : [],
     }),
-    inline: true,
+    inline,
     label,
     method,
     write,

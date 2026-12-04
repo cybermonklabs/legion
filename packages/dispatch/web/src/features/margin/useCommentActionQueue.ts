@@ -57,8 +57,9 @@ interface CommentActionQueueOptions<TContext> {
   holds?(input: CommentActionInput): ReadHold;
   onError?(error: Error, input: CommentActionInput, context: TContext | undefined): void;
   onMutate?(input: CommentActionInput): TContext | Promise<TContext>;
-  /** The server took `input`; the next queued action starts after this. */
-  onSuccess?(input: CommentActionInput): void;
+  /** The server took `input`; the next queued action starts after this. `context` is what
+   *  `onMutate` answered for `input`'s write, undefined where no `onMutate` was given. */
+  onSuccess?(input: CommentActionInput, context: TContext | undefined): void;
 }
 
 /** What the card that offered `kind` calls it, for the shell's indicator. */
@@ -104,7 +105,7 @@ export function useCommentActionQueue<TContext = undefined>({
     write: submitCommentAction,
     onError,
     onMutate,
-    onSettled: (_data, error, input) => {
+    onSettled: (_data, error, input, context) => {
       actionGuard.release();
       inFlight.current = undefined;
       if (error !== null) {
@@ -112,7 +113,7 @@ export function useCommentActionQueue<TContext = undefined>({
         syncQueuedIds();
         return;
       }
-      onSuccess?.(input);
+      onSuccess?.(input, context);
       const next = queued.current.entries().next();
       if (next.done) return;
       const [id, kind] = next.value;

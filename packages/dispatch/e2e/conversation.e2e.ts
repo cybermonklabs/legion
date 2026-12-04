@@ -1,3 +1,6 @@
+import { NETWORK_ERROR_MESSAGE, REQUEST_DEADLINE_MS } from "../web/src/api/client";
+import { SEND_DEADLINE_MS } from "../web/src/features/writes/keyed-write";
+import { KEYED_SEND_LATE_TEXT, STOP_TRYING_LABEL } from "../web/src/features/writes/write-words";
 import {
   type FakeSession,
   getSentMessages,
@@ -32,7 +35,10 @@ import {
 } from "./api";
 import { conversationFilter, holdFirstRequest } from "./editor";
 import { openIssueDetails } from "./issue-details";
+import { keptWrites } from "./keyed-writes";
 import { expectNoneOf } from "./none-of";
+import { landOffline, landSave, retryOffline, SAVE_LANDS_AFTER_MS } from "./offline-writes";
+import { runPast } from "./page-clock";
 import { navigateInApp } from "./sends";
 import { expect, type Locator, type Page, test } from "./test";
 import { asUser } from "./users";
@@ -1351,6 +1357,98 @@ test("the editor keeps a cited passage's id when its whole text is typed over", 
     await expect(quote).toContainText(
       "Replying to alice's passage · edited — Other words entirely."
     );
+  } finally {
+    await alice.close();
+  }
+});
+
+/** What the Conversation says when the read of the comments after an edit's save has not
+ *  settled, before why (`CONVERSATION_NOT_LOADED`, web/src/features/conversation/ConversationTab.tsx).
+ *  A copy, since that module cannot load in Node: it reaches `features/doc/schema.ts`, whose JSON
+ *  import carries no `type: "json"` attribute. */
+const CONVERSATION_NOT_LOADED = "Could not load the conversation.";
+
+// SLOW(>=2s): a comment seeded, a sign-in, one load of the Conversation with the comment's thread
+// expanded, and the page's clock run past the send's deadline and the 30 s read bound twice.
+// An edit's save in a Conversation card holds the card's editor, and its Edit, through the read of
+// the comments its landing starts, and no longer than that read's bound. The browser goes offline
+// as the save is sent, Dispatch takes it, and the page has its answer offline 10 s after the
+// press, so that read is one TanStack pauses and never answers (`landOffline`). Past the send's
+// deadline from the press, with the read still out, the editor is still held and nothing says the
+// landed save is late or offers Stop trying; at the read bound (`REQUEST_DEADLINE_MS` from the
+// landing) Edit comes back, the turn says why the read has not settled, in the line its Retry is
+// in, and that Retry reads the comments again under the same bound without saving again; back
+// online, the read lands, the line goes and the card draws the saved words. Where the save waits
+// on the read inside its send, the soft checks fail first - the tab still keeps the landed save,
+// and past the send's deadline the editor says the send is still being tried and offers Stop
+// trying - and then, after the jump past the bound, the released-control assertion fails: Edit
+// stays away, the editor's Save still busy.
+test("Edit on a comment comes back within the read bound when the page is offline after the save, says why, and tries again", async ({
+  browser,
+}) => {
+  // The checks of an absence wait 2 s each, and the clock's jumps are the page's own.
+  test.setTimeout(120_000);
+  await createProject({ key: "CORE", name: "Core" });
+  const issue = await createIssue({ project: "CORE", title: "Edit a comment offline" });
+  const comment = await createComment(issue.key, { body: "The first words." });
+
+  const alice = await asUser(browser, "alice");
+  try {
+    const page = await alice.newPage();
+    const save = await landOffline(page, `**/api/v1/comments/${comment.id}`, "PATCH");
+    await page.clock.install();
+    await page.goto(`/issues/${issue.key}/conversation`);
+    // The thread holds no reply, so it draws no list of replies: its root's Edit says it is open.
+    const card = page.locator(`[data-turn="comment:${comment.id}"]`);
+    const edit = card.getByRole("button", { exact: true, name: "Edit" });
+    await card.getByRole("button", { name: "Expand thread" }).click();
+    await expect(edit).toBeVisible();
+    const saving = card.getByRole("button", { name: "Sending…" });
+    const line = card.getByRole("alert").filter({ hasText: CONVERSATION_NOT_LOADED });
+    const reason = `${CONVERSATION_NOT_LOADED} ${NETWORK_ERROR_MESSAGE}.`;
+    // Soft, so that with the fix reverted the row records them and goes on to the assertions
+    // after the bound; short, since each asserts an absence or a landing that comes at once.
+    const soft = expect.configure({ soft: true, timeout: 2_000 });
+    try {
+      await edit.click();
+      await card.getByLabel("Edit comment").fill("The second words.");
+      await card.getByRole("button", { exact: true, name: "Save" }).click();
+      // The save is out: Save busy, Edit gone from the card, and the tab keeps the save.
+      await expect(saving).toBeVisible();
+      await expect(edit).toHaveCount(0);
+      await expect.poll(() => save.sent()).toBe(1);
+      await expect.poll(() => keptWrites(page)).toBe(1);
+
+      await landSave(page, save, comment.id);
+      // The save landed: the tab lets go of it as it lands, in the task where the hold through
+      // the comments begins, so the bound is running; the editor is held as it was.
+      await soft
+        .poll(() => keptWrites(page), { message: "the tab keeps the landed save", timeout: 2_000 })
+        .toBe(0);
+      await expect(saving).toBeVisible();
+      await expect(edit).toHaveCount(0);
+
+      // Past the send's deadline from the press, and short of the read bound from the landing:
+      // the editor is still held, and nothing says the landed save is late.
+      await runPast(page, SEND_DEADLINE_MS - SAVE_LANDS_AFTER_MS + 2_000);
+      await expect(saving).toBeVisible();
+      await soft(page.getByText(KEYED_SEND_LATE_TEXT)).toHaveCount(0);
+      await soft(page.getByRole("button", { exact: true, name: STOP_TRYING_LABEL })).toHaveCount(0);
+
+      await runPast(page, REQUEST_DEADLINE_MS);
+      await expect(edit, "Edit is still away past the read bound").toBeVisible();
+      await expect(saving).toHaveCount(0);
+      await retryOffline(page, line, reason, "aria-disabled");
+    } finally {
+      await save.online();
+    }
+
+    // Back online, the read lands: the line goes, and the card draws the saved words. Retry read
+    // the comments again and saved nothing again.
+    await expect(line).toHaveCount(0);
+    await expect(card.getByText("The second words.", { exact: true })).toBeVisible();
+    await expect(edit).toBeVisible();
+    expect(save.sent()).toBe(1);
   } finally {
     await alice.close();
   }

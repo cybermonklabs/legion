@@ -21,16 +21,20 @@ import {
 } from "../../theme/shell-classes";
 import { focusOnDocument } from "../shell/roving";
 import { conflictWords } from "./conflicts";
-import { retryNote, SendInterruptedError, SendStoppedError } from "./keyed-write";
+import { retryNote, SendInterruptedError, SendStoppedError, WriteRefusedHere } from "./keyed-write";
 import { StopTrying } from "./StopTrying";
-import { heldForSignOut, uploadedPercent, waitingToSend } from "./shown-writes";
-import { useWriteSelection, useWrites, type Write, writeDraft } from "./write-store";
+import { heldForSignOut, seenNow, uploadedPercent, waitingToSend } from "./shown-writes";
+import { useWriteSelection, useWrites, type Write, writeDraft, writeRetries } from "./write-store";
 
-/** Why `refusal` left a write unsaved, in the reader's words. One that ended without Dispatch's
- *  verdict - stopped, its key run out, or interrupted by a reload - may have landed, and what its
- *  Retry does is `retryNote`'s, by whether the write goes under its key (`keyed`, `Write.keyed`):
- *  a `PUT` or a `DELETE` sends none, so no Retry of one asks under a key. */
+/** Why `refusal` left a write unsaved, in the reader's words. One the page refused itself carries
+ *  those words (`WriteRefusedHere`). One that ended without Dispatch's verdict - stopped, its key
+ *  run out, or interrupted by a reload - may have landed, and what its Retry does is `retryNote`'s,
+ *  by whether the write goes under its key (`keyed`, `Write.keyed`): a `PUT` or a `DELETE` sends
+ *  none, so no Retry of one asks under a key. */
 function refusalReason(keyed: boolean, refusal: Error): string {
+  if (refusal instanceof WriteRefusedHere) {
+    return refusal.message;
+  }
   if (!(refusal instanceof SendStoppedError)) {
     return apiErrorMessage(refusal, NETWORK_ERROR_MESSAGE);
   }
@@ -68,12 +72,15 @@ function DraftToCopy({ text }: { text: string }): ReactNode {
   );
 }
 
-/** The writes the indicator shows: every one shown there that Dispatch has not yet made, but for
- *  a refusal a surface mounted now settles with the reader (`claimed`), which is that surface's. */
+/** The writes the indicator shows: every one shown there that the reader sees now (`seenNow`: one
+ *  shown only once refused, a board's not-kept mark, not before) and that Dispatch has not yet
+ *  made, but for a refusal a surface mounted now settles with the reader (`claimed`), which is that
+ *  surface's. */
 function shown(rows: readonly Write[]): readonly Write[] {
   return rows.filter(
     (row) =>
-      row.presentation === "indicator" &&
+      (row.presentation === "indicator" || row.presentation === "once-refused") &&
+      seenNow(row) &&
       row.status !== "made" &&
       !(row.status === "refused" && row.claimed)
   );
@@ -238,9 +245,13 @@ function usePanelFocusReturn(): RefObject<HTMLElement | null> {
  * failed; a late one with Stop trying; a refused one with why, Retry and Discard. A refusal only
  * the reader can settle (`isConflict`) says why in its own words and offers no Retry, since
  * Dispatch refuses its body the same way every time: the reader's own text the write carried is
- * drawn as written, to copy, beside Discard. A refusal a surface claims stays with that
- * surface and is shown here again when it hands the refusal back (`Writes.unclaim`). A write
- * still within its deadline is only counted, since there is nothing to do about it yet.
+ * drawn as written, to copy, beside Discard. Nor does a refusal its kind says no Retry can
+ * change (`writeRetries`), such as a place the board gave up. A refusal a surface claims stays
+ * with that surface and is shown here again when it hands the refusal back (`Writes.unclaim`). A
+ * write still within its deadline is only counted, since there is nothing to do about it yet. A
+ * write shown here only once refused (`once-refused`), the mark of a place the board gave up, is
+ * neither named nor counted before then: it waits behind its change and sends nothing, and a line
+ * for it would say a move of the board waits to send.
  */
 export function PendingWritesIndicator(): ReactNode {
   const writes = useWrites();
@@ -298,7 +309,7 @@ export function PendingWritesIndicator(): ReactNode {
                         : null}
                     </span>
                     {draft === undefined ? null : <DraftToCopy text={draft} />}
-                    {conflict === undefined ? (
+                    {writeRetries(row) ? (
                       <button
                         className={secondaryButtonCompact}
                         onClick={() => writes.retry(row.id)}

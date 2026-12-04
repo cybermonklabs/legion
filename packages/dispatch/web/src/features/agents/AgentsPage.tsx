@@ -23,7 +23,7 @@ import {
   whoAmIQuery,
 } from "../../api/queries";
 import { invalidateWaitingForPaused } from "../../api/query-client";
-import { useReadBound } from "../../api/read-bound";
+import { unsettledLine, useReadBound } from "../../api/read-bound";
 import type {
   Agent,
   MessageDeliveryMode,
@@ -52,7 +52,7 @@ import { MultiSelect } from "../../components/MultiSelect";
 import { PanelTrigger } from "../../components/PanelTrigger";
 import { LabelPill } from "../../components/Pill";
 import { PinButton } from "../../components/PinButton";
-import { AgentListRefilling } from "../../components/QueryError";
+import { AgentListRefilling, QueryError } from "../../components/QueryError";
 import { RefusableButton } from "../../components/RefusableButton";
 import { SearchBox } from "../../components/SearchBox";
 import { TruncatedText } from "../../components/TruncatedText";
@@ -209,7 +209,7 @@ function AgentExchangeReply({
   agent: Agent;
   /** Holds through the conversation's re-read (`useReadBound`), of the press the retry began
    *  under. */
-  holdThroughRead: (press: WritePress) => Promise<void>;
+  holdThroughRead: (press: WritePress) => Promise<boolean>;
   liveAgents: readonly Agent[] | undefined;
   onReply: (reply: AgentReply) => void;
   read: MessageRead;
@@ -225,8 +225,9 @@ function AgentExchangeReply({
     // (`DeliveryRetry`), so the pressed one keeps the focus until that read takes them away. The
     // read settles either way, and a failed one lets them go. A read that has not settled by the
     // request deadline (`REQUEST_DEADLINE_MS`) - one paused while the browser is offline - lets
-    // them go then, and the conversation says why it is not read yet (`useReadBound`). The hold
-    // is the press's the retry began under (`pressOfWrite`).
+    // them go then, and the conversation says why it is not read yet, with a Retry that reads it
+    // again and never delivers again (`useReadBound`). The hold is the press's the retry began
+    // under (`pressOfWrite`).
     onMutate: pressOfWrite,
     onSuccess: (_attempt, _delivery, press: WritePress) => holdThroughRead(press),
     method: "POST",
@@ -307,7 +308,7 @@ function AgentTargetedMessage({
   agent: Agent;
   /** Holds through the conversation's re-read (`useReadBound`), of the press the retry began
    *  under. */
-  holdThroughRead: (press: WritePress) => Promise<void>;
+  holdThroughRead: (press: WritePress) => Promise<boolean>;
   liveAgents: readonly Agent[] | undefined;
   onReply: (reply: AgentReply) => void;
   read: MessageRead;
@@ -426,12 +427,12 @@ function AgentMessageList({
   const agentState = useQuery(userAgentStateQuery());
   const [showOlder, setShowOlder] = useState(false);
   const [showCleared, setShowCleared] = useState(false);
-  // A retry's hold through this conversation's read, and why that read has not settled once the
-  // hold ran out, which every caller of the read shares (`useReadBound`).
+  // A retry's hold through this conversation's read, why that read has not settled once the hold
+  // ran out, and the Retry of that read, which every caller of the read shares (`useReadBound`).
   const messagesKey = agentMessagesQuery(agent.session_id).queryKey;
-  const [unsettled, holdThrough] = useReadBound(messagesKey);
+  const messagesRead = useReadBound(messagesKey);
   const holdThroughRead = (press: WritePress) =>
-    holdThrough(invalidateWaitingForPaused(queryClient, messagesKey), press);
+    messagesRead.holdThrough(invalidateWaitingForPaused(queryClient, messagesKey), press);
   const clearedBefore = agentState.data?.[agent.session_id]?.cleared_before;
   const all = messages.data ?? [];
   const unread = exchangesAfter(all, clearedBefore);
@@ -482,14 +483,16 @@ function AgentMessageList({
       replyDisabled={replyDisabled}
     />
   );
+  const unsettled = unsettledLine(CONVERSATION_NOT_LOADED, messagesRead);
   return (
     <div className={`mt-3 border-t pt-3 ${borderDefault}`}>
-      {/* A read of the conversation that has not settled is said as this list says one that
-          failed, in the same line. */}
+      {/* A read of the conversation that has not settled is said in the words this list says
+          for one that failed: Retry reads the conversation again (`readAgain`), held while that
+          read is out, and never delivers again. */}
       {unsettled === undefined ? null : (
-        <p className={`mt-3 text-sm ${dangerText}`}>
-          {CONVERSATION_NOT_LOADED} {unsettled}.
-        </p>
+        <div className="mt-3">
+          <QueryError {...unsettled} />
+        </div>
       )}
       {newest === undefined ? null : (
         <ol aria-label={`Conversation with ${label}`} className="space-y-2">

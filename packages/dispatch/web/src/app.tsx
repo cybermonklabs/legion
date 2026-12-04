@@ -1,6 +1,7 @@
 import { type QueryClient, useQuery, useQueryClient } from "@tanstack/react-query";
 import {
   lazy,
+  type MouseEvent,
   type ReactNode,
   type RefObject,
   Suspense,
@@ -17,7 +18,8 @@ import { useEventFeed } from "./api/event-feed";
 import { useLiveSocketPill } from "./api/live-socket";
 import { userAgentStateQuery, whoAmIQuery } from "./api/queries";
 import { askSignInAgain } from "./api/query-client";
-import type { AuthenticatedUser } from "./api/types";
+import type { AuthenticatedUser, CreateIssueInput } from "./api/types";
+import { focusOwnStop } from "./components/focus-place";
 import { useLiveViews } from "./features/agent-view/live-views";
 import { LiveViewRoute, MountedLiveViews } from "./features/agent-view/MountedLiveViews";
 import { legacyPinnedIds, useAgentPinWrite, usePinnedAgents } from "./features/agents/pins";
@@ -30,7 +32,7 @@ import { useInboxFillsViewport } from "./features/inbox/fills-viewport";
 import { Inbox } from "./features/inbox/Inbox";
 import { InboxDrawer } from "./features/inbox/InboxDrawer";
 import { useInboxCount } from "./features/inbox/useInboxCount";
-import { CreateIssueDialog } from "./features/issue/CreateIssueDialog";
+import { CreateIssueDialog, IssueMadeWithoutAnswer } from "./features/issue/CreateIssueDialog";
 import { ISSUE_TAB_LABELS } from "./features/issue/issue-tab-list";
 import { useIssuePageChoice } from "./features/issue-page/choice";
 import { IconRail } from "./features/issue-page/IconRail";
@@ -99,6 +101,7 @@ import "./features/writes/kinds";
 import { KeptWrites } from "./features/writes/KeptWrites";
 import { SendStoppedError, stoppedWriteNote } from "./features/writes/keyed-write";
 import { PendingWritesIndicator } from "./features/writes/PendingWritesIndicator";
+import { seenNow } from "./features/writes/shown-writes";
 import { useKeyedWrite, useRefusalOfSubject } from "./features/writes/useKeyedWrite";
 import { type Write, writesOf } from "./features/writes/write-store";
 import { DOCUMENT_SCROLL_ATTRIBUTE, useFootInset } from "./hooks/useFootInset";
@@ -777,6 +780,28 @@ function AppShell({ user }: { user: AuthenticatedUser }): ReactNode {
   // `?` does.
   const openHelp = useCallback(() => setHelpSnapshot(appKeymap.describe()), []);
   const [createOpen, setCreateOpen] = useState(false);
+  // The press of an issue Dispatch made with no answer to give once the reader had closed the
+  // create dialog over it (`CreateIssueDialog`'s `onMadeUnanswered`), which the status corner
+  // says until the reader dismisses it or opens the dialog again. It is not let go once a read
+  // lists the issue: the lost answer named no key, a title names no one issue, and the shell
+  // holds no read of the project's issues, only whichever page is open reads them, filtered.
+  const [madeUnanswered, setMadeUnanswered] = useState<CreateIssueInput | undefined>(undefined);
+  const openCreate = useCallback(() => {
+    setMadeUnanswered(undefined);
+    setCreateOpen(true);
+  }, []);
+  // The note's Dismiss goes with the note. Where it holds the focus, pressed by keyboard or by a
+  // pointer in a browser that focuses what it presses, it hands the focus first to the main
+  // content's own stop (`focusOwnStop`), with no scroll: the place the shell focuses on a page
+  // change and the pending-writes indicator's hand-off ends at, where the browser would leave it
+  // on the page's body. It lands on no other control of the corner, where the next Space or Enter
+  // would press what the reader never chose.
+  const dismissMadeUnanswered = (event: MouseEvent<HTMLButtonElement>) => {
+    if (event.currentTarget === document.activeElement && mainRef.current !== null) {
+      focusOwnStop(mainRef.current);
+    }
+    setMadeUnanswered(undefined);
+  };
   // An address of the new issue page alone is none the shell knows where the reader draws
   // today's page, as on `main` (`unknownToShell`): it names no project and no issue here.
   const unknownRoute = unknownToShell(location.pathname, issuePageChoice === "outline");
@@ -822,7 +847,7 @@ function AppShell({ user }: { user: AuthenticatedUser }): ReactNode {
       id: "create",
       keys: "c",
       label: "Create issue",
-      run: () => setCreateOpen(true),
+      run: openCreate,
     },
     {
       effect: "moves the reader",
@@ -986,7 +1011,7 @@ function AppShell({ user }: { user: AuthenticatedUser }): ReactNode {
       closeButtonRef={closeButtonRef}
       compact={isCompactViewport || issueFrame}
       onClose={() => setNavigationOpen(false)}
-      onCreateIssue={() => setCreateOpen(true)}
+      onCreateIssue={openCreate}
       onHideSidebar={() => setSidebarHidden(true)}
       onOpenInboxDrawer={() => setInboxDrawerOpen(true)}
       onSearch={() => setBarOpen(true)}
@@ -1045,20 +1070,36 @@ function AppShell({ user }: { user: AuthenticatedUser }): ReactNode {
         >
           Skip to content
         </a>
-        {/* The shell's status corner: the pending-writes indicator and the word on drafts the tab
-            cannot keep for a reload above the connection pill. It is a float of the foot's status
-            layer (`hooks/useFootInset.ts` lists the foot's layers and the elements in each): it
-            stands 1rem above the banner layer's property, which the hook chooses so the corner
-            lies over nothing else fixed or stuck at the foot of the screen, and never lower than
-            its floor (`--foot-floor`, which its classes set per breakpoint). Only what it shows
-            takes the pointer. A socket Dispatch refuses carries no status the page can read, so
-            nothing in the pill is terminal: once reconnecting has gone on for two minutes it
-            offers a reload, and the page keeps trying underneath. */}
+        {/* The shell's status corner: the pending-writes indicator, the word on an issue made with
+            no answer once its create dialog was closed, with its Dismiss, and the word on drafts
+            the tab cannot keep for a reload above the connection pill. It is a float of the foot's
+            status layer (`hooks/useFootInset.ts` lists the foot's layers and the elements in
+            each): it stands 1rem above the banner layer's property, which the hook chooses so the
+            corner lies over nothing else fixed or stuck at the foot of the screen, and never lower
+            than its floor (`--foot-floor`, which its classes set per breakpoint). Only what it
+            shows takes the pointer. A socket Dispatch refuses carries no status the page can
+            read, so nothing in the pill is terminal: once reconnecting has gone on for two minutes
+            it offers a reload, and the page keeps trying underneath. */}
         <div
           className="pointer-events-none fixed right-4 bottom-[max(var(--foot-floor),calc(var(--foot-banner-inset,0px)_+_1rem))] z-50 flex w-[min(28rem,calc(100vw-2rem))] flex-col items-end gap-2 [--foot-floor:5rem] xl:[--foot-floor:0px] *:pointer-events-auto"
           ref={statusCornerRef}
         >
           <PendingWritesIndicator />
+          {madeUnanswered === undefined ? null : (
+            <div
+              className={`flex w-full max-w-md items-start gap-3 rounded-xl border px-3 py-2 shadow-lg ${card} ${borderDefault}`}
+              data-testid="issue-made-unanswered"
+            >
+              <IssueMadeWithoutAnswer press={madeUnanswered} />
+              <button
+                className={`min-h-11 shrink-0 text-sm font-medium md:min-h-8 ${linkText} ${linkHoverText}`}
+                onClick={dismissMadeUnanswered}
+                type="button"
+              >
+                Dismiss
+              </button>
+            </div>
+          )}
           <DraftsNotKept />
           {connection === "stuck" ? (
             <p
@@ -1277,10 +1318,13 @@ function AppShell({ user }: { user: AuthenticatedUser }): ReactNode {
         <SearchPalette onClose={() => setBarOpen(false)} open={barOpen} />
         <InboxDrawer onClose={() => setInboxDrawerOpen(false)} open={inboxDrawerOpen} />
         <ShortcutHelp onClose={() => setHelpSnapshot(null)} snapshot={helpSnapshot} />
+        {/* Unmounted on close: a create still out goes on without it, and what becomes of it is
+            said outside it (`CreateIssueDialog`), a landing with no answer in the corner above. */}
         {createOpen ? (
           <CreateIssueDialog
             newPage={issuePageChoice === "outline"}
             onClose={() => setCreateOpen(false)}
+            onMadeUnanswered={setMadeUnanswered}
           />
         ) : null}
         <RefPreviewHost surface="reference-hover-card" />
@@ -1323,12 +1367,13 @@ const signIns = new SignInChannel(
   typeof navigator === "undefined" ? undefined : (navigator.locks ?? undefined)
 );
 
-/** What of `login`'s a sign-out would discard here: every write of theirs they can see that
- *  Dispatch has not made - out, waiting its turn, or refused and holding their draft - by its key
- *  and name. A read mark is never shown, and is no change of theirs to lose. */
+/** What of `login`'s a sign-out would discard here: every write of theirs they can see now
+ *  (`seenNow`) that Dispatch has not made - out, waiting its turn, or refused and holding their
+ *  draft - by its key and name. A read mark is never shown, and is no change of theirs to lose;
+ *  nor is a board's not-kept mark until its refusal says the place was not kept. */
 export function unsentChanges(rows: readonly Write[], login: string): UnsentChange[] {
   return rows
-    .filter((row) => row.login === login && row.presentation !== "quiet" && row.status !== "made")
+    .filter((row) => row.login === login && seenNow(row) && row.status !== "made")
     .map((row) => ({ key: row.key, label: row.label }));
 }
 

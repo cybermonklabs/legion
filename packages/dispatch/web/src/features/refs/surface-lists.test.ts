@@ -2301,6 +2301,12 @@ const NOT_STORED_TEXTS: readonly { file: string; written: string; holds: string 
     written: "failed",
   },
   {
+    file: `${FEATURES}/project/board-moves.ts`,
+    holds:
+      "the page's own stop note for a chosen status change the reader stopped (`stoppedStatusChangeNote`, which `writeRefusal` gives a `stopped` landing), read only where the landing is `stopped`, and put on the board's line before the place's mark's own words",
+    written: "end.reason",
+  },
+  {
     file: `${FEATURES}/project/issues-table-actions.ts`,
     holds:
       "the notice `IssuesTable.tsx` draws for what a table action did: the List's own line, which names the epic the action moved rows into or out of by its title, joined to the List's words for a list read that has not settled (`ISSUES_NOT_LOADED`) and the server's own reason for it",

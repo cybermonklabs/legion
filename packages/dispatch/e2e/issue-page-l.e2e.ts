@@ -2,15 +2,20 @@
  *  read mark Dispatch stored, and the row the outline draws from the server's reads. */
 import type { Locator, Page } from "@playwright/test";
 
+import { NETWORK_ERROR_MESSAGE, REQUEST_DEADLINE_MS } from "../web/src/api/client";
 import type { ArtifactBlock } from "../web/src/api/types";
 import {
   ANSWER_LINES,
+  COMPOSER_ANSWER_WORDS,
   CONTROL_LABELS,
   CURRENT_POINT,
   NODE_TYPE_NAMES,
   PRESET_NAMES,
+  STATE_LINES,
 } from "../web/src/features/issue-page/page-words";
 import { DWELL_MS } from "../web/src/features/shell/useDwell";
+import { SEND_DEADLINE_MS } from "../web/src/features/writes/keyed-write";
+import { STOP_TRYING_LABEL } from "../web/src/features/writes/write-words";
 import {
   answerAsk,
   createComment,
@@ -81,10 +86,18 @@ import {
   sendWithKeys,
   wordsInField,
 } from "./issue-page-l";
-import { focusedNodeFacts, historyItem, historyPanel } from "./issue-page-m";
+import {
+  commentsNotLoaded,
+  focusedNodeFacts,
+  historyItem,
+  historyPanel,
+  rowFacts,
+} from "./issue-page-m";
 import { withIssuePage } from "./issue-page-option";
-import { runClockUntil, watchWrites } from "./keyed-writes";
+import { keptWrites, runClockUntil, watchWrites } from "./keyed-writes";
 import { commentWithBody } from "./margin-helpers";
+import { landOffline, landSave, retryOffline, SAVE_LANDS_AFTER_MS } from "./offline-writes";
+import { runPast } from "./page-clock";
 import { expect, test } from "./test";
 import { asUser } from "./users";
 
@@ -2361,4 +2374,101 @@ test("a key of the reader's that drops the focused row from the view hands the f
       )
       .toBe(true);
   });
+});
+
+// SLOW(>=2s): a comment seeded, a sign-in, one load of the issue with Details open on its row,
+// and the page's clock run past the send's deadline and the 30 s read bound twice.
+// An edit's save from the line at the foot holds Save through the read of the comments its
+// landing starts, the read the outline draws the comment from, and no longer than that read's
+// bound. The browser goes offline as the save is sent, Dispatch takes it, and the page has its
+// answer offline 10 s after the press, so that read is one TanStack pauses and never answers
+// (`landOffline`). Past the send's deadline from the press, with the read still out, Save is
+// still held and nothing says the landed save is late or offers Stop trying; at the read bound
+// (`REQUEST_DEADLINE_MS` from the landing) Save is let go, and the line at the foot, where the
+// reader saved, says in its place why the read has not settled, as the row's facts in Details,
+// where Edit was pressed, do, each in the line whose Retry reads the comments again under the
+// same bound without saving again; back online, the read lands, both lines go, the edit ends
+// with the reader on the comment's row, and the row draws the saved words. A save that waits on
+// the read inside its send fails the soft checks first - the tab still keeps the landed save,
+// and past the send's deadline the line says the send is still being tried and offers Stop
+// trying - and then, after the jump past the bound, the released-control assertion: that Save
+// no longer reads "Saving…".
+test("Save of an edit in the line at the foot is released within the read bound when the page is offline after the write lands, and says the read did not answer", async ({
+  browser,
+}) => {
+  // The checks of an absence wait 2 s each, and the clock's jumps are the page's own.
+  test.setTimeout(120_000);
+  await phase(
+    browser,
+    async () => {
+      await createProject({ key: "CORE", name: "Core" });
+      const issue = await createIssue({ project: "CORE", title: "Edit in the line offline" });
+      const comment = await createComment(issue.key, { body: "The first words." });
+      return { comment: comment.id, key: issue.key };
+    },
+    async (page, { comment, key }) => {
+      const save = await landOffline(page, `**/api/v1/comments/${comment}`, "PATCH");
+      await page.clock.install();
+      const facts = await rowFacts(page, key, comment);
+      const saving = composer(page).getByRole("button", { name: ANSWER_LINES.saving_field });
+      const line = commentsNotLoaded(composer(page));
+      const factsLine = commentsNotLoaded(facts);
+      const reason = `${STATE_LINES.comments_unreadable} ${NETWORK_ERROR_MESSAGE}.`;
+      // Soft, so that with the fix reverted the row records them and goes on to the assertions
+      // after the bound; short, since each asserts an absence or a landing that comes at once.
+      const soft = expect.configure({ soft: true, timeout: 2_000 });
+      try {
+        await facts.getByRole("button", { exact: true, name: CONTROL_LABELS.edit }).click();
+        await expect(composerTarget(page)).toContainText(CONTROL_LABELS.editing);
+        // Enter saves, the line's own key: Details, open beside the box at this width, stands
+        // over the line's Save.
+        await composerField(page).fill("The second words.");
+        await composerField(page).press("Enter");
+        // The save is out: Save busy, and the tab keeps the save.
+        await expect(saving).toBeVisible();
+        await expect.poll(() => save.sent()).toBe(1);
+        await expect.poll(() => keptWrites(page)).toBe(1);
+
+        await landSave(page, save, comment);
+        // The save landed: the tab lets go of it as it lands, in the task where the hold through
+        // the comments begins, so the bound is running; Save is held as it was.
+        await soft
+          .poll(() => keptWrites(page), {
+            message: "the tab keeps the landed save",
+            timeout: 2_000,
+          })
+          .toBe(0);
+        await expect(saving).toBeVisible();
+
+        // Past the send's deadline from the press, and short of the read bound from the landing:
+        // Save is still held, and nothing says the landed save is late.
+        await runPast(page, SEND_DEADLINE_MS - SAVE_LANDS_AFTER_MS + 2_000);
+        await expect(saving).toBeVisible();
+        await soft(composer(page).getByText(COMPOSER_ANSWER_WORDS.late)).toHaveCount(0);
+        await soft(page.getByRole("button", { exact: true, name: STOP_TRYING_LABEL })).toHaveCount(
+          0
+        );
+
+        await runPast(page, REQUEST_DEADLINE_MS);
+        await expect(saving, "Save is still held past the read bound").toHaveCount(0);
+        // The line still names the comment it saved, with the control that ends the edit.
+        await expect(composerTarget(page)).toContainText(CONTROL_LABELS.editing);
+        await expect(line.getByRole("alert")).toHaveText(reason);
+        await expect(factsLine.getByRole("alert")).toHaveText(reason);
+        await retryOffline(page, line, reason, "aria-busy");
+      } finally {
+        await save.online();
+      }
+
+      // Back online, the read lands: both lines go, the edit ends with the reader on the
+      // comment's row, and the row draws the saved words. Retry read the comments again and saved
+      // nothing again.
+      await expect(line).toHaveCount(0);
+      await expect(factsLine).toHaveCount(0);
+      await expect(composerTarget(page)).toHaveCount(0);
+      await expect(facts).toHaveAttribute("data-focused-node", comment);
+      await expect(nodeRow(page, comment)).toContainText("The second words.");
+      expect(save.sent()).toBe(1);
+    }
+  );
 });

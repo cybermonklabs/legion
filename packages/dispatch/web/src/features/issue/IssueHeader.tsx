@@ -1,6 +1,6 @@
 import { ISSUE_TITLE_MAX } from "@legion/contracts/dispatch-api-constants";
 import { useQuery, useQueryClient } from "@tanstack/react-query";
-import { type KeyboardEvent, type ReactNode, useId, useState } from "react";
+import { type KeyboardEvent, type ReactNode, useId, useRef, useState } from "react";
 
 import {
   AGENT_LIST_REFILLING,
@@ -22,6 +22,7 @@ import type {
   UserState,
 } from "../../api/types";
 import { CappedGroup } from "../../components/CappedGroup";
+import { heldPress } from "../../components/held-press";
 import { PinButton } from "../../components/PinButton";
 import { QueryError } from "../../components/QueryError";
 import { inputMethodKey } from "../../hooks/inputMethodKey";
@@ -61,6 +62,7 @@ import { CopyRefButton } from "../refs/CopyRefButton";
 import { ReferencedBy } from "../refs/ReferencedBy";
 import { buildDispatchReference } from "../refs/routes";
 import { useKeymap } from "../shell/keymap";
+import { openFromControl } from "../shell/useDialog";
 import { SendStoppedError, stoppedWriteNote } from "../writes/keyed-write";
 import { stoppedNote, useKeyedWrite } from "../writes/useKeyedWrite";
 import { ApprovalSteps } from "./ApprovalSteps";
@@ -240,27 +242,40 @@ export function IssueHeader({
   // A status write is out, or the rule's question is checking or asking about one: no second
   // status write can start.
   const statusBusy = updateIssue.isPending || statusMove.pending !== undefined;
+  /** The header's own Close issue and Reopen buttons, which the palette's rows for those two
+   *  moves ask from (`openFromControl`). */
+  const closeButton = useRef<HTMLButtonElement>(null);
+  const reopenButton = useRef<HTMLButtonElement>(null);
   // Palette-only: closing and reopening an issue are too consequential for a single key, so they
   // are reachable from `$mod+k` alone, through the same handlers and the same guards as the
   // Close and Reopen buttons below. `IssuePage` pushes the `issue` scope these are offered under.
-  // Each is a write of the issue and moves nobody: the palette that offers it took the focus.
+  // Each row asks from the button for its own move (`openFromControl`): the palette has given
+  // the focus back and gone by the time the row runs, so a row the reader reached from the page
+  // itself asks with the focus on no control, and the question would give the focus back to
+  // nothing at all - the page's body - at every way out.
+  // Close issue and Reopen move the reader: each hands the focus to the header's own button where
+  // it stands on no control, and may open the question from it. The priority rows are writes of
+  // the issue and move nobody. No row binds a key, so the page's watches over the reader's place
+  // never read these effects (`effectOf`); each still says what its row does.
   useKeymap("issue", [
     {
-      effect: "moves nothing",
+      effect: "moves the reader",
       id: "close",
       keys: [],
       label: "Close issue",
-      run: () => requestStatus("done"),
-      // `disabled={statusBusy}` on the button, and `isClosed` decides whether it is rendered at
-      // all; a row offered while a status write is in flight would submit a second one.
+      run: () => openFromControl(closeButton.current, () => requestStatus("done")),
+      // A `when` that answers false removes the row (`features/shell/keymap.ts`). The button
+      // below is held, not disabled, while a status write is out (`heldPress`), and `isClosed`
+      // decides whether it is drawn at all. A row offered while a status write is in flight
+      // would submit a second one.
       when: () => !isClosed && !statusBusy,
     },
     {
-      effect: "moves nothing",
+      effect: "moves the reader",
       id: "reopen",
       keys: [],
       label: "Reopen issue",
-      run: () => requestStatus("backlog"),
+      run: () => openFromControl(reopenButton.current, () => requestStatus("backlog")),
       when: () => isClosed && !statusBusy,
     },
     ...([0, 1, 2, 3] as const).map((level) => ({
@@ -565,11 +580,13 @@ export function IssueHeader({
           className={`mb-2 flex flex-wrap items-center justify-between gap-2 rounded-lg p-3 text-sm ${calloutWarningBorder} ${calloutWarningBg} ${calloutWarningText}`}
         >
           <span>This issue is closed.</span>
+          {/* Held, not disabled, while a status write is out or the rule's question is checking
+              or asking about one (`heldPress`), so the question gives the focus back to it. */}
           <button
             aria-label="Reopen issue"
             className={`min-h-11 rounded-lg px-3 py-2 text-sm font-medium ${secondaryButtonBorder} ${secondaryButtonHoverBorder} ${secondaryButtonDisabledText}`}
-            disabled={statusBusy}
-            onClick={() => requestStatus("backlog")}
+            {...heldPress(statusBusy, () => requestStatus("backlog"))}
+            ref={reopenButton}
             title="Reopen into Backlog"
             type="button"
           >
@@ -668,11 +685,23 @@ export function IssueHeader({
                 aria-hidden="true"
                 className={`hidden h-2 w-2 rounded-full sm:block ${statusPillDot}`}
               />
+              {/* Held, not disabled, while a status write is out or the rule's question is
+                  checking or asking about one: `aria-disabled`, and a pick that writes nothing
+                  then. The select is controlled, so a pick made while it is held shows the
+                  status the page holds. It is held for the reason the Close issue and Reopen
+                  buttons are: the question closes while a chosen change is out and gives the
+                  focus back to the control it opened from, which a disabled one cannot take.
+                  The hold ends with the write, which the shell's Stop trying ends where
+                  Dispatch does not answer. A closed issue disables the select outright - its
+                  one way back is Reopen, held the same way. */}
               <select
+                aria-disabled={statusBusy || undefined}
                 aria-label="Status"
-                className={`min-w-0 appearance-none font-inherit outline-none disabled:cursor-not-allowed disabled:opacity-50 ${bgTransparent} ${statusPill.text}`}
-                disabled={isClosed || statusBusy}
-                onChange={(event) => requestStatus(event.target.value)}
+                className={`min-w-0 appearance-none font-inherit outline-none refused:cursor-not-allowed refused:opacity-50 ${bgTransparent} ${statusPill.text}`}
+                disabled={isClosed}
+                onChange={(event) => {
+                  if (!statusBusy) requestStatus(event.target.value);
+                }}
                 value={pendingStatus ?? issue.status}
               >
                 {selectableStatuses.map((status) => (
@@ -791,11 +820,14 @@ export function IssueHeader({
         trailing={
           isClosed ? null : (
             <div className={headerGroup} data-testid="issue-actions">
+              {/* Held, not disabled, while a status write is out or the rule's question is
+                  checking or asking about one (`heldPress`), so the question gives the focus
+                  back to it. */}
               <button
                 aria-label="Close issue"
                 className={`min-h-11 shrink-0 rounded-lg px-2 py-2 text-sm font-medium sm:px-3 md:min-h-8 md:py-1 xl:px-2 ${secondaryButtonBorder} ${secondaryButtonText} ${secondaryButtonHoverBorder} ${secondaryButtonDisabledText}`}
-                disabled={statusBusy}
-                onClick={() => requestStatus("done")}
+                {...heldPress(statusBusy, () => requestStatus("done"))}
+                ref={closeButton}
                 type="button"
               >
                 {pendingStatus === "done" ? (

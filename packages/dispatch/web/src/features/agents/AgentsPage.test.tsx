@@ -1912,8 +1912,9 @@ const failedAside = {
 // disabled button drops the focus to the page's body in a browser, and does here under
 // `emulateChromiumFocusFixup`. So the pressed button keeps the focus, and a second press sends
 // nothing. At the deadline the row is let go, and the conversation says it is not read yet and
-// why. Once the network returns, the conversation is read and the note goes. A message's retry
-// row and a reply's are two writes of their own, each held through the same read.
+// why, beside a Retry of its own that reads it again, outside the conversation's list. Once the
+// network returns, the conversation is read and the note goes. A message's retry row and a
+// reply's are two writes of their own, each held through the same read.
 test.each([
   {
     drawn: ["Retry", "Use BTW instead", "Use Send instead"],
@@ -1981,7 +1982,15 @@ test.each([
       const planner = card(await screen.findByRole("region", { name: "Agents" }), "Planner");
       await expand(user, planner, "Planner");
       const pressed = await within(planner).findByRole("button", { name: pressedName });
-      const row = () => ({ buttons: retryButtons(planner, drawn), focus: focusedControl() });
+      // The retry row's buttons, in the conversation's list: the note that says why the
+      // conversation is not read yet draws a Retry of its own beside the list.
+      const row = () => ({
+        buttons: retryButtons(
+          within(planner).getByRole("list", { name: "Conversation with Planner" }),
+          drawn
+        ),
+        focus: focusedControl(),
+      });
       const held = {
         buttons: drawn.map((name) => `${name}: held`),
         focus: `button ${pressedName}`,
@@ -2031,9 +2040,15 @@ test.each([
         focus: `button ${pressedName}`,
       });
       expect(page.listAgentMessages.mock.calls.length).toBe(reads);
-      expect(within(planner).getByText(/^Could not load this conversation\./).textContent).toBe(
+      const note = within(planner).getByText(/^Could not load this conversation\./);
+      expect(note.textContent).toBe(
         "Could not load this conversation. Dispatch could not be reached."
       );
+      const line = note.closest<HTMLElement>('[role="alert"]');
+      expect(line, "the note is said in no alert line").not.toBeNull();
+      expect(
+        within(line as HTMLElement).getByRole("button", { name: "Retry" })
+      ).not.toHaveAttribute("aria-disabled");
 
       act(() => onlineManager.setOnline(true));
       await tick(0);

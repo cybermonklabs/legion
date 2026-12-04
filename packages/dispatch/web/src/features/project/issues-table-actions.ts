@@ -12,7 +12,7 @@ import {
 import { mergeIssue } from "../../api/issue-cache";
 import { advancesIssuesParams, advancesIssuesQuery, projectIssuesQuery } from "../../api/queries";
 import { invalidateWaitingForPaused } from "../../api/query-client";
-import { useReadBound } from "../../api/read-bound";
+import { unsettledLine, useReadBound } from "../../api/read-bound";
 import type { IssueSummary, UpdateIssueInput } from "../../api/types";
 import {
   actionWriteBegins,
@@ -53,6 +53,13 @@ type Keys = Readonly<Record<string, string>>;
 interface Notice {
   kind: "success" | "error";
   text: string;
+}
+/** The notice as the List draws it (`useIssueTableActions`'s `notice`): the table's own notice,
+ *  and, where the list read after an action has not settled, the Retry of that read and whether
+ *  it is held, as a `QueryError` takes them. */
+interface DrawnNotice extends Notice {
+  readonly onRetry?: () => void;
+  readonly retrying?: boolean;
 }
 interface DuplicateEpic {
   keys: readonly string[];
@@ -194,9 +201,9 @@ export function useIssueTableActions({
   const [busy, setBusy] = useState(false);
   const [notice, setNotice] = useState<Notice>();
   // Why the read of this table's listing after an action has not settled, once its hold ran out,
-  // which the next action takes away as its hold begins: one hold for every table of the listing
-  // (`useReadBound`).
-  const [unsettled, holdThrough] = useReadBound(
+  // which the next action takes away as its hold begins, and the Retry of that read: one hold for
+  // every table of the listing (`useReadBound`).
+  const { holdThrough, ...listRead } = useReadBound(
     ("project" in listing ? projectIssuesQuery(listing.project, []) : advancesIssuesQuery(listing))
       .queryKey
   );
@@ -406,9 +413,10 @@ export function useIssueTableActions({
       // (`causedByReader`). A batch that saved some of its changes before a refusal changed the
       // list too. The read settles either way, and a failed one lets them go. A read that has not
       // settled by the request deadline (`REQUEST_DEADLINE_MS`) - one paused while the browser is
-      // offline - lets them go then, and the notice says why the list is not read yet
-      // (`useReadBound`). An action that changed nothing - every write refused, or none made -
-      // lets them go at once, while the list is still read again behind them.
+      // offline - lets them go then, and the notice says why the list is not read yet, with a
+      // Retry that reads it again and never acts again (`useReadBound`). An action that changed
+      // nothing - every write refused, or none made - lets them go at once, while the list is
+      // still read again behind them.
       // An action that answered what it changed clears the selection in the same batch that lets
       // its controls go. So the selection bar, held, stays until that read settles or the
       // deadline passes, and its hand-off reads the view the action left. A marked row that left
@@ -1206,17 +1214,21 @@ export function useIssueTableActions({
     }).finally(unwatch);
   };
   const interrupted = busy ? undefined : recovery.action;
+  // A list read that has not settled is said after what the action did, in the words the List
+  // says for a list read that failed, with the Retry of that read, held while it is out.
+  const unsettled = unsettledLine(ISSUES_NOT_LOADED, listRead);
+  const drawnNotice: DrawnNotice | undefined =
+    unsettled === undefined
+      ? notice
+      : {
+          kind: "error",
+          onRetry: unsettled.onRetry,
+          retrying: unsettled.retrying,
+          text: `${notice === undefined ? "" : `${notice.text} `}${unsettled.message}`,
+        };
   return {
     busy,
-    // A list read that has not settled is said after what the action did, in the words the List
-    // says for a list read that failed.
-    notice:
-      unsettled === undefined
-        ? notice
-        : {
-            kind: "error" as const,
-            text: `${notice === undefined ? "" : `${notice.text} `}${ISSUES_NOT_LOADED} ${unsettled}.`,
-          },
+    notice: drawnNotice,
     moved,
     // Whether the press of this action is taking row `key` out of the view: an issue the action's
     // writes are for (`taking`), from the reader's press, not from its write's answer, so a row is

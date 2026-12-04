@@ -38,7 +38,7 @@ import { KeptReplyToDeleted } from "../conversation/KeptDraftOffers";
 import { KeptReply } from "../conversation/KeptReply";
 import { MentionComposer } from "../conversation/MentionComposer";
 import { passageItem, ReplyQuote } from "../conversation/ReplyQuote";
-import type { SaveCommentEdit } from "../conversation/send-request";
+import type { HoldAfterSave, SaveCommentEdit } from "../conversation/send-request";
 import { useUnsentDrafts } from "../conversation/unsent-drafts";
 import { AgentName } from "../refs/AgentName";
 import { CopyRefButton } from "../refs/CopyRefButton";
@@ -132,6 +132,10 @@ export interface ThreadCardProps {
   isClosed: boolean;
   onAction(id: string, action: MarginItemAction): void;
   onEdit: SaveCommentEdit;
+  /** The host's hold through the read that draws a comment the card's editor saved, which keeps
+   *  the editor as it was while the save was out until that read settles or its bound ends
+   *  (`MentionComposer`'s `holdAfterSave`); with none, the editor goes as the save lands. */
+  holdAfterEdit?: HoldAfterSave;
   onRetryAction(): void;
   onSelect?(): void;
   onToggle(): void;
@@ -164,7 +168,8 @@ export interface ThreadCardProps {
    *  and discussion lists, or a phone thread view opened again. The editor keeps what the reader
    *  wrote while the card is closed or gone (`useKeptDrafts`'s `awayName`). */
   editingCommentId: string | undefined;
-  /** The comment whose edit save is in flight; owned with the shared editor state. */
+  /** The comment whose edit save is in flight, or whose host holds it after its save landed
+   *  (`holdAfterEdit`); owned with the shared editor state. */
   savingCommentEditId: string | undefined;
   onEditingChange(id: string | undefined): void;
 }
@@ -368,6 +373,7 @@ export function ThreadCard({
   isClosed,
   onAction,
   onEdit,
+  holdAfterEdit,
   onRetryAction,
   onSelect,
   onToggle,
@@ -427,6 +433,8 @@ export function ThreadCard({
   const threadItems = [root, ...thread.replies];
   // An edit whose save is out, or was refused, is the held-send store's: its editor stays open on
   // its comment until the save lands or the reader drops it, whatever closed the card meanwhile.
+  // Where the host holds the editor after the save landed (`holdAfterEdit`), it stays open, held,
+  // until that hold answers too, while the card that draws it is mounted.
   // A comment its author deleted takes no edit (`409 POST_DELETED`), so no editor opens over it,
   // whatever held one open: the comment reads as deleted, and an edit kept for it waits under it
   // (`DeletedCommentEdit`).
@@ -438,6 +446,7 @@ export function ThreadCard({
     <MentionComposer
       box="margin-comment-edit"
       edit={{ body: comment.body, id: comment.id }}
+      holdAfterSave={holdAfterEdit}
       kind="comment"
       mutationKey={[...COMMENT_EDIT_SEND_KEY, comment.id]}
       onClose={() => setEditingId(undefined)}

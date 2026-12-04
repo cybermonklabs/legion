@@ -11,10 +11,10 @@ import { installFakeLiveSockets } from "./__tests__/live-socket-harness";
 import { answerIssuePatches } from "./__tests__/send-answers";
 import { userOnFakeClock } from "./__tests__/user";
 import { wholeText } from "./__tests__/whole-text";
-import { ApiError, api, NetworkError } from "./api/client";
+import { ApiError, api, issuePatchRequest, NetworkError } from "./api/client";
 import { liveSocketFor } from "./api/live-socket";
-import type { AuthenticatedUser } from "./api/types";
-import { AuthGate } from "./app";
+import type { AuthenticatedUser, Issue, Project } from "./api/types";
+import { AuthGate, unsentChanges } from "./app";
 // These route and shell modules load lazily in the app. The desktop shell row checks only the
 // layout, so it can unmount both renders before the issue route loads. React can then report the
 // completed import outside `act` in another row. Load these modules before any row mounts the app.
@@ -1001,9 +1001,12 @@ test("desktop shell persists collapsed sidebars and gives the main region the fu
   }
 });
 
-/** The shell at `/`, signed in as alice, its event feed subscribed on the page's live socket;
- *  returns the teardown. */
-async function renderSignedIn(whoAmI: () => Promise<AuthenticatedUser>) {
+/** The shell at `/`, signed in as alice, its event feed subscribed on the page's live socket, with
+ *  `projects` as the project list; returns the teardown. */
+async function renderSignedIn(
+  whoAmI: () => Promise<AuthenticatedUser>,
+  projects: readonly Project[] = []
+) {
   const originalMatchMedia = window.matchMedia;
   window.matchMedia = (() =>
     ({
@@ -1019,7 +1022,7 @@ async function renderSignedIn(whoAmI: () => Promise<AuthenticatedUser>) {
   const spies = [
     spyOn(api, "whoAmI").mockImplementation(whoAmI),
     spyOn(api, "listIssues").mockResolvedValue([]),
-    spyOn(api, "listProjects").mockResolvedValue([]),
+    spyOn(api, "listProjects").mockResolvedValue([...projects]),
     spyOn(api, "getMyState").mockResolvedValue({}),
     spyOn(api, "getInbox").mockResolvedValue([]),
   ];
@@ -1114,4 +1117,135 @@ test("a live socket refused once the person is signed out takes the page to sign
     teardown();
     sockets.restore();
   }
+});
+
+/** The shell, signed in over one project, CORE, where the reader presses Create on an issue titled
+ *  "Closed over" and closes the create dialog while the create is out; Dispatch then makes the
+ *  issue and loses its answer (`409 KEY_COMMITTED`). Answers the user, the create's spy and what
+ *  ends the row's render and spies, once the shell says in its status corner what was made. */
+async function createClosedOverUnanswered() {
+  const sockets = installFakeLiveSockets();
+  const out = Promise.withResolvers<Issue>();
+  const createIssue = spyOn(api, "createIssue").mockImplementation(() => out.promise);
+  // The dialog checks the title it is given for related items: answered here, with none.
+  const relatedItems = spyOn(api, "relatedItems").mockResolvedValue({
+    outcome: "none",
+    related: [],
+    search: "keywords_only",
+  });
+  const core: Project = {
+    created_at: "2026-09-10T00:00:00Z",
+    gated_steps: [],
+    key: "CORE",
+    name: "Core",
+    open_asks: 0,
+    proven_sessions: false,
+  };
+  const teardown = await renderSignedIn(
+    async () => ({ event_head: "0", kind: "user", login: "alice" }),
+    [core]
+  );
+  const end = () => {
+    teardown();
+    sockets.restore();
+    createIssue.mockRestore();
+    relatedItems.mockRestore();
+  };
+  const user = userEvent.setup();
+  try {
+    await user.keyboard("c");
+    const dialog = await screen.findByRole("dialog", { name: "Create issue" });
+    const project = within(dialog).getByRole<HTMLSelectElement>("combobox", { name: "Project" });
+    await waitFor(() => expect(project.value).toBe("CORE"));
+    await user.click(within(dialog).getByRole("textbox", { name: "Title" }));
+    await user.paste("Closed over");
+    await user.click(within(dialog).getByRole("button", { name: "Create" }));
+    await waitFor(() => expect(createIssue).toHaveBeenCalledTimes(1));
+    await user.click(within(dialog).getByRole("button", { name: "Cancel" }));
+    expect(screen.queryByRole("dialog", { name: "Create issue" })).toBeNull();
+
+    await act(async () => {
+      out.reject(new ApiError(409, { code: "KEY_COMMITTED", error: "already made" }));
+    });
+    const made = await screen.findByTestId("landed-without-answer");
+    expect(made.textContent).toBe(
+      "The issue “Closed over” was made, but Dispatch lost its answer, so it may take a moment to appear."
+    );
+    expect(screen.queryByRole("dialog")).toBeNull();
+  } catch (error) {
+    end();
+    throw error;
+  }
+  return { createIssue, end, user };
+}
+
+// The shell unmounts the create dialog on close, and a create still out goes on. Dispatch makes
+// the issue and loses its answer once the dialog has gone: the shell says what was made in its
+// status corner, outside any dialog, until the dialog opens again.
+test("a create closed over that lands with no answer is said in the status corner until the dialog opens again", async () => {
+  const { createIssue, end, user } = await createClosedOverUnanswered();
+  try {
+    await user.keyboard("c");
+    await screen.findByRole("dialog", { name: "Create issue" });
+    expect(screen.queryByTestId("landed-without-answer")).toBeNull();
+    expect(createIssue).toHaveBeenCalledTimes(1);
+  } finally {
+    end();
+  }
+});
+
+// The status corner's word on an issue made with no answer goes at the reader's Dismiss. Pressed
+// by keyboard, the Dismiss hands the focus to the main content's own stop as it goes with the
+// note, rather than leave it on the page's body.
+test("a create closed over that lands with no answer is said in the status corner until the reader dismisses it", async () => {
+  const { createIssue, end, user } = await createClosedOverUnanswered();
+  try {
+    const note = screen.getByTestId("issue-made-unanswered");
+    within(note).getByRole("button", { name: "Dismiss" }).focus();
+    await user.keyboard("{Enter}");
+    expect(screen.queryByTestId("issue-made-unanswered")).toBeNull();
+    expect(screen.getByTestId("main-content")).toHaveFocus();
+    expect(createIssue).toHaveBeenCalledTimes(1);
+  } finally {
+    end();
+  }
+});
+
+// A sign-out asks about every change of the person's it would discard, by name, and about
+// nothing they cannot see: a write the shell shows only once it is refused - the mark of a place a
+// board drop gave up - is no change of theirs to lose while it waits its turn behind another, and
+// is named once it is refused, as the shell's Pending changes names it then.
+test("a sign-out names a write shown only once refused once it is refused, and not while it waits", async () => {
+  const client = new QueryClient({ defaultOptions: { mutations: { retry: false } } });
+  client.setQueryData(["whoami"], { event_head: "0", kind: "user", login: "alice" });
+  const ahead = Promise.withResolvers<Issue>();
+  const refused = new ApiError(422, { code: "ISSUE_INPUT", error: "refused" });
+  answerIssuePatches()
+    .mockImplementationOnce(() => ahead.promise)
+    .mockImplementationOnce(() => Promise.reject(refused));
+  const writes = writesOf(client);
+  for (const [label, presentation] of [
+    ["CORE-1 set to done", "indicator"],
+    ["CORE-1 moved on the board", "once-refused"],
+  ] as const) {
+    void writes
+      .run({
+        detail: null,
+        kind: plainWrite,
+        label,
+        presentation,
+        request: issuePatchRequest("CORE-1", { status: "done" }),
+        target: "issue:CORE-1",
+      })
+      .catch(() => undefined);
+  }
+  const named = () => unsentChanges(writes.rows(), "alice").map((change) => change.label);
+  expect(named(), "the sign-out named a write waiting its turn that nothing shows").toEqual([
+    "CORE-1 set to done",
+  ]);
+  ahead.reject(refused);
+  await waitFor(() =>
+    expect(writes.rows().map((row) => row.status)).toEqual(["refused", "refused"])
+  );
+  expect(named()).toEqual(["CORE-1 set to done", "CORE-1 moved on the board"]);
 });

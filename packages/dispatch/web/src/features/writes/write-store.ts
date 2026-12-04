@@ -153,10 +153,23 @@ export interface WriteKind<D, K = D> {
   readonly keep?: (detail: D) => K;
   /** The record a kept one names; left out, the kept one itself. */
   readonly restore?: (kept: K) => D;
-  /** One attempt of a write of this kind a reload took up, from its record and the request it
-   *  last went out as; left out, that request verbatim. `undefined` has nothing to make, and the
-   *  write is let go. */
-  readonly resume?: (detail: D, request: WriteRequest | null) => Attempt<unknown> | undefined;
+  /** One attempt of a write of this kind a reload took up, from its record, the request it last
+   *  went out as, and the client the store lives with, whose store (`writesOf`) a kind's attempt
+   *  can read at its turn; left out, that request verbatim. `undefined` has nothing to make, and
+   *  the write is let go. */
+  readonly resume?: (
+    detail: D,
+    request: WriteRequest | null,
+    client: QueryClient
+  ) => Attempt<unknown> | undefined;
+  /** Whether a reload takes a write of this kind that is still out up on its own however long
+   *  ago it was pressed: one whose attempt sends nothing to Dispatch, and works out at its turn
+   *  what it comes to (the mark of a place a board drop gave up, `board-place.ts`). The age a
+   *  take-up reads (`KEPT_SEND_RESUME_MS`) is how long a request the reader made stays theirs to
+   *  send unasked, and such a write makes none: it waits its turn as any write still out, and a
+   *  refusal saying a reload interrupted it would name a request it never sent. Left out, one
+   *  pressed longer ago comes back refused (`SendInterruptedError`), for a Retry or Discard. */
+  readonly resumesAtAnyAge?: boolean;
   /** The write to make in place of one of this kind Dispatch refused `refusal`, from its record
    *  (`detail`): its record and the request it makes, the same change put the way a build of
    *  Dispatch that cannot read the refused request takes it. The store asks before it reads the
@@ -193,6 +206,11 @@ export interface WriteKind<D, K = D> {
    *  still undoes it, and its outcome is still told. A reload's kept one is asked again: no
    *  claim outlives the page. Left out, none is. */
   readonly claims?: (client: QueryClient, write: Write<D>, refusal: ApiError) => boolean;
+  /** Whether a Retry of the refused `write` can do anything: one its kind's record dooms - the
+   *  same attempt, made again, is refused the same way before anything goes out - is left to
+   *  Discard, and no Retry of it is offered or made (`writeRetries`). Left out, every refused
+   *  write but a conflict can be retried. */
+  readonly retries?: (write: Write<D>) => boolean;
   /** The reader's own text the write carried, which the shell's line offers to copy while its
    *  refusal is a conflict; left out, or `undefined`, it carried none. */
   readonly draft?: (write: Write<D>) => string | undefined;
@@ -255,6 +273,14 @@ export function ofKind<D, K>(write: Write, kind: WriteKind<D, K>): Write<D> | un
 /** The reader's own text `write` carried, as its kind reads it (`WriteKind.draft`). */
 export function writeDraft(write: Write): string | undefined {
   return kinds.get(write.kind)?.draft?.(write);
+}
+
+/** Whether a Retry of the refused `write` can do anything: not for a conflict (`isConflict`),
+ *  which Dispatch refuses the same way every time, nor where its kind says no Retry can change
+ *  it (`WriteKind.retries`). */
+export function writeRetries(write: Write): boolean {
+  if (write.status === "refused" && isConflict(write.refusal)) return false;
+  return kinds.get(write.kind)?.retries?.(write) !== false;
 }
 
 /** The kind of every write that has no record of its own: a status, a priority, an answer, a read
@@ -678,13 +704,13 @@ export class Writes {
    *  key before the file is under it. Until then the write stands refused under its old key
    *  with its old file, and a reload brings it back for the reader to retry again; a second
    *  press inside that window does nothing, since the first one is still moving the file. A
-   *  conflict (`isConflict`) is not made again: Dispatch would refuse its body the same way. One a
-   *  newer write that landed made needless (`Entry.outdated`) is let go instead, and nothing is
-   *  sent. */
+   *  conflict is not made again, since Dispatch would refuse its body the same way, and neither
+   *  is one its kind says no Retry can change (`writeRetries`). One a newer write that
+   *  landed made needless (`Entry.outdated`) is let go instead, and nothing is sent. */
   retry(id: number): void {
     const entry = this.#entries.get(id);
     if (entry?.write.status !== "refused" || entry.keeping !== undefined) return;
-    if (isConflict(entry.write.refusal)) return;
+    if (!writeRetries(entry.write)) return;
     if (entry.outdated) {
       this.#remove(entry);
       return;
@@ -1068,7 +1094,9 @@ export class Writes {
    * the request it last was, past its deadline already if it was then, and Dispatch answers the
    * repeat with what the first did; one the reader was stopping is asked once more and lands or
    * ends stopped. One pressed longer ago is not made again on its own: it shows refused
-   * (`SendInterruptedError`), for a Retry under its key or Discard. A refusal shows again; a
+   * (`SendInterruptedError`), for a Retry under its key or Discard - but for one of a kind whose
+   * attempt sends nothing (`WriteKind.resumesAtAnyAge`), which is taken up on its own at any age
+   * and waits its turn as any write still out. A refusal shows again; a
    * conflict a surface takes to settle with the reader (`WriteKind.claims`) comes back as that
    * surface's, claimed, and an unsent claim a refused write carries too goes
    * (`#supersedeUnsent`). A quiet write is let go rather than shown. The app calls this once
@@ -1112,10 +1140,10 @@ export class Writes {
   #resume(kept: KeptWrite, kind: AnyKind, detail: unknown, now: number, file?: File): void {
     const request = kept.request === null ? null : (requestFrom(kept.request, file) ?? null);
     let attempt: Attempt<unknown> | undefined;
-    if (kind.resume !== undefined) attempt = kind.resume(detail, request);
+    if (kind.resume !== undefined) attempt = kind.resume(detail, request, this.#client);
     else if (request !== null) attempt = (bounds) => api.send(request, bounds);
     const out = kept.state.status !== "refused";
-    const onItsOwn = out && resumesOnItsOwn(kept.pressedAt, now);
+    const onItsOwn = out && (kind.resumesAtAnyAge === true || resumesOnItsOwn(kept.pressedAt, now));
     if (attempt === undefined || (kept.presentation === "quiet" && !onItsOwn)) {
       this.#kept.forget(kept.key);
       if (file !== undefined) void this.#files.delete(kept.key);

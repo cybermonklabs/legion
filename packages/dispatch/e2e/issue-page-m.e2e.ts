@@ -8,6 +8,7 @@ import { join } from "node:path";
 
 import { HANDOFF_BODIES_MAX_IDS, type LegionRole, roleToken } from "@legion/contracts";
 
+import { NETWORK_ERROR_MESSAGE, REQUEST_DEADLINE_MS } from "../web/src/api/client";
 import type { DispatchEvent, IssueAskThreadRow } from "../web/src/api/types";
 import { conversationItemId, pinnedItemMarker } from "../web/src/features/issue/pins";
 import { referencedByControlName } from "../web/src/features/issue-page/details-names";
@@ -19,6 +20,7 @@ import {
   NODE_REFERENCES_WORDS,
   NODE_TYPE_NAMES,
   PHASE_WORDS,
+  STATE_LINES,
   sentenceCase,
 } from "../web/src/features/issue-page/page-words";
 import { PAGE_SIZE, showMoreName } from "../web/src/features/issue-page/show-more-fixture";
@@ -128,6 +130,7 @@ import {
 import {
   askFacts,
   bandPlaces,
+  commentsNotLoaded,
   daemonOf,
   drawnInstant,
   expectDashboardDrawn,
@@ -171,10 +174,13 @@ import { withIssuePage } from "./issue-page-option";
 import { approvalChip, viewportAt } from "./issue-page-p";
 import { openedRecord, recordEntry, threadsView } from "./issue-page-threads";
 import { tabWalk } from "./issue-page-v";
+import { pendingWrites } from "./keyed-writes";
 import { seedLegionState } from "./legion-state-seed";
 import { commentWithBody } from "./margin-helpers";
 import { withoutScrollAnchoring } from "./mermaid-helpers";
+import { landOffline, retryOffline } from "./offline-writes";
 import { ONE_PIXEL_PNG } from "./one-pixel-png";
+import { runPast } from "./page-clock";
 import { sql } from "./psql";
 import { READING_PANE_WIDTH } from "./reading-pane";
 import { setCreatedAt, setEventCreatedAt, sqlLiteral } from "./seed";
@@ -874,6 +880,159 @@ test("a mention that could not be delivered reads as not delivered in the focuse
     );
     await expect(historyEntries(page).filter({ hasText: "created the issue" })).toHaveCount(1);
     await expect(historyEntries(page).filter({ hasText: "mention" })).toHaveCount(0);
+  } finally {
+    await alice.close();
+  }
+});
+
+// SLOW(>=2s): a comment written, a sign-in, one load of the issue with Details open on its row,
+// and the page's clock run past the 30 s read bound twice.
+// A thread's Resolve in the focused row's facts is held, busy, through the read of the comments
+// its write starts. The browser goes offline as the resolve is sent, Dispatch takes it, and the
+// page has its answer offline, so that read is one TanStack pauses and never answers
+// (`landOffline`). Resolve is let go at the read bound (`REQUEST_DEADLINE_MS`), the facts say
+// why under their controls, in the line its Retry is in, and that Retry reads the comments again
+// under the same bound without resolving again; back online, the read lands, the line goes and
+// the thread's control reads Reopen. A hold that outlives that bound fails the first assertion
+// after the jump past it: that Resolve is no longer `aria-busy`.
+test("Resolve in the focused row facts is released within the read bound when the page is offline after the write lands, says why, and tries again", async ({
+  browser,
+}) => {
+  await createProject({ key: "CORE", name: "Core" });
+  const issue = await createIssue({ project: "CORE", title: "Resolve a thread offline" });
+  const comment = await createComment(
+    issue.key,
+    { body: "Is the replay budget spent?" },
+    { login: "bob" }
+  );
+
+  const alice = await reader(browser, "alice");
+  try {
+    const page = await alice.newPage();
+    const resolveWrite = await landOffline(
+      page,
+      `**/api/v1/comments/${comment.id}/resolve`,
+      "POST"
+    );
+    await page.clock.install();
+    const facts = await rowFacts(page, issue.key, comment.id);
+    const controls = facts.locator("[data-focused-controls]");
+    const resolve = controls.getByRole("button", { exact: true, name: CONTROL_LABELS.resolve });
+    const line = commentsNotLoaded(facts);
+    try {
+      await resolve.click();
+      // The resolve is out, Resolve busy while it is.
+      await expect(pendingWrites(page)).toBeVisible();
+      await expect(resolve).toHaveAttribute("aria-busy", "true");
+      resolveWrite.land();
+      // The resolve landed: the shell's account of it goes as it lands, and the hold through the
+      // comments (the action queue's `onSuccess`) begins in that same task, so the bound is
+      // running.
+      await expect(pendingWrites(page)).toHaveCount(0);
+      await expect(resolve).toHaveAttribute("aria-busy", "true");
+
+      await runPast(page, REQUEST_DEADLINE_MS);
+      await expect(resolve, "Resolve is still busy past the read bound").not.toHaveAttribute(
+        "aria-busy"
+      );
+      await retryOffline(
+        page,
+        line,
+        `${STATE_LINES.comments_unreadable} ${NETWORK_ERROR_MESSAGE}.`,
+        "aria-busy"
+      );
+    } finally {
+      await resolveWrite.online();
+    }
+
+    // Back online, the read lands: the line goes, and the thread's control reads Reopen. Retry
+    // read the comments again and resolved nothing again.
+    await expect(line).toHaveCount(0);
+    await expect(
+      controls.getByRole("button", { exact: true, name: CONTROL_LABELS.reopen_thread })
+    ).toBeVisible();
+    expect(resolveWrite.sent()).toBe(1);
+  } finally {
+    await alice.close();
+  }
+});
+
+// SLOW(>=2s): a comment written and its mention's delivery waited out, a sign-in, one load of
+// the issue with Details open on its row, and the page's clock run past the 30 s read bound
+// twice.
+// A delivery's Retry in the focused row's facts is held, busy, through the read of the comments
+// its write starts, the list a mention's delivery is drawn from. The fake listener holds no
+// record of `ghost`, so the mention's first delivery failed and offers Retry. The browser goes
+// offline as the Retry's write is sent, Dispatch takes it, and the page has its answer offline,
+// so that read is one TanStack pauses and never answers (`landOffline`). Retry is let go at the
+// read bound (`REQUEST_DEADLINE_MS`), the facts say why under the deliveries, in the line whose
+// own Retry reads the comments again under the same bound and never delivers again; back online,
+// the read lands, the line goes and the facts list the second attempt. A hold that outlives that
+// bound fails the first assertion after the jump past it: that the delivery's Retry is no longer
+// `aria-busy`.
+test("Retry of a delivery in the focused row facts is released within the read bound when the page is offline after the write lands, says why, and tries again", async ({
+  browser,
+}) => {
+  await createProject({ key: "CORE", name: "Core" });
+  const issue = await createIssue({ project: "CORE", title: "Retry a delivery offline" });
+  const comment = await createComment(
+    issue.key,
+    { body: "Look at this, @session:ghost.", mentions: [{ target: "session:ghost" }] },
+    { login: "alice" }
+  );
+  await expect
+    .poll(async () =>
+      (await getIssueEvents(issue.key, { limit: 100 })).flatMap((event) =>
+        event.type === "comment.delivery" ? [event.payload.state] : []
+      )
+    )
+    .toEqual(["failed"]);
+
+  const alice = await reader(browser, "alice");
+  try {
+    const page = await alice.newPage();
+    const retryWrite = await landOffline(
+      page,
+      `**/api/v1/comments/${comment.id}/deliveries`,
+      "POST"
+    );
+    await page.clock.install();
+    const facts = await rowFacts(page, issue.key, comment.id);
+    const deliveries = facts.locator("[data-deliveries] li");
+    await expect(deliveries).toHaveCount(1);
+    const retry = deliveries.getByRole("button", { exact: true, name: CONTROL_LABELS.retry });
+    const line = commentsNotLoaded(facts);
+    try {
+      await retry.click();
+      // The Retry's write is out, its Retry busy while it is.
+      await expect(pendingWrites(page)).toBeVisible();
+      await expect(retry).toHaveAttribute("aria-busy", "true");
+      retryWrite.land();
+      // The write landed: the shell's account of it goes as it lands, and the hold through the
+      // comments (`onSuccess`) begins in that same task, so the bound is running.
+      await expect(pendingWrites(page)).toHaveCount(0);
+      await expect(retry).toHaveAttribute("aria-busy", "true");
+
+      await runPast(page, REQUEST_DEADLINE_MS);
+      await expect(
+        retry,
+        "the delivery's Retry is still busy past the read bound"
+      ).not.toHaveAttribute("aria-busy");
+      await retryOffline(
+        page,
+        line,
+        `${STATE_LINES.comments_unreadable} ${NETWORK_ERROR_MESSAGE}.`,
+        "aria-busy"
+      );
+    } finally {
+      await retryWrite.online();
+    }
+
+    // Back online, the read lands: the line goes, and the facts list the attempt the Retry made
+    // beside the first. The line's Retry read the comments again and delivered nothing again.
+    await expect(line).toHaveCount(0);
+    await expect(deliveries).toHaveCount(2);
+    expect(retryWrite.sent()).toBe(1);
   } finally {
     await alice.close();
   }

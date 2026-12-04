@@ -3,6 +3,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { setTimeout as sleep } from "node:timers/promises";
 
+import { SAME_KEY_RETRY_WORDS } from "../web/src/features/writes/write-words";
 import {
   createComment,
   createIssue,
@@ -28,7 +29,11 @@ import {
   selectEditorText,
   typeAtEnd,
 } from "./editor";
+import { pendingWrites } from "./keyed-writes";
+import { stopOfflineWrite } from "./offline-writes";
+import { stopTrying } from "./pick-writes";
 import { engineParagraphs } from "./read-back";
+import { answeredPost, holdPosts } from "./sends";
 import { type BrowserContext, expect, test } from "./test";
 import { asUser } from "./users";
 
@@ -323,6 +328,109 @@ test("named versions, the version picker, and the diff stay current across users
     await versionPicker.selectOption("");
     await expect(documentEditor(page)).toBeVisible();
     await expect.poll(sockets).toBe(1);
+  } finally {
+    await alice.close();
+  }
+});
+
+// A version named while the browser cannot send keeps trying under its key, and at the send
+// deadline (`SEND_DEADLINE_MS`) the shell's Pending changes offers Stop trying for it, behind the
+// name dialog. Escape closes the dialog while the save is out, and once the reader stops the save
+// at the shell, Pending changes still says, outside any dialog, that Dispatch has not confirmed
+// the version, with Retry and Discard. The `Not saved` assertion fails where the dialog's close
+// lets go of the save (`reset`, ProofDocument.tsx) and the store lets go of the stopped save as
+// one the dialog shows itself (`inline`): nothing then says what became of it.
+test("a version named offline lets its dialog close, and the stopped save is still shown in the shell's pending writes", async ({
+  browser,
+}) => {
+  await createProject({ key: "VERS", name: "Versions" });
+  const issue = await createIssue({
+    project: "VERS",
+    spec: initialMarkdown,
+    title: "Naming offline",
+  });
+  const artifactId = issue.primary_artifact_id;
+  const { name } = await getArtifact(artifactId);
+  const alice = await asUser(browser, "alice");
+  try {
+    const page = await alice.newPage();
+    await page.clock.install();
+    await page.goto(`/issues/${issue.key}/spec`);
+    await expect(documentEditor(page)).toContainText("Use SQLite");
+    await page.getByRole("button", { name: "Name version" }).click();
+    const nameDialog = page.getByRole("dialog", { name: "Name this version" });
+    await nameDialog.getByLabel("What changed?").fill("Named offline");
+    const label = `New version of ${name}`;
+    const line = pendingWrites(page).getByRole("listitem").filter({ hasText: label });
+    await stopOfflineWrite(page, {
+      busy: "Saving…",
+      dialog: nameDialog,
+      press: "Save",
+      stop: stopTrying(page, label),
+      // The reader stopped the save at the shell, and the shell's line says, outside any dialog,
+      // that Dispatch has not confirmed the version, with a Retry under its key and Discard.
+      stopped: async () => {
+        await expect(line, "the stopped save is shown nowhere").toContainText(
+          `Not saved: New version of ${name}`
+        );
+        await expect(line).toContainText(SAME_KEY_RETRY_WORDS.before);
+        await expect(line.getByRole("button", { exact: true, name: "Retry" })).toBeVisible();
+        await expect(line.getByRole("button", { exact: true, name: "Discard" })).toBeVisible();
+      },
+    });
+    // Dispatch never had the save.
+    expect(
+      ((await getArtifact(artifactId)).versions ?? []).map(({ summary }) => summary)
+    ).not.toContain("Named offline");
+  } finally {
+    await alice.close();
+  }
+});
+
+// The Spec tab's Name is held, not disabled, while the version it names is saving. The name
+// dialog closes while the save is out, here held at the route, and gives the focus back to Name,
+// which keeps it; once the save lands, Name opens the dialog again. The focus assertion fails
+// where Name is `disabled` while the save is out (`SpecToolbar.tsx`): the focus the dialog hands
+// back then drops onto the page's body.
+test("a version save the name dialog closed over leaves the focus on Name, which names again once the save lands", async ({
+  browser,
+}) => {
+  await createProject({ key: "VERS", name: "Versions" });
+  const issue = await createIssue({
+    project: "VERS",
+    spec: initialMarkdown,
+    title: "Naming held",
+  });
+  const artifactId = issue.primary_artifact_id;
+  const alice = await asUser(browser, "alice");
+  try {
+    const page = await alice.newPage();
+    // The save waits at the route until the row lets it through.
+    const saves = await holdPosts(page, `**/api/v1/artifacts/${artifactId}/versions`);
+    await page.goto(`/issues/${issue.key}/spec`);
+    await expect(documentEditor(page)).toContainText("Use SQLite");
+    const nameVersion = page.getByRole("button", { exact: true, name: "Name version" });
+    await nameVersion.click();
+    const nameDialog = page.getByRole("dialog", { name: "Name this version" });
+    await nameDialog.getByLabel("What changed?").fill("Named while held");
+    await nameDialog.getByRole("button", { exact: true, name: "Save" }).click();
+    await expect(nameDialog.getByRole("button", { exact: true, name: "Saving…" })).toBeVisible();
+    await expect.poll(() => saves.posts()).toBe(1);
+
+    // Escape closes the dialog while the save is out, and the focus goes back to Name, held.
+    await page.keyboard.press("Escape");
+    await expect(nameDialog).toHaveCount(0);
+    await expect(nameVersion, "the focus dropped onto the page's body").toBeFocused();
+    await expect(nameVersion).toHaveAttribute("aria-disabled", "true");
+
+    // The save lands, and Name names again.
+    const saved = answeredPost(page, `/api/v1/artifacts/${artifactId}/versions`, 201);
+    saves.release();
+    expect((await saved).ok()).toBe(true);
+    await expect(nameVersion).not.toHaveAttribute("aria-disabled");
+    await nameVersion.click();
+    await expect(nameDialog).toBeVisible();
+    expect(saves.posts()).toBe(1);
   } finally {
     await alice.close();
   }

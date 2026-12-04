@@ -15,6 +15,7 @@ import type { FilterChip } from "../../components/filter-chips";
 import { ARM_ON_PRESS, armHandOff, useFocusPlace } from "../../components/focus-place";
 import { LoadingSkeleton } from "../../components/LoadingSkeleton";
 import type { PagerOptions } from "../../components/Pager";
+import { QueryError } from "../../components/QueryError";
 import { useLastMarkedPlace } from "../../components/SelectionBar";
 import { TABLE_FRAME_MARK } from "../../components/table-keys";
 import { useTableLayout } from "../../components/table-layout";
@@ -414,6 +415,7 @@ export function IssuesTable({
   // A control of the table's head - a column filter, or the list it opened in a portal of its
   // own - goes with the table when a press in it sends the List back to its skeleton. Each notice
   // under the toolbar is a container of its own for this hand-off (`HAND_OFF_CONTAINER`): the
+  // action's own notice while the list read after it has not settled, with its Retry; the
   // interrupted action's, with Finish and Dismiss; the unanswered epic's, with Dismiss; and the
   // possible duplicate's, with Create anyway and Cancel new epic. A control a commit takes out of
   // a notice that stays hands the focus to the control now at its place in that notice, else the
@@ -671,14 +673,27 @@ export function IssuesTable({
 
         {loaded ? (
           <div className="space-y-3" ref={noticesRef}>
-            <p
-              aria-live="polite"
-              role={notice ? (notice.kind === "error" ? "alert" : "status") : undefined}
-              className={`min-h-5 text-sm ${notice?.kind === "error" ? dangerText : textSecondaryOnCanvas}`}
-            >
-              {/* The table's own notice of what a table action did. */}
-              {notice?.text}
-            </p>
+            {notice?.onRetry === undefined ? (
+              <p
+                aria-live="polite"
+                role={notice ? (notice.kind === "error" ? "alert" : "status") : undefined}
+                className={`min-h-5 text-sm ${notice?.kind === "error" ? dangerText : textSecondaryOnCanvas}`}
+              >
+                {/* The table's own notice of what a table action did. */}
+                {notice?.text}
+              </p>
+            ) : (
+              // The list read after an action has not settled: the notice says so after what the
+              // action did, and its Retry reads the list again (`useIssueTableActions`), held
+              // while that read is out, and never acts again.
+              <div {...HAND_OFF_CONTAINER}>
+                <QueryError
+                  message={notice.text}
+                  onRetry={notice.onRetry}
+                  retrying={notice.retrying}
+                />
+              </div>
+            )}
             {interrupted ? (
               <section
                 aria-label="Interrupted table action"
