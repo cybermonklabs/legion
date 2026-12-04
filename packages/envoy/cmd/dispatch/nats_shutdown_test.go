@@ -221,3 +221,22 @@ func TestDispatchCIVerifyWatchBoundsTheWholeEnd(t *testing.T) {
 		t.Fatalf("the blocked watch end logged %q, want the exit deadline", logged.String())
 	}
 }
+
+func TestDispatchCIVerifyWatchSkipsEndAfterExitDeadline(t *testing.T) {
+	// Not parallel: it swaps the process-wide default logger (logtest.SetDefault).
+	var logged logtest.Buffer
+	logtest.SetDefault(t, slog.NewTextHandler(&logged, nil))
+	entered := make(chan struct{})
+	endCIVerifyWatch(func(context.Context) { close(entered) }, time.Now().Add(-time.Second))
+	select {
+	case <-entered:
+		t.Fatal("Dispatch tried to end the watch after the exit deadline")
+	default:
+	}
+	if warning := logged.Lines("dispatch: CI verify watch end skipped at exit"); !strings.Contains(warning, "level=WARN") {
+		t.Fatalf("watch end logged %q, want a skipped warning", logged.String())
+	}
+	if warning := logged.Lines("dispatch: CI verify watch end timed out at exit"); warning != "" {
+		t.Fatalf("a skipped watch end logged a timeout: %s", warning)
+	}
+}

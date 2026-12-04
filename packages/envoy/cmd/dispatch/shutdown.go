@@ -91,15 +91,6 @@ const silentProbes = 3
 // probes they run.
 const drainPollInterval = 250 * time.Millisecond
 
-// outboxStopBudget is the nominal outbox wait budget, reported in the warning when it expires.
-// The wait ends at the serving exit deadline, 5 s inside stopGrace. The HTTP drain and document
-// service budgets add up to that same span (resolveBootConfig refuses a longer DISPATCH_TEST_HTTP_DRAIN).
-// The outbox stops with the process context, which is cancelled before shutdown starts, once it has
-// recorded its batch in flight and released the publisher hold, each a statement bounded by the
-// outbox's own record timeout, so it is done well inside the budget unless its database has
-// stopped answering.
-const outboxStopBudget = httpDrainBeforeDocuments + documentShutdownTimeout
-
 // processStarted is when this process started, as near as its Go code can say: the moment the
 // package's variables were set, before main ran. The listening line gives the milliseconds since
 // then (since_start_ms), which the fill-length check reads
@@ -242,7 +233,7 @@ func waitForOutbox(c clock.Clock, outboxStopped <-chan struct{}, by time.Time) {
 			return
 		default:
 		}
-		slog.Warn("dispatch: close the pool with the events outbox still stopping", "budget", outboxStopBudget)
+		slog.Warn("dispatch: close the pool with the events outbox still stopping", "deadline", by)
 	}
 }
 

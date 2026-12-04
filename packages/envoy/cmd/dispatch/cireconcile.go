@@ -188,7 +188,12 @@ func newCIVerifyWatch() *cistore.VerifyWatch {
 // Bound the whole wait: even taking the watch's lock can wait behind a stalled publisher.
 // A boot exit has no shared exit deadline and keeps the 5 s cap.
 func endCIVerifyWatch(end func(context.Context), exitDeadline time.Time) {
-	deadline := time.Now().Add(ciVerifyWatchEnd)
+	now := time.Now()
+	if !exitDeadline.IsZero() && !now.Before(exitDeadline) {
+		slog.Warn("dispatch: CI verify watch end skipped at exit", "deadline", exitDeadline)
+		return
+	}
+	deadline := now.Add(ciVerifyWatchEnd)
 	if !exitDeadline.IsZero() && exitDeadline.Before(deadline) {
 		deadline = exitDeadline
 	}

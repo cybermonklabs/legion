@@ -29,7 +29,7 @@ func TestAMaxPayloadRefusalDoesNotWaitForAStalledWrite(t *testing.T) {
 	limit := conn.MaxPayload()
 	payload := make([]byte, limit+1)
 	// Get nats.go's own refusal before the write holds its lock, then format that refusal
-	// under the hold. The negative control reads c.Connection().MaxPayload() in refused again.
+	// under the hold.
 	refusal := conn.Publish("testbus.too-large", payload)
 	if !errors.Is(refusal, nats.ErrMaxPayload) {
 		t.Fatalf("oversized publish returned %v, want ErrMaxPayload", refusal)
@@ -223,7 +223,7 @@ func TestAStoredPublishKeepsItsBoundWhileAConnectionEventWaitsForAStalledWrite(t
 	}
 
 	// Run the connection callback's bookkeeping so its Stats read gets to the real transport
-	// lock. The negative control moves that read back under Client.mu in countConnectionEvent.
+	// lock.
 	reading := make(chan uint64, 1)
 	counted := make(chan struct{})
 	go func() {
