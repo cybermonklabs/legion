@@ -396,11 +396,21 @@ func (s *goingSchemaSeed) newPriority() string {
 	return id
 }
 
-// newAsk opens one more ask on the issue, of two options where options is set.
+// goingSchemaAskOptions are the labels of the options of the ask a call of dispatch_answer
+// answers: eight, the most an answer chooses, so a call that chooses that many names each label
+// once.
+var goingSchemaAskOptions = []string{"Ship", "Hold", "Wait", "Split", "Drop", "Test", "Ping", "Park"}
+
+// newAsk opens one more ask on the issue, where options is set one that takes several of the
+// options goingSchemaAskOptions names.
 func (s *goingSchemaSeed) newAsk(options bool) string {
 	body := map[string]any{"question": fmt.Sprintf("Ship change %d on Friday?", s.next())}
 	if options {
-		body["options"] = []any{map[string]any{"label": "Ship"}, map[string]any{"label": "Hold"}}
+		labels := make([]any, 0, len(goingSchemaAskOptions))
+		for _, label := range goingSchemaAskOptions {
+			labels = append(labels, map[string]any{"label": label})
+		}
+		body["options"], body["multiple"] = labels, true
 	}
 	return goingSchemaWrite[model.Ask](s, http.MethodPost, "/api/v1/issues/"+s.shared.issue+"/asks", body).ID
 }
@@ -523,6 +533,7 @@ var goingSchemaFresh = map[string][]string{
 	"dispatch_request_approval":           {"issue"},
 	"dispatch_plan_approve":               {"issue"},
 	"dispatch_review":                     {"issue"},
+	"dispatch_answer":                     {"optionsAsk"},
 	"dispatch_result":                     {"result"},
 	"dispatch_remove_architecture_source": {"source"},
 	"dispatch_remove_spec_source":         {"specSource"},
@@ -533,7 +544,6 @@ var goingSchemaFresh = map[string][]string{
 	"dispatch_delete_priority":            {"priority"},
 	"dispatch_reply_comment_delivery":     {"mentioned"},
 	"dispatch_hand_ask":                   {"ask"},
-	"dispatch_answer_ask":                 {"optionsAsk"},
 	"dispatch_decline_ask":                {"ask"},
 	"dispatch_reopen_comment":             {"resolvedComment"},
 	"dispatch_delete_comment":             {"comment"},
@@ -676,7 +686,7 @@ func (items goingSchemaItemsOf) value(s *goingSchemaSeed, tool string) goingSche
 		case "quote", "anchor.quote":
 			return "first line"
 		case "ask", "reply_to_ask":
-			if tool == "dispatch_answer_ask" {
+			if tool == "dispatch_answer" {
 				return items.optionsAsk
 			}
 			return items.ask
@@ -781,19 +791,22 @@ func (items goingSchemaItemsOf) value(s *goingSchemaSeed, tool string) goingSche
 			return "https://legion.example.com"
 		case "attempt":
 			return "1"
-		case "read_through", "cleared_before", "dismiss_through", "expected_answer_at":
+		case "read_through", "cleared_before", "dismiss_through":
 			return now.Format(time.RFC3339)
-		case "expected_edited_at":
-			// The ask a call answers was never edited.
-			return nil
+		case "edited_at":
+			// The ask a call answers was never edited, which dispatch_answer writes as null.
+			return "null"
 		case "snoozed_until":
 			return now.Add(time.Hour).Format(time.RFC3339)
 		case "threads[]":
 			return "reply:" + items.comment
 		case "seen_replies":
 			return map[string]any{"reply:" + items.comment: map[string]any{"version": 1}}
-		case "selected[]":
-			return "Ship"
+		case "options[]":
+			// The labels of the ask a call of dispatch_answer answers, each once.
+			if tool == "dispatch_answer" {
+				return goingSchemaAskOptions[n%len(goingSchemaAskOptions)]
+			}
 		case "document":
 			return items.document
 		case "block":
@@ -1107,8 +1120,8 @@ func (items goingSchemaItemsOf) repair(tool string, arguments map[string]any) {
 		} else if !has("seen_replies") {
 			arguments["seen_replies"] = map[string]any{"reply:" + items.comment: map[string]any{"version": 1}}
 		}
-	case "dispatch_answer_ask":
-		if !has("selected") && !has("text") {
+	case "dispatch_answer":
+		if !has("options") && !has("text") {
 			arguments["text"] = "Ship it."
 		}
 	case "dispatch_reply_comment_delivery":

@@ -1815,6 +1815,33 @@ func goingTranslateReview(ctx context.Context, read goingReader, call goingCallI
 	return goingCall{path: map[string]string{"id": id, "number": call.path["number"]}, body: body}, nil
 }
 
+// goingTranslateAnswer records the answer to the ask the call names, by its whole id or by a
+// dispatch:// reference that holds it (goingReplyTarget), as `dispatch answer` sends it: the
+// options chosen as the route's selected, an empty list where the call names none; the text, null
+// where the call names none or only spaces; the edited_at the caller read as expected_edited_at,
+// the literal null as null; and the session the caller acts as in its actor, where it acts as
+// one.
+func goingTranslateAnswer(_ context.Context, _ goingReader, call goingCallInput) (goingCall, error) {
+	id, _ := goingReplyTarget(call.path["id"])
+	selected, named := call.arguments["options"].([]any)
+	if !named {
+		selected = []any{}
+	}
+	var text any
+	if words := goingText(call.arguments, "text"); strings.TrimSpace(words) != "" {
+		text = words
+	}
+	var editedAt any
+	if read := goingText(call.arguments, "edited_at"); read != "null" {
+		editedAt = read
+	}
+	body := map[string]any{"selected": selected, "text": text, "expected_edited_at": editedAt}
+	if call.session != "" {
+		body["actor"] = goingActorSession(call.session)
+	}
+	return goingCall{path: map[string]string{"id": id}, body: body}, nil
+}
+
 // goingTranslateResultRetract sends the retraction's reason.
 func goingTranslateResultRetract(_ context.Context, _ goingReader, call goingCallInput) (goingCall, error) {
 	return goingCall{path: call.path, body: goingPick(call.arguments, "reason")}, nil

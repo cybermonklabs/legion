@@ -1651,7 +1651,7 @@ func TestThePromptGivesDrawBlocksArguments(t *testing.T) {
 func TestThePromptNamesTheArgumentsOfAMessageAnAnswerAndAQuote(t *testing.T) {
 	for _, said := range []string{
 		`dispatch_send_to_agent with {"session": its id, or role:<name> for the session that holds a role, "body": the whole text the person asks to send, "delivery": "btw"}`,
-		`dispatch_answer_ask with {"ask": the id its read or reference gives, never a label, "expected_edited_at": its edited_at, "selected": [the labels of the options chosen]}, or "text"`,
+		`dispatch_answer with {"ask": the whole id its read or reference gives, never a label, "edited_at": its edited_at as that read gives it, or "null" where that is null, "options": [the labels of the options chosen]}, or "text"`,
 		`a heading is quoted with its #s, such as "## Rollout", which matches only a heading of that whole text`,
 		"words that stand in more than one place take more of their block's text, or occurrence, counted from 0",
 		"so a list written there nests under it: a new point of a list is written into the item it belongs with",
@@ -1662,7 +1662,7 @@ func TestThePromptNamesTheArgumentsOfAMessageAnAnswerAndAQuote(t *testing.T) {
 	}
 	for tool, arguments := range map[string][]string{
 		"dispatch_send_to_agent": {"session", "body", "delivery"},
-		"dispatch_answer_ask":    {"ask", "expected_edited_at", "selected", "text"},
+		"dispatch_answer":        {"ask", "edited_at", "options", "text"},
 		"dispatch_suggest":       {"quote", "occurrence"},
 	} {
 		spec, known := dispatchTool(tool)

@@ -37,40 +37,33 @@
     }
   },
   {
-    "name": "dispatch_answer_ask",
-    "description": "Answer an ask as the person you act for: pick its options by label, write a text, or both; an answer with neither is refused. expected_edited_at is the ask's edited_at as you read it (null for an ask never edited), so an answer to a question that changed since is refused. An answer reaches whoever asked at once, so it is not undone.",
+    "name": "dispatch_answer",
+    "description": "Answer an open ask in the name of the person your token names: what that person's answer on the ask's card in Dispatch records. Use it only for a person who lets you answer for them. Dispatch records the answer as the person's, and records this session as the agent that made it. edited_at names the wording of the ask that you read: the time the Edited: line of dispatch read prints, or the literal null for an ask that dispatch read shows no Edited: line for. When the ask changed after that, Dispatch refuses the answer with 409 ASK_EDITED and records nothing: read the ask again before you answer. options lists the chosen option labels, at most one on a single-select ask. text is the answer's own words, at most 32000 characters. An answer gives at least one of the two. An approval request is refused after the ask is read and before any write: its answer is a review of a document version, which the person records on the document's page in Dispatch. Dispatch takes an answer only from a token that holds the person scope, and refuses any other with 403 OAUTH_SCOPE_REQUIRED. An option the ask does not list, or a second one on a single-select ask, is 400 INVALID_ANSWER; an ask already answered is 409 ASK_CLOSED, one already resolved 409 ASK_RESOLVED, and one on a closed issue 409 ISSUE_CLOSED. The answer goes to the agent that asked, to each follower of the ask, and to each agent and role its text names. In a session where AskGate is on, AskGate reviews the answer before it is sent.",
     "arguments": {
       "properties": {
         "ask": {
-          "description": "The ask's id, or a unique prefix of it of 8 characters or more.",
+          "description": "The ask to answer: its whole id (uuid), or a dispatch://KEY/ask/\u003cid\u003e or dispatch://PROJECT/artifact/\u003cslug\u003e/ask/\u003cid\u003e reference with the whole id.",
           "type": "string"
         },
-        "expected_answer_at": {
-          "description": "The time of the answer this one replaces, when the ask holds one.",
+        "edited_at": {
+          "description": "The wording of the ask you read: the time its Edited: line in dispatch read prints, or the literal null for an ask never edited. Dispatch refuses the answer for any other wording.",
           "type": "string"
         },
-        "expected_edited_at": {
-          "description": "The ask's edited_at as read, or null for an ask never edited.",
-          "type": [
-            "string",
-            "null"
-          ]
-        },
-        "selected": {
-          "description": "The labels of the options chosen.",
+        "options": {
+          "description": "The label of an option the answer chooses, exactly as the ask lists it under Options: in dispatch read, without the ' — ' and the description after it; repeated, one per option, for a multi-select ask.",
           "items": {
             "type": "string"
           },
           "type": "array"
         },
         "text": {
-          "description": "The answer's words.",
+          "description": "The answer's own words, beside the options or in their place. They go to the agent that asked.",
           "type": "string"
         }
       },
       "required": [
         "ask",
-        "expected_edited_at"
+        "edited_at"
       ],
       "type": "object"
     }

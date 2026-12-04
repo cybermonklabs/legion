@@ -677,6 +677,17 @@ var goingWriteTools = map[string]goingWriteTool{
 		}},
 		Undo: goingUndoNotUndone, Class: goingClassReview, Event: "artifact.approved",
 	},
+	// An answer is the person's own word on an ask, which reaches whoever asked, so it stays. The
+	// row takes the ask by its whole id or by a dispatch:// reference that holds it, which the
+	// translation reads the id out of.
+	"dispatch_answer": {
+		Routes: []goingToolRoute{{
+			Method: http.MethodPost, Pattern: "/api/v1/asks/{id}/answer",
+			Path:      map[string]string{"id": "ask"},
+			Translate: goingTranslateAnswer,
+		}},
+		Undo: goingUndoNotUndone, Class: goingClassAskAnswer, Event: "ask.answered",
+	},
 	// A retraction and a record are two shapes of one tool: the retraction's row names the
 	// result in its path, so a call carrying `retract` fills it and a record, which carries
 	// none, falls through to the row below. A result is evidence others read at once, and a
@@ -856,8 +867,7 @@ var goingWriteTools = map[string]goingWriteTool{
 	"dispatch_broadcast": {Undo: goingUndoNotUndone, Class: goingClassBroadcast, Event: "message.created"},
 	// The ask's holder before the hand-on is not read, so a hand-on is not undone.
 	"dispatch_hand_ask": {Undo: goingUndoNotUndone, Class: goingClassField, Event: "ask.asked_of"},
-	// An answer and a decline reach whoever asked when they are written.
-	"dispatch_answer_ask":  {Undo: goingUndoNotUndone, Class: goingClassAskAnswer, Event: "ask.answered"},
+	// A decline reaches whoever asked when it is written.
 	"dispatch_decline_ask": {Undo: goingUndoNotUndone, Class: goingClassAskAnswer, Event: "ask.resolved"},
 	// A thread the run reopened is resolved again by its undo, while it is still open.
 	"dispatch_reopen_comment": {

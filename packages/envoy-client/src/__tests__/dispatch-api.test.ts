@@ -1139,6 +1139,8 @@ describe("AskGate", () => {
   test.each([
     ["GET", "/api/v1/whoami", null],
     ["POST", "/api/v1/issues/ACME-1/comments", `${GATED}dispatch comment or dispatch suggest`],
+    // An ask's answer, which dispatch answer makes and AskGate reviews.
+    ["POST", "/api/v1/asks/01234567-0000-4000-8000-000000000001/answer", `${GATED}dispatch answer`],
     ["PUT", "/api/v1/projects/ACME/settings", GATED_NO_COMMAND],
     ["PATCH", "/api/v1/projects/ACME/settings", GATED_NO_COMMAND],
     ["DELETE", "/api/v1/projects/ACME/settings", GATED_NO_COMMAND],

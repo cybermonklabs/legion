@@ -1887,47 +1887,6 @@ export const dispatchRouteToolSpecs = [
     routes: get("/api/v1/asks/{id}/followers", { params: { id: "ask" } }),
   },
   {
-    name: "dispatch_answer_ask",
-    label: {
-      kind: "write",
-      verb: "answer",
-      present: "Answering the ask {ask}",
-      past: "Answered the ask {ask}",
-    },
-    example: {
-      ask: "0190c7d2-1111-7222-8333-444444444444",
-      expected_edited_at: null,
-      selected: ["Hold to Monday"],
-    },
-    description:
-      "Answer an ask as the person you act for: pick its options by label, write a text, or both; an answer with neither is refused. expected_edited_at is the ask's edited_at as you read it (null for an ask never edited), so an answer to a question that changed since is refused. An answer reaches whoever asked at once, so it is not undone.",
-    arguments: (z) => ({
-      ask: z.string().describe(ASK_ID),
-      expected_edited_at: z
-        .string()
-        .nullable()
-        .describe("The ask's edited_at as read, or null for an ask never edited."),
-      selected: z
-        .array(z.string({ min: 1 }))
-        .describe("The labels of the options chosen.")
-        .optional(),
-      text: z.string().describe("The answer's words.").optional(),
-      expected_answer_at: z
-        .string()
-        .describe("The time of the answer this one replaces, when the ask holds one.")
-        .optional(),
-    }),
-    validation: crossFieldRule(
-      "An answer names selected, text, or both.",
-      (input) => names(input, "selected") || names(input, "text")
-    ),
-    strict: true,
-    routes: send("POST", "/api/v1/asks/{id}/answer", {
-      params: { id: "ask" },
-      body: ["expected_edited_at", "selected", "text", "expected_answer_at"],
-    }),
-  },
-  {
     name: "dispatch_decline_ask",
     label: {
       kind: "write",

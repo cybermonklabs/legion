@@ -11,10 +11,11 @@ package api
 // actions it serves and the answer run's decision offers (Actions) are the nineteen tools the
 // table marks Proposed, which is under the count where a model's choice measurably falls apart,
 // so that list is read whole: nothing searches it, and no second schema is authored per route.
-// dispatch_review is no action of them, on purpose: a review records an approval or a changes
-// request in a person's name, and the decision that proposes operations on Dispatch's graph must
-// never propose one. Nor are dispatch_follow and dispatch_unfollow, a session's acts that a run
-// cannot write (going_tools.go says why).
+// dispatch_review and dispatch_answer are no actions of them, on purpose: a review records an
+// approval or a changes request in a person's name, an answer records a person's answer to an ask
+// in their name, and the decision that proposes operations on Dispatch's graph must never propose
+// either. Nor are dispatch_follow and dispatch_unfollow, a session's acts that a run cannot write
+// (going_tools.go says why).
 //
 // Which tools write is not a field a tool spec carries. goingWriteTools names the rows of the
 // server's own table each tool writes, and buildGoingCatalogue holds every one of them to the

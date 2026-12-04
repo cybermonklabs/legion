@@ -199,6 +199,13 @@ var goingToolRules = map[string]goingToolRule{
 		reason, _ := call.text("reason")
 		return goingIfBroken(call["verdict"] != "changes_requested" || strings.TrimSpace(reason) != "", rule)
 	},
+	// An answer chooses an option or says words of its own (`answerValidation`): a list of
+	// options with one at least, or a text that is more than spaces.
+	"dispatch_answer": func(call goingRuleCall, rule string) string {
+		options, _ := call["options"].([]any)
+		text, _ := call.text("text")
+		return goingIfBroken(len(options) > 0 || strings.TrimSpace(text) != "", rule)
+	},
 	"dispatch_result":   goingResultProblem,
 	"dispatch_deploy":   goingDeployProblem,
 	"dispatch_artifact": goingArtifactProblem,
@@ -244,9 +251,6 @@ var goingToolRules = map[string]goingToolRule{
 		return goingIfBroken(!(call.names("issue") && call.names("artifact")), rule)
 	},
 	"dispatch_dismiss_inbox": goingDismissInboxProblem,
-	"dispatch_answer_ask": func(call goingRuleCall, rule string) string {
-		return goingIfBroken(call.names("selected") || call.names("text"), rule)
-	},
 	"dispatch_reply_comment_delivery": func(call goingRuleCall, _ string) string {
 		switch {
 		case call.has("body") == call.has("error"):
