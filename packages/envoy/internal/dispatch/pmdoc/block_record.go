@@ -131,11 +131,13 @@ func (s *splicer) carry(old int, markdown string) {
 		}
 		s.next.blocks = append(s.next.blocks, record)
 	}
-	for s.atLabels < len(s.l.labels) && s.l.labels[s.atLabels].block < int32(old) {
-		s.atLabels++
-	}
-	for at := s.atLabels; at < len(s.l.labels) && s.l.labels[at].block == int32(old); at++ {
-		s.next.labels = append(s.next.labels, blockLabels{block: index, labels: s.l.labels[at].labels})
+	if !s.keptLabels {
+		for s.atLabels < len(s.l.labels) && s.l.labels[s.atLabels].block < int32(old) {
+			s.atLabels++
+		}
+		for at := s.atLabels; at < len(s.l.labels) && s.l.labels[at].block == int32(old); at++ {
+			s.next.labels = append(s.next.labels, blockLabels{block: index, labels: s.l.labels[at].labels})
+		}
 	}
 	for _, elements := range s.l.uncreatable {
 		if elements.block == int32(old) {

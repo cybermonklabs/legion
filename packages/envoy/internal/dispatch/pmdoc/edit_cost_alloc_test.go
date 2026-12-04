@@ -143,7 +143,11 @@ func TestThePrimitivesAllocateInProportion(t *testing.T) {
 		t.Errorf("locating a quote on a document of %d bytes allocates %d bytes in one call; want at most %d, the bound beyond the %d bytes its candidate block's read allocates", len(markdown), bytes, editCostAllocBound+candidate, candidate)
 	}
 	// The bare quote, which an edit asks where it tries another locator after a miss: its miss
-	// names no nearest block, so it reads no whole document and costs no more than its hit.
+	// names no nearest block, so it reads no whole document and stays within the bound of any
+	// per-block primitive. Its hit is no bound for it: both are a few kilobytes, and which of the
+	// two allocates more moves with the runtime's pools between calls (13 KiB and 50 KiB against
+	// a 10 KiB hit, in two runs of the same build), while a miss that reads the whole document
+	// allocates about 55 MB here.
 	bareQuote := headPrimitive[func(doc *crdt.Doc, fragment *crdt.YXmlFragment, quote string, occurrence, near *int) (Range, error)](t, probe, "FindQuoteBare")
 	const noQuote = "no text of the generated document holds this quote"
 	bareHit, _ := allocatedBytes(func() {
@@ -162,8 +166,8 @@ func TestThePrimitivesAllocateInProportion(t *testing.T) {
 		}
 	})
 	t.Logf("P3 missing on the 1 MiB document: %d bytes bare, %.0f allocations, against %d bytes for its hit and %d bytes for the miss that names the nearest blocks", bareMiss, allocations, bareHit, dressedMiss)
-	if bareMiss > bareHit {
-		t.Errorf("a bare miss on a document of %d bytes allocates %d bytes in one call; want at most the %d bytes its hit allocates", len(markdown), bareMiss, bareHit)
+	if bareMiss > editCostAllocBound {
+		t.Errorf("a bare miss on a document of %d bytes allocates %d bytes in one call; want at most %d, the bound of a per-block primitive (its hit allocates %d)", len(markdown), bareMiss, editCostAllocBound, bareHit)
 	}
 	bytes, allocations = allocatedBytes(func() {
 		first, last, err := rangeBlocks(doc, fragment, located)

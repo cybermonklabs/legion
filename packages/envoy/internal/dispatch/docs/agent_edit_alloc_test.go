@@ -78,12 +78,17 @@ func editCostOnlyBlock(t *testing.T, what string, counts map[string]int, block s
 	}
 }
 
+// editCostFootnoteAttempts is how many times the footnote rows run the edit they measure, the
+// least of them being its cost (editCostAllocated). It is odd, so the attempts, which alternate
+// between the edit and its reverse, leave the document the edit alone leaves.
+const editCostFootnoteAttempts = 3
+
 // One agent edit reads its document's fork once, and touches the blocks it changes alone: the
 // base reads it twice, which is the row this test fails there on. The rows are the warm and the
 // cold write, each sent once with no precondition and once with the document token the edit
 // before it answered, on the 1 MiB prose fixture; the footnote rows below hold a definition the
-// edited paragraph refers to, and then a thousand definitions it does not, whose edit allocates
-// what the one-definition edit allocates.
+// edited paragraph refers to, and then a thousand of them beside a thousand blocks of another
+// kind holding the same bytes, whose two edits allocate alike.
 func TestAnAgentEditReadsTheForkOnceAndTouchesOnlyItsBlocks(t *testing.T) {
 	// Not parallel: its last row measures allocation, which the tests beside it would add to.
 	markdown := proseFixture1MiB(t)
@@ -167,11 +172,22 @@ func TestAnAgentEditReadsTheForkOnceAndTouchesOnlyItsBlocks(t *testing.T) {
 
 	// A large untouched footnote definition the edited paragraph refers to: the edit reads and
 	// copies the paragraph alone, and the token and markdown are what this tree's own operations
-	// leave.
+	// leave. What the bound below holds is that a footnote definition costs an edit no more than
+	// any other block does, so it compares the edit beside 1,000 definitions with the edit beside
+	// 1,000 blocks of another kind holding the same bytes, where the cost every block carries
+	// cancels and a cost the definitions carry alone does not (the architect's decision,
+	// dispatch://INFRA-7453/comment/e4f6480c-ac51-40e6-9ffa-854274dc77ee). The edit beside one
+	// definition is logged beside them, as the size the other two grew from.
 	note := strings.Repeat("the note runs to a paragraph of its own with words enough to be worth not reading. ", 200)
-	oneDefinition := "Alpha paragraph holds a call [^n] the edit rewrites.\n\nBravo paragraph stands untouched.\n\n[^n]: " + note + "\n"
-	ops := []model.EditOp{{Op: "replace", Find: "Alpha paragraph holds", With: "Alpha paragraph now holds"}}
-	measure := func(markdown string) uint64 {
+	head := "Alpha paragraph holds a call [^n] the edit rewrites.\n\nBravo paragraph stands untouched.\n\n[^n]: " + note + "\n"
+	oneDefinition := head
+	// The measured edit and its reverse, which the attempts alternate between so each of them
+	// is the same work on the same document: the phrases are of one length, so the document the
+	// reverse leaves is the document the edit met, byte for byte, and an odd number of attempts
+	// leaves what one attempt leaves (editCostFootnoteAttempts).
+	ops := []model.EditOp{{Op: "replace", Find: "Alpha paragraph holds", With: "Alpha paragraph stays"}}
+	undo := []model.EditOp{{Op: "replace", Find: "Alpha paragraph stays", With: "Alpha paragraph holds"}}
+	measure := func(markdown string) (uint64, int) {
 		t.Helper()
 		service, artifactID := editCostRoom(t, markdown)
 		if err := service.warmLiveDocument(context.Background(), artifactID); err != nil {
@@ -191,6 +207,10 @@ func TestAnAgentEditReadsTheForkOnceAndTouchesOnlyItsBlocks(t *testing.T) {
 		// to the document and not to the change (the plan's section 6, `other renderer`).
 		stampLatestVersionRenderer(t, service, artifactID, pmdoc.RendererVersion)
 		edited := editCostBlockHolding(t, service, artifactID, "Alpha paragraph holds")
+		_, listed, listErr := service.TextWithBlocks(context.Background(), artifactID)
+		if listErr != nil {
+			t.Fatalf("list the document's rendered blocks: %v", listErr)
+		}
 		want, wantErr := editCostAnswer(t, editCostText(t, service, artifactID), ops...)
 		if wantErr != nil {
 			t.Fatalf("this tree's own operations refused the footnote row's edit: %v", wantErr)
@@ -198,7 +218,15 @@ func TestAnAgentEditReadsTheForkOnceAndTouchesOnlyItsBlocks(t *testing.T) {
 		var allocated uint64
 		var outcome EditOutcome
 		var err error
-		allocated = editCostAllocated(1, func() { outcome, err = editCostApply(service, artifactID, ops, nil) })
+		attempt := 0
+		allocated = editCostAllocated(editCostFootnoteAttempts, func() {
+			taken := ops
+			if attempt%2 == 1 {
+				taken = undo
+			}
+			attempt++
+			outcome, err = editCostApply(service, artifactID, taken, nil)
+		})
 		if err != nil {
 			t.Fatalf("the footnote row's edit answered %v, want it taken", err)
 		}
@@ -219,19 +247,51 @@ func TestAnAgentEditReadsTheForkOnceAndTouchesOnlyItsBlocks(t *testing.T) {
 			editCostOnlyBlock(t, "the footnote row's fork reads", work.Read, edited, 1)
 			editCostOnlyBlock(t, "the footnote row's copies", work.Copied, edited, 1)
 		}
-		return allocated
+		return allocated, len(listed)
 	}
-	beside := measure(oneDefinition)
-	var definitions strings.Builder
-	definitions.WriteString("Alpha paragraph holds a call [^n] the edit rewrites.\n\nBravo paragraph stands untouched.\n\n[^n]: " + note + "\n")
+	// The two fixtures differ in the kind of block alone. `[^u<n>]: ` and `> No<n>: ` are six
+	// bytes and the number either way, so every line of one is the length of its fellow; each
+	// line is one top-level block; and each is two blocks of the index, the definition or the
+	// quote and the paragraph inside it, which a bare paragraph would not be (a footnote
+	// definition holds its own paragraph, and the index keys a row for that paragraph as well).
+	// The row asserts all three, so no later change of a fixture widens the gap unseen.
+	line := "an unrelated line no call of the document names."
+	var definitions, quotes strings.Builder
+	definitions.WriteString(head)
+	quotes.WriteString(head)
 	for index := range 1000 {
-		fmt.Fprintf(&definitions, "\n[^u%d]: an unrelated definition no call of the document names.\n", index)
+		fmt.Fprintf(&definitions, "\n[^u%d]: %s\n", index, line)
+		fmt.Fprintf(&quotes, "\n> No%d: %s\n", index, line)
 	}
-	many := measure(definitions.String())
-	t.Logf("the edit beside one definition allocated %d bytes, beside 1,000 definitions %d", beside, many)
-	if many > beside+64<<10 {
-		t.Fatalf("the edit beside 1,000 unrelated footnote definitions allocated %d bytes, %d more than beside one, want it within 64 KiB", many, many-beside)
+	withDefinitions, withQuotes := definitions.String(), quotes.String()
+	if len(withDefinitions) != len(withQuotes) {
+		t.Fatalf("the footnote row's fixtures hold %d and %d bytes of markdown, want the same", len(withDefinitions), len(withQuotes))
 	}
+	if ofDefinitions, ofQuotes := editCostTopLevelBlocks(t, withDefinitions), editCostTopLevelBlocks(t, withQuotes); ofDefinitions != ofQuotes {
+		t.Fatalf("the footnote row's fixtures hold %d and %d top-level blocks, want the same", ofDefinitions, ofQuotes)
+	}
+	beside, _ := measure(oneDefinition)
+	many, manyBlocks := measure(withDefinitions)
+	plain, plainBlocks := measure(withQuotes)
+	if manyBlocks != plainBlocks {
+		t.Fatalf("the footnote row's fixtures render %d and %d blocks for the index, want the same", manyBlocks, plainBlocks)
+	}
+	t.Logf("the edit allocated %d bytes beside one definition, %d beside 1,000 definitions and %d beside 1,000 quoted paragraphs of the same top-level block count, the same %d blocks of the index and the same markdown bytes",
+		beside, many, plain, manyBlocks)
+	if many > plain+64<<10 {
+		t.Fatalf("the edit beside 1,000 footnote definitions allocated %d bytes, %d more than beside 1,000 blocks of another kind holding the same bytes and keying the same rows, want it within 64 KiB", many, many-plain)
+	}
+}
+
+// editCostTopLevelBlocks is how many top-level blocks markdown reads as, which a fixture of the
+// footnote row is held to sharing with its fellow.
+func editCostTopLevelBlocks(t *testing.T, markdown string) int {
+	t.Helper()
+	tree, err := parseInput(markdown)
+	if err != nil {
+		t.Fatalf("parse a footnote row fixture: %v", err)
+	}
+	return len(tree.Children)
 }
 
 // editCostPointerDocument is a plan of count tasks beside two the pointer row names: `t-first`,

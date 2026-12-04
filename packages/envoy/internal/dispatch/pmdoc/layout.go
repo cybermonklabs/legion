@@ -633,17 +633,31 @@ func (l *Layout) splice(markdown string, offsets []BlockOffset, runs []BlockRun,
 	next := newLayout(blocks)
 	next.spanCells = l.spanCells
 	next.footnotes = footnotes
+	// Where the change leaves every definition alone and moves no block's index, the new
+	// document defines the labels the old one defines, each under the block that defines it
+	// there: the new layout takes the old one's records as they stand and the splice appends
+	// none of them, since a Layout is never modified once made. Where it must build them, it
+	// builds them at the length it will need, so a document of thousands of definitions is not
+	// grown through (P4).
+	keptLabels := change.labelsKept && blocksKeepTheirIndexes(runs)
+	switch {
+	case keptLabels:
+		next.labels = l.labels
+	case len(l.labels) > 0:
+		next.labels = make([]blockLabels, 0, len(l.labels))
+	}
 	s := &splicer{
-		l:         l,
-		markdown:  markdown,
-		offsets:   offsets,
-		read:      read,
-		r:         &renderer{footnoteLabels: footnotes.set, spanBudget: maxSpanCells - l.spanCells},
-		next:      next,
-		touched:   change.touched,
-		moved:     change.moved,
-		agent:     agent,
-		footnotes: footnotes,
+		l:          l,
+		markdown:   markdown,
+		offsets:    offsets,
+		read:       read,
+		r:          &renderer{footnoteLabels: footnotes.set, spanBudget: maxSpanCells - l.spanCells},
+		next:       next,
+		touched:    change.touched,
+		moved:      change.moved,
+		agent:      agent,
+		footnotes:  footnotes,
+		keptLabels: keptLabels,
 	}
 	s.r.b.Grow(len(markdown) + len(markdown)/16)
 	if len(offsets) > 0 {
@@ -830,6 +844,19 @@ func (l *Layout) spliceLabels(runs []BlockRun, touched []touchedBlock) []string 
 	return labels
 }
 
+// blocksKeepTheirIndexes reports whether runs leaves every block of the document where it
+// stands: it inserts none and deletes none, so the new document's nth top-level block stands
+// for the old document's nth, changed or kept. The per-block values the layout keeps under a
+// block's index are then the ones it keeps now, under the indexes they hold now.
+func blocksKeepTheirIndexes(runs []BlockRun) bool {
+	for _, run := range runs {
+		if run.Edit != BlockKept && run.Edit != BlockChanged {
+			return false
+		}
+	}
+	return true
+}
+
 // labelsFrom is the footnote labels old block index defines, as the render that wrote it recorded
 // them, and the place in l.labels to read the next block's from: the labels are kept in block
 // order and readChange reads them in that order, so each is found in one step.
@@ -965,6 +992,10 @@ type splicer struct {
 	// (spliceChange.labelsKept), which is the same document's, and the new labels' own
 	// otherwise. The new layout takes them, so no later reader of it keys them again.
 	footnotes layoutFootnotes
+	// keptLabels says the new layout took the old one's label records whole, since the change
+	// leaves every definition alone and moves no block's index (blocksKeepTheirIndexes): the
+	// splice writes none of them, and atLabels is unread.
+	keptLabels bool
 	// atLabels is how far the splice has read the old layout's labels while it carries its kept
 	// blocks (splicer.carry), which it carries in document order.
 	atLabels int
@@ -1183,7 +1214,7 @@ func (s *splicer) render(block touchedBlock, old int) bool {
 	if holdsFootnoteDefinition(written) {
 		flags |= blockHoldsFootnoteDefinition
 	}
-	if len(block.labels) > 0 {
+	if len(block.labels) > 0 && !s.keptLabels {
 		s.next.labels = append(s.next.labels, blockLabels{block: int32(index), labels: block.labels})
 	}
 	s.next.spanCells -= charge
