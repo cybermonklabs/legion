@@ -411,3 +411,70 @@ func TestLaunchesThatAskWhileTheGateRunsShareTheNextRun(t *testing.T) {
 		})
 	})
 }
+
+// runOnlySwitch sends every run op to run and answers the gate and configure-credential ops done:
+// the boot's own gate and credential fix-up pass, and its host model-fallback read hits run.
+type runOnlySwitch struct{ run paneuser.Switch }
+
+func (s runOnlySwitch) Host(ctx context.Context, op string, request any, answer func(line []byte) error) error {
+	switch op {
+	case paneuser.OpRun:
+		return s.run.Host(ctx, op, request, answer)
+	case paneuser.OpGate, paneuser.OpConfigureCredential:
+		line, err := json.Marshal(paneuser.ActLine{Kind: paneuser.LineDone})
+		if err != nil {
+			return err
+		}
+		return answer(line)
+	}
+	return fmt.Errorf("runOnlySwitch was sent the unexpected op %q", op)
+}
+
+// Under a pane user with no workflow (no dispatch_url), the boot reads retry.modelFallback from
+// the pane user's Oh My Pi through the run op after supervision opens and before it records its
+// boot and starts supervision. A pane can stop that helper with SIGSTOP, or an Oh My Pi profile
+// can hang the read, past the boot's budget (bootTimeout): the read ends at its own bound, logs
+// one warning naming the error and returns unread, the boot makes a fresh budget once it returns,
+// and the daemon serves.
+//
+// The row gives the boot's budget (bootTimeout) less time than the run op's bound, boots through
+// run with no dispatch_url and a model-fallback helper that stops itself, and reads that the
+// daemon serves and logged the warning naming the run op and its bound. Without a fresh budget
+// after the read returns, RecordBoot fails with context deadline exceeded and the boot stops.
+func TestABootServesWhereItsModelFallbackReadAsThePaneUserNeverAnswers(t *testing.T) {
+	// Not parallel: it shortens the boot's budget (bootTimeout) and the run op's bound (paneusertest.Bound), variables of the whole test binary.
+	budget := bootTimeout
+	t.Cleanup(func() { bootTimeout = budget })
+	// The budget holds the boot's steps on a loaded machine; the run op's bound outlasts it.
+	bootTimeout = 5 * paneusertest.RowBound
+	bound := bootTimeout + paneusertest.RowBound
+	paneusertest.Bound(t, paneuser.OpRun, bound)
+	f := newFakeOmp(t, "yes")
+	getenv := func(name string) string {
+		if name == "LEGION_OMP_PATH" {
+			return f.path
+		}
+		return os.Getenv(name)
+	}
+	cfg := testConfig(t)
+	if cfg.DispatchURL != "" {
+		t.Fatalf("test setup: DispatchURL is %q, want empty so the boot runs with no workflow", cfg.DispatchURL)
+	}
+	account := boundRowAccount(t)
+	stood := paneusertest.StandIn(t, account, paneusertest.Stops())
+	cfg, panes := standInPaneUser(cfg, account, runOnlySwitch{run: stood.Switch})
+	o := overrides{listen: heldListen, getenv: getenv, paneUser: panes}
+	var logged syncBuffer
+
+	startDaemonLogging(t, cfg, o, slog.New(slog.NewJSONHandler(&logged, nil)))
+
+	stood.Gone(t)
+	lines := loggedLines(t, logged.String(), "the daemon could not read whether the host's Oh My Pi falls back to another model")
+	if len(lines) != 1 {
+		t.Fatalf("the boot logged its model-fallback read's end in %d lines, want one; the log reads:\n%s", len(lines), logged.String())
+	}
+	ended := (&paneuser.BoundError{Op: paneuser.OpRun, Bound: bound}).Error()
+	if why, _ := lines[0]["error"].(string); lines[0]["level"] != slog.LevelWarn.String() || !strings.Contains(why, ended) {
+		t.Errorf("the boot's line of its model-fallback read's end is %v, want a warning whose error says %q", lines[0], ended)
+	}
+}

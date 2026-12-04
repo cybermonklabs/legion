@@ -857,8 +857,15 @@ func run(ctx context.Context, cfg config.Config, log *slog.Logger, o overrides) 
 		defer cancelAfterProbe()
 	} else if plan.modelFallback != nil {
 		// The tmux counterpart of the probe's model-fallback mark, read from the host's Oh My Pi
-		// under the gate's environment now that the gate has passed.
+		// under the gate's environment now that the gate has passed. Under a pane user it runs as
+		// that user under commandTimeout (and the run op's bound), and a pane that stops its
+		// helper or hangs Oh My Pi can spend longer than bootTimeout before the read warns and
+		// returns, so the steps after it get a fresh boot budget of their own, as the probe
+		// branch makes above.
 		s.imageReport.ModelFallback = plan.modelFallback(ctx)
+		var cancelAfterModelFallback context.CancelFunc
+		boot, cancelAfterModelFallback = bootBudget(ctx)
+		defer cancelAfterModelFallback()
 	}
 	// The deployment's capability report (LEGION-578, "The check"): a gap is logged here, shown in
 	// `legion state` and named to the controller on every tick, and never refused.
@@ -1589,8 +1596,8 @@ type plan struct {
 	// gate is the plugin gate run before anything is opened (pluginGate); nil under a runtime with
 	// no host Oh My Pi, and for a replaced runtime without one. Its refusal stops the boot, but
 	// under a pane user, whose Oh My Pi profile a pane writes, it makes one attempt of the load
-	// probe under a deadline of its own (verifyBeforeLaunch), and the boot logs its refusal and
-	// goes on (run).
+	// probe under a deadline of its own (verifyBeforeLaunch), and the wrapper prepareTmux builds
+	// logs its refusal and returns nil so the boot goes on.
 	gate func(ctx context.Context) error
 	// launchGate is the gate as each launch under a pane user runs it again before its pane starts
 	// (prepareTmux), launches that ask at once sharing a run (sharedGate), first of every launch of

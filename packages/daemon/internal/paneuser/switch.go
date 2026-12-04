@@ -673,6 +673,13 @@ func (s *commandSwitch) Host(ctx context.Context, op string, request any, answer
 		return fmt.Errorf("the %s request for the pane user %s: %w", op, s.account.Name, err)
 	}
 
+	// The stop's grace and the delay a child holding a pipe gets (procgroup) are read once, here,
+	// before any goroutine of this call starts, and every wait of the call takes them from here:
+	// the watch of the context's end and the watch of the helper's exit below can each run after
+	// this call has answered, and a test that gave either span a value of its own puts the old
+	// one back once the act it ran has answered (paneusertest.Bound), so no goroutine of this call
+	// reads a bound after the call is done.
+	grace, delay := procgroup.StopGraceNow(), procgroup.WaitDelayNow()
 	argv := s.argv(op)
 	// The command takes no context of os/exec's: that Cancel would kill a process of the pane
 	// user, which this daemon may not signal, and a kill that fails EPERM would leave the wait
@@ -687,7 +694,7 @@ func (s *commandSwitch) Host(ctx context.Context, op string, request any, answer
 	// reading no pid a helper wrote.
 	cmd := exec.Command(argv[0], argv[1:]...)
 	cmd.Env = s.environ
-	cmd.WaitDelay = procgroup.WaitDelayNow()
+	cmd.WaitDelay = delay
 	cmd.SysProcAttr = &syscall.SysProcAttr{Setsid: true}
 	said := &head{bound: stderrKept}
 	cmd.Stderr = said
@@ -717,7 +724,7 @@ func (s *commandSwitch) Host(ctx context.Context, op string, request any, answer
 	// output open holds this call.
 	stopWatching := context.AfterFunc(ctx, func() {
 		closeInput()
-		_ = answers.SetReadDeadline(time.Now().Add(procgroup.StopGraceNow() + procgroup.WaitDelayNow()))
+		_ = answers.SetReadDeadline(time.Now().Add(grace + delay))
 	})
 	defer stopWatching()
 	if err := cmd.Start(); err != nil {
@@ -732,7 +739,7 @@ func (s *commandSwitch) Host(ctx context.Context, op string, request any, answer
 	go func() {
 		<-exited
 		gone.Store(true)
-		_ = answers.SetReadDeadline(time.Now().Add(procgroup.WaitDelayNow()))
+		_ = answers.SetReadDeadline(time.Now().Add(delay))
 	}()
 
 	var answerErr error
@@ -756,7 +763,7 @@ func (s *commandSwitch) Host(ctx context.Context, op string, request any, answer
 			// The helper itself has gone, and something it started holds its output open: what
 			// is left of that output is read a line at a time, each read given the delay such
 			// a child always gets to close a pipe and no more.
-			_ = answers.SetReadDeadline(time.Now().Add(procgroup.WaitDelayNow()))
+			_ = answers.SetReadDeadline(time.Now().Add(delay))
 		}
 		given, err := readLine(read)
 		// What a read this call gave up on part-way holds no whole line of the protocol, so it
@@ -776,7 +783,7 @@ func (s *commandSwitch) Host(ctx context.Context, op string, request any, answer
 	// of its input, and ended where it does not (finish). Whatever the caller holds for the act,
 	// a repository's store lock among them, it lets go of once this call has answered.
 	closeInput()
-	ended := s.finish(op, cmd, exited, reap, said)
+	ended := s.finish(op, cmd, exited, reap, said, grace, delay)
 	var cause error
 	switch {
 	case ended == nil && answerErr == nil:
@@ -861,14 +868,15 @@ func Unanswered(err error) bool {
 }
 
 // finish is the stop, the end and the reap of the helper of op that Host started as cmd, once
-// Host has told it to stop by the close of its input. It waits for the helper to exit no longer
-// than whatever still holds a pipe of its own gets (procgroup.WaitDelayNow): a helper that
-// answered and went as its own deadline passed is a helper that ended, so what the wait says
-// outranks the end of that span wherever the two come together. A helper still there then is
-// ended with every process of its session (end). It answers nil for a helper that exited when
-// told to, with status 0, and otherwise how the helper went: the status it exited with, followed
-// by the first line of what it said on its standard error, the end of its session (errEnded), or
-// why it could not be ended (unendedError).
+// Host has told it to stop by the close of its input, under the stop's grace and delay Host read
+// as it started (procgroup.StopGraceNow, WaitDelayNow). It waits for the helper to exit no longer
+// than whatever still holds a pipe of its own gets (delay): a helper that answered and went as
+// its own deadline passed is a helper that ended, so what the wait says outranks the end of that
+// span wherever the two come together. A helper still there then is ended with every process of
+// its session (end). It answers nil for a helper that exited when told to, with status 0, and
+// otherwise how the helper went: the status it exited with, followed by the first line of what it
+// said on its standard error, the end of its session (errEnded), or why it could not be ended
+// (unendedError).
 //
 // The process Host started — sudo, or the helper where this switch has no sudo — is the daemon's
 // own child, which the daemon's user may signal, unlike the pane user's processes under it. So
@@ -877,8 +885,8 @@ func Unanswered(err error) bool {
 // the end's own helper, as it may since that helper is the pane user's too, leaves no process of
 // the daemon's stopped for good and no wait of the daemon's on one. What the pane user started
 // under that child, and the end did not reach, may outlive the act.
-func (s *commandSwitch) finish(op string, cmd *exec.Cmd, exited <-chan struct{}, reap func() error, said *head) error {
-	if within(exited, procgroup.WaitDelayNow()) {
+func (s *commandSwitch) finish(op string, cmd *exec.Cmd, exited <-chan struct{}, reap func() error, said *head, grace, delay time.Duration) error {
+	if within(exited, delay) {
 		err := reap()
 		if err == nil || errors.Is(err, exec.ErrWaitDelay) {
 			// ErrWaitDelay: the helper exited and something it started held its standard error
@@ -897,10 +905,10 @@ func (s *commandSwitch) finish(op string, cmd *exec.Cmd, exited <-chan struct{},
 	// it, so sudo is killed: it has no command of its own to end. Without sudo the child is the
 	// helper, which the end has ended, or which the kill ends where the end failed.
 	_ = cmd.Process.Signal(syscall.SIGCONT)
-	gone := within(exited, procgroup.StopGraceNow()+procgroup.WaitDelayNow())
+	gone := within(exited, grace+delay)
 	if !gone {
 		_ = cmd.Process.Kill()
-		gone = within(exited, procgroup.WaitDelayNow())
+		gone = within(exited, delay)
 	}
 	if gone {
 		_ = reap()

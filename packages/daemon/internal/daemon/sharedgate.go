@@ -5,20 +5,25 @@ import (
 	"sync"
 )
 
-// sharedGate is the gate as the launches under a pane user run it (prepareTmux's launchGate):
-// one run of the whole gate — the overlays' check of every role, then the load probe — for every
-// launch that asked while the run before it was in flight. A launch's answer still comes from a
-// run that began after it asked, since the profile the gate reads is one a pane writes and
-// nothing an earlier read answered stands in for a later launch's; but launches that ask at once,
-// as every claim does on the boot that relaunches them all, wait together for the one run that
-// starts once the run in flight ends, rather than each start a run of its own. So they start two
-// runs between them at most, the one in flight and the next, however many they are.
+// sharedGate shares runs of a per-launch check across launches that ask concurrently: one run of
+// gate for every launch that asked while the run before it was in flight. A launch's answer still
+// comes from a run that began after it asked, so nothing an earlier run answered stands in for a
+// later launch's; but launches that ask at once, as every claim does on the boot that relaunches
+// them all, wait together for the one run that starts once the run in flight ends, rather than
+// each start a run of its own. So they start two runs between them at most, the one in flight and
+// the next, however many they are.
+//
+// The daemon has two uses, both under a pane user: the boot gate as each launch runs it again
+// before its pane starts (prepareTmux's launchGate: the overlays' check of every role under each
+// overlay's run op, then the load probe under launchProbeBound), and the boot probe of the pane
+// user where the boot's own ended before it answered (launchProbe.runs: self-test and can-read,
+// each under paneUserProbe.opBound, until a run answers with no fault).
 //
 // A run is no one launch's: it runs on a context of its own, so a launch that gives up (its own
 // ctx ended) ends no run another launch waits on, and the run ends once every launch waiting on
-// it has given up, so a run nobody waits on holds no helper of the pane user's. The gate holds
-// each run to its own bounds (each overlay's run op, the load probe's launchProbeBound), whatever
-// launch asked. Every launch that waited on a run answers that run's error.
+// it has given up, so a run nobody waits on holds no helper of the pane user's. Each gate holds
+// its own runs to its own bounds, whatever launch asked. Every launch that waited on a run
+// answers that run's error.
 type sharedGate struct {
 	gate func(ctx context.Context) error
 	mu   sync.Mutex

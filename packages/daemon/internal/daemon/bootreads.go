@@ -643,20 +643,62 @@ func (p paneUserProbe) opBound(ctx context.Context, op string) (context.Context,
 // number the helper wrote whole, as long as the helper wrote it. A helper that ended or was
 // stopped before it answered (paneuser.Unanswered) proves none of these, and is an
 // unansweredProbe.
+//
+// A fault the helper answered refuses whatever the helper did after its line: a pane can stop
+// or kill the helper once it has answered, which makes how the helper ended read as unanswered,
+// and takes back nothing the helper answered. An answer with no fault whose helper did not then
+// finish is a run that did not finish all the same, and an unansweredProbe: the boot proves the
+// setup only by a run whose every op answered whole with no fault and finished.
 func (p paneUserProbe) selfTest(ctx context.Context) error {
 	ctx, done := p.opBound(ctx, paneuser.OpSelfTest)
 	defer done()
-	answer, err := paneuser.HostOne[paneuser.SelfTestAnswer](ctx, p.host, paneuser.OpSelfTest, nil)
-	switch {
-	case paneuser.Unanswered(err):
-		return &unansweredProbe{fmt.Errorf("runtime.tmux.pane_user is %s, and the self-test of `legion worker-shim host` as that user ended before it answered: %w", p.account.Name, err)}
-	case errors.Is(err, paneuser.ErrNoAnswer):
-		return fmt.Errorf("runtime.tmux.pane_user is %s, and the self-test of `legion worker-shim host` answered no line, want one: %s", p.account.Name, paneUserSudoRule)
-	case errors.Is(err, paneuser.ErrSecondAnswer):
-		return fmt.Errorf("runtime.tmux.pane_user is %s, and the self-test of `legion worker-shim host` answered more than one line, want one: %s", p.account.Name, paneUserSudoRule)
-	case err != nil:
-		return fmt.Errorf("runtime.tmux.pane_user is %s, and this daemon could not run `legion worker-shim host` as that user: %w; %s", p.account.Name, err, paneUserSudoRule)
+	answer, err := paneuser.HostOne[selfTestLine](ctx, p.host, paneuser.OpSelfTest, nil)
+	if err != nil && !paneuser.Unanswered(err) {
+		switch {
+		case errors.Is(err, paneuser.ErrNoAnswer):
+			return fmt.Errorf("runtime.tmux.pane_user is %s, and the self-test of `legion worker-shim host` answered no line, want one: %s", p.account.Name, paneUserSudoRule)
+		case errors.Is(err, paneuser.ErrSecondAnswer):
+			return fmt.Errorf("runtime.tmux.pane_user is %s, and the self-test of `legion worker-shim host` answered more than one line, want one: %s", p.account.Name, paneUserSudoRule)
+		default:
+			return fmt.Errorf("runtime.tmux.pane_user is %s, and this daemon could not run `legion worker-shim host` as that user: %w; %s", p.account.Name, err, paneUserSudoRule)
+		}
 	}
+	if answer.whole {
+		if fault := p.refuseSelfTestFault(answer.SelfTestAnswer); fault != nil {
+			return fault
+		}
+	}
+	if err != nil {
+		if answer.whole {
+			return &unansweredProbe{fmt.Errorf("runtime.tmux.pane_user is %s, and the self-test of `legion worker-shim host` as that user answered with no fault and then ended before it finished: %w", p.account.Name, err)}
+		}
+		return &unansweredProbe{fmt.Errorf("runtime.tmux.pane_user is %s, and the self-test of `legion worker-shim host` as that user ended before it answered: %w", p.account.Name, err)}
+	}
+	return nil
+}
+
+// selfTestLine is the self-test's one answer as the probe reads it (paneuser.HostOne): the answer,
+// and whether the helper's line decoded into it whole, which is what the probe judges for a fault
+// however the helper ended after it (selfTest). A line that does not decode leaves whole false,
+// whatever part of the answer the decode filled before it failed.
+type selfTestLine struct {
+	paneuser.SelfTestAnswer
+	whole bool
+}
+
+func (l *selfTestLine) UnmarshalJSON(line []byte) error {
+	if err := json.Unmarshal(line, &l.SelfTestAnswer); err != nil {
+		return err
+	}
+	l.whole = true
+	return nil
+}
+
+// refuseSelfTestFault refuses what answer, a self-test answer the helper wrote whole, says is at
+// fault: a helper that ran as root, as the daemon's own user or as another user than the pane
+// user, a /proc that hides that user's processes (refuseHiddenProcesses), and a name of the pane
+// environment that did not arrive (refuseDroppedNames).
+func (p paneUserProbe) refuseSelfTestFault(answer paneuser.SelfTestAnswer) error {
 	switch {
 	case answer.UID == 0:
 		return fmt.Errorf("runtime.tmux.pane_user is %s, and `legion worker-shim host` ran as root (uid 0): the sudo rule must name that user and no other, so that a pane reads no more of this host than it does; %s", p.account.Name, paneUserSudoRule)
@@ -798,8 +840,11 @@ func (p paneUserProbe) refuseDroppedNames(arrived []string) error {
 // did not ask about, or a second line for one it did, is refused as a line that does not decode
 // is: what the probe reads is one answer for each path it asked about, and nothing else. Why an
 // overlay could not be read is the helper's own words, which the refusal quotes cut
-// (paneuser.CutError). A helper that ended or was stopped before it answered
-// (paneuser.Unanswered) proves nothing of either, and is an unansweredProbe.
+// (paneuser.CutText). A helper that ended or was stopped before it answered
+// (paneuser.Unanswered) proves nothing of either, and is an unansweredProbe. A fault the helper
+// already answered — a key of the daemon's that user can read, or an overlay it cannot — refuses
+// whatever the helper did after that line, as selfTest's does; a run that answered for every path
+// with no fault and whose helper did not then finish is still an unansweredProbe.
 func (p paneUserProbe) keys(ctx context.Context) error {
 	keys, overlays := config.DaemonKeyFiles(p.cfg, p.lookup), paneOverlays(p.cfg)
 	paths := make([]string, 0, len(keys)+len(overlays))
@@ -817,7 +862,7 @@ func (p paneUserProbe) keys(ctx context.Context) error {
 	ctx, done := p.opBound(ctx, paneuser.OpCanRead)
 	defer done()
 	answers := make(map[string]paneuser.CanReadAnswer, len(paths))
-	if err := p.host.Host(ctx, paneuser.OpCanRead, paneuser.CanReadRequest{Paths: paths}, func(line []byte) error {
+	err := p.host.Host(ctx, paneuser.OpCanRead, paneuser.CanReadRequest{Paths: paths}, func(line []byte) error {
 		var answer paneuser.CanReadAnswer
 		if err := json.Unmarshal(line, &answer); err != nil {
 			return fmt.Errorf("read what the pane user %s answered of a file it was asked about: %w", p.account.Name, err)
@@ -830,26 +875,33 @@ func (p paneUserProbe) keys(ctx context.Context) error {
 		}
 		answers[answer.Path] = answer
 		return nil
-	}); err != nil {
-		if paneuser.Unanswered(err) {
-			return &unansweredProbe{fmt.Errorf("runtime.tmux.pane_user is %s, and the can-read of `legion worker-shim host` as that user ended before it answered which of this daemon's files that user reads: %w", p.account.Name, err)}
-		}
+	})
+	if err != nil && !paneuser.Unanswered(err) {
 		return fmt.Errorf("runtime.tmux.pane_user is %s, and this daemon could not ask that user which of its files it reads: %w; %s", p.account.Name, err, paneUserSudoRule)
 	}
-	if len(answers) != len(paths) {
-		return fmt.Errorf("runtime.tmux.pane_user is %s, and `legion worker-shim host can-read` answered for %d of the %d files it was asked about: %s", p.account.Name, len(answers), len(paths), paneUserSudoRule)
-	}
+	// Every fault an answer named refuses however the helper ended after writing it: a pane that
+	// stops or kills the helper after its line cannot turn a readable key or an unreadable overlay
+	// into an unanswered probe.
 	for _, key := range keys {
-		if answers[key.Path].Readable {
+		if answer, ok := answers[key.Path]; ok && answer.Readable {
 			return fmt.Errorf("runtime.tmux.pane_user is %s, and that user can read %s (%s), which is a key of this daemon's own: every pane would read it. Make it unreadable to that user — `chmod o-rwx,g-rwx %s` as its owner, or move it under a directory only the daemon's user may enter — and start the daemon again",
 				p.account.Name, key.Setting, key.Path, key.Path)
 		}
 	}
 	for _, overlay := range overlays {
-		if answer := answers[overlay.Path]; !answer.Readable {
+		if answer, ok := answers[overlay.Path]; ok && !answer.Readable {
 			return fmt.Errorf("%s names %s, which the pane user %s could not read (%s): a pane's Oh My Pi refuses to start on an overlay it cannot read, and every pane runs as that user",
 				overlay.Setting, overlay.Path, p.account.Name, paneuser.CutText(answer.Why))
 		}
+	}
+	if err != nil {
+		if len(answers) == len(paths) {
+			return &unansweredProbe{fmt.Errorf("runtime.tmux.pane_user is %s, and the can-read of `legion worker-shim host` as that user answered for every file with no fault and then ended before it finished: %w", p.account.Name, err)}
+		}
+		return &unansweredProbe{fmt.Errorf("runtime.tmux.pane_user is %s, and the can-read of `legion worker-shim host` as that user ended before it answered which of this daemon's files that user reads: %w", p.account.Name, err)}
+	}
+	if len(answers) != len(paths) {
+		return fmt.Errorf("runtime.tmux.pane_user is %s, and `legion worker-shim host can-read` answered for %d of the %d files it was asked about: %s", p.account.Name, len(answers), len(paths), paneUserSudoRule)
 	}
 	return nil
 }

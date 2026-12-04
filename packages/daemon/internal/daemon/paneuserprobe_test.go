@@ -77,11 +77,13 @@ func (s probeSwitch) Host(_ context.Context, op string, request any, answer func
 // probedHelper is the pane user's helper as the rows of a probe a pane ends stand it in: each
 // self-test goes to the switch the row points it at (answerWith) — a stand-in helper this process
 // runs, which a pane kills or stops or sudo refuses (paneusertest.StandIn), or one that answers
-// (probeSwitch) — each can-read answers that the pane user reads none of the files it is asked
-// about, and the gate op, which each launch runs once the probe has passed, passes.
+// (probeSwitch) — each can-read goes to canRead where set (answerCanReadWith), else to
+// probeSwitch{}, which answers that the pane user reads none of the files it is asked about, and
+// the gate op, which each launch runs once the probe has passed, passes.
 type probedHelper struct {
 	mu        sync.Mutex
 	selfTest  paneuser.Switch
+	canRead   paneuser.Switch
 	selfTests int
 }
 
@@ -96,7 +98,13 @@ func (h *probedHelper) Host(ctx context.Context, op string, request any, answer 
 		h.mu.Unlock()
 		return selfTest.Host(ctx, op, request, answer)
 	case paneuser.OpCanRead:
-		return probeSwitch{}.Host(ctx, op, request, answer)
+		h.mu.Lock()
+		canRead := h.canRead
+		h.mu.Unlock()
+		if canRead == nil {
+			canRead = probeSwitch{}
+		}
+		return canRead.Host(ctx, op, request, answer)
 	case paneuser.OpGate:
 		line, err := json.Marshal(paneuser.ActLine{Kind: paneuser.LineDone})
 		if err != nil {
@@ -112,6 +120,13 @@ func (h *probedHelper) answerWith(selfTest paneuser.Switch) {
 	h.mu.Lock()
 	defer h.mu.Unlock()
 	h.selfTest = selfTest
+}
+
+// answerCanReadWith sends each can-read from now on to canRead.
+func (h *probedHelper) answerCanReadWith(canRead paneuser.Switch) {
+	h.mu.Lock()
+	defer h.mu.Unlock()
+	h.canRead = canRead
 }
 
 // sent is how many self-tests the daemon has sent.
@@ -534,6 +549,139 @@ func TestTheDaemonRefusesThePaneUserItsOwnKeys(t *testing.T) {
 			if err := launch(ctx); err == nil || !strings.Contains(err.Error(), "ran as root (uid 0)") || !strings.Contains(err.Error(), paneUserSudoRule) {
 				t.Fatalf("a launch whose probe answers that the helper ran as root = %v, want it refused naming that fault", err)
 			}
+		}
+	})
+
+	// A fault the helper answered refuses the boot, `legion config check` and each launch even
+	// when a pane stops the helper after it wrote its line: how the helper ended then reads as
+	// unanswered, which takes back nothing the helper already answered.
+	marshal := func(t *testing.T, v any) string {
+		t.Helper()
+		raw, err := json.Marshal(v)
+		if err != nil {
+			t.Fatal(err)
+		}
+		return string(raw)
+	}
+	for _, tc := range []struct {
+		name  string
+		setup func(t *testing.T, cfg config.Config, account paneuser.Account, clean paneuser.SelfTestAnswer) *probedHelper
+		says  []string
+	}{
+		{
+			name: "self-test answers a fault and then a pane stops the helper",
+			setup: func(t *testing.T, _ config.Config, account paneuser.Account, clean paneuser.SelfTestAnswer) *probedHelper {
+				clean.UID = 0
+				h := &probedHelper{}
+				h.answerWith(paneusertest.StandIn(t, account, paneusertest.Stops(marshal(t, clean))).Switch)
+				return h
+			},
+			says: []string{"ran as root (uid 0)", paneUserSudoRule},
+		},
+		{
+			name: "can-read answers a readable key and then a pane stops the helper",
+			setup: func(t *testing.T, _ config.Config, account paneuser.Account, clean paneuser.SelfTestAnswer) *probedHelper {
+				fault := paneuser.CanReadAnswer{Path: ownEnviron, Readable: true}
+				h := &probedHelper{}
+				h.answerWith(probeSwitch{self: clean})
+				h.answerCanReadWith(paneusertest.StandIn(t, account, paneusertest.Stops(marshal(t, fault))).Switch)
+				return h
+			},
+			says: []string{"this daemon's own environment", ownEnviron, "chmod o-rwx,g-rwx"},
+		},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			cleanFor := func(cfg config.Config, account paneuser.Account) paneuser.SelfTestAnswer {
+				names := slices.Sorted(maps.Keys(tmux.PaneUserEnvironment(tmuxBootEnviron(cfg.StateDir), account)))
+				return paneuser.SelfTestAnswer{UID: account.UID, GID: account.GID, PID: os.Getpid(), Names: names}
+			}
+			checkRefusal := func(t *testing.T, what string, err error) {
+				t.Helper()
+				if err == nil {
+					t.Fatalf("%s refused nothing, want a refusal naming %q", what, tc.says)
+				}
+				for _, want := range tc.says {
+					if !strings.Contains(err.Error(), want) {
+						t.Errorf("%s = %q, want it to name %q", what, err, want)
+					}
+				}
+				if strings.Contains(err.Error(), "ended before it answered") {
+					t.Errorf("%s = %q, want the answered fault and not an unanswered probe", what, err)
+				}
+			}
+			t.Run("boot", func(t *testing.T) {
+				t.Parallel()
+				cfg := testConfig(t)
+				cfg.SlowCommandTimeout = paneusertest.RowBound
+				account := paneuser.Account{Name: "legion-pane", UID: os.Getuid() + 1, GID: os.Getgid(), Home: t.TempDir()}
+				helper := tc.setup(t, cfg, account, cleanFor(cfg, account))
+				cfg, panes := probedStandInPaneUser(cfg, account, helper)
+				o := bootEnviron(cfg, fakeRuntime(fake.NewRuntime(), &built{}))
+				o.paneUser = panes
+				_, err := prepare(cfg, quietLogger(), o)
+				checkRefusal(t, "the boot", err)
+			})
+			t.Run("config check", func(t *testing.T) {
+				t.Parallel()
+				cfg := testConfig(t)
+				cfg.SlowCommandTimeout = paneusertest.RowBound
+				account := paneuser.Account{Name: "legion-pane", UID: os.Getuid() + 1, GID: os.Getgid(), Home: t.TempDir()}
+				helper := tc.setup(t, cfg, account, cleanFor(cfg, account))
+				cfg, panes := probedStandInPaneUser(cfg, account, helper)
+				_, _, err := checkStartWith(cfg, tmuxCheckEnviron(cfg.StateDir, nil), checkGetenv(t), *panes)
+				checkRefusal(t, "legion config check", err)
+			})
+			t.Run("launch", func(t *testing.T) {
+				t.Parallel()
+				cfg := testConfig(t)
+				cfg.SlowCommandTimeout = paneusertest.RowBound
+				account := paneuser.Account{Name: "legion-pane", UID: os.Getuid() + 1, GID: os.Getgid(), Home: t.TempDir()}
+				bootHelper := &probedHelper{}
+				bootHelper.answerWith(paneusertest.StandIn(t, account, "kill -KILL $$\n").Switch)
+				launch, answered := probedLaunchGate(t, cfg, account, bootHelper)
+				faulty := tc.setup(t, cfg, account, answered)
+				bootHelper.answerWith(faulty.selfTest)
+				bootHelper.answerCanReadWith(faulty.canRead)
+				checkRefusal(t, "the launch", launch(context.Background()))
+			})
+		})
+	}
+
+	t.Run("a fault-free self-test answer whose helper a pane then stopped still warns and probes again at each launch", func(t *testing.T) {
+		t.Parallel()
+		cfg := testConfig(t)
+		cfg.SlowCommandTimeout = paneusertest.RowBound
+		f := newFakeOmp(t, "yes")
+		getenv := func(name string) string {
+			if name == "LEGION_OMP_PATH" {
+				return f.path
+			}
+			return os.Getenv(name)
+		}
+		account := paneuser.Account{Name: "legion-pane", UID: os.Getuid() + 1, GID: os.Getgid(), Home: t.TempDir()}
+		names := slices.Sorted(maps.Keys(tmux.PaneUserEnvironment(tmuxBootEnviron(cfg.StateDir), account)))
+		clean := paneuser.SelfTestAnswer{UID: account.UID, GID: account.GID, PID: os.Getpid(), Names: names}
+		helper := &probedHelper{}
+		helper.answerWith(paneusertest.StandIn(t, account, paneusertest.Stops(marshal(t, clean))).Switch)
+		cfg, panes := probedStandInPaneUser(cfg, account, helper)
+		o := bootEnviron(cfg, overrides{getenv: getenv, paneUser: panes})
+		var logged syncBuffer
+
+		p, booted := prepare(cfg, slog.New(slog.NewJSONHandler(&logged, nil)), o)
+		if booted != nil {
+			t.Fatalf("the boot answered %v, want it to warn and go on where a fault-free self-test helper was stopped", booted)
+		}
+		lines := loggedLines(t, logged.String(), probeWarning)
+		if len(lines) != 1 {
+			t.Fatalf("the boot logged the probe's end in %d lines, want one; the log reads:\n%s", len(lines), logged.String())
+		}
+		if err := p.launchGate(context.Background()); err == nil || !strings.Contains(err.Error(), "ended before it finished") {
+			t.Fatalf("a launch while the helper stops after its fault-free answer = %v, want it refused until a run finishes cleanly", err)
+		}
+		helper.answerWith(probeSwitch{self: clean})
+		if err := p.launchGate(context.Background()); err != nil {
+			t.Fatalf("a launch once a run answers cleanly and finishes = %v, want it to start", err)
 		}
 	})
 }

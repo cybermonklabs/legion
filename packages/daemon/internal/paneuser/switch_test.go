@@ -61,9 +61,11 @@ func TestHostStopsAtItsContext(t *testing.T) {
 
 	t.Run("a helper whose output something it started holds open", func(t *testing.T) {
 		t.Parallel()
-		// The helper answers and exits at once, and leaves a process of the pane user's holding
-		// its output: the daemon may signal none of them.
-		host := switchTo(t, "echo '{\"kind\":\"done\"}'\nsleep 30 &\n")
+		// The helper reads its request, as the real one always does first, answers and exits at
+		// once, and leaves a process of the pane user's holding its output: the daemon may signal
+		// none of them. A helper that exited before it read its request would fail the daemon's
+		// write of it, which is no case this row reads.
+		host := switchTo(t, "read -r _\necho '{\"kind\":\"done\"}'\nsleep 30 &\n")
 		var lines []string
 		started := time.Now()
 		err := hosted(t, context.Background(), 15*time.Second, host, func(line []byte) error {

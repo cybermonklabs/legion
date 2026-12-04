@@ -1580,12 +1580,15 @@ These are the steps of the boot that read such a directory, and none of them sto
 - The backfill of a record written before records carried their repository reads the clones' names below `repos/github.com` as the fix-up does, passes over the same entries with one line each, and fills the record from the clones beside them.
   It reads nothing inside a clone, so an empty `.git` or a broken `.git/config` is a clone to it.
 
+- The boot's read of whether the host's Oh My Pi falls back to another model (`retry.modelFallback`, run as the pane user through `run` after supervision opens) runs under a deadline of its own, one minute, apart from the boot's budget.
+  Where the read fails or reaches its bound, the boot logs one warning, reports the `model-fallback` capability unread, makes a fresh budget for the steps after it — recording the boot and starting supervision among them — and goes on, so a pane that stops the read's helper or hangs the profile stops no boot even with no `dispatch_url`.
+
 Each of these steps that passes over or renames aside entries names the first ten of them with a line each, and counts the rest in one more line, whose `unnamed_entries` says how many: a pane that fills a directory with names adds no more lines than that to a boot's log, and the step still passes over or renames aside every one of them.
 The read for an earlier daemon's clone counts each of its three directories on its own, and the fix-up counts the clones it rewrote, with or without a pane user, apart from the entries it passed over.
 A path or a reason a pane or its helper wrote is logged cut to its first 4 KiB, and the line's `cut_bytes` says how many bytes were cut.
 An error a helper answered reaches the daemon cut where the daemon reads it: an error within 4 KiB is whole, and a longer one keeps at most 4 KiB, its start and its end with ` [<n> bytes cut] ` between them, the count of the bytes left out, so the line that logs it says how many bytes were cut.
 
-`legion config check` makes the second of these reads as the boot does and writes nothing, and it makes none of the other four, the gate among them, so it passes every state directory the boot goes on over.
+`legion config check` makes the second of these reads as the boot does and writes nothing, and it makes none of the other five, the gate and the model-fallback read among them, so it passes every state directory the boot goes on over.
 A step added to the boot that reads a directory the pane user writes joins this list and stops no boot over what it finds there.
 With no pane user none of this changes: every entry there is the daemon's own, the fix-up and the backfill stop the boot over one they cannot read, and the gate's refusal stops the boot, as they always have.
 
@@ -1692,11 +1695,13 @@ experiment-arm overlay, which replaces the daemon's own read of them.
 
 A pane runs as the pane user, so it can kill or stop the probe's helper before the helper answers.
 That proves no fault of the setup, and it stops no boot: the boot logs one warning that names the op that did not answer and how it ended, and goes on.
+A fault the helper already answered — another uid, a hidden `/proc`, a dropped variable, a key of the daemon's that user reads or an overlay it cannot — still refuses the boot, `legion config check` and any launch that ran the probe, even when a pane stops or kills the helper after it wrote its line.
+An answer with no fault whose helper a pane then stopped or killed before it finished does not prove the setup either: the boot warns and goes on, and each launch runs the probe again until every op answers whole with no fault and finishes.
 Each launch under the pane user then runs the probe again before its pane starts, under the probe's own bound, and is refused with the probe's reason until a run answers with no fault, so no pane starts on a setup that no probe has proven.
 A run that answers a fault refuses its launch, naming the fault, as the boot would have refused.
 Once a run has answered with no fault, no later launch runs the probe again: what it proves is the sudo rule, this host's `/proc` and the modes of the daemon's own keys, none of which a pane can change.
 Launches that ask while a run is in flight wait together for the one run that starts once it ends, as they do for the boot gate.
-`legion config check` reads the probe by the same rule: it refuses where sudo refused the rule or the probe answered a fault, and prints the boot's warning where a helper of the probe ended before it answered.
+`legion config check` reads the probe by the same rule: it refuses where sudo refused the rule or the probe answered a fault, whatever the helper did after its line, and prints the boot's warning where a helper of the probe ended without proving the setup.
 
 The daemon tells sudo's refusal from a pane's end of the helper by how the process it started ended.
 That process is sudo, whose real and saved uids are root's or the daemon's user's, so no process of the pane user's can signal it.
@@ -1757,7 +1762,8 @@ The acts, the op each sends and its bound:
 - The boot's proof of the sudo rule and its question of which of the daemon's files the pane user reads (`self-test` and `can-read`), and each launch's run of both again where the boot's ended before it answered: one minute each, or `slow_command_timeout_seconds` where that is less.
   A launch whose run of the probe one of these bounds ends fails, naming the op and that bound, and the next launch runs the probe again.
 
-- Each command of the boot's capability reads and role overlays' checks (`run`): two minutes, which holds the minute each such command is given of its own.
+- Each command of the boot's model-fallback read and each role overlays' check (`run`, at the boot and at each launch): two minutes, which holds the minute each such command is given of its own.
+  The boot's model-fallback read shares no budget with the steps after it: where it fails or reaches its bound, the boot warns, reports the capability unread, makes a fresh budget for what follows and goes on.
 
 - A launch's search for the session it resumes (`find-session`): two minutes.
 

@@ -76,9 +76,11 @@ body: |-
     shows no tmux place and, on Claude Code, no window title.
     A pane runs as the pane user, so it can kill or stop the helper of the boot's probe of the sudo rule before that helper answers.
     That proves no fault and stops no boot: the boot logs one warning naming the op and how it ended, and each launch under the pane user runs the probe again before its pane starts, under the probe's own bound, and is refused with the probe's reason until a run answers with no fault, after which no launch runs it again.
-    A refusal of the rule by sudo, which exits 1 before any process of the pane user's runs, and an answer that names a fault, another user, a dropped variable or a key that user reads, still refuse the boot, and `legion config check` refuses and warns by the same rule.
+    A refusal of the rule by sudo, which exits 1 before any process of the pane user's runs, and an answer that names a fault, another user, a hidden `/proc`, a dropped variable, a key that user reads or an overlay it cannot, still refuse the boot, `legion config check` and any launch that ran the probe, even when a pane stops or kills the helper after it wrote its line.
+    An answer with no fault whose helper a pane then stopped or killed before it finished does not prove the setup either: the boot warns and goes on, and each launch probes again until every op answers whole with no fault and finishes.
     The boot's fix-up of the shared clones' credential helper runs under a deadline of its own, two minutes, which no other step of the boot shares, so a pane that holds the fix-up's helper costs each boot those two minutes and the helper's end, and no more.
     With no pane user the same deadline bounds the fix-up in the daemon's own process, and a fix-up it ends refuses the boot, naming the `configure-credential` op and the deadline.
+    The boot's read of whether the host's Oh My Pi falls back to another model (`retry.modelFallback`, through `run`) likewise runs under a deadline of its own, one minute, apart from the boot's budget: where it fails or reaches its bound, the boot warns, reports the capability unread, makes a fresh budget for the steps after it and goes on, so a pane that stops that helper stops no boot even with no `dispatch_url`.
 
     Every act the daemon makes as the pane user runs under a bound of its own: four hours for a
     workspace's or a review clone's provision or removal, `slow_command_timeout_seconds` and a
