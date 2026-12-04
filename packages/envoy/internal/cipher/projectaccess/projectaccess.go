@@ -87,8 +87,8 @@ const KeptAnswerTTL = time.Hour
 // CallTimeout), and one call to Dispatch may take requestTimeout, so a read with no bound of its
 // own could outlast the call it is made for, and the route would answer nobody rather than the
 // rows it lists without the read, the refusal, or the revoke that goes ahead. A caller bounds its
-// read with a timeout of this length on its clock (context.WithTimeout on the wall clock), and
-// takes a read it cut short as one Dispatch did not answer.
+// read with a timeout of this length on its clock, and takes a read it cut short as one Dispatch
+// did not answer.
 const RelayedReadBound = 2 * time.Second
 
 // ReadContext is ctx for one read of Dispatch made under a bounded route (the bounds of

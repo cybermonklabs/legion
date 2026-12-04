@@ -250,8 +250,8 @@ func sweptRoleWakeID(role string, now time.Time) string {
 // count of stored reports. A report that did not reach the stream is logged and not retried: the
 // next sweep raises it again while no live session holds the role and its kept lane still holds a
 // copy that wakes it (raiseKeptRoleWake, keptLaneWakesItsRole). A report the bus refuses before it
-// sends anything, because the deployed stream, as the listener's client last read its subjects,
-// does not capture subject (bus.ErrSubjectNotDeployed, bus.Client.PublishStoredAck), is such a
+// sends anything, because the deployed stream does not capture subject, as a read of its subjects
+// made for the publish confirms (bus.ErrSubjectNotDeployed, bus.Client.PublishStoredAck), is such a
 // report.
 func publishSweptRoleWake(lifetime context.Context, client *bus.Client, logger *logging.Logger, subject, role string, now time.Time) {
 	if client == nil {

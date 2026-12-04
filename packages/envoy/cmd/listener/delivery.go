@@ -395,19 +395,28 @@ func privateProjectOf(subject string) string {
 	return project
 }
 
-// publishOn publishes item on subject, item's own topic or its private form (inForm), on the path
-// the bus takes for subject, as bus.Client.PublishAckWithin publishes an envelope on its own
-// topic, which it calls for an item published there: over core NATS for a role lane, a role lane's
-// exception lane and a topic no stream captures (bus.Client.UsesCoreTransport), and otherwise
-// stored, under the message id PublishAckWithin derives for its subject (bus.EnvelopeMsgID), so a
-// private copy's id names its private subject as Dispatch's own private publishes do. A subject
-// this build stores that the deployed stream does not capture is refused before anything is sent
-// (bus.ErrSubjectNotDeployed), as the topic itself is.
+// publishOn publishes item on subject, item's own topic or its private form (inForm), on the
+// transport the bus judges for subject (bus.Client.PublishTakesJetStream), as
+// bus.Client.PublishAckWithin judges and publishes an envelope on its own topic
+// (publishOnTransport).
 func publishOn(ctx context.Context, client *bus.Client, subject string, item contracts.Envelope) (bus.StoredAck, error) {
+	return publishOnTransport(ctx, client, subject, item, client.PublishTakesJetStream(ctx, subject))
+}
+
+// publishOnTransport publishes item on subject, item's own topic or its private form (inForm), on
+// the transport its caller judged for subject (jetStream, bus.Client.PublishTakesJetStream), as
+// bus.Client.PublishAckOn publishes an envelope on its own topic, which it calls for an item
+// published there: over core NATS when not jetStream, and otherwise stored, under the message id
+// PublishAckOn derives for its subject (bus.EnvelopeMsgID), so a private copy's id names its
+// private subject as Dispatch's own private publishes do. A subject this build stores that the
+// deployed stream does not capture, as a read of its subjects that started after this call
+// confirms, is refused before anything is sent (bus.ErrSubjectNotDeployed), as the topic itself
+// is.
+func publishOnTransport(ctx context.Context, client *bus.Client, subject string, item contracts.Envelope, jetStream bool) (bus.StoredAck, error) {
 	if subject == item.Topic {
-		return client.PublishAckWithin(ctx, item)
+		return client.PublishAckOn(ctx, item, jetStream)
 	}
-	if client.UsesCoreTransport(subject) {
+	if !jetStream {
 		return bus.StoredAck{}, client.PublishCoreContext(ctx, subject, item)
 	}
 	return client.PublishStoredAck(ctx, subject, item, bus.EnvelopeMsgID(item, subject))

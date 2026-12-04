@@ -32,14 +32,24 @@ var errStoredCopyUnread = errors.New("no stored copy read")
 
 // storedPublish is the publish of an envelope on subject, its own topic or that topic's private
 // form (inForm), that returns the stream's acknowledgement: publishOn over the listener's bus
-// client for both routes in the listener (publishOnClient), and a function of the test's own where
-// a test stands in for an answer of the stream's, as keptRolePublish is for a keep.
+// client for the send route (publishOnClient), publishOnTransport over it bound to the transport
+// the publish route decided for that route (publishOnDecided), and a function of the test's own
+// where a test stands in for an answer of the stream's, as keptRolePublish is for a keep.
 type storedPublish func(ctx context.Context, subject string, item contracts.Envelope) (bus.StoredAck, error)
 
-// publishOnClient is the storedPublish of the listener's routes: publishOn over client.
+// publishOnClient is the storedPublish of the send route: publishOn over client.
 func publishOnClient(client *bus.Client) storedPublish {
 	return func(ctx context.Context, subject string, item contracts.Envelope) (bus.StoredAck, error) {
 		return publishOn(ctx, client, subject, item)
+	}
+}
+
+// publishOnDecided is the storedPublish of the publish route: publishOnTransport over client, on
+// the transport the route judged once for subject (bus.Client.PublishTakesJetStream) and counted
+// the message's recipients by (recipientCounts).
+func publishOnDecided(client *bus.Client, jetStream bool) storedPublish {
+	return func(ctx context.Context, subject string, item contracts.Envelope) (bus.StoredAck, error) {
+		return publishOnTransport(ctx, client, subject, item, jetStream)
 	}
 }
 

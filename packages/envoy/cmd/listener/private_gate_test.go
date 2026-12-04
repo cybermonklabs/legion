@@ -310,7 +310,8 @@ func TestListenerDeliversPrivatePrefixOnlyToAllowedTokens(t *testing.T) {
 		// publish route refuses Dispatch's lane, the one family a session follows that names a
 		// project, so the count is read where the route reads it.
 		testwait.Eventually(t, "the known-session store to open", rig.deps.known.Opened)
-		recipients, connected := recipientCounts(t.Context(), rig.deps, gateEvent(8), gateSender, rig.deps.topicAnswer(gateEvent(8)))
+		answer := rig.deps.topicAnswer(gateEvent(8))
+		recipients, connected := recipientCounts(t.Context(), rig.deps, gateEvent(8), gateSender, answer, rig.deps.client.PublishTakesJetStream(t.Context(), answer.form(gateEvent(8))))
 		if recipients == nil || *recipients != 1 || connected == nil || *connected != 1 {
 			t.Fatalf("a publish to %s counts recipients %s and connected %s; want 1 and 1, the follower that sees PRIV alone", gateEvent(8), countOf(recipients), countOf(connected))
 		}

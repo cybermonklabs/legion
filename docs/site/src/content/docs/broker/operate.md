@@ -103,8 +103,19 @@ Rolling back below that build is four steps, in this order:
    ```text
    revoke-dispatch-signins: revoked 2 Dispatch sign-ins
    ```
-4. Roll the build back. No Dispatch sign-in is left for the earlier build to read as a machine
-   login.
+
+   It exits 0 when it revoked every live sign-in, none included, and 1 after a failure. A failure
+   once the database is open prints that line first, with how many it revoked before the failure,
+   and then the error; one before it opens the database, such as a `BROKER_DATABASE_URL` it cannot
+   load or a database it cannot reach, prints only the error (`revokeDispatchSignIns` in
+   `packages/envoy/cmd/cipherd/revoke_dispatch_signins.go`).
+4. Roll the build back only after a run of step 3 exits 0. An exit of 1 can leave Dispatch sign-ins
+   live, and the earlier build would decide and trade each of them as a machine login, which reads
+   its person's secrets. After an exit of 1, run step 3 again until it exits 0. A second run is
+   safe: it selects only the sign-ins that no revoke has ended, ends each in a transaction of its
+   own, and exits 0 when it ends all of them, none included (`enroll.Service.RevokeDispatchSignIns`
+   in `packages/envoy/internal/cipher/enroll/dispatch_signin.go`). After an exit of 0, no Dispatch
+   sign-in is left for the earlier build to read as a machine login.
 
 `GET /.well-known/oauth-authorization-server` is that metadata, RFC 8414. It needs no credential,
 since it is what a client reads before it holds one, and nothing in it is a fact a caller could
