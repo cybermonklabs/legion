@@ -17,7 +17,9 @@ import (
 	"github.com/jackc/pgx/v5/pgxpool"
 
 	"github.com/sjawhar/envoy/internal/dispatch/duty"
+	"github.com/sjawhar/envoy/internal/metrics"
 	"github.com/sjawhar/envoy/internal/pgmigrate"
+	"github.com/sjawhar/envoy/internal/pgtrace"
 	"github.com/sjawhar/envoy/pgdsn"
 )
 
@@ -65,21 +67,44 @@ const poolSizeParam = "pool_max_conns"
 // DSNSetting names the setting Dispatch's DSN comes from, as the store's refusals name it (pgdsn).
 const DSNSetting = "DATABASE_URL"
 
+// OpenOption configures Open.
+type OpenOption func(*openOptions)
+
+type openOptions struct {
+	statementRegistry *metrics.Registry
+}
+
+// ObservingStatements enables per-statement timing into registry before Open sends its first
+// statement (its reachability ping), so boot statements — the ping, the migration run, and the
+// rename read — are observed from the start.
+func ObservingStatements(registry *metrics.Registry) OpenOption {
+	return func(o *openOptions) {
+		o.statementRegistry = registry
+	}
+}
+
 // Open connects to databaseURL and verifies the database is reachable. The pool's size is
 // sharedPoolSize: how many connections Dispatch may hold is a property of Dispatch, not of the
 // string that names its database. Its pool is PoolConfig's, so every connection it opens scans
 // timestamptz in UTC and carries sessionSettings, as every connection opened from Pool.Config
 // does; each also adds each statement and each wait for a connection a request makes to that
-// request's access-log line (requestTimer), gives back a large statement's encoded arguments
-// when it returns to its pool (argumentReleaser), and times every wait for one of its connections
-// under the pool's name once ObserveAcquires is called (poolTracer, SharedPoolName). The pools
-// Pool.separate copies from its configuration do all five, each under its own name. A URL
-// holding an "@" after its user part, where a password holding an "@" or a "/" leaves part of
-// itself, is refused by DSNSetting alone before anything connects
-// (pgdsn.Refusal), and every failure to parse, open or reach the database is named without the
-// URL's password (pgdsn.ConnectError, which PoolConfig's and ConnConfig's parse answers too),
-// since Dispatch logs it.
-func Open(ctx context.Context, databaseURL string) (*Store, error) {
+// request's access-log line (requestTimer), times each statement into StatementDurationMetric once
+// ObserveStatements or ObservingStatements is given a registry (statementTimer), gives back a large
+// statement's encoded arguments when it returns to its pool (argumentReleaser), and times every
+// wait for one of its connections under the pool's name once ObserveAcquires is called (poolTracer,
+// SharedPoolName). The pools Pool.separate copies from its configuration do all six, each under its
+// own name. A URL holding an "@" after its user part, where a password holding an "@" or a "/"
+// leaves part of itself, is refused by DSNSetting alone before anything connects (pgdsn.Refusal),
+// and every failure to parse, open or reach the database is named without the URL's password
+// (pgdsn.ConnectError, which PoolConfig's and ConnConfig's parse answers too), since Dispatch logs
+// it.
+func Open(ctx context.Context, databaseURL string, options ...OpenOption) (*Store, error) {
+	var opts openOptions
+	for _, option := range options {
+		if option != nil {
+			option(&opts)
+		}
+	}
 	if err := pgdsn.Refusal(DSNSetting, databaseURL); err != nil {
 		return nil, err
 	}
@@ -102,11 +127,22 @@ func Open(ctx context.Context, databaseURL string) (*Store, error) {
 	if err != nil {
 		return nil, pgdsn.ConnectError(DSNSetting, databaseURL, err)
 	}
-	if err := pool.Ping(ctx); err != nil {
+	wrapped := NewPool(pool)
+	if opts.statementRegistry != nil {
+		wrapped.ObserveStatements(opts.statementRegistry)
+	}
+	pingConn, err := pool.Acquire(ctx)
+	if err != nil {
 		pool.Close()
 		return nil, pgdsn.ConnectError(DSNSetting, databaseURL, err)
 	}
-	return &Store{Pool: NewPool(pool)}, nil
+	err = pgtrace.Untraced(ctx, pingConn.Conn(), "-- ping", pingConn.Conn().Ping)
+	pingConn.Release()
+	if err != nil {
+		pool.Close()
+		return nil, pgdsn.ConnectError(DSNSetting, databaseURL, err)
+	}
+	return &Store{Pool: wrapped}, nil
 }
 
 // sessionSettings are the server settings every connection Dispatch opens on its database sends in
@@ -150,6 +186,7 @@ func PoolConfig(databaseURL string) (*pgxpool.Config, error) {
 	}
 	config.AfterConnect = scanTimestampsInUTC
 	applySessionSettings(config.ConnConfig)
+	config.ConnConfig.Tracer = withStatementTime(config.ConnConfig.Tracer)
 	return config, nil
 }
 
