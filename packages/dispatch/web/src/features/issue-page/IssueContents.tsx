@@ -2,6 +2,7 @@ import { useQuery } from "@tanstack/react-query";
 import { type KeyboardEvent, type ReactNode, useEffect, useMemo, useRef, useState } from "react";
 
 import { whoAmIQuery } from "../../api/queries";
+import { pagePillShapeClassName } from "../../components/Chip";
 import {
   pageFailedText,
   pageGuideBg,
@@ -356,9 +357,9 @@ export function ContentsList({
         </h2>
         <button
           aria-pressed={focusBranch}
-          className={`inline-flex items-center gap-[7px] rounded-full border py-px pr-2.5 pl-1 text-xs leading-5 font-medium whitespace-nowrap ${pagePaperBg} ${
+          className={`${pagePillShapeClassName} inline-flex items-center gap-[7px] whitespace-nowrap ${pagePaperBg} ${
             focusBranch ? `${pageInkBorder} ${pageInkText}` : `${pageHairBorder} ${pageMutedText}`
-          } ${focusVisibleRing}`}
+          }`}
           onClick={() => onFocusBranch(current)}
           type="button"
           {...pageChrome}

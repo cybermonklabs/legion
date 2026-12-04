@@ -6,6 +6,7 @@ import { api } from "../../api/client";
 import { projectArchitectureSourcesQuery } from "../../api/queries";
 import type { IssueComponents, IssueDetails } from "../../api/types";
 import { CappedGroup } from "../../components/CappedGroup";
+import { pillClassName, pillWrapShapeClassName } from "../../components/Pill";
 import { QueryError } from "../../components/QueryError";
 import {
   type PageWords,
@@ -13,13 +14,7 @@ import {
   useTooltips,
   withoutEllipsis,
 } from "../../components/tooltips";
-import {
-  badgeHigh,
-  badgePrimary,
-  pageFailedText,
-  pageLabelChip,
-  pageWaitingChip,
-} from "../../theme/classes";
+import { badgeHigh, badgePrimary, pageFailedText, pageWaitingChip } from "../../theme/classes";
 import {
   dangerText,
   linkHoverText,
@@ -205,7 +200,11 @@ export function IssueComponentsLine({
   const chips = [
     ...(components.ids ?? []).map((id) => (
       <span
-        className={`inline-flex ${part} items-center rounded-full px-2 py-0.5 text-xs font-medium ${page === null ? `${badgePrimary.bg} ${badgePrimary.text}` : pageLabelChip}`}
+        className={
+          page === null
+            ? `${pillWrapShapeClassName()} ${badgePrimary.bg} ${badgePrimary.text}`
+            : pillClassName("label", true)
+        }
         data-component-chip={limit === undefined ? undefined : ""}
         hidden={drawnChips?.has(id) === false}
         key={id}
@@ -216,7 +215,11 @@ export function IssueComponentsLine({
     )),
     ...(components.unknown ?? []).map((id) => (
       <span
-        className={`inline-flex ${part} items-center rounded-full px-2 py-0.5 text-xs font-medium ${page === null ? `${badgeHigh.bg} ${badgeHigh.text}` : pageWaitingChip}`}
+        className={
+          page === null
+            ? `${pillWrapShapeClassName()} ${badgeHigh.bg} ${badgeHigh.text}`
+            : `${pillWrapShapeClassName()} gap-1 ${pageWaitingChip}`
+        }
         data-component-chip={limit === undefined ? undefined : ""}
         hidden={drawnChips?.has(id) === false}
         key={`retired-${id}`}

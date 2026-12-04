@@ -1,10 +1,11 @@
 import { type FormEvent, type ReactNode, type Ref, useEffect, useRef } from "react";
 import { Link } from "react-router-dom";
 
+import { pillClassName } from "../../components/Pill";
 import { TruncatedText } from "../../components/TruncatedText";
 import { inputMethodKey } from "../../hooks/inputMethodKey";
 import { useFocusHandOff } from "../../hooks/useFocusHandOff";
-import { surfaceMutedStrongBg, textSecondaryHoverToPrimary } from "../../theme/classes";
+import { textSecondaryHoverToPrimary } from "../../theme/classes";
 import {
   borderTransparent,
   dangerText,
@@ -17,7 +18,6 @@ import {
   secondaryButtonText,
   textMutedHoverToSecondary,
   textMutedOnSurface,
-  textSecondaryOnSurface,
 } from "../../theme/shell-classes";
 import { AgentName, useAgentText } from "../refs/AgentName";
 import { buildIssuePath } from "../refs/page-routes";
@@ -232,7 +232,7 @@ export function IssueRouteDetails({
     <button
       aria-describedby={routeHintId}
       aria-label={routeLabel}
-      className={`inline-flex min-h-11 min-w-0 max-w-full items-center truncate rounded-full px-3 py-2 text-left text-sm outline-none focus-visible:ring-2 xl:px-2 ${surfaceMutedStrongBg} ${textSecondaryOnSurface} ${textSecondaryHoverToPrimary} ${focusVisibleRing}`}
+      className={`${pillClassName("selected-label", false, true)} min-h-11 text-left outline-none focus-visible:ring-2 ${textSecondaryHoverToPrimary} ${focusVisibleRing}`}
       disabled={isClosed}
       onClick={() => onEditingChange(true)}
       ref={handOff.opener}
@@ -302,7 +302,7 @@ export function IssueParentDetails({
         // does not contain the visible text leaves the control out of reach of a voice user
         // (WCAG 2.5.3, axe's `label-content-name-mismatch`).
         aria-label={parent === null ? "None, set parent issue" : "Edit parent issue"}
-        className={`inline-flex min-h-11 shrink-0 items-center rounded-full px-3 py-2 text-left text-sm outline-none focus-visible:ring-2 xl:px-2 ${surfaceMutedStrongBg} ${textSecondaryOnSurface} ${textSecondaryHoverToPrimary} ${focusVisibleRing}`}
+        className={`${pillClassName("selected-label")} min-h-11 text-left outline-none focus-visible:ring-2 ${textSecondaryHoverToPrimary} ${focusVisibleRing}`}
         disabled={form.isClosed}
         onClick={() => onEditingChange(true)}
         ref={handOff.opener}

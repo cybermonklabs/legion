@@ -25,6 +25,7 @@ import { CappedGroup } from "../../components/CappedGroup";
 import { ARM_ON_PRESS, focusOnMount, useFocusPlace } from "../../components/focus-place";
 import { heldPress } from "../../components/held-press";
 import { type ListMarks, MultiSelect } from "../../components/MultiSelect";
+import { pillShapeClassName } from "../../components/Pill";
 import { PinButton } from "../../components/PinButton";
 import { QueryError } from "../../components/QueryError";
 import { inputMethodKey } from "../../hooks/inputMethodKey";
@@ -489,7 +490,7 @@ export function IssueHeader({
         <button
           aria-expanded={subscribersOpen}
           aria-label={subscribersCounted ? `Subscribers: ${subscriberList.length}` : "Subscribers"}
-          className={`inline-flex min-h-11 items-center rounded-full px-3 py-2 text-sm font-medium outline-none focus-visible:ring-2 md:min-h-8 md:py-1 xl:px-2 ${surfaceMutedStrongBg} ${textSecondaryHoverToPrimary} ${focusVisibleRing}`}
+          className={`${pillShapeClassName} min-h-11 outline-none focus-visible:ring-2 md:min-h-8 ${surfaceMutedStrongBg} ${textSecondaryHoverToPrimary} ${focusVisibleRing}`}
           onClick={() => setSubscribersOpen((open) => !open)}
           type="button"
         >
@@ -508,7 +509,7 @@ export function IssueHeader({
             aria-controls={referencesPanelId}
             aria-expanded={referencesOpen}
             aria-label={`Referenced by (${issue.referenced_by_count})`}
-            className={`inline-flex min-h-11 items-center rounded-full px-3 py-2 text-sm font-medium outline-none focus-visible:ring-2 md:min-h-8 md:py-1 xl:px-2 ${surfaceMutedStrongBg} ${textSecondaryHoverToPrimary} ${focusVisibleRing}`}
+            className={`${pillShapeClassName} min-h-11 outline-none focus-visible:ring-2 md:min-h-8 ${surfaceMutedStrongBg} ${textSecondaryHoverToPrimary} ${focusVisibleRing}`}
             onClick={() => setReferencesOpen((open) => !open)}
             type="button"
           >
@@ -712,7 +713,7 @@ export function IssueHeader({
                 select set to the value it holds fires nothing. A list that stood open as the hold
                 began picks nothing. */}
             <span
-              className={`flex min-h-11 shrink-0 items-center rounded-full border text-sm font-semibold uppercase tracking-wide md:min-h-8 has-focus-visible:ring-2 ${hasFocusVisibleRing} ${borderDefault} ${statusPill.bg} ${statusPill.text}`}
+              className={`flex min-h-11 shrink-0 items-center rounded-full border uppercase tracking-wide md:min-h-8 has-focus-visible:ring-2 ${hasFocusVisibleRing} ${borderDefault} ${statusPill.bg} ${statusPill.text}`}
             >
               <MultiSelect
                 ariaDisabled={statusHeld}
@@ -729,7 +730,7 @@ export function IssueHeader({
                 optionLabel={statusText}
                 options={selectableStatuses}
                 searchLabel="Search statuses"
-                triggerClassName="flex cursor-pointer items-center self-stretch rounded-full px-2 outline-none sm:px-3 xl:px-2 refused:cursor-not-allowed refused:opacity-50"
+                triggerClassName={`${pillShapeClassName} cursor-pointer self-stretch outline-none refused:cursor-not-allowed refused:opacity-50`}
                 value={shownStatus}
               >
                 <span className="flex items-center gap-2">
@@ -779,7 +780,7 @@ export function IssueHeader({
           >
             {whoseTurn === null ? null : (
               <span
-                className={`inline-flex shrink-0 items-center rounded-full border px-3 py-1 text-xs font-semibold ${calloutWarningBorder} ${calloutWarningBg} ${calloutWarningText}`}
+                className={`${pillShapeClassName} border ${calloutWarningBorder} ${calloutWarningBg} ${calloutWarningText}`}
                 data-testid="issue-whose-turn"
               >
                 {whoseTurn}

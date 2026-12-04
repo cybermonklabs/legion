@@ -41,11 +41,23 @@ import type {
 } from "../../api/types";
 import { CopyButton } from "../../components/CopyButton";
 import { MultiSelect } from "../../components/MultiSelect";
-import { approvalPillClassName, LabelPill, Pill, StatusPill } from "../../components/Pill";
+import {
+  approvalPillClassName,
+  LabelPill,
+  Pill,
+  pillClassName,
+  pillShapeClassName,
+  pillWrapShapeClassName,
+  StatusPill,
+} from "../../components/Pill";
 import { PinButton } from "../../components/PinButton";
 import { RefusableButton } from "../../components/RefusableButton";
 import { withoutEllipsis } from "../../components/tooltips";
 import {
+  badgeHigh,
+  badgeLow,
+  badgeMed,
+  badgePrimary,
   pageFailedText,
   pageHairBorder,
   pageHeaderControl,
@@ -54,6 +66,9 @@ import {
 } from "../../theme/classes";
 import {
   borderDefault,
+  calloutWarningBg,
+  calloutWarningBorder,
+  calloutWarningText,
   focusVisibleRing,
   inputClasses,
   pageInkText,
@@ -1487,9 +1502,9 @@ test("the priorities' trigger has the height of its siblings in Details", async 
 // whole.
 test("chipClassName replaces the chip's class and lets labels wrap", async () => {
   const given = "rounded-[5px] border px-1.5 leading-5";
-  // Today's chip wraps a long label inside its box (INFRA-5200), as the new page's does.
-  const mainChip =
-    "inline-flex min-h-11 max-w-full items-center rounded-full px-3 py-1 text-xs font-medium [overflow-wrap:anywhere] sm:min-h-7 sm:px-2 bg-slate-200 dark:bg-slate-700 text-slate-700 dark:text-slate-300";
+  // Today's chip is the selected label's pill that wraps (`pillClassName`, INFRA-7677), so it
+  // wraps a long label inside its box (INFRA-5200), as the new page's does.
+  const mainChip = `${pillClassName("selected-label", false, true)} min-h-11 sm:min-h-7`;
   // The rail's line wraps on both pages (INFRA-5200): the new page draws it in its Details.
   const mainRail = "relative flex min-w-0 flex-wrap items-center gap-1";
   const labels = (chipClassName: string | undefined) => (
@@ -1546,8 +1561,7 @@ test("inside NoTooltips a label chip wraps a long label and is never cut", () =>
   const long = "dispatchissuepagedetailslabelwithnospace";
   expect(long).toHaveLength(40);
   expect(long).not.toMatch(/\s/u);
-  const mainChip =
-    "inline-flex min-h-11 max-w-full items-center rounded-full px-3 py-1 text-xs font-medium [overflow-wrap:anywhere] sm:min-h-7 sm:px-2 bg-slate-200 dark:bg-slate-700 text-slate-700 dark:text-slate-300";
+  const mainChip = `${pillClassName("selected-label", false, true)} min-h-11 sm:min-h-7`;
   const wraps = ["[overflow-wrap:anywhere]", "max-w-full"];
 
   for (const chipClassName of [undefined, given]) {
@@ -2100,13 +2114,12 @@ test("the default shapes keep their recorded class strings", async () => {
       "border-t px-3 py-2 text-sm border-slate-200 dark:border-slate-800 text-rose-700 dark:text-rose-400",
 
     // features/issue/IssueComponentsLine.tsx as today's Details draws it: a line that wraps, and
-    // chips and words that break inside themselves.
+    // chips and words that break inside themselves. Its chips take the pill's shape that wraps
+    // (`pillWrapShapeClassName`, INFRA-7677) with the colours they had.
     "IssueComponentsLine line":
       "flex min-w-0 flex-wrap items-center gap-2 text-sm text-slate-700 dark:text-slate-300",
-    "IssueComponentsLine chip":
-      "inline-flex min-w-0 [overflow-wrap:anywhere] items-center rounded-full px-2 py-0.5 text-xs font-medium bg-sky-100 dark:bg-sky-950 text-sky-800 dark:text-sky-300",
-    "IssueComponentsLine retired chip":
-      "inline-flex min-w-0 [overflow-wrap:anywhere] items-center rounded-full px-2 py-0.5 text-xs font-medium bg-amber-100 dark:bg-amber-950 text-amber-800 dark:text-amber-300",
+    "IssueComponentsLine chip": `${pillWrapShapeClassName()} ${badgePrimary.bg} ${badgePrimary.text}`,
+    "IssueComponentsLine retired chip": `${pillWrapShapeClassName()} ${badgeHigh.bg} ${badgeHigh.text}`,
     "IssueComponentsLine inherited from":
       "min-w-0 [overflow-wrap:anywhere] text-xs text-slate-500 dark:text-slate-400",
     "IssueComponentsLine inherited link":
@@ -2120,8 +2133,8 @@ test("the default shapes keep their recorded class strings", async () => {
 
     "IssueLabels line": "relative mt-2 flex flex-wrap items-center gap-2",
     "IssueLabels rail line": "relative flex min-w-0 flex-wrap items-center gap-1",
-    "IssueLabels chip":
-      "inline-flex min-h-11 max-w-full items-center rounded-full px-3 py-1 text-xs font-medium [overflow-wrap:anywhere] sm:min-h-7 sm:px-2 bg-slate-200 dark:bg-slate-700 text-slate-700 dark:text-slate-300",
+    // The selected label's pill that wraps (INFRA-7677), with its 44 px touch target below `sm`.
+    "IssueLabels chip": `${pillClassName("selected-label", false, true)} min-h-11 sm:min-h-7`,
     "IssueLabels trigger":
       "min-h-11 shrink-0 rounded-lg border px-3 py-1 text-xs font-medium whitespace-nowrap sm:min-h-7 sm:px-2 border-slate-300 dark:border-slate-700 text-slate-700 dark:text-slate-300 not-refused:hover:border-sky-500 dark:not-refused:hover:border-sky-400 refused:text-slate-400 dark:refused:text-slate-600",
 
@@ -2167,19 +2180,17 @@ test("the default shapes keep their recorded class strings", async () => {
     RouteReachUnknownMarker: "text-xs text-slate-500 dark:text-slate-400",
     UnresponsiveRouteMarker:
       "inline-flex min-w-0 max-w-full items-center gap-1 text-xs text-slate-500 dark:text-slate-400",
-    UnreachableRouteMarker:
-      "inline-flex min-w-0 max-w-full items-center gap-1 rounded-full border px-2 py-0.5 text-xs font-semibold border-amber-200 dark:border-amber-900 bg-amber-50 dark:bg-amber-950 text-amber-950 dark:text-amber-300",
+    // The pill's shape (INFRA-7677), which shrinks in its line, with the colours it had.
+    UnreachableRouteMarker: `${pillShapeClassName} min-w-0 max-w-full gap-1 border ${calloutWarningBorder} ${calloutWarningBg} ${calloutWarningText}`,
 
     "GitHubLink link":
       "inline-flex max-w-full items-center gap-2 text-sm underline text-sky-700 dark:text-sky-400 hover:text-sky-900 dark:hover:text-sky-300",
-    "GitHubLink state":
-      "shrink-0 rounded-full px-2 py-0.5 text-xs bg-slate-100 dark:bg-slate-800 text-slate-700 dark:text-slate-300",
-    // `main`'s features/issue/GitHubLink.tsx: a pull request's state chip, merged, and its
-    // checks chip.
-    "GitHubLink state, merged":
-      "shrink-0 rounded-full px-2 py-0.5 text-xs bg-slate-100 dark:bg-slate-800 text-slate-700 dark:text-slate-300",
-    "GitHubLink checks":
-      "shrink-0 rounded-full px-2 py-0.5 text-xs bg-slate-100 dark:bg-slate-800 text-slate-700 dark:text-slate-300",
+    // features/issue/GitHubLink.tsx outside `NoTooltips`: a reference's state chip, and a pull
+    // request's state chip, merged, and its checks chip, each in the pill's shape (INFRA-7677)
+    // with the colours it had.
+    "GitHubLink state": `${pillShapeClassName} ${badgeLow.bg} ${badgeLow.text}`,
+    "GitHubLink state, merged": `${pillShapeClassName} ${badgeLow.bg} ${badgeLow.text}`,
+    "GitHubLink checks": `${pillShapeClassName} ${badgeLow.bg} ${badgeLow.text}`,
 
     "SubscribedAgents heading": "text-sm font-semibold text-slate-700 dark:text-slate-300",
 
@@ -2247,8 +2258,8 @@ test("the default shapes keep their recorded class strings", async () => {
 
     // `main`'s features/doc/ProofDocument.tsx: the open-decisions `<nav>`.
     "ProofDocument open decisions navigator": "flex min-h-11 items-center gap-2 md:h-7 md:min-h-0",
-    "ProofDocument open decisions":
-      "inline-flex h-6 shrink-0 items-center rounded-full px-2 text-xs font-semibold bg-sky-100 dark:bg-sky-950 text-sky-800 dark:text-sky-300",
+    // The count takes the pill's shape (INFRA-7677) with the colours it had.
+    "ProofDocument open decisions": `${pillShapeClassName} ${badgeMed.bg} ${badgeMed.text}`,
     "ProofDocument open decision link":
       "block min-w-0 max-w-[90ch] truncate text-sm font-medium underline text-sky-700 dark:text-sky-400 hover:text-sky-900 dark:hover:text-sky-300",
     "ProofDocument Next open decision":
