@@ -6,6 +6,8 @@ import { mkdirSync, readFileSync, writeFileSync } from "node:fs";
 import path from "node:path";
 import { daemonContract } from "@legion/contracts/daemon-contract";
 import {
+  LegionControllerRegisterResponse,
+  type LegionControllerRegistration,
   LegionGrantResponse,
   LegionRegisterResponse,
   type LegionRegistration,
@@ -117,24 +119,38 @@ export function lineOf(standin: Standin, route: string): StandinLogLine {
   return line;
 }
 
-/** The claim the stand-in registers for the boot token, as the plugin's boot registers it. */
-export async function register(standin: Standin): Promise<LegionRegistration> {
+async function registrationBody(standin: Standin): Promise<unknown> {
   const response = await post(standin, "/legion/v1/claims/register", {
     bootToken: standin.bootToken,
   });
   expect(response.status).toBe(200);
-  return LegionRegisterResponse.parse(await response.json());
+  return response.json();
+}
+
+/** The tree claim the stand-in registers for the boot token. */
+export async function register(standin: Standin): Promise<LegionRegistration> {
+  return LegionRegisterResponse.parse(await registrationBody(standin));
+}
+
+/** The project's controller claim, which carries neither tree field. */
+export async function registerController(standin: Standin): Promise<LegionControllerRegistration> {
+  const raw = await registrationBody(standin);
+  expect(raw).not.toHaveProperty("tree");
+  expect(raw).not.toHaveProperty("issue");
+  return LegionControllerRegisterResponse.parse(raw);
 }
 
 export const SESSION = "rig-session-1";
 
 /** A grant of the claim, as the `legion` tool mints one before each daemon call. */
-export async function grant(standin: Standin, claim: LegionRegistration): Promise<string> {
+export async function grant(
+  standin: Standin,
+  claim: LegionRegistration | LegionControllerRegistration
+): Promise<string> {
   const response = await post(standin, "/legion/v1/grants", {
     sessionId: SESSION,
     secret: claim.secret,
-    tree: claim.tree,
-    issue: claim.issue,
+    ...("tree" in claim ? { tree: claim.tree, issue: claim.issue } : {}),
   });
   expect(response.status).toBe(200);
   return LegionGrantResponse.parse(await response.json()).grantId;
