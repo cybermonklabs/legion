@@ -187,8 +187,8 @@ func TestAPassHeldOpenReadsAsRunning(t *testing.T) {
 	h.listHead()
 	instance := registerProcess(t, h.pool, 0)
 	h.reconciler.Instance = func() string { return instance }
-	// The pass stays open until the test ends its fake deadline, or GitHub's real 20 s request
-	// timeout ends the held read. The row reads below occur inside that window.
+	// The pass stays open until the test ends its fake deadline (endBound), or the test gives up:
+	// the client ends a held read at that give-up and not at a timer of its own (fakeGitHub.client).
 	h.reconciler.PassTimeout = 10 * time.Second
 	h.boundByTheTest()
 	h.github.stall(checkRunsPath)

@@ -276,20 +276,29 @@ func (w *watchWaits) idleAfter(time.Duration, func()) kvwatch.Timer {
 func (w *watchWaits) armed(t *testing.T, what string, delay time.Duration) *watchWait {
 	t.Helper()
 	w.mu.Lock()
-	defer w.mu.Unlock()
 	for i := len(w.waits) - 1; i >= 0; i-- {
 		if w.waits[i].delay == delay && !w.waits[i].stopped.Load() {
-			return w.waits[i]
+			wait := w.waits[i]
+			w.mu.Unlock()
+			return wait
 		}
 	}
-	var pending []time.Duration
+	w.mu.Unlock()
+	t.Fatalf("the verify watch armed no %s (%s); armed waits: %v", what, delay, w.pending())
+	return nil
+}
+
+// pending is the delay of each wait armed and not stopped, oldest first.
+func (w *watchWaits) pending() []time.Duration {
+	w.mu.Lock()
+	defer w.mu.Unlock()
+	var delays []time.Duration
 	for _, wait := range w.waits {
 		if !wait.stopped.Load() {
-			pending = append(pending, wait.delay)
+			delays = append(delays, wait.delay)
 		}
 	}
-	t.Fatalf("the verify watch armed no %s (%s); armed waits: %v", what, delay, pending)
-	return nil
+	return delays
 }
 
 // After the bucket is deleted and created again, the listing answers the new bucket's requests,
@@ -347,13 +356,16 @@ func TestAfterTheCIBucketIsCreatedAgainTheVerifyListingIsTheNewBuckets(t *testin
 const restartReconnectWait = 20 * time.Millisecond
 
 // After the NATS server restarts, the watch goes on: a request written after the restart is listed,
-// and no new watch is made for the reconnect. nats.go's ordered consumer, which the server lost with
-// the restart, is created again resuming at the record after the last one it delivered, past the
-// bucket's first sequence; a new watch would start at that first sequence and walk the stream.
+// and no new watch is made for the reconnect, nor for the first read of the restarted server's
+// stream. nats.go's ordered consumer, which the server lost with the restart, is created again
+// resuming at the record after the last one it delivered, past the bucket's first sequence; a new
+// watch would start at that first sequence and walk the stream.
 func TestAfterTheNATSServerRestartsTheVerifyWatchResumesWithNoNewWatch(t *testing.T) {
 	t.Parallel()
 	server, uri := testnats.Start(t)
 	h := newVerifyHarnessOn(t, verdictAppID, uri, bus.WithReconnectWait(restartReconnectWait))
+	var waits watchWaits
+	h.reconciler.Open = h.openWriter(h.ciClock.Now, waits.options()...)
 	before := verifyHead(1)
 	h.waitListed(before, h.mustPutVerifyRequest(h.ciBucket(), before, 1))
 	creates := h.followVerifyCreates()
@@ -384,6 +396,21 @@ func TestAfterTheNATSServerRestartsTheVerifyWatchResumesWithNoNewWatch(t *testin
 		revision, err := putVerifyRequest(t, kv, after, 1)
 		return revision, err == nil
 	})
+	h.waitListed(after, revision)
+	// Once the client has reconnected, the watcher reads its stream again at its next stream
+	// probe, 2 s on: the record of after came within kvwatch's streamConfirmMaxAge (4 s) of the
+	// last read, so it waited for no read of its own. The test would end before that probe, and
+	// watchWaits holds it, so the test fires it: what the watch does when it reads the restarted
+	// server's stream is part of what this test checks. A probe that took that stream for another
+	// arms a re-read of the bucket whole, a new watch, which watchWaits holds and the check below
+	// names. One that stopped the copy with no re-read armed has the listing after it make the
+	// watch again, before the creates are taken.
+	waits.armed(t, "stream probe", 2*time.Second).fire()
+	if pending := waits.pending(); !slices.Equal(pending, []time.Duration{2 * time.Second}) {
+		t.Fatalf("after the stream probe of the restarted server the verify watch has %v armed, "+
+			"want only its next probe (2s): the probe took the stream for another and armed a "+
+			"re-read of the bucket whole, a new watch", pending)
+	}
 	h.waitListed(after, revision)
 
 	first := h.ciStreamInfo().State.FirstSeq

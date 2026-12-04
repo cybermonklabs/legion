@@ -23,6 +23,7 @@ import (
 	"github.com/sjawhar/envoy/internal/clock/clocktest"
 	"github.com/sjawhar/envoy/internal/dispatch/auth"
 	"github.com/sjawhar/envoy/internal/dispatch/githubapp"
+	"github.com/sjawhar/envoy/internal/dispatch/githubapp/githubapptest"
 	"github.com/sjawhar/envoy/internal/githubtest"
 )
 
@@ -481,7 +482,9 @@ var appKeyPEM = sync.OnceValues(func() (string, error) {
 // client is a githubapp.Client on the binary's App key (appKeyPEM), pointed at this stand-in,
 // obeying and recording the shared rate limits as every Dispatch process's client does, with
 // options added. It reads a limit's wait against the stand-in's clock, the one each reset is
-// stamped from, so the wait it reads and records is exactly the one the stand-in names.
+// stamped from, so the wait it reads and records is exactly the one the stand-in names. Each call
+// it sends ends at the test's give-up and not at githubapp.RequestTimeout's 20 s of the wall
+// clock, so only the test's own step or its give-up ends a call the stand-in holds (stall).
 func (f *fakeGitHub) client(limits githubapp.Limits, options ...githubapp.Option) *githubapp.Client {
 	f.t.Helper()
 	text, err := appKeyPEM()
@@ -489,7 +492,8 @@ func (f *fakeGitHub) client(limits githubapp.Limits, options ...githubapp.Option
 		f.t.Fatalf("generate App key: %v", err)
 	}
 	base := githubtest.Server(f.t, githubtest.Spec{Handle: f.serve})
-	defaults := []githubapp.Option{githubapp.WithLimits(limits), githubapp.WithRateLimitClock(f.clock)}
+	defaults := []githubapp.Option{githubapp.WithLimits(limits), githubapp.WithRateLimitClock(f.clock),
+		githubapp.WithRequestDeadline(githubapptest.RequestDeadlineAtTheGiveUp(f.t))}
 	client, err := githubapp.New(&auth.AppConfig{ClientID: "Iv1.cireconcile", PEM: text}, base, append(defaults, options...)...)
 	if err != nil {
 		f.t.Fatalf("new client: %v", err)

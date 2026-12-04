@@ -166,7 +166,7 @@ func (g *ConsumerGap) Send(t testing.TB, conn *natsgo.Conn) {
 		t.Fatalf("publish the idle heartbeat on %s: %v", g.heartbeat.Subject, err)
 	}
 	if err := conn.FlushWithContext(Context(t)); err != nil {
-		t.Fatalf("publish the idle heartbeat on %s: %v", g.heartbeat.Subject, err)
+		t.Fatalf("flush the idle heartbeat on %s: %v", g.heartbeat.Subject, err)
 	}
 }
 
