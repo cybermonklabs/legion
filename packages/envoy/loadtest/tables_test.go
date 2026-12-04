@@ -1,6 +1,7 @@
 package main
 
 import (
+	"bytes"
 	"encoding/json"
 	"fmt"
 	"os"
@@ -10,6 +11,27 @@ import (
 	"testing"
 	"time"
 )
+
+func TestTablesHelpDocumentsEveryColumn(t *testing.T) {
+	var stdout, stderr bytes.Buffer
+	if code, _ := runLoadgen([]string{"tables", "-h"}, &stdout, &stderr); code != 0 || stderr.Len() != 0 {
+		t.Fatalf("tables -h: exit %d, stderr %q", code, &stderr)
+	}
+	help := stdout.String()
+	for _, table := range tableDefinitions {
+		_, rest, ok := strings.Cut(help, "\n"+table.title+"\n")
+		if !ok {
+			t.Errorf("tables -h is missing %q", table.title)
+			continue
+		}
+		body, _, _ := strings.Cut(rest, "\n\n")
+		for _, col := range table.columns {
+			if strings.TrimSpace(col.meaning) == "" || !strings.Contains(body, "  "+col.header+": "+col.meaning) {
+				t.Errorf("tables -h does not define %q in %q", col.header, table.title)
+			}
+		}
+	}
+}
 
 func TestTablesMarkAStepWhoseStackProcessExited(t *testing.T) {
 	busy := 0.42

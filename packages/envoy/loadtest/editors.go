@@ -628,10 +628,13 @@ func (w *editorWorkload) wait() { w.all.Wait() }
 // durableProbeQuery finds a marker's row: $1 the document, $2 the version floor, $3 the marker.
 const durableProbeQuery = `select version from doc_updates where artifact_id = $1::text::uuid and version > $2 and position($3 in update) > 0`
 
-// durableGiveUp is how long the probe looks for a marker before it counts it not found.
-const durableGiveUp = 60 * time.Second
+const (
+	durableProbeInterval = 10 * time.Millisecond
+	// durableGiveUp is how long the probe looks for a marker before it counts it not found.
+	durableGiveUp = 60 * time.Second
+)
 
-// durableProbe finds each marker's row in doc_updates, every 10 ms, over its own direct
+// durableProbe finds each marker's row in doc_updates, every durableProbeInterval, over its own direct
 // connection, on the documents that have a marker pending only. A marker's floor is the highest
 // version the probe has seen on its document before the marker was sent: a row that committed
 // before the send cannot hold it.
@@ -691,11 +694,11 @@ func (p *durableProbe) add(doc, marker string, sent time.Time, inWindow bool) {
 	p.mu.Unlock()
 }
 
-// loop looks for the pending markers every 10 ms, one pipelined batch of durableProbeQuery per
+// loop looks for the pending markers every durableProbeInterval, one pipelined batch of durableProbeQuery per
 // look, until ctx ends.
 func (p *durableProbe) loop(ctx context.Context) {
 	defer p.conn.Close(context.Background())
-	t := time.NewTicker(10 * time.Millisecond)
+	t := time.NewTicker(durableProbeInterval)
 	defer t.Stop()
 	for {
 		select {

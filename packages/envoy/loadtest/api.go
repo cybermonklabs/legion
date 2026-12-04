@@ -28,14 +28,19 @@ type api struct {
 	client *http.Client
 }
 
+const (
+	apiDialTimeout    = 5 * time.Second
+	apiRequestTimeout = 30 * time.Second
+)
+
 func newAPI(base, token string, maxIdle int) *api {
 	tr := &http.Transport{
-		DialContext:         (&net.Dialer{Timeout: 5 * time.Second}).DialContext,
+		DialContext:         (&net.Dialer{Timeout: apiDialTimeout}).DialContext,
 		MaxIdleConns:        maxIdle,
 		MaxIdleConnsPerHost: maxIdle,
 		IdleConnTimeout:     90 * time.Second,
 	}
-	return &api{base: strings.TrimRight(base, "/"), token: token, client: &http.Client{Transport: tr, Timeout: 30 * time.Second}}
+	return &api{base: strings.TrimRight(base, "/"), token: token, client: &http.Client{Transport: tr, Timeout: apiRequestTimeout}}
 }
 
 // who is a request's identity: a person through the identity header when person is set, the
