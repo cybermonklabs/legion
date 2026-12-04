@@ -198,8 +198,11 @@ type Deps struct {
 	// (whileCallerResolves), each closing at the first check that refuses the caller. The check
 	// reads the identity cache (IdentityCache) and a broker token's kept answer
 	// (ciphertoken.Verifier.LiveUntil), so a check inside an entry's life costs no statement and
-	// no introspection; a revoked credential's socket closes at most one check after the entry
-	// that still held it ends.
+	// no introspection; a revoked credential's socket closes at most one check after the
+	// identity cache's entry that still held it ends. For a broker token, the kept answer can
+	// start up to ciphertoken's introspectTimeout after the revoke, and the check that finds it
+	// ended can wait up to introspectTimeout again for a fresh answer, so its socket closes about
+	// six seconds after a revoke when the broker answers at once, and at most about 16 seconds.
 	CredentialCheck time.Duration
 	// RouteRosterTTL replaces how long a stored listener answer serves issue reads and agents
 	// lists (routeRosterTTL, issue_route_status.go). Zero keeps five seconds; only a test process
@@ -339,9 +342,14 @@ type Deps struct {
 const defaultStreamHeartbeat = 15 * time.Second
 
 // defaultCredentialCheck is CredentialCheck when DepsInput leaves it zero: one second, so a
-// credential's revocation closes its sockets on every process at most the identity cache's five
-// seconds (identity.IdentityCacheTTL), or a broker token's kept answer
-// (ciphertoken.AffirmativeCacheTTL), and then one second after it commits.
+// sign-in's or a personal token's revocation closes its sockets on every process at most the
+// identity cache's five seconds (identity.IdentityCacheTTL), and then one second after it commits.
+// A broker token's live socket closes later: the answer each check reuses
+// (ciphertoken.AffirmativeCacheTTL, five seconds) can start up to ciphertoken's introspectTimeout,
+// five seconds, after the revoke, and the first check after that answer runs out asks the broker
+// again (ciphertoken.Verifier.LiveUntil), which may take introspectTimeout too, before it cancels
+// the socket's context: about six seconds after the revoke when the broker answers at once, and
+// at most about 16 seconds.
 const defaultCredentialCheck = time.Second
 
 // DepsInput contains raw boot values used to construct API dependencies.
