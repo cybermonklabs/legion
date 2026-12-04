@@ -721,6 +721,14 @@ export async function buildTheDocumentInBatches({
     readThePage(view);
     stopWatching();
     adopt(meta.mapping);
+    // What the editor wrote that no write has carried to the fragment yet - the `id` Milkdown's
+    // `syncHeadingIdPlugin` gives each heading of the first batch, inside the dispatch that
+    // places it and before the write path stands - goes through the binding now, in a write
+    // y-prosemirror's undo manager skips (`addToHistory` false, as that plugin's own dispatch
+    // says). Left to the binding's next write, it rode on the reader's first click or keystroke
+    // as an undo step, and a Mod-z right after the document opened took the ids out of the Yjs
+    // document while the editor kept them.
+    if (!view.isDestroyed) view.dispatch(view.state.tr.setMeta("addToHistory", false));
   } finally {
     stopWatching();
   }

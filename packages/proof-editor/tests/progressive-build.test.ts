@@ -17,7 +17,11 @@ import type { Node as ProseMirrorNode } from "@milkdown/kit/prose/model";
 import { Plugin, TextSelection } from "@milkdown/kit/prose/state";
 import type { EditorView } from "@milkdown/kit/prose/view";
 import type { Window as HappyWindow } from "happy-dom";
-import { prosemirrorToYXmlFragment, ySyncPluginKey } from "y-prosemirror";
+import {
+  prosemirrorToYXmlFragment,
+  ySyncPluginKey,
+  yXmlFragmentToProseMirrorRootNode,
+} from "y-prosemirror";
 import * as Y from "yjs";
 
 import { constructProofEditor, createProofEditor, type ProofEditorConstruction } from "../src/lib";
@@ -233,8 +237,7 @@ interface MidBuild {
 /** The other moments of a build a row acts in, each a task of the build's own. */
 interface Hooks {
   /** Once the binding has adopted the batches' mapping and the handle is in hand: the reader's
-   *  next keystroke, which is what carries whatever the build left in the editor into the Yjs
-   *  document. */
+   *  next keystroke, which reaches the Yjs document through that binding. */
   readonly afterwards?: (what: MidBuild) => void;
   /** With the build held after its first batch (`betweenBatches`): the editor holds that
    *  batch's blocks and no more, and the build places no other batch until this has run. */
@@ -428,6 +431,39 @@ describe("a document built in batches", () => {
     expect(built.documentAfter).toEqual(built.documentBefore);
     expect(built.blocks).toBe(BLOCKS);
     expect(partway(built).length).toBeGreaterThan(0);
+  });
+
+  // Milkdown's `syncHeadingIdPlugin` gives each heading of the first batch its `id` inside the
+  // dispatch that places it, before the write path stands, so the binding is what writes those
+  // ids to the Yjs document. That write is the editor's own, as the plugin's `addToHistory` false
+  // says: carried by the reader's first click as an undo step, a Mod-z right after the document
+  // opened took the ids out of the Yjs document while the editor kept them, and the two documents
+  // no longer read alike.
+  test("keeps a heading's id out of the reader's undo, so Mod-z leaves the Yjs document the editor's", async () => {
+    let room: ProseMirrorNode | undefined;
+    let editor: ProseMirrorNode | undefined;
+    await build("# Otters\n\nThey hold hands.\n", () => {}, {
+      afterwards: ({ fragment, root, view }) => {
+        // The reader clicks into the paragraph and presses Mod-z, the history keymap first and
+        // the collab keymap once that one declines, as ProseMirror's own keydown listener offers
+        // it; happy-dom delivers no synthetic keydown to that listener.
+        caretIn(view, 1, 0);
+        const window = root.ownerDocument.defaultView as unknown as HappyWindow;
+        const modZ = new window.KeyboardEvent("keydown", {
+          bubbles: true,
+          cancelable: true,
+          ctrlKey: true,
+          key: "z",
+          keyCode: 90,
+        }) as unknown as KeyboardEvent;
+        view.someProp("handleKeyDown", (handleKeyDown) => handleKeyDown(view, modZ));
+        room = yXmlFragmentToProseMirrorRootNode(fragment, view.state.schema);
+        editor = view.state.doc;
+      },
+    });
+
+    expect(editor?.firstChild?.attrs.id).toBe("otters");
+    expect(room?.toJSON()).toEqual(editor?.toJSON());
   });
 });
 
