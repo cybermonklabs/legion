@@ -23,8 +23,9 @@ import (
 // store as loose objects, and each fetch, and each blob a merge lacks, arrives from the promisor
 // remote as a pack of its own, so without a pass the volume and the pack count grow with the
 // worker's uptime. A pass repacks the whole clone while fetches and comparisons go on, and holds
-// comparisons off only while it clears the kept results and moves the loose objects aside
-// (maintain): 32768 of them avoid mid-base repacks while bounding loose-object growth over uptime.
+// questions off only for its third stage, when it clears the kept results, deletes the packs the
+// repack replaced, and moves the loose objects aside (maintain; at most about 10 ms in the bound
+// runs). A pass falls wherever a base falls; 32768 bounds loose-object and pack growth over uptime.
 var maintainEvery int64 = 32768
 
 // landingCacheSize bounds how many kept landings a repository retains in memory between
@@ -47,8 +48,9 @@ const blobHashCacheSize = 65536
 const maxHaveCommits = 100_000
 
 // maintainTimeout bounds one maintenance pass, which no request's deadline governs. A pass holds
-// the questions off only while it moves the loose objects aside, so a long repack costs them
-// nothing, while a pass the bound stops drops no loose object and leaves the clone to grow. In
+// the questions off only during its third stage, while it clears the kept results, deletes the
+// replaced packs and moves the loose objects aside, so a long repack costs them nothing, while a
+// pass the bound stops drops no loose object or old pack and leaves the clone to grow. In
 // dispatch://INFRA-7590's bound runs on the deployment repository's base, with the questions
 // asked beside it, a pass took 453 s and 600 s at 8 CPU, the second stopped at the old 10-minute
 // bound, and 472 s and 531 s at 16 CPU.
@@ -74,9 +76,11 @@ const fetchedRefs = "refs/fetched/"
 var keepFetchedRefs = 1024
 
 // A repository is one owner/name's bare, blobless clone. fetch serializes fetches and a
-// maintenance pass's ref pruning. objects lets comparisons read and write the shared object store
-// together, and gives a maintenance pass the store alone while it clears the kept results and
-// moves the loose objects aside. Comparisons borrow bare repositories from compPool under scratch,
+// maintenance pass's ref pruning and pack listing, and is taken before objects for the pass's
+// cleanup stage so no fetch runs while replaced packs are deleted. objects lets comparisons read
+// and write the shared object store together, and gives a maintenance pass the store alone while
+// it clears the kept results, deletes the replaced packs and moves the loose objects aside.
+// Comparisons borrow bare repositories from compPool under scratch,
 // so simultaneous questions cannot move each other's change, priority and landed names, which
 // also label conflict markers. maintaining is set while a pass runs, and maintenance counts the
 // running passes; maintainAt is the work count MaintainAfter placed the next pass at, 0 for none.
@@ -807,11 +811,15 @@ func (r *repository) forwardMergeOnly(ctx context.Context, token, base string, p
 // deletes the clone's maintenanceTrash, what a pass that stopped before deleting its trash left,
 // and makes its own trash directory there. Then it runs in four stages, and holds comparisons off
 // in only the third:
-//   - under the fetch lock alone, it prunes the fetched refs and packs the refs, since fetches
-//     write refs (pruneFetchedRefs);
-//   - with no lock, it repacks, while comparisons and fetches go on;
-//   - under the store's write lock alone, it clears the kept results that name loose objects and
-//     moves the loose objects into its trash directory (dropLoose);
+//   - under the fetch lock alone, it prunes the fetched refs, packs the refs (since fetches write
+//     refs), and lists the clone's finished, non-.keep packs that the repack will replace
+//     (pruneFetchedRefs);
+//   - with no lock, it runs `git repack -a -q` (without -d) while comparisons and fetches go on,
+//     writing the new pack(s) and deleting nothing;
+//   - under the fetch lock (taken first, so waiting for a fetch blocks no question) and then the
+//     store's write lock, with no git process running in the repository, it clears the kept
+//     results that name loose objects, deletes each listed pack's files, and moves the
+//     loose-object directories into its trash directory (dropLoose);
 //   - with no lock, it deletes its trash directory, which it also does when a stage fails.
 //
 // It answers how long the third stage held the store, from asking for its lock to releasing it:
@@ -834,30 +842,41 @@ func (r *repository) maintain(ctx context.Context) (held time.Duration, err erro
 		defer func() { err = errors.Join(err, os.RemoveAll(trash)) }()
 	}
 	g := gitRunner{repo: r, dir: r.dir}
-	if err := r.pruneFetchedRefs(ctx, g); err != nil {
+	oldPacks, err := r.pruneFetchedRefs(ctx, g)
+	if err != nil {
 		return 0, err
 	}
 	if pause := repackPause; pause != nil {
 		pause()
 	}
-	// No lock is held: -a packs what the refs reach and every promisor object, and -d deletes only
-	// the packs it replaced and the loose objects it finds packed. So no object that a running
-	// comparison or a kept result names disappears, and a pack that a fetch adds meanwhile is not
-	// one the repack replaced.
-	if _, err := g.run(ctx, nil, "repack", "-a", "-d", "-q"); err != nil {
+	// No lock is held: -a packs what the refs reach and every promisor object into new pack(s)
+	// without deleting anything. We omit -d because -d also runs git prune-packed, which rmdirs
+	// empty objects/<xx> fan-out directories while concurrent comparisons create temporary
+	// loose-object files inside them. Stage c deletes the listed old packs and moves
+	// loose-object directories aside under both locks; any pack a fetch or lazy promisor fetch
+	// adds during this stage is not in oldPacks and stays.
+	if _, err := g.run(ctx, nil, "repack", "-a", "-q"); err != nil {
 		return 0, err
 	}
-	return r.dropLoose(trash)
+	return r.dropLoose(trash, oldPacks)
 }
 
+type listedPack struct {
+	base string
+	info os.FileInfo
+}
+
+var packExtensions = []string{".pack", ".idx", ".rev", ".promisor", ".bitmap", ".mtimes"}
+
 // pruneFetchedRefs keeps keepFetchedRefs fetched refs, those of the latest fetches, and packs the
-// refs, under the fetch lock alone: fetches write refs.
-func (r *repository) pruneFetchedRefs(ctx context.Context, g gitRunner) error {
+// refs, under the fetch lock alone (fetches write refs), then lists the clone's finished,
+// non-.keep packs that the repack will replace.
+func (r *repository) pruneFetchedRefs(ctx context.Context, g gitRunner) ([]listedPack, error) {
 	r.fetch.Lock()
 	defer r.fetch.Unlock()
 	out, err := g.run(ctx, nil, "for-each-ref", "--sort=-refname", "--format=%(refname)", "--", fetchedRefs)
 	if err != nil {
-		return err
+		return nil, err
 	}
 	if refs := strings.Fields(string(out)); len(refs) > keepFetchedRefs {
 		var deletes bytes.Buffer
@@ -865,21 +884,73 @@ func (r *repository) pruneFetchedRefs(ctx context.Context, g gitRunner) error {
 			fmt.Fprintf(&deletes, "delete %s\n", ref)
 		}
 		if _, err := g.run(ctx, deletes.Bytes(), "update-ref", "--stdin"); err != nil {
-			return err
+			return nil, err
 		}
 	}
-	_, err = g.run(ctx, nil, "pack-refs", "--all", "--prune")
-	return err
+	if _, err := g.run(ctx, nil, "pack-refs", "--all", "--prune"); err != nil {
+		return nil, err
+	}
+	return r.listPacks()
+}
+
+// listPacks returns every pack-<hash>.pack in objects/pack that has a .idx and no .keep (a pack
+// index-pack is still writing carries a .keep and is skipped).
+func (r *repository) listPacks() ([]listedPack, error) {
+	packDir := filepath.Join(r.dir, "objects", "pack")
+	entries, err := os.ReadDir(packDir)
+	if errors.Is(err, os.ErrNotExist) {
+		return nil, nil
+	}
+	if err != nil {
+		return nil, err
+	}
+	var packs []listedPack
+	for _, e := range entries {
+		name := e.Name()
+		if !strings.HasPrefix(name, "pack-") || !strings.HasSuffix(name, ".pack") {
+			continue
+		}
+		stem := strings.TrimSuffix(name, ".pack")
+		if len(stem) == len("pack-") {
+			continue
+		}
+		base := filepath.Join(packDir, stem)
+		if _, err := os.Stat(base + ".idx"); errors.Is(err, os.ErrNotExist) {
+			continue
+		} else if err != nil {
+			return nil, err
+		}
+		if _, err := os.Stat(base + ".keep"); err == nil {
+			continue
+		} else if !errors.Is(err, os.ErrNotExist) {
+			return nil, err
+		}
+		info, err := os.Stat(base + ".pack")
+		if errors.Is(err, os.ErrNotExist) {
+			continue
+		}
+		if err != nil {
+			return nil, err
+		}
+		packs = append(packs, listedPack{base: base, info: info})
+	}
+	return packs, nil
 }
 
 // dropLoose clears the kept landings, step-2 merges, renames, change diffs and protected-head
-// summaries, which name loose objects, and moves each loose-object directory of the clone into
-// trash, under the store's write lock alone: no comparison runs meanwhile, so none reads what it
-// moves, and no kept result names it after. Where it cannot move a directory, or trash is "", it
-// deletes the directory under the lock, so no loose object outlives the results it cleared. Kept
-// blob hashes and known commits name packed or immutable objects, so they stay. It answers how
-// long it held the lock, from asking for it to releasing it.
-func (r *repository) dropLoose(trash string) (time.Duration, error) {
+// summaries, which name loose objects, deletes each pack in oldPacks that repack did not replace
+// in place with a new file of the same name, and moves each loose-object directory of the clone
+// into trash. It acquires r.fetch first (waiting for any running fetch blocks no question) and
+// then r.objects's write lock, so no git process runs in the repository meanwhile: neither a
+// fetch nor a comparison or lazy promisor fetch reads what it deletes or moves, and no kept
+// result names a moved loose object after. Packs added during stage b are not in oldPacks and
+// stay. Where it cannot move a loose-object directory, or trash is "", it deletes the directory
+// under the lock, so no loose object outlives the results it cleared. Kept blob hashes and known
+// commits name packed or immutable objects, so they stay. It answers how long it held r.objects,
+// from asking for its lock to releasing it.
+func (r *repository) dropLoose(trash string, oldPacks []listedPack) (time.Duration, error) {
+	r.fetch.Lock()
+	defer r.fetch.Unlock()
 	asked := time.Now()
 	r.objects.Lock()
 	r.landings.clear()
@@ -887,12 +958,33 @@ func (r *repository) dropLoose(trash string) (time.Duration, error) {
 	r.renames.clear()
 	r.changeDiffs.clear()
 	r.protMeta.clear()
-	loose, err := filepath.Glob(filepath.Join(r.dir, "objects", "[0-9a-f][0-9a-f]"))
+	var err error
+	for _, pack := range oldPacks {
+		cur, statErr := os.Stat(pack.base + ".pack")
+		if errors.Is(statErr, os.ErrNotExist) {
+			continue
+		}
+		if statErr != nil {
+			err = errors.Join(err, statErr)
+			continue
+		}
+		if !os.SameFile(pack.info, cur) {
+			continue
+		}
+		for _, ext := range packExtensions {
+			if rmErr := os.Remove(pack.base + ext); rmErr != nil && !errors.Is(rmErr, os.ErrNotExist) {
+				err = errors.Join(err, rmErr)
+			}
+		}
+	}
+	loose, globErr := filepath.Glob(filepath.Join(r.dir, "objects", "[0-9a-f][0-9a-f]"))
+	err = errors.Join(err, globErr)
 	for _, dir := range loose {
 		if trash != "" && os.Rename(dir, filepath.Join(trash, filepath.Base(dir))) == nil {
 			continue
 		}
-		if err = os.RemoveAll(dir); err != nil {
+		if rmErr := os.RemoveAll(dir); rmErr != nil {
+			err = errors.Join(err, rmErr)
 			break
 		}
 	}

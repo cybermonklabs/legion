@@ -859,6 +859,152 @@ func TestMaintenanceRepackKeepsEmptyObjectDirsWhileComparisonsRun(t *testing.T) 
 	}
 }
 
+// TestMaintenanceReplacesOldPacksAndKeepsConcurrentFetchPacks checks that a maintenance pass on a
+// clone with several fetched packs writes new pack(s), deletes every old pack listed before the
+// repack, preserves a pack added by a fetch while the pass was paused in its repack, and still
+// answers every question from the maintained clone alone (origin moved away) identically to
+// NewUnchangedHandler.
+//
+// Not parallel: it sets the package variables maintainEvery and repackPause.
+func TestMaintenanceReplacesOldPacksAndKeepsConcurrentFetchPacks(t *testing.T) {
+	conflicts.SetMaintainEvery(t, 1<<62)
+	o := mergewindowtest.NewOrigin(t)
+	base := o.SHA("main")
+	gitDir := t.TempDir()
+	changed := conflicts.NewHandler(gitDir, o.URL(), 2)
+	t.Cleanup(func() { conflicts.WaitMaintenance(changed) })
+	changedServer := httptest.NewServer(changed)
+	t.Cleanup(changedServer.Close)
+	unchangedServer := httptest.NewServer(conflicts.NewUnchangedHandler(t.TempDir(), o.URL(), 2))
+	t.Cleanup(unchangedServer.Close)
+	changedClient := conflicts.NewClient(changedServer.URL, changedServer.Client())
+	unchangedClient := conflicts.NewClient(unchangedServer.URL, unchangedServer.Client())
+	reached, releaseRepack := conflicts.PauseRepack(t)
+
+	objectsDir := filepath.Join(gitDir, "o", "r", "objects")
+	packDir := filepath.Join(objectsDir, "pack")
+	packStems := func() map[string]bool {
+		t.Helper()
+		matches, err := filepath.Glob(filepath.Join(packDir, "pack-*.pack"))
+		if err != nil {
+			t.Fatal(err)
+		}
+		stems := make(map[string]bool, len(matches))
+		for _, m := range matches {
+			stems[strings.TrimSuffix(filepath.Base(m), ".pack")] = true
+		}
+		return stems
+	}
+
+	ask := func(client *conflicts.Client, qs ...conflicts.Question) []conflicts.Answer {
+		t.Helper()
+		r, err := client.Conflicts(t.Context(), conflicts.Request{Repo: "o/r", Base: base, Questions: qs})
+		if err != nil {
+			t.Fatal(err)
+		}
+		for _, a := range r.Answers {
+			if a.Verdict == conflicts.VerdictError {
+				t.Fatalf("question failed: %+v", a)
+			}
+		}
+		return r.Answers
+	}
+
+	q1 := conflicts.Question{Head: o.SHA("m_conflict"), Protected: o.SHA("p11")}
+	q2 := conflicts.Question{Head: o.SHA("m_moved"), Protected: o.SHA("p12")}
+	q3 := conflicts.Question{Head: o.SHA("m_samename"), Protected: o.SHA("p17")}
+	q4 := conflicts.Question{Head: o.SHA("m_apart"), Protected: o.SHA("p12")}
+	allQuestions := []conflicts.Question{q1, q2, q3, q4}
+
+	// Two separate fetches before maintenance so the clone holds several packs.
+	ask(changedClient, q1)
+	ask(changedClient, q2)
+	oldPacks := packStems()
+	if len(oldPacks) < 2 {
+		t.Fatalf("fetches before maintenance left %d pack(s), want at least 2", len(oldPacks))
+	}
+
+	// Start a pass and stop it just before stage b's repack (after stage a listed oldPacks).
+	if err := conflicts.MaintainAfter(changed, "o/r", 1); err != nil {
+		t.Fatal(err)
+	}
+	f, err := changedClient.ForwardMerges(t.Context(), conflicts.ForwardMergeRequest{
+		Repo:  "o/r",
+		Base:  base,
+		Pairs: []conflicts.ForwardMergePair{{From: base, To: base}},
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if f.Answers[0].Error != "" {
+		t.Fatalf("forward-merge answer that starts the pass: %+v", f.Answers[0])
+	}
+	testwait.Receive(t, "maintenance pass reaching its repack", reached)
+
+	// Fetch commits the clone lacks while the pass is paused in its repack.
+	ask(changedClient, q3, q4)
+	addedPacks := make(map[string]bool)
+	for stem := range packStems() {
+		if !oldPacks[stem] {
+			addedPacks[stem] = true
+		}
+	}
+	if len(addedPacks) == 0 {
+		t.Fatal("fetch while paused in repack added no new pack")
+	}
+
+	releaseRepack()
+	conflicts.WaitMaintenance(changed)
+
+	st, ok := conflicts.Stats(changed, "o/r")
+	if !ok || len(st.Maintenance) != 1 || st.Maintenance[0].Error != "" {
+		t.Fatalf("maintenance stats = %+v (ok=%v), want 1 pass with no error", st.Maintenance, ok)
+	}
+	if n := count(t, objectsDir, "[0-9a-f][0-9a-f]/*"); n != 0 {
+		t.Fatalf("%d loose objects remain after maintenance pass, want 0", n)
+	}
+
+	afterPacks := packStems()
+	for stem := range oldPacks {
+		if afterPacks[stem] {
+			t.Fatalf("old pack %s still present after maintenance pass", stem)
+		}
+		for _, ext := range []string{".pack", ".idx", ".rev", ".promisor", ".bitmap", ".mtimes"} {
+			if _, err := os.Stat(filepath.Join(packDir, stem+ext)); !errors.Is(err, fs.ErrNotExist) {
+				t.Fatalf("old pack file %s%s still present after maintenance pass: %v", stem, ext, err)
+			}
+		}
+	}
+	for stem := range addedPacks {
+		if !afterPacks[stem] {
+			t.Fatalf("pack %s added by fetch during repack was removed", stem)
+		}
+	}
+	var newPacks int
+	for stem := range afterPacks {
+		if !oldPacks[stem] && !addedPacks[stem] {
+			newPacks++
+		}
+	}
+	if newPacks == 0 {
+		t.Fatalf("no new repacked pack found; after=%v added=%v", afterPacks, addedPacks)
+	}
+
+	// Record NewUnchangedHandler's answers while the origin is still reachable, then move the
+	// origin away and verify a fresh handler on the maintained clone alone answers identically.
+	want := ask(unchangedClient, allQuestions...)
+	o.MoveAway(t)
+	fresh := conflicts.NewHandler(gitDir, o.URL(), 2)
+	t.Cleanup(func() { conflicts.WaitMaintenance(fresh) })
+	freshServer := httptest.NewServer(fresh)
+	t.Cleanup(freshServer.Close)
+	freshClient := conflicts.NewClient(freshServer.URL, freshServer.Client())
+	got := ask(freshClient, allQuestions...)
+	if !answersEqual(got, want) {
+		t.Fatalf("answers from maintained clone alone:\n  got:  %+v\n  want: %+v", got, want)
+	}
+}
+
 // TestWorkerKeepsNoErrorOfTheMergeStep: a question whose commits the clone holds, but whose merge
 // needs file contents the origin cannot serve, answers error; once the origin serves them, the same
 // question is judged. Of the merge step's errors, only a stack that is not up to date is kept.
