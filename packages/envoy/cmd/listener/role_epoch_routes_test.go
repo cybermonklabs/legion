@@ -19,6 +19,7 @@ import (
 	natsgo "github.com/nats-io/nats.go"
 
 	"github.com/sjawhar/envoy/internal/bus"
+	"github.com/sjawhar/envoy/internal/ciphertoken"
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/store"
 	"github.com/sjawhar/envoy/listenerwire"
@@ -214,12 +215,18 @@ type epochRouteAnswer struct {
 // answer as that route's answer type.
 func (r *epochRouteRig) post(t *testing.T, path string, body any) epochRouteAnswer {
 	t.Helper()
+	return r.postOn(t, context.Background(), path, body)
+}
+
+// postOn is post with the request under ctx, which carries what admitted it (edgeHeld).
+func (r *epochRouteRig) postOn(t *testing.T, ctx context.Context, path string, body any) epochRouteAnswer {
+	t.Helper()
 	encoded, err := json.Marshal(body)
 	if err != nil {
 		t.Fatalf("encode %s's body: %v", path, err)
 	}
 	recorder := httptest.NewRecorder()
-	r.routes.ServeHTTP(recorder, httptest.NewRequest(http.MethodPost, path, strings.NewReader(string(encoded))))
+	r.routes.ServeHTTP(recorder, httptest.NewRequestWithContext(ctx, http.MethodPost, path, strings.NewReader(string(encoded))))
 	answer := epochRouteAnswer{status: recorder.Code, raw: strings.TrimSpace(recorder.Body.String())}
 	t.Logf("POST %s %s answered %d: %s", path, encoded, answer.status, answer.raw)
 	if answer.status != http.StatusOK {
@@ -453,6 +460,10 @@ func TestEveryListedEnvoyRouteRefusesAnOlderEpochAsSuperseded(t *testing.T) {
 			runEpochRouteRows(t, effect)
 		})
 	}
+	t.Run("edge: an unsubscribe stating an epoch for another project's role gets today's answer", func(t *testing.T) {
+		t.Parallel()
+		runEdgeUnsubscribeOfAnotherProjectsRole(t)
+	})
 }
 
 func runEpochRouteRows(t *testing.T, effect epochRouteEffect) {
@@ -629,6 +640,122 @@ func runEpochRouteRows(t *testing.T, effect epochRouteEffect) {
 		answer := effect.send(t, rig, map[string]uint64{role: before.HolderEpoch()}, false, role)
 
 		requireRefused(t, effect, rig, answer, role, claimedAgain, true)
+	})
+}
+
+const (
+	// epochRouteEdgeSession is a session at an edge listener whose broker token lists
+	// epochRouteEdgeProject alone, a project epochRouteRole, a Legion role of project PUB, does
+	// not work for, and epochRouteEdgeTopic a topic of that project on its interest record.
+	epochRouteEdgeSession = "ses_epoch_route_edge"
+	epochRouteEdgeProject = "PRIV"
+	epochRouteEdgeTopic   = "notifications.dispatch.project.PRIV"
+)
+
+// edgeHeld is a request's context as an edge listener admits a request on a broker token of
+// session listing projects (apiAuth: withBrokerCaller, then withEdgeHold), so every rule of the
+// edge holds the request to those projects (heldProjects).
+func edgeHeld(t *testing.T, session string, projects ...string) context.Context {
+	t.Helper()
+	caller := ciphertoken.Caller{Session: session, Person: "edge@example.com", ProjectScope: ciphertoken.ProjectScopeNamed, Projects: projects}
+	return withEdgeHold(withBrokerCaller(context.Background(), caller), epochRouteLogger(t))
+}
+
+// At an edge listener holder_epochs is held to the projects of the request's token, as each role
+// a request claims or reads there is (edgeRoleRefusal): a role it names that works for none of
+// them is dropped before the store reads anything, and gets today's checks and today's answer. A
+// stated epoch the store read for such a role would be refused superseded over a claim carrying a
+// later epoch, and refuse nothing over a role no record claims, which tells a session of one
+// project whether another project's role is claimed and, stating one value after another, at
+// which epoch. So an unsubscribe from a session of epochRouteEdgeProject naming the lane of
+// epochRouteRole, another project's role, and stating an older epoch for it, under its bare name
+// and under the new form naming the token's own project, by the session's process (a release) and
+// by none (a hand-back), answers what the same request stating no epoch answers, whether or not
+// another session holds the role, and writes nothing for the role. A role of the token's own
+// project stated older at the edge is still refused superseded.
+//
+// It runs as the edge subtest of TestEveryListedEnvoyRouteRefusesAnOlderEpochAsSuperseded.
+func runEdgeUnsubscribeOfAnotherProjectsRole(t *testing.T) {
+	role := epochRouteRole
+	for _, row := range []struct{ name, instance string }{
+		{name: "a release by the session's process", instance: secondProcess},
+		{name: "a hand-back stating no process", instance: ""},
+	} {
+		t.Run(row.name, func(t *testing.T) {
+			t.Parallel()
+			// Each state of the role is a subtest of its own, over buckets of its own
+			// (testnats.URL), so the role is claimed in one and free in the other.
+			todays := make(map[bool]epochRouteAnswer, 2)
+			for _, state := range []struct {
+				name    string
+				claimed bool
+			}{
+				{name: "the role claimed by another session", claimed: true},
+				{name: "the role free", claimed: false},
+			} {
+				t.Run(state.name, func(t *testing.T) {
+					rig := newEpochRouteRig(t)
+					if _, err := rig.registry.Upsert(store.Interest{SessionID: epochRouteEdgeSession, MachineID: "test-machine"}, []string{epochRouteEdgeTopic}); err != nil {
+						t.Fatalf("register %s's interests: %v", epochRouteEdgeSession, err)
+					}
+					var standing store.RoleClaim
+					if state.claimed {
+						standing = rig.seed(t, role)
+						if standing.HolderEpoch() <= 1 {
+							t.Fatalf("UNKNOWN: %s's claim carries epoch %d, not one above the stated 1, so the row tests nothing", role, standing.HolderEpoch())
+						}
+					}
+					held := edgeHeld(t, epochRouteEdgeSession, epochRouteEdgeProject)
+					send := func(epochs map[string]uint64) epochRouteAnswer {
+						t.Helper()
+						return rig.postOn(t, held, "/v1/interests/unsubscribe", listenerwire.UnsubscribeRequest{
+							SessionID:        epochRouteEdgeSession,
+							Topics:           lanes(false, role),
+							ClientInstanceID: row.instance,
+							HolderEpochs:     epochs,
+						})
+					}
+
+					today := send(nil)
+					requireNoRefusal(t, "the edge's unsubscribe stating no epoch", today)
+					for _, name := range []string{role, epochRouteEdgeProject + "." + role} {
+						if answer := send(map[string]uint64{name: 1}); answer.status != today.status || answer.raw != today.raw {
+							t.Fatalf("the edge's unsubscribe stating epoch 1 for %s answered %d %s, want %d %s, the answer of the same request stating no epoch: a role of no project of the token gets today's answer",
+								name, answer.status, answer.raw, today.status, today.raw)
+						}
+					}
+					if after := epochLeaderClaim(t, rig.registry, role); after != standing {
+						t.Fatalf("after the edge's unsubscribes the leader holds %+v for %s, want %+v at its revision: they write nothing for another project's role", after, role, standing)
+					}
+					if state.claimed {
+						rig.requireLane(t, role, true)
+					}
+					todays[state.claimed] = today
+				})
+			}
+			if t.Failed() {
+				return
+			}
+			if claimed, free := todays[true], todays[false]; claimed.status != free.status || claimed.raw != free.raw {
+				t.Fatalf("the edge's unsubscribe answered %d %s with %s claimed by another session and %d %s with it free, want one answer: whether another project's role is claimed is not told at the edge",
+					claimed.status, claimed.raw, role, free.status, free.raw)
+			}
+		})
+	}
+
+	t.Run("a role of the token's own project stated older is still refused superseded", func(t *testing.T) {
+		t.Parallel()
+		rig := newEpochRouteRig(t)
+		before := rig.seed(t, role)
+
+		answer := rig.postOn(t, edgeHeld(t, epochRouteHolder, contracts.RoleProject(role)), "/v1/interests/unsubscribe", listenerwire.UnsubscribeRequest{
+			SessionID:        epochRouteHolder,
+			Topics:           lanes(false, role),
+			ClientInstanceID: holdingProcess,
+			HolderEpochs:     map[string]uint64{role: before.HolderEpoch() - 1},
+		})
+
+		requireRefused(t, epochRouteEffect{id: "the edge's release"}, rig, answer, role, before, true)
 	})
 }
 

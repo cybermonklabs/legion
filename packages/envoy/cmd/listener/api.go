@@ -4045,7 +4045,7 @@ func subscribeHandler(d *listenerDeps, machineID string, logger *logging.Logger)
 		// At the edge the renewal is held to the token's projects as a new claim is
 		// (edgeTopicHold.holdsRole, which holds every role off the edge): a claim of a role of
 		// none of them was released above, and one granted since is not renewed.
-		stated, statedNames := statedHolderEpochs(body.HolderEpochs)
+		stated, statedNames := statedHolderEpochs(r, body.HolderEpochs)
 		renewal, err := d.registry.RenewRoleClaims(ctx, body.SessionID, strings.TrimSpace(body.ClientInstanceID), registered.row, hold.holdsRole, stated)
 		logger.LogEvent(slog.LevelDebug, "listener subscribe weighed the session's role claims",
 			slog.String("session_id", body.SessionID),
@@ -4108,7 +4108,7 @@ func subscribeHandler(d *listenerDeps, machineID string, logger *logging.Logger)
 	}
 }
 
-// statedHolderEpochs is a request's holder_epochs keyed by each role's claim key
+// statedHolderEpochs is r's holder_epochs (stated) keyed by each role's claim key
 // (store.RoleClaimKeyOf), the key the store reads that role's claim under, beside the name the
 // request gave each key, which its role_refusals name the role by (roleEffectRefusals). The
 // request names a role as POST /v1/roles/set takes it, in either form; a key the request states
@@ -4117,19 +4117,35 @@ func subscribeHandler(d *listenerDeps, machineID string, logger *logging.Logger)
 // its role_refusals give does not hang on the map's order. A role stated as 0, or as JSON null,
 // which decodes as 0, states no epoch, since no holder epoch is 0: it is left out before it is
 // keyed, so it takes no part in that tie, and the role gets today's checks as a role not named
-// does. A request that states none, or none but 0, answers nil for both.
-func statedHolderEpochs(stated map[string]uint64) (store.HolderEpochs, map[string]string) {
+// does.
+//
+// At an edge listener (heldProjects) a role whose name, in either form, names a claim that works
+// for no project of r's token (roleNameOfProjects, edgeRoleRefusal's rule) is left out the same
+// way, and gets today's checks and today's answer. The store reads a stated role's claim from the
+// role bucket stream's leader whoever holds it, and answers superseded over a claim with a later
+// epoch and nothing over a free role, so a stated epoch kept for such a role would tell a session
+// of one project whether another project's role is claimed and, stated again at other values, at
+// which epoch, which the edge tells on no other route. A request that states none, or none it
+// keeps, answers nil for both.
+func statedHolderEpochs(r *http.Request, stated map[string]uint64) (store.HolderEpochs, map[string]string) {
+	projects, edge := heldProjects(r)
 	var epochs store.HolderEpochs
 	var names map[string]string
 	for name, epoch := range stated {
 		if epoch == 0 {
 			continue
 		}
+		role := strings.TrimSpace(name)
+		if edge {
+			if _, ofProjects := roleNameOfProjects(role, projects); !ofProjects {
+				continue
+			}
+		}
 		if epochs == nil {
 			epochs = make(store.HolderEpochs, len(stated))
 			names = make(map[string]string, len(stated))
 		}
-		key := store.RoleClaimKeyOf(strings.TrimSpace(name))
+		key := store.RoleClaimKeyOf(role)
 		if held, twice := epochs[key]; twice && (held < epoch || (held == epoch && names[key] <= name)) {
 			continue
 		}
@@ -4306,7 +4322,9 @@ func registerV1Routes(v1 *http.ServeMux, d *listenerDeps, machineID string, logg
 		// epoch for (holder_epochs) is neither released nor marked where its claim, read from the
 		// role bucket stream's leader, carries a later epoch: its lane topic stays, and the role
 		// is answered in role_refusals as superseded, while the request's other effects go on.
-		stated, statedNames := statedHolderEpochs(body.HolderEpochs)
+		// At the edge a role of no project of the token is dropped from holder_epochs first and
+		// gets today's checks (statedHolderEpochs): this route holds its topics to no project.
+		stated, statedNames := statedHolderEpochs(r, body.HolderEpochs)
 		removal, err := d.registry.Remove(ctx, body.SessionID, body.Topics, store.RoleReleaseAuthority{ClientInstanceID: body.ClientInstanceID, HolderEpochs: stated})
 		if err != nil {
 			writeStoreError(ctx, w, err, listenerwire.FaultStatus)
