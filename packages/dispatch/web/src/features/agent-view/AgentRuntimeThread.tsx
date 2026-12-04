@@ -187,7 +187,7 @@ export function AgentRuntimeThread({
       reported.has(message.in_reply_to);
     // Dispatch's side of the conversation, interleaved with the stream by time: what the session
     // wrote is its reply, what the viewer wrote is theirs, and anything anyone else sent the
-    // session (another human's direct message, an issue message, another agent) says who. The
+    // session (another human's direct message, an issue message, another agent) says who.
     // Put stored messages in microsecond order before merging. The merge compares milliseconds
     // between sources, keeps each source's own order, and places stream turns first on a tie.
     const dispatch: KeyedMessage[] = messagesOfReads

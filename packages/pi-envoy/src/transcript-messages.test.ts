@@ -5,9 +5,8 @@ type Projected = { readonly origin?: unknown; readonly content?: unknown } | und
 
 const GENERIC = "Oh My Pi plug-in or hook context";
 
-// The shape Oh My Pi 18.18.6 journals for a message another agent sends this session over IRC
-// (`irc-bridge.ts`, `customType: "irc:incoming"`), as recorded in LINUX sessions of
-// `legion_linux_sessions`. The words are the fixture's own.
+// Oh My Pi 18.18.6 writes this shape for a message from another agent over IRC.
+// The host writer is `irc-bridge.ts` (`customType: "irc:incoming"`).
 test("a message another agent sends over IRC names that agent and carries its words", () => {
   const words = "Use a dedicated Chromium context and report the timings.";
   const projected = transcriptMessage({
@@ -52,8 +51,7 @@ test("a reminder the Oh My Pi runtime writes is not attributed to a plug-in or h
   expect(projected?.origin).not.toBe(GENERIC);
 });
 
-// Kinds that real sessions in `legion_linux_sessions` and `legion_infra_sessions` hold, each with a
-// known producer: Oh My Pi's `turn-recovery.ts` (`MODEL_FALLBACK_NOTICE_TYPE`),
+// These kinds have named writers: Oh My Pi's `turn-recovery.ts` (`MODEL_FALLBACK_NOTICE_TYPE`),
 // `memory-backend/recall-entry.ts` (`MEMORY_RECALL_MESSAGE_TYPE`) and `agent-session.ts`
 // (`todo-error-reminder`), and Legion's `packages/pi-legion/src/cyber-policy-ladder.ts`
 // (`CYBER_POLICY_RETRY_ENTRY`). The kind names the sender, so the row names it too.
