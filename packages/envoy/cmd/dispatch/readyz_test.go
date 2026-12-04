@@ -3,10 +3,13 @@ package main
 import (
 	"context"
 	"encoding/json"
+	"io"
+	"net"
 	"net/http"
 	"net/http/httptest"
 	"net/url"
 	"slices"
+	"sync"
 	"sync/atomic"
 	"testing"
 	"time"
@@ -218,6 +221,108 @@ func TestReadyzNamesTheDatabaseWhileItWaitsToRegister(t *testing.T) {
 	waitReadyz(t, p, "registry")
 	unlock()
 	waitReadyz(t, p)
+}
+
+// TestAStepOnProcessWhoseRegistrationConnectionDropsRegistersOnceTheDatabaseIsBack holds the
+// architect's decision after test round 3 (dispatch://INFRA-7368/comment/83c81512-8147-4217-8e2f-5156d71d796c):
+// a step-on process whose registration connection drops, as in a Cloud SQL failover or a restart
+// of its proxy, stays up with the gate closed, answers /readyz 503 naming registry and database,
+// and registers once the database answers again and the registry is free.
+func TestAStepOnProcessWhoseRegistrationConnectionDropsRegistersOnceTheDatabaseIsBack(t *testing.T) {
+	db := storetest.Open(t)
+	env := stepEnvironment(t, db)
+	releaseResult(t, env, 0, "", "migrate")
+	unlock := holdServingRegistry(t, db)
+	link := cuttablePostgres(t, env)
+	p := stepProcess(t, db, env)
+	waitReadyz(t, p, "registry")
+	waitForReleaseLock(t, db, "advisory", "%pg_advisory_xact_lock($1)%", 1, p.Process)
+
+	link.cut()
+	waitReadyz(t, p, "registry", "database")
+	link.restore()
+	waitReadyz(t, p, "registry")
+	unlock()
+	waitReadyz(t, p)
+}
+
+// postgresLink is a proxy in front of a test database that can drop every connection it carries.
+type postgresLink struct {
+	mu     sync.Mutex
+	cutOff bool
+	open   map[net.Conn]struct{}
+}
+
+// cuttablePostgres puts a postgresLink in front of the database env names and points env at it.
+// cut closes every connection the link holds and refuses new ones until restore, so a client
+// reads an end of stream on a connection it already holds, which a black-holed link never sends.
+func cuttablePostgres(t *testing.T, env map[string]string) *postgresLink {
+	t.Helper()
+	dsn, err := url.Parse(env["DATABASE_URL"])
+	if err != nil {
+		t.Fatal("the test database URL does not parse")
+	}
+	upstream := dsn.Host
+	link := &postgresLink{open: map[net.Conn]struct{}{}}
+	dsn.Host = listenPostgresProxy(t, func(client net.Conn) { link.serve(client, upstream) })
+	env["DATABASE_URL"] = releaseDSN(t, dsn.String(), "connect_timeout", "2")
+	t.Cleanup(link.restore)
+	return link
+}
+
+func (l *postgresLink) serve(client net.Conn, upstream string) {
+	server, err := net.Dial("tcp", upstream)
+	if err != nil {
+		_ = client.Close()
+		return
+	}
+	if !l.hold(client, server) {
+		_ = client.Close()
+		_ = server.Close()
+		return
+	}
+	done := make(chan struct{}, 2)
+	go func() { _, _ = io.Copy(server, client); done <- struct{}{} }()
+	go func() { _, _ = io.Copy(client, server); done <- struct{}{} }()
+	<-done
+	l.drop(client, server)
+}
+
+func (l *postgresLink) hold(conns ...net.Conn) bool {
+	l.mu.Lock()
+	defer l.mu.Unlock()
+	if l.cutOff {
+		return false
+	}
+	for _, conn := range conns {
+		l.open[conn] = struct{}{}
+	}
+	return true
+}
+
+func (l *postgresLink) drop(conns ...net.Conn) {
+	l.mu.Lock()
+	defer l.mu.Unlock()
+	for _, conn := range conns {
+		delete(l.open, conn)
+		_ = conn.Close()
+	}
+}
+
+func (l *postgresLink) cut() {
+	l.mu.Lock()
+	defer l.mu.Unlock()
+	l.cutOff = true
+	for conn := range l.open {
+		_ = conn.Close()
+	}
+	clear(l.open)
+}
+
+func (l *postgresLink) restore() {
+	l.mu.Lock()
+	defer l.mu.Unlock()
+	l.cutOff = false
 }
 
 func TestReadyzNamesThisBuildsAssetsPrunedWhileItWaitsToRegister(t *testing.T) {
