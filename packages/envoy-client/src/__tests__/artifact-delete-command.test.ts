@@ -298,7 +298,7 @@ describe("dispatch artifact-delete", () => {
 
     expect(code, stdout).toBe(0);
     expect(stdout).toBe(
-      `Deleted design.md (design-md) of DSP-1 by session ${SESSION} at ${DELETED_AT}. Dispatch keeps its versions, comments, asks, reviews and links; dispatch artifact-restore --issue DSP-1 --artifact design-md brings it back.\n`
+      `Deleted design.md (design-md) of DSP-1 by session ${SESSION} at ${DELETED_AT}. Dispatch keeps its versions, comments, asks, reviews, check results and links; dispatch artifact-restore --issue DSP-1 --artifact design-md brings it back.\n`
     );
     expect(requests).toEqual([
       "GET /api/v1/issues/DSP-1",

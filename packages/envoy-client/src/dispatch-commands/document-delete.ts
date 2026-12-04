@@ -63,7 +63,7 @@ export async function artifactDeleteCommand(context: CommandContext): Promise<Di
   return {
     text: wasDeleted
       ? `${names.text} was already deleted${mark}; this delete changed nothing. ${restore} brings it back.`
-      : `Deleted ${names.text}${mark}. Dispatch keeps its versions, comments, asks, reviews and links; ${restore} brings it back.`,
+      : `Deleted ${names.text}${mark}. Dispatch keeps its versions, comments, asks, reviews, check results and links; ${restore} brings it back.`,
     details: writeResultDetails(resolved, {
       artifact: resolved.artifact.id,
       ...(at === undefined ? {} : { deleted_at: at }),

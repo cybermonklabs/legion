@@ -2318,6 +2318,12 @@ const NOT_STORED_TEXTS: readonly { file: string; written: string; holds: string 
     written: "named",
   },
   {
+    file: `${FEATURES}/refs/RefLink.tsx`,
+    holds:
+      "the page's own deleted line (`useReferenceLabel`) drawn before a worded link to a block of a deleted document",
+    written: "drawnName(label.text, true)",
+  },
+  {
     file: `${FEATURES}/verification/VerificationTab.tsx`,
     holds:
       "the page's words for the server's reason it cannot say where a result's commit stands, a word of its model the page words, or shows as given when it is new",
