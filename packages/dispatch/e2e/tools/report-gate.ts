@@ -9,6 +9,8 @@ const tags = ["no tag", "job-visual", "job-embedder", "job-multiprocess"] as con
 type JobTag = (typeof tags)[number];
 const listNames = ["slow-rows.txt", "timeouts.txt"] as const;
 const slowMs = 2_000;
+const timeoutPolicyMs = 60_000;
+const timeoutProbeMs = 1;
 
 interface Project {
   id?: string;
@@ -199,8 +201,16 @@ const jobEnvironments: Record<JobTag, Record<string, string>[]> = {
 type JobListing = Map<string, Map<string, ListedTest>>;
 
 /** The wildcard includes projects Playwright excludes from its default run. */
-async function listSource(source: string, tag: JobTag, extra: string[]): Promise<JobListing> {
+async function listSource(
+  source: string,
+  tag: JobTag,
+  timeoutFiles?: ReadonlySet<string>
+): Promise<JobListing> {
   const listing: JobListing = new Map();
+  // Playwright treats a positional file argument as a regular expression on the absolute path.
+  const filter = timeoutFiles
+    ? `^(?:${[...timeoutFiles].map((file) => file.replace(/[.*+?^${}()|[\]\\]/g, "\\$&")).join("|")})$`
+    : undefined;
   for (const env of jobEnvironments[tag]) {
     // Run in the source tree's package, including when it is a separate worktree.
     // Like playwright-listing.ts, pass only the environment the listing needs.
@@ -212,10 +222,11 @@ async function listSource(source: string, tag: JobTag, extra: string[]): Promise
         "--config",
         join(source, "playwright.config.ts"),
         "--project=*",
-        ...extra,
+        ...(filter ? [`--timeout=${timeoutProbeMs}`] : []),
         "--list",
         "--pass-with-no-tests",
         "--reporter=json",
+        ...(filter ? [filter] : []),
       ],
       bound: "listing",
       cwd: dirname(source),
@@ -279,7 +290,7 @@ export async function resolveRows(
       const tag = observation.tag === "job-visual" ? "no tag" : observation.tag;
       let listing = listings.get(tag);
       if (!listing) {
-        listing = await listSource(source, tag, []);
+        listing = await listSource(source, tag);
         listings.set(tag, listing);
       }
       const candidates = listing.get(key);
@@ -444,14 +455,761 @@ function readLists(
   return { slow, timeouts };
 }
 
-function timeoutViolations(
-  _rows: ResolvedRow[],
-  _record: Record<string, number>,
-  _allow: Set<string>,
-  _ownTree: boolean
-): Violation[] {
-  // The timeout-rule part of T4 replaces this with the rule 5 and 6 judgments.
-  return [];
+type TimeoutRef = { expression: ts.Expression; args?: TimeoutArguments };
+type TimeoutArguments = ReadonlyMap<ts.ParameterDeclaration, TimeoutRef | "testInfo">;
+type Scalar = boolean | number | string;
+type TimeoutEffect = { kind: "slow" } | { kind: "set"; value?: TimeoutRef } | { kind: "unread" };
+type TimeoutBody = ts.FunctionLikeDeclaration & { body: ts.ConciseBody };
+type Site = { call: ts.CallExpression; guarded: boolean };
+
+function unwrap(expression: ts.Expression): ts.Expression {
+  while (
+    ts.isParenthesizedExpression(expression) ||
+    ts.isAsExpression(expression) ||
+    ts.isTypeAssertionExpression(expression) ||
+    ts.isNonNullExpression(expression) ||
+    ts.isSatisfiesExpression(expression) ||
+    ts.isAwaitExpression(expression)
+  ) {
+    expression = expression.expression;
+  }
+  return expression;
+}
+
+function constValue(node: ts.Declaration | undefined): ts.Expression | undefined {
+  return node && ts.isVariableDeclaration(node) && (node.parent.flags & ts.NodeFlags.Const) !== 0
+    ? node.initializer
+    : undefined;
+}
+
+function typedBody(node: ts.Node | undefined): TimeoutBody | undefined {
+  if (
+    node &&
+    (ts.isFunctionDeclaration(node) ||
+      ts.isFunctionExpression(node) ||
+      ts.isArrowFunction(node) ||
+      ts.isMethodDeclaration(node)) &&
+    node.body
+  ) {
+    return node as TimeoutBody;
+  }
+}
+
+function numericOperator(kind: ts.SyntaxKind): ((a: number, b: number) => number) | undefined {
+  switch (kind) {
+    case ts.SyntaxKind.PlusToken:
+      return (a, b) => a + b;
+    case ts.SyntaxKind.MinusToken:
+      return (a, b) => a - b;
+    case ts.SyntaxKind.AsteriskToken:
+      return (a, b) => a * b;
+    case ts.SyntaxKind.SlashToken:
+      return (a, b) => a / b;
+  }
+}
+
+function mathOperator(expression: ts.Expression): ((...values: number[]) => number) | undefined {
+  if (!ts.isPropertyAccessExpression(expression)) return;
+  if (!ts.isIdentifier(expression.expression) || expression.expression.text !== "Math") return;
+  if (expression.name.text === "min") return Math.min;
+  if (expression.name.text === "max") return Math.max;
+}
+
+function shortCircuit(kind: ts.SyntaxKind): boolean {
+  return (
+    kind === ts.SyntaxKind.AmpersandAmpersandToken ||
+    kind === ts.SyntaxKind.BarBarToken ||
+    kind === ts.SyntaxKind.QuestionQuestionToken
+  );
+}
+
+class TimeoutSource {
+  readonly checker: ts.TypeChecker;
+  readonly program: ts.Program;
+  readonly sites = new Map<ts.Node, Site[]>();
+  readonly registrations = new Map<ts.Node, TimeoutEffectOrHook[]>();
+  readonly describeOwners = new Map<ts.SourceFile, Map<ts.Node, ts.Node | undefined>>();
+  readonly evaluated = new Map<string, Promise<number | undefined>>();
+
+  constructor(source: string, files: string[]) {
+    const configPath = ts.findConfigFile(source, ts.sys.fileExists);
+    let options: ts.CompilerOptions = {
+      module: ts.ModuleKind.ESNext,
+      moduleResolution: ts.ModuleResolutionKind.Bundler,
+    };
+    if (configPath) {
+      const config = ts.readConfigFile(configPath, ts.sys.readFile);
+      if (config.error)
+        throw new Error(ts.flattenDiagnosticMessageText(config.error.messageText, "\n"));
+      options = ts.parseJsonConfigFileContent(
+        config.config,
+        { ...ts.sys, readDirectory: () => [] },
+        dirname(configPath)
+      ).options;
+    }
+    // Bind names in the reported spec files and their dependencies; do not type-check the app.
+    options = { ...options, types: [], skipLibCheck: true, noEmit: true };
+    const host = ts.createCompilerHost(options, true);
+    const readSource = host.getSourceFile;
+    host.getSourceFile = (file, target, ...rest) =>
+      readSource(
+        file,
+        typeof target === "number"
+          ? { languageVersion: target, jsDocParsingMode: ts.JSDocParsingMode.ParseNone }
+          : { ...target, jsDocParsingMode: ts.JSDocParsingMode.ParseNone },
+        ...rest
+      );
+    this.program = ts.createProgram({ rootNames: files, options, host });
+    this.checker = this.program.getTypeChecker();
+  }
+
+  declaration(expression: ts.Expression, followImport = true): ts.Declaration | undefined {
+    let symbol = this.checker.getSymbolAtLocation(expression);
+    if (symbol && followImport && (symbol.flags & ts.SymbolFlags.Alias) !== 0)
+      symbol = this.checker.getAliasedSymbol(symbol);
+    return symbol?.valueDeclaration ?? symbol?.declarations?.[0];
+  }
+
+  body(expression: ts.Expression | undefined): TimeoutBody | undefined {
+    if (!expression) return;
+    expression = unwrap(expression);
+    const declaration = this.declaration(expression);
+    return typedBody(expression) ?? typedBody(declaration) ?? typedBody(constValue(declaration));
+  }
+
+  parameter(declaration: ts.Declaration | undefined, args: TimeoutArguments | undefined) {
+    return declaration && ts.isParameter(declaration) ? args?.get(declaration) : undefined;
+  }
+
+  fold(ref: TimeoutRef, seen = new Set<ts.Expression>()): Scalar | undefined {
+    const { args } = ref;
+    const expression = unwrap(ref.expression);
+    if (seen.has(expression)) return;
+    seen.add(expression);
+    const fold = (expression: ts.Expression) => this.fold({ expression, args }, seen);
+    let result: Scalar | undefined;
+    if (ts.isNumericLiteral(expression)) result = Number(expression.text);
+    else if (ts.isStringLiteralLike(expression)) result = expression.text;
+    else if (expression.kind === ts.SyntaxKind.TrueKeyword) result = true;
+    else if (expression.kind === ts.SyntaxKind.FalseKeyword) result = false;
+    else if (ts.isIdentifier(expression) || ts.isPropertyAccessExpression(expression)) {
+      const declaration = this.declaration(expression);
+      const value = constValue(declaration);
+      const binding = this.parameter(declaration, args);
+      if (value) result = fold(value);
+      else if (binding && binding !== "testInfo") result = this.fold(binding, seen);
+    } else if (ts.isPrefixUnaryExpression(expression)) {
+      const value = fold(expression.operand);
+      if (expression.operator === ts.SyntaxKind.ExclamationToken && value !== undefined)
+        result = !value;
+      else if (typeof value === "number") {
+        if (expression.operator === ts.SyntaxKind.PlusToken) result = value;
+        if (expression.operator === ts.SyntaxKind.MinusToken) result = -value;
+      }
+    } else if (ts.isConditionalExpression(expression)) {
+      const condition = fold(expression.condition);
+      if (condition !== undefined)
+        result = fold(condition ? expression.whenTrue : expression.whenFalse);
+    } else if (ts.isBinaryExpression(expression)) {
+      const a = fold(expression.left);
+      const operator = expression.operatorToken.kind;
+      if (a !== undefined) {
+        if (
+          (operator === ts.SyntaxKind.AmpersandAmpersandToken && !a) ||
+          (operator === ts.SyntaxKind.BarBarToken && a) ||
+          operator === ts.SyntaxKind.QuestionQuestionToken
+        ) {
+          result = a;
+        } else {
+          const b = fold(expression.right);
+          if (b !== undefined) {
+            if (shortCircuit(operator)) result = b;
+            else if (operator === ts.SyntaxKind.EqualsEqualsEqualsToken) result = a === b;
+            else if (operator === ts.SyntaxKind.ExclamationEqualsEqualsToken) result = a !== b;
+            else if (operator === ts.SyntaxKind.LessThanToken) result = a < b;
+            else if (operator === ts.SyntaxKind.GreaterThanToken) result = a > b;
+            else if (operator === ts.SyntaxKind.LessThanEqualsToken) result = a <= b;
+            else if (operator === ts.SyntaxKind.GreaterThanEqualsToken) result = a >= b;
+            else if (
+              operator === ts.SyntaxKind.PlusToken &&
+              typeof a === "string" &&
+              typeof b === "string"
+            )
+              result = a + b;
+            else if (typeof a === "number" && typeof b === "number")
+              result = numericOperator(operator)?.(a, b);
+          }
+        }
+      }
+    } else if (ts.isCallExpression(expression)) {
+      const math = mathOperator(expression.expression);
+      if (math) {
+        const values = expression.arguments.map(fold);
+        if (values.every((value): value is number => typeof value === "number"))
+          result = math(...values);
+      }
+    }
+    seen.delete(expression);
+    return result;
+  }
+
+  isTestReceiver(ref: TimeoutRef, seen = new Set<ts.Declaration>()): boolean {
+    const expression = unwrap(ref.expression);
+    if (!ts.isIdentifier(expression) && !ts.isPropertyAccessExpression(expression)) return false;
+    const declaration = this.declaration(expression);
+    const binding = this.parameter(declaration, ref.args);
+    if (binding === "testInfo") return true;
+    if (declaration && seen.has(declaration)) return false;
+    if (declaration) seen.add(declaration);
+    if (binding) return this.isTestReceiver(binding, seen);
+    const type = this.checker.getTypeAtLocation(expression);
+    const symbol = type.aliasSymbol ?? type.getSymbol();
+    if (
+      symbol?.declarations?.some(
+        (node) =>
+          /[/\\]playwright[/\\]types[/\\]test\.d\.ts$/.test(node.getSourceFile().fileName) &&
+          (symbol.name === "TestType" || symbol.name === "TestInfo")
+      )
+    )
+      return true;
+    // Scratch specs and JS helpers need not annotate parameters named as in Playwright's API.
+    return (
+      ts.isIdentifier(expression) &&
+      (expression.text === "test" || expression.text === "testInfo") &&
+      (type.flags & ts.TypeFlags.Any) !== 0
+    );
+  }
+
+  member(expression: ts.Expression, args?: TimeoutArguments) {
+    expression = unwrap(expression);
+    if (ts.isPropertyAccessExpression(expression))
+      return { receiver: expression.expression, name: expression.name.text };
+    if (ts.isElementAccessExpression(expression)) {
+      const key = this.fold({ expression: expression.argumentExpression, args });
+      return { receiver: expression.expression, name: key === undefined ? undefined : String(key) };
+    }
+  }
+
+  calls(node: ts.Node): Site[] {
+    const cached = this.sites.get(node);
+    if (cached) return cached;
+    const sites: Site[] = [];
+    const visit = (child: ts.Node, guarded: boolean) => {
+      if (ts.isFunctionLike(child) || ts.isClassLike(child) || ts.isTypeNode(child)) return;
+      if (ts.isIfStatement(child) || ts.isConditionalExpression(child)) {
+        visit(ts.isIfStatement(child) ? child.expression : child.condition, guarded);
+        if (ts.isIfStatement(child)) {
+          visit(child.thenStatement, true);
+          if (child.elseStatement) visit(child.elseStatement, true);
+        } else {
+          visit(child.whenTrue, true);
+          visit(child.whenFalse, true);
+        }
+        return;
+      }
+      if (ts.isBinaryExpression(child) && shortCircuit(child.operatorToken.kind)) {
+        visit(child.left, guarded);
+        visit(child.right, true);
+        return;
+      }
+      const conditional =
+        guarded ||
+        ts.isIterationStatement(child, false) ||
+        ts.isCaseBlock(child) ||
+        ts.isCatchClause(child);
+      ts.forEachChild(child, (nested) => visit(nested, conditional));
+      if (ts.isCallExpression(child)) sites.push({ call: child, guarded });
+    };
+    visit(node, false);
+    this.sites.set(node, sites);
+    return sites;
+  }
+
+  scopeEffects(scope: ts.Node): TimeoutEffectOrHook[] {
+    const cached = this.registrations.get(scope);
+    if (cached) return cached;
+    const effects: TimeoutEffectOrHook[] = [];
+    for (const { call } of this.calls(scope)) {
+      const member = this.member(call.expression);
+      if (member?.name !== "beforeEach" && member?.name !== "slow") continue;
+      if (!this.isTestReceiver({ expression: member.receiver })) continue;
+      const body = this.body(call.arguments.at(member.name === "slow" ? 0 : -1));
+      if (body) effects.push(member.name === "slow" ? { kind: "unread" } : { kind: "hook", body });
+    }
+    this.registrations.set(scope, effects);
+    return effects;
+  }
+
+  /** A describe can register a named callback, so syntax ancestors alone do not find its hooks. */
+  enclosingScopes(file: ts.SourceFile, row: ts.CallExpression): ts.Node[] | undefined {
+    let owners = this.describeOwners.get(file);
+    if (!owners) {
+      const found = new Map<ts.Node, ts.Node | undefined>();
+      const visit = (scope: ts.Node) => {
+        for (const { call } of this.calls(scope)) {
+          const member = this.member(call.expression);
+          if (!member) continue;
+          const describe = member.name === "describe" ? member : this.member(member.receiver);
+          if (
+            describe?.name !== "describe" ||
+            !this.isTestReceiver({ expression: describe.receiver })
+          )
+            continue;
+          const body = this.body(call.arguments.at(-1))?.body;
+          if (!body) continue;
+          if (!found.has(body)) {
+            found.set(body, scope);
+            visit(body);
+          } else if (found.get(body) !== scope) {
+            // The same callback can inherit different hooks when registered under different suites.
+            found.set(body, undefined);
+          }
+        }
+      };
+      visit(file);
+      owners = found;
+      this.describeOwners.set(file, owners);
+    }
+    let nearest: ts.Node = row.parent;
+    while (nearest !== file && !owners.has(nearest)) nearest = nearest.parent;
+    const scopes: ts.Node[] = [];
+    for (let scope: ts.Node | undefined = nearest; scope; scope = owners.get(scope)) {
+      scopes.push(scope);
+      if (scope === file) return scopes.reverse();
+    }
+  }
+
+  effects(row: ResolvedRow): TimeoutEffect[] {
+    const file = this.program.getSourceFile(row.listed.path);
+    const call = file && callAt(file, row.listed.line, row.listed.column);
+    if (!file || !call) return [{ kind: "unread" }];
+    const scopes = this.enclosingScopes(file, call);
+    if (!scopes) return [{ kind: "unread" }];
+
+    const effects: TimeoutEffect[] = [];
+    const reached = new Map<TimeoutBody, { affectsTimeout: boolean; repeated: boolean }>();
+    const stack: { affectsTimeout: boolean }[] = [];
+    const emit = (effect: TimeoutEffect) => {
+      effects.push(effect);
+      for (const frame of stack) frame.affectsTimeout = true;
+    };
+    const walk = (body: TimeoutBody, guarded: boolean, args: TimeoutArguments) => {
+      const visited = reached.get(body);
+      if (visited) {
+        visited.repeated = true;
+        if (visited.affectsTimeout) for (const frame of stack) frame.affectsTimeout = true;
+        return;
+      }
+      const frame = { affectsTimeout: false, repeated: false };
+      reached.set(body, frame);
+      stack.push(frame);
+      for (const site of this.calls(body.body)) {
+        const inner = site.call;
+        const conditional = guarded || site.guarded;
+        const member = this.member(inner.expression, args);
+        if (
+          member &&
+          (member.name === undefined || member.name === "setTimeout" || member.name === "slow") &&
+          this.isTestReceiver({ expression: member.receiver, args })
+        ) {
+          const expression = inner.arguments[0];
+          if (member.name === "slow" && expression) {
+            const condition = this.fold({ expression, args });
+            if (condition !== undefined && !condition) continue;
+            if (condition === undefined) {
+              emit({ kind: "unread" });
+              continue;
+            }
+          }
+          if (conditional || member.name === undefined) emit({ kind: "unread" });
+          else if (member.name === "slow") emit({ kind: "slow" });
+          else emit({ kind: "set", value: expression && { expression, args } });
+          continue;
+        }
+        // A callback passed to another API is not a helper called by name.
+        const callee = unwrap(inner.expression);
+        if (!ts.isIdentifier(callee) && !ts.isPropertyAccessExpression(callee)) continue;
+        const helper = this.body(callee);
+        if (!helper) continue;
+        const bindings = new Map<ts.ParameterDeclaration, TimeoutRef>();
+        for (const [index, parameter] of helper.parameters.entries()) {
+          const expression = inner.arguments[index];
+          if (expression && !ts.isSpreadElement(expression))
+            bindings.set(parameter, { expression, args });
+        }
+        walk(helper, conditional, bindings);
+      }
+      stack.pop();
+    };
+    const walkCallback = (body: TimeoutBody) => {
+      const info = body.parameters[1];
+      walk(body, false, info ? new Map([[info, "testInfo"]]) : new Map());
+    };
+    for (const scope of scopes) {
+      for (const effect of this.scopeEffects(scope)) {
+        if (effect.kind === "hook") walkCallback(effect.body);
+        else emit(effect);
+      }
+    }
+    const body = this.body(call.arguments.at(-1));
+    if (body) walkCallback(body);
+    return [...reached.values()].some((entry) => entry.affectsTimeout && entry.repeated)
+      ? [{ kind: "unread" }]
+      : effects;
+  }
+
+  /** Evaluate only closed expressions. Each name must come from a non-spec import, a spec
+   * const defined by such an expression, or a helper argument meeting the same restriction. */
+  bunExpression(ref: TimeoutRef, spec: ts.SourceFile): Promise<number | undefined> | undefined {
+    const imports = new Map<string, string>();
+    const visited = new Set<ts.Expression>();
+    const render = (ref: TimeoutRef): string | undefined => {
+      const { args } = ref;
+      const expression = unwrap(ref.expression);
+      if (visited.has(expression)) return;
+      visited.add(expression);
+      const value = renderExpression(expression, args);
+      visited.delete(expression);
+      return value;
+    };
+    const renderExpression = (
+      expression: ts.Expression,
+      args?: TimeoutArguments
+    ): string | undefined => {
+      if (ts.isIdentifier(expression)) {
+        const declaration = this.declaration(expression, false);
+        if (!declaration) return;
+        const argument = this.parameter(declaration, args);
+        const local = declaration.getSourceFile() === spec && constValue(declaration);
+        if (argument && argument !== "testInfo") return render(argument);
+        if (local) return render({ expression: local, args });
+        const imported = importedBinding(declaration);
+        if (!imported) return;
+        const location = dirname(declaration.getSourceFile().fileName);
+        const target = JSON.stringify([imported.module, location]);
+        const value = `(await load(${target}))${imported.name === undefined ? "" : `[${JSON.stringify(imported.name)}]`}`;
+        let alias = imports.get(value);
+        if (!alias) {
+          alias = `binding${imports.size}`;
+          imports.set(value, alias);
+        }
+        return alias;
+      }
+      if (
+        ts.isLiteralExpression(expression) ||
+        expression.kind === ts.SyntaxKind.TrueKeyword ||
+        expression.kind === ts.SyntaxKind.FalseKeyword ||
+        expression.kind === ts.SyntaxKind.NullKeyword
+      )
+        return expression.getText();
+      if (
+        mathOperator(expression) &&
+        ts.isPropertyAccessExpression(expression) &&
+        ts.isIdentifier(expression.expression) &&
+        !this.declaration(expression.expression)?.getSourceFile().isDeclarationFile
+      )
+        return;
+      const supported =
+        ts.isPropertyAccessExpression(expression) ||
+        ts.isElementAccessExpression(expression) ||
+        ts.isCallExpression(expression) ||
+        ts.isBinaryExpression(expression) ||
+        ts.isPrefixUnaryExpression(expression) ||
+        ts.isConditionalExpression(expression) ||
+        ts.isTemplateExpression(expression);
+      if (!supported) return;
+      if (mathOperator(expression)) return expression.getText();
+      if (
+        ts.isBinaryExpression(expression) &&
+        expression.operatorToken.kind >= ts.SyntaxKind.FirstAssignment &&
+        expression.operatorToken.kind <= ts.SyntaxKind.LastAssignment
+      )
+        return;
+      const file = expression.getSourceFile();
+      let rendered = "";
+      let offset = expression.getStart(file);
+      const append = (node: ts.Node): boolean | undefined => {
+        if (
+          node.parent === expression &&
+          ts.isPropertyAccessExpression(expression) &&
+          expression.name === node
+        )
+          return;
+        if (ts.isTemplateSpan(node)) return ts.forEachChild(node, append);
+        if (!ts.isExpression(node)) return;
+        const value = render({ expression: node, args });
+        if (value === undefined) return true;
+        const start = node.getStart(file);
+        rendered += `${file.text.slice(offset, start)}(${value})`;
+        offset = node.end;
+      };
+      if (ts.forEachChild(expression, append)) return;
+      return rendered + file.text.slice(offset, expression.end);
+    };
+    const expression = render(ref);
+    if (expression === undefined) return;
+    const code = `
+const load = async ([specifier, from]) => {
+  const path = Bun.resolveSync(specifier, from);
+  if (path.endsWith(".e2e.ts")) throw new Error("Cannot import a spec to read a timeout");
+  return import(path);
+};
+${[...imports].map(([value, alias]) => `const ${alias} = (${value});`).join("\n")}
+const value = (${expression});
+if (typeof value === "number" && Number.isFinite(value) && value >= 0) console.log("timeout:" + value);
+`;
+    let pending = this.evaluated.get(code);
+    if (!pending) {
+      pending = runBounded({
+        argv: [process.execPath, "--eval", code],
+        bound: "short",
+        cwd: dirname(spec.fileName),
+        from: import.meta.url,
+      }).then(({ code, stdout }) => {
+        const value = /(?:^|\n)timeout:(\S+)\n?$/.exec(stdout)?.[1];
+        return code === 0 && value !== undefined ? Number(value) : undefined;
+      });
+      this.evaluated.set(code, pending);
+    }
+    return pending;
+  }
+
+  async values(
+    ref: TimeoutRef,
+    spec: ts.SourceFile,
+    seen = new Set<ts.Expression>()
+  ): Promise<number[] | undefined> {
+    const folded = this.fold(ref);
+    if (typeof folded === "number") return [folded];
+    const expression = unwrap(ref.expression);
+    if (seen.has(expression)) return;
+    seen.add(expression);
+    const read = (expression: ts.Expression) =>
+      this.values({ expression, args: ref.args }, spec, seen);
+    let values: number[] | undefined;
+    if (ts.isConditionalExpression(expression)) {
+      const condition = this.fold({ expression: expression.condition, args: ref.args });
+      if (condition !== undefined)
+        values = await read(condition ? expression.whenTrue : expression.whenFalse);
+      else {
+        const yes = await read(expression.whenTrue);
+        const no = await read(expression.whenFalse);
+        if (yes && no) values = [...yes, ...no];
+      }
+    } else if (ts.isBinaryExpression(expression)) {
+      const operator = numericOperator(expression.operatorToken.kind);
+      if (operator) {
+        const left = await read(expression.left);
+        const right = await read(expression.right);
+        if (left && right) values = left.flatMap((a) => right.map((b) => operator(a, b)));
+      }
+    } else if (
+      ts.isPrefixUnaryExpression(expression) &&
+      (expression.operator === ts.SyntaxKind.PlusToken ||
+        expression.operator === ts.SyntaxKind.MinusToken)
+    ) {
+      const operand = await read(expression.operand);
+      values =
+        expression.operator === ts.SyntaxKind.MinusToken
+          ? operand?.map((value) => -value)
+          : operand;
+    } else if (ts.isCallExpression(expression)) {
+      const math = mathOperator(expression.expression);
+      if (math) {
+        let combinations: number[][] = [[]];
+        for (const argument of expression.arguments) {
+          const result = await read(argument);
+          if (!result) {
+            combinations = [];
+            break;
+          }
+          combinations = combinations.flatMap((list) => result.map((value) => [...list, value]));
+        }
+        if (combinations.length > 0) values = combinations.map((args) => math(...args));
+      }
+    } else if (ts.isIdentifier(expression) || ts.isPropertyAccessExpression(expression)) {
+      const declaration = this.declaration(expression);
+      const argument = this.parameter(declaration, ref.args);
+      const initial = constValue(declaration);
+      if (argument && argument !== "testInfo") values = await this.values(argument, spec, seen);
+      else if (initial) values = await read(initial);
+    }
+    seen.delete(expression);
+    if (values) return values;
+    // An unresolved conditional is not a request to choose a branch in the subprocess.
+    if (ts.isConditionalExpression(expression)) return;
+    const value = await this.bunExpression(ref, spec);
+    if (value !== undefined) return [value];
+  }
+}
+
+type TimeoutEffectOrHook = TimeoutEffect | { kind: "hook"; body: TimeoutBody };
+
+function importedBinding(declaration: ts.Declaration) {
+  const clause = ts.isImportSpecifier(declaration)
+    ? declaration.parent.parent.parent
+    : ts.isNamespaceImport(declaration) || ts.isImportClause(declaration)
+      ? declaration.parent
+      : undefined;
+  if (!clause || !ts.isImportDeclaration(clause) || !ts.isStringLiteral(clause.moduleSpecifier))
+    return;
+  const name = ts.isImportSpecifier(declaration)
+    ? (declaration.propertyName ?? declaration.name).text
+    : ts.isImportClause(declaration)
+      ? "default"
+      : undefined;
+  return { module: clause.moduleSpecifier.text, name };
+}
+
+function listingTag(tag: JobTag): JobTag {
+  return tag === "job-visual" ? "no tag" : tag;
+}
+
+function passingReportTimeout(row: ResolvedRow, ownTree: boolean): number | undefined {
+  if (ownTree && row.lastPassed && typeof row.reportTimeout === "number") return row.reportTimeout;
+}
+
+function reportSetsTimeout(row: ResolvedRow, timeout: number | undefined): boolean {
+  return (
+    timeout !== undefined &&
+    row.reportProjectTimeout !== undefined &&
+    timeout !== row.reportProjectTimeout
+  );
+}
+
+function staticSetsTimeout(row: ResolvedRow): boolean {
+  return (
+    row.listed.test.timeout !== row.listed.projectTimeout ||
+    row.listed.test.annotations?.some(({ type }) => type === "slow") === true
+  );
+}
+
+function limitFailure(timeout: number, ms: number): string | undefined {
+  if (timeout === 0) return "timeout is unbounded";
+  if (ms <= timeoutPolicyMs) return `slowest passing run is ${timeoutPolicyMs} ms or less`;
+  if (timeout > 2 * ms) return "timeout is more than twice the slowest passing run";
+}
+
+async function timeoutViolations(
+  byKey: ReadonlyMap<string, ResolvedRow[]>,
+  rows: ReadonlyMap<string, PassingRow>,
+  record: Record<string, number>,
+  allow: Set<string>,
+  ownTree: boolean,
+  source: string
+): Promise<Violation[]> {
+  source = resolve(source);
+  const probeFiles = new Map<JobTag, Set<string>>();
+  const sourceFiles = new Set<string>();
+  for (const [key, observations] of byKey) {
+    if (allow.has(key)) continue;
+    for (const row of observations) {
+      const reportTimeout = passingReportTimeout(row, ownTree);
+      if (reportSetsTimeout(row, reportTimeout)) continue;
+      sourceFiles.add(row.listed.path);
+      if (staticSetsTimeout(row)) continue;
+      const tag = listingTag(row.tag);
+      let group = probeFiles.get(tag);
+      if (!group) {
+        group = new Set();
+        probeFiles.set(tag, group);
+      }
+      group.add(row.listed.path);
+    }
+  }
+  const probes = new Map<JobTag, JobListing>();
+  for (const [tag, paths] of probeFiles) probes.set(tag, await listSource(source, tag, paths));
+  let runtime: TimeoutSource | undefined;
+  const effectsByCall = new Map<ts.CallExpression, TimeoutEffect[]>();
+  const violations: Violation[] = [];
+  for (const [key, observations] of byKey) {
+    if (allow.has(key)) continue;
+    const ms = Math.max(rows.get(key)?.maxMs ?? 0, record[key] ?? 0);
+    let timeout: number | undefined;
+    let invalid: string | undefined;
+    let unread: string | undefined;
+    const projects: string[] = [];
+    for (const row of observations) {
+      const reportTimeout = passingReportTimeout(row, ownTree);
+      let values: number[];
+      let failure: string | undefined;
+      if (reportSetsTimeout(row, reportTimeout) && reportTimeout !== undefined) {
+        values = [reportTimeout];
+      } else {
+        let setsTimeout = staticSetsTimeout(row);
+        if (!setsTimeout) {
+          const second = probes
+            .get(listingTag(row.tag))
+            ?.get(key)
+            ?.get(row.listed.test.projectName);
+          if (
+            !second ||
+            second.path !== row.listed.path ||
+            second.line !== row.listed.line ||
+            second.column !== row.listed.column
+          ) {
+            unread = "timeout not read: row missing from the --timeout=1 listing";
+            projects.push(row.project);
+            continue;
+          }
+          setsTimeout = second.test.timeout !== timeoutProbeMs;
+        }
+        let effects = effectsByCall.get(row.call);
+        if (!effects) {
+          runtime ??= new TimeoutSource(source, [...sourceFiles]);
+          effects = runtime.effects(row);
+          effectsByCall.set(row.call, effects);
+        }
+        if (!setsTimeout && effects.length === 0) continue;
+        if (reportTimeout !== undefined) values = [reportTimeout];
+        else {
+          let slow = row.listed.test.annotations?.some(({ type }) => type === "slow") ?? false;
+          values = [row.listed.test.timeout * (slow ? 3 : 1)];
+          for (const effect of effects) {
+            if (effect.kind === "slow") {
+              if (!slow) values = values.map((value) => value * 3);
+              slow = true;
+            } else if (effect.kind === "set" && effect.value && runtime) {
+              const spec = runtime.program.getSourceFile(row.listed.path);
+              const read = spec && (await runtime.values(effect.value, spec));
+              if (!read?.every((value) => Number.isFinite(value) && value >= 0)) {
+                failure = "timeout not read";
+                break;
+              }
+              values = read;
+            } else {
+              failure = "timeout not read";
+              break;
+            }
+          }
+        }
+      }
+      const verdicts = values.map((value) => limitFailure(value, ms));
+      if (!failure && verdicts.some(Boolean) && !verdicts.every(Boolean))
+        failure = "timeout not read: branches disagree";
+      if (failure) {
+        if (failure !== "timeout not read" || !unread) unread = failure;
+      } else if (verdicts[0]) {
+        const highest = Math.max(...values);
+        if (timeout === undefined || highest > timeout) {
+          timeout = highest;
+          invalid = limitFailure(highest, ms);
+        }
+      } else continue;
+      projects.push(row.project);
+    }
+    if (unread || invalid) {
+      violations.push({
+        rule: "timeout",
+        key,
+        projects,
+        ms,
+        timeout: unread ? undefined : timeout,
+        detail: unread ?? invalid,
+      });
+    }
+  }
+  return violations;
 }
 
 function errorLine(violation: Violation): string {
@@ -570,7 +1328,9 @@ export async function judgeReport(path: string, options: GateOptions): Promise<G
           : "no SLOW(>=2s) marker",
       });
     }
-    violations.push(...timeoutViolations(resolved, record, timeouts, ownTree));
+    violations.push(
+      ...(await timeoutViolations(byKey, rows, record, timeouts, ownTree, options.source))
+    );
     lines.push(...violations.map(errorLine));
     result.code = violations.length > 0 ? 1 : 0;
   } catch (error) {
