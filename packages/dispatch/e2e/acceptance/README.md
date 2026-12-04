@@ -1,6 +1,6 @@
 # e2e/acceptance
 
-In this file, "this package" is `packages/dispatch`, a path is from `packages/dispatch` where that directory holds it and from the repository root otherwise, and each command runs where its own text says.
+In this file, a path is from `packages/dispatch` where that directory holds it and from the repository root otherwise, and each command runs where its own text says.
 
 ## Acceptance drivers
 

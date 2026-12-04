@@ -25,8 +25,6 @@ There is no build step: `exports` serves `src/*.ts`, which Bun runs and Vite com
 ## Tools run by hand
 
 - `bun run lint`, run in `packages/proof-editor`, checks the package with Biome (`bunx biome check .`, the package script).
-  No CI step runs this script.
-  The lint job's step "Check the whole tree with Biome" checks the same files with the root `biome.json`.
 
 - `bun run parity-fuzz`, run in `packages/proof-editor`, compares this package's markdown engine with the unpatched packages, which are its oracle.
   The four patched dependencies must give the same HTML and mdast tree as the unpatched packages.

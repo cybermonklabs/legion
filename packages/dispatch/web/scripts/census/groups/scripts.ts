@@ -318,10 +318,10 @@ function holds(step: Command, script: Command, dirs: readonly string[]): boolean
 
 /** What a TypeScript file loads, names and runs. */
 type TypeScriptReads = {
-  /** Each relative import specifier, static or dynamic, resolved from the file's directory. */
-  imports: string[];
-  /** Each path built from the file's own place. */
-  paths: string[];
+  /** Each path the file loads: a relative import specifier, static or dynamic, resolved from the
+   *  file's directory as written and with `.ts` and `.tsx` added, and each path built from the
+   *  file's own place. */
+  loaded: string[];
   literals: string[];
   /** The commands passed directly to a spawn or exec call. */
   commands: Command[];
@@ -404,8 +404,7 @@ function readTypeScript(path: string, text: string): TypeScriptReads {
   const kind = path.endsWith("x") ? ts.ScriptKind.TSX : ts.ScriptKind.TS;
   const source = ts.createSourceFile(path, text, ts.ScriptTarget.Latest, false, kind);
   const reads: TypeScriptReads = {
-    imports: [],
-    paths: [],
+    loaded: [],
     literals: [],
     commands: [],
     directories: [],
@@ -414,7 +413,8 @@ function readTypeScript(path: string, text: string): TypeScriptReads {
   };
   const addImport = (specifier: ts.Node | undefined): void => {
     if (specifier && ts.isStringLiteralLike(specifier) && /^\.\.?\//.test(specifier.text)) {
-      reads.imports.push(posix.join(dir, specifier.text));
+      const target = posix.join(dir, specifier.text);
+      reads.loaded.push(target, `${target}.ts`, `${target}.tsx`);
     }
   };
   /** Each string among a directory read's arguments, from the file's directory, and each path
@@ -430,7 +430,7 @@ function readTypeScript(path: string, text: string): TypeScriptReads {
       addImport(node.moduleSpecifier);
     if (ts.isExportDeclaration(node) && !node.isTypeOnly) addImport(node.moduleSpecifier);
     const built = builtPath(node, dir);
-    if (built !== null) reads.paths.push(built);
+    if (built !== null) reads.loaded.push(built);
     if (ts.isCallExpression(node)) {
       const name = nameOf(node.expression);
       const method = name.slice(name.lastIndexOf(".") + 1);
@@ -483,7 +483,8 @@ function bunRunPattern(name: string): RegExp {
 /** A runner with a file's path, from its package or the repository root, as its first argument. */
 function runnerPattern(path: string, pkg: string): RegExp {
   const paths = [path.slice(pkg.length + 1), path].map(escapeRegExp).join("|");
-  return new RegExp(`\\b(?:bun|bash|sh|node|python3)\\s+(?:\\./)?(?:${paths})(?![\\w./-])`);
+  const runners = [...RUNNERS].join("|");
+  return new RegExp(`\\b(?:${runners})\\s+(?:\\./)?(?:${paths})(?![\\w./-])`);
 }
 
 function trackedFiles(repoRoot: string): string[] {
@@ -514,6 +515,9 @@ const group: CensusGroup = {
       texts.set(path, text);
       return text;
     };
+    /** A file the shell runs: by its `.sh` name, else by its shebang. */
+    const isShellFile = (path: string): boolean =>
+      path.endsWith(".sh") || SHELL_SHEBANG.test(read(path));
     const tracked = trackedFiles(repoRoot);
     const trackedSet = new Set(tracked);
 
@@ -555,14 +559,15 @@ const group: CensusGroup = {
 
     /** The items a command runs: a file item that a runner's first argument names from one of
      *  `dirs`, and the package script that `bun run <name>` names where the command runs in the
-     *  script's package: in `base`, past the `cd`s before the command. */
-    const ran = (command: Command, dirs: readonly string[], base: string): string[] => {
+     *  script's package: in the first of `dirs`, past the `cd`s before the command. */
+    const ran = (command: Command, dirs: readonly string[]): string[] => {
       const [program, first, name] = programWords(command, dirs);
       if (program === undefined || first === undefined) return [];
+      const here = commandDirs(command, dirs);
       const found = RUNNERS.has(program.raw)
-        ? namedPaths(first, commandDirs(command, dirs)).filter((path) => fileItemSet.has(path))
+        ? namedPaths(first, here).filter((path) => fileItemSet.has(path))
         : [];
-      const cwd = commandDirs(command, [base])[0];
+      const cwd = here[0];
       if (program.raw === "bun" && first.text === "run" && name?.text && PACKAGES.includes(cwd)) {
         const script = scriptItem(cwd, name.text);
         if (scripts.has(script)) found.push(script);
@@ -580,7 +585,17 @@ const group: CensusGroup = {
         (candidate) => candidate.startsWith(CI_SCRIPTS) && trackedSet.has(candidate)
       );
       if (path === undefined || path.endsWith(".py")) return null;
-      return path.endsWith(".sh") || SHELL_SHEBANG.test(read(path)) ? path : null;
+      return isShellFile(path) ? path : null;
+    };
+
+    /** Each shell script of .github/scripts, read into commands once for each directory a step
+     *  runs it from. */
+    const scriptCommands = new Map<string, Command[]>();
+    const commandsOf = (path: string, moved: string | null): Command[] => {
+      const key = `${moved ?? "\0"}\n${path}`;
+      const found = scriptCommands.get(key) ?? shellCommands(read(path), moved);
+      scriptCommands.set(key, found);
+      return found;
     };
 
     // Kind 1: each step with a `run:`, and each shell script of .github/scripts it runs, in turn.
@@ -594,11 +609,11 @@ const group: CensusGroup = {
         const { script, commands } = sources[index];
         const place = `kind 1: ${workflow}, "${stepName}"${script === null ? "" : `, ${script}`}`;
         for (const command of commands) {
-          for (const item of ran(command, dirs, dir)) addPlace(item, place);
+          for (const item of ran(command, dirs)) addPlace(item, place);
           const next = ciScript(command, dirs);
           if (next !== null && !followed.has(next)) {
             followed.add(next);
-            sources.push({ script: next, commands: shellCommands(read(next), command.moved) });
+            sources.push({ script: next, commands: commandsOf(next, command.moved) });
           }
         }
         for (const [item, own] of scripts) {
@@ -634,7 +649,7 @@ const group: CensusGroup = {
     for (const [item, script] of scripts) {
       const dirs = [script.pkg];
       for (const command of script.commands) {
-        for (const target of ran(command, dirs, script.pkg)) addRun(item, target);
+        for (const target of ran(command, dirs)) addRun(item, target);
       }
     }
     for (const path of fileItems) {
@@ -643,10 +658,7 @@ const group: CensusGroup = {
       const commands: Command[] = [];
       if (SCRIPT_FILE.test(path)) {
         const reads = readTypeScript(path, read(path));
-        const loaded = [
-          ...reads.imports.flatMap((target) => [target, `${target}.ts`, `${target}.tsx`]),
-          ...reads.paths,
-        ];
+        const loaded = [...reads.loaded];
         // A file of a directory it reads, which it imports when its name passes the filter.
         if (reads.dynamicImport) {
           const kept = fileItems.filter(
@@ -658,11 +670,11 @@ const group: CensusGroup = {
         }
         for (const target of loaded) if (fileItemSet.has(target)) addRun(path, target);
         commands.push(...reads.commands);
-      } else if (path.endsWith(".sh") || SHELL_SHEBANG.test(read(path))) {
+      } else if (isShellFile(path)) {
         commands.push(...shellCommands(read(path)));
       }
       for (const command of commands) {
-        for (const target of ran(command, dirs, pkg)) addRun(path, target);
+        for (const target of ran(command, dirs)) addRun(path, target);
       }
     }
 
@@ -674,8 +686,7 @@ const group: CensusGroup = {
       const pkg = packageOf(test);
       const reads = readTypeScript(test, read(test));
       const named = [
-        ...reads.imports.flatMap((target) => [target, `${target}.ts`, `${target}.tsx`]),
-        ...reads.paths,
+        ...reads.loaded,
         ...reads.literals.flatMap((literal) => [
           posix.join(pkg, literal),
           posix.normalize(literal),

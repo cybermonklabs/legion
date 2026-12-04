@@ -118,11 +118,11 @@ fi
 # two-process run ask for it (packages/dispatch/e2e/acceptance/README.md, "Acceptance drivers", and
 # the package script e2e:multiprocess:run). No row of the two-process run reads a vector since
 # INFRA-1554 moved its rollout row to a Go test, so that run's request is for the work ahead of it
-# rather than for a row it has: dispatch://INFRA-558's plan
-# builds on an embedder there, and the dev embedder calls no model service, so leaving it on costs
-# that run nothing. DISPATCH_E2E_EMBEDDER=fake is the other embedder a harness can have, the fake
-# below, which this block leaves alone: the server reads it as Bedrock, not as a dev-only setting,
-# so it goes with either sign-in.
+# rather than for a row it has: dispatch://INFRA-558's plan builds on an embedder there, and the
+# dev embedder calls no model service, so leaving it on costs that run nothing.
+# DISPATCH_E2E_EMBEDDER=fake is the other embedder a harness can have, the fake below, which this
+# block leaves alone: the server reads it as Bedrock, not as a dev-only setting, so it goes with
+# either sign-in.
 web_dist="${DISPATCH_E2E_SERVER_WEB_DIST:-../dispatch/web/dist}"
 dev_embedder=0
 # signin_secret_env holds the sign-in settings that are secrets (the shared cookie key, the

@@ -52,12 +52,8 @@ jobs:
           persist-credentials: false
       - uses: ./.github/actions/setup-bun
       - run: bun install --frozen-lockfile
-      # The census groups guidance and scripts (packages/dispatch/web/scripts/census/groups), which
-      # read files and git's output only. guidance fails on a browser-suite section left in the
-      # package's README.md, a playwright.config.ts that is more than a quarter comments, a citation
-      # of a README.md section that is gone, and an AGENTS.md line that names a shared list;
-      # scripts fails on a script of packages/dispatch or packages/proof-editor that no CI step,
-      # script, test or guide runs or names.
+      # The census groups guidance and scripts (packages/dispatch/web/scripts/census/groups) read
+      # files and git's output only; the header of each group file gives what it fails on.
       - name: Check the web package's guides and scripts
         run: bun run census:structure --group guidance --group scripts
         working-directory: packages/dispatch

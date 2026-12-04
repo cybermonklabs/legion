@@ -17,7 +17,7 @@ import { join } from "node:path";
 export type CensusHit = { path: string; detail: string };
 
 /** What a group's run read and found. */
-export type CensusResult = {
+type CensusResult = {
   filesRead: number;
   hits: CensusHit[];
   counts: Record<string, number>;
