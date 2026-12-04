@@ -11,12 +11,15 @@ import (
 	"testing"
 	"time"
 
+	"github.com/sjawhar/envoy/internal/clock"
+	"github.com/sjawhar/envoy/internal/clock/clocktest"
 	"github.com/sjawhar/envoy/internal/dispatch/events"
 	"github.com/sjawhar/envoy/internal/dispatch/refs"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
 	"github.com/sjawhar/envoy/internal/pglisten"
 	"github.com/sjawhar/envoy/internal/testcleanup"
+	"github.com/sjawhar/envoy/internal/testwait"
 )
 
 // excerptVersionOf is the excerpt_version of the mention document writes, or nil while it is owed.
@@ -106,7 +109,7 @@ func TestAStaleExcerptLeftByABuildThatStoresNoneIsMarkedAndCutAgain(t *testing.T
 
 // unreadableDocumentStore fails every read of the documents in unreadable with an error that is
 // neither of the two the reconciliation records as no block (ErrDocumentUnloadable,
-// ErrDocOutsideSchema), and records when each such read was made.
+// ErrDocOutsideSchema), and counts the attempts to read each of them.
 type unreadableDocumentStore struct {
 	VersionedStore
 	unreadable map[string]bool
@@ -123,7 +126,7 @@ func newUnreadableDocumentStore(database *store.Store, unreadable ...string) unr
 
 func (s unreadableDocumentStore) DocumentStamp(ctx context.Context, room string) (DocumentStamp, error) {
 	if s.unreadable[room] {
-		s.reads.record(room)
+		s.reads.recordAttempt(room)
 		return DocumentStamp{}, errors.New("injected: the store cannot read this document")
 	}
 	return s.VersionedStore.DocumentStamp(ctx, room)
@@ -131,39 +134,31 @@ func (s unreadableDocumentStore) DocumentStamp(ctx context.Context, room string)
 
 func (s unreadableDocumentStore) LoadDocument(ctx context.Context, room string) (LoadedDocument, error) {
 	if s.unreadable[room] {
-		s.reads.record(room)
 		return LoadedDocument{}, errors.New("injected: the store cannot read this document")
 	}
 	return s.VersionedStore.LoadDocument(ctx, room)
 }
 
-// failedReads is when each read of an unreadable document failed.
+// failedReads counts failed stamp reads. A cold read reads the stamp once, and a failing stamp
+// ends that attempt before the load.
 type failedReads struct {
-	mu sync.Mutex
-	at map[string][]time.Time
+	mu       sync.Mutex
+	attempts map[string]int
 }
 
-func (r *failedReads) record(room string) {
+func (r *failedReads) recordAttempt(room string) {
 	r.mu.Lock()
 	defer r.mu.Unlock()
-	if r.at == nil {
-		r.at = make(map[string][]time.Time)
+	if r.attempts == nil {
+		r.attempts = make(map[string]int)
 	}
-	r.at[room] = append(r.at[room], time.Now())
+	r.attempts[room]++
 }
 
-// attempts is when the reconciliation tried to read room: the failed reads, with the reads one
-// attempt makes (a stamp, then a load) taken together.
-func (r *failedReads) attempts(room string) []time.Time {
+func (r *failedReads) count(room string) int {
 	r.mu.Lock()
 	defer r.mu.Unlock()
-	var attempts []time.Time
-	for _, at := range r.at[room] {
-		if len(attempts) == 0 || at.Sub(attempts[len(attempts)-1]) > 100*time.Millisecond {
-			attempts = append(attempts, at)
-		}
-	}
-	return attempts
+	return r.attempts[room]
 }
 
 // owedDocuments commits n project documents, each with one mention owed an excerpt, and returns
@@ -244,6 +239,13 @@ func newExcerptServiceTo(t *testing.T, database *store.Store, persistence Versio
 	return service
 }
 
+// newExcerptServiceOn is newExcerptService on serviceClock (Deps.Clock), shut down through the
+// shared wait (newSeamService).
+func newExcerptServiceOn(t *testing.T, database *store.Store, persistence VersionedStore, serviceClock clock.Clock) *Service {
+	t.Helper()
+	return newSeamService(t, Deps{Store: database, Persistence: persistence, Events: events.NewBroker(), Origins: testOrigins, Settle: time.Hour, Clock: serviceClock})
+}
+
 // runExcerpts runs the reconciliation loop run until the test ends, and fails the test if it does
 // not return promptly once its context ends.
 func runExcerpts(t *testing.T, run func(ctx context.Context)) {
@@ -262,6 +264,32 @@ func runExcerpts(t *testing.T, run func(ctx context.Context)) {
 			t.Error("the reconciliation did not return within 10s of its context ending")
 		}
 	})
+}
+
+type excerptWait struct {
+	at    time.Time
+	armed bool
+}
+
+// observeExcerptLoop starts the loop and reports each wait, including its immediate boot timer.
+func observeExcerptLoop(t *testing.T, service *Service, wake <-chan struct{}) <-chan excerptWait {
+	t.Helper()
+	leases := excerptLeases(t, service.store)
+	waits := make(chan excerptWait)
+	runExcerpts(t, func(ctx context.Context) {
+		service.excerptWaiting = func(at time.Time, ok bool) {
+			select {
+			case waits <- excerptWait{at: at, armed: ok}:
+			case <-ctx.Done():
+			}
+		}
+		service.RunReferenceExcerptReconciliation(ctx, leases, wake)
+	})
+	boot := testwait.Receive(t, "the excerpt loop's boot timer", waits)
+	if !boot.armed || !boot.at.IsZero() {
+		t.Fatalf("the excerpt loop's first wait = %+v, want an immediate boot pass", boot)
+	}
+	return waits
 }
 
 // One document the reconciliation cannot read for any other reason than the two it records as no
@@ -297,8 +325,8 @@ func TestAnUnreadableDocumentIsDeferredAndDoesNotHoldBackItsExcerptBatch(t *test
 	if err != nil || reconciled != 0 || full {
 		t.Fatalf("the next batch = %d documents, full %v, err %v; want nothing to do", reconciled, full, err)
 	}
-	if attempts := persistence.reads.attempts(first); len(attempts) != 1 {
-		t.Fatalf("the unreadable document was read %d times; want once, its retry not yet due", len(attempts))
+	if attempts := persistence.reads.count(first); attempts != 1 {
+		t.Fatalf("the unreadable document was read %d times; want once, its retry not yet due", attempts)
 	}
 }
 
@@ -346,32 +374,54 @@ func TestADocumentTheExcerptReconciliationCannotRecordIsDeferredAndStaysOwed(t *
 	}
 }
 
-// A document that keeps failing is tried again when its retry falls due, each wait twice the one
-// before - not on every pass, which here may run every 50 ms - and the pass that defers it
-// returns that due time as the loop's one timer.
+// A document that keeps failing is tried again only when the loop's one timer reaches the
+// backoff row's due time. The wait doubles after each failure, with up to a fifth more of jitter.
 func TestAFailingDocumentsExcerptsAreRetriedAtGrowingIntervals(t *testing.T) {
-	// Not parallel: it holds each retry to its 400 ms base doubled, no more than 20 ms early and a
-	// fifth plus a second late, and among the package's parallel tests the first retry came 4.42 s
-	// after the attempt (envoy-go-docs-finalizers job 137379091221).
+	t.Parallel()
 	database := storetest.Open(t)
 	failing := owedDocuments(t, database, 1)[0]
 	persistence := newUnreadableDocumentStore(database, failing)
-	service := newExcerptService(t, database, persistence)
-	leases := excerptLeases(t, database)
-	const base = 400 * time.Millisecond
-	runExcerpts(t, func(ctx context.Context) {
-		service.runReferenceExcerptReconciliation(ctx, leases, nil, excerptSchedule{minGap: 50 * time.Millisecond, retryBase: base})
-	})
+	fake := clocktest.New(time.Date(2020, 1, 1, 9, 0, 0, 0, time.UTC))
+	service := newExcerptServiceOn(t, database, persistence, fake)
+	ctx := testwait.Context(t)
+	waits := observeExcerptLoop(t, service, nil)
 
-	waitFor(t, 15*time.Second, "the failing document's first attempt and three retries", func() bool {
-		return len(persistence.reads.attempts(failing)) >= 4
-	})
-	attempts := persistence.reads.attempts(failing)
-	for index := 1; index < 4; index++ {
-		gap, want := attempts[index].Sub(attempts[index-1]), base<<(index-1)
-		if gap < want-20*time.Millisecond || gap > want+want/5+time.Second {
-			t.Fatalf("retry %d came %v after the attempt before; want about %v (the base doubled per failure, plus up to a fifth)", index, gap, want)
+	const attempts = 4 // The boot pass and three retries.
+	for attempt := 1; attempt <= attempts; attempt++ {
+		what := fmt.Sprintf("after attempt %d", attempt)
+		report := testwait.Receive(t, "the excerpt loop's wait "+what, waits)
+		var due time.Time
+		if err := database.Pool.QueryRow(ctx, `
+			select next_attempt_at from reference_excerpt_backoff where artifact_id = $1::uuid
+		`, failing).Scan(&due); err != nil {
+			t.Fatalf("%s: read the failing document's retry: %v", what, err)
 		}
+		if !report.armed || !report.at.Equal(due) {
+			t.Fatalf("%s: the excerpt loop reports %+v, want a timer at %v", what, report, due)
+		}
+		if armed := fake.Armed(); len(armed) != 1 || !armed[0].Equal(due) {
+			t.Fatalf("%s: the service's clock has timers due at %v, want only %v", what, armed, due)
+		}
+		// refs.DeferExcerptsAt stamps the deferral from the fake's reading at the time of
+		// the deferral (to database microsecond precision), plus wait * (1 + 0.2 * random()).
+		// The fake stands still throughout each pass at an exact microsecond.
+		wait := referenceExcerptSchedule.retryBase << (attempt - 1)
+		now := fake.Now()
+		earliest, latest := now.Add(wait), now.Add(wait+wait/5)
+		if due.Before(earliest) || due.After(latest) {
+			t.Fatalf("%s: the backoff row is due at %v, want a time in [%v, %v]", what, due, earliest, latest)
+		}
+		if got := persistence.reads.count(failing); got != attempt {
+			t.Fatalf("%s: the failing document was read %d times, want %d", what, got, attempt)
+		}
+		if attempt == attempts {
+			break
+		}
+		requireDueAt(t, fake, "the excerpt retry "+what, due)
+		if got := persistence.reads.count(failing); got != attempt {
+			t.Fatalf("one nanosecond before the retry at %v, the failing document was read %d times, want %d", due, got, attempt)
+		}
+		fake.Advance(time.Nanosecond)
 	}
 	if !isOwed(t, database, failing) {
 		t.Fatal("the failing document's mention is no longer owed")
@@ -396,8 +446,8 @@ func TestTwentyFailingDocumentsDoNotHoldBackATwentyFirstsExcerpts(t *testing.T) 
 	waitFor(t, 10*time.Second, "the twenty-first document's excerpt", func() bool { return !isOwed(t, database, last) })
 	time.Sleep(500 * time.Millisecond)
 	for _, document := range failing {
-		if attempts := persistence.reads.attempts(document); len(attempts) != 1 {
-			t.Fatalf("failing document %s was read %d times; want once, its retry an hour away", document, len(attempts))
+		if attempts := persistence.reads.count(document); attempts != 1 {
+			t.Fatalf("failing document %s was read %d times; want once, its retry an hour away", document, attempts)
 		}
 		if version, attempts := backoffAttempts(t, database, document); version != 1 || attempts != 1 {
 			t.Fatalf("failing document %s's backoff = version %d, %d attempts; want version 1, 1 attempt", document, version, attempts)
