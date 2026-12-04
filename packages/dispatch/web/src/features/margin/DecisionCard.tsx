@@ -2,7 +2,7 @@ import { useQuery } from "@tanstack/react-query";
 import { memo, type ReactNode, useCallback, useLayoutEffect, useMemo, useRef } from "react";
 
 import { issueQuery } from "../../api/queries";
-import type { DisplayTree } from "../../api/types";
+import type { DisplayTree, IssueDecisions, IssueDetails } from "../../api/types";
 import { decisionUnsureBorder, selectedCardBg, selectedCardBorder } from "../../theme/classes";
 import { card } from "../../theme/shell-classes";
 import {
@@ -175,6 +175,10 @@ export const DecisionCard = memo(function DecisionCard({
 /** A decision card's key in its region's stack (`useCardStack`). */
 const decisionKey = (item: DecisionMarginItem): string => item.id;
 
+const artifactAddresses = (issue: IssueDetails) =>
+  issue.artifacts?.map(({ id, slug }) => ({ id, slug }));
+const decisionsAddress = (read: IssueDecisions) => ({ document: read.document });
+
 /**
  * The decision cards, each beside the spec block it shaped: placed at that block's height in the
  * document, below the card before it where two would overlap, as the anchored comments are
@@ -206,11 +210,21 @@ export function DecisionList({
   onSelect(id: string, blockId: string): void;
   selectedItemId: string | undefined;
 }): ReactNode {
-  const issue = useQuery({ ...issueQuery(issueKey), enabled: false });
-  const decisionsRead = useQuery(issueDecisionsQuery(issueKey, false));
+  const notifyOnChangeProps: "data"[] = !isClosed && decisions.length > 0 ? ["data"] : [];
+  const issue = useQuery({
+    ...issueQuery(issueKey),
+    enabled: false,
+    notifyOnChangeProps,
+    select: artifactAddresses,
+  });
+  const decisionsRead = useQuery({
+    ...issueDecisionsQuery(issueKey, false),
+    notifyOnChangeProps,
+    select: decisionsAddress,
+  });
   const decisionsDocument = isClosed
     ? undefined
-    : decisionsDocumentId(issue.data?.artifacts, decisionsRead.data);
+    : decisionsDocumentId(issue.data, decisionsRead.data);
   const drawn = useMemo(() => decisions.map((item) => item.decision), [decisions]);
   const { failure: namesFailure, statementOf: statementExcerpt } = useStatementExcerpts(drawn);
   // A card wants its block's height in the document; one whose block has no placement yet

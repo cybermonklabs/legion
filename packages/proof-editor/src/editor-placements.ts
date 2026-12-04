@@ -8,7 +8,13 @@ type Placement = { pos: number; top: number };
 type LocalPlacements = Map<string, Placement>;
 type Group = { blocks: LocalPlacements; marks: LocalPlacements; top: number };
 type PlacementMap = ReadonlyMap<string, Placement> & { readonly root?: HTMLElement };
-export type EditorPlacements = { blocks: PlacementMap; marks: PlacementMap };
+export type EditorPlacements = {
+  blocks: PlacementMap;
+  marks: PlacementMap;
+  /** Same identity while anchor membership, document order, and vertical offsets are unchanged.
+   *  The maps still report current absolute positions, even after a position-only shift. */
+  layout: object;
+};
 type Index = Map<string, readonly number[]>;
 type Kind = "blocks" | "marks";
 const kinds = ["blocks", "marks"] as const;
@@ -74,6 +80,37 @@ function groupAt(
   measure(node, 0);
   node.descendants((descendant, pos) => measure(descendant, pos + 1));
   return { blocks, marks, top };
+}
+
+function orderOf(group: Group) {
+  return kinds
+    .flatMap((kind) => [...group[kind]].map(([id, { pos }]) => ({ kind, id, pos })))
+    .sort((a, b) => a.pos - b.pos);
+}
+
+function sameGroupLayout(previous: Group, next: Group): boolean {
+  if (previous.top !== next.top) return false;
+  let shift: number | undefined;
+  let sameOrder = true;
+  for (const kind of kinds) {
+    if (previous[kind].size !== next[kind].size) return false;
+    for (const [id, before] of previous[kind]) {
+      const after = next[kind].get(id);
+      if (after === undefined || before.top !== after.top) return false;
+      const offset = after.pos - before.pos;
+      shift ??= offset;
+      if (shift !== offset) sameOrder = false;
+    }
+  }
+  if (sameOrder) return true;
+  const left = orderOf(previous);
+  const right = orderOf(next);
+  return left.every(
+    ({ kind, id, pos }, index) =>
+      right[index].kind === kind &&
+      right[index].id === id &&
+      (pos === left[index - 1]?.pos) === (right[index].pos === right[index - 1]?.pos)
+  );
 }
 
 function indexGroups(groups: readonly Group[], visit?: () => void): Record<Kind, Index> {
@@ -169,7 +206,7 @@ export function createPlacementReader(visit?: () => void, visitIndex?: () => voi
   let previousWidth = 0;
   let previousHeight = 0;
   let previousMarkOrigin = 0;
-  let published: EditorPlacements = { blocks: new Map(), marks: new Map() };
+  let published: EditorPlacements = { blocks: new Map(), marks: new Map(), layout: {} };
   let pending: Transaction[] = [];
   let previous: Snapshot | undefined;
 
@@ -216,8 +253,10 @@ export function createPlacementReader(visit?: () => void, visitIndex?: () => voi
     const tops = new Float64Array(doc.childCount);
     let groups: Group[];
     let indexes: Record<Kind, Index>;
+    let layoutChanged = true;
     if (change && previous && previousDoc) {
       const { from, oldEnd, newEnd } = change;
+      layoutChanged = oldEnd !== newEnd || previousMarkOrigin !== markOrigin;
       let pos = doc.resolve(0).posAtIndex(from);
       const edited: Group[] = [];
       positions.set(previous.positions.subarray(0, from));
@@ -229,11 +268,15 @@ export function createPlacementReader(visit?: () => void, visitIndex?: () => voi
         positions[index] = pos;
         tops[index] = group.top;
         pos += node.nodeSize;
+        if (!layoutChanged && !sameGroupLayout(previous.groups[index], group)) {
+          layoutChanged = true;
+        }
       }
       const boundary = oldEnd < previous.groups.length && blockElement(view, newEnd, pos);
       const shift = boundary
         ? boundary.getBoundingClientRect().top - origin - previous.tops[oldEnd]
         : 0;
+      if (shift !== 0) layoutChanged = true;
       const moved = doc.content.size - previousDoc.content.size;
       // Translate the untouched suffix as numeric columns, not by rebuilding placement records.
       if (shift === 0) tops.set(previous.tops.subarray(oldEnd), newEnd);
@@ -266,6 +309,7 @@ export function createPlacementReader(visit?: () => void, visitIndex?: () => voi
     published = {
       blocks: project(previous, "blocks", view.dom, 0),
       marks: project(previous, "marks", markRoot, markOrigin),
+      layout: layoutChanged ? {} : published.layout,
     };
     return published;
   }

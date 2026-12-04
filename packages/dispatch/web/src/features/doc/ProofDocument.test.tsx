@@ -6,6 +6,7 @@ import { http } from "msw";
 
 import { type FakeDocumentRuntime, fakeDocumentRuntime } from "../../__tests__/document-runtime";
 import { settle } from "../../__tests__/fake-clock";
+import { frameAndTasks } from "../../__tests__/frames";
 import { answerRequests } from "../../__tests__/network";
 import {
   answerTextReadsWithTheSeededText,
@@ -1230,7 +1231,7 @@ test("mark placements are published to the margin after document changes", async
   const createEditor = fake.runtime.createEditor;
   fake.runtime.createEditor = async (root, options) => {
     const handle = await createEditor(root, options);
-    handle.readPlacements = () => ({ blocks: new Map(), marks: markPlacements });
+    handle.readPlacements = () => ({ blocks: new Map(), marks: markPlacements, layout: {} });
     return handle;
   };
   const { connections, editors, margin, sync, view } = renderProofDocument({ fake });
@@ -1252,6 +1253,129 @@ test("mark placements are published to the margin after document changes", async
     view.unmount();
   }
 });
+
+test.each(["pending", "placement"] as const)(
+  "plain edits do not commit React for unchanged %s presentation",
+  async (source) => {
+    const fake = fakeDocumentRuntime({ text: "The live document" });
+    const layout = {};
+    const blocks = new Map(
+      Array.from({ length: 10_000 }, (_, i) => [`b${i}`, { pos: i * 6, top: i * 20 }])
+    );
+    let presses = 0;
+    let reads = 0;
+    let commits = 0;
+    const createEditor = fake.runtime.createEditor;
+    fake.runtime.createEditor = async (root, options) => {
+      const handle = await createEditor(root, options);
+      handle.readPlacements = () => {
+        reads++;
+        return { blocks, layout, marks: new Map([["comment", { pos: 40 + presses, top: 120 }]]) };
+      };
+      return handle;
+    };
+    const { connections, margin, pending, status, sync, toolbar, view } = renderProofDocument({
+      fake,
+      onCommit: () => commits++,
+    });
+    try {
+      await sync();
+      act(() => status("connected"));
+      await waitFor(() => {
+        expect(toolbar.current?.connection).toBe("connected");
+        expect(margin.current?.markPlacements.get("comment")?.top).toBe(120);
+      });
+      await act(frameAndTasks);
+      const initialReads = reads;
+      const initialCommits = commits;
+      const paragraph = connections[0]?.doc.getXmlFragment("prosemirror").get(0);
+      const text = paragraph instanceof Y.XmlElement ? paragraph.get(0) : undefined;
+      if (!(text instanceof Y.XmlText)) throw new Error("missing fake editor's text");
+      for (let n = 0; n < 20; n++) {
+        await act(async () => {
+          presses++;
+          if (source === "pending") {
+            pending({ count: presses, readOnly: false, rebuiltAt: undefined, stored: true });
+          } else {
+            text.insert(text.length, "x");
+          }
+          await frameAndTasks();
+        });
+      }
+      if (source === "placement") {
+        expect(text.toString()).toBe(`The live document${"x".repeat(20)}`);
+        expect(reads - initialReads).toBe(20);
+      }
+      expect(commits - initialCommits).toBeLessThanOrEqual(1);
+      if (source === "pending") {
+        act(() => status("offline"));
+        await waitFor(() => expect(toolbar.current?.pending?.count).toBe(20));
+      }
+    } finally {
+      view.unmount();
+    }
+  }
+);
+
+test.each(["block offsets", "ordered blocks", "read watermark", "version list"] as const)(
+  "another version does not commit React for unchanged %s presentation",
+  async (source) => {
+    const queryClient = createQueryClient();
+    const readKey = ["document-read", artifact.id];
+    const blockKey = ["artifact", artifact.id, "blocks"];
+    const artifactKey = ["artifact", artifact.id];
+    const blocks = Array.from({ length: 10_000 }, (_, i) => ({
+      from: i * 6,
+      id: `b${i}`,
+      references: { asks: 0, comments: i === 0 ? 1 : 0 },
+      to: i * 6 + 5,
+      type: "paragraph",
+    }));
+    queryClient.setQueryData(readKey, {
+      artifact_id: artifact.id,
+      read_at: null,
+      version: source === "ordered blocks" ? 1 : null,
+    });
+    queryClient.setQueryData(["references", "to", "dispatch://CORE-1/spec", "part_of"], {
+      edges: [],
+    });
+    queryClient.setQueryData(blockKey, blocks);
+    queryClient.setQueryData(artifactKey, artifact);
+    let commits = 0;
+    const { editors, sync, view } = renderProofDocument({
+      queryClient,
+      onCommit: () => commits++,
+    });
+    try {
+      await sync();
+      await waitFor(() => expect(editors).toHaveLength(1));
+      await act(frameAndTasks);
+      const initialCommits = commits;
+      for (let i = 1; i <= 20; i++) {
+        await act(async () => {
+          if (source === "version list") {
+            queryClient.setQueryData(artifactKey, { ...artifact, name: `spec-${i}.md` });
+          } else if (source !== "read watermark") {
+            queryClient.setQueryData(
+              blockKey,
+              blocks.map((block) => ({ ...block, from: block.from + i, to: block.to + i }))
+            );
+          } else {
+            queryClient.setQueryData(readKey, {
+              artifact_id: artifact.id,
+              read_at: "2026-09-09T00:00:00Z",
+              version: i,
+            });
+          }
+          await frameAndTasks();
+        });
+      }
+      expect(commits - initialCommits).toBeLessThanOrEqual(1);
+    } finally {
+      view.unmount();
+    }
+  }
+);
 
 /** Presses Control+Alt+M on `target` through the application's registry, as `KeymapProvider`'s
  *  window listener does, and answers whether a binding claimed it. */

@@ -14,6 +14,7 @@ import {
 } from "@playwright/test";
 import { createComment, createIssue, createProject, listComments } from "./api";
 import { connectedDot } from "./editor";
+import { installReactCommitMeasurement } from "./large-document-react-commits";
 import { sql } from "./psql";
 import { resetDatabase, sqlLiteral } from "./seed";
 import { asUser } from "./users";
@@ -645,7 +646,10 @@ async function timePhase(
   let keys: string[];
   let result: PhaseResult;
   try {
-    await page.evaluate((phase) => window.__largeDocumentCost.start(phase), phase);
+    await page.evaluate((phase) => {
+      window.__largeDocumentReact?.start();
+      window.__largeDocumentCost.start(phase);
+    }, phase);
     keys = await run();
     result = await page.evaluate(() => window.__largeDocumentCost.finish());
   } finally {
@@ -666,6 +670,24 @@ async function timePhase(
     }
   }
   const { start, presses, longTasks, arrivals, finalText } = result;
+  if (profileDir) {
+    const react = await page.evaluate(() => window.__largeDocumentReact?.finish());
+    if (react === undefined || react.rendererCount === 0) {
+      console.log(`large document ${phase}: React commits unavailable`);
+    } else {
+      const editing = react.commits.filter((commit) => commit.editing);
+      const perPress = presses.map(
+        ({ down, paint }) => editing.filter(({ at }) => down <= at && at <= paint).length
+      );
+      console.log(
+        `large document ${phase}: React commits ${react.commits.length}, focused ${editing.length}, max per press ${Math.max(0, ...perPress)}`
+      );
+      await writeFile(
+        join(profileDir, `${phase.replace(" ", "-")}.react-commits.json`),
+        JSON.stringify({ ...react, perPress }, null, 2)
+      );
+    }
+  }
   const slowest = presses.reduce<Press | undefined>(
     (max, press) => (!max || press.duration > max.duration ? press : max),
     undefined
@@ -791,8 +813,10 @@ test("a large marked document answers every press within 200 ms", async ({ brows
   const { issue, marks } = await seedDocument();
   const alice = await asUser(browser, "alice", pageOptions);
   try {
+    const profileDir = process.env.LARGE_DOCUMENT_PROFILE;
     const page = await alice.newPage();
     await installMeasurement(page);
+    if (profileDir) await installReactCommitMeasurement(page, EDITOR);
     await openEditableSpec(page, issue.key);
     const drawn = await page.locator(EDITOR).evaluate((editor) =>
       [...editor.querySelectorAll("span[data-id]")].map((span) => ({
@@ -805,7 +829,6 @@ test("a large marked document answers every press within 200 ms", async ({ brows
     expect(drawn, "all API-seeded comment marks in the editor").toEqual(
       expect.arrayContaining(marks)
     );
-    const profileDir = process.env.LARGE_DOCUMENT_PROFILE;
     if (profileDir) await mkdir(profileDir, { recursive: true });
     const bob = await asUser(browser, "bob", pageOptions);
     try {

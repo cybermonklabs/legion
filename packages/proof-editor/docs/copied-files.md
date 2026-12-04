@@ -110,6 +110,7 @@ Biome's formatter, linter and `assist` are off over the copies, in the first ove
 35. `src/lib.ts` installs `./editor-placements`' transaction observer and returns its `readPlacements` result in place of the old whole-document `markOffsets`.
     It reads geometry and mark ranges in changed top-level blocks, and shifts untouched placements below their changed heights.
     The margin reads each placement from the published snapshot and measures the editor's origin once per layout pass.
+    An unchanged layout identity lets it keep its published snapshot when an edit changes absolute positions but leaves card order and offsets the same.
 
 36. `src/lib.ts` installs `./indexed-mark-decorations` in place of the SDK's `marksPlugins`.
     The SDK still stores metadata and provides commands; the local decoration prop reads a mark-range index that walks only the changed blocks.

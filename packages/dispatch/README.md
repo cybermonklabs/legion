@@ -1362,8 +1362,8 @@ the bare pages, which have no pass threshold.
 For diagnostic app runs, set `LARGE_DOCUMENT_CPU_RATE` and `LARGE_DOCUMENT_VIEWPORT` (for
 example, `2` and `1440x900`); otherwise the row uses 4× and the project viewport.
 Set `LARGE_DOCUMENT_PROFILE=<directory>` to save one Chromium CPU profile per phase, the
-press timestamps that locate the slowest presses, and the measured tab's request counts by
-method and URL path (including the query string).
+press timestamps that locate the slowest presses, requests by method and URL path, and React
+root commits with the changed state hooks and the number of commits within each press.
 `e2e/agent-workspace-timing.e2e.ts` takes that one worker from the command that runs it.
 `bun run e2e:clock` is the command that runs all three projects, and it names `--workers=1`
 beside them; one file in one engine is

@@ -18,7 +18,7 @@ import {
   isDocumentUnloadable,
 } from "../../api/client";
 import { importWhenOnline } from "../shell/DeploymentResilience";
-import type { ConnectionState } from "./connection";
+import { type ConnectionState, pendingNotice } from "./connection";
 import type { EditorConstruction, EditorHandle, EditorOptions } from "./editor";
 import { DocumentRuntime } from "./runtime";
 import { compiledBlockSchema, compiledSchemaCreatable } from "./schema";
@@ -92,6 +92,9 @@ export function useLiveDocument(options: UseLiveDocumentOptions) {
     ...textQueryOptions,
     meta: { roomSuppliesText },
     refetchOnWindowFocus: roomSuppliesText ? false : undefined,
+    // The admission observer exists to see a repaired document while blocked, not to publish
+    // the dataUpdatedAt of reads other views needed while this editor was already running.
+    notifyOnChangeProps: phase === "blocked" ? ["dataUpdatedAt", "isSuccess"] : [],
   });
   const schemaReadOnlyRef = useRef(false);
   const construction = useRef<EditorConstruction | undefined>(undefined);
@@ -112,6 +115,21 @@ export function useLiveDocument(options: UseLiveDocumentOptions) {
     let refusals = 0;
     let newerReads = 0;
     let retryTimer: number | undefined;
+    let status: ConnectionState = "connecting";
+    let pendingReport: PendingState | undefined;
+    let lastNotice: string | undefined;
+    const publishPendingNotice = () => {
+      const notice = pendingNotice(status, pendingReport);
+      if (notice === lastNotice) return;
+      lastNotice = notice;
+      setPending(pendingReport);
+    };
+    const reportConnection = (next: ConnectionState) => {
+      if (status === next) return;
+      status = next;
+      setConnection(next);
+      publishPendingNotice();
+    };
     setPhase("admitting");
     setConnection("connecting");
     setPending(undefined);
@@ -124,7 +142,7 @@ export function useLiveDocument(options: UseLiveDocumentOptions) {
       if (!mounted) return;
       failed = true;
       setPhase("failed");
-      setConnection("failed");
+      reportConnection("failed");
       setLoadError(error instanceof Error ? error.message : String(error));
     };
 
@@ -157,7 +175,7 @@ export function useLiveDocument(options: UseLiveDocumentOptions) {
             // Replacing content this build cannot read would delete it. Read again on the
             // refusal schedule and then once a minute while a build that can read it rolls out.
             setPhase("newer");
-            setConnection("connecting");
+            reportConnection("connecting");
             setAdmission((previous) =>
               previous?.kind === block.kind && previous.message === block.message ? previous : block
             );
@@ -168,14 +186,14 @@ export function useLiveDocument(options: UseLiveDocumentOptions) {
           }
           if (block !== undefined) {
             setPhase("blocked");
-            setConnection("failed");
+            reportConnection("failed");
             setAdmission(block);
             readmitBlocked.current = () => {
               readmitBlocked.current = undefined;
               refusals = 0;
               setPhase("admitting");
               setAdmission(undefined);
-              setConnection("connecting");
+              reportConnection("connecting");
               admit();
             };
             return;
@@ -208,18 +226,21 @@ export function useLiveDocument(options: UseLiveDocumentOptions) {
                 return;
               }
               setPhase("refused");
-              setConnection("connecting");
+              reportConnection("connecting");
               retryTimer = window.setTimeout(() => {
                 setPhase("admitting");
                 admit();
               }, delay);
             },
-            onStatus: (status) => {
-              if (active && !failed) setConnection(status);
+            onStatus: (next) => {
+              if (active && !failed) reportConnection(next);
             },
             onPending: (state) => {
               if (!active) return;
-              setPending(state);
+              // The waiter needs every report. React needs only the notice in the header:
+              // a connected writer's changing queue length is not drawn.
+              pendingReport = state;
+              publishPendingNotice();
               latest.current.onPending?.(artifactId, state);
             },
             onSynced: () => {

@@ -2,6 +2,7 @@ import { afterEach, beforeEach, expect, spyOn } from "bun:test";
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import { act, render, waitFor } from "@testing-library/react";
 import { http, type RequestHandler } from "msw";
+import { Profiler, type ReactNode } from "react";
 import { MemoryRouter, useLocation } from "react-router-dom";
 
 import { api } from "../api/client";
@@ -153,6 +154,7 @@ export function renderProofDocument({
   highlightTerm,
   isClosed = false,
   onAskAnswered,
+  onCommit,
   onUnavailable,
   owner = { key: "CORE-1", kind: "issue" },
   queryClient = createQueryClient(),
@@ -165,6 +167,7 @@ export function renderProofDocument({
   highlightTerm?: string;
   isClosed?: boolean;
   onAskAnswered?(askId: string): void;
+  onCommit?(): void;
   onUnavailable?(reason: string): void;
   /** The document's owner: the issue CORE-1 unless given, or a project for a project document. */
   owner?: MarginOwner;
@@ -214,34 +217,43 @@ export function renderProofDocument({
   let shownVersion = version;
   const renderDocument = (
     next: { highlightTerm?: string; isClosed?: boolean; showDiff?: boolean; version?: number } = {}
-  ) => (
-    <MemoryRouter>
-      <QueryClientProvider client={queryClient}>
-        <DocumentRuntime.Provider value={fake.runtime}>
-          <MarginProvider>
-            <CurrentRoute />
-            <MarginProbe />
-            <ProofDocument
-              artifact={document}
-              highlight={undefined}
-              highlightTerm={next.highlightTerm ?? highlightTerm}
-              isClosed={next.isClosed ?? isClosed}
-              onAskAnswered={onAskAnswered}
-              onToolbarChange={onToolbarChange}
-              onUnavailable={onUnavailable}
-              owner={owner}
-              onVersionChange={onVersionChange}
-              showDiff={next.showDiff ?? showDiff}
-              surface={surface}
-              user={{ event_head: "0", kind: "user", login: "alice" }}
-              version={shownVersion}
-            />
-            <RefPreviewHost />
-          </MarginProvider>
-        </DocumentRuntime.Provider>
-      </QueryClientProvider>
-    </MemoryRouter>
-  );
+  ) => {
+    const content: ReactNode = (
+      <MemoryRouter>
+        <QueryClientProvider client={queryClient}>
+          <DocumentRuntime.Provider value={fake.runtime}>
+            <MarginProvider>
+              <CurrentRoute />
+              <MarginProbe />
+              <ProofDocument
+                artifact={document}
+                highlight={undefined}
+                highlightTerm={next.highlightTerm ?? highlightTerm}
+                isClosed={next.isClosed ?? isClosed}
+                onAskAnswered={onAskAnswered}
+                onToolbarChange={onToolbarChange}
+                onUnavailable={onUnavailable}
+                owner={owner}
+                onVersionChange={onVersionChange}
+                showDiff={next.showDiff ?? showDiff}
+                surface={surface}
+                user={{ event_head: "0", kind: "user", login: "alice" }}
+                version={shownVersion}
+              />
+              <RefPreviewHost />
+            </MarginProvider>
+          </DocumentRuntime.Provider>
+        </QueryClientProvider>
+      </MemoryRouter>
+    );
+    return onCommit === undefined ? (
+      content
+    ) : (
+      <Profiler id="document-page" onRender={onCommit}>
+        {content}
+      </Profiler>
+    );
+  };
   const cachedText = queryClient.getQueryData<Partial<ArtifactText>>([
     "artifact",
     document.id,

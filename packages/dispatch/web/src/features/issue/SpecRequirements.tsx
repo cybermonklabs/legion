@@ -2,12 +2,14 @@ import { useQuery } from "@tanstack/react-query";
 import type { ReactNode } from "react";
 
 import { issueCoverageQuery } from "../../api/queries";
-import type { RequirementCoverage } from "../../api/types";
+import type { IssueCoverage, RequirementCoverage } from "../../api/types";
 import { EmptyState } from "../../components/EmptyState";
 import { pillShapeClassName } from "../../components/Pill";
 import { inlineWarningText, textMutedOnCanvas, textPrimaryOnSurface } from "../../theme/classes";
 import { card, dangerText, surfaceMutedBg, textMutedOnSurface } from "../../theme/shell-classes";
 import { BlockReferences } from "../refs/ReferencedBy";
+
+const requirementsOf = (coverage: IssueCoverage) => coverage.requirements;
 
 /** One requirement of the spec. Its head line's groups, in this order: its words, which wrap
  *  inside themselves, then what it lacks, one pill per gap, each pill whole; when the line is too
@@ -51,7 +53,7 @@ function Requirement({ requirement }: { requirement: RequirementCoverage }): Rea
  * list, which the document's own drawing has nowhere to put.
  */
 export function SpecRequirements({ issueKey }: { issueKey: string }): ReactNode {
-  const coverage = useQuery(issueCoverageQuery(issueKey));
+  const coverage = useQuery({ ...issueCoverageQuery(issueKey), select: requirementsOf });
 
   if (coverage.isPending) {
     return (
@@ -67,7 +69,7 @@ export function SpecRequirements({ issueKey }: { issueKey: string }): ReactNode 
       </p>
     );
   }
-  const requirements = coverage.data.requirements ?? [];
+  const requirements = coverage.data ?? [];
   if (requirements.length === 0) {
     return (
       <div data-testid="spec-no-requirements">

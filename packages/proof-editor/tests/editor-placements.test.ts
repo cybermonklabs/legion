@@ -148,6 +148,7 @@ test.each(["local edit", "remote replacement"] as const)(
       expect(after.marks.get("below")).toEqual({ pos: 69_995, top: 199_983 });
       expect(after.blocks.get("b9999")).toEqual({ pos: 69_994, top: 199_980 });
       expect(before.blocks.get("b9999")).toEqual({ pos: 69_993, top: 199_980 });
+      expect(after.layout).toBe(before.layout);
       const counts = document.counts();
       expect(counts.visits).toBeGreaterThan(0);
       expect(counts.visits).toBeLessThanOrEqual(4);
@@ -164,19 +165,25 @@ test("an untouched block and its comment move after an insert, line wrap, and re
     let placements = document.read();
     expect(placements.marks.get("below")).toEqual({ pos: 15, top: 43 });
     expect(placements.blocks.get("b2")).toEqual({ pos: 14, top: 40 });
+    const initialLayout = placements.layout;
     document.insertBlock(1);
     placements = document.read();
     expect(placements.marks.get("below")).toEqual({ pos: 22, top: 63 });
     expect(placements.blocks.get("b2")).toEqual({ pos: 21, top: 60 });
+    expect(placements.layout).not.toBe(initialLayout);
+    const insertedLayout = placements.layout;
     document.insertText(1);
     document.wrap(1);
     placements = document.read();
     expect(placements.marks.get("below")).toEqual({ pos: 23, top: 83 });
     expect(placements.blocks.get("b2")).toEqual({ pos: 22, top: 80 });
+    expect(placements.layout).not.toBe(insertedLayout);
+    const wrappedLayout = placements.layout;
     document.resize(1);
     placements = document.read();
     expect(placements.marks.get("below")).toEqual({ pos: 23, top: 103 });
     expect(placements.blocks.get("b2")).toEqual({ pos: 22, top: 100 });
+    expect(placements.layout).not.toBe(wrappedLayout);
   });
 });
 

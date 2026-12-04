@@ -7,7 +7,7 @@ import { type ReactNode, useCallback, useEffect, useMemo, useRef, useState } fro
 import { createPortal } from "react-dom";
 
 import { artifactBlocksQuery } from "../../api/queries";
-import type { AskWithTrees } from "../../api/types";
+import type { ArtifactBlock, AskWithTrees } from "../../api/types";
 import { useMargin } from "../margin/margin-context";
 import type { MarginOwner } from "../margin/useMarginItems";
 import { watchPicturePath } from "../refs/reference-target";
@@ -56,6 +56,17 @@ function setSearchHighlights(root: HTMLElement, query: string): void {
     }
   }
   CSS.highlights.set("dispatch-search", new Highlight(...ranges));
+}
+
+// The query retains the full block listing for its other readers. This observer draws only the
+// count beside each referenced block, not the positions and tokens that change on ordinary edits.
+function referencedBlocks(
+  blocks: readonly ArtifactBlock[]
+): Pick<BlockReferenceRailItem, "id" | "count">[] {
+  return blocks.flatMap(({ id, references }) => {
+    const count = references.comments + references.asks;
+    return count > 0 ? [{ id, count }] : [];
+  });
 }
 
 /** Live work the page needs to show in its status lines and toolbar. */
@@ -133,6 +144,7 @@ export function LiveDocumentBody({
   const blockReferencesQuery = useQuery({
     ...artifactBlocksQuery(artifactId),
     enabled: !pastVersion,
+    select: referencedBlocks,
   });
   const pendingWaiter = useMemo(() => createPendingWaiter(), []);
   const [anchoredHost, setAnchoredHost] = useState<AnchoredBlockHost | undefined>(undefined);
@@ -285,16 +297,23 @@ export function LiveDocumentBody({
       fragment.observeDeep(refreshSearchHighlights);
     }
     let frame = 0;
+    let lastLayout: object | undefined;
     const publishPlacements = () => {
       cancelAnimationFrame(frame);
       frame = requestAnimationFrame(() => {
         // A hidden editor has no layout. Its zero offsets would give a false landing to a link
         // the reader presses after the panel is shown again.
         if (handle.view.dom.getClientRects().length === 0) {
+          if (lastLayout === undefined) return;
+          lastLayout = undefined;
           marginRef.current.withdrawPlacements();
           return;
         }
-        const { marks, blocks } = handle.readPlacements();
+        const { marks, blocks, layout } = handle.readPlacements();
+        // The margin uses order and geometry. Offsets that only advance with the text do not
+        // change what it draws, so keep the previous pair of maps (whose order is still valid).
+        if (layout === lastLayout) return;
+        lastLayout = layout;
         marginRef.current.setMarkPlacements(marks);
         marginRef.current.setBlockPlacements(blocks);
       });
@@ -364,17 +383,12 @@ export function LiveDocumentBody({
 
   const admissionHidesEditor = page && admission !== undefined && admission.kind !== "failed";
   // When the rail is drawn, leave 3rem for its 2.75rem button and a gap.
-  const referenceItems: BlockReferenceRailItem[] = [];
-  for (const block of blockReferencesQuery.data ?? []) {
-    const count = block.references.comments + block.references.asks;
-    if (count > 0) {
-      referenceItems.push({
-        id: block.id,
-        count,
-        top: margin.blockPlacements.get(block.id)?.top ?? 0,
-      });
-    }
-  }
+  const referenceItems =
+    blockReferencesQuery.data?.map(({ id, count }) => ({
+      id,
+      count,
+      top: margin.blockPlacements.get(id)?.top ?? 0,
+    })) ?? [];
 
   return (
     // biome-ignore lint/a11y/useKeyWithClickEvents: dispatch:// link clicks bubble here; the editor handles keyboard activation.

@@ -47,6 +47,8 @@ function wholeBlockId(root: HTMLElement, prefix: string): string | undefined {
 
 const CONTROL_CHARACTERS = /\p{Cc}/gu;
 
+const artifactVersions = (artifact: Artifact) => artifact.versions;
+
 /** The live document's text as the server reads it now. A read of it decides whether the editor
  * may connect: the server answers `409 DOC_SCHEMA` for a stored tree outside the Proof schema. */
 export const liveTextQueryOptions = (artifactId: string) =>
@@ -184,6 +186,7 @@ export function ProofDocument({
   const artifactQuery = useQuery({
     queryKey: ["artifact", artifact.id],
     queryFn: () => api.getArtifact(artifact.id),
+    select: artifactVersions,
   });
   const roomSuppliesText = version === undefined && liveState?.roomSuppliesText === true;
   const liveTextOptions = liveTextQueryOptions(artifact.id);
@@ -292,8 +295,8 @@ export function ProofDocument({
       ? versionQuery.data.markdown
       : undefined;
   const versions = useMemo(
-    () => versionsNewestFirst(artifactQuery.data?.versions ?? artifact.versions),
-    [artifactQuery.data?.versions, artifact.versions]
+    () => versionsNewestFirst(artifactQuery.data ?? artifact.versions),
+    [artifactQuery.data, artifact.versions]
   );
   // An issue's live spec on its own page marks the blocks its decisions and the person's last
   // read call out, and records what it shows as read.

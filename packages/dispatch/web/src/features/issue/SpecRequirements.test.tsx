@@ -1,9 +1,12 @@
 import { afterEach, beforeAll, expect, spyOn, test } from "bun:test";
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
-import { render, screen, within } from "@testing-library/react";
+import { act, render, screen, within } from "@testing-library/react";
+import { Profiler } from "react";
 import { MemoryRouter } from "react-router-dom";
 
+import { frameAndTasks } from "../../__tests__/frames";
 import { api } from "../../api/client";
+import { issueCoverageQuery } from "../../api/queries";
 import type { IssueCoverage } from "../../api/types";
 import { warmMarkdownRenderer } from "../refs/markdown-engine";
 import { SpecRequirements } from "./SpecRequirements";
@@ -120,4 +123,40 @@ test("a spec that marks no requirements says so", async () => {
   expect((await screen.findByTestId("spec-no-requirements")).textContent).toContain(
     "This spec marks no requirements."
   );
+});
+
+test("coverage metadata does not commit requirements whose rows are unchanged", async () => {
+  const client = new QueryClient({ defaultOptions: { queries: { staleTime: Infinity } } });
+  const { queryKey } = issueCoverageQuery("CORE-1");
+  const coverage: IssueCoverage = {
+    gaps: [],
+    has_plan: false,
+    issue: "CORE-1",
+    requirements: [],
+    spec_artifact_id: "artifact-1",
+  };
+  client.setQueryData(queryKey, coverage);
+  let commits = 0;
+  const view = render(
+    <MemoryRouter>
+      <QueryClientProvider client={client}>
+        <Profiler id="requirements" onRender={() => commits++}>
+          <SpecRequirements issueKey="CORE-1" />
+        </Profiler>
+      </QueryClientProvider>
+    </MemoryRouter>
+  );
+  try {
+    expect(screen.getByTestId("spec-no-requirements")).toBeDefined();
+    const mounted = commits;
+    for (let i = 0; i < 20; i++) {
+      await act(async () => {
+        client.setQueryData(queryKey, { ...coverage, gaps: [`global gap ${i}`] });
+        await frameAndTasks();
+      });
+    }
+    expect(commits - mounted).toBe(0);
+  } finally {
+    view.unmount();
+  }
 });
