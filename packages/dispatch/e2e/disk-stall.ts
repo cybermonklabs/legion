@@ -2,11 +2,12 @@
  *  suite does while a commit cannot reach the disk (e2e/read-marker-disk-stall.multiprocess.e2e.ts).
  *
  *  `DISPATCH_E2E_PG_STALL_DIR` names an absolute directory that holds `fsync-stall.so`, built from
- *  `packages/envoy/internal/dispatchstack/fsync-stall.c` by `dispatch-stack` (`postgres.go`), and
- *  that the run's Postgres server sees at the same path, with that library preloaded (`LD_PRELOAD`)
- *  and `PG_STALL_FILE` naming `stalled` in the same directory. While that file exists, every
- *  `fsync` and `fdatasync` the server makes waits, as a disk that has stopped answering makes it
- *  wait; once it is gone, each call goes through. `stallDisk` and `endStall` make and remove it.
+ *  `packages/envoy/internal/dispatchstack/fsyncstall/fsync-stall.c` by `dispatch-stack`
+ *  (`postgres.go`), and that the run's Postgres server sees at the same path, with that library
+ *  preloaded (`LD_PRELOAD`) and `PG_STALL_FILE` naming `stalled` in the same directory. While that
+ *  file exists, every `fsync` and `fdatasync` the server makes waits, as a disk that has stopped
+ *  answering makes it wait; once it is gone, each call goes through. `stallDisk` and `endStall`
+ *  make and remove it.
  *
  *  The launcher starts its stacks' Postgres that way itself when the variable is set. A run against
  *  a `DATABASE_URL` it was given starts no Postgres, so that server has to have been started so

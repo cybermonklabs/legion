@@ -522,15 +522,17 @@ func containerLog(ctx context.Context, container, tail string) string {
 }
 
 // The fsync stall: DISPATCH_E2E_PG_STALL_DIR names an absolute directory the launcher builds
-// fsync-stall.c into, as stallLibrary, and every stack's server starts with that library
-// preloaded at the same path and stallFile named, so a row can make the disk stop answering by
-// making that file and answer again by removing it (packages/dispatch/e2e/disk-stall.ts).
+// fsyncstall/fsync-stall.c into, as stallLibrary, and every stack's server starts with that
+// library preloaded at the same path and stallFile named, so a row can make the disk stop answering
+// by making that file and answer again by removing it (packages/dispatch/e2e/disk-stall.ts). The
+// source sits in a directory of its own, which holds no Go file, because the go command refuses a
+// C file in a package that does not import "C".
 const (
 	stallLibrary = "fsync-stall.so"
 	stallFile    = "stalled"
 )
 
-//go:embed fsync-stall.c
+//go:embed fsyncstall/fsync-stall.c
 var stallSource []byte
 
 // stall is the run's fsync stall, built once, before the first server starts; nil for a run that
@@ -613,7 +615,7 @@ func buildStallLibrary(ctx context.Context, dir string) error {
 	cc := exec.CommandContext(ctx, "cc", "-shared", "-fPIC", "-O2", "-o", built, "-x", "c", "-")
 	cc.Stdin = bytes.NewReader(stallSource)
 	if out, err := cc.CombinedOutput(); err != nil {
-		return fmt.Errorf("%s is set, and building fsync-stall.c into %s with cc failed: %w: %s", pgStallDirVariable, built, err, bytes.TrimSpace(out))
+		return fmt.Errorf("%s is set, and building fsyncstall/fsync-stall.c into %s with cc failed: %w: %s", pgStallDirVariable, built, err, bytes.TrimSpace(out))
 	}
 	if err := os.Chmod(built, 0o755); err != nil {
 		return fmt.Errorf("%s=%s: %w", pgStallDirVariable, dir, err)

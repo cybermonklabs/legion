@@ -15,10 +15,10 @@ import {
 } from "../disk-stall";
 import { eventually, rowLimit, runBounded, watch } from "./bounded-subprocess";
 
-/** `packages/envoy/internal/dispatchstack/fsync-stall.c`, the library `dispatch-stack` embeds and
- *  preloads into Postgres under `DISPATCH_E2E_PG_STALL_DIR` (`e2e/disk-stall.ts`), driven here
- *  through `/usr/bin/dd`, whose `conv=fsync` and `conv=fdatasync` end its run with the one call
- *  each names. In CI the row that stalls the disk
+/** `packages/envoy/internal/dispatchstack/fsyncstall/fsync-stall.c`, the library `dispatch-stack`
+ *  embeds and preloads into Postgres under `DISPATCH_E2E_PG_STALL_DIR` (`e2e/disk-stall.ts`),
+ *  driven here through `/usr/bin/dd`, whose `conv=fsync` and `conv=fdatasync` end its run with the
+ *  one call each names. In CI the row that stalls the disk
  *  (`e2e/read-marker-disk-stall.multiprocess.e2e.ts`) runs against a server with `fsync` off,
  *  which never calls either, so these rows hold the library to both calls and to the unset/absent
  *  stall-file controls (the directory refusal and build checks live in Go's
@@ -26,7 +26,7 @@ import { eventually, rowLimit, runBounded, watch } from "./bounded-subprocess";
  *  directory of `PATH` puts first is not what is read. */
 
 const stallSource = fileURLToPath(
-  new URL("../../../envoy/internal/dispatchstack/fsync-stall.c", import.meta.url)
+  new URL("../../../envoy/internal/dispatchstack/fsyncstall/fsync-stall.c", import.meta.url)
 );
 const dd = "/usr/bin/dd";
 const cc = hostTool("cc");

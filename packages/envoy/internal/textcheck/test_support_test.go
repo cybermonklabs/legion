@@ -100,6 +100,11 @@ var envoySupportList = []supportListEntry{
 		reason: "The NATS auth hub fixture for packages/daemon's tests.",
 	},
 	{
+		kind:   entryTestSupport,
+		entry:  "internal/dispatchstack",
+		reason: "The library of cmd/dispatch-stack, which starts the stacks Dispatch's browser harness runs against with test support's fakes and connection budget.",
+	},
+	{
 		kind:   entryNamedMain,
 		entry:  "cmd/dispatch-seed",
 		reason: "Seeds a measurement database.",
@@ -123,6 +128,11 @@ var envoySupportList = []supportListEntry{
 		kind:   entryNamedMain,
 		entry:  "cmd/dev-proxy-stands",
 		reason: "Runs a local proxy rig for development and tests.",
+	},
+	{
+		kind:   entryNamedMain,
+		entry:  "cmd/dispatch-stack",
+		reason: "Starts the stacks Dispatch's browser harness and CI's browser jobs run against.",
 	},
 	{
 		kind:   entryNamedMain,

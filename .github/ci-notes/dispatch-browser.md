@@ -298,7 +298,7 @@ count and the merged report both read 1,616.
 
 The image this repository builds and publishes for every CI job that can launch WebKit or
 Firefox (.github/docker/browser.Dockerfile, the one `built:` row of .github/ci-images.yaml,
-tag browser-dfe68b20): Playwright's own browser host, which bakes Chromium, WebKit and
+tag browser-a7f54076): Playwright's own browser host, which bakes Chromium, WebKit and
 Firefox and every host package they need under /ms-playwright - where its
 PLAYWRIGHT_BROWSERS_PATH points - with PostgreSQL 18 and pgvector, the SeaweedFS `weed`
 binary, jq, python3 with PyYAML - which .github/scripts/ci-tools.sh imports to read a row
@@ -1318,7 +1318,7 @@ the dashboard job, and B's, `web/dist-b`, which the step before it builds under 
 a person runs, builds the contracts and both dashboards first (packages/dispatch/package.json).
 It runs against one Postgres the harness
 starts from the image the "Pull the multiprocess stack's Postgres image" step pulls. DISPATCH_E2E_PG_STALL_DIR is the directory the
-harness builds packages/envoy/internal/dispatchstack/fsync-stall.c into and preloads into that server, which
+harness builds packages/envoy/internal/dispatchstack/fsyncstall/fsync-stall.c into and preloads into that server, which
 e2e/read-marker-disk-stall.multiprocess.e2e.ts needs: on GitHub Actions
 (GITHUB_ACTIONS=true) the row fails without it, and elsewhere, an agent's shell
 included, it is skipped. The runner's own cc builds it.

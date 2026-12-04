@@ -201,9 +201,9 @@ func TestTheImageProviderIsRefusedOnDarwin(t *testing.T) {
 	}
 }
 
-// DISPATCH_E2E_PG_STALL_DIR builds fsync-stall.c into the directory, readable by every user, and
-// the library it gives a server's environment holds that process's fsync for as long as the
-// stall file exists, and lets it through once it is gone: coreutils' `sync` of /dev/null makes
+// DISPATCH_E2E_PG_STALL_DIR builds fsyncstall/fsync-stall.c into the directory, readable by every
+// user, and the library it gives a server's environment holds that process's fsync for as long as
+// the stall file exists, and lets it through once it is gone: coreutils' `sync` of /dev/null makes
 // exactly that call, which the kernel then refuses with EINVAL, status 1.
 func TestAStallDirectoryPreloadsTheLibrary(t *testing.T) {
 	t.Parallel()

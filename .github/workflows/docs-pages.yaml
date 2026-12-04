@@ -291,6 +291,7 @@ on:
       - 'packages/envoy/internal/dispatch/textversions/*'
       - 'packages/envoy/internal/dispatch/workflowstore/**'
       - 'packages/envoy/internal/dispatchstack/*'
+      - 'packages/envoy/internal/dispatchstack/fsyncstall/**'
       - 'packages/envoy/internal/dpopproof/*'
       - 'packages/envoy/internal/envconf/**'
       - 'packages/envoy/internal/fileowner/**'

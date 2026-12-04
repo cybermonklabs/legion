@@ -238,7 +238,7 @@ DISPATCH_E2E_PG_BIN=/usr/lib/postgresql/18/bin \
 ```
 
 `DISPATCH_E2E_PG_STALL_DIR`, an absolute directory that is empty or does not
-exist yet, makes `dispatch-stack` build `packages/envoy/internal/dispatchstack/fsync-stall.c` into
+exist yet, makes `dispatch-stack` build `packages/envoy/internal/dispatchstack/fsyncstall/fsync-stall.c` into
 it with `cc` and start Postgres with that library preloaded: while `stalled` exists in the
 directory, every `fsync` and `fdatasync` of the server waits, as on a disk that
 has stopped answering. The launcher makes the directory readable by every user
@@ -253,7 +253,7 @@ through `DATABASE_URL`, takes part once you build the library for it, since
 the launcher builds it only for a server it starts:
 
 ```bash
-cc -shared -fPIC -O2 -o <dir>/fsync-stall.so packages/envoy/internal/dispatchstack/fsync-stall.c
+cc -shared -fPIC -O2 -o <dir>/fsync-stall.so packages/envoy/internal/dispatchstack/fsyncstall/fsync-stall.c
 ```
 Start that server with `LD_PRELOAD=<dir>/fsync-stall.so` and
 `PG_STALL_FILE=<dir>/stalled` in its environment, where it sees `<dir>` at the
