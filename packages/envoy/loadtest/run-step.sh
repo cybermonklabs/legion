@@ -51,6 +51,13 @@
 # copied into the step directory.
 # Where the build serves comparison coverage, read Postgres counters around the replay and
 # wait for upkeep after a successful loadgen run, up to --drain-bound seconds, before the stop.
+# With LOADTEST_COMPARISON_REPORTS=1, which jobs/compare-replay.sh sets for the comparison's own
+# steps and for no calibration step, such a step also creates pg_stat_statements in its database
+# (stack.sh pg-statements-extension) and runs `loadgen pg-statements -keep window=...` beside the
+# samplers through the drain, on the stack's direct Postgres port; a collector that refuses at its
+# start (exit 3) leaves pg-statements-refused.json and the step goes on, and one that exits
+# otherwise before its first reading fails the step. After Dispatch stops it writes the two
+# reports, `loadgen window-statement` and `loadgen upkeep-applied` (README.md, Measuring a change).
 # --window-end-burst patches the titles of N issues near the window's end. --stub-latency
 # records the externally configured stub's delay; this script does not start the stub.
 #
@@ -166,13 +173,37 @@ not_run_step_ours=false not_run_dispatch_up=false
 not_run_sampler_pids=()
 not_run_sampler_stop=$not_run_attempt/samplers-stop
 
+# start_sampler COMMAND [ARGS...]: `loadgen COMMAND` on the step in the background, with its ready
+# and stop files and ARGS, once it has taken its first reading. A sampler that exits before that
+# fails the step, but for pg-statements' refusal at its start (exit 3: the database holds no
+# pg_stat_statements, or a view it cannot read), which the step records in
+# pg-statements-refused.json, the exit status and the first line of the collector's output (the
+# step's pg-statements.log), and goes on without. stop_samplers stops them all by the stop file,
+# with no signal, and waits for each: the pid is the stack.sh wrapper's, whose status is loadgen's.
 start_sampler() {
-  local command=$1 ready=$not_run_attempt/$1-ready pid
-  "$not_run_stack" loadgen "$command" -step "$out" -ready-file "$ready" -stop-file "$not_run_sampler_stop" &
+  local command=$1 ready=$not_run_attempt/$1-ready pid status=0 line
+  shift
+  local sampler=("$not_run_stack" loadgen "$command" -step "$out" -ready-file "$ready" -stop-file "$not_run_sampler_stop" "$@")
+  if [ "$command" = pg-statements ]; then
+    "${sampler[@]}" >"$out/pg-statements.log" 2>&1 &
+  else
+    "${sampler[@]}" &
+  fi
   pid=$!
   not_run_sampler_pids+=("$pid")
   until [ -f "$ready" ]; do
-    kill -0 "$pid" 2>/dev/null || die "step $name: $command exited before its first reading"
+    if ! kill -0 "$pid" 2>/dev/null; then
+      unset 'not_run_sampler_pids[-1]'
+      wait "$pid" || status=$?
+      if [ "$command" = pg-statements ] && ((status == 3)); then
+        line=$(head -n 1 -- "$out/pg-statements.log")
+        jq -n --argjson status "$status" --arg line "$line" '{exit_status: $status, first_line: $line}' \
+          >"$out/pg-statements-refused.json"
+        note "step $name: loadgen pg-statements refused at its start (exit 3), so the step has no window statement: $line"
+        return 0
+      fi
+      die "step $name: $command exited $status before its first reading"
+    fi
     sleep 0.05
   done
 }
@@ -397,13 +428,25 @@ mkdir -p -- "$out"
 box_busy=$(box_busy_reading)
 # finish stops Dispatch and the latency proxy on any exit from here to their stop below.
 not_run_dispatch_up=true
-comparison=false
+comparison=false reports=false
 if $replay; then
   "$stack" reset --replay "$out/dispatch.log"
   cp -- "$ROOT/replay/last-reset.json" "$out/last-reset.json"
   if jq -e '.prepared.comparison' "$out/last-reset.json" >/dev/null; then
     comparison=true
     "$stack" loadgen pg-counters -phase start -step "$out"
+    # The window statement's collector (README.md, Measuring a change) runs in the comparison's own
+    # steps, which LOADTEST_COMPARISON_REPORTS=1 names (jobs/compare-replay.sh), and in no
+    # calibration step, whose load signal counts each transaction, as its reads of pg_locks are.
+    # It reads Postgres directly, not through the latency proxy.
+    if [ "${LOADTEST_COMPARISON_REPORTS:-}" = 1 ]; then
+      reports=true
+      pg_port=$(jq -er .ports.postgres "$ROOT/stack.json") || die "step $name: $ROOT/stack.json records no Postgres port"
+      "$stack" pg-statements-extension ||
+        note "step $name: creating pg_stat_statements in the database dispatch failed; loadgen pg-statements will refuse at its start"
+      start_sampler pg-statements -pg "postgres://postgres@127.0.0.1:$pg_port/dispatch?sslmode=disable" \
+        -keep 'window=insert into embedding_window_states'
+    fi
     start_sampler embed-pending
     if [ "${LOADTEST_SAMPLE_LOAD_SIGNAL:-}" = 1 ]; then start_sampler load-signal; fi
   fi
@@ -425,6 +468,12 @@ if $comparison && ((rc == 0)); then
   # Closing the Dispatch connections flushes their cumulative statistics to Postgres.
   "$stack" loadgen pg-counters -phase end -step "$out"
   "$stack" loadgen enqueue-lag -step "$out"
+  if $reports; then
+    # The comparison's two reports, from files the step now holds whole: the collector's file
+    # (or its refusal) and Dispatch's log.
+    "$stack" loadgen window-statement -step "$out"
+    "$stack" loadgen upkeep-applied -step "$out"
+  fi
 fi
 cp -- "$ROOT/logs/listener.out" "$out/listener.log"
 cp -- "$ROOT/logs/nats.out" "$out/nats.log"

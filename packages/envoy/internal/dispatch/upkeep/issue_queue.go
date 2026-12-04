@@ -16,12 +16,16 @@ type IssueQueueStart struct {
 
 // IssueTextMark describes one committed write. A nil Hash means deletion.
 // Text is present only if the reader requested it and the issue still existed at this mark.
+// MarkdownBytes is the markdown the reader read for the mark, in bytes: its version's, where
+// that row still stands, plus its kept markdown's, where it has one (which then wins), so a mark
+// read twice counts both reads. A mark that read neither, as a deleted issue's, has 0.
 type IssueTextMark struct {
-	ID        int64
-	XID       pgtype.Uint64
-	WrittenAt time.Time
-	Hash      *string
-	Text      *string
+	ID            int64
+	XID           pgtype.Uint64
+	WrittenAt     time.Time
+	Hash          *string
+	Text          *string
+	MarkdownBytes int64
 }
 
 // QueueEnd is the queue row after planning. A nil Hash means no row.

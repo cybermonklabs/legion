@@ -2,12 +2,18 @@
 # Runs in the comparison Job, after it clones the public repository at HEAD_COMMIT.
 run_slot() {
   local name=$1 commit=$2 sample_signal=${3:-0} rc summary
-  local burst_retried=false burst_args=()
-  # Calibration measures ordinary replay traffic, without the burst used to measure drain time.
-  if ! $calibrate; then burst_args=(--window-end-burst "$REPLAY_WINDOW_END_BURST"); fi
+  local burst_retried=false burst_args=() reports=
+  # Calibration measures ordinary replay traffic, without the burst used to measure drain time,
+  # and the database's count of open transactions, to which the window statement's collector would
+  # add its reads of pg_locks: so only a comparison step runs it and writes the two reports, the
+  # window statement's and the superseded marks' (run-step.sh, LOADTEST_COMPARISON_REPORTS).
+  if ! $calibrate; then
+    burst_args=(--window-end-burst "$REPLAY_WINDOW_END_BURST")
+    reports=1
+  fi
   while :; do
     rc=0
-    LOADTEST_SAMPLE_LOAD_SIGNAL=$sample_signal bash "$loadtest/run-step.sh" "$name" --replay --dispatch-commit "$commit" --from-dir "$parts" \
+    LOADTEST_SAMPLE_LOAD_SIGNAL=$sample_signal LOADTEST_COMPARISON_REPORTS=$reports bash "$loadtest/run-step.sh" "$name" --replay --dispatch-commit "$commit" --from-dir "$parts" \
       --rate "$REPLAY_RATE" --rng-seed "$REPLAY_RNG_SEED" --gomaxprocs "$REPLAY_GOMAXPROCS" \
       --stub-latency "$stub_latency" "${burst_args[@]}" || rc=$?
     archive_step "$name"

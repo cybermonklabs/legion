@@ -117,6 +117,10 @@ type pgStatementsOut struct {
 	// the catalogue: which of them the rows carry follows from it.
 	Columns    []string         `json:"columns"`
 	Statements []pgStatementRow `json:"statements"`
+	// Kept holds, under each -keep name, every statement of the window whose text holds that
+	// -keep's text, the one of most total time first, whether or not it is among Statements: a
+	// statement a report reads by its text however far down the slowest it ranks.
+	Kept map[string][]pgStatementRow `json:"kept"`
 	// The lock-wait sampling: how many reads it took, how many failed, how often it read, and
 	// where each wait's length comes from.
 	LockSamples        int               `json:"lock_samples"`
@@ -193,6 +197,7 @@ type pgStatsDB interface {
 	resetFunctions(ctx context.Context) ([]pgResetFunc, error)
 	callReset(ctx context.Context, f pgResetFunc) (string, error)
 	topStatements(ctx context.Context, cols pgStatementColumns, top int) ([]pgStatementRow, error)
+	keptStatements(ctx context.Context, cols pgStatementColumns, text string) ([]pgStatementRow, error)
 	lockWaits(ctx context.Context, waitstart bool) ([]pgLockObservation, error)
 	databaseSize(ctx context.Context) (int64, error)
 	close()
@@ -293,7 +298,16 @@ func (d *pgxStatsDB) callReset(ctx context.Context, f pgResetFunc) (string, erro
 }
 
 func (d *pgxStatsDB) topStatements(ctx context.Context, cols pgStatementColumns, top int) ([]pgStatementRow, error) {
-	rows, err := d.conn.Query(ctx, pgStatementsQuery(cols), top)
+	return d.statements(ctx, cols, pgStatementsQuery(cols), top)
+}
+
+func (d *pgxStatsDB) keptStatements(ctx context.Context, cols pgStatementColumns, text string) ([]pgStatementRow, error) {
+	return d.statements(ctx, cols, pgKeptStatementsQuery(cols), text)
+}
+
+// statements runs one read of pg_stat_statements that selects cols' columns (pgStatementsRead).
+func (d *pgxStatsDB) statements(ctx context.Context, cols pgStatementColumns, query string, arg any) ([]pgStatementRow, error) {
+	rows, err := d.conn.Query(ctx, query, arg)
 	if err != nil {
 		return nil, err
 	}
@@ -381,6 +395,20 @@ func pgStatementColumnsFrom(cols []string) (pgStatementColumns, error) {
 // pgStatementsQuery reads the slowest statements of the current database, the one that took the
 // most time over the window first. $1 is how many rows to keep.
 func pgStatementsQuery(c pgStatementColumns) string {
+	return pgStatementsRead(c, "") + "\nlimit $1"
+}
+
+// pgKeptStatementsQuery reads every statement of the current database whose text holds $1, the
+// one that took the most time first. The text is matched as the file keeps it, each run of white
+// space one space, so a -keep need not repeat a statement's line breaks and indentation, and over
+// the whole of it, not the part the file keeps.
+func pgKeptStatementsQuery(c pgStatementColumns) string {
+	return pgStatementsRead(c, "strpos(regexp_replace(query, '\\s+', ' ', 'g'), $1) > 0")
+}
+
+// pgStatementsRead reads c's columns of the current database's statements that hold to where
+// (every one when it is empty), the one that took the most time first.
+func pgStatementsRead(c pgStatementColumns, where string) string {
 	var b strings.Builder
 	fmt.Fprintf(&b, "select left(regexp_replace(query, '\\s+', ' ', 'g'), %d), calls, %s, ", pgStatementTextMax, c.Total)
 	if c.Mean != "" {
@@ -399,11 +427,18 @@ func pgStatementsQuery(c pgStatementColumns) string {
 		}
 	}
 	b.WriteString("\nfrom " + pgStatementsExtension)
+	var conditions []string
 	if c.HasDB {
 		// The instance carries more than this step's database; the step's statements are its own.
-		b.WriteString("\nwhere dbid = (select oid from pg_database where datname = current_database())")
+		conditions = append(conditions, "dbid = (select oid from pg_database where datname = current_database())")
 	}
-	fmt.Fprintf(&b, "\norder by %s desc\nlimit $1", c.Total)
+	if where != "" {
+		conditions = append(conditions, where)
+	}
+	if len(conditions) > 0 {
+		b.WriteString("\nwhere " + strings.Join(conditions, "\nand "))
+	}
+	fmt.Fprintf(&b, "\norder by %s desc", c.Total)
 	return b.String()
 }
 
@@ -556,25 +591,90 @@ func summarizePGLockWaits(samples []pgLockSample, interval time.Duration) []pgLo
 
 // --- loadgen pg-statements --------------------------------------------------------------------
 
-// pgStatementsOptions are the watcher's settings, as its flags give them.
+// pgStatementsOptions are the watcher's settings, as its flags give them. readyFile, when given,
+// is created once the reset and the first read of pg_locks are done, and stopFile, when given,
+// ends the window once it exists, as a signal does: run-step.sh starts and stops its samplers by
+// such files (start_sampler, stop_samplers).
 type pgStatementsOptions struct {
-	top      int
-	interval time.Duration
-	window   time.Duration
-	lg       *log.Logger
+	top                 int
+	interval            time.Duration
+	window              time.Duration
+	keep                []pgStatementsKeep
+	readyFile, stopFile string
+	lg                  *log.Logger
 }
 
-// collectPGStatements resets the statistics, samples the lock waits until ctx ends or the window
-// is over, and then reads the window's statements. The refusals are the two a reader could not
-// tell from a quiet step: a database with no pg_stat_statements, and a view this read cannot be
-// built from. A reset that failed is recorded and the watcher runs on, so the file says the
-// statements are not this step's alone rather than the step looking idle.
+// stepFiles is what the watcher does with the step's files after a read of pg_locks: it creates
+// the ready file after the first read, and says to end the window once the stop file exists. A
+// file it cannot create or read ends the window too, with that error.
+func (o pgStatementsOptions) stepFiles(first bool) (stop bool, err error) {
+	if first && o.readyFile != "" {
+		if err := os.WriteFile(o.readyFile, nil, 0o600); err != nil {
+			return true, err
+		}
+	}
+	if o.stopFile == "" {
+		return false, nil
+	}
+	_, err = os.Stat(o.stopFile)
+	switch {
+	case err == nil:
+		return true, nil
+	case errors.Is(err, os.ErrNotExist):
+		return false, nil
+	}
+	return true, err
+}
+
+// pgStatementsKeep is one -keep: every statement whose text holds text, kept under name.
+type pgStatementsKeep struct{ name, text string }
+
+// pgStatementsKeeps is the repeated -keep flag, each <name>=<text> as given. Set refuses nothing,
+// since a refusal there would end the process (flag.ExitOnError); pgStatementsKeepsFrom judges
+// them, and the command returns its refusal as a usage error.
+type pgStatementsKeeps []string
+
+func (k *pgStatementsKeeps) String() string     { return strings.Join(*k, " ") }
+func (k *pgStatementsKeeps) Set(v string) error { *k = append(*k, v); return nil }
+
+// pgStatementsKeepsFrom reads each <name>=<text>. The name is the key of kept, so it is given
+// once; the text is everything after the first "=", which a name holds none of.
+func pgStatementsKeepsFrom(values []string) ([]pgStatementsKeep, error) {
+	keeps := make([]pgStatementsKeep, 0, len(values))
+	for _, v := range values {
+		name, text, found := strings.Cut(v, "=")
+		if !found || name == "" || text == "" {
+			return nil, fmt.Errorf("-keep %q is not <name>=<text>, a name and the text the kept statements hold", v)
+		}
+		for _, k := range keeps {
+			if k.name == name {
+				return nil, fmt.Errorf("-keep names %s twice", name)
+			}
+		}
+		keeps = append(keeps, pgStatementsKeep{name: name, text: text})
+	}
+	return keeps, nil
+}
+
+// pgStatementsRefusal is the watcher's refusal at its start, before its reset: a database with no
+// pg_stat_statements, or a view this read cannot be built from. loadgen exits 3 for it alone
+// (exitStatus), so run-step.sh tells a stack whose Postgres has no statement statistics from a
+// watcher that failed, and records it in the step's pg-statements-refused.json.
+type pgStatementsRefusal struct{ error }
+
+// collectPGStatements resets the statistics, samples the lock waits until ctx ends, the window
+// is over or the stop file appears, and then reads the window's statements and the ones each
+// -keep names. The refusals (pgStatementsRefusal) are the two a reader could not tell from a
+// quiet step: a database with no pg_stat_statements, and a view this read cannot be built from.
+// A reset that failed is recorded and the watcher runs on, so the file says the statements are
+// not this step's alone rather than the step looking idle.
 func collectPGStatements(ctx context.Context, db pgStatsDB, opt pgStatementsOptions) (pgStatementsOut, error) {
 	out := pgStatementsOut{
 		Extension:     pgStatementsExtension,
 		StartedAt:     time.Now().UTC(),
 		LockIntervalS: opt.interval.Seconds(),
 		Statements:    []pgStatementRow{},
+		Kept:          map[string][]pgStatementRow{},
 		LockWaits:     []pgLockWaitGroup{},
 	}
 	setup, cancel := context.WithTimeout(ctx, pgReadTimeout)
@@ -590,15 +690,15 @@ func collectPGStatements(ctx context.Context, db pgStatsDB, opt pgStatementsOpti
 		return out, err
 	}
 	if out.ExtensionVersion == "" {
-		return out, fmt.Errorf("the database %s has no %s extension, so this step has no slowest statements to record: the instance carries it as the database flags %s.track and %s.max, but a database it was never created in holds no view, and a database made from a template holds only what that template holds; run `create extension if not exists %s` in %s (and in the template the reset copies) before the step",
-			out.Database, pgStatementsExtension, pgStatementsExtension, pgStatementsExtension, pgStatementsExtension, out.Database)
+		return out, pgStatementsRefusal{fmt.Errorf("the database %s has no %s extension, so this step has no slowest statements to record: the instance carries it as the database flags %s.track and %s.max, but a database it was never created in holds no view, and a database made from a template holds only what that template holds; run `create extension if not exists %s` in %s (and in the template the reset copies) before the step",
+			out.Database, pgStatementsExtension, pgStatementsExtension, pgStatementsExtension, pgStatementsExtension, out.Database)}
 	}
 	if out.Columns, err = db.relationColumns(setup, pgStatementsExtension); err != nil {
 		return out, err
 	}
 	cols, err := pgStatementColumnsFrom(out.Columns)
 	if err != nil {
-		return out, err
+		return out, pgStatementsRefusal{err}
 	}
 	lockCols, err := db.relationColumns(setup, "pg_locks")
 	if err != nil {
@@ -614,14 +714,19 @@ func collectPGStatements(ctx context.Context, db pgStatsDB, opt pgStatementsOpti
 		opt.lg.Printf("the reset of %s failed, so the statements below began before this step: %s", pgStatementsExtension, out.Reset.Error)
 	}
 
-	// The window: every pgLockInterval until the step ends, which is a signal or -window.
+	// The window: every pgLockInterval until the step ends, which is a signal, -window or the
+	// stop file, read after each read of pg_locks.
 	start := time.Now()
 	until := start.Add(365 * 24 * time.Hour)
 	if opt.window > 0 {
 		until = start.Add(opt.window)
 	}
+	window, endWindow := context.WithCancel(ctx)
+	defer endWindow()
+	var fileErr error
+	reads := 0
 	samples := make([]pgLockSample, 0, 1024)
-	out.LockSampleFailures = poll(ctx, start, until, opt.interval, "pg-statements lock waits", opt.lg, func(context.Context) error {
+	out.LockSampleFailures = poll(window, start, until, opt.interval, "pg-statements lock waits", opt.lg, func(context.Context) error {
 		// The read has a context of its own rather than the window's: a signal that reached the
 		// watcher while a query was in flight would cancel it, and pgx closes a connection whose
 		// query was cancelled -- the very connection the statements are read over once the
@@ -629,16 +734,23 @@ func collectPGStatements(ctx context.Context, db pgStatsDB, opt pgStatementsOpti
 		read, cancel := context.WithTimeout(context.Background(), pgLockReadTimeout)
 		defer cancel()
 		waits, err := db.lockWaits(read, waitstart)
-		if err != nil {
-			return err
+		if err == nil {
+			samples = append(samples, pgLockSample{At: time.Now().UTC(), Waits: waits})
 		}
-		samples = append(samples, pgLockSample{At: time.Now().UTC(), Waits: waits})
-		return nil
+		reads++
+		var stop bool
+		if stop, fileErr = opt.stepFiles(reads == 1); stop {
+			endWindow()
+		}
+		return err
 	})
+	if fileErr != nil {
+		return out, fileErr
+	}
 	out.LockSamples = len(samples)
 	out.LockWaits = append(out.LockWaits, summarizePGLockWaits(samples, opt.interval)...)
 
-	// The window has ended, so ctx is done; the last read has a context of its own.
+	// The window has ended, so ctx is done; the last reads have a context of their own.
 	end, endCancel := context.WithTimeout(context.Background(), pgReadTimeout)
 	defer endCancel()
 	statements, err := db.topStatements(end, cols, opt.top)
@@ -646,6 +758,13 @@ func collectPGStatements(ctx context.Context, db pgStatsDB, opt pgStatementsOpti
 		return out, err
 	}
 	out.Statements = append(out.Statements, statements...)
+	for _, k := range opt.keep {
+		kept, err := db.keptStatements(end, cols, k.text)
+		if err != nil {
+			return out, fmt.Errorf("the statements -keep %s names: %w", k.name, err)
+		}
+		out.Kept[k.name] = append([]pgStatementRow{}, kept...)
+	}
 	out.EndedAt = time.Now().UTC()
 	out.WindowS = out.EndedAt.Sub(out.StartedAt).Seconds()
 	return out, nil
@@ -683,45 +802,55 @@ func runPGStatements(args []string) error {
 	top := fs.Int("top", pgTopStatements, "how many statements to keep, the slowest by total time first")
 	interval := fs.Duration("interval", pgLockInterval, "how often pg_locks is read for the step's lock waits")
 	window := fs.Duration("window", 0, "how long to sample before writing the file; 0 samples until SIGTERM or SIGINT")
+	var keepValues pgStatementsKeeps
+	fs.Var(&keepValues, "keep", "<name>=<text>: also keep, under kept.<name>, every statement whose text holds <text>, however slow it ranks; repeatable")
+	readyFile := fs.String("ready-file", "", "a file to create once the reset and the first read of pg_locks are done")
+	stopFile := fs.String("stop-file", "", "end the window once this file exists, as SIGTERM does")
 	var pg, pgFile string
 	var pgGiven argvFlag
 	pgGiven.register(fs, "pg", &pg, pgValueRefusal, "direct Postgres URL of the step's database, with no password in it (required, or -pg-file)")
 	fs.StringVar(&pgFile, "pg-file", "", "file holding the -pg value, so no password reaches the command line")
 	fs.Usage = func() {
-		fmt.Fprintln(fs.Output(), "usage: loadgen pg-statements -step <step dir> (-pg <postgres url> | -pg-file <path>) [-top 50] [-interval 2s] [-window 0]")
+		fmt.Fprintln(fs.Output(), "usage: loadgen pg-statements -step <step dir> (-pg <postgres url> | -pg-file <path>) [-top 50] [-interval 2s] [-window 0] [-keep <name>=<text>]... [-ready-file <path>] [-stop-file <path>]")
 		fmt.Fprintln(fs.Output(), "Resets "+pgStatementsExtension+" at the step's start, samples the lock waits of pg_locks")
-		fmt.Fprintln(fs.Output(), "until SIGTERM, and then writes the window's slowest statements and those waits as "+pgStatementsFileName+".")
+		fmt.Fprintln(fs.Output(), "until SIGTERM or the stop file, and then writes the window's slowest statements, the ones each")
+		fmt.Fprintln(fs.Output(), "-keep names and those waits as "+pgStatementsFileName+". Exits 3 when the database has no")
+		fmt.Fprintln(fs.Output(), pgStatementsExtension+" or a view it can read, 2 for a usage error and 1 for any other failure.")
 		fs.PrintDefaults()
 	}
 	if err := parseArgs(fs, args); err != nil {
-		return err
+		return usageError{err}
 	}
 	if err := readCredentials(credentialFile{"-pg", "-pg-file", pgFile, &pg}); err != nil {
 		return err
 	}
+	keeps, err := pgStatementsKeepsFrom(keepValues)
 	switch {
 	case fs.NArg() > 0:
-		return fmt.Errorf("unexpected argument %q", fs.Arg(0))
+		return usageError{fmt.Errorf("unexpected argument %q", fs.Arg(0))}
 	case *step == "":
-		return errors.New("-step is required: the step directory the file is written in")
+		return usageError{errors.New("-step is required: the step directory the file is written in")}
 	case pg == "":
-		return errors.New("-pg or -pg-file is required: the step's database")
+		return usageError{errors.New("-pg or -pg-file is required: the step's database")}
 	case *top <= 0:
-		return fmt.Errorf("-top must be above 0, not %d", *top)
+		return usageError{fmt.Errorf("-top must be above 0, not %d", *top)}
 	case *interval <= 0:
-		return fmt.Errorf("-interval must be above 0, not %s", *interval)
+		return usageError{fmt.Errorf("-interval must be above 0, not %s", *interval)}
 	case *window < 0:
-		return fmt.Errorf("-window must not be below 0, not %s", *window)
+		return usageError{fmt.Errorf("-window must not be below 0, not %s", *window)}
+	case err != nil:
+		return usageError{err}
 	}
 	if _, ok := parsePG(pg); !ok {
-		return fmt.Errorf("-pg %s is not a Postgres URL", redactPG(pg))
+		return usageError{fmt.Errorf("-pg %s is not a Postgres URL", redactPG(pg))}
 	}
 	if *out == "" {
 		*out = filepath.Join(*step, pgStatementsFileName)
 	}
 	lg := log.New(os.Stderr, "loadgen pg-statements: ", log.LstdFlags|log.LUTC)
 
-	// The step ends the watcher with a signal, as it ends the cgroup sampler (vm/vm.sh).
+	// vm/vm.sh ends the watcher with a signal, as it ends the cgroup sampler; run-step.sh with its
+	// stop file, as it ends the replay samplers.
 	ctx, stop := signal.NotifyContext(context.Background(), syscall.SIGINT, syscall.SIGTERM)
 	defer stop()
 	connect, cancel := context.WithTimeout(ctx, pgReadTimeout)
@@ -732,7 +861,10 @@ func runPGStatements(args []string) error {
 	}
 	defer db.close()
 
-	f, err := collectPGStatements(ctx, db, pgStatementsOptions{top: *top, interval: *interval, window: *window, lg: lg})
+	f, err := collectPGStatements(ctx, db, pgStatementsOptions{
+		top: *top, interval: *interval, window: *window, keep: keeps,
+		readyFile: *readyFile, stopFile: *stopFile, lg: lg,
+	})
 	if err != nil {
 		return err
 	}

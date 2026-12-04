@@ -8,8 +8,10 @@ import (
 	"maps"
 	"net/http"
 	"slices"
+	"strings"
 	"testing"
 	"time"
+	"unicode/utf8"
 
 	"github.com/jackc/pgx/v5"
 
@@ -227,6 +229,122 @@ func TestOneBatchAppliesManyIssuesAsEachAlone(t *testing.T) {
 	if !maps.Equal(got, tallies) {
 		t.Errorf("the applied batch logged %v, want %v", got, tallies)
 	}
+}
+
+// The applied line counts the batch's issue_text marks that a later mark of the same issue
+// followed in that batch, and the markdown the batch read for them in bytes, not characters:
+// both reads of a mark whose kept markdown won over its version's.
+func TestTheBatchLogCountsSupersededMarks(t *testing.T) {
+	f := openFixture(t, true)
+	f.api(t)
+	w, _ := f.worker(t)
+	must(t, w.Activate(t.Context()))
+	// The store keeps a document's markdown with a final newline, so each one here ends with one.
+	const ySpec = "La spécification de Y — 日本語.\n"
+	x, y := f.create(t, "X", "La spécification de X.\n"), f.create(t, "Y", ySpec)
+	drain(t, w, f)
+
+	// upload writes a version of X's primary document and checks that it holds markdown as given.
+	upload := func(markdown string) {
+		t.Helper()
+		f.upload(t, x.Key, "spec.md", markdown)
+		if got := latestMarkdown(t, f, x.PrimaryArtifactID); got != markdown {
+			t.Fatalf("the upload stored the markdown %q, want %q", got, markdown)
+		}
+	}
+	requirePending := func(key string, want int) {
+		t.Helper()
+		if n := number(t, f, `select count(*) from search_upkeep_marks where source = any($1)
+			and source = 'issue_text' and key = $2`, upkeep.OwnSources, key); n != want {
+			t.Fatalf("%s has %d issue_text marks waiting, want %d", key, n, want)
+		}
+	}
+	// requireApplied runs one batch, which applies every mark, and checks its applied line.
+	requireApplied := func(textMarks, superseded, bytes int) {
+		t.Helper()
+		var logged logtest.Recorder
+		w.Logger = slog.New(&logged)
+		if more, err := w.Batch(t.Context()); err != nil || !more {
+			t.Fatalf("batch = (%t, %v), want one batch applied", more, err)
+		}
+		requireNoMarkLeft(t, f)
+		var lines []map[string]int64
+		for _, record := range logged.Records() {
+			if record.Message != "dispatch upkeep: applied" {
+				continue
+			}
+			counts := map[string]int64{}
+			record.Attrs(func(attr slog.Attr) bool {
+				if attr.Value.Kind() == slog.KindInt64 {
+					counts[attr.Key] = attr.Value.Int64()
+				}
+				return true
+			})
+			lines = append(lines, counts)
+		}
+		if len(lines) != 1 {
+			t.Fatalf("the worker logged %d applied batches, want 1", len(lines))
+		}
+		want := map[string]int64{"issue_text_marks": int64(textMarks), "superseded_marks": int64(superseded),
+			"superseded_markdown_bytes": int64(bytes)}
+		for key, value := range want {
+			if got, ok := lines[0][key]; !ok || got != value {
+				t.Errorf("the applied batch logged %s %d (present: %t), want %d; the line's counts: %v", key, got, ok, value, lines[0])
+			}
+		}
+	}
+
+	// Three versions of X, whose markdowns hold multibyte characters, and one title of Y: X's first
+	// two marks are superseded, and the bytes are their markdowns' octets, not their characters.
+	versions := []string{"Première version — é.\n", "Deuxième version — 日本語.\n", "Troisième version — ü.\n"}
+	for _, markdown := range versions {
+		upload(markdown)
+	}
+	f.title(t, y.Key, "Y edited")
+	requirePending(x.Key, 3)
+	requirePending(y.Key, 1)
+	bytes := len(versions[0]) + len(versions[1])
+	if chars := utf8.RuneCountInString(versions[0] + versions[1]); chars == bytes {
+		t.Fatalf("the superseded markdowns hold %d characters in %d bytes, want multibyte characters", chars, bytes)
+	}
+	requireApplied(4, 2, bytes)
+
+	// One mark of each issue: nothing is superseded.
+	const xMarkdown = "Quatrième version — ö.\n"
+	upload(xMarkdown)
+	f.title(t, y.Key, "Y edited again")
+	requireApplied(2, 0, 0)
+
+	// Two marks of each of two issues: one superseded mark each, and their bytes add up, each the
+	// markdown of its issue's latest version, which a title's mark reads.
+	if got := latestMarkdown(t, f, y.PrimaryArtifactID); got != ySpec {
+		t.Fatalf("Y's document holds %q, want its spec %q", got, ySpec)
+	}
+	f.title(t, x.Key, "X once")
+	f.title(t, x.Key, "X twice")
+	f.title(t, y.Key, "Y once")
+	f.title(t, y.Key, "Y twice")
+	requireApplied(4, 2, len(xMarkdown)+len(ySpec))
+
+	// A version of 40 bytes leaves X's first mark; an update by SQL replaces its markdown in place
+	// with 100 bytes, keeping the 40 for the first mark, and leaves X's second mark. The first mark
+	// reads the version's 100 bytes and its kept 40, which win: 140 bytes for one superseded mark.
+	upload(strings.Repeat("a", 39) + "\n")
+	exec(t, f.Pool, `update artifact_versions set markdown = $2
+		where artifact_id = $1 and number = (select max(number) from artifact_versions where artifact_id = $1)`,
+		x.PrimaryArtifactID, strings.Repeat("b", 100))
+	requirePending(x.Key, 2)
+	if n := number(t, f, `select count(*) from search_upkeep_mark_texts t join search_upkeep_marks m on m.id = t.mark_id
+		where m.source = any($1) and m.key = $2 and octet_length(t.markdown) = 40`, upkeep.OwnSources, x.Key); n != 1 {
+		t.Fatalf("the replacement kept the 40 bytes for %d marks of X, want its first", n)
+	}
+	requireApplied(2, 1, 140)
+}
+
+// latestMarkdown is the markdown of a document's latest version.
+func latestMarkdown(t *testing.T, f *fixture, artifactID string) string {
+	t.Helper()
+	return textAt(t, f, `select markdown from artifact_versions where artifact_id = $1 order by number desc limit 1`, artifactID)
 }
 
 func TestWritesCommittingOutOfIdOrderAreEachAppliedOnce(t *testing.T) {

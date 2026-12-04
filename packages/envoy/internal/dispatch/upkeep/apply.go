@@ -9,9 +9,14 @@ import (
 	"github.com/jackc/pgx/v5/pgtype"
 )
 
+// issueApplied is a batch's application of its issues: the marks it applied, its queue writes'
+// outcomes, its issue_text marks, and of those the ones a later mark of the same issue followed,
+// with the markdown bytes read for them.
 type issueApplied struct {
 	ids                        []int64
 	queued, satisfied, repairs int
+	textMarks, superseded      int
+	supersededBytes            int64
 }
 
 // applyIssues runs with the issues' owners and slots already locked. The first read
@@ -33,6 +38,13 @@ func (r *runner) applyIssues(ctx context.Context, tx pgx.Tx, keys []string) (iss
 	for _, key := range keys {
 		state := states[key]
 		applied.ids = append(applied.ids, state.markIDs...)
+		applied.textMarks += len(state.Marks)
+		if n := len(state.Marks); n > 1 {
+			applied.superseded += n - 1
+			for _, mark := range state.Marks[:n-1] {
+				applied.supersededBytes += mark.MarkdownBytes
+			}
+		}
 		actions, _ := PlanIssueQueue(state.Start, state.Marks, state.CurrentHash)
 		for _, action := range actions {
 			writers = append(writers, key)

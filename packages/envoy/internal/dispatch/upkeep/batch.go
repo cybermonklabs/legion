@@ -26,7 +26,7 @@ type class struct {
 func (r *runner) batch(ctx context.Context) (bool, error) {
 	var first, last int64
 	var selected, issues, numeric int
-	var enqueued, satisfied, repairs int
+	var applied issueApplied
 	err := r.write(ctx, func(tx pgx.Tx) error {
 		g, err := ReadGateInTx(ctx, tx)
 		if err != nil {
@@ -98,7 +98,7 @@ func (r *runner) batch(ctx context.Context) (bool, error) {
 			if err := LockSlots(ctx, tx, slots...); err != nil {
 				return err
 			}
-			applied, err := r.applyIssues(ctx, tx, keys)
+			applied, err = r.applyIssues(ctx, tx, keys)
 			if err != nil {
 				return err
 			}
@@ -106,7 +106,6 @@ func (r *runner) batch(ctx context.Context) (bool, error) {
 				last = max(last, slices.Max(applied.ids))
 			}
 			ids = append(ids, applied.ids...)
-			enqueued, satisfied, repairs = applied.queued, applied.satisfied, applied.repairs
 			if err := applyIssueClasses(ctx, tx, keys, deltas); err != nil {
 				return err
 			}
@@ -140,10 +139,16 @@ func (r *runner) batch(ctx context.Context) (bool, error) {
 		}
 		return nil
 	})
+	// superseded_marks are the batch's issue_text marks that a later mark of the same issue
+	// followed, and superseded_markdown_bytes the markdown the batch read for them (both reads of
+	// a mark whose kept markdown won): the load test's comparison reports them (loadgen
+	// upkeep-applied).
 	if err == nil && selected != 0 {
 		r.Logger.Info("dispatch upkeep: applied", "first_id", first, "last_id", last,
-			"numeric_marks", numeric, "issues", issues, "queued", enqueued,
-			"satisfied", satisfied, "repairs", repairs, "committed_at", time.Now())
+			"numeric_marks", numeric, "issues", issues, "queued", applied.queued,
+			"satisfied", applied.satisfied, "repairs", applied.repairs,
+			"issue_text_marks", applied.textMarks, "superseded_marks", applied.superseded,
+			"superseded_markdown_bytes", applied.supersededBytes, "committed_at", time.Now())
 	}
 	return selected != 0, err
 }
