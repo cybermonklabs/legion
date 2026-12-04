@@ -20,4 +20,7 @@ There is no build step: `exports` serves `src/*.ts`, which Bun runs and Vite com
 - Bumping a package that one of the root `package.json`'s `patchedDependencies` patches means redoing its patch;
   a new micromark must also keep the tokenizer's `_closeFlow` and `resolveAll`, which `src/directive-container.ts` relies on.
 
+- React and the editor stack (`prosemirror-*`, `yjs`, `y-prosemirror`, `y-protocols`, `@milkdown/*`) take one range each from the root `package.json`'s `catalog`, and every workspace declares them as `catalog:`:
+  a bump changes the catalog alone, and a new package of the stack joins the catalog before a workspace declares it.
+
 - `maxBlockNesting` in `src/block-nesting.ts` equals `maxNesting` in `packages/envoy/internal/dispatch/pmdoc/nesting.go`; change both together.
