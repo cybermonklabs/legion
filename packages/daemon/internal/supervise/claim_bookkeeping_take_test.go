@@ -22,6 +22,29 @@ func TestClearLostCompactionKeepsPushBookkeepingAtZero(t *testing.T) {
 	}
 }
 
+func TestTurnEndedDuringCompactionDoesNotWriteAtSwitchZero(t *testing.T) {
+	h := newBareTakeHarness(t)
+	h.deps.TaskTakeContract = 0
+	c := fixture(StateWorking)
+	c.PluginContract = testTakeContract
+	h.restore(c)
+
+	h.m.mu.Lock()
+	defer h.m.mu.Unlock()
+	counted := &countingStore{Store: h.store}
+	h.m.deps.Store = counted
+	h.m.compacting = &compacting{inTurn: true, back: StateReady}
+	if err := turnEnded(h.m, h.ctx, nil); err != nil {
+		t.Fatalf("turn end under compaction: %v", err)
+	}
+	if writes := counted.writes(); len(writes) != 0 {
+		t.Errorf("turn end asked the store for %v, want no writes at switch zero", writes)
+	}
+	if run := h.m.compacting; run.inTurn || run.back != StateIdle {
+		t.Errorf("compaction inTurn = %t, back = %s; want false and idle", run.inTurn, run.back)
+	}
+}
+
 func TestTakeBookkeepingFollowsTheClaimContract(t *testing.T) {
 	t.Parallel()
 	for _, tc := range []struct {

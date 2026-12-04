@@ -155,11 +155,13 @@ func TestCompactionEndAnswersSuspendedForAHeldStop(t *testing.T) {
 	for _, tc := range []struct {
 		name                       string
 		suspend, reportDue, inTurn bool
+		writeOwed                  bool
 	}{
 		{name: "stop alone"},
 		{name: "stop before suspension", suspend: true},
 		{name: "stop waiting for report", reportDue: true},
 		{name: "stop and suspension waiting for report", suspend: true, reportDue: true},
+		{name: "stop and suspension waiting with an owed write", suspend: true, reportDue: true, writeOwed: true},
 		{name: "stop waiting through a turn", reportDue: true, inTurn: true},
 		{name: "stop and suspension waiting through a turn", suspend: true, reportDue: true, inTurn: true},
 	} {
@@ -183,6 +185,13 @@ func TestCompactionEndAnswersSuspendedForAHeldStop(t *testing.T) {
 			}
 			h.wantState(StateWorking)
 			waitLines := len(h.logs.lines(reportWaitsLine, "held=suspension"))
+			suspensionLines := len(h.logs.lines("held=suspension"))
+			wantErr, wantStored := ErrCompactSuspended, StateIdle
+			if tc.writeOwed {
+				wantErr, wantStored = brokenConnection(), StateWorking
+				h.store.fail("PutClaim", wantErr)
+				defer h.store.fail("PutClaim", nil)
+			}
 			release()
 			err := <-compacted
 			switch {
@@ -199,8 +208,8 @@ func TestCompactionEndAnswersSuspendedForAHeldStop(t *testing.T) {
 				}
 			case tc.reportDue:
 				h.wantStopStillHeld(number, kept, "after the compaction")
-				if got := h.store.load(h.token).State; got != StateIdle {
-					t.Errorf("stored claim after compaction = %s, want idle", got)
+				if got := h.store.load(h.token).State; got != wantStored {
+					t.Errorf("stored claim after compaction = %s, want %s", got, wantStored)
 				}
 				if tc.suspend {
 					if got := len(h.logs.lines(reportWaitsLine, "held=suspension")); got != waitLines+1 {
@@ -209,10 +218,15 @@ func TestCompactionEndAnswersSuspendedForAHeldStop(t *testing.T) {
 				}
 			default:
 				h.wantStoppedFrom(kept)
+				if tc.suspend {
+					if got := len(h.logs.lines("held=suspension")); got != suspensionLines {
+						t.Errorf("compaction end logged %d suspension waiting lines, want none", got-suspensionLines)
+					}
+				}
 			}
 			h.wantCalls("Suspend", 0)
-			if !errors.Is(err, ErrCompactSuspended) {
-				t.Fatalf("compaction answered %v with a held stop, want ErrCompactSuspended", err)
+			if !errors.Is(err, wantErr) {
+				t.Fatalf("compaction answered %v with a held stop, want %v", err, wantErr)
 			}
 		})
 	}

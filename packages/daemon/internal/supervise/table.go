@@ -2902,13 +2902,7 @@ func turnEnded(m *Machine, ctx context.Context, ev Event) error {
 	// a session that has finished a turn (SessionRun, dispatch://INFRA-2045 R1).
 	m.claim.SessionRun = SessionRun{TurnFinished: true}
 	if m.compacting != nil {
-		m.log.Info("supervise: a turn ended while this claim's session is being compacted; the claim stays working until the compaction ends")
-		m.compacting.inTurn, m.compacting.back = false, StateIdle
-		// A take claim still needs the turn end after its task row has retired.
-		if m.keepsTakeBookkeeping() {
-			return m.persist(ctx)
-		}
-		return nil
+		return m.endTurnUnderCompaction(ctx, m.keepsTakeBookkeeping())
 	}
 	m.askFirst, m.busyTurn = false, false
 	if m.held != nil && !m.heldStop && !m.stopWaitsForResult() {
@@ -2945,10 +2939,7 @@ func (m *Machine) turnEndedTake(ctx context.Context) error {
 		m.busyTurn = false
 	}
 	if m.compacting != nil {
-		m.log.Info("supervise: a turn ended while this claim's session is being compacted; the claim stays working until the compaction ends")
-		// Keep the end across a restart that forgets the live compaction.
-		m.compacting.inTurn, m.compacting.back = false, StateIdle
-		return m.persist(ctx)
+		return m.endTurnUnderCompaction(ctx, true)
 	}
 	if m.heldStop {
 		return m.endWithHeldStop(ctx, StateIdle, m.armEndFrameBound)
@@ -2957,6 +2948,16 @@ func (m *Machine) turnEndedTake(ctx context.Context) error {
 		return m.runHeldAtEnd(ctx, StateIdle, m.armEndFrameBound)
 	}
 	return m.endNothingHeld(ctx, StateIdle, m.armEndFrameBound)
+}
+
+func (m *Machine) endTurnUnderCompaction(ctx context.Context, persist bool) error {
+	m.log.Info("supervise: a turn ended while this claim's session is being compacted; the claim stays working until the compaction ends")
+	m.compacting.inTurn, m.compacting.back = false, StateIdle
+	if persist {
+		// Keep the turn end across a restart that forgets the live compaction.
+		return m.persist(ctx)
+	}
+	return nil
 }
 
 // endNothingHeld gives a numbered task's claim back without replacing the

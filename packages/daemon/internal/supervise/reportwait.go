@@ -343,11 +343,8 @@ func (m *Machine) settleThenAfterTurn(ctx context.Context, settle func() error) 
 // the report of its take's turn (heldWaits). reready and reconnectDeadline run it then.
 func (m *Machine) heldRunsNow() bool { return m.held != nil && !m.busy() && !m.heldWaits() }
 
-// logSuspensionWaits writes the line of the held suspension that begins to wait on the take, with
-// hold's source and its deadline. At the end of a turn or compaction, runHeldAtEnd
-// and endWithHeldStop read the line from the take's phase (waitsLine), since the
-// claim may still be stored as working. It logs nothing with no suspension
-// held.
+// logSuspensionWaits writes the take phase's waitsLine with the held suspension's
+// source and deadline. It writes nothing if no suspension is held.
 func (m *Machine) logSuspensionWaits() {
 	if m.held == nil {
 		return

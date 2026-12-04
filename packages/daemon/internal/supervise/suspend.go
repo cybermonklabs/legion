@@ -605,13 +605,12 @@ func (m *Machine) suspendHeldAtEnd(ctx context.Context, back ClaimState) error {
 	return m.suspendHeld(ctx)
 }
 
-// endWithHeldStop gives the claim back and logs any suspension still waiting.
+// endWithHeldStop logs any suspension waiting for the take's report before giving the claim back.
 func (m *Machine) endWithHeldStop(ctx context.Context, back ClaimState, armFinish func(string)) error {
-	if err := m.endNothingHeld(ctx, back, armFinish); err != nil {
-		return err
+	if m.takePhase().reportToCome() {
+		m.logSuspensionWaits()
 	}
-	m.logSuspensionWaits()
-	return nil
+	return m.endNothingHeld(ctx, back, armFinish)
 }
 
 // runHeldAtEnd runs a held suspension once the take no longer awaits its report.
