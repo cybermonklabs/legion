@@ -10,7 +10,6 @@ import (
 	"time"
 
 	"github.com/jackc/pgx/v5"
-	"github.com/jackc/pgx/v5/pgconn"
 	"github.com/jackc/pgx/v5/pgxpool"
 	"github.com/reearth/ygo/crdt"
 	"github.com/reearth/ygo/encoding"
@@ -1084,7 +1083,7 @@ func (p *PgVersioned) withRoomTx(ctx context.Context, room string, wait bool, so
 	} else {
 		opening.Queue(tryLockRoomTxStatement, room).QueryRow(func(row pgx.Row) error { return row.Scan(&locked) })
 	}
-	tx := &roomTx{conn: conn.Conn()}
+	tx := &roomTx{roomConn: conn.Conn()}
 	if err := conn.SendBatch(ctx, opening).Close(); err != nil {
 		_ = tx.Rollback(ctx)
 		return fmt.Errorf("lock document room: %w", err)
@@ -1098,13 +1097,18 @@ func (p *PgVersioned) withRoomTx(ctx context.Context, room string, wait bool, so
 
 // roomTx is the transaction a room writer opened for itself: its `begin` came from the pipeline
 // that also took the document's lock (withRoomTx), not from pgx, which sends `begin` in a round
-// trip of its own - the round trip that pipeline saves under the room's lock. Its statements, its
-// commit and its rollback are its connection's, and it owns no connection: the writer gives that
-// back (holdRoom's release).
+// trip of its own - the round trip that pipeline saves under the room's lock. Its statements are
+// its connection's own methods, which it embeds (Exec, Query, QueryRow, SendBatch, CopyFrom,
+// Prepare), so it adds nothing between a statement and the connection; it owns no connection: the
+// writer gives that back (holdRoom's release).
 type roomTx struct {
-	conn   *pgx.Conn
+	*roomConn
 	closed bool
 }
+
+// roomConn names the connection a roomTx embeds: the embedded field takes this name, which leaves
+// Conn free for the method pgx.Tx asks for.
+type roomConn = pgx.Conn
 
 var _ pgx.Tx = (*roomTx)(nil)
 
@@ -1123,7 +1127,7 @@ func (tx *roomTx) Commit(ctx context.Context) error {
 		return pgx.ErrTxClosed
 	}
 	tx.closed = true
-	tag, err := tx.conn.Exec(ctx, `commit`)
+	tag, err := tx.roomConn.Exec(ctx, `commit`)
 	if err != nil {
 		return err
 	}
@@ -1140,16 +1144,8 @@ func (tx *roomTx) Rollback(ctx context.Context) error {
 		return pgx.ErrTxClosed
 	}
 	tx.closed = true
-	_, err := tx.conn.Exec(ctx, `rollback`)
+	_, err := tx.roomConn.Exec(ctx, `rollback`)
 	return err
-}
-
-func (tx *roomTx) CopyFrom(ctx context.Context, table pgx.Identifier, columns []string, rows pgx.CopyFromSource) (int64, error) {
-	return tx.conn.CopyFrom(ctx, table, columns, rows)
-}
-
-func (tx *roomTx) SendBatch(ctx context.Context, batch *pgx.Batch) pgx.BatchResults {
-	return tx.conn.SendBatch(ctx, batch)
 }
 
 // LargeObjects is the one method of pgx.Tx this transaction cannot answer: pgx builds the handle
@@ -1158,24 +1154,8 @@ func (tx *roomTx) LargeObjects() pgx.LargeObjects {
 	panic("a room writer's transaction has no large objects")
 }
 
-func (tx *roomTx) Prepare(ctx context.Context, name, sql string) (*pgconn.StatementDescription, error) {
-	return tx.conn.Prepare(ctx, name, sql)
-}
-
-func (tx *roomTx) Exec(ctx context.Context, sql string, args ...any) (pgconn.CommandTag, error) {
-	return tx.conn.Exec(ctx, sql, args...)
-}
-
-func (tx *roomTx) Query(ctx context.Context, sql string, args ...any) (pgx.Rows, error) {
-	return tx.conn.Query(ctx, sql, args...)
-}
-
-func (tx *roomTx) QueryRow(ctx context.Context, sql string, args ...any) pgx.Row {
-	return tx.conn.QueryRow(ctx, sql, args...)
-}
-
 func (tx *roomTx) Conn() *pgx.Conn {
-	return tx.conn
+	return tx.roomConn
 }
 
 // holdPruneRoom takes what a prune holds before it sends a statement: room's in-process lock,

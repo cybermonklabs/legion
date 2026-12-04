@@ -232,17 +232,6 @@ func requireNoFailedVersionHeld(t *testing.T, cursor *roomCursor, failedAt int64
 	}
 }
 
-// parkedUpdate is bytes of a document of its own, which the room never applied: what a commit
-// parks and storeParked stores on its own (AppendParkedUpdate).
-func parkedUpdate(client crdt.ClientID) []byte {
-	other := crdt.New(crdt.WithClientID(client))
-	text := other.GetText("parked")
-	other.Transact(func(txn *crdt.Transaction) { text.Insert(txn, 0, "base", nil) })
-	atBase := other.StateVector()
-	other.Transact(func(txn *crdt.Transaction) { text.Insert(txn, 4, " parked", nil) })
-	return crdt.EncodeStateAsUpdateV1(other, atBase)
-}
-
 // holdFailedEviction holds the eviction of service's failed room of room until release is
 // called, so a test can read the failed room's cursor and catch it up while it still stands.
 func holdFailedEviction(t *testing.T, service *Service, room string) (evicting <-chan struct{}, release func()) {

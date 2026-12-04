@@ -206,6 +206,17 @@ func waitForNoPruneBackends(t *testing.T, database *store.Store, appName string)
 	})
 }
 
+// parkedUpdate is bytes of a document of its own, which the room never applied: what a commit
+// parks and storeParked stores on its own (AppendParkedUpdate).
+func parkedUpdate(client crdt.ClientID) []byte {
+	other := crdt.New(crdt.WithClientID(client))
+	text := other.GetText("parked")
+	other.Transact(func(txn *crdt.Transaction) { text.Insert(txn, 0, "base", nil) })
+	atBase := other.StateVector()
+	other.Transact(func(txn *crdt.Transaction) { text.Insert(txn, 4, " parked", nil) })
+	return crdt.EncodeStateAsUpdateV1(other, atBase)
+}
+
 // TestNoRoomWriterHoldsASessionLockOnAPooledConnection is TD6 (dispatch://INFRA-7423, D4):
 // every single-transaction room writer takes a transaction advisory lock as the first statement
 // after `begin` on its pool (try form for a compaction that does not wait), no room writer holds a
