@@ -5,8 +5,6 @@ import (
 	"time"
 
 	"github.com/sjawhar/envoy/internal/cistore"
-	"github.com/sjawhar/envoy/internal/clock"
-	"github.com/sjawhar/envoy/internal/logging"
 )
 
 // A head whose record a listener that marks records marked, held on a check run GitHub has not
@@ -138,35 +136,6 @@ func TestAStaleMarkLeftByARolledBackListenerDoesNotKeepThePassBesideAMarkingList
 	}
 }
 
-// writerOnTheReconcilersClock binds this harness's passes to a CI record writer that stamps the
-// records it changes (State.LastEventAt) on the clock the Reconciler's waits are timed by
-// (clockAt), as production's writer and pass both read the wall clock. The harness's own writer
-// stamps on ciClock, the listener's, while its passes run hours ahead on the fake one, so a record
-// Dispatch's read changes would look hours old to the pass. A test calls it after clockAt and
-// before its first pass, which binds the writer.
-func (h *harness) writerOnTheReconcilersClock() {
-	h.t.Helper()
-	requests := cistore.NewVerifyWatch(logging.New("writer"))
-	h.t.Cleanup(func() { requests.End(h.natsGiveUp) })
-	at := reconcilerClock{Clock: clock.Real(), now: h.reconciler.now}
-	h.reconciler.Open = func() (Writer, error) {
-		writer, err := cistore.OpenWriter(h.bus.Connection(), h.bus.JS(), logging.New("writer"), requests, cistore.WithWriterClock(at))
-		if err != nil {
-			return nil, err
-		}
-		return writer, nil
-	}
-}
-
-// reconcilerClock is the wall clock, but for the time it tells, which is the Reconciler's own
-// (writerOnTheReconcilersClock).
-type reconcilerClock struct {
-	clock.Clock
-	now func() time.Time
-}
-
-func (c reconcilerClock) Now() time.Time { return c.now() }
-
 // A listener that marks records marked the record of a head held on a check run GitHub had not
 // finished, and the pass stamped that head with no GitHub read. The listener is then rolled back to
 // one that writes no mark. The run ends and its completion webhook is lost, so the older listener
@@ -190,7 +159,10 @@ func TestAfterARollbackDispatchsOwnReadOfAStaleMarkedRecordDoesNotKeepThePassBes
 	t.Parallel()
 	h := newHarness(t, verdictAppID)
 	advance := h.clockAt(h.ciClock.Now())
-	h.writerOnTheReconcilersClock()
+	// Stamp records Dispatch changes (State.LastEventAt) on the reconciler's own clock, as
+	// production's writer and pass both read the wall clock, rather than ciClock, which stays hours
+	// behind while advance moves the pass's clock on.
+	h.reconciler.Open = h.openWriter(h.reconciler.now)
 	stale := head(990)
 	h.github.setRepository(gitHubRepository, gitHubRepository, repositoryID)
 	running := func() object {

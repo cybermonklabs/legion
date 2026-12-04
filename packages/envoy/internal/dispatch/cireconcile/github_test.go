@@ -73,18 +73,16 @@ type fakeGitHub struct {
 	// failOnce answers that many more requests to one path with GitHub's 502, which is no rate
 	// limit and no answer about anything: GitHub's own trouble (failNext).
 	failOnce map[string]int
-	// stalls is how long one path's answer is held back before it is given, which is how a test
+	// stalls is the paths whose answer is held back until the request ends, which is how a test
 	// makes GitHub slower than the pass's own bound (stall).
-	stalls map[string]time.Duration
+	stalls map[string]struct{}
 	// stalled is called as the stand-in begins holding an answer back (stall), which is the
 	// moment a test that ends the pass's bound itself ends it (boundEndsAtTheStall). Nil calls
 	// nothing, and the answer waits for its caller's end.
 	stalled func()
 	// clock is the moment every reset the stand-in answers is stamped from (X-RateLimit-Reset),
 	// and the clock its client reads a limit's wait against (client), so the wait a client reads
-	// is exactly the one the stand-in names. A stall is armed on it too. It stands at harnessStart
-	// and no test moves it, so a stall ends only with its request: at the pass's bound or at its
-	// caller's cancel.
+	// is exactly the one the stand-in names. It stands at harnessStart and no test moves it.
 	clock *clocktest.Fake
 	// answerCodes is the status one path is answered with in place of its route's answer, which
 	// is how a test makes GitHub give up on or refuse that one read (answerStatus).
@@ -152,7 +150,7 @@ func newFakeGitHub(t *testing.T) *fakeGitHub {
 		etags:           map[string]string{},
 		limitOnce:       map[string]int{},
 		failOnce:        map[string]int{},
-		stalls:          map[string]time.Duration{},
+		stalls:          map[string]struct{}{},
 		answerCodes:     map[string]int{},
 		suspended:       map[string]string{},
 	}
@@ -366,7 +364,7 @@ func (f *fakeGitHub) serve(w http.ResponseWriter, r *http.Request) {
 		f.failOnce[r.URL.Path] = left - 1
 		failed = true
 	}
-	stall := f.stalls[r.URL.Path]
+	_, stall := f.stalls[r.URL.Path]
 	stalled := f.stalled
 	status := f.answerCodes[r.URL.Path]
 	countable := f.countable
@@ -375,19 +373,15 @@ func (f *fakeGitHub) serve(w http.ResponseWriter, r *http.Request) {
 		w.Header().Set("X-RateLimit-Resource", "core")
 		w.Header().Set("X-RateLimit-Reset", strconv.FormatInt(f.clock.Now().Add(time.Hour).Unix(), 10))
 	}
-	if stall > 0 {
+	if stall {
 		if stalled != nil {
 			stalled()
 		}
-		// GitHub is slower to answer this than the pass has left. The wait is on the stand-in's
-		// clock, which no test moves, so only the caller giving up on the request ends it: its
-		// context closes here, and the answer is abandoned at once, which leaves the server's own
-		// Close nothing to wait for at the end of the test.
-		select {
-		case <-f.clock.After(stall):
-		case <-r.Context().Done():
-			return
-		}
+		// GitHub is slower to answer this than the pass has left. Only the caller giving up on the
+		// request ends it: its context closes here, and the answer is abandoned at once, which
+		// leaves the server's own Close nothing to wait for at the end of the test.
+		<-r.Context().Done()
+		return
 	}
 	if limited {
 		// GitHub's own answer to an exhausted rate limit.
@@ -577,21 +571,16 @@ func (f *fakeGitHub) failNext(path string) {
 	f.failOnce[path]++
 }
 
-// stall holds back every answer to path by wait on the stand-in's clock, as GitHub answering a
-// poller slowly does. No test moves that clock, so the answer waits for its request to end. A
-// wait of zero answers it as fast as every other path again.
-func (f *fakeGitHub) stall(path string, wait time.Duration) {
+// stall holds back every answer to path until its request ends, as GitHub answering a poller slowly
+// does.
+func (f *fakeGitHub) stall(path string) {
 	f.mu.Lock()
 	defer f.mu.Unlock()
-	if wait <= 0 {
-		delete(f.stalls, path)
-		return
-	}
-	f.stalls[path] = wait
+	f.stalls[path] = struct{}{}
 }
 
-// atStall makes the stand-in call stalled as it begins holding an answer back (stall,
-// stallQuery), before it waits.
+// atStall makes the stand-in call stalled as it begins holding an answer back (stall), before it
+// waits.
 func (f *fakeGitHub) atStall(stalled func()) {
 	f.mu.Lock()
 	defer f.mu.Unlock()

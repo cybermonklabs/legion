@@ -254,8 +254,8 @@ func TestHeldEntriesAnswersEveryHeldKeyInTheListsOrder(t *testing.T) {
 // (TestTheLeaderReadSendsTheStreamMessageGetWhereGetSendsTheDirectGet), which the handle's own
 // connection receives too, since NATS hands a connection the messages it publishes; the requests
 // are counted once a sentinel published after HeldEntries answered has come back
-// (leaderReadsBefore), so none is still on its way. A HeldEntries that reads each listed key from
-// the leader sends six here.
+// (testnats.LeaderReadsBefore), so none is still on its way. A HeldEntries that reads each listed
+// key from the leader sends six here.
 func TestHeldEntriesReadsNoKeyFromTheLeaderThatItsWatchDeliveredAsTheListSawIt(t *testing.T) {
 	t.Parallel()
 	const bucket = "kv_held_entries_watched"
@@ -291,7 +291,7 @@ func TestHeldEntriesReadsNoKeyFromTheLeaderThatItsWatchDeliveredAsTheListSawIt(t
 	if err != nil {
 		t.Fatalf("HeldEntries: %v", err)
 	}
-	if read := leaderReadsBefore(t, conn, leaderReads, bucket); len(read) != 0 {
+	if read := testnats.LeaderReadsBefore(t, conn, leaderReads, bucket); len(read) != 0 {
 		t.Errorf("HeldEntries sent %d stream message gets, of the keys %v; want none, since its watch delivered every key", len(read), read)
 	}
 	var got, want []string
@@ -304,46 +304,6 @@ func TestHeldEntriesReadsNoKeyFromTheLeaderThatItsWatchDeliveredAsTheListSawIt(t
 	if !slices.Equal(got, want) {
 		t.Fatalf("HeldEntries = %v, want %v: each key holding a value, a put at the revision it was put at, and no marker's key", got, want)
 	}
-}
-
-// leaderReadsBefore is the key each stream message get that leaderReads, a subscription on conn,
-// holds names (its last_by_subj, under the bucket's prefix), counted only once a sentinel published
-// on conn after the read under test answered has come back to it. The server hands one connection
-// the messages it publishes in the order it took them, and nats.go files each with its
-// subscription as it reads it, so every request conn sent before the sentinel is held by then and
-// none is still on its way, with no wait on a clock.
-func leaderReadsBefore(t *testing.T, conn *nats.Conn, leaderReads *nats.Subscription, bucket string) []string {
-	t.Helper()
-	sentinels := make(chan *nats.Msg, 1)
-	sentinel, err := conn.ChanSubscribe(nats.NewInbox(), sentinels)
-	if err != nil {
-		t.Fatalf("subscribe to the sentinel: %v", err)
-	}
-	defer func() { _ = sentinel.Unsubscribe() }()
-	if err := conn.Publish(sentinel.Subject, nil); err != nil {
-		t.Fatalf("publish the sentinel: %v", err)
-	}
-	testwait.Receive(t, "the sentinel published once the read answered", sentinels)
-	pending, _, err := leaderReads.Pending()
-	if err != nil {
-		t.Fatalf("count the stream message gets: %v", err)
-	}
-	keys := make([]string, 0, pending)
-	for range pending {
-		// Each is held already (Pending), so the read takes it at once.
-		request, err := leaderReads.NextMsg(0)
-		if err != nil {
-			t.Fatalf("read a stream message get the subscription holds: %v", err)
-		}
-		var body struct {
-			LastBySubj string `json:"last_by_subj"`
-		}
-		if err := json.Unmarshal(request.Data, &body); err != nil {
-			t.Fatalf("decode the stream message get %s: %v", request.Data, err)
-		}
-		keys = append(keys, strings.TrimPrefix(body.LastBySubj, subjectsPrefix(bucket)))
-	}
-	return keys
 }
 
 // HeldEntries answers a listed key that another client deletes after the list and writes again

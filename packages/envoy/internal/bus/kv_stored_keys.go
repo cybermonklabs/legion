@@ -18,6 +18,8 @@ import (
 
 	"github.com/nats-io/nats.go"
 	"github.com/nats-io/nats.go/jetstream"
+
+	"github.com/sjawhar/envoy/internal/clock"
 )
 
 // ErrIncompleteKeyList is a page of a bucket's keys that cannot be a page of one sorted list: a
@@ -65,14 +67,13 @@ type subjectsPage struct {
 // bucket as of that sequence (StoredKeys).
 //
 // The values come from the watch because the list names every key whose newest message is a
-// marker, and a read of each listed key from the leader costs a round trip per marker.
-// cistore.Writer.VerifyRequests lists the verify requests through here every five seconds within
-// RecordWait, 4 s, while every request answered in the bucket's last seven days still leaves its
-// marker. With 25,000 such markers one watch listed the live requests in 0.3 s, where a read of
-// each listed key from the leader, sixteen at a time, took 1.8 to 1.95 s at 10,000 and did not end
-// within RecordWait at 20,000. So a key whose newest message is a marker when the list is read
-// costs no read, however many the bucket holds; a key another client deletes during the read costs
-// at most one such read, as a key the watch left out does; and those reads run one after another.
+// marker: a bucket keeps a marker for each deleted key until its TTL, and a read of each listed
+// key from the leader costs a round trip per marker. With 25,000 such markers one watch listed the
+// live keys in 0.3 s, where a read of each listed key from the leader, sixteen at a time, took 1.8
+// to 1.95 s at 10,000 and over 4 s at 20,000. So a key whose newest message is a marker when the
+// list is read costs no read, however many the bucket holds; a key another client deletes during
+// the read costs at most one such read, as a key the watch left out does; and those reads run one
+// after another.
 //
 // The keys come from the list and not from the watch, for a read that must see every key the
 // bucket holds. A key another client writes again while the read runs is still listed here, where
@@ -82,8 +83,8 @@ type subjectsPage struct {
 // then come after the first delivery has ended. A probe left such a key out of 1,958 of 16,451
 // reads of Keys and 1,438 of 14,231 of the watcher, and the stream's subject list named every key
 // in 41,352 of 41,352. Such a key is listed, left out of the watch's first delivery or delivered as
-// a marker written after the list, and read from the leader. The witness of cireconcile's tests and
-// cistore.Writer.VerifyRequests read the bucket through it.
+// a marker written after the list, and read from the leader. The witness of cireconcile's tests
+// reads the bucket through it.
 //
 // The answer holds every listed key holding a value, or it is an error. A watch whose updates
 // close before its nil entry, because ctx ended or its subscription did, ends the read with an
@@ -97,7 +98,7 @@ type subjectsPage struct {
 func (kv KeyValue) HeldEntries(ctx context.Context, keys string) (StreamState, []nats.KeyValueEntry, error) {
 	if _, ok := ctx.Deadline(); !ok {
 		var cancel context.CancelFunc
-		ctx, cancel = context.WithTimeout(ctx, RequestTimeout)
+		ctx, cancel = clock.WithShownTimeout(kv.owner.ownClock(), ctx, RequestTimeout)
 		defer cancel()
 	}
 	state, err := kv.ReadStreamState(ctx)
@@ -258,7 +259,7 @@ func heldInListOrder(listed []string, through uint64, watched map[string]jetstre
 func (kv KeyValue) StoredKeys(ctx context.Context, keys string, through uint64) ([]string, error) {
 	if _, ok := ctx.Deadline(); !ok {
 		var cancel context.CancelFunc
-		ctx, cancel = context.WithTimeout(ctx, RequestTimeout)
+		ctx, cancel = clock.WithShownTimeout(kv.owner.ownClock(), ctx, RequestTimeout)
 		defer cancel()
 	}
 	listed, err := storedKeys(subjectsPrefix(kv.Bucket()), through, func(offset int) (subjectsPage, error) {
@@ -304,7 +305,7 @@ func (kv KeyValue) subjectsPageAt(ctx context.Context, keys string, offset int) 
 		return kv.streams.Conn().RequestWithContext(ctx, subject, request)
 	})
 	if err != nil {
-		return subjectsPage{}, err
+		return subjectsPage{}, Reconnecting(err)
 	}
 	return decodeSubjectsPage(answer.Data)
 }

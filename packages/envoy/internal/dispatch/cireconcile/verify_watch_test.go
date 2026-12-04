@@ -33,7 +33,7 @@ import (
 
 // verifyWatchFilter is the filter subject of a watch of the verify requests, the last tokens of the
 // subject its consumer's create is sent on (`$JS.API.CONSUMER.CREATE.<stream>.<name>.<filter>`).
-const verifyWatchFilter = "$KV." + bus.CIStateBucket + ".verify.*.*.*.*"
+var verifyWatchFilter = testnats.KVSubject(bus.CIStateBucket, "verify.*.*.*.*")
 
 // followVerifyCreates follows the consumer creates of the CI bucket's stream on the harness's own
 // connection, which nats.go carries across a reconnect and which sends the writers' requests too,
@@ -107,9 +107,9 @@ func verifyRequestKey(head contracts.CIHead) string {
 	return "verify." + cistore.Key(head.Owner, head.Repo, head.Number, head.SHA)
 }
 
-// putVerifyRequest writes head's verify request for episode, as the listener's summary loop writes
-// one, and answers the revision the write got.
-func putVerifyRequest(t *testing.T, kv nats.KeyValue, head contracts.CIHead, episode uint64) (uint64, error) {
+// verifyRequestValue is head's verify request for episode encoded as cistore's summary loop writes
+// it.
+func verifyRequestValue(t *testing.T, head contracts.CIHead, episode uint64) []byte {
 	t.Helper()
 	value, err := json.Marshal(map[string]any{
 		"kind": "verify", "owner": head.Owner, "repo": head.Repo, "number": head.Number, "sha": head.SHA, "generation": episode,
@@ -117,7 +117,14 @@ func putVerifyRequest(t *testing.T, kv nats.KeyValue, head contracts.CIHead, epi
 	if err != nil {
 		t.Fatalf("encode the verify request of %+v: %v", head, err)
 	}
-	return kv.Put(verifyRequestKey(head), value)
+	return value
+}
+
+// putVerifyRequest writes head's verify request for episode, as the listener's summary loop writes
+// one, and answers the revision the write got.
+func putVerifyRequest(t *testing.T, kv nats.KeyValue, head contracts.CIHead, episode uint64) (uint64, error) {
+	t.Helper()
+	return kv.Put(verifyRequestKey(head), verifyRequestValue(t, head, episode))
 }
 
 // mustPutVerifyRequest is putVerifyRequest, failing the test on an error.
@@ -293,7 +300,7 @@ func TestAfterTheCIBucketIsCreatedAgainTheVerifyListingIsTheNewBuckets(t *testin
 	t.Parallel()
 	h := newVerifyHarness(t, verdictAppID)
 	var waits watchWaits
-	h.reconciler.Open = h.openWriter(waits.options()...)
+	h.reconciler.Open = h.openWriter(h.ciClock.Now, waits.options()...)
 	old := verifyHead(1)
 	stale := h.waitListed(old, h.mustPutVerifyRequest(h.ciBucket(), old, 1))
 
@@ -402,7 +409,7 @@ func TestARequestPurgedWithNoMarkerLeavesTheListingOnceItsDeleteFindsItGone(t *t
 	revision := h.mustPutVerifyRequest(h.ciBucket(), head, 1)
 	h.waitListed(head, revision)
 
-	if err := h.bus.JS().PurgeStream("KV_"+bus.CIStateBucket, &nats.StreamPurgeRequest{Subject: "$KV." + bus.CIStateBucket + "." + verifyRequestKey(head)}); err != nil {
+	if err := h.bus.JS().PurgeStream("KV_"+bus.CIStateBucket, &nats.StreamPurgeRequest{Subject: testnats.KVSubject(bus.CIStateBucket, verifyRequestKey(head))}); err != nil {
 		t.Fatalf("purge the request's key: %v", err)
 	}
 	writer, err := h.reconciler.Open()
@@ -503,11 +510,7 @@ func TestVerifyRequestsReadsNoAnsweredRequestFromTheLeader(t *testing.T) {
 	// verifyRequest).
 	request := func(i int) (string, []byte, contracts.CIHead) {
 		head := contracts.CIHead{Owner: "acme", Repo: "widgets", Number: strconv.Itoa(i + 1), SHA: fmt.Sprintf("%040x", i+1)}
-		value, err := json.Marshal(map[string]any{"kind": "verify", "owner": head.Owner, "repo": head.Repo, "number": head.Number, "sha": head.SHA, "generation": 1})
-		if err != nil {
-			t.Fatalf("encode the verify request of %+v: %v", head, err)
-		}
-		return verifyRequestKey(head), value, head
+		return verifyRequestKey(head), verifyRequestValue(t, head, 1), head
 	}
 	// The answered requests are written with no round trip each, through the harness's JetStream
 	// context: each request's value published on its key's subject, then a message with no body
@@ -517,16 +520,16 @@ func TestVerifyRequestsReadsNoAnsweredRequestFromTheLeader(t *testing.T) {
 	// Nats-Expected-Last-Subject-Sequence fence to its publish. The server takes one connection's
 	// publishes in the order they were sent, so each key's marker is stored after its put.
 	js := h.bus.JS()
-	subject := func(key string) string { return "$KV." + bus.CIStateBucket + "." + key }
 	answeredKeys := make(map[string]bool, answered)
 	futures := make([]nats.PubAckFuture, 0, 2*answered)
 	for i := range answered {
 		key, value, _ := request(i)
-		put, err := js.PublishAsync(subject(key), value)
+		subject := testnats.KVSubject(bus.CIStateBucket, key)
+		put, err := js.PublishAsync(subject, value)
 		if err != nil {
 			t.Fatalf("publish the verify request %s: %v", key, err)
 		}
-		marker := nats.NewMsg(subject(key))
+		marker := nats.NewMsg(subject)
 		marker.Header.Set("KV-Operation", "DEL")
 		answer, err := js.PublishMsgAsync(marker)
 		if err != nil {
@@ -555,47 +558,22 @@ func TestVerifyRequestsReadsNoAnsweredRequestFromTheLeader(t *testing.T) {
 	if err != nil {
 		t.Fatalf("open a writer: %v", err)
 	}
-	// Both subscriptions are made on the connection the writer reads through, so the server takes
-	// them ahead of every request VerifyRequests sends on it.
+	// The subscription is made on the connection the writer reads through, so the server takes it
+	// ahead of every request VerifyRequests sends on it.
 	conn := h.bus.Conn
 	leaderReads, err := conn.SubscribeSync("$JS.API.STREAM.MSG.GET.KV_" + bus.CIStateBucket)
 	if err != nil {
 		t.Fatalf("subscribe to the stream message gets of the CI bucket: %v", err)
 	}
 	t.Cleanup(func() { _ = leaderReads.Unsubscribe() })
-	sentinels := make(chan *nats.Msg, 1)
-	sentinel, err := conn.ChanSubscribe(nats.NewInbox(), sentinels)
-	if err != nil {
-		t.Fatalf("subscribe to the sentinel: %v", err)
-	}
-	t.Cleanup(func() { _ = sentinel.Unsubscribe() })
 
 	requests, err := writer.VerifyRequests(h.ctx)
 	if err != nil {
 		t.Fatalf("VerifyRequests: %v", err)
 	}
-	if err := conn.Publish(sentinel.Subject, nil); err != nil {
-		t.Fatalf("publish the sentinel: %v", err)
-	}
-	testwait.Receive(t, "the sentinel published once VerifyRequests answered", sentinels)
-	pending, _, err := leaderReads.Pending()
-	if err != nil {
-		t.Fatalf("count the stream message gets: %v", err)
-	}
 	var read []string
-	for range pending {
-		// Each is held already (Pending), so the read takes it at once.
-		request, err := leaderReads.NextMsg(0)
-		if err != nil {
-			t.Fatalf("read a stream message get the subscription holds: %v", err)
-		}
-		var body struct {
-			LastBySubj string `json:"last_by_subj"`
-		}
-		if err := json.Unmarshal(request.Data, &body); err != nil {
-			t.Fatalf("decode the stream message get %s: %v", request.Data, err)
-		}
-		if key := strings.TrimPrefix(body.LastBySubj, "$KV."+bus.CIStateBucket+"."); answeredKeys[key] {
+	for _, key := range testnats.LeaderReadsBefore(t, conn, leaderReads, bus.CIStateBucket) {
+		if answeredKeys[key] {
 			read = append(read, key)
 		}
 	}

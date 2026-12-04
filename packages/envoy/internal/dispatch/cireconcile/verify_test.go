@@ -88,8 +88,16 @@ func (h *harness) waitForRequest(after uint64) contracts.CIVerifyRequest {
 // moment the loop arms within a debounce and a tick (drivenUntil), as settlement does.
 func (h *harness) waitForRequestOf(sha string, after uint64) contracts.CIVerifyRequest {
 	h.t.Helper()
+	writer, err := h.reconciler.Open()
+	if err != nil {
+		h.t.Fatalf("list the verify requests: %v", err)
+	}
 	return drivenUntil(h, "a verify request past the head's previous revision", func() (contracts.CIVerifyRequest, bool) {
-		for _, request := range h.requests() {
+		requests, err := writer.VerifyRequests(h.ctx)
+		if err != nil {
+			h.t.Fatalf("list the verify requests: %v", err)
+		}
+		for _, request := range requests {
 			if request.Head.SHA == sha && request.Revision > after {
 				return request, true
 			}
@@ -788,6 +796,10 @@ func (h *harness) settleThroughVerify(settlements *nats.Subscription) cistore.Su
 		Request contracts.CIVerifyRequest
 	}
 	request := h.waitForRequest(0)
+	writer, err := h.reconciler.Open()
+	if err != nil {
+		h.t.Fatalf("list the verify requests: %v", err)
+	}
 	for range 3 {
 		h.verifyPass()
 		next := drivenUntil(h, fmt.Sprintf("a settlement of the head, or a verify request past revision %d", request.Revision), func() (answer, bool) {
@@ -798,7 +810,11 @@ func (h *harness) settleThroughVerify(settlements *nats.Subscription) cistore.Su
 			if waiting > 0 {
 				return answer{Settled: true}, true
 			}
-			for _, asked := range h.requests() {
+			requests, err := writer.VerifyRequests(h.ctx)
+			if err != nil {
+				h.t.Fatalf("list the verify requests: %v", err)
+			}
+			for _, asked := range requests {
 				if asked.Head.SHA == headSHA && asked.Revision > request.Revision {
 					return answer{Request: asked}, true
 				}

@@ -973,17 +973,13 @@ re-index's xid window (`Measure` needs the process to itself), the statement tim
 resolver tests that replace the default logger.
 
 `internal/dispatch/cireconcile` also runs 4 at once through `storetest.SetDefaultParallel`.
-Each harness has its own database, GitHub stand-in and NATS account on the package's shared
-server. A test that needs to advance a deadline or pacing wait gives the reconciler a
-`clocktest.Fake` through its unexported `clock.Clock` field.
-The harness's wrapper checks the configured `PassTimeout`; the fake preserves
-`context.DeadlineExceeded`. Pacing tests use the same clock for query durations, request gaps and
-pass deadlines, and check the exact production gaps. Settlement tests wait for a scheduling
-decision from a completed pass that matches each durable record of the pull request's subject,
-which the witness lists from the CI stream's subject state (`subjectKeys`: nats.go's `Keys` can
-leave out a key written again while it lists), then check NATS. Filing alone precedes
-verify-mode publication and is not an absence witness.
-These tests run beside the others. One deadline control keeps the real timer and stays serial.
+Each harness has its own database, GitHub stand-in and NATS account on the package's shared server.
+A test that needs to advance a pass deadline gives the reconciler a `clocktest.Fake` through its unexported `passClock` (`clock.Clock`) field.
+The harness's wrapper checks the configured `PassTimeout`; the fake preserves `context.DeadlineExceeded`.
+The listener's summary loop runs on the harness's `ciClock` at `cmd/listener`'s 5 s debounce and 1 s tick, and a test that waits for what the loop writes moves that clock (`driveLoop`, `drivenUntil`).
+Settlement tests wait for a scheduling decision from a completed pass that matches each durable record of the pull request's subject, which the witness lists through `subjectRecords` over `bus.KeyValue.HeldEntries` (nats.go's `Keys` can leave out a key written again while it lists), then check NATS.
+Filing alone precedes verify-mode publication and is not an absence witness.
+Every test of the package runs in parallel beside the others.
 
 `cmd/dispatch` follows the same rule for the tests of its untagged files, which envoy-go leg 3 runs, and runs 8 at once: its `TestMain` sets `-test.parallel` to `dispatchTestParallelism` when the command names none.
 The one exception is `TestARollingUpdatesSuccessorHandsEachMentionTheOldProcessLeftOnce`, which calls `t.Parallel` through `dispatchSlots.parallelHoldingItsProcesses` only after its old process exits.

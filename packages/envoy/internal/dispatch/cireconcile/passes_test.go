@@ -191,7 +191,7 @@ func TestAPassHeldOpenReadsAsRunning(t *testing.T) {
 	// timeout ends the held read. The row reads below occur inside that window.
 	h.reconciler.PassTimeout = 10 * time.Second
 	h.boundByTheTest()
-	h.github.stall(checkRunsPath, time.Minute)
+	h.github.stall(checkRunsPath)
 	stalled := make(chan struct{})
 	var once sync.Once
 	h.github.atStall(func() { once.Do(func() { close(stalled) }) })
@@ -236,7 +236,7 @@ func TestAPassCutShortByItsDeadlineRecordsThatItsBoundEndedIt(t *testing.T) {
 	// The pass reads the first head and stalls on the second; the stand-in ends the fake bound
 	// once that held request lands, after checkedPassClock confirms it was armed at PassTimeout.
 	h.boundEndsAtTheStall()
-	h.github.stall(runsOf(second), time.Minute)
+	h.github.stall(runsOf(second))
 
 	h.pass()
 
@@ -287,7 +287,7 @@ func TestAPassCancelledByItsCallerRecordsThatItWasCancelled(t *testing.T) {
 	instance := registerProcess(t, h.pool, 0)
 	h.reconciler.Instance = func() string { return instance }
 	h.reconciler.PassTimeout = 0
-	h.github.stall(checkRunsPath, time.Minute)
+	h.github.stall(checkRunsPath)
 
 	shutting, shutdown := context.WithCancel(h.ctx)
 	ended := make(chan struct{})

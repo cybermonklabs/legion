@@ -234,7 +234,7 @@ func newHarnessOn(t *testing.T, verdict, uri string, options ...bus.ConnectOptio
 	}
 	// The writer is bound by the first pass that finds NATS connected and the bucket made, as the
 	// running pass binds it, rather than here.
-	h.reconciler.Open = h.openWriter()
+	h.reconciler.Open = h.openWriter(h.ciClock.Now)
 	return h
 }
 
@@ -244,15 +244,16 @@ func newHarnessOn(t *testing.T, verdict, uri string, options ...bus.ConnectOptio
 // and the test's end ends that watch, within natsGiveUp, before it closes the client the test
 // connected first.
 //
-// The writer's clock: the moments it stamps and the retry budget it reads are ciClock's, the
-// listener's, so its records stand on the clock the summary loop judges them by, while its pause
-// after a lost compare-and-swap runs on the real clock, a few milliseconds of the pass that makes
-// it: on ciClock it would end only when driveLoop moved it, and a pass a test runs with nothing
-// driving the loop would wait for ever on a race it lost.
-func (h *harness) openWriter(watchOptions ...kvwatch.Option) func() (Writer, error) {
+// The writer's clock: the moments it stamps and the retry budget it reads come from now (usually
+// h.ciClock.Now, the listener's, so its records stand on the clock the summary loop judges them
+// by, or h.reconciler.now where a test advances the reconciler's clock past ciClock), while its
+// pause after a lost compare-and-swap runs on the real clock, a few milliseconds of the pass that
+// makes it: on ciClock it would end only when driveLoop moved it, and a pass a test runs with
+// nothing driving the loop would wait for ever on a race it lost.
+func (h *harness) openWriter(now func() time.Time, watchOptions ...kvwatch.Option) func() (Writer, error) {
 	requests := cistore.NewVerifyWatch(logging.New("writer"), watchOptions...)
 	h.t.Cleanup(func() { requests.End(h.natsGiveUp) })
-	stamps := cistore.WithWriterClock(clocktest.WithNow(clock.Real(), h.ciClock.Now))
+	stamps := cistore.WithWriterClock(clocktest.WithNow(clock.Real(), now))
 	return func() (Writer, error) {
 		writer, err := cistore.OpenWriter(h.bus.Connection(), h.bus.JS(), logging.New("writer"), requests, stamps)
 		if err != nil {
@@ -282,8 +283,8 @@ func (c checkedPassClock) WithTimeout(ctx context.Context, timeout time.Duration
 }
 
 // boundEndsAtTheStall is boundByTheTest with the bound ended at the moment GitHub begins holding
-// an answer back (stall, stallQuery): what a GitHub slower than the pass has left comes to, with
-// no wait for PassTimeout to pass.
+// an answer back (stall): what a GitHub slower than the pass has left comes to, with no wait for
+// PassTimeout to pass.
 func (h *harness) boundEndsAtTheStall() {
 	h.boundByTheTest()
 	h.github.atStall(h.endBound)
@@ -430,7 +431,7 @@ func (h *harness) replica() *Reconciler {
 		Pool:         h.pool,
 		GitHub:       h.github.client(limits),
 		Limits:       limits,
-		Open:         h.openWriter(),
+		Open:         h.openWriter(h.ciClock.Now),
 		VerdictAppID: h.verdict,
 		Logger:       slog.New(slog.NewJSONHandler(&syncBuffer{}, &slog.HandlerOptions{Level: slog.LevelDebug})),
 		Pace:         0,
