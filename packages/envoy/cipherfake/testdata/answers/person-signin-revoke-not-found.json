@@ -1,0 +1,7 @@
+{
+  "status": 404,
+  "body": {
+    "code": "NOT_FOUND",
+    "error": "no sign-in of that person has that id"
+  }
+}

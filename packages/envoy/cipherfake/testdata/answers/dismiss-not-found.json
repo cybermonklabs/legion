@@ -1,0 +1,7 @@
+{
+  "status": 404,
+  "body": {
+    "code": "NOT_FOUND",
+    "error": "no such credential request"
+  }
+}

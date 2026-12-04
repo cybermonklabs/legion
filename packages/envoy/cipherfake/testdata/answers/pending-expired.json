@@ -1,0 +1,41 @@
+{
+  "status": 200,
+  "body": {
+    "pending": [
+      {
+        "approve_url": "http://broker.example/approve/0000000000000000000000000000000000000000000000000000000000000000",
+        "dispatch_scopes": null,
+        "expires_at": "2026-01-01T00:00:00Z",
+        "identifiers": [
+          "CONTRACT_PENDING_LIVE"
+        ],
+        "kind": "agent_secret",
+        "reason": "contract row CONTRACT_PENDING_LIVE",
+        "record_id": "0000000000000000000000000000000000000000000000000000000000000000",
+        "requested_at": "2026-01-01T00:00:00Z",
+        "session": {
+          "enrollment": null,
+          "request": null
+        },
+        "state": "pending"
+      },
+      {
+        "approve_url": "http://broker.example/approve/0000000000000000000000000000000000000000000000000000000000000000",
+        "dispatch_scopes": null,
+        "expires_at": "2026-01-01T00:00:00Z",
+        "identifiers": [
+          "CONTRACT_PENDING_LATE"
+        ],
+        "kind": "agent_secret",
+        "reason": "contract row CONTRACT_PENDING_LATE",
+        "record_id": "0000000000000000000000000000000000000000000000000000000000000000",
+        "requested_at": "2026-01-01T00:00:00Z",
+        "session": {
+          "enrollment": null,
+          "request": null
+        },
+        "state": "expired"
+      }
+    ]
+  }
+}

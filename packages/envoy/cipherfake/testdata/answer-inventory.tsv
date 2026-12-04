@@ -7,6 +7,7 @@
 # - fake-broker.ts:132: brokerError's body, `Response.json({ code, error }, { status })`. Its answers are the rows of each brokerError call site.
 # - fake-broker.ts:154: `function browserSignInRequired(` is the definition line. Its one answer is written at 155, which is in the rows of its callers 198 and 420.
 # Note: The scan does not match fake-broker.ts:430 `return decide(...)` or :433 `return dismiss(...)`; those lines dispatch to decide() and dismiss(), whose answer sites are in the rows below.
+# Note: control-invalid-body (the last row) is an answer of the Go fake that fake-broker.ts did not write, so the scan finds no site for it: every control body is decoded with unknown members refused (plan.md, "Decisions this plan makes", 2).
 id	site	route	kind	held_by	capture	answer
 pending-empty	fake-broker.ts:313	GET /v1/pending	contract	TestTheFakeAnswersAsTheBrokerDoes	pending-empty.json	200 {pending: []}: no row is seeded for ?approver=, no row is in the ?state= values asked for, or every row is dismissed
 pending-secret-request	fake-broker.ts:313	GET /v1/pending	contract	TestTheFakeAnswersAsTheBrokerDoes	pending-secret-request.json	200 {pending: [row]}. The row is a secret request (kind: agent_secret): record_id, kind, identifiers, requested_at, session {enrollment: null, request: null}, dispatch_scopes: null, reason, approve_url present (absolute URL of the record's broker page), state: pending, expires_at present. The fixture's own approver member is stripped
@@ -69,3 +70,4 @@ control-put-device-grant	fake-broker.ts:467	PUT /__fixture/device-grant	fake-onl
 control-put-reset	fake-broker.ts:471	PUT /__fixture/reset	fake-only	control route	-	200 {ok: true}
 healthz	fake-broker.ts:473	/healthz (any method)	fake-only	the harness's readiness probe. The real broker's GET /healthz answers {status: "ok"} (server.go:1012-1044)	-	200 {ok: true}
 catch-all-404	fake-broker.ts:474	any other method and path, including POST /v1/credential-requests/{id}/<other action> and POST /v1/person-signins/{id} without /revoke	fake-only	no real handler gives it. The real broker's mux has only routed patterns (server.go:371), so Go's plain-text 404 answers an unrouted path	-	404 code: NOT_FOUND, body {code, error: "not found"}
+control-invalid-body	cipherfake/fixtures.go (plan.md decision 2)	PUT /__fixture/* (every control route that takes a body)	fake-only	control route	-	400 {code: INVALID_FIXTURE, error}: a control body that does not decode; for an unknown member, error names it

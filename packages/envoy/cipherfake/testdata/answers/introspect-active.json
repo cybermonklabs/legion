@@ -1,0 +1,15 @@
+{
+  "status": 200,
+  "body": {
+    "active": true,
+    "client_id": "dispatch-token-exchange",
+    "exp": 1767225600,
+    "jkt": "AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA",
+    "person": "ada@example.com",
+    "project_scope": "named",
+    "projects": [
+      "EXAMPLE"
+    ],
+    "session": "example-worker"
+  }
+}

@@ -1,0 +1,7 @@
+{
+  "status": 400,
+  "body": {
+    "code": "APPROVER_REQUIRED",
+    "error": "approver is required"
+  }
+}

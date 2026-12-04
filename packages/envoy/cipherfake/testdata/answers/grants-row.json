@@ -1,0 +1,25 @@
+{
+  "status": 200,
+  "body": {
+    "grants": [
+      {
+        "approver": "ada@example.com",
+        "created_at": "2026-01-01T00:00:00Z",
+        "decided_by": "ada@example.com",
+        "enrollment": {
+          "kind": "session",
+          "operator": "grants-operator@example.com",
+          "runtime_id": "session-00000000-0000-0000-0000-000000000000",
+          "slot": null
+        },
+        "expires_at": "2026-01-01T00:00:00Z",
+        "grant_id": "00000000-0000-0000-0000-000000000000",
+        "granted": "approval",
+        "names": [
+          "TEST_SECRET"
+        ],
+        "record_id": "0000000000000000000000000000000000000000000000000000000000000000"
+      }
+    ]
+  }
+}

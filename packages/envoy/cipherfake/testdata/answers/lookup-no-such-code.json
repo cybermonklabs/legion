@@ -1,0 +1,7 @@
+{
+  "status": 404,
+  "body": {
+    "code": "NO_SUCH_CODE",
+    "error": "no pending machine login has this code"
+  }
+}

@@ -1,0 +1,7 @@
+{
+  "status": 400,
+  "body": {
+    "code": "CODE_REQUIRED",
+    "error": "code is required to decide a box-approve request"
+  }
+}

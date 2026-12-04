@@ -1,0 +1,7 @@
+{
+  "status": 409,
+  "body": {
+    "code": "RECORD_PENDING",
+    "error": "request has not expired; it can still be decided"
+  }
+}

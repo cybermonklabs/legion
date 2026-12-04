@@ -1,0 +1,7 @@
+{
+  "status": 409,
+  "body": {
+    "code": "RECORD_TERMINAL",
+    "error": "this machine login expired before its approver acted on it"
+  }
+}

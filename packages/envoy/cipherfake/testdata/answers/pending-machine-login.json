@@ -1,0 +1,23 @@
+{
+  "status": 200,
+  "body": {
+    "pending": [
+      {
+        "dispatch_scopes": null,
+        "expires_at": "2026-01-01T00:00:00Z",
+        "identifiers": [
+          "pending-login-host"
+        ],
+        "kind": "launcher_credential",
+        "reason": "",
+        "record_id": "0000000000000000000000000000000000000000000000000000000000000000",
+        "requested_at": "2026-01-01T00:00:00Z",
+        "session": {
+          "enrollment": null,
+          "request": null
+        },
+        "state": "pending"
+      }
+    ]
+  }
+}
