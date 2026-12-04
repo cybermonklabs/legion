@@ -126,6 +126,13 @@
 // stays to be read, so the next run over the same corpus reads it again; `--fetch-only` exits 1
 // and prints `census: <n> units failed` while any unit's newest line failed, and exits 0 once none
 // has. INFRA-172's first pass lost 689 requests to an outage and was discarded; this one continues.
+//
+// A line holds its unit's texts gzipped, as base64 in `texts_gz`, and every other field as plain
+// JSON, so `jq -c '{unit, failed: has("error")}'` reads the file as it stands: every version of
+// every document is tens of gigabytes of markdown, more than the volume the corpus is written on
+// holds. A line written before the texts were gzipped holds them plain, in `texts`, and still
+// reads. `corpusLine` writes a line and `corpusRecords` reads one of either form; nothing else
+// reads a line's texts.
 import {
   appendFileSync,
   closeSync,
@@ -1207,11 +1214,59 @@ function* jsonLines<T>(path: string): Generator<T> {
   }
 }
 
+/** A line of a corpus file: a unit's summary, with its texts gzipped (`texts_gz`, base64 of the
+ * gzip of their JSON), or plain (`texts`) on a line written before the census gzipped them. A
+ * unit with no texts holds neither. */
+type CorpusLine = UnitSummary & {
+  readonly texts?: readonly StoredText[];
+  readonly texts_gz?: string;
+};
+
+/** The corpus line that records `unit`, its newline included: every field plain JSON but the
+ * texts, gzipped into `texts_gz` where the unit has any, for the reason the opening comment
+ * gives. */
+export function corpusLine(unit: UnitRecord): string {
+  const { texts, ...summary } = unit;
+  if (texts.length === 0) return `${JSON.stringify(summary)}\n`;
+  const gzipped = Bun.gzipSync(JSON.stringify(texts));
+  const line: CorpusLine = {
+    ...summary,
+    texts_gz: Buffer.from(gzipped.buffer, gzipped.byteOffset, gzipped.byteLength).toString(
+      "base64"
+    ),
+  };
+  return `${JSON.stringify(line)}\n`;
+}
+
+/** One line of a corpus file as the census reads it back: what the resume keeps of its unit,
+ * which holds neither form of the texts, and the texts, unpacked only when asked for. */
+export interface CorpusRecord {
+  readonly summary: UnitSummary;
+  texts(): readonly StoredText[];
+}
+
+/** Every line of a corpus file, in the order it was written: the one reader of a unit's texts,
+ * gzipped or, on a line written before the census gzipped them, plain. */
+export function* corpusRecords(path: string): Generator<CorpusRecord> {
+  for (const line of jsonLines<CorpusLine>(path)) {
+    const { texts, texts_gz: gzipped, ...summary } = line;
+    yield {
+      summary,
+      texts: () =>
+        gzipped === undefined
+          ? (texts ?? [])
+          : (JSON.parse(
+              new TextDecoder().decode(Bun.gunzipSync(Buffer.from(gzipped, "base64")))
+            ) as StoredText[]),
+    };
+  }
+}
+
 /** Every stored text of a corpus file, in the order it was read, each text once. */
 export function* storedTexts(path: string): Generator<StoredText> {
   const seen = new Set<string>();
-  for (const unit of jsonLines<UnitRecord>(path)) {
-    for (const stored of unit.texts) {
+  for (const record of corpusRecords(path)) {
+    for (const stored of record.texts()) {
       if (seen.has(stored.id)) continue;
       seen.add(stored.id);
       yield stored;
@@ -1231,10 +1286,7 @@ export class Corpus {
   constructor(readonly path: string) {
     mkdirSync(dirname(path), { recursive: true });
     try {
-      for (const line of jsonLines<UnitRecord>(path)) {
-        const { texts: _texts, ...summary } = line;
-        this.keep(summary);
-      }
+      for (const record of corpusRecords(path)) this.keep(record.summary);
     } catch (error) {
       // A corpus not written yet is an empty one; anything else is the operator's to see.
       if ((error as NodeJS.ErrnoException).code !== "ENOENT") throw error;
@@ -1244,7 +1296,7 @@ export class Corpus {
   record(unit: UnitRecord): void {
     const { texts: _texts, ...summary } = unit;
     this.keep(summary);
-    appendFileSync(this.path, `${JSON.stringify(unit)}\n`);
+    appendFileSync(this.path, corpusLine(unit));
   }
 
   /** The units of `units` still to read: each with no line yet, and each whose newest line

@@ -545,6 +545,116 @@ describe("the units the census reads", () => {
   });
 });
 
+describe("the corpus file", () => {
+  const passes: StoredText = {
+    id: "comment/comment-1",
+    group: "comment",
+    markdown: "The build passes on both runners.",
+  };
+  const agrees: StoredText = {
+    id: "comment/comment-2",
+    group: "comment",
+    markdown: "Ship it once the second runner agrees — both of them.",
+  };
+  const approval: StoredText = {
+    id: "approval/doc-1",
+    group: "approval-reason",
+    markdown: "Approved once the census names its cut.",
+  };
+  /** Units' records as the census makes them: two lists that read texts, a project's list that
+   * reads again the approval an issue's list read, and two units the server would not answer. */
+  const comments: census.UnitRecord = {
+    unit: "issue-comments/ACME-1",
+    texts: [passes, agrees],
+    editedComments: [],
+    requests: 1,
+    at: 1764700000000,
+    ms: 300,
+  };
+  const messages: census.UnitRecord = {
+    unit: "issue-messages/ACME-1",
+    texts: [],
+    requests: 5,
+    at: 1764700001000,
+    ms: 61000,
+    error: "HttpError: GET /api/v1/issues/ACME-1/messages: 5 attempts failed: 503",
+  };
+  const artifacts: census.UnitRecord = {
+    unit: "issue-artifacts/ACME-1",
+    texts: [approval],
+    versions: [{ artifact: "doc-1", number: 1 }],
+    requests: 1,
+    at: 1764700002000,
+    ms: 400,
+  };
+  const listed: census.UnitRecord = {
+    ...artifacts,
+    unit: "project-artifacts/ACME",
+    at: 1764700003000,
+  };
+  const asks: census.UnitRecord = {
+    unit: "issue-asks/ACME-1",
+    texts: [],
+    requests: 5,
+    at: 1764700004000,
+    ms: 61000,
+    error: "HttpError: GET /api/v1/issues/ACME-1/asks: 5 attempts failed: 503",
+  };
+
+  test("a corpus Corpus.record writes holds no stored text in the clear, and storedTexts gives back each text recorded once", () => {
+    const path = join(scratch, "recorded.jsonl");
+    const corpus = new census.Corpus(path);
+    for (const record of [comments, artifacts, listed, messages]) corpus.record(record);
+    const written = readFileSync(path, "utf8");
+    for (const stored of [passes, agrees, approval]) {
+      expect(written).not.toContain(stored.markdown);
+    }
+    // Every field but the texts stays plain JSON on its unit's line, as
+    // `jq -c '{unit, failed: has("error")}'` reads it.
+    const lines = written
+      .trimEnd()
+      .split("\n")
+      .map((line) => {
+        const { unit, error } = JSON.parse(line) as census.UnitSummary;
+        return { unit, failed: error !== undefined };
+      });
+    expect(lines).toEqual([
+      { unit: comments.unit, failed: false },
+      { unit: artifacts.unit, failed: false },
+      { unit: listed.unit, failed: false },
+      { unit: messages.unit, failed: true },
+    ]);
+    expect([...storedTexts(path)]).toEqual([passes, agrees, approval]);
+  });
+
+  test("a corpus begun with its texts plain and continued gzipped reads both, and plans the units of both alike", () => {
+    // The lines the census wrote before it gzipped the texts, then the lines it writes now.
+    const path = join(scratch, "both-forms.jsonl");
+    writeFileSync(
+      path,
+      [comments, messages].map((record) => `${JSON.stringify(record)}\n`).join("")
+    );
+    const continued = new census.Corpus(path);
+    continued.record(artifacts);
+    continued.record(asks);
+    const written = readFileSync(path, "utf8");
+    expect(written).toContain(passes.markdown);
+    expect(written).not.toContain(approval.markdown);
+    expect([...storedTexts(path)]).toEqual([passes, agrees, approval]);
+    const corpus = new census.Corpus(path);
+    // A unit done in either form is done, and one that failed in either form is read again.
+    expect(corpus.pending(census.issueUnits("ACME-1")).map((unit) => unit.unit)).toEqual([
+      "issue-messages/ACME-1",
+      "issue-asks/ACME-1",
+      "issue-handoffs/ACME-1",
+    ]);
+    // The resume keeps what each line says of its unit, and neither form of its texts.
+    expect(corpus.records).toEqual(
+      [comments, messages, artifacts, asks].map(({ texts: _texts, ...summary }) => summary)
+    );
+  });
+});
+
 describe("each unit kind the fix adds reads the text of its own field", () => {
   test("artifact-comments: a document's comments, each edited one named for its history", async () => {
     const { record } = await readUnit(

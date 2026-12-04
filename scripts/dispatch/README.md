@@ -108,6 +108,13 @@ not the pass. `--fetch-only` exits 1 and prints `census: <n> units failed` while
 line failed, and 0 once none has. INFRA-172's first pass lost 689 requests to an outage and was
 discarded.
 
+Each line holds its unit's texts gzipped, as base64 in `texts_gz`, and every other field as plain
+JSON, so `jq -c '{unit, failed: has("error")}' corpus.jsonl` reads the file as it stands: every
+version of every document is tens of gigabytes of markdown, more than the volume the corpus is
+written on holds. A line written before the texts were gzipped holds them plain, in `texts`, and
+still reads. The script's `corpusLine` writes a line and its `corpusRecords` reads one of either
+form, so a one-off conversion of an older corpus can use the two.
+
 Both readings come from the readers themselves, through the pmdoc differential's harnesses
 (`packages/envoy/internal/dispatch/pmdoc/gen/differential.ts` and that package's
 `TestDifferentialDump`): a past document version is held to the editing engine in
