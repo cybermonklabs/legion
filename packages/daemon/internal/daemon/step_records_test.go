@@ -154,11 +154,11 @@ func besideTheMerge(read stepRecordsRead, rating record.PlanRating) error {
 // there), so while Dispatch is stopped it is refused with a coded 502 and records nothing, and it
 // is taken once Dispatch is back; Dispatch then stops again, the sign-off has moved the issue to
 // merging, where it started the merger and the retro beside it, and the retro completes. The
-// merger's start reads Dispatch's approval of the tree's spec before it acts (R4 of
-// dispatch://INFRA-6065, the outbox's designGateStandsInDispatch), so it waits for Dispatch, and
-// once Dispatch is back on the same database the merge walks the issue to done and its seven
-// records reach it, each ended. The control holds the second outage real: while Dispatch is
-// stopped, the outbox holds the issue's step records unfinished and the read finds no server.
+// merger's start reads Dispatch's approval of the tree's spec before it acts (the outbox's
+// designGateStandsInDispatch), so it waits for Dispatch, and once Dispatch is back on the same
+// database the merge walks the issue to done and its seven records reach it, each ended. The
+// control holds the second outage real: while Dispatch is stopped, the outbox holds the issue's
+// step records unfinished and the read finds no server.
 func TestOnlyTheSignOffAndTheMergeWaitForDispatch(t *testing.T) {
 	t.Parallel()
 	r := newStepRecordsRig(t, 1)
