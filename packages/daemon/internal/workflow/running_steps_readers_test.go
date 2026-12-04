@@ -187,8 +187,19 @@ func TestEachResumePathReachesEachRunningStep(t *testing.T) {
 	t.Run("a CI settlement's wake", func(t *testing.T) {
 		rig := newWakeRig(t)
 		twoRunningTasks(t, rig.pool, "LEGION-208", wakeIssueGeneration)
+		// The released claims are the roles' own, as the rig and seedReleasedClaim leave them, and
+		// those of the agents the plan names for a's implementer step, b's reviewer step and the
+		// stopped c's tester step (twoRunningTasks): the claim each running step's wake brings back
+		// is its agent's.
 		seedReleasedClaim(t, rig.pool, claim.RoleReviewer, "session-reviewer")
 		seedReleasedClaim(t, rig.pool, claim.RoleTester, "session-tester")
+		var wantWoken []claim.Token
+		for i, role := range roles {
+			agent := seedReleasedAgent(t, rig.pool, role, claim.Agent(string(role)+"-"+[]string{"a", "b", "c"}[i]))
+			if slices.Contains(reached, role) {
+				wantWoken = append(wantWoken, agent)
+			}
+		}
 		var woke []claim.Token
 		if err := store.Transact(t.Context(), rig.pool, func(ctx context.Context, tx pgx.Tx) error {
 			var err error
@@ -197,13 +208,8 @@ func TestEachResumePathReachesEachRunningStep(t *testing.T) {
 		}); err != nil {
 			t.Fatalf("wake on the settlement: %v", err)
 		}
-		// Each running step's worker is its role's own claim here: no row names another.
-		var wantWoken []claim.Token
-		for _, role := range reached {
-			wantWoken = append(wantWoken, wakeToken(t, role))
-		}
 		if !slices.Equal(woke, wantWoken) {
-			t.Fatalf("the settlement woke %v, want %v: each running step's released worker once", woke, wantWoken)
+			t.Fatalf("the settlement woke %v, want %v: each running step's released agent once", woke, wantWoken)
 		}
 		var started []claim.Role
 		for _, start := range wakeStarts(t, rig.pool) {
@@ -384,4 +390,18 @@ func TestTheStepsOfAnIssueOfOneTaskThatTakeWorkNameThePhasesRoleAndAtStepTheStep
 			}
 		})
 	}
+}
+
+// seedReleasedAgent records the claim of agent on LEGION-208, of role, as a release leaves it,
+// serving the wake rig's run (seedReleasedClaimOf), and answers its token.
+func seedReleasedAgent(t *testing.T, pool *pgxpool.Pool, role claim.Role, agent claim.Agent) claim.Token {
+	t.Helper()
+	token := agentClaim(t, "LEGION-208", agent)
+	if _, err := pool.Exec(context.Background(), `insert into claims (token, project, tree, issue, role, generation,
+		session, session_file, state, suspended_by, serving_generation, launch_failures, prompt_failures, prompt_retires, uncertain_streak)
+		values ($1, $2, 'LEGION-208', 'LEGION-208', $3, 1, $4, '', 'suspended', 'released', $5, 0, 0, 0, 0)`,
+		string(token), wakeProjectToken(t), string(role), "session-"+string(agent), wakeIssueGeneration); err != nil {
+		t.Fatalf("seed the released claim of %s: %v", agent, err)
+	}
+	return token
 }
