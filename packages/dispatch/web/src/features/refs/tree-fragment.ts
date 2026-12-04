@@ -70,6 +70,14 @@ function htmlOf(node: DisplayTree): string | undefined {
   return typeof attrs?.value === "string" ? attrs.value : undefined;
 }
 
+/** The characters a body draws for one node of a body-mode tree: a text node's text, or a
+ *  raw-HTML node's value (`attrs.value`), as Milkdown draws an inline `html` node as a span of
+ *  those characters; `undefined` for any other node. Only the body mode has dropped every HTML
+ *  comment from its `html` nodes. */
+export function bodyTextOf(node: DisplayTree): string | undefined {
+  return textOf(node) ?? htmlOf(node);
+}
+
 /** The runs `runOf` reads out of a node and its children, joined as `wordsOf` says. */
 function joinedRuns(node: DisplayTree, runOf: (node: DisplayTree) => string | undefined): string {
   let words = "";
@@ -109,11 +117,11 @@ export function wordsOf(node: DisplayTree): string {
 }
 
 /** The words a body shows of a node the server read in the body mode: `wordsOf`'s, with each
- *  `html` node read as the characters it holds, as a body draws raw HTML. Only the body mode has
- *  dropped every HTML comment from its `html` nodes; a tree read in any other mode keeps each one
- *  as an `html` node, which this would read as words. */
+ *  `html` node read as the characters it holds (`bodyTextOf`), as a body draws raw HTML. Only the
+ *  body mode has dropped every HTML comment from its `html` nodes; a tree read in any other mode
+ *  keeps each one as an `html` node, which this would read as words. */
 export function bodyWordsOf(node: DisplayTree): string {
-  return joinedRuns(node, (current) => textOf(current) ?? htmlOf(current));
+  return joinedRuns(node, bodyTextOf);
 }
 
 /** Whether a node holds any words, its children's included: whether `wordsOf(node)` holds

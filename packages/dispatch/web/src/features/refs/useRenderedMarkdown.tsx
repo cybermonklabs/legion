@@ -50,7 +50,14 @@ import {
 } from "./routes";
 import { SEARCH_HIGHLIGHT_MARK } from "./search-highlight";
 import { readTextReferences, type TextReference } from "./text-references";
-import { CODE_BLOCKS, CODE_MARK, childrenOf, treeMarks, treePiece } from "./tree-fragment";
+import {
+  bodyTextOf,
+  CODE_BLOCKS,
+  CODE_MARK,
+  childrenOf,
+  treeMarks,
+  treePiece,
+} from "./tree-fragment";
 import type { TextReferences } from "./useTextReferences";
 
 /** The anchor list of a body with no references: one shared value, so re-rendering such a body
@@ -445,11 +452,12 @@ interface TreeAnchor {
 /**
  * What the links of one text block of a tree (`children`) read, as the paint draws the block:
  * each anchor (`TreeAnchor`) read from its own words and their formatting, as
- * `collectReferenceAnchors` reads it (`linkReading`), and each text node no link or code holds
- * read by the link pass's own rule, one node at a time, as it reads them (`linkifyDispatchRefs`).
- * An address a leaf of the block carries a link of - a picture inside a link - is read by no link
- * here, since its anchor holds the leaf, and nor is a reference standing in a block a search hit
- * highlights, whose highlighted runs the link pass reads across their nodes.
+ * `collectReferenceAnchors` reads it (`linkReading`), and each text or raw-HTML node
+ * (`bodyTextOf`) no link or code holds read by the link pass's own rule, one node at a time, as
+ * it reads them (`linkifyDispatchRefs`). An address a leaf of the block carries a link of - a
+ * picture or raw-HTML node inside a link - is read by no link here, since its anchor holds the
+ * leaf, and nor is a reference standing in a block a search hit highlights, whose highlighted
+ * runs the link pass reads across their nodes.
  */
 function readTreeBlock(
   children: readonly DisplayTree[],
@@ -464,7 +472,8 @@ function readTreeBlock(
     const { link, names } = treeMarks(child);
     // The address the anchor carries: Proof's serializer trims it (`dispatchHrefAttribute`).
     const address = typeof link?.href === "string" ? link.href.trim() : undefined;
-    if (child.type !== "text" || typeof child.text !== "string") {
+    const text = bodyTextOf(child);
+    if (text === undefined || (child.type !== "text" && link !== undefined)) {
       if (address !== undefined) {
         leafLinked.add(address);
       }
@@ -473,7 +482,7 @@ function readTreeBlock(
     highlighted ||= names.includes(SEARCH_HIGHLIGHT_MARK);
     if (link === undefined) {
       if (!names.includes(CODE_MARK)) {
-        standing.push(child.text);
+        standing.push(text);
       }
       continue;
     }
@@ -482,7 +491,7 @@ function readTreeBlock(
     }
     const last = anchors.at(-1);
     if (last?.end === index && last.address === address && last.title === link.title) {
-      last.text += child.text;
+      last.text += text;
       last.pieces.push(treePiece(names));
       last.end += 1;
       continue;
@@ -498,7 +507,7 @@ function readTreeBlock(
       adjoins,
       end: index + 1,
       pieces: [treePiece(names)],
-      text: child.text,
+      text,
       title: link.title,
     });
   }
@@ -890,14 +899,13 @@ function markdownReads(
  * Left to the links the engine draws, and so to the reads they make then: a bare key and a `#id`,
  * and an address with a short id still unresolved (`standingRead`); what a typed block's header
  * draws from the block's attributes; a code block, whose text the inline paint draws with no
- * `<code>` around it (`treeReads`); and a picture's own link. In a body with a tree, also an
- * address in raw HTML, which a body draws as its characters, a link a picture stands in, and a
- * reference standing in a block a search hit highlights (`readTreeBlock`). In one with none, also
- * a link to a path, or to any other address that is no standing one, the label of a link whose
- * words hold formatting or markup, a link whose href the two readings of a reference name
- * differently, past the bounds the index keys (`inlineLinkRead`), every block of an inline body
- * after its first, and whatever else stands where the markdown alone cannot say what the paint
- * draws (`markdownReads`).
+ * `<code>` around it (`treeReads`); and a picture's own link. In a body with a tree, also a link
+ * a leaf stands in (a picture or raw-HTML node), and a reference standing in a block a search hit
+ * highlights (`readTreeBlock`). In one with none, also a link to a path, or to any other address
+ * that is no standing one, the label of a link whose words hold formatting or markup, a link
+ * whose href the two readings of a reference name differently, past the bounds the index keys
+ * (`inlineLinkRead`), every block of an inline body after its first, and whatever else stands
+ * where the markdown alone cannot say what the paint draws (`markdownReads`).
  */
 function earlyNameReads(
   markdown: string,
