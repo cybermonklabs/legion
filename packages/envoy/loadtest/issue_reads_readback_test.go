@@ -818,3 +818,49 @@ func TestTheReadbackListsACoverageTargetsEditedTextsAlone(t *testing.T) {
 		})
 	}
 }
+
+// TestTheReadbackMovesACoverageTargetWhoseSpecMoved holds the coverage mark's spec rule: a coverage
+// target whose spec production wrote past the census's newest (writes.json's moved text target)
+// is moved for every path, since the writes upload the census's newest, whose requirements the
+// later versions changed; so the stack's fewer requirements are listed apart. Its negative control:
+// the same spec not moved, whose fewer requirements fail.
+func TestTheReadbackMovesACoverageTargetWhoseSpecMoved(t *testing.T) {
+	t.Parallel()
+	type req = coverageRequirement
+	five := []req{{1758, 1, 1}, {1673, 3, 1}, {2405, 3, 1}, {348, 1, 0}, {638, 1, 0}}
+	for _, row := range []struct {
+		name  string
+		moved bool
+	}{
+		{"a spec production wrote past the census's newest: listed", true},
+		{"negative control, the spec not moved: fails", false},
+	} {
+		t.Run(row.name, func(t *testing.T) {
+			entry := skeletonEntry{Variant: "v1-issue-coverage", Route: coverageRoute, Path: coverageRoute, TargetKind: targetIssue,
+				Credential: credentialAgent, Target: readTarget{Issue: "PRJA-1"}, ExpectedStatus: http.StatusOK, From: "production",
+				Skeleton: testSkeletonOf(t, coverageAnswer(t, five...), 0)}
+			stack := coverageAnswer(t, five[:3]...)
+			get := func(_ context.Context, _ string, _ who) (int, http.Header, []byte, error) {
+				return http.StatusOK, http.Header{"Content-Type": {"application/json"}}, []byte(stack), nil
+			}
+			captured := writesCoverage{Issue: "PRJA-1", HasPlan: true}
+			for _, r := range five {
+				captured.Requirements = append(captured.Requirements, writesRequirement{Checks: r.checks, PlanTasks: r.planTasks, TextBytes: r.text})
+			}
+			shapes := []seedShape{{Key: "PRJA-1", Artifacts: []seedArtifact{{Name: "doc-1", Filename: "doc-1.md", Kind: "doc", Primary: true, Versions: 14}}}}
+			writes := writesFile{Coverage: []writesCoverage{captured},
+				Documents: []writesDocument{{Artifact: "doc-1", OwnerKind: "issue", Owner: "PRJA-1", Moved: row.moved}}}
+			compared, err := compareStackSkeletons(context.Background(), get, []skeletonEntry{entry}, issueReadsTargets{}, nil, newMovedCensus(shapes, writes).moved)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if moved := compared.movedTargets == 1; moved != row.moved || (len(compared.differences) == 0) != row.moved {
+				t.Fatalf("moved %t, listed %q, failing %q; want moved %t and failing none only where moved",
+					moved, compared.moved, compared.differences, row.moved)
+			}
+			if !row.moved {
+				t.Logf("%s: %q", row.name, compared.differences)
+			}
+		})
+	}
+}

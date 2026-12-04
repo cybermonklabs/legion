@@ -750,9 +750,9 @@ func madeSpecText(seed string, size int, requirements []writesRequirement) (stri
 // shapes holds, or of the issue itself where it has no child. A plan document is written on the
 // issue where production's coverage has one and no document of the shape plays the plan role.
 func (w *issueReadsWriter) writeCoverage(ctx context.Context) error {
-	documents := map[artifactRef]bool{}
+	documents := map[artifactRef]writesDocument{}
 	for _, d := range w.writes.Documents {
-		documents[artifactRef{d.OwnerKind, d.Owner, d.Artifact}] = true
+		documents[artifactRef{d.OwnerKind, d.Owner, d.Artifact}] = d
 	}
 	for _, c := range w.writes.Coverage {
 		if len(c.Requirements) == 0 {
@@ -763,7 +763,25 @@ func (w *issueReadsWriter) writeCoverage(ctx context.Context) error {
 			w.counts["coverage targets with no spec the seed left the newest of (left out)"]++
 			continue
 		}
-		if !documents[specRef] {
+		// The requirement blocks the spec's uploaded text holds: every requirement where the writes
+		// make the spec here, else the requirement blocks of the newest version writes.json
+		// records. A spec production wrote past the census's newest can answer more requirements
+		// than that version holds, and a serving block naming a requirement no document holds is
+		// refused (pmdoc.CheckBlockPointers), so those requirements get no serving block; the
+		// read-back lists that target as moved (coverageMoved).
+		held := len(c.Requirements)
+		if d, uploaded := documents[specRef]; uploaded {
+			held = 0
+			for _, b := range d.Newest.Blocks {
+				if b.Type == "requirement" {
+					held++
+				}
+			}
+			if held < len(c.Requirements) {
+				w.counts["coverage requirements the spec's uploaded newest holds no block of (its document moved since the census)"] += len(c.Requirements) - held
+			}
+		}
+		if _, uploaded := documents[specRef]; !uploaded {
 			text, err := madeSpecText(specRef.refKey(), int(spec.Bytes/int64(max(spec.Versions, 1))), c.Requirements)
 			if err != nil {
 				return fmt.Errorf("the spec of %s: %w", c.Issue, err)
@@ -780,7 +798,7 @@ func (w *issueReadsWriter) writeCoverage(ctx context.Context) error {
 			w.counts["coverage targets whose serving documents the issue itself holds (a document more than the census)"]++
 		}
 		var checks, tasks []string
-		for index, r := range c.Requirements {
+		for index, r := range c.Requirements[:min(held, len(c.Requirements))] {
 			// A serving block names the requirement in the form Dispatch writes a block reference
 			// (text.CanonicalBlockRef): dispatch://KEY/artifact/<slug>#b-<id>, the seeded slug being
 			// the spec's placeholder, so it resolves to KEY/<slug>, the node the block index holds the

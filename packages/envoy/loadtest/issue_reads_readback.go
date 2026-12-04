@@ -664,6 +664,15 @@ func (c *movedCensus) coverageMoved(e skeletonEntry) movement {
 	if !held {
 		return movement{}
 	}
+	// A spec production wrote past the census's newest is a moved document (the rule's newest
+	// version), and the coverage read reads that document's text: the writes upload the census's
+	// newest, whose requirement blocks the later versions changed, and serve only the requirements
+	// it holds (writeCoverage), so every field of the target moved with it.
+	for _, a := range c.owned[e.Target.Issue] {
+		if a.Primary && c.movedText[artifactRef{"issue", e.Target.Issue, a.Name}] {
+			return movement{reasons: []string{"its spec " + a.Name + " production wrote past the census's newest"}}
+		}
+	}
 	nodes := e.Skeleton.Nodes
 	texts, gaps := map[string]int{}, map[string]int{}
 	total := 0
