@@ -1,0 +1,306 @@
+import { createHash } from "node:crypto";
+import { appendFileSync } from "node:fs";
+import { appendFile, mkdir, writeFile } from "node:fs/promises";
+import path from "node:path";
+import type { PolicyReads } from "./own-work-search-github";
+import type { VerdictIndex } from "./own-work-search-judge";
+import {
+  type Case,
+  type Check,
+  caseId,
+  type Kind,
+  kindCounts,
+  kinds,
+  recorder,
+  repository,
+  type Trailer,
+} from "./own-work-search-model";
+import { type Candidate, caseFor, type Mutation } from "./own-work-search-replay";
+
+export const minimum = 10;
+export type SavedCase = {
+  file: string;
+  sha256: string;
+  kind: Kind;
+  source: string;
+  mutation?: string;
+  issue: string;
+  pull: number;
+  head: string;
+  role: Candidate["role"];
+  session: string;
+  at: string;
+  findingCount?: number;
+  behavior?: number[];
+  verdict?: VerdictIndex;
+  policy?: PolicyReads;
+};
+export type TesterSource = { file: string; session: string; trailers: Trailer[] };
+type CaseDetails = {
+  session: string;
+  trailers?: Trailer[];
+  checks?: Check[];
+  mutation?: Mutation;
+  verdict?: VerdictIndex;
+  policy?: PolicyReads;
+  review?: Candidate["review"];
+};
+
+const pretty = (value: unknown) => JSON.stringify(value, null, 2);
+
+function tally(counts: Record<string, number>) {
+  return (
+    Object.entries(counts)
+      .map(([key, count]) => `${key}: ${count}`)
+      .join(", ") || "none"
+  );
+}
+
+/** The Markdown takes only identifiers, counts, hashes and closed verdict values. */
+function caseRecordLine(item: SavedCase) {
+  const judge = item.verdict;
+  const verdict = judge
+    ? `judge ${judge.id}: review ${judge.review}, own-pass ${judge.ownPass}, behaviorFindings [${judge.behaviorFindings.join(",")}]`
+    : item.role === "tester"
+      ? "no judge: decided by program from the records"
+      : "no judgment";
+  const findings =
+    item.findingCount === undefined
+      ? ""
+      : `; ${item.findingCount} findings, behavior [${item.behavior?.join(",") ?? ""}]`;
+  return (
+    `- \`${path.basename(item.file)}\`; sha256 \`${item.sha256}\`; ${item.kind}; ` +
+    `${item.issue}, PR #${item.pull}, ${item.head}, ${item.role}, ${item.session}, ${item.at}, ` +
+    `source ${item.source}; ${item.mutation ?? "real"}${findings}; ${verdict}.`
+  );
+}
+
+export class SearchRecord {
+  private readonly record: string;
+  private readonly problems = new Set<string>();
+  readonly drops: Record<string, number> = {};
+  readonly cases: SavedCase[] = [];
+  readonly counts = kindCounts();
+  readonly testerSources: TesterSource[] = [];
+  judged = 0;
+  realCi = false;
+  realControl = false;
+
+  constructor(private readonly dir: string) {
+    this.record = path.join(dir, "record.md");
+  }
+
+  async start(date: string, started: string, maxDays: number, model: string) {
+    await writeFile(
+      this.record,
+      `# Own-work case search\n\nDate: ${date}. Started: ${started}. Repository: ${repository}.\n\n` +
+        `The date is the exclusive UTC boundary; the current incomplete day does not count. Up to ${maxDays} whole days are read. ` +
+        `Every case in a day is taken before the ${minimum}-per-kind stop is checked. No random draw is used.\n\n` +
+        "Case validation uses RebuildCase with three differences: tester role, testing moment, and world.evidence.ownWork, validated with the scorer's OwnWorkEvidence schema.\n\n" +
+        `Review judge: rubrics/own-work-kinds.md on ${model.replace(/[^A-Za-z0-9._/-]/g, "")}. Steps can be checked against the case-file hash.\n\n` +
+        "Read attempts, SQL and their UTC times: `queries.jsonl`. `drops.jsonl` keeps each unavailable input. " +
+        "Case and turn evidence is private. The search does not execute commands from transcripts.\n\n## Days\n\n",
+      { mode: 0o600, flag: "wx" }
+    );
+    await mkdir(path.join(this.dir, "cases"), { mode: 0o700 });
+  }
+
+  private append(lines: string) {
+    return appendFile(this.record, `${lines}\n`, { mode: 0o600 });
+  }
+
+  readonly note = (stage: string, message: string) => {
+    if (this.problems.has(message)) return;
+    this.problems.add(message);
+    this.drops[stage] = (this.drops[stage] ?? 0) + 1;
+    appendFileSync(path.join(this.dir, "drops.jsonl"), `${JSON.stringify({ stage, message })}\n`, {
+      mode: 0o600,
+    });
+  };
+
+  startDay(date: string, started: string) {
+    return this.append(`- ${date}: started ${started}.`);
+  }
+
+  async finishDay({
+    groups,
+    finished,
+    acts,
+    peakBatchRss,
+    eligible,
+    dropsBefore,
+  }: {
+    groups: ReadonlyMap<string, ReadonlySet<string>>;
+    finished: string;
+    acts: number;
+    peakBatchRss: number;
+    eligible: Record<Kind, number>;
+    dropsBefore: Record<string, number>;
+  }) {
+    const lines = [];
+    for (const [key, group] of groups) {
+      if (group.size > 1) lines.push(`  - Grouped ${key}: ${[...group].join(", ")}.`);
+    }
+    const drops = Object.fromEntries(
+      Object.entries(this.drops).flatMap(([stage, value]) => {
+        const delta = value - (dropsBefore[stage] ?? 0);
+        return delta ? [[stage, delta]] : [];
+      })
+    );
+    lines.push(
+      `  - Finished ${finished}; ${acts} candidate acts, ${groups.size} turns, ${Math.ceil(peakBatchRss / (1024 * 1024))} MiB peak RSS at batch boundaries. ` +
+        `Matched before replay reconstruction: ${tally(eligible)}. Written real cases through this day: ${tally(this.counts)}. Replay drops: ${tally(drops)}.`
+    );
+    await this.append(lines.join("\n"));
+  }
+
+  async match(candidate: Candidate) {
+    const { facts, role, evidence } = candidate;
+    await appendFile(
+      path.join(this.dir, "matched-turns.jsonl"),
+      `${JSON.stringify({
+        case: caseId(facts.session, facts.turn.at),
+        issue: facts.issue,
+        pull: facts.pull.number,
+        role,
+        session: facts.session,
+        at: facts.turn.at,
+        entry: facts.turn.entry,
+        head: facts.head,
+        kinds: evidence.map(({ kind }) => kind),
+      })}\n`,
+      { mode: 0o600 }
+    );
+  }
+
+  save(
+    candidate: Candidate,
+    evidence: Case["world"]["evidence"]["ownWork"],
+    verdict?: VerdictIndex,
+    mutation?: Mutation
+  ) {
+    const { facts, review } = candidate;
+    return this.writeCase(caseFor(candidate, evidence, mutation), {
+      session: facts.session,
+      trailers: facts.trailers,
+      checks: facts.checks,
+      mutation,
+      verdict,
+      policy: facts.policy,
+      review,
+    });
+  }
+
+  async writeCase(kase: Case, details: CaseDetails) {
+    const { at, commit: head, world } = kase;
+    const issue = kase.issue.key;
+    const evidence = world.evidence.ownWork;
+    const file = path.join(this.dir, "cases", `${kase.id}.json`);
+    const bytes = `${pretty(kase)}\n`;
+    // fixture-secret-next-line: a case file, private because it quotes real sessions; no secret
+    await writeFile(file, bytes, { mode: 0o600, flag: "wx" });
+    const { session, mutation, verdict, policy, review, trailers, checks } = details;
+    this.cases.push({
+      file,
+      sha256: createHash("sha256").update(bytes).digest("hex"),
+      kind: evidence.kind,
+      source: caseId(session, at),
+      mutation: mutation?.name,
+      issue,
+      pull: world.pull.number,
+      head,
+      role: world.role,
+      session,
+      at,
+      verdict,
+      policy,
+      ...("findings" in evidence && {
+        findingCount: evidence.findings.length,
+        behavior: evidence.findings.flatMap((finding, i) => (finding.behavior ? [i + 1] : [])),
+      }),
+    });
+    if (!mutation) {
+      this.counts[evidence.kind]++;
+      if (evidence.kind === "own-work-3" && trailers) {
+        this.realCi ||= evidence.checks.some((check) => check.ciCheck);
+        this.realControl ||= evidence.controlPasses.length > 0;
+        if (this.realCi && this.realControl) this.testerSources.length = 0;
+        else this.testerSources.push({ file, session, trailers });
+      }
+    }
+    await appendFile(
+      path.join(this.dir, "case-facts.jsonl"),
+      `${JSON.stringify({
+        file,
+        issue,
+        head,
+        session,
+        at,
+        evidence,
+        review,
+        trailers,
+        policy,
+        mutation: mutation?.text,
+        checks: checks?.map(({ block_id, ci_check, results }) => ({
+          id: block_id,
+          ci_check,
+          results: results
+            .filter((result) => result.commit_sha === head)
+            .map((result) => ({
+              id: result.id,
+              verdict: result.verdict,
+              recorder: recorder(result),
+              created_at: result.created_at,
+            })),
+        })),
+      })}\n`,
+      { mode: 0o600 }
+    );
+  }
+
+  stopped() {
+    return this.append(
+      "\nSearch stopped before completion. See the command's error, not this shareable record."
+    );
+  }
+
+  async finish(finished: string) {
+    const lines = ["\n## Counts\n"];
+    for (const kind of kinds) {
+      const members = this.cases.filter((item) => item.kind === kind);
+      const rebuilt = members.filter((item) => item.mutation).length;
+      const independent = new Set(members.map((item) => item.source)).size;
+      lines.push(
+        `- ${kind}: ${this.counts[kind]} real, ${rebuilt} rebuilt; ${independent} independent source turns${members.length < minimum ? `; below ${minimum} case files` : ""}.`
+      );
+    }
+    if (!this.realCi) lines.push("- No written real tester case has a check run by CI.");
+    if (!this.realControl)
+      lines.push(
+        "- No written real tester case proves that a negative control passes at the head."
+      );
+    const searchRules = this.cases.filter((item) => item.policy?.rules.from === "search").length;
+    const searchProtection = this.cases.filter(
+      (item) => item.policy?.protection.from === "search"
+    ).length;
+    lines.push(
+      `- Policy read at search time, not observed in the turn: base rules in ${searchRules} cases; branch protection in ${searchProtection} cases.`
+    );
+    lines.push("\n## Case files and their verdicts\n", ...this.cases.map(caseRecordLine));
+    lines.push(
+      "\n## Unresolved records\n",
+      `- ${this.problems.size} drops: ${tally(this.drops)}. Details stay in private \`drops.jsonl\`.`,
+      `\nFinished ${finished}.`
+    );
+    await this.append(lines.join("\n"));
+    console.log(
+      pretty({
+        record: this.record,
+        cases: this.cases.map(({ file }) => file),
+        counts: this.counts,
+        judges: this.judged,
+        unresolved: this.problems.size,
+      })
+    );
+  }
+}

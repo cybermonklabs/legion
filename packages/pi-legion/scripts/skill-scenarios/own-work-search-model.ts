@@ -119,13 +119,20 @@ export function recorder(result: Result) {
   return !actor || (actor.kind === "session" && actor.id === session) ? session : undefined;
 }
 
+// Dispatch's rule (model.CheckBranchSet.Matches): a bare entry names the branch in every
+// repository, and `<owner>/<repo>:<branch>` names it in that repository, compared without case.
 export function beforeMergeChecks(checks: readonly Check[], branch: string) {
   return checks.filter(
     ({ when, branches }) =>
       when === "before_merge" &&
       (!branches?.length ||
-        branches.includes(branch) ||
-        branches.includes(`${repository}:${branch}`))
+        branches.some((entry) => {
+          const split = entry.indexOf(":");
+          return split < 0
+            ? entry === branch
+            : entry.slice(0, split).toLowerCase() === repository &&
+                entry.slice(split + 1) === branch;
+        }))
   );
 }
 

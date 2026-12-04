@@ -149,6 +149,7 @@ export async function reviewerVariant(
     return {
       kase,
       kind,
+      finding: index + 1,
       change: `Applied review comment ${comment.id}'s exact suggestion for finding ${index + 1} in ${finding.path}; the other findings point to untouched files.`,
     };
   }

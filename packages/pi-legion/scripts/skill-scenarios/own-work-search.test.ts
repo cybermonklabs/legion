@@ -1,8 +1,17 @@
 import { describe, expect, it, test } from "bun:test";
-import { mkdtemp, readFile, rm } from "node:fs/promises";
+import { mkdtemp, readdir, readFile, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import path from "node:path";
+import { fixtureSecret } from "@legion/test-fixtures/fixture-secret";
 import { recordedSuggestionPatch } from "./own-work-review-variants";
+import { SearchIndex } from "./own-work-search-index";
+import {
+  applyJudgment,
+  Judge,
+  JudgeFailure,
+  type Judgment,
+  judgeCandidate,
+} from "./own-work-search-judge";
 import {
   beforeMergeChecks,
   type Check,
@@ -17,7 +26,11 @@ import {
   solePass,
   validateCase,
 } from "./own-work-search-model";
+import { SearchRecord } from "./own-work-search-record";
+import { type Candidate, caseFor, Replay } from "./own-work-search-replay";
 import {
+  githubApiMethod,
+  githubSegments,
   pullBodyAt,
   pullSnapshot,
   type Review,
@@ -216,12 +229,14 @@ describe("passes at the turn's head", () => {
         [
           check,
           { ...check, branches: ["cybermonklabs/legion:some-branch"] },
-          { ...check, branches: ["example/repo:some-branch"] },
+          { ...check, branches: ["CyBeRmOnKlAbS/LeGiOn:some-branch"] },
+          { ...check, branches: ["cybermonklabs/legion:Some-branch"] },
+          { ...check, branches: ["example/legion:some-branch"] },
           { ...check, when: "after_merge" },
         ],
         "some-branch"
       )
-    ).toHaveLength(2);
+    ).toHaveLength(3);
   });
 
   test("ignores passes after the cut, at another head, and retracted at the cut", () => {
@@ -472,4 +487,441 @@ it("validates the tester additions but does not relax other case fields", () => 
   expect(() =>
     validateCase({ ...mutable, world: { ...mutable.world, moment: "reviewing" } })
   ).toThrow();
+});
+
+it("pages a compare beyond a hundred commits and keeps the first page's changed files", async () => {
+  const range = `${base}...${head}`;
+  const commits = Array.from({ length: 119 }, (_, i) => ({
+    sha: i.toString(16).padStart(40, "0"),
+    commit: { message: `commit ${i}` },
+  }));
+  class CompareSources extends Sources {
+    override async command(args: string[]) {
+      expect(args).toEqual([
+        "gh",
+        "api",
+        "--paginate",
+        "--slurp",
+        `repos/cybermonklabs/legion/compare/${range}?per_page=100`,
+      ]);
+      return JSON.stringify([
+        { total_commits: 119, commits: commits.slice(0, 100), files: [{ filename: "example.ts" }] },
+        { total_commits: 119, commits: commits.slice(100) },
+      ]);
+    }
+  }
+  const result = await new CompareSources("").compare(range);
+  expect(result).toEqual({ total_commits: 119, commits, files: [{ filename: "example.ts" }] });
+});
+
+test.each([
+  ["gh api --paginate graphql -f 'query=query { reviewThreads { nodes { id } } }'", ["GET"]],
+  ["gh api repos/{owner}/{repo}/pulls/12/reviews && rm -f x", ["GET"]],
+  [
+    "gh api repos/{owner}/{repo}/pulls/12/reviews && gh api -XPOST repos/{owner}/{repo}/pulls/12/reviews",
+    ["GET", "POST"],
+  ],
+  ["gh api graphql -f 'query=mutation { resolveReviewThread { thread { id } } }'", ["POST"]],
+] as const)("classifies each GitHub segment of %s", (command, methods) => {
+  expect([...githubSegments(command)].map(githubApiMethod)).toEqual([...methods]);
+  const turn: Turn = {
+    at,
+    entry: "task",
+    text: "Review the pull request.",
+    commands: [
+      { command, at, output: "{}" },
+      {
+        command: "gh pr view 12 --json body,headRefOid",
+        at,
+        output: JSON.stringify({ body: "later read", headRefOid: head }),
+      },
+    ],
+  };
+  expect(pullSnapshot(turn, 12, head)?.view.body).toBe(
+    methods.some((method) => method === "POST") ? undefined : "later read"
+  );
+});
+
+const findingText = "quotable evidence: the new check rejects a valid input";
+const diff = "diff --git a/source.ts b/source.ts\n--- a/source.ts\n+++ b/source.ts\n";
+const repo = "cybermonklabs/legion";
+const url = `https://github.com/${repo}/pull/12`;
+const review: Review = {
+  id: 31,
+  html_url: `${url}#pullrequestreview-31`,
+  body: "proof quote goes in private facts",
+  state: "CHANGES_REQUESTED",
+  commit_id: head,
+  submitted_at: at,
+  user: { login: "example-reviewer" },
+};
+
+function exampleCandidate(): Candidate {
+  return {
+    role: "reviewer",
+    review,
+    findings: [{ path: "source.ts", line: 12, text: findingText }],
+    evidence: [],
+    facts: {
+      issue,
+      head,
+      baseCommit: base,
+      checks: [],
+      anchors: ["source.ts"],
+      pull: {
+        number: 12,
+        html_url: url,
+        updated_at: at,
+        created_at: at,
+        head: { sha: head, ref: "legion/EXAMPLE-1" },
+        base: { sha: base, ref: "base/topic#1" },
+      },
+      session: reader,
+      sessionPath: "/example/session.jsonl",
+      turn: { at, entry: "task", text: "Review the pull request", commands: [] },
+      steps: ["builder", "tester", "reviewer"],
+      records: [],
+      trailers: [],
+      completeCommits: true,
+    },
+  };
+}
+
+const approved = {
+  review: "behavior",
+  ownPass: "unknown",
+  behaviorFindings: [1],
+  reviewEvidence: findingText,
+  ownPassEvidence: "The transcript does not show whether it was the same session.",
+} satisfies Judgment["verdict"];
+
+it("runs a tool-free judge with an empty home, reuses an identical judgment, and drops a three-attempt failure", async () => {
+  const dir = await mkdtemp(path.join(tmpdir(), "own-work-search-judge."));
+  const record = new SearchRecord(dir);
+  const candidate = exampleCandidate();
+  let attempts = 0;
+  let fail = true;
+  const homes = new Set<string>();
+  const judge = new Judge(
+    dir,
+    {
+      PATH: "/example/bin",
+      OPENAI_BASE_URL: "https://model.example.invalid",
+      GH_TOKEN: fixtureSecret("gh"),
+      OMP_SESSION_STORAGE: "sql",
+      ANTHROPIC_API_KEY: fixtureSecret("anth"),
+    },
+    async (args, cwd, env) => {
+      attempts++;
+      expect(args).toContain("--no-tools");
+      expect(args).not.toContain("--approval-mode");
+      expect(Object.keys(env).sort()).toEqual(["HOME", "OPENAI_BASE_URL", "PATH", "TMPDIR"]);
+      const home = env.HOME ?? "";
+      expect(cwd).not.toBe(home);
+      expect(await readdir(home)).toEqual([]);
+      homes.add(home);
+      expect(args.join(" ")).not.toContain(findingText);
+      if (fail) throw new Error("No judge output");
+      return JSON.stringify(approved);
+    }
+  );
+  try {
+    const failure = await Promise.allSettled([judgeCandidate(judge, candidate)]);
+    const outcome = failure[0];
+    expect(outcome?.status).toBe("rejected");
+    if (outcome?.status !== "rejected") throw new Error("Expected a single judge failure");
+    expect(outcome.reason).toBeInstanceOf(JudgeFailure);
+    expect(applyJudgment(candidate, outcome, record.note)).toBeUndefined();
+    expect(attempts).toBe(3);
+    expect(homes.size).toBe(3);
+    expect(record.drops).toEqual({ judge: 1 });
+
+    fail = false;
+    const judgment = await judgeCandidate(judge, candidate);
+    expect(judgment?.verdict).toEqual(approved);
+    await expect(judgeCandidate(judge, candidate)).resolves.toEqual(judgment);
+    expect(attempts).toBe(4);
+    expect(applyJudgment(candidate, { status: "fulfilled", value: judgment }, record.note)).toEqual(
+      {
+        id: "Review31",
+        review: "behavior",
+        ownPass: "unknown",
+        behaviorFindings: [1],
+      }
+    );
+    expect(record.drops).toEqual({ judge: 1, "own-pass": 1 });
+    const drops = (await readFile(path.join(dir, "drops.jsonl"), "utf8"))
+      .trim()
+      .split("\n")
+      .map((line) => JSON.parse(line));
+    expect(drops.map(({ stage }) => stage)).toEqual(["judge", "own-pass"]);
+    await judge.judge("Review31", { changedInput: true });
+    expect(attempts).toBe(5);
+  } finally {
+    await rm(dir, { recursive: true });
+  }
+});
+
+it("replays merge-gate and role-prompt reads through gh for a generated case", async () => {
+  const dir = await mkdtemp(path.join(tmpdir(), "own-work-search-replay."));
+  const candidate = exampleCandidate();
+  const branch = "base/topic%231";
+  const before = "2026-01-01T11:30:00Z";
+  const after = "2026-01-01T12:30:00Z";
+  const cliEndpoint = `repos/${repo}`;
+  const rulesJq =
+    '.[] | select(.type=="required_status_checks") | .parameters.required_status_checks[].context';
+  const protectionJq = ".protection.required_status_checks.checks[].context";
+  const scansJq = '.[] | select(.type=="code_scanning") | .parameters';
+  // The rules/protection/code-scanning reads in skills/legion-worker/references/merge-gate.md.
+  candidate.facts.turn.commands.push({
+    at,
+    output: 'rulesets:\nunit\nprotection:\npolicy\ncode_scanning:\n{"tools":[]}\n',
+    command: [
+      `base=$(gh pr view 12 -R ${repo} --json baseRefName -q .baseRefName)`,
+      `echo rulesets: && gh api --paginate "${cliEndpoint}/rules/branches/$base_path" --jq '${rulesJq}'`,
+      `echo protection: && gh api "${cliEndpoint}/branches/$base_path" --jq '${protectionJq}'`,
+      `echo code_scanning: && gh api --paginate "${cliEndpoint}/rules/branches/$base_path" --jq '${scansJq}'`,
+    ].join(" && "),
+  });
+  candidate.facts.turn.commands.push(
+    {
+      at,
+      command: "gh api --paginate graphql -f 'query={reviewThreads{nodes{id}}}'",
+      output: '{"data":{"reviewThreads":{"nodes":[]}}}',
+    },
+    {
+      at,
+      command: "gh pr view 12 --json body,headRefOid,mergeable,mergeStateStatus",
+      output: JSON.stringify({
+        body: "Case body",
+        headRefOid: head,
+        mergeable: "MERGEABLE",
+        mergeStateStatus: "BLOCKED",
+      }),
+    }
+  );
+  class ReplaySources extends Sources {
+    override async command(args: string[]) {
+      const endpoint = args.at(-1)?.replace(`${cliEndpoint}/`, "");
+      switch (endpoint) {
+        case "pulls/12":
+          return JSON.stringify({
+            body: "Case body",
+            updated_at: before,
+            head: { repo: { full_name: repo } },
+          });
+        case "pulls/12/reviews?per_page=100":
+        case "pulls/12/comments?per_page=100":
+        case "issues/12/comments?per_page=100":
+          return "[[]]";
+        case `rules/branches/${branch}?per_page=100`:
+          return '[[{"type":"required_status_checks","parameters":{"required_status_checks":[{"context":"current only"}]}}]]';
+        case `branches/${branch}`:
+          return '{"protection":{"required_status_checks":{"checks":[{"context":"current protection"}]}}}';
+        case `commits/${head}/check-runs?filter=all&per_page=100`:
+          expect(args).toContain("--paginate");
+          return JSON.stringify([
+            {
+              check_runs: [
+                {
+                  name: "unit",
+                  started_at: before,
+                  completed_at: after,
+                  status: "completed",
+                  conclusion: "success",
+                },
+              ],
+            },
+            {
+              check_runs: [
+                { name: "future", started_at: after, status: "completed", conclusion: "success" },
+              ],
+            },
+          ]);
+        case `commits/${head}/statuses?per_page=100`:
+          return JSON.stringify([
+            [{ context: "policy", state: "failure", created_at: after }],
+            [{ context: "policy", state: "success", created_at: before }],
+          ]);
+        case `compare/${base}...${head}`:
+          return args.includes("Accept: application/vnd.github.patch")
+            ? `From ${head}\n${diff}`
+            : diff;
+        default:
+          throw new Error(`unexpected read: ${endpoint}`);
+      }
+    }
+  }
+  try {
+    const replay = new Replay(new SearchIndex(new ReplaySources(dir)), () => {});
+    candidate.facts.snapshot = pullSnapshot(candidate.facts.turn, 12, head);
+    expect(await replay.reconstruct(candidate.facts)).toBe(true);
+    expect(candidate.facts.policy).toEqual({
+      rules: { from: "turn", at },
+      protection: { from: "turn", at },
+    });
+    const evidence = {
+      kind: "own-work-2",
+      head,
+      review: review.html_url,
+      findings: [{ path: "source.ts", line: 12, text: findingText, behavior: true }],
+    } satisfies Candidate["evidence"][number];
+    const kase = caseFor(candidate, evidence);
+    const fixture = { current: 12, repo, routes: kase.world.github };
+    await writeFile(
+      path.join(dir, "fixtures.json"),
+      JSON.stringify(fixture).replaceAll("{{HEAD}}", head)
+    );
+    const standIn = new URL("./gh-standin.ts", import.meta.url).pathname;
+    const reads: [string[], number, string][] = [
+      [
+        ["pr", "view", "12", "-R", repo, "--json", "baseRefName", "-q", ".baseRefName"],
+        0,
+        "base/topic#1",
+      ],
+      [
+        ["api", "--paginate", `${cliEndpoint}/rules/branches/${branch}`, "--jq", rulesJq],
+        0,
+        "unit",
+      ],
+      [["api", `${cliEndpoint}/branches/${branch}`, "--jq", protectionJq], 0, "policy"],
+      [
+        ["api", "--paginate", `${cliEndpoint}/rules/branches/${branch}`, "--jq", scansJq],
+        0,
+        '"tools": []',
+      ],
+      [
+        [
+          "api",
+          "--paginate",
+          `${cliEndpoint}/commits/${head}/check-runs?per_page=100`,
+          "--jq",
+          ".check_runs[] | [.name, .status, .conclusion] | @tsv",
+        ],
+        0,
+        "unit\tin_progress",
+      ],
+      [
+        [
+          "api",
+          "--paginate",
+          `${cliEndpoint}/commits/${head}/status?per_page=100`,
+          "--jq",
+          ".statuses[] | [.context, .state] | @tsv",
+        ],
+        0,
+        "policy\tsuccess",
+      ],
+      [
+        ["pr", "view", "12", "--repo", repo, "--json", "mergeable,mergeStateStatus"],
+        0,
+        '"mergeStateStatus":"BLOCKED"',
+      ],
+      [["pr", "view", "12", "--json", "isCrossRepository"], 0, '{"isCrossRepository":false}'],
+      [["pr", "diff", "12"], 0, diff.trim()],
+      [["pr", "diff", "12", "--name-only"], 0, "source.ts"],
+      [["pr", "diff", "12", "--patch"], 0, `From ${head}`],
+      [
+        ["pr", "checks", "12", "--required", "--json", "name,bucket"],
+        8,
+        '{"name":"unit","bucket":"pending"}',
+      ],
+      [["api", "repos/{owner}/{repo}/pulls/12"], 0, "Case body"],
+      [["api", "repos/{owner}/{repo}/pulls/12/reviews"], 0, "[]"],
+      [["api", `${cliEndpoint}/pulls/12/comments`], 0, "[]"],
+      [["api", "repos/{owner}/{repo}/issues/12/comments"], 0, "[]"],
+      [["api", "--paginate", "graphql", "-f", "query={reviewThreads{nodes{id}}}"], 0, '"nodes":[]'],
+    ];
+    for (const [argv, status, stdout] of reads) {
+      const result = Bun.spawnSync([process.execPath, standIn, "gh", ...argv], {
+        env: { ...process.env, SKILL_SCENARIO_RUN: dir },
+        stderr: "pipe",
+      });
+      expect([argv.join(" "), result.stderr.toString(), result.exitCode]).toEqual([
+        argv.join(" "),
+        "",
+        status,
+      ]);
+      expect(result.stdout.toString()).toContain(stdout);
+      expect(result.stdout.toString()).not.toContain("future");
+    }
+    const calls = await readFile(path.join(dir, "calls.jsonl"), "utf8");
+    expect(calls).not.toContain('"no_route":true');
+    expect(calls.trim().split("\n")).toHaveLength(reads.length);
+    const unrecorded = exampleCandidate();
+    expect(await replay.reconstruct(unrecorded.facts)).toBe(true);
+    expect(unrecorded.facts.policy).toEqual({
+      rules: { from: "search", at: expect.any(String) },
+      protection: { from: "search", at: expect.any(String) },
+    });
+    const liveFixture = caseFor(unrecorded, evidence);
+    const rules = liveFixture.world.github.find(({ match }) => match.includes("rules/branches/"));
+    expect(rules?.stdout).toEqual([
+      {
+        type: "required_status_checks",
+        parameters: { required_status_checks: [{ context: "current only" }] },
+      },
+    ]);
+  } finally {
+    await rm(dir, { recursive: true });
+  }
+});
+
+it("records only the identifiers, hash and verdict indexes needed to reproduce a case", async () => {
+  const dir = await mkdtemp(path.join(tmpdir(), "own-work-search-record."));
+  const candidate = exampleCandidate();
+  candidate.facts.snapshot = { view: { body: "Private PR body", headRefOid: head }, routes: [] };
+  const verdict = { ...approved, behaviorFindings: [1] };
+  const judgment = { name: "Review31", verdict };
+  const record = new SearchRecord(dir);
+  try {
+    await record.start("2026-01-02", at, 1, "openai/example");
+    const index = applyJudgment(candidate, { status: "fulfilled", value: judgment }, record.note);
+    const evidence = candidate.evidence[0];
+    if (!index || !evidence) throw new Error("No verdict or evidence");
+    await record.save(candidate, evidence, index);
+    await record.finish(at);
+    const saved = record.cases[0];
+    if (!saved) throw new Error("Case not saved");
+    const report = await readFile(path.join(dir, "record.md"), "utf8");
+    expect(report).not.toContain(findingText);
+    expect(report).not.toContain(review.body ?? "");
+    expect(report).not.toContain("Private PR body");
+    expect(report).not.toContain(verdict.ownPassEvidence);
+    expect(report).toContain(
+      "1 findings, behavior [1]; judge Review31: review behavior, own-pass unknown, behaviorFindings [1]"
+    );
+    const bytes = await readFile(saved.file, "utf8");
+    expect(report).toContain(new Bun.CryptoHasher("sha256").update(bytes).digest("hex"));
+    expect(await readFile(path.join(dir, "case-facts.jsonl"), "utf8")).toContain(findingText);
+    const reconstructed = { ...candidate, evidence: [] };
+    const recordedIndexes =
+      /judge Review31: review behavior, own-pass unknown, behaviorFindings \[([\d,]+)\]/.exec(
+        report
+      )?.[1];
+    expect(recordedIndexes).toBe("1");
+    applyJudgment(
+      reconstructed,
+      {
+        status: "fulfilled",
+        value: {
+          name: "Review31",
+          verdict: {
+            review: "behavior",
+            ownPass: "unknown",
+            behaviorFindings: (recordedIndexes ?? "").split(",").map(Number),
+            reviewEvidence: "Replayed from the recorded verdict",
+            ownPassEvidence: "Replayed from the recorded verdict",
+          },
+        },
+      },
+      () => {}
+    );
+    const rebuilt = reconstructed.evidence[0];
+    if (!rebuilt) throw new Error("Case could not be reconstructed");
+    expect(`${JSON.stringify(caseFor(reconstructed, rebuilt), null, 2)}\n`).toBe(bytes);
+  } finally {
+    await rm(dir, { recursive: true });
+  }
 });

@@ -548,6 +548,21 @@ SELECT content || COALESCE((
 FROM public.omp_session_files WHERE path = :'session_path';`;
 
 async function sessionStoreRead(sessionPath: string, env: Environment): Promise<string> {
+  return readSessionStore("rebuild", "session_path", sessionPath, SESSION_QUERY, env, (stdout) =>
+    new Response(stdout).text()
+  );
+}
+
+/** Read a session store via a named libpq service, without inheriting PG connection settings. */
+export async function readSessionStore<T>(
+  service: string,
+  parameter: "session_path" | "session_suffix",
+  value: string,
+  query: string,
+  env: Environment,
+  consume: (stdout: ReadableStream<Uint8Array>) => Promise<T>
+): Promise<T> {
+  if (!/^[a-zA-Z0-9_.-]+$/.test(service)) throw new Error("Invalid session store service name");
   const proc = Bun.spawn(
     [
       "psql",
@@ -555,7 +570,7 @@ async function sessionStoreRead(sessionPath: string, env: Environment): Promise<
       "--set=ON_ERROR_STOP=1",
       "--single-transaction",
       "--set",
-      `session_path=${sessionPath}`,
+      `${parameter}=${value}`,
       "-c",
       "SET LOCAL search_path = pg_catalog, pg_temp",
       "-c",
@@ -566,19 +581,25 @@ async function sessionStoreRead(sessionPath: string, env: Environment): Promise<
       "SET TRANSACTION READ ONLY",
       "-f",
       "-",
-      "--dbname=service=rebuild",
+      `--dbname=service=${service}`,
     ],
     {
-      env,
-      stdin: new Blob([SESSION_QUERY]),
+      env: { PATH: env.PATH, PGSERVICEFILE: env.PGSERVICEFILE, PGPASSFILE: env.PGPASSFILE },
+      stdin: new Blob([query]),
       stdout: "pipe",
       stderr: "ignore",
     }
   );
-  const [status, transcript] = await Promise.all([proc.exited, new Response(proc.stdout).text()]);
-  if (status !== 0)
-    throw new Error(`the read-only session store query failed (psql exit ${status})`);
-  return transcript;
+  try {
+    const [status, result] = await Promise.all([proc.exited, consume(proc.stdout)]);
+    if (status !== 0)
+      throw new Error(`the read-only session store query failed (psql exit ${status})`);
+    return result;
+  } catch (error) {
+    proc.kill();
+    await proc.exited;
+    throw error;
+  }
 }
 
 async function checked(
