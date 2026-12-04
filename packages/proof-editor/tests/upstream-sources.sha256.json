@@ -1,6 +1,5 @@
 {
   "commit": "dc6a852b2ab45463dc9d3d17762235450c8ff0d6",
-  "baseBlob": "0b878288d689b4d2276bedd1d6a582de87224887",
   "files": {
     "package/LICENSE": "4648b2d84d492d891c68c4ff906ffd600438b7c7cd2ade0f904abbb404657829",
     "package/src/agent/agent-service.ts": "7d6c9ecbbc544690f8204efb4ede1259ab703e2a0a16f747366b7ca84d23047c",

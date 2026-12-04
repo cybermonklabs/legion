@@ -31,7 +31,7 @@ The Go server's guide: `packages/envoy/cmd/dispatch/AGENTS.md`.
   Fix editor gaps in `packages/proof-editor`.
 
 - The editor stack (`prosemirror-*`, `yjs`, `y-prosemirror`, `y-protocols`, `@milkdown/*`, `@hocuspocus/*`) comes through `@legion/proof-editor` and its entries, `./testing` for a test; this package declares none of it.
-  `bun run lint` refuses any other import of it outside `features/doc/editor.ts` (`biome.json` and `web/scripts/check-editor-imports.ts`).
+  `bun run lint` refuses any other import of it under `web/src` but `features/doc/editor.ts` (`biome.json` and `web/scripts/check-editor-imports.ts`).
 
 - Bumping a package that a file in the root `patches/` patches means redoing its patch: Bun skips a stale patch silently.
 

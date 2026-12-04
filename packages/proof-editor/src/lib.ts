@@ -24,7 +24,7 @@
 import { BLOCK_ID_DOM_ATTR, blockIdOf } from './editor/schema/block-ids';
 import { blockIdPlugins } from './editor/schema/block-ids-plugin';
 import { withoutLeafMarks } from './editor/schema/leaf-marks';
-import { documentFromJSON, type DocumentJSON } from './display';
+import { documentFromJSON, type DocumentJSON } from './document-json';
 import {
   assertCreatable,
   blockSchemaPlugins,
@@ -124,17 +124,17 @@ import {
   setActiveHighlights,
   setBlockMarks as applyBlockMarks,
 } from './editor-highlights';
-import type { BlockMark } from './display';
+import type { BlockMark } from './editor-highlights';
 import {
   editorChangeDecorationsPlugin,
   setChangeDecorations as applyChangeDecorations,
 } from './editor-change-decorations';
-import type { ChangeDecorations } from './display';
+import type { ChangeDecorations } from './editor-change-decorations';
 import {
   referenceDecorationsPlugin,
   setReferences as applyReferences,
 } from './reference-decorations';
-import type { EditorReferences } from './display';
+import type { EditorReferences } from './reference-decorations';
 import {
   insertReference as applyReferenceInsertion,
   referencePickerPlugin,
@@ -147,27 +147,20 @@ import type { RemarkOutcome, RetypeOutcome } from './record-mark-retype';
 export type { MarkAction, RecordMarkPlacement, SelectionBarActionKind, PopoverActionKind } from './dispatch-marks';
 export type { ProofEditorAccess } from './dispatch-action-bar';
 export type { RemarkOutcome, RemarkRefusal, RetypedMark, RetypeRefusal, RetypeOutcome } from './record-mark-retype';
+export type { BlockWidget, ChangeDecorations, TextDecoration } from './editor-change-decorations';
+export type { EditorReferences, OfferedReference, ReferenceCandidate, ReferenceTarget } from './reference-decorations';
+export type { EditorReferencePicker, ReferenceInsertion, ReferencePickerCaret } from './reference-picker';
+export type { BlockMark } from './editor-highlights';
+export type { DocumentJSON, DocumentMarkJSON } from './document-json';
 export type {
   BlockAttributeKind,
   BlockAttributeSchema,
-  BlockMark,
   BlockSchema,
   BlockTypeSchema,
-  BlockWidget,
-  ChangeDecorations,
-  DocumentJSON,
-  DocumentMarkJSON,
-  EditorReferences,
   HostBlockRenderer,
-  OfferedReference,
-  QuoteAnchor,
-  ReferenceCandidate,
-  ReferenceTarget,
-  TextDecoration,
-} from './display';
-export type { EditorReferencePicker, ReferenceInsertion, ReferencePickerCaret } from './reference-picker';
+} from './block-schema';
 export type { StoredMark } from 'proof-sdk-upstream/src/editor/plugins/marks';
-export { BLOCK_ID_ATTR, BLOCK_ID_DOM_ATTR, blockIdOf, isIdentifiedBlock, quoteAnchor } from './display';
+export { BLOCK_ID_ATTR, BLOCK_ID_DOM_ATTR, blockIdOf, isIdentifiedBlock } from './editor/schema/block-ids';
 export { createTypedBlockCommands } from './typed-block-commands';
 export type {
   TypedBlockAttributeValue,
@@ -176,11 +169,10 @@ export type {
   TypedBlockCommands,
   TypedBlockMenuItem,
 } from './typed-block-commands';
-export { DOMSerializer, type Fragment, type ProseMirrorNode } from './display';
-export { Plugin, PluginKey, TextSelection, type EditorState, type Transaction } from '@milkdown/kit/prose/state';
+export { DOMSerializer, type ProseMirrorNode } from './display';
+export { TextSelection } from '@milkdown/kit/prose/state';
 export type { EditorView, NodeView, NodeViewConstructor, ViewMutationRecord } from '@milkdown/kit/prose/view';
 export type { Doc as YDoc } from 'yjs';
-export { bindRemoteMarks, type RemoteMarksTarget } from './roots';
 export { createProofDoc } from './proof-doc';
 export { holdEditsToBlock } from './block-edit-hold';
 export {

@@ -32,7 +32,7 @@ const manifest = JSON.parse(readFileSync(new URL("../package.json", import.meta.
   exports: Record<string, unknown>;
 };
 
-/** The entries the package must export: the ones of INFRA-7710 and every one it had before. */
+/** The entries the package must export: each key its `exports` map must hold. */
 const REQUIRED_ENTRIES = [
   ".",
   "./display",

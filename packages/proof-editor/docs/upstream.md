@@ -11,7 +11,19 @@ This page says how that pin moves, how a new import of a fork module reaches the
 
 3. Set `package.json`'s `proof-sdk-upstream` to `file:./proof-sdk-<new commit>.tgz`.
 
-4. Rewrite `tests/upstream-sources.sha256.json` for the new tarball: its `commit`, and the SHA-256 of each of its `package/src/**` and `package/LICENSE` members.
+4. Rewrite `tests/upstream-sources.sha256.json` for the new tarball: its `commit`, and the SHA-256 of each of its `package/src/**` and `package/LICENSE` members, sorted by path.
+   With the new commit's full sha in `commit`, from `packages/proof-editor`:
+
+   ```sh
+   scratch=$(mktemp -d "${TMPDIR:-/tmp}/proof-sdk-sources.XXXXXX")
+   tar -xzf "proof-sdk-$commit.tgz" -C "$scratch"
+   (cd "$scratch" && find package/LICENSE package/src -type f -print0 | LC_ALL=C sort -z | xargs -0 sha256sum) |
+     jq -Rn --arg commit "$commit" '{commit: $commit, files: (reduce inputs as $line ({}; .[$line[66:]] = $line[:64]))}' \
+       > tests/upstream-sources.sha256.json
+   rm -rf "$scratch"
+   ```
+
+   `sha256sum` prints each digest as 64 hexadecimal digits, then two spaces, then the path, which is where the `jq` filter cuts each line.
 
 5. Run `bun install`, which rewrites `bun.lock`.
 

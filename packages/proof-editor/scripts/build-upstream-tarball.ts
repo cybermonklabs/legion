@@ -200,6 +200,11 @@ function compilerHost(
   };
   const fromPackage = join(packageRoot, "src", "_virtual.ts");
   let fromFork: string | undefined;
+  const resolutions = ts.createModuleResolutionCache(
+    host.getCurrentDirectory(),
+    (name) => host.getCanonicalFileName(name),
+    options
+  );
   host.resolveModuleNameLiterals = (
     literals,
     containingFile,
@@ -208,7 +213,7 @@ function compilerHost(
   ) =>
     literals.map(({ text }) => {
       const resolveFrom = (file: string) =>
-        ts.resolveModuleName(text, file, compilerOptions, host, undefined, redirectedReference);
+        ts.resolveModuleName(text, file, compilerOptions, host, resolutions, redirectedReference);
       if (text.startsWith(".") || !containingFile.startsWith(`${srcDir}/`)) {
         return resolveFrom(containingFile);
       }
@@ -403,11 +408,15 @@ function differences(tarball: string): string[] {
       }
     };
     const typesDir = join(sourceDir, "types");
+    let packedNames: string[] = [];
+    try {
+      packedNames = filesUnder(typesDir, typesDir);
+    } catch (error) {
+      // A tarball with no `types/` packs no declaration, so each one reads as missing.
+      if ((error as NodeJS.ErrnoException).code !== "ENOENT") throw error;
+    }
     const packed = new Map(
-      (existsSync(typesDir) ? filesUnder(typesDir, typesDir) : []).map((name) => [
-        name,
-        readFileSync(join(typesDir, name), "utf8"),
-      ])
+      packedNames.map((name) => [name, readFileSync(join(typesDir, name), "utf8")])
     );
     compare("types/", emitDeclarations(sourceDir, modules), packed);
     const manifest = JSON.parse(readFileSync(join(sourceDir, "package.json"), "utf8"));

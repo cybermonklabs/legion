@@ -366,21 +366,21 @@ function couldEdit(event: KeyboardEvent): boolean {
  *  ProseMirror plugin keeps the editor's own edits to the row's block. The library sits behind
  *  its own `import()` (`doc/editor.ts`), so it is imported here only once a row is edited, and
  *  kept from then on. */
-export type HoldParts = typeof holdEditsInEditor;
-let loadingHoldParts: Promise<HoldParts> | undefined;
+export type EditsHold = typeof holdEditsInEditor;
+let loadingEditsHold: Promise<EditsHold> | undefined;
 
 /** Loads what `holdEditsToBlock` is built of, once. A row asks for it as it starts editing, so
  *  it has loaded by the time the page hands the row its editor, and the row gives the hold what
  *  this answers. A load that failed is the caller's to answer for, and the next call loads
  *  again. */
-export function loadEditsHold(): Promise<HoldParts> {
-  loadingHoldParts ??= importWhenOnline(() => import("@legion/proof-editor"))
+export function loadEditsHold(): Promise<EditsHold> {
+  loadingEditsHold ??= importWhenOnline(() => import("@legion/proof-editor"))
     .then((editor) => editor.holdEditsToBlock)
     .catch((error: unknown) => {
-      loadingHoldParts = undefined;
+      loadingEditsHold = undefined;
       throw error;
     });
-  return loadingHoldParts;
+  return loadingEditsHold;
 }
 
 /**
@@ -388,9 +388,9 @@ export function loadEditsHold(): Promise<HoldParts> {
  * row holds the editor (`@legion/proof-editor`'s `holdEditsToBlock` says which edits it keeps
  * out, and how a change of the document an edit of the reader's makes reaches `onOwnEdit`).
  *
- * The hold goes on once `parts` have loaded - what it is built of, which the row asks for as it
+ * The hold goes on once `hold` has loaded - what it is built of, which the row asks for as it
  * starts editing (`loadEditsHold`) - and `onHeld` is called as it goes on: the row puts no caret
- * in the editor before that (`useNodeEditing.ts`). Where they had loaded before the page handed
+ * in the editor before that (`useNodeEditing.ts`). Where it had loaded before the page handed
  * the editor over, that is in the task it was handed over in, before a key or a press can reach
  * the editor; the editor may have drawn the document by then. A load that failed puts no hold
  * on, and is the row's to answer for, which asked for it. A change of the editor's plugins makes
@@ -400,16 +400,16 @@ export function loadEditsHold(): Promise<HoldParts> {
 export function holdEditsToBlock(
   view: EditorView,
   heldBlock: () => string | undefined,
-  parts: Promise<HoldParts>,
+  hold: Promise<EditsHold>,
   onHeld: () => void,
   onOwnEdit?: (block: DisplayTree) => void
 ): () => void {
   let letGo = false;
   let release: (() => void) | undefined;
-  void parts.then(
-    (hold) => {
+  void hold.then(
+    (loaded) => {
       if (letGo || view.isDestroyed) return;
-      release = hold(view, heldBlock, onOwnEdit);
+      release = loaded(view, heldBlock, onOwnEdit);
       onHeld();
     },
     // The row answers for a load that failed, which asked for it.

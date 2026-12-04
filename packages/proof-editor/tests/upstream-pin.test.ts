@@ -17,10 +17,10 @@
  * A cut that loses one passes every other check in the repository.
  *
  * The last three cases read the committed tarball itself, extracted once, rather than what Bun
- * installed from it: its `src/**` and `LICENSE` against the digests of the pinned commit's
- * (`upstream-sources.sha256.json`, taken from the tarball main packed before declarations were
- * packed in it, so a repack cannot change a source unseen), its `exports` against its members, and
- * its `types/` against what the pinned sources emit now.
+ * installed from it: its `src/**` and `LICENSE` against the digests of the pinned commit's sources
+ * (`upstream-sources.sha256.json`, rewritten only when the pin moves, docs/upstream.md), so a
+ * repack cannot change a source unseen, its `exports` against its members, and its `types/`
+ * against what the pinned sources emit now.
  */
 
 import { beforeAll, expect, test } from "bun:test";

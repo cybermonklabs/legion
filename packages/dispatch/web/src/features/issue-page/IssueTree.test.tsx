@@ -2096,8 +2096,8 @@ for (const [name, comeBack] of COMING_BACK) {
   test(`${name}, after a press in Details put off the row's caret, puts the caret in the node's block as Enter does`, async () => {
     setViewport(1440);
     const user = userEvent.setup();
-    const parts = await nodeCaret.loadEditsHold();
-    const held = Promise.withResolvers<nodeCaret.HoldParts>();
+    const hold = await nodeCaret.loadEditsHold();
+    const held = Promise.withResolvers<nodeCaret.EditsHold>();
     const load = spyOn(nodeCaret, "loadEditsHold").mockReturnValue(held.promise);
     try {
       const { editable, view } = await enterBeforeDrawn(user);
@@ -2108,7 +2108,7 @@ for (const [name, comeBack] of COMING_BACK) {
       await user.click(cardInDetails());
       // The press is over a task after its click.
       await waitInAct(0);
-      await act(async () => held.resolve(parts));
+      await act(async () => held.resolve(hold));
       await nextFrame();
 
       await comeBack(user, row, editable);
@@ -3029,8 +3029,8 @@ test("Enter puts no caret in the row's editor until it has drawn the node's own 
 test("a press out of the outline before the row's editor has drawn the document keeps the editing and the row, and no caret takes the focus from the control once the editor draws", async () => {
   setViewport(1440);
   const user = userEvent.setup();
-  const parts = await nodeCaret.loadEditsHold();
-  const held = Promise.withResolvers<nodeCaret.HoldParts>();
+  const hold = await nodeCaret.loadEditsHold();
+  const held = Promise.withResolvers<nodeCaret.EditsHold>();
   const load = spyOn(nodeCaret, "loadEditsHold").mockReturnValue(held.promise);
   try {
     const { editable, view } = await enterBeforeDrawn(user);
@@ -3046,7 +3046,7 @@ test("a press out of the outline before the row's editor has drawn the document 
     // The editor draws the document a frame later, and its hold goes on then.
     await nextFrame();
     await drawStatementBlocks(editable);
-    await act(async () => held.resolve(parts));
+    await act(async () => held.resolve(hold));
     await nextFrame();
     await waitInAct(20);
     expect(document.activeElement === control, "the caret took the focus from the control").toBe(
@@ -3111,8 +3111,8 @@ test("a press out of the outline keeps the editing of a row whose editor never d
 test("a key pressed while a press out of the outline is held before the row's caret is placed keeps the editing, and the caret is put off", async () => {
   setViewport(1440);
   const user = userEvent.setup();
-  const parts = await nodeCaret.loadEditsHold();
-  const held = Promise.withResolvers<nodeCaret.HoldParts>();
+  const hold = await nodeCaret.loadEditsHold();
+  const held = Promise.withResolvers<nodeCaret.EditsHold>();
   const load = spyOn(nodeCaret, "loadEditsHold").mockReturnValue(held.promise);
   try {
     const { editable, view } = await enterBeforeDrawn(user);
@@ -3129,7 +3129,7 @@ test("a key pressed while a press out of the outline is held before the row's ca
     ).toBe("artifact-spec");
     // The editor draws the statement, and its hold goes on.
     await drawStatementBlocks(editable);
-    await act(async () => held.resolve(parts));
+    await act(async () => held.resolve(hold));
     await nextFrame();
     await waitInAct(20);
     expect(document.activeElement === control, "the caret took the focus from the control").toBe(
@@ -4792,8 +4792,8 @@ test("no key edits the document while the node's block of the row's editor is no
 test("the caret goes into the row's editor only once the editor holds its edits to the node's block", async () => {
   setViewport(1440);
   const user = userEvent.setup();
-  const parts = await nodeCaret.loadEditsHold();
-  const held = Promise.withResolvers<nodeCaret.HoldParts>();
+  const hold = await nodeCaret.loadEditsHold();
+  const held = Promise.withResolvers<nodeCaret.EditsHold>();
   const load = spyOn(nodeCaret, "loadEditsHold").mockReturnValue(held.promise);
   try {
     const room = liveRoom();
@@ -4819,7 +4819,7 @@ test("the caret goes into the row's editor only once the editor holds its edits 
       false
     );
 
-    await act(async () => held.resolve(parts));
+    await act(async () => held.resolve(hold));
     await waitFor(() =>
       expect(
         document.activeElement === editable && caretBlock() === "r1",
@@ -4915,7 +4915,7 @@ for (const [name, modifiers] of [
   test(`${name} in the row's editor before its hold is on moves no list item, and is left to the browser`, async () => {
     setViewport(1440);
     const user = userEvent.setup();
-    const held = Promise.withResolvers<nodeCaret.HoldParts>();
+    const held = Promise.withResolvers<nodeCaret.EditsHold>();
     const load = spyOn(nodeCaret, "loadEditsHold").mockReturnValue(held.promise);
     try {
       const room = liveRoom();
@@ -4966,7 +4966,7 @@ function failLoad(reject: (reason: Error) => void): Promise<void> {
 test("a row whose editor's hold fails to load ends the editing and says its editor could not open", async () => {
   setViewport(1440);
   const user = userEvent.setup();
-  const held = Promise.withResolvers<nodeCaret.HoldParts>();
+  const held = Promise.withResolvers<nodeCaret.EditsHold>();
   const load = spyOn(nodeCaret, "loadEditsHold").mockReturnValue(held.promise);
   try {
     const { editable, view } = await enterBeforeDrawn(user);
@@ -5026,7 +5026,7 @@ test("a row whose editor's hold fails to load ends the editing and says its edit
 test("a hold that fails to load before the row is handed an editor ends the editing too", async () => {
   setViewport(1440);
   const user = userEvent.setup();
-  const held = Promise.withResolvers<nodeCaret.HoldParts>();
+  const held = Promise.withResolvers<nodeCaret.EditsHold>();
   const load = spyOn(nodeCaret, "loadEditsHold").mockReturnValue(held.promise);
   try {
     const { view } = await enterBeforeDrawn(user, () => (
@@ -5056,7 +5056,7 @@ test("a hold that fails to load before the row is handed an editor ends the edit
 test("a second Enter on the row while its editor's hold is loading starts no new look for the caret: a focus moved off the row after it ends the editing", async () => {
   setViewport(1440);
   const user = userEvent.setup();
-  const held = Promise.withResolvers<nodeCaret.HoldParts>();
+  const held = Promise.withResolvers<nodeCaret.EditsHold>();
   const load = spyOn(nodeCaret, "loadEditsHold").mockReturnValue(held.promise);
   try {
     const { editable, view } = await enterBeforeDrawn(user);
@@ -5094,8 +5094,8 @@ test("a second Enter on the row while its editor's hold is loading starts no new
 test("a press in Details while the row's editor is still loading keeps the editing, and no caret takes the focus back from Details", async () => {
   setViewport(1440);
   const user = userEvent.setup();
-  const parts = await nodeCaret.loadEditsHold();
-  const held = Promise.withResolvers<nodeCaret.HoldParts>();
+  const hold = await nodeCaret.loadEditsHold();
+  const held = Promise.withResolvers<nodeCaret.EditsHold>();
   const load = spyOn(nodeCaret, "loadEditsHold").mockReturnValue(held.promise);
   try {
     const room = liveRoom();
@@ -5122,7 +5122,7 @@ test("a press in Details while the row's editor is still loading keeps the editi
     ).toBe("artifact-spec");
     expect(document.activeElement === card, "the press left the focus off the card").toBe(true);
 
-    await act(async () => held.resolve(parts));
+    await act(async () => held.resolve(hold));
     await nextFrame();
     await nextFrame();
     expect(
@@ -5143,7 +5143,7 @@ test("a press in Details while the row's editor is still loading keeps the editi
 test("a hold that fails to load while a press in Details has put off the row's caret ends the editing, and leaves the focus in Details", async () => {
   setViewport(1440);
   const user = userEvent.setup();
-  const held = Promise.withResolvers<nodeCaret.HoldParts>();
+  const held = Promise.withResolvers<nodeCaret.EditsHold>();
   const load = spyOn(nodeCaret, "loadEditsHold").mockReturnValue(held.promise);
   try {
     const { editable, view } = await enterBeforeDrawn(user);
@@ -5275,7 +5275,7 @@ test("a page that hands the row no editor, drawing the node's block after a pres
 test("a hold that fails to load while a press on another row is held, after a press in Details put off the caret, ends the editing with that press, and the row pressed says nothing", async () => {
   setViewport(1440);
   const user = userEvent.setup();
-  const held = Promise.withResolvers<nodeCaret.HoldParts>();
+  const held = Promise.withResolvers<nodeCaret.EditsHold>();
   const load = spyOn(nodeCaret, "loadEditsHold").mockReturnValue(held.promise);
   try {
     const { editable, view } = await enterBeforeDrawn(user);
@@ -5329,7 +5329,7 @@ test("a hold that fails to load while a press on another row is held, after a pr
 test("a hold that fails to load after a press on words outside the tree put off the row's caret leaves the focus on the page's body", async () => {
   setViewport(1440);
   const user = userEvent.setup();
-  const held = Promise.withResolvers<nodeCaret.HoldParts>();
+  const held = Promise.withResolvers<nodeCaret.EditsHold>();
   const load = spyOn(nodeCaret, "loadEditsHold").mockReturnValue(held.promise);
   const text = "Words outside the outline";
   const outside = render(<p>{text}</p>).getByText(text);
@@ -5388,7 +5388,7 @@ for (const blur of [true, false]) {
   test(`a hold that fails to load after a script's ${name} took the focus out of the tree before the reader acted ends the editing, and no row says its editor could not open`, async () => {
     setViewport(1440);
     const user = userEvent.setup();
-    const held = Promise.withResolvers<nodeCaret.HoldParts>();
+    const held = Promise.withResolvers<nodeCaret.EditsHold>();
     const load = spyOn(nodeCaret, "loadEditsHold").mockReturnValue(held.promise);
     try {
       const { editable, view } = await enterBeforeDrawn(user);

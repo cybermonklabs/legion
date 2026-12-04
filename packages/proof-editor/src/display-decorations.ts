@@ -62,6 +62,8 @@ export interface BlockMark {
  * it. Upstream's signature is `renderSpec(doc, structure, xmlNS = null, blockArraysIn)`, and
  * `blockArraysIn` is what makes it refuse a spec array that came out of an attribute object
  * (`suspiciousAttributes`), the guard a node's own `toDOM` is held to everywhere else.
+ * prosemirror-model 1.25.11 declares only the first three in `dist/index.d.ts`, so the fourth is
+ * passed through this one named type rather than at each call (sjawhar/legion#2519).
  */
 export type RenderSpecWithAttrs = (
   doc: Document,
@@ -200,8 +202,30 @@ export function widgetPlacement(
   return block === undefined ? undefined : { inline: false, position: block.start };
 }
 
-const ACTIVE_MARK_CLASS = "dispatch-mark-active";
-const ACTIVE_BLOCK_CLASS = "dispatch-block-active";
+/** @internal Shared with `./editor-highlights.ts`. */
+export const ACTIVE_MARK_CLASS = "dispatch-mark-active";
+/** @internal Shared with `./editor-highlights.ts`. */
+export const ACTIVE_BLOCK_CLASS = "dispatch-block-active";
+
+/** The marks a host draws on blocks, grouped by `blockId`: each block's distinct classes and
+ *  titles, in the order the marks name them.
+ *  @internal Shared with `./editor-highlights.ts`. */
+export function blockMarkDrawings(
+  marks: readonly BlockMark[]
+): Map<string, { classes: string[]; titles: string[] }> {
+  const drawings = new Map<string, { classes: string[]; titles: string[] }>();
+  for (const { blockId, className, title } of marks) {
+    let drawing = drawings.get(blockId);
+    if (drawing === undefined) {
+      drawing = { classes: [], titles: [] };
+      drawings.set(blockId, drawing);
+    }
+    if (!drawing.classes.includes(className)) drawing.classes.push(className);
+    if (title !== undefined && !drawing.titles.includes(title)) drawing.titles.push(title);
+  }
+  return drawings;
+}
+
 const renderSpecWithAttrs = DOMSerializer.renderSpec as RenderSpecWithAttrs;
 
 function isDocumentJSON(value: ProseMirrorNode | DocumentJSON): value is DocumentJSON {
@@ -220,7 +244,7 @@ function drawFragment(
   serializer: DOMSerializer,
   doc: Document,
   target: Node,
-  textNodes: Map<number, Text>,
+  textNodes: Map<number, Text> | undefined,
   topLevelHosts?: Node[]
 ): void {
   let top: Node = target;
@@ -258,7 +282,7 @@ function drawFragment(
     let drawnNode: Node;
     if (node.isText) {
       const text = doc.createTextNode(node.text ?? "");
-      textNodes.set(nodePos, text);
+      textNodes?.set(nodePos, text);
       drawnNode = text;
     } else {
       const toDOM = serializer.nodes[node.type.name];
@@ -334,6 +358,15 @@ function applyTextNodeDecorations(
     widgetsAt.set(entry.offset, list);
   }
 
+  const classed = segments.map(({ from, to, className }) => ({
+    from,
+    to,
+    tokens: className
+      .trim()
+      .split(/\s+/)
+      .filter((token) => token !== ""),
+  }));
+
   const replacement = doc.createDocumentFragment();
   for (let i = 0; i < points.length; i += 1) {
     const point = points[i];
@@ -348,10 +381,10 @@ function applyTextNodeDecorations(
     if (nextPoint <= point) continue;
     const slice = text.slice(point, nextPoint);
     const classes: string[] = [];
-    for (const seg of segments) {
+    for (const seg of classed) {
       if (seg.from <= point && seg.to >= nextPoint) {
-        for (const token of seg.className.trim().split(/\s+/)) {
-          if (token !== "" && !classes.includes(token)) classes.push(token);
+        for (const token of seg.tokens) {
+          if (!classes.includes(token)) classes.push(token);
         }
       }
     }
@@ -478,7 +511,8 @@ export function drawDisplayTree(
   const domDoc = options.document ?? globalThis.document;
   const serializer = options.serializer ?? DOMSerializer.fromSchema(options.schema);
   const fragment = domDoc.createDocumentFragment();
-  const textNodes = new Map<number, Text>();
+  // The drawn text nodes by document position, which only change decorations read.
+  const textNodes = options.changeDecorations === undefined ? undefined : new Map<number, Text>();
   const topLevelHosts: Node[] = [];
 
   drawFragment(pmDoc.content, 0, serializer, domDoc, fragment, textNodes, topLevelHosts);
@@ -516,18 +550,7 @@ export function drawDisplayTree(
   const hasBlockMarks = options.blockMarks !== undefined && options.blockMarks.length > 0;
   const hasActiveBlocks = options.activeBlocks !== undefined && options.activeBlocks.size > 0;
   if (hasBlockMarks || hasActiveBlocks) {
-    const markDrawings = new Map<string, { classes: string[]; titles: string[] }>();
-    if (options.blockMarks !== undefined) {
-      for (const { blockId, className, title } of options.blockMarks) {
-        let drawing = markDrawings.get(blockId);
-        if (drawing === undefined) {
-          drawing = { classes: [], titles: [] };
-          markDrawings.set(blockId, drawing);
-        }
-        if (!drawing.classes.includes(className)) drawing.classes.push(className);
-        if (title !== undefined && !drawing.titles.includes(title)) drawing.titles.push(title);
-      }
-    }
+    const markDrawings = blockMarkDrawings(options.blockMarks ?? []);
     const blockElements = fragment.querySelectorAll(`[${BLOCK_ID_DOM_ATTR}]`);
     for (let i = 0; i < blockElements.length; i += 1) {
       const element = blockElements[i];
@@ -544,7 +567,7 @@ export function drawDisplayTree(
     }
   }
 
-  if (options.changeDecorations !== undefined) {
+  if (options.changeDecorations !== undefined && textNodes !== undefined) {
     applyChangeDecorations(
       pmDoc,
       domDoc,

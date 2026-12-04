@@ -148,9 +148,9 @@ export default defineConfig({
   build: {
     outDir: "dist",
     // The largest chunks are the entry (an `index-*.js` of 1,234,257 bytes raw, measured at
-    // INFRA-7710's head; 1,236,176 at 6fe28d84 before it) and ECharts (an `index-*.js` of
-    // 1,134,772 bytes), which only the Delivery page loads, both past Vite's 500 kB default; the
-    // entry is past this limit too, so the build warns for it.
+    // f3d5ea1a on 2026-12-04) and ECharts (an `index-*.js` of 1,134,772 bytes), which only the
+    // Delivery page loads, both past Vite's 500 kB default; the entry is past this limit too, so
+    // the build warns for it.
     // beautiful-mermaid and ELK live only in the Mermaid worker's bundle
     // (features/refs/mermaid-render.worker.ts, 1,565,608 bytes), fetched once a body or a
     // document holds a mermaid block; Vite emits it as an asset and holds it to no chunk limit.

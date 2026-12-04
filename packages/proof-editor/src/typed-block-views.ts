@@ -9,6 +9,9 @@
 import { DOMSerializer, type Node as ProseMirrorNode } from "@milkdown/kit/prose/model";
 import { type EditorState, Plugin, PluginKey } from "@milkdown/kit/prose/state";
 import type { EditorView, NodeView, ViewMutationRecord } from "@milkdown/kit/prose/view";
+import { ySyncPluginKey } from "y-prosemirror";
+
+import { BLOCK_ID_ATTR } from "./editor/schema/block-ids";
 
 /** The next key a mounted anchored view's host is published under, for React keys. */
 let nextHostKey = 0;
@@ -78,7 +81,7 @@ export class AnchoredBlockView implements NodeView {
     this.node = node;
     const drawn = renderBlockSpec(node, document);
     this.contentDOM = drawn.contentDOM;
-    if (node.attrs.blockId !== blockId) {
+    if (node.attrs[BLOCK_ID_ATTR] !== blockId) {
       this.dom = drawn.dom;
       return;
     }
@@ -187,11 +190,11 @@ export function readingsInOpenAsks(doc: ProseMirrorNode, askStateOf: AskStateOf)
     if (node.type.name !== "ask") {
       return true;
     }
-    const ask = String(node.attrs.blockId);
+    const ask = String(node.attrs[BLOCK_ID_ATTR]);
     if (askStateOf(ask) === "open") {
       node.forEach((child) => {
         if (child.type.name === "reading") {
-          found.add(`${ask}/${String(child.attrs.blockId)}`);
+          found.add(`${ask}/${String(child.attrs[BLOCK_ID_ATTR])}`);
         }
       });
     }
@@ -209,7 +212,7 @@ export function readingsInOpenAsksPlugin(askStateOf: AskStateOf): Plugin {
   return new Plugin({
     key: new PluginKey("dispatch-readings-in-open-asks"),
     filterTransaction: (transaction, state) => {
-      if (!transaction.docChanged || transaction.getMeta("y-sync$") !== undefined) {
+      if (!transaction.docChanged || transaction.getMeta(ySyncPluginKey) !== undefined) {
         return true;
       }
       const before = readingsInOpenAsks(state.doc, askStateOf);

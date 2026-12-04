@@ -20,16 +20,6 @@ const SOURCES = join(import.meta.dir, "..", "src");
 const WIDGET_MODULE = "features/doc/editor.ts";
 const EDITOR_STACK =
   /^(?:prosemirror-[^/]+|yjs|y-prosemirror|y-protocols|@milkdown\/[^/]+|@hocuspocus\/[^/]+)(?:\/|$)/;
-const KINDS: Record<string, ts.ScriptKind> = {
-  cjs: ts.ScriptKind.JS,
-  cts: ts.ScriptKind.TS,
-  js: ts.ScriptKind.JS,
-  jsx: ts.ScriptKind.JSX,
-  mjs: ts.ScriptKind.JS,
-  mts: ts.ScriptKind.TS,
-  ts: ts.ScriptKind.TS,
-  tsx: ts.ScriptKind.TSX,
-};
 
 /** The module specifier `node` names, where it is an import of any form. */
 function specifierOf(node: ts.Node): ts.Expression | undefined {
@@ -57,14 +47,7 @@ const files = new Bun.Glob("**/*.{ts,tsx,mts,cts,js,jsx,mjs,cjs}").scanSync({
 for (const path of files) {
   if (path === WIDGET_MODULE) continue;
   const file = join(SOURCES, path);
-  const kind = KINDS[path.slice(path.lastIndexOf(".") + 1)];
-  const source = ts.createSourceFile(
-    file,
-    readFileSync(file, "utf8"),
-    ts.ScriptTarget.Latest,
-    true,
-    kind
-  );
+  const source = ts.createSourceFile(file, readFileSync(file, "utf8"), ts.ScriptTarget.Latest);
   read += 1;
   const visit = (node: ts.Node): void => {
     const specifier = specifierOf(node);

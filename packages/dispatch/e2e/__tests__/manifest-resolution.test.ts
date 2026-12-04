@@ -54,6 +54,8 @@ function compilerPaths(file: string): string[] {
     {},
     {
       ...ts.sys,
+      // Only `options.paths` is read, so the files a project includes are never listed.
+      readDirectory: () => [],
       onUnRecoverableConfigFileDiagnostic: (diagnostic) => {
         throw new Error(ts.flattenDiagnosticMessageText(diagnostic.messageText, "\n"));
       },
@@ -64,21 +66,18 @@ function compilerPaths(file: string): string[] {
 }
 
 test("vite.config.ts resolve.alias and consumer tsconfigs hold no package aliases or proof-sdk-upstream path maps", () => {
-  const read: string[] = [];
   const named: string[] = [];
   const alias = aliasEntries(viteConfig.resolve?.alias).map(([key]) => key);
-  read.push(viteConfigFile);
   named.push(
     ...alias.filter((key) => PACKAGE_KEY.test(key)).map((key) => `${viteConfigFile}: ${key}`)
   );
   for (const file of tsconfigs) {
     const paths = compilerPaths(file);
-    read.push(file);
     named.push(...paths.filter((key) => PACKAGE_KEY.test(key)).map((key) => `${file}: ${key}`));
   }
-  // Four files at least, so a list that lost a consumer, or a read that found no file, fails
-  // here rather than passing over nothing.
-  expect(read.length).toBeGreaterThanOrEqual(4);
+  // Each consumer's tsconfig, so a list that lost a consumer fails here rather than passing over
+  // it; a tsconfig tsc reads no project from throws in `compilerPaths`.
+  expect(tsconfigs).toHaveLength(3);
   expect(named).toEqual([]);
 });
 

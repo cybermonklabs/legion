@@ -8,11 +8,10 @@ import {
   wordsPieceUnder,
 } from "@legion/contracts/dispatch-mentions";
 import type {
-  Attrs,
-  DOMOutputSpec,
   DOMSerializer,
   Mark,
   ProseMirrorNode,
+  RenderSpecWithAttrs,
   Schema,
 } from "@legion/proof-editor/display";
 import { documentFromJSON } from "@legion/proof-editor/document-json";
@@ -52,21 +51,6 @@ import { rememberUpTo, type WorkerJob, WorkerQueue } from "./worker-queue";
  * message or reply body) draws it as nothing, as GitHub draws it.
  */
 export type { RawHtml, SoftBreaks };
-
-/**
- * `DOMSerializer.renderSpec` with the attribute object prosemirror-model's own serializer passes
- * it. Upstream's signature is `renderSpec(doc, structure, xmlNS = null, blockArraysIn)`, and
- * `blockArraysIn` is what makes it refuse a spec array that came out of an attribute object
- * (`suspiciousAttributes`), the guard a node's own `toDOM` is held to everywhere else.
- * prosemirror-model 1.25.11 declares only the first three in `dist/index.d.ts`, so the fourth is
- * passed through this one named type rather than at each call (sjawhar/legion#2519).
- */
-export type RenderSpecWithAttrs = (
-  doc: Document,
-  structure: DOMOutputSpec,
-  xmlNS: string | null,
-  blockArraysIn: Attrs
-) => { dom: HTMLElement; contentDOM?: HTMLElement };
 
 /**
  * The one headless Proof engine every Markdown-bearing surface parses with - `MarkdownBody` for a

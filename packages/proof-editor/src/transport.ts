@@ -29,7 +29,6 @@ export {
   type PendingSyncOptions,
   startPendingSync,
 } from "./pending-sync";
-export { FRAGMENT_NAME, MARKS_MAP_NAME } from "./roots";
 
 /** What the connection reports of its socket: the provider's status, with its `disconnected`
  *  read as `offline`. */

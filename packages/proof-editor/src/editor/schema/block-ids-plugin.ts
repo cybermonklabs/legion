@@ -244,7 +244,7 @@ function holderAfter(
   };
 }
 
-export function isRemote(tr: Transaction): boolean {
+function isRemote(tr: Transaction): boolean {
   const meta = tr.getMeta(ySyncPluginKey) as { isChangeOrigin?: boolean } | undefined;
   return meta?.isChangeOrigin === true;
 }
