@@ -9,7 +9,7 @@ import {
 } from "@tanstack/react-query";
 import { type Dispatch, type SetStateAction, useEffect, useMemo, useRef, useState } from "react";
 
-import { api, type WriteRequest } from "../../api/client";
+import { api, isRefusal, type WriteRequest } from "../../api/client";
 import { agentMessagesQuery } from "../../api/queries";
 import type { Actor } from "../../api/types";
 import { pastDeadlineKey } from "../../hooks/useSending";
@@ -19,8 +19,8 @@ import {
   endedWithoutVerdict,
   keyExpired,
   refusedByDispatch,
+  retriesUnderItsKey,
   SEND_DEADLINE_MS,
-  SendExpiredError,
   SendStoppedError,
 } from "../writes/keyed-write";
 import { type Shape, shape } from "../writes/tab-storage";
@@ -125,6 +125,9 @@ export type HeldSend = {
   | { readonly status: "late"; readonly stopping: boolean }
   | { readonly status: "refused"; readonly refusal: Error }
 );
+
+type RefusedSend = Extract<HeldSend, { status: "refused" }>;
+type RefusedComposeWrite = Extract<Write<ComposerSend>, { status: "refused" }>;
 
 /** Whether `held` is a late send the reader may stop: it is being tried again under its key until
  *  Dispatch decides it, which a lasting outage can hold off for good. */
@@ -570,14 +573,15 @@ function heldIn(rows: readonly Write[]): HeldSend[] {
 }
 
 /** The editor shows a send at its current address first, or the newest moved warning.
- *  Compose can also collect the moved warnings that the editor does not show. */
+ *  Compose can also collect unconfirmed sends the editor does not show. */
 function heldUnder(
   rows: readonly Write[],
   mutationKey: MutationKey,
   address?: Address,
-  moved?: HeldSend[]
+  additional?: RefusedSend[]
 ): HeldSend | undefined {
   const name = hashKey(sendName(mutationKey));
+  const compose = address !== undefined && isComposeSend(mutationKey);
   let primary: HeldSend | undefined;
   let movedPrimary: HeldSend | undefined;
   for (let i = rows.length - 1; i >= 0; i--) {
@@ -587,15 +591,21 @@ function heldUnder(
     if (write === undefined || hashKey(write.detail.mutationKey) !== name) continue;
     const held = heldSend(write);
     if (held === undefined) continue;
-    if (address === undefined || held.status !== "refused" || sameAddress(held.request, address)) {
-      if (moved === undefined) return held;
-      primary ??= held;
-    } else if (endedWithoutVerdict(held.refusal)) {
-      movedPrimary ??= held;
-      moved?.push(held);
+    const here =
+      address === undefined || held.status !== "refused" || sameAddress(held.request, address);
+    if (here && primary === undefined) {
+      if (additional === undefined) return held;
+      primary = held;
+    } else if (
+      held.status === "refused" &&
+      endedWithoutVerdict(held.refusal) &&
+      (!compose || !isRefusal(held.refusal))
+    ) {
+      if (!here) movedPrimary ??= held;
+      additional?.push(held);
     }
   }
-  if (primary === undefined) moved?.shift();
+  if (primary === undefined) additional?.shift();
   return primary ?? movedPrimary;
 }
 
@@ -700,16 +710,18 @@ export class HeldSends {
     }
   }
 
-  /** Searches the entire address for an unchanged send before replacing a definitive refusal. */
-  #composePredecessor(
+  /** Clears every Dispatch refusal at this address. Returns the send to retry under its key,
+   *  or the newest Dispatch refusal for `requestFor`. */
+  #replaceComposeRefusals(
     mutationKey: MutationKey,
     next: SentRequest,
     visibleDraft: SentDraft
-  ): Extract<Write<ComposerSend>, { status: "refused" }> | undefined {
+  ): RefusedComposeWrite | undefined {
     const rows = this.#writes.rows();
     const name = hashKey(mutationKey);
     const now = Date.now();
-    let definitive: Extract<Write<ComposerSend>, { status: "refused" }> | undefined;
+    let retry: RefusedComposeWrite | undefined;
+    let definitive: RefusedComposeWrite | undefined;
     for (let i = rows.length - 1; i >= 0; i--) {
       const row = rows[i];
       if (row === undefined) continue;
@@ -717,23 +729,28 @@ export class HeldSends {
       if (write?.status !== "refused" || hashKey(write.detail.mutationKey) !== name) continue;
       const { draft, request } = write.detail;
       if (!sameAddress(request, next)) continue;
+      // Compose treats a 4xx as Dispatch's verdict even after an unanswered attempt.
+      if (isRefusal(write.refusal) || refusedByDispatch(write.refusal)) {
+        definitive ??= write;
+        this.#writes.supersede(write.id);
+        continue;
+      }
       // A kept error can predate the key's expiry. A retry queued but not yet sent can also
       // inherit a key that went out before, so the age check must not depend on `write.sent`.
       // A remount can reseed a mention the request already supplied. In that case the editor
       // text differs, but the prepared draft still matches the one originally sent.
       if (
-        endedWithoutVerdict(write.refusal) &&
-        !(write.refusal instanceof SendExpiredError) &&
+        retry === undefined &&
+        retriesUnderItsKey(write.refusal) &&
         !keyExpired(request.sendKey, now) &&
         ((draft.draft.body === visibleDraft.body &&
           draft.draft.replacement === visibleDraft.replacement) ||
           unedited(request, next))
       ) {
-        return write;
+        retry = write;
       }
-      if (definitive === undefined && refusedByDispatch(write.refusal)) definitive = write;
     }
-    return definitive;
+    return retry ?? definitive;
   }
 
   /** Whether a send under `mutationKey` is out now - from the task that starts it on. */
@@ -769,15 +786,15 @@ export class HeldSends {
     if (held !== undefined && held.status !== "refused") return false;
     let wire: WriteRequest | undefined;
     if (isComposeSend(mutationKey)) {
-      const prior = this.#composePredecessor(mutationKey, request, visibleDraft);
+      const prior = this.#replaceComposeRefusals(mutationKey, request, visibleDraft);
       if (prior !== undefined) {
-        if (refusedByDispatch(prior.refusal)) {
-          request = requestFor(prior.detail.request, prior.refusal, request);
-        } else {
+        if (retriesUnderItsKey(prior.refusal)) {
           request = prior.detail.request;
           wire = this.#writes.requestOf(prior.id);
+          this.#writes.supersede(prior.id);
+        } else {
+          request = requestFor(prior.detail.request, prior.refusal, request);
         }
-        this.#writes.supersede(prior.id);
       }
     } else if (held !== undefined) {
       if (!sameAddress(held.request, request)) return false;
@@ -980,15 +997,15 @@ export function useHeldSend(
   }, [address, held]);
 }
 
-/** Additional moved warnings for the active Compose editor. Its own refusal has the controls. */
-export function useComposeMovedSends(
+/** Unconfirmed sends beyond the active Compose editor's own warning and controls. */
+export function useComposeAdditionalSends(
   mutationKey: MutationKey,
   address: Address | undefined
-): readonly HeldSend[] {
+): readonly RefusedSend[] {
   return useWriteSelection(hashKey([mutationKey, address]), (rows) => {
-    const moved: HeldSend[] = [];
-    if (address !== undefined) heldUnder(rows, mutationKey, address, moved);
-    return moved;
+    const additional: RefusedSend[] = [];
+    if (address !== undefined) heldUnder(rows, mutationKey, address, additional);
+    return additional;
   });
 }
 

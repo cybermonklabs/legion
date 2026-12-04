@@ -350,15 +350,14 @@ it asks **Discard draft?** first, and **Keep** leaves the message as it was.
 While a message is on its way, you cannot close the dialog or change recipients.
 If an earlier message, model change or thinking change to the same session delays your direct
 message, select **Stop trying** to stop the earlier request without leaving the dialog.
-Return to the original recipient and destination to see a stopped, interrupted or refused
-send. If you change the destination for that recipient, the editor names where each earlier
-unconfirmed message may have arrived, even after its key expires. It does not show a definitive
-refusal at another destination.
-An unchanged resend to the same destination retries a stopped or interrupted send with its
-original key and request while the key is valid. A newer refusal does not block the retry or
-disappear. If you edit the text, change the destination, or resend after the key expires,
-Compose makes a new request and keeps the earlier unconfirmed one. A new send replaces only
-the newest definitive refusal at its own destination.
+Return to the original recipient and destination to see a stopped or refused send. Earlier
+unconfirmed sends at that destination stay visible in the editor. If you change the destination
+for that recipient, the editor names where each earlier unconfirmed message may have arrived,
+even after its key expires. It does not show a Dispatch refusal at another destination.
+An unchanged resend to the same destination retries a stopped send with its original key and
+request while the key is valid. If no such send matches, Compose makes a new request and keeps
+the earlier unconfirmed sends. A resend replaces every earlier Dispatch refusal for that
+recipient at the destination you send to.
 **Discard** drops all the stopped or refused one-recipient sends from the open dialog.
 
 **Send** stays where you pressed it while the message is on its way, and takes no second press.

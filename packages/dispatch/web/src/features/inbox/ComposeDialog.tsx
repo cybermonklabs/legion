@@ -57,16 +57,18 @@ import {
   composerSend,
   composeSendKey,
   INBOX_COMPOSE_COMMENT_KEY,
-  useComposeMovedSends,
+  useComposeAdditionalSends,
   useHeldSends,
 } from "../conversation/held-sends";
 import { DiscardDraftPrompt, type HostDraft } from "../conversation/MentionComposer";
 import {
+  type Address,
   commandWithoutTextRefusal,
   deliveryPlan,
   movedSendNote,
   requestFor,
   type SentRequest,
+  sameAddress,
   sendAttempt,
 } from "../conversation/send-request";
 import { useAgents } from "../conversation/useAgents";
@@ -585,8 +587,7 @@ export function ComposeDialog({ onClose }: { onClose: () => void }): ReactNode {
 
   const titleOf = (sessionId: string) => seen.current.get(sessionId)?.title;
   const oneAgent = one === undefined ? undefined : seen.current.get(one);
-  const movedSends = useComposeMovedSends(
-    oneSendKey,
+  const oneAddress: Address | undefined =
     one === undefined || oneAgent === undefined
       ? undefined
       : {
@@ -595,8 +596,8 @@ export function ComposeDialog({ onClose }: { onClose: () => void }): ReactNode {
           owner: commentOwner ?? { kind: "session", sessionId: one },
           replyTo: null,
           statement: undefined,
-        }
-  );
+        };
+  const additionalSends = useComposeAdditionalSends(oneSendKey, oneAddress);
 
   let composer: ReactNode = null;
   if (recipients.length === 0) {
@@ -767,11 +768,12 @@ export function ComposeDialog({ onClose }: { onClose: () => void }): ReactNode {
                 </ul>
               )}
               {composer}
-              {movedSends.map(({ id, request }) => (
-                <p className={`text-sm ${textSecondaryOnSurface}`} key={id} role="status">
-                  {movedSendNote(request)}
-                </p>
-              ))}
+              {oneAddress !== undefined &&
+                additionalSends.map(({ id, refusal, request }) => (
+                  <p className={`text-sm ${textSecondaryOnSurface}`} key={id} role="status">
+                    {sameAddress(request, oneAddress) ? refusal.message : movedSendNote(request)}
+                  </p>
+                ))}
               {confirmingDiscard && !sending ? (
                 <DiscardDraftPrompt
                   onDiscard={() => closeIfIdle("discard")}

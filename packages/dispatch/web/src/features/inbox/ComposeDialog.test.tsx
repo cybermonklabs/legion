@@ -1857,22 +1857,33 @@ test.each([
   }
 });
 
-test("an unchanged Compose resend after a 503 then 400 uses the original request and key", async () => {
+test("an unchanged Compose resend after a 503 then 400 uses a new key and clears the refusal", async () => {
   const body = "Keep the first request.";
-  const refused = new ApiError(400, { code: "SEND_REFUSED", error: "The retry was refused" });
-  let failure = new ApiError(503, { code: "UNAVAILABLE", error: "The first try went unanswered" });
-  const send = spyOn(api, "send").mockImplementation(async (request, bounds) => {
-    bounds.sent?.(request);
-    throw failure;
+  const draft = `/aside ${body}`;
+  const refused = "The retry was refused";
+  const unavailable = new ApiError(503, {
+    code: "UNAVAILABLE",
+    error: "The first try went unanswered",
   });
+  const send = spyOn(api, "send")
+    .mockImplementation(async (request, bounds) => {
+      bounds.sent?.(request);
+      throw new ApiError(400, { code: "SEND_REFUSED", error: refused });
+    })
+    .mockImplementationOnce(async (request, bounds) => {
+      bounds.sent?.(request);
+      throw unavailable;
+    });
+  const listIssues = mockIssueList();
   const getMessageThread = spyOn(api, "getMessageThread").mockReturnValue(new Promise(() => {}));
   const dialog = renderDialog();
   jest.useFakeTimers();
   const user = userOnFakeClock();
   const pane = within(screen.getByRole("dialog", { name: "New message" }));
+  let session: RenderResult | undefined;
   try {
     await pickRecipients(user, ["Planner"]);
-    await write(user, "Comment", `/aside ${body}`);
+    await write(user, "Comment", draft);
     await user.click(pane.getByRole("button", { name: "Send" }));
     await tick(0);
     expect(send).toHaveBeenCalledTimes(1);
@@ -1885,23 +1896,35 @@ test("an unchanged Compose resend after a 503 then 400 uses the original request
       path: "/api/v1/agents/planner-session/messages",
     });
 
-    failure = refused;
     await jump(1_000);
     expect(send).toHaveBeenCalledTimes(2);
     expect(send.mock.calls[1]?.[0]).toEqual(wire);
     expect(send.mock.calls[1]?.[1].key).toBe(bounds.key);
-    expect(pane.getByText(`Couldn't send — ${refused.message}`)).toBeVisible();
+    expect(pane.getByText(`Couldn't send — ${refused}`)).toBeVisible();
+
+    await pickIssue(user);
+    expect(pane.queryByText(movedNote("as a direct message"))).not.toBeInTheDocument();
+    expect(pane.queryByText(`Couldn't send — ${refused}`)).not.toBeInTheDocument();
+    await pickIssue(user, "No issue");
+    expect(pane.getByRole("textbox", { name: "Comment" })).toHaveValue(draft);
+    expect(pane.getByText(`Couldn't send — ${refused}`)).toBeVisible();
 
     send.mockResolvedValueOnce(message(planner.session_id, body, []));
     await user.click(pane.getByRole("button", { name: "Retry" }));
     await tick(0);
     expect(send).toHaveBeenCalledTimes(3);
     expect(send.mock.calls[2]?.[0]).toEqual(wire);
-    expect(send.mock.calls[2]?.[1].key).toBe(bounds.key);
+    expect(send.mock.calls[2]?.[1].key).not.toBe(bounds.key);
     expect(pane.getByRole("region", { name: "Where your message went" })).toBeVisible();
+    await user.click(pane.getByRole("button", { name: "Done" }));
+    expect(dialog.onClose).toHaveBeenCalledTimes(1);
+    session = renderSessionRow(planner, dialog.queryClient);
+    expect(within(session.container).queryByTestId("agent-send-held")).not.toBeInTheDocument();
   } finally {
+    session?.unmount();
     dialog.restore();
     realClock();
+    listIssues.mockRestore();
     getMessageThread.mockRestore();
     send.mockRestore();
   }
@@ -2147,7 +2170,7 @@ test("a returning recipient can send to another issue and still retry the origin
   }
 });
 
-test("an unchanged stopped send reuses its key ahead of a newer definitive refusal", async () => {
+test("resending a stopped send reuses its key and clears the newer refusal at that address", async () => {
   const original = "/aside Keep the original request.";
   const edited = "Send this instead.";
   const down = new ApiError(503, { code: "UNAVAILABLE", error: "The server is down" });
@@ -2176,11 +2199,17 @@ test("an unchanged stopped send reuses its key ahead of a newer definitive refus
     await user.click(pane.getByRole("button", { name: "Send" }));
     await tick(0);
     expect(pane.getByText(`Couldn't send — ${refusal.message}`)).toBeVisible();
+    expect(pane.getByText(STOPPED_NOTE)).toBeVisible();
+    expect(pane.getByRole("button", { name: "Retry" })).toBeVisible();
+    expect(pane.queryByRole("button", { name: "Discard" })).not.toBeInTheDocument();
     expect(send.mock.calls[editedAt]?.[0].body).toMatchObject({ body: edited });
     expect(send.mock.calls[editedAt]?.[1].key).not.toBe(first[1].key);
 
-    await user.clear(pane.getByRole("textbox", { name: "Comment" }));
+    const field = pane.getByRole("textbox", { name: "Comment" });
+    await user.clear(field);
     await write(user, "Comment", original);
+    expect(field).toBeVisible();
+    expect(field).toHaveValue(original);
     send.mockResolvedValueOnce(message(planner.session_id, "Keep the original request.", []));
     const retriedAt = send.mock.calls.length;
     await user.click(pane.getByRole("button", { name: "Send" }));
@@ -2191,10 +2220,7 @@ test("an unchanged stopped send reuses its key ahead of a newer definitive refus
     await user.click(pane.getByRole("button", { name: "Done" }));
     expect(dialog.onClose).toHaveBeenCalledTimes(1);
     session = renderSessionRow(planner, dialog.queryClient);
-    const turn = within(within(session.container).getByTestId("agent-send-held"));
-    expect(turn.getByText(edited)).toBeVisible();
-    expect(turn.getByText(`Could not send: ${refusal.message}`)).toBeVisible();
-    expect(turn.getByRole("button", { name: "Retry" })).toBeVisible();
+    expect(within(session.container).queryByTestId("agent-send-held")).not.toBeInTheDocument();
   } finally {
     session?.unmount();
     dialog.restore();
