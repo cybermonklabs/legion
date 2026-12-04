@@ -27,27 +27,28 @@ func capTopicOf(t *testing.T, key string, role claim.Role) string {
 	return "the " + string(role) + " at `" + notify.RoleTopicPrefix + treeRoleToken(t, key, role) + "`"
 }
 
-// capPromptWords is the prompt the review round cap of 3 sends each agent of task of key
-// (capPrompt), spelled out here so that a change of its words is a change this test reads: counted
-// is the rounds counted, topics the agents with their role topics as the prompt lists them, and
-// readers the agents that read the implementer's patch.
-func capPromptWords(key, task string, counted int, topics, readers string) string {
-	return "Task " + task + " of " + key + " reached review_round_cap=3 with " + strconv.Itoa(counted) + " counted review rounds," +
+// capPromptWords is the prompt the review round cap of 3 sends each agent of task of key at 3
+// counted rounds (capPrompt), spelled out here so that a change of its words is a change this test
+// reads: topics is the agents with their role topics as the prompt lists them, and read the agents
+// that read the implementer's patch with the verb that agrees with them ("the reviewer reads",
+// "the tester and the reviewer read").
+func capPromptWords(key, task, topics, read string) string {
+	return "Task " + task + " of " + key + " reached review_round_cap=3 with 3 counted review rounds," +
 		" so Legion prompts each agent of the task's implementation, testing and review steps: " + topics + "." +
 		" Talk to each other directly on Envoy, on those role topics, and agree on one list of every finding still open," +
 		" each with its file, its line and what closes it." +
-		" The implementer records that list on " + key + " and closes it with one final patch, and " + readers + " read that patch against the list." +
+		" The implementer records that list on " + key + " and closes it with one final patch, and " + read + " that patch against the list." +
 		" An observation that is no correctness defect in the patch's own lines goes on the issue and starts no round." +
 		" This prompt moves no phase and holds no step: the round ends as every review round ends, with an approval or a request for changes."
 }
 
 // defaultCapPrompt is the prompt the review round cap of 3 sends each agent of LEGION-208's task
-// default, the implementer, the tester and the reviewer, at counted rounds.
-func defaultCapPrompt(t *testing.T, counted int) string {
+// default, the implementer, the tester and the reviewer, at 3 counted rounds.
+func defaultCapPrompt(t *testing.T) string {
 	t.Helper()
 	topics := capTopicOf(t, "LEGION-208", claim.RoleImplementer) + ", " + capTopicOf(t, "LEGION-208", claim.RoleTester) +
 		" and " + capTopicOf(t, "LEGION-208", claim.RoleReviewer)
-	return capPromptWords("LEGION-208", "default", counted, topics, "the tester and the reviewer")
+	return capPromptWords("LEGION-208", "default", topics, "the tester and the reviewer read")
 }
 
 // promptsTo is one role message of body to each of roles of key, in order: the prompt the review
@@ -92,17 +93,9 @@ func writers(t *testing.T, pool *pgxpool.Pool, query string, args ...any) []stri
 	if err != nil {
 		t.Fatalf("read the writers of %q: %v", query, err)
 	}
-	defer rows.Close()
-	var named []string
-	for rows.Next() {
-		var xmin string
-		if err := rows.Scan(&xmin); err != nil {
-			t.Fatalf("scan a writer: %v", err)
-		}
-		named = append(named, xmin)
-	}
-	if err := rows.Err(); err != nil {
-		t.Fatalf("iterate the writers: %v", err)
+	named, err := pgx.CollectRows(rows, pgx.RowTo[string])
+	if err != nil {
+		t.Fatalf("scan the writers of %q: %v", query, err)
 	}
 	return named
 }
@@ -117,9 +110,9 @@ func writers(t *testing.T, pool *pgxpool.Pool, query string, args ...any) []stri
 // which the notice tells. Each prompt names the issue, the task, the count and the three role
 // topics, and asks for one list of every open finding and one final patch. The cap's message, which
 // the notice carries, names the agents it prompted. The prompt moves nothing: the issue goes to
-// implementing as on main, and no step is held. No role message goes to the architect's claim, whose
-// word is the pr-blocked notice, and the outbox holds no role message but the three prompts. The
-// fourth request for changes prompts nobody and tells the architect nothing.
+// implementing as on main, and no step is held. The outbox holds no role message but the three
+// prompts, so none goes to the architect, whose word is the pr-blocked notice. The fourth request
+// for changes prompts nobody and tells the architect nothing.
 //
 // A round with an open merge request at the head is a conflict round, and prompts nobody, though
 // the rounds behind it are one short of the cap; the counted round after it reaches the cap and
@@ -141,17 +134,15 @@ func TestTheReviewRoundCapPromptsTheAgentsOfTheTask(t *testing.T) {
 		}
 
 		reviewerRequestsChanges(t, pool, engine, "3", headOne)
-		prompts := promptsTo(t, "LEGION-208", defaultCapPrompt(t, 3), claim.RoleImplementer, claim.RoleTester, claim.RoleReviewer)
+		prompts := promptsTo(t, "LEGION-208", defaultCapPrompt(t), claim.RoleImplementer, claim.RoleTester, claim.RoleReviewer)
 		assertRoleMessages(t, pool, "LEGION-208", prompts)
-		architect := roleToken(t, claim.RoleArchitect)
-		var toArchitect, all int
-		if err := pool.QueryRow(t.Context(), `select count(*) filter (where payload->>'role' = $1), count(*) from outbox where kind = 'role_message'`,
-			architect).Scan(&toArchitect, &all); err != nil {
+		var all int
+		if err := pool.QueryRow(t.Context(), "select count(*) from outbox where kind = 'role_message'").Scan(&all); err != nil {
 			t.Fatalf("count the role messages: %v", err)
 		}
-		if toArchitect != 0 || all != len(prompts) {
-			t.Fatalf("the outbox holds %d role messages, %d of them to the architect's claim %s, want the %d prompts and none to the architect: its word is the pr-blocked notice",
-				all, toArchitect, architect, len(prompts))
+		if all != len(prompts) {
+			t.Fatalf("the outbox holds %d role messages, want the %d prompts and no other role message: the architect's word is the pr-blocked notice",
+				all, len(prompts))
 		}
 		prompted := writers(t, pool, "select distinct xmin::text from outbox where issue = $1 and kind = 'role_message'", "LEGION-208")
 		told := writers(t, pool, "select distinct xmin::text from outbox where issue = $1 and kind = 'notice' and payload->>'kind' = 'pr-blocked'", "LEGION-208")
@@ -210,7 +201,7 @@ func TestTheReviewRoundCapPromptsTheAgentsOfTheTask(t *testing.T) {
 
 		mergesForward(t, pool, engine, conflictedHead, mergedHead, time.Date(2026, 9, 24, 0, 0, 0, 0, time.UTC))
 		reviewerRequestsChanges(t, pool, engine, "2", mergedHead)
-		assertCapPrompts(t, pool, "LEGION-208", promptsTo(t, "LEGION-208", defaultCapPrompt(t, 3), claim.RoleImplementer, claim.RoleTester, claim.RoleReviewer))
+		assertCapPrompts(t, pool, "LEGION-208", promptsTo(t, "LEGION-208", defaultCapPrompt(t), claim.RoleImplementer, claim.RoleTester, claim.RoleReviewer))
 		want := "Issue reached review_round_cap=3: 3 rounds counted, 1 conflict rounds not counted." + capPromptedOnDefault
 		if messages, blocked := capPosts(t, pool); len(messages) != 1 || messages[0] != want || blocked != 1 {
 			t.Fatalf("the counted round after the conflict round posted %q and %d pr-blocked notices, want one message %q and one notice", messages, blocked, want)
@@ -234,13 +225,36 @@ func TestTheReviewRoundCapPromptsTheAgentsOfTheTask(t *testing.T) {
 
 		topics := capTopicOf(t, root.Key, claim.RoleImplementer) + ", " + capTopicOf(t, root.Key, "checker") +
 			" and " + capTopicOf(t, root.Key, claim.RoleReviewer)
-		body := capPromptWords(root.Key, "a", 3, topics, "the checker and the reviewer")
+		body := capPromptWords(root.Key, "a", topics, "the checker and the reviewer read")
 		assertRoleMessages(t, pool, root.Key, promptsTo(t, root.Key, body, claim.RoleImplementer, "checker", claim.RoleReviewer))
 		want := "Issue reached review_round_cap=3: 3 rounds counted, 0 conflict rounds not counted. Legion prompted the implementer," +
 			" the checker and the reviewer of task a to agree on one list of every finding still open, which the implementer records" +
 			" on the issue and closes with one final patch."
 		if notices := noticesOf(t, pool, root.Key, "pr-blocked"); len(notices) != 1 || notices[0].Reason != want {
 			t.Fatalf("the pr-blocked notices = %+v, want one carrying %q", notices, want)
+		}
+	})
+
+	// The agents that read the implementer's patch take a verb that agrees with them: one reader
+	// reads, and two read (capPrompt).
+	t.Run("the prompt's verb agrees with the agents that read the patch", func(t *testing.T) {
+		topic := func(role claim.Role) string { return capTopicOf(t, "LEGION-208", role) }
+		for _, tc := range []struct {
+			roles        []claim.Role
+			topics, read string
+		}{
+			{roles: []claim.Role{claim.RoleImplementer, claim.RoleReviewer},
+				topics: topic(claim.RoleImplementer) + " and " + topic(claim.RoleReviewer), read: "the reviewer reads"},
+			{roles: []claim.Role{claim.RoleImplementer, claim.RoleTester, claim.RoleReviewer},
+				topics: topic(claim.RoleImplementer) + ", " + topic(claim.RoleTester) + " and " + topic(claim.RoleReviewer), read: "the tester and the reviewer read"},
+		} {
+			agents := make([]addressedRole, len(tc.roles))
+			for i, role := range tc.roles {
+				agents[i] = addressedRole{token: claim.Token(treeRoleToken(t, "LEGION-208", role)), role: role, issue: "LEGION-208"}
+			}
+			if got, want := capPrompt("LEGION-208", "default", 3, 3, agents), capPromptWords("LEGION-208", "default", tc.topics, tc.read); got != want {
+				t.Errorf("the prompt to %v = %q, want %q", tc.roles, got, want)
+			}
 		}
 	})
 }

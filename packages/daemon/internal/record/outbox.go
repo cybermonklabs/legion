@@ -2017,22 +2017,23 @@ func (WorkspaceRemove) OutboxKind() OutboxKind { return OutboxKindWorkspaceRemov
 // recipient can read the pull request's checks on GitHub for itself.
 //
 // A role whose claim is released is told nothing either, and is not woken for the message: the
-// row finishes without a publish. The message's three senders in the workflow - tellChecks (a CI
-// settlement), tellGateMoved (a design gate's move) and tellStuckMergeState (an approved round
-// stuck on its merge state) - only inform; before a release stopped its session cleanly, such a
-// message to a released role was dropped all the same once that session expired; and a wake for
-// each would start a pod for every CI settlement and every gate move, once per released role.
+// row finishes without a publish. The message's senders in the workflow - tellChecks (a CI
+// settlement), tellGateMoved (a design gate's move), tellStuckMergeState (an approved round stuck
+// on its merge state), memoryGuardKill (a role's process stopped for memory), awaitChildren (a
+// merge forward a move into awaiting_children dropped) and recordRound (the review round cap's
+// prompt to the agents of a task) - only inform; before a release stopped its session cleanly,
+// such a message to a released role was dropped all the same once that session expired; and a
+// wake for each would start a pod for every CI settlement and every gate move, once per released
+// role.
 // Published, the message would meet a released role as one nobody holds: the listener answers
 // holder_lapsed, or unclaimed once the reaper has freed the claim, and raises the role's wake
 // beside either, so the pod would come back for a message the row had already dropped. The one
 // exception is a row a project's pause held for a role a pause stopped: without the pause the role
 // would have had the message, so the row is published to the role after the resume, and that
 // publish wakes it (internal/daemon's outbox.roleMessage, R4 of dispatch://INFRA-3759).
-// The review round cap's prompt (workflow's recordRound, capPrompt) is a role message too, one to
-// each agent of a task's implementation, testing and review steps, and it is delivered by the same
-// rule: it asks those agents to agree on one list of the findings still open and moves nothing,
-// and the cap's message, which the architect's pr-blocked notice carries, names each agent it was
-// sent to, so the architect can ask again an agent the prompt did not reach.
+// The cap's message, which the architect's pr-blocked notice carries, names each agent the cap's
+// prompt was addressed to, and leaves out one whose claim could not be named (workflow's capAgents,
+// logUnnamable).
 // A conflict notice (Conflict set) describes an ongoing conflict, not a past event. Its row waits
 // for the recipient's session, wakes a released role, and is checked against the current issue,
 // pull request and the notice's owner on the record (PullRequest.ConflictNotice) at each attempt.

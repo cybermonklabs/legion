@@ -1978,7 +1978,11 @@ func capPrompt(issue, task string, value, counted int, agents []addressedRole) s
 	}
 	read := ""
 	if len(readers) > 0 {
-		read = ", and " + listed(readers, "and") + " read that patch against the list"
+		verb := "read"
+		if len(readers) == 1 {
+			verb = "reads"
+		}
+		read = ", and " + listed(readers, "and") + " " + verb + " that patch against the list"
 	}
 	return fmt.Sprintf("Task %s of %s reached review_round_cap=%d with %d counted review rounds, so Legion prompts each agent of the task's implementation, testing and review steps: %s. "+
 		"Talk to each other directly on Envoy, on those role topics, and agree on one list of every finding still open, each with its file, its line and what closes it. "+
