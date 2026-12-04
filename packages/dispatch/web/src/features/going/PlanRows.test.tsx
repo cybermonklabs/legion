@@ -7,6 +7,7 @@ import { MemoryRouter } from "react-router-dom";
 
 import { realClock, tick } from "../../__tests__/fake-clock";
 import { keyedAttempt } from "../../__tests__/keyed-attempt";
+import { pickNamed } from "../../__tests__/list-picks";
 import { renderWithQueries } from "../../__tests__/query-provider";
 import { answerRoute } from "../../__tests__/send-answers";
 import { ApiError, api, type WriteBounds } from "../../api/client";
@@ -35,7 +36,7 @@ import { useOpenPlan } from "./usePlan";
 // The plan card of a plan that waits (design v3, state 6; spec R4, R5, R7): its title made from
 // its rows and its approval mode linked to its setting; each kind of row in the issue page's words
 // - a change of fields, a new issue, a message, a row that takes something out, a row whose item
-// changed - the page's own priority menu and label picker to edit a value; why a row waits in
+// changed - the page's own priority list and label picker to edit a value; why a row waits in
 // Auto-review; Approve, which counts the ticked rows that wait, and Discard; and the card's keys.
 
 function row(number: number, extra: Partial<GoingPlanRow>): GoingPlanRow {
@@ -159,11 +160,12 @@ function fieldOf(drawn: HTMLElement, field: string): HTMLElement {
   return found;
 }
 
-/** The words `element` shows: its text without the options of a menu, which show only once the
- *  menu is opened, with its spaces run together. */
+/** The words `element` shows: its text without what is hidden - a menu's options, which show only
+ *  once the menu is opened, and the hidden name a single pick's trigger is labelled by
+ *  (`MultiSelect`) - with its spaces run together. */
 function shownText(element: HTMLElement): string {
   const copy = element.cloneNode(true) as HTMLElement;
-  for (const menu of copy.querySelectorAll("select")) menu.remove();
+  for (const hidden of copy.querySelectorAll("select, [hidden]")) hidden.remove();
   return (copy.textContent ?? "").replace(/\s+/gu, " ").trim();
 }
 
@@ -446,17 +448,22 @@ test("the priority menu and the label picker edit a value, the row says Edited, 
     expect(within(drawnRow(0)).queryByTestId("going-plan-edited")).toBeNull();
 
     // Each line has one Edit, whatever its field; it swaps the value for the issue page's own
-    // control, here its priority menu.
-    expect(screen.queryByRole("combobox", { name: "Priority of DEMO-10" })).toBeNull();
+    // control, here its priority list, open on the row's value.
+    expect(screen.queryByRole("button", { name: pickNamed("Priority of DEMO-10") })).toBeNull();
     await user.click(
       within(fieldOf(drawnRow(0), "priority")).getByRole("button", { name: "Edit priority" })
     );
-    await user.selectOptions(screen.getByRole("combobox", { name: "Priority of DEMO-10" }), "1");
+    const priorities = await screen.findByRole("listbox", { name: "Priority of DEMO-10 options" });
+    expect(within(priorities).getByRole("option", { name: "P2" })).toHaveAttribute(
+      "aria-selected",
+      "true"
+    );
+    await user.click(within(priorities).getByRole("option", { name: "P1" }));
     const priority = fieldOf(drawnRow(0), "priority");
     expect(within(priority).getByTestId("going-plan-edited")).toHaveTextContent("Edited");
     expect(priority).toHaveTextContent(/^Priority: No priority → P1/u);
     // The pick puts the value back in its words.
-    expect(screen.queryByRole("combobox", { name: "Priority of DEMO-10" })).toBeNull();
+    expect(screen.queryByRole("button", { name: pickNamed("Priority of DEMO-10") })).toBeNull();
 
     // The labels' Edit opens the issue page's label picker over them.
     await user.click(
@@ -1381,12 +1388,15 @@ test("the status menu and the assignee picker edit a row's values, and Approve c
     await user.click(
       within(fieldOf(drawnRow(0), "assignee")).getByRole("button", { name: "Edit assignee" })
     );
-    const assignee = screen.getByRole("combobox", { name: "Assignee of DEMO-5" });
-    expect(assignee).toHaveValue("alice");
-    // The picker reads who has signed in once the person reaches for it, as on the issue page.
-    await user.hover(assignee);
-    await waitFor(() => expect(within(assignee).getAllByRole("option")).toHaveLength(3));
-    await user.selectOptions(assignee, "bob");
+    // The Edit opens the shared list, on the row's value; it reads who has signed in once the
+    // person reaches for it, as on the issue page.
+    const assignees = await screen.findByRole("listbox", { name: "Assignee of DEMO-5 options" });
+    await waitFor(() => expect(within(assignees).getAllByRole("option")).toHaveLength(3));
+    expect(within(assignees).getByRole("option", { name: "alice" })).toHaveAttribute(
+      "aria-selected",
+      "true"
+    );
+    await user.click(within(assignees).getByRole("option", { name: "bob" }));
     expect(
       within(fieldOf(drawnRow(0), "assignee")).getByTestId("going-plan-edited")
     ).toBeInTheDocument();

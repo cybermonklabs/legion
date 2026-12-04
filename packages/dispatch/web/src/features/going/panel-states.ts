@@ -8,9 +8,10 @@
 /** Where the conversation is: nowhere, over the page, or at the side. */
 export type PanelPlace = "closed" | "over" | "side";
 
-/** What the person does: Ctrl-K or Cmd-K, Ctrl-Shift-K or Cmd-Shift-K, the bar's "Keep at the
- *  side" button, Esc in a box with words in it, Esc in an empty box (`working`: whether the
- *  conversation's run works then), a navigation to another page, or a click on the page. */
+/** What the person does: `$mod+k` (Ctrl-K, Cmd-K on a Mac), `$mod+Shift+k` (Ctrl-Shift-K,
+ *  Cmd-Shift-K on a Mac), the bar's "Keep at the side" button, Esc in a box with words in it, Esc
+ *  in an empty box (`working`: whether the conversation's run works then), a navigation to another
+ *  page, or a click on the page. */
 export type PanelEvent =
   | { readonly kind: "mod_k" }
   | { readonly kind: "mod_shift_k" }

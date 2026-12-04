@@ -220,7 +220,7 @@ function openEditor(row: HTMLElement): void {
 }
 
 /** The card's keys on its rows (`usePlanCardKeys`). A key pressed in a control of a row - an edit
- *  box, the priority menu, the label picker - is that control's. */
+ *  box, the priority list, the label picker - is that control's. */
 function onRowKey(event: KeyboardEvent<HTMLUListElement>): void {
   const row = event.target;
   if (

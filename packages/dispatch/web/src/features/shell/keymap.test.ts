@@ -97,22 +97,31 @@ test("? matches the shifted character and $mod matches the platform's command ke
   expect(priority.fired()).toBe(1);
 });
 
-test("$mod+Shift+k matches Meta+Shift+K and Control+Shift+K, and neither K alone nor $mod+k", () => {
-  const { keymap, press } = harness();
-  const bar = binding("search", "$mod+k");
-  const side = binding("search-side", "$mod+Shift+k");
-  keymap.register("global", [bar.definition, side.definition]);
+// The side panel's `$mod+Shift+k` reads `$mod` by the platform, as `$mod+k` does: Cmd+Shift+K on a
+// Mac and Control+Shift+K elsewhere, never the other platform's. Shift tells it from the bar's
+// `$mod+k`, and K alone is neither.
+test("$mod+Shift+k matches Cmd+Shift+K on a Mac and Control+Shift+K elsewhere, and neither K alone nor $mod+k", () => {
+  for (const [isMac, own, other] of [
+    [true, { metaKey: true }, { ctrlKey: true }],
+    [false, { ctrlKey: true }, { metaKey: true }],
+  ] as const) {
+    const platform = isMac ? "on a Mac" : "elsewhere";
+    const { keymap, press } = harness(isMac);
+    const bar = binding("search", "$mod+k");
+    const side = binding("search-side", "$mod+Shift+k");
+    keymap.register("global", [bar.definition, side.definition]);
 
-  expect(press("K", { metaKey: true, shiftKey: true })).toBe(true);
-  expect(press("K", { ctrlKey: true, shiftKey: true })).toBe(true);
-  expect(side.fired()).toBe(2);
-  expect(bar.fired()).toBe(0);
+    expect(press("K", { ...own, shiftKey: true }), `$mod+Shift+K ${platform}`).toBe(true);
+    expect(press("K", { ...other, shiftKey: true }), `the other modifier ${platform}`).toBe(false);
+    expect(side.fired(), platform).toBe(1);
+    expect(bar.fired(), platform).toBe(0);
 
-  expect(press("K", { shiftKey: true })).toBe(false);
-  expect(press("k")).toBe(false);
-  expect(press("k", { ctrlKey: true })).toBe(true);
-  expect(side.fired()).toBe(2);
-  expect(bar.fired()).toBe(1);
+    expect(press("K", { shiftKey: true }), `Shift+K ${platform}`).toBe(false);
+    expect(press("k"), `K ${platform}`).toBe(false);
+    expect(press("k", own), `$mod+K ${platform}`).toBe(true);
+    expect(side.fired(), platform).toBe(1);
+    expect(bar.fired(), platform).toBe(1);
+  }
 });
 
 test("$mod+Alt+m preserves AltGr typing away from a Mac and matches Option's physical M key on one", () => {
