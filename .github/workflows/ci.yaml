@@ -323,6 +323,7 @@ jobs:
       packages: write
       actions: read
       checks: write
+      attestations: read
     uses: ./.github/workflows/ci-job-ci-images.yaml
     with:
       ci-ok-changes: ${{ toJSON(needs.changes) }}

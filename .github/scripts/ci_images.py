@@ -1,8 +1,9 @@
 """How this repository reads .github/ci-images.yaml: the grammar of a container image
 reference, the repository a row names with Docker Hub's implicit `library/` written out, the
 kind of row it is, the tag that kind and its digest give it, and, for a row this repository
-builds, the hash of the whole recipe its image is built from and the tag that names main's image
-of that recipe.
+builds, the hash of the whole recipe its image is built from, the tag that names main's image
+of that recipe, and the arguments of the call that asks GitHub whether main's publisher
+attested an image.
 
 check-ci-images.sh, mirror-ci-images.sh, check-bun-version.sh and check-playwright-version.sh,
 and the `row` and `export` steps of .github/workflows/browser-image.yaml, import it from the
@@ -129,6 +130,38 @@ def recipe_tag(dockerfile: str, recipe: str) -> str:
     image to pin. It is a pointer and not a proof: any writer of the package can move a tag, so
     pin-built checks the image's label and its attestation before it pins the digest."""
     return f"{PurePosixPath(dockerfile).stem}-recipe-{recipe[:12]}"
+
+
+# The ref the publisher's run must carry for an attestation to count as main's. The identity the
+# certificate of that run names is the publisher workflow's file at this ref.
+BROWSER_SOURCE_REF = "refs/heads/main"
+
+
+def browser_publisher_identity(repository: str) -> str:
+    """The certificate identity of main's publisher, .github/workflows/browser-image-publish.yaml
+    at BROWSER_SOURCE_REF, in `repository` (<owner>/<name>): what an attestation of the browser
+    image must name for GitHub to say that main's publisher made it."""
+    return (
+        f"https://github.com/{repository}/.github/workflows/browser-image-publish.yaml"
+        f"@{BROWSER_SOURCE_REF}"
+    )
+
+
+def browser_attestation_verify_args(registry: str, digest: str, repository: str) -> list[str]:
+    """The arguments of the `gh attestation verify` call that asks GitHub whether main's
+    publisher attested the image `registry`@`digest`, `repository` being <owner>/<name>: the
+    publisher's identity on BROWSER_SOURCE_REF, that same ref as the run's source ref, and no
+    self-hosted runner.
+
+    This is the one place those arguments are written. Rule 11 of check-ci-images.sh and
+    `mirror-ci-images.sh pin-built` both call gh with this list, so the check that refuses a
+    `built` row and the tool that pins one ask GitHub one question, and a second copy of the
+    arguments cannot drift from the first."""
+    return [
+        "attestation", "verify", f"oci://{registry}@{digest}", "--repo", repository,
+        "--cert-identity", browser_publisher_identity(repository),
+        "--source-ref", BROWSER_SOURCE_REF, "--deny-self-hosted-runners",
+    ]
 
 
 # ---------------------------------------------------------------- a built row's build recipe

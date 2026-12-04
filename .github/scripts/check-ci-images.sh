@@ -21,9 +21,11 @@
 #            ci.yaml's lint job runs it, and lint runs on every non-draft run. A change that
 #            names a third-party registry again can touch any file of the tree, and an image
 #            filter names few of those files, so this half must read every change.
-#   package  the two refusals that read the package, over the network. ci.yaml's ci-images job
-#            runs them, after the copy of that same job. The ci_images filter selects that job
-#            and names every file that decides what the copy and these reads do:
+#   package  the three refusals that read the package, over the network: rules 9 and 10 read
+#            ghcr.io, and rule 11 runs `gh attestation verify` against GitHub, which needs a
+#            token holding `attestations: read`. ci.yaml's ci-images job runs them, after the
+#            copy of that same job. The ci_images filter selects that job and names every file
+#            that decides what the copy and these reads do:
 #            .github/ci-images.yaml, the two scripts, .github/scripts/ci_images.py (the
 #            reference grammar both read a row with), .github/docker/browser.Dockerfile (rule
 #            10 hashes it), .github/actions/install-crane and ci.yaml itself. The package can
@@ -138,9 +140,28 @@
 #      image's label, which the build that made the image writes, so it passes any image at the
 #      row's digest whose label carries this tree's recipe hash, whatever built its bytes, and a
 #      pull request's run can push such an image, since ci.yaml's ci-images job holds
-#      `packages: write` on the package. Before approving a change that moves the row, verify
-#      its proposed digest from a trusted checkout as .github/ci-notes/browser-image-publish.md
-#      describes. The package check does not verify that attestation.
+#      `packages: write` on the package. The label is not provenance: rule 11 below is the rule
+#      that asks for that. Before approving a change that moves the row, still verify its
+#      proposed digest from a trusted checkout as .github/ci-notes/browser-image-publish.md
+#      describes, because a pull request runs its own copy of rule 11.
+#  11. a `built` row whose image the package holds and main's publisher did not attest. Rule 10
+#      reads a label, which says which recipe the bytes were built from and not who built
+#      them, so for each `built` row rule 9 found in the package this mode runs one `gh
+#      attestation verify` of the row's image, asking for an attestation made by the identity
+#      of .github/workflows/browser-image-publish.yaml at refs/heads/main, with `--source-ref
+#      refs/heads/main` and `--deny-self-hosted-runners`. An image that only a pull request's
+#      run attested, or that the publisher attested from another ref, has no such attestation.
+#      A row GitHub does not verify is refused at once, naming the row, that identity and gh's
+#      own words, and rule 10 does not read it. The rule makes one call and neither waits nor
+#      retries for an attestation to appear: `pin-built` moves a row only onto an image that
+#      is already attested, and no pull request's run pushes the browser image, so no honest
+#      run reads a row ahead of the attestation it would wait for. A verifier that cannot
+#      start, or that gives no answer in 120 seconds, is refused the same way, naming that: a
+#      read that did not happen is never a pass. The rule runs whatever rule 10 decides, so a
+#      change that edits the recipe, whose pin behind it rule 10 admits, is held to that pin's
+#      attestation too. The call's arguments are .github/scripts/ci_images.py's
+#      browser_attestation_verify_args, which `pin-built` calls gh with as well, so the check
+#      that refuses a row and the tool that pins one ask GitHub one question.
 #
 # CI'S REACH is every .github/workflows/*.yaml, every .github/actions/*/action.yml, and each
 # other file a CI job runs that names an image. The first two kinds come from those two globs;
@@ -183,7 +204,7 @@
 # Files are discovered by walking the tree, not by asking git, so an unsnapshotted change cannot
 # read green locally.
 #
-# CHECKS 9 AND 10 AND THE NETWORK. The package mode's read of the package is one anonymous token
+# CHECKS 9 TO 11 AND THE NETWORK. The package mode's read of the package is one anonymous token
 # request (`GET https://ghcr.io/token?scope=repository:cybermonklabs/legion/ci:pull&service=ghcr.io`)
 # and one `HEAD https://ghcr.io/v2/cybermonklabs/legion/ci/manifests/<digest>` per row, with an
 # `Accept` naming the four index and manifest media types. Rule 10 adds, for each `built` row
@@ -197,6 +218,14 @@
 # would hold a row to the label of an image this repository never built. A read that fails for
 # any reason — no crane on PATH, a refusal from the registry, an image carrying no label — is a
 # refusal naming what failed, never a pass.
+# Rule 11 adds, for each `built` row the package holds, one `gh attestation verify` of
+# ghcr.io/cybermonklabs/legion/ci@<digest>, which reads the image's attestations from GitHub
+# with the token in GH_TOKEN: that token needs `attestations: read`, which ci.yaml's ci-images
+# job grants and ci-job-ci-images.yaml hands the package step as GH_TOKEN. The call has stdin
+# closed, its stdout and stderr captured and a limit of 120 seconds, and it is made once: it
+# does not go through gh-read.sh, whose wait would hold the job through a rate limit. A call
+# that cannot start, that passes the limit or that exits non-zero is a refusal naming what
+# happened, never a pass.
 # CI_IMAGES_MANIFEST_HEAD is the seam both reads hang on: when it is set, this check runs
 # `"$CI_IMAGES_MANIFEST_HEAD" <digest>` once per row instead of reaching ghcr.io or running
 # crane, and reads what the command prints on stdout — the HTTP status code of the HEAD (200 =
@@ -208,6 +237,14 @@
 # prints the label its rule 10 cases drive the comparison with, and mirror-ci-images.test.sh
 # drives rule 9 with it over the repository's own rows, so no case of either test reaches the
 # network.
+# CI_IMAGES_ATTESTATION_VERIFY is the seam rule 11's call hangs on: when it is set, this check
+# runs the command it names in place of `gh`, given the same ten arguments (`attestation verify
+# oci://ghcr.io/cybermonklabs/legion/ci@<digest> --repo cybermonklabs/legion --cert-identity
+# <the publisher's identity> --source-ref refs/heads/main --deny-self-hosted-runners`) with
+# stdin closed, and reads its exit status (0 = verified) and its stderr, which a refusal
+# quotes. check-ci-images.test.sh and mirror-ci-images.test.sh set it to a stand-in of their
+# own for every case that runs the package mode over a `built` row, so no case of either test
+# reaches GitHub. CI's package step sets nothing and runs the real gh.
 #
 # Run from anywhere: .github/scripts/check-ci-images.sh tree
 #                    .github/scripts/check-ci-images.sh package
@@ -245,11 +282,14 @@ from typing import NamedTuple
 import yaml
 
 from ci_images import (
+    BROWSER_SOURCE_REF,
     BUILD_WORKFLOW,
     BUILT,
     DIGEST,
     SOURCE_LABEL,
     UPSTREAM,
+    browser_attestation_verify_args,
+    browser_publisher_identity,
     recipe_sha256,
     row_kind,
     row_tag,
@@ -298,6 +338,12 @@ MODE = os.environ["CI_IMAGES_MODE"]
 
 REGISTRY = "ghcr.io/cybermonklabs/legion/ci"
 REPOSITORY = "cybermonklabs/legion/ci"
+# The GitHub repository whose publisher rule 11 asks about: the <owner>/<name> gh's
+# `attestation verify` takes as --repo, and the one ci_images.py's browser_publisher_identity
+# names the publisher's workflow in. REPOSITORY above is the package's path under it, not this.
+GITHUB_REPOSITORY = "cybermonklabs/legion"
+# How long rule 11 waits for its one call to answer, in seconds.
+ATTESTATION_TIMEOUT = 120
 CI_IMAGES = Path(".github/ci-images.yaml")
 MIRROR_SCRIPT = ".github/scripts/mirror-ci-images.sh"
 MIRROR_JOB = "ci.yaml's ci-images job"
@@ -665,7 +711,7 @@ def verdict(what: str, summary: str) -> None:
     raise SystemExit(0)
 
 
-# ---------------------------------------------------------------- rules 9 and 10: the package
+# ---------------------------------------------------------------- rules 9 to 11: the package
 class PackageRead(NamedTuple):
     """What this mode read about one row's digest. `status` is the HTTP status of the manifest
     HEAD rule 9 reads. `label` is the SOURCE_LABEL the image at that digest carries, which rule
@@ -874,15 +920,49 @@ def base_pin(dockerfile: str) -> tuple[str, str]:
     return pins[0], ""
 
 
+def attestation_gap(digest: str) -> str:
+    """Rule 11's one call: why GitHub does not say that main's publisher attested the image at
+    `digest`, as the clause a refusal ends its account with, or "" where it does.
+
+    The command is the one CI_IMAGES_ATTESTATION_VERIFY names, else `gh`, and the arguments are
+    ci_images.py's browser_attestation_verify_args, the list `pin-built` calls gh with too.
+    The call is made once, with stdin closed and stdout and stderr captured; there is no retry,
+    and it does not go through gh-read.sh, whose wait would hold the job through a rate limit.
+    A command that cannot start and one that passes ATTESTATION_TIMEOUT seconds are refusals,
+    each naming what happened: a read that did not happen is never a pass."""
+    command = os.environ.get("CI_IMAGES_ATTESTATION_VERIFY") or "gh"
+    try:
+        done = subprocess.run(
+            [command, *browser_attestation_verify_args(REGISTRY, digest, GITHUB_REPOSITORY)],
+            stdin=subprocess.DEVNULL, capture_output=True, text=True, errors="replace",
+            check=False, timeout=ATTESTATION_TIMEOUT,
+        )
+    except subprocess.TimeoutExpired:
+        return (
+            f"the verifier {one_line(command)} did not answer within {ATTESTATION_TIMEOUT} "
+            f"seconds."
+        )
+    except OSError as error:
+        return (
+            f"the verifier {one_line(command)} could not start "
+            f"({type(error).__name__}: {one_line(error)})."
+        )
+    if done.returncode == 0:
+        return ""
+    said = one_line(done.stderr)
+    return f"gh said: {said}." if said else f"gh said nothing on stderr (exit {done.returncode})."
+
+
 if MODE == PACKAGE:
     # Rule 1, a row's own shape, is the tree mode's, and that mode reads every change. A row
     # this mode cannot read is one it asks ghcr.io nothing about, so this mode names the rows
-    # the package lacks, and the built rows the package holds at other bytes than this tree's,
-    # and nothing else.
+    # the package lacks, the built rows the package holds at other bytes than this tree's, and
+    # the built rows it holds that main's publisher did not attest, and nothing else.
     problems = []
     held = 0
     compared = 0
     behind = 0
+    attested = 0
     if readable:
         reads = package_reads(readable)
         for line, kind, source, tag, digest in readable:
@@ -915,6 +995,22 @@ if MODE == PACKAGE:
             # `trouble`: a row this rule read nothing for is a row nothing held to a recipe.
             if kind != BUILT or read.status != "200":
                 continue
+            # Rule 11: rule 10's label says which recipe the bytes were built from and not who
+            # built them, so GitHub is asked once whether main's publisher attested this digest.
+            # A row it does not verify is refused here and rule 10 does not read it: that
+            # refusal is the one that matters, and a second for the same row would bury it. The
+            # rule runs whatever rule 10 would decide, a pin behind an edited recipe included.
+            gap = attestation_gap(digest)
+            if gap:
+                problems.append(
+                    f"{CI_IMAGES}:{line}: {REGISTRY}@{digest} ({tag}) has no attestation that "
+                    f"GitHub verifies as made by {browser_publisher_identity(GITHUB_REPOSITORY)}, "
+                    f"with source ref {BROWSER_SOURCE_REF}, on a GitHub-hosted runner, so nothing "
+                    f"says main's publisher built it. {gap} Move the row with {PIN_COMMAND} "
+                    f"{one_line(source)}, which pins only an image that publisher attested."
+                )
+                continue
+            attested += 1
             # Half of that recipe is BUILD_WORKFLOW's own text, so a tree without it is a tree
             # this rule cannot hash a row against, and saying so beats a traceback.
             if not Path(BUILD_WORKFLOW).is_file():
@@ -973,7 +1069,8 @@ if MODE == PACKAGE:
         f"between {CI_IMAGES} and the package",
         f"{CI_IMAGES} holds {len(readable)} row(s), {held} of them in the package, "
         f"{compared} built row(s) at the build recipe this tree holds, {behind} built row(s) "
-        f"behind the recipe this change edits",
+        f"behind the recipe this change edits; {attested} built row(s) verified against the "
+        f"main publisher",
     )
 
 

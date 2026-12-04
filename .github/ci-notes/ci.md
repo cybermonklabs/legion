@@ -2847,7 +2847,12 @@ the tool copy after it runs.
 
 packages: write is the ghcr.io push, which is `crane copy` for an image row and the
 registry API call .github/scripts/mirror-ci-tools.sh makes for a tool row; actions: read
-and checks: write are the ci-ok-report step's.
+and checks: write are the ci-ok-report step's. attestations: read is rule 11's of
+.github/scripts/check-ci-images.sh: the package step's `gh attestation verify` of each held
+`built` row reads GitHub's attestations, which that scope allows, and the step's `GH_TOKEN`
+(`${{ github.token }}`) is what hands gh that token. The reusable workflow
+.github/workflows/ci-job-ci-images.yaml names the same five scopes in its own job block, since
+a job's block sets each scope it does not name to none.
 
 ## The tool fallback proof: what it drives, what it only reasons about, and how to read it when it is red
 

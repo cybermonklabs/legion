@@ -67,10 +67,14 @@
 # file, unless its legion.browser-image.source-sha256 label carries that recipe (`crane config`)
 # and `gh attestation verify` finds an attestation of browser-image-publish.yaml on
 # refs/heads/main for its digest: any writer of the package can move a tag or write a label, and
-# only main's publisher can make that attestation. The repository is GITHUB_REPOSITORY, else the
-# one `gh repo view` names. It prints `changed <file>` for each file it rewrote. Run it from a
-# checkout of main once that workflow's run on the merge that changed the recipe is green, and
-# merge what it writes as its own pull request; .github/ci-images.yaml's header says the order.
+# only main's publisher can make that attestation. The call's arguments are
+# .github/scripts/ci_images.py's browser_attestation_verify_args, the same call rule 11 of
+# .github/scripts/check-ci-images.sh makes of every `built` row the package holds, so the tool
+# that pins an image and the check that refuses one ask GitHub one question. The repository is
+# GITHUB_REPOSITORY, else the one `gh repo view` names. It prints `changed <file>` for each file
+# it rewrote. Run it from a checkout of main once that workflow's run on the merge that changed
+# the recipe is green, and merge what it writes as its own pull request;
+# .github/ci-images.yaml's header says the order.
 #
 # Run from anywhere: .github/scripts/mirror-ci-images.sh
 #                    .github/scripts/mirror-ci-images.sh pin-built .github/docker/browser.Dockerfile
@@ -149,8 +153,15 @@ PY
     return 1
   fi
   identity="https://github.com/$repository/.github/workflows/browser-image-publish.yaml@refs/heads/main"
-  if ! verified=$(gh attestation verify "oci://$registry@$digest" --repo "$repository" \
-    --cert-identity "$identity" --source-ref refs/heads/main --deny-self-hosted-runners 2>&1); then
+  if ! verified=$(PYTHONDONTWRITEBYTECODE=1 PYTHONPATH=.github/scripts python3 -c '
+import os
+import sys
+
+from ci_images import browser_attestation_verify_args
+
+# gh takes this process over, so the status and the output the shell reads are its own.
+os.execvp("gh", ["gh", *browser_attestation_verify_args(*sys.argv[1:])])
+' "$registry" "$digest" "$repository" 2>&1); then
     echo "::error::$registry@$digest has no attestation that GitHub verifies as made by $identity, so nothing says main built it. gh said: $(tr '\n' ' ' <<<"$verified")" >&2
     return 1
   fi
