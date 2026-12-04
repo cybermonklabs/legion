@@ -533,10 +533,7 @@ func ReplaceMember(object []byte, key string, value []byte) ([]byte, error) {
 			continue
 		}
 		start, end := found[index].start, found[index].end
-		replaced := make([]byte, 0, len(object)-int(end-start)+len(value))
-		replaced = append(replaced, object[:start]...)
-		replaced = append(replaced, value...)
-		return append(replaced, object[end:]...), nil
+		return slices.Concat(object[:start], value, object[end:]), nil
 	}
 	return nil, fmt.Errorf("the object has no member %q", key)
 }
