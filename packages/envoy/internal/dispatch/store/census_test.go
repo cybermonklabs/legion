@@ -988,7 +988,7 @@ func TestCensusAdmitsTheShippedRenderStampMigrationAboveTheLimit(t *testing.T) {
 func TestCensusAdmitsTheVersionTextMigrationsAboveTheLimit(t *testing.T) {
 	t.Parallel()
 	ctx := context.Background()
-	store := openMigratedTestStore(t, 20261201082432)
+	store := openMigratedTestStore(t, migrationBefore(t, 20261203203220))
 	report, err := census(ctx, store.Pool.Config().ConnString(), migrationsThrough(t, 20261203203221), pgmigrate.CensusOptions{TableLimit: 1})
 	if err != nil {
 		t.Fatalf("census: %v", err)

@@ -55,7 +55,7 @@
 # mismatching run's, which is no step failure, and nulls for a missing summary line); a mismatching
 # run exports each mismatched or refused document's rows (one psql \copy to stdout per table in the
 # Postgres pod, from database dispatch, which the fake kubectl records and answers), its issue's
-# events since the window start, mismatched versions' markdown, and its start-* tables from the
+# events since the window start, mismatched versions' text, and its start-* tables from the
 # template dispatch_seed into stored-order-evidence/<artifact>/, each psql call's statement_timeout
 # within the export's 600 s, a failed table reported and no step failure, stored-order.json
 # evidence naming each file's rows, and collect's tar parts leave it out; a clean run exports
@@ -111,8 +111,11 @@
 # after a redeploy to another commit; (k) the evidence export takes each mismatched or
 # refused document once with its mismatched versions, never a clean or failed one, and counts CSV
 # records past quoted line breaks; (l) a replay step's start-* tables come from dispatch_replay, and
-# a step whose reset.json names no template exports none, naming each; (c) step and replay refuse
-# --typing on a run without --browsertype-commit, naming it, before anything; up
+# a step whose reset.json names no template exports none, naming each; (l2) a mismatched
+# version's text is read as Dispatch's accessor reads it where artifact_versions has text_form, as
+# its markdown where it has none, and not at all where that read fails, which error names; (c)
+# step and replay refuse --typing on a run without --browsertype-commit, naming it, before
+# anything; up
 # --browsertype-commit builds browsertype with the stored-order build code and records it; step
 # and replay --typing start browsertype as people (-identity-header X-Dispatch-User -person
 # browsertype, neither -token-file nor -session, and no token written into the runner or printed)
@@ -683,8 +686,10 @@ case $verb in
         ;;
       # The stored-order evidence export: each table's CSV (a quoted field holding a line break and
       # quotes, so a record is not a line), doc_checkpoints with no row and failing for
-      # 22222222-..., the issue's events, version 7's markdown as base64, and from a template
-      # database (dispatch_seed or dispatch_replay) one doc_updates row and no row of the others.
+      # 22222222-..., the issue's events, whether artifact_versions has text_form
+      # (FAKE_VERSION_FORM: true by default, or false, or fail, which fails the read), version 7's
+      # text as base64 (read in either form), and from a template database (dispatch_seed or
+      # dispatch_replay) one doc_updates row and no row of the others.
       *"-d dispatch_"*"\\copy (select * from doc_updates "*) printf 'artifact_id,version,update\nfake,1,\\x01\n' ;;
       *"-d dispatch_"*"\\copy (select * from "*) printf 'artifact_id\n' ;;
       *"\\copy (select * from doc_checkpoints where artifact_id = '22222222-"*)
@@ -697,7 +702,14 @@ case $verb in
       *"\\copy (select * from doc_updates "*) printf 'version,update\n1,\\x01\n2,\\x02\n3,\\x03\n' ;;
       *"\\copy (select * from doc_snapshots "*) printf 'artifact_id,name,version,state\nfake,main,3,\\x03\n' ;;
       *"\\copy (select e.* from events e "*) printf 'id,issue_key,seq,type,payload\n1,LGA-1,1,doc.updated,"{""a"":\n1}"\n2,LGA-1,2,doc.updated,{}\n' ;;
-      *"encode(convert_to(markdown, 'UTF8'), 'base64')"*"number = 7 "*) printf '# Seven "x"\n\nbody\n' | base64 ;;
+      *"attname = 'text_form'"*)
+        if [ "${FAKE_VERSION_FORM:-}" = fail ]; then
+          echo 'ERROR:  permission denied for table pg_attribute' >&2
+          exit 1
+        fi
+        echo "${FAKE_VERSION_FORM:-true}"
+        ;;
+      *"encode(convert_to("*", 'UTF8'), 'base64')"*"number = 7 "*) printf '# Seven "x"\n\nbody\n' | base64 ;;
       psql*) ;;
       *cpuinfo*) printf 'model name\t: Fake CPU @ 2.00GHz\n' ;;
       # Dispatch's container keeps its 16-core limit; Postgres's reads FAKE_DIR/cpu.max.
@@ -1230,7 +1242,7 @@ unset FAKE_EXEC_FAIL FAKE_SAMPLE FAKE_PROD_MAJOR FAKE_LOADGEN_FAIL FAKE_APPLY_FA
   FAKE_LOCK_GET_FAIL FAKE_LOCK_GET_FAIL_TIMES FAKE_LOCK_GET_OK_TIMES FAKE_LOCK_GET_HOLD \
   FAKE_RUNNER_EXEC_FAIL FAKE_RUNNER_EXEC_FAIL_AT_STOP FAKE_RUNNER_EXEC_FAIL_AT_KILL FAKE_RUNNER_EXEC_FAIL_AT_START \
   FAKE_SLEEP_GATE FAKE_SLEEP_GATE_SECONDS FAKE_SLEEP_GATE_FROM FAKE_SLEEP_HOLD \
-  FAKE_IDENTITY_ANSWER FAKE_LISTENER_NO_PRINCIPAL FAKE_MINT_TOKEN FAKE_LOADGEN_NO_MINT FAKE_DAEMON_START_NAPS
+  FAKE_IDENTITY_ANSWER FAKE_LISTENER_NO_PRINCIPAL FAKE_MINT_TOKEN FAKE_LOADGEN_NO_MINT FAKE_DAEMON_START_NAPS FAKE_VERSION_FORM
 # The session that runs up labels every pod of the copy (hh): none, but where a case sets one, so
 # the session that runs this suite labels nothing.
 unset OMP_SESSION_ID DISPATCH_SESSION_ID PI_SESSION_ID
@@ -1556,6 +1568,17 @@ evidence_calls() {
 }
 # psql_call DB: an evidence export's kubectl call up to its first SQL, on database DB.
 psql_call() { printf '%s' "-n $ns exec postgres-0 -c postgres -- psql -X -q -U dispatch -d $1 -v ON_ERROR_STOP=1 -c set statement_timeout = 'Ns' -c"; }
+# The evidence export's read of whether artifact_versions has text_form (versions.ReadForm), and
+# version_read ID N FORM: its read of version N of document ID where that read answered FORM, true
+# (versions.TextOf and IsDocument) or false (a database an older build migrated: markdown).
+version_form_sql="select exists (select 1 from pg_attribute where attrelid = to_regclass('artifact_versions') and attname = 'text_form' and attnum > 0 and not attisdropped)::text"
+version_read() {
+  if [ "$3" = true ]; then
+    printf '%s' "select encode(convert_to(case when text_form is null then markdown else artifact_version_text(markdown, text_form, artifact_id, number) end, 'UTF8'), 'base64') from artifact_versions where artifact_id = '$1' and number = $2 and (markdown is not null or text_form is not null)"
+  else
+    printf '%s' "select encode(convert_to(markdown, 'UTF8'), 'base64') from artifact_versions where artifact_id = '$1' and number = $2 and markdown is not null"
+  fi
+}
 # names DIR: the names in DIR, sorted, on one line.
 names() { find "$1" -mindepth 1 -printf '%f\n' | LC_ALL=C sort | tr '\n' ' '; }
 # line_of PATTERN [first|last]: the line number in kubectl.log of PATTERN's first (or last) match.
@@ -2127,9 +2150,10 @@ grep -qF 'step reads: stored-order (envoy-dispatch of dispatch commit aaaaaaaaaa
 grep -q "^cgroup-merge $run_dir/steps/reads " "$fake/loadgen.log" || fail "step reads did not go on to cgroup-merge after a stored-order mismatch"
 # The evidence of the mismatched document (11111111-...) and the refused one (22222222-...): each
 # table psql \copy'd to stdout from database dispatch in the Postgres pod, gzipped here, the
-# issue's events since the window start, version 7's markdown, and the start-* tables from the
-# template dispatch_seed the step was reset from; none of the clean 33333333-.... The fake's
-# doc_checkpoints of 22222222-... fails: reported, no step failure.
+# issue's events since the window start, whether artifact_versions has text_form (read once, for
+# the one document with a mismatched version), version 7's text through the accessor's statement,
+# and the start-* tables from the template dispatch_seed the step was reset from; none of the
+# clean 33333333-.... The fake's doc_checkpoints of 22222222-... fails: reported, no step failure.
 so_mismatch=11111111-1111-4111-8111-111111111111 so_refused=22222222-2222-4222-8222-222222222222
 ev=$run_dir/steps/reads/stored-order-evidence
 evidence_calls "$tmp/evidence-calls" || fail "an evidence export's statement_timeout is not within its 600 s: $(grep -oE "statement_timeout = '[0-9]+s'" "$fake/kubectl.log")"
@@ -2147,9 +2171,11 @@ for id in "$so_mismatch" "$so_refused"; do
 done
 [ "$(grep -cF -- '\copy' "$fake/kubectl.log")" = 20 ] || fail "the evidence export ran other \\copy calls: $(grep -F -- '\copy' "$fake/kubectl.log")"
 ! grep -qF 33333333 "$fake/kubectl.log" || fail "the evidence export took the clean document 33333333-..."
-grep -qxF -- "$(psql_call dispatch) \\pset tuples_only on -c \\pset format unaligned -c select encode(convert_to(markdown, 'UTF8'), 'base64') from artifact_versions where artifact_id = '$so_mismatch' and number = 7 and markdown is not null" \
-  "$tmp/evidence-calls" || fail "the evidence export did not read version 7's markdown: $(grep -F markdown "$fake/kubectl.log")"
-[ "$(grep -cF "encode(convert_to(markdown" "$fake/kubectl.log")" = 1 ] || fail "the evidence export read the markdown of a version that did not mismatch"
+[ "$(grep -cxF -- "$(psql_call dispatch) \\pset tuples_only on -c \\pset format unaligned -c $version_form_sql" "$tmp/evidence-calls") $(grep -cF "attname = 'text_form'" "$fake/kubectl.log")" = "1 1" ] ||
+  fail "the evidence export did not read once, on database dispatch, whether artifact_versions has text_form: $(grep -F text_form "$fake/kubectl.log")"
+grep -qxF -- "$(psql_call dispatch) \\pset tuples_only on -c \\pset format unaligned -c $(version_read "$so_mismatch" 7 true)" \
+  "$tmp/evidence-calls" || fail "the evidence export did not read version 7's text through the accessor's statement: $(grep -F 'encode(convert_to(' "$fake/kubectl.log")"
+[ "$(grep -cF "encode(convert_to(" "$fake/kubectl.log")" = 1 ] || fail "the evidence export read the text of a version that did not mismatch"
 start_files="start-artifact_versions.csv.gz start-doc_checkpoints.csv.gz start-doc_snapshots.csv.gz start-doc_updates.csv.gz"
 [ "$(names "$ev/$so_mismatch")" = "artifact_versions.csv.gz artifacts.csv.gz doc_checkpoints.csv.gz doc_snapshots.csv.gz doc_updates.csv.gz issue-events-in-window.csv.gz $start_files version-7.md " ] ||
   fail "the mismatched document's evidence is not one gzipped CSV per table, the events, the start-* tables and version-7.md: $(names "$ev/$so_mismatch")"
@@ -3435,6 +3461,50 @@ pass "the stored-order evidence takes each mismatched or refused document once w
     fail "the evidence without a template does not name each start-* table as not exported: $(cat "$dir/none.json")"
 )
 pass "the evidence export reads the start-* tables from the template the step was reset from (dispatch_replay for a replay), the rest and the issue events since the window start from dispatch, and names each start-* table when reset.json names no template"
+
+# ---- (l2) the text of a mismatched version --------------------------------------------------------
+
+(
+  # shellcheck source=packages/envoy/loadtest/cluster/cluster.sh
+  source "$cluster"
+  NS=$ns
+  dir=$tmp/stored-order-version-text
+  mkdir -p "$dir"
+  id=aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa since=2026-10-28T09:30:00.5Z
+  tables="artifact_versions.csv.gz artifacts.csv.gz doc_checkpoints.csv.gz doc_snapshots.csv.gz doc_updates.csv.gz issue-events-in-window.csv.gz"
+  no_template="not exported: the step's reset.json names no template database"
+  form_call="$(psql_call dispatch) \\pset tuples_only on -c \\pset format unaligned -c $version_form_sql"
+  # The form read answers true (the head's schema) or false (a database an older build migrated):
+  # one read of it, then version 7's read in that form.
+  for form in true false; do
+    : >"$fake/kubectl.log"
+    FAKE_VERSION_FORM=$form stored_order_export "$id" "$dir/$form" $((EPOCHSECONDS + 60)) "$since" "" 7 >"$dir/$form.json" 2>"$dir/$form.err" ||
+      fail "stored_order_export of version 7 failed where the text_form read answered $form: $(cat "$dir/$form.err")"
+    evidence_calls "$dir/$form-calls" || fail "the export of version 7 has a statement_timeout over its 600 s"
+    [ "$(grep -cxF -- "$form_call" "$dir/$form-calls") $(grep -cF "attname = 'text_form'" "$fake/kubectl.log")" = "1 1" ] ||
+      fail "the export of version 7 did not read once, on database dispatch, whether artifact_versions has text_form: $(cat "$dir/$form-calls")"
+    [ "$(grep -cxF -- "$(psql_call dispatch) \\pset tuples_only on -c \\pset format unaligned -c $(version_read "$id" 7 "$form")" "$dir/$form-calls") $(grep -cF 'encode(convert_to(' "$fake/kubectl.log")" = "1 1" ] ||
+      fail "where the text_form read answered $form, version 7's one read is not $(version_read "$id" 7 "$form"): $(grep -F 'encode(convert_to(' "$fake/kubectl.log")"
+    [ "$(names "$dir/$form")" = "$tables version-7.md " ] || fail "where the text_form read answered $form, the export is not the tables and version-7.md: $(names "$dir/$form")"
+    printf '# Seven "x"\n\nbody\n' | cmp -s - "$dir/$form/version-7.md" ||
+      fail "where the text_form read answered $form, version-7.md is not the fake's text: $(cat "$dir/$form/version-7.md")"
+    jq -e --arg a "$id" --arg why "$no_template" '.artifact == $a and .versions == [7]
+      and .error == ["doc_checkpoints", "artifact_versions", "doc_updates", "doc_snapshots" | "start-\(.).csv.gz: \($why)"]' "$dir/$form.json" >/dev/null ||
+      fail "where the text_form read answered $form, the export's JSON is wrong: $(cat "$dir/$form.json")"
+  done
+  # The form read fails: no version is read, and error names version 7 and psql's error.
+  : >"$fake/kubectl.log"
+  FAKE_VERSION_FORM=fail stored_order_export "$id" "$dir/fail" $((EPOCHSECONDS + 60)) "$since" "" 7 >"$dir/fail.json" 2>"$dir/fail.err" ||
+    fail "stored_order_export failed where the text_form read failed: $(cat "$dir/fail.err")"
+  [ "$(grep -cF "attname = 'text_form'" "$fake/kubectl.log") $(grep -cF 'encode(convert_to(' "$fake/kubectl.log")" = "1 0" ] ||
+    fail "where the text_form read failed, the export did not read it once and then no version: $(grep -F -e text_form -e 'encode(convert_to(' "$fake/kubectl.log")"
+  [ "$(names "$dir/fail")" = "$tables " ] || fail "where the text_form read failed, the export is not the tables alone: $(names "$dir/fail")"
+  jq -e --arg a "$id" --arg why "$no_template" '.artifact == $a and .versions == []
+    and .error == ["version 7: not exported: reading whether artifact_versions has text_form failed: exit 1: ERROR:  permission denied for table pg_attribute"]
+      + ["doc_checkpoints", "artifact_versions", "doc_updates", "doc_snapshots" | "start-\(.).csv.gz: \($why)"]' "$dir/fail.json" >/dev/null ||
+    fail "where the text_form read failed, error does not name version 7 and psql's error once: $(cat "$dir/fail.json")"
+)
+pass "the evidence export reads a mismatched version's text as Dispatch's accessor reads it where artifact_versions has text_form, as its markdown where it has none, and no version where that read fails, naming the version and psql's error"
 
 # ---- (m) browser typing's documents ---------------------------------------------------------------
 

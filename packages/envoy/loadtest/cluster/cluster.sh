@@ -2404,14 +2404,16 @@ stored_order_csv() {
 # bounded by what is left of DEADLINE (epoch seconds), into OUT as gzipped CSVs (a header line,
 # then every row): from the copy's database dispatch, <table>.csv.gz for each table of
 # STORED_ORDER_TABLES and issue-events-in-window.csv.gz, the events of the document or of its
-# issue created since SINCE (the step's window_start), by seq; version-<n>.md, each mismatched
-# VERSION's stored markdown, byte for byte, when artifact_versions holds one; and from database
-# TEMPLATE, which the step was reset from and so holds the document as it was before the step,
-# start-<table>.csv.gz for each table of STORED_ORDER_START_TABLES (none without TEMPLATE). Prints
-# one JSON object: artifact, files (each exported CSV's row count, by file name), versions (the
-# version-<n>.md written) and, when a part failed, error (each failed part, with why).
+# issue created since SINCE (the step's window_start), by seq; version-<n>.md, the document text
+# of each mismatched VERSION, byte for byte, as Dispatch's accessor reads it from a whole or a
+# delta row, when the version is a document; and from database TEMPLATE, which the step was reset
+# from and so holds the document as it was before the step, start-<table>.csv.gz for each table
+# of STORED_ORDER_START_TABLES (none without TEMPLATE). Prints one JSON object: artifact, files
+# (each exported CSV's row count, by file name), versions (the version-<n>.md written) and, when a
+# part failed, error (each failed part, with why).
 stored_order_export() {
-  local id=$1 out=$2 deadline=$3 since=$4 template=$5 spec table key order file left rc n files='{}' errors=() written=()
+  local id=$1 out=$2 deadline=$3 since=$4 template=$5 spec table key order file left rc n form what files='{}' errors=() written=()
+  local text=markdown document='markdown is not null'
   shift 5
   mkdir -p -- "$out" || return 1
   for spec in "${STORED_ORDER_TABLES[@]}"; do
@@ -2420,6 +2422,36 @@ stored_order_export() {
   done
   stored_order_csv issue-events-in-window.csv dispatch \
     "select e.* from events e where (e.artifact_id = '$id' or e.issue_key = (select issue_key from artifacts where id = '$id')) and e.created_at >= '$since' order by e.seq"
+  left=$((deadline - EPOCHSECONDS))
+  if (($# > 0 && left > 0)); then
+    # The statements mirror internal/dispatch/versions (ReadForm, TextOf, IsDocument): a database
+    # an older build migrated has no text_form column, and every document version there is whole.
+    file=$out/.version-form
+    what="version $1"
+    (($# == 1)) || what="versions $*"
+    rc=0
+    stored_order_psql "$left" "$file" dispatch "\\pset tuples_only on" "\\pset format unaligned" \
+      "select exists (select 1 from pg_attribute where attrelid = to_regclass('artifact_versions') and attname = 'text_form' and attnum > 0 and not attisdropped)::text" || rc=$?
+    if ((rc != 0)); then
+      errors+=("$what: not exported: reading whether artifact_versions has text_form failed: $(stored_order_failure "$file" "$rc")")
+      set --
+    else
+      form=$(<"$file")
+      rm -f -- "$file"
+      case $form in
+        true)
+          text="case when text_form is null then markdown else artifact_version_text(markdown, text_form, artifact_id, number) end"
+          document="(markdown is not null or text_form is not null)"
+          ;;
+        false) ;;
+        *)
+          form=${form//$'\n'/ }
+          errors+=("$what: not exported: reading whether artifact_versions has text_form answered '$form', not true or false")
+          set --
+          ;;
+      esac
+    fi
+  fi
   for n in "$@"; do
     file=$out/.version-$n.base64
     left=$((deadline - EPOCHSECONDS))
@@ -2428,16 +2460,16 @@ stored_order_export() {
       continue
     fi
     rc=0
-    # No row when the version holds no markdown; base64, so the markdown's bytes come back as stored.
+    # No row for a file version; base64, so the text's bytes come back as stored.
     stored_order_psql "$left" "$file" dispatch "\\pset tuples_only on" "\\pset format unaligned" \
-      "select encode(convert_to(markdown, 'UTF8'), 'base64') from artifact_versions where artifact_id = '$id' and number = $n and markdown is not null" || rc=$?
+      "select encode(convert_to($text, 'UTF8'), 'base64') from artifact_versions where artifact_id = '$id' and number = $n and $document" || rc=$?
     if ((rc != 0)); then
       errors+=("version $n: $(stored_order_failure "$file" "$rc")")
     elif [ -s "$file" ]; then
       if base64 -d <"$file" >"$out/version-$n.md"; then
         written+=("$n")
       else
-        errors+=("version $n: its markdown did not decode from base64")
+        errors+=("version $n: its text did not decode from base64")
         rm -f -- "$out/version-$n.md"
       fi
     fi
