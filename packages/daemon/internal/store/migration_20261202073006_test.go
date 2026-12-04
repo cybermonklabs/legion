@@ -57,7 +57,7 @@ func TestAClaimsCyberPolicySessionsOutliveEveryWrite(t *testing.T) {
 // whose moment no row recorded, records none. A session abandoned for another cause by a claim
 // held for none, a claim that abandoned none, and a claim held now that still records its session
 // record none: the hold covers every conversation of the held claim until the retry that ends it
-// records the session it forgets (supervise's forgetSession).
+// records the session it forgets (supervise's forgetStored).
 func TestTheMigrationRecordsTheSessionAnEarlierRetryForgotAfterACyberPolicyRefusal(t *testing.T) {
 	t.Parallel()
 	ctx := context.Background()

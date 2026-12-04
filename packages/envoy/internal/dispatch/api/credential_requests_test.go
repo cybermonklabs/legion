@@ -18,6 +18,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/sjawhar/envoy/internal/cipher/api/unreadablekeysettest"
 	"github.com/sjawhar/envoy/internal/cipher/wire"
 	"github.com/sjawhar/envoy/internal/dispatch/accesslog"
 	"github.com/sjawhar/envoy/internal/dispatch/docs"
@@ -180,7 +181,7 @@ func TestListCredentialPendingWithAndWithoutABroker(t *testing.T) {
 }
 
 // fakeBrokerRig is a fake broker recording the last request it served, answering canned
-// status/body pairs keyed by "METHOD path".
+// status/body pairs keyed by "METHOD path", each with the headers set for its route.
 type fakeBrokerRig struct {
 	server        *httptest.Server
 	lastAuth      string
@@ -189,6 +190,7 @@ type fakeBrokerRig struct {
 	calls         int
 	statusByRoute map[string]int
 	bodyByRoute   map[string]string
+	headerByRoute map[string]http.Header
 	mu            sync.Mutex
 	relays        []credentialRelay
 }
@@ -208,7 +210,7 @@ func (rig *fakeBrokerRig) relaysSince(before int) []credentialRelay {
 
 func newFakeBrokerRig(t *testing.T) *fakeBrokerRig {
 	t.Helper()
-	rig := &fakeBrokerRig{statusByRoute: map[string]int{}, bodyByRoute: map[string]string{}}
+	rig := &fakeBrokerRig{statusByRoute: map[string]int{}, bodyByRoute: map[string]string{}, headerByRoute: map[string]http.Header{}}
 	rig.server = httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		rig.calls++
 		rig.lastAuth = r.Header.Get("Authorization")
@@ -228,6 +230,9 @@ func newFakeBrokerRig(t *testing.T) *fakeBrokerRig {
 			responseBody = `{"ok":true}`
 		}
 		w.Header().Set("Content-Type", "application/json")
+		for name, values := range rig.headerByRoute[key] {
+			w.Header()[name] = values
+		}
 		w.WriteHeader(status)
 		_, _ = w.Write([]byte(responseBody))
 	}))
@@ -285,6 +290,36 @@ func TestCredentialRouteForwardsBrokerErrorStatusAndBodyVerbatim(t *testing.T) {
 			}
 			if response.Body.String() != refusal {
 				t.Fatalf("body = %s, want the broker's error body verbatim", response.Body.String())
+			}
+		})
+	}
+}
+
+// TestACredentialRouteRelaysTheBrokersRetryAfter: the broker answers 503 ISSUER_UNAVAILABLE,
+// asking for a wait, when it could not check Dispatch's own account token because the key set of
+// that token's issuer could not be read. The page gets the broker's answer whole: its 503, its
+// body and its Retry-After, a wait past a minute included, so it does not ask again sooner than
+// the broker asked. The stand-in replays the broker's own answer, captured from its server
+// (unreadablekeysettest).
+func TestACredentialRouteRelaysTheBrokersRetryAfter(t *testing.T) {
+	t.Parallel()
+	for _, row := range []struct{ name, retryAfter string }{
+		{"the broker's 503 asking 5 s", "5"},
+		{"the broker's 503 asking 90 s", "90"},
+	} {
+		t.Run(row.name, func(t *testing.T) {
+			outage := unreadablekeysettest.Read(t).JSONRoute.Asking(row.retryAfter)
+			rig := newFakeBrokerRig(t)
+			const route = "GET /v1/pending"
+			rig.statusByRoute[route] = outage.Status
+			rig.bodyByRoute[route] = string(outage.Body)
+			rig.headerByRoute[route] = http.Header{"Content-Type": {outage.ContentType}, "Retry-After": {outage.RetryAfter}}
+			handler := newCredentialTestHandler(t, rig.server.URL)
+
+			response := dispatchRequest(t, handler, http.MethodGet, "/api/v1/credential-requests?approver=me", nil, "alice")
+			if response.Code != http.StatusServiceUnavailable || response.Header().Get("Retry-After") != row.retryAfter || response.Body.String() != string(outage.Body) {
+				t.Fatalf("the pending list = %d, Retry-After %q, %s; want the broker's 503 with Retry-After %s and its body %s",
+					response.Code, response.Header().Get("Retry-After"), response.Body.String(), row.retryAfter, outage.Body)
 			}
 		})
 	}

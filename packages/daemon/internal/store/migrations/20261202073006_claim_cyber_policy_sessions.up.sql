@@ -10,7 +10,7 @@
 -- may be sent the content of a session this column lists (supervise.Claim.CyberPolicySessions and
 -- supervise.Claim.SessionHeldForCyberPolicy). The claim's machine adds its session in the write
 -- that fails it under `cyber_policy`, and again where it forgets the session of a claim still
--- held, which a release that recorded none failed (supervise's fail and forgetSession). The claim
+-- held, which a release that recorded none failed (supervise's fail and forgetStored). The claim
 -- store writes the stored list with each session of the machine's that it lacks added after it
 -- (upsertClaim), so no write takes a session out.
 --
