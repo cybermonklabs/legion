@@ -478,8 +478,16 @@ func startFillWith(t *testing.T, db *store.Store, released <-chan struct{}, serv
 	if serving {
 		close(process.serving)
 	}
+	callers, err := db.Pool.Leases()
+	if err != nil {
+		t.Fatalf("open the lease pool: %v", err)
+	}
+	leases, err := ReserveLeases(callers)
+	if err != nil {
+		t.Fatalf("reserve the keyword fill's lease-pool connections: %v", err)
+	}
 	config := Config{
-		Leases:   storetest.Leases(t, db.Pool),
+		Leases:   leases,
 		Horizon:  events.NewHorizon(db.Pool),
 		Latency:  sessionanswers.NewLatency(time.Now),
 		Serving:  process.serving,

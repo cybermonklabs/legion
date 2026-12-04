@@ -9,6 +9,8 @@ body: |-
   at the exit deadline. If the publisher has not answered, Dispatch logs the cutoff
   and records that the message may have been stored. Refusals of oversized publishes
   do not wait for the connection lock and include the last observed payload limit when known.
+  The database pool stops waiting at the exit deadline for cancelled background
+  passes still holding a lease. The lease stays held until the pass or process exits.
 time: 2026-12-04T07:22:30Z
 custom:
     Issue: dispatch-nats-exit-close

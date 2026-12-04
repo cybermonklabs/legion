@@ -50,6 +50,12 @@ The database work that prepares and settles delivery keeps its own context.
 Reconnect bookkeeping reads NATS statistics without holding the publisher's mutex.
 An oversized publish reports the last observed payload limit, if known, without taking the transport lock.
 
+Closing the database pool can wait for the advisory lease of a background pass that is waiting on the publisher.
+At the exit deadline, the pool detaches the database session of each cancelled pass still running its callback.
+The session keeps its advisory lock until the callback returns or the process exits, so a second server does not run the same pass beside it.
+Dispatch does not record a cancelled pass as having served its period.
+The pool still waits for request connections and for lease statements that are in progress.
+
 Before closing NATS, Dispatch ends the CI verify watch while the publisher can still delete the watch's consumer.
 Dispatch waits for the whole watch to end for at most 5 seconds, and no later than the same exit deadline.
 A boot exit without a serving shutdown keeps the watch's 5-second cap.

@@ -85,13 +85,15 @@ func TestEverySessionDispatchOpensRunsWithJITOff(t *testing.T) {
 	separate("document compaction", store.Pool.Compaction)
 	separate("event horizon", store.Pool.Horizon)
 	separate("health", store.Pool.healthPool)
-	separate("loop leases", func() (*pgxpool.Pool, error) {
-		leases, err := store.Pool.Leases()
-		if err != nil {
-			return nil, err
-		}
-		return leases.For("session settings test")
-	})
+	callers, err := store.Pool.Leases()
+	if err != nil {
+		t.Fatalf("open the loop leases pool: %v", err)
+	}
+	leases, err := callers.For("session settings test")
+	if err != nil {
+		t.Fatalf("reserve a connection of the loop leases pool: %v", err)
+	}
+	off("the loop leases pool", leases.QueryRow)
 	outbox, err := store.Pool.Outbox()
 	if err != nil {
 		t.Fatalf("open the events outbox pool: %v", err)

@@ -23,6 +23,13 @@ type Leases interface {
 	Acquire(ctx context.Context) (*pgxpool.Conn, error)
 }
 
+// trackedLeases is implemented by the serving store's lease pool. It may detach a session
+// while the callback runs, when the callback has no access to the connection with its lock.
+type trackedLeases interface {
+	StartLeasePass(context.Context, *pgxpool.Conn) bool
+	FinishLeasePass(*pgxpool.Conn) *pgx.Conn
+}
+
 // leaseNamespace is the first key of every loop lease ("LOOP"), and the reason a lease is taken in
 // the two-key form at all: Postgres keeps the two-key space apart from the single-key one, which
 // internal/dispatch/docs already fills - a document's room, a project's rank allocation, an agent's
@@ -327,9 +334,20 @@ func exclusiveOn(ctx context.Context, c clock.Clock, logger *slog.Logger, leases
 		logTo(logger).Info("dispatch duty: leased pass skipped", "lease", name)
 		return false
 	}
-	// Deferred, so a pass that panics gives its lease back on the way out rather than holding it
-	// for as long as the connection lives.
-	defer freeLeaseOn(c, logger, conn, name)
+	// Panic still gives the lease back. A detached session stays locked until the callback
+	// has returned or unwound; it then closes without touching the former pooled connection.
+	var detached *pgx.Conn
+	defer func() {
+		if detached == nil {
+			freeLeaseOn(c, logger, conn, name)
+			return
+		}
+		closeCtx, cancel := LeaseCallOn(c)
+		defer cancel()
+		if err := detached.Close(closeCtx); err != nil {
+			reportFailure(logger, name, "dispatch duty: close the detached lease session", err)
+		}
+	}()
 	// Shutdown came while the lease was being taken: the period read would only delay giving the
 	// lease back.
 	if ctx.Err() != nil {
@@ -370,8 +388,18 @@ func exclusiveOn(ctx context.Context, c clock.Clock, logger *slog.Logger, leases
 		logTo(logger).Info("dispatch duty: leased pass skipped", "lease", name, tickDue(due, boundary), servedPeriod(boundary))
 		return false
 	}
-	pass(ctx)
-	if ctx.Err() != nil {
+	if tracked, ok := leases.(trackedLeases); ok && ctx.Done() != nil {
+		if !tracked.StartLeasePass(ctx, conn) {
+			return false
+		}
+		func() {
+			defer func() { detached = tracked.FinishLeasePass(conn) }()
+			pass(ctx)
+		}()
+	} else {
+		pass(ctx)
+	}
+	if detached != nil || ctx.Err() != nil {
 		// Shutdown cut this pass short, so what it did is a part of a pass and not one: the
 		// period is left unserved deliberately, and whichever process is up at the next tick
 		// makes the pass. A record here would be a period served by work that did not finish -

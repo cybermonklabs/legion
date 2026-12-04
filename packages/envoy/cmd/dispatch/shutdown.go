@@ -114,7 +114,8 @@ var processStarted = time.Now()
 // share (lost, processes.Registration.Lost). Either cancels ctx, so the stop is the one a signal
 // makes: the listener closes at once, the requests in flight are answered, the intakes stop, and
 // the registry's row is deleted. The exit deadline bounds agent-stream subscription joins and
-// queued-message publishes, and is returned to main to bound the CI verify watch's end.
+// queued-message publishes, and lets the pool stop waiting for leases held by cancelled passes.
+// It is returned to main to bound the CI verify watch's end.
 func serveUntilStopped(ctx context.Context, cancel context.CancelFunc, server *http.Server, listener net.Listener,
 	documentService *docs.Service, pool *store.Pool, armExit func(time.Time), waitBackground, waitIntakes, deregister func(), lost <-chan error, outboxStopped <-chan struct{}, httpDrain time.Duration) (time.Time, error) {
 	serveErr := make(chan error, 1)
@@ -135,6 +136,7 @@ func serveUntilStopped(ctx context.Context, cancel context.CancelFunc, server *h
 	}
 	exitDeadline := time.Now().Add(stopGrace - shutdownExitReserve)
 	armExit(exitDeadline)
+	pool.ArmLeaseExit(exitDeadline)
 	slog.Info("dispatch: shutting down")
 	shutdown(clock.Real(), server, documentService, pool, waitBackground, waitIntakes, deregister, outboxStopped, httpDrain)
 	select {
@@ -182,10 +184,12 @@ func serveUntilStopped(ctx context.Context, cancel context.CancelFunc, server *h
 // processes: it runs only once HTTP has drained and the wait for the outbox is over, so a draining
 // process counts as live until its last request is answered, and before the pool closes. Closing
 // the pool waits by the same rule (closePool): a connection taken after the pools were seen idle
-// holds the close until it comes back, or until the database has stopped answering. A database
-// that has stopped answering (silentProbes) holds its connections forever, so Dispatch exits
-// without them, and the database rolls back whatever they held open; it deregisters nothing then,
-// since the delete would wait on that database too, and its row's heartbeat stops with the process
+// holds the close until it comes back, or until the database has stopped answering. At the
+// serving exit deadline, the lease pool stops waiting for cancelled passes still in their
+// callbacks, without releasing their advisory locks. A database that has stopped answering
+// (silentProbes) holds its connections forever, so Dispatch exits without them and the database
+// rolls back whatever they held open. Dispatch deregisters nothing then, since the delete would
+// wait on that database too, and its row's heartbeat stops with the process
 // instead. The HTTP drain's share (httpDrain), the document service's timeout and the wait for
 // the outbox run on c, the wall clock in production (serveUntilStopped), so a test moves a fake
 // clock through them (TestShutdownGivesUpOnAnOutboxThatNeverStopsAtItsBudget); the health probes
@@ -261,8 +265,9 @@ func waitUntilIdle(drained <-chan struct{}, pool *store.Pool) bool {
 // takes its connection with no deadline - and Close waits for every connection in use to come
 // back. So the close waits by waitUntilIdle's rule: for as long as the database answers, and no
 // longer once silentProbes probes in a row have failed with no connection taken back meanwhile,
-// when Dispatch exits with Close still waiting. store.Pool.Close closes the health probe's pool
-// last, so the probe answers while the other pools close.
+// when Dispatch exits with Close still waiting. At the serving exit deadline store.Pool.Close
+// detaches sessions held by cancelled lease callbacks, but still joins ordinary connections.
+// It closes the health probe's pool last, so the probe answers while the other pools close.
 func closePool(pool *store.Pool) {
 	closed := make(chan struct{})
 	go func() {
