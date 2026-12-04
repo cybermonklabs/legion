@@ -11,6 +11,7 @@ import (
 	"net/http"
 	"net/url"
 	"slices"
+	"strconv"
 	"strings"
 	"sync"
 	"time"
@@ -415,7 +416,10 @@ const (
 
 // authenticate proves who r comes from, as route's authentication requires, or writes the
 // refusal. A bad or missing credential is a 401; a store that cannot answer is a 503 naming it,
-// never mistaken for a bad credential. A route a ServiceAccount token authenticates — one a
+// never mistaken for a bad credential; and an identity token whose check reached no verdict,
+// because its issuer's key set could not be read, is no bad credential either: 503
+// ISSUER_UNAVAILABLE with Retry-After (refuseIssuerUnavailable), issuer_unavailable on the NATS
+// writer hold's routes. A route a ServiceAccount token authenticates — one a
 // listed caller's token does (accountAuth), one a service's own login token does (serviceAuth)
 // and one an edge listener's token does (edgeListenerAuth) — first spends its source address's
 // bucket (DefaultAccountLimit), a refusal being 429 RATE_LIMITED with Retry-After, so a flood of
@@ -704,6 +708,50 @@ func (s *server) edgeListenerCaller(w http.ResponseWriter, r *http.Request) (cal
 	return caller{}, false
 }
 
+// identityKeysReserve is the most of a request's time that identityAccount keeps for the steps
+// after its wait for the key set of its caller's issuer: the wait ends at most this long before
+// the request's deadline, as a keys deadline, which ends the wait and leaves the request live
+// (oidc.WithKeysDeadline). A wait it ends is answered from the cached set where that set holds the
+// token's key, and is otherwise oidc.ErrIssuerUnavailable, the route's 503 ISSUER_UNAVAILABLE with
+// Retry-After. Without it the wait runs to the read's own oidc.DefaultKeysFetchTimeout, 10
+// seconds, longer than the bound of every bounded route that checks such a token
+// (wire.RelayedDeadline's 4 seconds, wire.OAuthDeadline's 8): the bound ends the request first,
+// and a check whose request has ended is oidc.ErrCancelled, a 401 refusal of a token that may be
+// sound. The 503 needs only to be written, which takes milliseconds of the reserve even on a
+// loaded pod. The rest is for a wait the cached set answered, whose route goes on to its own work:
+// 2 seconds is what the token exchange keeps of its bound for the steps after its own waits
+// (internal/cipher/oauth's exchangeReadReserve). identityKeysContext says how much of it a request
+// keeps on each bound, and why a request with little time left keeps less.
+const identityKeysReserve = 2 * time.Second
+
+// identityKeysContext is the keys deadline of identityAccount's wait for its caller's key set
+// (oidc.WithKeysDeadline) on ctx, the request's context, with the CancelFunc the caller calls once
+// the check returns: projectaccess.ReadContext with no limit of its own and a reserve that is at
+// most identityKeysReserve and at most half of the time ctx has left at the check. So a request
+// with less than 4 seconds left at its check, twice the reserve, gives its key wait half of that
+// time, and one with more keeps the whole reserve. The reserve is held to half because a reserve
+// as long as what is left would end the wait before it begins: the keys deadline would already
+// have passed, so a key set the broker has not read yet would fail the check at once
+// (oidc.ErrKeySet), and the route would answer 503 before its own work, although the request
+// still had time to wait for the set. Half of what is left gives the wait and the work after it a
+// share each.
+//
+// handle arms a route's bound before the check, so a request reaches its check with a little
+// less than its bound left. Under wire.RelayedDeadline's 4 seconds that is less than twice the
+// reserve: the request keeps a little under 2 seconds, and its wait ends halfway from its check to
+// the bound. Under wire.OAuthDeadline's 8 it keeps the whole 2 seconds. A route with no bound of
+// its own runs under wire.RequestDeadline, 45 seconds, and keeps the whole 2 seconds too, but its
+// wait never reaches that keys deadline: the read's own oidc.DefaultKeysFetchTimeout, 10 seconds,
+// ends it first. A ctx with no deadline is answered as it is, as ReadContext answers one: the wait
+// then ends with the request or at the read's own timeout.
+func identityKeysContext(ctx context.Context) (context.Context, context.CancelFunc) {
+	reserve := identityKeysReserve
+	if deadline, ok := ctx.Deadline(); ok {
+		reserve = min(reserve, max(0, time.Until(deadline)/2))
+	}
+	return projectaccess.ReadContext(ctx, 0, reserve)
+}
+
 // identityAccount verifies r's bearer, a caller's own identity token, and answers the account it
 // names, with its kind, or writes the refusal: the one verification accountCaller and
 // edgeListenerCaller share.
@@ -722,15 +770,22 @@ func (s *server) edgeListenerCaller(w http.ResponseWriter, r *http.Request) (cal
 // sound token naming no account its kind reads one from (*identity.NoAccountError, answered in
 // its provider's words) — and one that lives longer than machine.MaxTokenLoginLifetime from its
 // issue, so a copied token is spendable for at most an hour. Each is a 401, and no refusal
-// repeats the token.
+// repeats the token. A token whose check reached no verdict because its issuer's key set could
+// not be read is no refusal: it is 503 ISSUER_UNAVAILABLE with Retry-After
+// (refuseIssuerUnavailable), whichever kind it is. The check's wait for that key set ends before
+// the request's deadline (identityKeysContext), so a key set that does not answer is that 503
+// too, never the 401 of a check whose request ended first.
 func (s *server) identityAccount(w http.ResponseWriter, r *http.Request) (identity.Account, bool) {
 	if len(s.deps.Callers) == 0 {
 		writeError(w, http.StatusUnauthorized, "ACCOUNT_TOKENS_OFF", "this broker trusts no token issuer for its API callers, so no caller authenticates with an identity token")
 		return identity.Account{}, false
 	}
 	raw := bearer(r)
+	keysDeadline, release := identityKeysContext(r.Context())
+	defer release()
+	ctx := oidc.WithKeysDeadline(r.Context(), keysDeadline)
 	for _, verifier := range s.deps.Callers {
-		verified, err := verifier.VerifyCaller(r.Context(), raw)
+		verified, err := verifier.VerifyCaller(ctx, raw)
 		if errors.Is(err, oidc.ErrIssuer) {
 			continue
 		}
@@ -753,6 +808,9 @@ func (s *server) liveIdentityToken(w http.ResponseWriter, err error, issuedAt, e
 	case errors.Is(err, oidc.ErrExpired):
 		writeError(w, http.StatusUnauthorized, "ACCOUNT_TOKEN_EXPIRED", "the caller's identity token has expired")
 		return false
+	case errors.Is(err, oidc.ErrIssuerUnavailable):
+		refuseIssuerUnavailable(w, "verify the caller's identity token", err)
+		return false
 	case err != nil:
 		writeError(w, http.StatusUnauthorized, "ACCOUNT_TOKEN_INVALID", "the caller's identity token does not verify")
 		return false
@@ -774,7 +832,9 @@ func (s *server) liveIdentityToken(w http.ResponseWriter, err error, issuedAt, e
 // on a copied token, and the same list. An account the list does not name is 403
 // ACCOUNT_NOT_LISTED, the credential being sound and the broker's list refusing; a broker that
 // trusts no Kubernetes token issuer answers 401 ACCOUNT_TOKENS_OFF, as this class's routes then
-// authenticate no one. No refusal repeats the token.
+// authenticate no one. No refusal repeats the token. A token whose check reached no verdict
+// because the issuer's key set could not be read is no refusal: 503 ISSUER_UNAVAILABLE with
+// Retry-After (refuseIssuerUnavailable).
 //
 // A verified account that BROKER_POD_OPERATORS maps to a person (machine.ServiceAccount.Person)
 // is 403 PERSON_ACCOUNT, and the refusal names the account. A mapped account is a person's
@@ -794,6 +854,9 @@ func (s *server) serviceCaller(w http.ResponseWriter, r *http.Request) (caller, 
 		return caller{}, false
 	case errors.Is(err, machine.ErrAccountNotListed):
 		writeError(w, http.StatusForbidden, "ACCOUNT_NOT_LISTED", "this ServiceAccount is not in BROKER_SERVICE_LOGINS")
+		return caller{}, false
+	case errors.Is(err, oidc.ErrIssuerUnavailable):
+		refuseIssuerUnavailable(w, "verify the caller's ServiceAccount token", err)
 		return caller{}, false
 	case err != nil:
 		writeError(w, http.StatusUnauthorized, "ACCOUNT_TOKEN_INVALID", "the ServiceAccount token does not verify")
@@ -961,6 +1024,29 @@ func logUnavailable(op string, err error, attrs ...any) {
 // line.
 func answerUnavailable(w http.ResponseWriter, code, op string) {
 	writeError(w, http.StatusServiceUnavailable, code, op+" failed: a dependency the broker needs is unavailable")
+}
+
+// refuseIssuerUnavailable answers a token check that reached no verdict because the key set of
+// the token's issuer could not be read (oidc.ErrIssuerUnavailable): 503 ISSUER_UNAVAILABLE, with
+// the ERROR line every 503 writes and Retry-After (noteIssuerUnavailable). It is no refusal of the
+// token, which may be sound: the caller sends it again once the wait has passed. op names the
+// check in that line.
+func refuseIssuerUnavailable(w http.ResponseWriter, op string, err error) {
+	noteIssuerUnavailable(w, op, err)
+	writeError(w, http.StatusServiceUnavailable, "ISSUER_UNAVAILABLE",
+		"the broker could not check the token, because its issuer's key set could not be read: send it again after Retry-After")
+}
+
+// noteIssuerUnavailable is the part of an answer to err, a token check that reached no verdict
+// because the issuer's key set could not be read, that every route writes before its own body
+// (refuseIssuerUnavailable's, the NATS writer hold's): the ERROR line of op (logUnavailable), and
+// Retry-After, the key set's FailureSpacing that err carries or oidc.DefaultKeysFailureSpacing
+// for one that carries none (oidc.RetryAfterOrDefault), in whole seconds rounded up and at
+// least 1 (ratelimit.RetryAfterSeconds). The set reads the issuer again no sooner than that, so a
+// caller asking sooner is answered the same failure.
+func noteIssuerUnavailable(w http.ResponseWriter, op string, err error) {
+	logUnavailable(op, err)
+	w.Header().Set("Retry-After", strconv.Itoa(ratelimit.RetryAfterSeconds(oidc.RetryAfterOrDefault(err))))
 }
 
 // writeMemberKindUncheckable answers a refusal the broker made because it could not learn whether
