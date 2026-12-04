@@ -584,21 +584,23 @@ const CONTROLS = "button, a[role='button'], select, input, [role='button']";
  *  they are no roots: the other audits read the parts `ROOTS` names. */
 const GLUED_PARTS = "[data-ask-approval-link], [data-dashboard-more]";
 
-/** Every control the height audit reads: each design control, and each control inside the roots
- *  that is not one, so a control the part did not restyle is read too. */
+/** Every control the height audit and the press-square audit read: each design control, each
+ *  control inside the roots that is not one, so a control the part did not restyle is read
+ *  too, and today's comment composer's own send. That send stands in no root - the composer is
+ *  neither the card nor the header - and it was drawn 36 px tall on a desktop against the
+ *  design language's 28 px, with no reading of these audits over it (the triage's item 29; the
+ *  design's Part 5, 21.2 rule 3). It is named here as well as by its class, so a build that
+ *  takes the design control off it is still read. Below 768 px it is the phone's 36 px with
+ *  the 44 px press square `styles.css` gives a design control, which is the rule every other
+ *  control is read by (INFRA-6758's architect, 2026-12-04). The composer's other controls are
+ *  its own part's and are read nowhere here. */
+const COMPOSER_SEND = '[data-comment-composer] button[type="submit"]';
+
 const AUDITED_CONTROLS = [
   ".ds-control",
+  COMPOSER_SEND,
   ...ROOTS.flatMap((root) => [`${root} :is(${CONTROLS})`, `${root}:is(${CONTROLS})`]),
 ].join(", ");
-
-/** Today's comment composer's own send, which the height audit reads beside them where the
- *  pointer is a mouse. The send stands in no root - the composer is neither the card nor the
- *  header - and it was drawn 36 px tall on a desktop against the design language's 28 px, with
- *  no reading of these audits over it (the triage's item 29; the design's Part 5, 21.2 rule 3).
- *  Under a finger `styles.css`'s floor gives it 44 px, as it does every other control of that
- *  composer below 1280 px, which the triage's Accepted row holds, so a touch run leaves it
- *  out. The composer's other controls are its own part's and are read nowhere here. */
-const COMPOSER_SEND = '[data-comment-composer] button[type="submit"]';
 
 /** Every control the press-square audit reads: those above, and the phone reading view's strip
  *  - Back, the item's steps and More where it draws one. The strip is no part of the height
@@ -3536,9 +3538,7 @@ for (const width of WIDTHS) {
     for (const surface of surfaces(page, seeds)) {
       if (surface.glueOnly === true) continue;
       await settle(page, surface);
-      // Today's composer's send is read where the pointer is a mouse alone (`COMPOSER_SEND`).
-      const read = touch ? AUDITED_CONTROLS : `${AUDITED_CONTROLS}, ${COMPOSER_SEND}`;
-      const off = (await controlsOf(page, read))
+      const off = (await controlsOf(page, AUDITED_CONTROLS))
         .filter((control) =>
           control.mark
             ? control.width !== MARK_SIZE || control.height !== MARK_SIZE

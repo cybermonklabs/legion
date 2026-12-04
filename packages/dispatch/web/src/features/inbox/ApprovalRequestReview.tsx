@@ -208,12 +208,14 @@ export function ApprovalState({
   // approval" with a live Approve and Request changes under a head reading "Answered" (the
   // triage's item 17).
   const readWhole = documents.every(({ approved }) => approved !== undefined);
-  // A request whose document changed after its approval keeps its one act, "Approve v2", on a
-  // settled request too: the chip says "Approved v1 · changed since", and approving the new
-  // version is what a reader of that line comes for (the design's Part 2, 11.1 row 4 and 9.6
-  // row 2). Item 17's rule holds everywhere else: a settled request draws no live answer.
+  // A request whose document changed after its approval keeps its one act, "Approve v2": the
+  // chip says "Approved v1 · changed since", and approving the new version is what a reader of
+  // that line comes for (the design's Part 2, 11.1 row 4 and 9.6 row 2). That document waits
+  // on no review of this request - the request is answered - so the chip carries the act
+  // itself rather than the card's foot. Item 17's rule holds everywhere else: a settled
+  // request draws no live answer.
   const stale = artifact?.approval?.state === "stale";
-  const showActions = (ask.state === "open" || stale) && readWhole && !awaitsReview(documents);
+  const showActions = stale || (ask.state === "open" && readWhole && !awaitsReview(documents));
   // The state stands once (the design's Part 2, 9.6 row 2; step 9's review, fix 21, the
   // architect's ruling of 2026-12-03): the chip says the request's own state, and the line
   // beneath names each document and the version the request covers, with a state of its own

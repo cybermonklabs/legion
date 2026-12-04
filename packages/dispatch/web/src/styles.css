@@ -281,7 +281,7 @@ a {
   --color-page-passed: #15803d; /* page-passed */
   --color-page-failed: #b91c1c; /* page-failed */
   --color-page-not-run: #6b7280; /* page-not-run */
-  --color-page-in-progress: #1d4ed8; /* page-in-progress */
+  --color-page-in-progress: #a16207; /* page-in-progress */
 
   /* The icon rail the issue page draws in place of the navigation column, dark in both
      schemes as the shell's own rail is. */
@@ -333,7 +333,7 @@ a {
     --color-page-passed: #05df72; /* green-400 */
     --color-page-failed: #ff6467; /* red-400 */
     --color-page-not-run: #99a1af; /* gray-400 */
-    --color-page-in-progress: #51a2ff; /* blue-400 */
+    --color-page-in-progress: #ffb900; /* amber-400 */
   }
 }
 

@@ -2271,15 +2271,14 @@ export function MentionComposer({
         </>
       )}
       {sendState}
-      {/* The design language's control height on a desktop - 28 px, where this send stood 36
-          (the design's Part 5, 21.2 rule 3; the triage's item 29). Below 768 px it keeps the
-          page button's own box, and under a finger `styles.css`'s floor gives it 44 px, the
-          height every control of this composer takes there (the triage's Accepted row on the
-          touch floor): the composer is docked over the list on a phone, so a press square of
-          its own would stand over the card beneath it. */}
+      {/* The card's filled send (`look="card"`), the design language's one control height -
+          28 px on a desktop, 36 px below 768 px, with the 44 px press square `styles.css`
+          gives a design control under a finger - where this send stood 36 px tall on a desktop
+          (the design's Part 5, 21.2 rule 3; the triage's item 29; INFRA-6758's architect,
+          2026-12-04, on the touch floor). */}
       <RefusableButton
         busy={sendBusy}
-        className="md:py-1"
+        look="card"
         refusal={submitReason ?? null}
         refusalShownBy={footId}
         type="submit"

@@ -1676,14 +1676,21 @@ function markOf(element: Element): Mark {
 
 /** For each word, the marks over every element whose own text it is, each once, beside the one
  *  mark it must carry: an empty list says no element of `root` draws the word. A `<select>`'s
- *  option is skipped, since it can hold no mark; a case reads an option by its role. */
+ *  option is skipped, since it can hold no mark; a case reads an option by its role. A failure
+ *  names each word and what it drew, so a reader of a run that prints the failing line alone
+ *  (the builds Job's log) reads which word is wrong. */
 function expectMarks(root: HTMLElement, words: readonly (readonly [string, Mark])[]): void {
   const marksOf = (text: string) => [
     ...new Set(within(root).queryAllByText(text, { ignore: "script, style, option" }).map(markOf)),
   ];
-  expect(words.map(([text]) => [text, marksOf(text)])).toEqual(
-    words.map(([text, mark]) => [text, [mark]])
-  );
+  const off = words
+    .map(([text, mark]) => ({ drawn: marksOf(text), mark, text }))
+    .filter(({ drawn, mark }) => drawn.length !== 1 || drawn[0] !== mark)
+    .map(
+      ({ drawn, mark, text }) =>
+        `"${text}": ${drawn.length === 0 ? "drawn by nothing" : drawn.join(" and ")}, against ${mark}`
+    );
+  expect(off.length, `the mark each word of the page carries: ${off.join("; ")}`).toBe(0);
 }
 
 // ---------------------------------------------------------------------------------------------
@@ -2978,7 +2985,11 @@ test("inside NoTooltips the words come from the page's word list and carry their
     "inside",
     (view) => {
       expectMarks(view.container, [
-        ["owner/repository#7", "author-text"],
+        // The repository and the number are two runs of the one value, since the number never
+        // breaks after its "#" (`GitHubLink.tsx`'s `data-pr-number`; the triage's item 25).
+        // Each takes the value's mark from the box the two stand in.
+        ["owner/repository", "author-text"],
+        ["#7", "author-text"],
         ["Ship it", "author-text"],
         [PULL_REQUEST_STATE_WORDS.open, "page-chrome"],
         [`${CONTROL_LABELS.github_checks}:`, "page-chrome"],
@@ -2991,9 +3002,13 @@ test("inside NoTooltips the words come from the page's word list and carry their
   );
   await readDrawn(githubUnread, "inside", (view) => {
     expectMarks(view.container, [
-      // Named from its address while its read is out (the design's 11.1 row 5).
-      ["owner/repository#8", "author-text"],
-      ["acme/private#9", "author-text"],
+      // Named from its address while its read is out (the design's 11.1 row 5), in two runs:
+      // the repository, which breaks anywhere, and the number, which never breaks after its
+      // "#" (`GitHubLink.tsx`'s `data-pr-number`; the triage's item 25).
+      ["owner/repository", "author-text"],
+      ["#8", "author-text"],
+      ["acme/private", "author-text"],
+      ["#9", "author-text"],
       [STATE_LINES.github_unreadable, "page-chrome"],
     ]);
   });

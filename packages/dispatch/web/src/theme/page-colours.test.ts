@@ -59,7 +59,11 @@ const DESIGN: readonly DesignRow[] = [
   ["--color-page-passed", "#15803d", "#05df72"],
   ["--color-page-failed", "#b91c1c", "#ff6467"],
   ["--color-page-not-run", "#6b7280", "#99a1af"],
-  ["--color-page-in-progress", "#1d4ed8", "#51a2ff"],
+  // Rule 7 gives yellow to "an issue in progress or in review", and keeps blue for links,
+  // focus, the selected item and the unread dot; the table's first value was that blue (the
+  // design's Part 5, 21.2 rule 7, and 22.1 row 3; the triage's item 35; INFRA-6758's
+  // architect, 2026-12-04).
+  ["--color-page-in-progress", "#a16207", "#ffb900"],
   ["--color-icon-rail", "#0b1324"],
   ["--color-icon-rail-text", "#cbd5e1"],
   ["--color-icon-rail-accent", "#38bdf8"],

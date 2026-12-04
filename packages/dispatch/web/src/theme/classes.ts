@@ -700,7 +700,7 @@ export const PAGE_COLORS = {
   "page-failed": pair(P.PAGE_FAILED, P.RED_400),
   "page-guide": pair(P.PAGE_GUIDE, P.SLATE_800),
   "page-hair": pair(P.PAGE_HAIR, P.SLATE_700),
-  "page-in-progress": pair(P.PAGE_IN_PROGRESS, P.BLUE_400),
+  "page-in-progress": pair(P.PAGE_IN_PROGRESS, P.AMBER_400),
   "page-ink": pair(P.PAGE_INK, P.SLATE_100),
   "page-issue": pair(P.PAGE_ISSUE, P.STONE_300),
   "page-lens": pair(P.PAGE_LENS, P.FUCHSIA_400),
@@ -774,13 +774,13 @@ export const pageField =
  *  test and in review in the page's yellow, done in the passed green, and every other status
  *  in the not-run grey. The pill's glyph and its word say the status; the colour repeats it.
  *
- *  The yellow is the page's own amber (`page-step`), the one yellow its palette holds: an issue
- *  in progress is what yellow is for, and blue is for links, focus, the selected item and the
- *  unread dot alone, so the half-filled circle drew the wrong job's colour (the design's
- *  Part 5, 21.2 rule 7, and 22.1 row 3, "a half-filled yellow circle for in progress"; the
- *  triage's item 35). `--color-page-in-progress` stays as INFRA-3913's table sets it; nothing
- *  draws it now. */
-export const pageStatusProgressText = "text-page-step";
+ *  The yellow is rule 7's own: "Yellow only for an issue in progress or in review", where this
+ *  token held the blue rule 7 keeps for links, focus, the selected item and the unread dot, so
+ *  the half-filled circle drew the wrong job's colour. The token itself is the page's amber
+ *  now (`styles.css`, `palette.ts`; the design's Part 5, 21.2 rule 7, and 22.1 row 3, "a
+ *  half-filled yellow circle for in progress"; the triage's item 35; INFRA-6758's architect,
+ *  2026-12-04). */
+export const pageStatusProgressText = "text-page-in-progress";
 export const pageStatusDoneText = "text-page-passed";
 export const pageStatusIdleText = "text-page-not-run";
 /** The count of what waits on the reader (the prototype's `.waitchip`): its words on the waiting
@@ -790,7 +790,7 @@ export const pageWaitingChip = "border-page-waiting bg-page-waiting-tint text-pa
 export const pageLabelChip = "border-page-hair bg-page-pane text-page-muted";
 /** A person's initial in a filled circle (the prototype's `.ava`). */
 export const pageAvatar = "bg-page-ink text-page-paper";
-export const pageSegmentProgressBg = "bg-page-step";
+export const pageSegmentProgressBg = "bg-page-in-progress";
 export const pageSegmentBg = "bg-page-hair";
 /** A row of Details (the prototype's `.frow`): its rule, and the hover of a row that is a
  *  control of its own (a file, a menu item). */
