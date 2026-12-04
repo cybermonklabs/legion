@@ -28,6 +28,13 @@ on:
           the previous build. release-envoy-listener.yaml names the release before each one it tags.
         type: string
         required: false
+      # why: .github/ci-notes/ci.md#a-dispatch-that-updates-visual-baselines
+      visual-update:
+        description: >-
+          Run the visual review with --update-snapshots and upload the baselines it writes; a
+          comparison run passes no input.
+        type: boolean
+        default: false
   workflow_call:
   # why: .github/ci-notes/ci.md#the-daily-run-every-job-a-merge-group-can-run-at-mains-tip
   schedule:
@@ -611,6 +618,7 @@ jobs:
       lane: full
       job: dispatch-browser
       ci-ok-changes: ${{ toJSON(needs.changes) }}
+      visual-update: ${{ inputs.visual-update == true }}
 
   # why: .github/ci-notes/ci.md#the-browser-suite-jobs-their-lanes-their-inputs-and-why-the-matrix-is-in-the-called-file
   dispatch-browser-pr:
