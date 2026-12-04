@@ -9,7 +9,8 @@ Past the review the merger merges the base forward when it merges, for a conflic
 Never to refresh CI or pick up the default branch: each merge is a new head that reruns CI and can void a review.
 Never with `jj rebase`, which rewrites pushed commits (*A wrong pushed commit*, below).
 
-1. Merge the bookmark, never `@`, with the base, in one new commit, with the block of `skill://legion-worker/references/conflicts-and-rewrites-steps.md#the-forward-merge`: it carries the branch across a structural move where the base gained one or the branch is one, and merges with a plain `jj new` where neither holds.
+1. Merge the bookmark, never `@`, with the base in one new commit.
+   Follow `skill://legion-worker/references/conflicts-and-rewrites-steps.md#the-forward-merge`.
    `@` after a split is an empty commit with no description, which `jj git push` refuses.
 
 2. Resolve any conflict in that one commit, then `jj -R "$LEGION_WORKSPACE" new` to move off it.
