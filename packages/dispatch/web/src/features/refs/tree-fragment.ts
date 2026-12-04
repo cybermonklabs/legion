@@ -70,10 +70,9 @@ function htmlOf(node: DisplayTree): string | undefined {
   return typeof attrs?.value === "string" ? attrs.value : undefined;
 }
 
-/** The characters a body draws for one node of a body-mode tree: a text node's text, or a
- *  raw-HTML node's value (`attrs.value`), as Milkdown draws an inline `html` node as a span of
- *  those characters; `undefined` for any other node. Only the body mode has dropped every HTML
- *  comment from its `html` nodes. */
+/** The characters a body draws for one node of its tree, whatever mode the tree was read in: a
+ *  text node's text, or a raw-HTML node's value (`attrs.value`), as Milkdown draws an inline
+ *  `html` node as a span of those characters; `undefined` for any other node. */
 export function bodyTextOf(node: DisplayTree): string | undefined {
   return textOf(node) ?? htmlOf(node);
 }

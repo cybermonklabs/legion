@@ -893,8 +893,9 @@ function markdownReads(
  * A body with a `tree` - a stored comment, message, ask question or excerpt - is painted from
  * that tree, which is here before the engine is, so its links are read from it (`treeReads`), as
  * the paint draws them: the parser has already read each link's words and formatting, resolved
- * each reference-style link, dropped each HTML comment and set code and pictures apart. A body
- * with none is read from `markdown` (`markdownReads`).
+ * each reference-style link, dropped each HTML comment where it read the body mode (one any other
+ * mode keeps is a raw-HTML node, drawn and read as its characters) and set code and pictures
+ * apart. A body with none is read from `markdown` (`markdownReads`).
  *
  * Left to the links the engine draws, and so to the reads they make then: a bare key and a `#id`,
  * and an address with a short id still unresolved (`standingRead`); what a typed block's header
