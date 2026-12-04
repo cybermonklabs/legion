@@ -824,7 +824,7 @@ test("the switch's count is the needs-you count, and no number while it is not k
     const counted = await screen.findByRole("button", {
       name: /^Blocked on you: 2 items, oldest /,
     });
-    expect(counted).toHaveTextContent("Blocked on you 2");
+    expect(counted.textContent).toBe("Blocked on you 2");
   } finally {
     unmount();
     getCredentialCapabilities.mockRestore();

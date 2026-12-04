@@ -1959,15 +1959,22 @@ test("the empty page's first Add puts the keyboard focus on the table's New prio
     const table = page.getByRole("table", { exact: true, name: "Priorities table" });
     const bar = controlRow(section(page, "Priorities"));
     const more = bar.getByRole("button", { exact: true, name: "More" });
-    // Open the action where the bar draws it, and remember the stop the closed bar can offer.
+    const inline = bar.getByRole("button", { exact: true, name: "New priority" });
+    const inMenu = page.getByRole("menuitem", { exact: true, name: "New priority" });
+    const expectedOpener = async () => {
+      await expect(bar).toBeVisible();
+      const width = await bar.evaluate((node) => node.getBoundingClientRect().width);
+      // R8 puts this action in More below 640 px of the bar, not the viewport.
+      const narrow = width < 640;
+      await expect(inline, `New priority in the line of the ${width}px bar`).toHaveCount(
+        narrow ? 0 : 1
+      );
+      return narrow ? more : inline;
+    };
     const openForm = async () => {
-      const action = await barAction(page, "New priority");
-      // barAction above settled where the action stands, in the bar's line or in More.
-      const inMore = (await more.count()) > 0;
-      const returnTo = inMore
-        ? more
-        : bar.getByRole("button", { exact: true, name: "New priority" });
-      await action.click();
+      const returnTo = await expectedOpener();
+      await returnTo.click();
+      if (returnTo === more) await inMenu.click();
       return returnTo;
     };
 
@@ -1980,7 +1987,7 @@ test("the empty page's first Add puts the keyboard focus on the table's New prio
     await title.press("Enter");
     await expectRowOrder(table, [`#1 ${first}`]);
     await soft(
-      more,
+      await expectedOpener(),
       `at ${PHONE.width} px the empty page's first Add puts focus on the table's More trigger`
     ).toBeFocused();
 

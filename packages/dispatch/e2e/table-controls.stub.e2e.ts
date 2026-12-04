@@ -390,10 +390,8 @@ test("each page draws every shared control its design gives it, and no other @pr
   }
 });
 
-// R8 draws **Filter** in the bar's own look (`BarLook`), so the one trigger is read across two
-// pages on the bar's slots, the Board and the List, by everything their two sizes share - its
-// fill, its border, its type and its corners - and the Inbox, on the slots too, shares its search
-// box and its chip with the Board.
+// R8 draws Filter in the bar's own look. Compare the whole trigger between the Inbox and the
+// Board, and compare the Board and List on the properties their two sizes share.
 test("one search box and chip across the Inbox and the Board, one bar trigger across the Board and the List, and the List's compact row behaving alike @pr", async ({
   page,
   scene,
@@ -438,6 +436,7 @@ test("one search box and chip across the Inbox and the Board, one bar trigger ac
   const inbox = await look("Inbox");
   const board = await look("project Board");
   expect(board.search, "the Board's search box is not the Inbox's").toEqual(inbox.search);
+  expect(board.trigger, "the Board's panel trigger is not the Inbox's").toEqual(inbox.trigger);
   expect(board.chip, "the Board's chip is not the Inbox's").toEqual(inbox.chip);
 
   // The List's bar draws the toolbar size, so it is read for behaviour and for the shape of each
