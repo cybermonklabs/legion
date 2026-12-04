@@ -9,8 +9,8 @@ The fixtures come from live listeners: every answer the listener at
 `1917c68c619e8ead89046ff83011df4e392d5810` gives that request but the two lapsed-holder 404s, the
 `receipt_timeout` 504 of the older listener at `d05a4bb416e691aafc56df0016894fd367116e2a`, which
 waited for its holder's receipt, and `404-lapsed-unresponsive` and `404-lapsed-gone` of the
-listener at `b8f92b172128404d22fc7382b6df09ac1462ca98`, which names the lapsed holder's epoch
-(`holder_epoch`, INFRA-7348): 20 answers, each answer the route's code can give that request (the files and functions
+listener at `0bdf1e8475c6e5afae05aadeb98c6021bd01b981`, which names the lapsed holder's epoch
+(`holder_epoch`) and the moment of the grant that wrote its claim (`claimed_at`, INFRA-7348): 20 answers, each answer the route's code can give that request (the files and functions
 `capturedAnswerRules` names) except `400-forward-refused`, which the route never gives it (below).
 Each is the answer as the listener gave it, saved by the capture program
 (`../../publishcapture`) that `capture.sh` in this directory builds and runs (below).
@@ -125,7 +125,7 @@ directory once both runs passed:
 export CAPTURE_RUN='job/<capture-job>' CAPTURE_OUT="$(mktemp -d)"
 packages/daemon/internal/notify/testdata/publish/capture.sh 1917c68c619e8ead89046ff83011df4e392d5810
 packages/daemon/internal/notify/testdata/publish/capture.sh d05a4bb416e691aafc56df0016894fd367116e2a 504-receipt-timeout
-packages/daemon/internal/notify/testdata/publish/capture.sh b8f92b172128404d22fc7382b6df09ac1462ca98 404-lapsed-unresponsive 404-lapsed-gone
+packages/daemon/internal/notify/testdata/publish/capture.sh 0bdf1e8475c6e5afae05aadeb98c6021bd01b981 404-lapsed-unresponsive 404-lapsed-gone
 cp "$CAPTURE_OUT"/*.json "$CAPTURE_OUT"/*.request.json.gz packages/daemon/internal/notify/testdata/publish/
 ```
 

@@ -35,11 +35,12 @@ const capturedAnswersDirVariable = "LEGION_TEST_PUBLISH_FIXTURES"
 // capturedListener, which confirms a role message before it answers, and the receipt_timeout of
 // the older listener at capturedReceiptListener, which waited for its holder's receipt and which
 // Publish still reads (the 504 with ReasonReceiptTimeout), and the two lapsed-holder 404s of the
-// listener at capturedEpochListener, which names the lapsed holder's epoch (holder_epoch).
+// listener at capturedEpochListener, which names the lapsed holder's epoch (holder_epoch) and the
+// moment of the grant that wrote its claim (claimed_at).
 const (
 	capturedListener        = "1917c68c619e8ead89046ff83011df4e392d5810"
 	capturedReceiptListener = "d05a4bb416e691aafc56df0016894fd367116e2a"
-	capturedEpochListener   = "b8f92b172128404d22fc7382b6df09ac1462ca98"
+	capturedEpochListener   = "0bdf1e8475c6e5afae05aadeb98c6021bd01b981"
 )
 
 // capturedNamed is the value of a body member that holds some non-empty string, the session a
@@ -50,10 +51,16 @@ const capturedNamed = "\x00named"
 // the epoch of the role claim the answer names.
 const capturedEpoch = "\x00epoch"
 
+// capturedMoment is the value of a body member that holds a moment in milliseconds since
+// 1970-01-01T00:00:00Z: a positive whole number, the grant moment of the role claim the answer
+// names (claimed_at).
+const capturedMoment = "\x00moment"
+
 // capturedAnswerRule is an answer of the route: the listener it was captured from; how it is told
 // from every other answer the route gives, by its status, its Retry-After ("" for none), the
 // members of its JSON body that name it (a nil value asks that the member be absent,
-// capturedNamed that it hold some session, capturedEpoch that it hold a holder epoch), and the
+// capturedNamed that it hold some session, capturedEpoch that it hold a holder epoch,
+// capturedMoment that it hold a moment in milliseconds), and the
 // words its error holds; and how Publish reads it.
 type capturedAnswerRule struct {
 	listener   string
@@ -96,9 +103,9 @@ var capturedAnswerRules = map[string]capturedAnswerRule{
 	"404-unclaimed": {listener: capturedListener, reading: readNoHolder,
 		status: 404, fields: map[string]any{"reason": "unclaimed"}},
 	"404-lapsed-unresponsive": {listener: capturedEpochListener, reading: readUnresponsive,
-		status: 404, fields: map[string]any{"reason": "holder_lapsed", "holder_state": "unresponsive", "holder": capturedNamed, "holder_epoch": capturedEpoch}},
+		status: 404, fields: map[string]any{"reason": "holder_lapsed", "holder_state": "unresponsive", "holder": capturedNamed, "holder_epoch": capturedEpoch, "claimed_at": capturedMoment}},
 	"404-lapsed-gone": {listener: capturedEpochListener, reading: readNoHolder,
-		status: 404, fields: map[string]any{"reason": "holder_lapsed", "holder_state": "gone", "holder": capturedNamed, "holder_epoch": capturedEpoch}},
+		status: 404, fields: map[string]any{"reason": "holder_lapsed", "holder_state": "gone", "holder": capturedNamed, "holder_epoch": capturedEpoch, "claimed_at": capturedMoment}},
 	"403-capability": {listener: capturedListener, reading: readRefusedByHolder,
 		status: 403, fields: map[string]any{"reason": "capability", "holder": capturedNamed}},
 	"403-publish-denied": {listener: capturedListener, reading: readPublishDenied,
@@ -214,6 +221,10 @@ func capturedFixtureProblems(dir, id string) []string {
 		case want == capturedEpoch:
 			if epoch, ok := got.(float64); !ok || epoch < 1 || epoch != math.Trunc(epoch) {
 				fail("answered %s %v, where the answer names a holder epoch", member, got)
+			}
+		case want == capturedMoment:
+			if moment, ok := got.(float64); !ok || moment < 1 || moment != math.Trunc(moment) {
+				fail("answered %s %v, where the answer names a moment in milliseconds", member, got)
 			}
 		case got != want:
 			fail("answered %s %v, not %v", member, got, want)
