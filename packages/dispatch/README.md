@@ -390,6 +390,9 @@ build with the base's: process A serves this tree's `web/dist`, B serves the bas
 `dispatch-e2e-process` cookie. It runs only where `VIEWS_ACTS_BASE_COMMIT` names the commit that
 B's build was made from, which it prints with its readings. CI's two-process job sets none, so the
 row skips there and writes no seed: the comparison takes hours, in a Job of 4 CPUs of its own.
+`VIEWS_ACTS_PART` splits the row across four Jobs, each taking both builds for its own acts:
+`1440-loads`, `390-loads`, `1440-keys` or `390-keys` (unset takes all 36 acts, and any other name
+fails the row).
 
 `DISPATCH_E2E_SIGNIN=oidc` signs people in as a deployment does instead of through dev sign-in:
 the harness also starts `packages/envoy/cmd/dev-oidc-issuer` (`e2e/run-signin-issuer.sh`), and

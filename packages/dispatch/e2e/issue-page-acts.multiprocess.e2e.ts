@@ -22,13 +22,26 @@
  * (`firstScreen`) and the longest main-thread task after the view row's first drawing
  * (`longestTaskAfterRow`), Enter into the 12,000-word statement's editor in Spec and in
  * Conversation, and the press of each view control (`PRESSED_VIEWS`), each from the view before
- * it, in a chain that starts from a fresh load of Dashboard. That is 36 acts in all.
+ * it, in a chain that starts from a fresh load of Dashboard. That is 36 acts in all. A run of one
+ * part of them (below) takes the acts of that part alone, and only the steps those acts need.
  *
- * **How many samples.** A round takes a sample of each build at each size, the two builds in an
- * order that alternates from round to round (`buildOrder`: base then head, then head then base),
- * so neither goes first every time, in one Chromium. At least 10 samples of each build are taken,
- * and on, a round at a time, until every act's 95 % interval is within 5 % of the base's mean on
- * either side, up to 40 (`mayStop`, `e2e/acts-interval.ts`).
+ * **How many samples.** A round takes a sample of each build at each size that holds one of the
+ * run's acts, the two builds in an order that alternates from round to round (`buildOrder`: base
+ * then head, then head then base), so neither goes first every time, in one Chromium. At least 10
+ * samples of each build are taken, and on, a round at a time, until every act's 95 % interval is
+ * within 5 % of the base's mean on either side, up to 40 (`mayStop`, `e2e/acts-interval.ts`).
+ *
+ * **Four parts, one Job each.** All 36 acts in one Job do not fit the 43,200 s that the cluster's
+ * `build-jobs` policy allows the `build` class: 40 rounds and a second set take longer at the
+ * paces measured. `VIEWS_ACTS_PART` splits a run (`e2e/acts-parts.ts`): `1440-loads` and
+ * `390-loads`, the cold load and the longest task after the view row of each view at that size
+ * (10 acts each), and `1440-keys` and `390-keys`, Enter in Spec and in Conversation and the press
+ * of each view control at that size (8 acts each; the presses stay one chain, since a press is
+ * read from the view before it). Each act is in exactly one part. The four Jobs start together,
+ * each taking both builds round-robin for its own acts, so an act's comparison stays inside one
+ * Job and one node. Set to a name that is no part's, the row fails and names the four; unset, the
+ * run takes all 36 acts, as one Job. The rule above and below is the same for a part and for the
+ * whole.
  *
  * **The interval and the verdict** (`e2e/acts-interval.ts`). An act's interval is the head's mean
  * change against the base's, from Welch's t-test on the two builds' means, as a share of the
@@ -39,20 +52,22 @@
  * still wider than 5 % at 40 samples, in either set, has no pass.
  *
  * At the end the row prints one line, `VIEWS-ACTS-V18 <json>`: `baseCommit`, the commit the base's
- * build was made from (`VIEWS_ACTS_BASE_COMMIT`), and `acts`: for each act at each size, each
- * build's sample count, mean and samples, the interval and its half-width, whether the first set
- * flagged it, and a flagged act's second set the same way. It passes where no act fails and every
- * act has a pass; its failure names each failed act and each act without a pass, with its
- * interval and half-width. After each round it prints `VIEWS-ACTS-V18-ROUND <json>`: the set, the
- * round, and for each act the round's sample of each build and the change and half-width so far,
- * so a Job stopped at its deadline before a set ends leaves every sample it took.
+ * build was made from (`VIEWS_ACTS_BASE_COMMIT`), `part`, the part the run took (its name, or
+ * `all`), and `acts`: for each act of the run at each size, each build's sample count, mean and
+ * samples, the interval and its half-width, whether the first set flagged it, and a flagged act's
+ * second set the same way. It passes where no act fails and every act has a pass; its failure
+ * names each failed act and each act without a pass, with its interval and half-width. After each
+ * round it prints `VIEWS-ACTS-V18-ROUND <json>`: the part, the set, the round, and for each act
+ * the round's sample of each build and the change and half-width so far, so a Job stopped at its
+ * deadline before a set ends leaves every sample it took.
  *
- * **Where it runs.** A Job (4 CPUs) of the orchestrator's makes the two builds; the row is no
- * part of a run on one build. It skips, and a skip is no pass of `c-acts`, unless
- * `VIEWS_ACTS_BASE_COMMIT` names the base's commit, `DISPATCH_E2E_PROCESSES` is `2` and the two
- * processes serve two web dists (`webDistOf("a")` differs from `webDistOf("b")`), each with an
- * `index.html`. CI's two-process job serves two dists as well (`web/dist` and `web/dist-b`, both
- * built from this tree) but sets no commit, so the row skips there and writes no seed.
+ * **Where it runs.** Four Jobs (4 CPUs each) of the orchestrator's, one for each part, each make
+ * the two builds; the row is no part of a run on one build. It skips, and a skip is no pass of
+ * `c-acts`, unless `VIEWS_ACTS_BASE_COMMIT` names the base's commit, `DISPATCH_E2E_PROCESSES` is
+ * `2` and the two processes serve two web dists (`webDistOf("a")` differs from `webDistOf("b")`),
+ * each with an `index.html`. CI's two-process job serves two dists as well (`web/dist` and
+ * `web/dist-b`, both built from this tree) but sets no commit, so the row skips there and writes
+ * no seed.
  */
 
 import { existsSync } from "node:fs";
@@ -73,6 +88,7 @@ import {
   report,
   reportJson,
 } from "./acts-interval";
+import { actsOfRun } from "./acts-parts";
 import { baseUrl } from "./api";
 import {
   type DispatchProcess,
@@ -132,6 +148,8 @@ test.beforeAll(async () => {
   // seeded, as `issue-page-views.e2e.ts` writes it; a worker that finds it whole reads it in
   // seconds. A run that has not both builds skips the row and writes none.
   test.setTimeout(1_200_000);
+  // A name of `VIEWS_ACTS_PART` that is no part's fails here, before the seed is written.
+  actsOfRun(process.env.VIEWS_ACTS_PART);
   if (missingBuild() !== undefined) return;
   written = await viewsSeedOnce();
 });
@@ -178,13 +196,15 @@ async function sampleOf(
  * A set of samples of the acts `wanted`, round-robin between the builds, until `mayStop` says it
  * may: one round takes a sample of each build at each size that holds a wanted act, in the order
  * `buildOrder` gives it, and a sample takes only the steps its size's wanted acts need. `label`
- * names the set in a failure and in the round's progress line.
+ * names the set in a failure and in the round's progress line, and `part` names the part of the
+ * acts the run takes (`acts-parts.ts`), which both carry too.
  */
 async function sampleSet(
   browser: Browser,
   seed: ViewsSeed,
   wanted: readonly string[],
-  label: string
+  label: string,
+  part: string
 ): Promise<Map<string, Comparison>> {
   const samples = new Map(
     wanted.map((key) => [key, { base: [] as number[], head: [] as number[] }])
@@ -200,7 +220,7 @@ async function sampleSet(
           readings = await sampleOf(browser, seed, size, build, wantedHere);
         } catch (error) {
           throw new Error(
-            `A30, ${label}, round ${round + 1}, a sample of the ${build}'s build at ${sizeName(size)}: ${error instanceof Error ? error.message : String(error)}`,
+            `A30, part ${part}, ${label}, round ${round + 1}, a sample of the ${build}'s build at ${sizeName(size)}: ${error instanceof Error ? error.message : String(error)}`,
             { cause: error }
           );
         }
@@ -212,7 +232,7 @@ async function sampleSet(
         ? "n/a"
         : [...samples.values()].filter((one) => !narrow(compare(one.head, one.base))).length;
     console.log(
-      `A30 ${label}, round ${round + 1} of at most ${MAX_SAMPLES}: ${Math.round((Date.now() - started) / 1000)} s, acts wider than 5 %: ${wider}`
+      `A30 part ${part}, ${label}, round ${round + 1} of at most ${MAX_SAMPLES}: ${Math.round((Date.now() - started) / 1000)} s, acts wider than 5 %: ${wider}`
     );
     // The round's own samples, and each act's change and half-width so far, on one line: a Job
     // stopped at its deadline before the set ends still leaves every sample it took in its log,
@@ -234,6 +254,7 @@ async function sampleSet(
             ];
           })
         ),
+        part,
         round: round + 1,
         set: label,
       })}`
@@ -244,11 +265,14 @@ async function sampleSet(
 }
 
 // SLOW(>=2s): the views seed, then rounds of two builds at two sizes, each a new context taking
-// 18 acts with the processor slowed four times, from at least 10 rounds to at most 40, and the
-// flagged acts again.
+// the run's acts at its size (18 of them in a run of all the acts) with the processor slowed four
+// times, from at least 10 rounds to at most 40, and the flagged acts again.
 test("A30 each view's first screen at a cold load, its longest task after the view row, Enter into the 12,000-word statement's editor and each view control's press are no slower than at the base, sampled round-robin from both builds @views", async ({
   browser,
 }) => {
+  // The part is read first, so a name that is no part's fails the row, naming the four, and is
+  // not hidden behind a skip, which is no pass.
+  const run = actsOfRun(process.env.VIEWS_ACTS_PART);
   const missing = missingBuild();
   test.skip(
     missing !== undefined,
@@ -257,14 +281,14 @@ test("A30 each view's first screen at a cold load, its longest task after the vi
   test.setTimeout(43_200_000);
   const seed = expectSeedRead(written);
 
-  const first = await sampleSet(browser, seed, ACTS_SIZES.flatMap(actKeys), "first set");
+  const first = await sampleSet(browser, seed, run.acts, "first set", run.part);
   const flaggedActs = [...first]
     .filter(([, comparison]) => flagged(comparison))
     .map(([act]) => act);
   const second =
     flaggedActs.length === 0
       ? new Map<string, Comparison>()
-      : await sampleSet(browser, seed, flaggedActs, "second set");
+      : await sampleSet(browser, seed, flaggedActs, "second set", run.part);
 
   const results = new Map<string, ActResult>(
     [...first].map(([act, comparison]) => {
@@ -279,6 +303,7 @@ test("A30 each view's first screen at a cold load, its longest task after the vi
     `VIEWS-ACTS-V18 ${reportJson({
       acts: Object.fromEntries([...results].map(([act, result]) => [act, report(result)])),
       baseCommit,
+      part: run.part,
     })}`
   );
   const { failed, withoutPass } = problems(results);

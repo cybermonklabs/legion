@@ -3730,7 +3730,7 @@ export const ACTS_SIZES: readonly ViewSize[] = [DESKTOP, PHONE];
  *  before it: Conversation from Dashboard, which each sample loads first, and so on to Threads
  *  from Decisions. A sample starts on a document of its own, so each press is its view's first in
  *  that document. */
-const PRESSED_VIEWS = [
+export const PRESSED_VIEWS = [
   "conversation",
   "spec",
   "verification",
@@ -3740,10 +3740,10 @@ const PRESSED_VIEWS = [
 ] as const;
 
 /** The views whose 12,000-word statement A30 presses Enter into. */
-const ENTER_VIEWS = ["spec", "conversation"] as const;
+export const ENTER_VIEWS = ["spec", "conversation"] as const;
 
 /** The name of each act A30 times, by the view it is in. Each act is a reading in ms. */
-const ACT_NAMES = {
+export const ACT_NAMES = {
   coldLoad: (view: View) => `cold load of ${PRESET_NAMES[view]}`,
   enter: (view: (typeof ENTER_VIEWS)[number]) => `Enter in ${PRESET_NAMES[view]}`,
   longestTask: (view: View) => `longest task after the view row in ${PRESET_NAMES[view]}`,
