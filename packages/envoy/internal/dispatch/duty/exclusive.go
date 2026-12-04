@@ -12,6 +12,7 @@ import (
 	"github.com/jackc/pgx/v5/pgxpool"
 
 	"github.com/sjawhar/envoy/internal/clock"
+	"github.com/sjawhar/envoy/internal/dispatch/testgate"
 )
 
 // Leases is the slice of a connection pool a lease needs, named here so this package depends on no
@@ -300,6 +301,10 @@ type ExclusiveFunc func(ctx context.Context, logger *slog.Logger, leases Leases,
 // line is written.
 //
 // The bound of each lease statement (LeaseCall) runs on the wall clock, clock.Real().
+//
+// In the testhooks build every pass first enters the test gate under name (testgate.Enter), so a
+// tick that comes while the test reset hook holds the gate closed waits there, holding no lease,
+// until the gate opens (exclusiveOn).
 func Exclusive(ctx context.Context, logger *slog.Logger, leases Leases, name string, due time.Time, period time.Duration, pass func(context.Context)) bool {
 	return exclusiveOn(ctx, clock.Real(), logger, leases, name, due, period, pass)
 }
@@ -307,7 +312,17 @@ func Exclusive(ctx context.Context, logger *slog.Logger, leases Leases, name str
 // exclusiveOn is Exclusive with the bound of each lease statement - the take, the period read,
 // the record and the free - on c (LeaseCallOn, FreeSessionLockOn), so a test can hold those
 // bounds still on a clocktest.Fake while it holds a lock the statements wait on.
+//
+// A pass enters the test gate (testgate.Enter) under its lease's name first, before it takes a
+// connection, a lock or the lease, and leaves it once the lease is given back, so the test reset
+// hook, which closes the gate, resets nothing while a leased pass runs, and a tick that comes while
+// the gate is closed takes no lease until it opens. The pass runs on the context Enter returns,
+// marked as inside the gate, so a pass that calls Exclusive inside it for a second lease goes in
+// at once rather than wait on its own entry. The production build has no gate: Enter there
+// returns ctx and does nothing.
 func exclusiveOn(ctx context.Context, c clock.Clock, logger *slog.Logger, leases Leases, name string, due time.Time, period time.Duration, pass func(context.Context)) bool {
+	ctx, leave := testgate.Enter(ctx, name)
+	defer leave()
 	conn, err := leases.Acquire(ctx)
 	if err != nil {
 		reportFailure(logger, name, "dispatch duty: take the lease", err)

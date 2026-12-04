@@ -1042,6 +1042,99 @@ func TestHorizonResetDiscardsAnObservationInFlight(t *testing.T) {
 	}
 }
 
+// A reader that keeps the bound a horizon answered keeps the generation that bound is of beside
+// it, and drops the bound once Generation has moved past that generation (the keyword fill's
+// boundary check, textversions). So each accessor answers its bound with the generation it
+// selected the bound in, read under the same hold of the horizon's lock. A Reset that lands after
+// the selection and before the call returns leaves the answer of the old generation, and
+// Generation then reads one more: the move the reader's check sees. An accessor that read the
+// generation apart from the bound, after it, would pair the old log's bound with the new
+// generation, and the reader would keep a bound of a log that no longer stands. A Reset while the
+// accessor's observation is in flight discards that observation, as Safe already holds, so the
+// answer is then of the new generation, with a bound of the new log.
+func TestHorizonAnswersItsBoundWithTheGenerationItIsOf(t *testing.T) {
+	t.Parallel()
+	for _, accessor := range []struct {
+		name   string
+		answer func(*Horizon, context.Context) (int64, uint64, error)
+	}{
+		{"SafeWithGeneration", (*Horizon).SafeWithGeneration},
+		{"AwaitWithGeneration", (*Horizon).AwaitWithGeneration},
+	} {
+		t.Run(accessor.name+"/a reset after the bound was selected", func(t *testing.T) {
+			t.Parallel()
+			database := storetest.Open(t)
+			ctx, cancel := context.WithTimeout(context.Background(), time.Minute)
+			defer cancel()
+			horizon := NewHorizon(database.Pool)
+			var head int64
+			for range 3 {
+				head = commitHorizonEvent(ctx, t, database)
+			}
+			if safe, generation, err := accessor.answer(horizon, ctx); err != nil || safe != head || generation != 0 {
+				t.Fatalf("%s with no reset = %d in generation %d, %v; want %d in generation 0", accessor.name, safe, generation, err, head)
+			}
+
+			var once sync.Once
+			horizon.answered = func() { once.Do(horizon.Reset) }
+			safe, generation, err := accessor.answer(horizon, ctx)
+			if err != nil {
+				t.Fatalf("%s with a Reset after it selected its bound: %v", accessor.name, err)
+			}
+			if safe != head || generation != 0 {
+				t.Fatalf("%s with a Reset after it selected its bound = %d in generation %d; want %d in generation 0, "+
+					"the generation that bound was selected in", accessor.name, safe, generation, head)
+			}
+			if now := horizon.Generation(); now != generation+1 {
+				t.Fatalf("Generation after the Reset = %d, want %d: a reader's check would not see the move", now, generation+1)
+			}
+		})
+
+		t.Run(accessor.name+"/a reset while the observation is in flight", func(t *testing.T) {
+			t.Parallel()
+			database := storetest.Open(t)
+			ctx, cancel := context.WithTimeout(context.Background(), time.Minute)
+			defer cancel()
+			gated := &gatedHorizonDB{HorizonDB: database.Pool, observed: make(chan struct{}), release: make(chan struct{})}
+			horizon := NewHorizon(gated)
+			for range 3 {
+				commitHorizonEvent(ctx, t, database)
+			}
+			if safe, err := horizon.Await(ctx); err != nil || safe != 3 {
+				t.Fatalf("Await before the reset = %d, %v; want 3", safe, err)
+			}
+
+			type answer struct {
+				safe       int64
+				generation uint64
+				err        error
+			}
+			gated.armed.Store(true)
+			answered := make(chan answer, 1)
+			go func() {
+				safe, generation, err := accessor.answer(horizon, ctx)
+				answered <- answer{safe, generation, err}
+			}()
+			receiveBeforeTheDeadline(t, "the observation to read the old log and commit", gated.observed)
+			resetEventLog(ctx, t, database)
+			head := commitHorizonEvent(ctx, t, database)
+			horizon.Reset()
+			close(gated.release)
+			got := receiveBeforeTheDeadline(t, accessor.name+" across the reset to return", answered)
+			if got.err != nil {
+				t.Fatalf("%s across the reset: %v", accessor.name, got.err)
+			}
+			if got.generation != 1 || got.safe > head {
+				t.Fatalf("%s across the reset = %d in generation %d; want a bound of the new log, at most %d, in generation 1",
+					accessor.name, got.safe, got.generation, head)
+			}
+			if now := horizon.Generation(); now != got.generation {
+				t.Fatalf("Generation after %s across the reset = %d, want %d", accessor.name, now, got.generation)
+			}
+		})
+	}
+}
+
 // Safe must not settle for an observation already in flight when it is called: that one's
 // snapshot can predate an event committed just before the call, and with its A at or below H it
 // leaves no gap (Gap), so a reader would arm no re-read and the event would wait for the next

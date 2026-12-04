@@ -260,6 +260,11 @@ type Horizon struct {
 	// in production sets it; the package's tests hold a caller in it to have it look only after
 	// another caller has run an observation to its end.
 	afterObservationBoundary func()
+	// answered runs, outside the lock, each time SafeWithGeneration or AwaitWithGeneration has
+	// selected the H it answers, and the generation with it, just before the call returns.
+	// Nothing in production sets it; the package's tests place a Reset in it, so that the Reset
+	// lands after the selection and before the answer reaches the caller.
+	answered func()
 
 	mu sync.Mutex
 	// generation counts Resets. An observation records only into the generation it started in,
@@ -327,15 +332,20 @@ type horizonObservation struct {
 	at         time.Time
 }
 
-// NewHorizon returns a Horizon observing the event log through db, with H at 0.
+// NewHorizon returns a Horizon observing the event log through db, with H at 0. The testhooks
+// build records each horizon it makes, with db and the file and line of its caller, so the test
+// reset hook can check that it reset every horizon of its server (MadeHorizons, in
+// horizon_testhooks.go); the production build records nothing.
 func NewHorizon(db HorizonDB) *Horizon {
-	return &Horizon{
+	h := &Horizon{
 		db:         db,
 		now:        time.Now,
 		stallAfter: horizonStallAfter,
 		warnEvery:  horizonWarnEvery,
 		pause:      pauseFor,
 	}
+	recordMadeHorizon(h)
+	return h
 }
 
 // pauseFor waits for d, or until ctx ends.
@@ -419,20 +429,46 @@ func (h *Horizon) Persisted(ctx context.Context) (int64, error) {
 // one discarded, until it takes one that no Reset has discarded. An observation that failed
 // answers its error, whichever generation it started in.
 func (h *Horizon) Safe(ctx context.Context) (int64, error) {
+	safe, _, err := h.SafeWithGeneration(ctx)
+	return safe, err
+}
+
+// SafeWithGeneration is Safe that also answers the generation its H is of: the horizon's
+// generation (Generation) as the hold of h.mu that reads H finds it, the hold in which Safe checks
+// that the observation it answers from was recorded in the generation H is of. So the H is never
+// paired with a generation it is not of. A Reset after that hold moves Generation past the answer,
+// and a reader that keeps the H compares Generation with the generation it was answered with to
+// learn whether the log the H is of still stands. An observation that failed answers its error,
+// with a generation of 0.
+func (h *Horizon) SafeWithGeneration(ctx context.Context) (int64, uint64, error) {
 	after := h.observationBoundary()
 	for {
 		number, generation, err := h.observe(ctx, after)
 		if err != nil {
-			return 0, err
+			return 0, 0, err
 		}
 		h.mu.Lock()
 		current, safe := generation == h.generation, h.safe
 		h.mu.Unlock()
 		if current {
-			return safe, nil
+			if h.answered != nil {
+				h.answered()
+			}
+			return safe, generation, nil
 		}
 		after = number
 	}
+}
+
+// Generation answers the horizon's generation: how many times Reset has run on it. An H that
+// SafeWithGeneration or AwaitWithGeneration answers is of the generation it is answered with, and
+// it is of the log as it stands only while Generation still reads that generation: a reader that
+// keeps an H drops it once Generation reads past it, since a Reset has forgotten the log the H was
+// read from.
+func (h *Horizon) Generation() uint64 {
+	h.mu.Lock()
+	defer h.mu.Unlock()
+	return h.generation
 }
 
 // Await returns H once an observation taken during this call is proven safe, so H is at or
@@ -459,6 +495,17 @@ func (h *Horizon) Safe(ctx context.Context) (int64, error) {
 // returned; if ctx ends first, the last one is reported with ctx's error. A failure the caller's
 // own ctx caused counts for neither.
 func (h *Horizon) Await(ctx context.Context) (int64, error) {
+	safe, _, err := h.AwaitWithGeneration(ctx)
+	return safe, err
+}
+
+// AwaitWithGeneration is Await that also answers the generation its H is of: the horizon's
+// generation (Generation) as the hold of h.mu that finds H proven past the call's boundary and
+// reads it finds it. H and safeThrough are both of the generation that hold reads, so the H is
+// never paired with a generation it is not of. A Reset after that hold moves Generation past the
+// answer, and a reader that keeps the H compares Generation with the generation it was answered
+// with to learn whether the log the H is of still stands. An error answers a generation of 0.
+func (h *Horizon) AwaitWithGeneration(ctx context.Context) (int64, uint64, error) {
 	after := h.observationBoundary()
 	taken := after
 	wait := horizonBackoffMin
@@ -471,13 +518,16 @@ func (h *Horizon) Await(ctx context.Context) (int64, error) {
 		if err == nil {
 			failed = nil
 			h.mu.Lock()
-			proven, safe, gap := h.safeThrough > after, h.safe, h.gapLocked()
+			proven, safe, generation, gap := h.safeThrough > after, h.safe, h.generation, h.gapLocked()
 			if h.ended != nil {
 				taken = max(taken, h.ended.number)
 			}
 			h.mu.Unlock()
 			if proven {
-				return safe, nil
+				if h.answered != nil {
+					h.answered()
+				}
+				return safe, generation, nil
 			}
 			again = gap == GapUnproven
 		} else if ctx.Err() == nil {
@@ -487,7 +537,7 @@ func (h *Horizon) Await(ctx context.Context) (int64, error) {
 			}
 			failed = err
 			if failingFor := now.Sub(failingSince); failingFor >= horizonAwaitFailFor {
-				return 0, fmt.Errorf("await event horizon: every observation failed for %s: %w", failingFor, err)
+				return 0, 0, fmt.Errorf("await event horizon: every observation failed for %s: %w", failingFor, err)
 			}
 		}
 		if !again && ctx.Err() == nil {
@@ -496,9 +546,9 @@ func (h *Horizon) Await(ctx context.Context) (int64, error) {
 		}
 		if ctx.Err() != nil {
 			if failed != nil {
-				return 0, fmt.Errorf("await event horizon: %w (last observation: %v)", ctx.Err(), failed)
+				return 0, 0, fmt.Errorf("await event horizon: %w (last observation: %v)", ctx.Err(), failed)
 			}
-			return 0, fmt.Errorf("await event horizon: %w", ctx.Err())
+			return 0, 0, fmt.Errorf("await event horizon: %w", ctx.Err())
 		}
 	}
 }
