@@ -1302,13 +1302,13 @@ func TestRefPackNoPackWhereTheLayoutGuardRefuses(t *testing.T) {
 // A clock pass over a clone whose .git/refs is a symlink to a directory outside it starts no git
 // and writes the pack's line that it did not start, naming the link, whatever that directory
 // holds: the layout guard runs before the count of the loose refs under refs/jj, so the launcher
-// reads nothing through the link (spec v16 R4). Each row's directory holds, in jj/keep, keep refs
-// at the clone's commit: one short of gitPackThreshold in one row, gitPackThreshold in the other.
-// Each row's pass leaves that directory as it was and sets packFailed, and once each row's log
-// names its clone by one placeholder the two logs are the same. Before the guard ran first, the
-// count read through the link: the row one short wrote no line and the other wrote the refusal,
-// so whether a line came told whether the link's target held 64 entries. The rows are serial, so
-// the test compares their logs once both have run.
+// reads nothing through the link. Each row's directory holds, in jj/keep, keep refs at the clone's
+// commit: one short of gitPackThreshold in one row, gitPackThreshold in the other. Each row's pass
+// leaves that directory as it was and sets packFailed, and once each row's log names its clone by
+// one placeholder the two logs are the same. A pack that counted before its guard would write no
+// line in the row one short of gitPackThreshold and the refusal in the other, so whether a line
+// came would tell what the link's target holds. The rows are serial, so the test compares their
+// logs once both have run.
 func TestRefPackCountFollowsNoLink(t *testing.T) {
 	t.Parallel()
 	logs := map[int]string{}
@@ -1321,17 +1321,9 @@ func TestRefPackCountFollowsNoLink(t *testing.T) {
 			s.git = git
 			refs := filepath.Join(c.gitDir, "refs")
 			outside := filepath.Join(namespaceScratch(t, ""), "refs")
+			c.writeRefs(keepRefs("k", n)...)
 			if err := os.Rename(refs, outside); err != nil {
 				t.Fatal(err)
-			}
-			keep := filepath.Join(outside, "jj", "keep")
-			if err := os.MkdirAll(keep, 0o755); err != nil {
-				t.Fatal(err)
-			}
-			for i := range n {
-				if err := os.WriteFile(filepath.Join(keep, "k"+strconv.Itoa(i)), []byte(c.commit+"\n"), 0o644); err != nil {
-					t.Fatal(err)
-				}
 			}
 			if err := os.Symlink(outside, refs); err != nil {
 				t.Fatal(err)
@@ -1354,6 +1346,73 @@ func TestRefPackCountFollowsNoLink(t *testing.T) {
 	}
 	if short, at := logs[gitPackThreshold-1], logs[gitPackThreshold]; short != at {
 		t.Fatalf("what a clock pass over a symlinked .git/refs wrote depends on what the link's target holds:\n%d keep refs there:\n%s\n%d keep refs there:\n%s", gitPackThreshold-1, short, gitPackThreshold, at)
+	}
+}
+
+// A clock pass over a clone whose .git/objects or .git/objects/info is a symlink to a path outside
+// it starts no git, writes the pack's line that it did not start, naming the link, and sets
+// packFailed, whatever the link names: the guard reaches objects/info/alternates from the git
+// directory down, one directory at a time under the descriptor of the one above, so it refuses the
+// link before it reads anything through it. For each of the two, what the clone held there is
+// moved aside, and the link names a missing path in one row and a regular file in the other. Each
+// row's pass leaves what the link names as it was, the file with its content and the missing path
+// missing, and once each row's log names its clone by one placeholder the two rows' logs are the
+// same. A guard that read alternates by its path would follow the link: it would find nothing
+// through the link to the missing path and no directory through the link to the file, so whether
+// a line came would tell what the link names. The rows of each are serial, so the test compares
+// their logs once both have run.
+func TestRefPackGuardFollowsNoLink(t *testing.T) {
+	t.Parallel()
+	for _, name := range []string{"objects", "objects/info"} {
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+			logs := map[bool]string{}
+			for _, there := range []bool{false, true} {
+				target := map[bool]string{false: "a missing path", true: "a regular file"}[there]
+				t.Run("a link to "+target, func(t *testing.T) {
+					c := newPackClone(t)
+					git, started := recordingGit(t)
+					log := &lockedBuffer{}
+					s := c.sweep(log, procRoot(t, os.Getpid()))
+					s.git = git
+					link := filepath.Join(c.gitDir, filepath.FromSlash(name))
+					scratch := namespaceScratch(t, "")
+					if err := os.Rename(link, filepath.Join(scratch, "moved")); err != nil && !errors.Is(err, fs.ErrNotExist) {
+						t.Fatal(err)
+					}
+					outside, content := filepath.Join(scratch, "outside"), "a file outside the clone\n"
+					if there {
+						if err := os.WriteFile(outside, []byte(content), 0o644); err != nil {
+							t.Fatal(err)
+						}
+					}
+					if err := os.Symlink(outside, link); err != nil {
+						t.Fatal(err)
+					}
+					s.pass(context.Background(), false)
+					logs[there] = strings.ReplaceAll(log.String(), s.ws.Clone, "<clone>")
+					requireNoStart(t, started, log)
+					info, err := os.Lstat(outside)
+					if there {
+						body, read := os.ReadFile(outside)
+						if err != nil || !info.Mode().IsRegular() || read != nil || string(body) != content {
+							t.Fatalf("a clock pass over a clone whose .git/%s links to the file %s left it as %v (%v), holding %q (%v), want a regular file holding %q; the log:\n%s", name, outside, info, err, body, read, content, log.String())
+						}
+					} else if !errors.Is(err, fs.ErrNotExist) {
+						t.Fatalf("a clock pass over a clone whose .git/%s links to the missing path %s left it there as %v (%v); the log:\n%s", name, outside, info, err, log.String())
+					}
+					if !lineHolding(log, fmt.Sprintf("launcher: the pack of the refs under refs/jj of the clone %q did not start: ", s.ws.Clone), link+" is a symlink") {
+						t.Fatalf("a clock pass over a symlinked .git/%s, to %s, wrote no line saying the pack did not start, naming %s:\n%s", name, target, link, log.String())
+					}
+					if !s.packFailed {
+						t.Fatalf("a clock pass whose guard refused the pack left packFailed clear; the log:\n%s", log.String())
+					}
+				})
+			}
+			if missing, file := logs[false], logs[true]; missing != file {
+				t.Fatalf("what a clock pass over a symlinked .git/%s wrote depends on what the link names:\na missing path:\n%s\na regular file:\n%s", name, missing, file)
+			}
+		})
 	}
 }
 
@@ -1391,7 +1450,8 @@ func TestRefPackCountFollowsNoLink(t *testing.T) {
 // starting no git, a symlinked git directory or .git/worktrees, which the walk refuses before
 // anything is decided, its line naming the link; and, with the pack's line saying it did not start
 // and naming the redirected path, a symlink at refs, refs/jj, refs/jj/keep or a loose ref under
-// it, which git would follow while it reads and prunes; a HEAD, config, packed-refs or
+// it, which git would follow while it reads and prunes; a symlink at objects or objects/info,
+// through which the guard would read objects/info/alternates; a HEAD, config, packed-refs or
 // objects/info/alternates that is a symlink or a fifo, through which git writes packed-refs
 // outside or on which it waits; a commondir of any kind, through which git packs and prunes the
 // refs of the directory it names; the reftable configuration, the refusal naming the
@@ -1554,17 +1614,18 @@ const (
 // refusalOf is what refuses path, redirected by redirect, in the sweep's first pass: the walk a
 // symlinked git directory or .git/worktrees, which gitWorktreeEntries refuses; the pack every
 // redirect workspace.PackRefsCommand's guard names — a link or a fifo in place of HEAD, config,
-// packed-refs or objects/info/alternates, a commondir of any kind, a link under refs/jj and the
-// reftable configuration — and a fifo at the dot-file, which KeepPackDirectories refuses; and
-// nothing else: a link or fifo at a lock the walk answers, which the first pass removes before the
-// pack, and an include, an alternate or a held lock, each of which leaves the files the guard
-// reads regular ones.
+// packed-refs or objects/info/alternates, a link at objects or objects/info, through which the
+// guard reads alternates, a commondir of any kind, a link under refs/jj and the reftable
+// configuration — and a fifo at the dot-file, which KeepPackDirectories refuses; and nothing else:
+// a link or fifo at a lock the walk answers, which the first pass removes before the pack, and an
+// include, an alternate or a held lock, each of which leaves the files the guard reads regular
+// ones.
 func refusalOf(path fixturegit.GitPath, redirect fixturegit.Redirect) passRefusal {
 	inPlace := redirect == fixturegit.LinkToFile || redirect == fixturegit.FIFOInPlace
 	switch {
 	case redirect == fixturegit.LinkToDirectory && slices.Contains([]string{".", "worktrees"}, path.Name):
 		return walkRefuses
-	case redirect == fixturegit.LinkToDirectory && slices.Contains([]string{"refs", "refs/jj", "refs/jj/keep"}, path.Name),
+	case redirect == fixturegit.LinkToDirectory && slices.Contains([]string{"refs", "refs/jj", "refs/jj/keep", "objects", "objects/info"}, path.Name),
 		inPlace && slices.Contains([]string{"HEAD", "config", "packed-refs", "objects/info/alternates", "refs/jj/keep/" + workspace.PackKeepFile}, path.Name),
 		path.Name == "commondir",
 		redirect == fixturegit.LinkToFile && path.Name == "refs/jj/keep/k0",

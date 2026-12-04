@@ -105,16 +105,17 @@ func (s *gitLockSweep) bounded(ctx context.Context, d time.Duration) (context.Co
 // a pass whose walk answered (sweep), with mu held: a pass under the first pass's rule at one loose
 // ref or more, "whatever their count", and a clock pass at gitPackThreshold, or at one after a
 // pack that did not succeed (packFailed). The command's guard (workspace.PackRefsCommand) runs
-// first, so the launcher reads nothing under the git directory, its count of the loose refs
-// included, before the guard has refused each path there that leads outside it (spec v16 R4): the
-// count's walk follows no link below refs/jj, but its path reaches refs/jj through a symlinked
-// .git/refs, and whether a clock pass then wrote a line would tell whether the link's target held
-// gitPackThreshold entries. A refused guard is a pack that did not start, with its line, as every
-// other refusal is, and the next pass reads the clone again, guard first. A pass past the guard
-// with nothing loose starts no git and writes nothing. ctx is the container's context; bounded is
-// the pass's, which the launcher's own first pass packs under (gitLockFirstPassBound), while every
-// other pack gets a bound of its own, gitPackBound, from ctx. A pack whose bound has ended before
-// it could start does not start, and is a pack that did not succeed.
+// first, so the pack reads nothing under the git directory, its count of the loose refs included,
+// before the guard has answered: the count's walk follows no link below refs/jj, but its path
+// reaches refs/jj through a symlinked .git/refs, and whether a clock pass then wrote a line would
+// tell whether the link's target held gitPackThreshold entries. The sweep's walk for stale locks,
+// which runs earlier in the pass, follows no link. A refused guard is a pack that did not start,
+// with its line, as every other refusal is, and the next pass reads the clone again, guard first.
+// A pass past the guard with nothing loose starts no git and writes nothing. ctx is the
+// container's context; bounded is the pass's, which the launcher's own first pass packs under
+// (gitLockFirstPassBound), while every other pack gets a bound of its own, gitPackBound, from ctx.
+// A pack whose bound has ended before it could start does not start, and is a pack that did not
+// succeed.
 //
 // The command is that first call's, and workspace.KeepPackDirectories, right before the start,
 // runs the same guard again (guardPackClone), so the layout guard holds the clone at that start;

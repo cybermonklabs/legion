@@ -428,8 +428,9 @@ func answersWithin(t *testing.T, fifo, what string, call func()) {
 // directory git made: a symlink at any of them is refused before anything is answered, so no pack
 // runs in a directory a role pointed it at. So is a symlink at .git/refs, at .git/refs/jj and at
 // any entry under refs/jj, which git would follow while it reads loose refs and through which its
-// prune would delete files. So is each other path git resolves for the pack that would lead it
-// outside the git directory or have it wait: a packed-refs, HEAD, config or
+// prune would delete files, and one at .git/objects and at .git/objects/info, through which the
+// guard would read objects/info/alternates. So is each other path git resolves for the pack that
+// would lead it outside the git directory or have it wait: a packed-refs, HEAD, config or
 // objects/info/alternates that is there and no regular file (each symlink names a missing path
 // outside, which a check that followed it would take for no file at all), a commondir of any
 // kind, and a configuration with a line that names refstorage other than as "\trefstorage =
@@ -479,6 +480,8 @@ func TestPackRefsCommandRefusesASymlinkedLayout(t *testing.T) {
 		"a .git/refs/jj that is a symlink":             underGit("refs/jj"),
 		"a directory under .git/refs/jj that is one":   underGit("refs/jj/keep"),
 		"a deeper directory under refs/jj that is one": underGit("refs/jj/keep/sub"),
+		"a .git/objects that is a symlink":             underGit("objects"),
+		"a .git/objects/info that is a symlink":        underGit("objects/info"),
 	} {
 		t.Run(name, func(t *testing.T) {
 			t.Parallel()
