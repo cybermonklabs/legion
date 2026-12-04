@@ -39,8 +39,15 @@ func TestTheOperatorClaimServesARefusalTheStoreHasNotRecorded(t *testing.T) {
 			if err := json.Unmarshal(encoded, &served); err != nil {
 				t.Fatal(err)
 			}
-			if got := served["unrecordedRefusal"]; !reflect.DeepEqual(got, tc.want) {
-				t.Fatalf("the operator claim serves unrecordedRefusal %v, want %v: %s", got, tc.want, encoded)
+			got, present := served["unrecordedRefusal"]
+			if tc.want == nil {
+				if present {
+					t.Fatalf("the operator claim serves unrecordedRefusal %v, want the key absent: %s", got, encoded)
+				}
+				return
+			}
+			if !present || !reflect.DeepEqual(got, tc.want) {
+				t.Fatalf("the operator claim serves unrecordedRefusal %v (present %t), want %v: %s", got, present, tc.want, encoded)
 			}
 		})
 	}

@@ -75,12 +75,8 @@ func (r podRolesRuntime) SlotWaitsForCredential(_ string, slot claim.Agent) (str
 // replaced is whether a replacement took pod: a round's through a process (ReplacePod) or by the
 // issue (ReplaceIssuePod).
 func (r podRolesRuntime) replaced(pod string) bool {
-	for _, call := range r.CallsOf("ReplacePod") {
-		if call.Pod.Locator != nil && call.Pod.Locator.Sandbox != nil && call.Pod.Locator.Sandbox.PodUID == pod {
-			return true
-		}
-	}
-	return slices.ContainsFunc(r.CallsOf("ReplaceIssuePod"), func(call fake.Call) bool { return call.PodUID == pod })
+	return slices.ContainsFunc(r.CallsOf("ReplacePod"), func(call fake.Call) bool { return podOf(call.Pod.Locator) == pod }) ||
+		slices.ContainsFunc(r.CallsOf("ReplaceIssuePod"), func(call fake.Call) bool { return call.PodUID == pod })
 }
 
 // podWaitRunner is the outbox over a real PostgreSQL with the issue LEGION-208 stored, the

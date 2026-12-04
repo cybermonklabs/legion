@@ -636,7 +636,11 @@ func TestALaunchThatWaitsForItsPodsUpdateIsChargedNothing(t *testing.T) {
 
 	t.Run("control: another refusal", func(t *testing.T) {
 		h := newHarness(t)
-		h.rt.ScriptSpawn(fake.SpawnResult{Err: errBoom}, fake.SpawnResult{Err: errBoom}, fake.SpawnResult{Err: errBoom})
+		refusals := make([]fake.SpawnResult, limit)
+		for i := range refusals {
+			refusals[i] = fake.SpawnResult{Err: errBoom}
+		}
+		h.rt.ScriptSpawn(refusals...)
 		if err := h.handle(RequestSpawn{Claim: testToken}); !errors.Is(err, errBoom) {
 			t.Fatalf("the spawn answered %v, want the runtime's last refusal", err)
 		}

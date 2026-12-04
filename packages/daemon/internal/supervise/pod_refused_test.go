@@ -15,17 +15,17 @@ import (
 
 // A launch the runtime refuses because the claim's issue pod cannot run it until that pod's update
 // round or its release replaces it, naming the pod alone (runtime.PodRefusal: the launcher of the
-// claim's slot was built before the credential wait), is charged nothing and leaves the
-// claim suspended by the daemon, running nothing, so no live claim keeps either release rule off
-// the pod. The claim is the only claim of its pod here. The issue and the controller are told at
-// the refusal, naming the pod; whether a start of the claim is queued is the daemon's to read from
-// its outbox (workflow's podRefusedLaunch). While that pod is still the issue's pod, each resume is
+// claim's slot was built before the credential wait or before role-init by the start's role), is
+// charged nothing and leaves the claim suspended by the daemon, running nothing, so no live claim
+// keeps either release rule off the pod. The claim is the only claim of its pod here. The issue
+// and the controller are told at the refusal, naming the pod; whether a start of the claim is
+// queued is the daemon's to read from its outbox (workflow's podRefusedLaunch). While that pod is still the issue's pod, each resume is
 // refused again with no launch and no write of the claim, so the pod comes to be quiet, and the
 // telling comes again only after an hour. Once another pod stands, the next resume launches the
 // claim.
 //
 // The control is the rule before this one: the refused claim is left launching, tried again at
-// every probe interval, written at each try, and nobody is told.
+// every probe interval, written at each try, and nobody is told (the pull request records the run).
 func TestALaunchItsPodRefusesLeavesTheClaimSuspendedUntilAnotherPodStands(t *testing.T) {
 	h := newHarness(t)
 	var told []string

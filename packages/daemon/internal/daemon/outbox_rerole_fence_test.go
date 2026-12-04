@@ -13,7 +13,6 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/record"
 	"github.com/sjawhar/legion/daemon/internal/supervise"
 	"github.com/sjawhar/legion/daemon/internal/wait"
-	"github.com/sjawhar/legion/daemon/internal/workspace"
 )
 
 // movingRecords is the record store of a start a move back overtakes: once the start's fences
@@ -59,54 +58,28 @@ func TestAStartsReroleForAStepTheIssueLeftIsNotMade(t *testing.T) {
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			ctx := context.Background()
-			pool := isolatedOutboxPool(t)
-			records := record.NewStore()
-			issue := record.Issue{Key: "LEGION-208", Repo: "acme/widgets", DefaultBranch: "main", GitHubRepo: "acme/widgets", Project: "LEGION",
-				Tree: "LEGION-208", Title: "Workflow", Phase: phase.Testing, Generation: 1, Status: "testing"}
-			putOutboxIssue(t, pool, records, issue)
-			keyed := mustClaimToken(t, issue.Key, claim.RoleImplementer)
-			putPhaseRow(t, pool, records, record.PhaseRow{Issue: issue.Key, Role: claim.RoleImplementer, Claim: keyed, StepTask: "t", StepPlace: 1, Entry: 1})
-			putPhaseRow(t, pool, records, record.PhaseRow{Issue: issue.Key, Role: claim.RoleTester, Claim: keyed, StepTask: "t", StepPlace: 2, Entry: 2})
-			sup, rt := newOutboxSupervisor(t, "legion", t.TempDir())
-			machine, _, err := sup.Create(ctx, supervise.Claim{Token: keyed, Project: "legion", Tree: issue.Tree, Issue: issue.Key,
-				Role: claim.RoleImplementer, State: supervise.StateQueued}, "")
-			if err != nil {
-				t.Fatalf("create the claim of key a: %v", err)
-			}
-			if err := machine.Handle(ctx, supervise.RequestSpawn{Claim: keyed, Exempt: true}); err != nil {
-				t.Fatalf("spawn key a's agent: %v", err)
-			}
-			launch := machine.Claim().Generation
-			if err := machine.Handle(ctx, supervise.RequestRegister{Claim: keyed, Generation: launch, Session: "ses-a", SessionFile: "/tmp/a.jsonl"}); err != nil {
-				t.Fatalf("register key a's agent: %v", err)
-			}
-			if err := machine.Handle(ctx, supervise.RequestReady{Claim: keyed, Generation: launch, Session: "ses-a"}); err != nil {
-				t.Fatalf("ready key a's agent: %v", err)
-			}
-			if err := machine.Handle(ctx, supervise.RequestSuspend{Claim: keyed, By: supervise.SuspendedByDaemon, Reason: "its implementer's step ended"}); err != nil {
-				t.Fatalf("suspend key a's agent: %v", err)
-			}
+			runner, sup, rt, pool := reroleRunner(t, phase.Testing, "testing")
+			const issueKey = "LEGION-208"
+			keyed := mustClaimToken(t, issueKey, claim.RoleImplementer)
+			putPhaseRow(t, pool, runner.records, record.PhaseRow{Issue: issueKey, Role: claim.RoleImplementer, Claim: keyed, StepTask: "t", StepPlace: 1, Entry: 1})
+			putPhaseRow(t, pool, runner.records, record.PhaseRow{Issue: issueKey, Role: claim.RoleTester, Claim: keyed, StepTask: "t", StepPlace: 2, Entry: 2})
+			machine := suspendedKeyedClaim(t, sup, keyed, claim.RoleImplementer, "ses-a", "/tmp/a.jsonl", supervise.SuspendedByDaemon, "its implementer's step ended")
 			if got := machine.Claim().State; got != supervise.StateSuspended {
 				t.Fatalf("key a's claim is %s, want suspended: the case's premise", got)
 			}
+			records := runner.records
 			moving := &movingRecords{Store: records}
 			if tc.move {
 				moving.move = func() {
-					back := issue
-					back.Phase, back.Status = phase.Implementing, "in_progress"
-					putOutboxIssue(t, pool, records, back)
-					putPhaseRow(t, pool, records, record.PhaseRow{Issue: issue.Key, Role: claim.RoleImplementer, Claim: keyed, StepTask: "t", StepPlace: 1, Entry: 3})
+					putOutboxIssue(t, pool, records, record.Issue{Key: issueKey, Repo: "acme/widgets", DefaultBranch: "main", GitHubRepo: "acme/widgets", Project: "LEGION",
+						Tree: issueKey, Title: "Workflow", Phase: phase.Implementing, Generation: 1, Status: "in_progress"})
+					putPhaseRow(t, pool, records, record.PhaseRow{Issue: issueKey, Role: claim.RoleImplementer, Claim: keyed, StepTask: "t", StepPlace: 1, Entry: 3})
 				}
 			}
-			runner := &outbox{log: quietLogger(), dispatchProject: "LEGION", pool: pool, records: moving, supervisor: sup, notices: &outboxPublisher{},
-				trees: outboxTreeStore(t, pool, issue.Tree), tokens: outboxTokens{}, project: "legion", stateDir: t.TempDir(),
-				provision: func(context.Context, workspace.Request) (workspace.Workspace, error) {
-					return workspace.Workspace{Dir: t.TempDir(), Bookmark: "legion/LEGION-208"}, nil
-				},
-			}
+			runner.records = moving
 			resumes := len(rt.CallsOf("Resume"))
 
-			start := mustOutboxRow(t, issue.Key, record.SuperviseRequest{Op: "start", Tree: issue.Tree, Role: claim.RoleTester, Claim: keyed,
+			start := mustOutboxRow(t, issueKey, record.SuperviseRequest{Op: "start", Tree: issueKey, Role: claim.RoleTester, Claim: keyed,
 				Phase: phase.Testing, Entry: 2, Task: "Test it.", Generation: 1}, time.Now())
 			start.ID = 71
 			if err := runner.execute(ctx, start); err != nil {
@@ -146,42 +119,18 @@ func TestAStartsReroleForAStepTheIssueLeftIsNotMade(t *testing.T) {
 func TestAHeldSuspensionAMoveBackOvertakesCostsOneSuspendAndResume(t *testing.T) {
 	t.Parallel()
 	ctx := context.Background()
-	pool := isolatedOutboxPool(t)
-	records := record.NewStore()
-	issue := record.Issue{Key: "LEGION-208", Repo: "acme/widgets", DefaultBranch: "main", GitHubRepo: "acme/widgets", Project: "LEGION",
-		Tree: "LEGION-208", Title: "Workflow", Phase: phase.Testing, Generation: 1, Status: "testing"}
-	putOutboxIssue(t, pool, records, issue)
-	keyed := mustClaimToken(t, issue.Key, claim.RoleImplementer)
-	putPhaseRow(t, pool, records, record.PhaseRow{Issue: issue.Key, Role: claim.RoleImplementer, Claim: keyed, StepTask: "t", StepPlace: 1, Entry: 1})
-	putPhaseRow(t, pool, records, record.PhaseRow{Issue: issue.Key, Role: claim.RoleTester, Claim: keyed, StepTask: "t", StepPlace: 2, Entry: 2})
-	sup, rt := newOutboxSupervisor(t, "legion", t.TempDir())
-	machine, _, err := sup.Create(ctx, supervise.Claim{Token: keyed, Project: "legion", Tree: issue.Tree, Issue: issue.Key,
-		Role: claim.RoleImplementer, State: supervise.StateQueued}, "")
-	if err != nil {
-		t.Fatalf("create the claim of key a: %v", err)
-	}
-	runner := &outbox{log: quietLogger(), dispatchProject: "LEGION", pool: pool, records: records, supervisor: sup, notices: &outboxPublisher{},
-		trees: outboxTreeStore(t, pool, issue.Tree), tokens: outboxTokens{}, project: "legion", stateDir: t.TempDir(),
-		provision: func(context.Context, workspace.Request) (workspace.Workspace, error) {
-			return workspace.Workspace{Dir: t.TempDir(), Bookmark: "legion/LEGION-208"}, nil
-		},
-	}
-	if err := machine.Handle(ctx, supervise.RequestSpawn{Claim: keyed, Exempt: true}); err != nil {
-		t.Fatalf("spawn key a's agent: %v", err)
-	}
-	launch := machine.Claim().Generation
-	if err := machine.Handle(ctx, supervise.RequestRegister{Claim: keyed, Generation: launch, Session: "ses-a", SessionFile: "/tmp/a.jsonl"}); err != nil {
-		t.Fatalf("register key a's agent: %v", err)
-	}
-	if err := machine.Handle(ctx, supervise.RequestReady{Claim: keyed, Generation: launch, Session: "ses-a"}); err != nil {
-		t.Fatalf("ready key a's agent: %v", err)
-	}
+	runner, sup, rt, pool := reroleRunner(t, phase.Testing, "testing")
+	const issueKey = "LEGION-208"
+	keyed := mustClaimToken(t, issueKey, claim.RoleImplementer)
+	putPhaseRow(t, pool, runner.records, record.PhaseRow{Issue: issueKey, Role: claim.RoleImplementer, Claim: keyed, StepTask: "t", StepPlace: 1, Entry: 1})
+	putPhaseRow(t, pool, runner.records, record.PhaseRow{Issue: issueKey, Role: claim.RoleTester, Claim: keyed, StepTask: "t", StepPlace: 2, Entry: 2})
+	machine := readyKeyedClaim(t, sup, keyed, claim.RoleImplementer, "ses-a", "/tmp/a.jsonl")
 	if err := machine.Handle(ctx, supervise.StreamTurnStart{Claim: keyed}); err != nil {
 		t.Fatalf("key a's agent's turn: %v", err)
 	}
 	suspends, resumes := len(rt.CallsOf("Suspend")), len(rt.CallsOf("Resume"))
 
-	tester := mustOutboxRow(t, issue.Key, record.SuperviseRequest{Op: "start", Tree: issue.Tree, Role: claim.RoleTester, Claim: keyed,
+	tester := mustOutboxRow(t, issueKey, record.SuperviseRequest{Op: "start", Tree: issueKey, Role: claim.RoleTester, Claim: keyed,
 		Phase: phase.Testing, Entry: 2, Task: "Test it.", Generation: 1}, time.Now())
 	tester.ID = 71
 	if err := runner.execute(ctx, tester); !errors.Is(err, wait.ErrWaiting) {
@@ -192,10 +141,9 @@ func TestAHeldSuspensionAMoveBackOvertakesCostsOneSuspendAndResume(t *testing.T)
 	}
 	// The tester's fail: the issue moves back to implementing, and the implementer's entry rises
 	// on the same claim.
-	back := issue
-	back.Phase, back.Status = phase.Implementing, "in_progress"
-	putOutboxIssue(t, pool, records, back)
-	putPhaseRow(t, pool, records, record.PhaseRow{Issue: issue.Key, Role: claim.RoleImplementer, Claim: keyed, StepTask: "t", StepPlace: 1, Entry: 3})
+	putOutboxIssue(t, pool, runner.records, record.Issue{Key: issueKey, Repo: "acme/widgets", DefaultBranch: "main", GitHubRepo: "acme/widgets", Project: "LEGION",
+		Tree: issueKey, Title: "Workflow", Phase: phase.Implementing, Generation: 1, Status: "in_progress"})
+	putPhaseRow(t, pool, runner.records, record.PhaseRow{Issue: issueKey, Role: claim.RoleImplementer, Claim: keyed, StepTask: "t", StepPlace: 1, Entry: 3})
 
 	if err := machine.Handle(ctx, supervise.StreamTurnEnd{Claim: keyed}); err != nil {
 		t.Fatalf("end key a's agent's turn: %v", err)
@@ -203,7 +151,7 @@ func TestAHeldSuspensionAMoveBackOvertakesCostsOneSuspendAndResume(t *testing.T)
 	if err := runner.execute(ctx, tester); err != nil {
 		t.Fatalf("the tester's start after the move back: %v", err)
 	}
-	implementer := mustOutboxRow(t, issue.Key, record.SuperviseRequest{Op: "start", Tree: issue.Tree, Role: claim.RoleImplementer, Phase: phase.Implementing,
+	implementer := mustOutboxRow(t, issueKey, record.SuperviseRequest{Op: "start", Tree: issueKey, Role: claim.RoleImplementer, Phase: phase.Implementing,
 		Entry: 3, Task: "Implement it again.", Generation: 1}, time.Now())
 	implementer.ID = 72
 	if err := runner.execute(ctx, implementer); err != nil {

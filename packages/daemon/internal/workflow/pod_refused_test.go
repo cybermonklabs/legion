@@ -1,12 +1,10 @@
 package workflow
 
 import (
-	"encoding/json"
 	"strings"
 	"testing"
 	"time"
 
-	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/pgxpool"
 
 	"github.com/sjawhar/legion/daemon/internal/claim"
@@ -34,42 +32,16 @@ func reportRefusal(t *testing.T, pool *pgxpool.Pool, engine *Engine, id string, 
 	}
 }
 
-// queuedStarts is every supervise start the outbox holds, in order.
+// queuedStarts is every supervise start the outbox holds for LEGION-209, in order.
 func queuedStarts(t *testing.T, pool *pgxpool.Pool) []record.SuperviseRequest {
 	t.Helper()
-	rows, err := pool.Query(t.Context(), `select payload from outbox where kind = 'supervise' and payload->>'op' = 'start' order by id`)
-	if err != nil {
-		t.Fatal(err)
-	}
-	defer rows.Close()
-	var got []record.SuperviseRequest
-	for rows.Next() {
-		var payload []byte
-		if err := rows.Scan(&payload); err != nil {
-			t.Fatal(err)
-		}
-		var start record.SuperviseRequest
-		if err := json.Unmarshal(payload, &start); err != nil {
-			t.Fatal(err)
-		}
-		got = append(got, start)
-	}
-	if err := rows.Err(); err != nil {
-		t.Fatal(err)
-	}
-	return got
+	return superviseRowsOf(t, pool, "LEGION-209", "start")
 }
 
 // queueStart writes start as a row of LEGION-209's outbox, as the workflow queues one.
 func queueStart(t *testing.T, pool *pgxpool.Pool, start record.SuperviseRequest) {
 	t.Helper()
-	seedRecord(t, pool, func(tx pgx.Tx) error {
-		row, err := record.NewOutboxRow("LEGION-209", start, time.Now().UTC())
-		if err != nil {
-			return err
-		}
-		return record.NewStore().Enqueue(t.Context(), tx, row)
-	})
+	seedOutboxRow(t, pool, "LEGION-209", start)
 }
 
 // startClaim is the claim start reaches when it runs (record.SuperviseRequest.ClaimOf): the claim
@@ -348,8 +320,12 @@ func TestAFactOfARefusedLaunchAfterItsClaimLaunchedTellsNothingAndQueuesNothing(
 				t.Fatalf("the fact queued %+v, want the owed entry", starts)
 			}
 			wantOwedEntryStart(t, starts[0], "pod-1")
-			if told := len(kinds) == 1 && len(posted) == 1; told == tc.ended {
-				t.Fatalf("the fact told the controller %v and the issue %v; want the report to tell both and the end of a start row neither", kinds, posted)
+			wantTold := 1
+			if tc.ended {
+				wantTold = 0
+			}
+			if len(kinds) != wantTold || len(posted) != wantTold {
+				t.Fatalf("the fact told the controller %v and the issue %v; want %d of each (the report tells both once and the end of a start row neither)", kinds, posted, wantTold)
 			}
 		})
 	}

@@ -23,6 +23,7 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/runtime/fake"
 	"github.com/sjawhar/legion/daemon/internal/store"
 	"github.com/sjawhar/legion/daemon/internal/supervise"
+	"github.com/sjawhar/legion/daemon/internal/testwait"
 	"github.com/sjawhar/legion/daemon/internal/workflow"
 )
 
@@ -111,30 +112,10 @@ func (r *podRefusalRig) refuseOnPod1() {
 	}
 }
 
-// starts is every supervise start the outbox holds, in order.
+// starts is every supervise start the outbox holds for LEGION-208, in order.
 func (r *podRefusalRig) starts() []record.SuperviseRequest {
 	r.t.Helper()
-	rows, err := r.pool.Query(context.Background(), `select payload from outbox where kind = 'supervise' and payload->>'op' = 'start' order by id`)
-	if err != nil {
-		r.t.Fatal(err)
-	}
-	defer rows.Close()
-	var got []record.SuperviseRequest
-	for rows.Next() {
-		var payload []byte
-		if err := rows.Scan(&payload); err != nil {
-			r.t.Fatal(err)
-		}
-		var start record.SuperviseRequest
-		if err := json.Unmarshal(payload, &start); err != nil {
-			r.t.Fatal(err)
-		}
-		got = append(got, start)
-	}
-	if err := rows.Err(); err != nil {
-		r.t.Fatal(err)
-	}
-	return got
+	return startRequestsOf(r.t, r.pool, "LEGION-208")
 }
 
 // toldTheController waits, bounded, for the pod-wait-held notice the refusal's fact writes in its
@@ -149,15 +130,8 @@ func (r *podRefusalRig) toldTheController() {
 // n pod-wait-held notices.
 func (r *podRefusalRig) toldTheControllerTimes(n int) {
 	r.t.Helper()
-	deadline := time.Now().Add(20 * time.Second)
-	for {
-		if r.podWaitNotices() >= n {
-			return
-		}
-		if time.Now().After(deadline) {
-			r.t.Fatalf("the refusal's fact never committed: the outbox holds %d pod-wait-held notices after 20 s, want %d", r.podWaitNotices(), n)
-		}
-		time.Sleep(10 * time.Millisecond)
+	if !testwait.Holds(20*time.Second, testwait.Poll, func() bool { return r.podWaitNotices() >= n }) {
+		r.t.Fatalf("the refusal's fact never committed: the outbox holds %d pod-wait-held notices after 20 s, want %d", r.podWaitNotices(), n)
 	}
 }
 
@@ -334,13 +308,9 @@ func TestARefusalsReportTheStoreDidNotTakeIsTriedAgainUntilApplied(t *testing.T)
 		defer stop()
 		answers.stopped = stopping
 		r.refuseTheTestersResume()
-		deadline := time.Now().Add(20 * time.Second)
-		for len(loggedLines(t, logs.String(), refusalReportLine)) < 3 {
-			if time.Now().After(deadline) {
-				t.Fatalf("20 s after the refusal the log holds %d lines %q, want at least three: the report is tried again on its backoff",
-					len(loggedLines(t, logs.String(), refusalReportLine)), refusalReportLine)
-			}
-			time.Sleep(10 * time.Millisecond)
+		if !testwait.Holds(20*time.Second, testwait.Poll, func() bool { return len(loggedLines(t, logs.String(), refusalReportLine)) >= 3 }) {
+			t.Fatalf("20 s after the refusal the log holds %d lines %q, want at least three: the report is tried again on its backoff",
+				len(loggedLines(t, logs.String(), refusalReportLine)), refusalReportLine)
 		}
 		for _, line := range loggedLines(t, logs.String(), refusalReportLine) {
 			if line["level"] != "ERROR" {
@@ -354,7 +324,7 @@ func TestARefusalsReportTheStoreDidNotTakeIsTriedAgainUntilApplied(t *testing.T)
 		stop()
 		ended := failing.count()
 		time.Sleep(5 * time.Second)
-		if n := failing.count(); n > ended+1 {
+		if n := failing.count(); n != ended {
 			t.Fatalf("after the daemon's stop the report was tried %d more times, want the tries ended", n-ended)
 		}
 	})
@@ -509,19 +479,15 @@ func (r *podRefusalRig) refusedWhileItsRowFinishes() record.OutboxRow {
 // testing, its stored task, marked as a resend of that entry, and fails if it holds anything else.
 func (r *podRefusalRig) owedEntryQueued() {
 	r.t.Helper()
-	deadline := time.Now().Add(20 * time.Second)
-	for {
-		got := r.starts()
-		if len(got) == 1 && got[0].ResendEntry {
-			if s := got[0]; s.Role != claim.RoleTester || s.Phase != phase.Testing || s.Entry != 2 || !strings.HasPrefix(s.Task, "Test it.") {
-				r.t.Fatalf("the queued start is %+v, want the tester's owed entry 2 of testing, its stored task, marked as a resend of that entry", s)
-			}
-			return
-		}
-		if time.Now().After(deadline) {
-			r.t.Fatalf("20 s after the row's finish the outbox holds the starts %+v, want the tester's owed entry queued: nothing else brings it back", got)
-		}
-		time.Sleep(10 * time.Millisecond)
+	var got []record.SuperviseRequest
+	if !testwait.Holds(20*time.Second, testwait.Poll, func() bool {
+		got = r.starts()
+		return len(got) == 1 && got[0].ResendEntry
+	}) {
+		r.t.Fatalf("20 s after the row's finish the outbox holds the starts %+v, want the tester's owed entry queued: nothing else brings it back", got)
+	}
+	if s := got[0]; s.Role != claim.RoleTester || s.Phase != phase.Testing || s.Entry != 2 || !strings.HasPrefix(s.Task, "Test it.") {
+		r.t.Fatalf("the queued start is %+v, want the tester's owed entry 2 of testing, its stored task, marked as a resend of that entry", s)
 	}
 }
 
@@ -599,13 +565,9 @@ func TestARefusedStartEndedTheStoreDidNotTakeIsTriedAgainUntilApplied(t *testing
 		ctx, stop := context.WithCancel(context.Background())
 		defer stop()
 		r.runner.settle(ctx, row, nil)
-		deadline := time.Now().Add(20 * time.Second)
-		for len(loggedLines(t, logs.String(), refusedStartEndedLine)) < 3 {
-			if time.Now().After(deadline) {
-				t.Fatalf("20 s after the row's finish the log holds %d lines %q, want at least three: the fact is tried again on its backoff",
-					len(loggedLines(t, logs.String(), refusedStartEndedLine)), refusedStartEndedLine)
-			}
-			time.Sleep(10 * time.Millisecond)
+		if !testwait.Holds(20*time.Second, testwait.Poll, func() bool { return len(loggedLines(t, logs.String(), refusedStartEndedLine)) >= 3 }) {
+			t.Fatalf("20 s after the row's finish the log holds %d lines %q, want at least three: the fact is tried again on its backoff",
+				len(loggedLines(t, logs.String(), refusedStartEndedLine)), refusedStartEndedLine)
 		}
 		for _, line := range loggedLines(t, logs.String(), refusedStartEndedLine) {
 			if line["level"] != "ERROR" {
@@ -618,7 +580,7 @@ func TestARefusedStartEndedTheStoreDidNotTakeIsTriedAgainUntilApplied(t *testing
 		stop()
 		ended := failing.count()
 		time.Sleep(5 * time.Second)
-		if n := failing.count(); n > ended+1 {
+		if n := failing.count(); n != ended {
 			t.Fatalf("after the stop the fact was tried %d more times, want the tries ended", n-ended)
 		}
 	})
@@ -638,21 +600,17 @@ func (r *podRefusalRig) moveToReviewing() {
 // (record.SuperviseRequest.ClaimOf).
 func (r *podRefusalRig) noPhaseStartQueued() {
 	r.t.Helper()
-	deadline := time.Now().Add(20 * time.Second)
-	for {
-		got := r.starts()
-		if len(got) == 1 && got[0].Phase == "" {
-			s := got[0]
-			reached, err := s.ClaimOf("legion", "LEGION-208")
-			if err != nil || s.Role != claim.RoleTester || reached != r.token || s.Task != "" || s.Entry != 0 {
-				r.t.Fatalf("the queued start is %+v, reaching %s (%v), want the tester's claim's start of no phase, with no task and no entry", s, reached, err)
-			}
-			return
-		}
-		if time.Now().After(deadline) {
-			r.t.Fatalf("20 s on the outbox holds the starts %+v, want the tester's start of no phase: nothing else brings the claim back once another pod stands", got)
-		}
-		time.Sleep(10 * time.Millisecond)
+	var got []record.SuperviseRequest
+	if !testwait.Holds(20*time.Second, testwait.Poll, func() bool {
+		got = r.starts()
+		return len(got) == 1 && got[0].Phase == ""
+	}) {
+		r.t.Fatalf("20 s on the outbox holds the starts %+v, want the tester's start of no phase: nothing else brings the claim back once another pod stands", got)
+	}
+	s := got[0]
+	reached, err := s.ClaimOf("legion", "LEGION-208")
+	if err != nil || s.Role != claim.RoleTester || reached != r.token || s.Task != "" || s.Entry != 0 {
+		r.t.Fatalf("the queued start is %+v, reaching %s (%v), want the tester's claim's start of no phase, with no task and no entry", s, reached, err)
 	}
 }
 
@@ -765,8 +723,12 @@ func TestARefusalsReportTriedAgainAfterItsClaimLaunchedTellsNothing(t *testing.T
 	t.Parallel()
 	logs := &syncBuffer{}
 	var answers *workflowRuntime
-	r := newPodRefusalRig(t, failingAnswers(&answers, failingRefusals(1), slog.New(slog.NewJSONHandler(logs, nil))), nil)
+	failing := failingRefusals(1)
+	r := newPodRefusalRig(t, failingAnswers(&answers, failing, slog.New(slog.NewJSONHandler(logs, nil))), nil)
 	r.refuseTheTestersResume()
+	if !testwait.Holds(20*time.Second, testwait.Poll, func() bool { return len(loggedLines(t, logs.String(), refusalReportLine)) >= 1 }) {
+		t.Fatalf("20 s after the refusal the log holds no line %q, want the first failed try before pod-2 stands", refusalReportLine)
+	}
 	r.rt.ScriptIssuePod("LEGION-208", "pod-2")
 	r.rt.OnResume = nil
 	if err := r.machine.Handle(context.Background(), supervise.RequestRuleResume{Claim: r.token, Reason: "another pod stands"}); err != nil {
@@ -775,18 +737,19 @@ func TestARefusalsReportTriedAgainAfterItsClaimLaunchedTellsNothing(t *testing.T
 	if held := r.machine.Claim(); held.Locator == nil || r.machine.RefusedPod() != "" {
 		t.Fatalf("the tester records the process %+v and the refusal of %q, want it launched, refused by no pod", held.Locator, r.machine.RefusedPod())
 	}
-	deadline := time.Now().Add(20 * time.Second)
-	for len(loggedLines(t, logs.String(), refusalGoneLine)) == 0 {
+	if !testwait.Holds(20*time.Second, testwait.Poll, func() bool {
 		if told, starts := r.podWaitNotices(), r.starts(); told != 0 || len(starts) != 0 {
 			t.Fatalf("the report applied after the tester launched told the controller %d times and queued the starts %+v, want neither", told, starts)
 		}
-		if time.Now().After(deadline) {
-			t.Fatalf("20 s on the log holds no line %q, want the report's try after the launch to apply nothing and say so", refusalGoneLine)
-		}
-		time.Sleep(10 * time.Millisecond)
+		return len(loggedLines(t, logs.String(), refusalGoneLine)) > 0
+	}) {
+		t.Fatalf("20 s on the log holds no line %q, want the report's try after the launch to apply nothing and say so", refusalGoneLine)
 	}
 	if told, starts := r.podWaitNotices(), r.starts(); told != 0 || len(starts) != 0 {
 		t.Fatalf("the report dropped after the tester launched told the controller %d times and queued the starts %+v, want neither", told, starts)
+	}
+	if n := failing.count(); n != 1 {
+		t.Fatalf("the report failed %d times, want the one failure before pod-2 stood", n)
 	}
 }
 
@@ -803,27 +766,20 @@ func TestARefusalTheStoreHasNotRecordedIsShownOnItsClaimUntilItIs(t *testing.T) 
 	var answers *workflowRuntime
 	r := newPodRefusalRig(t, failingAnswers(&answers, failing, nil), nil)
 	r.refuseTheTestersResume()
-	deadline := time.Now().Add(20 * time.Second)
-	for {
-		if shown := r.machine.View().UnrecordedRefusal; shown != nil && shown.Attempts >= 2 {
-			if shown.Since.IsZero() || !strings.Contains(shown.Error, "the store did not take the fact") {
-				t.Fatalf("the claim shows the refusal not recorded as %+v, want when its first try failed and the last try's error", *shown)
-			}
-			break
-		}
-		if time.Now().After(deadline) {
-			t.Fatalf("20 s on the claim shows the refusal not recorded as %+v after %d failed tries, want it shown with two failed tries", r.machine.View().UnrecordedRefusal, failing.count())
-		}
-		time.Sleep(10 * time.Millisecond)
+	var shown *supervise.UnrecordedRefusal
+	if !testwait.Holds(20*time.Second, testwait.Poll, func() bool {
+		shown = r.machine.View().UnrecordedRefusal
+		return shown != nil && shown.Attempts >= 2
+	}) {
+		t.Fatalf("20 s on the claim shows the refusal not recorded as %+v after %d failed tries, want it shown with two failed tries", r.machine.View().UnrecordedRefusal, failing.count())
+	}
+	if shown.Since.IsZero() || !strings.Contains(shown.Error, "the store did not take the fact") {
+		t.Fatalf("the claim shows the refusal not recorded as %+v, want when its first try failed and the last try's error", *shown)
 	}
 	r.toldTheController()
 	r.owedEntryQueued()
-	deadline = time.Now().Add(20 * time.Second)
-	for r.machine.View().UnrecordedRefusal != nil {
-		if time.Now().After(deadline) {
-			t.Fatalf("20 s after the report was taken the claim still shows %+v, want no refusal not recorded", *r.machine.View().UnrecordedRefusal)
-		}
-		time.Sleep(10 * time.Millisecond)
+	if !testwait.Holds(20*time.Second, testwait.Poll, func() bool { return r.machine.View().UnrecordedRefusal == nil }) {
+		t.Fatalf("20 s after the report was taken the claim still shows %+v, want no refusal not recorded", *r.machine.View().UnrecordedRefusal)
 	}
 	if n := failing.count(); n != 2 {
 		t.Fatalf("the report failed %d times, want the two failures before it was taken", n)
@@ -887,13 +843,16 @@ func TestASecondReportOfARefusalNotYetTakenStartsNoTries(t *testing.T) {
 	logs := &syncBuffer{}
 	var answers *workflowRuntime
 	r := newPodRefusalRig(t, failingAnswers(&answers, failingRefusals(-1), slog.New(slog.NewJSONHandler(logs, nil))), nil)
+	stopping, stop := context.WithCancel(context.Background())
+	t.Cleanup(stop)
+	answers.stopped = stopping
 	r.refuseTheTestersResume()
 	answers.podRefused(r.machine, r.machine.Claim(), "pod-1", "the pod pod-1 of LEGION-208 still stands")
-	const line = "apply a launch its issue's pod refused"
-	deadline := time.Now().Add(20 * time.Second)
-	for {
-		var firsts, seconds int
-		for _, logged := range loggedLines(t, logs.String(), line) {
+	var firsts int
+	if !testwait.Holds(20*time.Second, testwait.Poll, func() bool {
+		firsts = 0
+		var seconds int
+		for _, logged := range loggedLines(t, logs.String(), refusalReportLine) {
 			switch logged["attempt"] {
 			case float64(1):
 				firsts++
@@ -904,15 +863,11 @@ func TestASecondReportOfARefusalNotYetTakenStartsNoTries(t *testing.T) {
 		if firsts > 1 {
 			t.Fatalf("the log holds %d first tries of pod-1's report, want one: the second report started tries of its own", firsts)
 		}
-		if seconds > 0 {
-			if firsts != 1 {
-				t.Fatalf("the log holds a second try and %d first tries, want one first try", firsts)
-			}
-			return
-		}
-		if time.Now().After(deadline) {
-			t.Fatalf("20 s on the log holds %d first tries and no second, want the report tried again", firsts)
-		}
-		time.Sleep(10 * time.Millisecond)
+		return seconds > 0
+	}) {
+		t.Fatalf("20 s on the log holds %d first tries and no second, want the report tried again", firsts)
+	}
+	if firsts != 1 {
+		t.Fatalf("the log holds a second try and %d first tries, want one first try", firsts)
 	}
 }

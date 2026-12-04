@@ -45,9 +45,9 @@ type reviewStagePlan struct{ Self, Mount, Path string }
 // starts the role in the issue's workspace: the role sees no clone there, and what it writes there
 // never reaches the volume. Each goes by the role of the step the start runs (LEGION_ROLE), not by
 // the slot the agent runs in: the agent of key b in tester:b reviewer:b, whose slot is the
-// tester's, makes the reviewer's clone and starts in it on its reviewer step, and the agent of key
-// c in reviewer:c tester:c, whose slot is the reviewer's, covers the reviews directory on its
-// tester step.
+// tester's, brings the reviewer's clone to the head it is given and starts in it on its reviewer
+// step, and the agent of key c in reviewer:c tester:c, whose slot is the reviewer's, covers the
+// reviews directory on its tester step.
 func TestARolesInitMakesTheReviewersOwnCloneThatNoOtherRoleSees(t *testing.T) {
 	requireRoleNamespaces(t)
 	self, err := os.Executable()
@@ -91,7 +91,7 @@ func TestARolesInitMakesTheReviewersOwnCloneThatNoOtherRoleSees(t *testing.T) {
 		{"stage reviewer2 status", "0", "the reviewer's next role-init brought its clone to the new head"},
 		{"agent-reviewer2 head", report["stage second"], "the reviewer's next start reviews the head it is given, not the shared clone's moved record"},
 		{"stage reviewer3 status", "none", "a start at a head neither the shared clone nor a reachable origin holds is refused before the shim runs"},
-		{"stage keyb status", "0", "key b's reviewer step, in the tester's slot, made the reviewer's clone and ran its shim"},
+		{"stage keyb status", "0", "key b's reviewer step, in the tester's slot, brought the reviewer's clone to the head it is given and ran its shim"},
 		{"agent-keyb pwd", report["stage review"], "key b's reviewer step starts in the reviewer's own clone"},
 		{"agent-keyb head", report["stage third"], "key b's reviewer step reviews the head it is given"},
 		{"stage review-kept", "present", "the reviewer's clone is still on the volume after the refused start and the other roles ran"},

@@ -110,7 +110,7 @@ func TestALaunchOfAnotherAppIntoASlotWhoseLauncherDoesNotWaitIsRefused(t *testin
 				at.Sandbox.Name != loc.Sandbox.Name || at.Sandbox.Generation != again.Generation {
 				t.Errorf("the refusal's locator is %+v, want the claim's own locator in the pod %s at the launch's generation %d", at, loc.Sandbox.PodUID, again.Generation)
 			}
-			if !strings.Contains(err.Error(), loc.Sandbox.PodUID) || !strings.Contains(err.Error(), "implementer") {
+			if !strings.Contains(err.Error(), loc.Sandbox.PodUID) || !strings.Contains(err.Error(), "slot implementer") {
 				t.Errorf("the refusal %q, want it to name the pod %s and the slot implementer", err, loc.Sandbox.PodUID)
 			}
 			if writes := g.writes(); len(writes) > 0 {
