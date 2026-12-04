@@ -862,7 +862,7 @@ func prodRenderKey(t *testing.T, v any) string {
 // documents to be the same bytes, and then writes the document to PRODUCTION_RENDER_OUT or, with
 // that unset, requires it to be testdata/production-render.golden byte for byte.
 func TestProductionRender(t *testing.T) {
-	// Not parallel: os.WriteFile can replace testdata/production-render.golden via PRODUCTION_RENDER_OUT.
+	t.Parallel()
 	got := prodRenderDocument(t, prodRenderShapes())
 	require.Equal(t, string(got), string(prodRenderDocument(t, prodRenderShapes())), "two renders in one process differ, so the render is not deterministic")
 	if out := os.Getenv(prodRenderOutEnv); out != "" {

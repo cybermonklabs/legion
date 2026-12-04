@@ -793,8 +793,9 @@ Each package checks itself: its `TestEveryTestCallsParallelOrSaysWhyNot` (`paral
 or the file that declares `TestMain` in seven daemon packages: `main_test.go`, and `workspace_test.go`
 in `internal/workspace`) calls `packages/envoy/testparallel`'s `Require`, which reads every
 `_test.go` file of the package and fails naming each test that breaks the rule, and how. The
-daemon module's packages call the same check, since that module requires this one. A package that
-comes to run its tests beside each other adds itself to the list above and that test.
+daemon module's and the envoy-infra module's packages call the same check, since each module
+requires this one. A package that comes to run its tests beside each other adds itself to the
+list above and that test.
 
 ## A test in `internal/dispatch/api`, `internal/dispatch/docs` or the daemon's `internal/intake` runs beside the others
 
