@@ -365,8 +365,8 @@ function* pairSiblings(
   return { pairs, used };
 }
 
-/** Keep the longest increasing sequence of old positions, preferring more unchanged nodes
- * among sequences of the same length. Already ordered matches need no sequence index. */
+/** Keep an increasing sequence of old positions with as many unchanged nodes as possible,
+ * then as many nodes overall. Already ordered matches need no sequence index. */
 function* stationarySiblings(
   pairs: Int32Array,
   old: readonly ChildNode[],
@@ -397,8 +397,8 @@ function* stationarySiblings(
     if (candidate === -1) return false;
     if (current === -1) return true;
     return (
-      (lengths[candidate] - lengths[current] ||
-        unchanged[candidate] - unchanged[current] ||
+      (unchanged[candidate] - unchanged[current] ||
+        lengths[candidate] - lengths[current] ||
         pairs[current] - pairs[candidate]) > 0
     );
   }
@@ -444,7 +444,8 @@ function* siblingRange(
   return siblings;
 }
 
-/** Put the detached paint into the page, keeping matching nodes and moving as few as possible. */
+/** Put the detached paint into the page, reusing matching nodes. When siblings reorder,
+ * keep as many unchanged nodes attached as possible, then minimize other moves. */
 export function* reconcileMarkdown(
   root: HTMLElement,
   draft: HTMLElement,

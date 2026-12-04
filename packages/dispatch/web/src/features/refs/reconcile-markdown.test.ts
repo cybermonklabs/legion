@@ -180,25 +180,27 @@ test("keeps the unchanged list attached when an edited paragraph moves past it",
   }
 });
 
-test("keeps the longer in-order run even when all its siblings changed", () => {
+test("keeps the unchanged list attached even when a longer run of edited siblings moves", () => {
   const live = document.createElement("div");
   const listHtml = "<ul><li>one</li><li>two</li></ul>";
   paint(live, draftOf(`<p>Lead.</p><h2>Heading</h2>${listHtml}`));
   const [lead, heading, list] = live.children;
+  const nextHtml = `${listHtml}<p>Lead changed.</p><h2>Heading changed</h2>`;
   const observer = new MutationObserver(() => {});
   observer.observe(live, { childList: true });
   try {
-    paint(live, draftOf(`${listHtml}<p>Lead changed.</p><h2>Heading changed</h2>`), noOutlets);
+    paint(live, draftOf(nextHtml), noOutlets);
 
     expect(live.children).toHaveLength(3);
     expect(live.firstChild).toBe(list);
     expect(list.nextSibling).toBe(lead);
     expect(live.lastChild).toBe(heading);
-    expect(lead).toHaveTextContent("Lead changed.");
-    expect(heading).toHaveTextContent("Heading changed");
+    expect(live.innerHTML).toBe(nextHtml);
     const detached = observer.takeRecords().flatMap(({ removedNodes }) => Array.from(removedNodes));
-    expect(detached).toHaveLength(1);
-    expect(detached[0]).toBe(list);
+    expect(detached).not.toContain(list);
+    expect(detached).toHaveLength(2);
+    expect(detached).toContain(lead);
+    expect(detached).toContain(heading);
   } finally {
     observer.disconnect();
   }
