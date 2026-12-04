@@ -108,20 +108,30 @@ func TestTheRealSwitchEndsAHelperThatWillNotStop(t *testing.T) {
 
 // A helper that did not stop, whose end fails too, holds no process of the daemon's past the act:
 // the sudo the daemon started for the helper is continued, killed where it does not exit, and
-// reaped before the act answers, through the real sudo rule. The end fails because its bound
-// passes before it can answer, as an end a pane stopped or killed fails at its bound. The run's
-// child stops its parent, the helper, and a process of the pane user's it starts outside the
-// helper's session goes on stopping it, so a SIGCONT the daemon's sudo relays does not make it go
-// on for good, and only the kill of that sudo ends it. The act fails at the run op's bound, naming
-// it and the end that failed, and once it has answered no process the daemon started for it
-// stands, in any state: the pane user's own may outlive the act (docs/deployment.md, "Running
-// panes as their own user"), and the row ends them itself, as that user, through the switch.
+// reaped before the act answers, through the real sudo rule. The run's child starts a stopper, a
+// process of the pane user's outside the helper's session (setsid), which every 20 ms stops the
+// helper and every `legion worker-shim host end` of that user's, as any process of the pane user's
+// may stop either. So the end's own helper is stopped before it can answer, the end fails at its
+// own bound, and a SIGCONT the daemon's sudo relays to either helper makes it go on for no more
+// than 20 ms: only the kill of each sudo ends the daemon's wait. The end could not answer sooner
+// than the stopper stops it in any case: the run's child ignores SIGTERM, so the end's helper waits
+// out its stop's grace, two seconds, before it kills anything, where the stopper takes 20 ms.
+//
+// The act fails at the run op's bound, naming it and the end that failed, and once it has answered
+// no process the daemon started for it stands, in any state: the pane user's own may outlive the
+// act (docs/deployment.md, "Running panes as their own user"), and the row ends them itself, as
+// that user, through the switch. The whole act takes about ten seconds of the 23 the row waits:
+// the run's bound of 3 s, the stop's read of 0.7 s (paneusertest.Bound's grace and delay) and the
+// wait for the helper to go, 0.5 s; then the end, its bound of 2 s, its read of 0.7 s, its wait of
+// 0.5 s, its SIGCONT's wait of 0.7 s and its kill's of 0.5 s; then the run's SIGCONT's 0.7 s and
+// its kill's 0.5 s.
 //
 // It runs only through a real sudo rule, where LEGION_TEST_PANE_USER, LEGION_TEST_SUDO and
 // LEGION_TEST_LEGION are set: as this process's own user the daemon's child is the helper itself,
 // which paneuser's TestHostReapsWhatItStartedWhereTheEndOfAHelperFails reads with a stand-in, and
 // what is read here is whether the daemon's user signals and reaps the sudo between.
-// scripts/e2e/pane-user-sudo.sh runs it as the daemon user in a throwaway container.
+// scripts/e2e/pane-user-sudo.sh runs it as the daemon user in a throwaway container, whose procps
+// is the stopper's pkill (scripts/e2e/lib/pane-user-box.sh).
 func TestTheRealSwitchReapsItsOwnSudoWhereTheEndFails(t *testing.T) {
 	// Not parallel: it gives the run and the end ops bounds of their own (paneusertest.Bound).
 	if os.Getenv("LEGION_TEST_PANE_USER") == "" && os.Getenv("LEGION_TEST_SUDO") == "" && os.Getenv("LEGION_TEST_LEGION") == "" {
@@ -141,21 +151,20 @@ func TestTheRealSwitchReapsItsOwnSudoWhereTheEndFails(t *testing.T) {
 		t.Fatalf("the switch: %v", err)
 	}
 	paneusertest.Bound(t, paneuser.OpRun, 3*time.Second)
-	paneusertest.Bound(t, paneuser.OpEnd, time.Millisecond)
+	paneusertest.Bound(t, paneuser.OpEnd, 2*time.Second)
 	where := paneDir(t, under, "row", 0o777)
 	pids := filepath.Join(where, "pids")
-	// The helper ($PPID), the shell that becomes `sleep 600`, and the stopper, which leaves the
-	// helper's session (setsid) and stops the helper every 20 ms for a minute at the most.
+	// The helper ($PPID), the shell that becomes `sleep 600` ignoring SIGTERM, and the stopper,
+	// which runs for a minute at the most. Its pattern holds `[e]nd`, so it names no process whose
+	// command line holds the pattern itself, the stopper's own among them.
+	stopper := `me=$(id -u); until=$(($(date +%s) + 60)); while [ "$(date +%s)" -lt "$until" ]; do ` +
+		`kill -STOP "$1" 2>/dev/null; pkill -STOP -u "$me" -f "worker-shim host [e]nd"; sleep 0.02; done`
 	argv := []string{"sh", "-c", `echo "$PPID" >"$1"; echo "$$" >>"$1"; ` +
-		`setsid sh -c 'until=$(($(date +%s) + 60)); while [ "$(date +%s)" -lt "$until" ] && kill -STOP "$1" 2>/dev/null; do sleep 0.02; done' stopper "$PPID" & ` +
-		`echo "$!" >>"$1"; exec sleep 600`, "sh", pids}
+		`setsid sh -c '` + stopper + `' stopper "$PPID" & ` +
+		`echo "$!" >>"$1"; trap '' TERM; exec sleep 600`, "sh", pids}
 	t.Cleanup(func() {
-		left := pidsIn(t, pids)
-		if len(left) == 0 {
-			return
-		}
-		kill := []string{"kill", "-KILL"}
-		for _, pid := range left {
+		kill := []string{"sh", "-c", `kill -KILL "$@" 2>/dev/null; pkill -KILL -u "$(id -u)" -f "worker-shim host [e]nd"; exit 0`, "sh"}
+		for _, pid := range pidsIn(t, pids) {
 			kill = append(kill, strconv.Itoa(pid))
 		}
 		_ = host.Host(context.Background(), paneuser.OpRun, paneuser.RunRequest{Argv: kill, Dir: where}, func([]byte) error { return nil })
