@@ -79,8 +79,7 @@ of its module files too, for the reason its job gives): go-notices (lint's notic
 go-daemon (typecheck, daemon-go, plugin-pack, step-models-chain and pi-legion), go-envoy
 (envoy-go-build, envoy-go-checks, listener-server-change, envoy-e2e-local, envoy-session-stall
 and envoy-refill, and the embedder job of .github/workflows/dispatch-browser.yaml), go-envoy-test
-(envoy-go,
-envoy-go-claim-model, which builds the API's test binary of that set, the multiprocess and
+(envoy-go, the multiprocess and
 visual jobs of .github/workflows/dispatch-browser.yaml, which run on its full lane alone, the
 lane ci.yaml's dispatch-browser job and dispatch-browser-nightly.yaml call it with: those two
 build the Dispatch server with cgo on, whose packages
@@ -108,7 +107,7 @@ leg per runner: go-notices and go-envoy-race on ubuntu-24.04-arm alone, where li
 lane run; go-daemon, go-envoy, go-envoy-test and go-envoy-infra on ubuntu-24.04-arm and on
 ubuntu-24.04 both, since each has a reader on each (typecheck and the envoy lanes but one on the
 first; daemon-go, plugin-pack, step-models-chain, pi-legion, envoy-go-build, envoy-go-checks,
-envoy-go-claim-model, the browser lane, the two-build jobs and the release builds on the second);
+the browser lane, the two-build jobs and the release builds on the second);
 and go-envoy-smoke, go-envoy-darwin-vet and go-browser-binaries on ubuntu-24.04 alone, where
 envoy-smoke, envoy-go-build and the binaries job run. A leg builds what that
 runner's readers build and no more: go-daemon's arm64 reader is typecheck alone, so its arm64 leg
@@ -185,20 +184,46 @@ What daemon-go builds is the test binary of every package, and the race build of
 whose objects are cache entries of their own. Those five are the packages of the `daemon-go/race`
 unit (internal/intake, internal/launcher, internal/sessionproxy and internal/shimwire) and of the
 `daemon-go/race-daemon` unit (internal/daemon). Those units are Bazel runs under `--config=race`,
-whose objects Bazel's own caches hold, so the race build's reader is the host go of daemon-go's
+whose objects Bazel's own caches hold, so the race build's one host-go reader is daemon-go's
 forced-order targets (`forced_order_daemon_test` and `forced_order_daemon_v2_15_3_test`, in its
 `legs` unit): forced-order.sh runs `go test -tags odatrace -race ./internal/testnats/` in the
-daemon module, and of the 58 packages outside the standard library that build compiles, the 37
-that do not import nats-server, which it compiles from a hooked copy, are all in the five
-packages' race build, as is the race standard library (`go list -race -deps -test` of both, on
-2026-12-04). The test binaries are compiled and never run (`go test
--c -o /dev/null` links each one and writes nothing): running them would want tmux, jj, Oh My Pi, uv,
-container images and a Postgres service, and the build cache this entry holds is what a compile
-leaves. The x86_64 leg alone: daemon-go, plugin-pack, step-models-chain and pi-legion, which read
-these objects, run on ubuntu-24.04. The fill links no test binary under the `e2e` tag.
-step-models-chain's build of internal/daemon's still takes the module cache from the entry, and
-the objects of every package that binary imports: the module's `e2e` tag is on test files alone,
-so the fill's untagged build compiles those packages from the same files.
+daemon module, in a copy of go.work with absolute `use` paths and nats-server replaced by a hooked
+copy in a new temporary directory. Go keys a compile on the package's directory
+(cmd/go/internal/work/exec.go, `dir %s`), so nats-server's packages and the packages that import
+one cannot share an entry with a build of the checkout: they compile in each run, whatever the
+fill built (and in the checkout internal/testnats/hooks.go does not compile under `-tags
+odatrace` at all, since it calls the hooks the patch adds). Of the 58 packages outside the
+standard library that `go list -race -tags odatrace -deps -test ./internal/testnats/` names, test
+variant and test main included, 37 neither belong to nats-server nor import it: they and the race
+standard library, with their vet facts, are what the reader takes from this fill, and all of them
+are in the five packages' race build (`go list -race -deps -test` of both, on 2026-12-04). That
+race build compiles 1,474 packages outside the standard library, so most of it is read by no host
+go. The test binaries are compiled and never run (`go test -c -o /dev/null` links each one and
+writes nothing): running them would want tmux, jj, Oh My Pi, uv, container images and a Postgres
+service, and the build cache this entry holds is what a compile leaves. The x86_64 leg alone:
+daemon-go, plugin-pack, step-models-chain and pi-legion, which read these objects, run on
+ubuntu-24.04. The fill links no test binary under the `e2e` tag. step-models-chain's build of
+internal/daemon's still takes the module cache from the entry, and the objects of every package
+that binary imports: the module's `e2e` tag is on test files alone, so the fill's untagged build
+compiles those packages from the same files.
+
+Why the race build stays this broad. A fill of only what the reader shares, `go build -race -tags
+odatrace -o /dev/null` of the 268 packages (231 of the standard library and 37 outside it) that
+list names, less nats-server's and its importers, was run in a 2-CPU pod from an empty cache as a
+trial, and is not what the fill runs: it took 40 s and left 147 MiB of build cache. `go build`
+writes no vet facts, which a `go test` leaves for the packages it compiles and their dependencies.
+The reader's run on that cache (`go test -list` of ./internal/testnats/, as forced-order.sh builds
+it) found 267 build actions cached and ran 20 (nats-server's 16 packages, and the four above
+them: the envoy module's internal/testnats, testnatsinprocess, the daemon's internal/testnats and
+its test main), then ran 277 vet actions, 258 of them on packages the trial had compiled, 9.1 s
+of command CPU. Not measured: the same run on a cache the fill left, whose vet facts this text
+reads from go's build and from one run (after a `go test -c` in the checkout that compiled these
+dependencies and failed at internal/testnats itself, 259 of the next run's 278 vet actions were
+cached), and the download the smaller entry would save on a runner. A change to what an entry
+holds waits for a measurement on a runner, so the fill stays the five packages' race build. For
+the `v2.15.3` target, which raises four modules to the releases nats-server v2.15.3's go.mod
+requires, 11 of the 37 packages (those in or importing the raised modules) compile again in that
+run whichever fill.
 
 ## What the go-notices fill builds
 
@@ -257,15 +282,32 @@ module cache made writable first.
 
 ## The envoy race lane's family
 
-go-envoy-race holds what the envoy race lane builds: the race build of every package of the envoy
-race jobs (`envoy-go-race`, `envoy-go-race-api` and `envoy-go-race-docs`),
-the modules they need, and the plain build of the connection sizing program each of those jobs'
-pg-connection-ceiling.sh step runs (`go run ./internal/dispatch/store/cmd/connections`). The
-envoy-race job fills it on ubuntu-24.04-arm, the runner of all three jobs, on every push to main,
-as the other families are filled; every leg of the three jobs restores it. Before it, no cache
-held a race object of the envoy module: envoy-go-race and envoy-go-race-api restored go-envoy-test
-(since #5626; nothing before it), which holds the modules and the plain objects of every package,
-and envoy-go-race-docs restored go-envoy, which holds the modules and the listener's plain objects.
+go-envoy-race holds the race build of every package of the envoy race jobs (`envoy-go-race`,
+`envoy-go-race-api` and `envoy-go-race-docs`), the modules they need, and the plain build of the
+connection sizing program each of those jobs' pg-connection-ceiling.sh step runs
+(`go run ./internal/dispatch/store/cmd/connections`). The envoy-race job fills it on
+ubuntu-24.04-arm, the runner of all three jobs, on every push to main, as the other families are
+filled; every leg of the three jobs restores it.
+
+The lane's tests are Bazel runs under `--config=race` now, whose objects Bazel's own caches hold,
+so the host go of the lane reads two parts of this entry. Every leg's sizing step reads the
+sizing program's objects and the modules. The `forced-order` unit of `envoy-go-race`
+(`forced_order_test`, `forced_order_linked_test`, `forced_order_v2_15_3_test` and
+`forced_order_v2_10_29_test`) reads the race standard library, the packages it shares with the
+race build, and their vet facts: forced-order.sh runs `go test -tags odatrace -race` on
+`./internal/testnats/hooktest/`, `./internal/testnats/hooktest/skiponly/` (in `forced_order_test`)
+and `./cmd/listener/`, against a hooked copy of nats-server in a new temporary directory. That
+`go test` is the one host-go race reader of this family, as it is of go-daemon's race build
+(#what-the-go-daemon-fill-builds-on-each-leg). Go keys a compile on the package's directory
+(cmd/go/internal/work/exec.go, `dir %s`), so nats-server's packages and the packages that import
+one cannot share an entry with a build of the checkout: they compile in each run, whatever the
+fill built.
+
+Before this family, no cache held a race object of the envoy module: envoy-go-race and
+envoy-go-race-api restored go-envoy-test (since #5626; nothing before it), which holds the modules
+and the plain objects of every package, and envoy-go-race-docs restored go-envoy, which holds the
+modules and the listener's plain objects. The measurements below were taken when the three jobs
+ran their race tests on the host go, with the same build.
 
 Why, measured: the time until the longest package starts, from the race step's start to the start
 of the test binary of the package that ends the step. That binary cannot start until it is
@@ -314,9 +356,29 @@ the version) and compiles everything; the readers' restore-keys carry no version
 the old Go's entry, whose modules they use and whose objects the new toolchain does not, and they
 compile everything too, as every run did before this family.
 
-forced-order.sh's builds (envoy-go-race's last three steps) compile a hooked copy of nats-server
-under the odatrace tag; this entry gives them the race standard library and the modules below
-nats-server, and they compile the hooked copy and what imports it as before.
+The four targets of `envoy-go-race`'s `forced-order` unit compile a hooked copy of nats-server
+under `-tags odatrace -race`; this entry gives them the race standard library, the modules
+below nats-server, the 638 packages outside the standard library that they share with the fill
+(with the standard library, 899 packages of the `go list -race -tags odatrace -deps -test` of
+hooktest and cmd/listener that are no test variant and neither belong to nor import nats-server,
+all of them in the fill's race build) and those packages' vet facts, and they compile the hooked
+copy and what imports it in each run (22 build actions for the linked-server run).
+
+Why the fill stays this broad. A fill of only those 899 packages, `go build -race -tags odatrace
+-o /dev/null`, was run in a 2-CPU pod from an empty cache as a trial, and is not what the fill
+runs: it took 166 s and left 736 MiB of build cache, where the fill's own `go list -race -deps
+-test` names 1,155 packages (16 test binaries among them). `go build` writes no vet facts, which
+a `go test` leaves for the packages it compiles and their dependencies. The linked-server run of
+forced-order.sh on that cache (`go test -list` of hooktest and cmd/listener, as the script
+builds them) found 898 build actions cached and ran 22, then ran 916 vet actions, 896 of them on
+packages the trial had compiled, 39.1 s of command CPU; the daemon module's run (see
+#what-the-go-daemon-fill-builds-on-each-leg) ran 258 such vet actions, 9.1 s. Not measured: the
+same runs on a cache the fill left, whose vet facts this text reads from go's build and from one
+run in the daemon module (after a `go test -c` that compiled these dependencies, 259 of 278 vet
+actions were cached), and the download the smaller entry would save on a runner. A change to what
+an entry holds waits for a measurement on a runner, so the fill stays the lane's race build. For
+the `v2.15.3` target, 35 of the 638 packages (those in or importing the four modules v2.15.3
+raises) compile again in that run whichever fill.
 
 ## The envoy-smoke family
 
@@ -390,26 +452,54 @@ the fill's `-count=1` records none, and no run of ci.yaml saves a cache.
 
 ## Why the go-envoy-test fill starts each test binary
 
-The fill used to build each test binary with `go test -c -o /dev/null ./...`, and that left out
-one compile per package that envoy-go then made on every run: the compile of the package's test
-main. go test compiles the test main of a binary it runs and then deletes without DWARF, and the
-test main of a binary `-c` writes with it (cmd/go/internal/test/test.go of go1.27.3 sets the test
-main's OmitDebug to `!testC && !testNeedBinary()`), and the compile's action ID hashes that
+The fill builds and starts each test binary of the envoy module with `go test -count=1 -run '^$'
+./...`. It used to build each test binary with `go test -c -o /dev/null ./...`, and that left out
+one compile per package that a `go test` which runs the binary makes: the compile of the package's
+test main. go test compiles the test main of a binary it runs and then deletes without DWARF, and
+the test main of a binary `-c` writes with it (cmd/go/internal/test/test.go of go1.27.3 sets the
+test main's OmitDebug to `!testC && !testNeedBinary()`), and the compile's action ID hashes that
 choice (cmd/go/internal/work/exec.go: `omitdebug %v`), so the two are different entries of
-the build cache. The fill now runs `go test -count=1 -run '^$'`, which builds and starts each
-binary as envoy-go's go test does, to the last cached action, and runs no test, since `^$`
-matches none. Every TestMain of the module opens a database, a NATS server or a build only when
-a test asks for one (storetest under Main or Run, testdb, testnats and cmdtest are lazy), but for
-storetest.MainEager, which makes its templates in TestMain only where DISPATCH_TEST_DATABASE_URL
-is set (the fill sets none) and never under -test.list; a template it cannot make fails each test
-that asks for it, not the binary. So each binary starts and exits; the fill has no Postgres, so a
-TestMain that always opened one at its start would fail the fill and say so. The fill makes no
-natslive build: envoy-go's natslive unit is a Bazel run under `--config=natslive`, whose test
-binaries Bazel's caches hold, and no reader's host go builds under that tag (cmdtest's builds in
-those tests pass none). -count=1
+the build cache. `-run '^$'` builds and starts each binary as a `go test` that runs it does, to
+the last cached action, and runs no test, since `^$` matches none. Every TestMain of the module
+opens a database, a NATS server or a build only when a test asks for one (storetest under Main or
+Run, testdb, testnats and cmdtest are lazy), but for storetest.MainEager, which makes its
+templates in TestMain only where DISPATCH_TEST_DATABASE_URL is set (the fill sets none) and never
+under -test.list; a template it cannot make fails each test that asks for it, not the binary. So
+each binary starts and exits; the fill has no Postgres, so a TestMain that always opened one at
+its start would fail the fill and say so. The fill makes no natslive build: envoy-go's natslive
+unit is a Bazel run under `--config=natslive`, whose test binaries Bazel's caches hold, and no
+reader's host go builds under that tag (cmdtest's builds in those tests pass none). `-count=1`
 keeps the fill from saving test results, as every reader passes it too.
 
-Measured on one tree, each fill followed by an envoy-go that restored what it saved (scratch
+Who reads what. The test suites of envoy-go, dispatch-memory, dispatch-multiprocess and
+dispatch-two-builds are Bazel runs now, whose test binaries Bazel's own caches hold, so the host
+go of those jobs reads the fill's package objects: the `go build -buildvcs=false` of commands that
+cmdtest runs inside the tests, the `go run` of the sizing program, `go build ./cmd/dispatch`, the
+`go vet` targets, `go list -export`, and the commands dev-stack.sh builds. Two jobs run a host
+`go test` of a package of the checkout that no overlay changes, and read that package's test
+binary: database-skips.test.sh, in envoy-go's `skips` unit on ubuntu-24.04-arm, which runs
+database-skips.sh (a plain `go test -json -count=1`) on `./internal/cipher/api/`, `./cmd/cipherd/`,
+`./internal/holdrecord/`, `./internal/dispatch/api/` and `./internal/fold/`, and the `go-checks`
+job of ci-results.yaml, on ubuntu-24.04, which runs `go test` on any package a `.dispatch/spec`
+check names (none is named today). Three Bazel tests build a counted test binary with the host
+go (`go test -c -covermode=atomic -coverpkg=...`): spec_form_terms_counted_test.go of
+internal/dispatch/api, counted_work_test.go of internal/dispatch/specform and
+heavy_bodies_test.go of internal/dispatch/pmdoc. The packages they cover have cache keys of their
+own; whether they read the test variants and test mains this fill compiles was not measured.
+
+Why the fill stays this broad. A fill of only what the readers above are known to read, a
+`go build -buildvcs=false -o /dev/null` of the 1,364 packages with Go files that `go list -deps
+-test ./...` names, test variants and test mains left out (290 of the standard library, 1,043
+outside it and 31 `main`), then `go test -count=1 -run '^$'` of the five packages
+database-skips.test.sh runs, was run in a 2-CPU pod from an empty cache as a trial, and is not
+what the fill runs: the build took 303 s and the five test binaries 147 s, and left 1,793 MiB of
+build cache, where the fill's own `go list -deps -test ./...` names 1,988 packages (375 test
+variants and 246 test mains among them). What the trial leaves out is the compile of every
+other package's test variant and test main. Whether any reader reads those was not measured, nor
+the download the smaller entry would save on a runner, and a change to what an entry holds waits
+for a measurement on a runner. So the fill stays one `go test` of every package.
+
+Measured on one tree, when envoy-go's unit step ran on the host go, each fill followed by an envoy-go that restored what it saved (scratch
 runs 45722872667 before and 45722872215 after; the unit step under `go test -debug-actiongraph`):
 after the `-c` fill the unit step compiled 157 of its 162 test mains again, and after this fill
 none (jobs 139586633736 and 139586508026). The compiles are small, 4.9 s of compiler time in all,

@@ -1,7 +1,7 @@
 #!/usr/bin/env bash
 # The answer of ci.yaml's first job (`changes`): which jobs of .github/workflows/ci.yaml a run
 # starts, which of each job's units run, and on which targets (the plan,
-# dispatch://INFRA-6699/artifact/plan-md: D2, D4, D10, D11, D13, D14, D15, D21). Nothing here reads
+# dispatch://INFRA-6699/artifact/plan-md: D2, D4, D10, D11, D13, D14, D21). Nothing here reads
 # a path list of this repository's own: a job runs because the tool reached one of its targets, or
 # because one of the cases below runs it whole.
 #

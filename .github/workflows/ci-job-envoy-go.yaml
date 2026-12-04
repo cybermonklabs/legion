@@ -152,8 +152,10 @@ jobs:
           go-download-base-url: https://go.dev/dl
           token: ''
           cache: false
-      # go-envoy-test: the envoy module's test binaries, which the jobs of this file build between
-      # them, each its share, and no other job builds, so they keep a family of their own.
+      # go-envoy-test: the envoy module's modules and objects, the test binary of every package
+      # among them, which ci-caches.yaml fills. This job's tests are Bazel runs, whose test
+      # binaries Bazel's caches hold; its host go reads the package objects, for the ceiling step
+      # and the builds its tests start (cmdtest, counted test binaries, go list -export).
       # why: .github/ci-notes/ci.md#a-cache-restore-comes-before-every-step-that-can-write-a-path-it-names
       - uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
         with:
@@ -326,8 +328,10 @@ jobs:
           go-download-base-url: https://go.dev/dl
           token: ''
           cache: false
-      # go-envoy-test: the envoy module's test binaries, which the jobs of this file build between
-      # them, each its share, and no other job builds, so they keep a family of their own.
+      # go-envoy-test: the envoy module's modules and objects, the test binary of every package
+      # among them, which ci-caches.yaml fills. This job's tests are Bazel runs, whose test
+      # binaries Bazel's caches hold; its host go reads the package objects, for the ceiling step
+      # and the builds its tests start.
       # why: .github/ci-notes/ci.md#a-cache-restore-comes-before-every-step-that-can-write-a-path-it-names
       - uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
         with:
@@ -446,8 +450,10 @@ jobs:
           go-download-base-url: https://go.dev/dl
           token: ''
           cache: false
-      # go-envoy-test: the envoy module's test binaries, which the jobs of this file build between
-      # them, each its share, and no other job builds, so they keep a family of their own.
+      # go-envoy-test: the envoy module's modules and objects, the test binary of every package
+      # among them, which ci-caches.yaml fills. This job's tests are Bazel runs, whose test
+      # binaries Bazel's caches hold; its host go reads the package objects, for the ceiling step
+      # and the builds its tests start (counted test binaries).
       # why: .github/ci-notes/ci.md#a-cache-restore-comes-before-every-step-that-can-write-a-path-it-names
       - uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
         with:
@@ -585,8 +591,11 @@ jobs:
           go-download-base-url: https://go.dev/dl
           token: ''
           cache: false
-      # go-envoy-test: the envoy module's test binaries, which the jobs of this file build between
-      # them, each its share, and no other job builds, so they keep a family of their own.
+      # go-envoy-test: the envoy module's modules and objects, the test binary of every package
+      # among them, which ci-caches.yaml fills. This job's tests are Bazel runs, whose test
+      # binaries Bazel's caches hold; its host go reads the package objects, for the ceiling step
+      # and the builds its tests start (go vet targets, cmdtest), and the test binaries of the five
+      # packages database-skips.test.sh runs a go test on.
       # why: .github/ci-notes/ci.md#a-cache-restore-comes-before-every-step-that-can-write-a-path-it-names
       - uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
         with:
@@ -730,8 +739,10 @@ jobs:
           go-download-base-url: https://go.dev/dl
           token: ''
           cache: false
-      # go-envoy-test: the envoy module's test binaries, which the jobs of this file build between
-      # them, each its share, and no other job builds, so they keep a family of their own.
+      # go-envoy-test: the envoy module's modules and objects, the test binary of every package
+      # among them, which ci-caches.yaml fills. This job's tests are Bazel runs, whose test
+      # binaries Bazel's caches hold; its host go reads the package objects, for the ceiling step
+      # and the builds its tests start (dev-stack.sh's eight commands, cmdtest).
       # why: .github/ci-notes/ci.md#a-cache-restore-comes-before-every-step-that-can-write-a-path-it-names
       - uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
         with:

@@ -186,9 +186,8 @@ it while it ran the daemon's Go suite and does not now), go-docs (docs, and the 
 of docs-pages.yaml, which saves it), go-envoy (envoy-e2e-local, envoy-session-stall and
 envoy-refill, which build the same listener and natsd, listener-server-change and
 envoy-go-build, which build the listener, and envoy-go-checks, whose script tests run under the
-setup they had in envoy-go-build's job), go-envoy-test (envoy-go, which
-builds the test binary of every package of the envoy module, envoy-go-claim-model, which builds
-the API's of that set, the multiprocess
+setup they had in envoy-go-build's job), go-envoy-test (envoy-go, whose Bazel tests start host go
+builds, the multiprocess
 and visual jobs of dispatch-browser.yaml, which build the Dispatch server with cgo on out of
 that same set, the two jobs of ci-job-dispatch-two-builds.yaml,
 whose ceiling step and twobuild test step build out of it too, and dispatch-memory and
@@ -2740,7 +2739,7 @@ says why).
 ## Why the two-builds jobs restore go-envoy-test
 
 Both jobs of ci-job-dispatch-two-builds.yaml restore go-envoy-test and save nothing, as
-envoy-go-claim-model and dispatch-browser.yaml's multiprocess job do. setup-go's own cache is off,
+dispatch-browser.yaml's multiprocess job does. setup-go's own cache is off,
 so without a restore their Go steps start on an empty module cache and an empty build cache.
 When the two earlier builds come out of their own cache entries, the ceiling step's
 `go run ./internal/dispatch/store/cmd/connections` and the twobuild test step are the first
@@ -2750,7 +2749,9 @@ also restarted the service) took 27 s, against 2 s before, when
 the previous build's compile had filled the caches first. In the dispatch-two-builds job of run
 45360231949, the two steps printed 16 and 67 `go: downloading` lines. Each push to main fills
 go-envoy-test with `go test -count=1 -run '^$' ./...` over the envoy module, which builds the
-test binary of every package and runs no test, so it holds what both steps build. Measured with
+test binary of every package and runs no test, so it holds what both steps' host go builds (the
+twobuild test step is a Bazel run now, whose test binary Bazel's caches hold). Measured, when
+that step ran on the host go, with
 `go list -deps -test -tags twobuild ./cmd/dispatch ./internal/dispatch/store/cmd/connections`
 at main 1b636f3193e, the steps need 626 packages of 80 modules, and `go list -deps -test ./...`
 holds every one. go-envoy's build of the listener and natsd lacks 485 of the packages and 53
@@ -2764,7 +2765,7 @@ outside the module cache on its directory.
 ## Why the envoy lanes with a database restore go-envoy-test
 
 dispatch-memory and dispatch-multiprocess restore go-envoy-test and save nothing, as the
-two-builds jobs and envoy-go-claim-model do; envoy-go-race and envoy-go-race-api restored it too
+two-builds jobs do; envoy-go-race and envoy-go-race-api restored it too
 until go-envoy-race, which holds the same modules, the ceiling program's objects and their race
 objects, took its place for them (.github/ci-notes/ci-caches.md#the-envoy-race-lanes-family). Until they did, they
 restored no cache at all, so their first go command, the ceiling step's
@@ -2774,11 +2775,11 @@ which restores the entry (20 green merge groups of 2026-11-25, 18:43Z to 22:37Z)
 after it downloaded more: 66 modules in dispatch-memory's memory step, which then compiled for
 44 s before its first test ran (job 139546656768), and 101 in envoy-go-race's race step (job
 139546656393). Each push to main fills the entry with the test binary of every package of the
-envoy module, so it holds every module those steps download and the plain objects of every
-package they build. The two plain jobs build cmd/dispatch's tests under `-tags memory` and
-`-tags multiprocess`, so they reuse the entry's modules and the objects of the packages the tag
-leaves as they are; the two race jobs reused its modules, and the ceiling step's plain `go run`,
-since a `-race` build compiles every package again, which go-envoy-race now gives them. The
+envoy module, so it holds every module those jobs' host go downloads and the objects of every
+package it builds (their own tests are Bazel runs now, whose test binaries Bazel's caches hold).
+Before Bazel, the two plain jobs built cmd/dispatch's tests under `-tags memory` and
+`-tags multiprocess` on the host go, reusing the entry's modules and objects; the two race jobs
+reused its modules and the ceiling step's plain `go run`, until go-envoy-race took its place. The
 restore costs the entry's download: 17 to 21 s in envoy-go on the same arm64 runner (12 jobs of
 that window, before #5600 took the module zips out of the entry, 676 MiB at 2026-11-26T02:56Z).
 envoy-session-stall restores go-envoy, 192 MiB in 1 to 4 s, after which its ceiling step

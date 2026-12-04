@@ -94,8 +94,9 @@ jobs:
           go-download-base-url: https://go.dev/dl
           token: ''
           cache: false
-      # go-envoy-race, restored only, as envoy-go-race restores it: it holds this job's race test
-      # binary's objects and its modules, where go-envoy held the modules alone.
+      # go-envoy-race, restored only, as envoy-go-race restores it: it holds the lane's modules and
+      # the ceiling step's objects, which this job's host go reads, and the lane's race objects,
+      # which this job's race tests, Bazel runs whose objects Bazel's caches hold, do not.
       # why: .github/ci-notes/ci-caches.md#the-envoy-race-lanes-family
       # why: .github/ci-notes/ci.md#a-cache-restore-comes-before-every-step-that-can-write-a-path-it-names
       - uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
