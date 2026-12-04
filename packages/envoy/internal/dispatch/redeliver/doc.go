@@ -149,8 +149,8 @@
 //     deletes the entry the record named before (dropPending). undoClaim keeps the claim's entry.
 //     An entry whose record is gone or not open (closed, or holding the zero delivery, as after an
 //     undone first claim), or whose record names another entry, is a stray, which a running sweep
-//     that reads it deletes once its key is more than strayMargin behind now (openDue); an open
-//     record that names no entry adopts the entry that reads it.
+//     that reads it deletes once its key is more than strayMargin behind now (Sweeper.openDue);
+//     an open record that names no entry adopts the entry that reads it.
 //   - The steps of Sweeper.decide. For each delivery, in this order: a closed record is closed and
 //     left as it is; a record under a live claim is claimed-elsewhere; a void claim is cleared; a
 //     delivery GitHub logged OK is written delivered when it has a record; one whose first failed

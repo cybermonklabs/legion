@@ -22,8 +22,8 @@ body: |-
   `403 SERVICE_CALLER_REQUIRED`, whatever its project scope: a job's broker token, the read
   entry's and the broker token of a machine nobody signed in on among them. A golden file pins the
   format of the webhook redelivery sweep's NATS bucket
-  (`internal/dispatch/redeliver/testdata/bucket-golden.json`), and the sweep's architecture note
-  states the rules the bytes do not carry.
+  (`internal/dispatch/redeliver/testdata/bucket-golden.json`), and the `redeliver` package comment
+  (`internal/dispatch/redeliver/doc.go`) states the rules the bytes do not carry.
 time: 2026-12-04T00:54:12Z
 custom:
   Issue: pr6989

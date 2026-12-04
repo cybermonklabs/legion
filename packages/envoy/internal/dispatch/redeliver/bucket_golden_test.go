@@ -26,8 +26,8 @@ var updateBucketGolden = flag.Bool("update", false, "rewrite testdata/bucket-gol
 // bucketGolden is the redelivery bucket as today's sweep leaves it, from this package's directory:
 // an object of every key the bucket holds, sorted, each value that is a JSON object as that object
 // and any other value as a JSON string of its bytes. Envoy intake takes the bucket over from the
-// sweep and reads its format from this file and from .dispatch/architecture/dispatch-redeliver.md,
-// which carries the rules the bytes do not.
+// sweep and reads its format from this file and from the package comment (doc.go), which carries
+// the rules the bytes do not.
 const bucketGolden = "testdata/bucket-golden.json"
 
 const rewriteBucketGolden = "go -C packages/envoy test -count=1 -run '^TestTheRedeliveryBucketKeepsItsFormat$' ./internal/dispatch/redeliver/ -args -update"
@@ -211,7 +211,7 @@ func TestTheRedeliveryBucketKeepsItsFormat(t *testing.T) {
 	}
 	if len(diffs) > 0 {
 		t.Errorf("the bucket is not %s. Envoy intake reads that format; when the change is meant, "+
-			"change intake and .dispatch/architecture/dispatch-redeliver.md with it and rewrite the golden: %s", bucketGolden, rewriteBucketGolden)
+			"change intake and the package comment (doc.go) with it and rewrite the golden: %s", bucketGolden, rewriteBucketGolden)
 	}
 }
 
