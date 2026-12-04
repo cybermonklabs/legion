@@ -1348,14 +1348,28 @@ func TestClientBoundsEveryCall(t *testing.T) {
 		<-r.Context().Done()
 	}))
 	defer server.Close()
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
 
 	client := New(server.URL, BearerTransport(dispatchToken, nil))
 	client.timeout = time.Second
-	_, err := client.IssueRow(context.Background(), "LEGION-11")
+	callErr := make(chan error, 1)
+	go func() {
+		_, err := client.IssueRow(ctx, "LEGION-11")
+		callErr <- err
+	}()
+
+	const bound = 10 * time.Second
 	select {
 	case <-started:
-	case <-time.After(3 * time.Second):
+	case <-time.After(bound):
 		t.Fatal("server never received the bounded request")
+	}
+	var err error
+	select {
+	case err = <-callErr:
+	case <-time.After(bound):
+		t.Fatalf("the client's deadline did not end the call within %v", bound)
 	}
 	if !errors.Is(err, context.DeadlineExceeded) {
 		t.Fatalf("read issue error = %v, want context deadline exceeded", err)
