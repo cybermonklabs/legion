@@ -242,7 +242,7 @@ describe("load, failure, an older build and empty", () => {
 
 // Root R37, version 194: Threads' view draws one header line at its top, "N with new replies to
 // you", from the number of the rows of Waiting on me that the Threads control of the view row
-// draws (`useWaitingCount`, one read for both). The words left the control, which draws its name
+// draws (`useWaitingRead`, one read for both). The words left the control, which draws its name
 // and its count alone. Like the control, the header draws no count at 0.
 describe("the header line (root R37, version 194)", () => {
   const header = () => document.querySelector("[data-view-header]");

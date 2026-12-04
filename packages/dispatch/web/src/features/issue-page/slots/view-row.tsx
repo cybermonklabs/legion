@@ -15,7 +15,7 @@ import { issueAddress } from "../issue-address";
 import { useOutlineReads } from "../outline-reads";
 import { filterSignals, type PresetSignal } from "../presets";
 import type { SlotProps } from "../slot-props";
-import { useWaitingCount, useWaitingSettled } from "../threads/ThreadList";
+import { useWaitingRead } from "../threads/ThreadList";
 import { useIssueKeymap } from "../useIssueKeymap";
 import { useOfferedFilter, useStateOn, useWriteState, useWriteWords } from "../view-row-tools";
 import { readerRowOf } from "./body";
@@ -38,7 +38,7 @@ import { useFirstFrame, useOnceTrue } from "./first-frame";
  * on the names. A count whose read failed is not drawn: its control draws its name alone.
  *
  * The Threads control's count is read off no tree (dispatch://INFRA-5704/spec#b-r-control): it is
- * the number of the rows of Waiting on me, which the row reads itself (`useWaitingCount`) over the
+ * the number of the rows of Waiting on me, which the row reads itself (`useWaitingRead`) over the
  * read that Dashboard's threads and the header's count send, so the page still sends that read
  * once. Threads' header line reads the same hook (`threads/ThreadsView.tsx`), so the two cannot
  * differ. It is never drawn at 0 or while that read has not answered.
@@ -56,10 +56,10 @@ import { useFirstFrame, useOnceTrue } from "./first-frame";
  * Filter control and Keys included (`IssuePresets`'s `held`). Under Dashboard and Threads the
  * controls stand at the first paint with their names alone, so the reader can leave at once, and
  * every count, Threads' too, comes in one frame once the waiting read has answered or failed as
- * well (`useWaitingSettled`). Once a row has drawn its controls, or its counts, it keeps them: a
- * read that runs again after a failure (a Retry) puts no control away. The chords that open a
- * view go by its address and act while the row holds no control; `t f` opens the Filter menu in
- * the frame in which the row draws (`useIssueKeymap.ts`).
+ * well (`useWaitingRead`'s `settled`). Once a row has drawn its controls, or its counts, it keeps
+ * them: a read that runs again after a failure (a Retry) puts no control away. The chords that
+ * open a view go by its address and act while the row holds no control; `t f` opens the Filter
+ * menu in the frame in which the row draws (`useIssueKeymap.ts`).
  *
  * The row's rule runs the column's whole width, as the prototype's `#tabs` does, and its
  * controls keep the page's inset. It stays at the top of the screen at every width as the page
@@ -101,8 +101,7 @@ export function ViewRowSlot(props: SlotProps): ReactNode {
   const login = useQuery(whoAmIQuery());
   const viewer = login.data?.login;
   // The Threads control's count, by Threads' own rule over the reader's unread threads (R1).
-  const waiting = useWaitingCount(issue.key, issue.project);
-  const waitingSettled = useWaitingSettled(issue.key, issue.project);
+  const { count: waiting, settled: waitingSettled } = useWaitingRead(issue.key, issue.project);
   const on = address.preset;
   // Dashboard and Threads draw their controls at the first paint, names alone, since the reader
   // leaves them at once; the other views' rows wait for the first frame, and draw the row in it.
