@@ -113,7 +113,10 @@ export function IssuePropertiesRow({
           {/* A ghost control, with no outline of its own among the header's other ghosts (the
               design's Part 5, 21.2 rule 3; the triage's item 28). The open issue's status is
               the shared list's single pick (`MultiSelect`), whose trigger draws the mark and
-              the chevron and whose own panel lists each status by its word. */}
+              the chevron and whose own panel lists each status by its word. The mark carries
+              the word itself (`StatusIcon`'s `aria-label`), so the trigger's name reads
+              "Status In progress" with no word of its own beside it: a second copy there had a
+              screen reader say the status twice. */}
           <span data-header-status={status}>
             {isClosed ? (
               <span className={dsGhostTrigger}>
@@ -138,7 +141,6 @@ export function IssuePropertiesRow({
                 value={status}
               >
                 <StatusIcon status={status} />
-                <span className="sr-only">{statusLabel(status as IssueStatus)}</span>
                 <ChevronDownIcon />
               </MultiSelect>
             )}

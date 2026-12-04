@@ -37,7 +37,7 @@ test("an issue owner opens the issue's hover card, cuts only its title with its 
   }
 });
 
-test("a phone strip's issue owner has hidden floor and minimum measures and keeps its whole name and title", () => {
+test("a phone strip's issue owner has one hidden floor measure and keeps its whole name and title", () => {
   const key = "INFRAXYZ-1";
   const fullName = `${key} ${LONG_TITLE}`;
   const view = render(
@@ -53,17 +53,18 @@ test("a phone strip's issue owner has hidden floor and minimum measures and keep
       "aria-hidden",
       "true"
     );
-    expect(link.parentElement?.querySelector(':scope > [data-strip-size="I…"]')).toHaveAttribute(
-      "aria-hidden",
-      "true"
-    );
+    // The cell is sized by its floor alone, which is both its min-content and its max-content
+    // width, so the strip can never squeeze the key below it (`StripTitle`): no measure of one
+    // character and an ellipsis stands beside it.
+    expect(link.parentElement?.querySelector(':scope > [data-strip-size="I…"]')).toBeNull();
+    // The title inside the link keeps its own minimum, the first character and an ellipsis.
     expect(link.querySelector('[data-strip-size="T…"]')).toHaveAttribute("aria-hidden", "true");
   } finally {
     view.unmount();
   }
 });
 
-test("a short phone owner key measures its whole width and one-character minimum without adding text", () => {
+test("a short phone owner key measures its whole width without adding text", () => {
   const key = "TSK-4";
   const view = render(
     <MemoryRouter>
@@ -76,10 +77,9 @@ test("a short phone owner key measures its whole width and one-character minimum
       "aria-hidden",
       "true"
     );
-    expect(link.parentElement?.querySelector(':scope > [data-strip-size="T…"]')).toHaveAttribute(
-      "aria-hidden",
-      "true"
-    );
+    // A key of five characters or fewer is its own floor, and the floor is the cell's only
+    // measure (`StripTitle`).
+    expect(link.parentElement?.querySelector(':scope > [data-strip-size="T…"]')).toBeNull();
     expect(view.container.querySelector('[data-strip-size="TSK…"]')).toBeNull();
     expect(view.container.textContent).toBe(`${key}${LONG_TITLE}`);
     expect(link).toHaveAttribute("title", `${key} ${LONG_TITLE}`);
@@ -88,7 +88,7 @@ test("a short phone owner key measures its whole width and one-character minimum
   }
 });
 
-test("a phone strip's document owner measures its floor and minimum and keeps the whole label", () => {
+test("a phone strip's document owner measures its floor and keeps the whole label", () => {
   const fullName = "CORE · Nightly ledger replay";
   const view = render(
     <MemoryRouter>
@@ -105,16 +105,13 @@ test("a phone strip's document owner measures its floor and minimum and keeps th
       "aria-hidden",
       "true"
     );
-    expect(view.container.querySelector('[data-strip-size="C…"]')).toHaveAttribute(
-      "aria-hidden",
-      "true"
-    );
+    expect(view.container.querySelector('[data-strip-size="C…"]')).toBeNull();
   } finally {
     view.unmount();
   }
 });
 
-test("a phone strip with no owner measures the floor and minimum of Document ask", () => {
+test("a phone strip with no owner measures the floor of Document ask", () => {
   const view = render(
     <InboxOwnerLink
       ask={issueAsk({ issue: undefined, issue_key: null })}
@@ -128,10 +125,7 @@ test("a phone strip with no owner measures the floor and minimum of Document ask
       "aria-hidden",
       "true"
     );
-    expect(view.container.querySelector('[data-strip-size="D…"]')).toHaveAttribute(
-      "aria-hidden",
-      "true"
-    );
+    expect(view.container.querySelector('[data-strip-size="D…"]')).toBeNull();
     expect(view.queryByRole("link")).toBeNull();
   } finally {
     view.unmount();

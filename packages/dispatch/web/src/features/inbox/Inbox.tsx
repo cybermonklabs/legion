@@ -126,8 +126,8 @@ import {
   sortRows,
 } from "./grouping";
 import { GROUP_PAGE, groupItems } from "./InboxGroups";
-import { buildInboxPath, type InboxRoute, useInboxRoute } from "./inbox-route";
 import { type InboxRowProps, InboxRowShell, type ShortRowProps } from "./InboxRowShell";
+import { buildInboxPath, type InboxRoute, useInboxRoute } from "./inbox-route";
 import { ROW_ATTRIBUTE, ROW_SELECTOR } from "./inbox-row";
 import { matchesInboxSearch } from "./inbox-search";
 import {
@@ -474,9 +474,7 @@ function AskShortRow({
   return (
     <ShortRowFrame
       age={formatAskAge(rowLastActivityAt(row))}
-      check={
-        <AskMarkCheckbox ask={ask} marked={marked} onMark={onMark} ordinal={ordinal} />
-      }
+      check={<AskMarkCheckbox ask={ask} marked={marked} onMark={onMark} ordinal={ordinal} />}
       group={groupKey}
       onRelease={onRelease}
       onSelect={onSelect}
@@ -3400,84 +3398,84 @@ function InboxBody({
     // its end the last row stands wholly above the bar. The room is at the end alone, so nothing
     // above the list moves when the bar comes, and it goes with the bar.
     <InboxGroupedByContext.Provider value={groupBy}>
-    <section
-      aria-label="Inbox list"
-      className={
-        mode === "columns"
-          ? "-ml-5 min-w-0 flex-1 overflow-y-auto pr-1 pb-[var(--inbox-selection-bar-top,0px)] pl-5"
-          : "pb-[var(--inbox-selection-bar-top,0px)]"
-      }
-      data-testid="inbox-list"
-      ref={listScroller}
-      style={mode === "columns" ? { overflowAnchor: "none" } : undefined}
-    >
-      <ViewportAnchor
-        arriving={unfolded === null ? undefined : (id) => unfolded.has(id)}
-        className="space-y-4"
-        group="data-inbox-section"
-        item={ROW_ATTRIBUTE}
-        leaving={(id) =>
-          leavingNow(id) ||
-          askWriteOut(id) ||
-          reviewedHere.current.has(id) ||
-          replying.has(id) ||
-          folding.current?.has(id) === true
+      <section
+        aria-label="Inbox list"
+        className={
+          mode === "columns"
+            ? "-ml-5 min-w-0 flex-1 overflow-y-auto pr-1 pb-[var(--inbox-selection-bar-top,0px)] pl-5"
+            : "pb-[var(--inbox-selection-bar-top,0px)]"
         }
-        ref={viewport}
-        rootRef={listRef}
-        scroller={mode === "columns" ? listScroller : scroller}
+        data-testid="inbox-list"
+        ref={listScroller}
+        style={mode === "columns" ? { overflowAnchor: "none" } : undefined}
       >
-        <ul className="space-y-3">
-          {drawn.flatMap(({ band, rows: visible }, index) =>
-            groupItems({
-              folded: folded.has(band.key),
-              // On a phone the first band draws no heading over the first row, which shows its
-              // own band's marks; a folded first band keeps its heading, the way to open it.
-              // At the middle widths the same holds, and for the head's own reason: that
-              // heading is one 44 px control under a finger, and with it the list's first row
-              // started 161 px below the window's top, past the 128 px spec R2 v12 holds it to
-              // (c-fixes row 27). The bands below it keep their headings at every width.
-              group:
-                (phonePage || tightPage) && index === 0 && !folded.has(band.key)
-                  ? { ...band, label: undefined }
-                  : band,
-              held: folded.has(band.key) ? 0 : band.rows.length - visible.length,
-              onShowMore: showMore,
-              // Folding a band shut takes the rows it draws off the list, and opening it brings
-              // back the rows its fold held, as the reader asked: they are named to the anchor as
-              // leaving, or as arriving, for the commit that folds or opens it, and its **Show
-              // more** goes or comes with them.
-              onToggleFold: (key) => {
-                if (folded.has(key)) {
-                  const drawnNow = new Set(visible.map((row) => rowId(row)));
-                  unfolding.current = new Set(
-                    band.rows.map((row) => rowId(row)).filter((id) => !drawnNow.has(id))
-                  );
-                } else {
-                  folding.current = new Set(visible.map((row) => rowId(row)));
-                }
-                toggleFold(key);
-              },
-              renderRow: (row) => renderRow(band.key, row),
-              rows: visible,
-            })
-          )}
-        </ul>
-        {/* The Dismissed view's own **Show more**: the next page of dismissals, read from the
+        <ViewportAnchor
+          arriving={unfolded === null ? undefined : (id) => unfolded.has(id)}
+          className="space-y-4"
+          group="data-inbox-section"
+          item={ROW_ATTRIBUTE}
+          leaving={(id) =>
+            leavingNow(id) ||
+            askWriteOut(id) ||
+            reviewedHere.current.has(id) ||
+            replying.has(id) ||
+            folding.current?.has(id) === true
+          }
+          ref={viewport}
+          rootRef={listRef}
+          scroller={mode === "columns" ? listScroller : scroller}
+        >
+          <ul className="space-y-3">
+            {drawn.flatMap(({ band, rows: visible }, index) =>
+              groupItems({
+                folded: folded.has(band.key),
+                // On a phone the first band draws no heading over the first row, which shows its
+                // own band's marks; a folded first band keeps its heading, the way to open it.
+                // At the middle widths the same holds, and for the head's own reason: that
+                // heading is one 44 px control under a finger, and with it the list's first row
+                // started 161 px below the window's top, past the 128 px spec R2 v12 holds it to
+                // (c-fixes row 27). The bands below it keep their headings at every width.
+                group:
+                  (phonePage || tightPage) && index === 0 && !folded.has(band.key)
+                    ? { ...band, label: undefined }
+                    : band,
+                held: folded.has(band.key) ? 0 : band.rows.length - visible.length,
+                onShowMore: showMore,
+                // Folding a band shut takes the rows it draws off the list, and opening it brings
+                // back the rows its fold held, as the reader asked: they are named to the anchor as
+                // leaving, or as arriving, for the commit that folds or opens it, and its **Show
+                // more** goes or comes with them.
+                onToggleFold: (key) => {
+                  if (folded.has(key)) {
+                    const drawnNow = new Set(visible.map((row) => rowId(row)));
+                    unfolding.current = new Set(
+                      band.rows.map((row) => rowId(row)).filter((id) => !drawnNow.has(id))
+                    );
+                  } else {
+                    folding.current = new Set(visible.map((row) => rowId(row)));
+                  }
+                  toggleFold(key);
+                },
+                renderRow: (row) => renderRow(band.key, row),
+                rows: visible,
+              })
+            )}
+          </ul>
+          {/* The Dismissed view's own **Show more**: the next page of dismissals, read from the
             cursor the last page named, rather than rows this page is holding back, held while
             that page loads (`heldPress`). */}
-        {threads.showMore === undefined ? null : (
-          <button
-            className={`min-h-11 rounded-lg border px-3 py-1.5 text-sm font-medium ${borderDefault} ${linkText} ${linkHoverText}`}
-            data-inbox-show-more="dismissed"
-            {...heldPress(threads.showingMore, threads.showMore)}
-            type="button"
-          >
-            {threads.showingMore ? "Loading…" : `Show ${INBOX_DISMISSED_PAGE} more`}
-          </button>
-        )}
-      </ViewportAnchor>
-    </section>
+          {threads.showMore === undefined ? null : (
+            <button
+              className={`min-h-11 rounded-lg border px-3 py-1.5 text-sm font-medium ${borderDefault} ${linkText} ${linkHoverText}`}
+              data-inbox-show-more="dismissed"
+              {...heldPress(threads.showingMore, threads.showMore)}
+              type="button"
+            >
+              {threads.showingMore ? "Loading…" : `Show ${INBOX_DISMISSED_PAGE} more`}
+            </button>
+          )}
+        </ViewportAnchor>
+      </section>
     </InboxGroupedByContext.Provider>
   );
 

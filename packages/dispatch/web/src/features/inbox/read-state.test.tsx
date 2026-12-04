@@ -175,6 +175,7 @@ function mockCommentReads(): void {
 }
 
 test("a card read by the dwell rule stays in the list, drawn as read", async () => {
+  const user = userEvent.setup();
   const viewport = installIntersectionObserver();
   const mark = answerThreadReads().mockResolvedValue(undefined);
   mockCommentReads();
@@ -182,6 +183,12 @@ test("a card read by the dwell rule stays in the list, drawn as read", async () 
   const client = seeded([row]);
   renderInbox(client, { pane: false });
   try {
+    // The drawer opens no row of its own: a press on a row opens its card, and that one row is
+    // the card (`openInDrawer`), as the browser rows that read the drawer press one first.
+    const listed = await screen.findByTestId("inbox-list");
+    const closed = listed.querySelector<HTMLElement>('[data-inbox-row="reply:comment-1"]');
+    if (closed === null) throw new Error("the list drew no row for the thread");
+    await user.click(closed);
     await screen.findByTestId("inbox-thread-comment");
     await waitFor(() => expect(document.querySelector('[aria-label="Unread"]')).not.toBeNull());
 

@@ -71,11 +71,13 @@ test("an issue whose parent is in another project is a root of its own project a
   // gate as a root does; only a parent of the issue's own project makes it a child.
   const rootUnderAnotherProject: IssueDetails = { ...root, parent: "OTHR-6" };
 
+  // The spec's step comes first, then the rest in the order the deployment published them
+  // (`specFirst`, the design's 11.2, Review).
   expect(
     gatedStepEntries(gating("decisions", "spec"), rootUnderAnotherProject).map(
       (entry) => entry.step
     )
-  ).toEqual(["decisions", "spec"]);
+  ).toEqual(["spec", "decisions"]);
   expect(gatedStepEntries(gating("decisions", "spec"), { ...root, parent: "CORE-9" })).toEqual([]);
 });
 
@@ -95,10 +97,12 @@ test("the steps are drawn in the order the deployment published them, not the en
 });
 
 test("each step names its own document, the Verification document among them", () => {
+  // The spec's step leads, whatever place the deployment published it in, and the rest keep
+  // the published order (`specFirst`).
   expect(gatedStepEntries(gating("decisions", "criteria", "spec"), root)).toEqual([
+    { step: "spec", label: "Spec", document: specArtifact, holds: false },
     { step: "decisions", label: "Decisions", document: decisionsDoc, holds: false },
     { step: "criteria", label: "Verification", document: verificationDoc, holds: false },
-    { step: "spec", label: "Spec", document: specArtifact, holds: false },
   ]);
 });
 

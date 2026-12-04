@@ -24,8 +24,8 @@ import {
   pressAsInputMethod,
   pressInputMethodKey,
 } from "../../__tests__/input-method-keys";
-import { keyedAttempt } from "../../__tests__/keyed-attempt";
 import { pickIn } from "../../__tests__/issue-picks";
+import { keyedAttempt } from "../../__tests__/keyed-attempt";
 import { panelOf, pickNamed, rows } from "../../__tests__/list-picks";
 import { answerRequests } from "../../__tests__/network";
 import {
@@ -703,12 +703,13 @@ test("the header draws a gated root issue's steps where the header's one chip sa
     // (11.2); they stood in the header's state line before.
     const review = screen.getByTestId("issue-review");
     const steps = await within(review).findByTestId("issue-approval-steps");
-    // One line per gated step, in the order the deployment published them.
+    // One line per gated step: the spec's first, then the rest in the order the deployment
+    // published them (`gated-steps.ts`'s `specFirst`, the design's 11.2, Review).
     expect(
       Array.from(steps.querySelectorAll("[data-approval-step]")).map((step) =>
         step.getAttribute("data-approval-step")
       )
-    ).toEqual(["decisions", "criteria", "spec"]);
+    ).toEqual(["spec", "decisions", "criteria"]);
     // The primary document keeps today's chip and its review actions, inside its own step.
     expect(within(steps).getByRole("button", { name: "Awaiting approval" })).not.toBeNull();
     expect(within(steps).getByRole("button", { name: "Approve" })).not.toBeNull();
@@ -748,7 +749,7 @@ test("the header draws the steps of a root whose parent is in another project", 
       Array.from(steps.querySelectorAll("[data-approval-step]")).map((step) =>
         step.getAttribute("data-approval-step")
       )
-    ).toEqual(["decisions", "criteria", "spec"]);
+    ).toEqual(["spec", "decisions", "criteria"]);
   } finally {
     view.unmount();
     listProjects.mockRestore();
@@ -2771,6 +2772,7 @@ test("a status pick that lands while a title saved after it waits behind it leav
   const view = renderHeader("/issues/CORE-1", queryClient);
 
   try {
+    await statusTrigger();
     await pickIn(user, statusPick, "In progress");
     await waitFor(() =>
       expect(patchIssue).toHaveBeenCalledWith("CORE-1", { status: "in_progress" }, keyedAttempt)
@@ -3326,7 +3328,7 @@ test("a second status pick while the first one's dry run is out shows at once, a
       "testing",
       "needs_review",
     ]);
-    await waitFor(() => expect(status).toHaveValue("needs_review"));
+    await waitFor(() => expect(statusPick()).toHaveAccessibleName("Status Needs review"));
   } finally {
     view.unmount();
     patchIssue.mockRestore();

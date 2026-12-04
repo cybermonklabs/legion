@@ -1135,10 +1135,12 @@ test("a hand-on reads the ask's thread again, so a card reading that thread foll
     await user.click(bob);
     await waitFor(() => expect(handAskTo).toHaveBeenCalled());
     await waitFor(() => expect(threadReads).toBeGreaterThan(before));
-    // What that read is for: the person the write moved the ask to is on the screen.
+    // What that read is for: the person the write moved the ask to is on the screen. The card's
+    // turn words are this part's (`ASK_LINE_WORDS.waiting_on`), so the trigger's name reads
+    // "Waiting on bob" where main's read "Asked of bob".
     await waitFor(() =>
       expect(card.getByLabelText("Hand this question to")).toHaveAccessibleName(
-        "Hand this question to Asked of bob"
+        "Hand this question to Waiting on bob"
       )
     );
   } finally {

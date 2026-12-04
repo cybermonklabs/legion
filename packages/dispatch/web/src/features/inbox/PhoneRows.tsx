@@ -81,14 +81,16 @@ function PhoneRowFrame({
       selected={selected}
     >
       <div className="flex flex-col gap-1 py-1">
-        {/* Line one: the mark, who wrote, the item's key, the urgency and the age. The name is
+        {/* Line one: the mark, who wrote, the item's key, the age and the urgency. The name is
             the one part that gives way (`grow`, `truncate`), so what follows it stands at the
-            row's right end rather than after the name's own words, and the two marks after the
-            key keep a column of their own whether or not the row wears them: the key then
-            starts at one x down the list and every age ends at one x (the design's Part 2,
-            10.1 row 2; Part 5, 21.2 rule 6). Without that the key moved with the name's length
-            - "INFRA-6366" at x 368 on one row and 376 on the next - and "1h" and "2 hours ago"
-            ended in different places (`inbox-list-390x844-whole-6.png`). */}
+            row's right end rather than after the name's own words, and the age and the mark
+            after the key keep a column of their own whether or not the row wears them: the key
+            then starts at one x down the list and every age stands at one x (the design's
+            Part 2, 10.1 row 2; Part 5, 21.2 rule 6). Without that the key moved with the
+            name's length - "INFRA-6366" at x 368 on one row and 376 on the next - and "1h" and
+            "2 hours ago" ended in different places (`inbox-list-390x844-whole-6.png`). The age
+            comes before the mark, the order the row's own rule reads
+            (`e2e/inbox-layout-widths.e2e.ts`'s `phoneRowBreak`, and `Inbox.layout.test.tsx`). */}
         <div className="flex min-w-0 items-center gap-2" data-inbox-row-head="">
           {check}
           <AgentName
@@ -100,13 +102,6 @@ function PhoneRowFrame({
           {place === null ? null : (
             <PhoneRowKey onOpen={() => onSelect(rowId(row))} place={place} />
           )}
-          {/* The urgency's column is as wide as its widest entry, "Blocking", as the list's own
-              row draws it (`Inbox.tsx`'s `ShortRowFrame`; the design's Part 2, 10.1 row 2): a
-              16 px column drew the "High" pill 14 px past its own box at 390 px, which the
-              audit of boxes reads. The name beside it is what gives way. */}
-          <span className="flex w-20 shrink-0 justify-center" data-inbox-row-urgency="">
-            <RowUrgencyMark urgency={urgency !== null && isUrgent(urgency) ? urgency : null} />
-          </span>
           <time
             className={`w-20 shrink-0 text-right text-xs ${textMutedOnSurfaceMuted}`}
             data-inbox-row-age=""
@@ -114,6 +109,13 @@ function PhoneRowFrame({
           >
             {age}
           </time>
+          {/* The urgency's column is as wide as its widest entry, "Blocking", as the list's own
+              row draws it (`Inbox.tsx`'s `ShortRowFrame`; the design's Part 2, 10.1 row 2): a
+              16 px column drew the "High" pill 14 px past its own box at 390 px, which the
+              audit of boxes reads. The name beside it is what gives way. */}
+          <span className="flex w-20 shrink-0 justify-center" data-inbox-row-urgency="">
+            <RowUrgencyMark urgency={urgency !== null && isUrgent(urgency) ? urgency : null} />
+          </span>
         </div>
         <div className="min-w-0 pl-6 text-sm" data-inbox-row-text="">
           {text}

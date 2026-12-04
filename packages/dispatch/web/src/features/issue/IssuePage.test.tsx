@@ -1277,11 +1277,12 @@ test("IssuePage's `e` opens the title's editor through the Edit title button", a
   }
 });
 
-// The issue header's Assignee is an option list's trigger, which takes the keys a select takes.
-// It opens the list on a typed character, with that character as the list's search, so a digit
+// The issue's Assignee is an option list's trigger, which takes the keys a select takes. It
+// opens the list on a typed character, with that character as the list's search, so a digit
 // or a letter of a page binding typed on the closed trigger does nothing else on the page: no
 // priority, no title editor, no labels list, no pin, no tab chord. The same digit pressed on the
-// page writes the priority, which shows the binding was there to fire.
+// page writes the priority, which shows the binding was there to fire. The pick stands in the
+// page's sidebar now (the design's 11.2), which this width folds under the header.
 test("IssuePage takes a digit or a binding's letter typed on the closed Assignee trigger as the list's search, and the digit writes the priority from the page", async () => {
   const user = userEvent.setup();
   const restore = stubIssuePage(issue);
@@ -1291,7 +1292,8 @@ test("IssuePage takes a digit or a binding's letter typed on the closed Assignee
   const view = renderIssuePage();
 
   try {
-    const assignee = await screen.findByRole("button", { name: /^Assignee of CORE-1\b/ });
+    const sidebar = await openIssueDetails(user);
+    const assignee = within(sidebar).getByRole("button", { name: /^Assignee of CORE-1\b/ });
     // Focused with no press, so the trigger's list stays shut: a closed trigger is the case.
     await act(async () => assignee.focus());
     expect(document.activeElement === assignee).toBe(true);
@@ -3093,12 +3095,13 @@ test("IssuePage draws a gated root issue's steps where the Review group's one ch
     await screen.findByRole("heading", { level: 1, name: issue.title });
     const review = within(await openIssueDetails(userEvent.setup())).getByTestId("issue-review");
     const steps = await within(review).findByTestId("issue-approval-steps");
-    // One line per gated step, in the order the deployment published them.
+    // One line per gated step: the spec's first, then the rest in the order the deployment
+    // published them (`gated-steps.ts`'s `specFirst`, the design's 11.2, Review).
     expect(
       Array.from(steps.querySelectorAll("[data-approval-step]")).map((step) =>
         step.getAttribute("data-approval-step")
       )
-    ).toEqual(["decisions", "criteria", "spec"]);
+    ).toEqual(["spec", "decisions", "criteria"]);
     // The primary document keeps today's chip and its review actions, inside its own step.
     expect(within(steps).getByRole("button", { name: "Awaiting approval" })).not.toBeNull();
     expect(within(steps).getByRole("button", { name: "Approve" })).not.toBeNull();
@@ -3138,7 +3141,7 @@ test("IssuePage draws the steps of a root whose parent is in another project", a
       Array.from(steps.querySelectorAll("[data-approval-step]")).map((step) =>
         step.getAttribute("data-approval-step")
       )
-    ).toEqual(["decisions", "criteria", "spec"]);
+    ).toEqual(["spec", "decisions", "criteria"]);
   } finally {
     view.unmount();
     listProjects.mockRestore();
@@ -3411,16 +3414,18 @@ test("IssuePage lets a human move a Todo issue to In progress", async () => {
 });
 
 /** The issue header's Status: the shared list's single pick, named `Status` and then the status
- *  it shows (`MultiSelect`). */
+ *  it shows (`MultiSelect`). Today's header draws no state line of its own - the design's 11.1
+ *  puts the status, the priority and the turn on the header's own row - so the pick is found in
+ *  the header (`data-issue-header`), where `main` found it in `issue-state-actions`. */
 function statusTrigger(): HTMLElement {
-  return within(screen.getByTestId("issue-state-actions")).getByRole("button", {
+  return within(screen.getByTestId("issue-header")).getByRole("button", {
     name: pickNamed("Status"),
   });
 }
 
 /** The header's Status, once the page has drawn the header. */
 async function findStatusTrigger(): Promise<HTMLElement> {
-  return within(await screen.findByTestId("issue-state-actions")).findByRole("button", {
+  return within(await screen.findByTestId("issue-header")).findByRole("button", {
     name: pickNamed("Status"),
   });
 }

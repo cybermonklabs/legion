@@ -488,13 +488,6 @@ export function AskReplyComposer({
         uploadDraft={{ askId: ask.id, settled }}
         uploadOwner={uploadOwner}
       />
-      {submit.error === null ? null : (
-        <QueryError
-          message={replyRefusal(submit)}
-          onRetry={submit.retry}
-          retrying={submit.isPending}
-        />
-      )}
     </form>
   );
 }
