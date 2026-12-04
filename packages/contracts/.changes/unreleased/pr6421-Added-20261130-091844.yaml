@@ -1,0 +1,5 @@
+kind: Added
+body: DISPATCH_WEB_BUILD_HEADER (Dispatch-Web-Build), the request header a dashboard page names its build in; LIVE_SOCKET_WEB_BUILD_PARAM (web_build), the GET /ws/live query parameter that names it; DASHBOARD_ENTRY_CHUNK_PATTERN, the entry chunk path (/assets/index-*.js) a page names its build by and the server's build registry records; and LIVE_SOCKET_BUILD_RETIRED_CLOSE (4002), the close Dispatch ends a retired build's live socket with. Each is generated into Go.
+time: 2026-11-30T09:18:44.795349706Z
+custom:
+    Issue: pr6421

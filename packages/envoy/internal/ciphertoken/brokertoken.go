@@ -31,6 +31,7 @@ import (
 
 	"github.com/sjawhar/envoy/internal/cipher/oauthwire"
 	"github.com/sjawhar/envoy/internal/ratelimit"
+	"github.com/sjawhar/envoy/internal/weborigin"
 )
 
 // The outcomes a caller has to tell apart. None of them carries the token presented.
@@ -95,6 +96,10 @@ var (
 	// the switches or not (shapeNotASession). The broker mints none of the latter, and a token
 	// that holds such a word is one its broker meant to limit, so reading it by its project scope
 	// alone would let it write: a limited token fails closed.
+	//
+	// A confirmed box sign-in's token, the scope person approve under the project scope person,
+	// is an ordinary session's token and needs no switch; every other token holding approve but
+	// the approve-only token, which needs Options.ServesApproveOnly, is refused by every verifier.
 	ErrNotASession = errors.New("brokertoken: the access token is not a session's credential")
 )
 
@@ -175,10 +180,11 @@ var proofAlgorithmNames = func() []string {
 }()
 
 // Caller is who a verified token names, whether that token only reads, only writes results
-// (ResultsOnly) or is an approve-only token (ApproveOnly), and whether it holds the scope
-// legion-status: what a writer is recorded under, and whether Dispatch holds its person, and
-// nothing else the broker's answer carries. It never carries the token. A Dispatch sign-in's
-// Caller also carries its non-nil Consented scope set.
+// (ResultsOnly), is an approve-only token (ApproveOnly) or a confirmed box sign-in's token that
+// holds approve (Approve), and whether it holds the scope legion-status: what a writer is
+// recorded under, and whether Dispatch holds its person, and nothing else the broker's answer
+// carries. It never carries the token. A Dispatch sign-in's Caller also carries its non-nil
+// Consented scope set.
 type Caller struct {
 	// Session is the session the writes are recorded as, which a Caller always names: an answer
 	// naming none is ErrNotASession and never reaches one.
@@ -251,6 +257,9 @@ type Caller struct {
 	// (shapeApproveOnly, Options.ServesApproveOnly). The service holds the caller to the routes
 	// that settle what a person settles.
 	ApproveOnly bool
+	// Approve is true only for an ordinary person approve token: one scope word person and
+	// one scope word approve under project scope person, with a person and no service, cut or run.
+	Approve bool
 	// Cut is the past time a read-only token reads at, which its trade asked for (the answer's
 	// as_of, oauthwire.FormAsOf), in UTC; it is the zero time for a token that names no cut. Only a
 	// token narrowed to reading carries one: an answer that names a cut in any other shape, the
@@ -273,11 +282,14 @@ type Options struct {
 	// token (GoogleAccount).
 	Account Account
 	// Origins are every origin the mounting program is reached at, each an absolute http(s) URL
-	// with no path: for Dispatch DISPATCH_SERVER_URL's first and then each DISPATCH_PROOF_ORIGINS
-	// adds, for a listener ENVOY_PUBLIC_URL alone. A proof's 'htu' is checked against the one of
-	// them it names plus the request's path, never against a forwarded header or the Host the
-	// request arrived under — see originFor and atOrigin. A proof naming none of them is checked
-	// against the first, and so refused as a target that is not this request's.
+	// with no path. For a listener they are ENVOY_PUBLIC_URL alone. For Dispatch they are
+	// DISPATCH_SERVER_URL's first, then each DISPATCH_PROOF_ORIGINS adds, then each
+	// DISPATCH_SERVED_ORIGINS adds (cmd/dispatch: proofOrigins). A former address
+	// (DISPATCH_FORMER_ORIGINS) is never one of them. The boot refuses a former address on the host
+	// name of any of them (cmd/dispatch: checkServedOrigins). A proof's 'htu' is checked against
+	// the one of them it names plus the request's path, never against a forwarded header or the
+	// Host the request arrived under — see originFor and atOrigin. A proof naming none of them is
+	// checked against the first, and so refused as a target that is not this request's.
 	Origins []string
 	// Replay is where a spent proof is recorded, so a captured one cannot be presented twice
 	// (store.DPoPProofs for Dispatch, the spent-proof KV bucket for a listener).
@@ -387,7 +399,7 @@ func New(options Options) (*Verifier, error) {
 		if (origin.Scheme != "http" && origin.Scheme != "https") || origin.Host == "" || origin.Path != "" {
 			return nil, fmt.Errorf("brokertoken: the origin %q must be an absolute http(s) URL with no path", raw)
 		}
-		origins[i] = proofOrigin{url: origin, host: withoutDefaultPort(origin.Scheme, origin.Host)}
+		origins[i] = proofOrigin{url: origin, host: weborigin.WithoutDefaultPort(origin.Scheme, origin.Host)}
 		// One empty state serves every request atOrigin rewrites to this origin, built here
 		// rather than per request: what reads it asks only whether the request carried TLS.
 		if origin.Scheme == "https" {
@@ -704,7 +716,7 @@ func (v *Verifier) known(ctx context.Context, r *http.Request, token string, spe
 func (v *Verifier) originFor(r *http.Request) *proofOrigin {
 	if len(v.origins) > 1 {
 		if target, err := url.Parse(claimedTarget(r.Header.Get("DPoP"))); err == nil {
-			host := withoutDefaultPort(target.Scheme, target.Host)
+			host := weborigin.WithoutDefaultPort(target.Scheme, target.Host)
 			for i := range v.origins {
 				origin := &v.origins[i]
 				if strings.EqualFold(target.Scheme, origin.url.Scheme) && strings.EqualFold(host, origin.host) {
@@ -738,18 +750,6 @@ func claimedTarget(proof string) string {
 		return ""
 	}
 	return claims.Target
-}
-
-// withoutDefaultPort is host with scheme's default port dropped, as RFC 3986 Section 6.2.3 has an
-// 'htu' compared and the library compares it.
-func withoutDefaultPort(scheme, host string) string {
-	switch {
-	case strings.EqualFold(scheme, "https"):
-		host, _ = strings.CutSuffix(host, ":443")
-	case strings.EqualFold(scheme, "http"):
-		host, _ = strings.CutSuffix(host, ":80")
-	}
-	return host
 }
 
 // atOrigin is r as if it had reached origin, one of the mounting program's own origins, directly:

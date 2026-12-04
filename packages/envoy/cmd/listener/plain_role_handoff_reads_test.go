@@ -38,7 +38,7 @@ func countLeaderReads(t *testing.T, d *listenerDeps) *atomic.Int64 {
 		return bus.NewKeyValue(leaderReadCount{KeyValue: old.Legacy(), leader: old, reads: reads}, old.WatchHandle(), old.Streams())
 	}
 	swapRegistryRoleHandle(t, d.registry, counted)
-	swapSessionHandle(t, d.sessions, counted)
+	swapSessionHandle(t, d.consumers, d.sessions, counted)
 	return reads
 }
 
@@ -70,6 +70,7 @@ func legionRegistryConsumerCalls(calls []string) int {
 // answers, that the registry holds no entry for make the confirmation's leader reads and the
 // registry's scan, which the counts see.
 func TestAPlainRolePublishWithNoLiveHolderMakesNoLeaderRead(t *testing.T) {
+	t.Parallel()
 	for _, tc := range []struct {
 		name    string
 		role    string

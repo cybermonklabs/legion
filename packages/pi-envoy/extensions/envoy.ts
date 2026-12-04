@@ -20,6 +20,7 @@ import {
   slackTopicChannel,
   zodSchemaApi,
 } from "@legion/contracts";
+import { goTrimSpace } from "@legion/contracts/go-blank";
 import {
   type AskgateOwner,
   closeStore,
@@ -211,6 +212,7 @@ import {
   type SessionIdentityContext,
   subagentSessionCheck,
 } from "@legion/pi-shared/subagent-session";
+import { publishTaskSignal } from "@legion/pi-shared/task-values";
 import { toolFailure, toolSuccess } from "@legion/pi-shared/tool-result";
 import * as host from "@oh-my-pi/pi-coding-agent";
 import type { UserInputBuiltinCommand } from "@oh-my-pi/pi-coding-agent/extensibility/extensions/send-user-input-handler";
@@ -221,12 +223,11 @@ import { name as packageName, version as packageVersion } from "../package.json"
   type: "json",
 };
 import { CARD_DELIVERED_ENTRY, CardAges } from "../src/card-age";
-import { CardWake, type EnvoyCardMarker } from "../src/card-wake";
+import { CardWake, cardWakeRecord, type EnvoyCardMarker } from "../src/card-wake";
 import { withDispatchFirst } from "../src/dispatch-first";
 import { sessionDispatchClient } from "../src/dispatch-session";
 import { recordEnvoySession, resolveEnvoySession } from "../src/envoy-session";
 import { INBOUND_RESTORED_LINES, INBOUND_UNAVAILABLE_LINES } from "../src/inbound-outage-lines";
-import { listenerRoleName } from "../src/listener-role-name";
 import {
   CONSUMER_STATE_ENTRY,
   consumerSnapshot,
@@ -254,6 +255,11 @@ import {
   withSessionAnswers,
 } from "../src/session-answers-context";
 import { type SessionInbound, sessionInbound } from "../src/session-inbound";
+import {
+  deregisterAndDrain,
+  SHUTDOWN_DEADLINE_MS,
+  SHUTDOWN_RELEASE_MS,
+} from "../src/session-shutdown";
 import { sideTurn } from "../src/side-turn";
 import { followBoundMs, startTradeBoundMs } from "../src/start-bound";
 import { gatedLogger } from "../src/stop-gates";
@@ -772,6 +778,9 @@ process.env.DISPATCH_HOST = "omp";
 // nothing on and turns both sections off.
 const CONFIG_FILE = sessionConfigFile("omp", process.env);
 if (CONFIG_FILE.path !== null) process.env.ENVOY_CONFIG_FILE = CONFIG_FILE.path;
+/** What Dispatch requests this plugin makes on its own name it as: the program and the
+ *  release it ships in. The `dispatch` command its sessions run names itself apart. */
+const PI_ENVOY_USER_AGENT = `pi-envoy/${packageVersion}`;
 /**
  * The session's Dispatch for one request of this extension's own, which has `ms` to answer: the
  * one builder (`sessionDispatchClient`), resolved again per call, so a Dispatch that moved takes
@@ -781,7 +790,15 @@ if (CONFIG_FILE.path !== null) process.env.ENVOY_CONFIG_FILE = CONFIG_FILE.path;
  * is on by the time the request goes out.
  */
 const timedDispatchClient = async (ms: number, session: () => string = currentSessionID) =>
-  (await sessionDispatchClient(CONFIG_FILE, process.cwd(), { deadlineMs: ms }, session))?.client;
+  (
+    await sessionDispatchClient(
+      CONFIG_FILE,
+      process.cwd(),
+      { deadlineMs: ms },
+      session,
+      PI_ENVOY_USER_AGENT
+    )
+  )?.client;
 
 /** The host's logger, every message and field it is handed passing the scrub of the secrets this
  *  process holds (`../src/scrubbed-host`). Each extension instance writes through its own tell
@@ -1548,7 +1565,8 @@ export default async function envoyExtension(hostApi: PiApi): Promise<void> {
         await dispatchConfigFor(replySessionID),
         replySessionID,
         delivery,
-        result
+        result,
+        PI_ENVOY_USER_AGENT
       );
     } catch (error) {
       if (!(error instanceof DispatchWriteLandedError)) throw error;
@@ -1575,14 +1593,19 @@ export default async function envoyExtension(hostApi: PiApi): Promise<void> {
 
   // How a card that starts a turn goes, and the wake for one the host folds into the context with
   // no turn (`../src/card-wake`). A card the host's dispose flushes at shutdown wakes nothing. The
-  // start-turn mark the Legion entry keeps, as published at this build's interface version, holds
-  // the startup phase while it names the session open here (`sessionOpen`: this instance's own and
-  // the host's live one), never a `task` subagent's.
+  // start-turn mark the Legion entry keeps and the task-turn mark, which no plugin of this release
+  // sets, as published at this build's interface version, each hold an idle card back while it
+  // names the session open here (`sessionOpen`: this instance's own and the host's live one),
+  // never a `task` subagent's.
   const cardWake = new CardWake({
     now: () => Date.now(),
     sendMessage: (message, options) => pi.sendMessage(message, options),
     startupTurn: () => publishedInterface?.startupTurn,
+    taskTurnPending: () => publishedInterface?.taskTurnPending,
     isOwnSession: (session) => sessionOpen(session),
+    // The tests' record of the startup phase, written only where ENVOY_CARD_WAKE_RECORD_FILE
+    // names a file.
+    record: cardWakeRecord(process.env),
   });
 
   // When each card reached each session this process serves, which every model request shows
@@ -2510,11 +2533,23 @@ export default async function envoyExtension(hostApi: PiApi): Promise<void> {
             const injectionSessionID = sessionID;
             noteInjectedUserTurn(injectionSessionID, turn.body, turn.messageId);
             notedSessionIDs.add(injectionSessionID);
-            pi.sendUserMessage(delivery.content, {
-              ...(turn.mode === "aside" && { deliverAs: "aside" as const }),
-              // The person's own turn, from outside the session, as `runTypedInput` sends it.
-              origin: "outside",
-            });
+            // Oh My Pi rejects a prompt it dropped before its turn began
+            // (`PiApi.sendUserMessage`): the drop is logged through the tell gate (`logger`), as
+            // every warning of this delivery's own is.
+            void Promise.resolve(
+              pi.sendUserMessage(delivery.content, {
+                ...(turn.mode === "aside" && { deliverAs: "aside" as const }),
+                // The person's own turn, from outside the session, as `runTypedInput` sends it.
+                origin: "outside",
+              })
+            ).catch((error: unknown) =>
+              logger.warn(
+                `envoy: Oh My Pi dropped the message ${turn.messageId} before its turn began`,
+                {
+                  error: messageFor(error),
+                }
+              )
+            );
             markPicturesShown(shownPictures(injectionSessionID), delivery.shown);
             // Done once the host writes the user message its text is found as, or at the run's
             // end, which stops that search (`endInjectedUserTurns`).
@@ -2857,6 +2892,11 @@ export default async function envoyExtension(hostApi: PiApi): Promise<void> {
    *  pass while that session has no relay yet (the start's dial failed before one existed). */
   let passFailure: { readonly sessionID: string; readonly text: string } | undefined;
 
+  // The Legion entry's taker of the task values throwing is that entry's failure, not the
+  // relay's: it is logged, and the relay goes on.
+  const logTaker = (message: string, error: unknown): void =>
+    logger.warn(`envoy: ${message}`, { error: messageFor(error) });
+
   // A relay frame for a session the host is no longer on (a switch, before the next pass closes
   // its relay), or one that drains in while the session shuts down, is one the session cannot
   // take: `nak`, so the listener sends it again to whoever takes the session next.
@@ -2893,6 +2933,14 @@ export default async function envoyExtension(hostApi: PiApi): Promise<void> {
             `envoy: ${message}`,
             error === undefined ? undefined : { error: messageFor(error) }
           ),
+        // A claim's task value, which the listener relays to the session holding the claim's
+        // role: handed through the interface to the Legion entry's taker, if one is set
+        // (`@legion/pi-shared/task-values`). A relay this instance has closed, or one that drains
+        // in while the session shuts down, hands over nothing.
+        onTaskValue: (value) => {
+          if (shuttingDown || relay?.delivery !== delivery) return;
+          publishTaskSignal(publishedInterface, { kind: "value", session: id, value }, logTaker);
+        },
       },
       publish: (reply, body) => {
         if (connection === undefined) throw new Error("no NATS connection");
@@ -3052,13 +3100,20 @@ export default async function envoyExtension(hostApi: PiApi): Promise<void> {
   // What a registration's answer says of consumer delivery, for the session it registered and
   // the relay it asked for. An answer for a session this instance has left, or for a relay since
   // closed, changes nothing.
+  //
+  // The first answer of each epoch of the relay (its first subscription, a resubscribe, a NATS
+  // reconnect) tells the Legion entry's taker, if one is set, that the relay began again: a task
+  // frame the listener relayed while this session was not subscribed is lost, so the taker is to
+  // read its claim's value again (`@legion/pi-shared/task-values`). It goes once the listener has
+  // answered, which is when it relays to this session's subject again.
   const takeDeliveryAnswer = (
     registeredSession: string,
     asked: Relay,
     result: SubscribeResult
   ): void => {
     if (sessionID !== registeredSession || relay !== asked) return;
-    asked.delivery.answered(result.delivery);
+    if (!asked.delivery.answered(result.delivery)) return;
+    publishTaskSignal(publishedInterface, { kind: "epoch", session: asked.sessionID }, logTaker);
   };
 
   // The live agent conversation stream (LEGION-232). This session's own turns, tool calls and
@@ -3129,12 +3184,17 @@ export default async function envoyExtension(hostApi: PiApi): Promise<void> {
   let agentStreamControlSession = "";
   let agentStreamCommandsRefreshedOnWatchAt = -Infinity;
   // When this session last put its context usage on the wire, which bounds how often it sends
-  // one, and the reading a turn's last message is owed, waiting for that interval to be up
-  // (`refreshAgentStreamContext`).
+  // one, the number of the interval that publish opened, and the reading a turn's last message is
+  // owed, waiting for that interval to be up (`refreshAgentStreamContext`).
   let agentStreamContextRefreshedAt = -Infinity;
+  let agentStreamContextInterval = 0;
   let agentStreamContextTrailing: Timer | undefined;
   let agentStreamContextHeld:
-    | { readonly session: string; readonly usage: ContextUsage | undefined }
+    | {
+        readonly session: string;
+        readonly usage: ContextUsage | undefined;
+        readonly readAt: number;
+      }
     | undefined;
   let agentStreamViewerAttached = false;
 
@@ -3219,10 +3279,36 @@ export default async function envoyExtension(hostApi: PiApi): Promise<void> {
   // for the turn that is running: measured on the pinned binary, a session whose turn read 7,661
   // tokens answers 5 two seconds later, with the turn over, and a ring drawn from that would show
   // a full session as empty.
-  const publishAgentStreamContext = (session: string, usage: ContextUsage | undefined): void => {
-    agentStreamContextRefreshedAt = Date.now();
+  //
+  // Each frame carries the session's own record of when it read and published: the number of the
+  // interval it went out in (`interval`), when it went out under that number (`at`), and when its
+  // reading was taken (`readAt`), which a reader checks the frames' order against without a clock
+  // of its own. A frame that goes out at once is numbered on from the interval the last publish
+  // opened by every whole interval since, so an interval that sent nothing is a number no frame
+  // carries; the held reading goes out at the moment its interval is up, which its timer is armed
+  // for, so it is the next interval's whatever the timer's own lateness. The next interval opens
+  // when the frame went out (`sentAt`): at `at` for a frame that went out at once, and when the
+  // timer ran for a held one, never before its interval was up. The count runs on across the
+  // sessions this process serves, as the stream's `seq` does.
+  const publishAgentStreamContext = (
+    session: string,
+    usage: ContextUsage | undefined,
+    readAt: number,
+    at: number,
+    sentAt: number
+  ): void => {
+    // Infinite before this process's first publish, and after the session it served was left.
+    const since = at - agentStreamContextRefreshedAt;
+    agentStreamContextInterval += Number.isFinite(since)
+      ? Math.floor(since / CONTEXT_FRAME_INTERVAL_MS)
+      : 1;
+    agentStreamContextRefreshedAt = sentAt;
     try {
-      agentStreamOf(session).setContext(agentStreamFramesSubject(session), usage);
+      agentStreamOf(session).setContext(agentStreamFramesSubject(session), usage, {
+        interval: agentStreamContextInterval,
+        at,
+        readAt,
+      });
     } catch (error) {
       logger.warn("envoy: could not publish the agent stream's context frame", {
         error: messageFor(error),
@@ -3244,26 +3330,35 @@ export default async function envoyExtension(hostApi: PiApi): Promise<void> {
       });
       return;
     }
-    const waited = Date.now() - agentStreamContextRefreshedAt;
-    if (waited >= CONTEXT_FRAME_INTERVAL_MS) {
+    const now = Date.now();
+    // The end of the interval the last publish opened.
+    const dueAt = agentStreamContextRefreshedAt + CONTEXT_FRAME_INTERVAL_MS;
+    if (now >= dueAt) {
       // A trailing frame still owed is due by now and holds the older reading: it is dropped
       // before this one goes out, or its callback would publish after this frame and leave a
       // session that then stays idle showing the earlier figure.
       clearTimeout(agentStreamContextTrailing);
       agentStreamContextTrailing = undefined;
       agentStreamContextHeld = undefined;
-      publishAgentStreamContext(session, usage);
+      publishAgentStreamContext(session, usage, now, now, now);
       return;
     }
     // Held rather than dropped, and the newest reading is the one that goes out.
-    agentStreamContextHeld = { session, usage };
+    agentStreamContextHeld = { session, usage, readAt: now };
     if (agentStreamContextTrailing !== undefined) return;
     agentStreamContextTrailing = setTimeout(() => {
       agentStreamContextTrailing = undefined;
       const held = agentStreamContextHeld;
       agentStreamContextHeld = undefined;
-      if (held !== undefined) publishAgentStreamContext(held.session, held.usage);
-    }, CONTEXT_FRAME_INTERVAL_MS - waited);
+      if (held === undefined) return;
+      publishAgentStreamContext(
+        held.session,
+        held.usage,
+        held.readAt,
+        dueAt,
+        Math.max(Date.now(), dueAt)
+      );
+    }, dueAt - now);
     // A frame nobody is waiting on must not hold this process open at its end.
     agentStreamContextTrailing.unref?.();
   };
@@ -3547,7 +3642,7 @@ export default async function envoyExtension(hostApi: PiApi): Promise<void> {
   // fork's or a branch's transcript carries the named session's record of the claim. Each pass
   // compares the session open then. Read when the instance is created; nothing takes them out of
   // the environment.
-  const sessionRole = listenerRoleName(process.env.ENVOY_SESSION_ROLE ?? "") || undefined;
+  const sessionRole = goTrimSpace(process.env.ENVOY_SESSION_ROLE ?? "") || undefined;
   const sessionRoleSession = process.env.ENVOY_SESSION_ROLE_SESSION?.trim() || undefined;
   // The topics the deployment names for each role (`ENVOY_ROLE_TOPICS`), which the session holding
   // that role follows for as long as it holds it, however it took it: a launch's role, a Legion
@@ -3559,15 +3654,16 @@ export default async function envoyExtension(hostApi: PiApi): Promise<void> {
   const roleTopicFollows = createRoleTopicFollows({ roleTopics, follow: followNew });
   // Why session `id` may not claim `role`, or undefined when it may: the launch's role is the
   // named session's alone, so every other session is refused it, and with no session named every
-  // session is. The name is read as the listener reads a claim's (`listenerRoleName`), so a padded
-  // name is the same role. The process logs the refusal once (`SESSION_ROLE_LOGGED`), whichever
-  // session and path meets it first, and the person is told once for each session refused, on
-  // screen, where the role stays and how to take it back.
+  // session is. The name is read as the listener reads a claim's, with the characters Go's
+  // `strings.TrimSpace` takes trimmed from both ends (`goTrimSpace`, Go's set and not `trim`'s),
+  // so a padded name is the same role. The process logs the refusal once (`SESSION_ROLE_LOGGED`),
+  // whichever session and path meets it first, and the person is told once for each session
+  // refused, on screen, where the role stays and how to take it back.
   const sessionRoleNotified = new Set<string>();
   const sessionRoleRefusal = (id: string, role: string): string | undefined => {
     if (
       sessionRole === undefined ||
-      listenerRoleName(role) !== sessionRole ||
+      goTrimSpace(role) !== sessionRole ||
       id === sessionRoleSession
     ) {
       return undefined;
@@ -3616,12 +3712,13 @@ export default async function envoyExtension(hostApi: PiApi): Promise<void> {
     log: logger,
     appendRoleClaimEntry: ({ role, sessionID: claimedFor, clientInstanceID }) => {
       // The transcript is the one thing `omp --resume` guarantees, so it is the durable record
-      // of the claim: the listener reaps a dead session's interest row 15 minutes after the
-      // row's last write and releases the role claim separately, one session TTL after
-      // heartbeats stop (a role claim is not an interest: see `ReapRoleClaims` in
-      // packages/envoy/internal/store/kv.go), and this process's memory dies with it. A session
-      // that holds a role heartbeats from here on, whichever claim took it. The record names the
-      // session the claim was made for and this process, so a second process reading the same
+      // of the claim: the listener drops a role lane when it stops a dead session's interest
+      // row past the 15-minute allowance after the row's last write, keeping its subscriptions,
+      // and releases the role claim separately, one session TTL after heartbeats stop (a role
+      // claim is not an interest: see `ReapRoleClaims` in packages/envoy/internal/store/reaper.go),
+      // and this process's memory dies with it. A session that holds a role heartbeats from here
+      // on, whichever claim took it. The record names the session the claim was made for and this
+      // process, so a second process reading the same
       // transcript — a continuation that resumed a live session's id — tells its own records
       // from this one's. The launch's role is claimed again at every pass, so a claim of it that
       // the newest record on the branch already names — that role, for that session, by this
@@ -3700,28 +3797,6 @@ export default async function envoyExtension(hostApi: PiApi): Promise<void> {
     recordLatest(registrationsInFlight, id, registering);
     return registering;
   };
-
-  /** The whole of what a stop (`stopSession`) gives its role release, its deregistration and its
-   *  drain. Oh My Pi abandons a shutdown handler after 2 s (`SESSION_SHUTDOWN_HANDLER_TIMEOUT_MS`),
-   *  and the second this leaves is for the synchronous work ahead of the race and for the host. A
-   *  SIGTERM gets no more: in a Legion pane the shim kills Oh My Pi 5 s after its SIGTERM
-   *  (`DefaultGrace`, `packages/daemon/internal/shim`), and the agent shares that grace. The
-   *  shared `SHUTDOWN_SETTLE_MS` is what the stop spends waiting on a registration still on the
-   *  wire: `REGISTRATION_SETTLE_MS` is five times this whole deadline, so a registration slower
-   *  than a second would mean no DELETE was sent at all and the record outlived this process by
-   *  the gone horizon, where a DELETE that races a slow registration only may lose. The release
-   *  of the session's role claims goes before both (`SHUTDOWN_RELEASE_MS`), so the two waits
-   *  leave at least 500 ms here (1.5 s of the host's 2 s) for the DELETE to reach the wire. */
-  const SHUTDOWN_DEADLINE_MS = 1_000;
-
-  /** How long the DELETE of a stop waits for the release of the session's role claims, which goes
-   *  first: a quarter of a second, as the wait on a registration still on the wire. A listener
-   *  that answers at all answers a release in tens of milliseconds. A release that has not
-   *  answered by then is no longer waited for: the DELETE goes, and nothing sends the release
-   *  again. That release can still land while the process lives; when it does not, the claim
-   *  stands until its last renewal is older than the listener's live window. The DELETE goes all
-   *  the same, because it is what lets a message to the stopped session wake it. */
-  const SHUTDOWN_RELEASE_MS = 250;
 
   /** Deregisters a session this process has stopped heartbeating — its own at shutdown, the one
    *  it left at a `/new`, a fork or a branch — once that session's registration has settled or
@@ -4160,9 +4235,10 @@ export default async function envoyExtension(hostApi: PiApi): Promise<void> {
     // reason: an edge listener judges the GitHub topics of the session's stored row at each
     // registration, so a restored one would refuse the role claim and every other topic while the
     // edge cannot read the project's repositories. Both kinds go in one removal.
-    // The topics the newest ledger state names come back too: the listener reaps a dead session's
-    // interests after its grace, and the transcript still says what the session followed. A topic
-    // it unfollowed is absent from that state.
+    // The topics the newest ledger state names come back too: the listener keeps a stopped
+    // session's subscriptions for its next registration, but a listener of an earlier build
+    // reaps a dead session's interests after its grace, and the transcript still says what the
+    // session followed. A topic it unfollowed is absent from that state.
     //
     // `fate` decides each registered or remembered topic once, the first that fits:
     //  - A lane: the session's agent subject or a role lane, which this function never follows.
@@ -5384,15 +5460,20 @@ export default async function envoyExtension(hostApi: PiApi): Promise<void> {
       // of the deadline once the release is done (`endsAt`), so a broker credential still waiting
       // on a trade leaves it time to go without one. The drain starts beside the deregistration:
       // it needs no listener call, and all of them share that deadline, which is what the host's
-      // own limit on a shutdown handler leaves them.
+      // own limit on a shutdown handler leaves them. A DELETE that fails or is given up at the
+      // deadline is logged at warn, naming the session (`deregisterAndDrain`), on the host's
+      // logger with no tell gate, as the release's lines are: they are the stop's own.
       const open = connection;
-      const stopped = releaseRoleClaims().then(() =>
-        Promise.allSettled([
-          deregisterSession(sessionID, SHUTDOWN_SETTLE_MS, endsAt).catch(() => undefined),
-          open?.drain().catch(() => undefined),
-        ])
-      );
-      await Promise.race([stopped.then(() => undefined), deadline.promise]);
+      const released = releaseRoleClaims();
+      await deregisterAndDrain({
+        sessionID,
+        deregistration: released.then(() =>
+          deregisterSession(sessionID, SHUTDOWN_SETTLE_MS, endsAt)
+        ),
+        draining: released.then(() => open?.drain()),
+        deadline: deadline.promise,
+        warn: (message, context) => scrubbedHostLogger.warn(message, context),
+      });
     } finally {
       clearTimeout(timer);
       connection = undefined;
@@ -5466,6 +5547,7 @@ export default async function envoyExtension(hostApi: PiApi): Promise<void> {
           })
         ).dispatch,
         env: process.env,
+        userAgent: PI_ENVOY_USER_AGENT,
       });
       if (read.notice !== undefined) logger.warn(`envoy: ${read.notice}`);
       return carriedAnswers(read);
@@ -5921,6 +6003,7 @@ export default async function envoyExtension(hostApi: PiApi): Promise<void> {
       logger: gateLogger,
       runtimeLogger: logger,
       session: currentSessionID,
+      userAgent: PI_ENVOY_USER_AGENT,
     });
     askgateRecorder = registration;
     askgateLoad = registration.loaded.catch((error: unknown) => {

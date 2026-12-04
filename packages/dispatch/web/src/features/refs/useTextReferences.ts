@@ -1,16 +1,16 @@
 import { useQueries } from "@tanstack/react-query";
 import { useMemo } from "react";
 
+import { dispatchOrigins } from "../../api/origins";
 import { keyMayNameIssue, useProjectKeys } from "./project-keys";
 import type { ReferenceLinking } from "./RefLink";
 import {
   issueSummaryQuery,
   questionReferences,
-  questionsQuery,
   REFERENCE_READ,
   referencesQuery,
   resolvedPrefixItems,
-  useReferenceQuery,
+  useQuestionMap,
 } from "./reference-target";
 import {
   readTextCandidates,
@@ -54,9 +54,10 @@ export interface TextReferences extends ReferenceLinking {
  * final (`api/event-refresh.ts` re-asks it on `issue.created` alone): no body that mounts later
  * naming the same key asks it again, and neither does a later body asking a question map or a
  * prefix Dispatch answered does not exist (`REFERENCE_READ`). A `#id` resolves against the
- * question map of the document the text's own source belongs to, which the server says and
- * `questionsQuery` reads; a text naming no source, or one whose text belongs to no document,
- * links no `#id`. An id written as a prefix is resolved by the graph read of the reference as
+ * question map of the document the text's own source belongs to: the server says which document
+ * that is (`questionsQuery`), and every text bound to it draws from that document's one read
+ * (`useQuestionMap`); a text naming no source, or one whose text belongs to no document, links no
+ * `#id`. An id written as a prefix is resolved by the graph read of the reference as
  * written (`referencesQuery`), and the item is then read under the whole id the answer carries,
  * so nothing is ever cached under a prefix.
  *
@@ -70,10 +71,11 @@ export function useTextReferences(
   text: string | readonly string[],
   source?: TextSource
 ): TextReferences {
-  const origin = window.location.origin;
+  const origins = dispatchOrigins();
   // The first reading: it resolves every `dispatch://` reference and dashboard address on its
-  // own, and says which keys, question and prefixes the rest waits on.
-  const written = useMemo(() => readText(text, { origin }), [origin, text]);
+  // own, and says which keys, question and prefixes the rest waits on. It is read again when the
+  // origins whoami names change (`dispatchOrigins` keeps one list while they do not).
+  const written = useMemo(() => readText(text, { origins }), [origins, text]);
   const { keys: writtenKeys, prefixes, questions } = written.needs;
 
   // A word shaped like an issue key whose prefix is no project the page holds is asked nothing
@@ -93,15 +95,11 @@ export function useTextReferences(
   });
 
   // Only a text that writes a `#id` asks for the map (`needs.questions`), and only one that
-  // names the record its text is can: the route answers for a source, not for a page. A `#id`
+  // names the record its text is can: the route answers for a source, not for a page. The map
+  // drawn is the one read of the document that source belongs to (`useQuestionMap`). A `#id`
   // typed after the text mounted is such a read made late (`useReferenceQuery`).
-  const questionRead = useReferenceQuery(
-    questions && source !== undefined ? questionsQuery(source) : undefined
-  );
-  const askedQuestions = useMemo(
-    () => questionReferences(questionRead?.data) ?? NO_MAP,
-    [questionRead?.data]
-  );
+  const questionMap = useQuestionMap(source, questions);
+  const askedQuestions = useMemo(() => questionReferences(questionMap) ?? NO_MAP, [questionMap]);
 
   const items = useQueries({
     queries: prefixes.map((reference) => ({
@@ -119,8 +117,8 @@ export function useTextReferences(
   });
 
   const facts = useMemo(
-    () => ({ issues, items, origin, questions: askedQuestions }),
-    [askedQuestions, issues, items, origin]
+    () => ({ issues, items, origins, questions: askedQuestions }),
+    [askedQuestions, issues, items, origins]
   );
   const reading: TextReading = useMemo(
     () =>

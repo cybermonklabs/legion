@@ -5,9 +5,6 @@ import { recordMarkHistoryPlugin } from "../src/record-mark-history";
 import { removeRecordMark, retypeMark } from "../src/record-mark-retype";
 import { withMarksEditor } from "./marks-editor";
 
-// Every case runs on the editor `createProofEditor` builds, where prosemirror-history and
-// y-prosemirror's UndoManager both listen, and presses the chords as a reader does.
-
 const BY = "alice";
 const SENTENCE = "The quick brown fox";
 // "quick brown" inside the paragraph "The quick brown fox" (the paragraph opens at 0, text at 1).
@@ -121,7 +118,6 @@ test("a bar action over the open composer's own mark, which the margin then remo
     removeRecordMark(view, first.id);
     expect(spansOf(view, second.id)).toEqual([BROWN]);
     expect(depths()).toEqual(NOTHING_RECORDED);
-    // Cancelled, as Escape does.
     removeRecordMark(view, second.id);
     press("Mod-z");
     press("Mod-z");

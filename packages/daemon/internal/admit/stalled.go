@@ -141,14 +141,14 @@ func (a *Admission) quietTrees(ctx context.Context, tx pgx.Tx, issues []record.I
 //     pending notice again, and the mark is written only for a row that went into the outbox.
 //
 // The liveness clause reads the slots this pass already holds, what the caller handed over, the
-// P0 bound the pass admits under (bound, nil for none) and the trees R6 counts at work
-// (lineCanMove). Those trees are the set step 2 built where step 2 needed it, and are built here
-// otherwise, so the pass builds the set at most once and makes its one read at most once, and the
-// clause is answered only once a root has come through the bound, the measure and the
-// registration above.
+// pass's gate (the P0 bound it admits under, nil for none, and the signals it admits below P0 by:
+// passGate) and the trees counted at work (lineCanMove). Those trees are the set step 2 built where
+// step 2 needed it, and are built here otherwise, so the pass builds the set at most once and
+// makes its one read at most once, and the clause is answered only once a root has come through
+// the bound, the measure and the registration above.
 func (a *Admission) tellStalledTrees(ctx context.Context, tx pgx.Tx, issues []record.Issue,
 	facts record.LineFacts, slots []record.Slot, line []record.LineEntry, dropped []record.HeldIssue,
-	rows map[string]blockers.Row, floor stallFloor, bound *int,
+	rows map[string]blockers.Row, floor stallFloor, gate passGate,
 ) error {
 	if a.stalledTreeNotice <= 0 {
 		return nil
@@ -269,7 +269,9 @@ func (a *Admission) tellStalledTrees(ctx context.Context, tx pgx.Tx, issues []re
 			return err
 		}
 	}
-	canMove := a.lineCanMove(issues, holds, working, rows, bound)
+	// The measure asks whether the line could move, as the pass of an event judges it: a tick's
+	// own bar on a start below P0 (passGate.asEvent) must not read as a line that is stuck.
+	canMove := a.lineCanMove(issues, facts, holds, working, rows, gate.asEvent())
 	var stopped []record.Issue
 	named := 0
 	for _, root := range stalled {
@@ -315,10 +317,24 @@ func (a *Admission) tellStalledTrees(ctx context.Context, tx pgx.Tx, issues []re
 	if err != nil {
 		return err
 	}
+	// The step a stop ended is no running step, and the notice names its role all the same, read
+	// from the plan rows of each member its stopped task holds (record.Store.StoppedStep).
+	stoppedSteps := map[string]claim.Role{}
+	for _, root := range unsent {
+		for _, member := range members[root.Key] {
+			step, ok, err := a.store.StoppedStep(ctx, tx, member)
+			if err != nil {
+				return err
+			}
+			if ok {
+				stoppedSteps[member.Key] = step.Role
+			}
+		}
+	}
 	for _, root := range unsent {
 		measure := quiet[root.Key]
 		notice := record.ControllerNotice{Kind: record.TreeStalledNotice,
-			Reason: stalledTreeReason(root.Key, measure, members[root.Key], requests)}
+			Reason: stalledTreeReason(root.Key, measure, members[root.Key], requests, stoppedSteps)}
 		told, err := a.wakeController(ctx, tx, notice, root.Key, a.now())
 		if err != nil {
 			return fmt.Errorf("tell the controller that the tree of %s has stopped: %w", root.Key, err)
@@ -756,14 +772,16 @@ func (h lineHolds) waitsOnWorkOutsideItsTree(issue record.Issue) bool {
 //     a holder never carries: it is an entry of the line that holds no slot
 //     (record.LineEntry.Holds);
 //  3. the free-slot term: some entry of the line waits on no other issue (blockers.LineWaitsOn,
-//     the rule the promotion itself reads per kind) and the promotion starts it under the cap and
-//     the P0 bound (capLets, the cap's half the promotion reads too, over the holders counted as
-//     it counts them, record.SlotHolders): it takes a row the holders below P0 hold fewer than
-//     the cap of, it is a P0 issue the bound lets in, or it takes none at all, as a queued root in
-//     accepting, retro or merging takes none and opens its tree whatever the cap says. The
-//     promotion this same pass runs after the measure starts that entry's work. A slot comes
-//     free without a worker
-//     where a started issue gives its row back to wait on another issue (releaseSlotsForWaits),
+//     the rule the promotion itself reads per kind) and the promotion starts it under the cap
+//     and the P0 bound (capLets, the cap's half the promotion reads too, under the pass's own
+//     rule — facts — over the holders counted as the promotion counts them,
+//     record.SlotHolders): it takes a row the holders the cap counts (record.SlotRule.CapCounted)
+//     hold fewer than the cap of, it takes none at all, as a queued root in accepting, retro or
+//     merging takes none and opens its tree whatever the cap says, or it starts outside the cap
+//     under a rule that starts a P0 there (record.SlotRule.StartsOutsideCap) while the P0 bound
+//     the pass admits under lets it in. The promotion this same pass runs after the measure
+//     starts that entry's work. A slot comes free without a worker where a started issue gives
+//     its row back to wait on another issue (releaseSlotsForWaits),
 //     which runs on this pass before the measure, so the two terms above can both fail on a
 //     project whose line is about to move; without this term such a project read as a deadlock
 //     on the very pass that promotes one of its issues. A line whose every entry waits on
@@ -780,8 +798,8 @@ func (h lineHolds) waitsOnWorkOutsideItsTree(issue record.Issue) bool {
 //
 // It is answered once per pass, by the caller, and never per tree: the question is the
 // project's and its answer is the same for every tree of the pass.
-func (a *Admission) lineCanMove(issues []record.Issue, holds lineHolds, working map[string]struct{},
-	rows map[string]blockers.Row, bound *int,
+func (a *Admission) lineCanMove(issues []record.Issue, facts record.LineFacts, holds lineHolds,
+	working map[string]struct{}, rows map[string]blockers.Row, gate passGate,
 ) bool {
 	if len(working) > 0 {
 		return true
@@ -800,7 +818,7 @@ func (a *Admission) lineCanMove(issues []record.Issue, holds lineHolds, working 
 		return true
 	}
 	for _, entry := range holds.line {
-		if len(blockers.LineWaitsOn(rows, entry)) == 0 && capLets(entry, held, a.cap, bound) {
+		if len(blockers.LineWaitsOn(rows, entry)) == 0 && a.capLets(entry, held, facts, gate) {
 			// An entry the promotion of this very pass starts: the line moves.
 			return true
 		}
@@ -864,14 +882,15 @@ func (a *Admission) everyIssueWaitsByDesign(members []record.Issue, holds lineHo
 
 // stalledTreeReason is what a stalled-tree notice tells the project's controller: the root, how
 // long the tree has been quiet, and, for each member of the tree (record.TreeMember), the phase
-// its record carries — `held` for a held issue — the role whose turn that issue's standing is
-// (workflow.RoleFor over record.StandsAt, which is the phase a held issue was held from) or
-// that the phase has no role, and the state of its pull request. It ends by telling the
-// controller to read the tree and decide. An issue standing at admitted is told as a phase no
-// role works, as it was before workflow.RoleFor named the architect there: that answer is for
-// the readers that start, resume or report the architect, and this notice keeps the words it
-// had (dispatch://INFRA-2614 R2). Accepting was the architect's before as well, so an issue
-// standing there names the architect, as it did.
+// its record carries — `held` for a held issue — the role of each running step where that issue
+// stands (record.Issue.RolesAt over record.StandsAt, which is the phase a held issue was held
+// from, and which at step is the role of the running step), whose turn its standing is, or that
+// the phase has no role, and the state of its pull request. It ends by telling the controller to
+// read the tree and decide. An issue standing at admitted runs no step (record.RunningOf), so it
+// is told as a phase no role works, and an issue standing at accepting names the architect, whose
+// step the owner's acceptance is. A stopped task's step is no running step, and a member held
+// for its stopped task names the role of the step the stop ended all the same: stopped holds that
+// role by the member's key, which the caller reads from the plan rows (record.Store.StoppedStep).
 //
 // The membership is the measure's own and is read from the one predicate, so the notice names
 // exactly the issues whose stillness was measured: a root, whatever its own status says, and
@@ -885,19 +904,23 @@ func (a *Admission) everyIssueWaitsByDesign(members []record.Issue, holds lineHo
 // table (requests, keyed by issue), because the state a stopped tree is most often in is a
 // merged one — the tree whose work landed and whose roles then stopped — which no list of the
 // open pull requests could answer.
-func stalledTreeReason(root string, measure record.TreeQuiet, members []record.Issue, requests map[string]record.PullRequest) string {
+func stalledTreeReason(root string, measure record.TreeQuiet, members []record.Issue, requests map[string]record.PullRequest,
+	stopped map[string]claim.Role,
+) string {
 	var reason strings.Builder
 	fmt.Fprintf(&reason, "%s has stopped. The tree has been quiet for %.1f hours. No agent of the tree is at work.",
 		root, measure.Quiet.Hours())
 	for _, member := range members {
 		fmt.Fprintf(&reason, "\n%s is in %s. ", member.Key, member.Phase)
-		// The architect works admitted (workflow.RoleFor), and this notice says what it said
-		// before that: no role works an issue standing there (dispatch://INFRA-2614 R2).
-		standsAt := record.StandsAt(member)
-		if role := workflow.RoleFor(standsAt); role != "" && standsAt != phase.Admitted {
-			fmt.Fprintf(&reason, "The %s has the turn. ", role)
-		} else {
+		roles := member.RolesAt(record.StandsAt(member))
+		if role, ok := stopped[member.Key]; ok && len(roles) == 0 {
+			roles = append(roles, role)
+		}
+		if len(roles) == 0 {
 			reason.WriteString("No role works this phase. ")
+		}
+		for _, role := range roles {
+			fmt.Fprintf(&reason, "The %s has the turn. ", role)
 		}
 		if pr, recorded := requests[member.Key]; recorded {
 			fmt.Fprintf(&reason, "Pull request %d is %s.", pr.Number, pr.State)

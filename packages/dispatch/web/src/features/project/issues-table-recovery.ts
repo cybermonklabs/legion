@@ -1,12 +1,11 @@
 import { useCallback, useEffect, useRef, useState } from "react";
 import { ApiError } from "../../api/client";
+import { actionWriteBegins, type WritePress } from "../../components/focus-place";
 import { newSendKey } from "../../lib/send-key";
 import { settledWithLimit } from "../../lib/settled";
 import { defineWriteKind, useWrites } from "../writes/write-store";
-import { WRITES_IN_FLIGHT } from "./issues-table-model";
-import { readTableAction, type TableAction, writeTableAction } from "./issues-table-storage";
-
-export type { TableAction } from "./issues-table-storage";
+import { readTableAction, type TableAction, writeTableAction } from "./issues-table-action-storage";
+import { WRITES_IN_FLIGHT } from "./issues-table-limits";
 
 // Keep the answer's issue key even when the table that started creation is no longer mounted.
 export const tableEpicWrite = defineWriteKind<string>({
@@ -33,7 +32,7 @@ export const tableEpicWrite = defineWriteKind<string>({
 });
 
 /** The step each of `writes` was sent for, by its write key. */
-function stepsByWriteKey(writes: TableAction["writes"]): ReadonlyMap<string, string> {
+export function stepsByWriteKey(writes: TableAction["writes"]): ReadonlyMap<string, string> {
   return new Map(Object.entries(writes).map(([step, key]) => [key, step]));
 }
 
@@ -161,10 +160,14 @@ export function useTableRecovery(project: string, report: (text: string) => void
     /** Waits on each write of `record` still in flight, and sends a refused one again only where
      *  `resend` lets its step go: what the kind's guard, where it has one, has let through
      *  (`ResumableAction.guard` in `issues-table-actions.ts`). A step is a key of `record.writes`:
-     *  an issue's key for its parent or rank write, `create`, `intoWork` or `reason`. A refused
-     *  write `resend` holds back stays as it is in Pending changes. Throws the first refusal of a
-     *  write it waited on or sent. */
-    settle: async (record: TableAction, resend: (step: string) => boolean) => {
+     *  an issue's key for its parent or rank write, or for a merge's close of its source, `create`,
+     *  `intoWork` or `reason`. A refused
+     *  write `resend` holds back stays as it is in Pending changes. Each write sent again is a
+     *  write of the Finish's own, so it counts the bound of `press`, the press the Finish began
+     *  under, from its send (`actionWriteBegins`): a Finish whose writes sent again outlast the
+     *  bound together, each sent within it, keeps its press live to its end. Throws the first
+     *  refusal of a write it waited on or sent. */
+    settle: async (record: TableAction, resend: (step: string) => boolean, press: WritePress) => {
       const stepOf = stepsByWriteKey(record.writes);
       const rows = writes.rows().filter((row) => stepOf.has(row.key));
       const outcome = (row: (typeof rows)[number]) => {
@@ -201,6 +204,7 @@ export function useTableRecovery(project: string, report: (text: string) => void
             return;
           }
           const landed = outcome(row);
+          actionWriteBegins(press);
           writes.retry(row.id);
           await landed;
         }

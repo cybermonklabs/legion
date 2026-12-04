@@ -23,10 +23,7 @@ function rotateRight(word: number, bits: number): number {
   return (word >>> bits) | (word << (32 - bits));
 }
 
-/** The SHA-256 digest of `bytes`, as 64 lowercase hex digits. */
 export function sha256Hex(bytes: Uint8Array): string {
-  // The message, a 1 bit, zeros, and the message's length in bits as a 64-bit big-endian number,
-  // padded to whole 64-byte blocks.
   const padded = new Uint8Array(Math.ceil((bytes.length + 9) / 64) * 64);
   padded.set(bytes);
   padded[bytes.length] = 0x80;

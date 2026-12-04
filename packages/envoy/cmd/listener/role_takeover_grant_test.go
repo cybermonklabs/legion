@@ -7,7 +7,6 @@ package main
 import (
 	"context"
 	"fmt"
-	"net/url"
 	"slices"
 	"strconv"
 	"strings"
@@ -47,15 +46,7 @@ authorization {
 }
 `, strings.Join(denied, ", "))
 	server, uri := testnats.StartConfig(t, config, []string{"-js"}, false)
-	as := func(user string) string {
-		parsed, err := url.Parse(uri)
-		if err != nil {
-			t.Fatalf("parse the server's URL %q: %v", uri, err)
-		}
-		parsed.User = url.UserPassword(user, user)
-		return parsed.String()
-	}
-	return server, as("listener"), as("dispatch")
+	return server, asUser(t, uri, "listener"), asUser(t, uri, "dispatch")
 }
 
 // answeredBy is a consumerGrantAnswer that answers with holds, for a test that builds a
@@ -67,32 +58,18 @@ func answeredBy(holds func(context.Context) bool) *consumerGrantAnswer {
 }
 
 // dispatchListener is a listener of the rig's deployment that connects as the grant hub's dispatch
-// user, on the row's clock and with the rig's takeover seams. Its takeover grant's answer is a
-// session delivery of its own, on that user, as main.go wires it.
+// user, on the row's clock and with the rig's takeover seams (depsOn). Its takeover grant's answer
+// is a session delivery of its own, on that user, as main.go wires it.
 func (rig *crashRig) dispatchListener(dispatchURL string) listenerDeliveryHandlerConfig {
 	rig.t.Helper()
-	client, err := bus.ConnectOwningStream([]string{dispatchURL}, bus.WithReplicas(1))
-	if err != nil {
-		rig.t.Fatalf("connect as the dispatch user: %v", err)
-	}
-	rig.t.Cleanup(client.Close)
-	cfg := newListenerDeliveryHarnessOn(rig.t, client).config
-	cfg.now = rig.clock.Now
-	cfg.takeoverFaults = rig.harness.config.takeoverFaults
-	delivery, err := connectSessionDelivery([]string{dispatchURL}, 0, client, cfg.logger)
-	if err != nil {
-		rig.t.Fatalf("open the dispatch user's session delivery: %v", err)
-	}
-	rig.t.Cleanup(delivery.close)
-	cfg.consumerGrant = answeredBy(delivery.holdsConsumerGrant)
-	return wireTestRoleForwarder(rig.t, cfg)
+	return *rig.depsOn(dispatchURL, rig.cfg().machineID).delivery
 }
 
-// refusedProbes is how many reads of a session consumer the server refused the dispatch user.
+// refusedProbes counts the dispatch user's consumer list requests the server refused.
 func refusedProbes(server *testnats.Server) int {
 	refused := 0
 	for line := range strings.SplitSeq(server.Log(), "\n") {
-		if strings.Contains(line, "Publish Violation") && strings.Contains(line, "$JS.API.CONSUMER.INFO."+bus.Stream+".") {
+		if strings.Contains(line, "Publish Violation") && strings.Contains(line, "$JS.API.CONSUMER.LIST."+bus.Stream) {
 			refused++
 		}
 	}
@@ -130,7 +107,7 @@ func TestAListenerWithoutTheSessionConsumerGrantRunsNoTakeoverPass(t *testing.T)
 		t.Fatalf("the claim handover of the listener without the grant read %d takeover records and %d previous holders' subjects, want none", reads.records, reads.previous)
 	}
 	if refused := refusedProbes(server); refused == 0 {
-		t.Fatalf("the server refused no session consumer read of the dispatch user, so no row asked it for the grant:\n%s", server.Log())
+		t.Fatalf("the server refused no consumer list of the dispatch user, so no row asked it for the grant:\n%s", server.Log())
 	}
 
 	sweepOnce(ctx, rig.cfg())
@@ -202,6 +179,7 @@ func TestTheTakeoverGrantIsAskedOncePerEpisode(t *testing.T) {
 			t.Fatalf("open the session delivery: %v", err)
 		}
 		t.Cleanup(m.close)
+		awaitConsumerDeletesAtEnd(t, m)
 		m.now = clock.Now
 		return m
 	}
@@ -234,7 +212,7 @@ func TestTheTakeoverGrantIsAskedOncePerEpisode(t *testing.T) {
 	}
 	// The reads go out on the delivery's own connection, so the mark does too.
 	reads := wire.countAfter(func() error { return listener.consumers.Publish(ctx, &natsgo.Msg{Subject: wire.mark}) })
-	if reads.consumers != 1 {
-		t.Fatalf("three asks of the listener user's delivery read %d session consumers, want one: the first answer counts as a call that succeeded", reads.consumers)
+	if reads.consumerLists != 1 || reads.consumers != 0 {
+		t.Fatalf("three asks of the listener user's delivery sent %d consumer lists and %d consumer info reads, want one list and no info: the first answer counts as a call that succeeded", reads.consumerLists, reads.consumers)
 	}
 }

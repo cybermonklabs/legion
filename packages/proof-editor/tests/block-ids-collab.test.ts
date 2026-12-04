@@ -27,24 +27,15 @@ import {
 } from "../src/lib-headless.js";
 import { withDomWindow } from "./dom-window";
 
-/** The origin an update carries when the relay, not an editor or the server, wrote it. */
 const RELAY = "relay";
 
 interface Room {
-  /** The two browsers, each bound to its own Y.Doc. */
   alice: EditorView;
   bob: EditorView;
-  /** The document the server holds, where settlement writes a block's id. */
   server: Y.Doc;
-  /** Delivers every update the three have made since the last call, to the other two. */
   sync(): void;
 }
 
-/**
- * Runs `run` against two editors of the real stack, each on its own Y.Doc seeded with
- * `markdown`, and the server's Y.Doc, the three relaying their updates to one another when
- * `sync` is called.
- */
 async function withTwoEditors(
   markdown: string,
   run: (room: Room) => void | Promise<void>
@@ -93,7 +84,6 @@ async function withTwoEditors(
   });
 }
 
-/** Every identified block's id, in document order, `null` where a block carries none. */
 function blockIds(doc: ProseMirrorNode): (string | null)[] {
   const ids: (string | null)[] = [];
   doc.descendants((node) => {
@@ -102,7 +92,6 @@ function blockIds(doc: ProseMirrorNode): (string | null)[] {
   return ids;
 }
 
-/** The position just inside the end of the paragraph at `index`. */
 function endOfParagraph(doc: ProseMirrorNode, index: number): number {
   let pos = 0;
   for (let i = 0; i < index; i += 1) pos += doc.child(i).nodeSize;
@@ -131,7 +120,6 @@ test("a block one browser adds reaches the other with the id that browser minted
 
 test("two browsers splitting the same paragraph leave every block an id no other block holds", async () => {
   await withTwoEditors("alpha beta\n", ({ alice, bob, sync }) => {
-    // Neither browser has seen the other's split when it makes its own.
     for (const view of [alice, bob]) {
       const at = view.state.doc.child(0).textContent.indexOf(" ") + 1;
       view.dispatch(view.state.tr.setSelection(TextSelection.create(view.state.doc, at + 1)));
@@ -140,7 +128,6 @@ test("two browsers splitting the same paragraph leave every block an id no other
     }
 
     sync();
-    // Both splits survive the merge: the paragraph they cut, and a second half each.
     expect(alice.state.doc.childCount).toBe(3);
     for (const view of [alice, bob]) {
       const ids = blockIds(view.state.doc);

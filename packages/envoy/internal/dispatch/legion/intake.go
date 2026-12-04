@@ -252,9 +252,8 @@ type Intake struct {
 	// pruned is when this process last pruned legion_reads.
 	pruned time.Time
 	// waiting counts the messages that wait on each project's runner, and marks each project whose
-	// call for the owed read waits there (callRead), for the deliver subject the durable delivers at
-	// now (waitingCounts): the first message of a new deliver subject starts both again in one
-	// assignment (messageKey).
+	// call for the owed read waits there (callRead), for the subscription the durable delivers on
+	// now (waitingCounts): each subscription starts both again in one assignment (subscribing).
 	waiting waitingCounts
 	// reading is the whole read in flight on each project's runner (readWhole, readInFlight).
 	reading map[string]readInFlight
@@ -271,7 +270,7 @@ type reportKey struct {
 // the shared listener's wake on SettingsChannel.
 func NewIntake(natsClient *bus.Client, pool *store.Pool, leases delivery.DurableLeases, settingsWake <-chan struct{}) *Intake {
 	in := newIntake(pool, settingsWake)
-	in.durable = delivery.NewHeldDurable(natsClient, leases, consumerConfig, in.messageKey, in.deliver, in.takenOver)
+	in.durable = delivery.NewHeldDurable(natsClient, leases, consumerConfig, in.messageKey, in.deliver, in.subscribing, in.takenOver)
 	return in
 }
 
@@ -282,7 +281,7 @@ func NewIntake(natsClient *bus.Client, pool *store.Pool, leases delivery.Durable
 func newIntake(pool *store.Pool, settingsWake <-chan struct{}) *Intake {
 	return &Intake{pool: pool, settingsWake: settingsWake, clock: clock.Real(),
 		handBackAfter: delivery.HeldMessage.HandBackAfter, firstRetry: applyFirstRetry, lastRetry: applyLastRetry,
-		reported: map[reportKey]time.Time{}, waiting: newWaitingCounts(""), reading: map[string]readInFlight{}}
+		reported: map[reportKey]time.Time{}, waiting: newWaitingCounts(), reading: map[string]readInFlight{}}
 }
 
 // timeSource is the part of clock.Clock the intake reads (Intake.clock): Now, and AfterFunc for the
@@ -377,14 +376,26 @@ func (in *Intake) SettingsChanged(ctx context.Context) {
 	}
 }
 
+// subscribing is the durable's callback for each subscription a take-over makes
+// (delivery.NewHeldDurable), which runs before the server can deliver that subscription a message.
+// It starts the counts of the messages that wait on each runner again at 0, with no project's call
+// for the owed read queued (waiting), since the subscription before handed back each message that
+// still waited and dropped each call that still waited when it stopped. So each message the new
+// subscription delivers is counted under the counts deliver counts it down in (finished), a
+// message it delivers before the take-over's callback (takenOver) included. A connection the bus
+// client replaces binds the same subscription again with no new subscribe, so no subscribing runs
+// for it and the counts and calls go on.
+func (in *Intake) subscribing() {
+	in.mu.Lock()
+	defer in.mu.Unlock()
+	in.waiting = newWaitingCounts()
+}
+
 // takenOver is the durable's take-over callback (delivery.NewHeldDurable): once a take-over has
 // bound the durable, its first creation included, it queues SettingsChanged on settingsKey's
 // runner. The callback runs on the durable's run loop, which waits for it, so it only queues the
-// settings read and does not make it. It leaves the counts of the messages that wait on each
-// runner and the marks of the projects whose call for the owed read is queued (waiting) as they
-// are: the take-over's subscription is delivered messages and keys them before the callback runs,
-// and the first of them starts both again (messageKey). Where a test set takeOverHook, takenOver
-// hands it that body to run instead of running it.
+// settings read and does not make it. Where a test set takeOverHook, takenOver hands it that body
+// to run instead of running it.
 func (in *Intake) takenOver() {
 	body := func() { in.durable.Queue(settingsKey, in.SettingsChanged) }
 	if in.takeOverHook != nil {
@@ -481,10 +492,8 @@ func (in *Intake) startBlocked(ctx context.Context, reason string) (bool, error)
 // project's messages one at a time, and counts it among the messages that wait on that runner
 // (waiting). A message that arrives while stateMaxWaiting of its project's messages wait is keyed
 // by the project's crowded key instead (crowdedKey), and is not counted: it waits on no read of the
-// project (judgeCrowded). The first message of a new deliver subject (msg.Sub.Subject), which only
-// a take-over's subscription delivers at, starts the counts again at 0, with no call marked, before
-// it is counted (waitingCounts). A message whose envelope or payload does not decode, or that names
-// no project, is keyed by its subject, and deliver reports it.
+// project (judgeCrowded). A message whose envelope or payload does not decode, or that names no
+// project, is keyed by its subject, and deliver reports it.
 func (in *Intake) messageKey(msg *natsgo.Msg) (string, *contracts.Envelope, bool) {
 	var envelope contracts.Envelope
 	if err := json.Unmarshal(msg.Data, &envelope); err != nil {
@@ -498,9 +507,6 @@ func (in *Intake) messageKey(msg *natsgo.Msg) (string, *contracts.Envelope, bool
 	}
 	in.mu.Lock()
 	defer in.mu.Unlock()
-	if subject := msg.Sub.Subject; subject != in.waiting.subject {
-		in.waiting = newWaitingCounts(subject)
-	}
 	if in.waiting.projects[head.Project] >= stateMaxWaiting {
 		return crowdedKey(head.Project), &envelope, true
 	}

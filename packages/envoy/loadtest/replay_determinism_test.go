@@ -229,6 +229,36 @@ func sendShuffled(t *testing.T, p *replayPlan, o replayOptions, b *replayBundle)
 	return run
 }
 
+func TestReplayCountsRequestConnectionFailure(t *testing.T) {
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		conn, _, err := w.(http.Hijacker).Hijack()
+		if err != nil {
+			t.Errorf("hijack connection: %v", err)
+			return
+		}
+		_ = conn.Close()
+	}))
+	defer srv.Close()
+
+	rr := &replayRun{}
+	act := &replayAction{Kind: "read", Stages: [][]*replayReq{{{Method: http.MethodGet, Path: "/api/v1/issues"}}}}
+	recs := newCollector[reqRec](1)
+	start := time.Now()
+	rr.do(t.Context(), srv.URL, "tok", act, start, recs)
+
+	reqs := recs.snapshot()
+	sum := summarizeRequests(reqs, 0, 0, 1)
+	if got := sum.Refusals.ConnectionFailures[connReset]; got != 1 {
+		t.Errorf("counted %d replay connection resets, want 1", got)
+	}
+	if len(reqs) != 1 {
+		t.Fatalf("recorded %d requests, want 1", len(reqs))
+	}
+	if reqs[0].at < start.UnixNano() || reqs[0].at > time.Now().UnixNano() {
+		t.Error("replay request did not record its start time")
+	}
+}
+
 // docOrder is, per logged document, the plan indices of the write actions on it, in plan order.
 func docOrder(p *replayPlan) map[string][]int {
 	out := map[string][]int{}

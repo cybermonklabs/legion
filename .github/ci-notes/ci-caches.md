@@ -13,11 +13,12 @@ workflow file to.
 ## Why a workflow of its own fills the caches, on a push to main
 
 ci-caches.yaml fills the Actions caches ci.yaml's jobs restore, so a pull request or a merge group
-finds them warm. ci.yaml runs on a pull request, a merge group and a dispatch, and no longer on a
-push to main: the queue tests every change on the tree it lands as, so a run on main would only test
-that tree again (.github/ci-notes/ci.md#why-the-router-runs-on-these-events-and-no-others says it).
+finds them warm. ci.yaml runs on no push to main: the queue tests every change on the tree it
+lands as, so a run on a push to main would only test that tree again
+(.github/ci-notes/ci.md#why-the-router-runs-on-these-events-and-no-others says it).
 No step of that workflow saves a cache entry any more, and the actions it calls save only in a
-dispatched run, so the caches it restores need a filler of their own, and ci-caches.yaml is it.
+dispatched or a scheduled run, so the caches it restores need a filler of their own, and
+ci-caches.yaml is it.
 
 Why the filler runs on a push: a run reads the cache scope of its own branch and that of the default
 branch, and only an event that writes the default branch's scope - a push to main among them -
@@ -75,9 +76,10 @@ nothing.
 Nine Go families, each one a restore step of ci.yaml's run names, keyed on the runner's
 architecture and on the Go version the family's own module installs (go-envoy-infra on the hash
 of its module files too, for the reason its job gives): go-notices (lint's notices step),
-go-daemon (typecheck, daemon-go, plugin-pack and pi-legion), go-envoy (envoy-go-build,
-envoy-go-checks, listener-server-change, envoy-e2e-local, envoy-session-stall and envoy-refill,
-and the embedder job of .github/workflows/dispatch-browser.yaml), go-envoy-test (envoy-go,
+go-daemon (typecheck, daemon-go, plugin-pack, step-models-chain and pi-legion), go-envoy
+(envoy-go-build, envoy-go-checks, listener-server-change, envoy-e2e-local, envoy-session-stall
+and envoy-refill, and the embedder job of .github/workflows/dispatch-browser.yaml), go-envoy-test
+(envoy-go,
 envoy-go-claim-model, which builds the API's test binary of that set, the multiprocess and
 visual jobs of .github/workflows/dispatch-browser.yaml, which run on its full lane alone, the
 lane ci.yaml's dispatch-browser job and dispatch-browser-nightly.yaml call it with: those two
@@ -105,12 +107,14 @@ objects. So each family is filled on every architecture one of its readers runs 
 leg per runner: go-notices and go-envoy-race on ubuntu-24.04-arm alone, where lint and the race
 lane run; go-daemon, go-envoy, go-envoy-test and go-envoy-infra on ubuntu-24.04-arm and on
 ubuntu-24.04 both, since each has a reader on each (typecheck and the envoy lanes but one on the
-first; daemon-go, plugin-pack, pi-legion, envoy-go-build, envoy-go-checks, envoy-go-claim-model,
-the browser lane, the two-build jobs and the release builds on the second); and go-envoy-smoke,
-go-envoy-darwin-vet and go-browser-binaries on ubuntu-24.04 alone, where envoy-smoke,
-envoy-go-build and the binaries job run. A leg builds what that
+first; daemon-go, plugin-pack, step-models-chain, pi-legion, envoy-go-build, envoy-go-checks,
+envoy-go-claim-model, the browser lane, the two-build jobs and the release builds on the second);
+and go-envoy-smoke, go-envoy-darwin-vet and go-browser-binaries on ubuntu-24.04 alone, where
+envoy-smoke, envoy-go-build and the binaries job run. A leg builds what that
 runner's readers build and no more: go-daemon's arm64 reader is typecheck alone, so its arm64 leg
-runs typecheck's vet and leaves the test and race builds to the x86_64 leg.
+runs typecheck's vet and leaves the test and race builds to the x86_64 leg; go-envoy-test's
+x86_64 leg leaves agent-secrets' builds to the arm64 leg, where the envoy-go jobs that make them
+run (#why-the-go-envoy-test-fill-builds-agent-secrets).
 
 go-notices carries the architecture before the OS (go-notices-<arch>-<os>-go<version>) and the
 other eight after it: the go-notices entry holds go-licenses, a program lint's notices step runs,
@@ -163,11 +167,12 @@ says) and builds from nothing.
 
 ## What the go-daemon fill builds on each leg
 
-go-daemon keys on packages/daemon/go.mod's Go: ci.yaml's typecheck, daemon-go, plugin-pack and
-pi-legion set Go up from it. One leg per runner, because typecheck runs on ubuntu-24.04-arm and the
-other three on ubuntu-24.04, and the key carries the runner's architecture. Each leg builds what its
-runner's readers build: typecheck's vet on both, and the test and race builds on the x86_64 leg
-alone, since no job that reads the arm64 entry runs them. Each push fills it again from its newest
+go-daemon keys on packages/daemon/go.mod's Go: ci.yaml's typecheck, daemon-go, plugin-pack,
+step-models-chain and pi-legion set Go up from it. One leg per runner, because typecheck runs on
+ubuntu-24.04-arm and the other four on ubuntu-24.04, and the key carries the runner's
+architecture. Each leg builds what its runner's readers build: typecheck's vet on both, and the
+test and race builds on the x86_64 leg alone, since no job that reads the arm64 entry runs them.
+Each push fills it again from its newest
 entry (.github/ci-notes/ci-caches.md#why-each-fill-builds-on-the-newest-entry-of-its-family).
 
 What typecheck builds is the vet behind the e2e tag. It is the one build of this family an arm64 job
@@ -183,8 +188,11 @@ daemon-go's race legs (.github/go-legs.yaml) to, so a package that joins or leav
 there is the side the fill's command follows. The test binaries are compiled and never run (`go test
 -c -o /dev/null` links each one and writes nothing): running them would want tmux, jj, Oh My Pi, uv,
 container images and a Postgres service, and the build cache this entry holds is what a compile
-leaves. The x86_64 leg alone: daemon-go, plugin-pack and pi-legion, which read these objects, run on
-ubuntu-24.04.
+leaves. The x86_64 leg alone: daemon-go, plugin-pack, step-models-chain and pi-legion, which read
+these objects, run on ubuntu-24.04. The fill links no test binary under the `e2e` tag.
+step-models-chain's build of internal/daemon's still takes the module cache from the entry, and
+the objects of every package that binary imports: the module's `e2e` tag is on test files alone,
+so the fill's untagged build compiles those packages from the same files.
 
 ## What the go-notices fill builds
 
@@ -300,7 +308,7 @@ the version) and compiles everything; the readers' restore-keys carry no version
 the old Go's entry, whose modules they use and whose objects the new toolchain does not, and they
 compile everything too, as every run did before this family.
 
-forced-order.sh's builds (envoy-go-race's last two steps) compile a hooked copy of nats-server
+forced-order.sh's builds (envoy-go-race's last three steps) compile a hooked copy of nats-server
 under the odatrace tag; this entry gives them the race standard library and the modules below
 nats-server, and they compile the hooked copy and what imports it as before.
 
@@ -379,11 +387,13 @@ choice (cmd/go/internal/work/exec.go: `omitdebug %v`), so the two are different 
 the build cache. The fill now runs `go test -count=1 -run '^$'`, which builds and starts each
 binary as envoy-go's go test does, to the last cached action, and runs no test, since `^$`
 matches none. Every TestMain of the module opens a database, a NATS server or a build only when
-a test asks for one (storetest, testdb, testnats and cmdtest are lazy), so each binary starts and
-exits; the fill has no Postgres, so a TestMain that opened one at its start would fail the fill
-and say so. The natslive build covers the five packages envoy-go's natslive step tests, not
-internal/testnats alone. -count=1 keeps the fill from saving test results, as every reader passes
-it too.
+a test asks for one (storetest under Main or Run, testdb, testnats and cmdtest are lazy), but for
+storetest.MainEager, which makes its templates in TestMain only where DISPATCH_TEST_DATABASE_URL
+is set (the fill sets none) and never under -test.list; a template it cannot make fails each test
+that asks for it, not the binary. So each binary starts and exits; the fill has no Postgres, so a
+TestMain that always opened one at its start would fail the fill and say so. The natslive build
+covers the five packages envoy-go's natslive step tests, not internal/testnats alone. -count=1
+keeps the fill from saving test results, as every reader passes it too.
 
 Measured on one tree, each fill followed by an envoy-go that restored what it saved (scratch
 runs 45722872667 before and 45722872215 after; the unit step under `go test -debug-actiongraph`):
@@ -395,6 +405,37 @@ fill's test binaries took 212 s and 199 s (x64, arm64; jobs 139585272567 and 139
 whole jobs 4.5 and 4.2 min), against 274 s and 214 s for the `-c` fill (jobs 139585274552 and
 139585275017). On main's entry this fill's jobs took 2.9 and 2.7 min, an 8 s save included (jobs
 139585272770 and 139585272357).
+
+## Why the go-envoy-test fill builds agent-secrets
+
+cmd/cipher's tests build agent-secrets through cmdtest.BuildCommand, which runs `go build
+-buildvcs=false -o <binary> <flags> .` in the package's directory with the test's environment
+(packages/envoy/internal/cmdtest/cmdtest.go, runBuild).
+TestTheAgentSecretsBinaryBuildsWithoutThePrompt builds it for windows/amd64, freebsd/amd64 and
+linux/386. TestABuildWithoutAStoreLinksNoneOfItsSDK builds it for linux with `CGO_ENABLED=0` and
+the runner's own GOARCH, untagged and then once with each store's tag, `cipher_no_<id>`. No test
+binary holds those objects. The first three are other targets. With `CGO_ENABLED=0`, net and
+os/user build other files, so every package above them has other keys than in the cgo build of the
+test binaries. A store's tag leaves that store's file out of the registry,
+internal/cipher/secretstore/backends, so the registry compiles again, and so does the command,
+whose action ID hashes its build info, which records the tags
+(cmd/go/internal/work/exec.go of go1.27.3: `modinfo`). So the fill makes each of those builds,
+in the same form. It reads each store's id off the `//go:build !cipher_no_<id>` line that
+TestEachRegistryFileIsBehindItsStoresTag holds every registry file but backends.go to start with,
+so a store added later gets its build with no edit of the workflow. `-o /dev/null` writes no binary
+(cmd/go/internal/work/build.go drops a null output) and compiles what a named output does, since
+no compile's action ID holds the output's path. Only the arm64 leg builds them: every job of
+ci-job-envoy-go.yaml that restores go-envoy-test runs on ubuntu-24.04-arm, and no reader of the
+x86_64 entry builds agent-secrets (#the-go-families-their-readers-and-their-runners).
+
+Measured at main 3f98b94d7360, linux/amd64, in a 2-CPU pod, from an empty build cache: the
+fill's untagged and three tagged linux builds took 74 s. After them, each of the test's four
+builds, run as cmdtest runs it, compiled no package and linked once, where a tag the fill does not
+build (`-tags=cipher_no_aws,cipher_no_gcp`) compiled two, the registry and main. In CI before the
+fill made those builds, the test took 22.79 s of envoy-go leg 2, and its tagged subtests 1.87 s
+(aws), 1.65 s (gcp) and 2.15 s (memory) (merge-group run 46515898707, job 142201218176): the
+untagged build in the parent test compiled the closure, and each tagged build after it compiled
+the registry and main again.
 
 ## What the go-envoy-darwin-vet fill builds
 
@@ -425,11 +466,11 @@ which restore go-envoy-race. The script took nats-server's tree from
 (cmd/go/internal/modcmd/download.go calls DownloadZip), so on an entry without zips it would have
 fetched that zip on every run. The script now reads the tree's directory from `go list -m -json`,
 which fetches nothing, and keeps `go mod download` for a version no cache holds (its -server
-2.10.29 run). So every fill that saves a module cache deletes its zips before the save: the end
-command of .github/scripts/go-cache-working-set.sh does it for go-daemon, go-notices, go-envoy,
-go-envoy-test, go-envoy-smoke, go-envoy-race and go-browser-binaries, and its zips command alone
-for go-envoy-infra, which builds from nothing and runs
-no begin. The go-envoy-darwin-vet fill runs end too, on the go-envoy entry it restores for its
+2.15.3 and -server 2.10.29 runs). So every fill that saves a module cache deletes its
+zips before the save: the end command of .github/scripts/go-cache-working-set.sh does it
+for go-daemon, go-notices, go-envoy, go-envoy-test, go-envoy-smoke, go-envoy-race and
+go-browser-binaries, and its zips command alone for go-envoy-infra, which builds from nothing and
+runs no begin. The go-envoy-darwin-vet fill runs end too, on the go-envoy entry it restores for its
 module cache; its save holds only its own darwin build cache directory, so the zips it deletes
 are in no entry and the delete changes nothing it saves. A job that does need a zip downloads it
 again, as it downloads a module the entry never held.
@@ -545,8 +586,9 @@ them.
 ## The go-browser-binaries family
 
 What dispatch-browser.yaml's binaries job compiles, and nothing else: the two `CGO_ENABLED=0`
-builds (four binaries) of its "Build the binaries the browser suite runs" step and the `go run` of
-its connections step. The job runs for every caller of that file - ci.yaml's dispatch-browser,
+builds (five binaries, natsd, the bus of the alone job's `chromium-bus` leg, among them) of its
+"Build the binaries the browser suite runs" step and the `go run` of its connections step. The
+job runs for every caller of that file - ci.yaml's dispatch-browser,
 dispatch-browser-pr and dispatch-references jobs and dispatch-browser-nightly.yaml - and on
 every lane. Each of the fill's two steps runs the text of the job's step whose name it starts
 with, in its directory, so the entry holds each object under the key that job asks for:

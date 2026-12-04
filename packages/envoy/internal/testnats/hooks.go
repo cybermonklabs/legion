@@ -1,4 +1,4 @@
-//go:build odatrace
+//go:build odatrace && unix
 
 // The hold points of the hooked nats-server. packages/envoy/scripts/forced-order.sh builds a
 // test binary whose nats-server carries the hooks of testdata/hooked/v<version>: a call at each
