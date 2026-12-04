@@ -511,15 +511,19 @@ func TestAdmissionFencesHeldStartsAgainstTheirOwnTaskPhase(t *testing.T) {
 		t.Fatalf("seeded held starts = %+v, want two", got)
 	}
 	a := newAdmission(t, 1, nil)
-	inTx(t, pool, func(tx pgx.Tx) {
+	if err := store.Transact(context.Background(), pool, func(ctx context.Context, tx pgx.Tx) error {
+		ctx = a.OpenFact(ctx)
 		issues, _, facts, err := a.reread(ctx, tx)
 		if err != nil {
-			t.Fatalf("read admission facts: %v", err)
+			return err
 		}
 		if _, err := a.finishFencedStarts(ctx, tx, issues, facts); err != nil {
-			t.Fatalf("finish fenced starts: %v", err)
+			return err
 		}
-	})
+		return a.SettleFact(ctx, tx)
+	}); err != nil {
+		t.Fatalf("finish fenced starts: %v", err)
+	}
 	want := []agentStart{{claim: keyedToken(t, key, "test-b"), planTask: "b", entry: 3}}
 	if got := agentStartsOf(t, pool, key, claim.RoleTester); !slices.Equal(got, want) {
 		t.Fatalf("testing starts after the repair = %+v, want only b's %+v: a is implementing, b is testing", got, want)
@@ -564,14 +568,20 @@ func TestAdmissionKeepsATasksStartWhileItsSiblingWaitsForChildren(t *testing.T) 
 		t.Fatalf("tester starts before the repair = %+v, want only b's %+v", got, want)
 	}
 	a := newAdmission(t, 1, nil)
-	inTx(t, pool, func(tx pgx.Tx) {
+	if err := store.Transact(context.Background(), pool, func(ctx context.Context, tx pgx.Tx) error {
+		ctx = a.OpenFact(ctx)
 		issues, _, facts, err := a.reread(ctx, tx)
 		if err != nil {
-			t.Fatalf("read admission facts: %v", err)
+			return err
 		}
 		if _, err := a.finishFencedStarts(ctx, tx, issues, facts); err != nil {
-			t.Fatalf("finish fenced starts: %v", err)
+			return err
 		}
+		return a.SettleFact(ctx, tx)
+	}); err != nil {
+		t.Fatalf("finish fenced starts: %v", err)
+	}
+	inTx(t, pool, func(tx pgx.Tx) {
 		p, err := records.Plan(ctx, tx, key, 1)
 		if err != nil {
 			t.Fatalf("read the plan after the repair: %v", err)
