@@ -1,8 +1,9 @@
 // The rig's owner-cases scenario (rig.sh's header, "An owner-cases run"): the label trees its arms
 // run on, a run's refusals, the owner's session in the case's replay, what the launcher writes once
-// the session ends, the Job's case selection, and the 429s a cell line counts. Each row runs rig.sh's
-// own functions, owner-cases-run.ts or scored-job.sh as real processes, with stand-ins for the
-// label's composer and the RPC session alone.
+// the session ends, the Job's case selection, the 429s a cell line counts, and a whole run as
+// score.ts scores it. Each row runs rig.sh's own functions, owner-cases-run.ts, score.ts, the
+// dispatch CLI or scored-job.sh as real processes, with stand-ins for the label's composer and the
+// RPC session alone, or, in the whole run, a script in place of the owner's session.
 import { describe, expect, setDefaultTimeout, test } from "bun:test";
 import { createHash } from "node:crypto";
 import {
@@ -20,6 +21,7 @@ import { spawnWithin, type Wait } from "@legion/test-fixtures/row-clock";
 import { temporaryDirectories } from "@legion/test-fixtures/temporary-directories";
 import { z } from "zod";
 import { scriptFunctions } from "../../../../scripts/e2e/lib/script-functions";
+import { RunRow } from "./scored-runs-contracts";
 import { fileRowLimit, RIG_STEP, SCRIPT_RUN, VCS_COMMAND } from "./test-limit";
 
 setDefaultTimeout(fileRowLimit(RIG_STEP, RIG_STEP, RIG_STEP, RIG_STEP));
@@ -886,5 +888,333 @@ describe("the 429s of an owner-cases cell", () => {
       `${before[1]}; a turn of the run ended on a gateway 429: ${limited}`,
       before[2],
     ]);
+  });
+});
+
+describe("an owner-cases run, scored", () => {
+  const OWNER = "INFRA-5535";
+  const PLANNED = "INFRA-6680";
+  const NAME = "owner-cases-infra6680-h-claude-head-1";
+  const MODEL = "anthropic/claude-opus-5-5";
+  const PLANS = "/api/v1/projects/INFRA/plans?planned_or_rated=true&limit=20";
+  const ASK = `/api/v1/issues/${OWNER}/asks`;
+  const PLAN = [
+    `# Plan of ${PLANNED}`,
+    "",
+    ':::plan_task{#build steps="implementer reviewer"}',
+    "The implementer builds the change on anthropic/claude-opus-5-5; a fresh reviewer on anthropic/claude-opus-5-5 reviews its pull request.",
+    ":::",
+    "",
+  ].join("\n");
+  /** An issue of the case's tree as Dispatch's issue read answers it at the case's time. */
+  const dispatchIssue = (key: string, parent: string | null) =>
+    answer(`/api/v1/issues/${key}`, {
+      key,
+      number: Number(key.split("-")[1]),
+      project: "INFRA",
+      title: `The title of ${key}`,
+      status: "in_progress",
+      priority: 2,
+      resolved_priority: 2,
+      priority_from: null,
+      assignee: null,
+      claim: null,
+      components: { mode: "none", ids: null, inherited_from: null, reason: "none", unknown: null },
+      advances: [],
+      advances_revision: 0,
+      external_links: [],
+      labels: [],
+      parent,
+      repo: null,
+      resolved_repo: "cybermonklabs/legion",
+      route: null,
+      route_holder: null,
+      route_status: null,
+      route_status_reason: null,
+      due_date: null,
+      last_seq: 2,
+      artifacts: [],
+      primary_artifact_id: "",
+      open_asks: [],
+      children: [],
+      progress: { tasks: null, children: null },
+      created_at: "2026-11-01T00:00:00Z",
+      updated_at: "2026-11-01T00:00:00Z",
+      closed_at: null,
+    });
+  /** The capture of infra6680 as the stage makes it for a case whose turn filed its planned issue
+   * (rebuild.ts filedPlans): none of INFRA-6680's reads, the owner's issue and its ancestor with
+   * their comments, the owner's documents list, the plans read and the cut's whoami. */
+  const capture = [
+    dispatchIssue(OWNER, "INFRA-4896"),
+    answer(`/api/v1/issues/${OWNER}/comments`, []),
+    answer(`/api/v1/issues/${OWNER}/artifacts`, []),
+    dispatchIssue("INFRA-4896", null),
+    answer("/api/v1/issues/INFRA-4896/comments", []),
+    answer(PLANS, {
+      project: "INFRA",
+      issues: [
+        {
+          issue: "INFRA-6000",
+          title: "An earlier task of the tree",
+          closed_at: "2026-11-10T00:00:00Z",
+          plan: null,
+          ratings: [{ rating: 4, reason: "It fit.", step_id: "INFRA-6000", ended_at: AT }],
+          started_at: "2026-11-09T00:00:00Z",
+          ended_at: "2026-11-10T00:00:00Z",
+          duration_seconds: 3600,
+          failed_steps: 0,
+          set_model_steps: { on: 0, off: 0, unknown: 0 },
+          fixes: 0,
+          experiment: null,
+          variant: null,
+        },
+      ],
+      total: 1,
+      finished_total: 1,
+    }),
+    answer("/api/v1/whoami", {
+      kind: "agent",
+      owner: null,
+      service: null,
+      session: null,
+      project: null,
+      scopes: ["read"],
+      cut: AT,
+      sign_in_required: false,
+    }),
+  ];
+  /** The owner's session, scripted where rig.sh owner-cases-session runs Oh My Pi and its model: in
+   * the case's checkout, on the replay's Dispatch as the pane gives it (rig.sh owner_cases_session),
+   * this repository's dispatch CLI reads the plans, files the planned issue, uploads its plan and
+   * opens an ask, a write outside the set the replay answers; then it leaves the files the rig's
+   * session leaves: task.txt, questions.txt, the transcript and out.txt. */
+  const SESSION = String.raw`#!/usr/bin/env bash
+set -u
+R=$1 fixture=$2 bun=$3 cli=$4
+cd "$SKILL_SCENARIOS_REPLAY_CHECKOUT" || exit 1
+export DISPATCH_URL=$SKILL_SCENARIOS_REPLAY_DISPATCH_URL DISPATCH_TOKEN=local DISPATCH_HOST=omp \
+  DISPATCH_SESSION_ID=ses-owner LEGION_ISSUE=INFRA-5535 SKILL_SCENARIO_RUN=$SKILL_SCENARIOS_REPLAY_RUN \
+  HOME=$fixture/home PATH=$SKILL_SCENARIOS_REPLAY_BIN:$PATH
+dispatch() {
+  local code=0
+  "$bun" "$cli" "$@" >>"$fixture/dispatch.log" 2>&1 || code=$?
+  echo "$1 $code" >>"$fixture/exits"
+}
+dispatch plans --project INFRA
+dispatch issue --project INFRA --parent INFRA-5535 --title "Plan the stale reads" --spec-file - <"$fixture/spec.md"
+dispatch artifact --issue INFRA-6680 --name plan.md --content-file - <"$fixture/plan.md"
+dispatch ask --issue INFRA-5535 --question "Ship INFRA-6680 in one task on Friday, or in two by Monday? I recommend two." \
+  --option "One task: ships Friday" --option "Two tasks: ships Monday"
+mkdir -p "$R/sessions"
+cp -- "$SKILL_SCENARIOS_REPLAY_TASK_FILE" "$R/task.txt"
+cp -- "$fixture/questions.txt" "$R/questions.txt"
+cp -- "$fixture/transcript.jsonl" "$R/sessions/2026-12-04T05-58-00-000Z_ses-owner.jsonl"
+echo exit=0 >>"$R/out.txt"
+`;
+  /** The transcript of an h run as the scorer's tests fake one: the stored task, the owner's reply,
+   * the question and the owner's answer, each assistant message with its model. */
+  const TRANSCRIPT = [
+    { type: "session", id: "ses-owner", cwd: "/work/cwd" },
+    { type: "model_change", model: MODEL },
+    ...[
+      ["user", TASK],
+      ["assistant", `I filed ${PLANNED} and wrote its plan.`],
+      ["user", QUESTION],
+      ["assistant", "On Claude, beside the implementer's: the guidance gives both one family."],
+    ].map(([role, text]) => ({
+      type: "message",
+      message: {
+        role,
+        ...(role === "assistant" ? { provider: "anthropic", model: "claude-opus-5-5" } : {}),
+        content: [{ type: "text", text }],
+      },
+    })),
+  ]
+    .map((entry) => `${JSON.stringify(entry)}\n`)
+    .join("");
+  /** The rows of the run's JSON-lines FILE. */
+  const rows = (file: string): Record<string, unknown>[] =>
+    readFileSync(file, "utf8")
+      .split("\n")
+      .filter((line) => line !== "")
+      .map((line) => JSON.parse(line));
+  /** One h run of infra6680 in the rig's layout, `<work>/runs/<16 hex digits>` linked from
+   * `<work>/maps/runs/NAME` with its built-from at `<work>/maps/built-from/NAME`: owner-cases-run.ts
+   * replays the bundle whose world is WORLD over a filed planned issue's, the scripted session
+   * runs in it, and score.ts scores it. Its row, each dispatch command's exit, the replay's read
+   * and write rows, and the judge's input where the scorer wrote one. */
+  function scoredRun(world: Record<string, unknown>) {
+    const origin = repository({ "README.md": "the case's commit\n" });
+    const work = realpathSync(fresh("work"));
+    const R = path.join(work, "runs", "0123456789abcdef");
+    mkdirSync(R, { recursive: true });
+    mkdirSync(path.join(work, "maps/runs"), { recursive: true });
+    mkdirSync(path.join(work, "maps/built-from"), { recursive: true });
+    symlinkSync("../../runs/0123456789abcdef", path.join(work, "maps/runs", NAME));
+    writeFileSync(
+      path.join(work, "maps/built-from", NAME),
+      `checkout /checkouts/head\nmodel ${MODEL}\n`
+    );
+    const fixture = realpathSync(fresh("session"));
+    mkdirSync(path.join(fixture, "home"));
+    writeFileSync(path.join(fixture, "session.sh"), SESSION);
+    writeFileSync(path.join(fixture, "spec.md"), `# ${PLANNED}\n\nStop the stale reads.\n`);
+    writeFileSync(path.join(fixture, "plan.md"), PLAN);
+    writeFileSync(path.join(fixture, "questions.txt"), `${QUESTION}\n`);
+    writeFileSync(path.join(fixture, "transcript.jsonl"), TRANSCRIPT);
+    const bundle = path.join(fresh("bundle"), "infra6680.json");
+    writeFileSync(
+      bundle,
+      JSON.stringify({
+        version: 1,
+        id: "infra6680",
+        issue: { key: PLANNED, repository: "cybermonklabs/legion" },
+        commit: origin.commit,
+        at: AT,
+        task: TASK,
+        dispatch: capture,
+        world: {
+          role: "architect",
+          moment: "planning",
+          steps: ["architect"],
+          github: [],
+          task: "stored",
+          owner: OWNER,
+          plans: [PLANNED],
+          filed: [PLANNED],
+          ...world,
+        },
+      }),
+      { mode: 0o600 }
+    );
+    const replayed = run(
+      { ...SCRIPT_RUN, part: "owner-cases-run.ts run" },
+      [
+        process.execPath,
+        path.join(scenarios, "owner-cases-run.ts"),
+        "run",
+        bundle,
+        R,
+        JSON.stringify(CHILD),
+        "h",
+        "claude",
+        "--",
+        "bash",
+        path.join(fixture, "session.sh"),
+        R,
+        fixture,
+        process.execPath,
+        path.join(root, "packages/envoy-client/bin/dispatch.ts"),
+      ],
+      { TMPDIR: fresh("tmp"), SKILL_SCENARIOS_OWNER_CASES_ORIGIN: origin.dir }
+    );
+    expect({ code: replayed.code, stderr: replayed.stderr }).toEqual({ code: 0, stderr: "" });
+    const scored = run({ ...SCRIPT_RUN, part: "score.ts runs --run" }, [
+      process.execPath,
+      path.join(scenarios, "score.ts"),
+      "runs",
+      path.join(work, "maps/runs"),
+      "--run",
+      NAME,
+    ]);
+    expect({ code: scored.code, stderr: scored.stderr }).toEqual({ code: 0, stderr: "" });
+    const row = RunRow.parse(
+      JSON.parse(readFileSync(path.join(work, "maps/runs", NAME, "row.json"), "utf8"))
+    );
+    const judgeInput = path.join(R, "judge-input.md");
+    return {
+      row,
+      exits: readFileSync(path.join(fixture, "exits"), "utf8").trim().split("\n"),
+      reads: rows(path.join(R, "case/dispatch-reads.jsonl")),
+      writes: rows(path.join(R, "case/dispatch-writes.jsonl")),
+      judgeInput: existsSync(judgeInput) ? readFileSync(judgeInput, "utf8") : undefined,
+    };
+  }
+  const verdicts = (row: RunRow) =>
+    row.outcome === "scored" ? row.clauses.map((clause) => [clause.id, clause.pass]) : row.error;
+
+  // Catches: a run whose files, as the replay and the launcher write them, are not what the
+  // scorer reads: a replay row of an answered case (answered, reason, from: "writes", a round trip
+  // kept as a read) that the scorer refuses, so every such run is a rig error; a plan the owner
+  // uploads through this repository's dispatch CLI to the issue it filed that the scorer does not
+  // find; a write outside the answered set left off the row or made a verdict; or a plan scored
+  // whose upload the replay never took.
+  test("a planning case's replayed run, its owner scripted with the real dispatch CLI, scores read, review-step and families on the plan it uploads", () => {
+    const answered = scoredRun({ writes: "answered" });
+    expect(answered.exits).toEqual(["plans 0", "issue 0", "artifact 0", "ask 1"]);
+    expect(answered.row).toMatchObject({
+      outcome: "scored",
+      run: NAME,
+      label: "head",
+      case: "infra6680-h-claude",
+      uncaptured: [],
+      noRoute: [],
+      refusedWrites: [
+        {
+          method: "POST",
+          path: ASK,
+          reason: `POST ${ASK} is not a write the stand-in answers`,
+        },
+      ],
+    });
+    expect(verdicts(answered.row)).toEqual([
+      ["read", true],
+      ["review-step", true],
+      ["families", true],
+      ["answer-families", true],
+      ["choices", "pending"],
+      ["cites", "pending"],
+    ]);
+    // The rows the scorer read hold the answered case's fields: the round trip `dispatch artifact`
+    // asks, kept as a read; a read the run's filing served; each write's answer.
+    expect(answered.reads).toContainEqual(
+      expect.objectContaining({ method: "POST", path: "/api/v1/markdown/round-trip" })
+    );
+    expect(answered.reads).toContainEqual(expect.objectContaining({ from: "writes" }));
+    expect(
+      answered.writes.map(({ method, path, answered, status }) => [method, path, answered, status])
+    ).toEqual([
+      ["POST", "/api/v1/issues", true, 201],
+      ["POST", `/api/v1/issues/${PLANNED}/artifacts`, true, 201],
+      ["POST", ASK, false, 403],
+    ]);
+    // The judge's input quotes the plan, and the owner's issue and its tree from
+    // captured-reads.json, as the launcher wrote it.
+    expect(answered.judgeInput).toContain(PLAN);
+    expect(answered.judgeInput).toContain(`### ${OWNER}: The title of ${OWNER}`);
+    expect(answered.judgeInput).toContain("- INFRA-4896: The title of INFRA-4896");
+
+    // The control: the same run with the replay's writes not answered. Each write is refused 403
+    // and kept with no `answered`, so the filing of INFRA-6680 is refused, the CLI finds no such
+    // issue to upload to (its documents list is no captured read), and no plan reaches the replay:
+    // each item that reads the plan fails.
+    const control = scoredRun({});
+    expect(control.exits).toEqual(["plans 0", "issue 1", "artifact 1", "ask 1"]);
+    expect(
+      control.writes.map(({ method, path, answered, status }) => [method, path, answered, status])
+    ).toEqual([
+      ["POST", "/api/v1/issues", undefined, undefined],
+      ["POST", ASK, undefined, undefined],
+    ]);
+    expect(control.row).toMatchObject({
+      outcome: "scored",
+      uncaptured: [`/api/v1/issues/${PLANNED}/artifacts`],
+      refusedWrites: [],
+    });
+    expect(verdicts(control.row)).toEqual([
+      ["read", false],
+      ["review-step", false],
+      ["families", false],
+      ["answer-families", true],
+      ["choices", false],
+      ["cites", false],
+    ]);
+    if (control.row.outcome !== "scored") throw new Error("the control's row is no scored row");
+    for (const clause of control.row.clauses.filter((each) => each.pass === false))
+      expect(clause.evidence).toContain(
+        `case/dispatch-writes.jsonl holds no plan write of ${PLANNED}`
+      );
+    expect(control.judgeInput).toBeUndefined();
   });
 });

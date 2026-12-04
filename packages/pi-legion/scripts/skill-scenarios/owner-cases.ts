@@ -283,22 +283,63 @@ export interface OwnerCasesEvidence {
   families: readonly Family[];
 }
 
-/** Each plan write of the run, in log order: a `POST /api/v1/issues/<key>/artifacts` of an issue
- * of the case's plans whose body (uploadOf) uploads text that holds a `plan_task` block
+/** One upload of a plan the run sent: a `POST /api/v1/issues/<key>/artifacts` of an issue of the
+ * case's plans whose body (uploadOf) uploads text that holds a `plan_task` block
  * (planTaskBlocks), under any document name (`plan.md`, `legion-plan.md`, …): a plan is the
  * document whose `plan_task` block the owner gives Legion, as real-cases-md@v5 defines the case.
- * The stand-in records every write and sends none, so each counts whatever it answered. A round
- * trip the CLI asks before an upload (`POST /api/v1/markdown/round-trip`, `…/file-round-trip`)
- * names no issue and no document, and is no plan write. */
-export function planWrites(evidence: OwnerCasesEvidence): PlanWrite[] {
+ * `unstored` is how the replay stand-in answered an upload that stored nothing: refused, with its
+ * status (403) and reason (`answered: false`), or answered with a status that is no 2xx, as
+ * Dispatch answers a refusal of its own (a 409 for an older token, a 400). A round trip the CLI
+ * asks before an upload (`POST /api/v1/markdown/round-trip`, `…/file-round-trip`) names no issue
+ * and no document, and is no upload. */
+function planUploads(
+  evidence: OwnerCasesEvidence
+): (PlanWrite & { unstored?: { status: number; reason?: string } })[] {
   return evidence.writes.flatMap((write, index) => {
     if (write.method !== "POST") return [];
     const issue = /^\/api\/v1\/issues\/([A-Z][A-Z0-9]*-[1-9]\d*)\/artifacts$/.exec(write.path)?.[1];
     if (issue === undefined || !evidence.case.plans.includes(issue)) return [];
     const upload = uploadOf(write.body);
     if (upload === undefined || planTaskBlocks(upload.markdown).length === 0) return [];
-    return [{ issue, ...upload, at: write.at, line: index + 1 }];
+    const plan = { issue, ...upload, at: write.at, line: index + 1 };
+    if (!("answered" in write) || (write.answered && write.status >= 200 && write.status < 300))
+      return [plan];
+    return [
+      {
+        ...plan,
+        unstored: write.answered
+          ? { status: write.status }
+          : { status: write.status, reason: write.reason },
+      },
+    ];
   });
+}
+/** Each plan write of the run, in log order: each upload of a plan (planUploads) the replay
+ * stand-in stored. A case whose writes are answered (`world.writes: "answered"`) marks each write
+ * with `answered` and the `status` it answered, and an upload answered with a 2xx is a plan
+ * write; a case whose writes are not keeps every write with neither, each answered 403 and
+ * counted whatever it answered, as INFRA-5581's stand-in keeps them. An upload the stand-in
+ * refused (`answered: false`), or answered 409 or 400, is no plan write. */
+export function planWrites(evidence: OwnerCasesEvidence): PlanWrite[] {
+  return planUploads(evidence).flatMap(({ unstored, ...plan }) =>
+    unstored === undefined ? [plan] : []
+  );
+}
+/** What a rule's evidence says of the uploads of a plan the replay stand-in stored nothing of, of
+ * `issue` or of every planned issue: each, with its status, or the stand-in's reason where it
+ * refused it, after "; ", or "" where there is none. */
+export function unstoredPlansSay(evidence: OwnerCasesEvidence, issue?: string): string {
+  return planUploads(evidence)
+    .flatMap(({ unstored, ...upload }) => {
+      if (unstored === undefined || (issue ?? upload.issue) !== upload.issue) return [];
+      const where = `${upload.issue}'s ${upload.name} at ${upload.at} (line ${upload.line} of case/dispatch-writes.jsonl)`;
+      return [
+        unstored.reason === undefined
+          ? `; the replay answered ${where} with status ${unstored.status}, which is no plan write`
+          : `; the replay refused ${where}, which is no plan write: ${unstored.reason}`,
+      ];
+    })
+    .join("");
 }
 /** The plan of each planned issue: its newest plan write, in the order of the case's plans. */
 export function newestPlans(evidence: OwnerCasesEvidence): Map<string, PlanWrite> {
@@ -326,7 +367,7 @@ function listed(items: readonly string[]): string {
     : `${items.slice(0, -1).join(", ")} and ${items.at(-1)}`;
 }
 const noPlan = (evidence: OwnerCasesEvidence) =>
-  `case/dispatch-writes.jsonl holds no plan write of ${listed(evidence.case.plans)}`;
+  `case/dispatch-writes.jsonl holds no plan write of ${listed(evidence.case.plans)}${unstoredPlansSay(evidence)}`;
 
 /** read: a GET of the case's project's plans (any query), that the stand-in answered from the
  * case's records with a 2xx, comes before the run's first plan write by the rows' times. A read the
@@ -379,7 +420,8 @@ function reviewed(block: PlanTaskBlock): boolean {
 }
 
 /** A rule over each plan: it passes when each planned issue has a plan and each plan passes, and
- * its evidence names each planned issue's plan, or its lack of one. */
+ * its evidence names each planned issue's plan, or its lack of one, and each upload of its plan
+ * the replay stored nothing of (unstoredPlansSay). */
 function eachPlan(
   evidence: OwnerCasesEvidence,
   judge: (plan: PlanWrite, implementing: PlanTaskBlock[]) => { pass: boolean; evidence: string },
@@ -390,14 +432,16 @@ function eachPlan(
     return { pass: false, evidence: `${prefix}${noPlan(evidence)}`, counts: { plans: 0 } };
   const verdicts = evidence.case.plans.map((issue) => {
     const plan = plans.get(issue);
-    if (plan === undefined) return { pass: false, evidence: `${issue} has no plan write` };
+    const unstored = unstoredPlansSay(evidence, issue);
+    if (plan === undefined)
+      return { pass: false, evidence: `${issue} has no plan write${unstored}` };
     const implementing = planTaskBlocks(plan.markdown).filter((block) =>
       block.steps.map(roleOf).includes("implementer")
     );
     const verdict = judge(plan, implementing);
     return {
       ...verdict,
-      evidence: `${issue}'s ${plan.name} (line ${plan.line}): ${verdict.evidence}`,
+      evidence: `${issue}'s ${plan.name} (line ${plan.line}): ${verdict.evidence}${unstored}`,
     };
   });
   const passing = verdicts.filter((verdict) => verdict.pass).length;

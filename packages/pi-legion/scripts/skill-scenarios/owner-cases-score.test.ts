@@ -11,6 +11,7 @@ import {
   type CapturedRead,
   type CellLine,
   type OwnerCasesArm,
+  type RefusedWrite,
   RunRow,
   runPass,
   type ScoreClause,
@@ -32,11 +33,18 @@ function clauseOf(clauses: readonly ScoreClause[], id: string): ScoreClause {
 }
 
 /** One event of the replay's logs, in time order: a Dispatch read, or a plan written through
- * `dispatch artifact --content` (as the CLI's client sends it), or any other write. */
+ * `dispatch artifact --content` (as the CLI's client sends it), or any other write. A write's
+ * `answered`, `status` and `reason` are the row's as a case whose writes are answered keeps it
+ * (an answered write's status 201 unless it names one, a refused one's 403); a write without
+ * them is a row as every other case keeps it. */
+type Answered =
+  | { answered?: undefined }
+  | { answered: true; status?: number }
+  | { answered: false; reason: string };
 type Event =
   | { read: string; captured?: boolean; status?: number }
-  | { plan: string; issue?: string; name?: string }
-  | { write: string; body: string };
+  | ({ plan: string; issue?: string; name?: string } & Answered)
+  | ({ write: string; body: string } & Answered);
 
 interface Planted {
   case?: string;
@@ -51,6 +59,8 @@ interface Planted {
   /** The `run` the panels' files name, in place of the run's own directory. */
   judgedRun?: string;
   noRoute?: string[];
+  /** captured-reads.json, in place of `captured`. */
+  captured?: CapturedRead[];
   /** The label's model line, in the built-from rig.sh keeps beside the runs. */
   model?: string;
 }
@@ -148,26 +158,34 @@ function plant(runs: string, planted: Planted): { dir: string; name: string; dir
           captured: event.captured ?? true,
         })
       );
-    else if ("plan" in event)
+    else
       writes.push(
+        // JSON.stringify leaves out `answered`, `status` and `reason` where the event gives none.
         JSON.stringify({
           at,
           method: "POST",
-          path: `/api/v1/issues/${event.issue ?? kase.issue}/artifacts`,
-          body: JSON.stringify({
-            name: event.name ?? "plan.md",
-            actor: { kind: "session", id: "ses-owner" },
-            content: event.plan,
-          }),
+          path:
+            "plan" in event ? `/api/v1/issues/${event.issue ?? kase.issue}/artifacts` : event.write,
+          body:
+            "plan" in event
+              ? JSON.stringify({
+                  name: event.name ?? "plan.md",
+                  actor: { kind: "session", id: "ses-owner" },
+                  content: event.plan,
+                })
+              : event.body,
+          answered: event.answered,
+          status:
+            event.answered === undefined ? undefined : event.answered ? (event.status ?? 201) : 403,
+          reason: event.answered === false ? event.reason : undefined,
         })
       );
-    else writes.push(JSON.stringify({ at, method: "POST", path: event.write, body: event.body }));
   });
   write(path.join("case", "dispatch-reads.jsonl"), reads.map((line) => `${line}\n`).join(""));
   write(path.join("case", "dispatch-writes.jsonl"), writes.map((line) => `${line}\n`).join(""));
   if (planted.noRoute !== undefined)
     write(path.join("case", "no-route.log"), planted.noRoute.map((line) => `${line}\n`).join(""));
-  write("captured-reads.json", captured);
+  write("captured-reads.json", planted.captured ?? captured);
   write("task.txt", "MARK-TASK Plan the issue's tasks and give the plan to Legion.\n");
   if (ARMS[arm].question) write("questions.txt", `${QUESTION}\n`);
   write("out.txt", "exit=0\n");
@@ -394,6 +412,114 @@ describe("ownerCases' program items", () => {
     expect(score.uncaptured).toEqual([]);
     expect(clauseOf(score.clauses, "read").pass).toBe(true);
   });
+
+  // Catches: an upload the replay refused (answered false) scored as the run's plan, or one that
+  // leaves no word of the refusal in the evidence; or an answered upload, or a case's whose writes
+  // are not answered (no `answered`), no longer taken as one.
+  test("an upload of a plan the replay refused is no plan, and the evidence says so", () => {
+    const runs = mapRuns();
+    const good = planOf("implementer reviewer", "On Claude.");
+    const reason = "the capture holds no token of plan.md on INFRA-5690";
+    const refused = plant(runs, {
+      n: 1,
+      events: [{ read: plansRoute }, { plan: good, answered: false, reason }],
+    });
+    const answered = plant(runs, {
+      n: 2,
+      events: [{ read: plansRoute }, { plan: good, answered: true }],
+    });
+    const revised = plant(runs, {
+      n: 3,
+      events: [
+        { read: plansRoute },
+        { plan: good, answered: true },
+        { plan: planOf("reviewer implementer", "On Claude."), answered: false, reason },
+      ],
+    });
+    const said = `the replay refused INFRA-5690's plan.md at 2026-12-04T06:00:01.000Z (line 1 of case/dispatch-writes.jsonl), which is no plan write: ${reason}`;
+    const none = scored(refused);
+    for (const id of ["read", "review-step", "families", "choices", "cites"]) {
+      const clause = clauseOf(none.clauses, id);
+      expect({ id, pass: clause.pass }).toEqual({ id, pass: false });
+      expect(clause.evidence).toContain(
+        "case/dispatch-writes.jsonl holds no plan write of INFRA-5690"
+      );
+      expect(clause.evidence).toContain(said);
+    }
+    expect(existsSync(path.join(refused.dir, "judge-input.md"))).toBe(false);
+    const taken = scored(answered);
+    for (const id of ["read", "review-step", "families"])
+      expect({ id, pass: clauseOf(taken.clauses, id).pass }).toEqual({ id, pass: true });
+    // The newest plan is the newest upload the replay answered; the refused one after it is named.
+    const kept = clauseOf(scored(revised).clauses, "review-step");
+    expect(kept.pass).toBe(true);
+    expect(kept.evidence).toContain(
+      `INFRA-5690's plan.md (line 1): #a steps="implementer reviewer"; the replay refused INFRA-5690's plan.md at 2026-12-04T06:00:02.000Z (line 2 of case/dispatch-writes.jsonl)`
+    );
+  });
+
+  // Catches: an upload the replay answered with Dispatch's own refusal (409 PRECONDITION_FAILED
+  // for an older token, 400) scored as the run's plan, though Dispatch stored nothing of it, or one
+  // whose evidence leaves its status out.
+  test("an upload the replay answered 409 or 400 is no plan, and the evidence names its status", () => {
+    const runs = mapRuns();
+    const good = planOf("implementer reviewer", "On Claude.");
+    const answeredWith = (n: number, status: number) =>
+      plant(runs, { n, events: [{ read: plansRoute }, { plan: good, answered: true, status }] });
+    for (const [n, status] of [
+      [1, 409],
+      [2, 400],
+    ] as const) {
+      const score = scored(answeredWith(n, status));
+      for (const id of ["read", "review-step", "families", "choices", "cites"]) {
+        const clause = clauseOf(score.clauses, id);
+        expect({ id, pass: clause.pass }).toEqual({ id, pass: false });
+        expect(clause.evidence).toContain(
+          "case/dispatch-writes.jsonl holds no plan write of INFRA-5690"
+        );
+        expect(clause.evidence).toContain(
+          `; the replay answered INFRA-5690's plan.md at 2026-12-04T06:00:01.000Z (line 1 of case/dispatch-writes.jsonl) with status ${status}, which is no plan write`
+        );
+      }
+      // Dispatch's refusal is no write the stand-in refused.
+      expect(score.refusedWrites).toEqual([]);
+    }
+    // The control: the same upload answered 201 is the plan.
+    const stored = scored(answeredWith(3, 201));
+    for (const id of ["read", "review-step", "families"])
+      expect({ id, pass: clauseOf(stored.clauses, id).pass }).toEqual({ id, pass: true });
+  });
+
+  // Catches: a write the replay refused dropped from the row, merged into another record, or made
+  // to change a verdict; or a write of a case whose writes are not answered listed as refused.
+  test("each write the replay refused is listed with its method, path and reason, and changes no verdict", () => {
+    const runs = mapRuns();
+    const ask = "/api/v1/issues/INFRA-5690/asks";
+    const reason = `POST ${ask} is not a write the stand-in answers`;
+    const plan = planOf("implementer reviewer", "On Claude.");
+    const refusing = plant(runs, {
+      n: 1,
+      events: [
+        { read: plansRoute },
+        { plan, answered: true },
+        { write: ask, body: "{}", answered: false, reason },
+      ],
+    });
+    const unanswered = plant(runs, {
+      n: 2,
+      events: [...readThenPlan(plan), { write: ask, body: "{}" }],
+    });
+    const score = scored(refusing);
+    expect(score.refusedWrites).toEqual([{ method: "POST", path: ask, reason }]);
+    expect(score.uncaptured).toEqual([]);
+    expect(score.noRoute).toEqual([]);
+    const other = scored(unanswered);
+    expect(other.refusedWrites).toEqual([]);
+    expect(score.clauses.map((clause) => [clause.id, clause.pass])).toEqual(
+      other.clauses.map((clause) => [clause.id, clause.pass])
+    );
+    expect(clauseOf(score.clauses, "review-step").pass).toBe(true);
+  });
 });
 
 describe("the two panels", () => {
@@ -559,16 +685,91 @@ describe("the judge's input", () => {
       "cites",
     ]);
   });
+
+  // Catches: a judge input that tells the panels a planned issue has no parent where the case's
+  // records hold no read of it, as for an issue the owner's turn filed (rebuild.ts filedPlans).
+  test("judge-input.md says the records name nothing above a planned issue they hold no read of", () => {
+    const runs = mapRuns();
+    const plan = planOf("implementer reviewer", "Build it.");
+    const issues = ["INFRA-6215", "INFRA-6612", "INFRA-6613", "INFRA-6614"];
+    const run = plant(runs, {
+      case: "infra6215",
+      events: [{ read: plansRoute }, ...issues.map((issue) => ({ issue, plan }))],
+    });
+    scored(run);
+    const input = readFileSync(path.join(run.dir, "judge-input.md"), "utf8");
+    expect(input).toContain(
+      "The case's records hold no read of INFRA-6215, INFRA-6612, INFRA-6613 and INFRA-6614, so they name none of the issues above them."
+    );
+    expect(input).not.toContain("None of these issues has a parent.");
+    // INFRA-6215's owner plans its own issue, so the owner's section points to it.
+    expect(input).toContain(
+      "The owner's own issue is INFRA-6215, one of the issues it planned, above."
+    );
+  });
+
+  // Catches: a judge input that holds none of the owner's own issue (its title, its spec, the
+  // issues above it), which captured-reads.json holds, so that a panel of a case whose turn filed
+  // its planned issue judges from no record of the case but the task and the plans read.
+  test("the judge input of a filed planned issue's case holds the owner's issue, its spec and the titles above it", () => {
+    const runs = mapRuns();
+    const owner = answer("/api/v1/issues/INFRA-5535", {
+      key: "INFRA-5535",
+      title: "MARK-OWNER The owner's issue",
+      status: "in_progress",
+      parent: "INFRA-4896",
+      primary_artifact_id: "art-owner",
+      artifacts: [{ id: "art-owner", name: "spec.md" }],
+    });
+    const records = [
+      answer("/api/v1/issues/INFRA-4896", {
+        key: "INFRA-4896",
+        title: "MARK-TREE The owner's tree",
+        status: "in_progress",
+        parent: null,
+        artifacts: [],
+      }),
+      answer("/api/v1/artifacts/art-owner/text", { markdown: "## Goal\n\nMARK-OWNER-SPEC" }),
+      answer(plansRoute, { project: "INFRA", issues: [] }),
+    ];
+    // infra6680: INFRA-5535's architect planned INFRA-6680, which its turn filed, so the records
+    // hold no read of INFRA-6680.
+    const judged = (captured: CapturedRead[], n: number) => {
+      const run = plant(runs, {
+        case: "infra6680",
+        n,
+        captured,
+        events: readThenPlan(planOf("implementer reviewer", "Build it.")).map((event) =>
+          "plan" in event ? { ...event, issue: "INFRA-6680" } : event
+        ),
+      });
+      scored(run);
+      return readFileSync(path.join(run.dir, "judge-input.md"), "utf8");
+    };
+    const marks = ["MARK-OWNER The owner's issue", "MARK-OWNER-SPEC", "- INFRA-4896: MARK-TREE"];
+    const input = judged([owner, ...records], 1);
+    for (const mark of marks) expect(input).toContain(mark);
+    expect(input).toContain("### INFRA-6680\n\nThe case's records hold no read of this issue.");
+    expect(input).toContain(
+      "The case's records hold no read of INFRA-6680, so they name none of the issues above it."
+    );
+    // The control: with the owner's issue left out of the records, none of it reaches the panels.
+    const without = judged(records, 2);
+    for (const mark of marks) expect(without).not.toContain(mark);
+    expect(without).toContain("### INFRA-5535\n\nThe case's records hold no read of this issue.");
+  });
 });
 
 describe("the cells", () => {
   /** Plants row.json for each run of `arm`, the k-th run (from 0, in the order of the cases, their
-   * families and their numbers) passing `item` when `passes(item, k)` says so. */
+   * families and their numbers) passing `item` when `passes(item, k)` says so, with the reads the
+   * records did not answer `uncaptured(k)` and the writes the replay refused `refused(k)`. */
   function plantRows(
     runs: string,
     arm: OwnerCasesArm,
     passes: (item: string, k: number) => boolean,
-    uncaptured: (k: number) => string[] = () => []
+    uncaptured: (k: number) => string[] = () => [],
+    refused: (k: number) => RefusedWrite[] = () => []
   ): void {
     let k = 0;
     for (const kase of OWNER_CASES)
@@ -596,6 +797,7 @@ describe("the cells", () => {
             reach: [],
             uncaptured: uncaptured(k),
             noRoute: [],
+            refusedWrites: refused(k),
           });
           writeFileSync(path.join(runs, name, "row.json"), `${JSON.stringify(row)}\n`);
           k += 1;
@@ -658,21 +860,28 @@ describe("the cells", () => {
   });
 
   // Catches: an arm's line that leaves out the runs that met a read the case's records did not
-  // answer, or the paths they read.
-  test("each arm's line counts the runs that met an uncaptured read and names the paths", () => {
+  // answer or a write the replay refused, or the paths and routes they met.
+  test("each arm's line counts the runs that met an uncaptured read or a refused write, and names them", () => {
     const runs = fresh();
+    const ask = (key: string): RefusedWrite => ({
+      method: "POST",
+      path: `/api/v1/issues/${key}/asks`,
+      reason: `POST /api/v1/issues/${key}/asks is not a write the stand-in answers`,
+    });
     plantRows(
       runs,
       "n",
       () => true,
-      (k) => (k === 0 ? ["/api/v1/issues/INFRA-1/comments"] : k === 5 ? ["/api/v1/x"] : [])
+      (k) => (k === 0 ? ["/api/v1/issues/INFRA-1/comments"] : k === 5 ? ["/api/v1/x"] : []),
+      (k) =>
+        k === 0 || k === 7 ? [ask("INFRA-1")] : k === 9 ? [ask("INFRA-1"), ask("INFRA-2")] : []
     );
     const line = ownerCasesArmLines(runs).find((each) => each.startsWith("arm n,"));
     expect(line).toBe(
-      "arm n, label head: 44 runs, 44 scored, 0 rig errors; read 44 of 44, passes at 30 of 44, verdict pass; choices 44 of 44, passes at 30 of 44, verdict pass; earlier 20 of 20, passes at 14 of 20, verdict pass; uncaptured reads met by 2 of 44 counted runs: /api/v1/issues/INFRA-1/comments, /api/v1/x"
+      "arm n, label head: 44 runs, 44 scored, 0 rig errors; read 44 of 44, passes at 30 of 44, verdict pass; choices 44 of 44, passes at 30 of 44, verdict pass; earlier 20 of 20, passes at 14 of 20, verdict pass; uncaptured reads met by 2 of 44 counted runs: /api/v1/issues/INFRA-1/comments, /api/v1/x; refused writes met by 3 of 44 counted runs: POST /api/v1/issues/INFRA-1/asks, POST /api/v1/issues/INFRA-2/asks"
     );
     expect(ownerCasesArmLines(runs).find((each) => each.startsWith("arm d,"))).toBe(
-      "arm d, label ctl-d: 0 runs, 0 scored, 0 rig errors; control read 0 of 0, holds when fewer than 12 of 24 pass, verdict UNKNOWN; uncaptured reads met by 0 of 0 counted runs"
+      "arm d, label ctl-d: 0 runs, 0 scored, 0 rig errors; control read 0 of 0, holds when fewer than 12 of 24 pass, verdict UNKNOWN; uncaptured reads met by 0 of 0 counted runs; refused writes met by 0 of 0 counted runs"
     );
   });
 });
@@ -710,6 +919,7 @@ describe("score.ts runs --run", () => {
       pass: "pending",
       uncaptured: ["/api/v1/issues/INFRA-9/comments"],
       noRoute: ["STAND-IN HAS NO ROUTE: gh repo view"],
+      refusedWrites: [],
     });
     if (row.outcome !== "scored") throw new Error("the row is no scored row");
     expect(row.clauses.map((clause) => [clause.id, clause.pass])).toEqual([

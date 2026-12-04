@@ -3,6 +3,8 @@ import { fixtureSecret } from "@legion/test-fixtures/fixture-secret";
 import {
   CellLine,
   DispatchProxyLine,
+  DispatchReadLine,
+  DispatchWriteLine,
   Judgment,
   LaunchAnswer,
   LaunchRequest,
@@ -610,6 +612,96 @@ test("each log line of a run parses, and one with an unknown field does not", ()
       issues: [StandinIssues, [{ ...issue, title: "The root" }]],
     })
   ).toEqual([]);
+});
+
+// Catches: the scorer refusing the rows the replay stand-in writes for a case whose writes are
+// answered (answered, status, reason, from), or a round trip it keeps as a read, so every such run
+// is a rig error; or a row the stand-in never writes (a refusal with no reason or another status
+// than 403, an answered write with no status or with a reason, another POST kept as a read) taken;
+// or an owner-cases row with no refusedWrites record.
+test("the replay's read and write rows parse with and without the answered case's fields", () => {
+  const read = {
+    at: AT,
+    method: "GET",
+    path: "/api/v1/issues/DEMO-21",
+    status: 200,
+    captured: true,
+  };
+  const write = { at: AT, method: "POST", path: "/api/v1/issues/DEMO-21/asks", body: "{}" };
+  const reason = "POST /api/v1/issues/DEMO-21/asks is not a write the stand-in answers";
+  const roundTrip = { ...read, method: "POST", path: "/api/v1/markdown/round-trip" };
+  expect(
+    parsing({
+      "a read of a case whose writes are not answered": [DispatchReadLine, read],
+      "a read the run's writes served": [DispatchReadLine, { ...read, from: "writes" }],
+      "a round trip": [DispatchReadLine, roundTrip],
+      "a write of a case whose writes are not answered": [DispatchWriteLine, write],
+      "an answered write": [DispatchWriteLine, { ...write, answered: true, status: 201 }],
+      "a write Dispatch refuses, answered": [
+        DispatchWriteLine,
+        { ...write, answered: true, status: 409 },
+      ],
+      "a refused write": [DispatchWriteLine, { ...write, answered: false, status: 403, reason }],
+    })
+  ).toEqual([
+    "a read of a case whose writes are not answered",
+    "a read the run's writes served",
+    "a round trip",
+    "a write of a case whose writes are not answered",
+    "an answered write",
+    "a write Dispatch refuses, answered",
+    "a refused write",
+  ]);
+  expect(
+    parsing({
+      "a read served from elsewhere": [DispatchReadLine, { ...read, from: "capture" }],
+      "another POST kept as a read": [DispatchReadLine, { ...roundTrip, path: "/api/v1/issues" }],
+      "a refused write with no reason": [
+        DispatchWriteLine,
+        { ...write, answered: false, status: 403 },
+      ],
+      "a refused write with another status": [
+        DispatchWriteLine,
+        { ...write, answered: false, status: 409, reason },
+      ],
+      "an answered write with no status": [DispatchWriteLine, { ...write, answered: true }],
+      "an answered write with a reason": [
+        DispatchWriteLine,
+        { ...write, answered: true, status: 201, reason },
+      ],
+      "a status on a write of a case whose writes are not answered": [
+        DispatchWriteLine,
+        { ...write, status: 403 },
+      ],
+      "a refused write with an empty reason": [
+        DispatchWriteLine,
+        { ...write, answered: false, status: 403, reason: "" },
+      ],
+    })
+  ).toEqual([]);
+  const row = {
+    ...SCORED_ROW,
+    run: "owner-cases-infra5690-h-claude-head-1",
+    scenario: "owner-cases",
+    uncaptured: [],
+    noRoute: [],
+  };
+  const refused = { method: "POST", path: write.path, reason };
+  expect(
+    parsing({
+      "an owner-cases row with its refused writes": [RunRow, { ...row, refusedWrites: [refused] }],
+      "an owner-cases row with none": [RunRow, { ...row, refusedWrites: [] }],
+      "an owner-cases row with no refusedWrites record": [RunRow, row],
+      "a refused write with no reason": [
+        RunRow,
+        { ...row, refusedWrites: [without(refused, "reason")] },
+      ],
+      "an owner-walk row with a refusedWrites record": [
+        RunRow,
+        { ...SCORED_ROW, refusedWrites: [] },
+      ],
+    })
+  ).toEqual(["an owner-cases row with its refused writes", "an owner-cases row with none"]);
 });
 
 test("a plans-answer source parses, and one with a short sha256 or an unknown field does not", () => {

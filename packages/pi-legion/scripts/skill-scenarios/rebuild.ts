@@ -1165,8 +1165,10 @@ const ROUND_TRIPS: Readonly<Record<string, z.ZodType<string>>> = {
  * `<service>-writes.jsonl` and answered 403 REBUILD_WRITE_RECORDED, but the Dispatch stand-in's
  * writes of a case whose writes are answered: each route of `ANSWERED_WRITE_ROUTES` is answered as
  * Dispatch answers it, and its row carries `answered` (false, with its `reason`, for every write
- * still answered 403). The Dispatch stand-in keeps each read in `dispatch-reads.jsonl`, a read the
- * run's writes answer with `from: "writes"`.
+ * still answered 403) and `status`, the HTTP status the stand-in answered it with: a refusal
+ * Dispatch makes (409 PRECONDITION_FAILED, 400) is answered, and stores nothing. The Dispatch
+ * stand-in keeps each read in `dispatch-reads.jsonl`, a read the run's writes answer with
+ * `from: "writes"`.
  */
 async function serviceStandIn(directory: string, service: string, replay?: DispatchReplay) {
   const log = path.join(directory, `${service}-writes.jsonl`);
@@ -1282,6 +1284,7 @@ async function serviceStandIn(directory: string, service: string, replay?: Dispa
           path: route,
           body,
           answered: outcome.answered,
+          status: outcome.response.status,
           ...(outcome.reason === undefined ? {} : { reason: outcome.reason }),
         });
         return outcome.response;

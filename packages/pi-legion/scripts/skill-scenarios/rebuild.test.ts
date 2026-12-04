@@ -2141,7 +2141,7 @@ const answeredKase = RebuildCase.parse({
   },
 });
 
-type AnsweredRow = WriteRow & { answered?: boolean; reason?: string };
+type AnsweredRow = WriteRow & { answered?: boolean; status?: number; reason?: string };
 type ServedRow = ReadRow & { from?: string };
 
 /** `dispatch issue` filing a child of `parent` titled `title`, its spec on standard input. */
@@ -2371,6 +2371,58 @@ test("rebuild refuses and keeps a planning case's write outside the answered set
       reason: "POST /api/v1/issues/DEMO-21/asks is not a write the stand-in answers",
     }),
   ]);
+});
+
+// Catches: a write row of an answered run that does not say the status the stand-in answered it
+// with, so the scorer cannot tell an upload Dispatch stores (201) from one it refuses (409
+// PRECONDITION_FAILED, which stores nothing); or a row of a case whose writes are not answered
+// that carries a status, which INFRA-5581's rows do not.
+test("rebuild keeps on each answered write's row the status the stand-in answered it with", async () => {
+  const upload = ["artifact", "--issue", "DEMO-30", "--name", "plan.md", "--content-file", "-"];
+  const older = JSON.stringify({ document: `sha256:${"d".repeat(64)}` });
+  const commands = [
+    filing("Child one"),
+    { args: upload, stdin: "# Plan\n\nOne task.\n" },
+    { args: [...upload, "--force", "--precondition-json", older], stdin: "# Plan\n\nTwo tasks.\n" },
+    {
+      args: [
+        ...["ask", "--issue", "DEMO-21", "--question"],
+        "Ship DEMO-21 in one task on Friday, or in two by Monday? I recommend two.",
+        ...["--option", "One task: ships Friday", "--option", "Two tasks: ships Monday"],
+      ],
+    },
+  ];
+  let runs: CliRun[] = [];
+  const { run } = await stagePlanningRun(
+    async (cwd, agent) => {
+      runs = await agentDispatch(cwd, agent, commands);
+    },
+    { input: answeredKase }
+  );
+  expect(runs.map(({ code }) => code)).toEqual([0, 0, 1, 1]);
+  expect(runs[2]?.stdout).toContain("PRECONDITION_FAILED");
+  expect(
+    (await answeredRows(run)).map(({ path, answered, status }) => [path, answered, status])
+  ).toEqual([
+    ["/api/v1/issues", true, 201],
+    ["/api/v1/issues/DEMO-30/artifacts", true, 201],
+    ["/api/v1/issues/DEMO-30/artifacts", true, 409],
+    ["/api/v1/issues/DEMO-21/asks", false, 403],
+  ]);
+
+  // The control: the same commands in a case whose writes are not answered keep rows with no
+  // answered and no status.
+  const { run: unanswered } = await stagePlanningRun(async (cwd, agent) => {
+    await agentDispatch(cwd, agent, commands);
+  });
+  const rows = await answeredRows(unanswered);
+  expect(rows.map(({ method, path }) => [method, path])).toContainEqual([
+    "POST",
+    "/api/v1/issues/DEMO-21/asks",
+  ]);
+  expect(rows.map((row) => Object.keys(row).sort())).toEqual(
+    rows.map(() => ["at", "body", "method", "path"])
+  );
 });
 
 // Catches: a case without world.writes answering any write, or keeping its rows otherwise than
