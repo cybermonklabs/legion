@@ -69,6 +69,7 @@ import {
   requestFor,
   type SentRequest,
   sameAddress,
+  sameAddressSendNote,
   sendAttempt,
 } from "../conversation/send-request";
 import { useAgents } from "../conversation/useAgents";
@@ -769,11 +770,26 @@ export function ComposeDialog({ onClose }: { onClose: () => void }): ReactNode {
               )}
               {composer}
               {oneAddress !== undefined &&
-                additionalSends.map(({ id, refusal, request }) => (
-                  <p className={`text-sm ${textSecondaryOnSurface}`} key={id} role="status">
-                    {sameAddress(request, oneAddress) ? refusal.message : movedSendNote(request)}
-                  </p>
-                ))}
+                additionalSends.map(({ draft, id, request }) =>
+                  sameAddress(request, oneAddress) ? (
+                    <div
+                      className={`space-y-1 text-sm ${textSecondaryOnSurface}`}
+                      key={id}
+                      role="status"
+                    >
+                      <p>Dispatch has not confirmed this earlier send:</p>
+                      <p className="whitespace-pre-wrap [overflow-wrap:anywhere]">
+                        {/* The reading list's `compose-earlier-send` preserves the editor text. */}
+                        {draft.draft.body}
+                      </p>
+                      <p>{sameAddressSendNote(request.owner)}</p>
+                    </div>
+                  ) : (
+                    <p className={`text-sm ${textSecondaryOnSurface}`} key={id} role="status">
+                      {movedSendNote(request)}
+                    </p>
+                  )
+                )}
               {confirmingDiscard && !sending ? (
                 <DiscardDraftPrompt
                   onDiscard={() => closeIfIdle("discard")}

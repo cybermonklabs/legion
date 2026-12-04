@@ -306,6 +306,15 @@ export function movedSendNote(stopped: CarriedAddress): string {
   });
 }
 
+/** What an earlier unconfirmed Compose send says when the editor is still at its address. */
+export function sameAddressSendNote(owner: ComposerOwner): string {
+  const recovery = owner.kind === "session" ? "the recipient's session" : "Pending changes";
+  return (
+    "If you press Send here with this exact text, Compose uses the original key only while it is valid. " +
+    `If you close this dialog without discarding, find this send in ${recovery}.`
+  );
+}
+
 /** A send the reader stopped whose draft they have since moved to another address, which says so
  *  (`movedSendNote`). It ends as a stopped write does, with Retry and Discard. It keeps the
  *  address the stopped write went to (`stopped`), which a host that says the note in words of its

@@ -2170,6 +2170,15 @@ test("a returning recipient can send to another issue and still retry the origin
   }
 });
 
+function earlierSendNotice(body: string) {
+  const pane = within(screen.getByRole("dialog", { name: "New message" }));
+  const text = pane.getByText(body, { normalizer: (value) => value });
+  expect(text).toBeVisible();
+  const notice = text.closest<HTMLElement>('[role="status"]');
+  if (notice === null) throw new Error("The earlier send's text has no status notice.");
+  return within(notice);
+}
+
 test("resending a stopped send reuses its key and clears the newer refusal at that address", async () => {
   const original = "/aside Keep the original request.";
   const edited = "Send this instead.";
@@ -2199,7 +2208,15 @@ test("resending a stopped send reuses its key and clears the newer refusal at th
     await user.click(pane.getByRole("button", { name: "Send" }));
     await tick(0);
     expect(pane.getByText(`Couldn't send — ${refusal.message}`)).toBeVisible();
-    expect(pane.getByText(STOPPED_NOTE)).toBeVisible();
+    const notice = earlierSendNotice(original);
+    expect(
+      notice.getByText(/press Send here with this exact text.*original key only while it is valid/)
+    ).toBeVisible();
+    expect(
+      notice.getByText(/without discarding, find this send in the recipient's session/)
+    ).toBeVisible();
+    expect(notice.queryByRole("button", { name: "Retry" })).not.toBeInTheDocument();
+    expect(pane.queryByText(STOPPED_NOTE)).not.toBeInTheDocument();
     expect(pane.getByRole("button", { name: "Retry" })).toBeVisible();
     expect(pane.queryByRole("button", { name: "Discard" })).not.toBeInTheDocument();
     expect(send.mock.calls[editedAt]?.[0].body).toMatchObject({ body: edited });
@@ -2226,6 +2243,68 @@ test("resending a stopped send reuses its key and clears the newer refusal at th
     dialog.restore();
     realClock();
     getMessageThread.mockRestore();
+    send.mockRestore();
+  }
+});
+
+test("two stopped issue comments at one address show their own text beside the current refusal", async () => {
+  const stopped = [
+    "First  update\n\n[Read more](https://example.test/first)",
+    `<strong>Second update</strong>\n\n${"NoSpaces".repeat(12)}`,
+  ];
+  const current = "Use this third draft.";
+  const down = new ApiError(503, { code: "UNAVAILABLE", error: "The server is down" });
+  const refusal = new ApiError(400, {
+    code: "SEND_REFUSED",
+    error: "The third comment was refused",
+  });
+  const answer = Promise.withResolvers<never>();
+  const send = spyOn(api, "send").mockImplementation(async (request, bounds) => {
+    bounds.sent?.(request);
+    throw down;
+  });
+  const listIssues = mockIssueList();
+  const dialog = renderDialog();
+  jest.useFakeTimers();
+  const user = userOnFakeClock();
+  const pane = within(screen.getByRole("dialog", { name: "New message" }));
+  try {
+    await pickRecipients(user, ["Planner"]);
+    await pickIssue(user);
+    const field = pane.getByRole("textbox", { name: "Comment" });
+    for (const body of stopped) {
+      await user.clear(field);
+      await write(user, "Comment", body);
+      const at = send.mock.calls.length;
+      await stopCompose(user);
+      expect(send.mock.calls[at]?.[0].body).toMatchObject({
+        body: `[@Planner](dispatch://agent/planner-session)\n\n${body}`,
+      });
+    }
+
+    await user.clear(field);
+    await write(user, "Comment", current);
+    send.mockReturnValueOnce(answer.promise);
+    await user.click(pane.getByRole("button", { name: "Send" }));
+    await tick(0);
+    await act(async () => answer.reject(refusal));
+
+    expect(field).toHaveValue(current);
+    expect(pane.getByText(`Couldn't send — ${refusal.message}`)).toBeVisible();
+    expect(pane.getAllByRole("button", { name: "Retry" })).toHaveLength(1);
+    expect(pane.getAllByText("Dispatch has not confirmed this earlier send:")).toHaveLength(2);
+    for (const body of stopped) {
+      const notice = earlierSendNotice(body);
+      expect(
+        notice.getByText(/close this dialog without discarding, find this send in Pending changes/)
+      ).toBeVisible();
+      expect(notice.queryByRole("button", { name: "Retry" })).not.toBeInTheDocument();
+      expect(notice.queryByRole("link")).not.toBeInTheDocument();
+    }
+  } finally {
+    dialog.restore();
+    realClock();
+    listIssues.mockRestore();
     send.mockRestore();
   }
 });

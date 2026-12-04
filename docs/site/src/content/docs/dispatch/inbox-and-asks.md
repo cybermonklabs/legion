@@ -350,14 +350,16 @@ it asks **Discard draft?** first, and **Keep** leaves the message as it was.
 While a message is on its way, you cannot close the dialog or change recipients.
 If an earlier message, model change or thinking change to the same session delays your direct
 message, select **Stop trying** to stop the earlier request without leaving the dialog.
-Return to the original recipient and destination to see a stopped or refused send. Earlier
-unconfirmed sends at that destination stay visible in the editor. If you change the destination
-for that recipient, the editor names where each earlier unconfirmed message may have arrived,
-even after its key expires. It does not show a Dispatch refusal at another destination.
-An unchanged resend to the same destination retries a stopped send with its original key and
-request while the key is valid. If no such send matches, Compose makes a new request and keeps
-the earlier unconfirmed sends. A resend replaces every earlier Dispatch refusal for that
-recipient at the destination you send to.
+Return to the original recipient and destination to see a stopped or refused send.
+Below the editor, a separate notice shows the exact text you typed for each other unconfirmed
+send to that destination. The editor's **Retry** applies only to the send shown in the editor.
+If you change the destination for that recipient, the editor names where each earlier unconfirmed
+message may have arrived, even after its key expires. It does not show a Dispatch refusal at
+another destination.
+If you select **Send** with the same text and destination, Compose reuses the stopped send's
+original key and request only while the key is valid. If no such send matches, Compose makes a
+new request and keeps the earlier unconfirmed sends. A resend replaces every earlier Dispatch
+refusal for that recipient at the destination you send to.
 **Discard** drops all the stopped or refused one-recipient sends from the open dialog.
 
 **Send** stays where you pressed it while the message is on its way, and takes no second press.
