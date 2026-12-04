@@ -389,8 +389,8 @@ envoy-listener raise-holder-epochs
 
 It prints one line, `raised <n>; left <m> that a write changed first; left <k> unreadable; failed
 <f>`, and exits 0 only when `m`, `k` and `f` are 0. Run it while no listener serves the bucket, as
-the rehearsed restore of INFRA-6725's storage child runs it. A second run raises every claim
-again, which is safe.
+a restore of the role bucket runs it, after the restore and before any listener starts on the
+restored store. A second run raises every claim again, which is safe.
 
 ## Dispatch configuration
 

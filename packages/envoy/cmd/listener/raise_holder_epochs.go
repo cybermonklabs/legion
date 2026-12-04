@@ -37,9 +37,9 @@ one it carries, each in one write conditional on the claim it read, and prints o
 It exits 0 only when m, k and f are all 0, else 1, and 2 for bad arguments.
 
 Run it while no listener serves the bucket: a restore of the role bucket runs it after the
-restore and before any listener starts on the restored store, as the rehearsed restore of the
-storage child of INFRA-6725 does, so no epoch answered before the restore is answered again. A
-second run raises every claim again, which is safe: an epoch only ever rises.
+restore and before any listener starts on the restored store, so no epoch answered before the
+restore is answered again. A second run raises every claim again, which is safe: an epoch only
+ever rises.
 
 It reaches NATS as the listener does, with the listener's own settings (NATS_URLS,
 ENVOY_MACHINE_ID, the listener's NATS credential and, for an edge listener, ENVOY_EDGE_PROJECTS),
