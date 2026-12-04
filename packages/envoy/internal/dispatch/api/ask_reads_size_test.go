@@ -20,6 +20,8 @@ import (
 // of the reads. Statements that yield arguments for the next stage are explained before the
 // untimed read that obtains those arguments. The bare and threaded forms share measurements
 // up to the point where their statements or page sizes differ.
+// CI leaves DISPATCH_BENCH_DATABASE_URL unset, so the test skips there
+// (database-skips.sh's EXPECTED_SKIPS names it).
 func TestAskReadsAtProductionSize(t *testing.T) {
 	// Not parallel: it times statement planning and execution on the database openReadSize opens;
 	// another test could compete for CPU and PostgreSQL's shared buffers.
