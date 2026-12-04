@@ -10,6 +10,7 @@ import type {
 import type { BlockSchema } from "../../api/types";
 import { requestMermaidDrawing } from "../refs/mermaid-diagrams";
 import { importWhenOnline } from "../shell/DeploymentResilience";
+import { countDocumentWork } from "./document-counters";
 import type { WatchPicture } from "./picture-view";
 import type { AskBlockHost } from "./typed-block-drawing";
 
@@ -94,6 +95,7 @@ export const createEditor: CreateEditor = async (root, options) => {
     },
     drawMermaid: requestMermaidDrawing,
   });
+  countDocumentWork("editor");
   options.onConstructed?.(construction);
   const handle = await construction.bind();
   for (const [name, value] of Object.entries(editorAttributes)) {
@@ -106,5 +108,7 @@ export const createEditor: CreateEditor = async (root, options) => {
 // the editor library's, loaded with it, since the editor that binds it follows at once.
 export async function createDoc(): Promise<YDoc> {
   const { createProofDoc } = await importWhenOnline(() => import("@legion/proof-editor"));
-  return createProofDoc();
+  const doc = createProofDoc();
+  countDocumentWork("ydoc");
+  return doc;
 }

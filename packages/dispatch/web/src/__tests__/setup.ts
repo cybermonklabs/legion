@@ -11,6 +11,7 @@ import { notifyManager } from "@tanstack/react-query";
 import { resetPageGoing } from "../api/client";
 import { setDispatchOrigins } from "../api/origins";
 import { resetReachability } from "../api/reachability";
+import { resetDocumentCounts } from "../features/doc/document-counters";
 import { resetFormRefusals } from "../features/doc/form-refusals";
 import { resetWhereThePageLeftIt } from "../features/doc/readers-place";
 import { resetAnswerDrafts } from "../features/inbox/answer-drafts";
@@ -176,18 +177,14 @@ configure({
 afterEach(resetRouteAnswers);
 afterEach(forgetTestAnswers);
 
-class WebSocketStub {
+class WebSocketStub extends EventTarget {
   binaryType = "arraybuffer";
   identifier = 0;
   readyState = 0;
 
-  addEventListener(..._args: unknown[]): void {}
-
   close(): void {
     this.readyState = 3;
   }
-
-  removeEventListener(..._args: unknown[]): void {}
 
   send(..._args: unknown[]): void {}
 }
@@ -281,6 +278,8 @@ afterEach(resetWhereThePageLeftIt);
 // `afterEach` of that row, this preload's included (the hook order below).
 beforeEach(resetRowReferenceReadings);
 afterEach(resetRowReferenceReadings);
+beforeEach(resetDocumentCounts);
+afterEach(resetDocumentCounts);
 
 // A fake clock a test installed is put back here as well as in that test's own `finally` or its
 // file's `afterEach`, because Bun keeps it across files: a test that installs it and then fails

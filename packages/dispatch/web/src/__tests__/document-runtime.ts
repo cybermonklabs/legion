@@ -15,6 +15,7 @@ import type {
 
 import { installTypedBlocks } from "../features/doc/ask-block";
 import type { ConnectDocument } from "../features/doc/connection";
+import { countDocumentWork } from "../features/doc/document-counters";
 import {
   type CreateEditor,
   type EditorConstruction,
@@ -118,7 +119,9 @@ export function fakeDocumentRuntime(seed: { text?: string } = {}): FakeDocumentR
   // What the builds `createEditor` starts wait for before they answer, while a test holds them.
   let held: Promise<void> | undefined;
   const connect: ConnectDocument = (_artifactId, nextCallbacks) => {
+    countDocumentWork("socket");
     const doc = new Y.Doc();
+    countDocumentWork("ydoc");
     if (seed.text !== undefined) {
       const paragraph = new Y.XmlElement("paragraph");
       paragraph.insert(0, [new Y.XmlText(seed.text)]);
@@ -275,6 +278,7 @@ export function fakeDocumentRuntime(seed: { text?: string } = {}): FakeDocumentR
       setAccess: (access) => handle.setAccess(access),
       view: handle.view,
     };
+    countDocumentWork("editor");
     options.onConstructed?.(construction);
     if (held !== undefined) await held;
     return handle;

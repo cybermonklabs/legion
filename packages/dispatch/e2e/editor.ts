@@ -11,6 +11,7 @@ import {
 import { createDecoder, readVarUint } from "lib0/decoding";
 import { RECONNECT_SPREAD_MS } from "../web/src/api/live-socket";
 import type { Ask } from "../web/src/api/types";
+import type { DocumentCounts } from "../web/src/features/doc/document-counters";
 
 import { createIssue, createProject, getArtifactBlocks, getArtifactText, getIssue } from "./api";
 import { settledState } from "./settled";
@@ -368,6 +369,24 @@ export function countDocumentSockets(page: Page, documentId?: string): () => num
     }
   });
   return () => count;
+}
+
+/** Reads the app's construction counts, including work that has already been torn down. */
+export function readDocumentCounts(page: Page): Promise<DocumentCounts> {
+  return page.evaluate(() => {
+    const counts = window.__dispatchDocumentCounts;
+    if (counts === undefined) {
+      throw new Error("window.__dispatchDocumentCounts is missing");
+    }
+    if (counts === null || typeof counts !== "object") {
+      throw new Error("window.__dispatchDocumentCounts is malformed");
+    }
+    const { sockets, ydocs, editors } = counts;
+    if (![sockets, ydocs, editors].every((count) => Number.isSafeInteger(count) && count >= 0)) {
+      throw new Error("window.__dispatchDocumentCounts must contain three non-negative integers");
+    }
+    return { sockets, ydocs, editors };
+  });
 }
 
 /** Every fact this poll waits on lands in milliseconds: Playwright's default 100/250/500/1000

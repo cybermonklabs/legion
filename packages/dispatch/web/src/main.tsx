@@ -5,6 +5,9 @@ import { BrowserRouter } from "react-router-dom";
 
 import { APP_QUERY_DEFAULTS, DispatchQueryClient } from "./api/query-client";
 import { App } from "./app";
+// The document construction counters only tests read (`features/doc/document-counters.ts`),
+// published on every page so a page that never loads a document reads 0, not a missing count.
+import "./features/doc/document-counters";
 import { KeepNewIssuePage } from "./features/issue-page/new-page-parameter";
 import {
   DeploymentResilience,
