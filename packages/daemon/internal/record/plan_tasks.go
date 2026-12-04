@@ -109,6 +109,21 @@ func (s *Postgres) AssignTaskBranch(ctx context.Context, tx pgx.Tx, issue string
 	return branch, nil
 }
 
+// GaveBranchesToOneTask says whether each branch name the generation of issue gave went to the task
+// a plan of one held alone (plan_branches.one_task), true where it gave none: the rule by which
+// AssignTaskBranch counts no name the generation gave, and gives the issue's own branch again, to
+// the task a plan holds alone. A version that replaces the one task of a plan of one reads it
+// before the task it gives starts (the workflow's closeRemovedPullRequests), to know that task
+// goes on on the issue's branch and its pull request.
+func (s *Postgres) GaveBranchesToOneTask(ctx context.Context, tx pgx.Tx, issue string, generation uint64) (bool, error) {
+	var alone bool
+	if err := tx.QueryRow(ctx, `select not exists (select 1 from plan_branches where issue = $1 and generation = $2 and not one_task)`,
+		issue, int64(generation)).Scan(&alone); err != nil {
+		return false, fmt.Errorf("read whether each branch %s gave at generation %d went to the one task of a plan of one: %w", issue, generation, err)
+	}
+	return alone, nil
+}
+
 // SetJoinConflicts writes needs as the needs of task of the plan of issue at generation whose merge
 // into the branch the join of its needs is made on GitHub refused as a conflict, in place of what
 // the row held: the task's branch, or its join branch where it has several needs. Each end of a

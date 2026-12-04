@@ -3470,6 +3470,10 @@ type Store interface {
 	// It refuses a record that a list read or a row read made, which loads none of that memory
 	// (PullRequest.SettledHeads says why).
 	PutPullRequest(ctx context.Context, tx pgx.Tx, pr PullRequest) error
+	// DeletePullRequest deletes the row of issue's pull request on branch, the table's key, whatever
+	// its state, and keeps its clock as a clear does; a branch the record holds no row for deletes
+	// nothing.
+	DeletePullRequest(ctx context.Context, tx pgx.Tx, issue, branch string) error
 	// SetPullRequestBaseMoved writes the BaseMoved of issue's pull request on branch, the table's
 	// key, after, and no other field, so it leaves the pull request of each other task of the issue
 	// as it was: the one write a list read's record calls for (workflow's basePush), which
@@ -3973,6 +3977,10 @@ type Store interface {
 	// task of a plan of one. The generation's task rows are locked first, so two starts at one time
 	// never take one name.
 	AssignTaskBranch(ctx context.Context, tx pgx.Tx, issue string, generation uint64, task string) (string, error)
+	// GaveBranchesToOneTask says whether each branch name the generation of issue gave went to the
+	// task a plan of one held alone (plan_branches.one_task), true where it gave none: where it
+	// did, AssignTaskBranch gives the issue's own branch again to the task a plan holds alone.
+	GaveBranchesToOneTask(ctx context.Context, tx pgx.Tx, issue string, generation uint64) (bool, error)
 	// SetJoinConflicts writes the needs of task whose merge into the branch the join of its needs
 	// is made on GitHub refused as a conflict, in place of what the task held.
 	SetJoinConflicts(ctx context.Context, tx pgx.Tx, issue string, generation uint64, task string, needs []string) error
@@ -4308,6 +4316,10 @@ type Store interface {
 	// generation that serves the join of attempt, whatever its lease or its next_at: that join has
 	// not ended.
 	TaskBranchQueued(ctx context.Context, tx pgx.Tx, issue string, generation uint64, task string, attempt int) (bool, error)
+	// StepStopQueued says whether the outbox still holds a supervise row of issue whose op is
+	// step_stop, queued before the row before, whatever its lease or its next_at: the process of a
+	// stopped task's step may still run.
+	StepStopQueued(ctx context.Context, tx pgx.Tx, issue string, before int64) (bool, error)
 	// UnfinishedLanes is each (issue, lane) with a row of project still in the outbox, by issue
 	// then lane.
 	UnfinishedLanes(ctx context.Context, tx pgx.Tx, project string) ([]LaneKey, error)
