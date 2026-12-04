@@ -130,7 +130,7 @@ index ddf694b13fb47fa986d864fa5b478f9100f8a57e..cea24cbb520d24210c19540fb8f061cd
  		}),
 diff --git a/src/legion.ts b/src/legion.ts
 new file mode 100644
-index 0000000000000000000000000000000000000000..30abcad6bd414aac680e51184ea6b67ddfb78b1c
+index 0000000000000000000000000000000000000000..d4475bce2cd010c7762ae8c8aa10e01af71305bf
 --- /dev/null
 +++ b/src/legion.ts
 @@ -0,0 +1,564 @@
@@ -143,7 +143,7 @@ index 0000000000000000000000000000000000000000..30abcad6bd414aac680e51184ea6b67d
 +
 +const ESC = "\x1b";
 +const ANSI_RE = new RegExp(`${ESC}\\[[0-9;]*[a-zA-Z]`, "g");
-+const OSC_RE = new RegExp(`${ESC}\\].*?(?:\\x07|${ESC}\\\\)`, "g");
++const OSC_RE = new RegExp(`${ESC}\\][^\\x07\\x1b]*(?:\\x07|${ESC}\\\\)`, "g");
 +
 +const without_ansi = (value: string): string =>
 +	value.includes(ESC) ? value.replace(ANSI_RE, "").replace(OSC_RE, "") : value;
@@ -278,11 +278,11 @@ index 0000000000000000000000000000000000000000..30abcad6bd414aac680e51184ea6b67d
 +		source: cli_source('run "codegraph sync" to re-index ${reindex'),
 +		rules: [
 +			{
-+				pattern: /^([\d,]+ file is missing its symbols [—-]) run "codegraph sync" to re-index it: (.+)$/,
++				pattern: /^([^ ]+ file is missing its symbols [—-]) run "codegraph sync" to re-index it: (.+)$/,
 +				replacement: `$1 $2. ${CHANGED_FILE}`,
 +			},
 +			{
-+				pattern: /^([\d,]+ files are missing their symbols [—-]) run "codegraph sync" to re-index them: (.+)$/,
++				pattern: /^([^ ]+ files are missing their symbols [—-]) run "codegraph sync" to re-index them: (.+)$/,
 +				replacement: `$1 $2. ${CHANGED_FILES}`,
 +			},
 +		],
@@ -593,10 +593,10 @@ index 0000000000000000000000000000000000000000..30abcad6bd414aac680e51184ea6b67d
 +	return (raw) => {
 +		if (help) return undefined;
 +		const clean = without_ansi(raw);
-+		const fence_match = /^[ \t]*(`{3,}|~{3,})(.*)$/.exec(clean);
++		const fence_match = /^[ \t]*(`{3,}|~{3,})/.exec(clean);
 +		if (fence || fence_match || /^\d+\t/.test(clean)) {
 +			if (!fence && fence_match) fence = fence_match[1]!;
-+			else if (fence_match?.[1]?.startsWith(fence) && !fence_match[2]?.trim()) fence = "";
++			else if (fence_match?.[1]?.startsWith(fence) && !clean.slice(fence_match[0].length).trim()) fence = "";
 +			worktree_line = 0;
 +			freshness = false;
 +			return warnings_only ? undefined : clean;

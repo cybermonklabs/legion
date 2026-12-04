@@ -27,8 +27,8 @@ import {
   isSelfCheck,
   messageStream,
   type Request,
-  serveStandin,
   STANDIN_MODEL_ROLES,
+  serveStandin,
   standinModelsYml,
   systemText,
   type ToolResult,
@@ -43,8 +43,9 @@ const pluginName = "@bopstack/pi-codegraph";
 const installedPlugin = `/opt/omp-plugins/node_modules/${pluginName}`;
 const cli = "/opt/codegraph/bin/codegraph";
 const device = "xd://codegraph";
+const provider = "standin";
 const model = "standin-model";
-const modelRef = `standin/${model}`;
+const modelRef = `${provider}/${model}`;
 const messagesPath = "/anthropic/v1/messages";
 const parentPrompt = "Run the scratch CodeGraph text proof. CODEGRAPH-TEXT-PARENT.";
 const workerReport = "CODEGRAPH-TEXT-WORKER-FINISHED";
@@ -460,7 +461,10 @@ async function writeProfile(profile: string, base: string, overlay: string, conf
     configFiles = [deployedConfig, ...configFiles];
   }
   // The harness's single-model provider shape; keep the pod's config above intact.
-  await writeFile(join(agent, "models.yml"), standinModelsYml(base, [{ provider: "standin", models: [model] }]));
+  await writeFile(
+    join(agent, "models.yml"),
+    standinModelsYml(base, [{ provider, models: [model] }])
+  );
   // deep-worker asks for the `deep` role, which the harness's default roles leave out.
   const roles = new Set([...STANDIN_MODEL_ROLES, "deep"]);
   const disabled = new Set([
@@ -494,14 +498,14 @@ async function writeProfile(profile: string, base: string, overlay: string, conf
       if (match[1]) disabled.add(match[1]);
     }
   }
-  disabled.delete("standin");
+  disabled.delete(provider);
   // JSON is YAML; using it here keeps model and provider names quoted.
   await writeFile(
     overlay,
     JSON.stringify(
       {
-        enabledProviders: ["standin"],
-        enabledModels: ["standin/*"],
+        enabledProviders: [provider],
+        enabledModels: [`${provider}/*`],
         disabledProviders: [...disabled],
         modelRoles: Object.fromEntries([...roles].map((role) => [role, modelRef])),
         task: { agentModelOverrides: { "deep-worker": [modelRef] } },
