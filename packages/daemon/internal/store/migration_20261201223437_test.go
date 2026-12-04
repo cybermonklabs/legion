@@ -336,6 +336,7 @@ func seedTheWait(t *testing.T, store *Store, project string) {
 // The way back of the release that closes an issue when its checks pass, run as its header carries it:
 // block A for the one project, then block B. Block A prints the list a person keeps, the issue that
 // stood in verifying and its open defect, moves that issue to merging with status retro, and deletes
+<<<<<<< HEAD
 // the rows the release before cannot decode and keeps every other. Eight migrations stand above
 // this one. The test migrates the store through the outbox kinds' 20261203030347, so it holds six
 // of them, and their ways back run first, newest first: the outbox kinds', which replaced
@@ -350,6 +351,21 @@ func seedTheWait(t *testing.T, store *Store, project string) {
 // function, index and version recorded. That includes 20261201022639's outbox check, with
 // project_controller_publish among its kinds. A difference shows what the block leaves of this
 // migration or what it takes from the earlier store.
+=======
+// the rows the release before cannot decode and keeps every other. The test migrates the store
+// through the outbox kinds' 20261203030347, and the ways back of the six migrations above this
+// one run first, newest first: the outbox kinds', which replaced outbox_kind_check with a foreign
+// key and writes the check again from its table, 20261203030000_merged_into_issue_base's,
+// 20261202160500_branch_refusals' and 20261202072700_pull_requests_by_task's, which write no
+// check, the task copies', which wrote the check last, and 20261201223438_merged_new_work's, which
+// changes this migration's table of defects. The store holds no migration above 20261203030347,
+// whose own way back would run before theirs. Block B then leaves the store exactly as the store
+// of every migration below this one and the answer records' eight (answerRecordVersions), which
+// carry no way back, which is the store the release before boots on after the rollback: each
+// column, constraint, function, index and version recorded. That includes 20261201022639's outbox
+// check, with project_controller_publish among its kinds. A difference shows what the block leaves
+// of this migration or what it takes from the earlier store.
+>>>>>>> cd73f403cd9cf3c48823d3bb681e3033bb1759d9
 //
 // The negative control is block B without its drop of pending_task_deliveries.start_at: the store
 // then holds that column, which the store it is compared with lacks.
@@ -399,10 +415,10 @@ func TestTheWayBackOfDoneByChecks(t *testing.T) {
 	}
 
 	before := emptyStore(t)
-	migrateThrough(t, before, doneByChecksVersion-1)
+	migrateThroughKeepingTheAnswerRecords(t, before, doneByChecksVersion-1)
 	if got, want := schemaShape(t, store), schemaShape(t, before); !reflect.DeepEqual(got, want) {
 		extra, missing := shapeDiff(got, want)
-		t.Fatalf("the store after the way back is not the store of every migration below 20261201223437:\nit holds besides: %q\nit lacks: %q", extra, missing)
+		t.Fatalf("the store after the way back is not the store of every migration below 20261201223437 and the answer records:\nit holds besides: %q\nit lacks: %q", extra, missing)
 	}
 }
 
@@ -423,7 +439,10 @@ func TestTheWayBackRunsForEachProjectInAnyOrder(t *testing.T) {
 	// queued supervise starts, the phase step key's touches only phases, and this test compares the
 	// store with no store that lacks either, only with itself before block B.
 	seeded := func(t *testing.T) (*Store, *wayBackConn) {
-		store := migratedStore(t)
+		// Migrated through the outbox kinds and no migration above them, whose own way back would
+		// run before theirs, as TestTheWayBackOfDoneByChecks builds its store.
+		store := emptyStore(t)
+		migrateThrough(t, store, migrations.OutboxKinds)
 		seedTheWait(t, store, "ACME")
 		seedTheWait(t, store, "OTHER")
 		conn := openWayBackConn(t, store)
