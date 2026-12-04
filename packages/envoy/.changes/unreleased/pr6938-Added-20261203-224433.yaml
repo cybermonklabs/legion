@@ -6,8 +6,10 @@ body: |-
   the issues changed after that event, in the order of their newest event, each read examining at
   most 1,000 issues and answering `changed_through`, the next cursor, and `changed_complete`, with
   `total` null. Each item carries `last_event_id`, the id of the issue's newest event, from the new
-  column `issues.last_event_id`: statement triggers on `events` keep it for every writer, a process
-  of the release before included, and the boot fills it for the events stored before them. The
+  table `issue_last_event`, one row for each issue with an event, and not from a column of
+  `issues`, so an event's update of its issue changes no indexed column and can stay a heap-only
+  update: statement triggers on `events` keep the table for every writer, a process of the release
+  before included, and the boot fills it for the events stored before them. The
   `/api/v2` issue list now lists and counts only the issues of projects its reader may see, and
   `GET /api/v2/projects/{key}/issues` answers `404 PROJECT_NOT_FOUND` for a project the reader may
   not see. The unpaged `GET /api/v1/issues` of the present (no `as_of`) and with no judged

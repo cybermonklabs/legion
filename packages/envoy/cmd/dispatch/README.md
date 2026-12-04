@@ -2182,7 +2182,7 @@ So for each surface the two builds share, this is what build N+1 may change whil
 
 - **SQL.**
   Expand-then-contract across two releases (Database migrations, below), unchanged.
-  A column that a statement trigger keeps stays right while build N writes beside build N+1: build N's appends write no `issues.last_event_id`, which it does not know, and the trigger on `events` keeps the column for every event either build inserts (Database migrations, below, `20261203094525_events_issue_last_event_id`).
+  A table that a statement trigger keeps stays right while build N writes beside build N+1: build N's appends write no row of `issue_last_event`, which it does not know, and the insert trigger on `events` keeps the table for every event either build inserts (Database migrations, below, `20261203094525_events_issue_last_event`).
 
 - **Owner locks.**
   Both builds' writers of one issue, document or project exclude each other, so a write of either build decides on what the other committed.
@@ -3430,34 +3430,40 @@ It takes a row lock on each issue it writes, and skips each row another transact
 A row it skipped keeps its pair as it was, and the read probes that row until the row's next append fills the pair.
 Its census answers `0`: it writes only the two columns `20261125143901` adds in the same release, so it changes no value any reader had, and it cannot name them, since they do not exist when the census is taken.
 
-Migration `20261203094524_issues_last_event_id` adds `issues.last_event_id`, a nullable `bigint` with no default and no check: the id of the issue's newest event, the largest `events.id` of its events, and null for an issue with none.
+Migration `20261203094524_issue_last_event` creates `issue_last_event`, a table of its own that holds the id of each issue's newest event: one row for each issue that has an event, and no row for an issue with none.
+A row holds the issue's `key`, its primary key, which references `issues (key)` `on delete cascade`, so the row goes with its issue; the issue's `project_key`, which never changes; and `last_event_id`, the largest `events.id` of the issue's events.
 The `/api/v2` issue list's `changed_after=` reads the issues changed after a cursor in its order, and each `/api/v2` issue-list item carries it (Routes, below), so neither reads the event log.
-Its `alter table` writes only the catalog: it reads no row and rewrites none, and holds `ACCESS EXCLUSIVE` on `issues` for the catalog write alone, under the runner's `lock_timeout`.
-Its census answers `0`.
+The migration also creates the table's two indexes, `issue_last_event_last_event_id` on `(last_event_id, key)` and `issue_last_event_project_last_event_id` on `(project_key, last_event_id, key)`: the issues that have an event, in the order `changed_after=` reads them, across every project and within one.
+The table is new and holds no row, so each index is a plain `create index` in the migration's transaction, which reads no row.
+The foreign key takes `SHARE ROW EXCLUSIVE` on `issues` for the migration's short transaction, so a write of an issue waits for it, under `pgmigrate.LockTimeout`'s five seconds a try.
+Its census answers `0`: it reads no existing row, refuses none and rewrites none.
 
-Migration `20261203094525_events_issue_last_event_id` creates three functions and three statement triggers on `events`, which keep the column for every writer of an event.
-The `after insert` trigger (`referencing new table as appended`) raises the column of each issue the statement inserted events of to the largest id it inserted for that issue, and writes a row only where the column is null or below that id.
-Where the column is still null, it reads the issue's existing largest event id too, so an insert of a lower explicit id never leaves the column below an existing event.
-The `after delete` trigger (`referencing old table as removed`) reads again the largest event id of each issue the statement deleted events of, and writes only where that moved, so a delete of an issue's newest event moves the column to the event before it, or to null.
-The `after truncate` trigger sets every value to null, so a reset of the event log (`truncate events restart identity cascade`) leaves no id above the new events.
+`issues` carries no `last_event_id`, so every write of `issues` stays as it was before this release.
+The event append's `update issues` (`QueueAppendWithLogins` in `internal/dispatch/events/broker.go`) writes only `last_seq`, `last_event_at`, `last_event_at_seq` and `updated_at`, which no index of `issues` covers, so Postgres can make it a heap-only (HOT) update, which adds no entry to any index of `issues`.
+An indexed `last_event_id` on `issues` made every append write into every index of `issues`, the search index among them.
+In four load runs with one seed, one request mix and a 10-minute window, the column took the heap-only share of the updates of `issues` from 72.74% and 73.08% to 38.63% and 38.66%, and the WAL records from about 7.1 million to about 10.2 million.
+`issue_last_event` takes the index writes of each append onto its own two small indexes.
+
+Migration `20261203094525_events_issue_last_event` creates three functions and three statement triggers on `events`, which keep `issue_last_event` for every writer of an event.
+The `after insert` trigger (`referencing new table as appended`) writes, for each issue the statement inserted events of, the largest id it inserted for that issue, only where the issue has no row or a lower id.
+Where the issue has no row yet, it reads the issue's existing largest event id too, so an insert of a lower explicit id never leaves the row below an existing event.
+The `after delete` trigger (`referencing old table as removed`) reads again the largest remaining event id of each issue the statement deleted events of, writes it where it moved, and deletes the issue's row where no event remains, so a delete of an issue's newest event moves the row to the event before it, or removes the row.
+The `after truncate` trigger deletes every row, so a reset of the event log (`truncate events restart identity cascade`) leaves no id above the new events.
+Each project key a trigger writes is the issue's own, which it reads from `issues` by the issue's key.
 Each reads an issue's largest event id grouped by `issue_key`, which turns off the planner's min/max rewrite, whose backward scan of `events`' primary key would pass every newer event of other issues.
 They are triggers, rather than a write in the event append alone, because a process of an earlier release over this schema, a `COPY` with explicit ids and every test that seeds events with a bare insert write events without that code.
-The event append (`QueueAppendWithLogins` in `internal/dispatch/events/broker.go`) writes the column too, in the `update issues` that advances `last_seq`, so the insert trigger finds nothing to change after its insert and writes no second row version.
+The event append (`QueueAppendWithLogins` in `internal/dispatch/events/broker.go`) writes the table too, in the statement that inserts the event: it upserts the issue's row under the key and project key that its `update issues` returns, so the insert trigger finds the row current after its insert and writes nothing.
 Functions and triggers on `events` are the migration's only statements, which exempts it from the census's table-size limit (`internal/pgmigrate/exempt.go`): none of them reads a row of `events`.
 `create trigger` takes `SHARE ROW EXCLUSIVE` on `events`, which waits for every transaction that has inserted an event and holds new inserts back while it waits, under `pgmigrate.LockTimeout`'s five seconds a try.
 Its census answers `0`: a trigger runs only on later writes and rewrites no row already stored.
 
-Migrations `20261203094526_issues_last_event_id_index` and `20261203094527_issues_project_last_event_id_index` build `issues_last_event_id` on `issues (last_event_id, key)` and `issues_project_last_event_id` on `issues (project_key, last_event_id, key)`, each partial on `last_event_id is not null`: the issues that have an event, in the order `changed_after=` reads them, across every project and within one.
-Each is built `concurrently`, outside the runner's transaction (`-- pgmigrate:non-transactional`), so no read or write of an issue waits for the build, and is recovered from a failed build as `20261117100010` is (below).
-Their census answers `0`: an ordinary, non-unique index refuses and rewrites no row.
-
-The fill of the column for the events stored before `20261203094525`'s triggers is `store.FillIssueLastEventIDs`, which the boot runs after the migrations and before the server listens (`cmd/dispatch/main.go`), not a migration, as the `session_titles` fill is (`20261117100016`, below).
-Each batch is one short transaction that locks up to `store.IssueLastEventIDFillBatch` (1,000) issues that have an event and a null `last_event_id`, `for no key update skip locked`, and writes each one's largest event id under the insert trigger's guard, so a newer id that an append wrote meanwhile stays.
-A batch that locks nothing is followed by a count that waits on no lock: while an issue with an event still has a null value, which another transaction can hold, the fill waits, from 100 ms doubling to 2 s, and tries again, and it fails once such rows stay unfilled for 5 minutes.
+The fill of `issue_last_event` for the events stored before `20261203094525`'s triggers is `store.FillIssueLastEventIDs`, which the boot runs after the migrations and before the server listens (`cmd/dispatch/main.go`), not a migration, as the `session_titles` fill is (`20261117100016`, below).
+Each batch is one short transaction that locks up to `store.IssueLastEventIDFillBatch` (1,000) issues that have an event and no row of `issue_last_event`, `for no key update skip locked`, and upserts each one's largest event id under the triggers' guard, so a newer id that an append wrote meanwhile stays.
+A batch that locks nothing is followed by a count that waits on no lock: while an issue with an event still has no row, which another transaction's lock on the issue can cause, the fill waits, from 100 ms doubling to 2 s, and tries again, and it fails once such issues stay without a row for 5 minutes.
 The boot logs each batch and the total.
-A failure stops the boot (`slog.Error`, then exit 1): a process that served `changed_after=` over an unfilled column would leave out every earlier issue whose value is still null.
+A failure stops the boot (`slog.Error`, then exit 1): a process that served `changed_after=` over an unfilled table would leave out every earlier issue that has no row.
 Production runs two replicas under `strategy: RollingUpdate`, so the release before serves while this release's migrations and fill run, beside this release for the length of the rollout, and alone after a rollback (Two builds at once, above).
-That release names its own columns of `issues` and writes no `last_event_id`, and `20261203094525`'s insert trigger keeps the column for every event it appends, so `changed_after=` reads its changes too.
+That release neither reads nor writes `issue_last_event`, which changes no column of `issues`, and `20261203094525`'s insert trigger keeps the table for every event it appends, so `changed_after=` reads its changes too.
 
 Migrations `20261203101732_priority_members`, `20261203101733_priority_members_tuples` and `20261203101734_priority_members_fill` store the `advances` membership that `GET /api/v1/priorities` otherwise walks on every request, the walk from each asserted `advances` relation down `issues.parent_key`.
 `priority_members` holds one row for each priority and each issue its walk reaches: `own` where the issue's own newest `advances` tuple for that priority asserts it, `inherited` where an issue 1 to 32 links above it along `parent_key` does, and a row exists exactly when one of the two holds.
@@ -7119,7 +7125,7 @@ Each item below names a path with its method and identity, then its purpose.
   Only the issues of projects the reader may see are listed or counted:
   each request resolves the reader's projects once, and every statement of the list holds them, so an issue of a project the reader may not see is in no page and no `total`, whatever filter names it.
   `GET /api/v2/projects/{key}/issues` answers `404 PROJECT_NOT_FOUND` for a project the reader may not see, as for one that does not exist.
-  Each item carries `last_event_id`, the id of the issue's newest event, or `null` for an issue with none (`issues.last_event_id`, Database migrations, above); the items of `GET /api/v1/issues` do not carry it.
+  Each item carries `last_event_id`, the id of the issue's newest event, or `null` for an issue with none, which the list reads from `issue_last_event` (Database migrations, above); the items of `GET /api/v1/issues` do not carry it.
   A Dispatch from before the three filters answers each with `400 QUERY_KEY_UNKNOWN`, as every `/api/v2` route answers a query key it does not declare.
   It serves no read at a cut, as no `/api/v2` read does.
 
@@ -7142,7 +7148,7 @@ Each item below names a path with its method and identity, then its purpose.
     The largest `last_event_id` among the items is no cursor: a read that examined issues past its last match answers a `changed_through` above it.
     `total` is `null`, since a count would read every issue changed after the cursor, and an `offset` other than 0 beside `changed_after` is `400 INVALID_QUERY`.
     The page and the count of the issues the read examined come from one snapshot (one `repeatable read, read only` transaction).
-    Without `ancestor=` and `key=`, the read walks the index `issues_last_event_id`, or `issues_project_last_event_id` for one project, one entry at a time in its order, and stops once its page could fill; with either, it reads only the changes of the issues that filter keeps.
+    Without `ancestor=` and `key=`, the read walks `issue_last_event` through its index `issue_last_event_last_event_id`, or `issue_last_event_project_last_event_id` for one project, one entry at a time in its order, reads the issue of each entry by its key, and stops once its page could fill; with either, it reads only the changes of the issues that filter keeps.
 
 - `/api/v1/search?q=&project=&limit=&offset=` (GET; cookie, trusted header, or bearer)
 
