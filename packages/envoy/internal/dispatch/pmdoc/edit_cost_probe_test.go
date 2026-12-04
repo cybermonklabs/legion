@@ -542,36 +542,45 @@ func wholeStaleSpreads(before *Node, _ *Layout) (map[string]bool, bool) {
 	return staleSpreads(before)
 }
 
+// ownCopy is doc's tree deep-copied: the document each whole operation below runs on, so that the
+// answer a path-copying operation is held to is one no defect of that operation can move. P5
+// shares by pointer every top-level block it does not change, so an operation that writes into a
+// node it shares with its input changes the input tree; the whole operation it is compared with
+// reads a copy of that tree taken before the call and answers what the document held.
+func ownCopy(doc ValidDocument) ValidDocument {
+	return ValidDocument{doc: cloneNode(doc.Node())}
+}
+
 func wholePathCopySplice(doc ValidDocument, r Range, with *Node) (*Node, error) {
-	return doc.Splice(r, with)
+	return ownCopy(doc).Splice(r, with)
 }
 
 func wholePathCopyDeleteBlock(doc ValidDocument, id string) (*Node, error) {
-	return doc.DeleteBlock(id)
+	return ownCopy(doc).DeleteBlock(id)
 }
 
 func wholePathCopyDeleteTextblock(doc ValidDocument, r Range) (*Node, bool, error) {
-	return doc.DeleteTextblock(r)
+	return ownCopy(doc).DeleteTextblock(r)
 }
 
 func wholePathCopyInsertTableRows(doc ValidDocument, target Range, markdown string, after bool) (*Node, bool, error) {
-	return doc.InsertTableRows(target, markdown, after, NewWriteBudget())
+	return ownCopy(doc).InsertTableRows(target, markdown, after, NewWriteBudget())
 }
 
 func wholePathCopyDeleteTableRow(doc ValidDocument, id string, index int) (*Node, error) {
-	return doc.DeleteTableRow(id, index)
+	return ownCopy(doc).DeleteTableRow(id, index)
 }
 
 func wholePathCopyDeleteTableColumn(doc ValidDocument, id string, index int) (*Node, error) {
-	return doc.DeleteTableColumn(id, index)
+	return ownCopy(doc).DeleteTableColumn(id, index)
 }
 
 func wholePathCopyMoveBlock(doc ValidDocument, id string, target Range, after bool) (*Node, error) {
-	return doc.MoveBlock(id, target, after)
+	return ownCopy(doc).MoveBlock(id, target, after)
 }
 
 func wholePathCopyRetypeBlock(doc ValidDocument, id, typeName string, attributes Attrs) (*Node, error) {
-	return RetypeBlock(doc.Node(), id, typeName, attributes)
+	return RetypeBlock(ownCopy(doc).Node(), id, typeName, attributes)
 }
 
 // wholeAgentSplice is the base's own Layout.Splice, which names no cause and renders no neighbour.

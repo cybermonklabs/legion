@@ -446,7 +446,9 @@ func textblockQuotes(doc *Node, limit int) (quotes []string, positions []int) {
 // repeated ones included, for an operation (the first holder) and a precondition (the last); and
 // a quote's range, position and error - exact, normalised, a heading, ambiguous with and without
 // occurrence and near, across textblocks, a miss, a list item's selector - as QuoteFinder over the
-// whole tree answers them, with the rows of section 9 that a streaming pass could get wrong.
+// whole tree answers them; and the top-level blocks every located range spans, each quote's and,
+// for every shape, a range ending exactly where the first block ends and one starting there, the
+// position two blocks hold. It holds the rows of section 9 that a streaming pass could get wrong.
 func TestTheLocatorsAnswerWhatTheWholeTreeAnswers(t *testing.T) {
 	t.Parallel()
 	probe := editCostProbe(t)
@@ -519,6 +521,12 @@ func TestTheLocatorsAnswerWhatTheWholeTreeAnswers(t *testing.T) {
 			quote(t, name, doc, fragment, tree, text, &near)
 		}
 		spans(t, name+" past its end", doc, fragment, Range{From: Size(tree) + 2, To: Size(tree) + 2})
+		// A range ending exactly where the first block ends, and one starting there: that
+		// position stands in two top-level blocks, so a pass taking the last block holding an
+		// end answers otherwise than the whole tree, which takes the first.
+		boundary := nodeSize(tree.Children[0])
+		spans(t, name+" ending on the first block's end", doc, fragment, Range{From: 0, To: boundary})
+		spans(t, name+" starting on the first block's end", doc, fragment, Range{From: boundary, To: Size(tree)})
 		for _, heading := range tree.Children {
 			if heading.Type != "heading" {
 				continue
@@ -1454,7 +1462,11 @@ func lastBodyRowTable(t testing.TB) (*Node, string) {
 // TestPathCopyOperationsEqualTheWholeOperations holds P5: each operation kind of docs'
 // applyOperation, through each pmdoc call it makes, on each shape of the corpus, gives the tree the
 // whole operation gives, block ids included, and the same refusal, and leaves the document it was
-// given as it was.
+// given exactly as it was - its whole reading, the one sameTree compares trees by, equal to the
+// one taken before the call, held after every one of them, since P5 shares the blocks it does not
+// change and a write into one of those is a write into the caller's tree. The whole operation it
+// is held to runs on a copy of that same tree (ownCopy), so no defect of P5's moves both sides
+// together.
 func TestPathCopyOperationsEqualTheWholeOperations(t *testing.T) {
 	t.Parallel()
 	probe := editCostProbe(t)
@@ -1483,10 +1495,11 @@ func TestPathCopyOperationsEqualTheWholeOperations(t *testing.T) {
 				case (got == nil) != (want == nil) || got != nil && mintedAsOne(got, known) != mintedAsOne(want, known):
 					t.Errorf("%s: %s %s gives\n%s\nthe whole operation\n%s", name, kind, operation.name, mintedAsOne(got, known), mintedAsOne(want, known))
 				}
+				if dump := readerDump(doc); dump != before {
+					t.Fatalf("%s: the %s operation %q changed the document it was given:\n%s\nwant it left as\n%s",
+						name, kind, operation.name, dump, before)
+				}
 				ran[kind]++
-			}
-			if readerDump(doc) != before {
-				t.Fatalf("%s: a %s operation changed the document it was given", name, kind)
 			}
 		}
 		return ran
@@ -2349,6 +2362,13 @@ func misreadVerdictRows(t testing.TB) []misreadRow {
 	add("untouched short rows needing exactly 100,000 padding cells beside a paragraph edit", exact, editedAt(t, exact, 0), "", 0, 0)
 	over := identified(document(paragraphOf(textOf("Intro.")), shortRowTable(101, 1000), shortRowTable(2, 1)))
 	add("untouched short rows needing one cell past 100,000 beside a paragraph edit, a refusal caused outside the target", over, editedAt(t, over, 0), "limit 100000", 1, 2)
+	// The cells that cross the budget are the write's own: the before document's blocks pad
+	// 60,000 cells, within a read-back's budget, and the table the write appends pads 50,000
+	// more, so the kept blocks' sum and the touched block's each stand apart in what the blocks
+	// answer for.
+	within := identified(document(paragraphOf(textOf("Intro.")), shortRowTable(101, 600)))
+	add("a short-rowed table written past the budget beside untouched rows within it", within,
+		appended(within, shortRowTable(101, 500), "a short-rowed table appended"), "limit 100000", 1, 2)
 
 	looseList := parsedTree(t, "- foo one bar\n- two\n").Children[0]
 	replacement := parsedTree(t, "- foo\n\n  - a\n  - b\n\n  bar\n- two\n").Children[0]
@@ -2473,6 +2493,7 @@ func TestTheBlocksDecideReadBackAsTheWholeDocument(t *testing.T) {
 	}
 	looseList := parsedTree(t, "- foo one bar\n- two\n").Children[0]
 	replacement := parsedTree(t, "- foo\n\n  - a\n  - b\n\n  bar\n- two\n").Children[0]
+	unreadable := parsedTree(t, "2. [^N]:\n       12. *\n       --\n").Children[0]
 	for _, row := range []struct {
 		name   string
 		before *Node
@@ -2482,8 +2503,16 @@ func TestTheBlocksDecideReadBackAsTheWholeDocument(t *testing.T) {
 			identified(document(paragraphOf(textOf("Intro.")), parsedTree(t, "> [^n]: -\n> -\n").Children[0], paragraphOf(textOf("After.")))),
 			func(doc *Node) blockChange { return editedAt(t, doc, 0) }},
 		{"a block whose rendering no reader reads beside other blocks",
-			identified(document(paragraphOf(textOf("Intro.")), parsedTree(t, "2. [^N]:\n       12. *\n       --\n").Children[0], paragraphOf(textOf("After.")))),
+			identified(document(paragraphOf(textOf("Intro.")), cloneNode(unreadable), paragraphOf(textOf("After.")))),
 			func(doc *Node) blockChange { return editedAt(t, doc, 0) }},
+		// The write itself puts the block no reader reads there, so the verdict rests on the
+		// read-back of a block the change touched, which the untouched blocks' answers do not
+		// hold.
+		{"the write puts a block whose rendering no reader reads beside other blocks",
+			identified(document(paragraphOf(textOf("Intro.")), paragraphOf(textOf("Middle.")), paragraphOf(textOf("After.")))),
+			func(doc *Node) blockChange {
+				return newBlockChanger(doc, "changed", "the unreadable list written into the second block").keep(1).replace(cloneNode(unreadable)).done()
+			}},
 		{"a summed padding past the read-back's budget with no block passing it alone",
 			identified(document(paragraphOf(textOf("Intro.")), shortRowTable(101, 400), shortRowTable(101, 400), shortRowTable(101, 400))),
 			func(doc *Node) blockChange { return editedAt(t, doc, 0) }},

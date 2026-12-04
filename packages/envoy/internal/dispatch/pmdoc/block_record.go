@@ -64,10 +64,13 @@ type blockElements struct {
 
 // measure records what each top-level block of written, the document as the render wrote it,
 // measures in markdown, the bytes it wrote: the labels each definition block defines, the counts
-// of each block's bytes and the cells the parser pads reading each block's own rendering. A
-// document holding text the renderer writes as it stands (blockVerbatimText) is measured whole by
-// every caller instead (measuredBlocks): such text can change how the blocks after it read, so no
-// block of it is measured by its own bytes.
+// of each block's bytes, the cells the parser pads reading each block's own rendering, the
+// question blocks it declares and the state the readers of the document's text carry into it
+// (recordCarry). A document holding text the renderer writes as it stands (blockVerbatimText) is
+// measured whole by every caller instead (measuredBlocks): such text can change how the blocks
+// after it read, so no block of it is measured by its own bytes. What a block declares and what
+// it carries is recorded for such a document too: the carried state is how a block-local read of
+// it stands where the document's own read stands.
 func (l *Layout) measure(written *Node, markdown []byte) {
 	l.measuredBlocks = true
 	for _, flags := range l.flags {
@@ -84,21 +87,25 @@ func (l *Layout) measure(written *Node, markdown []byte) {
 		}
 	}
 	keys := KeyFootnoteLabels(l.FootnoteLabels())
+	carry := blockCarry{}
 	for index, block := range written.Children {
-		bytes := markdown[l.start(index):l.ends[index]]
-		l.blocks[index] = measureBlock(block, string(bytes), index == 0, keys)
+		own := string(markdown[l.start(index):l.ends[index]])
+		l.blocks[index] = measureBlock(block, own, index == 0, keys)
 		l.recordUncreatable(index, block)
+		carry = l.recordCarry(index, carry, own)
 	}
 }
 
 // measure records what the splice measured of the block it has just written, whose bytes start at
-// start: the record and the uncreatable elements a whole render records for it. The labels a
-// rendered block defines are recorded where it is rendered (splicer.render).
+// start: the record, the uncreatable elements, the question blocks and the carried state a whole
+// render records for it. The labels a rendered block defines are recorded where it is rendered
+// (splicer.render).
 func (s *splicer) measure(written *Node, start int) {
 	index := len(s.next.ends) - 1
-	bytes := s.r.b.Bytes()[start:]
-	s.next.blocks = append(s.next.blocks, measureBlock(written, string(bytes), index == 0, s.labelKeys()))
+	own := string(s.r.b.Bytes()[start:])
+	s.next.blocks = append(s.next.blocks, measureBlock(written, own, index == 0, s.labelKeys()))
 	s.next.recordUncreatable(index, written)
+	s.scan = s.next.recordCarry(index, s.scan, own)
 }
 
 // labelKeys is the keys of the new document's footnote labels (splicer.labels), made once for
@@ -111,10 +118,10 @@ func (s *splicer) labelKeys() FootnoteLabelKeys {
 	return s.keys
 }
 
-// carry takes old block old's record, labels and uncreatable elements into the new layout,
-// under the index the new document gives the block, markdown being the block's own bytes. A
-// block the change made the document's first, or left no longer first, is measured again:
-// front matter is recognised there and nowhere else, so its bytes read otherwise.
+// carry takes old block old's record, labels, uncreatable elements, question blocks and carried
+// state into the new layout, under the index the new document gives the block, markdown being the
+// block's own bytes. A block the change made the document's first, or left no longer first, is
+// measured again: front matter is recognised there and nowhere else, so its bytes read otherwise.
 func (s *splicer) carry(old int, markdown string) {
 	index := int32(len(s.next.ends) - 1)
 	if old < len(s.l.blocks) {
@@ -134,6 +141,7 @@ func (s *splicer) carry(old int, markdown string) {
 			s.next.uncreatable = append(s.next.uncreatable, blockElements{block: index, elements: elements.elements})
 		}
 	}
+	s.carryScan(old, int(index), markdown)
 }
 
 // measureBlock is the record of one top-level block: its task items, the cells the parser pads

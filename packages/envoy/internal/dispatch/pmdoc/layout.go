@@ -47,6 +47,16 @@ type Layout struct {
 	// uncreatable is, for each top-level block holding an element this build reads but cannot
 	// create (refuseUncreatable), those elements. Almost every document holds none.
 	uncreatable []blockElements
+	// carried is, for each top-level block the readers of the document's text carry something
+	// into - a fenced code block opened before it, the document's open front matter - what they
+	// carry there (blockCarry), in document order: the state a block-local mention scan and a
+	// block-local question-block read start from. Almost every document holds none.
+	carried []blockCarried
+	// questions is every question block the document's top-level blocks declare, in document
+	// order, each under the index of the block that declares it: the document's own
+	// (Layout.QuestionBlocks), kept in place of a read of the whole markdown. A document that
+	// declares none holds none.
+	questions []blockQuestion
 	// spanCells is how many empty cells the tables' spans added in all (tableGrid).
 	spanCells int
 	// incremental reports whether Splice may continue this render: see finish.
@@ -782,6 +792,12 @@ type splicer struct {
 	labels []string
 	keys   FootnoteLabelKeys
 	keyed  bool
+	// scan is what the readers of the document's text carry into the next block the splice
+	// writes (blockCarry): the fence open where it begins and whether the document's front
+	// matter is still open there. The splice keeps what the layout recorded for the blocks it
+	// keeps while it stands where that render stood, and reads a block again where a block it
+	// rendered left another state behind (carryScan).
+	scan blockCarry
 }
 
 // touchedBlock is one block a splice renders: the node read for it, that node as the renderer

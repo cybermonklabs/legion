@@ -9,6 +9,7 @@ import (
 	"sync/atomic"
 
 	"github.com/reearth/ygo/crdt"
+	"github.com/sjawhar/envoy/internal/dispatch/text"
 )
 
 // BlockPrimitivesForTest answers INFRA-7453's edit-cost probe: the value whose exported methods
@@ -288,6 +289,18 @@ func (editCostPrimitives) AgentSplice(markdown string, offsets []BlockOffset, la
 // LayoutSince is the document's since from the layout's per-block values.
 func (editCostPrimitives) LayoutSince(doc *Node, layout *Layout) int {
 	return layout.Since(doc)
+}
+
+// BlockMentions is the union of each top-level block's mention candidates, located and resolved
+// by a scan of that block alone: text.Mentions of the whole markdown.
+func (editCostPrimitives) BlockMentions(markdown string, layout *Layout, origins text.Origins, resolver text.Resolver) ([]text.Located, error) {
+	return layout.Mentions(markdown, origins, resolver)
+}
+
+// BlockQuestionBlocks is the question blocks the document's top-level blocks declare, which the
+// render that wrote each of them read: QuestionBlocks of the whole markdown.
+func (editCostPrimitives) BlockQuestionBlocks(_ string, layout *Layout) []QuestionBlock {
+	return layout.QuestionBlocks()
 }
 
 // ReadBackPadding is P8's two counts for each top-level block, as the layout keeps them.

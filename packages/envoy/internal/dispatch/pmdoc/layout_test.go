@@ -949,8 +949,9 @@ func TestIncrementalRenderLayoutRecordsBlocksAndSize(t *testing.T) {
 const layoutBlockBytes = int(unsafe.Sizeof(uint32(0))) + 1 + int(unsafe.Sizeof(blockRecord{})) + int(unsafe.Sizeof(int32(0)))
 
 // layoutSize is how many bytes l holds: its own fields, the arrays of its per-block slices -
-// the ends, the flags, the records and the sinces - and the labels, the span charges and the
-// uncreatable elements it keeps for the blocks that hold them.
+// the ends, the flags, the records and the sinces - and the labels, the span charges, the
+// uncreatable elements, the carried scan states and the question blocks it keeps for the blocks
+// that hold them.
 func layoutSize(l *Layout) int {
 	size := int(unsafe.Sizeof(*l)) +
 		cap(l.ends)*int(unsafe.Sizeof(uint32(0))) +
@@ -959,7 +960,9 @@ func layoutSize(l *Layout) int {
 		cap(l.since)*int(unsafe.Sizeof(int32(0))) +
 		cap(l.labels)*int(unsafe.Sizeof(blockLabels{})) +
 		cap(l.charges)*int(unsafe.Sizeof(blockCharge{})) +
-		cap(l.uncreatable)*int(unsafe.Sizeof(blockElements{}))
+		cap(l.uncreatable)*int(unsafe.Sizeof(blockElements{})) +
+		cap(l.carried)*int(unsafe.Sizeof(blockCarried{})) +
+		cap(l.questions)*int(unsafe.Sizeof(blockQuestion{}))
 	for _, block := range l.labels {
 		for _, label := range block.labels {
 			size += int(unsafe.Sizeof("")) + len(label)
@@ -967,6 +970,9 @@ func layoutSize(l *Layout) int {
 	}
 	for _, block := range l.uncreatable {
 		size += len(block.elements) * int(unsafe.Sizeof(Element{}))
+	}
+	for _, declared := range l.questions {
+		size += len(declared.question.ID) + len(declared.question.CopiedFrom)
 	}
 	return size
 }
