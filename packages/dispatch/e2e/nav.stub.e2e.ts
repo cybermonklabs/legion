@@ -2,39 +2,26 @@
  *  page a missing issue draws after the reads it is allowed, the dialog the rail's New issue
  *  button opens, and the Inbox badge a phone draws twice.
  *
- *  Every row reads only what the page draws over fixed answers, so each runs against a
- *  recording rather than against a harness (packages/dispatch/README.md, "The stubbed layer").
- *  The phone row runs under `stub-phone`, which emulates the phone; its ` @phone-only` tag is
- *  what keeps it out of `stub`, which runs at a desktop width. The sidebar row of `nav.e2e.ts`
- *  stayed there: its badges are counts the server computes over the twenty issues and three
- *  asks it seeds, and it asserts the exact set of requests the page makes of that server,
- *  which a recording that answers only what it holds cannot be read for.
+ *  Every row reads only what the page draws over fixed answers, so each runs against typed
+ *  answers from the builders in `e2e/stub/answers/` rather than against a harness
+ *  (packages/dispatch/README.md, "The stubbed layer"). The phone row runs under `stub-phone`,
+ *  which emulates the phone; its ` @phone-only` tag is what keeps it out of `stub`, which runs at
+ *  a desktop width. The sidebar row of `nav.e2e.ts` stayed there: its badges are counts the
+ *  server computes over the twenty issues and three asks it seeds, and it asserts the exact set
+ *  of requests the page makes of that server, which answers held for the rows cannot be read for.
  */
 import { expect, type Page } from "@playwright/test";
 
 import { QUERY_RETRY_DELAY_MS } from "../web/src/api/query-client";
-import { createAsk, createIssue, createProject } from "./api";
+import type { NavBadgeScene, NavScene } from "./stub/answers/states/nav";
 import { stubbed } from "./stub/stub-test";
-
-const session = { actor: { id: "e2e-nav", kind: "session" as const }, as: "agent" as const };
 
 // ARC sorts first in the project list the create dialog falls back to, so only the route's own
 // project can make that dialog's selector read CORE.
-const test = stubbed(async () => {
-  await createProject({ key: "ARC", name: "Archive" });
-  await createProject({ key: "CORE", name: "Core" });
-  const issue = await createIssue({ project: "CORE", title: "Ship the release" });
-  await createIssue({ parent: issue.key, project: "CORE", title: "Child task" });
-  return { issueKey: issue.key, issueTitle: issue.title, project: "CORE" };
-});
+const test = stubbed<NavScene>();
 
 /** One open ask, which is the count both badges carry. */
-const badgeTest = stubbed(async () => {
-  await createProject({ key: "CORE", name: "Core" });
-  const issue = await createIssue({ project: "CORE", title: "Badge colour" });
-  await createAsk(issue.key, { question: "Which colour?" }, session);
-  return { asks: 1, issueKey: issue.key };
-});
+const badgeTest = stubbed<NavBadgeScene>();
 
 /** Counts the reads of `path` the page made and the answers to them it took that were not ok.
  *  A row waits on `refused` for a refusal the page has already had before it runs the clock
