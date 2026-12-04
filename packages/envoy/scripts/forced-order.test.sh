@@ -1,7 +1,8 @@
 #!/usr/bin/env bash
-# packages/envoy/scripts/forced-order.test.sh: nine cases for refusals, events and verdicts.
-# Each refusal case requires a non-zero exit and its own message, with nothing printed past the
-# refusal. A stand-in that fails earlier must fail each refusal case. The summary and
+# packages/envoy/scripts/forced-order.test.sh: thirteen cases for refusals, -download, events and
+# verdicts. Each refusal case requires a non-zero exit and its own message, with nothing printed
+# past the refusal. A stand-in that fails earlier must fail each refusal case, and a -download
+# that stops after the read of nats-server's tree must fail download-build. The summary and
 # interleaved cases use a temporary Go module. Needs internal/testnats/hooktest/skiponly/.
 set -u
 here="$(cd "$(dirname "$0")" && pwd)"
@@ -85,68 +86,152 @@ printf 'module example.com/replaced\n\ngo 1.21\n\nrequire github.com/nats-io/nat
 GOWORK=off refused replaced 'replaces github.com/nats-io/nats-server/v2 with ./fork' \
   '^forced-order.sh: nats-server v[0-9]' -C "$out/replacing-module" .
 
-# -download, which a CI step runs under retry_fetch before the step that tests: it reaches the
-# read of nats-server's tree and stops there, and a failed read fails it. A stand-in go first on
-# PATH writes the first three words of each go command it is asked for to a log and runs the real
-# go, except in two cases: `go test`, which no -download run may reach, is refused, and the tree's
-# two reads, `go list -m -json` and `go mod download`, fail when the case asks, as a proxy
-# answering 504 makes them for a module no cache holds. So a run that falls through into the
-# build, one that stops before the read, and one that passes over a failed read each fail a case.
+# -download, which a CI step runs under retry_fetch before the step that tests: it reads
+# nats-server's tree, hooks a copy of it, replaces nats-server with the copy, downloads every
+# module of the build that replace makes, and stops there, and a failed read or download fails
+# it. A stand-in go first on PATH writes the first three words of each go command it is asked for
+# to a log and runs the real go, except in three cases: `go test`, which no -download run may
+# reach, is refused; the tree's two reads, `go list -m -json` and `go mod download -json`, fail
+# when the case asks (tree), as a proxy answering 504 makes them for a module no cache holds; and
+# so does the build's download, `go mod download` of `all`, when the case asks (build). Before the
+# build's download it logs whether the build that download reads replaces nats-server with a
+# hooked copy, a directory that holds the hooks' zz_measure.go: a download of the build without
+# the replace fetches none of the releases a hooked version raises. So a run that falls through
+# into the build, one that stops before the read, one that stops before the replace or the
+# build's download, one whose download reads another build, and one that passes over a failed
+# read or download each fail a case.
 realgo="$(command -v go)"
 mkdir -p "$out/go-stand-in"
 cat >"$out/go-stand-in/go" <<EOF
 #!/usr/bin/env bash
-args=("\$@")
-[ "\${args[0]:-}" != -C ] || args=("\${args[@]:2}")
+args=("\$@") chdir=()
+if [ "\${args[0]:-}" = -C ]; then
+  chdir=("\${args[@]:0:2}")
+  args=("\${args[@]:2}")
+fi
 printf '%s\n' "\${args[*]:0:3}" >>"\$GO_STAND_IN_LOG"
 if [ "\${args[0]:-}" = test ]; then
   echo "go stand-in: no -download run may reach go test" >&2
   exit 1
 fi
-if [ -n "\${GO_STAND_IN_FAIL_DOWNLOAD:-}" ] && { [ "\${args[*]:0:3}" = 'list -m -json' ] || [ "\${args[*]:0:2}" = 'mod download' ]; }; then
+kind=""
+if [ "\${args[*]:0:3}" = 'list -m -json' ] || [ "\${args[*]:0:3}" = 'mod download -json' ]; then
+  kind=tree
+elif [ "\${args[*]:0:2}" = 'mod download' ] && [ "\${args[-1]}" = all ]; then
+  kind=build
+fi
+if [ -n "\$kind" ] && [ "\${GO_STAND_IN_FAIL:-}" = "\$kind" ]; then
   echo "go: the module proxy answered 504 Gateway Timeout (the go stand-in)" >&2
   exit 1
+fi
+if [ "\$kind" = build ]; then
+  # The module flags between \`mod download\` and \`all\`, such as -modfile, name the build too.
+  copy="\$("$realgo" "\${chdir[@]}" list -m -f '{{with .Replace}}{{.Path}}{{end}}' "\${args[@]:2:\${#args[@]}-3}" github.com/nats-io/nats-server/v2)"
+  if [ -n "\$copy" ] && [ -f "\$copy/server/zz_measure.go" ]; then
+    echo "download of the build: nats-server is a hooked copy" >>"\$GO_STAND_IN_LOG"
+  else
+    echo "download of the build: nats-server is no hooked copy (\${copy:-not replaced})" >>"\$GO_STAND_IN_LOG"
+  fi
 fi
 exec "$realgo" "\$@"
 EOF
 chmod +x "$out/go-stand-in/go"
 
-# download <name> <fail the download: 1 or empty>: runs -download through the stand-in, and prints
-# its exit status.
+# download <name> <script> <fail: tree, build or empty>: runs <script> -download through the
+# stand-in, and prints its exit status.
 download() {
-  local name=$1 code=0
+  local name=$1 script=$2 code=0
   : >"$out/$name.go"
-  (cd "$envoy" && PATH="$out/go-stand-in:$PATH" GO_STAND_IN_LOG="$out/$name.go" GO_STAND_IN_FAIL_DOWNLOAD=$2 \
-    scripts/forced-order.sh -download ./internal/testnats/hooktest/) >"$out/$name" 2>&1 || code=$?
+  (cd "$envoy" && PATH="$out/go-stand-in:$PATH" GO_STAND_IN_LOG="$out/$name.go" GO_STAND_IN_FAIL=$3 \
+    "$script" -download ./internal/testnats/hooktest/) >"$out/$name" 2>&1 || code=$?
   echo "$code"
 }
 
-# -download stops after the read of nats-server's tree: it exits 0, asked go for that read (`go
-# list -m -json`, then `go mod download` where no cache holds the tree) and for no go test, and
-# says the server is in the module cache.
-code="$(download download-only '')"
-if [ "$code" -ne 0 ]; then
-  why="exit $code, want 0; its last line: $(tail -n 1 "$out/download-only")"
-elif ! grep -qx 'list -m -json' "$out/download-only.go"; then
-  why="exit 0, but it asked go for no read of the tree (it asked: $(paste -sd , "$out/download-only.go"))"
-elif grep -q '^test' "$out/download-only.go"; then
-  why="exit 0, but it asked go for a test"
-elif ! grep -qF 'forced-order.sh: -download: nats-server v' "$out/download-only"; then
-  why="exit 0 without the -download line; its last line: $(tail -n 1 "$out/download-only")"
+# steps <name>: the steps of -download the stand-in's log shows, in order: read (the tree's read),
+# replace (nats-server's, in the copy of go.work or go.mod), hooked-build or other-build (the
+# build's download, and whether that build holds the hooked copy), and test.
+steps() {
+  awk '
+    $0 == "list -m -json" || $0 == "mod download -json" { step = "read" }
+    /^(work|mod) edit -replace=github\.com\/nats-io\/nats-server\/v2=/ { step = "replace" }
+    $0 == "download of the build: nats-server is a hooked copy" { step = "hooked-build" }
+    /^download of the build: nats-server is no hooked copy/ { step = "other-build" }
+    /^test( |$)/ { step = "test" }
+    step != "" && step != last { printf "%s%s", (n++ ? " " : ""), step; last = step }
+    { step = "" }
+  ' "$out/$1.go"
+}
+
+# download_only <name> <exit status>: why the run fails the download-only case, or nothing. The
+# case: -download exits 0, asked go for the read of the tree (`go list -m -json`, then `go mod
+# download` where no cache holds the tree) and for no go test, and says what is in the cache.
+download_only() {
+  local name=$1 code=$2
+  if [ "$code" -ne 0 ]; then
+    echo "exit $code, want 0; its last line: $(tail -n 1 "$out/$name")"
+  elif ! grep -qx 'list -m -json' "$out/$name.go"; then
+    echo "exit 0, but it asked go for no read of the tree (it asked: $(paste -sd , "$out/$name.go"))"
+  elif grep -q '^test' "$out/$name.go"; then
+    echo "exit 0, but it asked go for a test"
+  elif ! grep -qF 'forced-order.sh: -download: nats-server v' "$out/$name"; then
+    echo "exit 0 without the -download line; its last line: $(tail -n 1 "$out/$name")"
+  fi
+}
+
+# download_build <name> <exit status>: why the run fails the download-build case, or nothing. The
+# case: -download exits 0 after the read of the tree, then the replace, then the download of the
+# build that replace makes, the one go test then builds, and nothing after it.
+download_build() {
+  local name=$1 code=$2 seen
+  seen="$(steps "$name")"
+  if [ "$code" -ne 0 ]; then
+    echo "exit $code, want 0; its last line: $(tail -n 1 "$out/$name")"
+  elif [ "$seen" != 'read replace hooked-build' ]; then
+    echo "exit 0, but its steps were \"$seen\", want \"read replace hooked-build\" (it asked go: $(paste -sd , "$out/$name.go"))"
+  fi
+}
+
+# The control: a -download that stops after the read of nats-server's tree, leaving every release
+# a hooked version's go.mod raises to the test step. It passes download-only and must fail
+# download-build.
+tree_only="$out/tree-only.sh"
+cat >"$tree_only" <<EOF
+#!/usr/bin/env bash
+dir="\$(cd "$out" && GOWORK=off go list -m -json github.com/nats-io/nats-server/v2@v2.15.1 | jq -r .Dir)" || exit 1
+echo "forced-order.sh: -download: nats-server v2.15.1 is in the module cache at \$dir; nothing is built or tested" >&2
+EOF
+chmod +x "$tree_only"
+code="$(download download-build.control "$tree_only" '')"
+if why="$(download_only download-build.control "$code")" && [ -n "$why" ]; then
+  echo "FAIL download-build: its control, a -download that stops after the read of the tree, fails download-only too ($why)"
+  failed=$((failed + 1))
+elif why="$(download_build download-build.control "$code")" && [ -z "$why" ]; then
+  echo "FAIL download-build: the case passes a -download that stops after the read of the tree"
+  failed=$((failed + 1))
 else
-  why=""
+  echo "control download-build: a -download that stops after the read of the tree fails the case ($why)"
 fi
+
+code="$(download download-only scripts/forced-order.sh '')"
+why="$(download_only download-only "$code")"
 if [ -z "$why" ]; then
   echo "PASS download-only: $(grep -F 'forced-order.sh: -download:' "$out/download-only")"
 else
   echo "FAIL download-only: $why"
   failed=$((failed + 1))
 fi
+why="$(download_build download-only "$code")"
+if [ -z "$why" ]; then
+  echo "PASS download-build: its steps were \"$(steps download-only)\""
+else
+  echo "FAIL download-build: $why"
+  failed=$((failed + 1))
+fi
 
 # A read that fails fails -download, with the script's own line naming it: retry_fetch reads the
 # exit status, so a -download that passed over the failure would leave the test step to make the
 # read again, with no retry.
-code="$(download download-failed 1)"
+code="$(download download-failed scripts/forced-order.sh tree)"
 if [ "$code" -eq 0 ]; then
   why="exit 0, want a refusal; its last line: $(tail -n 1 "$out/download-failed")"
 elif ! grep -q '^mod download' "$out/download-failed.go"; then
@@ -162,6 +247,28 @@ if [ -z "$why" ]; then
   echo "PASS download-failed: exit $code: $(grep -F 'could not fetch' "$out/download-failed")"
 else
   echo "FAIL download-failed: $why"
+  failed=$((failed + 1))
+fi
+
+# So does a download of the build that fails, for the same reason: the test step would fetch the
+# releases the hooked copy raises, with no retry.
+code="$(download download-build-failed scripts/forced-order.sh build)"
+seen="$(steps download-build-failed)"
+if [ "$code" -eq 0 ]; then
+  why="exit 0, want a refusal; its last line: $(tail -n 1 "$out/download-build-failed")"
+elif [ "$seen" != 'read replace' ] || ! grep -qx 'mod download all' "$out/download-build-failed.go"; then
+  why="exit $code, but its steps were \"$seen\" with no download of the build (it asked go: $(paste -sd , "$out/download-build-failed.go"))"
+elif ! grep -qF 'forced-order.sh: go mod download could not fetch the modules the build with nats-server v' "$out/download-build-failed"; then
+  why="exit $code without the script's own line; its last line: $(tail -n 1 "$out/download-build-failed")"
+elif grep -qF 'forced-order.sh: -download:' "$out/download-build-failed"; then
+  why="exit $code, but it printed the -download line"
+else
+  why=""
+fi
+if [ -z "$why" ]; then
+  echo "PASS download-build-failed: exit $code: $(grep -F 'could not fetch' "$out/download-build-failed")"
+else
+  echo "FAIL download-build-failed: $why"
   failed=$((failed + 1))
 fi
 
@@ -313,5 +420,5 @@ else
   failed=$((failed + 1))
 fi
 
-echo "forced-order.test.sh: $failed failed of 11"
+echo "forced-order.test.sh: $failed failed of 13"
 [ "$failed" -eq 0 ]

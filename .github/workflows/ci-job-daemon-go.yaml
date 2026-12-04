@@ -375,11 +375,14 @@ jobs:
       # forced-order.sh reads the nats-server it hooks from the module cache with `go list -m
       # -json`, and downloads it with `go mod download -json` only where no cache holds that
       # version's tree, from a directory with no go.mod, where go asks sum.golang.org for the
-      # module even when the module download above cached its zip. So this step runs that read
-      # first, under the one retry (ci-budgets.md's Retries note): the script's own -download, with
-      # each test step's arguments, which makes every check before the read, and the read, and
-      # builds and tests nothing. envoy-go-race's step of this name says how it was measured
-      # (dispatch://INFRA-1545, round 57).
+      # module even when the module download above cached its zip. The build it then makes, with
+      # nats-server replaced by the hooked copy, links the releases that copy's go.mod raises
+      # (2.15.3 raises four modules), which the module download above never fetches. So this step
+      # makes those reads first, under the one retry (ci-budgets.md's Retries note): the script's
+      # own -download, with each test step's arguments, which makes every check, reads the tree,
+      # hooks the copy, replaces nats-server with it and downloads every module of that build
+      # (`go mod download all`), and builds and tests nothing. envoy-go-race's step of this name
+      # says how it was measured (dispatch://INFRA-1545, round 57).
       - name: Download the nats-server versions forced-order.sh hooks
         # Its own retry arithmetic: two calls of 5 x 180 + 150 = 1050 s, 2100 s -> 36 min.
         timeout-minutes: 36

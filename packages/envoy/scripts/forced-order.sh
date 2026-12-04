@@ -36,14 +36,19 @@
 #                    holding there fails without it. A name no hook call of that version's hooks
 #                    passes is refused before the build, so a mistyped point cannot "fail" a test
 #                    on a compile error instead. Repeatable.
-#   -download        runs every check above and the read of nats-server's tree at that version
-#                    below, with its download into the module cache where no cache holds it, then
-#                    exits 0, building and testing nothing. A CI step runs it under
-#                    .github/scripts/ci-retry.sh's retry_fetch before the step that tests, so the
-#                    network reads of that read retry, and the test step reads the module cache
-#                    alone (dispatch://INFRA-1545, round 57). The download runs from a directory
-#                    with no go.mod, where go asks the checksum database for the module even when
-#                    its zip is cached, so a module download of the build alone does not cover it.
+#   -download        makes every check above and runs every step of the script before the build:
+#                    the read of nats-server's tree at that version, with its download into the
+#                    module cache where no cache holds it, the hooked copy, -drop, and the replace.
+#                    It then downloads every module of the build that replace makes (`go mod
+#                    download all`), each at the release the hooked copy's go.mod raises it to
+#                    where it raises one, and exits 0, building and testing nothing. A CI step runs
+#                    it under .github/scripts/ci-retry.sh's retry_fetch before the step that tests,
+#                    so the network reads of both downloads retry, and the test step reads the
+#                    module cache alone (dispatch://INFRA-1545, round 57). The read of the tree runs
+#                    from a directory with no go.mod, where go asks the checksum database for the
+#                    module even when its zip is cached, and the build's download asks it for each
+#                    module whose checksum the copy's go.sum files lack, such as a raised release,
+#                    so a module download of the build without the hooks covers neither.
 #
 # It fails, naming the package, when a package it is given declares no TestForcedOrder test, or
 # runs none (every one it declares skipped), so a step that names a package whose tests were
@@ -199,10 +204,6 @@ if [ -z "$source_dir" ] || [ ! -d "$source_dir" ]; then
   source_dir="$(jq -r '.Dir // empty' "$work/download.json")" || die "jq could not read go mod download's answer"
 fi
 [ -n "$source_dir" ] && [ -d "$source_dir" ] || die "neither go list -m nor go mod download found a source for $nats_server@v$server"
-if [ -n "$download_only" ]; then
-  echo "forced-order.sh: -download: nats-server v$server is in the module cache at $source_dir; nothing is built or tested" >&2
-  exit 0
-fi
 copy="$work/nats-server"
 cp -R "$source_dir" "$copy"
 chmod -R u+w "$copy"
@@ -238,6 +239,20 @@ if [ -n "$in_workspace" ]; then
   go work edit -replace="$nats_server=$copy" "$work/go.work"
 else
   go mod edit -replace="$nats_server=$copy" "$work/go.mod"
+fi
+
+# -download stops here, once it has downloaded every module of the build the replace makes: the
+# hooked copy's go.mod can require a later release than the build links (2.15.3 raises four
+# modules, 2.10.29 adds one), which no cache may hold. `go mod download all` fetches the zip and
+# go.mod of each module of that build list, and asks the checksum database for each one whose
+# checksum the copy's go.sum files lack; the module cache keeps each answer, so the test step
+# finds every one there. It reads modules, not packages, so no build tag, -race or cgo changes
+# what it fetches, and it compiles nothing.
+if [ -n "$download_only" ]; then
+  "${go_cmd[@]}" mod download ${modflags[@]+"${modflags[@]}"} all ||
+    die "go mod download could not fetch the modules the build with nats-server v$server hooked requires ($build)"
+  echo "forced-order.sh: -download: nats-server v$server, hooked by $patch_dir, and every module its build requires are in the module cache ($build); nothing is built or tested" >&2
+  exit 0
 fi
 echo "forced-order.sh: nats-server v$server, hooked by $patch_dir, in $module, built in $build" >&2
 

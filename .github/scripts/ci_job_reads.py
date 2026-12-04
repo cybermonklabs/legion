@@ -1005,8 +1005,8 @@ DAEMON_FORCED_ORDER_PKGS = {"": ["./internal/testnats/"], "2.15.3": ["./internal
 # retry, for every nats-server version those steps hook.
 DAEMON_FORCED_ORDER_DOWNLOAD_STEP = "Download the nats-server versions forced-order.sh hooks"
 ENVOY_FORCED_ORDER_DOWNLOAD_STEP = "Download the nats-server versions forced-order.sh hooks"
-# The harness runs nine cases before envoy-go-race's forced-order steps: five refusals, a summary
-# case, and three interleaved streams. The summary case runs go test -race in a temporary module
+# The harness runs thirteen cases before envoy-go-race's forced-order steps: five refusals, four
+# -download cases, a summary case, and three interleaved streams. The summary case runs go test -race in a temporary module
 # against hooked nats-server v2.15.1 and checks that the log has no gotestsum summary.
 # The three stream cases use a stand-in go for test -list and test -json, so none compiles tests.
 FORCED_ORDER_TEST = f"{ENVOY}/scripts/forced-order.test.sh"
@@ -1024,8 +1024,9 @@ def forced_order_run(job, step, workdir, pkgs, workflow="", download=""):
     """The go test forced-order.sh starts in `job`'s `step`, over `pkgs` of the module at `workdir`,
     in `workflow` when the job's steps are not in its own called file (daemon-go-legs', in
     ci-job-daemon-go.yaml). `download` names the step of that job that runs the script with
-    -download first: that run makes the script's checks and reads the hooked nats-server's tree
-    with go list -m -json, or go mod download where no cache holds it, and starts no go test, so
+    -download first: that run makes the script's checks, reads the hooked nats-server's tree,
+    hooks a copy, replaces nats-server with it and downloads every module of that build with
+    go mod download all, and starts no go test, so
     the go test the tree serves is the Run that cites it (rule 4's script half)."""
     started_by = f"run by {at(job, step, workflow)}"
     if download:

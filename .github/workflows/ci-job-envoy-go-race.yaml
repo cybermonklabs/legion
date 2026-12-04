@@ -190,13 +190,16 @@ jobs:
       # The forced-order tests (packages/envoy/scripts/forced-order.sh): every TestForcedOrder
       # test of the packages named, built with -tags odatrace and -race against a nats-server whose
       # own code carries the hold points internal/testnats/hooks.go drives. The harness runs first.
-      # It runs nine cases, including five refusals: a package whose every forced-order test
+      # It runs thirteen cases, including five refusals: a package whose every forced-order test
       # skips, an unknown -drop point, an empty -server, an empty -C, and a module whose go.mod
-      # replaces nats-server. The summary case runs go test -race in a temporary module against
-      # hooked nats-server v2.15.1 and checks that the log has no gotestsum summary. The three
-      # interleaved cases use a stand-in go for test -list and test -json, so none compiles
-      # tests. The first forced-order step names no version, so it hooks the
-      # nats-server the workspace links, 2.15.1, which the VM hub runs. When go.mod
+      # replaces nats-server. Four run -download through a stand-in go that refuses go test: it
+      # must exit 0 having read the tree, then replaced nats-server with the hooked copy, then
+      # downloaded that build, which a -download that stops after the read fails, and a failed
+      # read or a failed download of that build must fail it. The summary case runs go test
+      # -race in a temporary module against hooked nats-server v2.15.1 and checks that the log
+      # has no gotestsum summary. The three interleaved cases use a stand-in go for test -list
+      # and test -json, so none compiles tests. The first forced-order step names no version, so
+      # it hooks the nats-server the workspace links, 2.15.1, which the VM hub runs. When go.mod
       # moves to a version internal/testnats/testdata/hooked has no hooks for, the script refuses
       # it and the step fails until the hooks are ported. The second step hooks v2.15.3, which the
       # clustered hub runs, and the third v2.10.29. The script also fails a package that declares
@@ -210,15 +213,24 @@ jobs:
       # forced-order.sh reads the nats-server it hooks from the module cache with `go list -m
       # -json`, and downloads it with `go mod download -json` only where no cache holds that
       # version's tree: v2.15.3 and v2.10.29 are in no module's graph here, so the step "Download
-      # the Go modules this job builds" never fetches them.
-      # The download runs from a directory with no go.mod, so go also asks sum.golang.org for the
-      # module. So this step runs that read first, under the one retry (ci-budgets.md's Retries
-      # note): the script's own -download, with the test steps' arguments, which makes every check
-      # before the read, and the read, and builds and tests nothing. The module cache then holds
-      # each zip and its checksum lookup, and the test steps read no host. Measured in an issue pod
-      # with GOPROXY=off and an unreachable checksum database: without this step every forced-order
-      # download of this job and daemon-go's fails, and after it the script's go list of the
-      # test's packages loads every module from the cache (dispatch://INFRA-1545, round 57).
+      # the Go modules this job builds" never fetches them. Nor does it fetch the releases their
+      # go.mod files raise once the script replaces nats-server with the hooked copy: 2.15.3
+      # raises github.com/antithesishq/antithesis-sdk-go, github.com/klauspost/compress,
+      # github.com/nats-io/jwt/v2 and github.com/nats-io/nkeys, and 2.10.29 adds
+      # go.uber.org/automaxprocs. The read of the tree runs from a directory with no go.mod, so go
+      # also asks sum.golang.org for the module, and the hooked build asks it for each raised
+      # release, whose checksum go.work.sum lacks. So this step makes all of those reads first,
+      # under the one retry (ci-budgets.md's Retries note): the script's own -download, with each
+      # test step's arguments, which makes every check, reads the tree, hooks the copy, replaces
+      # nats-server with it and downloads every module of that build (`go mod download all`), and
+      # builds and tests nothing. The module cache then holds each zip and its checksum lookup,
+      # and the test steps read no host. Measured in an issue pod with GOPROXY=off and an
+      # unreachable proxy and checksum database: without this step every forced-order download of
+      # this job and daemon-go's fails (dispatch://INFRA-1545, round 57). From a module cache the
+      # workspace's own download filled, a -download that stopped after the read of the tree left
+      # the v2.15.3 step failing on antithesis-sdk-go v0.9.0-default-no-op, and after this one the
+      # v2.15.3 forced-order tests of internal/testnats/hooktest and of the daemon's
+      # internal/testnats pass, every module read from the cache (dispatch://INFRA-1545, round 90).
       - name: Download the nats-server versions forced-order.sh hooks
         if: matrix.leg == 6
         # Its own retry arithmetic: three calls of 5 x 180 + 150 = 1050 s, 3150 s -> 53 min.
@@ -226,9 +238,9 @@ jobs:
         run: |
           . ../../.github/scripts/ci-retry.sh
           retry_fetch "the nats-server the module links, for forced-order.sh" 180 -- \
-            scripts/forced-order.sh -download ./internal/testnats/hooktest/ >&2
+            scripts/forced-order.sh -download ./internal/testnats/hooktest/ ./cmd/listener/ >&2
           retry_fetch "nats-server 2.15.3, for forced-order.sh" 180 -- \
-            scripts/forced-order.sh -download -server 2.15.3 ./internal/testnats/hooktest/ >&2
+            scripts/forced-order.sh -download -server 2.15.3 ./internal/testnats/hooktest/ ./cmd/listener/ >&2
           retry_fetch "nats-server 2.10.29, for forced-order.sh" 180 -- \
             scripts/forced-order.sh -download -server 2.10.29 ./internal/testnats/hooktest/ >&2
         working-directory: packages/envoy
