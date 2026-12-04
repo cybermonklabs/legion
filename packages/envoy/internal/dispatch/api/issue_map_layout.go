@@ -412,7 +412,6 @@ func compareIssueMapPriorities(a, b *int) int {
 	}
 }
 
-// derefIssueMapCards copies a lane's cards into the answer, in their order.
 func derefIssueMapCards(lane []*issueMapCard) []issueMapCard {
 	copied := make([]issueMapCard, len(lane))
 	for i, card := range lane {

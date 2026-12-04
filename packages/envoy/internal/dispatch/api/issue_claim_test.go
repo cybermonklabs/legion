@@ -800,10 +800,10 @@ func claimEventAncestors(t *testing.T, event claimEventRow) []string {
 	return ancestors
 }
 
-// A claim and a release name the issue's ancestors, parent first up to the root, as every other
-// issue event does (newIssueEventPayload), so a reader that draws the tree above the issue knows
-// which of its maps the claim moved. The release a close makes carries them too, and a root's
-// claim and release carry [].
+// A claim and a release name the issue's ancestors, parent first up to the root, as issue.created,
+// issue.updated and issue.closed do (newIssueEventPayload), so a reader that draws the tree above
+// the issue knows which of its maps the claim moved. The release a close makes carries them too,
+// and a root's claim and release carry [].
 func TestClaimAndReleaseEventsNameTheIssuesAncestors(t *testing.T) {
 	t.Parallel()
 	live := &liveRegistry{}

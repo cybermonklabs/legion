@@ -73,12 +73,14 @@ const CORNER_COST = 1e-3;
 /** The cost of a px for each rank its line stands from the middle of its gutter or channel:
  *  small enough that it decides only between routes of one cost and one count of corners. */
 const OFF_MIDDLE_COST = 1e-9;
-/** The rank of a line that is no line of a gutter or a channel, such as a side of a box. */
+/** The rank of a card's side. Its middle ranks 0, so a straight route out of or into the card
+ *  pays no extra cost for standing on that line. */
 const SIDE_RANK = 3;
 
-/** A line of the grid as it is collected: where it stands, its rank (0 at the middle of its gutter
- *  or channel), and whether it must stand exactly there, as a card's sides and its middle must,
- *  since an arrow starts and ends on them. */
+/** A line of the grid as it is collected: where it stands, its rank, and whether it must stand
+ *  exactly there, as a card's sides and its middle must, since an arrow starts and ends on them.
+ *  Rank 0 marks the middle of a gutter or channel, and a card's middle so its straight entry and
+ *  exit pay no extra cost for that line. */
 interface LineMark {
   readonly at: number;
   readonly rank: number;

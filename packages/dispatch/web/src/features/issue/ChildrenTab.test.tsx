@@ -14,7 +14,7 @@ beforeAll(async () => {
   await warmMarkdownRenderer();
 });
 
-// An issue with children draws the map of its tree above the list (spec R1), which reads the map
+// An issue with children draws the map of its tree above the list, which reads the map
 // route: every row answers that read, since a request nothing answers fails its row. The answer
 // is empty unless the row gives its own, so no row but the map's own reads a card.
 let getIssueMap: Mock<typeof api.getIssueMap>;

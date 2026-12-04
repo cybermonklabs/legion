@@ -516,3 +516,17 @@ test("an arrow to a card with no box throws", () => {
     "no box for the card Z"
   );
 });
+
+test("an arrow with no route throws rather than crossing a card or an obstacle", () => {
+  const cards = new Map<string, Box>([
+    ["A", { left: 0, top: 0, right: 40, bottom: 40 }],
+    ["B", { left: 200, top: 0, right: 240, bottom: 40 }],
+    ["left wall", { left: -58, top: -58, right: -48, bottom: 98 }],
+    ["right wall", { left: 88, top: -58, right: 98, bottom: 98 }],
+    ["top wall", { left: -58, top: -58, right: 98, bottom: -48 }],
+    ["bottom wall", { left: -58, top: 88, right: 98, bottom: 98 }],
+  ]);
+  expect(() =>
+    routeArrows({ cards, arrows: [{ from: "A", to: "B" }], gutter: GUTTER, channel: CHANNEL })
+  ).toThrow("issue map: no route for the arrow from A to B");
+});
