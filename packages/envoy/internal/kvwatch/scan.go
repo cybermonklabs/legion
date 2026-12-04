@@ -132,10 +132,11 @@ func ScanFilteredKeys(kv bus.KeyValue, keys []string, what string, idle time.Dur
 // stream state and makes no leader read. The key scans take no revision because they need the
 // watch to deliver only the newest message of each key, not a sequence of writes.
 //
-// The watch's nil entry ends the messages written up to the watch's start. Writes after that
-// come after the nil entry and are not handed over; read them next time starting one revision
-// past the cursor. cistore.Writer.ReadMarks starts its cursor at the stream's LastSeq read before
-// the watch and advances it to the newest revision handed over.
+// The watch's nil entry ends the read. A write made after the watch starts can arrive before or
+// after the nil entry. The scan hands it over only if it arrives before the nil entry. A caller
+// that keeps the newest revision handed over as its cursor reads the rest next time by starting
+// one revision past that cursor. cistore.Writer.ReadMarks does this with a cursor set to the
+// newest of the stream's LastSeq and the revisions handed over.
 //
 // As in ScanExistingKeys, a watch that delivers no entry for idle times out. An early close
 // without a nil entry, ctx ending or a visitLive error also fails the read. The watch uses a
@@ -239,6 +240,11 @@ func drainScan(ctx context.Context, kv bus.KeyValue, patterns []string, filtered
 
 // scanFirstDelivery reads a watch through its nil entry, distinguishing an early close, ctx
 // ending and the idle bound. beforeCount, if set, sees every entry, including markers.
+//
+// The caller creates the watch with ctx and cancels ctx on return. The loop stops and drains
+// the watcher on every return except an early close, when the updates channel closes without a
+// nil entry. The loop does not log a failed stop after ctx ends because nats.go unsubscribes
+// the watch when ctx ends.
 func scanFirstDelivery(ctx context.Context, watcher jetstream.KeyWatcher, what string, idle time.Duration, log *slog.Logger, visitLive func(Entry) error, beforeCount func(Entry)) (KeyScan, error) {
 	done := func() {
 		// nats.go unsubscribes a watch when its context ends, the context the subscription carries,

@@ -64,7 +64,8 @@ func TestABucketRecreatedUnderALiveWatcherIsReadWholeWithoutCheck(t *testing.T) 
 				}
 			}}
 			timers := &pending{}
-			w = kvwatch.New("test cache", kv, into, kvwatch.WithAfterFunc(timers.afterFunc()))
+			w = kvwatch.New("test cache", kv, into, kvwatch.WithAfterFunc(timers.afterFunc()),
+				kvwatch.WithScanIdleAfterFunc(timers.idleFunc()))
 			t.Cleanup(w.Stop)
 			w.Start()
 			eventually(t, "the first read's completion", w.Following)
@@ -81,9 +82,10 @@ func TestABucketRecreatedUnderALiveWatcherIsReadWholeWithoutCheck(t *testing.T) 
 			}
 
 			// No Check and no Rewatch: the watcher alone must find the new incarnation and read it.
-			// Its stream probe is the one wait its first read armed besides that read's idle wait, so
-			// the delay checked here is the one the watcher asked for, whatever its default.
-			probe := timers.lastBut(t, kvwatch.ScanIdleTimeout, rereadNow, kvwatch.AbandonedDrain)
+			// The read's idle waits use their own hook. Of the waits armed by WithAfterFunc, the
+			// probe is the newest apart from a re-read and a discarded watcher's drain bound.
+			// This checks the delay the watcher asked for, whatever its default.
+			probe := timers.lastBut(t, rereadNow, kvwatch.AbandonedDrain)
 			if probe.delay > recreateNoticeBound {
 				t.Fatalf("stream probe delay = %v, want at most %v", probe.delay, recreateNoticeBound)
 			}
