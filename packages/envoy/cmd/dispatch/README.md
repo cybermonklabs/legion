@@ -6295,6 +6295,7 @@ The route list further below (each path with its method, identity and purpose) i
 They require a session UUID and `{turn_id}` from the live view.
 Dispatch sends a request for that turn on the session's core NATS control subject.
 Dispatch waits up to 5 seconds for a reply on a subject scoped to that session, even if an unkeyed client disconnects.
+A Stop that Dispatch has already admitted keeps its five-second reply window during graceful shutdown.
 Stop and replay do not wait for the NATS connection lock or reply subscription cleanup past their own deadlines.
 
 `200` echoes `turn_id` and the session's outcome.
@@ -6302,7 +6303,7 @@ Stop and replay do not wait for the NATS connection lock or reply subscription c
 The IDs name attempts to that session whose withdrawal is recorded, in the order reported by the session and without duplicates.
 Dispatch skips malformed IDs, unknown messages and messages with no attempt to that session.
 Each new withdrawal marks only the latest attempt to that session and appends one quiet `message.withdrawn` receipt.
-Dispatch commits these writes before replying `200`.
+Dispatch commits these writes before replying `200`, including during graceful shutdown.
 The receipt reaches the browser feed but is not sent to Envoy.
 A previously marked attempt still appears in the answer but receives no new write.
 
@@ -6312,7 +6313,9 @@ No responder, a reply timeout or an invalid reply returns `409 AGENT_NO_ANSWER`,
 A timeout warns that the turn may still stop.
 Dispatch cannot recall a publish already in progress.
 While serving, Dispatch accepts a valid late reply for up to one minute after the five-second wait without changing the HTTP reply.
-The late wait, withdrawal write and registry lookup outlive the request but stop on server shutdown.
+Dispatch skips late collection if shutdown is already in progress.
+Shutdown cancels the late wait, any late withdrawal write and the registry lookup for a late reply.
+Blocked Stop transport calls do not count toward the shutdown drain.
 Dispatch gives the withdrawal write its own deadline and logs late replies separately from the HTTP result.
 An unconfigured or failed relay returns `503 STREAM_UNAVAILABLE`.
 

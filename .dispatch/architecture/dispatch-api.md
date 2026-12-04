@@ -20,10 +20,13 @@ No responder, a reply past the five-second deadline, or an invalid reply returns
 The timeout reply warns that a publish already in progress may still stop the turn.
 A missing or failed relay returns `503 STREAM_UNAVAILABLE`.
 An unkeyed client disconnect does not cancel the wait or the withdrawal write.
+An admitted Stop keeps its five-second reply window during graceful shutdown.
 Dispatch commits the withdrawals from an in-time `stopped` answer before replying `200`.
 While serving, Dispatch accepts a valid late answer for up to one minute after the five-second wait without changing the HTTP reply.
 The late withdrawal write has the same write limit, but runs outside the request and its access log.
-Shutdown cancels the late wait, withdrawal write and registry lookup without waiting for the Stop transport's NATS calls.
+If shutdown has already begun when the initial wait ends, Dispatch skips late collection.
+Shutdown cancels any late wait, late withdrawal write and registry lookup for a late reply.
+Blocked Stop transport calls do not count toward the shutdown drain.
 Dispatch logs the HTTP outcome once as `dispatch: agent stop` and a valid late answer separately as `dispatch: late agent stop answer`.
 Both lines include the caller, session, turn and withdrawal counts.
 The bounded registry lookup does not delay the HTTP response.

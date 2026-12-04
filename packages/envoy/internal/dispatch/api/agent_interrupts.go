@@ -114,14 +114,10 @@ func (s *server) waitForAgentStop(ctx context.Context, actor model.Actor, sessio
 	wait, cancelWait := clock.WithDeadline(ctx, deadline)
 	defer cancelWait()
 
-	late, cancelLate := context.WithCancel(detachedFrom(ctx))
-	stopCancelLate := context.AfterFunc(s.lifetime, cancelLate)
-	if s.lifetime.Err() != nil {
-		cancelLate()
-	}
+	detachedCtx := detachedFrom(ctx)
 	// The cutoff limits collection. An accepted late write has its own limit.
 	cutoff := deadline.Add(lateStopAnswerWindow)
-	reply, cancelReply := clock.WithDeadline(late, cutoff)
+	reply, cancelReply := clock.WithDeadline(detachedCtx, cutoff)
 	type result struct {
 		frame agentstream.Frame
 		err   error
@@ -133,28 +129,37 @@ func (s *server) waitForAgentStop(ctx context.Context, actor model.Actor, sessio
 	// still waiting. Otherwise the coordinator owns any withdrawal write.
 	answers := make(chan result)
 	s.detached.goDetached(func() {
-		defer stopCancelLate()
-		defer cancelLate()
 		defer cancelReply()
 		var answer result
 		select {
 		case answer = <-transport:
-		case <-reply.Done():
-			return
-		}
-		if reply.Err() != nil {
-			return
-		}
-		if wait.Err() == nil && clock.Now().Before(deadline) {
+			if wait.Err() == nil && clock.Now().Before(deadline) {
+				select {
+				case answers <- answer:
+					return
+				case <-wait.Done():
+				}
+			}
+		case <-wait.Done():
+			// Shutdown can now end collection without waiting for the transport.
 			select {
-			case answers <- answer:
-				return
+			case answer = <-transport:
 			case <-reply.Done():
 				return
-			case <-wait.Done():
+			case <-s.lifetime.Done():
+				return
 			}
 		}
-		if answer.err == nil && reply.Err() == nil && s.lifetime.Err() == nil {
+		if answer.err != nil || reply.Err() != nil {
+			return
+		}
+
+		late, cancelLate := context.WithCancel(detachedCtx)
+		defer cancelLate()
+		stopCancelLate := context.AfterFunc(s.lifetime, cancelLate)
+		defer stopCancelLate()
+		// A ready late answer can win the select against shutdown.
+		if s.lifetime.Err() == nil {
 			s.recordLateAgentStop(late, actor, sessionID, turnID, answer.frame, started, cutoff)
 		}
 	})
