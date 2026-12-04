@@ -1,9 +1,14 @@
 kind: Changed
 body: |-
-  The going catalogue leaves out `dispatch_answer` on purpose, beside `dispatch_review`: an
-  answer records a person's answer to an ask in their name, so the loop that proposes
-  operations never proposes one. The descriptions of `GET /api/v1/going/catalogue` and
-  `GET /api/v2/going-actions` name it. No route and no authorization changes.
+  The going catalogue holds `dispatch_answer` as a write the command bar's agent may put in a
+  plan, which waits for the person in Ask and in Auto-review and which Undo does not take back.
+  The decision that proposes operations never proposes it, as it never proposes
+  `dispatch_review`: an answer records a person's answer to an ask in their name. The
+  description of `GET /api/v1/going/catalogue` names it beside `dispatch_review` as one the
+  decision never proposes; `GET /api/v2/going-actions` holds no row of it, and its description
+  does not name it. The bar reads the ask before it answers, and refuses an answer to an approval
+  request before anything is written: that answer is a review of a document version, which the
+  person records on the document's page. No route and no authorization changes.
 time: 2026-12-03T04:02:57Z
 custom:
   Issue: INFRA-7561
