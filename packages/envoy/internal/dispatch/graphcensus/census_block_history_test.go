@@ -76,8 +76,9 @@ func dropWaits(ctx context.Context, database *store.Store, table string) (bool, 
 //
 // Negative control: -census-lock-off takes the census without its lock, and both rows fail.
 //
-// Not parallel, as no test of this package is: a census with its sizing installs the store's block
-// schema in the process (installStoreBlockSchema).
+// Not parallel: a census with its sizing installs the store's block schema in the process
+// (installStoreBlockSchema), so this test must not run beside another test, and a test that does
+// not call t.Parallel ends before Go starts the package's parallel tests.
 func TestTheCensusLocksTheBlockHistoryBeforeItsSnapshot(t *testing.T) {
 	for _, c := range []struct {
 		name   string

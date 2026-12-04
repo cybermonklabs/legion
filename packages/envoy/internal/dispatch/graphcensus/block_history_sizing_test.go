@@ -354,8 +354,9 @@ func requireSameSizing(t *testing.T, phase string, got, want sizedAnswers) {
 // oracle's history on a database migrated through the migration before 20261202155452 alone
 // (openBeforeTheBlockSpans), where document_block_texts alone holds the history.
 //
-// Not parallel, as no test of this package is: a census with its sizing installs the store's block
-// schema in the process (installStoreBlockSchema).
+// Not parallel: a census with its sizing installs the store's block schema in the process
+// (installStoreBlockSchema), so this test must not run beside another test, and a test that does
+// not call t.Parallel ends before Go starts the package's parallel tests.
 func TestTheSizingOfAWindowReadsTheSameBlockTexts(t *testing.T) {
 	var shift time.Duration
 	oracle := storetest.Open(t)
@@ -487,7 +488,9 @@ func writeLateText(t *testing.T, database *store.Store, fixture *blocktexttest.F
 // first fails: C2 commits during the pause, and the census reads the view over document_block_spans
 // at its snapshot, which lacks the late span, so its counts miss that block.
 //
-// Not parallel, as no test of this package is.
+// Not parallel: a census with its sizing installs the store's block schema in the process
+// (installStoreBlockSchema), so this test must not run beside another test, and a test that does
+// not call t.Parallel ends before Go starts the package's parallel tests.
 func TestACensusSnapshotAcrossTheDropReadsTheSameBlockTexts(t *testing.T) {
 	var shift time.Duration
 	oracle := storetest.Open(t)
