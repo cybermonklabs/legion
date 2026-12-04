@@ -1,8 +1,15 @@
-/** The relay both harness proxies forward through: e2e/plain-http-proxy.ts (the plain-HTTP
- *  project's origin, one upstream) and e2e/round-robin-proxy.ts (two-process mode, two). It
- *  forwards an HTTP request with its response streamed back as it arrives, so a long download
- *  flows through it, and a websocket (the page's live socket among them) both ways. Which upstream a request goes to, and the `Host`
- *  and `Origin` it carries there, are each proxy's own. Nothing here runs on import. */
+/** The HTTP and WebSocket relay library shared by the harness's three proxies:
+ *  - e2e/plain-http-proxy.ts (gives the plain-HTTP project a non-secure origin);
+ *  - e2e/round-robin-proxy.ts (alternates and pins requests between Dispatch A and B in
+ *    two-process mode);
+ *  - e2e/served-addresses.e2e.ts (stands a TLS front door of many hosts before Dispatch).
+ *
+ *  It is a library, not a pass-through process: each of those jobs belongs to the proxy that
+ *  imports it, not to the Go stack launcher (`packages/envoy/cmd/dispatch-stack`), which starts
+ *  processes and proxies no browser traffic itself. It forwards an HTTP request with its response
+ *  streamed back as it arrives, so a long download flows through it, and a websocket (the page's
+ *  live socket among them) both ways. Which upstream a request goes to, and the `Host` and
+ *  `Origin` it carries there, are each proxy's own. Nothing here runs on import. */
 import type { ServerWebSocket, WebSocketHandler } from "bun";
 
 type Message = ArrayBuffer | string | Uint8Array;

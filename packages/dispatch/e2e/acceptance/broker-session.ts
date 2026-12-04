@@ -19,6 +19,7 @@
 import { randomUUID } from "node:crypto";
 import { readFileSync, writeFileSync } from "node:fs";
 
+import { brokerCredentialRequest, holding } from "../broker-credential-request";
 import { fakeBrokerToken } from "../fake-broker-token";
 
 /** The one curve and signature every proof is made with: ES256, the only one Dispatch accepts. */
@@ -97,15 +98,15 @@ async function send(
 ) {
   // The file is mint's own export of the key, and importKey refuses any JWK that is not one.
   const key = JSON.parse(readFileSync(keyFile, "utf8")) as JsonWebKey;
-  const token = readFileSync(tokenFile, "utf8").trim();
-  const response = await fetch(url, {
+  const accessToken = readFileSync(tokenFile, "utf8").trim();
+  const response = await brokerCredentialRequest({
     body,
-    headers: {
-      Authorization: `DPoP ${token}`,
-      DPoP: await proof(key, method, url, token),
-      ...(body === undefined ? {} : { "Content-Type": "application/json" }),
-    },
     method,
+    presenter: holding({
+      accessToken,
+      key: { proof: ({ method, url }) => proof(key, method, url, accessToken) },
+    }),
+    url,
   });
   writeFileSync(out, new Uint8Array(await response.arrayBuffer()));
   process.stdout.write(String(response.status));
