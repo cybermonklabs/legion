@@ -494,7 +494,8 @@ filegroup(
 )
 
 # Every spec file, which envoy-go-build's spec-check step judges whole
-# (.github/actions/spec-check/action.yml, inputs.path.default; allow_empty until main holds one).
+# (.github/actions/spec-check/action.yml, inputs.path.default; allow_empty until main holds one),
+# and whose program checks rule 19 (m) of check-workflow-files.sh reads.
 # keep
 filegroup(
     name = "dispatch_spec",
@@ -502,7 +503,10 @@ filegroup(
         [".dispatch/spec/**"],
         allow_empty = True,
     ),
-    visibility = ["//.github/ci/jobs:__pkg__"],
+    visibility = [
+        "//.github/ci/jobs:__pkg__",
+        "//.github/scripts:__pkg__",
+    ],
 )
 
 # The all_files of every package under this directory, for the tests that read the whole tree:

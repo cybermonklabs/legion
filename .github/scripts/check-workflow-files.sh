@@ -896,6 +896,9 @@ for annotation in router_problems:
 if problems:
     for annotation in problems:
         print(annotation)
+    # Flush stdout before the stderr summary: when both share a pipe without PYTHONUNBUFFERED and
+    # the annotations cross Python's 8 KiB buffer, stderr can land mid-line in the middle of them.
+    sys.stdout.flush()
     print(
         f"{len(problems)} problem(s) across the {len(targets)} workflow file(s) under {WORKFLOWS}"
         + (f" and the {len(actions)} action file(s) under {ACTIONS}" if actions else ""),

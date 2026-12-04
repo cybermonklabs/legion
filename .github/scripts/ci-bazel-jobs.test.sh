@@ -834,6 +834,16 @@ STEP_TRANSITIVE_READS = [
         "go.work",
         "dispatch-browser builds Go servers with host `go build` under the root Go workspace",
     ),
+    (
+        "//.github/ci/jobs:postgres_service_settings",
+        ".github/scripts/fetch-depth-if-shallow.sh",
+        "postgres-service-settings.sh fetches a workflow revision it lacks through ./fetch-depth-if-shallow.sh",
+    ),
+    (
+        "//.github/scripts:check_workflow_files",
+        ".github/scripts/",
+        "check-workflow-files.sh's rule 6 (helper_reachers) reads every non-test .github/scripts/*.sh to find scripts that reach gh-read.sh",
+    ),
 ]
 
 
