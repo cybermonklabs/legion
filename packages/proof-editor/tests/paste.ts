@@ -10,7 +10,7 @@ import * as proseView from "@milkdown/kit/prose/view";
  *  defines `__parseFromClipboard` as its `parseFromClipboard` and names it in the module's export
  *  list. The cast names the signature `doPaste` calls it with,
  *  `parseFromClipboard(view, text, html, preferPlain, view.state.selection.$from)`. */
-const parseFromClipboard = (
+export const parseFromClipboard = (
   proseView as unknown as {
     __parseFromClipboard: (
       view: EditorView,
@@ -77,14 +77,15 @@ export function pasteClipboard(view: EditorView, clipboard: Clipboard): void {
 
 /**
  * What a browser paste of `html` (with `text` as its plain-text flavour) does, as
- * prosemirror-view's `doPaste` does it: the view parses the HTML with the schema's DOM parser,
+ * prosemirror-view's `doPaste` does it: the view parses the HTML with the schema's DOM parser, or
+ * reads the clipboard as plain text where Shift is held (`preferPlain`) or it holds no HTML,
  * offers the slice to every `handlePaste` (the clipboard plugin's takes it), and inserts the slice
  * itself when none does. `pasteClipboard` stops at the offer; a schema that refuses a pasted node
  * is seen only once the view inserts what no handler took.
  */
-export function pasteHtml(view: EditorView, html: string, text = ""): void {
+export function pasteHtml(view: EditorView, html: string, text = "", preferPlain = false): void {
   const event = clipboardEvent({ html, text });
-  const slice = parseFromClipboard(view, text, html, false, view.state.selection.$from);
+  const slice = parseFromClipboard(view, text, html, preferPlain, view.state.selection.$from);
   if (
     view.someProp("handlePaste", (handlePaste) => handlePaste(view, event, slice ?? Slice.empty))
   ) {
@@ -148,4 +149,12 @@ export function cellPositions(view: EditorView): Array<{ pos: number; text: stri
     return true;
   });
   return cells;
+}
+
+/** The position a `CellSelection` takes of the first table's cell reading `text`. */
+export function cellAt(view: EditorView, text: string): number {
+  const cell = cellPositions(view).find((candidate) => candidate.text === text);
+  if (cell === undefined)
+    throw new Error(`the table holds no cell reading ${JSON.stringify(text)}`);
+  return cell.pos;
 }

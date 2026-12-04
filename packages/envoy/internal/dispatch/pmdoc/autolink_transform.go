@@ -170,11 +170,17 @@ func runText(run []ast.Node, source []byte, withOffsets bool) (string, []textPie
 		piece.start = value.Len()
 		pieces[index] = piece
 		value.WriteString(piece.value)
-		if text, isText := node.(*ast.Text); isText && (text.SoftLineBreak() || text.HardLineBreak()) {
+		if endsLine(node) {
 			value.WriteByte('\n')
 		}
 	}
 	return value.String(), pieces
+}
+
+// endsLine reports whether node is a text that ends its line: a soft or a hard line break.
+func endsLine(node ast.Node) bool {
+	text, ok := node.(*ast.Text)
+	return ok && (text.SoftLineBreak() || text.HardLineBreak())
 }
 
 // runPiece is node's piece of the text a run shows (runText), its start left at 0: a text
@@ -578,7 +584,7 @@ walk:
 		through := false
 		switch node := node.(type) {
 		case *ast.Text, *ast.String:
-			if text, ok := node.(*ast.Text); ok && (text.SoftLineBreak() || text.HardLineBreak()) {
+			if endsLine(node) {
 				// A line break holds no text, so the run starts at the start of the line, as the
 				// engine's break node or the line ending its text holds ends it.
 				break walk
@@ -672,7 +678,7 @@ follow:
 		switch node := node.(type) {
 		case *ast.Text, *ast.String:
 			joined.WriteString(runPiece(node, source, false).value)
-			if text, ok := node.(*ast.Text); ok && (text.SoftLineBreak() || text.HardLineBreak()) {
+			if endsLine(node) {
 				joined.WriteByte('\n')
 				break follow
 			}
@@ -714,7 +720,7 @@ func writtenExplicitOnly(link *ast.AutoLink, label string, source []byte) bool {
 		var value string
 		switch node := node.(type) {
 		case *ast.Text, *ast.String:
-			if text, ok := node.(*ast.Text); ok && (text.SoftLineBreak() || text.HardLineBreak()) {
+			if endsLine(node) {
 				return false
 			}
 			value = runPiece(node, source, false).value
@@ -761,8 +767,8 @@ func webAddressReachesInto(link *ast.AutoLink, source []byte) bool {
 	var held [4]string
 	before := held[:0]
 	for node := link.PreviousSibling(); node != nil; node = node.PreviousSibling() {
-		text, isText := node.(*ast.Text)
-		if _, isString := node.(*ast.String); !isText && !isString || isText && (text.SoftLineBreak() || text.HardLineBreak()) {
+		_, isText := node.(*ast.Text)
+		if _, isString := node.(*ast.String); !isText && !isString || endsLine(node) {
 			break
 		}
 		value := runPiece(node, source, false).value
@@ -781,13 +787,13 @@ func webAddressReachesInto(link *ast.AutoLink, source []byte) bool {
 	joined.WriteString(label)
 	end := joined.Len()
 	for node := link.NextSibling(); node != nil; node = node.NextSibling() {
-		text, isText := node.(*ast.Text)
+		_, isText := node.(*ast.Text)
 		if _, isString := node.(*ast.String); !isText && !isString {
 			break
 		}
 		value := runPiece(node, source, false).value
 		joined.WriteString(value)
-		if isText && (text.SoftLineBreak() || text.HardLineBreak()) || strings.ContainsAny(value, " \t\r\n") {
+		if endsLine(node) || strings.ContainsAny(value, " \t\r\n") {
 			break
 		}
 	}
@@ -814,7 +820,7 @@ func endsInRunCharacter(node ast.Node, source []byte) bool {
 	case *ast.Image:
 		return false
 	case *ast.Text, *ast.String:
-		if text, ok := node.(*ast.Text); ok && (text.SoftLineBreak() || text.HardLineBreak()) {
+		if endsLine(node) {
 			return false
 		}
 		value := runPiece(node, source, false).value
@@ -892,8 +898,9 @@ func emailLinksRead(textblock, back *Node) []EmailLink {
 	base := 0
 	for t, r := 0, 0; ; {
 		tEnd, rEnd := textRunEnd(tree, t), textRunEnd(read, r)
-		links = stretchEmailLinks(links, tree[t:tEnd], read[r:rEnd], base)
-		base += len(stretchText(tree[t:tEnd]))
+		var length int
+		links, length = stretchEmailLinks(links, tree[t:tEnd], read[r:rEnd], base)
+		base += length
 		if tEnd == len(tree) || rEnd == len(read) || tree[tEnd].Type != read[rEnd].Type {
 			break
 		}
@@ -911,29 +918,21 @@ func emailLinksRead(textblock, back *Node) []EmailLink {
 
 // stretchEmailLinks adds to links each email link read, a stretch of text nodes of a textblock's
 // read-back, holds on text tree, the textblock's stretch there, holds with no link, at base in the
-// textblock's inline text. A link with an end inside the middle of the two texts (runAlignment),
-// which no offset of the tree's maps to, is left out.
-func stretchEmailLinks(links []EmailLink, tree, read []*Node, base int) []EmailLink {
+// textblock's inline text, and answers the length of tree's text. A link with an end inside the
+// middle of the two texts (runAlignment), which no offset of the tree's maps to, is left out.
+func stretchEmailLinks(links []EmailLink, tree, read []*Node, base int) ([]EmailLink, int) {
 	treeText := stretchText(tree)
 	align := alignRun(treeText, stretchText(read))
-	start := 0
-	for index := 0; index < len(read); {
-		link := linkOf(read[index])
-		end, next := start+len(read[index].Text), index+1
-		for link != nil && next < len(read) && sameLink(link, linkOf(read[next])) {
-			end += len(read[next].Text)
-			next++
+	eachLinkRun(read, func(start, end int, href string, _ []*Node) {
+		if !mailtoHref(href) {
+			return
 		}
-		if isEmailLink(link) {
-			from, to := align.treeOffset(start), align.treeEnd(end)
-			if from >= 0 && to > from && !holdsLinkWithin(tree, from, to) {
-				href, _ := link.Attrs["href"].(string)
-				links = append(links, EmailLink{From: base + from, To: base + to, Href: href})
-			}
+		from, to := align.treeOffset(start), align.treeEnd(end)
+		if from >= 0 && to > from && !holdsLinkWithin(tree, from, to) {
+			links = append(links, EmailLink{From: base + from, To: base + to, Href: href})
 		}
-		start, index = end, next
-	}
-	return links
+	})
+	return links, len(treeText)
 }
 
 // holdsLinkWithin reports whether a node of nodes, a textblock's inline nodes or a stretch of its

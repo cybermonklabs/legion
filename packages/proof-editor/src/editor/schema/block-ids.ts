@@ -397,7 +397,8 @@ export function withBlockIds(doc: ProseMirrorNode, mint: BlockIdGenerator = mint
   return changed ? result : doc;
 }
 
-function isRemote(tr: Transaction): boolean {
+/** Whether `tr` is a y-prosemirror sync: a peer's change, or the undo manager's undo or redo. */
+export function isRemote(tr: Transaction): boolean {
   const meta = tr.getMeta(ySyncPluginKey) as { isChangeOrigin?: boolean } | undefined;
   return meta?.isChangeOrigin === true;
 }

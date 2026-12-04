@@ -24,7 +24,7 @@ import * as Y from "yjs";
 import type { CreateProofEditorOptions, MarkAction } from "../src/lib";
 import { RECORD_MARK_TYPES } from "../src/record-mark-retype";
 import { serverBlockSchema as blockSchema } from "./block-schema-fixture";
-import { type MarksEditor, withMarksEditor } from "./marks-editor";
+import { type MarksEditor, microtasks, texts, typeText, withMarksEditor } from "./marks-editor";
 import { placeCaret } from "./paste";
 
 function inEditor(
@@ -58,34 +58,6 @@ function firstParagraph(doc: ProseMirrorNode): Inline[] {
     });
   });
   return inlines;
-}
-
-/** `text` typed one character at a time at the selection, each offered to the input rules first,
- *  as a keyboard does. */
-function typeText(view: EditorView, text: string): void {
-  for (const character of text) {
-    const { from, to } = view.state.selection;
-    const insert = () => view.state.tr.insertText(character, from, to);
-    if (!view.someProp("handleTextInput", (handle) => handle(view, from, to, character, insert))) {
-      view.dispatch(insert());
-    }
-  }
-}
-
-/** The text of each textblock of `doc`, in document order. */
-function texts(doc: ProseMirrorNode): string[] {
-  const out: string[] = [];
-  doc.descendants((node) => {
-    if (!node.isTextblock) return true;
-    out.push(node.textContent);
-    return false;
-  });
-  return out;
-}
-
-/** Runs the microtasks queued so far, and those they queue. */
-async function microtasks(): Promise<void> {
-  for (let round = 0; round < 3; round += 1) await Promise.resolve();
 }
 
 test("Mod-i and Mod-b over a paragraph holding a footnote reference mark its words alone, in the person's editor and in a second editor on the same room", async () => {

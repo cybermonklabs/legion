@@ -2,8 +2,7 @@
  *  (`packages/envoy/cmd/dispatch/README.md`, "stored-order") over the row's own database, which
  *  folds every document's stored updates in version order and fails where they do not give
  *  each stored class and each version's markdown. A row that writes a live document through a
- *  browser ends with it, so a write its settlement stored out of order fails the row that made
- *  it (INFRA-4848's plan, section 6; the check `c-stored-readings`).
+ *  browser ends with it, so a write its settlement stored out of order fails the row that made it.
  *
  *  It runs the server binary the harness runs (`e2e/run-server.sh`): the build
  *  `DISPATCH_E2E_SERVER_BIN` names, read against `packages/dispatch` as `run-server.sh` reads it

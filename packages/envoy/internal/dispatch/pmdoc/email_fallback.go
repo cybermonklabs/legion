@@ -111,10 +111,7 @@ func fallBackLive(doc *Node, read WrittenReadBack) (*Node, fallbackTier, error) 
 		return doc, noFallback, nil
 	}
 	stale := sync.OnceValues(func() (staleMisreads, error) { return staleMisreadsFrom(doc, read.Tree), nil })
-	judge := func(next, back *Node) (bool, error) {
-		left, err := misreadSince(next, back, nil, stale)
-		return left == "", err
-	}
+	judge := misreadJudge(stale)
 	reading := func(base *Node) (*Node, error) { return withBaseReading(doc, read.Tree, base), nil }
 	keep := liveKeep{doc: doc, read: read, backs: readTextblocks(doc, read.Tree)}
 	tree, tier, _, err := fallBack(doc, read, reading, keep.keep, judge, judge)
@@ -174,15 +171,15 @@ func (k liveKeep) keep(tree *Node) (*Node, *WrittenReadBack, error) {
 				inline[room] = kept
 			}
 		})
-		kept, read := k.doc, k.read
+		kept, read, backs := k.doc, k.read, k.backs
 		if len(inline) > 0 {
 			kept = withInline(k.doc, inline)
 			var err error
 			if read, err = readBackWritten(kept, maxSpanCells); err != nil {
 				return tree, nil, notRefusal(err)
 			}
+			backs = readTextblocks(kept, read.Tree)
 		}
-		backs := readTextblocks(kept, read.Tree)
 		keptOf := map[*Node]*Node{}
 		changedTextblocks(k.doc, kept, func(room, changed *Node) { keptOf[room] = changed })
 		restored := false
@@ -320,6 +317,16 @@ func readsBackJudge(next, back *Node) (bool, error) {
 	return readsBackAsWritten(next, back), nil
 }
 
+// misreadJudge takes a tree of the fallback where back, what its rendering reads back as, holds no
+// misread but those stale holds already (misreadSince): the judge of a path that judges each tree
+// by what it changes in the document stale is of (fallBackLive, fallBackMisread).
+func misreadJudge(stale func() (staleMisreads, error)) func(next, back *Node) (bool, error) {
+	return func(next, back *Node) (bool, error) {
+		left, err := misreadSince(next, back, nil, stale)
+		return left == "", err
+	}
+}
+
 // fallBack is the write path's fallback for doc, whose rendering read reads back otherwise: the
 // tree of the first tier (fallbackTier) that gives one a write stores, that tier, and the tree's
 // read-back, or doc, noFallback and read where no tier does. reading is the second tier's tree,
@@ -338,9 +345,12 @@ func readsBackJudge(next, back *Node) (bool, error) {
 //
 // keep is the part of a tier's tree the path stores (the live path's liveKeep), with the read-back
 // of its rendering where keep read it back, or nil where the path stores each tier's tree whole.
-// Where keep leaves doc, the tier gives no tree. Otherwise its tree is what the tier answers,
-// judged by done and stored as the tier's whole tree against the read-back of what keep leaves:
-// so it reads back as the tier's tree, the reader putting back the links keep took off.
+// Where keep leaves doc of the first tier's tree, that tier gives no tree; where it leaves doc of
+// the second tier's, done is not asked, and the third tier judges that tier's whole tree against
+// doc's own read-back, answering doc where stored takes it. Otherwise what keep leaves is what the
+// tier answers, judged by done and stored as the tier's whole tree against the read-back of what
+// keep leaves: so it reads back as the tier's tree, the reader putting back the links keep took
+// off.
 //
 // A reader links an address only from text holding an `@`, so where doc's text holds none
 // (TextHoldsAt) every reading of the base is the rule's, and no tier is tried: a tree of the base
@@ -488,29 +498,34 @@ func FallBackMisreadWrite(before, after *Node, written func() (*Node, error)) (*
 
 // fallBackMisread is FallBackMisread reading before and each tree back with their tables' spans
 // adding at most spanCells empty cells, as newMisread does. before is read back once, for after
-// and every tree a tier tries (staleMisreadsOf). Where spanCells is maxSpanCells, a tree of the
-// first two tiers is judged by the read-back the tier made of it; spanless, it is read back again
-// as newMisread reads it. A refusal of written's reading leaves no second tier.
+// and every tree a tier tries (staleMisreadsOf). Where spanCells is maxSpanCells, after is read
+// back once, for its own judging and for the tiers, and a tree of the first two tiers is judged by
+// the read-back the tier made of it; spanless, after is read back again as Render writes it for
+// the tiers, and each tree is read back again as newMisread reads it. A refusal of written's
+// reading leaves no second tier.
 func fallBackMisread(before, after *Node, written func() (*Node, error), spanCells int) (*Node, string, error) {
 	stale := staleMisreadsOf(before, spanCells)
-	misread, err := newMisread(stale, after, spanCells)
+	read, readErr := readBackWritten(after, spanCells)
+	if readErr != nil && !errors.Is(readErr, ErrSchema) {
+		return after, "", readErr
+	}
+	misread, err := misreadSince(after, read.Tree, readErr, stale)
 	if err != nil || misread == "" {
 		return after, misread, err
 	}
 	if !TextHoldsAt(after) {
 		return after, misread, nil
 	}
-	read, err := readBackWritten(after, maxSpanCells)
+	if spanCells != maxSpanCells {
+		read, readErr = readBackWritten(after, maxSpanCells)
+	}
 	switch {
-	case errors.Is(err, ErrSchema):
+	case errors.Is(readErr, ErrSchema):
 		return after, misread, nil
-	case err != nil:
-		return after, "", err
+	case readErr != nil:
+		return after, "", readErr
 	}
-	judge := func(next, back *Node) (bool, error) {
-		left, err := misreadSince(next, back, nil, stale)
-		return left == "", err
-	}
+	judge := misreadJudge(stale)
 	done := judge
 	if spanCells != maxSpanCells {
 		done = func(next, _ *Node) (bool, error) {
@@ -713,22 +728,34 @@ func carryRun(tree, reading []*Node) (run []*Node, ok bool) {
 		return nil, false
 	}
 	treeCursor, readCursor := textCursor{nodes: tree, index: -1}, textCursor{nodes: reading, index: -1}
-	// from is where the node last added starts in text, which a piece under the same marks
-	// extends.
-	from := 0
+	carried := textRun{text: text}
 	for start := 0; start < len(text); {
 		anchored, read := treeCursor.at(start), readCursor.at(start)
 		end := min(treeCursor.end, readCursor.end)
-		marks := withAnchorsOf(anchored, read)
-		if last := len(run) - 1; last >= 0 && marksEqual(run[last].Marks, marks) {
-			run[last].Text = text[from:end]
-		} else {
-			from = start
-			run = append(run, &Node{Type: "text", Attrs: read.Attrs, Text: text[start:end], Marks: marks})
-		}
+		carried.add(read.Attrs, start, end, withAnchorsOf(anchored, read))
 		start = end
 	}
-	return run, true
+	return carried.nodes, true
+}
+
+// textRun is a stretch of text nodes over text, built piece by piece (add) as carryRun and
+// baseLinksRun build theirs: a piece under the same marks as the node last added extends that
+// node, as the parser joins them. from is where the node last added starts in text.
+type textRun struct {
+	text  string
+	nodes []*Node
+	from  int
+}
+
+// add adds the piece of text from start to end under marks, a node of its own with attrs where
+// the node last added holds other marks.
+func (r *textRun) add(attrs Attrs, start, end int, marks []Mark) {
+	if last := len(r.nodes) - 1; last >= 0 && marksEqual(r.nodes[last].Marks, marks) {
+		r.nodes[last].Text = r.text[r.from:end]
+		return
+	}
+	r.from = start
+	r.nodes = append(r.nodes, &Node{Type: "text", Attrs: attrs, Text: r.text[start:end], Marks: marks})
 }
 
 // withAnchorsOf is the marks of read with each mark the rendering does not write taken off and
@@ -1048,17 +1075,7 @@ func baseLinksRun(tree, back, base []*Node) (run []*Node, changed, ok bool) {
 	if !changed {
 		return nil, false, true
 	}
-	// from is where the node last added starts in the tree's text, which a piece under the same
-	// marks extends.
-	from := 0
-	add := func(node *Node, start, end int, marks []Mark) {
-		if last := len(run) - 1; last >= 0 && marksEqual(run[last].Marks, marks) {
-			run[last].Text = treeText[from:end]
-			return
-		}
-		from = start
-		run = append(run, &Node{Type: "text", Attrs: node.Attrs, Text: treeText[start:end], Marks: marks})
-	}
+	out := textRun{text: treeText}
 	// middle adds the tree's own nodes over the middle of its text, once.
 	middleAdded := false
 	middle := func() {
@@ -1071,7 +1088,7 @@ func baseLinksRun(tree, back, base []*Node) (run []*Node, changed, ok bool) {
 		for _, node := range tree {
 			nodeEnd := offset + len(node.Text)
 			if nodeEnd > start && offset < end {
-				add(node, max(offset, start), min(nodeEnd, end), node.Marks)
+				out.add(node.Attrs, max(offset, start), min(nodeEnd, end), node.Marks)
 			}
 			offset = nodeEnd
 		}
@@ -1091,10 +1108,10 @@ func baseLinksRun(tree, back, base []*Node) (run []*Node, changed, ok bool) {
 			}
 			sortMarks(marks)
 		}
-		add(piece.tree, piece.treeStart, piece.treeStart+piece.end-piece.start, marks)
+		out.add(piece.tree.Attrs, piece.treeStart, piece.treeStart+piece.end-piece.start, marks)
 	}
 	middle()
-	return run, true, true
+	return out.nodes, true, true
 }
 
 // linkPieces cuts the readings' text of a run, which back and base each hold as a stretch of text

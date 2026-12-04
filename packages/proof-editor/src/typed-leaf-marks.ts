@@ -30,9 +30,9 @@ import {
   type Step,
 } from "@milkdown/kit/prose/transform";
 import { $prose } from "@milkdown/kit/utils";
-import { ySyncPluginKey } from "y-prosemirror";
+import { isRemote } from "./editor/schema/block-ids";
 
-export const typedLeafMarksKey = new PluginKey("typedLeafMarks");
+const typedLeafMarksKey = new PluginKey("typedLeafMarks");
 
 /** Whether `node` may hold no mark: inline, with no content of its own, and not text, as
  *  `withoutLeafMarks` reads it. */
@@ -82,15 +82,14 @@ export const typedLeafMarksPlugin = $prose(
     new Plugin({
       key: typedLeafMarksKey,
       appendTransaction(transactions, _oldState, state) {
+        if (!transactions.some((tr) => tr.docChanged)) return null;
         // Every step of these transactions, in order, so that a range a step wrote maps through
         // the steps after it to the document read here.
         const maps = new Mapping(transactions.flatMap((tr) => tr.mapping.maps));
         const ranges: [number, number][] = [];
         let index = 0;
         for (const tr of transactions) {
-          const sync = tr.getMeta(ySyncPluginKey) as { isChangeOrigin?: boolean } | undefined;
-          const passed =
-            sync?.isChangeOrigin === true || tr.getMeta(typedLeafMarksKey) !== undefined;
+          const passed = isRemote(tr) || tr.getMeta(typedLeafMarksKey) !== undefined;
           for (const step of tr.steps) {
             index += 1;
             const range = passed ? null : markedRange(step);

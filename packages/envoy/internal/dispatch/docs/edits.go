@@ -1587,11 +1587,11 @@ func applyOperation(tree *batchTree, op model.EditOp, budget *pmdoc.WriteBudget)
 		// write path's fallback finds a tree it stores (pmdoc.FallBackMisreadWrite), whose second
 		// tier is the same insert of the base reader's reading of the markdown, as an upload's is.
 		out, err = pmdoc.FallBackMisreadWrite(tree.node, out, func() (*pmdoc.Node, error) {
-			base, err := pmdoc.ParseFragmentAsBase(op.Markdown, opens)
+			base, err := parseFragmentAsBase(op.Markdown, opens)
 			if err != nil {
 				return nil, err
 			}
-			return valid.Splice(at, asUploaded(base))
+			return valid.Splice(at, base)
 		})
 		if err != nil {
 			return nil, invalidSchemaOp("markdown", err)
@@ -2344,11 +2344,11 @@ func applyReplace(tree *batchTree, op model.EditOp, budget *pmdoc.WriteBudget) (
 	written := func() (*pmdoc.Node, error) {
 		var base *pmdoc.Node
 		if blocks {
-			fragment, err := pmdoc.ParseFragmentAsBase(replacement, opens)
+			fragment, err := parseFragmentAsBase(replacement, opens)
 			if err != nil {
 				return nil, err
 			}
-			base = asUploaded(fragment)
+			base = fragment
 		} else {
 			inline, err := pmdoc.ParseInlineAsBase(replacement)
 			if err != nil {

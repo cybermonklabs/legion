@@ -13,11 +13,10 @@ import (
 // (Blocks, through TextWithBlocks), each with its token, which an edit passes as a block
 // precondition. While that settlement is owed, the block token the route answers names the block
 // the document stores: an edit guarded by it, inserting after that block, is applied. The tester
-// found at 74f47f2b that Blocks answers the token of the block as the room holds it (TextWithBlocks
-// takes no settlement before it answers, where TextWithToken and TextWithTokenAndBlocks do), the
-// edit repairs the room before it checks its precondition, and the edit is refused as "block
-// changed" with no write between the read and the edit (INFRA-4224 tester round 10, on real
-// servers and a browser, through GET /api/v1/artifacts/{id}/blocks and the issue slug route).
+// found at 74f47f2b that Blocks answers the token of the block as the room holds it, the edit
+// repairs the room before it checks its precondition, and the edit is refused as "block changed"
+// with no write between the read and the edit (INFRA-4224 tester round 10, on real servers and a
+// browser, through GET /api/v1/artifacts/{id}/blocks and the issue slug route).
 func TestABlocksReadBeforeTheSettlementAnswersBlockTokensAnEditCanUse(t *testing.T) {
 	t.Parallel()
 	writer := model.Actor{Kind: "session", ID: "session-0123456789abcdef"}

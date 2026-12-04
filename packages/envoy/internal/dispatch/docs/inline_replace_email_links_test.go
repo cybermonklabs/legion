@@ -21,7 +21,7 @@ import (
 func TestAnInlineReplaceOfAnAddressTheRuleCannotWriteStoresTheBaseEmailLinks(t *testing.T) {
 	t.Parallel()
 	writer := model.Actor{Kind: "session", ID: "session-0123456789abcdef"}
-	for _, shape := range []string{"b-_www.@example.com./bob-smith@example.com", "`c`&period;.@x_y.com/bob-smith@example.com"} {
+	for _, shape := range unwritableAddresses {
 		for _, row := range []struct{ name, seed string }{
 			{name: "inside a paragraph", seed: "First.\n\nSee PLACEHOLDER here.\n"},
 			{name: "as a whole paragraph", seed: "First.\n\nPLACEHOLDER\n"},

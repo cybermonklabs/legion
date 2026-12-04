@@ -703,9 +703,9 @@ async function theConstruction(
     .use(typedLeafMarksPlugin)
     // After the link schema (and `configureDispatchLinks` above): a person's typing reaches no
     // markdown reading, so this keeps the links on email addresses in each person's transaction,
-    // over the textblocks its steps touched, by the rule the readers above apply
-    // (./typed-email-links.ts); a load (`setMarkdown`, `setDocumentJSON`) and a peer's change are
-    // left as they are.
+    // over the textblocks its steps touched, by the rule the readers below apply
+    // (`libraryRemarkWholeEmailLinksPlugin`, ./typed-email-links.ts); a load (`setMarkdown`,
+    // `setDocumentJSON`) and a peer's change are left as they are.
     .use(typedEmailLinksPlugin)
     .use(gfm)
     // After remark-gfm, whose two readers of bare addresses may start an email or a URL inside a

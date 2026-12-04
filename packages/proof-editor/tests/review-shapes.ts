@@ -20,10 +20,9 @@ const BOUND = 20_000;
 export const REVIEW_SHAPES_SHA256 =
   "6ee575d9ed1a807274b49e6563244328eac61da1cca5a2ddb19bf24ab3f0ab17";
 
-/** One drawn shape: where it was drawn, the name of the block it stands in, and its markdown. */
+/** One drawn shape: where it was drawn, and its markdown. */
 export interface ReviewShape {
   readonly index: number;
-  readonly container: string;
   readonly markdown: string;
 }
 
@@ -319,7 +318,7 @@ function drawShapes(): ReviewShape[] {
     const markdown = formatted(container.format, text);
     if (seen.has(markdown)) continue;
     seen.add(markdown);
-    shapes.push({ index: shapes.length, container: container.name, markdown });
+    shapes.push({ index: shapes.length, markdown });
   }
   return shapes;
 }

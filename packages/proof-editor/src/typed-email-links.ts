@@ -59,13 +59,20 @@ import {
 } from "@milkdown/kit/prose/transform";
 import { $prose } from "@milkdown/kit/utils";
 import { ySyncPluginKey } from "y-prosemirror";
-import { emailLinksInText, type TextRun, textRunsOf } from "./whole-email-links";
+import { isRemote } from "./editor/schema/block-ids";
+import {
+  emailLinksInText,
+  OBJECT_REPLACEMENT,
+  type TextRun,
+  textRunsOf,
+} from "./whole-email-links";
 
 /** The meta the patched clipboard plugin puts on a transaction that puts in a slice its markdown
  *  reader read; its value is that slice. */
 const PASTED_READING_META = "pasted-reading";
 
-/** This plugin's meta: a load's, or the plugin's own appended transaction's. */
+/** This plugin's meta: a load's, the plugin's own appended transaction's, or the view's write of
+ *  an appended fix of a y-prosemirror undo or redo to the room. */
 type TypedEmailLinksMeta =
   | { readonly load: true }
   | { readonly appended: true; readonly undoRedo: boolean }
@@ -117,8 +124,7 @@ interface SyncMeta {
 
 /** Whether `tr` is a y-prosemirror sync: a peer's change, or the undo manager's undo or redo. */
 function syncOf(tr: Transaction): SyncMeta | undefined {
-  const sync = tr.getMeta(ySyncPluginKey) as SyncMeta | undefined;
-  return sync?.isChangeOrigin === true ? sync : undefined;
+  return isRemote(tr) ? (tr.getMeta(ySyncPluginKey) as SyncMeta) : undefined;
 }
 
 function sliceOf(tr: Transaction): Slice | undefined {
@@ -256,7 +262,7 @@ function sliceCharacters(slice: Slice): { char: string; link: Mark | undefined }
   slice.content.descendants((node) => {
     if (!node.isInline) return true;
     const link = node.marks.find((mark) => mark.type.name === "link");
-    const text = node.isText ? (node.text ?? "") : "\ufffc";
+    const text = node.isText ? (node.text ?? "") : OBJECT_REPLACEMENT;
     for (let at = 0; at < text.length; at += 1) out.push({ char: text.charAt(at), link });
     return false;
   });
@@ -284,7 +290,7 @@ function givePastedLinks(
       const end = Math.min(to, pos + node.nodeSize);
       for (let at = start; at < end && index < read.length; at += 1) {
         const expected = read[index];
-        const char = node.isText ? (node.text ?? "")[at - pos] : "\ufffc";
+        const char = node.isText ? (node.text ?? "")[at - pos] : OBJECT_REPLACEMENT;
         if (char !== expected.char) {
           index = read.length;
           return false;
@@ -315,7 +321,7 @@ interface BatchReading {
 
 /** Reads `transactions`. Where `unwritten` (a fix of a y-prosemirror undo or redo is not yet
  *  written to the room), each y-prosemirror sync reads as part of that undo. */
-function readBatch(transactions: readonly Transaction[], unwritten = false): BatchReading {
+function readBatch(transactions: readonly Transaction[], unwritten: boolean): BatchReading {
   const maps: StepMap[] = [];
   const written: { at: number; range: [number, number] }[] = [];
   let undoRedo = false;
@@ -439,7 +445,6 @@ function keepTextblock(
   if (node.type.spec.code === true) return [];
   const runs = textRunsOf(node);
   const text = runs.map((run) => run.text).join("");
-  const end = start + node.content.size;
   const pastedAt = (pos: number) => pasted.some(([from, to]) => pos >= from && pos < to);
   // The words of the textblock but those wholly inside the text the paste put in.
   const outsidePaste = wordsOf(runs, followed).filter((word) => {
@@ -452,7 +457,7 @@ function keepTextblock(
     touched.some(([from, to]) => start + word.from <= to && start + word.to >= from)
   );
   const ended = outsidePaste.filter((word) => word.ended);
-  if (words.length === 0 || start > end) return [];
+  if (words.length === 0) return [];
   const holds = (link: LinkRun, set: Set<number>) => {
     for (let offset = link.from; offset < link.to; offset += 1)
       if (set.has(start + offset)) return true;
@@ -636,6 +641,8 @@ export const typedEmailLinksPlugin = $prose(
                 touched: [...mapped, ...readBatch([tr], value.unwritten).touched],
               };
             }
+          } else if (!tr.docChanged) {
+            group = null;
           } else {
             const reading = readBatch([tr], value.unwritten);
             group =

@@ -364,8 +364,9 @@ func (s *Service) applyLiveOperation(ctx context.Context, artifactID string, act
 	if startErr != nil && !errors.Is(startErr, ErrDocOutsideSchema) {
 		return startErr
 	}
-	// beforeKnown says beforeMarkdown is known without rendering the fork, and knownPath is the
-	// count of the path it was had by, bumped when it is first needed.
+	// beforeKnown says beforeMarkdown is known, and knownPath is the count of the path it was had
+	// by - the room replica's rendering, the write's previous operation's, or the render of the
+	// fork the repair before mutate made - bumped when it is first needed.
 	var beforeMarkdown string
 	var beforeKnown bool
 	var knownPath *atomic.Uint64
@@ -380,16 +381,21 @@ func (s *Service) applyLiveOperation(ctx context.Context, artifactID string, act
 	write.forkMarkdown = nil
 	// Before mutate, the fork takes the repair of its email links its room's settlement owes it,
 	// once for each fork (liveWrite.emailLinksChecked, repairOwedBeforeMutate), checked against
-	// the rendering known without rendering the fork, where one is. The tree it leaves is read
-	// again as the one the operation starts from: the rendering known before it no longer
-	// describes the fork.
+	// the rendering known without rendering the fork, where one is, and otherwise against the
+	// fork's rendering, made only where the repair runs and known from then on, so start does not
+	// render the fork again. The tree the repair leaves is read again as the one the operation
+	// starts from: the rendering known before it no longer describes the fork.
 	repaired := false
 	if startErr == nil && !write.emailLinksChecked {
-		known := ""
-		if beforeKnown {
-			known = beforeMarkdown
+		rendering := func() string {
+			if !beforeKnown {
+				if markdown, err := documentMarkdownValid(before); err == nil {
+					beforeMarkdown, beforeKnown, knownPath = markdown, true, &s.renderPaths.beforeRendered
+				}
+			}
+			return beforeMarkdown
 		}
-		if repaired, err = s.repairOwedBeforeMutate(ctx, &op, before.Node(), known); err != nil {
+		if repaired, err = s.repairOwedBeforeMutate(ctx, &op, before.Node(), rendering); err != nil {
 			return err
 		}
 		write.emailLinksChecked = true
@@ -573,17 +579,17 @@ func (s *Service) applyLiveOperation(ctx context.Context, artifactID string, act
 }
 
 // repairOwedBeforeMutate is applyLiveOperation's repair before mutate, on before, the fork's tree
-// as the transaction's read found it, whose rendering is rendering, or "" where none is known
-// without rendering the fork: where before's text holds an `@` and the document owes a settlement
-// (settlementOwed: this process's record, or the store's row where the record knows nothing - a
-// cold fork of a document no room here holds, one another process's room holds, or one this
-// process has not loaded since a restart; or the answer of a caller whose gate said so,
+// as the transaction's read found it, whose rendering rendering answers, asked only where the
+// repair runs, or "" where it has none: where before's text holds an `@` and the document owes a
+// settlement (settlementOwed: this process's record, or the store's row where the record knows
+// nothing - a cold fork of a document no room here holds, one another process's room holds, or one
+// this process has not loaded since a restart; or the answer of a caller whose gate said so,
 // knownSettlementOwed), it gives the fork the base's email links wherever its own do not read back
 // (liveOperation.repairEmailLinks), and reports whether that wrote. So mutate starts from, an edit
 // checks its precondition against, and the write answers the token of the tree the document
 // stores, rather than a tree the settlement repairs after the write has answered. The repair is
 // the operation's own update.
-func (s *Service) repairOwedBeforeMutate(ctx context.Context, op *liveOperation, before *pmdoc.Node, rendering string) (bool, error) {
+func (s *Service) repairOwedBeforeMutate(ctx context.Context, op *liveOperation, before *pmdoc.Node, rendering func() string) (bool, error) {
 	if !pmdoc.TextHoldsAt(before) {
 		return false, nil
 	}
@@ -593,7 +599,7 @@ func (s *Service) repairOwedBeforeMutate(ctx context.Context, op *liveOperation,
 			return false, err
 		}
 	}
-	return op.repairEmailLinks(before, rendering)
+	return op.repairEmailLinks(before, rendering())
 }
 
 // repairEmailLinks writes into op's fork, as a change of op's own (change), the tree the write
@@ -1639,15 +1645,8 @@ func (s *Service) readDocument(ctx context.Context, artifactID string) (*documen
 }
 
 // heldTree is the tree of the document where this server holds it, once a failed room's recovery
-// is done: the calling transaction's fork's when it has one (joinRead), else the resident room's,
-// as of one moment (liveTree). held is false where neither holds it. It is older than neither the
-// stored head, read after joinRead and before the room (readStoredHead), nor the room: a resident
-// room behind that head - another process stored an update its catch-up has not applied yet - is
-// read as the stored document merged with the updates only that room holds (storedWithUpdates),
-// which does not fail the room, sound and only behind; the read waits for no catch-up. The merge
-// is what keeps such a read from going backwards: the stored document at that head is missing the
-// room's own update whose append is still in flight, and no read takes back text the room has
-// already sent its browsers.
+// is done: the calling transaction's fork's when it has one (joinRead), else the resident room's
+// (residentTree). held is false where neither holds it.
 func (s *Service) heldTree(ctx context.Context, artifactID string) (tree *pmdoc.Node, held bool, err error) {
 	if err := s.awaitRoomRecovery(ctx, artifactID); err != nil {
 		return nil, false, err
@@ -1668,16 +1667,28 @@ func (s *Service) heldTree(ctx context.Context, artifactID string) (tree *pmdoc.
 	if err != nil {
 		return nil, false, err
 	}
+	tree, err = s.residentTree(ctx, artifactID, live, head)
+	return tree, true, err
+}
+
+// residentTree is the tree of live, the room of artifactID resident here, as of one moment
+// (liveTree), where it holds head, the stored head read before it (readStoredHead,
+// roomHoldsHead). It is older than neither that head nor the room: a room behind that head -
+// another process stored an update its catch-up has not applied yet - is read as the stored
+// document merged with the updates only that room holds (unstoredShare, storedWithUpdates), which
+// does not fail the room, sound and only behind; the read waits for no catch-up. The merge is what
+// keeps such a read from going backwards: the stored document at that head is missing the room's
+// own update whose append is still in flight, and no read takes back text the room has already
+// sent its browsers. None of these reads takes a lock of the document's.
+func (s *Service) residentTree(ctx context.Context, artifactID string, live *crdt.Doc, head int64) (*pmdoc.Node, error) {
 	if !s.roomHoldsHead(live, head) {
 		unstored, err := s.unstoredShare(artifactID, live)
 		if err != nil {
-			return nil, false, err
+			return nil, err
 		}
-		tree, err := s.storedWithUpdates(ctx, artifactID, unstored)
-		return tree, true, err
+		return s.storedWithUpdates(ctx, artifactID, unstored)
 	}
-	tree, err = s.liveTree(artifactID, live)
-	return tree, true, err
+	return s.liveTree(artifactID, live)
 }
 
 // loadTree is the tree of the document a socket's admission check reads (heldTree, else the stored
@@ -2397,10 +2408,8 @@ func (s *Service) repairUnjoinedEmailLinks(ctx context.Context, artifactID strin
 // unjoinedRepairNeeded is whether repairUnjoinedEmailLinks opens a write for artifactID: for a
 // room resident here, whether the tree the answer reads holds an `@`, the document owes a
 // settlement and that tree's email links do not read back; for none, whether the document owes a
-// settlement. The tree is the room's where it holds the stored head (readStoredHead,
-// roomHoldsHead), and otherwise the stored document with the room's unstored updates merged in
-// (unstoredShare, storedWithUpdates), as heldTree reads it; none of these reads takes a lock of
-// the document's.
+// settlement. The tree is the room's as heldTree reads it (readStoredHead, residentTree), with no
+// wait for a failed room's recovery and no fork opened.
 func (s *Service) unjoinedRepairNeeded(ctx context.Context, artifactID string) (bool, error) {
 	live := s.srv.GetDoc(artifactID)
 	if live == nil {
@@ -2410,15 +2419,7 @@ func (s *Service) unjoinedRepairNeeded(ctx context.Context, artifactID string) (
 	if err != nil {
 		return false, err
 	}
-	var tree *pmdoc.Node
-	if s.roomHoldsHead(live, head) {
-		tree, err = s.liveTree(artifactID, live)
-	} else {
-		var unstored []byte
-		if unstored, err = s.unstoredShare(artifactID, live); err == nil {
-			tree, err = s.storedWithUpdates(ctx, artifactID, unstored)
-		}
-	}
+	tree, err := s.residentTree(ctx, artifactID, live, head)
 	if err != nil || !pmdoc.TextHoldsAt(tree) {
 		// A tree this read cannot read is the answer's own refusal, which it reads for itself.
 		return false, nil

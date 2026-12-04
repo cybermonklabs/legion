@@ -325,7 +325,7 @@ func topBlockWithID(tree *pmdoc.Node, id string) *pmdoc.Node {
 // served by a new service over the same database (newTestServiceOn's database, startCrossingService).
 func TestASettlementRepairsALinkItWroteThatAKeystrokeCrossed(t *testing.T) {
 	t.Parallel()
-	const shape = "b-_www.@example.com./bob-smith@example.com"
+	shape := unwritableAddresses[0]
 	const crossed = laterAddress + "x"
 	writer := model.Actor{Kind: "session", ID: "session-0123456789abcdef"}
 	remembered := func(id, address string) liveRepairLink {
@@ -597,7 +597,7 @@ func TestWithoutCrossedLinksJoinsTheTextItUnlinksWithTheTextBesideIt(t *testing.
 func joinedTexts(nodes []*pmdoc.Node) []*pmdoc.Node {
 	var out []*pmdoc.Node
 	for _, node := range nodes {
-		if last := len(out) - 1; node.Type == "text" && last >= 0 && out[last].Type == "text" && sameMarks(out[last].Marks, node.Marks) {
+		if last := len(out) - 1; node.Type == "text" && last >= 0 && out[last].Type == "text" && sameMarkSet(out[last].Marks, node.Marks) {
 			out[last] = &pmdoc.Node{Type: "text", Attrs: out[last].Attrs, Text: out[last].Text + node.Text, Marks: out[last].Marks}
 			continue
 		}

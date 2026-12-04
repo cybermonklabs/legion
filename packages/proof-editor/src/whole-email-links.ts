@@ -67,7 +67,13 @@
 import type { Node as ProseMirrorNode } from "@milkdown/kit/prose/model";
 import type { Root } from "@milkdown/kit/transformer";
 import { $remark } from "@milkdown/kit/utils";
-import { asciiAtext, unicodePunctuation, unicodeWhitespace } from "micromark-util-character";
+import {
+  asciiAlphanumeric,
+  asciiAtext,
+  asciiPunctuation,
+  unicodePunctuation,
+  unicodeWhitespace,
+} from "micromark-util-character";
 import { codes } from "micromark-util-symbol";
 import remarkGfm from "remark-gfm";
 import remarkParse from "remark-parse";
@@ -89,13 +95,13 @@ type TextNode = MdastNode & { value: string };
 /** Whether `code` is a character an address's local part may hold, as remark-gfm counts them. */
 function isLocalPart(code: number): boolean {
   return (
-    code === 43 || // +
-    code === 45 || // -
-    code === 46 || // .
-    code === 95 || // _
-    (code >= 48 && code <= 57) ||
-    (code >= 65 && code <= 90) ||
-    (code >= 97 && code <= 122)
+    code === codes.plusSign ||
+    code === codes.dash ||
+    code === codes.dot ||
+    code === codes.underscore ||
+    (code >= codes.digit0 && code <= codes.digit9) ||
+    (code >= codes.uppercaseA && code <= codes.uppercaseZ) ||
+    (code >= codes.lowercaseA && code <= codes.lowercaseZ)
   );
 }
 
@@ -149,7 +155,7 @@ function bareLinkText(node: MdastNode, source: string): TextNode | undefined {
   const offset = node.position.start?.offset;
   if (offset === undefined) return undefined;
   const first = source.charCodeAt(offset);
-  if (first === 91 /* [ */ || first === 60 /* < */) return undefined;
+  if (first === codes.leftSquareBracket || first === codes.lessThan) return undefined;
   return source[offset] === text.value[0] ? text : undefined;
 }
 
@@ -524,8 +530,8 @@ type Delimiters = "as ruled" | "tildes" | "all";
 
 /**
  * The address syntax a spelling escapes in text outside a link, as Go's `runSpelling` does: each
- * `@` (`ats`), each dot after `www` (`wwwDots`) and each colon after `http` or `https`
- * (`schemeColons`), in any case.
+ * `@` (`ats`), each dot after `www` (`dots`, Go's `wwwDots`) and each colon after `http` or
+ * `https` (`colons`, Go's `schemeColons`), in any case.
  */
 interface AddressEscapes {
   readonly ats: boolean;
@@ -618,14 +624,6 @@ function isFlankingNeutral(char: string | undefined): boolean {
   return char === undefined || /^[\p{P}\p{S}\s]$/u.test(char);
 }
 
-function isAsciiAlphanumeric(char: string | undefined): boolean {
-  return char !== undefined && /^[A-Za-z0-9]$/.test(char);
-}
-
-function isAsciiPunctuation(char: string | undefined): boolean {
-  return char !== undefined && /^[!-/:-@[-`{-~]$/.test(char);
-}
-
 /** Whether the run of `char` holding `index` touches an ASCII letter or digit, as an emphasis
  *  delimiter may (Go's `emphasisDelimiter`); an `_` between two of them is no delimiter. */
 function delimiterBeside(text: string, index: number, char: string): boolean {
@@ -633,8 +631,8 @@ function delimiterBeside(text: string, index: number, char: string): boolean {
   while (start > 0 && text[start - 1] === char) start -= 1;
   let end = index + 1;
   while (end < text.length && text[end] === char) end += 1;
-  const before = isAsciiAlphanumeric(text[start - 1]);
-  const after = isAsciiAlphanumeric(text[end]);
+  const before = asciiAlphanumeric(text.charCodeAt(start - 1));
+  const after = asciiAlphanumeric(text.charCodeAt(end));
   return (char !== "_" || !before || !after) && (before || after);
 }
 
@@ -731,14 +729,15 @@ function escapedText(text: string, context: TextContext): WrittenText {
         escapes.push("&#10;");
         continue;
     }
-    backslash ||= first && opens && isAsciiPunctuation(char) && char !== "." && char !== ")";
+    backslash ||=
+      first && opens && asciiPunctuation(char.charCodeAt(0)) && char !== "." && char !== ")";
     backslash ||= opens && (char === "." || char === ")") && /^\d+$/.test(text.slice(0, index));
     escapes.push(backslash ? `\\${char}` : null);
   }
   for (let index = text.indexOf("\\"); index >= 0; index = text.indexOf("\\", index + 1)) {
     const next = text[index + 1];
     if (
-      isAsciiPunctuation(next) ||
+      asciiPunctuation(text.charCodeAt(index + 1)) ||
       next === "\n" ||
       (next === undefined && context.followed) ||
       ((next === " " || next === "\t") && escapes[index + 1] !== null)
@@ -805,7 +804,8 @@ function linkDestination(href: string): string {
   for (let index = 0; index < href.length; index += 1) {
     const char = href[index];
     if (
-      (char === "\\" && (index + 1 === href.length || isAsciiPunctuation(href[index + 1]))) ||
+      (char === "\\" &&
+        (index + 1 === href.length || asciiPunctuation(href.charCodeAt(index + 1)))) ||
       (char === "<" && (angle || index === 0)) ||
       (char === ">" && angle)
     ) {
@@ -1228,8 +1228,8 @@ function freeDelimiterRuns(text: string, delimiter: string): number {
     const before = start > 0 ? text[start - 1] : "!";
     const after = end < text.length ? text[end] : "!";
     if (
-      !isAsciiAlphanumeric(before) &&
-      !isAsciiAlphanumeric(after) &&
+      !asciiAlphanumeric(before.charCodeAt(0)) &&
+      !asciiAlphanumeric(after.charCodeAt(0)) &&
       !(space(before) && space(after))
     ) {
       runs += 1;
@@ -1360,11 +1360,7 @@ function webLinkOf(node: WrittenNode): "angle" | "url" | "www" | null {
  *  `WRITTEN_MARKS`' order; nothing around an inline node that is no text. No link is opened
  *  around an email link a spelling writes as its address (`bareEmails`), nor around a web link
  *  written bare, a `www.` one only where `wwwBare` (Go's `spelledMarks`). */
-function openedOf(
-  node: WrittenNode,
-  spelling: Spelling = FIRST_WRITING,
-  wwwBare = !spelling.angleURLs
-): Opened[] {
+function openedOf(node: WrittenNode, spelling: Spelling, wwwBare = !spelling.angleURLs): Opened[] {
   if (node.leaf) return [];
   const web = webLinkOf(node);
   const linked =
@@ -1416,8 +1412,7 @@ function writtenNodes(runs: readonly TextRun[]): WrittenNode[] {
  * that opens a run before whitespace, punctuation, a link or code, is a letter or digit the
  * spelling can write as a reference (`letterBesideDelimiter`).
  */
-function needsFlanking(runs: readonly TextRun[]): boolean {
-  const nodes = writtenNodes(runs);
+function needsFlanking(nodes: readonly WrittenNode[]): boolean {
   const first = (node: WrittenNode) => String.fromCodePoint(node.text.codePointAt(0) ?? 0xfffd);
   const last = (node: WrittenNode) => Array.from(node.text.slice(-2)).at(-1);
   const text = (node: WrittenNode | undefined): node is WrittenNode =>
@@ -1474,7 +1469,7 @@ function isBareAddress(value: string): boolean {
 function* otherSpellings(runs: readonly TextRun[], fused: boolean): Generator<Spelling> {
   const nodes = writtenNodes(runs);
   const { held, lastHeld } = delimitersInText(nodes);
-  const flanking = needsFlanking(runs);
+  const flanking = needsFlanking(nodes);
   const nests = nodes.some(
     (node) =>
       !node.leaf && node.delimiters.length + (node.link === null ? 0 : 1) + (node.code ? 1 : 0) > 1
@@ -1602,7 +1597,9 @@ export function emailLinksInText(runs: readonly TextRun[]): EmailLink[] {
   return [...links];
 }
 
-/** How many answers of `emailLinksInText` are kept, the latest asked. */
+/** How many answers each of this module's two caches keeps: `emailLinksInText`'s (`answered`),
+ *  the least lately asked dropped first, and the tokenizer's readings of a text's start
+ *  (`literals`), the first read dropped first. */
 const ANSWERS_KEPT = 256;
 
 /** `emailLinksInText`'s answers, by its runs' key, the least lately asked first. */

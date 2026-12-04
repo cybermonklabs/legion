@@ -811,9 +811,6 @@ func TestLinkifyFallsBackToTheBaseWhereTheRuleDoesNotReadBack(t *testing.T) {
 			t.Errorf("FallBackEmailLinks(Parse(%q)) = %s, changed %v, %v; want the tree it was given, unchanged", shape.Markdown, inlineSummaries(tree), changed, err)
 		}
 		written := mustRender(t, tree)
-		if rendering := mustRender(t, doc); written != rendering {
-			t.Errorf("FallBackEmailLinks(Parse(%q)) answers a tree written %q, not the given tree's rendering %q", shape.Markdown, written, rendering)
-		}
 		if back, err := ParseRendering(written); err != nil || !back.Equal(tree) {
 			t.Errorf("FallBackEmailLinks(Parse(%q)) answers %s, written %q, which Go reads back as %s (%v)", shape.Markdown, inlineSummaries(tree), written, inlineSummaries(back), err)
 		}
@@ -885,7 +882,7 @@ func fallbackStores(t *testing.T, tree *Node) (string, bool) {
 func TestLinkifyStoresWhatOnlyTheFallbackStores(t *testing.T) {
 	var readsBack []*Node
 	var markdowns []string
-	if texts := reviewshapes.FallbackTexts; len(texts) != len(fallbackShapes) || !slices.EqualFunc(texts, fallbackShapes, func(text string, shape fallbackShape) bool { return text == shape.markdown }) {
+	if texts := reviewshapes.FallbackTexts; !slices.EqualFunc(texts, fallbackShapes, func(text string, shape fallbackShape) bool { return text == shape.markdown }) {
 		t.Errorf("reviewshapes.FallbackTexts = %q, not the texts of fallbackShapes", texts)
 	}
 	for _, shape := range fallbackShapes {

@@ -1,4 +1,5 @@
 import { redoDepth, undoDepth } from "@milkdown/kit/prose/history";
+import type { Node as ProseMirrorNode } from "@milkdown/kit/prose/model";
 import type { EditorView } from "@milkdown/kit/prose/view";
 import { prosemirrorToYXmlFragment, yUndoPluginKey } from "y-prosemirror";
 import * as Y from "yjs";
@@ -36,6 +37,37 @@ const KEYS = {
 } as const;
 
 export type Chord = keyof typeof KEYS;
+
+/** `text` typed one character at a time at the selection, each offered to the input rules
+ *  first, as a keyboard does; each transaction takes `time` when it is given. */
+export function typeText(view: EditorView, text: string, time?: number): void {
+  for (const character of text) {
+    const { from, to } = view.state.selection;
+    const insert = () => {
+      const tr = view.state.tr.insertText(character, from, to);
+      return time === undefined ? tr : tr.setTime(time);
+    };
+    if (!view.someProp("handleTextInput", (handle) => handle(view, from, to, character, insert))) {
+      view.dispatch(insert());
+    }
+  }
+}
+
+/** The text of each textblock of `doc`, in document order. */
+export function texts(doc: ProseMirrorNode): string[] {
+  const out: string[] = [];
+  doc.descendants((node) => {
+    if (!node.isTextblock) return true;
+    out.push(node.textContent);
+    return false;
+  });
+  return out;
+}
+
+/** Runs the microtasks queued so far, and those they queue. */
+export async function microtasks(): Promise<void> {
+  for (let round = 0; round < 3; round += 1) await Promise.resolve();
+}
 
 export interface MarksEditor {
   readonly handle: ProofEditorHandle;

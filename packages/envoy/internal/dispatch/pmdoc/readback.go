@@ -172,8 +172,9 @@ func readsBackAsWritten(doc, back *Node) bool {
 // same block id, is not after's, so an attribute no rendering writes (a heading's `id`, a list
 // item's label) or a list item's `spread` elsewhere in the document is no misread of after's,
 // while every block after changes is judged by what it reads back as. The live path's fallback
-// judges each tree it tries by it (fallBackLive), and a caller holding the trees a settlement
-// left before and after it judges that settlement by it.
+// judges each tree it tries the same way, by misreadSince over the room's own misreads
+// (fallBackLive), and a caller holding the trees a settlement left before and after it judges that
+// settlement by it.
 func NewMisread(before, after *Node) (string, error) {
 	return newMisread(staleMisreadsOf(before, maxSpanCells), after, maxSpanCells)
 }

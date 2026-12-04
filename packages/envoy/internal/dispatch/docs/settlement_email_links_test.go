@@ -4,7 +4,6 @@ import (
 	"context"
 	"fmt"
 	"log/slog"
-	"reflect"
 	"slices"
 	"strconv"
 	"strings"
@@ -187,18 +186,13 @@ func withoutLinkMarks(tree *pmdoc.Node) *pmdoc.Node {
 	}
 	for _, child := range tree.Children {
 		child = withoutLinkMarks(child)
-		if last := len(out.Children) - 1; child.Type == "text" && last >= 0 && out.Children[last].Type == "text" && sameMarks(out.Children[last].Marks, child.Marks) {
+		if last := len(out.Children) - 1; child.Type == "text" && last >= 0 && out.Children[last].Type == "text" && sameMarkSet(out.Children[last].Marks, child.Marks) {
 			out.Children[last].Text += child.Text
 			continue
 		}
 		out.Children = append(out.Children, child)
 	}
 	return out
-}
-
-// sameMarks reports whether a and b, two text nodes' marks in their one order, are the same.
-func sameMarks(a, b []pmdoc.Mark) bool {
-	return reflect.DeepEqual(a, b)
 }
 
 // A browser's edit applied after the settlement's read, and before its observer arms a newer
@@ -490,20 +484,9 @@ func runHolding(tree *pmdoc.Node, text string) (node *pmdoc.Node, href string) {
 		return node == nil
 	})
 	if node != nil {
-		href = linkHref(node)
+		href = linkHrefOf(node)
 	}
 	return node, href
-}
-
-// linkHref is the href of node's link, "" where it holds none.
-func linkHref(node *pmdoc.Node) string {
-	for _, mark := range node.Marks {
-		if mark.Type == "link" {
-			href, _ := mark.Attrs["href"].(string)
-			return href
-		}
-	}
-	return ""
 }
 
 // linkSummary is tree's text nodes in order, each with the href of its link where it holds one,
@@ -516,7 +499,7 @@ func linkSummary(tree *pmdoc.Node) string {
 	pmdoc.Walk(tree, func(node *pmdoc.Node) bool {
 		if node.Type == "text" {
 			part := strconv.Quote(node.Text)
-			if href := linkHref(node); href != "" {
+			if href := linkHrefOf(node); href != "" {
 				part += " -> " + href
 			}
 			parts = append(parts, part)

@@ -436,16 +436,14 @@ func (s *Service) applySuggestion(ctx context.Context, artifactID, id, replaceWi
 		// written is the same accept of the base reader's reading of the suggestion's text: the
 		// edit fallback's second tier, as an upload's reads its markdown (refuseMisreadAccept).
 		// Code's text is literal, so both readers read it alike.
-		settled := next
 		written := func() (*pmdoc.Node, error) {
 			if code {
-				return settled, nil
+				return next, nil
 			}
-			base, err := pmdoc.ParseFragmentAsBase(with, opens)
+			base, err := parseFragmentAsBase(with, opens)
 			if err != nil {
 				return nil, err
 			}
-			base = asUploaded(base)
 			if isInlineDocument(base) {
 				continueText(base.Children[0], with, edgesOf(at, range_))
 			}

@@ -7,8 +7,6 @@ package pmdoc
 // editor links such an address itself once the person ends it.
 
 import (
-	"crypto/sha256"
-	"encoding/hex"
 	"slices"
 	"testing"
 	"time"
@@ -34,7 +32,7 @@ func withEmailLinks(textblock *Node, links []EmailLink) *Node {
 	var children []*Node
 	offset := 0
 	for _, node := range textblock.Children {
-		length := len(inlineText([]*Node{node}))
+		length := inlineLength(node)
 		if node.Type != "text" {
 			children = append(children, node)
 			offset += length
@@ -209,7 +207,7 @@ func heldLinks(nodes []*Node) []heldLink {
 	offset := 0
 	var open *Mark
 	for _, node := range nodes {
-		length := len(inlineText([]*Node{node}))
+		length := inlineLength(node)
 		link := linkOf(node)
 		switch {
 		case link != nil && open != nil && sameLink(link, open):
@@ -287,15 +285,7 @@ func liveContext(t *testing.T) *Node {
 func TestTheLivePathStoresEveryReviewShapeAsTheRulingSays(t *testing.T) {
 	const shown = 40
 	began := time.Now()
-	shapes := reviewshapes.Shapes()
-	sum := sha256.New()
-	for _, shape := range shapes {
-		sum.Write([]byte(shape.Markdown))
-		sum.Write([]byte{0})
-	}
-	if got := hex.EncodeToString(sum.Sum(nil)); got != reviewshapes.SHA256 {
-		t.Fatalf("the generator draws shapes with sha256 %s, not %s: main's verdicts no longer name these shapes", got, reviewshapes.SHA256)
-	}
+	shapes := checkedReviewShapes(t)
 	set := func(indexes []int) map[int]bool {
 		out := make(map[int]bool, len(indexes))
 		for _, index := range indexes {

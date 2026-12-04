@@ -75,13 +75,16 @@ else
   gen_args=()
 fi
 scratch=$(mktemp -d)
+# before holds the round's outputs as they stood before it, cleared at each round's start: one
+# copy of tens of megabytes at a time, not one a round.
+before=$scratch/before
 
 for round in 1 2 3 4 5; do
   questions=$scratch/questions-$round.jsonl
   log=$scratch/go-test-$round.log
-  before=$scratch/before-$round
   : > "$questions"
-  mkdir -p -- "$before"
+  rm -rf -- "$before"
+  mkdir -- "$before"
   for index in "${!outputs[@]}"; do
     if [ -f "${outputs[$index]}" ]; then
       cp -- "${outputs[$index]}" "$before/$index"

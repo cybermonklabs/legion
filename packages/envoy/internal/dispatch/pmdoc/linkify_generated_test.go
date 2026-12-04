@@ -7,6 +7,8 @@ import (
 	"strings"
 	"testing"
 	"time"
+
+	"github.com/sjawhar/envoy/internal/dispatch/pmdoc/pmdoctest/reviewshapes"
 )
 
 // emailShapeSets fix the shapes TestLinkifyStoresEveryGeneratedAddress builds, so a failure
@@ -69,7 +71,7 @@ func emailShapes(seed uint64, bound int) []emailShape {
 	seen := map[string]bool{}
 	var shapes []emailShape
 	for len(shapes) < bound {
-		text := drawEntries(draw, emailShapeBefore, 3) + drawEntries(draw, emailShapeLocal, 3) + "@" + domains[draw.IntN(len(domains))] + emailShapeAfter[draw.IntN(len(emailShapeAfter))]
+		text := reviewshapes.Entries(draw, emailShapeBefore, 3) + reviewshapes.Entries(draw, emailShapeLocal, 3) + "@" + domains[draw.IntN(len(domains))] + emailShapeAfter[draw.IntN(len(emailShapeAfter))]
 		if strings.HasPrefix(text, "<?") || strings.HasPrefix(text, "<!") || strings.HasPrefix(text, ":") && strings.Contains(text, "{") {
 			continue
 		}
@@ -212,15 +214,6 @@ func classicSeedShapes() []string {
 func baseParseRefusal(markdown string) error {
 	_, err := parseWriteAsBase(markdown)
 	return err
-}
-
-// drawEntries is one to most entries of from in a row, drawn from draw: how many, then each.
-func drawEntries(draw *rand.Rand, from []string, most int) string {
-	var b strings.Builder
-	for range 1 + draw.IntN(most) {
-		b.WriteString(from[draw.IntN(len(from))])
-	}
-	return b.String()
 }
 
 // R4 (INFRA-4224) stores every text the base stores, each address as the rule reads it or, where

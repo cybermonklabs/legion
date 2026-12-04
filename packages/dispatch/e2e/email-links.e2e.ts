@@ -182,7 +182,7 @@ const pasteIntro = "The addresses below were pasted.";
 const agentParagraph = "An agent wrote this paragraph after the paste.";
 
 /** Each mailto link the editor draws in `scope`, as its words and its target: the links of the
- *  room, which the editor draws as it holds them (INFRA-4848's plan, section 5, item 6). */
+ *  room, which the editor draws as it holds them. */
 function drawnMailtoLinks(scope: Locator): Promise<{ href: string; text: string }[]> {
   return scope
     .locator('a[href^="mailto:"]')
@@ -394,7 +394,6 @@ test("edits of stored mailto links keep each link on its whole address", async (
   const artifactId = issue.primary_artifact_id;
   const started = await startingBlocks(artifactId);
   expect(started.map(({ markdown }) => markdown)).toEqual(storedLinks);
-  const whole = { href: `mailto:${typedAddress}`, text: typedAddress };
   const alice = await asUser(browser, "alice");
   try {
     const page = await alice.newPage();
@@ -417,9 +416,9 @@ test("edits of stored mailto links keep each link on its whole address", async (
     await expect
       .poll(() => drawnParagraphs(editor), { message: "the links after an edit of another block" })
       .toEqual([
-        { links: [whole], text: `${typedAddress} and Bob` },
-        { links: [whole], text: typedAddress },
-        { links: [whole], text: typedAddress },
+        { links: [typedAddressLink], text: `${typedAddress} and Bob` },
+        { links: [typedAddressLink], text: typedAddress },
+        { links: [typedAddressLink], text: typedAddress },
         ...writersLinks,
         { links: [], text: "Other words typed." },
       ]);
@@ -428,9 +427,9 @@ test("edits of stored mailto links keep each link on its whole address", async (
     await expect
       .poll(() => drawnParagraphs(editor), { message: "the links after an edit of their text" })
       .toEqual([
-        { links: [whole], text: `${typedAddress} and Bob` },
-        { links: [whole], text: typedAddress },
-        { links: [whole], text: typedAddress },
+        { links: [typedAddressLink], text: `${typedAddress} and Bob` },
+        { links: [typedAddressLink], text: typedAddress },
+        { links: [typedAddressLink], text: typedAddress },
         { links: [{ href: "mailto:a@b.co", text: "writes to us" }], text: "writes to us" },
         { links: [{ href: "mailto:z@y.co", text: "xx@y.co" }], text: "xx@y.co" },
         { links: [], text: "Other words typed." },

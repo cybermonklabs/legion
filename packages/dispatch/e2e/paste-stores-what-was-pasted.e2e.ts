@@ -10,8 +10,8 @@
  *
  *  Each row pastes on an empty top-level line after a paragraph of its own
  *  (docs/solutions/testing/a-proof-editor-paste-is-tested-through-handlepaste-...-INFRA-565.md),
- *  reads the settled version as INFRA-4848's plan reads one for a row in a browser (section 5,
- *  item 6: `e2e/settled-version.ts`), and ends with the stored-order judge over its database
+ *  reads back its settled version through the API, as a row in a browser reads one
+ *  (`e2e/settled-version.ts`), and ends with the stored-order judge over its database
  *  (`e2e/stored-order.ts`). The headless rows of the same paste are
  *  packages/proof-editor/tests/paste-stores-what-was-pasted.test.ts. */
 import { parseNodeReference, referenceHref } from "../web/src/features/refs/routes";

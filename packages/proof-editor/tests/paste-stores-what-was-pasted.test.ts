@@ -15,16 +15,16 @@
  */
 
 import { afterEach, beforeEach, expect, test } from "bun:test";
-import type { Mark, Node as ProseMirrorNode, ResolvedPos } from "@milkdown/kit/prose/model";
-import { Slice } from "@milkdown/kit/prose/model";
+import type { Mark, Node as ProseMirrorNode } from "@milkdown/kit/prose/model";
 import type { EditorView } from "@milkdown/kit/prose/view";
-import * as proseView from "@milkdown/kit/prose/view";
 import { accept, suggestReplace } from "proof-sdk-upstream/src/editor/plugins/marks";
 import { BLOCK_ID_ATTR, createHeadlessProof } from "../src/lib-headless.js";
 import { serverBlockSchema as blockSchema, blocks } from "./block-schema-fixture";
-import { type MarksEditor, withMarksEditor } from "./marks-editor";
+import { type MarksEditor, typeText, withMarksEditor } from "./marks-editor";
 import {
+  cellAt,
   cellPositions,
+  parseFromClipboard,
   pasteClipboard,
   pasteHtml,
   pastePlainText,
@@ -176,7 +176,7 @@ test("a pasted Dispatch link keeps its target", async () => {
   expect(linkTargets(await pasted(LINK))).toEqual(["dispatch://CORE-1/spec"]);
 });
 
-test("a pasted soft line break is a hard break, as main's paste makes it", async () => {
+test("a pasted soft line break is a hard break", async () => {
   // The one difference from the engine's reading of the text: the engine reads the soft break as
   // a space, and a paste keeps each pasted line the line the editor shows. The tree is the
   // engine's reading of the same lines with the break written as a hard break.
@@ -250,7 +250,7 @@ test("a text opening with front matter, pasted into an empty document, is its fr
   expect(comparable(doc)).toEqual(comparable(await engineReading(FRONT_MATTER)));
 });
 
-test("a pasted <br> on a line of its own is an empty line, as main reads it", async () => {
+test("a pasted <br> on a line of its own is an empty line", async () => {
   const doc = await pasted("Text\n\n<br>\n\nmore");
   expect(blocks(doc)).toEqual([
     ["paragraph", "Text"],
@@ -338,46 +338,6 @@ test("a paste the creation gate refuses is refused, and a paste after a refused 
   });
 });
 
-/** prosemirror-view's own clipboard parser, as `tests/paste.ts` reads it: marked `@internal`, so
- *  the type re-export omits it, while the runtime export is there. */
-const parseFromClipboard = (
-  proseView as unknown as {
-    __parseFromClipboard: (
-      view: EditorView,
-      text: string,
-      html: string | null,
-      plainText: boolean,
-      context: ResolvedPos
-    ) => Slice | null;
-  }
-).__parseFromClipboard;
-
-/**
- * A paste with Shift held, as prosemirror-view's `doPaste` makes it: the view reads the clipboard
- * as plain text (`preferPlain`), offers that slice to every `handlePaste`, and inserts it itself
- * when none takes it.
- */
-function pasteWithShift(view: EditorView, html: string, text: string): void {
-  const event = {
-    clipboardData: {
-      getData: (type: string) => (type === "text/html" ? html : type === "text/plain" ? text : ""),
-    },
-  } as unknown as ClipboardEvent;
-  const slice = parseFromClipboard(
-    view,
-    text,
-    html === "" ? null : html,
-    true,
-    view.state.selection.$from
-  );
-  if (
-    view.someProp("handlePaste", (handlePaste) => handlePaste(view, event, slice ?? Slice.empty))
-  ) {
-    return;
-  }
-  if (slice) view.dispatch(view.state.tr.replaceSelection(slice));
-}
-
 /** A drop of `text`: prosemirror-view reads it as its own plain text, and no clipboard handler
  *  takes a drop. */
 function dropText(view: EditorView, text: string): void {
@@ -385,32 +345,11 @@ function dropText(view: EditorView, text: string): void {
   if (slice) view.dispatch(view.state.tr.replaceSelection(slice));
 }
 
-/** `text` typed one character at a time, each offered to the input rules first. */
-function typeText(view: EditorView, text: string): void {
-  for (const character of text) {
-    const { from, to } = view.state.selection;
-    const insert = () => view.state.tr.insertText(character, from, to);
-    if (!view.someProp("handleTextInput", (handle) => handle(view, from, to, character, insert))) {
-      view.dispatch(insert());
-    }
-  }
-}
-
 const TABLE = "| a | b |\n| --- | --- |\n| c | d |";
 
 /** The position of the end of the text of `table`'s cell reading `text`. */
 function endOfCell(view: EditorView, text: string): number {
-  const cell = cellPositions(view).find((candidate) => candidate.text === text);
-  if (cell === undefined)
-    throw new Error(`the table holds no cell reading ${JSON.stringify(text)}`);
-  return cell.pos + 2 + text.length;
-}
-
-function cellAt(view: EditorView, text: string): number {
-  const cell = cellPositions(view).find((candidate) => candidate.text === text);
-  if (cell === undefined)
-    throw new Error(`the table holds no cell reading ${JSON.stringify(text)}`);
-  return cell.pos;
+  return cellAt(view, text) + 2 + text.length;
 }
 
 interface WayIn {
@@ -418,21 +357,15 @@ interface WayIn {
   readonly way: string;
   /** What reads it. */
   readonly readsThrough: string;
-  /** Whether R3 changes what it puts in. */
-  readonly changed: boolean;
   /** One paste of that way, and what it puts in. */
   readonly run: () => Promise<void>;
 }
 
-/**
- * The ways a person's text enters the editor (plan section 6's table), one paste each. The ways R3
- * changes fail at main, and the ways it leaves pass at main and at the head.
- */
+/** The ways a person's text enters the editor, one paste each. */
 const WAYS_IN: readonly WayIn[] = [
   {
     way: "a paste of text at a caret",
     readsThrough: "the plugin's handlePaste, parsePlainText",
-    changed: true,
     run: async () => {
       const doc = await pasted(ALIGNED_TABLE);
       expect(comparable(doc)).toEqual(comparable(await engineReading(ALIGNED_TABLE)));
@@ -441,7 +374,6 @@ const WAYS_IN: readonly WayIn[] = [
   {
     way: "a paste of text at a caret in a table cell",
     readsThrough: "pasteIntoTable, parsePlainText",
-    changed: true,
     run: () =>
       inEditor(TABLE, ({ view }) => {
         placeCaret(view, endOfCell(view, "c"));
@@ -454,7 +386,6 @@ const WAYS_IN: readonly WayIn[] = [
   {
     way: "a paste of text onto selected cells",
     readsThrough: "pasteIntoTable's CellSelection branch",
-    changed: false,
     run: () =>
       inEditor(TABLE, ({ view }) => {
         selectCells(view, cellAt(view, "c"), cellAt(view, "d"));
@@ -467,7 +398,6 @@ const WAYS_IN: readonly WayIn[] = [
   {
     way: "an accepted suggestion",
     readsThrough: "parserCtx",
-    changed: true,
     run: async () => {
       expect(inlineHtml(await accepted("Replace me", "Hello<br>world"))).toEqual(["<br>"]);
     },
@@ -475,7 +405,6 @@ const WAYS_IN: readonly WayIn[] = [
   {
     way: "setMarkdown (a past version, a priority's description)",
     readsThrough: "remarkCtx",
-    changed: true,
     run: () =>
       inEditor("", ({ handle, view }) => {
         handle.setMarkdown("Hello<br>world");
@@ -485,7 +414,6 @@ const WAYS_IN: readonly WayIn[] = [
   {
     way: "a paste of HTML",
     readsThrough: "the schema's DOM parser",
-    changed: true,
     run: async () => {
       const doc = await pastedHtml(
         '<p><a href="" data-dispatch-href="dispatch://CORE-1/spec">a</a></p>',
@@ -497,10 +425,9 @@ const WAYS_IN: readonly WayIn[] = [
   {
     way: "a paste with Shift held while the clipboard holds HTML",
     readsThrough: "prosemirror-view's plain slice of the clipboard's text",
-    changed: false,
     run: () =>
       inEditor("", ({ view }) => {
-        withHTMLElementGlobal(() => pasteWithShift(view, `<p>${LINK}</p>`, LINK));
+        withHTMLElementGlobal(() => pasteHtml(view, `<p>${LINK}</p>`, LINK, true));
         expect(blocks(view.state.doc)).toEqual([["paragraph", LINK]]);
         expect(linkTargets(view.state.doc)).toEqual([]);
       }),
@@ -508,17 +435,15 @@ const WAYS_IN: readonly WayIn[] = [
   {
     way: "a paste with Shift held and no HTML on the clipboard",
     readsThrough: "the patched handlePaste, parsePlainText",
-    changed: true,
     run: () =>
       inEditor("", ({ view }) => {
-        withHTMLElementGlobal(() => pasteWithShift(view, "", ALIGNED_TABLE));
+        withHTMLElementGlobal(() => pasteHtml(view, "", ALIGNED_TABLE, true));
         expect(columnAlignments(view.state.doc)).toEqual([["left", "center", "right", null]]);
       }),
   },
   {
     way: "a drop of text",
     readsThrough: "ProseMirror's own path",
-    changed: false,
     run: () =>
       inEditor("", ({ view }) => {
         dropText(view, LINK);
@@ -529,7 +454,6 @@ const WAYS_IN: readonly WayIn[] = [
   {
     way: "typing",
     readsThrough: "the input rules",
-    changed: false,
     run: () =>
       inEditor("", ({ view }) => {
         typeText(view, LINK);
@@ -539,9 +463,6 @@ const WAYS_IN: readonly WayIn[] = [
   },
 ];
 
-for (const { changed, readsThrough, run, way } of WAYS_IN) {
-  test(
-    `the ways in: ${way}, read through ${readsThrough}, ${changed ? "takes R3's reading" : "keeps main's"}`,
-    run
-  );
+for (const { readsThrough, run, way } of WAYS_IN) {
+  test(`the ways in: ${way}, read through ${readsThrough}`, run);
 }

@@ -16,9 +16,9 @@
  *    redos declining the key, prosemirror-keymap looked it up again without its Shift, as Mod-z.
  *
  *  The headless rows of the same keys are packages/proof-editor/tests/editor-marks-and-redo.test.ts.
- *  Each row reads its settled version as INFRA-4848's plan reads one for a row in a browser
- *  (section 5, item 6: `e2e/settled-version.ts`) and ends with the stored-order judge over its
- *  database (`e2e/stored-order.ts`). */
+ *  Each row reads back its settled version through the API, as a row in a browser reads one
+ *  (`e2e/settled-version.ts`), and ends with the stored-order judge over its database
+ *  (`e2e/stored-order.ts`). */
 import { MessageType } from "@hocuspocus/provider";
 import { createDecoder, readVarUint } from "lib0/decoding";
 import { messageYjsUpdate } from "y-protocols/sync";

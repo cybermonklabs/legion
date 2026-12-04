@@ -162,11 +162,11 @@ func Shapes() []Shape {
 // segment is one segment: what stands before the local part, the local part, an `@`, the domain and
 // what follows it.
 func segment(draw *rand.Rand) string {
-	return entries(draw, before, 3) + entries(draw, local, 3) + "@" + domains[draw.IntN(len(domains))] + after[draw.IntN(len(after))]
+	return Entries(draw, before, 3) + Entries(draw, local, 3) + "@" + domains[draw.IntN(len(domains))] + after[draw.IntN(len(after))]
 }
 
-// entries is one to most entries of from in a row, drawn from draw: how many, then each.
-func entries(draw *rand.Rand, from []string, most int) string {
+// Entries is one to most entries of from in a row, drawn from draw: how many, then each.
+func Entries(draw *rand.Rand, from []string, most int) string {
 	var b strings.Builder
 	for range 1 + draw.IntN(most) {
 		b.WriteString(from[draw.IntN(len(from))])

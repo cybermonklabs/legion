@@ -55,6 +55,72 @@ const domWindow = new Window();
 const domDocument = domWindow.document as unknown as Document;
 Object.assign(globalThis, { document: domDocument });
 
+type EngineQuestion = { kind: string; input: string };
+const answersOut = answersPath ?? join(here, "..", "testdata", "engine-answers.json");
+// The committed answers, read only where they are the questions (no --questions), which --check
+// compares the answers it makes with.
+let currentAnswers: string | undefined;
+if (questionsPath === undefined) {
+  try {
+    currentAnswers = readFileSync(answersOut, "utf8");
+  } catch (error) {
+    if ((error as NodeJS.ErrnoException).code !== "ENOENT") throw error;
+  }
+}
+let questions: EngineQuestion[];
+try {
+  questions =
+    questionsPath === undefined
+      ? JSON.parse(currentAnswers ?? "[]")
+      : readFileSync(questionsPath, "utf8")
+          .split("\n")
+          .filter((line) => line.trim())
+          .map((line) => JSON.parse(line));
+} catch (error) {
+  throw new Error(`could not read engine inputs from ${questionsPath ?? answersOut}`, {
+    cause: error,
+  });
+}
+
+const { schema, readMarkdown } = await createMarkdownReader();
+const names = await entityNames();
+const answerers = {
+  decode: { inputs: new Set<string>(), run: (input: string) => decodeUpdate(schema, input) },
+  edit: {
+    inputs: new Set<string>(),
+    run: (input: string) => Buffer.from(editUpdate(schema, input)).toString("base64"),
+  },
+  "entity-names": { inputs: new Set([""]), run: () => names },
+  markdown: { inputs: new Set<string>(), run: readMarkdown },
+};
+for (const { kind, input } of questions) {
+  if (
+    !Object.hasOwn(answerers, kind) ||
+    typeof input !== "string" ||
+    (kind === "entity-names" && input !== "")
+  ) {
+    throw new Error(`invalid engine question: ${JSON.stringify({ kind, input })}`);
+  }
+  answerers[kind as keyof typeof answerers].inputs.add(input);
+}
+const answers = [];
+for (const kind of (Object.keys(answerers) as (keyof typeof answerers)[]).sort()) {
+  const { inputs, run } = answerers[kind];
+  for (const input of [...inputs].sort()) {
+    answers.push(JSON.stringify({ kind, input, answer: run(input) }));
+  }
+}
+// One answer per line so an engine change that affects one input changes one line.
+const nextAnswers = `[\n  ${answers.join(",\n  ")}\n]\n`;
+
+// With --answers, the questions' answers are all the run writes, so it builds no fixture.
+if (answersPath !== undefined) {
+  writeFileSync(answersOut, nextAnswers);
+  console.log(`wrote ${answersOut} (${answers.length} answers)`);
+  await domWindow.happyDOM.close();
+  process.exit(0);
+}
+
 const fixtures = [];
 for (const file of readdirSync(corpus)
   .filter((f) => f.endsWith(".md"))
@@ -541,60 +607,6 @@ const nextEditorNames = `${JSON.stringify(
   2
 )}\n`;
 
-type EngineQuestion = { kind: string; input: string };
-const answersOut = answersPath ?? join(here, "..", "testdata", "engine-answers.json");
-let currentAnswers: string | undefined;
-try {
-  currentAnswers = readFileSync(answersOut, "utf8");
-} catch (error) {
-  if ((error as NodeJS.ErrnoException).code !== "ENOENT") throw error;
-}
-let questions: EngineQuestion[];
-try {
-  questions =
-    questionsPath === undefined
-      ? JSON.parse(currentAnswers ?? "[]")
-      : readFileSync(questionsPath, "utf8")
-          .split("\n")
-          .filter((line) => line.trim())
-          .map((line) => JSON.parse(line));
-} catch (error) {
-  throw new Error(`could not read engine inputs from ${questionsPath ?? answersOut}`, {
-    cause: error,
-  });
-}
-
-const { schema, readMarkdown } = await createMarkdownReader();
-const names = await entityNames();
-const answerers = {
-  decode: { inputs: new Set<string>(), run: (input: string) => decodeUpdate(schema, input) },
-  edit: {
-    inputs: new Set<string>(),
-    run: (input: string) => Buffer.from(editUpdate(schema, input)).toString("base64"),
-  },
-  "entity-names": { inputs: new Set([""]), run: () => names },
-  markdown: { inputs: new Set<string>(), run: readMarkdown },
-};
-for (const { kind, input } of questions) {
-  if (
-    !Object.hasOwn(answerers, kind) ||
-    typeof input !== "string" ||
-    (kind === "entity-names" && input !== "")
-  ) {
-    throw new Error(`invalid engine question: ${JSON.stringify({ kind, input })}`);
-  }
-  answerers[kind as keyof typeof answerers].inputs.add(input);
-}
-const answers = [];
-for (const kind of (Object.keys(answerers) as (keyof typeof answerers)[]).sort()) {
-  const { inputs, run } = answerers[kind];
-  for (const input of [...inputs].sort()) {
-    answers.push(JSON.stringify({ kind, input, answer: run(input) }));
-  }
-}
-// One answer per line so an engine change that affects one input changes one line.
-const nextAnswers = `[\n  ${answers.join(",\n  ")}\n]\n`;
-
 const next = `${JSON.stringify(fixtures, null, 2)}\n`;
 if (check) {
   const current = readFileSync(out, "utf8");
@@ -616,9 +628,6 @@ if (check) {
     `fixtures up to date (${fixtures.length} documents, ${replaceRangeCases.length} splice cases)`
   );
   console.log(`engine-answers.json up to date (${answers.length} answers)`);
-} else if (answersPath !== undefined) {
-  writeFileSync(answersOut, nextAnswers);
-  console.log(`wrote ${answersOut} (${answers.length} answers)`);
 } else {
   writeFileSync(out, next);
   writeFileSync(spliceOut, nextSplices);

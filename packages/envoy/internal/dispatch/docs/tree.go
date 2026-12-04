@@ -170,6 +170,19 @@ func parseFragmentInput(markdown string, opensDocument bool, budget *pmdoc.Write
 	return uploadedInput(pmdoc.ParseFragmentHolding(markdown, opensDocument, budget, live))
 }
 
+// parseFragmentAsBase is markdown, text an edit writes into a document, read by the base reader
+// (pmdoc.ParseFragmentAsBase) and taken as an upload is (asUploaded): the edit fallback's second
+// tier's reading of the edit's text (pmdoc.FallBackMisread). The reader's refusal is answered as it
+// is, never as ErrInvalidMarkdown (uploadedInput), so the fallback reads it as a refusal that ends
+// the tier.
+func parseFragmentAsBase(markdown string, opensDocument bool) (*pmdoc.Node, error) {
+	base, err := pmdoc.ParseFragmentAsBase(markdown, opensDocument)
+	if err != nil {
+		return nil, err
+	}
+	return asUploaded(base), nil
+}
+
 // opensDocument reports whether text written at position lands where the document begins: before
 // its first block, or at the start of the text of a first block that is a top-level textblock.
 func opensDocument(tree *pmdoc.Node, position int) bool {

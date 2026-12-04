@@ -242,11 +242,7 @@ func mustParse(t *testing.T, markdown string) *pmdoc.Node {
 // document's text where newDocument says so, or "" with the refusal where it refuses it.
 func roundTripMarkdown(t *testing.T, handler http.Handler, markdown string, newDocument bool) (string, string) {
 	t.Helper()
-	body := map[string]any{"markdown": markdown}
-	if newDocument {
-		body["new_document"] = true
-	}
-	answered := dispatchRequest(t, handler, http.MethodPost, "/api/v1/markdown/round-trip", body, "alice")
+	answered := roundTripOf(t, handler, "inline", markdown, newDocument)
 	if answered.Code != http.StatusOK {
 		return "", fmt.Sprintf("status=%d body=%.400s", answered.Code, answered.Body.String())
 	}

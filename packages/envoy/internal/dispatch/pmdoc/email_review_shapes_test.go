@@ -42,6 +42,22 @@ func writeReviewShapes(t *testing.T, path string, shapes []reviewshapes.Shape, m
 	}
 }
 
+// checkedReviewShapes is the shapes the deep review's generator draws (reviewshapes.Shapes), held
+// to the digest of the shapes main's verdicts were taken on (reviewshapes.SHA256).
+func checkedReviewShapes(t *testing.T) []reviewshapes.Shape {
+	t.Helper()
+	shapes := reviewshapes.Shapes()
+	sum := sha256.New()
+	for _, shape := range shapes {
+		sum.Write([]byte(shape.Markdown))
+		sum.Write([]byte{0})
+	}
+	if got := hex.EncodeToString(sum.Sum(nil)); got != reviewshapes.SHA256 {
+		t.Fatalf("the generator draws shapes with sha256 %s, not %s: main's verdicts no longer name these shapes", got, reviewshapes.SHA256)
+	}
+	return shapes
+}
+
 // R4 (INFRA-4224) stores every text the base stores. The deep review's generator
 // (reviewshapes.Shapes) draws 20,000 shapes, and for each of the 19,914 main e4584fae stores (all
 // but reviewshapes.MainRefuses), a write of it (ParseWritten, through parseWritten, which also answers
@@ -64,15 +80,7 @@ func writeReviewShapes(t *testing.T, path string, shapes []reviewshapes.Shape, m
 func TestWriteStoresEveryReviewShapeMainStores(t *testing.T) {
 	const shown = 40
 	began := time.Now()
-	shapes := reviewshapes.Shapes()
-	sum := sha256.New()
-	for _, shape := range shapes {
-		sum.Write([]byte(shape.Markdown))
-		sum.Write([]byte{0})
-	}
-	if got := hex.EncodeToString(sum.Sum(nil)); got != reviewshapes.SHA256 {
-		t.Fatalf("the generator draws shapes with sha256 %s, not %s: main's verdicts no longer name these shapes", got, reviewshapes.SHA256)
-	}
+	shapes := checkedReviewShapes(t)
 	mainRefuses := make(map[int]bool, len(reviewshapes.MainRefuses))
 	for _, index := range reviewshapes.MainRefuses {
 		mainRefuses[index] = true

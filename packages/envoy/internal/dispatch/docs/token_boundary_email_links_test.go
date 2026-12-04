@@ -3,6 +3,7 @@ package docs
 import (
 	"context"
 	"errors"
+	"fmt"
 	"log/slog"
 	"maps"
 	"strings"
@@ -334,18 +335,26 @@ func TestAReadSettlesUnwritableEmailLinksThreeTimesAtMostBeforeItAnswers(t *test
 		}
 		typeAsBrowser(t, service, artifactID, browser, tree)
 	}
-	began := time.Now()
 	_, _, err := service.TextWithToken(context.Background(), artifactID)
 	service.afterSettleVersionRead = nil
 	if err != nil {
 		t.Fatalf("the read: %v", err)
 	}
-	if ran := settlements.Load(); ran < 1 || ran > 3 {
-		t.Errorf("the read ran %d settlements that wrote the base's links, want between 1 and 3", ran)
+	requireBoundedReadSettlements(t, logs, artifactID, settlements.Load())
+}
+
+// requireBoundedReadSettlements fails unless a read, after each of whose settlements the person
+// typed one more address the renderer cannot write, ran one settlement or more and
+// readSettleAttempts at most (ran), and logged to logs one line naming room and the attempts.
+func requireBoundedReadSettlements(t *testing.T, logs *storetest.LockedLog, room string, ran int32) {
+	t.Helper()
+	if ran < 1 || ran > readSettleAttempts {
+		t.Errorf("the read ran %d settlements that the person typed after, want between 1 and %d", ran, readSettleAttempts)
 	}
+	attempts := fmt.Sprintf("attempts=%d", readSettleAttempts)
 	lines := logs.Lines("email links still do not read back after its settlements")
-	if strings.Count(lines, "\n") != 1 || !strings.Contains(lines, "room="+artifactID) || !strings.Contains(lines, "attempts=3") {
-		t.Errorf("the read logged %q after %s, want one line naming room=%s and attempts=3", lines, time.Since(began).Round(time.Millisecond), artifactID)
+	if strings.Count(lines, "\n") != 1 || !strings.Contains(lines, "room="+room) || !strings.Contains(lines, attempts) {
+		t.Errorf("the read logged %q, want one line naming room=%s and %s", lines, room, attempts)
 	}
 }
 
@@ -1132,13 +1141,7 @@ func (room tokenTableRoom) readWhileTyping(t *testing.T, read func() error) {
 	if err != nil {
 		t.Fatalf("the read while the person keeps typing: %v", err)
 	}
-	if ran := typed.Load(); ran < 1 || ran > readSettleAttempts {
-		t.Errorf("the read ran %d settlements that the person typed after, want between 1 and %d", ran, readSettleAttempts)
-	}
-	lines := room.logs.Lines("email links still do not read back after its settlements")
-	if strings.Count(lines, "\n") != 1 || !strings.Contains(lines, "room="+room.artifactID) || !strings.Contains(lines, "attempts=3") {
-		t.Errorf("the read logged %q, want one line naming room=%s and attempts=3", lines, room.artifactID)
-	}
+	requireBoundedReadSettlements(t, room.logs, room.artifactID, typed.Load())
 }
 
 // typeThroughReads is, for the row whose person keeps typing, a read of the document's text while
@@ -1425,7 +1428,7 @@ func requireBaseLinks(t *testing.T, what string, tree *pmdoc.Node) {
 	linked, other := 0, 0
 	pmdoc.Walk(tree, func(node *pmdoc.Node) bool {
 		if node.Type == "text" && strings.Contains(node.Text, laterAddress) {
-			if node.Text == laterAddress && linkHref(node) == "mailto:"+laterAddress {
+			if node.Text == laterAddress && linkHrefOf(node) == "mailto:"+laterAddress {
 				linked++
 			} else {
 				other++

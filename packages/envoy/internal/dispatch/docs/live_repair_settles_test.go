@@ -83,7 +83,7 @@ func blockLinks(textblock *pmdoc.Node) []blockLink {
 		if node.Type == "text" {
 			length = len(node.Text)
 		}
-		href := linkHref(node)
+		href := linkHrefOf(node)
 		switch {
 		case href != "" && href == open:
 			links[len(links)-1].to = offset + length
@@ -132,7 +132,7 @@ func unlinked(textblock *pmdoc.Node) {
 			}
 		}
 		node.Marks = marks
-		if last := len(children) - 1; node.Type == "text" && last >= 0 && children[last].Type == "text" && sameMarks(children[last].Marks, marks) {
+		if last := len(children) - 1; node.Type == "text" && last >= 0 && children[last].Type == "text" && sameMarkSet(children[last].Marks, marks) {
 			children[last].Text += node.Text
 			continue
 		}

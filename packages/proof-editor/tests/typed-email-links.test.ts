@@ -9,24 +9,21 @@
  * changes only a node's attributes touch no word, and a link whose text was not its target's
  * whole address stays as it is.
  *
- * These are the plan's fixed rows 1 to 15 (section 5, "The proof of item 7"), each a test, through
- * `tests/marks-editor.ts`'s editor with the server's block schema: typing through
- * `handleTextInput` as a keyboard does; Enter, Shift-Enter, Mod-a, Mod-b, Mod-i, Mod-e and Mod-z
- * through the harness's `press`, which sends the key through `handleKeyDown`; a paste through the
- * clipboard plugin's own `handlePaste` (`tests/paste.ts`), the Shift-paste with the view's plain
- * slice of the clipboard as prosemirror-view's `doPaste` gives it (`preferPlain`); a drop as a
- * transaction with `uiEvent` `drop`, a drag also deleting its source; and a peer's change and a
- * y-prosemirror undo as the room's Yjs document delivers them. A row that holds what must stay as
- * it is (a load, a peer's change, a writer's link) also holds what a person's own transaction in
- * the same editor does there, so each row fails where no plugin keeps the property.
+ * Each row is a test, through `tests/marks-editor.ts`'s editor with the server's block schema:
+ * typing through `handleTextInput` as a keyboard does; Enter, Shift-Enter, Mod-a, Mod-b, Mod-i,
+ * Mod-e and Mod-z through the harness's `press`, which sends the key through `handleKeyDown`; a
+ * paste through the clipboard plugin's own `handlePaste` (`tests/paste.ts`), the Shift-paste with
+ * the view's plain slice of the clipboard as prosemirror-view's `doPaste` gives it (`preferPlain`);
+ * a drop as a transaction with `uiEvent` `drop`, a drag also deleting its source; and a peer's
+ * change and a y-prosemirror undo as the room's Yjs document delivers them. A row that holds what
+ * must stay as it is (a load, a peer's change, a writer's link) also holds what a person's own
+ * transaction in the same editor does there, so each row fails where no plugin keeps the property.
  */
 
 import { expect, test } from "bun:test";
-import type { Node as ProseMirrorNode, ResolvedPos } from "@milkdown/kit/prose/model";
-import { Slice } from "@milkdown/kit/prose/model";
+import type { Node as ProseMirrorNode } from "@milkdown/kit/prose/model";
 import { EditorState, TextSelection, type Transaction } from "@milkdown/kit/prose/state";
 import { Transform } from "@milkdown/kit/prose/transform";
-import * as proseView from "@milkdown/kit/prose/view";
 import { EditorView } from "@milkdown/kit/prose/view";
 import {
   prosemirrorToYXmlFragment,
@@ -41,9 +38,10 @@ import * as Y from "yjs";
 import type { DocumentJSON, DocumentMarkJSON } from "../src/lib";
 import { BLOCK_ID_ATTR, createHeadlessProof } from "../src/lib-headless.js";
 import { serverBlockSchema as blockSchema } from "./block-schema-fixture";
-import { type MarksEditor, withMarksEditor } from "./marks-editor";
+import { type MarksEditor, microtasks, texts, typeText, withMarksEditor } from "./marks-editor";
 import {
   cellPositions,
+  parseFromClipboard,
   pasteHtml,
   pastePlainText,
   placeCaret,
@@ -82,17 +80,6 @@ function linksOf(doc: ProseMirrorNode): Linked[] {
   return links;
 }
 
-/** The text of each textblock of `doc`, in document order. */
-function texts(doc: ProseMirrorNode): string[] {
-  const out: string[] = [];
-  doc.descendants((node) => {
-    if (!node.isTextblock) return true;
-    out.push(node.textContent);
-    return false;
-  });
-  return out;
-}
-
 /** The document position where the `nth` occurrence of `needle` in a textblock's text starts,
  *  plus `offset`. Each inline node that is no text counts one position, as in the document. */
 function at(doc: ProseMirrorNode, needle: string, offset = 0, nth = 0): number {
@@ -119,58 +106,6 @@ function at(doc: ProseMirrorNode, needle: string, offset = 0, nth = 0): number {
 
 function select(view: EditorView, from: number, to: number): void {
   view.dispatch(view.state.tr.setSelection(TextSelection.create(view.state.doc, from, to)));
-}
-
-/** `text` typed one character at a time at the selection, each offered to the input rules
- *  first, as a keyboard does; each transaction takes `time` when it is given. */
-function typeText(view: EditorView, text: string, time?: number): void {
-  for (const character of text) {
-    const { from, to } = view.state.selection;
-    const insert = () => {
-      const tr = view.state.tr.insertText(character, from, to);
-      return time === undefined ? tr : tr.setTime(time);
-    };
-    if (!view.someProp("handleTextInput", (handle) => handle(view, from, to, character, insert))) {
-      view.dispatch(insert());
-    }
-  }
-}
-
-/** prosemirror-view's own clipboard parser, as `tests/paste.ts` reads it. */
-const parseFromClipboard = (
-  proseView as unknown as {
-    __parseFromClipboard: (
-      view: EditorView,
-      text: string,
-      html: string | null,
-      plainText: boolean,
-      context: ResolvedPos
-    ) => Slice | null;
-  }
-).__parseFromClipboard;
-
-function clipboardEvent(html: string, text: string): ClipboardEvent {
-  return {
-    clipboardData: {
-      getData: (type: string) => (type === "text/html" ? html : type === "text/plain" ? text : ""),
-    },
-  } as unknown as ClipboardEvent;
-}
-
-/** A paste with Shift held, as prosemirror-view's `doPaste` makes it: the clipboard read as plain
- *  text (`preferPlain`), offered to every `handlePaste`, and put in by the view when none takes
- *  it. With no HTML on the clipboard the clipboard plugin reads the text (`parsePlainText`). */
-function pasteWithShift(view: EditorView, html: string, text: string): void {
-  const slice = parseFromClipboard(
-    view,
-    text,
-    html === "" ? null : html,
-    true,
-    view.state.selection.$from
-  );
-  const event = clipboardEvent(html, text);
-  if (view.someProp("handlePaste", (handle) => handle(view, event, slice ?? Slice.empty))) return;
-  if (slice) view.dispatch(view.state.tr.replaceSelection(slice));
 }
 
 /** A drop of `text` from outside the editor at `pos`: prosemirror-view reads it as its own plain
@@ -225,11 +160,6 @@ async function unlinkedDoc(markdown: string, unlinked: string): Promise<ProseMir
 /** The room's Yjs document as a ProseMirror document of `view`'s schema. */
 function roomDoc(view: EditorView, ydoc: Y.Doc): ProseMirrorNode {
   return yXmlFragmentToProseMirrorRootNode(ydoc.getXmlFragment("prosemirror"), view.state.schema);
-}
-
-/** Runs the microtasks queued so far, and those they queue. */
-async function microtasks(): Promise<void> {
-  for (let round = 0; round < 3; round += 1) await Promise.resolve();
 }
 
 type NodeJson = { type: string; attrs?: Record<string, unknown>; content?: NodeJson[] };
@@ -297,7 +227,7 @@ test("row 3: an address pasted as HTML, pasted with Shift held over HTML and dro
     ["pasted as HTML", (view) => withHTMLElementGlobal(() => pasteHtml(view, html, text))],
     [
       "pasted with Shift held",
-      (view) => withHTMLElementGlobal(() => pasteWithShift(view, html, text)),
+      (view) => withHTMLElementGlobal(() => pasteHtml(view, html, text, true)),
     ],
     ["dropped", (view) => dropText(view, text, view.state.selection.from)],
   ];
@@ -685,7 +615,8 @@ test("row 14: a plain-text paste of each tester shape and of a Dispatch link put
 /** Shape 1190 of the deep review, whose written link has a `/` right before it. */
 const SHAPE_1190 = "- _/[x@y.co](mailto:x@y.co)$?@ex-ample.co.uk&#45;c@d.co_*.-^@a.b.c.test]*";
 
-/** Pastes `text` at the caret after `setUp` placed it, and answers the document's links. */
+/** Pastes `text` at the caret after `place` placed it, and answers the document's links and the
+ *  text of each of its textblocks (`texts`), as `[links, texts]`. */
 async function pastedLinks(
   markdown: string,
   place: (view: EditorView) => void,
@@ -708,7 +639,7 @@ test("row 15: inside a plain-text paste each link is the engine's reading, and t
       ["pasted as plain text", (view: EditorView) => pastePlainText(view, text)],
       [
         "pasted with Shift held and no HTML",
-        (view: EditorView) => withHTMLElementGlobal(() => pasteWithShift(view, "", text)),
+        (view: EditorView) => withHTMLElementGlobal(() => pasteHtml(view, "", text, true)),
       ],
     ] as const) {
       await inEditor("", ({ view }) => {

@@ -51,8 +51,7 @@
 import { expect, test } from "bun:test";
 import { createHash } from "node:crypto";
 import { readFileSync } from "node:fs";
-import type { Node as ProseMirrorNode, ResolvedPos } from "@milkdown/kit/prose/model";
-import { Slice } from "@milkdown/kit/prose/model";
+import type { Node as ProseMirrorNode } from "@milkdown/kit/prose/model";
 import { type EditorState, TextSelection, type Transaction } from "@milkdown/kit/prose/state";
 import {
   AddMarkStep,
@@ -68,14 +67,13 @@ import {
   StepMap,
 } from "@milkdown/kit/prose/transform";
 import type { EditorView } from "@milkdown/kit/prose/view";
-import * as proseView from "@milkdown/kit/prose/view";
 import { ySyncPluginKey, yXmlFragmentToProseMirrorRootNode } from "y-prosemirror";
 import { createHeadlessProof } from "../src/lib-headless.js";
 import { typedEmailLinksKey } from "../src/typed-email-links";
 import { emailLinksInText, type TextRun, textRunsOf } from "../src/whole-email-links.js";
 import { serverBlockSchema as blockSchema } from "./block-schema-fixture";
-import { type MarksEditor, withMarksEditor } from "./marks-editor";
-import { withHTMLElementGlobal } from "./paste";
+import { type MarksEditor, microtasks, withMarksEditor } from "./marks-editor";
+import { parseFromClipboard, pasteHtml, withHTMLElementGlobal } from "./paste";
 import { REVIEW_SHAPES, REVIEW_SHAPES_SHA256 } from "./review-shapes";
 
 /** The draw's seed. */
@@ -179,40 +177,6 @@ const SNIPPETS = [
   "projects/example-project/serviceAccounts/agent-[hosts@example-project.iam.gserviceaccount.com](mailto:hosts@example-project.iam.gserviceaccount.com)",
   "one\n\n- two@example.com",
 ];
-
-/** prosemirror-view's own clipboard parser, as `tests/paste.ts` reads it. */
-const parseFromClipboard = (
-  proseView as unknown as {
-    __parseFromClipboard: (
-      view: EditorView,
-      text: string,
-      html: string | null,
-      plainText: boolean,
-      context: ResolvedPos
-    ) => Slice | null;
-  }
-).__parseFromClipboard;
-
-/** A paste as prosemirror-view's `doPaste` makes it: the view reads the clipboard into a slice
- *  (as plain text when Shift is held, `preferPlain`), offers it to every `handlePaste`, and puts
- *  it in itself when none takes it. A paste the clipboard plugin declines, as in a code block,
- *  reaches the next plugin's `handlePaste` with that slice. */
-function paste(view: EditorView, html: string, text: string, preferPlain: boolean): void {
-  const slice = parseFromClipboard(
-    view,
-    text,
-    html === "" ? null : html,
-    preferPlain,
-    view.state.selection.$from
-  );
-  const event = {
-    clipboardData: {
-      getData: (type: string) => (type === "text/html" ? html : type === "text/plain" ? text : ""),
-    },
-  } as unknown as ClipboardEvent;
-  if (view.someProp("handlePaste", (handle) => handle(view, event, slice ?? Slice.empty))) return;
-  if (slice) view.dispatch(view.state.tr.replaceSelection(slice));
-}
 
 function escapeHtml(text: string): string {
   return text.replace(/&/g, "&amp;").replace(/</g, "&lt;").replace(/>/g, "&gt;");
@@ -937,11 +901,11 @@ async function drawDispatch(
         where = describeSelection(view);
       }
       const html = htmlOf(text, draw.chance(0.5));
-      if (kind === "paste text") paste(view, "", text, false);
-      else if (kind === "paste html") withHTMLElementGlobal(() => paste(view, html, text, false));
+      if (kind === "paste text") pasteHtml(view, "", text);
+      else if (kind === "paste html") withHTMLElementGlobal(() => pasteHtml(view, html, text));
       else if (kind === "paste with shift, html")
-        withHTMLElementGlobal(() => paste(view, html, text, true));
-      else withHTMLElementGlobal(() => paste(view, "", text, true));
+        withHTMLElementGlobal(() => pasteHtml(view, html, text, true));
+      else withHTMLElementGlobal(() => pasteHtml(view, "", text, true));
       const shown =
         kind === "paste html" || kind === "paste with shift, html"
           ? `${JSON.stringify(text)} as ${JSON.stringify(html)}`
@@ -976,11 +940,6 @@ async function drawDispatch(
       press("Mod-Shift-z");
       return { description: kind, paste: null, kind };
   }
-}
-
-/** Runs the microtasks queued so far, and those they queue. */
-async function microtasks(): Promise<void> {
-  for (let round = 0; round < 3; round += 1) await Promise.resolve();
 }
 
 interface SequenceFailure {
