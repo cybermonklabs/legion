@@ -1216,4 +1216,27 @@ module merge_window_test {
       assert(judge(byRank, 3) == verdict(3, "not-judged", Set(), Set("rank", "state"))),
     }
   }
+
+  // ## A subject whose own delivery rank is unread is Not judged, never Free (R8)
+  //
+  // The subject's unread delivery rank and readiness facts prevent a fresh success.
+  // This remains true when no higher-ranked ready holder conflicts with its head.
+  run subjectOwnUnreadRankNeverFreeTest = {
+    // #2 is ready (approved at head 2, checks read) but its issue link read failed, so its rank is unknown. Its
+    // change conflicts with #1 (edge (2, 1)), and #1 is approved only at an older head, so #1 is not a ready holder.
+    val f = { ...initialFacts, prs: initialFacts.prs
+      .setBy(2, p => { ...p, rank: { ...p.rank, known: false, unread: "issue" } }) }
+    all {
+      assert(ready(f.prs.get(2)) and not(f.prs.get(2).rank.known)),
+      assert(f.conflicts.contains((2, 1)) and not(ready(f.prs.get(1)))),
+      // The subject is Not judged on its own unread rank, not Free.
+      assert(judge(f, 2) == verdict(2, "not-judged", Set(), Set("issue"))),
+      // A readiness read failure is the subject's own uncertainty too: an unread checks fact with no conflict is
+      // Not judged on "checks", as production adds readiness.Unread.
+      assert(judge({ ...initialFacts, conflicts: Set(), prs: initialFacts.prs
+        .setBy(2, p => { ...p, unread: Set("checks") }) }, 2) == verdict(2, "not-judged", Set(), Set("checks"))),
+      // Control: with the rank read and no conflicting holder, the same subject is Free.
+      assert(judge({ ...initialFacts, conflicts: Set() }, 2) == verdict(2, "free", Set(), Set())),
+    }
+  }
 }

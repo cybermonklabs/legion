@@ -86,13 +86,13 @@ The external queue builds consecutive prefix groups in order, with independent g
 
 The window's spec, R25, says: "A pull request whose head conflicts with an entry already in the merge queue waits, whatever that entry's rank, until that entry leaves the queue. The window names that entry as the holder." The conflict is the one the worker answers for R3, asked about the entry's head.
 
-- **The hold** (`queueHolds`, `judgeRun`). An entry holds when it is queued and lands on the default branch. `judgeRun` asks about it at any rank and names it as the holder when the layer's change conflicts with its head. A queued request is ready, so it also holds by rank where it ranks above.
+- **The hold** (`queueHolds`, `judgeRun`). An entry holds when it is queued and lands on the default branch. `judgeRun` asks about it at any rank, and whether or not its trunk was read; it names it as the holder when the layer's change conflicts with its head and its trunk is known, and otherwise, on that conflict, reports the entry's unread state (R8), never a new success. A queued request is ready, so it also holds by rank where it ranks above.
 - **The exceptions stay.** These hold nothing for each other, queued or not: a request at the same head or at the layer's head, the layers of one stack, and a stack mate of another open request at the subject's head (R7). A queued subject keeps Queued (R4), so one queued entry never holds another.
 - **A shared head.** A shared head is judged at its top ready request (R6), so a top request whose head conflicts with a lower-ranked queued entry holds every unqueued member (`queuedEntryKeepsTheStackAndHeadExceptionsTest`). At a head where a request is itself queued, the one check stays successful for that stay (R4, R18). When the queued member is the head's top, an unqueued alias shows the queued top's diagnostic, free, and that gives no new success (`queuedAliasAtAConflictingHeadTest`).
 - **The properties.**
   - `holdersHigher` accepts an entry already in the queue as a holder at any rank (`inQueue`).
   - `highestNeverHeld` lets a top request be held only by entries already in the queue.
-  - `queuedConflictNeverFree` says that no current posted verdict frees a request whose head conflicts with an entry while that entry stays queued. It leaves out the queued stay above, which `queuedWorkPreserved` checks.
+  - `queuedConflictNeverFree` says that no current posted verdict frees a request whose head conflicts with an entry (queued, or one whose trunk read failed) while that entry stays queued. Its queued-stay exemption is per member, only where the member's judged top is itself queued, which `queuedWorkPreserved` checks; a member whose judged top is unqueued is still covered.
   - `holderEventuallyReleased` needs no change, since a queued holder is ready.
 - **The fault.** `no-queue-hold` (`noQueueHold`) restores the rule before R25. It frees a ready request whose head conflicts with a queued entry of equal or lower rank, and it must violate `queuedConflictNeverFree`.
 
@@ -221,7 +221,7 @@ Every Quint row below is **design-only**: no binding Go test exists at this revi
 | `holdersHigher` — hold | Every named holder is an entry already in the merge queue (R25), or has an effective rank (its own, or one a ready upper layer lends it) strictly above every rank of a set that the verdict was judged at. That set is the run ranks of one of the head's top ready requests; or, when none at the head is ready, those of the member's run; or, with no ready layer in that run, the effective ranks of one of its layers (`holderHigher`) | `CompareRank`, `Evaluate` | Resolved priority and own-project board order are the inputs |
 | `holdersConflict` — hold | Every named holder receives the directional conflict edge from a layer that the merge of the pull request the verdict was judged for lands: its own head outside a stack | `Needed`, `Evaluate`, conflict-worker answer boundary | Worker answers are correct for the base and heads; an answer does not depend on the layer below |
 | `highestNeverHeld` — hold | A pull request that holds others and that no such pull request ranks strictly above by effective rank (`topIn`) has no conflict holder other than an entry already in the merge queue (R25). An unfinished explicit predecessor can still hold it (R6, version 20), which `orderEntrySafe` and `orderHolderEventuallyReleased` check | `Ready`, `CompareRank`, `Evaluate` | Ties across projects are not strict precedence; a ready pull request on another trunk holds nobody |
-| `queuedConflictNeverFree` — hold | No current posted verdict frees a request whose head conflicts with an entry already in the queue that lands on the default branch, while that entry stays queued. The stack and same-head exceptions apply, and a head at which a request is itself queued is the queued stay (`queuedConflictIn`, `queuedConflictFreeIn`) | `Evaluate`, `Needed` (questions about each queue entry) | The conflict answer is the worker's at the base; the queue membership is GitHub's |
+| `queuedConflictNeverFree` — hold | No current posted verdict frees a request whose head conflicts with an entry already in the queue that lands on the default branch, or an entry whose trunk read failed (R8), while that entry stays queued. The stack and same-head exceptions apply, and the queued-stay exemption is per member, only where the member's judged top is itself queued (`queuedConflictIn`, `queuedConflictFreeIn`) | `Evaluate`, `Needed` (questions about each queue entry) | The conflict answer is the worker's at the base; the queue membership is GitHub's |
 | `windowNeverDequeues` — hold | No evaluation step removes a queue member, whatever exit cause it records | Evaluator posting boundary; queue entry/exit handling | GitHub and a person's removals stay external actions |
 | `stackNeverHoldsItself` — hold | Every holder is outside the stack of a pull request that the verdict was judged for (R7). It is also (R7 version 19) a stack mate, by facts read now, of no open pull request at the head (`holderOutsideStacks`) | `Evaluate` steps 2 to 4, R6's shared verdict | `oneStack` reads a stack fact at both heads or a chain's reach; `stackMates` reads only a stack read at both heads or a valid run (`stackRunValid`) |
 | `orderEntrySafe` — hold | Sticky entry-time observation: no request entered at a head whose post was current, where no request was queued and a predecessor of that head's check had not completed its merge (`orderEntryUnsafe`, on the entry step) | The explicit-order evaluator (not on `main` at this revision); the merger's reading of the check run | Recorded facts equal the inputs; completion comes from Dispatch's attribution; the queued-work limit of R18 is the approved exception |
@@ -404,16 +404,44 @@ h-step-queue||--init=holdersInit --step=stepQueue --max-steps=1 --invariant=hold
 h-step-stutter||--init=holdersInit --step=stepStutter --max-steps=1 --invariant=holdersInvariant
 ```
 
-At this revision, the property lists of these rows also owe each property added since they were written:
+At this revision, the property lists of these rows also owe each property added since they were written, and two start controls are owed:
 - `safety-depth-three` and `ind-implies` also owe `stackNeverHoldsItself`, `queuedConflictNeverFree`, `orderEntrySafe`, `orderConflictAcyclic` and `queuedWorkPreserved`.
 - `h-implies` also owes `queuedConflictNeverFree`, which `holdersInvariant` now carries.
+- `temporal-k1` and `temporal-k2` also owe `orderHolderEventuallyReleased`: both rows were written before the explicit-order step, and the deep step includes the order events through `W::environment` (`merge_window_deep.qnt`).
 - The scenario rows also owe `topReachesQueue` and `orderHolderEventuallyReleased`.
+- **Induction start nonvacuity** (`ind-nonvacuous`). `--init=inductiveInit --max-steps=0 --invariant=noRace` must be violated (Apalache): the start set reaches a `noRace` counterexample, so `inductiveInit` is not vacuous and the kept result "`inductiveInvariant` implies the six safety properties" is not vacuous. Recorded result: violated as required (dispatch://INFRA-6540/artifact/induction-start-nonvacuity-md).
+- **Holders start nonvacuity** (`h-nonvacuous`), owed: the same nonvacuity check for `holdersInit`, which `h-implies` depends on, has no recorded result and stays owed.
 
 Two more original invocations, each with Quint 0.35.0 from this directory:
 - With `shared-head-per-member` applied, `quint run merge_window_deep.qnt --main merge_window_deep --backend=rust --n-threads=8 --seed=6540 --max-samples=200000 --max-steps=14 --step=stepWithin3 --invariant=noStuckTop` finds the fault's fair stuttering state. The sound model must give no violation in the same search.
 - `quint run merge_window_checks.qnt --main=merge_window_full --step=lostEnqueueStep --backend=rust --n-threads=1 --seed=6540 --max-samples=1 --max-steps=2 --mbt --invariant=noRace --out-itf=traces/accepted-race.itf.json` regenerates the canonical race trace. It must report the `noRace` violation, with the states `init`, `lostEnqueueStep(n=1, delivered=false)` and `lostEnqueueStep(n=2, delivered=true)`, and a final state with `raceEntry=true`, `badEntry=false` and `badOrderEntry=false`.
 
-`stackInit` and `orderInit` need no row of their own: their slices are among the `init` slices of `merge_window_checks`, which the `ci` exhaustive stage checks.
+`stackInit` and `orderInit` run the four stack fixtures (`stack-run`, `stack-rank`, `stack-unready`, `shared-layer`) and the three order fixtures (`order-cycle`, `order-chain`, `order-queued`) alone. Their slices are among the `init` slices of `merge_window_checks`, which the `ci` exhaustive stage checks, so `init` is a superset of their starts. Plan v25 (M11) still requires each of the 72 rows to be reconciled with its original scope and selectors, so these 18 rows are owed verbatim beside the 27 above, with `MAIN=merge_window_checks.qnt MODULE=merge_window_checks`:
+
+```text
+stack-holds||--init=stackInit --invariants entryRespectsCurrent holdersReady holdersHigher holdersConflict highestNeverHeld windowNeverDequeues stackNeverHoldsItself noRaceInOneTransition
+stack-topReachesQueue||--init=stackInit --temporal=topReachesQueue
+stack-fault-no-inheritance|no-inheritance|--init=stackInit --temporal=topReachesQueue
+stack-fault-same-stack-alias|same-stack-alias|--init=stackInit --invariant=stackNeverHoldsItself
+stack-fault-same-stack-alias-top|same-stack-alias|--init=stackInit --temporal=topReachesQueue
+stack-fault-per-layer-rank|per-layer-rank|--init=stackInit --invariant=holdersHigher
+stack-fault-no-stacks|no-stacks|--init=stackInit --invariant=stackNeverHoldsItself
+stack-fault-top-layer-only|top-layer-only|--init=stackInit --invariant=entryRespectsCurrent
+stack-temporal||--init=stackInit --temporal=staleBecomesCurrent,holderEventuallyReleased,readyReachesQueue,topReachesQueue
+order-holds||--init=orderInit --invariants entryRespectsCurrent holdersReady holdersHigher holdersConflict highestNeverHeld windowNeverDequeues stackNeverHoldsItself orderEntrySafe orderConflictAcyclic queuedWorkPreserved noRaceInOneTransition
+order-temporal||--init=orderInit --temporal=orderHolderEventuallyReleased,topReachesQueue,readyReachesQueue,staleBecomesCurrent
+order-control-without-evaluator||--init=orderInit --temporal=orderHolderWithoutEvaluator
+order-witness-held||--init=orderInit --invariant=someOrderHeld
+order-witness-released||--init=orderInit --invariant=someOrderReleased
+order-fault-no-order-hold|no-order-hold|--init=orderInit --invariant=orderEntrySafe
+order-fault-no-order-inheritance|no-order-inheritance|--init=orderInit --invariant=orderConflictAcyclic
+order-fault-order-after-entry|order-after-entry|--init=orderInit --invariant=queuedWorkPreserved
+order-fault-no-order-release|no-order-release|--init=orderInit --temporal=orderHolderEventuallyReleased
+```
+
+Each fault above must reproduce its original failure on its fixture: `no-inheritance` gives finding 1 (`topReachesQueue`) on `stack-rank`; `same-stack-alias` gives finding 2 on `shared-layer` for both `stackNeverHoldsItself` and `topReachesQueue`; `no-order-hold` violates `orderEntrySafe` on `order-cycle`, `no-order-inheritance` violates `orderConflictAcyclic` on `order-cycle`, `order-after-entry` violates `queuedWorkPreserved` on `order-queued`, and `no-order-release` violates `orderHolderEventuallyReleased` on `order-cycle` or `order-chain`. The shared runner accepts a counterexample from any of the 12 slices, so until a per-fixture selector exists these fixture bindings are owed records, not runner checks.
+
+**A fault fails on an unlisted co-violation** (M3). The shared runner checks only the property a fault names, and the manifest has no field for an expected co-violation yet. The approved co-violation contract adds a typed `checks` array to a Quint fault — an existing hold property, an explicit `simulate`/`exhaustive` stage, and an optional `co_violation` reason — so that any unlisted violation fails the run while a listed one is permitted but not required ("Fault co-violations: the complete historical observation matrix"). That field is owned by the shared-runner work and is not yet in the manifest; the complete observation matrix below is the census it will register. Routed to the co-violation plan (dispatch://INFRA-6540, "Complete the approved fault observations") and INFRA-6551.
 
 ## Planted faults
 
@@ -439,7 +467,27 @@ Each patch in `faults/` is a repository-root `-p1` diff that changes only the `e
 | `order-after-entry` | `orderAfterEntry` | `queuedWorkPreserved` | Applies an order to work that already entered |
 | `no-order-release` | `noOrderRelease` | `orderHolderEventuallyReleased` | Reads no predecessor's merge as completed |
 
-The runner checks only the property that a fault names. A fault may also violate a property that follows from the same fault. The co-violations measured before this revision are under "Measurements of earlier revisions". These are not the runner's checks, and the manifest has no field for an expected co-violation.
+The runner checks only the property that a fault names. A fault may also violate a property that follows from the same fault. The complete historical observation matrix — every safety and temporal co-violation, the three explicit-order additions and `no-queue-hold` → `entryRespectsCurrent` with its cause — is under "Fault co-violations: the complete historical observation matrix". These are not yet the runner's checks: the manifest has no co-violation field until the approved `checks` contract lands, and M3 keeps each owed row NOTRUN until then.
+
+### Definition controls
+
+Each control patches one definition of `merge_window.qnt` in a private copy and runs `quint test merge_window_test.qnt --seed=6540 --match=TEST`; the named test must then fail, and the unpatched module passes. The eleven controls were measured at `bce832156ee`, when the module had 23 cases; those are historical results, not results for this revision.
+
+| Control | Test that must fail | Measured |
+| --- | --- | --- |
+| Cross-project board ranks comparable | `rankTest` | historical; re-run at this revision (fails) |
+| An approval at any head is ready | `readinessTest`, `verdictTest` | historical; re-run at this revision (fails) |
+| A failed required check ignored | `readinessTest` | historical; re-run at this revision (fails) |
+| Queued readiness ignored | `readinessTest` | historical; re-run at this revision (fails) |
+| Unread checks count with no approval at the head | `unreadTest`, `readinessTest` | historical only; owed |
+| A failure at an older checks head counts | `readinessTest` | historical only; owed |
+| A lost event is recorded anyway | `lostEventNeedsReconcileTest` | historical only; owed |
+| A failed conflict answer is never asked again | `failedConflictReadTest` | historical only; owed |
+| `MERGE_LIMIT = 3` | `mergeLimitTest` | historical only; owed |
+| The catalog lets a commit conflict with itself | `catalogHasNoSelfConflictTest` | historical only; owed |
+| The shared-head rule before the decision | `sharedHeadTopEntersTest`, `sharedHeadTest` | historical only; owed |
+
+At this revision four of these were re-run as scratch negative controls (patched private copies `c-rule-{cross-project,any-head,failed-check,queued}.patch`), each making its test fail: cross-project board rank (`rankTest`), an approval at any head (`readinessTest`, `verdictTest`), a failed required check ignored (`readinessTest`), and queued readiness ignored (`readinessTest`). The other seven were neither re-run nor kept at this revision; their negative controls stay owed.
 
 ## Results at this revision
 
@@ -522,15 +570,36 @@ With `stepWithin(K)`, 90 workers and a 256 GiB heap:
   - Representations not tried yet, each a change to the proof and not to the statement: a ghost variable holding the last pass's facts; a step obligation per head and per request; a proof of the step obligations outside Apalache, from the same definitions.
 - Veil is not a backend of the shared runner. On an earlier version of the model, Veil's symbolic mode refused the model (`an uncertified fold dependency exists is not supported`), and Quint 0.35.0's collector for Veil output (`dist/src/veil.js`) cut a long native counterexample into a run with no result.
 
-### Fault co-violations measured on the full model
+### Fault co-violations: the complete historical observation matrix
 
-These follow from the same fault and are not the runner's checks. Each was sampled with the simulator on the full model, or checked by TLC on the fixtures or the scenarios named.
+Each planted fault must violate the one property it names ("Planted faults"). A fault may also break another property that follows from the same change. M3 requires each such co-violation to be listed with the property and the reason; an unlisted violation, deadlock or checker error fails the run. The approved co-violation contract (dispatch://INFRA-6540, "Complete the approved fault observations") registers each co-violation as an additional typed `checks` row on the fault — an existing non-temporal or temporal Quint hold property, an explicit `simulate`/`exhaustive` stage, and a `co_violation` reason that permits, but does not require, a second counterexample. A permitted row that stays clean is reported `not observed`, never a detection. The runner's typed `checks` field is owned by the shared-runner work and is not yet in the manifest; until it lands these co-violations stay a census, not a registered check, and each owed row is NOTRUN ("Obligations the shared runner cannot run yet").
 
-| Fault | Also violates | Holds |
+This is the complete observation universe. Every safety property and `noRaceInOneTransition` was sampled against each fault on the full model (`merge_window_full`), and the temporal properties a fault does not name were checked in TLC on the fixtures or the scenarios named. The seconds are historical, measured at `bce832156ee`; the explicit-order and R25 rows are expected from the source inventory, not measured at this revision (a sampled row is no proof). Every row maps to an actual registered property with its own unpatched baseline, never a README-only alias.
+
+| Fault (primary) | Also violates (tool, seconds) | Reason | Holds (tool) |
+| --- | --- | --- | --- |
+| `own-push-only` (`staleBecomesCurrent`) | `holderEventuallyReleased` (TLC, fixtures, 18.599); `topReachesQueue` (TLC, fixtures, 18.466) | With no reevaluation, an obsolete holder stays posted, and the top request's post never turns to a pass | The six safety properties and `noRaceInOneTransition` (simulator); `readyReachesQueue` (TLC, fixtures, 32.897) |
+| `approval-only` (`holdersReady`) | `highestNeverHeld` (simulator, 4.621); `holdersHigher` (simulator, 21.332); `holderEventuallyReleased` (TLC, `failed-holder`, 12.018) | A non-ready approved request can hold the highest-ranked ready request; reading a failed-check request as ready, it judges a shared head at that request's rank and names a holder that does not outrank the member it holds; a holder whose required check failed while its approval stays is named for ever | `entryRespectsCurrent`, `holdersConflict`, `windowNeverDequeues`, `noRaceInOneTransition` (simulator); `staleBecomesCurrent`, `readyReachesQueue` (TLC, `failed-holder`) |
+| `window-dequeues` (`windowNeverDequeues`) | `holderEventuallyReleased` (TLC, `queue-only`, 22.678); `staleBecomesCurrent` (TLC, `queue-only`, 15.643) | Removing and readmitting a queue-only-ready holder can keep its held verdict for ever; alternating queued subsets at evaluation can keep every posted snapshot stale | The other five safety properties and `noRaceInOneTransition` (simulator); `readyReachesQueue` (TLC, `queue-only`, 74.410) |
+| `unread-as-none` (`entryRespectsCurrent`) | `holdersHigher` (simulator, 4.619); `highestNeverHeld` (simulator, 6.360) | Treating an unread issue link as absent can invent strict precedence, and so hold a ready request that has no higher ready request | `holdersReady`, `holdersConflict`, `windowNeverDequeues`, `noRaceInOneTransition` (simulator) |
+| `ignore-conflicts` (`holdersConflict`) | none | — | The other five safety properties and `noRaceInOneTransition` (simulator) |
+| `shared-head-per-member` (`topReachesQueue`) | `holdersHigher` (simulator, 4.561) | Each request at a shared head keeps its own verdict, so a request below the top is held by one that does not outrank the top | The other five safety properties and `noRaceInOneTransition` (simulator) |
+| `no-queue-hold` (`queuedConflictNeverFree`, R25) | `entryRespectsCurrent` (expected, not measured) | The sound rule holds the ready request whose head conflicts with a queued entry (`queueHoldFaultTest`); the faulty rule frees it, so it posts Free and current and is admissible, and `enter` sets `badEntry` because the sound `evaluateHeadIn` of the current facts still holds it | The other five safety properties and `noRaceInOneTransition` (simulator) |
+| `no-order-hold` (`orderEntrySafe`) | `entryRespectsCurrent` (expected, not measured) | The sound rule holds the entry the faulty one lets through, so the entry's sticky comparison with the sound verdict also fails | Not measured |
+| `no-order-inheritance` (`orderConflictAcyclic`) | `holdersHigher` (expected, not measured) | A holder named without the inherited rank does not outrank the member it holds by the effective ranks the property reads | Not measured |
+| `no-order-release` (`orderHolderEventuallyReleased`) | `topReachesQueue` (expected, not measured) | A hold that never lifts keeps the top ready request, whose order the facts have met, out of the queue for ever | Not measured |
+
+`holdersHigher` first required a holder to outrank every top request at a head. With two tied top requests each held by a different holder, that form fails without any fault, and the `ignore-conflicts` sweep found such a state (13.550 s). The property now asks that a holder outrank one of the top requests, and the same run then holds (32.983 s). The simulator's "no violation" rows are sampled evidence, not a proof that a fault has no other effect in the full model.
+
+### Bounds below the archived need, for the runner coordination
+
+Several manifest bounds are below the archived time of the matching run (above). Plan v25 asks for bounds with measured margin and, where they cannot fit, a record of the runs that exceed them. These are that record, routed to the runner coordination (INFRA-6551); NORESULT is never a pass, so none of these narrows a proof.
+
+| Manifest bound | Row | Archived time (workers) |
 | --- | --- | --- |
-| `own-push-only` | `holderEventuallyReleased`, `topReachesQueue` (TLC, fixtures) | The six safety properties and `noRaceInOneTransition` (simulator); `readyReachesQueue` (TLC, fixtures) |
-| `approval-only` | `highestNeverHeld`, `holdersHigher` (simulator); `holderEventuallyReleased` (TLC, `failed-holder`) | `entryRespectsCurrent`, `holdersConflict`, `windowNeverDequeues`, `noRaceInOneTransition` (simulator); `staleBecomesCurrent`, `readyReachesQueue` (TLC, `failed-holder`) |
-| `window-dequeues` | `holderEventuallyReleased`, `staleBecomesCurrent` (TLC, `queue-only`) | The other five safety properties and `noRaceInOneTransition` (simulator); `readyReachesQueue` (TLC, `queue-only`) |
-| `unread-as-none` | `holdersHigher`, `highestNeverHeld` (simulator) | `holdersReady`, `holdersConflict`, `windowNeverDequeues`, `noRaceInOneTransition` (simulator) |
-| `ignore-conflicts` | none | The other five safety properties and `noRaceInOneTransition` (simulator) |
-| `shared-head-per-member` | `holdersHigher` (simulator) | The other five safety properties and `noRaceInOneTransition` (simulator) |
+| `deep` fault 300 s | `own-push-only` on `staleBecomesCurrent` | 321 s (30 workers; `deep` runs 8) |
+| `deep` fault 300 s | `shared-head-per-member` on `topReachesQueue`, every R5 action | no result at 3,600 s (21.2 M states) |
+| `deep` temporal 600 s | the four temporal holds together, K = 1 | 47.9 min (90 workers) |
+| `ci` fault 1,800 s (default) on a temporal property | the five `ci` faults on temporal properties | the `ci` temporal holds carry 12,900 s by the same reasoning (README, `ci` bounds) |
+
+The manifest accepts `properties[].timeout` and `faults[].timeout`, so the `deep` budget could be divided by measured need within the same 21,000 s. That reallocation is not applied here: it is a budget change that belongs with the runner coordination, and this repair does not cut any bound to fit a budget. The rows stay owed records.

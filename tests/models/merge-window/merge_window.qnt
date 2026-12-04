@@ -389,10 +389,12 @@ module merge_window {
   // the change of each layer x compared at the ranks at.get(x), and each Q at its own effective ranks. A Q at the
   // subject's head or at the layer's head lands in the same commit, and a Q in the subject's stack lands with it,
   // so neither counts; nor does a Q in excluded. A Q counts when it ranks above, or a rank is unknown, or, with
-  // queueHold, when it is an entry already in the merge queue, whatever its rank (R25). A conflict answer names a
-  // holder (a ready Q strictly above every rank the layer is judged at, or with queueHold a queued Q), an unknown
-  // rank, or the state of an unread Q; a missing answer names an unread Q's state and any other Q's conflict; a
-  // clean answer names nothing. queueHold false is the rule before R25, the planted fault no-queue-hold.
+  // queueHold, when it is an entry already in the merge queue, whatever its rank and whether or not its trunk was
+  // read (R25). A conflict answer names a holder (a ready Q strictly above every rank the layer is judged at, or
+  // with queueHold a queued Q whose trunk is known); else, when the conflict holds, the state of a queued or unread
+  // Q whose trunk was not read, and, only for a by-rank question (byRank, countsAgainst), the unread ranks; a
+  // queued-only question adds no unread rank. A clean answer names nothing. queueHold false is the rule before R25,
+  // the planted fault no-queue-hold.
   pure def judgeRun(f: Facts, cx: Ctx, n: int, layers: List[int], at: int -> Set[DeliveryRank],
       excluded: Set[int], queueHold: bool): PullRequestVerdict = {
     val p = f.prs.get(n)
@@ -401,7 +403,7 @@ module merge_window {
       val other = f.prs.get(e._2)
       and { e._2 != n, other.head != p.head, other.head != x.head, not(oneStack(f, cx.cs, n, e._2)),
         not(excluded.contains(e._2)), holds(other) or unreadHolder(other),
-        countsAgainst(cx.er.get(e._2), at.get(e._1)) or (queueHold and queueHolds(other)) }
+        countsAgainst(cx.er.get(e._2), at.get(e._1)) or (queueHold and other.queued) }
     })
     val held = asked.filter(e => {
       val x = f.prs.get(e._1)
@@ -413,13 +415,20 @@ module merge_window {
       val x = f.prs.get(e._1)
       val other = f.prs.get(e._2)
       val pair = (x.head, other.head)
+      val byRank = countsAgainst(cx.er.get(e._2), at.get(e._1))
       if (f.unreadConflicts.contains(pair)) Set(if (unreadHolder(other)) "state" else "conflict")
       else if (not(f.conflicts.contains(pair))) Set()
-      else unreadRanks(at.get(e._1)).union(unreadRanks(cx.er.get(e._2)))
+      else (if (byRank) unreadRanks(at.get(e._1)).union(unreadRanks(cx.er.get(e._2))) else Set())
         .union(if (unreadHolder(other)) Set("state") else Set())
     }).flatten()
     val holders = held.map(e => e._2)
-    verdict(n, if (holders.size() > 0) "held" else if (unread.size() > 0) "not-judged" else "free", holders, unread)
+    // R8 (spec b-r-unknown): the subject's own unread delivery rank (its issue link or rank read failed) and its own
+    // unread readiness fact are its own uncertainty, so they give it no new success; they appear in its unread facts
+    // and leave it Not judged when no holder names it, as production's judge does (window.go:427-434).
+    val ownUnread = (if (not(p.rank.known)) Set(p.rank.unread) else Set())
+      .union(if (unreadState(p)) Set(readiness(p).unread) else Set()).filter(r => r != "")
+    val allUnread = unread.union(ownUnread)
+    verdict(n, if (holders.size() > 0) "held" else if (allUnread.size() > 0) "not-judged" else "free", holders, allUnread)
   }
   // A nonqueued subject's conflict verdict v with the order part of its head: held while a conflict or an order
   // holds it, else Not judged while a fact either needs is unread.
@@ -1023,21 +1032,24 @@ module merge_window {
         }
     })
   }
-  // R25 as the facts are: q is an entry already in the merge queue that lands on the default branch, at another head
-  // than h, the change at h conflicts with q's head, no request the verdict of member n at h was judged for is in
-  // q's stack, and q is a stack mate of no open request at h (R7). The conflict is the worker's answer at the base,
-  // whether or not the evaluator could read it.
+  // R25 as the facts are: q is an entry already in the merge queue that lands on the default branch, or one whose
+  // trunk read failed (an unread holder, R8), at another head than h, the change at h conflicts with q's head, no
+  // request the verdict of member n at h was judged for is in q's stack, and q is a stack mate of no open request at
+  // h (R7). The conflict is the worker's answer at the base, whether or not the evaluator could read it.
   pure def queuedConflictIn(f: Facts, cx: Ctx, h: int, n: int, q: int): bool = and {
-    f.prs.get(q).queued, holds(f.prs.get(q)), f.prs.get(q).head != h, f.conflicts.contains((h, f.prs.get(q).head)),
+    f.prs.get(q).queued, holds(f.prs.get(q)) or unreadHolder(f.prs.get(q)), f.prs.get(q).head != h, f.conflicts.contains((h, f.prs.get(q).head)),
     judgedFor(f, cx, h, n).forall(m => not(oneStack(f, cx.cs, m, q))),
     openAt(f, h).forall(m => not(stackMates(f, cx.cs, m, q))),
   }
   // R25: the verdict v at head h frees no request whose head conflicts with an entry while that entry stays queued.
-  // A head at which a request is itself queued is the queued stay of R4 and R18: its one check stays successful for
-  // that stay whatever its aliases show (queuedWorkPreserved), and an alias's kind there is the diagnostic of the
-  // head's top ready request, a queued one among them, not a new success (`queuedAliasAtAConflictingHeadTest`).
+  // The exemption is per member, only for a member whose judged top is itself queued (judgedFor .. inQueue): the
+  // queued stay of R4 and R18, where the one check stays successful whatever its aliases show (queuedWorkPreserved),
+  // and the alias's Free kind is the diagnostic of the head's queued top ready request, not a new success
+  // (`queuedAliasAtAConflictingHeadTest`). A member whose judged top is not queued is still held by a queued entry,
+  // so freeing it there (`queuedTopAliasAboveQueuedConflictCaughtTest`) breaks the rule.
   pure def queuedConflictFreeIn(f: Facts, cx: Ctx, h: int, v: HeadVerdict): bool =
-    openAt(f, h).exists(m => inQueue(f, m)) or v.members.keys().forall(n => v.members.get(n).kind == "free"
+    v.members.keys().forall(n => (v.members.get(n).kind == "free"
+      and not(judgedFor(f, cx, h, n).exists(m => inQueue(f, m))))
       implies PRS.forall(q => not(queuedConflictIn(f, cx, h, n, q))))
   val queuedConflictNeverFree = {
     val cx = ctxOf(state.facts)
