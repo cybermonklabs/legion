@@ -124,6 +124,9 @@ type bracketFrame struct {
 	prevInType       bool // saved outer inType
 	prevTypeAngle    int  // saved outer typeAngleDepth
 	prevStmtStart    bool // saved outer stmtStart
+	prevClassHead    bool // saved outer classHead
+	prevClassExpr    bool // saved outer classExpr
+	prevTypeHead     bool // saved outer typeHead
 	inParenOfType    bool // '(' inside a type expression
 	braceClassBody   bool // '{' opened a class body
 }
@@ -144,9 +147,13 @@ type tsState struct {
 	nsHead         bool // a namespace's or module's name is read, up to its body's "{"
 	decorDepth     int  // 1 + the bracket depth of the decorators read before a class or member, or 0
 	decorExpr      bool // those decorators were read where an operand goes
-	fnHead         bool // a function expression's head is read, up to its parameters' "("
+	operandAngle   int  // 1 + the bracket depth of a "<" read where an operand goes, or 0
+	memberStar     int  // end of the * that starts a generator member, or 0
+	fnHead         bool // a function's head is read, up to its parameters' "("
+	fnExpr         bool // that function is an expression
 	fnBody         bool // a function expression's parameters are read, and its body's "{" is not
 	declEnd        int  // end of the token that ends the import or export declaration read
+	attrsAt        int  // 1 + the offset of the "{" of that declaration's import attributes, or 0
 	typeHead       bool
 	forAwait       bool
 	prev           tsToken
@@ -181,12 +188,20 @@ func (s *tsScanner) restore(st scannerState) {
 	s.stack = s.stack[:st.stackLen]
 }
 
-// push opens the bracket frame f, saving in it the outer state its closing bracket restores.
+// push opens the bracket frame f, saving in it the outer state its closing bracket restores. A
+// class's, an interface's or a type alias's head goes on after a bracket in it, which it does
+// not hold the body of.
 func (s *tsScanner) push(f bracketFrame) {
 	f.prevInType = s.inType
 	f.prevTypeAngle = s.typeAngleDepth
 	f.prevTernaryDepth = s.ternaryDepth
 	f.prevStmtStart = s.stmtStart
+	f.prevClassHead = s.classHead
+	f.prevClassExpr = s.classExpr
+	f.prevTypeHead = s.typeHead
+	s.classHead = false
+	s.classExpr = false
+	s.typeHead = false
 	s.stack = append(s.stack, f)
 }
 
@@ -198,6 +213,9 @@ func (s *tsScanner) pop() bracketFrame {
 	s.inType = f.prevInType
 	s.typeAngleDepth = f.prevTypeAngle
 	s.ternaryDepth = f.prevTernaryDepth
+	s.classHead = f.prevClassHead
+	s.classExpr = f.prevClassExpr
+	s.typeHead = f.prevTypeHead
 	return f
 }
 
@@ -278,8 +296,8 @@ func (s *tsScanner) scanCode(stopOnJSXClose bool) error {
 			return nil
 		}
 
-		// Try JSX on '<' in JSX-capable files where an expression can start.
-		if tok.kind == tokLT && s.jsx && s.regexAllowed && !s.inType {
+		// Try JSX on '<' in JSX-capable files where an expression can start, which no type is.
+		if tok.kind == tokLT && s.jsx && s.regexAllowed && !s.inType && s.typeAngleDepth == 0 {
 			if !s.isTSXGenericArrow(tok.end) {
 				if s.tryScanJSX(tok.start) {
 					s.prevPrev = s.prev
@@ -707,14 +725,19 @@ func (s *tsScanner) scanPunct(newline bool) tsToken {
 			kind = tokBang
 		}
 	case '<':
-		if s.pos < n && src[s.pos] == '=' {
+		// In a type, and where type arguments start with a function type's own type
+		// parameters (f<<T>() => T>()), "<<" is two "<", as TypeScript reads it again
+		// (reScanLessThanToken).
+		switch {
+		case s.pos < n && src[s.pos] == '=':
 			s.pos++
-		} else if s.pos < n && src[s.pos] == '<' {
+		case s.pos < n && src[s.pos] == '<' && !s.inType && s.typeAngleDepth == 0 &&
+			(s.regexAllowed || s.js || !s.looksLikeGenericCallTypeArgs(s.pos)):
 			s.pos++
 			if s.pos < n && src[s.pos] == '=' {
 				s.pos++
 			}
-		} else {
+		default:
 			kind = tokLT
 		}
 	case '>':
@@ -1205,9 +1228,18 @@ func (s *tsScanner) recordFromLiteral(p *tsLookahead, form string) {
 }
 
 // recordModuleSpecifier records lit, the module specifier of an import or export declaration,
-// and notes that the declaration, so the statement, ends with it.
+// and notes where the declaration, so the statement, ends: at lit, or at the "}" that closes the
+// "{" of the import attributes, with { … } or assert { … } on lit's line, which TypeScript 5.9.3
+// reads as part of the declaration (tryParseImportAttributes, typescript.js:38641).
 func (s *tsScanner) recordModuleSpecifier(lit tsToken, form string) {
 	s.declEnd = lit.end
+	p := tsLookahead{src: s.src, pos: lit.end}
+	if kw, ok := p.next(); ok && !kw.newLine && (kw.isIdentText(s.src, "with") || kw.isIdentText(s.src, "assert")) {
+		if lb, ok := p.next(); ok && lb.kind == tokLBrace {
+			s.declEnd = 0
+			s.attrsAt = lb.start + 1
+		}
+	}
 	s.recordLiteral(lit, form)
 }
 
@@ -1500,9 +1532,9 @@ func (s *tsScanner) advanceState(tok tsToken) {
 		s.forAwait = false
 	}
 
-	// A function expression's head holds a "*", its name and its type parameters before the "("
-	// of its parameters, and only its return type comes between their ")" and its body's "{".
-	if s.fnHead && s.typeAngleDepth == 0 && tok.kind != tokIdent && tok.kind != tokStar && tok.kind != tokLT && tok.kind != tokGT && tok.kind != tokLParen {
+	// A function's head holds a "*", its name and its type parameters before the "(" of its
+	// parameters, and only its return type comes between their ")" and its body's "{".
+	if s.fnHead && !s.inAnyType() && tok.kind != tokIdent && tok.kind != tokStar && tok.kind != tokLT && tok.kind != tokGT && tok.kind != tokLParen {
 		s.fnHead = false
 	}
 	if s.fnBody && !s.inType && tok.kind != tokColon && tok.kind != tokLBrace {
@@ -1553,13 +1585,14 @@ func (s *tsScanner) advanceState(tok tsToken) {
 			prev.isWord(s.src, "with")
 		s.forAwait = false
 		fnParams := false
-		if s.typeAngleDepth == 0 {
-			fnParams = s.fnHead
+		if !s.inAnyType() {
+			fnParams = s.fnHead && s.fnExpr
 			s.fnHead = false
 		}
-		s.push(bracketFrame{open: '(', pos: tok.start, parenHead: parenHead, fnParams: fnParams, inParenOfType: s.inType})
+		// A "(" in a type, also in a type list, opens a parenthesized or function type.
+		s.push(bracketFrame{open: '(', pos: tok.start, parenHead: parenHead, fnParams: fnParams, inParenOfType: s.inAnyType()})
 		s.ternaryDepth = 0
-		if !s.inType {
+		if !s.inAnyType() {
 			s.typeAngleDepth = 0
 		}
 		s.regexAllowed = true
@@ -1592,9 +1625,11 @@ func (s *tsScanner) advanceState(tok tsToken) {
 		s.regexAllowed = false
 
 	case tokLBrace:
+		// A "{" in a type list of a class's, an interface's or a type alias's head opens an
+		// object type, not the body.
 		braceBlock := s.isBraceBlock(prev, prevPrev)
-		isClassBody := s.classHead
-		isTypeBody := !isClassBody && (s.typeHead || s.inType)
+		isClassBody := s.classHead && s.typeAngleDepth == 0
+		isTypeBody := !isClassBody && (s.typeHead || s.inAnyType())
 		if isClassBody {
 			s.inType = false
 		}
@@ -1610,11 +1645,13 @@ func (s *tsScanner) advanceState(tok tsToken) {
 		if !isTypeBody {
 			s.fnBody = false
 		}
+		if s.typeAngleDepth == 0 {
+			s.classHead = false
+			s.classExpr = false
+			s.nsHead = false
+			s.typeHead = false
+		}
 		s.push(bracketFrame{open: '{', pos: tok.start, braceBlock: braceBlock, exprBody: exprBody, typeBody: isTypeBody, braceClassBody: isClassBody})
-		s.classHead = false
-		s.classExpr = false
-		s.nsHead = false
-		s.typeHead = false
 		s.ternaryDepth = 0
 		s.typeAngleDepth = 0
 		s.inType = isTypeBody
@@ -1626,6 +1663,10 @@ func (s *tsScanner) advanceState(tok tsToken) {
 			// The "}" of a function or class expression ends an expression, after which a "/"
 			// divides; that of another block ends a statement.
 			frame := s.pop()
+			if frame.pos+1 == s.attrsAt {
+				s.declEnd = tok.end
+				s.attrsAt = 0
+			}
 			s.regexAllowed = frame.braceBlock && !frame.exprBody
 			s.stmtStart = (frame.braceBlock || frame.braceClassBody) && !frame.exprBody
 		} else {
@@ -1634,8 +1675,12 @@ func (s *tsScanner) advanceState(tok tsToken) {
 		}
 
 	case tokTemplateHead, tokTemplateMiddle:
-		s.inType = false
-		s.typeAngleDepth = 0
+		// The substitution of a template literal type holds a type; that of a template, an
+		// expression.
+		if !s.inAnyType() {
+			s.inType = false
+			s.typeAngleDepth = 0
+		}
 		s.ternaryDepth = 0
 		s.regexAllowed = true
 		s.stmtStart = false
@@ -1691,7 +1736,8 @@ func (s *tsScanner) advanceState(tok tsToken) {
 		s.stmtStart = false
 
 	case tokEq:
-		if s.typeHead {
+		// The "=" of a type alias, not that of a default in its type parameters.
+		if s.typeHead && s.typeAngleDepth == 0 {
 			s.typeHead = false
 			s.enterType(false)
 		}
@@ -1699,19 +1745,37 @@ func (s *tsScanner) advanceState(tok tsToken) {
 		s.stmtStart = false
 
 	case tokLT:
-		if s.inType || s.typeHead || s.classHead || s.typeAngleDepth > 0 ||
+		// Where an operand goes, a "<" opens a type assertion's type or a generic arrow's type
+		// parameters: always in a TypeScript file, and where TypeScript's TSX lookahead says so
+		// in a JSX-capable one (a "<" that opens JSX is read before this).
+		operand := s.regexAllowed && !s.inType && s.typeAngleDepth == 0 && (!s.jsx || s.isTSXGenericArrow(tok.end))
+		// TypeScript reads type parameters in every dialect: after a function's or a method's
+		// name, and after the async of an arrow that its TSX lookahead takes in a JSX-capable
+		// file. It reads type arguments in an expression only in a TypeScript file.
+		params := s.fnHead || s.isMemberName(prev, prevPrev) ||
+			(s.jsx && prev.isWord(s.src, "async") && !tok.newLine && s.isTSXGenericArrow(tok.end))
+		if s.inType || s.typeHead || s.classHead || s.typeAngleDepth > 0 || operand || params ||
 			(!s.regexAllowed && s.looksLikeGenericCallTypeArgs(tok.end)) {
+			if operand {
+				s.operandAngle = len(s.stack) + 1
+			}
 			s.typeAngleDepth++
 		}
 		s.regexAllowed = true
 		s.stmtStart = false
 	case tokGT:
-		// A ">" that closes type arguments ends a type or a callee, after which a "/" divides.
+		// A ">" that closes type arguments ends a type or a callee, after which a "/" divides;
+		// one that closes a type assertion's type comes before its operand.
 		closes := s.typeAngleDepth > 0
+		operand := false
 		if closes {
 			s.typeAngleDepth--
+			if s.typeAngleDepth == 0 && s.operandAngle == len(s.stack)+1 {
+				operand = true
+				s.operandAngle = 0
+			}
 		}
-		s.regexAllowed = !closes
+		s.regexAllowed = !closes || operand
 		s.stmtStart = false
 	case tokSemi:
 		s.classHead = false
@@ -1719,11 +1783,20 @@ func (s *tsScanner) advanceState(tok tsToken) {
 		s.typeHead = false
 		s.inType = false
 		s.typeAngleDepth = 0
+		s.operandAngle = 0
 		s.ternaryDepth = 0
 		s.regexAllowed = true
 		s.stmtStart = true
 
 	case tokBang, tokPlusPlus, tokMinusMinus:
+		s.stmtStart = false
+
+	case tokStar:
+		// The * of a generator member, whose name may come before type parameters.
+		if s.startsMember(prev, tok) {
+			s.memberStar = tok.end
+		}
+		s.regexAllowed = true
 		s.stmtStart = false
 
 	case tokIdent:
@@ -1751,7 +1824,8 @@ func (s *tsScanner) advanceState(tok tsToken) {
 					s.classHead = true
 					s.classExpr = expr
 				} else {
-					s.fnHead = expr
+					s.fnHead = true
+					s.fnExpr = expr
 				}
 			case "namespace", "module":
 				// A declaration, where a name or a string follows on its line.
@@ -1821,6 +1895,10 @@ func (s *tsScanner) advanceState(tok tsToken) {
 }
 
 func (s *tsScanner) isBraceBlock(prev, prevPrev tsToken) bool {
+	// A "{" in a type list opens an object type.
+	if s.typeAngleDepth > 0 {
+		return false
+	}
 	if s.classHead || s.typeHead || s.nsHead || s.stmtStart {
 		return true
 	}
@@ -1857,8 +1935,10 @@ func (s *tsScanner) isOptionalMarker(afterQ int) bool {
 func (s *tsScanner) isTypeAnnotationColon(prev tsToken) bool {
 	if len(s.stack) > 0 {
 		top := s.stack[len(s.stack)-1]
+		// In an object literal, only the ")" of a method's or an arrow's parameters comes before
+		// the ":" of a type (its return type); every other ":" is a property's.
 		if top.open == '{' && !top.braceBlock && !top.typeBody && !top.braceClassBody {
-			return false
+			return prev.kind == tokRParen
 		}
 	}
 	if prev.isWord(s.src, "default") {
@@ -2022,6 +2102,49 @@ func canFollowTypeArguments(src []byte, next tsToken) bool {
 		return raw != "~" && raw != "@"
 	}
 	return true
+}
+
+// inAnyType reports whether the scanner reads a type: at a type's own level or in a type list,
+// type arguments or parameters, or an assertion's type, whose "(", "{" and template
+// substitutions open types too.
+func (s *tsScanner) inAnyType() bool {
+	return s.inType || s.typeAngleDepth > 0
+}
+
+// isMemberName reports whether prev, the token before a "<", is the name of a class member or
+// an object literal's method, whose "<" opens type parameters.
+func (s *tsScanner) isMemberName(prev, prevPrev tsToken) bool {
+	if prev.kind != tokIdent || prev.propName {
+		return false
+	}
+	return s.startsMember(prevPrev, prev) || (prevPrev.kind == tokStar && prevPrev.end == s.memberStar)
+}
+
+// startsMember reports whether tok, after before, starts a class member or an object literal's
+// member: after the bracket or the member before it, or after a modifier.
+func (s *tsScanner) startsMember(before, tok tsToken) bool {
+	if len(s.stack) == 0 {
+		return false
+	}
+	top := s.stack[len(s.stack)-1]
+	classBody := top.braceClassBody
+	if !classBody && (top.open != '{' || top.braceBlock || top.typeBody || top.isJSXExpr) {
+		return false
+	}
+	switch before.kind {
+	case tokLBrace:
+		return true
+	case tokComma:
+		return !classBody
+	case tokSemi, tokRBrace:
+		return classBody
+	case tokIdent:
+		switch string(s.src[before.start:before.end]) {
+		case "static", "async", "public", "private", "protected", "readonly", "override", "abstract", "declare", "accessor":
+			return !before.propName
+		}
+	}
+	return classBody && tok.newLine
 }
 
 // atTypeLevel reports whether the scanner reads a type at that type's own level: the type of an

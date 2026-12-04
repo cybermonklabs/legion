@@ -890,6 +890,22 @@ func tsHazards() []tsRow {
 		moved("jsx_after_import_attributes", ".tsx", tsLines(
 			`import data from "../shell/roving" with { type: "json" }`,
 			`<p>it's {import("../shell/roving")} don't</p>;`)),
+		// Import attributes in each declaration form, and an attribute value the scan reads as
+		// an expression, end the statement at their "}".
+		moved("regex_after_import_attribute_forms", ".ts", tsLines(
+			`import * as ns from "../shell/roving" with { type: "json" }`, regexLine,
+			`import r4, { roving as r5 } from "../shell/roving" assert { type: "json" }`, regexLine,
+			`export * as shell from "../shell/roving" with {}`, regexLine,
+			`import type { Roving as R6 } from "../shell/roving" with {`, `  "resolution-mode": "import",`, `}`, regexLine)),
+		// A "{", a "(" or a "=" in the type parameters of a class's, an interface's or a type
+		// alias's head, or of a function expression, belongs to a type, not to the head.
+		moved("regex_after_generic_heads", ".ts", tsLines(
+			`interface I<T extends { a: string }> {}`, regexLine,
+			`type U<T = { a: string }> = T`, regexLine,
+			`type V<T = import("../shell/roving").Roving> = T`, regexLine,
+			`class K<T extends { a: { b: string } }> {}`, regexLine)),
+		moved("division_after_generic_function_expression", ".ts", tsLines(
+			`const g = function <T extends { a: string }>(x: T) { return x } / f(require("../shell/roving")) / 2;`)),
 		moved("regex_after_declarations", ".ts", tsLines(
 			`let v!: string`, regexLine,
 			`let a: string, b: number`, regexLine)),

@@ -84,3 +84,39 @@ func TestScanSpecifiersImportTypeInGenericAndAssertion(t *testing.T) {
 		})
 	}
 }
+
+// TestScanSpecifiersImportTypeInTypeLists holds the form ("import-type") TypeScript 5.9.3's parser
+// reports for import(...) in a type the scanner reads inside a type list, a template literal type
+// or a return type: under a bracket a type parameter or argument list opens, after "<<" that
+// starts a function type's type parameters, in a template literal type's substitution, after an
+// object literal method's parameters, and in a JavaScript file's type parameters, which
+// TypeScript reads in every dialect.
+func TestScanSpecifiersImportTypeInTypeLists(t *testing.T) {
+	rows := []struct {
+		name string
+		path string
+		src  string
+	}{
+		{"function_object_constraint", "src/a.ts", `function f<T extends { a: import("./real").T }>(x: T) {}` + "\n"},
+		{"function_expression_object_constraint", "src/a.ts", `const g = function <T extends { a: import("./real").T }>(x: T) { return x };` + "\n"},
+		{"generic_arrow_object_constraint", "src/a.ts", `const f = <T extends { a: import("./real").T }>(x: T) => x;` + "\n"},
+		{"call_object_type_argument", "src/a.ts", `f<{ a: import("./real").T }>();` + "\n"},
+		{"shift_function_type_argument", "src/a.ts", `type X = A<<U>() => import("./real").T>;` + "\n"},
+		{"template_literal_type", "src/a.ts", "type X = `a${import(\"./real\").T}`;\n"},
+		{"object_method_return_type", "src/a.ts", `const o = { m(): import("./real").T { return y } };` + "\n"},
+		{"object_arrow_return_type", "src/a.ts", `const o = { a: (x): import("./real").T => x };` + "\n"},
+		{"js_function_type_parameters", "src/a.js", `function f<T extends import("./real").T>(x) {}` + "\n"},
+		{"js_generator_method_type_parameters", "src/a.js", `class C { *m<T extends import("./real").T>() {} }` + "\n"},
+	}
+	for _, tc := range rows {
+		t.Run(tc.name, func(t *testing.T) {
+			specs, err := transform.ScanSpecifiers(tc.path, []byte(tc.src))
+			if err != nil {
+				t.Fatalf("ScanSpecifiers(%s) error: %v", tc.path, err)
+			}
+			if len(specs) != 1 || specs[0].Value != "./real" || specs[0].Form != "import-type" {
+				t.Fatalf("got %+v, want one {Value:\"./real\" Form:\"import-type\"}", specs)
+			}
+		})
+	}
+}
