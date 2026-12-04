@@ -86,7 +86,7 @@ export function agentStreamPiCardId(timestamp: number, card: string): string {
   return `${PI_CARD_ID_PREFIX}${timestamp}${PI_CARD_ID_SEPARATOR}${card}`;
 }
 
-/** Legacy cards use the host timestamp's JavaScript string form, including decimals and exponents. */
+/** Pi Envoy card ids use the host timestamp's JavaScript string form, including decimals and exponents. */
 export function isAgentStreamPiCardId(id: string): boolean {
   return PI_CARD_ID.test(id);
 }
@@ -123,7 +123,7 @@ export function splitAgentStreamPiCardText(text: string): { heading: string; bod
 }
 
 export interface AgentStreamMessage {
-  /** `e:` is reserved for runtime events. Legacy Pi Envoy cards use `c<timestamp>:<card>`. */
+  /** `e:` is reserved for runtime events. Pi Envoy cards use `c<timestamp>:<card>`. */
   readonly id: string;
   readonly role: "user" | "assistant";
   /** The host's own timestamp for the message, in epoch milliseconds. */

@@ -4669,7 +4669,7 @@ The consumed fixture commands do not become their own conversation rows.
 
 The Claude foreground Bash prompt enters through the native bridge and appears under `Legion`.
 The real Claude composer Send remains a separate person row with its stored Dispatch ID.
-For the followed-issue case, the driver calls Claude's native Envoy subscribe tool and confirms the follow in the listener.
+For the followed-issue case, the driver asks Claude Code to call its native Envoy subscribe tool and confirms the follow in the listener.
 The fixture person posts an issue message with no target or delivery mode.
 The driver finds its `message.created` card in Claude's journal by the message ID that Dispatch returned.
 On head, the wire and the rendered row must show the exact source heading, live and after reload.
