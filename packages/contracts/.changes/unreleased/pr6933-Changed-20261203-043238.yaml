@@ -4,4 +4,4 @@ body: |-
   Adds the entry fixture `fixtures/daemon-api/contracts/20261130093045_owner-acts-task.json`. No answer schema changes, and a request with no `task` keeps the wire shape of the release before.
 time: 2026-12-03T04:32:38Z
 custom:
-    Issue: INFRA-4113
+    Issue: pr6933

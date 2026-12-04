@@ -6,4 +6,4 @@ body: |-
   without. The schema does not change.
 time: 2026-12-04T03:20:19Z
 custom:
-    Issue: INFRA-4113
+    Issue: pr6933

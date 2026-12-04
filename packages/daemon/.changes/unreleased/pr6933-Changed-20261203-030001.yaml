@@ -5,4 +5,4 @@ body: |-
     While `register_plan` refuses plans of several tasks, none of it changes what an issue of one task does, except the restart of its task whose first step is a role the deployment defines, which now starts that role.
 time: 2026-12-03T03:00:01Z
 custom:
-    Issue: INFRA-4113
+    Issue: pr6933

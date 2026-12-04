@@ -8,4 +8,4 @@ body: |-
     While `register_plan` refuses plans of several tasks, none of it changes what an issue of one task does, but for the words above that name its task.
 time: 2026-12-03T03:00:03Z
 custom:
-    Issue: INFRA-4113
+    Issue: pr6933

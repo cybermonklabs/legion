@@ -4,4 +4,4 @@ body: |-
   Tasks with several needs join them on a separate `.join` branch before incorporating their work. Legion refuses a plan version that changes a running or held task's pull request base.
 time: 2026-12-02T01:56:37Z
 custom:
-    Issue: INFRA-4113
+    Issue: pr6933

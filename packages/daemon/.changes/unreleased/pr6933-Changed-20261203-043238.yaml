@@ -10,4 +10,4 @@ body: |-
   `register_plan` still refuses a plan of several tasks. While a plan has one task, an issue sees only the words of `HANDOFF_ALREADY_RECORDED`, which now name its task.
 time: 2026-12-03T04:32:38Z
 custom:
-    Issue: INFRA-4113
+    Issue: pr6933
