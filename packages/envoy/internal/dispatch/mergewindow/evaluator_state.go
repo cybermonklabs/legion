@@ -43,19 +43,31 @@ func (e *Evaluator) readPass(ctx context.Context, lease *pgxpool.Conn, repo stri
 	return s, err
 }
 
-// execLeaseWrite runs one statement in its own transaction of the store's type, the one way
-// into a write, on the lease's session: that session holds the merge window's advisory lock,
-// so a pass whose lease session died writes nothing.
-func execLeaseWrite(ctx context.Context, lease *pgxpool.Conn, sql string, args ...any) error {
+// inLeaseTx runs writes on the session that holds the advisory lock. Once started, the writes
+// still belong to this pass even during shutdown. Detach from the pass's cancellation because pgx
+// closes the session if begin or commit meets a cancelled context.
+func inLeaseTx(ctx context.Context, lease *pgxpool.Conn, fn func(context.Context, pgx.Tx) error) error {
+	if err := ctx.Err(); err != nil {
+		return err
+	}
+	ctx, cancel := duty.LeaseCallFrom(ctx)
+	defer cancel()
 	tx, err := store.BeginOn(ctx, lease, pgx.TxOptions{})
 	if err != nil {
 		return err
 	}
 	defer tx.Rollback(ctx)
-	if _, err := tx.Exec(ctx, sql, args...); err != nil {
+	if err := fn(ctx, tx); err != nil {
 		return err
 	}
 	return tx.Commit(ctx)
+}
+
+func execLeaseWrite(ctx context.Context, lease *pgxpool.Conn, sql string, args ...any) error {
+	return inLeaseTx(ctx, lease, func(ctx context.Context, tx pgx.Tx) error {
+		_, err := tx.Exec(ctx, sql, args...)
+		return err
+	})
 }
 
 func (e *Evaluator) finishPass(lease *pgxpool.Conn, repo, fingerprint string, complete bool, due time.Time, failures int) time.Time {
@@ -191,57 +203,48 @@ func (l *publicationLease) Acquire(ctx context.Context) (*pgxpool.Conn, error) {
 }
 
 func beginPublication(ctx context.Context, lease *pgxpool.Conn, attempt int64, repo, head string, create bool) error {
-	tx, err := store.BeginOn(ctx, lease, pgx.TxOptions{})
-	if err != nil {
-		return err
-	}
-	defer tx.Rollback(ctx)
-	if _, err = tx.Exec(ctx, `update merge_window_post_attempts set repo=$2, head_sha=$3, unresolved=true, creates_run=$4 where id=$1`, attempt, repo, head, create); err != nil {
-		return err
-	}
-	if create {
-		if _, err = tx.Exec(ctx, `update merge_window_verdicts set confirmed=false where repo=$1 and head_sha=$2`, repo, head); err != nil {
+	return inLeaseTx(ctx, lease, func(ctx context.Context, tx pgx.Tx) error {
+		if _, err := tx.Exec(ctx, `update merge_window_post_attempts set repo=$2, head_sha=$3, unresolved=true, creates_run=$4 where id=$1`, attempt, repo, head, create); err != nil {
 			return err
 		}
-	}
-	return tx.Commit(ctx)
+		if create {
+			if _, err := tx.Exec(ctx, `update merge_window_verdicts set confirmed=false where repo=$1 and head_sha=$2`, repo, head); err != nil {
+				return err
+			}
+		}
+		return nil
+	})
 }
 
 func refusePublication(ctx context.Context, lease *pgxpool.Conn, attempt int64, repo, head string, create, confirmed bool) error {
-	tx, err := store.BeginOn(ctx, lease, pgx.TxOptions{})
-	if err != nil {
-		return err
-	}
-	defer tx.Rollback(ctx)
-	if _, err = tx.Exec(ctx, `update merge_window_post_attempts set unresolved=false where id=$1`, attempt); err != nil {
-		return err
-	}
-	if create {
-		if _, err = tx.Exec(ctx, `update merge_window_verdicts set confirmed=$3 where repo=$1 and head_sha=$2`, repo, head, confirmed); err != nil {
+	return inLeaseTx(ctx, lease, func(ctx context.Context, tx pgx.Tx) error {
+		if _, err := tx.Exec(ctx, `update merge_window_post_attempts set unresolved=false where id=$1`, attempt); err != nil {
 			return err
 		}
-	}
-	return tx.Commit(ctx)
+		if create {
+			if _, err := tx.Exec(ctx, `update merge_window_verdicts set confirmed=$3 where repo=$1 and head_sha=$2`, repo, head, confirmed); err != nil {
+				return err
+			}
+		}
+		return nil
+	})
 }
 
 func confirmPublication(ctx context.Context, lease *pgxpool.Conn, attempt int64, repo string, v HeadVerdict, id int64, summary string, at time.Time, confirmed bool) error {
-	tx, err := store.BeginOn(ctx, lease, pgx.TxOptions{})
-	if err != nil {
-		return err
-	}
-	defer tx.Rollback(ctx)
-	if _, err = tx.Exec(ctx, `
+	return inLeaseTx(ctx, lease, func(ctx context.Context, tx pgx.Tx) error {
+		if _, err := tx.Exec(ctx, `
 		insert into merge_window_verdicts (repo,head_sha,check_run_id,conclusion,title,summary_sha256,posted_at,confirmed)
 		values ($1,$2,$3,$4,$5,$6,$7,$8)
 		on conflict (repo,head_sha) do update set check_run_id=excluded.check_run_id, conclusion=excluded.conclusion,
 			title=excluded.title, summary_sha256=excluded.summary_sha256, posted_at=excluded.posted_at, confirmed=excluded.confirmed`,
-		repo, v.Head, id, v.Conclusion, v.Title, summary, at, confirmed); err != nil {
-		return err
-	}
-	if _, err = tx.Exec(ctx, `update merge_window_post_attempts set unresolved=false where id=$1`, attempt); err != nil {
-		return err
-	}
-	return tx.Commit(ctx)
+			repo, v.Head, id, v.Conclusion, v.Title, summary, at, confirmed); err != nil {
+			return err
+		}
+		if _, err := tx.Exec(ctx, `update merge_window_post_attempts set unresolved=false where id=$1`, attempt); err != nil {
+			return err
+		}
+		return nil
+	})
 }
 
 // A result from a lost session can record its own receipt and request observation, but cannot

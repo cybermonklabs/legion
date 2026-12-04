@@ -149,6 +149,10 @@ type passCost struct {
 	requests githubapp.RequestCounter
 }
 
+const invalidateCompletedInput = `insert into merge_window_passes (repo, pending) values ($1,$2)
+		on conflict (repo) do update set completed = '', pending = excluded.pending, retry_at = null,
+		failures = case when merge_window_passes.pending = excluded.pending then merge_window_passes.failures else 0 end`
+
 // repository is one repository's pass at now. It answers when a verdict the post bound left
 // waits for room, or the zero time.
 func (e *Evaluator) repository(ctx context.Context, lease *pgxpool.Conn, repo string, now time.Time, reads *publicationReadBudget) (due time.Time) {
@@ -180,9 +184,7 @@ func (e *Evaluator) repository(ctx context.Context, lease *pgxpool.Conn, repo st
 	}
 	// Committed before the first possible write to GitHub, not after it. A failed pass
 	// can never leave the old completed input authorizing a later skip.
-	if err := execLeaseWrite(ctx, lease, `insert into merge_window_passes (repo, pending) values ($1,$2)
-		on conflict (repo) do update set completed = '', pending = excluded.pending, retry_at = null,
-		failures = case when merge_window_passes.pending = excluded.pending then merge_window_passes.failures else 0 end`, repo, fingerprint); err != nil {
+	if err := execLeaseWrite(ctx, lease, invalidateCompletedInput, repo, fingerprint); err != nil {
 		log.Error("dispatch: merge window: invalidate the completed input", "error", err)
 		return now.Add(time.Minute)
 	}
