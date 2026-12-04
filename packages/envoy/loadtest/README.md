@@ -3966,6 +3966,38 @@ gcloud storage ls "$CONTINUATION_BUCKET/<run>/"
 gcloud storage cat "$CONTINUATION_BUCKET/<run>/cost/report.md"
 ```
 
+`cost` and `negative-control` take two optional SQL hooks, so one run can measure a candidate (an
+index, say) and record `EXPLAIN (ANALYZE, BUFFERS)` of its statements at 178,440 issues. Each is
+the `gs://<bucket>/<object>` URI of one SQL file, given at render like the other `CONTINUATION_*`
+values and passed into the container's env (empty where unset); `render` refuses a value that is
+not such a URI, and either hook for `tests` and `copy`. The run copies each file with the pod's own
+Google identity (`gcloud storage cp`, as its uploads) before anything is built, so a URI that names
+no object the pod can read ends the run with 4 before the seed, and writes each file's URI and
+sha256 to `sql-hooks.txt`. Each runs as `psql -X -v ON_ERROR_STOP=1 -f <file>` on the stack's
+Postgres as its `postgres` user: `-f` runs each statement in its own transaction unless the file
+opens one, so `create index concurrently` works in it.
+
+- `CONTINUATION_SQL_BEFORE` runs on the template `dispatch_seed` once the seed is done and checked,
+  before the built-server test and `stack.sh reset`, whose clone of it, `dispatch`, is the database
+  every timed phase reads: what the file makes is there in every timed phase. Its output is
+  `sql-before.log`.
+- `CONTINUATION_SQL_AFTER` runs on `dispatch` once `loadgen continuation-cost` has returned and the
+  cost run's outputs are in the bucket, before the verdict: a quiet database that holds the run's
+  continuations. Its output is `sql-after.log`.
+
+A statement that fails ends the run with 4, a harness failure, naming the file and its log; the
+after hook's failure takes the verdict's place, after the cost run's outputs reached the bucket. A
+run with either hook is a measurement of a candidate, not c-continuation-cost's run at the head. A
+run with neither is the same as before: no `sql-*` file and no line of them.
+
+```bash
+gcloud storage cp <index>.sql <explain>.sql gs://<build bucket>/in/infra-7641/
+CONTINUATION_RUN=explain-1 CONTINUATION_SQL_BEFORE=gs://<build bucket>/in/infra-7641/<index>.sql \
+  CONTINUATION_SQL_AFTER=gs://<build bucket>/in/infra-7641/<explain>.sql \
+  bash continuation-run.sh render cost >"$TMPDIR/infra-7641-explain-1.yaml"
+gcloud storage cat "$CONTINUATION_BUCKET/explain-1/sql-after.log"
+```
+
 The copy's variant renders the same Job for namespace `dispatch-scratch` of cluster `dispatch`,
 with the Secret, its key and the caller that the copy's instructions on INFRA-7159 name; the role
 that needs the run posts the rendered manifest on INFRA-7159, and INFRA's controller dry-runs and

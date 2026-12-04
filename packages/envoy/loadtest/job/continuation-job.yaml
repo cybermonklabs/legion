@@ -15,6 +15,10 @@
 #   ${CONTINUATION_COMMIT}     the 40-hex pushed head whose tree runs: the script, the harness, the server
 #   ${CONTINUATION_RUN}        the run's name, the last part of the bucket prefix the results go to
 #   ${CONTINUATION_ISSUES}     cost and negative-control: the seed's issues (178440); else empty
+#   ${CONTINUATION_SQL_BEFORE} ${CONTINUATION_SQL_AFTER}
+#                              cost and negative-control, optional: the gs:// URI of the SQL file run
+#                              on the seeded template before the timed phases and of the one run on
+#                              dispatch after them (the script's header, "The SQL hooks"); else empty
 #   ${CONTINUATION_API_TESTS}  tests: the internal/dispatch/api tests to run, by name, space-separated
 #   ${CONTINUATION_CMD_TESTS}  tests: the cmd/dispatch tests to run, likewise
 #   ${CONTINUATION_COPY_CALLER}  copy: the login of the caller the copy's instructions name; else empty
@@ -34,8 +38,9 @@
 #
 # In builds, create on the MultiKueue manager only after a server dry run prints
 # kueue.x-k8s.io/multikueue in spec.managedBy (SKILL.md §2). Never use apply. No token, Secret or
-# credential is in this file: the clone is of the public repository, the run needs no input staged
-# from a pod (its code is the clone), and the bucket is reached with the namespace's own Google
+# credential is in this file: the clone is of the public repository, the run's only input staged
+# from a pod is the SQL hooks' files a cost or negative-control run may name (its code is the
+# clone), and the bucket, those files' and the results', is reached with the namespace's own Google
 # account through the metadata server.
 #
 # Sizing (references/sizing.md), here and in the render's table of modes: no run of these kinds
@@ -145,6 +150,10 @@ spec:
               value: "${CONTINUATION_RUN}"
             - name: CONTINUATION_ISSUES
               value: "${CONTINUATION_ISSUES}"
+            - name: CONTINUATION_SQL_BEFORE
+              value: "${CONTINUATION_SQL_BEFORE}"
+            - name: CONTINUATION_SQL_AFTER
+              value: "${CONTINUATION_SQL_AFTER}"
             - name: CONTINUATION_API_TESTS
               value: "${CONTINUATION_API_TESTS}"
             - name: CONTINUATION_CMD_TESTS

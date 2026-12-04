@@ -9,7 +9,8 @@
 #                     at the head and LOADTEST_PG_BINDIR at the image's PostgreSQL 18, start, and
 #                     seed --corpus issue-list-scale with LOADTEST_ISSUE_LIST_ISSUES at
 #                     CONTINUATION_ISSUES (178,440: issuelistseed.ProductionAt, production's 25
-#                     projects scaled, with no other seed beside it). Then
+#                     projects scaled, with no other seed beside it). With CONTINUATION_SQL_BEFORE,
+#                     its SQL file then runs on the seeded template (the SQL hooks, below). Then
 #                     TestTheV2IssueContinuationReadsTheWholeListOnceOnABuiltServer of cmd/dispatch
 #                     at the head, against the Job's own PostgreSQL 18 (an initdb of its own, started
 #                     with the settings of CI's Postgres services), beside a base server built from a
@@ -28,20 +29,21 @@
 #                     mode with 4), its timed phases, its measurements of the server's own
 #                     executions and its judge over Dispatch's access log, into cost/ (summary.json,
 #                     report.md, table-counters.tsv, pg-stat-wal.tsv, sizes.tsv), which reaches the
-#                     bucket within a minute of each write.
-#   negative-control  the same as cost without the built-server test, after `git apply` of
-#                     job/continuation-negative-control.patch onto the cloned head before anything
-#                     is built: a later page reads its key rows from chunk 0 (a prefix read). The
-#                     patch is checked first (git apply --check), and a patch that does not apply
-#                     cleanly ends the mode with 4 before any build, so no run measures the
-#                     unpatched code as the control. envoy-dispatch is built from the patched
-#                     checkout (no LOADTEST_DISPATCH_COMMIT, whose build would be a git archive of the
-#                     unpatched commit), and loadgen from the same checkout, so both carry it; the
-#                     build record must name the head with a dirty tree. The run writes the head it
-#                     cloned and the patch's diff as applied (git diff of the clone) to the bucket.
-#                     Its expected end is `fail` (3): the judge's growth verdict names the last page
-#                     of the largest list reading 714 key rows where the second page reads 2, while
-#                     its latency groups are judged as any run's.
+#                     bucket within a minute of each write. With CONTINUATION_SQL_AFTER, its SQL
+#                     file then runs on dispatch (the SQL hooks, below), before the verdict.
+#   negative-control  the same as cost, its SQL hooks among it, without the built-server test, after
+#                     `git apply` of job/continuation-negative-control.patch onto the cloned head
+#                     before anything is built: a later page reads its key rows from chunk 0 (a
+#                     prefix read). The patch is checked first (git apply --check), and a patch that
+#                     does not apply cleanly ends the mode with 4 before any build, so no run
+#                     measures the unpatched code as the control. envoy-dispatch is built from the
+#                     patched checkout (no LOADTEST_DISPATCH_COMMIT, whose build would be a git
+#                     archive of the unpatched commit), and loadgen from the same checkout, so both
+#                     carry it; the build record must name the head with a dirty tree. The run
+#                     writes the head it cloned and the patch's diff as applied (git diff of the
+#                     clone) to the bucket. Its expected end is `fail` (3): the judge's growth
+#                     verdict names the last page of the largest list reading 714 key rows where the
+#                     second page reads 2, while its latency groups are judged as any run's.
 #   tests             the internal/dispatch/api test binary and the cmd/dispatch test binary built at
 #                     the head, each run against the Job's own PostgreSQL 18 with the tests that
 #                     CONTINUATION_API_TESTS and CONTINUATION_CMD_TESTS name (space-separated names,
@@ -68,6 +70,25 @@
 #                     cluster.
 #   help              prints this header.
 #
+# The SQL hooks, of cost and negative-control alone (render refuses either for tests and copy):
+# CONTINUATION_SQL_BEFORE and CONTINUATION_SQL_AFTER each name one SQL file in the bucket by its
+# gs://<bucket>/<object> URI. The run copies each with the pod's own Google identity (gcloud
+# storage cp, as its uploads) before anything is built, so a URI that names no object it can read
+# ends the run with 4 before the seed rather than after it, and writes each file's URI and sha256
+# to sql-hooks.txt in the bucket. Each runs as `psql -X -v ON_ERROR_STOP=1 -f FILE` on the stack's
+# Postgres as its postgres user, so each statement is a transaction of its own unless the file
+# opens one (create index concurrently works); its output goes to sql-before.log or sql-after.log
+# in the bucket, and a statement that fails ends the run with 4, naming the file and the log.
+#   before  on the template dispatch_seed, once the seed is done and checked, before the
+#           built-server test and stack.sh reset, whose clone of it is the database every timed
+#           phase reads: what the file makes (a candidate index, say) is there in every timed phase.
+#   after   on dispatch, the database the timed phases ran on, once continuation-cost has returned
+#           and every output of the cost run is in the bucket, before the verdict: a quiet database
+#           that holds the run's continuations, for EXPLAIN (ANALYZE, BUFFERS) of its statements. A
+#           failure here ends the run with 4 in place of the verdict.
+# A run with either hook is a measurement of a candidate, not c-continuation-cost's run at the
+# head. A run with neither writes no sql-* file and says nothing of them.
+#
 # Every mode prints its last line as `continuation-run: <mode> pass` and exits 0, or as
 # `continuation-run: <mode> fail: <why>` and exits 3 when the check ran and failed (a judge's
 # verdict that failed, which the negative control's growth verdict must; a test that failed) or 4
@@ -75,19 +96,22 @@
 # their status (a build or a seed that did not say it was done, a patch that does not apply, a
 # preflight that refused the data, a database that did not go quiet within continuation-cost's
 # -quiet-wait, a window measured three times in vain, a named test that reported SKIP or no
-# verdict). The manifest's podFailurePolicy ends the Job on 3 and 4; a reclaimed
-# pod (any other status, a signal's among them) runs again from the start. It writes each result
-# to CONTINUATION_BUCKET/CONTINUATION_RUN/ as it is made, with the pod's own Google identity
-# (gcloud storage cp, and gcloud storage rsync of cost/ each minute while continuation-cost runs),
-# and every log it wrote as logs.tgz at its end, a signal's end among them: the script is the
-# container's PID 1 (exec bash), which ignores a signal it has no handler for, so it traps TERM and
-# INT and exits 143, which runs that end on a Spot reclaim.
+# verdict, a SQL hook's file the run could not copy or whose statement failed). The manifest's
+# podFailurePolicy ends the Job on 3 and 4; a reclaimed pod (any other status, a signal's among
+# them) runs again from the start. It writes each result to CONTINUATION_BUCKET/CONTINUATION_RUN/
+# as it is made, with the pod's own Google identity (gcloud storage cp, and gcloud storage rsync of
+# cost/ each minute while continuation-cost runs), and every log it wrote as logs.tgz at its end, a
+# signal's end among them: the script is the container's PID 1 (exec bash), which ignores a signal
+# it has no handler for, so it traps TERM and INT and exits 143, which runs that end on a Spot
+# reclaim.
 #
 # The Job's environment (the manifest sets each):
 #   CONTINUATION_COMMIT      the 40-hex pushed head whose tree runs: this script, the harness, the server
 #   CONTINUATION_RUN         the run's name, the bucket prefix's last part: letters, digits, '.', '_', '-'
 #   CONTINUATION_BUCKET      the build bucket's output prefix for this issue, gs://<build bucket>/out/infra-7641
 #   CONTINUATION_ISSUES      cost and negative-control: the seed's issues, 178440
+#   CONTINUATION_SQL_BEFORE, CONTINUATION_SQL_AFTER  cost and negative-control, optional: the SQL
+#                            hooks' files (above), each a gs://<bucket>/<object> URI; else empty
 #   CONTINUATION_API_TESTS, CONTINUATION_CMD_TESTS  tests: the tests of each package, by name
 #   CONTINUATION_COPY_CALLER copy: the caller's login; CONTINUATION_DATABASE_URL, from the copy's
 #                            Secret, its database's URL, which this script never prints
@@ -110,6 +134,9 @@
 #   export CONTINUATION_COMMIT=<the pushed head, 40 hex>
 #   CONTINUATION_RUN=cost-1 bash continuation-run.sh render cost >"$TMPDIR/infra-7641-cost-1.yaml"
 #   CONTINUATION_RUN=negative-control-1 bash continuation-run.sh render negative-control >"$TMPDIR/infra-7641-negative-control-1.yaml"
+#   CONTINUATION_RUN=explain-1 CONTINUATION_SQL_BEFORE=gs://<build bucket>/in/infra-7641/<index>.sql \
+#     CONTINUATION_SQL_AFTER=gs://<build bucket>/in/infra-7641/<explain>.sql \
+#     bash continuation-run.sh render cost >"$TMPDIR/infra-7641-explain-1.yaml"
 #   CONTINUATION_RUN=tests-1 CONTINUATION_API_TESTS='<TestA TestB>' CONTINUATION_CMD_TESTS='<TestC>' \
 #     bash continuation-run.sh render tests >"$TMPDIR/infra-7641-tests-1.yaml"
 #   KUBECONFIG=$TMPDIR/multikueue-kubeconfig kubectl -n builds create --dry-run=server -f "$TMPDIR/infra-7641-<run>.yaml" -o jsonpath='{.spec.managedBy}'
@@ -129,6 +156,8 @@ set -Eeuo pipefail
 
 job_dir=$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")" && pwd)
 hex40='^[0-9a-f]{40}$'
+# A gs:// URI of one object: the bucket, then the object's path of one part or more; no spaces.
+gs_object='^gs://[a-z0-9][a-z0-9._-]*[a-z0-9](/[A-Za-z0-9._-]+)+$'
 pg_bin=/usr/lib/postgresql/18/bin
 # The base of the built-server test's base server: this branch's base on the INFRA-7548 branch,
 # which declares no continuation (plan section 17's capture command pins it).
@@ -203,9 +232,11 @@ render_mode() {
 # (references/timing.md); tests keeps gVisor. For copy it sets the namespace dispatch-scratch and
 # adds the container's CONTINUATION_DATABASE_URL from the copy's Secret by name and key. The
 # container's own script names its variables without braces, so the render leaves it alone; a
-# ${NAME} left in the printed Job is refused.
+# ${NAME} left in the printed Job is refused. The SQL hooks (CONTINUATION_SQL_BEFORE,
+# CONTINUATION_SQL_AFTER) reach the container's env as given, empty where unset; render refuses a
+# hook that is not a gs:// URI of one object, and either hook for tests and copy.
 render() {
-  local mode=${1:-} class deadline cpu_request cpu_limit memory session title rendered issues="" api="" cmd="" caller=""
+  local mode=${1:-} class deadline cpu_request cpu_limit memory session title rendered issues="" api="" cmd="" caller="" sql_before="" sql_after="" hook
   render_mode "$mode" || {
     printf 'continuation-run: render: the mode %q is none of cost, negative-control, tests and copy\n' "$mode" >&2
     return 2
@@ -222,6 +253,7 @@ render() {
     cost | negative-control)
       issues=${CONTINUATION_ISSUES:-178440}
       [[ $issues =~ ^[1-9][0-9]*$ ]] || refused+=("CONTINUATION_ISSUES='$issues' is not a positive count of issues")
+      sql_before=${CONTINUATION_SQL_BEFORE:-} sql_after=${CONTINUATION_SQL_AFTER:-}
       ;;
     tests)
       api=${CONTINUATION_API_TESTS:-} cmd=${CONTINUATION_CMD_TESTS:-}
@@ -238,6 +270,13 @@ render() {
       [[ ${CONTINUATION_COPY_SECRET_KEY:-} =~ ^[A-Za-z0-9._-]+$ ]] || refused+=("CONTINUATION_COPY_SECRET_KEY='${CONTINUATION_COPY_SECRET_KEY:-}' is not a key of a Secret")
       ;;
   esac
+  for hook in CONTINUATION_SQL_BEFORE CONTINUATION_SQL_AFTER; do
+    [ -n "${!hook:-}" ] || continue
+    case $mode in
+      cost | negative-control) [[ ${!hook} =~ $gs_object ]] || refused+=("$hook='${!hook}' is not the gs://<bucket>/<object> URI of one SQL file") ;;
+      *) refused+=("$hook applies to cost and negative-control alone, not to $mode") ;;
+    esac
+  done
   if ((${#refused[@]} > 0)); then
     printf 'continuation-run: render: %s\n' "${refused[@]}" >&2
     return 2
@@ -251,6 +290,7 @@ render() {
     OMP_SESSION_ID=$session OMP_SESSION_TITLE=$title CONTINUATION_MODE=$mode CONTINUATION_CLASS=$class \
       CONTINUATION_DEADLINE=$deadline CONTINUATION_CPU_REQUEST=$cpu_request CONTINUATION_CPU_LIMIT=$cpu_limit \
       CONTINUATION_MEMORY=$memory CONTINUATION_ISSUES=$issues CONTINUATION_API_TESTS=$api CONTINUATION_CMD_TESTS=$cmd \
+      CONTINUATION_SQL_BEFORE=$sql_before CONTINUATION_SQL_AFTER=$sql_after \
       CONTINUATION_COPY_CALLER=$caller CONTINUATION_COPY_SECRET=${CONTINUATION_COPY_SECRET:-} \
       CONTINUATION_COPY_SECRET_KEY=${CONTINUATION_COPY_SECRET_KEY:-} \
       yq '(.. | select(tag == "!!str" and test("\$\{[A-Z_]+\}"))) |= envsubst(nu) |
@@ -641,6 +681,46 @@ cost_verdict() {
   finish 0
 }
 
+# fetch_sql_hooks: the SQL files CONTINUATION_SQL_BEFORE and CONTINUATION_SQL_AFTER name, where
+# either is set, copied with the pod's own Google identity to $work/sql/before.sql and after.sql
+# before anything is built, so a URI that names no object the pod can read ends the run with 4
+# within a minute rather than after the seed; each file's URI and sha256 to $out/sql-hooks.txt and
+# the bucket. A run with neither writes nothing and says nothing.
+fetch_sql_hooks() {
+  [ -n "$sql_before$sql_after" ] || return 0
+  local name uri file
+  mkdir -p -- "$work/sql"
+  : >"$out/sql-hooks.txt"
+  for name in before after; do
+    uri=sql_$name
+    uri=${!uri}
+    [ -n "$uri" ] || continue
+    file=$work/sql/$name.sql
+    gcloud storage cp --quiet "$uri" "$file" >/dev/null || fail "could not copy CONTINUATION_SQL_${name^^}, $uri, to the pod"
+    printf 'sql_%s=%s\nsql_%s_sha256=%s\n' "$name" "$uri" "$name" "$(sha256sum "$file" | awk '{ print $1 }')" >>"$out/sql-hooks.txt"
+    note "CONTINUATION_SQL_${name^^}: copied $uri"
+  done
+  upload "$out/sql-hooks.txt"
+}
+
+# run_sql_hook NAME PORT DB: the SQL hook NAME (before or after), where its variable is set: the
+# file fetch_sql_hooks copied, run by the image's psql on the database DB of the stack's Postgres at
+# PORT as its postgres user, with no psqlrc, ON_ERROR_STOP and -f, so each statement is a
+# transaction of its own unless the file opens one (create index concurrently works); its output
+# to $out/sql-NAME.log and the bucket. A statement that fails ends the run with 4, naming the file
+# and the log.
+run_sql_hook() {
+  local name=$1 port=$2 db=$3 uri=sql_$1 rc=0
+  uri=${!uri}
+  [ -n "$uri" ] || return 0
+  note "CONTINUATION_SQL_${name^^}: running $uri on $db"
+  logged "sql-$name" "$pg_bin/psql" -X -v ON_ERROR_STOP=1 -d "postgres://postgres@127.0.0.1:$port/$db?sslmode=disable" \
+    -f "$work/sql/$name.sql" || rc=$?
+  upload "$out/sql-$name.log"
+  ((rc == 0)) || fail "CONTINUATION_SQL_${name^^}, $uri, failed on $db: psql exited $rc (sql-$name.log)"
+  note "CONTINUATION_SQL_${name^^}: $uri ran on $db (sql-$name.log)"
+}
+
 # setup_stack: stack.sh setup with the image's PostgreSQL 18 and Dispatch's GOMAXPROCS at the CPU
 # limit; envoy-dispatch at LOADTEST_DISPATCH_COMMIT, the head, for cost and copy, and from the
 # patched checkout for the negative control, whose build record must name the head and a dirty
@@ -671,6 +751,7 @@ setup_stack() {
 # run_cost: cost and negative-control (the header says each step).
 run_cost() {
   local pg_port dispatch_port pgfile=$work/secrets/pg-url tokenfile=$work/secrets/token
+  fetch_sql_hooks
   [ "$mode" != negative-control ] || apply_negative_control
   setup_stack
   logged start "$lt/stack.sh" start || fail "stack.sh start failed (start.log)"
@@ -687,6 +768,9 @@ run_cost() {
   upload "$out/seed.log" "$out/seed.meta.json" "$out/issue-list-corpus.json" "$out/seed-issue-lists.log"
   jq -e --argjson n "$issues" '.profile == "production-at(\($n))" and .issues == $n and .largest_project == "P01"' "$out/issue-list-corpus.json" >/dev/null ||
     fail "the seeded corpus is not ProductionAt($issues) with P01 its largest project (issue-list-corpus.json)"
+  pg_port=$(jq -er .ports.postgres "$stack_json") || fail "stack.json records no Postgres port"
+  # dispatch_seed: the template stack.sh seed leaves and stack.sh reset copies to dispatch.
+  run_sql_hook before "$pg_port" dispatch_seed
 
   local -a why=()
   if [ "$mode" = cost ]; then
@@ -699,7 +783,6 @@ run_cost() {
   fi
 
   logged reset "$lt/stack.sh" reset "$out/dispatch.log" || fail "stack.sh reset failed (reset.log)"
-  pg_port=$(jq -er .ports.postgres "$stack_json") || fail "stack.json records no Postgres port"
   dispatch_port=$(jq -er .ports.dispatch "$stack_json") || fail "stack.json records no Dispatch port"
   mkdir -p -- "$work/secrets"
   printf 'postgres://postgres@127.0.0.1:%s/dispatch?sslmode=disable\n' "$pg_port" >"$pgfile"
@@ -708,6 +791,8 @@ run_cost() {
   measure_cost "http://127.0.0.1:$dispatch_port" "$pgfile" "$tokenfile" person-0 "$out/dispatch.log" -project P01 -expect-total "$issues"
   cgroup_reading >"$out/cgroup-end.txt"
   upload "$out/cgroup-start.txt" "$out/cgroup-end.txt"
+  # dispatch: the database the timed phases ran on, quiet now, holding the run's continuations.
+  run_sql_hook after "$pg_port" dispatch
   cost_verdict "${why[@]}"
 }
 
@@ -782,6 +867,8 @@ run=${CONTINUATION_RUN:-}
 issues=${CONTINUATION_ISSUES:-}
 api_tests=${CONTINUATION_API_TESTS:-}
 cmd_tests=${CONTINUATION_CMD_TESTS:-}
+sql_before=${CONTINUATION_SQL_BEFORE:-}
+sql_after=${CONTINUATION_SQL_AFTER:-}
 caller=${CONTINUATION_COPY_CALLER:-}
 cpus=${CONTINUATION_CPUS:-}
 work=${CONTINUATION_WORK:-/scratch}
@@ -802,7 +889,12 @@ bucket=$CONTINUATION_BUCKET/$run
 [[ $head_commit =~ $hex40 ]] || fail "CONTINUATION_COMMIT='$head_commit' is not a 40-hex commit"
 [[ $cpus =~ ^[1-9][0-9]*$ ]] || fail "CONTINUATION_CPUS='$cpus' is not a whole number of CPUs"
 case $mode in
-  cost | negative-control) [[ $issues =~ ^[1-9][0-9]*$ ]] || fail "CONTINUATION_ISSUES='$issues' is not a positive count of issues, which $mode needs" ;;
+  cost | negative-control)
+    [[ $issues =~ ^[1-9][0-9]*$ ]] || fail "CONTINUATION_ISSUES='$issues' is not a positive count of issues, which $mode needs"
+    [[ -z $sql_before || $sql_before =~ $gs_object ]] || fail "CONTINUATION_SQL_BEFORE='$sql_before' is not the gs://<bucket>/<object> URI of one SQL file"
+    [[ -z $sql_after || $sql_after =~ $gs_object ]] || fail "CONTINUATION_SQL_AFTER='$sql_after' is not the gs://<bucket>/<object> URI of one SQL file"
+    ;;
+  *) [ -z "$sql_before$sql_after" ] || fail "CONTINUATION_SQL_BEFORE and CONTINUATION_SQL_AFTER apply to cost and negative-control alone, not to $mode" ;;
 esac
 src=$(git -C "$job_dir" rev-parse --show-toplevel) || fail "this script's directory $job_dir is in no git tree"
 [ "$(git -C "$src" rev-parse HEAD)" = "$head_commit" ] || fail "the tree $src is at $(git -C "$src" rev-parse HEAD), not $head_commit"
