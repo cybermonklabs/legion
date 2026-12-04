@@ -444,8 +444,9 @@ function* siblingRange(
   return siblings;
 }
 
-/** Put the detached paint into the page, reusing matching nodes. When siblings reorder,
- * keep as many unchanged nodes attached as possible, then minimize other moves. */
+/** Put the detached paint into the page, reusing matching nodes. When siblings reorder, keep
+ * an ordered sequence of already matched siblings in place. Prefer the sequence with the
+ * most exact unchanged matches, then the longest among ties. */
 export function* reconcileMarkdown(
   root: HTMLElement,
   draft: HTMLElement,

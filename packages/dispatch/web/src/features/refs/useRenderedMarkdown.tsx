@@ -709,13 +709,12 @@ export function useRenderedMarkdown(
       if (runner === undefined) wasPending.current = owed();
       const first = painted.current !== markdown;
       let releaseTheirPlace: (() => void) | undefined;
-      const askDocument = engine !== undefined && Card !== undefined ? parsed : undefined;
       const releasePlace = (): void => {
         const release = releaseTheirPlace;
         releaseTheirPlace = undefined;
         release?.();
       };
-      const finish = (prepared?: PreparedPaint, openFence = openMermaidFence): void => {
+      const settlePending = (): void => {
         if (releaseTheirPlace !== undefined) {
           // The keeper's mutation callback must see the last batch before we disconnect it.
           queueMicrotask(releasePlace);
@@ -723,22 +722,8 @@ export function useRenderedMarkdown(
         const pending = owed();
         if (runner !== undefined) wasPending.current = pending;
         setIsPending(pending);
-        if (engine === undefined || parsed === undefined) {
-          showSource();
-        } else {
-          setAskHosts(
-            prepared?.asks ??
-              (askDocument === undefined ? NO_ASK_HOSTS : collectAskHosts(element, askDocument))
-          );
-          setAnchors(prepared);
-          drawing.current = drawMermaidDiagrams(
-            element,
-            parsed,
-            markdown,
-            (source) => engine.parse(source, softBreaks, rawHtml),
-            openFence
-          );
-        }
+      };
+      const notifyRendered = (): void => {
         if (replacesPending) {
           for (const listener of [...latePaintListeners]) {
             if (runner !== undefined && preservingPaint.current !== runner) return;
@@ -751,10 +736,29 @@ export function useRenderedMarkdown(
         painted.current = undefined;
         blockPaint.current = undefined;
         setIsFallback(true);
-        finish();
+        settlePending();
+        showSource();
+        notifyRendered();
         return;
       }
       setIsFallback(false);
+      const askDocument = Card === undefined ? undefined : parsed;
+      const finish = (prepared?: PreparedPaint, openFence = openMermaidFence): void => {
+        settlePending();
+        setAskHosts(
+          prepared?.asks ??
+            (askDocument === undefined ? NO_ASK_HOSTS : collectAskHosts(element, askDocument))
+        );
+        setAnchors(prepared);
+        drawing.current = drawMermaidDiagrams(
+          element,
+          parsed,
+          markdown,
+          (source) => engine.parse(source, softBreaks, rawHtml),
+          openFence
+        );
+        notifyRendered();
+      };
       const layoutBatch = (): void => {
         // Pay layout for this batch, not for all batches on the next geometry read.
         element.getBoundingClientRect();
