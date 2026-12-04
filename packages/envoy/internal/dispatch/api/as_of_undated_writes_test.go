@@ -504,10 +504,14 @@ func TestAnAnchorsBlockABackfillPinnedIsNamedAbsentAtTheCut(t *testing.T) {
 		}
 	}
 	// backfill runs the backfill of anchor blocks, which pins the one comment and the one ask
-	// whose block ids the test took off, and holds it to appending no event.
+	// whose block ids the test took off, and holds it to appending no event. It settles no
+	// document of its own: the caller settles the spec before it makes the rows legacy
+	// (anchored, makeLegacy), and a settlement here would refresh those rows' anchors - a
+	// settlement that writes no version refreshes them too (docs' commitVersion) - and pin them
+	// itself, leaving the backfill nothing to pin. Nothing owes a settlement by now, so the
+	// backfill opens no document that settles under it.
 	backfill := func(t *testing.T) {
 		t.Helper()
-		settleSpec(t)
 		world.settle(t)
 		before := lastEventID(t, database)
 		report, err := documentService.BackfillAnchorBlocks(context.Background())
@@ -894,10 +898,12 @@ func (w *clearedAnchorWorld) pinWithNoEvent(t *testing.T, table, id, block strin
 }
 
 // backfill runs the anchor-block backfill, which writes the block id of a row that names none and
-// appends no event, and holds it to the rows the case left it.
+// appends no event, and holds it to the rows the case left it. It settles no document of its
+// own: the case settles the spec before it leaves its rows legacy, and a settlement here would
+// refresh those rows' anchors - a settlement that writes no version refreshes them too (docs'
+// commitVersion) - and pin them itself, leaving the backfill nothing to pin.
 func (w *clearedAnchorWorld) backfill(t *testing.T, comments, asks int) {
 	t.Helper()
-	w.settleSpec(t)
 	w.world.settle(t)
 	before := lastEventID(t, w.database)
 	report, err := w.documents.BackfillAnchorBlocks(context.Background())

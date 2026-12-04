@@ -6912,3 +6912,54 @@ func TestQuiesceFlushesEveryLiveDocumentAndLeavesTheServiceUsable(t *testing.T) 
 	settleCurrentGeneration(t, service, artifactID)
 	waitForDocumentVersion(t, service.store, artifactID, 2)
 }
+
+// The block-id backfill and a settlement of the same document both finish, and the comment
+// anchored in the half the repair renames ends on that half. Each takes the document owner's
+// lock before the room's, the order every writer that takes both takes them in, so neither waits
+// on a lock the other holds; whichever repairs the repeat refreshes the anchors over the tree
+// its repair leaves.
+func TestTheBlockIDBackfillAndASettlementBothFinish(t *testing.T) {
+	t.Parallel()
+	service, artifactID := newTestService(t)
+	service.settle = time.Hour
+	seedServiceText(t, service, artifactID, "Alpha beta.\n\nOutro.\n")
+	settleCurrentGeneration(t, service, artifactID)
+	held := anchorCommentOn(t, service, artifactID, "beta")
+
+	// A peer splits the anchored paragraph before the marked words and leaves the paragraph's id
+	// on both halves: the repeat the backfill and the settlement each would repair.
+	editAsPeer(t, service, artifactID, splitKeepingTheBlockID(t, "beta"))
+	awaitDurableRoomUpdates(t, service, artifactID)
+
+	var both sync.WaitGroup
+	both.Add(2)
+	var backfillErr error
+	go func() {
+		defer both.Done()
+		_, backfillErr = service.BackfillBlockIDs(context.Background())
+	}()
+	go func() {
+		defer both.Done()
+		settleNow(service, artifactID)
+	}()
+	both.Wait()
+	if backfillErr != nil {
+		t.Fatalf("run the block id backfill beside the settlement: %v", backfillErr)
+	}
+	requireNoSuppressedSlots(t, service, artifactID, "after the backfill and the settlement both finished")
+
+	repaired := persistedProofTree(t, service.store, artifactID)
+	if repairs := pmdoc.BlockIDRepairCount(repaired); repairs != 0 {
+		t.Fatalf("the stored document still holds %d repeated block ids", repairs)
+	}
+	if len(repaired.Children) != 3 {
+		t.Fatalf("the stored document holds %d blocks, want the two halves of the split and the paragraph after them", len(repaired.Children))
+	}
+	later, _ := repaired.Children[1].Attrs[pmdoc.BlockIDAttr].(string)
+	if later == "" || later == held {
+		t.Fatalf("the repair left the marked half holding %q, want an id of its own", later)
+	}
+	if block, _ := anchorBlockAndClear(t, service, "comments", anchoredStageComment); block != later {
+		t.Errorf("after the backfill and the settlement the comment names the block %q, want %q, the half its mark lies in", block, later)
+	}
+}

@@ -265,7 +265,15 @@ func (s *Service) RebuildDocument(ctx context.Context, artifactID string, markdo
 	}
 	// Supplied markdown whose rendering the latest version holds - byte for byte, or as another
 	// renderer version's spelling of the same tree (latestVersionRow.holds) - writes no version.
+	// The version a rebuild writes refreshes the document's anchors (writeVersionTx), and a
+	// rebuild that writes none refreshes them here instead, over the tree it seeded, in this
+	// transaction and before its commit: the seed is parsed markdown, which carries no mark and
+	// gives each ordinary block an id of its own, so every anchor of the document loses the mark
+	// and the block it named.
 	if markdown == nil || latest.holds(canonical) {
+		if err := s.refreshAnchors(ctx, tx, artifactID, tree, actor); err != nil {
+			return RebuildReport{}, VersionResult{}, err
+		}
 		return report, VersionResult{Version: latest.Version}, nil
 	}
 	// RebuildTx holds the document's advisory lock until this transaction ends, so the pending

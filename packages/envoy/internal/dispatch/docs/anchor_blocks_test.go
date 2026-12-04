@@ -20,6 +20,11 @@ import (
 func TestBackfillAnchorBlocksPinsResolvableLegacyRowsOnce(t *testing.T) {
 	t.Parallel()
 	service, artifactID := newTestService(t)
+	// No settlement runs while the test holds its rows legacy: a settlement that writes no
+	// version refreshes the document's anchors too (commitVersion), and the marks of both rows
+	// below are live, so one landing between the update that leaves them legacy and the backfill
+	// would pin them itself and leave the backfill nothing to pin.
+	service.settle = time.Hour
 	seedServiceText(t, service, artifactID, "Introduction.\n\nTarget passage.\n")
 	askID := insertAnchoredAsk(t, service, artifactID, "Target passage")
 	commentID := insertAnchoredComment(t, service, artifactID, "Target passage")

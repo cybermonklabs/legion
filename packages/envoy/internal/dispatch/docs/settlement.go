@@ -560,6 +560,14 @@ func (st *settlement) applyStamp(ctx context.Context) (settleStep, settleOutcome
 // commitStamp commits the block-id stamp of a settlement the document moved under
 // (settleStampOnly): that stamp is in the room and its browsers, so it is stored and broadcast and
 // its transaction committed with no version, and the settlement ends with it.
+//
+// It refreshes the document's anchors too, since no version write of this settlement will: the
+// spec has the settlement refresh once for its burst. The refresh runs on the document as it will
+// stand once this transaction commits - the committed log read through the transaction, with the
+// room's updates and the repair this transaction has queued applied to it in memory
+// (committedTree) - and not on the room's tree: this branch is taken while a write already
+// committed may not be in the room yet, and that room can still hold a mark the committed write
+// removed, whose id a refresh reading it would write back.
 func (st *settlement) commitStamp(ctx context.Context) (settleStep, settleOutcome) {
 	s, room, tx := st.service, st.room, st.tx
 	if err := st.ledger.storeRepair(ctx, tx, room, st.cursor, st.stamp); err != nil {
@@ -581,15 +589,73 @@ func (st *settlement) commitStamp(ctx context.Context) (settleStep, settleOutcom
 	if err := recordStampedAskAuthors(ctx, tx, room, st.renamed, st.carried); err != nil {
 		return settleDone, st.abandon(err)
 	}
+	// The anchors are decided after the append above, so the tree they are decided on holds the
+	// repair, and before the write phase, so the refresh's own writes run behind that append.
+	settled, err := s.committedTree(ctx, tx, room, st.queuedUpdates(st.stamp))
+	if err != nil {
+		return settleDone, st.abandon(err)
+	}
+	if err := s.refreshAnchors(ctx, tx, room, settled, SettlementActor); err != nil {
+		return settleDone, st.abandon(err)
+	}
 	// The write phase: every statement this settlement decided on, in the order it made them.
 	if err := st.ledger.runQueue(ctx, nil); err != nil {
 		return settleDone, st.abandon(err)
 	}
+	st.published = st.ledger.events
 	if advanced, err := s.commitSettlement(ctx, tx, st.ledger, room, authorCapture{}, nil); err != nil {
 		return settleDone, st.commitFailed(advanced, fmt.Errorf("commit superseded document identity update: %w", err))
 	}
 	st.finishSlots()
+	for _, event := range st.published {
+		s.events.Publish(event)
+	}
 	return settleDone, settleOutcome{}
+}
+
+// committedTree is artifactID's document as the store will hold it once tx commits: the committed
+// log read through tx, decoded once (documentThrough), with queued - the updates tx has queued the
+// append of and not yet written, in the order they will be stored - applied to it in memory.
+//
+// It is what a writer that refreshes a document's anchors with no tree of its own reads
+// (commitStamp, backfillBlockIDs). The room is not that tree for either of them: a write the
+// store holds may not be in the room yet, between its commit and its publish (publishLiveWrite),
+// and the room then still holds a mark that write removed.
+func (s *Service) committedTree(ctx context.Context, tx pgx.Tx, artifactID string, queued [][]byte) (*pmdoc.Node, error) {
+	head, err := s.persistence.pgVersioned().head(ctx, tx, artifactID)
+	if err != nil {
+		return nil, err
+	}
+	doc, err := documentThrough(s.log(), artifactID, head, storedUpdates(ctx, tx, artifactID, head), s.maxPendingItems)
+	if err != nil {
+		return nil, fmt.Errorf("read the stored document of %s: %w", artifactID, err)
+	}
+	if doc == nil {
+		doc = newDocumentCopy()
+	}
+	for _, update := range queued {
+		if err := crdt.ApplyUpdateV1(doc, update, nil); err != nil {
+			return nil, fmt.Errorf("apply the queued updates of %s to its stored document: %w", artifactID, err)
+		}
+	}
+	return treeOf(doc)
+}
+
+// queuedUpdates is every update of this settlement's room whose append its transaction has
+// queued and not yet written, in the order they will be stored: the room's own updates its flush
+// took, in the room's commit order (Ledger.flushThrough), and then repair, the update the
+// settlement wrote into the room itself and stored after them (storeRepair).
+func (st *settlement) queuedUpdates(repair []byte) [][]byte {
+	var queued [][]byte
+	if flush := st.ledger.flushFor(st.room); flush != nil {
+		for _, class := range flush.classes {
+			queued = append(queued, class.update)
+		}
+	}
+	if repair == nil {
+		return queued
+	}
+	return append(queued, repair)
 }
 
 // planRepairs reconciles the document's ask blocks on the tree the settlement read, which says
@@ -926,6 +992,19 @@ func (st *settlement) commitVersion(ctx context.Context) (settleStep, settleOutc
 			return settleDone, st.abandon(err)
 		}
 		if err := st.stateCopiesAndReadability(ctx, at, graphstore.LatestEvent); err != nil {
+			return settleDone, st.abandon(err)
+		}
+	}
+	// A version write refreshes the document's anchors (writeVersionTx), and a settlement that
+	// writes none refreshes them here instead, over the tree it settled, in the same transaction
+	// and before the write phase. Without it a burst of peers' updates that leaves the markdown
+	// as it was would leave the anchors unrefreshed: neither a mark nor an ordinary block's id is
+	// in markdown, so a peer can delete the anchored block and write the same words, unmarked, in
+	// a new block under a new id, and the spec's premise that the settlement refreshes once for a
+	// burst holds only with this. The refresh writes no row and no event where nothing changed,
+	// so a settlement with no anchor change costs its reads of the document's anchors alone.
+	if !versioning {
+		if err := s.refreshAnchors(ctx, tx, room, st.versioned, st.credit.versionActor()); err != nil {
 			return settleDone, st.abandon(err)
 		}
 	}
