@@ -5,10 +5,8 @@ package delivery
 // pull requests within their repository.
 
 import (
-	"io"
 	"net/http"
 	"slices"
-	"sync/atomic"
 	"testing"
 	"time"
 
@@ -40,8 +38,8 @@ func turnsEnded(t *testing.T, rig *attributionRig) map[int]time.Time {
 	return ended
 }
 
-// requireTurnsInOrder holds that each of numbers ended its turn at an unknown pair, each after the
-// one before it, and the first after since.
+// requireTurnsInOrder holds that each of numbers has an attribution_tried_at, each after the one
+// before it, and the first after since. Every turn that ends with no holder sets it (passTried).
 func requireTurnsInOrder(t *testing.T, ended map[int]time.Time, numbers []int, since time.Time, what string) {
 	t.Helper()
 	previous := since
@@ -62,25 +60,17 @@ func requireTurnsInOrder(t *testing.T, ended map[int]time.Time, numbers []int, s
 // requests merged before it. GitHub answers 404 on the compare for a pair it cannot compute in a
 // readable repository, so the failure is each pair's, not the repository's, even where the pass
 // takes the commit's read from an earlier pull request's turn; a 502 there would be the
-// repository's (deployCommitHeld). The first pass attributes a pull request of the same repository
-// merged after that deploy, reads the deploy's commit once, takes the later deploy that holds the
-// 60 merges for none of them, stores no answer for a blocked pair, and records the end of each
-// blocked pull request's turn (attribution_tried_at) in the order it took them, oldest merge
-// first. A pull request merged after the 60 that no turn has tried is listed before all of them in
-// the next pass, whose turns then follow the order of the earlier ones; those records log no change
-// of a row for the views.
+// repository's, since pairFailure does not take it for the pair's. The first pass attributes a pull
+// request of the same repository merged after that deploy, reads the deploy's commit once, takes
+// the later deploy that holds the 60 merges for none of them, stores no answer for a blocked pair,
+// and records the end of each blocked pull request's turn (attribution_tried_at) in the order it
+// took them, oldest merge first. A pull request merged after the 60 that no turn has tried is
+// listed before all of them in the next pass, whose turns then follow the order of the earlier
+// ones; those records log no change of a row for the views.
 func TestAPullRequestWhosePairCannotBeAnsweredTakesItsTurn(t *testing.T) {
 	t.Parallel()
-	pool, ctx := deliveryTestPool(t)
-	seedDeliverySettings(t, ctx, pool)
-	fake := newFakeGitHub(t)
-	compares := newCompareAnswers(t, fake)
-	var commitReads atomic.Int64
-	fake.handle("GET /repos/{owner}/{repo}/commits/{sha}", func(w http.ResponseWriter, r *http.Request) {
-		commitReads.Add(1)
-		_, _ = io.WriteString(w, r.PathValue("sha"))
-	})
-	rig := &attributionRig{ctx: ctx, pool: pool, compares: compares, r: NewReconcile(pool, fake.newTestClient(), events.NewBroker(), unrenamed())}
+	rig := newAttributionRig(t)
+	pool, ctx := rig.pool, rig.ctx
 
 	merged := time.Now().Add(-48 * time.Hour)
 	const blocked = 60
@@ -125,7 +115,7 @@ func TestAPullRequestWhosePairCannotBeAnsweredTakesItsTurn(t *testing.T) {
 	if total, most := rig.compares.calls(); total != blocked+1 || most != 1 {
 		t.Fatalf("the first pass asked %d compares, the most for one pair %d: want %d, one for each pull request, and none of the deploy after the one GitHub could not answer", total, most, blocked+1)
 	}
-	if reads := commitReads.Load(); reads != 1 {
+	if _, reads := rig.commits.reads("acme/widgets", unanswerable); reads != 1 {
 		t.Fatalf("the first pass read the deploy's commit %d times, want once", reads)
 	}
 	blockedAttributed("after the first pass")
@@ -159,7 +149,7 @@ func TestAPullRequestWhosePairCannotBeAnsweredTakesItsTurn(t *testing.T) {
 	if total, _ := rig.compares.calls(); total != 2*(blocked+1) {
 		t.Fatalf("the second pass asked %d compares, want %d, one for each blocked pull request", total-(blocked+1), blocked+1)
 	}
-	if reads := commitReads.Load(); reads != 2 {
+	if _, reads := rig.commits.reads("acme/widgets", unanswerable); reads != 2 {
 		t.Fatalf("the two passes read the deploy's commit %d times, want once each", reads)
 	}
 	blockedAttributed("after the second pass")

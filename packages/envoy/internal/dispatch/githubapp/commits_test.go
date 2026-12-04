@@ -209,8 +209,10 @@ func TestCommitOnBranchReadsAComparisonWhoseFirstPagePassesTheLimit(t *testing.T
 
 // TestCommitOnBranchTellsTheComparesNotFoundFromARefusal: GitHub's 404 on the compare, which it
 // answers for a pair it cannot compare as for a repository the installation cannot see, is
-// ErrCompareNotFound and ErrRepositoryUnreadable both; a 403 that is no rate limit is
-// ErrRepositoryUnreadable alone; a rate limit is neither, and a 422 is GitHub's status.
+// ErrCompareNotFound and ErrRepositoryUnreadable both; GitHub's 422 whose message begins `No commit
+// found` is ErrCompareNotFound and GitHub's 422 both; any other 422 (a validation failure, an
+// endpoint GitHub has throttled) is GitHub's 422 alone; a 403 that is no rate limit is
+// ErrRepositoryUnreadable alone; and a rate limit is none of them.
 func TestCommitOnBranchTellsTheComparesNotFoundFromARefusal(t *testing.T) {
 	for _, tc := range []struct {
 		name                 string
@@ -222,7 +224,9 @@ func TestCommitOnBranchTellsTheComparesNotFoundFromARefusal(t *testing.T) {
 		{name: "NotFound", status: http.StatusNotFound, body: `{"message":"Not Found"}`, notFound: true, unreadable: true},
 		{name: "Forbidden", status: http.StatusForbidden, body: `{"message":"Resource not accessible by integration"}`, unreadable: true},
 		{name: "RateLimited", status: http.StatusForbidden, header: http.Header{"X-Ratelimit-Remaining": {"0"}}, body: `{"message":"API rate limit exceeded"}`},
+		{name: "NoCommitFound", status: http.StatusUnprocessableEntity, body: `{"message":"No commit found for SHA: ` + mainCommit + `"}`, notFound: true},
 		{name: "Unprocessable", status: http.StatusUnprocessableEntity, body: `{"message":"Validation Failed"}`},
+		{name: "Spammed", status: http.StatusUnprocessableEntity, body: `{"message":"Validation failed, or the endpoint has been spammed."}`},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			client := branchServer(t, func(w http.ResponseWriter, r *http.Request) {

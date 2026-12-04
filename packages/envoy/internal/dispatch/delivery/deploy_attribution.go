@@ -132,9 +132,8 @@ type deployCandidate struct {
 // earlier one that was not read; the compare's failure, and for a failure of the pair the read of
 // the deploy's commit, say how (deployCommitAnswer). A repository GitHub cannot answer for is left
 // for the rest of the pass, so it costs at most two calls a pass and holds back no other
-// repository. A turn that ends with no holder for a reason of its pull request's own (a pair that
-// fails in a readable repository, the turn's bound, or every candidate answering no) records when
-// it ended (markAttributionTried), so that pull request holds back no other of its repository.
+// repository. Each turn's ending (passAnswer) says what the step does with the pull request: only
+// a turn that ends passTried records when it ended (markAttributionTried).
 func (r *Reconcile) reconcileDeployAttribution(ctx context.Context) error {
 	pending, err := listUnattributedPullRequests(ctx, r.pool, attributionPassPullRequests)
 	if err != nil {
@@ -158,43 +157,49 @@ func (r *Reconcile) reconcileDeployAttribution(ctx context.Context) error {
 		if err != nil {
 			return err
 		}
-		if holder != 0 {
+		switch ended {
+		case passAttributed:
 			if err := attributePullRequest(ctx, r.pool, pr, holder); err != nil {
 				return fmt.Errorf("attribute %s#%d to deploy %d: %w", pr.repo, pr.number, holder, err)
 			}
 			attributed++
-		}
-		switch {
-		case ended == passSpent:
-			return nil
-		case ended == passUnanswered:
-			unanswered[repo] = true
-		case holder == 0:
+		case passTried:
 			if err := markAttributionTried(ctx, r.pool, pr); err != nil {
 				return fmt.Errorf("record that the turn of %s#%d ended with no holder: %w", pr.repo, pr.number, err)
 			}
+		case passUnanswered:
+			unanswered[repo] = true
+		case passSpent:
+			return nil
 		}
 	}
 	return nil
 }
 
-// passAnswer is how a pull request's turn of the attribution step ended.
+// passAnswer is how a pull request's turn of the attribution step ended, each ending named for what
+// the step then does with the pull request (reconcileDeployAttribution).
 type passAnswer int
 
 const (
-	// passRead is a turn that read every candidate it needed: a holder, or none that holds.
-	passRead passAnswer = iota
-	// passSpent is a turn the pass's allowance ran out in, before the candidates did.
-	passSpent
-	// passBound is a turn that spent attributionTurnCalls before the candidates ran out: a pull
-	// request no deploy holds takes no more of the pass than that.
-	passBound
+	// passAttributed is a turn that found the first deploy whose commit holds the merge: the step
+	// stores it as the pull request's deploy (attributePullRequest) and records no end of the turn.
+	passAttributed passAnswer = iota
+	// passTried is a turn that ended with no holder for a reason of the pull request's own, and the
+	// one ending at which the step records when the turn ended (markAttributionTried), so the pull
+	// request goes behind every pull request of its repository not tried since and holds back none
+	// of them. It has three reasons: every candidate answered that its commit does not hold the
+	// merge; the turn spent attributionTurnCalls before the candidates ran out, so a pull request no
+	// deploy holds takes no more of a pass than that; or the compare failed for a reason of the pair
+	// in a repository that holds the deploy's commit (deployCommitHeld), which says nothing of the
+	// other pull requests of the repository.
+	passTried
 	// passUnanswered is a turn that ended at a failure of the repository's (deployCommitAnswer):
-	// every other pull request of the repository would fail the same way in this pass.
+	// every other pull request of the repository would fail the same way in this pass, so the step
+	// asks nothing more about the repository in the pass and records no end of the turn.
 	passUnanswered
-	// passPairUnknown is a turn that ended at a failure of the pair's own (deployCommitAnswer),
-	// which says nothing of the other pull requests of the repository.
-	passPairUnknown
+	// passSpent is a turn the pass's allowance ran out in, before the candidates did: the step ends
+	// the pass and records no end of the turn.
+	passSpent
 )
 
 // deployCommit names a deploy's commit in a repository, in lower case: the key of a read of the
@@ -204,12 +209,11 @@ type deployCommit struct {
 }
 
 // deployCommitAnswer is what the read of a deploy's commit (readDeployCommit) answers for a pair
-// the compare could not answer for a reason of the pair (pairFailure: its 404 or its 422), and so
-// how the candidate ends (firstHoldingDeploy). A compare that fails for any other reason (a 403
-// that is no rate limit, a rate limit, a 5xx, a transport failure, a token mint that failed, no App
-// key) is the repository's, whatever a read of the pass holds: the turn ends passUnanswered at
-// once, with no read. The read's answer is the commit's whatever the merge, so a pass reads each
-// commit of a repository once and takes that answer for every pair of the commit.
+// the compare could not answer for a reason of the pair (pairFailure), and so how the candidate
+// ends (firstHoldingDeploy). A compare that fails for any other reason is the repository's,
+// whatever a read of the pass holds: the turn ends passUnanswered at once, with no read. The read's
+// answer is the commit's whatever the merge, so a pass reads each commit of a repository once and
+// takes that answer for every pair of the commit.
 type deployCommitAnswer int
 
 const (
@@ -219,8 +223,7 @@ const (
 	// the turn goes on to the next candidate.
 	deployCommitAbsent deployCommitAnswer = iota
 	// deployCommitHeld is a repository that holds the commit, so it is readable and the compare's
-	// 404 or 422 is the pair's failure: nothing is stored, the turn ends passPairUnknown and the pull
-	// request's attribution_tried_at is set.
+	// failure is the pair's: nothing is stored and the turn ends passTried.
 	deployCommitHeld
 	// deployCommitUnread is a read that failed (an App that cannot read the repository, a rate
 	// limit, a 5xx, a transport failure): the failure is the repository's, and the turn ends
@@ -243,9 +246,22 @@ func (r *Reconcile) firstHoldingDeploy(
 ) (holder int64, ended passAnswer, err error) {
 	candidates, err := listDeployCandidates(ctx, r.pool, pr)
 	if err != nil {
-		return 0, passRead, fmt.Errorf("read the deploys that can hold %s#%d: %w", pr.repo, pr.number, err)
+		return 0, passSpent, fmt.Errorf("read the deploys that can hold %s#%d: %w", pr.repo, pr.number, err)
 	}
 	calls := 0
+	// mayCall is whether the turn may make one more GitHub call, and counts the call where it may:
+	// the turn's bound first, then the pass's allowance, of which it reserves the call. Where the
+	// turn may not, it answers how the turn ends.
+	mayCall := func() (passAnswer, bool) {
+		if calls == attributionTurnCalls {
+			return passTried, false
+		}
+		if !budget.reserve(1) {
+			return passSpent, false
+		}
+		calls++
+		return 0, true
+	}
 	asked := map[string]HoldAnswer{}
 	for _, candidate := range candidates {
 		answer, known := asked[candidate.commit]
@@ -254,12 +270,10 @@ func (r *Reconcile) firstHoldingDeploy(
 		case known:
 		case candidate.stored != nil:
 			answer = holdAnswerOf(*candidate.stored)
-		case calls == attributionTurnCalls:
-			return 0, passBound, nil
-		case !budget.reserve(1):
-			return 0, passSpent, nil
 		default:
-			calls++
+			if end, ok := mayCall(); !ok {
+				return 0, end, nil
+			}
 			answer, failure = r.branches.commitHolds(ctx, r.pool, r.github, pr.repo, candidate.commit, pr.merge, time.Now(), false)
 			budget.settle(1, 1)
 		}
@@ -270,20 +284,16 @@ func (r *Reconcile) firstHoldingDeploy(
 			key := deployCommit{repo: strings.ToLower(pr.repo), commit: candidate.commit}
 			read, cached := reads[key]
 			if !cached {
-				if calls == attributionTurnCalls {
-					return 0, passBound, nil
+				if end, ok := mayCall(); !ok {
+					return 0, end, nil
 				}
-				if !budget.reserve(1) {
-					return 0, passSpent, nil
-				}
-				calls++
 				read = r.readDeployCommit(ctx, pr.repo, candidate.commit)
 				budget.settle(1, 1)
 				reads[key] = read
 			}
 			switch read {
 			case deployCommitHeld:
-				return 0, passPairUnknown, nil
+				return 0, passTried, nil
 			case deployCommitUnread:
 				return 0, passUnanswered, nil
 			}
@@ -292,10 +302,10 @@ func (r *Reconcile) firstHoldingDeploy(
 		}
 		asked[candidate.commit] = answer
 		if answer == Holds {
-			return candidate.id, passRead, nil
+			return candidate.id, passAttributed, nil
 		}
 	}
-	return 0, passRead, nil
+	return 0, passTried, nil
 }
 
 // readDeployCommit is the read of a deploy's commit for a pair the compare could not answer for a
@@ -317,12 +327,10 @@ func (r *Reconcile) readDeployCommit(ctx context.Context, repoFull, commit strin
 }
 
 // markAttributionTried sets pr's attribution_tried_at to the database's now(), the time the
-// attribution step ended a turn of pr with no holder for a reason of pr's own: a pair GitHub could
-// not answer in a repository it could read (passPairUnknown), the turn's bound (passBound), or
-// every candidate answering that it does not hold the merge. Only the listing reads the column
-// (unattributedPullRequestsQuery), which puts pr behind every pull request of its repository not
-// tried since; the row's change trigger ignores it, so the write logs no change of the row for the
-// views (delivery_pull_requests_changed).
+// attribution step ended a turn of pr with no holder for a reason of pr's own (passTried, which
+// names the reasons). Only the listing reads the column (unattributedPullRequestsQuery), which puts
+// pr behind every pull request of its repository not tried since; the row's change trigger ignores
+// it, so the write logs no change of the row for the views (delivery_pull_requests_changed).
 func markAttributionTried(ctx context.Context, pool *store.Pool, pr unattributedPullRequest) error {
 	_, err := pool.Exec(ctx, `update delivery_pull_requests set attribution_tried_at = now() where repo = $1 and number = $2`, pr.repo, pr.number)
 	return err

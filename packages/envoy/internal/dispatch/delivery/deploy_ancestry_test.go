@@ -7,6 +7,7 @@ import (
 	"net/http"
 	"os"
 	"path/filepath"
+	"strconv"
 	"strings"
 	"sync"
 	"testing"
@@ -18,8 +19,8 @@ import (
 
 // compareAnswers is a GitHub stand-in for the compare a deploy's attribution reads: for each pair of
 // a deploy's commit and a merge commit, the answer GitHub gave for cybermonklabs/legion that the
-// pair stands for (githubapp/testdata/compare-*.json), a 404, or a 502. It counts each pair it is
-// asked.
+// pair stands for (githubapp/testdata/compare-*.json), or one of GitHub's failures. It counts each
+// pair it is asked.
 type compareAnswers struct {
 	t       *testing.T
 	mu      sync.Mutex
@@ -29,15 +30,20 @@ type compareAnswers struct {
 
 // The answers a pair can stand for: the deploy holds the merge (behind, identical), or not (ahead,
 // diverged), or GitHub cannot compute the pair (not found: the 404 GitHub answers for a commit a
-// readable repository does not hold, a failure of the pair), or GitHub fails (a 502, a failure of
-// the repository).
+// readable repository does not hold, a failure of the pair), or GitHub fails for a reason of the
+// repository: its own failure (a 502), its rate limit (a 403 that carries the limit), a refusal
+// (a 403 that is no rate limit: the App may not read the repository), or a 422 that says nothing
+// of the pair (GitHub's throttle of the endpoint).
 const (
-	answerBehind    = "compare-behind.json"
-	answerIdentical = "compare-identical.json"
-	answerAhead     = "compare-ahead.json"
-	answerDiverged  = "compare-diverged.json"
-	answerNotFound  = "not found"
-	answerFails     = "fails"
+	answerBehind      = "compare-behind.json"
+	answerIdentical   = "compare-identical.json"
+	answerAhead       = "compare-ahead.json"
+	answerDiverged    = "compare-diverged.json"
+	answerNotFound    = "not found"
+	answerFails       = "fails"
+	answerRateLimited = "rate limited"
+	answerRefused     = "refused"
+	answerThrottled   = "throttled"
 )
 
 func newCompareAnswers(t *testing.T, fake *fakeGitHub) *compareAnswers {
@@ -61,6 +67,17 @@ func newCompareAnswers(t *testing.T, fake *fakeGitHub) *compareAnswers {
 			_, _ = io.WriteString(w, `{"message":"Not Found"}`)
 		case answer == answerFails:
 			w.WriteHeader(http.StatusBadGateway)
+		case answer == answerRateLimited:
+			w.Header().Set("X-Ratelimit-Remaining", "0")
+			w.Header().Set("X-Ratelimit-Reset", strconv.FormatInt(time.Now().Add(time.Hour).Unix(), 10))
+			w.WriteHeader(http.StatusForbidden)
+			_, _ = io.WriteString(w, `{"message":"API rate limit exceeded for installation ID 1."}`)
+		case answer == answerRefused:
+			w.WriteHeader(http.StatusForbidden)
+			_, _ = io.WriteString(w, `{"message":"Resource not accessible by integration"}`)
+		case answer == answerThrottled:
+			w.WriteHeader(http.StatusUnprocessableEntity)
+			_, _ = io.WriteString(w, `{"message":"Validation failed, or the endpoint has been spammed."}`)
 		default:
 			body, err := os.ReadFile(filepath.Join("..", "githubapp", "testdata", answer))
 			if err != nil {
@@ -93,12 +110,42 @@ func (a *compareAnswers) calls() (total, most int) {
 // commitNumbered is the commit numbered n.
 func commitNumbered(n int) string { return fmt.Sprintf("%040x", n) }
 
-// attributionRig is a reconcile whose GitHub answers compares from compareAnswers, over a database
-// of the test's own.
+// commitReads is a GitHub stand-in for the read of a deploy's commit the attribution step makes
+// where the compare fails for a reason of the pair (readDeployCommit): the repository holds every
+// commit. It counts each read by repository and commit.
+type commitReads struct {
+	mu   sync.Mutex
+	read map[[2]string]int
+}
+
+func newCommitReads(fake *fakeGitHub) *commitReads {
+	reads := &commitReads{read: map[[2]string]int{}}
+	fake.handle("GET /repos/{owner}/{repo}/commits/{sha}", func(w http.ResponseWriter, r *http.Request) {
+		reads.mu.Lock()
+		reads.read[[2]string{r.PathValue("owner") + "/" + r.PathValue("repo"), r.PathValue("sha")}]++
+		reads.mu.Unlock()
+		_, _ = io.WriteString(w, r.PathValue("sha"))
+	})
+	return reads
+}
+
+// reads is how many times repo's commit was read, and how many reads of any commit were made.
+func (c *commitReads) reads(repo, commit string) (reads, total int) {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	for _, n := range c.read {
+		total += n
+	}
+	return c.read[[2]string{repo, commit}], total
+}
+
+// attributionRig is a reconcile whose GitHub answers compares from compareAnswers and the reads of
+// a deploy's commit from commitReads, over a database of the test's own.
 type attributionRig struct {
 	ctx      context.Context
 	pool     *store.Pool
 	compares *compareAnswers
+	commits  *commitReads
 	r        *Reconcile
 }
 
@@ -106,8 +153,10 @@ func newAttributionRig(t *testing.T) *attributionRig {
 	pool, ctx := deliveryTestPool(t)
 	seedDeliverySettings(t, ctx, pool)
 	fake := newFakeGitHub(t)
-	compares := newCompareAnswers(t, fake)
-	return &attributionRig{ctx: ctx, pool: pool, compares: compares, r: NewReconcile(pool, fake.newTestClient(), events.NewBroker(), unrenamed())}
+	return &attributionRig{
+		ctx: ctx, pool: pool, compares: newCompareAnswers(t, fake), commits: newCommitReads(fake),
+		r: NewReconcile(pool, fake.newTestClient(), events.NewBroker(), unrenamed()),
+	}
 }
 
 // merged stores pull request number of repo, merged at merged with the merge commit merge.

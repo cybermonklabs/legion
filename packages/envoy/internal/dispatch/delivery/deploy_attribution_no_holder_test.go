@@ -46,18 +46,6 @@ func TestAPullRequestNoDeployHoldsHoldsBackNoOtherPullRequest(t *testing.T) {
 		}
 		return asked
 	}
-	triedAt := func() time.Time {
-		t.Helper()
-		var at *time.Time
-		if err := rig.pool.QueryRow(rig.ctx, `select attribution_tried_at from delivery_pull_requests
-			where repo = 'acme/widgets' and number = 1`).Scan(&at); err != nil {
-			t.Fatalf("read acme/widgets#1's attribution_tried_at: %v", err)
-		}
-		if at == nil {
-			return time.Time{}
-		}
-		return *at
-	}
 
 	rig.pass(t)
 	if got := rig.deployOf(t, "acme/gadgets", 1); got != gadgetsHolder {
@@ -73,7 +61,7 @@ func TestAPullRequestNoDeployHoldsHoldsBackNoOtherPullRequest(t *testing.T) {
 			t.Fatalf("pass %d asked %d compares for acme/widgets#1, want 1 to %d: a turn's bound", pass, spent, attributionTurnCalls)
 		}
 		asked += spent
-		ended := triedAt()
+		ended := turnsEnded(t, rig)[1]
 		if !ended.After(tried) {
 			t.Fatalf("after pass %d acme/widgets#1's attribution_tried_at is %v, not after %v: its turn ended with no holder", pass, ended, tried)
 		}

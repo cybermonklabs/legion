@@ -177,9 +177,9 @@ export const FIXTURE_WINDOW = { from: "2026-08-30T00:00:00Z", to: "2026-09-27T20
  *  each run's production job (`widgets-release / widgets-release`) and failed jobs, and project
  *  ACME's four issues, ACME-103 the one open P0 with neither a claim nor a route. Every run is a
  *  push on main. Its expected measures are the prototype's own computeDora with each deploy derived
- *  by its own containment (LEGION-567 slice 2 plan, "How the expected values are produced"), which
- *  counts every deployed pull request's lead time: a deploy from the route the day before #101's
- *  merge, the fixture's first (routeDeployADayBefore), lets Dispatch count #101's too. */
+ *  by its own containment, which counts every deployed pull request's lead time: a deploy from the
+ *  route the day before #101's merge, the fixture's first (routeDeployADayBefore), lets Dispatch
+ *  count #101's too. */
 export async function seedMeasuresFixture(): Promise<void> {
   await sql(
     SETTINGS,

@@ -101,12 +101,16 @@ func checkRepositoryResponseAt(status int, header http.Header, body []byte, repo
 	return nil
 }
 
-// ErrCompareNotFound is GitHub's 404 that is no rate limit on the compare CommitOnBranch reads,
-// always wrapped together with ErrRepositoryUnreadable. GitHub answers it for a repository the
-// installation cannot see and for a pair of commits it cannot compare in a repository it can read,
-// such as one with a commit the repository does not hold, so only a caller that knows the
-// repository readable may take it for an answer about the pair (delivery's attribution step).
-var ErrCompareNotFound = errors.New("GitHub answered 404 for the compare")
+// ErrCompareNotFound is GitHub's answer that it cannot compare the pair CommitOnBranch asks about:
+// the compare's 404 that is no rate limit, always wrapped together with ErrRepositoryUnreadable,
+// and its 422 whose message begins `No commit found`, wrapped together with the error any 422 is.
+// GitHub answers the 404 for a commit or a comparison it does not have in a repository it can read
+// and for a repository the installation cannot see, so only a caller that knows the repository
+// readable may take it for an answer about the pair (delivery's attribution step). No other answer
+// is it, any other 422 included: GitHub documents 422 as "Validation failed, or the endpoint has
+// been spammed", so a throttled compare carries the status of a commit it does not have, and only
+// the message tells them apart.
+var ErrCompareNotFound = errors.New("GitHub cannot compare the pair")
 
 // CommitOnBranch reports whether sha is the head of branch or one of its ancestors.
 // GitHub's compare endpoint returns "identical" for the head and "behind" for an ancestor.
@@ -121,7 +125,10 @@ var ErrCompareNotFound = errors.New("GitHub answered 404 for the compare")
 // ErrCompareNotFound wrapped together with it, so a caller can tell the two apart while every
 // test of ErrRepositoryUnreadable still holds for both. A 403 says the installation may not read
 // the repository. GitHub also returns 404 for a missing commit, so a 404 proves neither that the
-// branch lacks the commit nor that the App cannot read the repository.
+// branch lacks the commit nor that the App cannot read the repository. A 422 returns GitHub's
+// status (StatusError), with ErrCompareNotFound wrapped together with it where the message begins
+// `No commit found`, and alone where it begins with anything else. This read is the one place that
+// decides which of the compare's failures is GitHub's answer about the pair.
 //
 // [GitHub's compare documentation]: https://docs.github.com/en/rest/commits/commits#compare-two-commits
 func (c *Client) CommitOnBranch(ctx context.Context, token, owner, repo, branch, sha string) (bool, error) {
@@ -132,9 +139,15 @@ func (c *Client) CommitOnBranch(ctx context.Context, token, owner, repo, branch,
 	// on its own so a `/` in a branch name travels as %2F.
 	path := repoPath(owner, repo) +
 		"/compare/" + url.PathEscape(branch) + "..." + url.PathEscape(sha) + "?per_page=1&page=2"
-	body, status, err := c.readRepositoryJSON(ctx, token, path, owner+"/"+repo)
+	// readRepositoryJSON's read, made in place: the body of a failed answer, which that read does not
+	// return, is what tells GitHub's 422 for the pair from its other 422s.
+	body, status, header, err := c.Read(ctx, token, path)
 	if err != nil {
-		if status == http.StatusNotFound && errors.Is(err, ErrRepositoryUnreadable) {
+		return false, err
+	}
+	if err := checkRepositoryResponseAt(status, header, body, owner+"/"+repo, c.base+path, c.limitNow()); err != nil {
+		if status == http.StatusNotFound && errors.Is(err, ErrRepositoryUnreadable) ||
+			status == http.StatusUnprocessableEntity && strings.HasPrefix(responseMessage(body), "No commit found") {
 			return false, fmt.Errorf("%w: %w", ErrCompareNotFound, err)
 		}
 		return false, err

@@ -5,7 +5,6 @@ import (
 	"errors"
 	"fmt"
 	"log/slog"
-	"net/http"
 	"time"
 
 	"github.com/jackc/pgx/v5"
@@ -242,21 +241,18 @@ func (c *Branches) commitHolds(
 	return holdAnswerOf(holds), nil
 }
 
-// pairFailure reports whether err, the failure commitHolds answers beside HoldUnknown, is GitHub's
-// answer that it cannot compare the pair: the compare's 404 (githubapp.ErrCompareNotFound, which
-// GitHub answers for a commit a readable repository does not hold as for a repository the App
-// cannot see) or its 422. Only the read of the commit can then say whose failure it is
-// (firstHoldingDeploy). Every other failure is the repository's: a 403 that is no rate limit (the
-// App may not read the repository), the token mint's (ErrTokenMint, an App installed on no
-// repository covering this one among them), a name GitHub's names do not allow, a deployment with
-// no App key, a rate limit, a 5xx and a transport failure.
+// pairFailure reports whether err, the failure commitHolds answers beside HoldUnknown, is the
+// pair's, and is the one place that says whose failure each is. The pair's is GitHub's answer that
+// it cannot compare the pair, githubapp.ErrCompareNotFound, which CommitOnBranch alone decides: the
+// compare's 404 that is no rate limit, which GitHub answers for a commit or a comparison it does
+// not have in a readable repository as for a repository the App cannot see, and its 422 `No commit
+// found`. Only the read of the commit can then say whose failure it is (firstHoldingDeploy). Every
+// other failure is the repository's: any other 422 (a validation failure, or an endpoint GitHub has
+// throttled), a 403 that is no rate limit (the App may not read the repository), the token mint's
+// (ErrTokenMint, an App installed on no repository covering this one among them), a name GitHub's
+// names do not allow, a deployment with no App key, a rate limit, a 5xx and a transport failure.
 func pairFailure(err error) bool {
-	if errors.Is(err, ErrTokenMint) {
-		return false
-	}
-	var status *githubapp.StatusError
-	return errors.Is(err, githubapp.ErrCompareNotFound) ||
-		errors.As(err, &status) && status.Status == http.StatusUnprocessableEntity
+	return errors.Is(err, githubapp.ErrCompareNotFound)
 }
 
 // storeCommitHolds stores GitHub's answer for one pair, whether commit's history holds merge in
