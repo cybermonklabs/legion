@@ -232,6 +232,7 @@ function shellCommands(source: string, start: string | null = ""): Command[] {
   };
 
   while (at < source.length) {
+    const turn = at;
     const char = source[at];
     REDIRECT.lastIndex = at;
     const redirect = source[at + 1] === "(" ? null : REDIRECT.exec(source);
@@ -259,6 +260,12 @@ function shellCommands(source: string, start: string | null = ""): Command[] {
       }
     } else {
       words.push(readWord());
+    }
+    // Every branch above moves on; a stalled one fails here by name, not as a loop filling memory.
+    if (at <= turn) {
+      const code = source.codePointAt(turn)?.toString(16).toUpperCase().padStart(4, "0");
+      const character = `${JSON.stringify(source[turn])} (U+${code})`;
+      throw new Error(`the census's shell lexer stopped moving at index ${turn}, on ${character}`);
     }
   }
   endCommand();

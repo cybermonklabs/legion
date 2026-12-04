@@ -7,9 +7,11 @@
 
 import { expect, test } from "bun:test";
 import { mkdirSync, writeFileSync } from "node:fs";
-import { dirname, join } from "node:path";
+import { delimiter, dirname, join } from "node:path";
 import { fileURLToPath } from "node:url";
+import { hostTool } from "@legion/test-fixtures/host-tools";
 import { temporaryDirectories } from "@legion/test-fixtures/temporary-directories";
+import { versionControlEnvironment } from "@legion/test-fixtures/version-control-environment";
 
 import { rowLimit, runBounded } from "./bounded-subprocess";
 
@@ -18,11 +20,29 @@ const groupFile = fileURLToPath(
   new URL("../../web/scripts/census/groups/scripts.ts", import.meta.url)
 );
 const scratch = temporaryDirectories("census-scripts");
-const childEnv = { HOME: process.env.HOME ?? "", PATH: process.env.PATH ?? "" };
+// The programs themselves, never a mise shim, which fails under the rows' own homes: git for the
+// fixtures and, first on the children's PATH, for the group's own `git ls-files`, and this Bun.
+const hostGit = hostTool("git");
+if (hostGit === null) throw new Error("census-scripts.test.ts needs git on this host's PATH");
+const git: string = hostGit;
+const bun = process.execPath;
+
+/** The environment of every child a row starts: a home of the row's own with no git configuration
+ *  in it (`versionControlEnvironment`), and this process's `PATH` behind git's own directory. Call
+ *  it from a row, so `scratch` removes the home after that row. */
+function rowEnvironment(): Record<string, string> {
+  return {
+    ...versionControlEnvironment(scratch("home")),
+    PATH: [dirname(git), process.env.PATH ?? ""].join(delimiter),
+  };
+}
 
 /** A git repository in a directory of the row's own that holds `files`, each of them added. It
- *  waits for two short children: `git init` and `git add -A`. */
-async function fixtureRepository(files: Record<string, string>): Promise<string> {
+ *  waits for two short children, run with `env`: `git init` and `git add -A`. */
+async function fixtureRepository(
+  files: Record<string, string>,
+  env: Record<string, string>
+): Promise<string> {
   const repo = scratch();
   for (const [relative, content] of Object.entries(files)) {
     const target = join(repo, relative);
@@ -30,14 +50,14 @@ async function fixtureRepository(files: Record<string, string>): Promise<string>
     writeFileSync(target, content);
   }
   for (const argv of [
-    ["git", "init", "-q"],
-    ["git", "add", "-A"],
+    [git, "init", "-q"],
+    [git, "add", "-A"],
   ]) {
     const { code, named, stderr } = await runBounded({
       argv,
       bound: "short",
       cwd: repo,
-      env: childEnv,
+      env,
       from: import.meta.url,
     });
     expect(code, `${named} exited ${code}:\n${stderr}`).toBe(0);
@@ -45,21 +65,24 @@ async function fixtureRepository(files: Record<string, string>): Promise<string>
   return repo;
 }
 
-/** The hits and the counts of the group over `repo`, run in a child of the row's own: a child
- *  inherits no git setting of this process, and its bound stops a group that never returns,
- *  which a synchronous loop in this process could not be. It waits for one short child. */
+/** The hits and the counts of the group over `repo`, run in a child of the row's own with `env`.
+ *  The child takes no git setting of this process and no global or system git configuration. A
+ *  lexer that does not move on throws at once, so the child exits non-zero and the row fails with
+ *  its stderr, which names where the lexer stopped. The child's bound is the backstop for any
+ *  other hang: a loop in this process could not be stopped. It waits for one short child. */
 async function groupRun(
-  repo: string
+  repo: string,
+  env: Record<string, string>
 ): Promise<{ hits: unknown[]; counts: Record<string, number> }> {
   const script =
     `import group from ${JSON.stringify(groupFile)};` +
     `const result = await group.run(${JSON.stringify(repo)});` +
     "console.log(JSON.stringify({ hits: result.hits, counts: result.counts }));";
   const { code, named, stderr, stdout } = await runBounded({
-    argv: ["bun", "--eval", script],
+    argv: [bun, "--eval", script],
     bound: "short",
     cwd: dispatchPackage,
-    env: childEnv,
+    env,
     from: import.meta.url,
   });
   expect(code, `${named} exited ${code}:\n${stderr}`).toBe(0);
@@ -69,20 +92,24 @@ async function groupRun(
 test(
   "a root-invoked shell script that cds into its package places the package script it runs",
   async () => {
-    const repo = await fixtureRepository({
-      "docs/testing.md": "",
-      "packages/proof-editor/package.json": JSON.stringify({ scripts: {} }),
-      "packages/dispatch/package.json": JSON.stringify({
-        scripts: { "root-called": "bun scripts/target.ts" },
-      }),
-      "packages/dispatch/scripts/target.ts": "export const ok = true;\n",
-      "packages/dispatch/e2e/tools/root-caller.sh":
-        "#!/usr/bin/env bash\ncd packages/dispatch || exit 2\nbun run root-called\n",
-      "packages/dispatch/e2e/README.md":
-        "Run from the repository root: `bash packages/dispatch/e2e/tools/root-caller.sh`.\n",
-    });
+    const env = rowEnvironment();
+    const repo = await fixtureRepository(
+      {
+        "docs/testing.md": "",
+        "packages/proof-editor/package.json": JSON.stringify({ scripts: {} }),
+        "packages/dispatch/package.json": JSON.stringify({
+          scripts: { "root-called": "bun scripts/target.ts" },
+        }),
+        "packages/dispatch/scripts/target.ts": "export const ok = true;\n",
+        "packages/dispatch/e2e/tools/root-caller.sh":
+          "#!/usr/bin/env bash\ncd packages/dispatch || exit 2\nbun run root-called\n",
+        "packages/dispatch/e2e/README.md":
+          "Run from the repository root: `bash packages/dispatch/e2e/tools/root-caller.sh`.\n",
+      },
+      env
+    );
 
-    const result = await groupRun(repo);
+    const result = await groupRun(repo, env);
     expect(result.hits).toEqual([]);
     expect(result.counts).toEqual({ items: 3, placed: 3, unplaced: 0 });
   },
@@ -93,20 +120,26 @@ test(
   "the group returns on a form feed, a vertical tab, a no-break space and a byte-order mark in a command",
   async () => {
     // Bash ends a word at none of these characters, so each is part of a word. A lexer that ends
-    // a word at one and never moves past it loops for ever, which the child's bound stops.
+    // a word at one does not move on: it throws at once, naming the index and the character, and
+    // the child exits non-zero, which the row reports with its stderr. The child's bound stays
+    // the backstop for any other hang.
     const scripts = {
       "no-break": "bun run\u00a0lint",
       "form-feed": "bun run a\fb",
       "vertical-tab": "bun\u000brun lint",
     };
-    const repo = await fixtureRepository({
-      "docs/testing.md": "",
-      "packages/proof-editor/package.json": JSON.stringify({ scripts: {} }),
-      "packages/dispatch/package.json": JSON.stringify({ scripts }),
-      "packages/dispatch/scripts/odd-blanks.sh": `\ufeff${Object.values(scripts).join("\n")}\n`,
-    });
+    const env = rowEnvironment();
+    const repo = await fixtureRepository(
+      {
+        "docs/testing.md": "",
+        "packages/proof-editor/package.json": JSON.stringify({ scripts: {} }),
+        "packages/dispatch/package.json": JSON.stringify({ scripts }),
+        "packages/dispatch/scripts/odd-blanks.sh": `\ufeff${Object.values(scripts).join("\n")}\n`,
+      },
+      env
+    );
 
-    const { counts } = await groupRun(repo);
+    const { counts } = await groupRun(repo, env);
     // The one file under a `scripts` directory, and the three package scripts.
     expect(counts.items).toBe(1 + Object.keys(scripts).length);
   },
