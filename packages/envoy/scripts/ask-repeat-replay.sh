@@ -193,39 +193,75 @@ parent_project() {
   printf '%s' "$known"
 }
 
-# owner_items TYPES prints each item named by a state event, in first-event order, as
-# "<id>\t<time>\t<filed at or after the window's end>". Use the item's creation time, not the
-# event time: an older item can have lost its opening event.
-owner_items() {
-  # shellcheck disable=SC2016 # the $ names are jq's
-  jq -rs --argjson types "$1" --arg to "$window_to" "$times"'
-    map(select(.type as $t | $types | index($t)) | select((.payload.id | type) == "string"))
-    | group_by(.payload.id)
-    | map(sort_by(.seq) | {first: .[0], created: (map(.payload.created_at | strings) | first | t)})
+# index_owner_events OWNER indexes its event log once. Each kind's list is in first-event order
+# and carries the item's creation time (an older item can have lost its opening event). Each
+# per-id file keeps the original log order, which ask_event records use; posts and renames still
+# sort by sequence.
+index_owner_events() {
+  local owner="$1" dir="$workdir/items"
+  rm -rf -- "$dir"
+  mkdir "$dir"
+  : >"$dir/ask"
+  : >"$dir/comment"
+  : >"$dir/message"
+
+  # shellcheck disable=SC2016 # the $ names are jq's and awk's
+  jq -rs --argjson asks "$ask_types" --argjson comments "$comment_types" \
+    --argjson messages "$message_types" --arg to "$window_to" --arg owner "$owner" "$times"'
+    def kind:
+      .type as $type
+      | if $asks | index($type) then "ask"
+        elif $comments | index($type) then "comment"
+        elif $messages | index($type) then "message"
+        elif $type == "artifact.renamed" then "rename"
+        else empty end;
+    map(kind as $kind | ((if $kind == "rename" then .payload.artifact.id else .payload.id end) | strings) as $id
+        | {kind: $kind, id: $id, event: .})
+    | group_by([.kind, .id])
+    | map(.[0] as $item | map(.event) as $events
+          | {kind: $item.kind, id: $item.id, events: $events}
+            + (if $item.kind == "rename" then {} else
+                 ($events | sort_by(.seq)) as $ordered
+                 | {first: $ordered[0], created: ($ordered | map(.payload.created_at | strings) | first | t)}
+               end))
     | sort_by(.first.seq)[]
-    | (.first.created_at | t) as $first
-    | "\(.first.payload.id)\t\(.created // $first)\t\(.created != null and .created >= $to)"' "$workdir/events.jsonl"
+    | .kind as $kind | .events as $events | (.id | @uri) as $key
+    | (if $kind == "rename" then empty else
+         (.first.created_at | t) as $first
+         | (($owner + "/" + $kind + "/" + .id) | @uri) as $node
+         | "\($kind)\t\(.id)\t\(.created // $first)\t\(.created != null and .created >= $to)\t\($key)\t\($node)"
+           + (if $kind == "ask" then "\t\($events | length)" else
+                def deleted: .type == ($kind + ".deleted");
+                def edited: .type == ($kind + ".edited");
+                "\t\(any($events[]; .payload.body_truncated == true or .payload.body == null or deleted))"
+                + "\t\(any($events[]; edited or deleted))"
+              end)
+       end),
+      ($events[] | "\($kind)-\($key)\t\(@json)")' "$workdir/events.jsonl" |
+    index_dir="$dir" awk '{
+      tab = index($0, "\t")
+      file = ENVIRON["index_dir"] "/" substr($0, 1, tab - 1)
+      print substr($0, tab + 1) >> file
+      if (close(file) != 0) exit 1
+    }'
 }
 
 # ---- asks ------------------------------------------------------------------------------------------
-# export_asks BASE writes every ask the events of $workdir/events.jsonl name, each read through its
-# node BASE/ask/<id> first; one the token may not read is counted, with every event of it left out.
+# export_asks BASE writes each ask in the owner's index, read through its node BASE/ask/<id>
+# first; one the token may not read is counted, with every event of it left out.
 # Each block an ask was opened from is noted in $workdir/ask-blocks.tsv for export_ask_blocks.
 export_asks() {
-  local base_ref="$1" ask first_at after
-  owner_items "$ask_types" >"$workdir/asks"
-  while IFS=$'\t' read -r ask first_at after; do
+  local base_ref="$1" ask first_at after key node event_count
+  while IFS=$'\t' read -r ask first_at after key node event_count; do
     if [[ "$after" == true ]]; then
       asks_after=$((asks_after + 1))
       continue
     fi
-    if ! node_visible "$base_ref/ask/$ask"; then
+    if ! node_visible "$base_ref/ask/$ask" "$node"; then
       hidden ask "$base_ref/ask/$ask" "$first_at"
       continue
     fi
-    get "/asks/$(uri "$ask")" >"$workdir/ask.json"
-    jq -c --arg id "$ask" --argjson types "$ask_types" \
-      'select(.payload.id == $id and (.type as $t | $types | index($t)))' "$workdir/events.jsonl" >"$workdir/ask-events.jsonl"
+    get "/asks/$key" >"$workdir/ask.json"
     # shellcheck disable=SC2016 # the $ names are jq's
     write_record "ask $ask" '
       $ask[0] as $a | [inputs] as $events
@@ -250,17 +286,17 @@ export_asks() {
            question: .payload.question, options: .payload.options, multiple: .payload.multiple,
            urgency: .payload.urgency, state: .payload.state, answer: .payload.answer,
            resolution: .payload.resolution, previous: .payload.previous})' \
-      -n --slurpfile ask "$workdir/ask.json" --arg project "$project" "$workdir/ask-events.jsonl"
+      -n --slurpfile ask "$workdir/ask.json" --arg project "$project" "$workdir/items/ask-$key"
     jq -r 'select(.record == "ask" and .block_id != null and .block_artifact_id != null)
-      | "\(.block_artifact_id)\t\(.block_id)\t\(.id)"' "$workdir/record.jsonl" >>"$workdir/ask-blocks.tsv"
+      | "\(.block_artifact_id)\t\(.block_id)\t\(.id)\t\(.block_artifact_id | @uri)"' "$workdir/record.jsonl" >>"$workdir/ask-blocks.tsv"
     ask_count=$((ask_count + 1))
-    ask_event_count=$((ask_event_count + $(wc -l <"$workdir/ask-events.jsonl")))
-  done <"$workdir/asks"
+    ask_event_count=$((ask_event_count + event_count))
+  done <"$workdir/items/ask"
 }
 
 # ---- posts -----------------------------------------------------------------------------------------
-# export_posts KIND BASE writes every comment or message (KIND) the events of $workdir/events.jsonl
-# name, each read through its node BASE/<kind>/<id> first: its state events, each with its body
+# export_posts KIND BASE writes each comment or message (KIND) in the owner's index, read through
+# its node BASE/<kind>/<id> first: its state events, each with its body
 # where the event holds it whole (an event's body is cut at what an event carries,
 # body_truncated, and a deleted post's events hold none); the bodies its history keeps (GET
 # /api/v1/{comments,messages}/{id}/history, every page, oldest first: one row for each of its
@@ -270,29 +306,18 @@ export_asks() {
 # The full state events also carry the post's owner and creation time.
 # The reader dates its texts from them using the same rule as a past-time server read.
 export_posts() {
-  local kind="$1" base_ref="$2" types post first_at after reads read_body read_history before page
-  if [[ "$kind" == comment ]]; then types="$comment_types"; else types="$message_types"; fi
-  owner_items "$types" >"$workdir/posts"
-  while IFS=$'\t' read -r post first_at after; do
+  local kind="$1" base_ref="$2" post first_at after key node read_body read_history before page entries
+  while IFS=$'\t' read -r post first_at after key node read_body read_history; do
     if [[ "$after" == true ]]; then
       posts_after=$((posts_after + 1))
       continue
     fi
-    if ! node_visible "$base_ref/$kind/$post"; then
+    if ! node_visible "$base_ref/$kind/$post" "$node"; then
       hidden "$kind" "$base_ref/$kind/$post" "$first_at"
       continue
     fi
-    jq -c --arg id "$post" --argjson types "$types" \
-      'select(.payload.id == $id and (.type as $t | $types | index($t)))' "$workdir/events.jsonl" >"$workdir/post-events.jsonl"
-    # shellcheck disable=SC2016 # the $ names are jq's
-    reads="$(jq -rs --arg kind "$kind" '
-      def deleted: .type == ($kind + ".deleted");
-      def edited: .type == ($kind + ".edited");
-      "\(any(.[]; .payload.body_truncated == true or .payload.body == null or deleted)) \(any(.[]; edited or deleted))"
-    ' "$workdir/post-events.jsonl")"
-    read -r read_body read_history <<<"$reads"
     if [[ "$read_body" == true ]]; then
-      get "/${kind}s/$(uri "$post")" >"$workdir/post.json"
+      get "/${kind}s/$key" >"$workdir/post.json"
     else
       printf 'null\n' >"$workdir/post.json"
       posts_body_skipped=$((posts_body_skipped + 1))
@@ -301,10 +326,11 @@ export_posts() {
     if [[ "$read_history" == true ]]; then
       before=""
       while :; do
-        page="$(get "/${kind}s/$(uri "$post")/history${before:+?before=$(uri "$before")}")"
+        page="$(get "/${kind}s/$key/history${before:+?before=$(uri "$before")}")"
         jq -c '.entries[]' <<<"$page" >>"$workdir/history.jsonl"
-        (("$(jq '.entries | length' <<<"$page")" > 0)) || break
-        before="$(jq -r '.entries[-1].edited_at' <<<"$page")"
+        entries="$(jq -r '.entries | "\(length) \(.[-1].edited_at)"' <<<"$page")"
+        read -r entries before <<<"$entries"
+        ((entries > 0)) || break
       done
     else
       posts_history_skipped=$((posts_history_skipped + 1))
@@ -326,41 +352,44 @@ export_posts() {
                    else [$history | reverse | .[] | {at: (need(.edited_at; "history edited_at") | t),
                                                      body: need(.body; "history body")}] end)}' \
       -n --slurpfile post "$workdir/post.json" --slurpfile history "$workdir/history.jsonl" \
-      --argjson read_history "$read_history" --arg kind "$kind" --arg project "$project" "$workdir/post-events.jsonl"
+      --argjson read_history "$read_history" --arg kind "$kind" --arg project "$project" "$workdir/items/$kind-$key"
     post_count=$((post_count + 1))
-  done <"$workdir/posts"
+  done <"$workdir/items/$kind"
 }
 
 # ---- documents -------------------------------------------------------------------------------------
-# export_document BASE: writes the document $workdir/document.json holds (an entry of an artifact
-# listing) and its versions, read through its node BASE/artifact/<slug> first, and sets
-# document_hidden to 1 where the token may not read it. The rename events are those of
-# $workdir/events.jsonl. What export_ask_blocks reads of it is noted in $workdir/documents.jsonl.
+# document_fields reads the listing entry's fields used outside jq in one call.
+document_fields() {
+  jq -r '"\(.id)\t\(.slug)\t\(.created_at)\t\(.id | @uri)"' "$workdir/document.json"
+}
+
+# export_document BASE ID SLUG CREATED KEY writes the document in document.json and its versions,
+# read through its node BASE/artifact/<slug> first. It sets document_hidden if the token may not
+# read the node and saves the document's read state by id for export_ask_blocks.
 export_document() {
-  local base_ref="$1" slug made decisions form out checked id ref number at
+  local base_ref="$1" id="$2" slug="$3" made="$4" key="$5" decisions form out checked ref number at renames
   document_hidden=0
-  id="$(jq -r '.id' "$workdir/document.json")"
-  slug="$(jq -r '.slug' "$workdir/document.json")"
-  made="$(jq -r '.created_at' "$workdir/document.json")"
   [[ "$id" != null && "$slug" != null && "$made" != null ]] ||
     fail "record document: cannot read field id, slug or created_at of $(jq -c '{id, slug, name}' "$workdir/document.json")"
   ref="$base_ref/artifact/$slug"
   if ! node_visible "$ref"; then
     hidden artifact "$ref" "$made"
     document_hidden=1
-    jq -nc --arg id "$id" '{id: $id, hidden: true}' >>"$workdir/documents.jsonl"
+    jq -nc --arg id "$id" '{id: $id, hidden: true}' >"$workdir/items/document-$key"
     return
   fi
+  renames="$workdir/items/rename-$key"
+  [[ -f "$renames" ]] || renames=/dev/null
   # shellcheck disable=SC2016 # the $ names are jq's
   write_record "document $id" '
     $doc[0] as $d
-    | ([inputs | select(.type == "artifact.renamed" and .payload.artifact.id == $d.id)] | sort_by(.seq)) as $renames
+    | ([inputs] | sort_by(.seq)) as $renames
     | {record: "document", id: $d.id, project: $project, issue_key: $d.issue_key, slug: $d.slug,
        kind: need($d.kind; "kind"), role: ($d.role // null), created_at: ($d.created_at | t),
        names: ([{at: ($d.created_at | t), name: (($renames | first | .payload.previous_name) // need($d.name; "name"))}]
                + [$renames[] | {at: (need(.created_at; "artifact.renamed created_at") | t),
                                 name: need(.payload.artifact.name; "artifact.renamed artifact.name")}])}' \
-    -n --slurpfile doc "$workdir/document.json" --arg project "$project" "$workdir/events.jsonl"
+    -n --slurpfile doc "$workdir/document.json" --arg project "$project" "$renames"
   document_count=$((document_count + 1))
   # A decisions.md as the Decisions view finds one at some time (api/decisions.go
   # issueDecisionsDocument, askreplay's DecisionsDocumentAt), by the names the record just written
@@ -393,7 +422,7 @@ export_document() {
     fail "record version of document $id: cannot read $(sed -n 's/^jq: error[^:]*: //p' "$workdir/jq.err" | head -n 1)"
   jq -c --arg id "$id" --arg ref "$ref" --argjson decisions "$decisions" -s \
     '{id: $id, hidden: false, ref: $ref, decisions: $decisions, versions: [.[] | select(.mime == null) | .number]}' \
-    "$workdir/versions.jsonl" >>"$workdir/documents.jsonl"
+    "$workdir/versions.jsonl" >"$workdir/items/document-$key"
   blocks_document
   while IFS=$'\t' read -r number at form; do
     out="$workdir/version.md"
@@ -446,14 +475,14 @@ export_document() {
 # a pin's 404 `no block` means hidden if the version's own text names it (holds), and absent
 # otherwise. This checks no other block in an ordinary document.
 export_ask_blocks() {
-  local artifact block ask entry encoded number probed id ref
-  while IFS=$'\t' read -r artifact block ask; do
-    entry="$(jq -c --arg id "$artifact" 'select(.id == $id)' "$workdir/documents.jsonl")"
-    [[ -n "$entry" ]] ||
+  local artifact block ask key entry encoded number probed id ref
+  while IFS=$'\t' read -r artifact block ask key; do
+    entry="$workdir/items/document-$key"
+    [[ -f "$entry" ]] ||
       fail "record ask $ask: cannot read field block_artifact_id: $artifact is no document of the ask's owner"
-    [[ "$(jq '.hidden or .decisions' <<<"$entry")" == false ]] || continue
+    ref="$(jq -r 'select((.hidden or .decisions) | not) | .ref' "$entry")"
+    [[ -n "$ref" ]] || continue
     id="$artifact"
-    ref="$(jq -r '.ref' <<<"$entry")"
     encoded="$(block_id_ref "$block")"
     probed="$(probe "$ref#b-$encoded")" || exit 1
     [[ "$probed" != visible ]] || continue
@@ -465,7 +494,7 @@ export_ask_blocks() {
         hidden block "$ref#b-$encoded" ""
         break
       fi
-    done < <(jq -r '.versions[]' <<<"$entry")
+    done < <(jq -r '.versions[]' "$entry")
   done < <(awk -F'\t' '!seen[$1 FS $2]++' "$workdir/ask-blocks.tsv")
 }
 
@@ -512,13 +541,13 @@ else
 fi
 
 export_issue() {
-  local key="$1" made="$2" parent separator document
-  if ! node_visible "dispatch://$key"; then
-    hidden issue "dispatch://$key" "$made"
+  local key="$1" made="$2" parent separator document fields id slug document_made document_key
+  local base_ref="dispatch://$key"
+  if ! node_visible "$base_ref"; then
+    hidden issue "$base_ref" "$made"
     return
   fi
   : >"$workdir/ask-blocks.tsv"
-  : >"$workdir/documents.jsonl"
   get "/issues/$(uri "$key")" >"$workdir/issue.json"
   list_events "$key" "$workdir/events.jsonl"
   # The project of each parent the issue had, read once.
@@ -549,13 +578,16 @@ export_issue() {
                                          parent_project: (if .value == null then null else $projects[0][.value] end)}))}' \
     -n --slurpfile issue "$workdir/issue.json" --slurpfile projects "$workdir/parent-projects.json" "$workdir/events.jsonl"
   issue_count=$((issue_count + 1))
-  export_asks "dispatch://$key"
-  export_posts comment "dispatch://$key"
-  export_posts message "dispatch://$key"
+  index_owner_events "$base_ref"
+  export_asks "$base_ref"
+  export_posts comment "$base_ref"
+  export_posts message "$base_ref"
   jq -c '.artifacts[]?' "$workdir/issue.json" >"$workdir/issue-documents.jsonl"
   while IFS= read -r document; do
     printf '%s\n' "$document" >"$workdir/document.json"
-    export_document "dispatch://$key"
+    fields="$(document_fields)"
+    IFS=$'\t' read -r id slug document_made document_key <<<"$fields"
+    export_document "$base_ref" "$id" "$slug" "$document_made" "$document_key"
   done <"$workdir/issue-documents.jsonl"
   export_ask_blocks
 }
@@ -619,13 +651,14 @@ fi
 get "/projects/$(uri "$project")/artifacts" | jq -c '.[] | select(.issue_key == null)' >"$workdir/project-documents.jsonl"
 while IFS= read -r document; do
   : >"$workdir/ask-blocks.tsv"
-  : >"$workdir/documents.jsonl"
   printf '%s\n' "$document" >"$workdir/document.json"
-  document_id="$(jq -r '.id' "$workdir/document.json")"
-  list_owner_events "/artifacts/$(uri "$document_id")" "$workdir/events.jsonl"
-  export_document "dispatch://$project"
+  fields="$(document_fields)"
+  IFS=$'\t' read -r document_id document_slug document_made document_key <<<"$fields"
+  document_ref="dispatch://$project/artifact/$document_slug"
+  list_owner_events "/artifacts/$document_key" "$workdir/events.jsonl"
+  index_owner_events "$document_ref"
+  export_document "dispatch://$project" "$document_id" "$document_slug" "$document_made" "$document_key"
   ((document_hidden == 0)) || continue
-  document_ref="dispatch://$project/artifact/$(jq -r '.slug' "$workdir/document.json")"
   export_asks "$document_ref"
   export_posts comment "$document_ref"
   export_ask_blocks

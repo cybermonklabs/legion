@@ -38,11 +38,11 @@ readonly blocks_lib_dir
 # blocks runs the Python half.
 blocks() { python3 "${blocks_lib_dir}/dispatch_blocks.py" "$@"; }
 
-# node_visible REF: 0 where the token may read the node REF names, 4 where the route answers 404
-# for it (hidden or gone); any other answer stops the run.
+# node_visible REF [ENCODED_REF]: 0 where the token may read the node, 4 for a 404 (hidden or
+# gone); any other answer stops the run. The export's event index already escaped some refs.
 node_visible() {
   local status=0
-  get "/references?to=$(uri "$1")" >/dev/null 2>"$workdir/get.err" || status=$?
+  get "/references?to=${2:-$(uri "$1")}" >/dev/null 2>"$workdir/get.err" || status=$?
   case $status in
     0 | 4) return "$status" ;;
     *) cat "$workdir/get.err" >&2; fail "reading the node of $1 failed" ;;
