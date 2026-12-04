@@ -360,6 +360,7 @@ packages/envoy:
       - internal/dispatch/workflowstore         # 10 s
       - internal/dispatch/events                # 10 s
       - internal/dispatch/asof                  # 10 s
+      - tlstimeout                              # 10 s
       - internal/dispatch/access                # 8 s
       - internal/dispatch/pmdoc/schemanodes     # 8 s
       - internal/pglisten                       # 8 s
@@ -390,6 +391,7 @@ packages/envoy:
       - agentloop                               # 1 s
       - internal/testwait                       # 1 s
       - internal/nettimeout                     # 0.4 s
+      - legiontasks                             # 0.4 s
       - internal/dispatch/itemblocks
       - internal/dispatch/auth
       - internal/dispatch/specgraph/specgraphtest
@@ -430,6 +432,8 @@ packages/envoy:
       - internal/dispatch/refs/refstest
       - internal/dispatch/textversions/textversionstest
       - internal/dispatch/mergewindow/mergewindowtest
+      - internal/dispatch/mergewindow/conflicts/conflictstest
+      - tlstimeout/tlstimeouttest
       - internal/dispatch/specreport
       - internal/dispatch/specresults
       - cmd/merge-window
