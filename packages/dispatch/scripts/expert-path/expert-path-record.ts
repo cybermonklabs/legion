@@ -126,7 +126,7 @@ function formatCoverage(coverage: Coverage): string[] {
       for (const step of PRESS_STEPS) {
         const { marks, observed, bounded, excluded } = steps[step];
         notes.push(
-          `${cohortLabel(cohort)} ${STEPS[step].title}, full selected window: ${marks} named marks, ${observed} joined with an observed draw, ${bounded} joined with a draw upper bound, ${excluded} excluded. Missing, mismatched or duplicate evidence gives no named timing.`
+          `${cohortLabel(cohort)} ${STEPS[step].title}, full selected window: ${marks} named marks, ${observed} joined with an observed draw, ${bounded} joined with a draw estimate, ${excluded} excluded. Missing, mismatched or duplicate evidence gives no named timing.`
         );
       }
       notes.push(
@@ -318,7 +318,7 @@ export function renderReport(
     "",
     ...context,
     "",
-    "The median averages the two middle values for an even count. The p90 is the value at rank ceil(0.9 × count). A count below 20 gives no timing figures. An endpoint timing without a browser join is not first-screen or press-to-result time. Draw upper bounds are not exact paints. Browser request, server and Event Timing intervals can overlap. Do not add them.",
+    "The median averages the two middle values for an even count. The p90 is the value at rank ceil(0.9 × count). A count below 20 gives no timing figures. An endpoint timing without a browser join is not first-screen or press-to-result time. Draw estimates stay separate from native paints and can fall before or after paint. Draw estimate width is the interval between animation callbacks. It does not bound the paint time or measure the estimate's error. Browser request, server and Event Timing intervals can overlap. Do not add them.",
     "",
     HEADER,
     `|${" --- |".repeat(11)}`,

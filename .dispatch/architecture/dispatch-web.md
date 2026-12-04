@@ -23,10 +23,11 @@ The entry records a past paint, so the content need not still be visible when th
 If live content detaches, Dispatch checks the entry against the first eligible element's timing identifier and when that element matched in the visit.
 The live view counts readable raw text while Markdown formatting is pending. Formatting the same text does not start a new first screen.
 
-Once two visible animation frames give an estimate, Dispatch holds that estimate for up to 1 s.
-That window allows for callbacks observed 12 ms and 77 ms after paint without adding the wait to `duration_ms`.
-If no entry arrives in time, or the page becomes hidden first, Dispatch reports the upper bound as `render_source: frame_bound`, not an exact paint time.
-If the page becomes hidden before both frames, Dispatch reports no estimate.
+The first-screen fallback uses the time of the second animation callback that samples the same visible element.
+Dispatch holds this frame estimate for up to 1 s while it waits for an Element Timing entry.
+This allows for observer callbacks seen 12 ms and 77 ms after paint. The wait does not add to `duration_ms`.
+If no entry arrives in time, or the page becomes hidden first, Dispatch reports the estimate as `render_source: frame_bound`.
+If the page becomes hidden before both samples, Dispatch reports no estimate.
 Leaving the view or signing out cancels any pending first-screen mark.
 
 Four named presses measure from the trusted click or key's native timestamp to the first visible result:
@@ -41,15 +42,18 @@ Only clicks on answer buttons use the fixed `Issue answer` RUM action name.
 Datadog reports Interaction to Next Paint (INP) for the view, not for each answer.
 No margin submission produces a named timing mark.
 In the issue margin, an unanchored issue-level ask leaves **Needs you** when the answer goes out, before the response.
-Named presses and reply display use the two-frame estimate immediately if Element Timing has not supplied a paint.
-To measure either draw, Dispatch requires a visible element that is not marked as pending Markdown.
+Named presses and reply display can use a frame estimate without waiting for a later Element Timing entry.
+Both require an element that was visible and was not marked as pending Markdown.
+For a named write, the next sample can use the same element even if scrolling moved it out of view.
+The element must still be connected on the current surface.
 
 The API transport sends `Dispatch-Timing: 1` on the first watched request.
 The mark takes `request_id` from Dispatch's `Dispatch-Timing-Id` response header and includes the fixed `request_route`.
 The browser measures `request_ms` from the transport attempt, after it sets up the draw observer, through reading the response body.
-`duration_ms` ends at the first draw, whether the HTTP response or a live update drew the result.
+`duration_ms` ends at the observed draw or its frame estimate, whether the HTTP response or a live update drew the result.
 `press_to_mark_ms` ends when Dispatch emits the mark after it has both the draw and the response.
-When Element Timing does not measure the paint, `render_bound_ms` gives the width of the two-frame bound.
+For `render_source: frame_bound`, `render_bound_ms` is the interval between the two animation callbacks.
+It does not bound the paint time or measure the estimate's error.
 The mark includes Event Timing's parts when the browser observed a unique match for the press.
 If the draw survives a route change, Dispatch keeps those numbers with it, not the Event Timing entry.
 Issue marks may include the route's `issue_key`.
@@ -73,6 +77,7 @@ the press and draw and finish by emission. Its exit can follow the draw.
 Each selected issue has its own answer and comment rows. An ask answer uses the issue in the mark.
 The comment request must name that same issue.
 It counts missing or ambiguous evidence without assigning a time to that press.
+The report puts frame estimates in **Draw estimate** rows, separate from native paints.
 The browser request, server handler and Event Timing each have their own row. They can overlap.
 The historical report can time the endpoints, but it cannot attribute those requests to presses.
 It reads the issue from a comment request's path. For an ask answer, it matches the UUID in the

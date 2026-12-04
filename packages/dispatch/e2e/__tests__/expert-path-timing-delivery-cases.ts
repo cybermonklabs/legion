@@ -8,7 +8,7 @@ import {
   ROUTES,
   stamp,
 } from "../../scripts/expert-path/expert-path-inputs";
-import { checkRecord } from "../../scripts/expert-path/expert-path-record";
+import { checkRecord, renderReport } from "../../scripts/expert-path/expert-path-record";
 import { makeReport } from "../../scripts/expert-path/expert-path-report";
 import {
   allSteps,
@@ -151,9 +151,12 @@ test("display recomputes publish, relay, half round trip and draw and counts mis
   const frameBound = { ...display, at, id: "frame-bound", render: "frame_bound" as const };
   input.marks.push(frameBound);
   expect(displayMilliseconds({ ...display, published: undefined })).toBeUndefined();
-  const { rows, coverage } = makeReport(input);
+  const summary = makeReport(input);
+  const { rows, coverage } = summary;
   expect(figures(rows, "display", "configured").count).toBe(20);
-  expect(figures(rows, "display", "configured", "Draw upper bound").count).toBe(1);
+  expect(figures(rows, "display", "configured", "Draw estimate").count).toBe(1);
+  expect(figures(rows, "display", "configured", "Arrival to draw").count).toBe(20);
+  expect(figures(rows, "display", "configured", "Arrival to draw estimate").count).toBe(1);
   expect(coverage.display?.configured).toEqual({
     marks: 25,
     observed: 20,
@@ -166,6 +169,7 @@ test("display recomputes publish, relay, half round trip and draw and counts mis
     unrecognized: 1,
   });
   expect(coverage.display?.all).toMatchObject({ marks: 46, excluded: 5, missingRoundTrip: 1 });
+  checkRecord(renderReport(summary, [], []));
 });
 
 test("delivery log parts rank exact evidence for both cohorts with no transcript", async () => {

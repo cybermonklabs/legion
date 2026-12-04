@@ -49,7 +49,7 @@ export const PRESS_SERVER_PARTS = {
 export type PressStep = keyof typeof PRESS_SERVER_PARTS;
 export const PRESS_STEPS = Object.keys(PRESS_SERVER_PARTS) as PressStep[];
 export const PRESS_TIMING_FIELDS = {
-  "Draw bound width": "renderBound",
+  "Draw estimate width": "renderBound",
   "Event Timing duration": "eventDuration",
   "Event Timing input delay": "inputDelay",
   "Event Timing processing": "processing",
@@ -74,7 +74,7 @@ export const MINIMUM = 20;
 export const HISTORICAL_MODE =
   "Historical mode. No Datadog read. Browser parts not present in these sources are marked as unmeasured.";
 export const PRIMARY = "Whole step";
-export const DRAW_BOUND_PART = "Draw upper bound";
+export const DRAW_BOUND_PART = "Draw estimate";
 export const PRESS_REQUEST_PART = "Browser request";
 export const BUILD_UNKNOWN = "Unattributed";
 export const CLOCK_UNKNOWN = "No asset in this source";
@@ -115,7 +115,7 @@ export const DISPLAY_PARTS = {
   publishToRelay: "Publish to relay",
   halfRoundTrip: "Half socket round trip",
   arrivalToDraw: "Arrival to draw",
-  arrivalToDrawBound: "Arrival to draw upper bound",
+  arrivalToDrawBound: "Arrival to draw estimate",
 } as const;
 
 export interface Evidence {

@@ -1068,7 +1068,14 @@ agent-secrets --ttl 900s --reason "Read Dispatch RUM timings for $TRACKING_ISSUE
 ```
 
 The reader widens each cohort's reading by whole UTC days, up to seven. A row with fewer
-than 20 events gives its count only. A draw upper bound stays separate from an observed draw.
+than 20 events gives its count only.
+
+The report puts frame estimates in **Draw estimate** rows, separate from native paints.
+The browser still sends `render_source: frame_bound` for an estimate.
+For named presses, **Draw estimate width** reports `render_bound_ms`, the time between the two animation callbacks.
+That interval does not bound the paint time or measure the estimate's error.
+The error is unknown without a native paint time for the same draw.
+
 Only custom RUM actions contribute timing rows. The Inbox includes `/credentials/*`, but not
 the separate `/credentials/machine` page. The named presses are opening an Inbox row,
 answering an ask and posting a comment on Issue A, answering an ask and posting a comment on
@@ -1120,8 +1127,9 @@ Current reports require all five delivery parts and every named press's server p
 both cohorts, even when the count is zero.
 Current reports use `Timing report format: 4.` in the same Markdown table.
 
-Display uses the publish and relay stamps, half the socket round trip, and time from arrival
-to draw. The skew between host and relay clocks is unknown. Missing publish stamps give no time.
+Display uses the publish and relay stamps, half the socket round trip, and the time from arrival
+to draw. For a frame estimate, the report labels that last interval **Arrival to draw estimate**.
+The skew between host and relay clocks is unknown. Missing publish stamps give no time.
 
 If a p90 exceeds its target, inspect the ranked sample named in the refusal. Supply `--causes`
 with a JSON file of reviewed causes. Each entry has `row`, `sample`, `cause` and `evidence`.
@@ -1138,7 +1146,7 @@ Use `X-Dispatch-User: live-delivery` to sign in to the loopback fixture.
 Use a fresh Chromium navigation for the Inbox, an issue page, and the agent live view.
 Use the browser context's init script to observe buffered Element Timing entries before the app starts.
 For each page, compare the first-screen action's `duration_ms` with the main content's `renderTime` from that navigation.
-Require `render_source: element`; a `frame_bound` is not an exact paint.
+Require `render_source: element`. `frame_bound` identifies a frame estimate, not a native paint.
 
 Create separate asks for the signed-in user, then answer one in the issue's Conversation tab.
 Require one `dispatch.issue.answer` for the returned completion record.

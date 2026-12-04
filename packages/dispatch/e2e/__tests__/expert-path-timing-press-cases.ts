@@ -244,16 +244,17 @@ test("an issue press without a selected issue is counted but has no issue row", 
   expect(coverage.namedPresses?.all.unassigned).toBe(1);
 });
 
-test("a named press draw upper bound stays separate while its exact request still counts", () => {
+test("a named press draw estimate stays separate while its exact request still counts", () => {
   const input = allSteps();
   const marks = input.marks.map(
     (mark): Mark =>
       mark.id === "inbox-open-1" ? { ...mark, render: "frame_bound", renderBound: 16 } : mark
   );
-  const { rows, coverage } = makeReport({ ...input, marks });
+  const summary = makeReport({ ...input, marks });
+  const { rows, coverage } = summary;
   expect(figures(rows, "inbox-open", "configured").count).toBe(19);
-  expect(figures(rows, "inbox-open", "configured", "Draw upper bound").count).toBe(1);
-  expect(figures(rows, "inbox-open", "configured", "Draw bound width").count).toBe(1);
+  expect(figures(rows, "inbox-open", "configured", "Draw estimate").count).toBe(1);
+  expect(figures(rows, "inbox-open", "configured", "Draw estimate width").count).toBe(1);
   expect(figures(rows, "inbox-open", "configured", `Server GET ${ROUTES.ask}`).count).toBe(20);
   expect(coverage.namedPresses?.configured.steps["inbox-open"]).toEqual({
     marks: 20,
@@ -261,6 +262,9 @@ test("a named press draw upper bound stays separate while its exact request stil
     bounded: 1,
     excluded: 0,
   });
+  expect(renderReport(summary, [], [])).toContain(
+    "19 joined with an observed draw, 1 joined with a draw estimate"
+  );
 });
 
 // These named presses wait for a read or a write: opening a row in the Inbox, answering an ask

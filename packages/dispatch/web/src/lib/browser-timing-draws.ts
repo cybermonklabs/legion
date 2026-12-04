@@ -54,6 +54,7 @@ export function elementDraw(entry: ElementPaint): Draw {
   return { at: entry.renderTime, context: { render_source: RENDER_SOURCE.element } };
 }
 
+// The second sample estimates when the draw appeared. The interval is not a paint bound.
 export function boundedDraw(lower: number, at: number): Draw {
   return { at, context: { render_bound_ms: at - lower, render_source: RENDER_SOURCE.frameBound } };
 }
