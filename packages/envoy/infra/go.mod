@@ -222,5 +222,3 @@ require (
 )
 
 replace github.com/sjawhar/envoy => ../
-
-replace github.com/reearth/ygo => github.com/sjawhar/ygo v1.55.1-sami.14
