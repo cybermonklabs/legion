@@ -12,6 +12,7 @@ import (
 	"github.com/stretchr/testify/require"
 
 	"github.com/sjawhar/envoy/internal/cipher/config"
+	"github.com/sjawhar/envoy/internal/clock/clocktest"
 	"github.com/sjawhar/envoy/internal/testnats"
 	"github.com/sjawhar/envoy/internal/testwait"
 )
@@ -29,35 +30,50 @@ func TestLivezIsLiveWithNoService(t *testing.T) {
 	require.Equal(t, http.StatusOK, livenessStatus(nil))
 }
 
-// /livez answers 200 while the callout loop is turning, idle included, and 503 once it stops:
-// here every decision slot is held by a decision that never returns, so no request can be
-// decided, and the heartbeat, which beats only when it can take a slot, goes stale. The control
-// is the same service idle, which stays live for as long as the stalled one takes to go stale.
+// /livez reports a stalled callout loop so the liveness probe can restart it. Waiting for the
+// stuck decision to start proves it holds the replica's only slot, which the heartbeat needs
+// to renew. The idle replica runs on its own hub and shares the stalled replica's clock. After
+// both heartbeats arm their first tick, advance each tick and wait for the idle heartbeat to
+// arm the next one, proving it finished the current beat. Past the staleness bound, only the
+// stalled replica should report 503; the idle one should still report 200.
 func TestTheLivenessHandlerFailsWhileTheCalloutLoopIsStalled(t *testing.T) {
-	// Not parallel: the idle heartbeat must stay within 200 ms on the wall clock.
-	const bound = 200 * time.Millisecond
+	t.Parallel()
+	const (
+		tick  = 20 * time.Millisecond
+		bound = 200 * time.Millisecond
+	)
+	start := time.Now()
+	fake := clocktest.New(start)
 	keys := testnats.NewCalloutKeys(t)
-	url := testnats.StartWithCallout(t, keys)
+	_, idleURL := testnats.StartWithCalloutServer(t, keys)
+	_, stalledURL := testnats.StartWithCalloutServer(t, keys)
+	idle := startTuned(t, idleURL, keys, Deps{Clock: fake}, Decide, replicaLiveness(tick, bound))
 
-	idle := startTuned(t, url, keys, Deps{}, Decide, replicaLiveness(20*time.Millisecond, bound), replicaSlots(1))
-	time.Sleep(3 * bound)
-	require.Equal(t, http.StatusOK, livenessStatus(idle), "an idle service read as stalled")
-
-	release := make(chan struct{})
+	entered, release := make(chan struct{}), make(chan struct{})
+	wait := testwait.Context(t)
 	stuck := func(context.Context, Deps, []config.NATSService, Request) (Decision, error) {
-		<-release
+		close(entered)
+		select {
+		case <-release:
+		case <-wait.Done():
+		}
 		return Decision{}, nil
 	}
-	stalled := startTuned(t, url, keys, Deps{}, stuck, replicaLiveness(20*time.Millisecond, bound), replicaSlots(1))
+	stalled := startTuned(t, stalledURL, keys, Deps{Clock: fake}, stuck, replicaLiveness(tick, bound), replicaSlots(1))
 	// Registered after startTuned's own Close, so it runs first: Close waits for the decision
 	// it holds, which ends only here.
 	t.Cleanup(func() { close(release) })
-	idle.Close()
 	a := newSession(t, "ses_stuck", 15*time.Minute)
-	go func() { _, _ = connectSession(t, url, a, nil) }()
-	testwait.WithinPolling(t, 5*time.Second, 20*time.Millisecond, "the stalled service's liveness to fail", func() bool {
-		return livenessStatus(stalled) == http.StatusServiceUnavailable
-	})
+	connectSessionInBackground(t, stalledURL, a)
+	testwait.Receive(t, "the stuck decision to take the stalled replica's only slot", entered)
+
+	fake.AwaitArmedCountAt(t, "both replicas' first heartbeat tick", start.Add(tick), 2)
+	for k := 1; k <= 11; k++ {
+		fake.Advance(tick)
+		fake.AwaitArmedAt(t, "the idle replica's next heartbeat tick", start.Add(time.Duration(k+1)*tick))
+	}
+	require.Equal(t, http.StatusServiceUnavailable, livenessStatus(stalled), "the stalled service still read as live")
+	require.Equal(t, http.StatusOK, livenessStatus(idle), "an idle service read as stalled")
 }
 
 // Close ends the heartbeat before it returns, so nothing of a closed replica runs on after it: a
