@@ -18,12 +18,14 @@ It records no session replay, masks page text and removes the query and fragment
 It posts batches to Dispatch's `/api/v2/rum/forward`, not to Datadog from the browser.
 
 The expert-path marks record the first screen of the Inbox, issue page and agent live view.
-Each first screen uses the main content's Element Timing `renderTime` and marks it as `render_source: element`.
+Dispatch prefers the main content's Element Timing `renderTime` and marks it as `render_source: element`.
 The entry records a past paint, so the content need not still be visible when the observer delivers it.
+If live content detaches, Dispatch checks the entry against the first eligible element's timing identifier and when that element matched in the visit.
+The live view counts readable raw text while Markdown formatting is pending. Formatting the same text does not start a new first screen.
 
 Once two visible animation frames give an estimate, Dispatch holds that estimate for up to 1 s.
 That window allows for callbacks observed 12 ms and 77 ms after paint without adding the wait to `duration_ms`.
-If no entry arrives in time, or the page becomes hidden first, Dispatch reports the existing estimate as `render_source: frame_bound`.
+If no entry arrives in time, or the page becomes hidden first, Dispatch reports the upper bound as `render_source: frame_bound`, not an exact paint time.
 If the page becomes hidden before both frames, Dispatch reports no estimate.
 Leaving the view or signing out cancels any pending first-screen mark.
 
@@ -40,6 +42,7 @@ Datadog reports Interaction to Next Paint (INP) for the view, not for each answe
 No margin submission produces a named timing mark.
 In the issue margin, an unanchored issue-level ask leaves **Needs you** when the answer goes out, before the response.
 Named presses and reply display use the two-frame estimate immediately if Element Timing has not supplied a paint.
+To measure either draw, Dispatch requires a visible element that is not marked as pending Markdown.
 
 The API transport sends `Dispatch-Timing: 1` on the first watched request.
 The mark takes `request_id` from Dispatch's `Dispatch-Timing-Id` response header and includes the fixed `request_route`.

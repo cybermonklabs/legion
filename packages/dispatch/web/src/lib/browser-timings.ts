@@ -184,7 +184,7 @@ export function startBrowserVisit(
   startRumView(pattern);
   const main = document.getElementById("main-content");
   if (screen === undefined || start === undefined || main === null || document.hidden) return;
-  cancelFirstScreen = draws.waitForDraw(
+  cancelFirstScreen = draws.waitForFirstScreen(
     (visibility) => stillHere(route, visibility),
     start,
     main,
@@ -196,7 +196,7 @@ export function startBrowserVisit(
         ...(issueKey === undefined ? {} : { issue_key: issueKey }),
       }),
     {
-      firstScreen: true,
+      live: screen === "live",
       stopped: () => {
         cancelFirstScreen = undefined;
       },
@@ -329,7 +329,7 @@ export function drawNamedResult(
   if (namedDraws.size === PRESS_LIMIT) namedDraws.values().next().value?.cancel();
   const route = press.visit;
   const cancel = draws.waitForDraw(
-    (visibility) => stillHere(route, visibility),
+    () => stillHere(route),
     request.at,
     root,
     selector,

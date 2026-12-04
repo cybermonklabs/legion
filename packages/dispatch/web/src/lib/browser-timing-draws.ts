@@ -2,6 +2,7 @@ import { PRESS_LIMIT_MS, RENDER_SOURCE, type RenderTiming } from "./timing-contr
 
 export interface ElementPaint extends PerformanceEntry {
   readonly element: Element | null;
+  readonly identifier: string;
   readonly renderTime: number;
 }
 
@@ -20,10 +21,13 @@ export const DRAW_ATTRIBUTES = [
   "elementtiming",
   "hidden",
 ];
+const LIVE_FIRST_SCREEN_ATTRIBUTES = [...DRAW_ATTRIBUTES, "data-front"];
 
-export function visible(element: Element): boolean {
-  if (element.closest("[hidden], [aria-hidden=true], [data-markdown-pending]") !== null)
-    return false;
+export function visible(element: Element, allowPendingMarkdown = false): boolean {
+  const hidden = allowPendingMarkdown
+    ? "[hidden], [aria-hidden=true]"
+    : "[hidden], [aria-hidden=true], [data-markdown-pending]";
+  if (element.closest(hidden) !== null) return false;
   if (element.checkVisibility?.({ opacityProperty: true, visibilityProperty: true }) === false) {
     return false;
   }
@@ -52,6 +56,31 @@ export function elementDraw(entry: ElementPaint): Draw {
 
 export function boundedDraw(lower: number, at: number): Draw {
   return { at, context: { render_bound_ms: at - lower, render_source: RENDER_SOURCE.frameBound } };
+}
+
+function firstVisibleTarget(root: ParentNode, selector: string, allowPendingMarkdown = false) {
+  for (const element of root.querySelectorAll(selector)) {
+    if (visible(element, allowPendingMarkdown)) return element;
+  }
+}
+
+function twoFrameBound(since: number) {
+  let target: Element | undefined;
+  let lower = 0;
+  return (element: Element | undefined, at: number, queue: () => void): Draw | undefined => {
+    if (element === undefined) {
+      target = undefined;
+      return;
+    }
+    if (at <= since) {
+      queue();
+      return;
+    }
+    if (element === target) return boundedDraw(lower, at);
+    target = element;
+    lower = at;
+    queue();
+  };
 }
 
 export class BrowserDraws {
@@ -83,7 +112,8 @@ export class BrowserDraws {
     drawn: (entry: ElementPaint) => void,
     sample: () => void,
     watchScroll: boolean,
-    attributeFilter = DRAW_ATTRIBUTES
+    attributeFilter = DRAW_ATTRIBUTES,
+    onMutation?: () => void
   ) {
     let frame = 0;
     let watching = true;
@@ -95,7 +125,14 @@ export class BrowserDraws {
         if (watching) sample();
       });
     };
-    const observer = new MutationObserver(queue);
+    const observer = new MutationObserver(
+      onMutation === undefined
+        ? queue
+        : () => {
+            onMutation();
+            queue();
+          }
+    );
     const pause = () => {
       if (!watching) return;
       watching = false;
@@ -123,27 +160,71 @@ export class BrowserDraws {
     };
   }
 
-  /** Prefer an Element Timing paint. Otherwise report the measured two-frame upper bound, not
-   * an exact paint. Only first screens hold that bound for a delayed Element Timing entry. */
   waitForDraw(
-    isCurrent: (visibility?: DrawVisibility) => boolean,
+    isCurrent: () => boolean,
     since: number,
     root: ParentNode & Node,
     selector: string,
     done: (draw: Draw) => void,
     {
-      firstScreen = false,
       stopped,
       timeoutMs = PRESS_LIMIT_MS,
       watchScroll = false,
-    }: { firstScreen?: boolean; stopped: () => void; timeoutMs?: number; watchScroll?: boolean }
+    }: { stopped: () => void; timeoutMs?: number; watchScroll?: boolean }
   ): () => void {
-    let lower: number | undefined;
-    let target: Element | undefined;
+    const finish = (): boolean => {
+      if (!watch.stop()) return false;
+      clearTimeout(timeout);
+      stopped();
+      return true;
+    };
+    const output = (draw: Draw) => {
+      if (finish()) done(draw);
+    };
+    const drawn = (entry: ElementPaint) => {
+      const { element, renderTime } = entry;
+      if (
+        isCurrent() &&
+        Number.isFinite(renderTime) &&
+        renderTime > since &&
+        element?.isConnected &&
+        root.contains(element) &&
+        element.matches(selector) &&
+        visible(element)
+      ) {
+        output(elementDraw(entry));
+      }
+    };
+    const bound = twoFrameBound(since);
+    const sample = () => {
+      if (!isCurrent()) {
+        finish();
+        return;
+      }
+      const target = firstVisibleTarget(root, selector);
+      const draw = bound(target, performance.now(), watch.queue);
+      if (draw !== undefined) output(draw);
+    };
+    const watch = this.watchFrames(root, drawn, sample, watchScroll);
+    const timeout = setTimeout(finish, timeoutMs);
+    return finish;
+  }
+
+  /** A first-screen entry records a past paint, not what is visible at delivery. */
+  waitForFirstScreen(
+    isCurrent: (visibility?: DrawVisibility) => boolean,
+    since: number,
+    root: ParentNode & Node,
+    selector: string,
+    done: (draw: Draw) => void,
+    { live, stopped }: { live: boolean; stopped: () => void }
+  ): () => void {
+    let first: { element: Element; identifier: string; eligibleAt: number } | undefined;
+    let detachedBy: number | undefined;
     let frameBound: Draw | undefined;
     const finish = (): boolean => {
       if (!watch.stop()) return false;
-      if (firstScreen) document.removeEventListener("visibilitychange", onVisibilityChange);
+      document.removeEventListener("visibilitychange", onVisibilityChange);
       clearTimeout(timeout);
       stopped();
       return true;
@@ -158,67 +239,70 @@ export class BrowserDraws {
     const onVisibilityChange = () => {
       if (document.hidden) reportFrameBound();
     };
-    // For a first screen, the entry records what painted, not what is visible at delivery.
     const drawn = (entry: ElementPaint) => {
-      if (
-        !isCurrent() ||
-        !Number.isFinite(entry.renderTime) ||
-        entry.renderTime <= since ||
-        entry.element === null ||
-        !root.contains(entry.element) ||
-        !entry.element.matches(selector) ||
-        (!firstScreen && !visible(entry.element))
-      )
+      const { element, renderTime } = entry;
+      const at = performance.now();
+      if (!isCurrent() || !Number.isFinite(renderTime) || renderTime <= since || renderTime > at) {
         return;
-      if (
-        frameBound !== undefined &&
-        performance.now() - frameBound.at >= FIRST_SCREEN_ELEMENT_WAIT_MS
-      ) {
+      }
+      if (frameBound !== undefined && at - frameBound.at >= FIRST_SCREEN_ELEMENT_WAIT_MS) {
         reportFrameBound();
+        return;
+      }
+      // Chromium withholds detached nodes. Only the visit's first eligible match can stand in.
+      if (element !== null) {
+        if (!element.isConnected || !root.contains(element) || !element.matches(selector)) return;
+      } else if (
+        first === undefined ||
+        first.element.isConnected ||
+        entry.identifier !== first.identifier ||
+        renderTime < first.eligibleAt ||
+        (detachedBy !== undefined && renderTime > detachedBy)
+      ) {
         return;
       }
       output(elementDraw(entry));
     };
-    const bound = () => {
+    const rememberFirst = (element: Element | undefined, at: number) => {
+      if (first !== undefined || element === undefined) return;
+      const identifier = element.getAttribute("elementtiming");
+      if (identifier) first = { element, eligibleAt: at, identifier };
+    };
+    const bound = twoFrameBound(since);
+    const sample = () => {
       if (!isCurrent()) {
         finish();
         return;
       }
-      let result: Element | undefined;
-      for (const found of root.querySelectorAll(selector)) {
-        if (!visible(found)) continue;
-        result = found;
-        break;
-      }
-      if (result === undefined) {
-        target = undefined;
-        lower = undefined;
-        return;
-      }
       const at = performance.now();
-      if (at <= since) {
-        watch.queue();
-        return;
+      const target = firstVisibleTarget(root, selector, live);
+      if (live) {
+        rememberFirst(target, at);
+        if (first !== undefined && !first.element.isConnected) detachedBy ??= at;
       }
-      if (target !== result || lower === undefined) {
-        target = result;
-        lower = at;
-        watch.queue();
-        return;
-      }
-      const draw = boundedDraw(lower, at);
-      if (!firstScreen) {
-        output(draw);
-        return;
-      }
+      const draw = bound(target, at, watch.queue);
+      if (draw === undefined) return;
       frameBound = draw;
       watch.pause();
       clearTimeout(timeout);
       timeout = setTimeout(reportFrameBound, FIRST_SCREEN_ELEMENT_WAIT_MS);
     };
-    const watch = this.watchFrames(root, drawn, bound, watchScroll);
-    let timeout = setTimeout(finish, timeoutMs);
-    if (firstScreen) document.addEventListener("visibilitychange", onVisibilityChange);
+    // A target added after our frame callback may paint before the next one.
+    const onMutation = () => {
+      if (first !== undefined || !isCurrent()) return;
+      const at = performance.now();
+      rememberFirst(firstVisibleTarget(root, selector, true), at);
+    };
+    const watch = this.watchFrames(
+      root,
+      drawn,
+      sample,
+      false,
+      live ? LIVE_FIRST_SCREEN_ATTRIBUTES : DRAW_ATTRIBUTES,
+      live ? onMutation : undefined
+    );
+    let timeout = setTimeout(finish, PRESS_LIMIT_MS);
+    document.addEventListener("visibilitychange", onVisibilityChange);
     return finish;
   }
 }
