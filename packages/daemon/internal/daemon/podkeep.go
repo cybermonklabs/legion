@@ -27,6 +27,10 @@ import (
 // keeps the pod: it found work that no branch or tag on origin holds, or it could not be made, and
 // the round is over a drift the pod's roles can keep working under, or the read
 // protects an unused post-pause disk even over breaking drift (read.allHeads).
+// The roles can keep working under the drift of a round the project's controller asked for, and
+// of a round the walk opened only for a start or a claim of a role the pod was built without
+// (runtime.DriftRoles, a kind that drains and that a start waits on): every role the pod was built
+// with keeps working in it, and only the waiting role cannot start until the pod is replaced.
 // A kept volume that the next pod mounts is no exception: R7 keeps the pod since a replacement
 // would stop the turn that runs at the bound and its subagents although the volume keeps the files.
 // Except for an unused post-pause disk, a round over breaking drift replaces
@@ -45,7 +49,9 @@ func roundKeeps(reasons string, read workspaceRead) bool {
 // so can later breaking drift, except over a held pod a waiting launch needs whose
 // keep the controller was told of, while that keep stands
 // (podHolds.keptForWaitingLaunch); that round's own read decides whether the pod
-// can go. A failed record write leaves the round open for another sweep. group
+// can go. Whether the keep holds back a round for a start or a claim that waits on
+// the pod is podKeepStands' to say. The idle release reads the same row as its own
+// decline. A failed record write leaves the round open for another sweep. group
 // holds its claims.
 func (s *supervision) keepPodForRound(ctx context.Context, issue, round, pod, reasons string, read workspaceRead, group []supervise.Claim) {
 	keep, err := s.supervisor.store.PodKeepOf(ctx, s.plan.project, issue)
@@ -68,6 +74,45 @@ func (s *supervision) keepPodForRound(ctx context.Context, issue, round, pod, re
 		s.log.Error("supervise: record the update round's keep of its pod; nothing was replaced, the round stays open, and the next sweep reads the workspace again",
 			append([]any{"issue", issue, "round", round, "pod", pod, "error", err}, read.attrs()...)...)
 	}
+}
+
+// podKeepStands is the one statement of when a decline of pod, the issue's pod, holds back at now
+// the round that only a start or a claim that waits on the pod would open (waitingStartDrift,
+// rolesDrift): a round over drift that breaks nothing, whose read would keep a pod that holds work
+// (roundKeeps). The decline holds that round back where both are so:
+//
+//   - the decline still stands for pod (pods.IdleDecline.Stands, which says what ends one): a
+//     round opened before it ends would ask every role again, and its read would find the same
+//     work;
+//   - the decline's last read began at since or after it (pods.IdleDecline.CheckedSince), where
+//     since is when the oldest wait on the pod began (waitBegan): a read made before every such
+//     wait began was made for nothing that waits now, and no round has asked the roles to push
+//     for these waits, so the round opens, and its own read keeps the pod again or replaces it.
+//
+// The decline is the one row of the issue (store.Store.IdleDeclineOf), whoever wrote it: an
+// earlier round's keep of the pod (recordPodKept), the idle release's own decline of it, or the
+// close of a left pod. No row is no keep. No decline holds back a round over drift that breaks the
+// pod, which the walk opens without asking this (reconcileIssuePodUpdate), or a round the
+// project's controller asks for (requestPodUpdate). group is the issue's claims as the sweep read
+// them (podUpdateGroups, which leaves the retired out: they run nothing that could change the
+// workspace).
+func (s *supervision) podKeepStands(ctx context.Context, issue, pod string, group []supervise.Claim, since, now time.Time) (bool, error) {
+	declined, err := s.supervisor.store.IdleDeclineOf(ctx, s.plan.project, issue)
+	if err != nil {
+		return false, err
+	}
+	return declined.Stands(declineView(issue, pod, group), now) && declined.CheckedSince(since), nil
+}
+
+// declineView is the view of issue's pod the decline rule reads (pods.IdleDecline.Stands): the pod,
+// and of each claim of group what can end a decline, its role, state, newest start row and newest
+// turn.
+func declineView(issue, pod string, group []supervise.Claim) pods.IdleView {
+	view := pods.IdleView{Issue: issue, PodUID: pod, Claims: make([]pods.IdleClaim, 0, len(group))}
+	for _, c := range group {
+		view.Claims = append(view.Claims, pods.IdleClaim{Role: c.Role, State: c.State, LastStartRow: c.LastStartRow, LastTurnStart: c.LastTurnStart})
+	}
+	return view
 }
 
 // recordPodKept writes the record of a round's keep of pod, the issue's pod of round, for read

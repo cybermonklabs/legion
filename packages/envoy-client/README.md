@@ -139,9 +139,12 @@ stream's end only when it holds none, so a message stored for it before it regis
 A registration answer that reports a gap
 or names another stream, and a frame that carries `Envoy-Gap`, call the host's `gap` once. `close`
 answers every unsettled frame, and every later one, `nak`.
-`streamStores` (`@legion/envoy-client/stream-topics`) says whether the stream stores a topic; the
-listener refuses to register a `notifications.` topic it does not, so every followed topic is one
-the relay carries.
+No client judges whether the stream stores a topic it registers or follows: the subjects a client
+was built with can be older than the deployed stream's, which during a roll hold a newer build's
+too. The listener judges each topic on a fresh read of the deployed stream's subjects, and keeps a
+topic nothing captures yet in the session's row and its consumer's filter, with a warning. The one
+check on a client's own compiled list is `pi-envoy`'s refusal of a deployment role topic
+(`ENVOY_ROLE_TOPICS`) under no kind `STORED_TOPIC_KINDS` names.
 
 ## The delivery ledger
 
@@ -174,7 +177,12 @@ the host, so a caller told `false` - the host moved while the write waited behin
 before it, or the write failed - reports the loss rather than settling the frame in silence.
 
 The state holds the topics the session follows, so a host can follow them again after the
-listener reaped its interests;
+listener reaped its interests, and the person's unfollows whose release the listener has not
+confirmed: `followedChanged(unfollowed)` records them, and `released(topics)` or a follow again
+forgets them.
+A resume releases such a topic by `releasedOnResume(entry, state, followedNow)` rather than follow
+it from the listener's entry.
+An older client ignores the added `unfollowed` field.
 `restore(snapshot)` loads what a host persisted, dropping expired ledger entries and keeping the
 state at any age. A write carries the state only when it changed. A frame the host fails to show is answered `nak` and sent again, and
 on its third delivery the host shows a notice naming it instead (`showFailureNotice`); a host whose
@@ -197,20 +205,26 @@ what a restart follows again: its own agent subject and every topic it follows b
 subject it holds for a role, and a topic reaching a private stream subject.
 `reachesPrivateStreamSubject(ownAgentSubject, topic, roles?)` is the listener's own rule,
 `privateStreamSubjects` and `ReachesPrivateStreamSubject` in
-`packages/envoy/internal/bus/stream.go`, which a host's registration applies too: another session's
-agent subject, a failed-delivery lane on an agent subject or a team topic, a controller notice lane
-of a project whose controller role `roles` does not name, or a wildcard reaching one. A session
-holding that role registers its own project's lane, since its consumer is the only way the notice
-reaches it (`controllerNoticeRole` names the role a lane is for). `rememberedTopics(topics)` is what
-a restore follows again from a persisted state: every subject but agent subjects and role lanes.
-`streamDeliversNothing(topic)` is the topic a registration must not carry: a `notifications.` topic
-no stream subject captures and no role lane, which the listener leaves out of the row it stores,
-naming it in a warning. `refuseUncapturedTopics(sessionID, ownAgentSubject, topics)` throws that
-warning's own wording for every topic a caller named by hand that a host's subscribe tool refuses,
-which is such a topic unless it reaches a private stream subject, where the listener's own warning
-says so instead. The sentence is `@legion/contracts`'s `uncapturedTopicRefusal`:
-`packages/contracts/scripts/gen-go.ts` emits it as the `contracts.UncapturedTopicRefusal` the
-listener's warning returns, so a reword reaches both languages from one place.
+`packages/envoy/internal/bus/stream.go`, which a host's registration applies too; `roles` names
+the controller roles the session holds.
+A session holding a project's controller role registers that project's lane, since its consumer
+is the only way the notice reaches it (`controllerNoticeRole` names the role a lane is for).
+`rememberedTopics(topics)` is what a restore follows again from a persisted state: every subject
+but agent subjects and role lanes.
+`registrationTopics(ownAgentSubject, followed, roles?)` is what every registration carries: the
+session's own agent subject and every followed topic but one reaching a private stream subject.
+It leaves out no topic for being outside the stream subjects this build was compiled with, and
+`expandSubscriptionTopics` (`@legion/envoy-client/transport`) carries the base of every `<base>.>`
+it expands for the same reason. For a topic no deployed stream subject captures yet, the listener
+answers a warning in the words of `@legion/contracts`'s `uncapturedTopicWarning`, which
+`packages/contracts/scripts/gen-go.ts` emits as `listenerwire.UncapturedTopicWarning`. A host's
+subscribe tool shows its caller the listener's warnings through
+`warningsForNamedTopics(answer, named)`: every warning but the uncaptured-topic warning of a
+topic the caller did not name in this call, such as the base a named `X.>` adds or another topic
+the session follows. That topic stays registered, and the listener still logs its warning. The
+function reads a warning as the uncaptured-topic warning only when it is the exact text
+`uncapturedTopicWarning` builds for its topic and the answer's `session_id`. A host registers on
+every subscribe call, so a caller that names a followed topic again is shown its warning again.
 
 ## NATS connection
 
@@ -255,8 +269,8 @@ closes a dial during its handshake, as
 nats-server does to a CONNECT that comes more than 2 s after its INFO, fails it at once
 (`patches/nats@2.29.3.patch`). A failed connect is logged as
 `natsDialFailure(named, error, presenting)`: `could not connect to NATS at <servers> presenting
-<credential>: <reason>`, built once for every caller (pi-envoy, the channel server, the e2e bridge,
-`nats-stream` and `dispatch-user-turns`). The servers are named by the setting that holds them
+<credential>: <reason>`, built once for every caller (pi-envoy and the channel server). The
+servers are named by the setting that holds them
 (`natsServersForLog(setting, count)`: `the server ENVOY_NATS_URL names`, `the 2 servers
 envoy.natsUrls in <file> names`), never by any part of their text: a server's text can be a
 credential, and every rule that tried to tell a host from a secret by its spelling missed one. The
@@ -335,13 +349,43 @@ means carrying the patch to the new version.
 tests run: a TCP proxy whose `freeze()` stops forwarding on, and stops reading, the connections
 open at that moment without closing either side, and which records when each connection was
 accepted, first subscribed and closed; a real natsd and listener that each stack builds with
-`go build` from `packages/envoy` into its own scratch directory (its `monitorUrl` is natsd's
-monitoring port); and `runFreezeScenario`, the freeze both plugins' stall tests put their session
-through. The stack's listener answers `consumer`, so the scenario checks consumer delivery across
-the freeze: the connection nats.js dials in place of the frozen one subscribes the relay subject
-again (`/connz`), the session's `envoy_sessions` entry names a new epoch, and the message sent
-during the freeze and one sent after it are each shown once, neither as a replay. A test that
-uses the stack runs only with `LEGION_E2E_ENVOY_STACK=1`.
+`go build` from `packages/envoy` into its own scratch directory, or starts from the directory
+`LEGION_ENVOY_STACK_BIN` names (its `monitorUrl` is natsd's monitoring port); and
+`runFreezeScenario`, the freeze both plugins' stall tests put their session through. The stack's
+`exited()` names natsd or the listener once either has exited, with its exit code or signal, and
+each live wait (`@legion/test-fixtures/wait`'s `until`) checks it on every
+poll, so a process that exits mid-row fails the wait by name rather than at the command's guard.
+A `signal` handed to `startEnvoyStack` stops a start still in progress: the start ends its build or
+its wait, stops the processes it started and rejects. `startStoppableEnvoyStack` keeps a start with
+that stop: a live describe's `beforeAll` starts the stack with it and its `afterAll` calls the
+`stop` it answers, which aborts a start still running and stops a stack that started, so a
+`beforeAll` the guard cut off leaves nothing running.
+The stack's listener answers `consumer`, so the scenario checks consumer delivery across the
+freeze: the connection nats.js dials in place of the frozen one subscribes the relay subject again
+(`/connz`), the session's `envoy_sessions` entry names a new epoch, and the message sent during the
+freeze and one sent after it are each shown once, neither as a replay. A test that uses the stack
+runs only with `LEGION_E2E_ENVOY_STACK=1`. This package's two stall files run from this directory
+through a script each, `LEGION_E2E_ENVOY_STACK=1 bun run test:stall:nats`
+(`src/__tests__/nats-stall.test.ts`) and `LEGION_E2E_ENVOY_STACK=1 bun run test:stall:session`
+(`test/session-stall.ts`, whose name `bun test` does not discover). The newer-subject delivery row
+(`src/__tests__/newer-subject-delivery.test.ts`) runs the same way, through
+`LEGION_E2E_ENVOY_STACK=1 bun run test:newer-subject`. Each script is the command its
+step in the `envoy-session-stall` job queues in that job's harness pool, with the one guard of that
+command, its `--timeout`, and the row-deadline preload. `bun run test` is not that command: its
+first command's guard, 45000 ms, is far shorter than the stack's start when it builds natsd and
+the listener itself: under the calibrated load a run of the pi-envoy freeze row spent up to
+558.0 s outside its row, most of it that start (the tester's Job infra-6556-t-fza-nrpfj).
+
+`LEGION_ENVOY_STACK_BIN`, when set and not empty, names an absolute directory holding `natsd` and
+`listener` built from this checkout (from `packages/envoy`,
+`go build -o <dir>/ ./internal/testnats/cmd/natsd ./cmd/listener`): each stack starts those two
+and builds nothing, and refuses to start when the value is not absolute or either binary is not a
+regular file there. The `envoy-session-stall` job links the two once into such a directory before
+its pool starts and sets the variable on each step whose suite starts this stack, so none of those
+suites links them beside rows that read real clocks. The three scripts' guards are sized on stacks
+started that way, so run them as the job does: link the two first and add
+`LEGION_ENVOY_STACK_BIN=<dir>` to each command above. A start that builds the two itself can take
+longer under load than the guard leaves it.
 
 `@legion/envoy-client/test/dispatch-stack` (Bun only, not built, in `test/`) is the same shape for
 a real Dispatch server: it builds `./cmd/dispatch` with `go build` from `packages/envoy` into its
@@ -1292,6 +1336,7 @@ next one:
 | a token | answers every caller, and both schedules start over |
 | a pod session not registered yet | trades again 2 s later, doubling to 30 s, so the trade after a registration lands is at most 30 s away; that trade has its own 30 s |
 | no answer within 30 s, no connection, a 5xx, a 408 or a 429, a DPoP refusal, a 4xx naming no OAuth error, an answer that is not the grant's, an identity source that could not be read | trades again 15 s later, doubling to 5 minutes, the Go client's schedule |
+| a 503 with `Retry-After`, as the broker answers while it cannot read the key set of the identity's issuer | trades again after the larger of the row above's step and that wait, a wait above 60 s read as 60 s; no trade of the client, a `proxyPlaceholder` among them, goes sooner, and a live token in hand still answers every caller |
 | a refusal no trade cures | ends; a call before the next slot is told the same refusal with no trade |
 
 The loop logs through `console.warn`, as the Go client does: a pod session not registered yet
@@ -2379,3 +2424,32 @@ answers that request and records the same verdict on every document the request 
 the version the request names. The output names the state, the version and the actor that
 Dispatch recorded, and says when the review also answered an open request. A refusal starts with
 Dispatch's code.
+
+`dispatch answer --ask <id> [--option <label>]... [--text-file <path>] --edited-at <time|null>`
+answers an open ask in the name of the person the credential names: what that person's answer on
+the ask's card records (`answerCommand`, `src/dispatch-commands/answer.ts`). `--option` names an
+option by its label, as the ask lists it, and is repeated for a multi-select ask; `--text-file`
+reads the answer's own words (`-` reads stdin), and `--text` gives them inline. `--edited-at`
+names the wording of the ask the caller read: the time the `Edited:` line of `dispatch read`
+prints for an edited ask, or the literal `null` for an ask that `dispatch read` shows no such line
+for. The command refuses a call with neither an option nor a text, with no `--edited-at`, and with
+an `--ask` that is not a whole ask id or a `dispatch://` reference holding one, before any request
+(exit 2). It reads the ask first (`GET /api/v1/asks/{id}`), and refuses an ask off the reference
+that names it, and an approval request, before any write (exit 2): an approval's answer is a
+review of a document version, and the refusal says the person reviews it on the document's page
+in Dispatch. It names no command, since AskGate does not review `dispatch review`. Then it
+posts `{selected, text, expected_edited_at, actor}` to `POST /api/v1/asks/{id}/answer`
+(`DispatchClient.answerAsk`): the options chosen, or an empty list; the text, or null; the
+`edited_at` that `--edited-at` names, null for `null`; and the session as the actor. The command's
+own read never stands in for the caller's `--edited-at`, so an answer is never recorded for a
+wording the caller did not read. Dispatch takes the person and the scopes from the credential,
+and records the session beside the person. An ask whose `edited_at` is no longer the one named is
+refused `409 ASK_EDITED`, and nothing is recorded: the command prints the code, says the ask
+changed after you read it, and names the `dispatch read --ref` that reads it again (exit 1). The
+route needs the `person` scope, so Dispatch refuses a credential without it
+`403 OAUTH_SCOPE_REQUIRED`. Every other refusal, `400 INVALID_ANSWER`, `409 ASK_CLOSED`,
+`409 ASK_RESOLVED` and `409 ISSUE_CLOSED` among them, is printed after its code (exit 1). The
+output names the ask, its issue, the person and the session Dispatch recorded, and the options and
+the text of the answer it holds. AskGate reviews the call, and the CLI asks for its marker
+(`gatedWrite`, `src/askgate-marker.ts`), as for a comment; `dispatch api` refuses a POST to the
+answer route in such a session and names `dispatch answer`.

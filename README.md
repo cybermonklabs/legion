@@ -142,7 +142,10 @@ bun run docs:dev
 You need Bun at the version `.bun-version` pins and Go at the minimum version `go.work`
 names. The default `GOTOOLCHAIN=auto` downloads that toolchain when the installed Go is older;
 `GOTOOLCHAIN=local` refuses instead. `go.work` binds the two Go modules, `packages/daemon` and
-`packages/envoy`; `tools/` is a module of its own workspace (`tools/go.work`), whose quality report
+`packages/envoy`, for the daemon's builds. `packages/envoy` has a workspace of its own
+(`packages/envoy/go.work`), so every go command run there selects the versions its own `go.mod`
+selects, as the Envoy image's build and the release builds do, and the daemon's requirements never
+raise them. `tools/` is a module of its own workspace (`tools/go.work`), whose quality report
 publishes no release; the TypeScript packages and the documentation site are Bun workspaces of the
 root `package.json`.
 
@@ -197,8 +200,9 @@ machine's CPU count, so the harness that starts it (`packages/pi-shared/test/omp
 `ompEnv`) sets each pool to four, the size CI's runners give it: one such omp held 269 threads
 on a 64-CPU machine and holds 40 with the pools set.
 
-pi-legion's `test` script also names `--timings=test-timings.json`, each test file's duration on
-CI's runner, so that its four workers start the slowest files first. Without it Bun hands the
+pi-legion's `test:main` script, the first command of its `test` script, also names
+`--timings=test-timings.json`, each test file's duration on CI's runner, so that its four workers
+start the slowest files first. Without it Bun hands the
 files out in its own order, and the step lasted as long as the worker that drew a long file last:
 in five runs of 2026-11-27 that gave Bun no durations, the 224 s
 `legion-stall-watchdog-omp.test.ts` started 142 s to 298 s into the step and ended it each time

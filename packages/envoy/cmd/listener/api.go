@@ -228,15 +228,32 @@ func writeListRefilling(w http.ResponseWriter) {
 // take whole, or a session id or role whose KV key would make a subject too long (bus.ErrTooLarge),
 // is a 413, and any other refusal, a topic or key NATS does not accept in a subject
 // (bus.ErrInvalidSubject) or a key outside nats.go's key alphabet (bus.ErrInvalidKey: `ses:bad`), a
-// 400. Any other failure is status with message. It returns the status it wrote: a caller that
-// also records the answer (requestRecord, request_record.go) reads this one classification back
-// instead of repeating it, so no record can disagree with the response that was sent.
+// 400. A write that lost its compare-and-set to other listeners' writes on every attempt and ends
+// as session.ErrWriteConflict, or as the interest writer's own give-up,
+// store.ErrInterestTopicsNotMerged or store.ErrInterestTopicsNotRemoved, wrote nothing and is a
+// 503 with Retry-After: 1, whatever status the caller names, whose message is busUnansweredPrefix
+// followed by err. Deployed envoy-client reads a 503 as the bus not answering only when its error
+// opens with that prefix (isBusUnanswered, packages/envoy-client/src/transport.ts), and any other
+// 503 of a registration, but the edge's repositories_unknown (github_withheld), as a refusal that
+// left the session no consumer (refusalKind, packages/envoy-client/src/inbound-outage.ts), which a
+// write another writer beat is not. A message the caller already opened with busUnansweredPrefix
+// (writeBusUnavailable) is kept whole. Any other failure is status with message. It returns the
+// status it wrote: a caller that also records the answer (requestRecord, request_record.go) reads
+// this one classification back instead of repeating it, so no record can disagree with the
+// response that was sent.
 func writeNATSError(w http.ResponseWriter, err error, status int, message string) int {
 	switch {
 	case errors.Is(err, bus.ErrTooLarge):
 		status, message = http.StatusRequestEntityTooLarge, err.Error()
 	case errors.Is(err, bus.ErrRefused):
 		status, message = http.StatusBadRequest, err.Error()
+	case errors.Is(err, session.ErrWriteConflict), errors.Is(err, store.ErrInterestTopicsNotMerged),
+		errors.Is(err, store.ErrInterestTopicsNotRemoved):
+		w.Header().Set("Retry-After", "1")
+		status = http.StatusServiceUnavailable
+		if !strings.HasPrefix(message, busUnansweredPrefix) {
+			message = fmt.Sprintf("%s: %s", busUnansweredPrefix, err)
+		}
 	}
 	writeJSONError(w, status, message)
 	return status
@@ -294,13 +311,14 @@ const lateFrameUnsettledPrefix = "envoy: delivery of the late role forward could
 const earlierAttemptInProcessPrefix = "envoy: an earlier attempt of this message is still being stored"
 
 // notSentPrefix opens the body of the 503 a send or publish gets when the bus refused its message
-// before it sent anything, because the deployed stream, as this listener's client last read its
-// subjects, does not capture a topic this build stores (bus.ErrSubjectNotDeployed): a hub move's
-// quiesce, or an operator's edit of the subjects. It is deliberately not busUnansweredPrefix: the
-// bus was never asked, so "the message bus did not answer" would send an operator looking for an
-// outage, and a sender could not tell it from a 5xx after which the message may have arrived. It
-// is contracts.MessageNotSentPrefix, which envoy-client's transport reads as a message nothing
-// stored, so its sender may send it again once the stream captures the topic.
+// before it sent anything, because the deployed stream does not capture a topic this build stores,
+// as a read of its subjects made for the publish confirms (bus.ErrSubjectNotDeployed): a hub
+// move's quiesce, or an operator's edit of the subjects. It is deliberately not
+// busUnansweredPrefix: the bus was never asked, so "the message bus did not answer" would send an
+// operator looking for an outage, and a sender could not tell it from a 5xx after which the
+// message may have arrived. It is contracts.MessageNotSentPrefix, which envoy-client's transport
+// reads as a message nothing stored, so its sender may send it again once the stream captures the
+// topic.
 const notSentPrefix = contracts.MessageNotSentPrefix
 
 // grantGuardPrefix opens the error of the answer POST /v1/roles/set gives a soft claim the grant
@@ -457,9 +475,10 @@ func notSent(err error) bool {
 // replaced, with a client instance of its own, while that process's claim still stands, and none
 // of its registrations clears a record the guard reads against that claim. On a 503
 // envoy-client's setRole makes its two attempts, 250 ms apart, and rejects
-// (packages/envoy-client/src/transport.ts), and a rejected claim stops the pane
-// (packages/pi-shared/src/legion-claim-core.ts, stopAfterRegistration). setRole reads a 409
-// carrying error, role and holder as a claim not granted that names its holder, and both
+// (packages/envoy-client/src/transport.ts), and the Legion claim boot makes the claim again after
+// a growing wait (claimRoleAgainOnBusy, packages/pi-shared/src/legion-claim-core.ts): a 503 asks
+// for the claim again, while this refusal names the session that holds the role. setRole reads a
+// 409 carrying error, role and holder as a claim not granted that names its holder, and both
 // harnesses ask again on their own cadence for as long as that holder is their own session
 // (packages/claude-envoy/src/legion-claim.ts, packages/pi-envoy/src/registration-state.ts): the
 // wait a standing claim of another process gets. claude-envoy asks for no longer than
@@ -475,11 +494,14 @@ func writeGrantGuardRefusal(w http.ResponseWriter, role, holder string, err erro
 
 // storeAnswered reports whether err, from the store work of a /v1 route that writes, done within
 // ctx, is the store's own answer: a key NATS refuses (bus.ErrRefused), no key (nats.ErrKeyNotFound),
-// a record this build cannot decode (store.ErrMalformedInterest, store.ErrMalformedRoleClaim), or a
-// conditional write or delete another writer's change beat (bus.IsCASConflict). Every other error
-// did not answer, whatever it names, and so does any error once ctx has ended. An errors.Join of
-// failures (store.Registry.SetRoleWithPrevious joins a lost claim with its holder read and its
-// rollback) answered only when every part of it did.
+// a record this build cannot decode (store.ErrMalformedInterest, store.ErrMalformedRoleClaim), a
+// conditional write or delete another writer's change beat (bus.IsCASConflict), or a write that
+// lost its compare-and-set on every attempt and ends as session.ErrWriteConflict,
+// store.ErrInterestTopicsNotMerged or store.ErrInterestTopicsNotRemoved, which writeNATSError
+// answers as a 503 with Retry-After: 1 under busUnansweredPrefix. Every other error did not
+// answer, whatever it names, and so does any error once ctx has ended. An errors.Join of failures
+// (store.Registry.SetRoleWithPrevious joins a lost claim with its holder read and its rollback)
+// answered only when every part of it did.
 func storeAnswered(ctx context.Context, err error) bool {
 	if ctx.Err() != nil {
 		return false
@@ -505,13 +527,14 @@ func storeAnswer(err error) bool {
 		}
 	}
 	return errors.Is(err, bus.ErrRefused) || errors.Is(err, nats.ErrKeyNotFound) || bus.IsCASConflict(err) ||
-		errors.Is(err, store.ErrMalformedInterest) || errors.Is(err, store.ErrMalformedRoleClaim)
+		errors.Is(err, store.ErrMalformedInterest) || errors.Is(err, store.ErrMalformedRoleClaim) ||
+		errors.Is(err, session.ErrWriteConflict) || errors.Is(err, store.ErrInterestTopicsNotMerged) ||
+		errors.Is(err, store.ErrInterestTopicsNotRemoved)
 }
 
 // writeStoreError answers err from a write route's store work done within ctx: a store answer
-// (storeAnswered) as status naming err, as the route always answered it (a refused key still the
-// 413 or 400 writeNATSError gives it), and anything else as the bus-unavailable 503 with
-// Retry-After: 1 (writeBusUnavailable).
+// (storeAnswered) as writeNATSError answers it with status and err as its message, and anything
+// else as writeBusUnavailable answers it.
 func writeStoreError(ctx context.Context, w http.ResponseWriter, err error, status int) {
 	if storeAnswered(ctx, err) {
 		writeNATSError(w, err, status, err.Error())
@@ -823,10 +846,13 @@ func deliveryModeVerdictFor(sessionID, title string, capabilities []string, adve
 const sendRequestBudget = contracts.ListenerCallTimeout * 7 / 10
 
 // sendRequestBudgetBuild is a test build's route budget, as time.ParseDuration reads it, which a
-// test that runs the listener's binary sets with -ldflags "-X main.sendRequestBudgetBuild=350ms"
-// (shortBudgetListenerBinary), so a row whose request must run out of its budget in an outage is
-// answered within that budget rather than 3.5 s; no verdict reads the shortened value, and each
-// row decides on the child's named 503 and the order of its lines. It is empty in every other
+// test that runs the listener's binary sets with -ldflags: shorter
+// ("-X main.sendRequestBudgetBuild=350ms", shortBudgetListenerBinary), so a row whose request must
+// run out of its budget in an outage is answered within that budget rather than 3.5 s; or longer
+// ("-X main.sendRequestBudgetBuild=1000h", heldWindowsListenerBinary), so the routes and the
+// bounds they take through sendRequestBound, the HTTP server's write timeout (newHTTPServer) and
+// the bus clients' wait for each JetStream request (listenerRequestWaitOptions) outlast the test
+// binary on a loaded node. No verdict reads the overridden value. It is empty in every other
 // build, and a build that set it to no positive duration stops at the start.
 var sendRequestBudgetBuild string
 
@@ -834,16 +860,35 @@ var sendRequestBudgetBuild string
 // sendRequestBudgetBuild in a test build that set it.
 var listenerSendRequestBudget = listenerBuildDuration("sendRequestBudgetBuild", sendRequestBudgetBuild, sendRequestBudget)
 
-// sendRequestBound returns bound, a bound that a route runs inside its budget, scaled by the same
-// factor as a test build's shorter budget: of two bounds it wraps, the one that ends a call first
-// at 3.5 s ends it first there too, and the route reaches its 503 by the same path. A bound that a
-// route does not wrap keeps its production value in such a build. With the production budget it
-// returns bound exactly.
+// sendRequestBound returns bound, a bound that a route runs inside or beside its budget, scaled by
+// the same factor as a test build's budget (both shorter, as in shortBudgetListenerBinary, and
+// longer, as in heldWindowsListenerBinary): of two bounds it wraps, the one that ends a call first
+// at 3.5 s ends it first there too, and the route reaches its 503 by the same path, while in a
+// long-budget build every wrapped bound outlasts the test binary beside the route budget. A bound
+// that a route does not wrap keeps its production value in such a build. With the production
+// budget it returns bound exactly.
 func sendRequestBound(bound time.Duration) time.Duration {
-	if listenerSendRequestBudget >= sendRequestBudget {
+	if listenerSendRequestBudget == sendRequestBudget {
 		return bound
 	}
 	return max(time.Nanosecond, time.Duration(float64(bound)*float64(listenerSendRequestBudget)/float64(sendRequestBudget)))
+}
+
+// listenerRequestWaitOptions are the options that set how long nats.go waits for the answer to
+// each JetStream request it runs for one of this listener's bus clients (bus.WithRequestWait): in
+// a build whose route budget is above production (heldWindowsListenerBinary), bus.RequestTimeout
+// scaled by that budget's factor (sendRequestBound), so such a request does not end at 10 s inside
+// a step that build's test waits on; none in production or in a build whose budget is shorter
+// (shortBudgetListenerBinary), whose clients keep the bus's 10 s. listenerDialOptions hands them to
+// every bus client the listener connects. They reach the JetStream contexts the bus opens for a
+// client, which bus.WithRequestWait names, and neither a JetStream context a package opens on the
+// client's connection with a MaxWait of its own (store.Open, session.OpenSessionRegistry) nor a
+// deadline the bus arms from bus.RequestTimeout itself.
+func listenerRequestWaitOptions() []bus.ConnectOption {
+	if listenerSendRequestBudget <= sendRequestBudget {
+		return nil
+	}
+	return []bus.ConnectOption{bus.WithRequestWait(sendRequestBound(bus.RequestTimeout))}
 }
 
 // sendSessionReadTimeout bounds the send route's read of the target session from the bucket, so a
@@ -944,7 +989,7 @@ const senderStampReadTimeout = 1 * time.Second
 // 503, and so is a resolution of the holder it names that did not answer.
 func sendHandler(d *listenerDeps, logger *logging.Logger) http.HandlerFunc {
 	return func(w http.ResponseWriter, r *http.Request) {
-		record := &requestRecord{logger: logger, line: "listener send", laneKey: "target_session"}
+		record, w := beginMessageRoute(w, r, logger, sendRoute)
 		if r.Method != http.MethodPost {
 			record.refuse(w, http.StatusMethodNotAllowed, outcomeInvalidRequest, "method not allowed")
 			return
@@ -964,6 +1009,8 @@ func sendHandler(d *listenerDeps, logger *logging.Logger) http.HandlerFunc {
 		body = request.MessageBody
 		targetSession = strings.TrimSpace(request.TargetSession)
 		record.lane = targetSession
+		record.role = request.Role
+		record.source, record.sourceSession = body.Source, body.SourceSession
 		if refusal := sessionNotBound(r, logger, strings.TrimSpace(body.SourceSession)); refusal != "" {
 			record.refuse(w, http.StatusForbidden, outcomeCapabilityRefused, refusal, "source_session")
 			return
@@ -1061,10 +1108,12 @@ func sendHandler(d *listenerDeps, logger *logging.Logger) http.HandlerFunc {
 			// the deployed stream does not capture the target's agent subject, is answered that
 			// refusal here, before the wake: a sender sends it again at Retry-After: 1 for as long
 			// as a narrowing lasts, and a wake for each of those sends would cost it nothing
-			// (senderCharge.published) and wake a pod for a message nothing took. A target neither
-			// store knows is answered 404 below whatever the stream captures, its wake charged.
+			// (senderCharge.published) and wake a pod for a message nothing took. The bus refuses it
+			// only once a read of the stream's subjects made for this request agrees
+			// (bus.Client.UndeployedRefusal). A target neither store knows is answered 404 below
+			// whatever the stream captures, its wake charged.
 			if recorded {
-				if refusal := d.client.UndeployedRefusal(item.Topic); refusal != nil {
+				if refusal := d.client.UndeployedRefusal(ctx, item.Topic); refusal != nil {
 					record.refuseBusUnavailable(w, refusal)
 					return
 				}
@@ -1392,27 +1441,26 @@ var publisherLanes = []struct{ prefix, publisher string }{
 	{contracts.GithubTopicPrefix, "the listener that receives GitHub's webhook"},
 }
 
-// publishHandler rejects agent-targeted topics (must use /v1/messages/send
-// instead), Dispatch's lane and GitHub's lane (publisherLanes), the Legion wake subject and the
-// listener's own lanes, the kept, resume and takeover ones, and sends the envelope. A role
-// topic is forwarded to its holder, answered once confirmed or when
-// publishDeliveryWindow from the request's arrival has passed (sendToRole in
-// confirmed.go); a topic the stream captures is answered once the stream
-// stored it, with the counts of the sessions it is for (recipientCounts). A notifications. topic
-// no stream subject captures is refused by name, since nothing would store it for a session to
-// read (bus.Client.ReachesNoSession), and a topic this build stores that the deployed stream does
-// not capture is answered the not-sent 503 (notSentPrefix). An
-// explicit dedupe_key is used verbatim (a re-send a receiver's own dedupe
-// recognises); it is mutually exclusive with idempotency_key, may not begin
-// with roleForwardDedupePrefix, the mark the role arbiter drops on sight, and
-// may not ride a dispatch envelope. Every host drops a repeat of any dispatch key
-// (contracts.DedupeKeyNamesTheUpstreamEvent), and Dispatch's outbox keys are
-// sequential (dispatch-<event id>), so a caller that chose one could make a
-// host drop the real event it names. Dispatch itself never needs this route's
-// key: its outbox publishes to the bus directly and its sends go through
-// /v1/messages/send, whose key is the listener's. Like the send route, it answers through record,
-// which writes this route's one line per request with the answer; a confirmed send answers through
-// it too.
+// publishHandler rejects agent-targeted topics (must use /v1/messages/send instead), Dispatch's
+// lane and GitHub's lane (publisherLanes), the Legion wake subject and the listener's own lanes,
+// the kept, resume and takeover ones, and sends the envelope. A role topic is forwarded to its
+// holder, answered once confirmed or when publishDeliveryWindow from the request's arrival has
+// passed (sendToRole in confirmed.go); a topic the stream captures is answered once the stream
+// stored it, with the counts of the sessions it is for (recipientCounts), or, where the publish
+// goes over core NATS in a roll (bus.Client.PublishTakesJetStream), once the server took it,
+// which the stream stores just after, with neither count. A notifications. topic no stream
+// subject captures is refused by name, since nothing would store it for a session to read
+// (bus.Client.ReachesNoSession), once bus.SubjectsAsk.Uncaptured agrees, and a topic this build
+// stores that the deployed stream does not capture is answered the not-sent 503 (notSentPrefix).
+// An explicit dedupe_key is used verbatim (a re-send a receiver's own dedupe recognises); it is
+// mutually exclusive with idempotency_key, may not begin with roleForwardDedupePrefix, the mark
+// the role arbiter drops on sight, and may not ride a dispatch envelope. Every host drops a repeat
+// of any dispatch key (contracts.DedupeKeyNamesTheUpstreamEvent), and Dispatch's outbox keys are
+// sequential (dispatch-<event id>), so a caller that chose one could make a host drop the real
+// event it names. Dispatch itself never needs this route's key: its outbox publishes to the bus
+// directly and its sends go through /v1/messages/send, whose key is the listener's. Like the send
+// route, it answers through record, which writes this route's one line per request with the
+// answer; a confirmed send answers through it too.
 //
 // A publish to a topic the stream captures that the stream answers as a duplicate - a repeat whose
 // dedupe key names its event (contracts.DedupeKeyNamesTheUpstreamEvent), such as one under the
@@ -1453,7 +1501,7 @@ func publishHandler(d *listenerDeps, logger *logging.Logger) http.HandlerFunc {
 		// The topic publish and the role publish's first resolution count from arrival on
 		// the route's clock. The role delivery window still bounds wall-clock forwards.
 		budgetArrived := d.clk().Now()
-		record := &requestRecord{logger: logger, line: "listener publish", laneKey: "topic"}
+		record, w := beginMessageRoute(w, r, logger, publishRoute)
 		if r.Method != http.MethodPost {
 			record.refuse(w, http.StatusMethodNotAllowed, outcomeInvalidRequest, "method not allowed")
 			return
@@ -1466,6 +1514,7 @@ func publishHandler(d *listenerDeps, logger *logging.Logger) http.HandlerFunc {
 		// The topic is recorded as the envelope will carry it, untrimmed, so a request refused for
 		// the spelling of its topic records the spelling that was refused.
 		record.lane = request.Topic
+		record.source, record.sourceSession = request.Source, request.SourceSession
 		if refusal := sessionNotBound(r, logger, strings.TrimSpace(request.SourceSession)); refusal != "" {
 			record.refuse(w, http.StatusForbidden, outcomeCapabilityRefused, refusal, "source_session")
 			return
@@ -1576,9 +1625,24 @@ func publishHandler(d *listenerDeps, logger *logging.Logger) http.HandlerFunc {
 		// only what its own consumer holds, so such a publish would reach nobody, now or later;
 		// nothing retries into success, so it is the 400 the refusals above answer rather than a
 		// 504. Team topics are the namespace an agent names itself and the stream stores them
-		// (bus.StreamSubjects). The role lanes bus.ReachesNoSession excepts are forwarded below.
-		// It comes before the sender limit's take, so such a publish keeps its 400 at any count.
-		if d.client.ReachesNoSession(request.Topic) {
+		// (bus.StreamSubjects). The role lanes bus.Client.ReachesNoSession excepts are forwarded
+		// below. A topic the subjects this listener last read of the deployed stream leave
+		// uncaptured is refused once a read of them that started after this request asked agrees
+		// (bus.SubjectsAsk.Uncaptured), since during a roll the newer build's start adds its
+		// subjects to the stream, and a publish through an older pod on a topic only they capture
+		// is stored. A read that cannot be made - no connection, ctx ending first, a read that
+		// fails - gives no refusal by name, since a refusal of a topic the stream does capture
+		// loses the message, and a publish of one it does not reaches nobody either way. A NATS
+		// user that may not read the stream refuses on the subjects it holds, which are all it
+		// will ever have. The refusal comes before the sender limit's take, so such a publish keeps
+		// its 400 at any count. That judgement, the transport's, the sender stamp's read and the
+		// publish take this deadline from the caller's own context, so this route too answers a bus
+		// it cannot reach rather than spend the caller's attempt; a role send takes its own.
+		budget, cancelBudget := d.clk().WithDeadline(r.Context(), budgetArrived.Add(listenerSendRequestBudget))
+		defer cancelBudget()
+		ctx, cancel := clock.WithShownDeadline(budget)
+		defer cancel()
+		if d.client.ReachesNoSession(request.Topic) && d.client.AskDeployedSubjects().Uncaptured(ctx, request.Topic) {
 			record.refuse(w, http.StatusBadRequest, outcomeInvalidRequest,
 				"no stream subject captures "+request.Topic+", so no session would receive it; publish to a notifications.team.<name> topic instead", "topic")
 			return
@@ -1620,24 +1684,23 @@ func publishHandler(d *listenerDeps, logger *logging.Logger) http.HandlerFunc {
 			sendToRole(ctx, w, edgeScopeOf(r, nil), record, d, item, senderOf(r, item), request, role, budgetArrived, warnings)
 			return
 		}
-		// The counts are of the moment the message is published, and are read from memory alone
-		// for every topic but a controller notice lane, whose role claim they read once
-		// (recipientCounts), so taking them here costs any other publish below no JetStream
-		// request. Only this branch counts: a role send names its holder, and a refused topic
-		// reaches nobody.
-		recipients, connected := recipientCounts(r.Context(), d, item.Topic, item.SourceSession)
-		// The sender stamp's read and the publish take this one deadline, derived from the
-		// caller's own context, so this route too answers a bus it cannot reach rather than
-		// spending the caller's attempt.
-		budget, cancelBudget := d.clk().WithDeadline(r.Context(), budgetArrived.Add(listenerSendRequestBudget))
-		defer cancelBudget()
-		ctx, cancel := clock.WithShownDeadline(budget)
-		defer cancel()
+		// The send (bus.Client.PublishAckOn) and the counts take the transport's one judgement, on
+		// the subjects that read kept, so a read landing between cannot set them apart. A core
+		// answer leaves both counts out: no read for this request found the topic uncaptured, so
+		// whether a stream stores the message is unknown (recipientCounts). The counts are of the
+		// moment of the publish, read from memory alone but for a controller notice lane's role
+		// claim, read once, so they cost any other publish below no JetStream request. Only this
+		// branch counts: a role send names its holder, and a refused topic reaches nobody.
+		jetStream := d.client.PublishTakesJetStream(ctx, item.Topic)
+		recipients, connected := recipientCounts(r.Context(), d, item.Topic, item.SourceSession, jetStream)
 		item.Sender = senderStamp(ctx, d.clk(), d.registry, d.sessions, item.SourceSession)
 		if reportsPublishBusCalls() {
 			logger.Info("listener publish entering bus call", slog.String("topic", item.Topic))
 		}
-		duplicate, err := publishHeld(ctx, d.client, d.client.PublishAckWithin, record, senderOf(r, item), &item)
+		publish := func(ctx context.Context, item contracts.Envelope) (bus.StoredAck, error) {
+			return d.client.PublishAckOn(ctx, item, jetStream)
+		}
+		duplicate, err := publishHeld(ctx, d.client, publish, record, senderOf(r, item), &item)
 		if err != nil {
 			if reportsPublishBusCalls() {
 				logger.Info("listener publish bus call failed", slog.String("topic", item.Topic), slog.String("error", err.Error()))
@@ -1978,45 +2041,6 @@ func writeUnshownSession(ctx context.Context, w http.ResponseWriter, scope *edge
 	return false
 }
 
-// claimRefreshProjects is the projects a role claim's refresh writes on the claimant's session
-// entry (session.SessionEntry.Projects, through PutWithin), keeping the stored record's projects
-// only where that record is the session's own registration, and taking the claim token's projects
-// otherwise, so a forged record's projects are never written back as this session's own:
-//   - the stored record names sessionID (entry.SessionID, a cheap pre-check on the cached entry),
-//     and the stream's leader confirms its newest message is a writer's that names sessionID
-//     (session.SessionRegistry.StoredByWriter), not a RePublish of another stream the server stored
-//     at the key, which session.DecodeEntry can read as a record of this very key naming any
-//     projects. Both "names its key" and "is a writer's" are judged on the one record the leader
-//     returns, never on the direct get the pre-check reads, so a writer's write landing between the
-//     two reads cannot leave a RePublished record's projects standing. Every listener confirms, not
-//     the edge alone: once an in-house listener writes a RePublished record's projects back as a
-//     registration, the edge can no longer tell it from one (edgeScope.showsConfirmed).
-//   - otherwise - a record that names another key, one an earlier build wrote naming no key, one the
-//     server wrote, and a claim with no broker token - the projects of the token this claim was made
-//     with (registeringProjects), [] for a claim that presented none, which the edge shows no
-//     project on.
-//
-// The error is the confirmation read that did not answer, which the caller answers as the
-// bus-unavailable 503, so a hiccup never wipes a session's projects. clearForged is true when the
-// cached entry names sessionID but the stream leader holds no writer's record for it (the RePublish
-// case above): its non-project fields may be a RePublish's too, so the caller carries back none of
-// them. The confirmation read is bounded by roleHolderReadTimeout, timed on clk.
-func claimRefreshProjects(ctx context.Context, clk clock.Timeouts, sessions *session.SessionRegistry, r *http.Request, sessionID string, entry session.SessionEntry) (projects []string, clearForged bool, err error) {
-	if entry.SessionID == sessionID {
-		readCtx, cancel := clock.WithShownTimeout(clk, ctx, sendRequestBound(roleHolderReadTimeout))
-		confirmed, ok, readErr := sessions.StoredByWriter(readCtx, sessionID)
-		cancel()
-		if readErr != nil {
-			return nil, false, fmt.Errorf("confirm role claimant registration: %w", readErr)
-		}
-		if ok && confirmed.SessionID == sessionID {
-			return confirmed.Projects, false, nil
-		}
-		return registeringProjects(r), true, nil
-	}
-	return registeringProjects(r), false, nil
-}
-
 // sessionEntryHandler answers GET /v1/registry/<session_id>, the one question a caller holding a
 // session id asks before it addresses that session: is this session live, and how is it named? The
 // read goes through liveSessionEntry, so a session this listener's cache does not hold yet — the
@@ -2153,7 +2177,7 @@ func sessionEntryHandler(d *listenerDeps) http.HandlerFunc {
 // (session.SessionRegistry.LastSeen), else none. A listener restart empties those records, so a
 // session that died before it reads as unknown.
 func interestRowFor(sessions *session.SessionRegistry, item store.Interest) listenerwire.InterestRow {
-	row := listenerwire.InterestRow{Interest: item}
+	row := listenerwire.InterestRow{Interest: item.Wire()}
 	if entry, err := sessions.Get(item.SessionID); err == nil {
 		row.LastSeen = entry.UpdatedAt
 	} else {
@@ -2522,60 +2546,47 @@ func roleSetHandler(d *listenerDeps, machineID string, logger *logging.Logger) h
 		body.Role, roleWarning = d.registry.ClaimedRole(body.Role)
 		ctx, cancel := clock.WithShownTimeout(d.clk(), r.Context(), listenerSendRequestBudget)
 		defer cancel()
+		// The claimant's registration is the record this listener's cache holds (Get), in any
+		// state, until the bucket's maximum age would drop it: a claimant whose last registration
+		// is past the gone horizon is granted as one that registered a moment ago, since a Legion
+		// pane's claim boot stops its pane on a 404 here (claimRoleAtFirstTurn,
+		// packages/pi-shared/src/legion-claim-core.ts). On a cache miss the record is read from
+		// the session bucket stream's leader (RefreshFromLeader) within roleHolderReadTimeout,
+		// timed on the route's clock (clock.WithShownTimeout), so one another listener wrote a
+		// moment ago, in the bucket and not yet in this listener's cache, is found. The read is
+		// the leader's because it decides the claim's write: on a replicated bucket a copy that
+		// has not applied the registration would refuse the claim as unregistered, or hand the
+		// predecessor rule below an instance id the session has replaced. RefreshFromLeader
+		// applies what it read to the cache and answers as Get does, so nats.ErrKeyNotFound is the
+		// answer for a claimant the bucket holds no record of, for one whose stored record
+		// session.DecodeEntry refuses (ErrEntryUnbound, or a decode error) and for one whose record
+		// is past that age.
 		entry, err := d.sessions.Get(body.SessionID)
 		if errors.Is(err, nats.ErrKeyNotFound) {
+			readCtx, cancelRead := clock.WithShownTimeout(d.clk(), ctx, sendRequestBound(roleHolderReadTimeout))
+			entry, err = d.sessions.RefreshFromLeader(readCtx, body.SessionID)
+			cancelRead()
+		}
+		switch {
+		case errors.Is(err, bus.ErrRefused):
+			// The read reports a refused key as a missing one too, so this test comes first:
+			// writeStoreError answers it as the 413 or 400 it is.
+			writeStoreError(ctx, w, err, http.StatusBadRequest)
+			return
+		case errors.Is(err, nats.ErrKeyNotFound):
 			writeJSONError(w, http.StatusNotFound, "session is not registered")
 			return
-		}
-		if err != nil {
-			writeJSONError(w, http.StatusServiceUnavailable, "read session registration: "+err.Error())
+		case err != nil:
+			writeStoreError(ctx, w, fmt.Errorf("read session registration: %w", err), http.StatusServiceUnavailable)
 			return
-		}
-		// Get answers from the cache alone, and the cache follows the session bucket through a
-		// watcher and so trails it. A trailing cache would decide this claim twice over: it would
-		// read an empty client instance id from an entry this process has not caught up with,
-		// demoting a claim weighed against a predecessor to the "no instance id" case below, and
-		// PutWithin would write that stale entry back over a newer one. So the claimant's own
-		// entry is read from the bucket itself, and when that read answers, its entry is the one
-		// refreshed here and the one the predecessor rule falls back to. A read that does not
-		// answer keeps the cache's entry and goes on, so this claim is never worse off than it
-		// was without the bucket read.
-		if fresh, freshErr := bucketSessionEntry(ctx, d.clk(), d.sessions, body.SessionID, sendRequestBound(roleHolderReadTimeout)); freshErr == nil {
-			entry = fresh
 		}
 		// The process this claim is made by is the one the request states, and the claim records
 		// it: a session id names no process, since a second process can resume a live session's
 		// id, and the session record then names whichever of them registered the id last. That
 		// record is the thing this route stops trusting, so it is read for one decision alone -
-		// the predecessor rule's fallback below - and registeredInstanceID is read before the
-		// refresh overwrites nothing of it.
+		// the predecessor rule's fallback below (registeredInstanceID, taken from the refresh's
+		// read of the record where that record is the session's own, and from entry otherwise).
 		claimantInstanceID := body.ClientInstanceID
-		registeredInstanceID := entry.ClientInstanceID
-		entry.MachineID = machineID
-		entry.SelfSubscribed = true
-		// The claim renews the claimant's registration by writing back the entry it read, and
-		// it never writes the instance the request states into that entry: one registration per
-		// session id is a non-goal, and a process that wants a registration of its own
-		// registers (POST /v1/sessions/subscribe).
-		//
-		// The refresh writes the port out of the entry: no registration this build stores
-		// carries one (subscribeHandler refuses a registration that names a serving port) and
-		// no delivery opens a connection to a session, so a renewed entry still carrying the
-		// port an earlier build's listener stored would keep answering GET /v1/sessions with it
-		// (listenerwire.SessionInfo.Port) for as long as the claims keep refreshing the entry,
-		// where writing it out lets it lapse with the entry it came on.
-		entry.Port = 0
-		// claimRefreshProjects keeps the stored record's projects only where the stream's leader
-		// confirms that record is this session's own registration, and takes the claim token's
-		// projects (registeringProjects) otherwise, so a forged record's projects are never written
-		// back as this session's own. A confirmation read that did not answer is the bus-unavailable
-		// 503, so a hiccup never wipes a session's projects.
-		projects, clearForged, projectsErr := claimRefreshProjects(ctx, d.clk(), d.sessions, r, body.SessionID, entry)
-		if projectsErr != nil {
-			writeStoreError(ctx, w, projectsErr, http.StatusServiceUnavailable)
-			return
-		}
-		entry.Projects = projects
 		// The refresh names this machine as the session's relay, so a claim made through
 		// another edge replica than the one the session registered through moves the relay
 		// here. An edge relay holds the session's frames to the projects of the token this
@@ -2588,27 +2599,47 @@ func roleSetHandler(d *listenerDeps, machineID string, logger *logging.Logger) h
 		// listener's cache with no bucket call, as a registration reads it (registerPass): a
 		// claimant the refresh makes live again is handed its roles' kept lanes, by the rule above.
 		_, before := d.sessions.Lookup(body.SessionID)
-		var writeErr error
-		if clearForged {
-			// The stream leader holds no writer's record for the key the cached entry names, so none
-			// of its fields but the machine, self-subscription and the claim token's projects may be
-			// the session's own: a RePublish could set its own session's title, a non-consumer
-			// delivery that pauses its relay until the next registration, a display field or a gap
-			// mark. PutClearingGap writes only those three over a record no writer's stands for, as the
-			// gap and renewal writes carry back nothing of a server-written record (the F3 rule); where
-			// the session's own registration landed in the race between this confirmation and the
-			// write, it writes that record back with only those three changed, keeping its delivery set
-			// and the rest, rather than clearing a live session's own.
-			writeErr = d.sessions.PutClearingGap(ctx, body.SessionID, entry.MachineID, entry.SelfSubscribed, entry.Projects)
-		} else {
-			writeErr = d.sessions.PutWithin(ctx, body.SessionID, entry)
-		}
-		if writeErr != nil {
-			writeStoreError(ctx, w, fmt.Errorf("refresh role claimant registration: %w", writeErr), http.StatusServiceUnavailable)
+		// The registration is rewritten as self-subscribed through this listener from one read of
+		// the stream leader's record, written at that read's revision
+		// (session.SessionRegistry.PutClearingGap), so a write the server or another writer lands
+		// in between is no write this one overwrites: it loses, and the next pass reads and decides
+		// again. That read decides what is written. The session's own writer's record is written
+		// back with only the machine, the self-subscription and the port changed and its UpdatedAt
+		// stamped, so the newer host another listener stored is kept, and so are its projects and
+		// the client instance id the registration carries: this write names none of its own. A
+		// record an earlier build wrote, naming no key, is written back the same way, but its
+		// projects become the claim token's (registeringProjects) and the keys this build does not
+		// know are dropped, as it may be another session's record the server copied here.
+		// Any other - a record the server wrote, a copy of another key's, a marker or none - is
+		// cleared to the machine, the self-subscription and the claim token's projects, with its
+		// UpdatedAt stamped: a RePublish could set its own session's title, a non-consumer delivery
+		// that pauses its relay until the next registration, a display field or a gap mark, and none
+		// of them is written back as the session's own registration. The port is written out because
+		// no registration this build stores carries one (subscribeHandler refuses a registration that
+		// names a serving port) and no delivery opens a connection to a session, so a renewed entry
+		// still carrying the port an earlier build's listener stored would keep answering GET
+		// /v1/sessions with it (listenerwire.SessionInfo.Port) for as long as the claims keep
+		// refreshing the entry. One registration per session id is a non-goal, and a process that
+		// wants a registration of its own registers (POST /v1/sessions/subscribe). A leader read that
+		// did not answer is the bus-unavailable 503, so a hiccup never wipes a session's projects.
+		prior, own, err := d.sessions.PutClearingGap(ctx, body.SessionID, machineID, true, registeringProjects(r))
+		if err != nil {
+			writeStoreError(ctx, w, fmt.Errorf("refresh role claimant registration: %w", err), http.StatusServiceUnavailable)
 			return
 		}
 		// At the edge the claim just recorded the session's admission, which resumes its relay there (resumeHeld).
 		d.consumers.resumeHeld(r, body.SessionID)
+		// The claimant's registered client instance id, which the predecessor rule falls back to, is
+		// the one PutClearingGap's leader read found, as the record stood before the refresh, where
+		// that record is the session's own registration naming its key; any other record keeps the
+		// id of entry, the claimant read above: this listener's cached entry (Get), or else the
+		// leader's record (RefreshFromLeader), either of which a RePublish can have written, since
+		// neither judges the headers that tell one from a registration. PutClearingGap says what
+		// each record answers.
+		registeredInstanceID := entry.ClientInstanceID
+		if own {
+			registeredInstanceID = prior.ClientInstanceID
+		}
 		// landed is set by a claim that landed, whose own handover hands the claimed role's lane
 		// over, so the handovers of a claimant this refresh made live again leave that role out.
 		// At the edge a claimant is handed the kept lanes of its token's projects' roles alone
@@ -3178,46 +3209,45 @@ func unwiredRepositoryWarning(ctx context.Context, d *listenerDeps, topic string
 	return ""
 }
 
-// splitUncapturedTopics splits a registration's requested topics into the ones it plans and the
-// set it leaves out: a notification topic that neither the deployed stream nor this build
-// captures and that is no role lane (bus.ReachesNoSession). The plan made of the rest keeps out
-// what the session's consumer filter leaves out in turn (planWithoutLeftOut). A session receives
-// what its own consumer delivers, which is what the stream stored, so an interest in such a topic
-// would be stored and deliver nothing. A topic this build stores is planned also while the deployed
-// stream does not capture it, as during a hub move's quiesce: the stream stores it again once the
-// narrowing ends, and the session's consumer, whose filter holds every topic of the row whatever
-// the deployed stream captures (sessionConsumerFilter), then delivers it.
-// It is asked once per topic, here, and the answer carries to the plan as well as to the warning
-// each dropped topic earns (contracts.UncapturedTopicRefusal) — the warning a topic in this set
-// earns only when the private rule has nothing to say about it, since a wildcard such as
-// notifications.> is both, and what it earns is the private warning (subscribeHandler).
+// uncapturedTopics is the set of a registration's requested topics it warns about: each
+// notification topic no stream subject captures that is no role lane (bus.Client.ReachesNoSession).
+// Neither the row nor the session's consumer filter (sessionConsumerFilter, bus.CanFilterOn) turns
+// on this answer: a subject a later build adds captures such a topic from then on, and a topic out
+// of the filter when it does would lose what the stream stores on it before the next registration
+// took it in, since the consumer moves past a message its filter does not match as soon as it
+// looks for its next one. So a judgement that is wrong costs a warning and loses nothing. A topic
+// this build stores is no such topic while the deployed stream does not capture it, as during a
+// hub move's quiesce: the stream stores it again once the narrowing ends, and the session's
+// consumer then delivers it. What the row and the filter do leave out is a topic the session's
+// consumer filter cannot follow as the row spells it (planWithoutLeftOut).
+// It is asked once per topic, here, and the answer carries to the warning each such topic earns
+// (listenerwire.UncapturedTopicWarning) — the warning a topic in this set earns only when the
+// private rule has nothing to say about it, since a wildcard such as notifications.> is both, and
+// what it earns is the private warning (subscribeHandler).
 //
-// It judges the topics on m.stream, the listener's own client, whose last read of the deployed
-// subjects keeps a topic only a newer build's subjects capture. The consumer's filter reads no
-// such subjects. A nil m judges the subjects this build compiles; such a listener refuses every
-// registration anyway.
+// It judges the topics on m.stream, under one ask taken here (bus.Client.AskDeployedSubjects): a
+// topic m.stream's last read of the deployed subjects does not capture is named once a read of
+// them that started after the ask agrees (bus.SubjectsAsk.Uncaptured), so a registration during a
+// roll is not told that a topic on a subject the newer build's start added a moment ago reaches
+// nothing. A read that cannot be made - no connection, ctx ending first, a read that fails - names
+// no topic. A NATS user that may not read the stream is judged on the subjects m.stream holds,
+// which are all it will ever have. Its one caller runs after the registration was stored, which a
+// nil m refuses (consumerFor), and a nil m.stream judges the subjects this build compiles.
 //
-// Both plugins refuse an explicit subscribe to one in those same words (envoy_subscribe in
-// pi-envoy's extensions/envoy.ts and follow in claude-envoy's src/envoy-channel-server.ts, both
-// through refuseUncapturedTopics in @legion/envoy-client's stream-topics.ts), so a caller that
-// named one reads the same sentence wherever it is told: the sentence itself is written once, as
-// uncapturedTopicRefusal in packages/contracts, which scripts/gen-go.ts emits as
-// contracts.UncapturedTopicRefusal.
-func (m *sessionDelivery) splitUncapturedTopics(requested []string) ([]string, map[string]struct{}) {
-	var stream *bus.Client
-	if m != nil {
-		stream = m.stream
-	}
-	planned := make([]string, 0, len(requested))
+// The sentence is written once, as uncapturedTopicWarning in packages/contracts, which
+// scripts/gen-go.ts emits as listenerwire.UncapturedTopicWarning. The plugins read it whole: a
+// plugin hides the warning of a topic its caller did not name only when the warning is this exact
+// text for that topic and the answer's session_id (warningsForNamedTopics in
+// @legion/envoy-client), so the warning is built with body.SessionID, the id the answer carries.
+func (m *sessionDelivery) uncapturedTopics(ctx context.Context, requested []string) map[string]struct{} {
+	ask := m.stream.AskDeployedSubjects()
 	uncaptured := make(map[string]struct{})
 	for _, topic := range requested {
-		if stream.ReachesNoSession(topic) {
+		if m.stream.ReachesNoSession(topic) && ask.Uncaptured(ctx, topic) {
 			uncaptured[topic] = struct{}{}
-			continue
 		}
-		planned = append(planned, topic)
 	}
-	return planned, uncaptured
+	return uncaptured
 }
 
 // planWithoutLeftOut takes out of plan's topics each one the session's consumer filter leaves out
@@ -3231,10 +3261,9 @@ func (m *sessionDelivery) splitUncapturedTopics(requested []string) ([]string, m
 //
 // It weighs the plan's whole merge, the row it read and the topics requested together: the fifth
 // kind is a property of the set, and a topic an earlier build's row holds is left out and named
-// as surely as one the body names. No subject this build compiles captures a wildcard topic that
-// can feed such a merge, so splitUncapturedTopics takes a requested one off first, and what is
-// left of the fifth kind here is a row an earlier build stored, or a topic only a newer build's
-// deployed subjects capture.
+// as surely as one the body names. Every requested topic is planned whatever the deployed stream
+// captures (uncapturedTopics only warns), so a requested pair of wildcard topics that would merge
+// so is left out here as surely as a row an earlier build stored.
 func planWithoutLeftOut(sessionID string, plan store.InterestPlan) (store.InterestPlan, []filterLeftOut) {
 	_, leftOut := sessionFilter(sessionID, plan.Topics)
 	if len(leftOut) == 0 {
@@ -3646,7 +3675,9 @@ func (d *listenerDeps) registerPass(
 // A registration that makes its session live again also hands that session the kept lane of each
 // role whose claim record its renewal read for the session (store.RoleRenewal.Set: the role topics
 // of its stored row and the roles the role claim copy names for it), renewed or not
-// (runKeptRoleDrain), as a claim that lands does (roleSetHandler). Such a holder - one back from
+// (runKeptRoleDrain), as the claim route does (roleSetHandler) for each role the role claim copy
+// names for a claimant its refresh makes live again, but the role its claim took when that claim
+// lands, which its own handover hands over (runTakenRoleDrain). Such a holder - one back from
 // unresponsive, or from gone with its claim still standing - answers again by registering and by
 // nothing else: pi-envoy's and claude-envoy's reassertRole read the role, find the session holding
 // it and claim nothing. So the registration is the event that makes the holder live again, and the
@@ -3802,14 +3833,13 @@ func subscribeHandler(d *listenerDeps, machineID string, logger *logging.Logger)
 		// controller on no later path. The row's own read is the registry cache's on every
 		// heartbeat, and one that fails refuses the registration as the write it precedes would.
 		requested := append(slices.Clone(body.Topics), contracts.LegacyAgentSubject(body.SessionID))
-		// The topics that would deliver to no session are split off once, here
-		// (splitUncapturedTopics): they are neither planned, stored nor filtered on, and the
-		// loop below names each in its warning, after the private rule has had its say. The
-		// merge itself drops a private-subject topic from the plan (store.MergedTopics), and each
-		// pass keeps out of its plan the topics the session's consumer filter leaves out as no
-		// topic it can follow (planWithoutLeftOut), which the answer names below.
-		planned, uncaptured := d.consumers.splitUncapturedTopics(requested)
-		registered, refusal, err := d.registerSession(ctx, budgetEnds, machineID, body, planned, registeringProjects(r), hold, logger)
+		// Every requested topic is planned: the merge drops a private-subject topic from the plan
+		// (store.MergedTopics), each pass keeps out of its plan the topics the session's consumer
+		// filter leaves out as no topic it can follow (planWithoutLeftOut), which the answer names
+		// below, and nothing else is left out, a topic no stream subject captures included
+		// (uncapturedTopics, below, which names such a topic in a warning once the registration is
+		// stored).
+		registered, refusal, err := d.registerSession(ctx, budgetEnds, machineID, body, requested, registeringProjects(r), hold, logger)
 		if refusal != nil {
 			logger.Warn("listener refused a registration it can give no session consumer",
 				slog.String("session_id", body.SessionID), slog.String("reason", refusal.Reason), slog.Int("status", refusal.status))
@@ -3854,36 +3884,33 @@ func subscribeHandler(d *listenerDeps, machineID string, logger *logging.Logger)
 			return
 		}
 		item, plan, delivery := registered.row, registered.plan, registered.delivery
-		// A topic this registration did not store is named in a warning, with the rest of the
-		// registration stored, rather than refusing the registration whole: a session reads only
-		// what its own consumer holds and a refusal leaves it no consumer at all, while neither
-		// kind of topic need have been typed by anyone. A released pi-envoy registers every
-		// subject it has open, a fork parent's agent subject and any topic its envoy_subscribe
-		// took included, and a session registers the topics of the row an earlier build stored
-		// for it, the bare notifications.team such a build expanded notifications.team.> to
-		// included.
+		// A topic this registration did not store, and one it stored that no stream subject
+		// captures yet, is named in a warning, with the rest of the registration stored, rather
+		// than refusing the registration whole: a session reads only what its own consumer holds
+		// and a refusal leaves it no consumer at all, while such a topic need not have been typed
+		// by anyone. A released pi-envoy registers every subject it has open, a fork parent's
+		// agent subject and any topic its envoy_subscribe took included.
 		//
-		// A topic reaching a private stream subject that is not this session's (another session's
-		// inbox, a failed-delivery lane, another project's controller notice lane;
-		// bus.ReachesPrivateStreamSubject) is out of the plan (store.MergedTopics): the topics
-		// stored drive the listener's fan-out (`store.Registry.Match`) and
-		// the filters of the session's own consumer (`sessionConsumerFilter`), and such a topic
+		// A topic reaching a private stream subject that is not this session's
+		// (bus.ReachesPrivateStreamSubject, over bus's privateStreamSubjects) is out of the plan
+		// (store.MergedTopics): the topics stored drive the listener's fan-out
+		// (`store.Registry.Match`) and the filters of the session's own consumer
+		// (`sessionConsumerFilter`), and such a topic
 		// would hand this session messages meant for another session or for another project's
 		// controller. The plan drops such a topic from the stored row too, so a row an earlier
 		// build stored with one, and the lane of a session that has since lost the controller
 		// role, are cleaned by this registration.
 		//
-		// A topic that would deliver to no session was split off above: such an interest would be
-		// stored and deliver nothing. What a caller names by hand is still refused by name, where
-		// the caller is there to read it: /v1/messages/publish refuses such a publish, and either
-		// plugin's explicit subscribe refuses such a topic in this warning's own words.
+		// A topic no stream subject captures is stored, and uncapturedTopics says which of them
+		// the answer names. It is judged here, after the registration is stored, because only the
+		// answer turns on it. What a caller names by hand is still refused by name where nothing
+		// would be stored: /v1/messages/publish refuses such a publish.
 		//
-		// The private rule is asked first, as the plugins' own refusal asks it
-		// (subscribeRefusesTopic in @legion/envoy-client's stream-topics.ts): a wildcard such as
-		// notifications.> or notifications.*.x reaches a private stream subject and is captured
-		// by no stream subject at all, and what it earns is the private warning. The uncaptured
-		// sentence tells such a caller to follow a notifications.team.<name> topic instead,
-		// which is no answer to a wildcard over every session's inbox.
+		// The private rule is asked first: a wildcard such as notifications.> or
+		// notifications.*.x reaches a private stream subject and is captured by no stream subject
+		// at all, and what it earns is the private warning. The uncaptured sentence tells such a
+		// caller to follow a notifications.team.<name> topic, which is no answer to a wildcard
+		// over every session's inbox.
 		//
 		// A topic the session's consumer filter leaves out as no topic it can follow, one that
 		// does not begin with the literal notifications. and a wildcard that fed a merge of the
@@ -3896,6 +3923,7 @@ func subscribeHandler(d *listenerDeps, machineID string, logger *logging.Logger)
 		// The roles are the last plan's, which decided the row that was stored. A topic of the
 		// stored row that the edge's hold dropped from that plan (edgeTopicHold.holdPlan) is named
 		// last: it is gone from the row and from the consumer's filter.
+		uncaptured := d.consumers.uncapturedTopics(ctx, requested)
 		warnings := make([]string, 0)
 		for _, topic := range requested {
 			if bus.ReachesPrivateStreamSubject(body.SessionID, topic, plan.Roles) {
@@ -3906,16 +3934,16 @@ func subscribeHandler(d *listenerDeps, machineID string, logger *logging.Logger)
 			if slices.Contains(plan.LeftOut, topic) {
 				continue
 			}
-			if _, dropped := uncaptured[topic]; dropped {
-				warnings = append(warnings, contracts.UncapturedTopicRefusal(topic, body.SessionID))
+			if _, named := uncaptured[topic]; named {
+				warnings = append(warnings, listenerwire.UncapturedTopicWarning(topic, body.SessionID))
 			}
 		}
 		for _, topic := range registered.dropped {
 			warnings = append(warnings, edgeDroppedWarning(topic, hold.projects))
 		}
 		if len(warnings) > 0 {
-			logger.Warn("listener subscribe left topics out of the registration",
-				slog.String("session_id", body.SessionID), slog.Any("dropped", warnings))
+			logger.Warn("listener subscribe warned about private, uncaptured or edge-dropped topics of the registration",
+				slog.String("session_id", body.SessionID), slog.Any("warnings", warnings))
 		}
 		for _, left := range registered.leftOut {
 			warnings = append(warnings, left.warning(body.SessionID))
@@ -3933,9 +3961,10 @@ func subscribeHandler(d *listenerDeps, machineID string, logger *logging.Logger)
 		// every reader takes both forms; the answer names its new form, and the registry counts
 		// it (store.Registry.LegacyTopicWarnings). Only the caller's own topics are weighed, so
 		// the agent subject this route adds itself is never counted for a caller that has moved.
+		// A topic no stream subject captures yet is stored like any other, so it is weighed too.
 		var stored []string
 		for _, topic := range body.Topics {
-			if _, dropped := uncaptured[topic]; !dropped && !bus.ReachesPrivateStreamSubject(body.SessionID, topic, plan.Roles) && !slices.Contains(plan.LeftOut, topic) {
+			if !bus.ReachesPrivateStreamSubject(body.SessionID, topic, plan.Roles) && !slices.Contains(plan.LeftOut, topic) {
 				stored = append(stored, topic)
 			}
 		}
@@ -4039,7 +4068,7 @@ func subscribeHandler(d *listenerDeps, machineID string, logger *logging.Logger)
 			Capabilities: body.Capabilities,
 			Topics:       item.Topics,
 			Principal:    principal,
-		}, listenerwire.SubscribeResponse{Interest: item, Warnings: warnings, Delivery: delivery.answer}, logger)
+		}, listenerwire.SubscribeResponse{Interest: item.Wire(), Warnings: warnings, Delivery: delivery.answer}, logger)
 	}
 }
 
@@ -4126,7 +4155,7 @@ const knownRecordWriteTimeout = 1 * time.Second
 // any refusal added later - must not, so a refused registration writes no record of a session it
 // did not register.
 func answerRegistration(w http.ResponseWriter, r *http.Request, d *listenerDeps, admission session.Admission, record session.KnownSession, answer listenerwire.SubscribeResponse, logger *logging.Logger) {
-	ctx, cancel := d.clk().WithTimeout(r.Context(), knownRecordWriteTimeout)
+	ctx, cancel := d.clk().WithTimeout(r.Context(), sendRequestBound(knownRecordWriteTimeout))
 	defer cancel()
 	err := d.known.RecordRegistrationWithin(ctx, admission, record)
 	switch {
@@ -4249,8 +4278,8 @@ func registerV1Routes(v1 *http.ServeMux, d *listenerDeps, machineID string, logg
 	v1.Handle("/v1/sessions", sessionsHandler(d.registry, d.sessions, d.repositories))
 	v1.Handle("/v1/sessions/", deleteSessionHandler(d, logger))
 	v1.Handle(relaySocketPattern, relaySocketRoute(d.relaySockets))
-	v1.HandleFunc("/v1/messages/send", sendHandler(d, logger))
-	v1.HandleFunc("/v1/messages/publish", publishHandler(d, logger))
+	v1.HandleFunc(sendRoute, sendHandler(d, logger))
+	v1.HandleFunc(publishRoute, publishHandler(d, logger))
 	v1.HandleFunc("/v1", func(w http.ResponseWriter, r *http.Request) {
 		writeJSONError(w, http.StatusNotFound, "not found")
 	})

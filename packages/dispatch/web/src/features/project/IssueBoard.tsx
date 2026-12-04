@@ -49,7 +49,7 @@ import {
 } from "../../theme/shell-classes";
 import { ClaimChip } from "../issue/ClaimChip";
 import { issuePriority } from "../issue/issue-priority";
-import { PriorityControl } from "../issue/PriorityControl";
+import { PRIORITY_TRIGGER_SELECTOR, PriorityControl } from "../issue/PriorityControl";
 import { ProgressChips } from "../issue/ProgressChips";
 import { ParentStatusDialog } from "../issue/parent-status/ParentStatusDialog";
 import { UnreachableRouteMarker } from "../issue/RouteReach";
@@ -172,9 +172,10 @@ function IssueCard({ issue, unread }: { issue: IssueSummary; unread: boolean }):
       {...attributes}
       {...listeners}
     >
-      {/* Below `xl` every anchor is `inline-flex` with centred items (the 44 px touch rule in
-          styles.css), so the key and title are stacked and start-aligned explicitly, and bounded
-          to the card: a title with no break in it wraps inside the card rather than past it. */}
+      {/* Below 1280 px, where a pointer of the device is coarse, the 44 px touch rule in
+          `styles.css` makes the link `inline-flex` with centred items. The key and title are
+          stacked and start-aligned explicitly and bounded to the card, so even an unbroken
+          title wraps inside the card rather than past it. */}
       <Link
         className={`flex max-w-full flex-col text-sm ${linkText} ${linkHoverText}`}
         data-issue-link
@@ -837,7 +838,10 @@ export function IssueBoard({
       id: "priority",
       keys: "p",
       label: "Focus the card's priority",
-      run: () => cardAround(document.activeElement)?.querySelector("select")?.focus(),
+      run: () =>
+        cardAround(document.activeElement)
+          ?.querySelector<HTMLElement>(PRIORITY_TRIGGER_SELECTOR)
+          ?.focus(),
       when: focusedCard,
     },
     {
