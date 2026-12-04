@@ -17,6 +17,7 @@ import { api } from "../../api/client";
 import type { GoingEvent } from "../../api/types";
 import { goingState } from "../going/going-store";
 import { warmMarkdownRenderer } from "../refs/markdown-engine";
+import { clockWords } from "./blocks/block-cells";
 import { TABLE_ROWS } from "./blocks/TableBlock";
 import {
   expectKeptFor,
@@ -577,6 +578,79 @@ test("each frame of the stream is drawn as its own line, and the item frames are
     expect(screen.queryByTestId("going-answer-no-source")).not.toBeInTheDocument();
     // A stream with no replace frame says nothing of a replaced answer.
     expect(screen.queryByTestId("going-answer-replaced")).not.toBeInTheDocument();
+  } finally {
+    bar.unmount();
+  }
+});
+
+// The answer's model call waits out a 429 the model service answered (its `wait` frame): the card
+// says until when, on the reader's clock, while the answer is still asked, and drops the words at
+// the wait frame with no `until` that says the wait ended, and at the answer's first words.
+test("a wait frame says the answer waits for the model service until its time, until the wait ends or the answer's words come", async () => {
+  await warmMarkdownRenderer();
+  const user = userOnFakeClock();
+  const bar = renderBar();
+  try {
+    await type(user, "astrolabe");
+    await tick(pauseRest);
+    await waitFor(() => expect(streams).toHaveLength(1));
+    const until = "2026-12-04T10:05:01Z";
+    const words = `Waiting for the model service until ${clockWords(Date.parse(until))}`;
+    send(streams[0], { data: { until }, event: "wait" });
+    await waitFor(() => expect(screen.getByTestId("going-answer-wait").textContent).toBe(words));
+    const card = screen.getByTestId("going-answer");
+    expect(card).toHaveAttribute("data-state", "asking");
+    expect(within(card).getByTestId("going-answer-status")).toHaveTextContent("Answering…");
+
+    send(streams[0], { data: {}, event: "wait" });
+    await waitFor(() => expect(screen.queryByTestId("going-answer-wait")).toBeNull());
+
+    send(streams[0], { data: { until }, event: "wait" });
+    await waitFor(() => expect(screen.getByTestId("going-answer-wait").textContent).toBe(words));
+    send(streams[0], { data: { text: "The astrolabe is kept in the tower\\." }, event: "text" });
+    await waitFor(() =>
+      expect(screen.getByTestId("going-answer-text").textContent).toBe(
+        "The astrolabe is kept in the tower."
+      )
+    );
+    expect(screen.queryByTestId("going-answer-wait")).toBeNull();
+  } finally {
+    bar.unmount();
+  }
+});
+
+// An answer that waits on a 429 before its first words has come to something of its own: the
+// wait. So once the person typed past an earlier answer, the card for the words in the box
+// replaces the one kept for the words before as the wait frame comes, and says until when.
+test("the answer to the newer words takes the card at its wait frame, in place of the answer kept for the words typed past", async () => {
+  await warmMarkdownRenderer();
+  const user = userOnFakeClock();
+  const bar = renderBar();
+  try {
+    await type(user, "astrolabe");
+    await tick(pauseRest);
+    await waitFor(() => expect(streams).toHaveLength(1));
+    send(streams[0], { data: { text: "The first answer" }, event: "text" });
+    await waitFor(() =>
+      expect(screen.getByTestId("going-answer-text").textContent).toBe("The first answer")
+    );
+    await user.keyboard("s");
+    await waitFor(() =>
+      expect(screen.getByTestId("going-answer")).toHaveAttribute("data-state", "stale")
+    );
+    await tick(MEANING_PAUSE_MS);
+    await waitFor(() => expect(streams).toHaveLength(2));
+
+    const until = "2026-12-04T10:05:01Z";
+    send(streams[1], { data: { until }, event: "wait" });
+    await waitFor(() =>
+      expect(screen.getByTestId("going-answer-wait").textContent).toBe(
+        `Waiting for the model service until ${clockWords(Date.parse(until))}`
+      )
+    );
+    expect(screen.getByTestId("going-answer")).toHaveAttribute("data-state", "asking");
+    expect(screen.queryByTestId("going-answer-stale")).not.toBeInTheDocument();
+    expect(screen.queryByTestId("going-answer-text")).not.toBeInTheDocument();
   } finally {
     bar.unmount();
   }

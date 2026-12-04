@@ -8,7 +8,8 @@ import { type RunFrames, STARTED_RUN, withRunFrame } from "./run-frames";
 // call whatever order its call, tool and reply frames came in, and none left running once the run
 // ends; the prose beside calls is the words of the run while they run and the header of those
 // calls, never part of its answer; the answer's reply says how many tool results were withheld
-// from the model; and the frame that ends the answer says whether it waits for the person.
+// from the model; the frame that ends the answer says whether it waits for the person; and a wait
+// frame says until when the run waits on the model service, until the wait ends.
 
 /** The run once each frame of `frames` arrived, in order. */
 function framed(frames: readonly (readonly [string, unknown])[]): RunFrames {
@@ -445,4 +446,32 @@ test("the block a call drew gives its step the block's kind: a table, a chart or
   expect(run.blocks.map((drawn) => drawn.kind)).toEqual(["table", "chart", "metric"]);
   // A block no drawing step came right before changes no step's kind.
   expect(framed([ended(2), block("table")]).steps.map((step) => step.kind)).toEqual(["read"]);
+});
+
+// A run whose model call the model service refused with a 429 waits out the time it named: its
+// wait frame says until when, and the run still works. A wait frame with no `until` says the wait
+// ended, and so does a frame of the model call made again, or the run's end.
+test("a wait frame with until sets the run's wait, one with none clears it, and so does a later frame of the run going on", () => {
+  const until = "2026-12-04T10:05:01Z";
+  const waiting = framed([["wait", { until }]]);
+  expect(waiting.waitingUntil).toBe(until);
+  expect(waiting.state).toBe("working");
+  expect(withRunFrame(waiting, "wait", {}).waitingUntil).toBeUndefined();
+  expect(withRunFrame(waiting, "reply", { text: "DEMO-15 is done." }).waitingUntil).toBeUndefined();
+  const later: readonly (readonly [string, unknown])[] = [
+    ["call", { kind: "read", label: "Reading DEMO-15", step: 2, tool: "read" }],
+    ["tool", { kind: "read", label: "Read DEMO-15", step: 2, tool: "read" }],
+    ["block", { kind: "table", rows: [], spec: {}, title: "The work" }],
+    ["end", { offers: [], reason: "", state: "done" }],
+  ];
+  expect(later.map(([name, data]) => withRunFrame(waiting, name, data).waitingUntil)).toEqual([
+    undefined,
+    undefined,
+    undefined,
+    undefined,
+  ]);
+  // A frame of a name this page does not know leaves the wait as it was.
+  expect(withRunFrame(waiting, "later", {}).waitingUntil).toBe(until);
+  // An `until` that names no time is no wait.
+  expect(framed([["wait", { until: "soon" }]]).waitingUntil).toBeUndefined();
 });

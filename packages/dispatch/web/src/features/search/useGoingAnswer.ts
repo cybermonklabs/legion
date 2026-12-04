@@ -11,6 +11,7 @@ import {
   GOING_EVENT_REPLACE,
   GOING_EVENT_ROSTER,
   GOING_EVENT_TEXT,
+  GOING_EVENT_WAIT,
   GOING_REQUEST_TTL_MS,
 } from "@legion/contracts/going";
 import { useCallback, useEffect, useRef, useState } from "react";
@@ -26,6 +27,7 @@ import type {
   GoingRosterEvent,
 } from "../../api/types";
 import { goingBounds } from "../going/going-store";
+import { waitUntil } from "../going/run-states";
 import { refusalText } from "./offer";
 import { MEANING_PAUSE_MS } from "./useTieredSearch";
 
@@ -40,11 +42,18 @@ export function answerSettled(answer: GoingAnswer): boolean {
 }
 
 /** Whether the answer has come to something of its own for the panel to draw: its first words,
- *  the model writing none, the server replacing a first answer it refused, or its end - an `end`
- *  or an `error` frame, a request that never reached the stream, or the person's stop. Until then
- *  the panel keeps the answer to the words before (`earlier`). */
+ *  the model writing none, the server replacing a first answer it refused, a wait on a 429 the
+ *  model service answered, which says until when, or its end - an `end` or an `error` frame, a
+ *  request that never reached the stream, or the person's stop. Until then the panel keeps the
+ *  answer to the words before (`earlier`). */
 function answerArrived(answer: GoingAnswer): boolean {
-  return answer.text !== "" || answer.none || answer.replaced || answerSettled(answer);
+  return (
+    answer.text !== "" ||
+    answer.none ||
+    answer.replaced ||
+    answer.waitingUntil !== undefined ||
+    answerSettled(answer)
+  );
 }
 
 /** What the panel keeps once the person types past `before`, the answer to the words they typed
@@ -126,6 +135,11 @@ export interface GoingAnswer {
   readonly unreachable: string | undefined;
   readonly roster: GoingRosterEvent["data"] | undefined;
   readonly block: GoingBlockData | undefined;
+  /** The moment the answer's wait on a 429 the model service answered ends, as its newest `wait`
+   *  frame says it (RFC 3339, UTC), while its model call waits it out; undefined for an answer
+   *  that waits on nothing: a `wait` frame with no `until` says its wait ended, and a later
+   *  `text`, `replace`, `none`, `block`, `end` or `error` frame says it went on or ended. */
+  readonly waitingUntil: string | undefined;
   /** The line on top the decision model's action gives (`decision` frame), undefined until that
    *  frame comes, and for a run that carries none. */
   readonly line: GoingLine | undefined;
@@ -184,6 +198,7 @@ function freshAnswer(words: string, replayed: boolean, runId?: string): GoingAns
     stopCancel: undefined,
     text: "",
     unreachable: undefined,
+    waitingUntil: undefined,
     words,
   };
 }
@@ -192,7 +207,12 @@ function freshAnswer(words: string, replayed: boolean, runId?: string): GoingAns
 function withFrame(answer: GoingAnswer, frame: GoingEvent): GoingAnswer {
   switch (frame.event) {
     case GOING_EVENT_TEXT:
-      return { ...answer, state: "streaming", text: answer.text + frame.data.text };
+      return {
+        ...answer,
+        state: "streaming",
+        text: answer.text + frame.data.text,
+        waitingUntil: undefined,
+      };
     case GOING_EVENT_ITEM:
       return answer.items.some((item) => item.href === frame.data.href)
         ? answer
@@ -202,7 +222,7 @@ function withFrame(answer: GoingAnswer, frame: GoingEvent): GoingAnswer {
     case GOING_EVENT_CHANGED:
       return { ...answer, changed: frame.data.dropped };
     case GOING_EVENT_NONE:
-      return { ...answer, none: true };
+      return { ...answer, none: true, waitingUntil: undefined };
     case GOING_EVENT_REPLACE:
       return {
         ...answer,
@@ -212,22 +232,25 @@ function withFrame(answer: GoingAnswer, frame: GoingEvent): GoingAnswer {
         none: false,
         replaced: true,
         text: "",
+        waitingUntil: undefined,
       };
+    case GOING_EVENT_WAIT:
+      return { ...answer, waitingUntil: waitUntil(frame.data.until) };
     case GOING_EVENT_DECISION:
       return { ...answer, line: frame.data.line };
     case GOING_EVENT_BLOCK:
-      return { ...answer, block: frame.data };
+      return { ...answer, block: frame.data, waitingUntil: undefined };
     case GOING_EVENT_ROSTER:
       return { ...answer, roster: frame.data };
     case GOING_EVENT_END:
-      return { ...answer, end: frame.data, state: "ended" };
+      return { ...answer, end: frame.data, state: "ended", waitingUntil: undefined };
     case GOING_EVENT_ERROR:
       // The person stopped the answer elsewhere - on another page or tab, or on this page before
       // a reload - so a reader that did not stop it settles it as the card's own stop does:
       // stopped, keeping what it drew, and no failure.
       return frame.data.code === GOING_ERROR_ANSWER_STOPPED
-        ? { ...answer, state: "stopped" }
-        : { ...answer, error: frame.data.code, state: "failed" };
+        ? { ...answer, state: "stopped", waitingUntil: undefined }
+        : { ...answer, error: frame.data.code, state: "failed", waitingUntil: undefined };
   }
 }
 

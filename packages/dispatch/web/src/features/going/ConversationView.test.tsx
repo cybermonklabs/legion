@@ -1427,6 +1427,55 @@ test("a run that has sent nothing yet shows its question and Thinking with its s
   });
 });
 
+// A run whose model call the model service refused with a 429 waits out the time it named (its
+// wait frame): the conversation says until when, on the reader's clock, while the run still works;
+// the words go once a wait frame with no `until` says the wait ended, or a frame of the model call
+// made again came. A wait between two steps stands under them.
+test("a run that waits on a 429 says it waits for the model service until its time, and the words go once it goes on", async () => {
+  let send: ((name: string, data: unknown) => void) | undefined;
+  const stream = spyOn(api, "streamGoingRunEvents").mockImplementation((_id, onFrame) => {
+    send = onFrame;
+    return new Promise<void>(() => {});
+  });
+  try {
+    openConversation({ id: "c-1", newest_at: new Date().toISOString(), runs: [record("working")] });
+    renderWithQueries(<Conversation />);
+    const until = "2026-12-04T10:05:01Z";
+    const words = `Waiting for the model service until ${clockWords(Date.parse(until))}`;
+    expect(screen.queryByTestId("going-run-wait")).toBeNull();
+
+    act(() => send?.("wait", { until }));
+    expect(screen.getByTestId("going-run-wait").textContent).toBe(words);
+    // The run still works: its Thinking line stays, and its state is the same.
+    expect(screen.getByTestId("going-run")).toHaveAttribute("data-state", "working");
+    expect(screen.getByTestId("going-thinking")).toBeInTheDocument();
+    act(() => send?.("wait", {}));
+    expect(screen.queryByTestId("going-run-wait")).toBeNull();
+
+    act(() => send?.("call", { kind: "read", label: "Reading DEMO-15", step: 2, tool: "read" }));
+    act(() =>
+      send?.("tool", {
+        items: ["DEMO-15"],
+        kind: "read",
+        label: "Read DEMO-15",
+        step: 2,
+        tool: "read",
+      })
+    );
+    act(() => send?.("wait", { until }));
+    const wait = screen.getByTestId("going-run-wait");
+    expect(wait.textContent).toBe(words);
+    expect(stepLines()).toEqual([["Read DEMO-15", "false"]]);
+    expect(screen.getByTestId("going-step").compareDocumentPosition(wait)).toBe(
+      Node.DOCUMENT_POSITION_FOLLOWING
+    );
+    act(() => send?.("reply", { step: 3, text: "DEMO-15 is in the core project." }));
+    expect(screen.queryByTestId("going-run-wait")).toBeNull();
+  } finally {
+    stream.mockRestore();
+  }
+});
+
 test("the question shows with Thinking from the moment of Enter, before Dispatch answers the start", async () => {
   const { promise: created, resolve: create } = Promise.withResolvers<GoingRun>();
   const start = spyOn(api, "createGoingRun").mockReturnValue(created);

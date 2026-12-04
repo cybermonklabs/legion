@@ -153,7 +153,7 @@ export const realStackReasons: Record<string, string> = {
   "going-agent-answer.e2e.ts":
     "every row reads what the server's agent process made of the fake writing model's turns: a short answer that wrote nothing, steps and links streamed as the run's frames, and a chart the server counts over its own read",
   "going-agent-background.e2e.ts":
-    "a Stop and an Esc are the server's stop of a run whose model call the fake records its caller leaving, and the chip and the Inbox read a run and a plan the server keeps going with the bar closed",
+    "a Stop and an Esc are the server's stop of a run whose model call the fake records its caller leaving, the chip and the Inbox read a run and a plan the server keeps going with the bar closed, and a wait on the fake's 429 is the server's agent waiting out the time it names",
   "going-agent-documents.e2e.ts":
     "each plan is the fake writing model's, run by the server on a claimed issue's spec, and the rows read back the suggestion, the message and the spec's text the server stored",
   "going-agent-fast-tier.e2e.ts":

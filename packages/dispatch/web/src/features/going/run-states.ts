@@ -10,6 +10,8 @@ import {
   GOING_ERROR_ANSWER_WITHDRAWN_BY_RUN,
 } from "@legion/contracts/going";
 
+import { clockWords } from "../search/blocks/block-cells";
+
 /** Where a run stands: none started yet (idle), working, waiting for the person's approval of its
  *  plan, done, stopped at a pause the server offers Continue on (`stopped_bound`: at a bound of
  *  its level, where the model's provider refused part of what it found once it had withheld some,
@@ -258,6 +260,20 @@ export function withdrawalOf(reason: string): Withdrawal | undefined {
     default:
       return undefined;
   }
+}
+
+/** The moment a `wait` frame's `until` names (RFC 3339, UTC): the moment a wait on a 429 the
+ *  model service answered ends, for a run or a short answer that waits it out. Undefined for a
+ *  frame with no `until`, which says the wait ended, and for one whose `until` names no time. */
+export function waitUntil(until: unknown): string | undefined {
+  return typeof until === "string" && !Number.isNaN(Date.parse(until)) ? until : undefined;
+}
+
+/** What a run, its chip and a short answer say while they wait on a 429 the model service
+ *  answered, until `until` (`waitUntil`), a time the reader's own clock writes in hours and
+ *  minutes (`clockWords`): "Waiting for the model service until 10:05". */
+export function waitWords(until: string): string {
+  return `Waiting for the model service until ${clockWords(Date.parse(until))}`;
 }
 
 /**

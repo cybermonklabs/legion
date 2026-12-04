@@ -53,6 +53,7 @@ import {
   type RunState,
   runEnded,
   WITHDRAWN_WORDS,
+  waitWords,
 } from "./run-states";
 import { foldWords, RunTimer, StepSection } from "./step-section/StepSection";
 import { type PlanAnswering, usePlan } from "./usePlan";
@@ -364,8 +365,10 @@ interface WholeBlock {
  *  plan's delete withdrew, its plan's card too, whose rows and results show no word of a deleted
  *  post, so the person still reads what the run changed and that its delete is deleted, not
  *  undone. The newest run's turn, while its plan waits, is where the conversation's scroll stops
- *  (`FOLLOW_ANCHOR`). `asks` is whether its answer asks the person a question and waits for their
- *  answer; `onShowAll` opens one of its tables whole over the bar or the panel. */
+ *  (`FOLLOW_ANCHOR`). While the run works and waits on a 429 the model service answered, a line
+ *  under its steps says until when (`waitWords`), and goes once the run goes on. `asks` is whether
+ *  its answer asks the person a question and waits for their answer; `onShowAll` opens one of its
+ *  tables whole over the bar or the panel. */
 function RunTurn({
   answering,
   asks,
@@ -461,6 +464,15 @@ function RunTurn({
         steps={steps}
         workedMs={workedMs(run)}
       />
+      {working && run.frames.waitingUntil !== undefined ? (
+        <p
+          className={`text-[13px] ${textSecondaryOnSurface}`}
+          data-testid="going-run-wait"
+          role="status"
+        >
+          {waitWords(run.frames.waitingUntil)}
+        </p>
+      ) : null}
       {run.reconnecting ? (
         <p
           className={`text-xs ${textMutedOnSurface}`}

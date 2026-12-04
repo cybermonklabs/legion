@@ -8,6 +8,7 @@ import { realClock, tick } from "../../__tests__/fake-clock";
 import { api } from "../../api/client";
 import type { GoingPlanAnswer, GoingRun } from "../../api/types";
 import { borderDefault, card } from "../../theme/shell-classes";
+import { clockWords } from "../search/blocks/block-cells";
 import {
   goingState,
   newConversation,
@@ -22,8 +23,9 @@ import { RunChip } from "./RunChip";
 // The chip at the top of the page and the notice at its bottom right (spec R11; design v3, state
 // 11): while no conversation is on the screen, the chip names one conversation of the page and
 // how it stands in words, the most urgent where more than one goes on, with how many more, and a
-// click opens it; and a run that ends, or comes to wait on its plan, while the bar is closed shows
-// a notice for 6 s, and none while the bar is open.
+// click opens it; a run that waits on a 429 the model service answered says until when, and still
+// works; and a run that ends, or comes to wait on its plan, while the bar is closed shows a notice
+// for 6 s, and none while the bar is open.
 
 const CONTEXT = { path: "/projects/CORE/issues" };
 
@@ -218,6 +220,35 @@ test("the chip is a pill of its own, apart from the page: a background, a border
     expect(chip).toHaveClass("self-start", "mt-1", "md:mt-2", "leading-4");
     expect(chip).toHaveAttribute("data-run-chip");
     expect(screen.getByTestId("going-chip-open")).toHaveClass("min-h-6", "-m-px");
+  } finally {
+    runs.restore();
+  }
+});
+
+// A run whose model call the model service refused with a 429 waits out the time it named (its
+// wait frame): the chip says until when, on the reader's clock, between the run's state, which is
+// still Working, and its title; the words go once the wait ends, or the run goes on.
+test("a run that waits on a 429 reads Working and waits for the model service until its time, until it goes on", async () => {
+  const runs = answerRuns(record("r-1", "c-1", "count the moons"));
+  try {
+    renderChip();
+    await begin("count the moons");
+    const until = "2026-12-04T10:05:01Z";
+    const words = `Waiting for the model service until ${clockWords(Date.parse(until))}`;
+    runs.send("r-1", "wait", { until });
+    expect(screen.getByTestId("going-chip")).toHaveAttribute("data-state", "working");
+    expect(screen.getByTestId("going-chip-wait").textContent).toBe(words);
+    expect(chipText()).toBe(`Working · ${words} · Count the moons`);
+
+    runs.send("r-1", "wait", {});
+    expect(screen.queryByTestId("going-chip-wait")).toBeNull();
+    expect(chipText()).toBe("Working · Count the moons");
+
+    runs.send("r-1", "wait", { until });
+    expect(screen.getByTestId("going-chip-wait").textContent).toBe(words);
+    runs.send("r-1", "call", { kind: "read", label: "Reading CORE-10", step: 2, tool: "read" });
+    expect(screen.queryByTestId("going-chip-wait")).toBeNull();
+    expect(chipText()).toBe("Working · Count the moons");
   } finally {
     runs.restore();
   }

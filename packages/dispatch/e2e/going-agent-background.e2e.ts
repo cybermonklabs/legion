@@ -5,6 +5,7 @@ import {
   modelsLane,
   proposePlan,
   prose,
+  refusedWith,
   runCalls,
   say,
   scriptChat,
@@ -30,7 +31,9 @@ import { withAlice } from "./users";
 // panel is closed goes on, and a chip on the page reads working, then done with Open; and a run
 // that makes a plan, closed at once, ends with the chip that says a plan waits, and the plan is in
 // the Inbox, where Approve runs it. Negative control: a Stop that only closes the client's
-// stream, after which the server's model call goes on.
+// stream, after which the server's model call goes on. A run whose first model call the model
+// service refuses with a 429 naming 400 s says in the panel that it waits for the model service
+// until a time, and still works, until Stop stops it.
 
 /** Holds that the stop ended the run's model call in flight: the fake records that its caller
  *  went away, and no call of the run came after it. */
@@ -84,6 +87,39 @@ test("Stop beside the box stops a run at once, and its steps stay", async ({ bro
     await fold.click();
     await expect(newestRun(page).getByTestId("going-step").first()).toBeVisible();
     await expectCallLeft(words);
+  });
+});
+
+// SLOW(>=2s): a run whose first model call the model service refuses with a 429 naming 400 s,
+// stopped by Stop while it waits.
+test("a run the model service refuses with a 429 says it waits for the model service until a time, and still works", async ({
+  browser,
+}) => {
+  modelsLane();
+  test.setTimeout(90_000);
+  const key = await seedCoreIssue("Track the comet");
+  const words = `read ${key} once the model service lets you`;
+  await scriptChat({
+    default: prose("A short answer."),
+    runs: [{ turns: [refusedWith(429, "400")], words }],
+  });
+  await withAlice(browser, async (page) => {
+    await openBarOver(page, "/projects/CORE/issues");
+    await askTheAgent(page, words);
+    await expectHandedToThePanel(page);
+    // The run waits out the 400 s the refusal named, and says so in the reader's own time of
+    // day: "16:40", or "4:40 PM".
+    const wait = newestRun(page).getByTestId("going-run-wait");
+    await expect(wait).toHaveText(/^Waiting for the model service until \d{1,2}:\d{2}\b/u, {
+      timeout: 5_000,
+    });
+    await expect(newestRun(page)).toHaveAttribute("data-state", "working");
+    // Stop ends the wait as it ends any work of the run, and the words go with it.
+    await sidePanel(page).getByTestId("going-stop").click();
+    await expect(newestRun(page)).toHaveAttribute("data-state", "stopped_person", {
+      timeout: RUN_STEPS_MS,
+    });
+    await expect(wait).toHaveCount(0);
   });
 });
 

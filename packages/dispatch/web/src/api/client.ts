@@ -40,6 +40,7 @@ import {
   GOING_EVENT_REPLACE,
   GOING_EVENT_ROSTER,
   GOING_EVENT_TEXT,
+  GOING_EVENT_WAIT,
   type GoingEvent,
 } from "@legion/contracts/going";
 
@@ -267,6 +268,7 @@ const GOING_FRAMES: ReadonlySet<string> = new Set([
   GOING_EVENT_REPLACE,
   GOING_EVENT_ROSTER,
   GOING_EVENT_TEXT,
+  GOING_EVENT_WAIT,
 ]);
 
 /** How many times in a row the short answer's stream is opened again after a connection that

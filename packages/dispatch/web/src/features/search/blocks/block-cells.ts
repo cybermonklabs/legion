@@ -81,7 +81,8 @@ export function cellNumber(value: unknown): number | undefined {
 const CLOCK = new Intl.DateTimeFormat(undefined, { hour: "numeric", minute: "2-digit" });
 
 /** The time of day of `at`, a time in milliseconds, as the person's locale writes one: what a
- *  block's caption says it is "as of", and when a plan's changes were applied. */
+ *  block's caption says it is "as of", when a plan's changes were applied, and until when a run or
+ *  a short answer waits for the model service (`waitWords`). */
 export function clockWords(at: number): string {
   return CLOCK.format(at);
 }

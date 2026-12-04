@@ -1,12 +1,13 @@
 import type { GoingBlockData, GoingRun } from "../../api/types";
 import { objectOf, textOf } from "./fields";
-import { type RunEvent, type RunState, runEnded, runNext } from "./run-states";
+import { type RunEvent, type RunState, runEnded, runNext, waitUntil } from "./run-states";
 
 /**
  * One run as its frames have built it so far (`GET /api/v1/going/runs/{id}/events`): its steps -
  * each tool call, working from the frame that names it as it starts until its own frame says how
- * it ended - the prose the model wrote, the blocks the server drew, the plan it proposed and how
- * its turn ended. Every field is a frame's; nothing is guessed.
+ * it ended - the prose the model wrote, the blocks the server drew, the plan it proposed, any wait
+ * on the model service it makes, and how its turn ended. Every field is a frame's; nothing is
+ * guessed.
  */
 
 /** A tool call of a run: its place among the run's steps (`id`, which never changes), its tool,
@@ -94,6 +95,12 @@ export interface RunFrames {
    *  frame says a row ran). */
   readonly planReads: number;
   readonly end: RunEnd | undefined;
+  /** The moment the run's wait on a 429 the model service answered ends, as its newest `wait`
+   *  frame says it (RFC 3339, UTC), while the run waits it out, in its model call or between two
+   *  steps; undefined for a run that waits on nothing: a `wait` frame with no `until` says its wait
+   *  ended, and a later call, reply, tool, block or end frame says it went on or ended. A run that
+   *  waits still works: its state is no other. */
+  readonly waitingUntil: string | undefined;
 }
 
 /** A run that has just started, with no frame yet. */
@@ -108,6 +115,7 @@ export const STARTED_RUN: RunFrames = {
   replies: [],
   state: "working",
   steps: [],
+  waitingUntil: undefined,
   waitsForPerson: false,
   withheld: 0,
 };
@@ -127,6 +135,17 @@ function numberOf(value: unknown): number | undefined {
 /** The kinds of block a call of a run draws (`going.RunBlockKinds`), each the kind its step takes
  *  once the block comes. */
 const DRAWN_KINDS: Readonly<Record<string, true>> = { chart: true, metric: true, table: true };
+
+/** The frames that end a run's wait on the model service, as a `wait` frame with no `until`
+ *  does: a call, a reply, a tool or a block frame comes of the model call made again once the wait
+ *  ended, and an end frame ends the run. */
+const WAIT_ENDS: Readonly<Record<string, true>> = {
+  block: true,
+  call: true,
+  end: true,
+  reply: true,
+  tool: true,
+};
 
 /** The id `run`'s next step takes: one past its last step's, so no two of its steps share one,
  *  though an end drops the steps that never ended. */
@@ -208,10 +227,18 @@ function endEvent(end: RunEnd): RunEvent {
  *  this page does not know is one a later Dispatch added, and changes nothing. Steps are keyed by
  *  their step number: a call frame adds its call as running, a tool frame ends the step of its own
  *  number whether its call frame came before it or not, and a reply frame adds only the calls no
- *  call or tool frame named, since the agent saves a reply once its calls ran. */
-export function withRunFrame(run: RunFrames, name: string, data: unknown): RunFrames {
+ *  call or tool frame named, since the agent saves a reply once its calls ran. A wait frame says
+ *  until when the run waits on a 429 the model service answered (`waitingUntil`), or, with no
+ *  `until`, that the wait ended; each frame of `WAIT_ENDS` ends it too. */
+export function withRunFrame(before: RunFrames, name: string, data: unknown): RunFrames {
+  const run: RunFrames =
+    WAIT_ENDS[name] === true && before.waitingUntil !== undefined
+      ? { ...before, waitingUntil: undefined }
+      : before;
   const fields = objectOf(data);
   switch (name) {
+    case "wait":
+      return { ...run, waitingUntil: waitUntil(fields.until) };
     case "call": {
       const step = numberOf(fields.step);
       // The first call frame of a model call carries the prose it wrote so far beside its calls,
