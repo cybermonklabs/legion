@@ -462,6 +462,7 @@ test("the reference hover card renders a comment's body and an ask's question fo
     const closeMs = 61;
     setPeriodForTests("refPreviewClose", closeMs);
     await onFakeClock(async () => {
+      // user-event cannot set the exact relatedTarget that puts the pointer outside the card.
       fireEvent.pointerOut(screen.getByRole("link", { name: "the comment" }), {
         pointerType: "mouse",
         relatedTarget: document.body,

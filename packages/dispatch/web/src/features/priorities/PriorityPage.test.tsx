@@ -7,7 +7,7 @@ import userEvent, { type UserEvent } from "@testing-library/user-event";
 import { Link, MemoryRouter, Route, Routes, useLocation } from "react-router-dom";
 import { BeforeEffectsOfRead, stepBeforeEffects } from "../../__tests__/before-effects";
 import { displayTree } from "../../__tests__/display-trees";
-import { jump, onFakeClock, settle } from "../../__tests__/fake-clock";
+import { jump, onFakeClock, onRealTurns, settle } from "../../__tests__/fake-clock";
 import { keptWrites } from "../../__tests__/kept-sends-harness";
 import { recordedEditors, selectText, writeAtEnd } from "../../__tests__/recorded-editors";
 import {
@@ -828,6 +828,11 @@ test.each(titleFlows)(
     expect(within(line).queryByRole("button", { name: "Retry" })).toBeNull();
 
     await user.click(screen.getByRole("link", { name: "Back to the priority" }));
+    // The title notice can return before PriorityDescription finishes creating its editor.
+    await onRealTurns(
+      () => screen.queryByRole("textbox", { name: "Description" }) !== null,
+      "showing the description editor after returning to the priority"
+    );
     const notice = await screen.findByRole("alert", { name: "Title, changed by another person" });
     expect(within(notice).getByText(mine)).toBeDefined();
     expect(screen.queryByTestId("pending-writes")).toBeNull();

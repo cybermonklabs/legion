@@ -52,7 +52,9 @@ test("a timestamp redraws once its injected tick passes, not before", async () =
       await jump(tickMs - 2);
       expect(view.getByText("just now")).toBeInTheDocument();
       await jump(0);
-      expect(view.getByText(relativeTimeLabel(at, NOW + tickMs))).toBeInTheDocument();
+      const label = relativeTimeLabel(at, NOW + tickMs);
+      if (label === undefined) throw new Error("the valid timestamp has no relative label");
+      expect(view.getByText(label)).toBeInTheDocument();
     } finally {
       view.unmount();
     }

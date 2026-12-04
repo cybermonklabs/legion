@@ -689,8 +689,8 @@ test("the registry is read again once its injected staleness passes, not before"
   jest.useFakeTimers();
   const agents = spyOn(api, "listAgents").mockResolvedValue([listed(LISTED_ID, "Planner")]);
   const client = newClient();
-  client.setQueryData(agentsQuery().queryKey, [listed(LISTED_ID, "Planner")]);
-  const cached = client.getQueryData(agentsQuery().queryKey);
+  const cached = [listed(LISTED_ID, "Planner")];
+  client.setQueryData(agentsQuery().queryKey, cached);
   try {
     await jump(staleMs - 2);
     expect(await client.fetchQuery(agentsQuery())).toBe(cached);

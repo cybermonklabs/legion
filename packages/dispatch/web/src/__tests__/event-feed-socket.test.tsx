@@ -614,7 +614,7 @@ test("ended frames with no events_start back off and cost one refresh once the f
 // covering none of what followed; `online` resets the backoff and reopens at once.
 const firstOpenAfterFailure = ["the backoff timer", "an online event"] as const;
 
-test.each(firstOpenAfterFailure)(
+test.each([...firstOpenAfterFailure])(
   "the open after a first handshake that failed refreshes everything (%s)",
   async (reopen) => {
     await onFakeClock(async () => {

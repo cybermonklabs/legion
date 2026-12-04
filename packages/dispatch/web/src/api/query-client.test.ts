@@ -1,6 +1,7 @@
 import { expect, jest, spyOn, test } from "bun:test";
 import { IDEMPOTENCY_KEY_TTL_MS } from "@legion/contracts";
 import {
+  type FetchQueryOptions,
   focusManager,
   onlineManager,
   QueryClient,
@@ -32,11 +33,11 @@ test("a query of the page's client is stale once its injected period passes, not
   setPeriodForTests("queryStale", staleMs);
   await onFakeClock(async () => {
     const client = appQueryClient();
-    const queryFn = jest
-      .fn()
-      .mockResolvedValueOnce("first answer")
-      .mockResolvedValue("second answer");
-    const query = { queryFn, queryKey: ["freshness-probe"] };
+    const queryFn = jest.fn(async () => "second answer").mockResolvedValueOnce("first answer");
+    const query: FetchQueryOptions<string> = {
+      queryFn: () => queryFn(),
+      queryKey: ["freshness-probe"],
+    };
     try {
       expect(await client.fetchQuery(query)).toBe("first answer");
       await jump(staleMs - 2);
