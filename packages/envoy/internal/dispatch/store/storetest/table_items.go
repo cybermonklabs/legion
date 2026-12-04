@@ -51,9 +51,8 @@ type TableItem struct {
 	Test    string
 }
 
-// IssueTableItems is each table and item whose size the tests measure, with the fixture that
-// measures it: document_block_texts, document_blocks, block_refs, document_search and doc_updates,
-// and document_block_spans, which holds the block texts under the rule.
+// IssueTableItems is each table and item whose size the tests measure, with the fixture and the
+// test that measure it.
 var IssueTableItems = []TableItem{
 	{"document_block_texts", ItemRow, FixtureBlockTexts, "TestTheBlockTextRuleHoldsTheStatedBytesPerItem"},
 	{"document_block_texts", ItemDocumentBlockPair, FixtureBlockTexts, "TestTheBlockTextRuleHoldsTheStatedBytesPerItem"},
@@ -89,8 +88,8 @@ type TableCases struct {
 	Cases []string
 }
 
-// IssueTableCases is each of the four tables that keep their rows by a rule, with the test that
-// holds its rule and its restore.
+// IssueTableCases is each table that keeps its rows by a rule, with the test that holds its rule
+// and its restore.
 var IssueTableCases = []TableCases{
 	{"document_blocks", "TestAVersionThatDropsABlockAndALinkDeletesTheirRows", []string{CaseRule, CaseRestore}},
 	{"block_refs", "TestAVersionThatDropsABlockAndALinkDeletesTheirRows", []string{CaseRule, CaseRestore}},

@@ -8,11 +8,10 @@ import (
 	"testing"
 )
 
-// The inventory of the measured tables: document_block_texts, document_blocks, block_refs,
-// document_search and doc_updates, and document_block_spans, which holds the block texts under the
-// rule, are each measured by each of their items on one of the three fixtures of production's
-// shape, and nothing else is listed. A table or an item that leaves the list fails here, and one
-// that leaves its measuring test fails that test (TableSizes).
+// The inventory of the measured tables: each table this test names is measured by each of the
+// items it names for the table, and by no other, on the fixture of production's shape and by the
+// test it names, and IssueTableItems lists no other table. A table or an item that leaves the list
+// fails here, and one that leaves its measuring test fails that test (TableSizes).
 func TestEachIssueTableHasItsItemsAndAFixture(t *testing.T) {
 	t.Parallel()
 	blockTextItems := []string{ItemRow, ItemDocumentBlockPair, ItemIndexedVersion, ItemCurrentBlock}
@@ -32,7 +31,7 @@ func TestEachIssueTableHasItsItemsAndAFixture(t *testing.T) {
 	for _, entry := range IssueTableItems {
 		wanted, listed := want[entry.Table]
 		if !listed {
-			t.Errorf("storetest.IssueTableItems lists table %s, which is not one of the six tables the tests measure", entry.Table)
+			t.Errorf("storetest.IssueTableItems lists table %s, which this test does not name", entry.Table)
 			continue
 		}
 		if entry.Fixture != wanted.fixture || entry.Test != wanted.test {
@@ -133,9 +132,9 @@ func TestARecorderFailsForAnItemItDidNotMeasure(t *testing.T) {
 	})
 }
 
-// The inventory of the tables that keep their rows by a rule: each of the four, document_blocks,
-// block_refs, document_search and doc_updates, names its rule case and its restore case and the
-// one of the three rule tests that holds both, and no other table is listed.
+// The inventory of the tables that keep their rows by a rule: each table this test names is listed
+// once, names its rule case and its restore case and the rule test this test names for it, which
+// holds both, and no other table is listed.
 func TestEachOtherTableHasARuleAndARestoreCase(t *testing.T) {
 	t.Parallel()
 	want := map[string]string{
@@ -149,7 +148,7 @@ func TestEachOtherTableHasARuleAndARestoreCase(t *testing.T) {
 		test, listed := want[entry.Table]
 		switch {
 		case !listed:
-			t.Errorf("storetest.IssueTableCases lists table %s, which is not one of the four tables that keep their rows by a rule", entry.Table)
+			t.Errorf("storetest.IssueTableCases lists table %s, which this test does not name among the tables that keep their rows by a rule", entry.Table)
 			continue
 		case seen[entry.Table]:
 			t.Errorf("storetest.IssueTableCases lists table %s twice", entry.Table)
