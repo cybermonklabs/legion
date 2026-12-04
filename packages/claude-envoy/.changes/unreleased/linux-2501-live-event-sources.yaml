@@ -5,3 +5,5 @@ body: |-
   not include the system prompt, raw attachment data, or task bookkeeping.
   The mod keeps the original input and step times when it sends them in a batch. Clearing a
   conversation under a fixed Envoy ID replaces the history in both the live view and replay.
+  Envoy cards in Legion panes show the sender and their words once, live and on replay,
+  instead of appearing as input the viewer wrote.

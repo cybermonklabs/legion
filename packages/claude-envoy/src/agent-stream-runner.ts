@@ -30,6 +30,7 @@ import {
 } from "./claude-transcript-events"
 import { controlSubscription } from "./control-subscription"
 import type { waitForTranscript } from "./legion-claim"
+import type { PaneCardInbox } from "./legion-inbox"
 import type { ModLink } from "./mod-link"
 
 interface StepAnchor {
@@ -105,6 +106,7 @@ export interface AgentStreamOptions {
   /** Whether this session is a Legion pane, whose first command the daemon's bridge writes
    *  rather than a person (`./agent-stream-claude`, `PANE_SEEDED_COMMAND`). */
   readonly isPane?: boolean
+  readonly paneCards?: Pick<PaneCardInbox, "take" | "move">
   readonly now?: () => number
   /** Where a failure that must not stop the session is written: the server's stderr, through its
    *  tell gate (`./stop-gates`), so a read the link's close at the stop ends says nothing. */
@@ -112,9 +114,10 @@ export interface AgentStreamOptions {
   /**
    * Takes every event this stream reads, before the stream records it. The link's events have one
    * consumer and this is it, so whatever else needs them - the router of a person's messages, and
-   * the turn tracking behind it - is handed them here.
+   * the turn tracking behind it - is handed them here. A proven pane card is not a candidate
+   * for the Dispatch router's person-message match.
    */
-  readonly observe?: (event: ModEvent) => void
+  readonly observe?: (event: ModEvent, paneCard: boolean) => void
   /** The Dispatch message a row of the conversation is, which tags that row so the Agents page
    *  shows a person's own message once rather than beside its stored copy. */
   readonly tagFor?: (row: string) => string | undefined
@@ -182,6 +185,7 @@ export function startAgentStream(options: AgentStreamOptions): AgentStreamRunner
   let runtimeSession = options.followsSessionId
     ? session
     : (link.sessionId() ?? options.transcript?.sessionId)
+  options.paneCards?.move(runtimeSession)
   let transcript: ClaudeTranscriptFollower | undefined
   /** One read-through at a time. Hold only projected rows, never the mod's raw events. */
   let journalRead: { readonly rows: ProjectedRow[]; full: boolean } | undefined
@@ -475,6 +479,7 @@ export function startAgentStream(options: AgentStreamOptions): AgentStreamRunner
     const sameSubject = !options.followsSessionId
     stopTranscript()
     runtimeSession = next
+    options.paneCards?.move(next)
     if (options.followsSessionId) session = next
     seenTranscriptRows.clear()
     lastStepTurn = undefined
@@ -519,9 +524,11 @@ export function startAgentStream(options: AgentStreamOptions): AgentStreamRunner
       // (`AGENT_STREAM_SEEN_ROWS_MAX`).
       if (event.kind === "append" && readTwice(event.uuid)) continue
       if (event.kind === "model") model = event.model
-      // Before the stream records it: an event can be the row a person's message turned out to
-      // be, and that row is tagged with the message it is.
-      options.observe?.(event)
+      const paneCard =
+        control.stopped || awaitsSessionEvent ? undefined : options.paneCards?.take(event)
+      // The router tags ordinary rows before the stream records them, including a person's
+      // SDK prompt carrying the same words as a card.
+      options.observe?.(event, paneCard !== undefined)
       if (control.stopped) continue
       if (awaitsSessionEvent) {
         if (
@@ -549,15 +556,16 @@ export function startAgentStream(options: AgentStreamOptions): AgentStreamRunner
         matchPosition(event.uuid, stepAnchor)
       }
       const runtimeDelivery =
-        event.kind === "append" &&
-        event.door === "delivery" &&
-        event.origin.kind !== "composer" &&
-        event.origin.kind !== "peer"
+        paneCard !== undefined ||
+        (event.kind === "append" &&
+          event.door === "delivery" &&
+          event.origin.kind !== "composer" &&
+          event.origin.kind !== "peer")
       // Read through an already-followed file before a response or delivery is drawn. Only the
       // projected frames wait; the next event still reaches the input router immediately.
       if (firstStep || runtimeDelivery) readThrough()
       if (event.kind === "append" && seenTranscriptRows.has(event.uuid)) continue
-      stream.record(framesSubject(), event)
+      stream.record(framesSubject(), event, paneCard)
       // A step is the one event that can change the thinking level, and the model event is the
       // mod's own report of a model change: neither is worth a read of the mod to notice.
       if (event.kind === "step" || event.kind === "model") publishSettings()
@@ -593,6 +601,7 @@ export function startAgentStream(options: AgentStreamOptions): AgentStreamRunner
     stop(): void {
       control.stop()
       stopTranscript()
+      options.paneCards?.move(undefined)
     },
     useConnection(next: ChannelConnection): void {
       // A NATS reconnection changes where a frame goes, not which Claude transcript owns it.

@@ -168,7 +168,7 @@ export interface ClaudeAgentStreamDeps {
 export interface ClaudeAgentStream {
   /** Record what `event` says on `subject`, which is where the publisher sends its frames. An
    *  event that is no message of the conversation records nothing. */
-  readonly record: (subject: string, event: ModEvent) => void
+  readonly record: (subject: string, event: ModEvent, paneCard?: string) => void
   /**
    * The settings frame's state for the session's `model` (`$.session.model()`'s answer) and the
    * `/config` rows `$.config.list()` answered with. Unreported until the rows have been read:
@@ -279,8 +279,8 @@ function eventText(blocks: readonly ModContentBlock[], firstText?: string): stri
 
 /** The idle prompt can wrap a card. On a plain delivery show what the sender wrote,
  *  not the model's envelope and its suggested reply tool call. */
-function cardEvent(blocks: readonly ModContentBlock[], prompt: boolean) {
-  const text = blocks.find((block) => block.type === "text")?.["text"]
+function cardEvent(blocks: readonly ModContentBlock[], prompt: boolean, paneCard?: string) {
+  const text = paneCard ?? blocks.find((block) => block.type === "text")?.["text"]
   const frame = `The ${MOD_PLUGIN_NAME} plugin sent a message:\n`
   const raw =
     typeof text === "string"
@@ -301,7 +301,7 @@ function cardEvent(blocks: readonly ModContentBlock[], prompt: boolean) {
         ].join("\n\n")
   return {
     origin: from ? `Envoy message from ${from}` : "Envoy message",
-    content: eventText(blocks, body),
+    content: paneCard === undefined ? eventText(blocks, body) : (body ?? paneCard),
   }
 }
 
@@ -485,7 +485,11 @@ export function createClaudeAgentStream(deps: ClaudeAgentStreamDeps): ClaudeAgen
   }
 
   /** One row of the conversation, by the door it came in. */
-  const recordAppend = (subject: string, event: Extract<ModEvent, { kind: "append" }>): void => {
+  const recordAppend = (
+    subject: string,
+    event: Extract<ModEvent, { kind: "append" }>,
+    paneCard: string | undefined,
+  ): void => {
     const { door, message, origin, uuid } = event
     // The step that produced the answer already carried it, and the publisher would key this row
     // into a slot of its own: publishing both shows the viewer the same answer twice.
@@ -575,23 +579,25 @@ export function createClaudeAgentStream(deps: ClaudeAgentStreamDeps): ClaudeAgen
       }
       if (isCommandBookkeeping(message.content)) return
     }
-    // A claimed mid-turn append may be a person's message. The router matches the UUID to
-    // its stored Dispatch message before this mapper runs. An unmatched claimed row is a card.
+    // An existing Dispatch UUID match takes precedence over either kind of card claim.
     const person =
       origin.kind === "user" ||
       origin.kind === "composer" ||
       (origin.kind === "plugin" && origin.asUser === true) ||
-      (claimed && dispatchId !== undefined)
+      ((claimed || paneCard !== undefined) && dispatchId !== undefined)
     if (!person) {
       const source = contextOrigin(origin)
       const contextDoor =
         door === "note" || door === "tool-message" || door === "delivery" || door === "notice"
       const card =
         claimed ||
+        paneCard !== undefined ||
         (door === "prompt" && origin.kind === "plugin" && origin.name === MOD_PLUGIN_NAME)
       if (card || contextDoor || source !== undefined) {
         if (!card && isCommandBookkeeping(message.content)) return
-        const projectedCard = card ? cardEvent(message.content, door === "prompt") : undefined
+        const projectedCard = card
+          ? cardEvent(message.content, door === "prompt", paneCard)
+          : undefined
         const content = projectedCard?.content ?? eventText(message.content)
         if (content === "") return
         const projected: AgentStreamEvent = {
@@ -612,9 +618,9 @@ export function createClaudeAgentStream(deps: ClaudeAgentStreamDeps): ClaudeAgen
   }
 
   return {
-    record(subject: string, event: ModEvent): void {
+    record(subject, event, paneCard): void {
       if (event.kind === "step") recordStep(subject, event)
-      else if (event.kind === "append") recordAppend(subject, event)
+      else if (event.kind === "append") recordAppend(subject, event, paneCard)
       // Every other event says something about the session rather than its conversation: its id,
       // its model, a turn's boundaries, a request going out. The server reads those; the view
       // shows no message for them.

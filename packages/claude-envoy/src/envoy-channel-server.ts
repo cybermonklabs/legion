@@ -134,7 +134,12 @@ import {
   startLegionClaim,
   stopPane,
 } from "./legion-claim"
-import { createInboxNotifier, INBOX_CAPABILITIES, INBOX_VARIABLE } from "./legion-inbox"
+import {
+  createInboxNotifier,
+  INBOX_CAPABILITIES,
+  INBOX_VARIABLE,
+  trackPaneCards,
+} from "./legion-inbox"
 import {
   createPhaseHookEndpoint,
   PHASE_HOOK_TOOL_NAME,
@@ -267,6 +272,8 @@ export interface ChannelNotification {
 
 export interface ChannelNotifier {
   notification(notification: ChannelNotification): Promise<void>
+  /** Write a rendered Envoy card, not a person's message or a local notice, into a pane. */
+  card?(notification: ChannelNotification): Promise<void>
 }
 
 /** Why the heartbeat regained this session's role (`ChannelSession.onRoleRegained`). */
@@ -752,7 +759,12 @@ export function createChannelDelivery(input: {
         // the message of one event id once, however many copies of it arrive
         // (`../hooks/mod-writer.ts`, `writeOnce`), so the resend costs the model nothing and the
         // listener's copy is the only one that can still reach it.
-        await input.notifier.notification(notification(rendered, rendered.content))
+        const card = notification(rendered, rendered.content)
+        if (rendered.envelope !== undefined && input.notifier.card !== undefined) {
+          await input.notifier.card(card)
+        } else {
+          await input.notifier.notification(card)
+        }
         list(rendered)
         return true
       })
@@ -2831,6 +2843,11 @@ export async function runEnvoyChannelServer(): Promise<void> {
   // One connection to the bridge carries every line this server writes into the session: each
   // Envoy delivery, and the reminders and notices the phase endpoint writes.
   const inbox = inboxSocket === undefined ? undefined : createInboxNotifier(inboxSocket)
+  // The Envoy override never names a Claude Code transcript or mod socket.
+  const claudeRuntimeId = claudeSessionId({
+    CLAUDE_CODE_SESSION_ID: process.env["CLAUDE_CODE_SESSION_ID"],
+  })
+  const paneCards = inbox === undefined ? undefined : trackPaneCards(inbox, claudeRuntimeId)
 
   const server = new Server(MCP_SERVER_INFO, {
     capabilities: { tools: {} },
@@ -2978,7 +2995,7 @@ export async function runEnvoyChannelServer(): Promise<void> {
   // mod's own write in a terminal session, which is a row of the turn running and the prompt of
   // a new turn while the session is idle (`ModSession.show`), since an appended row an idle
   // session never reads would wait for the person to type.
-  const notifier: ChannelNotifier = inbox ?? {
+  const notifier: ChannelNotifier = paneCards ?? {
     notification: async ({ content, blocks, eventId }) => {
       await claude.show({
         content: blocks ?? [{ type: "text", text: content }],
@@ -3008,7 +3025,8 @@ export async function runEnvoyChannelServer(): Promise<void> {
     // A reminder waiting on a 15-minute WAITING wait holds no shutting-down server open.
     phaseHook?.stop()
     void modLink?.close().catch(() => undefined)
-    agentStream?.stop()
+    if (agentStream === undefined) paneCards?.move(undefined)
+    else agentStream.stop()
     if (session === undefined) {
       stopped.resolve()
       return
@@ -3029,10 +3047,6 @@ export async function runEnvoyChannelServer(): Promise<void> {
   // runs exactly as it does today, the mod finding nothing and staying silent.
   // Kept, so a start that fails still waits for the bind and closes what it bound (the `finally`
   // below): a link bound after the failure would otherwise hold its socket for a dead session.
-  // The Envoy override never names a Claude Code transcript or mod socket.
-  const claudeRuntimeId = claudeSessionId({
-    CLAUDE_CODE_SESSION_ID: process.env["CLAUDE_CODE_SESSION_ID"],
-  })
   const linking = startModLink({
     sessionId: claudeRuntimeId,
     env: process.env,
@@ -3068,7 +3082,7 @@ export async function runEnvoyChannelServer(): Promise<void> {
       state,
       warn: (text) => serverStderr(`envoy-channel: ${text}\n`),
       // A pane's person message is a line of the bridge's inbox, which makes it a user turn.
-      ...(inboxSocket === undefined ? {} : { inbox: (input) => notifier.notification(input) }),
+      ...(inbox === undefined ? {} : { inbox: inbox.notification }),
     }
     return createUserTurnRouter(options)
   }
@@ -3175,7 +3189,10 @@ export async function runEnvoyChannelServer(): Promise<void> {
           ? {}
           : { reportOutagesTo: dialled.reportOutagesTo }),
         // The live view follows a `/clear` the mod reported before it began listening.
-        adopted: (previous, next) => agentStream?.sessionAdopted(previous, next),
+        adopted: (previous, next) => {
+          if (agentStream === undefined) paneCards?.move(next)
+          else agentStream.sessionAdopted(previous, next)
+        },
         reopen,
         startSignal: booting.signal,
       }).catch((error: unknown) => {
@@ -3205,6 +3222,7 @@ export async function runEnvoyChannelServer(): Promise<void> {
           // same signal the router reads (`inPane`): a pane holds a daemon claim only where a
           // daemon started it, and the row the bridge seeds is there either way.
           isPane: inbox !== undefined,
+          ...(paneCards === undefined ? {} : { paneCards }),
           link,
           sessionId: identity.id,
           transcript: {
@@ -3212,12 +3230,11 @@ export async function runEnvoyChannelServer(): Promise<void> {
               configuredValue(process.env["CLAUDE_CONFIG_DIR"]) ?? join(homedir(), ".claude"),
             sessionId: claudeRuntimeId,
           },
-          // The link's events have one consumer, and two things behind it need them: the
-          // session's own turn tracking, which must not ride on a router this id may have none
-          // of (`restoreTurns`), and the router itself, in that order.
-          observe: (event) => {
+          // Track Claude's turn regardless of whether this id has a Dispatch router. A proven
+          // pane card is not a candidate for the router's text match of a person's message.
+          observe: (event, paneCard) => {
             claude.observe(event)
-            live.observe(event)
+            if (!paneCard) live.observe(event)
           },
           // The rows this session claims as its own, each asked by the row's own id and each
           // drawn by what it is (`./agent-stream-claude`). The `observe` above runs

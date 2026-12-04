@@ -18,16 +18,25 @@ import {
   agentStreamControlSubject,
   agentStreamFramesSubject,
 } from "@legion/contracts"
-import type { ModCallArguments, ModCallName, ModCallResults, ModEvent } from "../hooks/mod-protocol"
+import type {
+  ModCallArguments,
+  ModCallName,
+  ModCallResults,
+  ModContentBlock,
+  ModEvent,
+} from "../hooks/mod-protocol"
 import {
   type AgentStreamOptions,
   type AgentStreamRunner,
   startAgentStream,
 } from "../src/agent-stream-runner"
 import { sessionAdmission } from "../src/channel-connection"
+import { createChannelDelivery } from "../src/envoy-channel-server"
 import { waitForTranscript } from "../src/legion-claim"
+import { trackPaneCards } from "../src/legion-inbox"
 import type { ModLink } from "../src/mod-link"
-import { FakeNats, useScratchState, waitFor } from "./channel-session-harness"
+import { SessionIdentity } from "../src/session-identity"
+import { FakeNats, heldNotifier, useScratchState, waitFor } from "./channel-session-harness"
 
 const SESSION = "0c3b6f6e-0000-4000-8000-000000000001"
 const CLEARED = "0c3b6f6e-0000-4000-8000-000000000002"
@@ -147,7 +156,12 @@ interface Running {
 function running(
   admitted?: (session: string) => Promise<void>,
   sessionId = SESSION,
-  streamOptions: Partial<Pick<AgentStreamOptions, "followsSessionId" | "now" | "transcript">> = {},
+  streamOptions: Partial<
+    Pick<
+      AgentStreamOptions,
+      "followsSessionId" | "isPane" | "now" | "paneCards" | "tagFor" | "transcript"
+    >
+  > = {},
 ): Running {
   const nats = new FakeNats()
   const mod = fakeLink()
@@ -199,6 +213,59 @@ function prompt(uuid: string, text: string): Extract<ModEvent, { kind: "append" 
   }
 }
 
+function paneDeliveries() {
+  const { notifier, pending, written } = heldNotifier()
+  const paneCards = trackPaneCards(notifier, SESSION)
+  const delivery = createChannelDelivery({
+    identity: new SessionIdentity(SESSION, "/tmp"),
+    notifier: paneCards,
+    reply: async () => {},
+    stderr: () => {},
+  })
+  return {
+    paneCards,
+    async send(eventId: string, words: string) {
+      const index = written.length
+      const subject = `notifications.agent.${SESSION}`
+      const accepted = delivery.enqueue({
+        subject,
+        raw: JSON.stringify({
+          event_id: eventId,
+          issued_at: 1_760_000_000_000,
+          payload_summary: words,
+          source: "agent",
+          source_session: "sample-sender",
+          topic: subject,
+        }),
+      })
+      await settle()
+      const input = written[index]
+      const ack = pending[index]
+      if (input?.blocks === undefined || ack === undefined) {
+        throw new Error("The inbox did not receive the card's blocks")
+      }
+      const { blocks } = input
+      expect(blocks.map((block) => block["text"]).join("\n")).toBe(input.content)
+      return { ack, accepted, blocks, text: input.content }
+    },
+  }
+}
+
+function panePrompt(
+  uuid: string,
+  at: number,
+  content: readonly ModContentBlock[],
+): Extract<ModEvent, { kind: "append" }> {
+  return {
+    at,
+    door: "prompt",
+    kind: "append",
+    message: { content, role: "user", type: "user" },
+    origin: { kind: "unclassified" },
+    uuid,
+  }
+}
+
 function transcriptPath(configDir: string, sessionId: string): string {
   return join(configDir, "projects", "-sample", `${sessionId}.jsonl`)
 }
@@ -232,6 +299,127 @@ function answer(turnId: string, text: string): Extract<ModEvent, { kind: "step" 
     turnId,
   }
 }
+
+test("pane Envoy card echoes become one native event before or after ACK", async () => {
+  const { paneCards, send } = paneDeliveries()
+  const live = running(undefined, SESSION, {
+    isPane: true,
+    paneCards,
+    tagFor: (row) => (row === "dispatch-match" ? "dispatch-message" : undefined),
+  })
+  try {
+    await live.control(SESSION, watchRequest)
+    const firstWords = "Keep the words as sent.\nEven the second line."
+    const first = await send("envoy-early", firstWords)
+    expect(first.text).toContain("reply_with:")
+    const early = panePrompt("early-native", 1_001, first.blocks)
+    live.mod.push(
+      panePrompt("person", 998, [{ text: first.text, type: "text" }]),
+      panePrompt("other", 999, [
+        { text: "envoy:\n  from: other-sender", type: "text" },
+        { text: "  message: Different words.", type: "text" },
+      ]),
+      early,
+      early,
+    )
+    await settle()
+    const shown = () => conversation(live.frames(SESSION))
+    expect(shown().map(({ id }) => id)).toEqual([
+      "u:claude:person",
+      "u:claude:other",
+      "e:early-native",
+    ])
+    expect(shown()[0]?.parts).toEqual([{ text: first.text, type: "text" }])
+    first.ack.resolve()
+    expect(await first.accepted).toBe(true)
+
+    const lateWords = "These words came through the queue."
+    const late = await send("envoy-late", lateWords)
+    late.ack.resolve()
+    expect(await late.accepted).toBe(true)
+    const lateRow = panePrompt("late-native", 1_002, late.blocks)
+    live.mod.push(lateRow, lateRow)
+    await settle()
+
+    const alreadyMatched = await send("envoy-tagged", "Keep the stored Dispatch match.")
+    live.mod.push(panePrompt("dispatch-match", 1_003, alreadyMatched.blocks))
+    alreadyMatched.ack.resolve()
+    expect(await alreadyMatched.accepted).toBe(true)
+    await settle()
+
+    const messages = shown()
+    expect(messages.map(({ id }) => id)).toEqual([
+      "u:claude:person",
+      "u:claude:other",
+      "e:early-native",
+      "e:late-native",
+      "u:claude:dispatch-match",
+    ])
+    expect(messages[4]?.dispatchMessageId).toBe("dispatch-message")
+    for (const [index, words] of [
+      [2, firstWords],
+      [3, lateWords],
+    ] as const) {
+      expect(messages[index]?.parts).toEqual([
+        { text: "Envoy message from sample-sender:", type: "text" },
+        { text: words, type: "text" },
+      ])
+    }
+    await live.control(SESSION, replayRequest, "_INBOX.pane-cards")
+    expect(conversation(live.answered("_INBOX.pane-cards")?.frames ?? [])).toEqual(messages)
+  } finally {
+    live.runner.stop()
+    live.mod.close()
+  }
+})
+
+test("pane Envoy card expectations cannot survive handover or refusal", async () => {
+  const { paneCards, send } = paneDeliveries()
+  const live = running(undefined, SESSION, { followsSessionId: false, isPane: true, paneCards })
+  try {
+    await live.control(SESSION, watchRequest)
+    const previous = await send("envoy-previous", "The first session's acknowledged delivery.")
+    previous.ack.resolve()
+    expect(await previous.accepted).toBe(true)
+    const pending = await send("envoy-pending", "The first session's delivery still waiting.")
+
+    live.mod.moveSession(CLEARED)
+    await settle()
+    pending.ack.resolve()
+    expect(await pending.accepted).toBe(true)
+
+    const refused = await send("envoy-refused", "The bridge never took these words.")
+    refused.ack.reject(new Error("not taken"))
+    await expect(refused.accepted).rejects.toThrow("not taken")
+    live.mod.push(
+      panePrompt("old-ack", 1_000, previous.blocks),
+      panePrompt("old-pending", 1_001, pending.blocks),
+      panePrompt("refused", 1_002, refused.blocks),
+    )
+    await settle()
+
+    const fresh = await send("envoy-fresh", "The new session's own delivery.")
+    live.mod.push(panePrompt("new-native", 1_003, fresh.blocks))
+    fresh.ack.resolve()
+    expect(await fresh.accepted).toBe(true)
+    await settle()
+
+    const expected = [
+      "u:claude:old-ack",
+      "u:claude:old-pending",
+      "u:claude:refused",
+      "e:new-native",
+    ]
+    expect(conversation(live.frames(SESSION)).map(({ id }) => id)).toEqual(expected)
+    await live.control(SESSION, replayRequest, "_INBOX.pane-handover")
+    expect(
+      conversation(live.answered("_INBOX.pane-handover")?.frames ?? []).map(({ id }) => id),
+    ).toEqual(expected)
+  } finally {
+    live.runner.stop()
+    live.mod.close()
+  }
+})
 
 test("Claude transcript rows follow host time and task UUIDs on live and replay", async () => {
   const configDir = await transcriptState()

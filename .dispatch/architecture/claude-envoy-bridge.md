@@ -32,6 +32,11 @@ Mod notes, notices, deliveries, and plugin prompts show their sender and their t
 Plain Envoy cards show the sender's words and notes, without the native prompt wrapper or the suggested reply tool call.
 A person's input, including plugin input marked `asUser`, remains an ordinary user message.
 A claimed append with a matching Dispatch message keeps its Dispatch ID so the view shows it once.
+In a Legion pane, a rendered Envoy card crosses the existing inbox as two text blocks split at one of its newlines.
+The bridge still acknowledges the same text; ordinary input and phase-hook notices keep their original blocks.
+The plugin matches the two blocks against a bounded set of pending card digests, whether the mod reports the row before or after the bridge acknowledges it.
+The native row ID and position are the same in live view and replay.
+A refusal or a session change clears the corresponding expectations.
 
 On `/clear`, the view stops the old transcript reader and starts a reader for the new session.
 If Envoy keeps a fixed ID, the publisher also clears the browser conversation on the same subject.
