@@ -354,7 +354,7 @@ func TestAReviewAnotherSupersededChangesNoGateState(t *testing.T) {
 			name: "an approval older than the changes request the gate records",
 			gate: record.DesignGate{Issue: "LEGION-100", Step: record.DesignStepSpec, ArtifactID: "artifact-root", LatestVersion: 4,
 				ToldChangesVersion: new(4), ToldChangesReason: "name the rollback path", ToldChangesMark: newer},
-			late: intake.DispatchArtifact{Key: "LEGION-100", ArtifactID: "artifact-root", Kind: intake.DispatchArtifactApproved, Version: 4, Mark: superseded},
+			late: intake.DispatchArtifact{Key: "LEGION-100", ArtifactID: "artifact-root", Kind: intake.DispatchArtifactApproved, Version: 4, Mark: superseded, Actor: alice},
 		},
 		{
 			name: "a changes request older than the approval the gate records",
@@ -431,7 +431,7 @@ func TestAReviewOfAnOlderVersionChangesNoGateState(t *testing.T) {
 			name: "an approval of the older version after the newer one's told changes request",
 			gate: record.DesignGate{Issue: "LEGION-100", ArtifactID: "artifact-root", LatestVersion: 2,
 				ToldChangesVersion: new(2), ToldChangesReason: "name the rollback path", ToldChangesMark: reviewed},
-			late: intake.DispatchArtifact{Key: "LEGION-100", ArtifactID: "artifact-root", Kind: intake.DispatchArtifactApproved, Version: 1, Mark: late},
+			late: intake.DispatchArtifact{Key: "LEGION-100", ArtifactID: "artifact-root", Kind: intake.DispatchArtifactApproved, Version: 1, Mark: late, Actor: alice},
 		},
 		{
 			name: "a changes request of the older version after the newer one's approval",
@@ -530,7 +530,7 @@ func changesOf(version int, reason string, mark record.EventMark) intake.Dispatc
 
 // approvalOf is an approval of the root's spec at version, recorded at mark.
 func approvalOf(version int, mark record.EventMark) intake.DispatchArtifact {
-	return intake.DispatchArtifact{Key: "LEGION-100", ArtifactID: "artifact-root", Kind: intake.DispatchArtifactApproved, Version: version, Mark: mark}
+	return intake.DispatchArtifact{Key: "LEGION-100", ArtifactID: "artifact-root", Kind: intake.DispatchArtifactApproved, Version: version, Mark: mark, Actor: alice}
 }
 
 // A time-only read (from a Dispatch that does not give the sequence: one deployed after the daemon,

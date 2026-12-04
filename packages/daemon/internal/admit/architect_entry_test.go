@@ -270,7 +270,7 @@ func TestAnAnsweredRootsResumeAwaitedRootRaisesItsArchitectEntry(t *testing.T) {
 	})
 
 	applyFact(t, pool, admission, "approved-gate",
-		intake.DispatchArtifact{Key: root.Key, ArtifactID: "artifact-root", Kind: intake.DispatchArtifactApproved, Version: 3})
+		intake.DispatchArtifact{Key: root.Key, ArtifactID: "artifact-root", Kind: intake.DispatchArtifactApproved, Version: 3, Actor: alice})
 
 	if resumed := issue(t, pool, root.Key); resumed.Awaiting != nil {
 		t.Fatalf("the answered root = %#v, want its wait ended by the promotion that resumed it", resumed)

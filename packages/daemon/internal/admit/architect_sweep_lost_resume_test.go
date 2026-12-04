@@ -120,7 +120,7 @@ func TestTheArchitectSweepResendsALostResumeOfARootTheAnswerPromotedPastAdmitted
 	markGivenEntry(t, pool, token, seededEntry)
 
 	applyFact(t, pool, admission, "approved", intake.DispatchArtifact{Key: root, ArtifactID: "artifact-root",
-		Kind: intake.DispatchArtifactApproved, Version: 4, Mark: seqMark(11)})
+		Kind: intake.DispatchArtifactApproved, Version: 4, Mark: seqMark(11), Actor: alice})
 
 	if got := issue(t, pool, root); got.Phase != phase.Planning || got.Awaiting != nil {
 		t.Fatalf("%s after the approval stands in %s waiting on %+v, want it resumed and promoted to planning in the same pass: the case's premise",

@@ -285,8 +285,13 @@ func TestAPersonsReviewOfTheSpecAnswersAQuestionWait(t *testing.T) {
 			seedIssue(t, pool, awaitingRoot(3))
 			seedQuestion(t, pool, "ask-q", 4)
 			seedGate(t, pool, record.DesignGate{Issue: "LEGION-208", ArtifactID: "artifact-208", LatestVersion: 2})
-			apply("review", intake.DispatchArtifact{Key: "LEGION-208", ArtifactID: "artifact-208", Kind: tc.kind, Version: 2,
-				Reason: "say more", Mark: tc.mark})
+			review := intake.DispatchArtifact{Key: "LEGION-208", ArtifactID: "artifact-208", Kind: tc.kind, Version: 2,
+				Reason: "say more", Mark: tc.mark}
+			if tc.kind == intake.DispatchArtifactApproved {
+				// Only a person's approval answers (dispatch://INFRA-6845 R2).
+				review.Actor = askPerson
+			}
+			apply("review", review)
 			awaiting := recordedRoot(t, pool).Awaiting
 			if tc.answer == "" {
 				if awaiting == nil || awaiting.AnsweredAt != nil {

@@ -138,10 +138,12 @@ var reviewBoundedReads = map[string]string{
 // otherFactBoundedReads are the ConsumerSpec function fields some fact other than a review reads,
 // by field name, with the fact that makes the read and why that fact makes fewer of them than a
 // review does. They are bounded reads like the two above, and they are not counted, because
-// boundedReadsPerFact is the most any one fact makes and no fact here makes more than one.
+// boundedReadsPerFact is the most any one fact makes and no fact here makes more than two: a
+// Dispatch fact's read-back and then its one preparation.
 var otherFactBoundedReads = map[string]string{
-	"PrepareRepository": "a DispatchIssue fact has the repository it resolves to readied before it is applied (prepareRepository); it is no pull request's event, so recordedPullRequest answers true with no read of the pool, and neither review resolver touches it: one read in all",
-	"PrepareArtifact":   "a DispatchArtifact fact has the issue its review is on readied before it is applied (prepareArtifact); it reaches the pool and GitHub through nothing else, for the same reason a DispatchIssue fact does not: one read in all",
+	"PrepareRepository": "a DispatchIssue fact has the repository it resolves to readied before it is applied (prepareRepository); it is no pull request's event, so recordedPullRequest answers true with no read of the pool, and neither review resolver touches it: one read in all beside its read-back",
+	"PrepareArtifact":   "a DispatchArtifact fact has the issue its review is on readied before it is applied (prepareArtifact); it reaches the pool and GitHub through nothing else, for the same reason a DispatchIssue fact does not: one read in all beside its read-back",
+	"ReadDispatchEvent": "a Dispatch fact is read back from Dispatch by its issue and id before anything else reads it (readDispatchFact), and then makes its one preparation (prepareRepository or prepareArtifact) of the stored fact: two windows in all, one fewer than a review's three",
 }
 
 // consumerSpecNotReads are the ConsumerSpec function fields that are no read at all, by field

@@ -1853,6 +1853,13 @@ func (r *dispatchBrokerRig) daemonScript(client *dispatch.HTTPClient, run string
 	call("ListIssues", true, func() error { _, err := client.ListIssues(ctx, rigP, nil); return err })
 	call("ParkedLabelled", true, func() error { _, err := client.ParkedLabelled(ctx, rigP); return err })
 	call("IssueRow", true, readIssue)
+	call("IssueChildren", true, func() error { _, err := client.IssueChildren(ctx, issueKey); return err })
+	call("ListChildren", true, func() error { _, err := client.ListChildren(ctx, issueKey); return err })
+	call("IssueResults", true, func() error { _, err := client.IssueResults(ctx, issueKey); return err })
+	call("IssueResultsAt", true, func() error {
+		_, err := client.IssueResultsAt(ctx, issueKey, strings.Repeat("a", 40))
+		return err
+	})
 	call("WebhookAppInstalled", true, func() error {
 		_, err := client.WebhookAppInstalled(ctx, "example-org/example-repo")
 		return err
@@ -1860,6 +1867,11 @@ func (r *dispatchBrokerRig) daemonScript(client *dispatch.HTTPClient, run string
 	call("SetStatusAt", false, func() error { _, err := client.SetStatusAt(ctx, issue, "in_progress"); return err })
 	call("IssueRow", true, readIssue)
 	call("HandOver", false, func() error { return client.HandOver(ctx, issue, "todo") })
+	call("IssueRow", true, readIssue)
+	call("SetAcceptanceStatus", false, func() error {
+		_, err := client.SetAcceptanceStatus(ctx, dispatch.AcceptanceWrite{Key: uuid.NewString(), Issue: issueKey, Status: "retro", Sequence: issue.LastSeq})
+		return err
+	})
 	call("PostMessage", false, func() error { return client.PostMessage(ctx, issueKey, "The daemon's notice on its own issue.") })
 	slug := ""
 	call("UploadArtifact", false, func() error {
@@ -1871,6 +1883,11 @@ func (r *dispatchBrokerRig) daemonScript(client *dispatch.HTTPClient, run string
 		refs.document = r.artifacts(issueKey)[slug]
 	}
 	call("PutGatedSteps", false, func() error { return client.PutGatedSteps(ctx, rigP, []string{}) })
+	controller := "rig-" + run + "-controller"
+	call("PutProjectController", false, func() error {
+		_, err := client.PutProjectController(ctx, rigP, &controller, 1)
+		return err
+	})
 	call("PutDesignGates", false, func() error { return client.PutDesignGates(ctx, issueKey, []dispatch.DesignGateDocument{}) })
 	call("PutRoleHolders", false, func() error { return client.PutRoleHolders(ctx, issueKey, []dispatch.RoleHolder{}) })
 	stepID, step := uuid.NewString(), daemonStep(issueKey, time.Now().UTC())
@@ -1886,9 +1903,32 @@ func (r *dispatchBrokerRig) daemonScript(client *dispatch.HTTPClient, run string
 	call("Reviews", true, func() error { _, err := client.Reviews(ctx, refs.document); return err })
 	call("DocumentVersion", true, func() error { _, err := client.DocumentVersion(ctx, refs.edited, 2); return err })
 	call("EventsAfter", true, func() error { _, err := client.EventsAfter(ctx, issueKey, 0); return err })
+	call("IssueEvent", true, func() error {
+		events, err := client.EventsAfter(ctx, issueKey, 0)
+		if err != nil {
+			return err
+		}
+		if len(events) == 0 {
+			return fmt.Errorf("the event log of %s holds no event to read back", issueKey)
+		}
+		var first struct {
+			ID int64 `json:"id"`
+		}
+		if err := json.Unmarshal(events[0], &first); err != nil {
+			return fmt.Errorf("read the id of %s's first event: %w", issueKey, err)
+		}
+		_, found, err := client.IssueEvent(ctx, issueKey, first.ID)
+		if err != nil {
+			return fmt.Errorf("read back event %d of %s: %w", first.ID, issueKey, err)
+		}
+		if !found {
+			return fmt.Errorf("read back event %d of %s: Dispatch answered no such event, want the event EventsAfter served", first.ID, issueKey)
+		}
+		return nil
+	})
 	call("MessageBodiesSince", true, func() error { _, err := client.MessageBodiesSince(ctx, issueKey, since); return err })
 	call("Approval", true, func() error { _, err := client.Approval(ctx, refs.document); return err })
-	call("ApprovedVersionBefore", true, func() error { _, err := client.ApprovedVersionBefore(ctx, refs.document, 2); return err })
+	call("ApprovedVersionBefore", true, func() error { _, _, err := client.ApprovedVersionBefore(ctx, refs.document, 2); return err })
 	call("ArtifactChanges", true, func() error { _, err := client.ArtifactChanges(ctx, refs.edited, 1, 2); return err })
 	call("PlanDocument", true, func() error { _, err := client.PlanDocument(ctx, refs.document, 1); return err })
 	call("Handoff", true, func() error { _, err := client.Handoff(ctx, refs.handoff); return err })
@@ -2006,9 +2046,12 @@ func TestARoleWritesEveryKindWithItsOwnToken(t *testing.T) {
 			t.Errorf("with the token of %s, the role's %s = %s, and the proxy recorded no write (%+v); want it sent to Dispatch and accepted", rigP, write.write, write.outcome, write.records)
 		}
 	}
-	// The control's five records rows, and the code each is refused with: only a Legion daemon's
+	// The control's six records rows, and the code each is refused with: only a Legion daemon's
 	// session writes them, and other-project-worker is none.
-	refusedRecords := map[string]string{"PutStep": steprecord.CodeWriter, "PutStepRating": steprecord.CodeWriter, "PutStepExperiment": steprecord.CodeWriter, "PutPlan": steprecord.CodeWriter, "PutRoleHolders": "ROLE_HOLDER_FORBIDDEN"}
+	refusedRecords := map[string]string{
+		"PutStep": steprecord.CodeWriter, "PutStepRating": steprecord.CodeWriter, "PutStepExperiment": steprecord.CodeWriter,
+		"PutPlan": steprecord.CodeWriter, "PutRoleHolders": "ROLE_HOLDER_FORBIDDEN", "PutProjectController": "ROLE_HOLDER_FORBIDDEN",
+	}
 	for _, write := range withQ {
 		if write.read {
 			continue

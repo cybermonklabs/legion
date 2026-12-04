@@ -89,7 +89,15 @@ func TestAReplayOfAnUnrecordedChildsOldEventRecordsItAsDispatchShowsItNow(t *tes
 
 	var prepared atomic.Int32
 	rootKey := root
+	// Dispatch stores the given-up event still, under its id and its issue, so the replay reads it
+	// back (ConsumerSpec.ReadDispatchEvent) and applies it.
 	spec := intake.ConsumerSpec{Project: project, Repositories: []ghrepo.Repository{ghrepo.MustParse(repo)}, Logger: slog.New(slog.NewTextHandler(io.Discard, nil)),
+		ReadDispatchEvent: func(_ context.Context, key string, id int64) (json.RawMessage, bool, error) {
+			if key != child || id != 30 {
+				return nil, false, nil
+			}
+			return event, true, nil
+		},
 		PrepareRepository: func(_ context.Context, event intake.DispatchIssue) (intake.DispatchIssue, error) {
 			prepared.Add(1)
 			view := intake.ObservedIssue(dispatch.Issue{Key: event.Key, Status: "todo", Title: "the title Dispatch shows now", Rank: "B",

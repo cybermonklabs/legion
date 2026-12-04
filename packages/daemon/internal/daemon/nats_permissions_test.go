@@ -92,7 +92,7 @@ func TestDaemonPermissionsOnRealServers(t *testing.T) {
 					t.Fatalf("flush the exceptions subscription: %v", err)
 				}
 
-				publishDaemonGrantFixture(t, js, "../intake/testdata/dispatch/issue-updated.json")
+				publishDaemonGrantFixture(t, js, grantDispatchFixture)
 				publishDaemonGrantFixture(t, js, "../intake/testdata/github/pr-opened.json")
 				publishDaemonGrantEnvelope(t, js, wakeGrantSubject, "envoy", "listener-wake-grant",
 					fmt.Sprintf(`{"kind":"listener_ready","at":%d}`, time.Now().UnixMilli()))
@@ -210,14 +210,16 @@ func daemonGrantConfig(uri string) config.Config {
 // grantWorkflow is the workflow the grant tests connect: a record of its project names
 // sjawhar/legion, the repository the fixtures' events name, so GitHub intake hears it from the
 // boot's read of the records (heardAtBoot), and a stand-in GitHub names it, as preparing the
-// Dispatch fixture's todo issue reads it.
+// Dispatch fixture's todo issue reads it. Its Dispatch (grantDispatch) stores the event of that
+// fixture, which the daemon reads back before it applies it.
 func grantWorkflow(t *testing.T, logs *syncBuffer) *workflowRuntime {
 	t.Helper()
 	repos := newRepositories("CAPTURE", ghrepo.Renames{})
 	repos.fill(ghrepo.MustParse("sjawhar/legion"))
 	github := newNamedGitHub(t, map[string]string{"sjawhar/legion": "sjawhar/legion@main"})
 	w := &workflowRuntime{pool: isolatedOutboxPool(t), records: projectRecords{Store: record.NewStore(), project: "CAPTURE"},
-		repositories: repos, defaultBranches: newDefaultBranches(roleTokens{}, repos, github.url, defaultBranchTTL, time.Now), log: grantLogger(logs)}
+		repositories: repos, defaultBranches: newDefaultBranches(roleTokens{}, repos, github.url, defaultBranchTTL, time.Now), log: grantLogger(logs),
+		dispatch: newGrantDispatch(t)}
 	if err := store.Transact(t.Context(), w.pool, func(ctx context.Context, tx pgx.Tx) error {
 		return w.records.PutIssue(ctx, tx, record.Issue{Key: "CAPTURE-90", Tree: "CAPTURE-90", Project: "CAPTURE", Title: "a tree on sjawhar/legion",
 			Phase: phase.Implementing, Generation: 1, Status: "in_progress", Rank: "A", Repo: "sjawhar/legion", DefaultBranch: "main", GitHubRepo: "sjawhar/legion"})
@@ -225,6 +227,34 @@ func grantWorkflow(t *testing.T, logs *syncBuffer) *workflowRuntime {
 		t.Fatalf("record the tree whose repository GitHub intake hears: %v", err)
 	}
 	return w
+}
+
+// grantDispatchFixture is the Dispatch fixture the grant tests publish, whose event their Dispatch
+// stores.
+const grantDispatchFixture = "../intake/testdata/dispatch/issue-updated.json"
+
+// grantDispatch is the grant tests' Dispatch: it stores the event of grantDispatchFixture, as
+// Dispatch stores an event before it publishes it, and answers the daemon's read-back of it; any
+// other read-back fails the test, as outboxDispatch's does, and every other call is
+// outboxDispatch's.
+type grantDispatch struct {
+	outboxDispatch
+	events shelvedEvents
+}
+
+func newGrantDispatch(t *testing.T) *grantDispatch {
+	t.Helper()
+	envelope, err := os.ReadFile(grantDispatchFixture)
+	if err != nil {
+		t.Fatalf("read %s: %v", grantDispatchFixture, err)
+	}
+	d := &grantDispatch{outboxDispatch: outboxDispatch{t: t}}
+	d.events.shelve(t, envelope)
+	return d
+}
+
+func (d *grantDispatch) IssueEvent(ctx context.Context, key string, id int64) (json.RawMessage, bool, error) {
+	return d.events.readOr(ctx, key, id, d.outboxDispatch.IssueEvent)
 }
 
 func connectDaemonGrant(t *testing.T, uri, seed string, logs *syncBuffer) *workflowRuntime {

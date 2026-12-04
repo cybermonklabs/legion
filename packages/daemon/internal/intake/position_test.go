@@ -40,6 +40,9 @@ func TestDispatchPositionIsIdleForARecreatedConsumerBehindPreExistingMessages(t 
 	js, stream := testJetStream(t)
 	pool := migratedPool(t)
 	spec := consumerSpec(&lockedBuffer{})
+	// The fake Dispatch the facts are read back from: the captured events, and the comment's.
+	feed := capturedFeed(t)
+	spec.ReadDispatchEvent = feed.read
 	// Each read of NATS this row makes gets a deadline of its own (rowRead): a minute, or what is
 	// left of the test binary's deadline less a second when that is sooner (testwait.Bounded).
 	// A read handed a context with no deadline gets nats.go's 5 s default instead
@@ -55,7 +58,7 @@ func TestDispatchPositionIsIdleForARecreatedConsumerBehindPreExistingMessages(t 
 	// another's, and the failure names each by what it carries.
 	requireNoConsumers(t, read, stream)
 	publish(t, js, "notifications.dispatch.issue.CAPTURE-3.issue.updated", capturedIssueUpdatedEnvelope(t))
-	publish(t, js, "notifications.dispatch.issue.CAPTURE-3.comment.created", envelopeJSON(t, "dispatch-comment", "dispatch",
+	publish(t, js, "notifications.dispatch.issue.CAPTURE-3.comment.created", feed.published(t,
 		`{"id":2,"issue_key":"CAPTURE-3","seq":9,"notify":true,"type":"comment.created","payload":{"body":"hi"}}`))
 
 	opening, cancelOpening := read()
