@@ -199,7 +199,7 @@ func TestSearchBusyAnswersAtOnce(t *testing.T) {
 	}
 	legDeadline, endLeg := context.WithTimeout(t.Context(), 100*time.Millisecond)
 	defer endLeg()
-	if _, crossErr := hold.srv.relatedOtherProjects(legDeadline, queryVector(), "ACME", hold.embedder.Identity(), nil); !errors.Is(crossErr, context.DeadlineExceeded) {
+	if _, crossErr := hold.srv.relatedOtherProjects(legDeadline, queryVector(), "ACME", hold.embedder.Identity()); !errors.Is(crossErr, context.DeadlineExceeded) {
 		t.Errorf("cross-project related search returned %v with all four slots held until its deadline, want the deadline's end", crossErr)
 	}
 	if response := searchRequest(t, hold.handler, "q=sextant&keywords_only=true"); response.Code != http.StatusOK {
@@ -353,7 +353,7 @@ func TestDecisionBlockChecksLeaveASlotForSearch(t *testing.T) {
 	go func() {
 		defer close(finished)
 		checked <- srv.decisionBlockChecks(context.Background(), model.Artifact{ID: document.ID, Project: "FANO"}, blocks,
-			model.Actor{Kind: "user", ID: "alice"}, false)
+			model.Actor{Kind: "user", ID: "alice"})
 	}()
 	t.Cleanup(func() { <-finished })
 	t.Cleanup(releaseAll)

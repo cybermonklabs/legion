@@ -91,7 +91,7 @@ func (w *driveWorld) fill(t *testing.T, target string) string {
 // its documents settled and its rooms closed.
 func newDriveWorld(t *testing.T) *driveWorld {
 	t.Helper()
-	world := newDriveRig(t, testServerOptions{})
+	world := newDriveRig(t)
 	world.seed(t)
 	awaitSettledDocuments(t, world.raw)
 	// Every room the seed's writes opened, closed before the drive, once their settlements are
@@ -110,10 +110,8 @@ func newDriveWorld(t *testing.T) *driveWorld {
 }
 
 // newDriveRig builds the server on a store of its own, traced whole, with a GitHub, a listener
-// and the test hooks beside the options serving sets, and mints the four tokens; it seeds nothing
-// else. The read drives set no option; the stored-text walk sets an embedding model
-// (newStoredTextWorld).
-func newDriveRig(t *testing.T, serving testServerOptions) *driveWorld {
+// and the test hooks, and mints the four tokens; it seeds nothing else.
+func newDriveRig(t *testing.T) *driveWorld {
 	t.Helper()
 	raw := storetest.Open(t)
 	world := &driveWorld{raw: raw, tracer: &poolStatements{}, github: &driveGitHub{}, values: map[string]string{}}
@@ -122,15 +120,16 @@ func newDriveRig(t *testing.T, serving testServerOptions) *driveWorld {
 		t.Fatalf("generate the GitHub App's key: %v", err)
 	}
 	pemText := string(pem.EncodeToMemory(&pem.Block{Type: "RSA PRIVATE KEY", Bytes: x509.MarshalPKCS1PrivateKey(key)}))
-	serving.store = raw
-	serving.tracer = world.tracer
-	serving.testHooks = true
-	serving.app = &auth.AppConfig{ClientID: "Iv1.test", PEM: pemText}
-	serving.githubAPIBase = world.github.serve(t)
-	serving.envoyURL = driveListener(t, driveSessionsJSON, map[string][]string{
-		driveSession: {"notifications.dispatch.issue." + driveProject + "-1.>", "notifications.dispatch.document." + driveProject + ".>"},
+	world.rig = newBrokerTokenRigOn(t, testServerOptions{
+		store:         raw,
+		tracer:        world.tracer,
+		testHooks:     true,
+		app:           &auth.AppConfig{ClientID: "Iv1.test", PEM: pemText},
+		githubAPIBase: world.github.serve(t),
+		envoyURL: driveListener(t, driveSessionsJSON, map[string][]string{
+			driveSession: {"notifications.dispatch.issue." + driveProject + "-1.>", "notifications.dispatch.document." + driveProject + ".>"},
+		}),
 	})
-	world.rig = newBrokerTokenRigOn(t, serving)
 	world.rig.served.readWorkers = &backgroundWork{}
 	world.tracer.waitWork = world.waitReadWork
 	world.caller = newBrokerCaller(t)
