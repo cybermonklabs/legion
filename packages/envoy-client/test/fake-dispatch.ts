@@ -29,30 +29,18 @@ import {
   DispatchWriteUnsettledError,
 } from "../src/dispatch-http";
 
-/** The path the live socket is opened on, the one route `startFakeDispatch` upgrades. */
 const LIVE_PATH = "/ws/live";
 
-/** One request a fake Dispatch was given. */
 export interface FakeDispatchCall {
-  /** The URL asked for. */
   readonly url: URL;
-  /** The method, upper case; `GET` where the caller named none. */
   readonly method: string;
-  /** The request's headers. */
   readonly headers: Headers;
-  /**
-   * The request's body as text, empty where it carried none. `fakeDispatchFetch` reads a string
-   * and a `URLSearchParams`; it records any other body as empty too.
-   */
   readonly body: string;
-  /** The signal the caller passed, which a test reads to see whether its request was aborted. */
   readonly signal: AbortSignal | undefined;
 }
 
-/** Each route's body, by pathname, answered as JSON; a pathname no route names is a 404. */
 export type FakeDispatchRoutes = Readonly<Record<string, unknown>>;
 
-/** What a caller may change about the requests a fake Dispatch answers. */
 export interface FakeDispatchOptions {
   /**
    * One catch-all for every request, consulted before `routes`. Its throw is the caller's: the
@@ -67,13 +55,9 @@ export interface FakeDispatchOptions {
   readonly routes?: FakeDispatchRoutes;
 }
 
-/** A `fetch` that answers as a fake Dispatch, and every call it was given. */
 export interface FakeDispatchFetch {
-  /** Every call, in order. */
   readonly calls: readonly FakeDispatchCall[];
-  /** Each call's `pathname + search`, in order: the shape most assertions compare. */
   readonly paths: readonly string[];
-  /** The handler itself, for a `fetchImpl` option or a `globalThis.fetch` override. */
   readonly fetchImpl: typeof fetch;
 }
 
@@ -81,15 +65,12 @@ export interface FakeDispatchFetch {
  *  package that compiles this file need not hold it. */
 export type FetchInput = string | URL | Request;
 
-/** `body` as text: the string bodies these fakes are given, and "" for anything else. */
 function bodyText(body: RequestInit["body"]): string {
   if (typeof body === "string") return body;
   if (body instanceof URLSearchParams) return body.toString();
   return "";
 }
 
-/** What `fetch(input, init)` asked for, as this module records it: the fake Dispatch here, and
- *  pi-envoy's listener stand-in, which reads a call's URL and method by it. */
 export function callOf(input: FetchInput, init?: RequestInit): FakeDispatchCall {
   const request = input instanceof Request ? input : undefined;
   return {
@@ -101,7 +82,6 @@ export function callOf(input: FetchInput, init?: RequestInit): FakeDispatchCall 
   };
 }
 
-/** `call`'s answer: the catch-all, else the route table, else Dispatch's own no-route 404. */
 async function answerFor(options: FakeDispatchOptions, call: FakeDispatchCall): Promise<Response> {
   if (options.handler !== undefined) return await options.handler(call);
   const body = options.routes?.[call.url.pathname];
@@ -110,10 +90,6 @@ async function answerFor(options: FakeDispatchOptions, call: FakeDispatchCall): 
     : Response.json(body);
 }
 
-/**
- * A fake Dispatch as a `fetch`: every call recorded, every answer the options' own. No request
- * leaves the process, so the URLs a test names need not resolve.
- */
 export function fakeDispatchFetch(options: FakeDispatchOptions = {}): FakeDispatchFetch {
   const calls: FakeDispatchCall[] = [];
   const paths: string[] = [];
@@ -126,13 +102,7 @@ export function fakeDispatchFetch(options: FakeDispatchOptions = {}): FakeDispat
   return { calls, fetchImpl, paths };
 }
 
-/** What a caller may change about the fake Dispatch it serves. */
 export interface FakeDispatchServerOptions<Frame> extends FakeDispatchOptions {
-  /**
-   * The bearer the live socket must carry. With it set, an upgrade whose `Authorization` is not
-   * `Bearer <token>` is answered `401 {code:"UNAUTHORIZED"}` rather than upgraded; with it unset
-   * every upgrade is taken.
-   */
   readonly token?: string;
   /**
    * Answers one frame the client sent, on the socket it came in on. `nth` counts from 1 the
@@ -142,30 +112,17 @@ export interface FakeDispatchServerOptions<Frame> extends FakeDispatchOptions {
   readonly live?: (socket: ServerWebSocket<undefined>, frame: Frame, nth: number) => void;
 }
 
-/** A fake Dispatch listening on a loopback port, and what its client asked of it. */
 export interface FakeDispatchServer<Frame> {
-  /** Its base URL, `http://127.0.0.1:<port>`. */
   readonly url: string;
-  /** Its live socket's URL, `ws://127.0.0.1:<port>/ws/live`. */
   readonly wsUrl: string;
-  /** The loopback port it listens on. */
   readonly port: number;
-  /** Every URL read over HTTP, in order; an upgrade is no read. */
   readonly reads: readonly URL[];
-  /** The `Authorization` header of every upgrade asked for, null where it carried none. */
   readonly upgrades: readonly (string | null)[];
-  /** The `Cookie` header of every upgrade asked for, null where it carried none. */
   readonly cookies: readonly (string | null)[];
-  /** Every frame the client sent, in order, parsed. */
   readonly received: readonly Frame[];
-  /** Stops the server, closing the connections still open. */
   stop(): void;
 }
 
-/**
- * A fake Dispatch on a loopback port of its own: the options' routes over HTTP, and the live
- * socket at `/ws/live`, which a `live` script answers. Every caller stops it when its test ends.
- */
 export function startFakeDispatch<Frame = unknown>(
   options: FakeDispatchServerOptions<Frame> = {}
 ): FakeDispatchServer<Frame> {
@@ -173,10 +130,8 @@ export function startFakeDispatch<Frame = unknown>(
   const upgrades: (string | null)[] = [];
   const cookies: (string | null)[] = [];
   const received: Frame[] = [];
-  /** How many frames of each `type` the client has sent, which is `live`'s `nth`. */
   const counts = new Map<string, number>();
 
-  /** The answer to a request that is no upgrade: recorded, then answered from the options. */
   const read = async (request: Request, url: URL): Promise<Response> => {
     const call: FakeDispatchCall = {
       body: await request.text(),
@@ -211,7 +166,6 @@ export function startFakeDispatch<Frame = unknown>(
     port: 0,
     websocket: {
       message(socket, raw) {
-        // The client's own frame, which the assertions hold to the contract.
         const parsed: unknown = JSON.parse(String(raw));
         const frame = parsed as Frame;
         received.push(frame);
@@ -251,17 +205,14 @@ export function startFakeDispatch<Frame = unknown>(
 export interface FakeRecordClient {
   /** The project's document of that name, 404 where the project holds none. */
   getProjectArtifact(project: string, name: string): Promise<{ readonly id: string }>;
-  /** The create of the session's document, under the key given. */
   projectArtifact(
     project: string,
     input: CreateArtifactInput,
     key: string
   ): Promise<{ artifact: { id: string } }>;
-  /** One record appended, under the key given. */
   docEdit(id: string, input: EditArtifactInput, key: string): Promise<unknown>;
 }
 
-/** Dispatch's answer that the project holds no document of that name, as the client throws it. */
 export function recordNotFound(name: string): DispatchServiceError {
   return new DispatchServiceError(
     "ARTIFACT_NOT_FOUND",
@@ -285,7 +236,6 @@ function unsettled(key: string): DispatchWriteUnsettledError {
   );
 }
 
-/** One key's one run, as Dispatch holds it. */
 export interface FakeKeyedRun {
   /** The request the key was used for: a different one under it is `422 KEY_REUSED`. */
   digest: string;
@@ -298,7 +248,6 @@ export interface FakeKeyedRun {
   committed?: boolean;
 }
 
-/** One `projectArtifact` call, as the create was given it. */
 export interface FakeRecordUpload {
   project: string;
   name: string;
@@ -307,7 +256,6 @@ export interface FakeRecordUpload {
   key?: string;
 }
 
-/** One operation of one `docEdit` call, as the append was given it. */
 export interface FakeRecordEdit {
   id: string;
   op: string;
@@ -317,7 +265,6 @@ export interface FakeRecordEdit {
   key?: string;
 }
 
-/** What a caller may change about the Dispatch a record is written to. */
 export interface FakeRecordClientOptions {
   /**
    * Answers of the caller's own, by call: a call this names runs it in place of the store below,
@@ -327,25 +274,16 @@ export interface FakeRecordClientOptions {
   readonly answers?: Partial<FakeRecordClient>;
   /** The id Dispatch gives the document the create makes; `doc-1` by default. */
   readonly id?: string;
-  /** The document `markdown()` reads when the caller names none: the caller's own by name. */
   readonly document?: string;
 }
 
-/** The Dispatch a record is written to, and what each call was given. */
 export interface FakeRecord {
-  /** Every create, in order. */
   readonly uploads: readonly FakeRecordUpload[];
-  /** Every appended operation, in order. */
   readonly edits: readonly FakeRecordEdit[];
-  /** Every read of a document by name: the name it asked for. */
   readonly reads: readonly string[];
-  /** Every key Dispatch has been sent, and the one run each stands for. */
   readonly keys: ReadonlyMap<string, FakeKeyedRun>;
-  /** Each document by name: its id, and the text it holds now. */
   readonly stored: Map<string, { id: string; markdown: string }>;
-  /** The client itself, which a recorder is given. */
   readonly client: FakeRecordClient;
-  /** The text the document of that name holds now; the options' own document by default. */
   markdown(name?: string): string;
   /** Dispatch takes the next create and leaves it running: its caller is given no definitive
    *  answer, as the call's deadline or the client's keyed window gives it. */
@@ -378,13 +316,9 @@ export function fakeRecordClient(options: FakeRecordClientOptions = {}): FakeRec
   const reads: string[] = [];
   const stored = new Map<string, { id: string; markdown: string }>();
   const keys = new Map<string, FakeKeyedRun>();
-  /** The creates Dispatch took and has not finished: `commitHeld` finishes the first of them. */
   const heldRuns: Array<(answerLost: boolean) => void> = [];
-  /** How many creates Dispatch takes and leaves running rather than finishes. */
   let holdCreates = 0;
 
-  /** One write under its key, by the rules above; `hold` is Dispatch taking the run and leaving
-   *  it going while its caller is given no definitive answer. */
   const keyed = async <T>(
     key: string | undefined,
     digest: string,
@@ -409,7 +343,6 @@ export function fakeRecordClient(options: FakeRecordClientOptions = {}): FakeRec
           "https://dispatch.test"
         );
       }
-      // The first run's own answer, replayed: this fake stores it as it answered it.
       return seen.answer as T;
     }
     const { promise: finished, resolve: finish } = Promise.withResolvers<void>();
@@ -448,7 +381,6 @@ export function fakeRecordClient(options: FakeRecordClientOptions = {}): FakeRec
         key,
         `POST ${project}/artifacts ${input.name} ${content}`,
         () => {
-          // The upload's text is the document's from here on: the name it carries is the document.
           const made = { id: stored.get(input.name)?.id ?? id, markdown: content };
           stored.set(input.name, made);
           return { artifact: { id: made.id } };
@@ -509,18 +441,13 @@ export interface FakeHandoffRecord {
   readonly body: string;
 }
 
-/** The newest handoff record of an issue's phase, as pi-shared's `LatestHandoff` reads it. */
 export type FakeLatestHandoff = (issue: string, word: string) => Promise<FakeHandoffRecord>;
 
-/** A Dispatch answering one thing for every phase's newest record, and every read it was asked. */
 export interface FakeHandoffDispatch {
-  /** `"<issue> <word>"` for every read, in order. */
   readonly reads: readonly string[];
-  /** The call itself, which `findHandoffReport` is given. */
   readonly latestHandoff: FakeLatestHandoff;
 }
 
-/** A Dispatch answering `answer` for every phase's newest record, recording each read. */
 export function fakeLatestHandoff(answer: () => Promise<FakeHandoffRecord>): FakeHandoffDispatch {
   const reads: string[] = [];
   return {

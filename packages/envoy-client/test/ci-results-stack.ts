@@ -94,7 +94,6 @@ const PERSON = "ada@example.com";
 const ACTIONS_AUDIENCE = "dispatch-ci-results-local";
 /** The App installation of {@link REPOSITORY} at the stand-in. */
 const INSTALLATION = 7;
-/** The directory of a commit that holds its spec files. */
 const SPEC_DIR = ".dispatch/spec";
 
 /** Dispatch's public host, the one host the result entry binds: a name no resolver answers, so
@@ -122,7 +121,6 @@ const SECRETS_PREFIX = "example/agent-secrets/";
 const RESULT_SESSION = `ci-results:${REPOSITORY}/${WORKFLOW}`;
 const RESULT_PRINCIPAL = `workflow-results:${REPOSITORY}/${WORKFLOW}`;
 
-/** The check of the probe spec that names the job go-checks, and the one that names lint. */
 export const PROBE_CHECK = "probe-passes";
 export const OTHER_JOBS_CHECK = "second-probe-passes";
 
@@ -132,7 +130,6 @@ const DPOP_KEY_LINE = "broker: the proxy's DPoP key";
  *  "Access log"). */
 const ACCESS_LINE = 'msg="dispatch: request"';
 
-/** The probe spec: one statement and its two program checks, each of another job. */
 const PROBE_SPEC = `---
 type: requirement
 id: the-probe-tests-pass
@@ -221,17 +218,12 @@ export interface LogMark {
   readonly dispatch: number;
 }
 
-/** The lines the stack's logs gained since a {@link LogMark}. */
 export interface LogLines {
-  /** Each broker's new lines, each the JSON record it logged, in broker order. */
   readonly brokers: readonly (readonly Record<string, unknown>[])[];
   /** Dispatch's new access-log lines, one per request it served, as it wrote them. */
   readonly access: readonly string[];
 }
 
-/** The broker's introspection of a token, as far as a reader of this stack reads it: whether it
- *  is live, and for a live results token its scope, the key thumbprint it is bound to and its
- *  run's check run. */
 const IntrospectionSchema = z.object({
   active: z.boolean(),
   scope: z.string().optional(),
@@ -245,7 +237,6 @@ export type Introspection = z.infer<typeof IntrospectionSchema>;
 const StandsReportSchema = z.object({ ca_cert_file: z.string(), ca_key_file: z.string() });
 const FrontReportSchema = z.object({ address: z.string().min(1) });
 
-/** The running stack. */
 export interface CIResultsStack {
   /** The real producer binary, `./cmd/cipher` built as `agent-secrets`: child commands never
    *  trade an OIDC identity themselves. */
@@ -283,20 +274,13 @@ export interface CIResultsStack {
   logMark(): LogMark;
   /** The lines each log gained since `mark`. */
   linesSince(mark: LogMark): LogLines;
-  /** Ends every result grant of the check run `checkRunId` in the brokers' database at once, in
-   *  one committed update, and answers how many it ended. */
   endResultGrants(checkRunId: number): Promise<number>;
-  /** The key thumbprint each results token the brokers' store holds for the check run
-   *  `checkRunId` is bound to: one entry per access-token session whose run is that one. */
   resultTokenBindings(checkRunId: number): Promise<string[]>;
   /** The brokers' introspection of `token`, asked as Dispatch's own account asks it. */
   introspect(token: string): Promise<Introspection>;
-  /** Stops Dispatch, the brokers, their fronts, the issuer and the stand-in, and drops the
-   *  brokers' database. */
   stop(): Promise<void>;
 }
 
-/** What a caller may change about the stack it starts. */
 export interface CIResultsStackOptions {
   /** The directory the stack works in, which the caller reserved with
    *  {@link useCIResultsStackDirectory} and which is empty. */
@@ -572,9 +556,6 @@ export async function startCIResultsStack(options: CIResultsStackOptions): Promi
 
     const memorySecrets = path.join(work, "memory-secrets.json");
     writeFileSync(memorySecrets, JSON.stringify({ secrets: [] }), { mode: 0o600 });
-    // C8's profile: a name and a proxy block alone, Dispatch's public host alone, kind dpop, the
-    // placeholder in Authorization alone, and a POST under the projects' and the issues' routes
-    // alone.
     const profilesFile = path.join(work, "profiles.json");
     writeFileSync(
       profilesFile,
@@ -611,8 +592,6 @@ export async function startCIResultsStack(options: CIResultsStackOptions): Promi
       BROKER_AIRLOCK_PROXY_URL: `http://${proxyFront.address}`,
       BROKER_AIRLOCK_CA_CERT_FILE: authority.ca_cert_file,
       BROKER_AIRLOCK_CA_KEY_FILE: authority.ca_key_file,
-      // Dispatch's own loopback port is the destination of the bound host's allowed writes, and
-      // the one loopback address and port the proxies may dial.
       BROKER_PROXY_PRIVATE_UPSTREAM: `${DISPATCH_HOST}=http://${dispatchAddress}`,
       BROKER_AIRLOCK_TEST_DIAL_ALLOW: dispatchAddress,
       BROKER_AIRLOCK_CLUSTER_RANGES: CLUSTER_RANGES,
@@ -791,15 +770,12 @@ export async function startCIResultsStack(options: CIResultsStackOptions): Promi
   }
 }
 
-/** The CLI of this checkout, as a shell outside the package runs it. */
 const CLI = `bun ${path.resolve(import.meta.dir, "..", "bin", "dispatch.ts")}`;
 
-/** Quotes one value for a POSIX shell without interpreting its contents. */
 function shellWord(value: string): string {
   return `'${value.replaceAll("'", "'\"'\"'")}'`;
 }
 
-/** Resolves on the first Ctrl-C or SIGTERM. */
 function untilInterrupted(): Promise<void> {
   const { promise, resolve } = Promise.withResolvers<void>();
   process.once("SIGINT", () => resolve());
@@ -833,7 +809,6 @@ async function forgeOnly(): Promise<void> {
   await github.stop();
 }
 
-/** The whole stack, seeded, with the try line's commands, until Ctrl-C. */
 async function wholeStack(): Promise<void> {
   const work = mkdtempSync(path.join(tmpdir(), "ci-results-stack-"));
   const spec = path.join(work, "spec");

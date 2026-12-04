@@ -142,7 +142,6 @@ const recorded: Priorities = {
 const NONE_WRITTEN =
   "No priority is live now, so the list is empty. Write one, then say which work advances it.";
 
-/** What the priorities route answers next: the recorded body, or the empty deployment's. */
 let priorities: Priorities = recorded;
 
 /** DSP-1's own relations, which a PATCH replaces; `legion-first` comes from the issue above it,
@@ -169,7 +168,6 @@ let readFields: Record<string, unknown> = {};
 const SET_WITH_NO_REVISION_REFUSED =
   "this write changes 2 of the issue's advances relations and carries no revision: a write with no revision asserts or retracts one relation at a time, and a whole-set write carries the revision the read it is answering returned, which is 8 here";
 
-/** What the command adds to that refusal: how the caller answers it, with the revision it names. */
 const READ_THEN_SEND_8 =
   "read the issue with dispatch read --issue DSP-1, then send the whole set you mean with --advances-revision 8";
 
@@ -286,7 +284,6 @@ async function run(argv: readonly string[]): Promise<{ code: number; stdout: str
   return { code, stdout };
 }
 
-/** The one request of `method` to `path`, which must be the only one the run made. */
 function sent(method: string, path: string): Recorded {
   const matching = requests.filter((request) => request.method === method && request.path === path);
   expect(
@@ -400,7 +397,6 @@ describe("the priorities an issue advances", () => {
     );
   });
 
-  // Only that refusal tells the caller to send a revision: any other reads as Dispatch wrote it.
   test("another refusal of the update reads as Dispatch wrote it", async () => {
     patchRefusal = { code: "ISSUE_CLOSED", error: "issue is closed" };
 
@@ -494,7 +490,6 @@ describe("dispatch priorities", () => {
     const { code, stdout } = await run(["priorities"]);
 
     expect(code).toBe(0);
-    // No project was named, so the read asks for the whole deployment.
     expect(sent("GET", "/api/v1/priorities").search).toBe("");
     expect(stdout).toContain(
       [

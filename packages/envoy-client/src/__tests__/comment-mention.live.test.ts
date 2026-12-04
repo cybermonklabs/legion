@@ -26,7 +26,6 @@ const PERSON = "alice";
 const SESSION = "session-comment-mention-live";
 /** The project the row makes its issue in. */
 const PROJECT = "MENTION";
-/** The role the comment mentions. */
 const TARGET = "role:legion-infra-infra-1-architect";
 
 // Reserved here, at the file's module scope: the file's own `afterAll` removes the state directory
@@ -96,7 +95,6 @@ describe.skipIf(!dispatchStackEnabled)(
       const attempts = (read.comment.deliveries ?? []).filter(
         (attempt) => attempt.target === TARGET
       );
-      // The line the run prints is what Dispatch recorded of the attempt.
       console.log(`comment ${id} delivery attempts for ${TARGET}: ${JSON.stringify(attempts)}`);
       expect(read.comment.mentions?.map((mention) => mention.target)).toEqual([TARGET]);
       expect(attempts).toHaveLength(1);

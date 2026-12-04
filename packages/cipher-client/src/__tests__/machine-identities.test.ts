@@ -9,7 +9,6 @@ import { expect, test } from "bun:test";
 import { readFileSync } from "node:fs";
 import { IDENTITY_VAR, machineIdentity } from "../environment";
 
-/** The corpus, as both suites read it. */
 interface MachineIdentities {
   readonly identities: readonly {
     readonly kind: string;
@@ -28,7 +27,6 @@ const CORPUS = JSON.parse(
   )
 ) as MachineIdentities;
 
-/** The kinds the corpus says this client takes, in its order. */
 const KINDS = CORPUS.identities.filter((identity) => identity.clients.includes("typescript"));
 
 // For each kind, machineIdentity given none of its variables refuses the first, given that one

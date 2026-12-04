@@ -14,8 +14,6 @@ import { artifactNameExistsProblem } from "../dispatch-commands/upload-checks";
 
 const OWNER = "issue DSP-1";
 
-/** An artifact `slug` (named `name`) of kind `kind`, owned by issue DSP-1 or, for `issueKey` null,
- *  by project DSP, at version 1, whose version states `token` where one is given. */
 function heldArtifact(
   slug: string,
   name: string,

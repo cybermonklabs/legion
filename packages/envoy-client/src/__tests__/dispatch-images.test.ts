@@ -33,7 +33,6 @@ const PNG = [0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a];
 const JPEG = [0xff, 0xd8, 0xff, 0xe0];
 const MiB = 1024 * 1024;
 
-/** A file under the test directory holding `bytes`, padded with zeros to `size` when given. */
 function file(name: string, bytes: readonly number[], size?: number): string {
   const location = path.join(directory, name);
   writeFileSync(location, new Uint8Array(bytes));
@@ -48,15 +47,12 @@ function json(body: unknown, status = 200): Response {
   });
 }
 
-/** The upload route of each owner a picture goes to, as the OpenAPI document writes it. */
 const UPLOAD_ROUTES: Readonly<Record<string, string>> = {
   issues: "POST /api/v1/issues/{key}/artifacts",
   projects: "POST /api/v1/projects/{key}/artifacts",
   agents: "POST /api/v1/agents/{session_id}/artifacts",
 };
 
-/** The answer of an upload to `pathname` (`/api/v1/<owner>/<key>/artifacts`): the document
- *  `artifact` and the version `number` Dispatch gave it, as the owner's route answers them. */
 function uploaded(pathname: string, artifact: Record<string, unknown>, number: number) {
   const [, , , owner = "", key] = pathname.split("/");
   const route = UPLOAD_ROUTES[owner];
@@ -94,8 +90,6 @@ function dispatch(
     requests.push(`${method} ${target.pathname}`);
     const answered = routes(target.pathname, init);
     if (method === "POST" && !target.pathname.endsWith("/artifacts")) {
-      // The write's text is recorded whether `routes` answers it - with a refusal, say - or the
-      // Dispatch below does.
       const body = JSON.parse(String(init.body)) as Record<string, unknown>;
       posted.push(body);
       return answered ?? json({ id: "written-1", issue_key: "DSP-41", in_reply_to: null, ...body });
@@ -165,7 +159,6 @@ describe("sending pictures", () => {
   test("a message uploads each picture to its issue in order and appends its lines after a blank line", async () => {
     const server = dispatch();
     const shot = file("shot.png", PNG);
-    // Named .png, but JPEG bytes: the type is the bytes'. It is passed relative to the cwd.
     file("photo.png", JPEG);
 
     await run(
@@ -311,8 +304,6 @@ describe("sending pictures", () => {
     ]);
   });
 
-  // A name holding a letter outside a-z is slugged by the server, and the line the call appends
-  // carries the slug the server answered, never one guessed before the upload.
   test("a picture whose name is not ASCII is posted under the slug Dispatch gave it", async () => {
     const server = dispatch();
     const line = "![café.png](dispatch://DSP-41/artifact/caf-png@v1)";
@@ -385,7 +376,6 @@ describe("sending pictures", () => {
       "dispatch://DSP-41/artifact/a-b-png@v1",
       "dispatch://DSP-41/artifact/c-d-png@v1",
     ]);
-    // CommonMark, as a reader renders it: two pictures, each captioned with its file's name.
     expect([...Bun.markdown.html(posted).matchAll(/<img src="([^"]+)" alt="([^"]*)"/g)]).toEqual([
       expect.arrayContaining(["dispatch://DSP-41/artifact/a-b-png@v1", "a`b.png"]),
       expect.arrayContaining(["dispatch://DSP-41/artifact/c-d-png@v1", "c`d.png"]),
@@ -714,7 +704,6 @@ describe("sending pictures", () => {
   });
 });
 
-/** An image upload a conversation owns, as Dispatch describes it, with one version. */
 interface ImageArtifact {
   readonly id: string;
   readonly issue_key: null;
@@ -743,7 +732,6 @@ function image(id: string, name: string, size: number, mime = "image/png"): Imag
   };
 }
 
-/** A Dispatch serving `artifacts` (a conversation's uploads, by slug) and their version bytes. */
 function pictureServer(
   artifacts: readonly ImageArtifact[],
   bytes: Readonly<Record<string, Uint8Array<ArrayBuffer>>>,
@@ -830,7 +818,6 @@ describe("reading pictures", () => {
 
   const conversationId = "6f1f4bb8-8d3c-4a35-9a0e-3b9e7c1d2f40";
 
-  /** A conversation, its replies one minute apart, the n-th message embedding `pictures[n]`. */
   function conversation(pictures: readonly (readonly string[])[]) {
     const at = (minute: number) => `2026-10-04T10:0${minute}:00Z`;
     const entry = (index: number) => ({
@@ -853,7 +840,6 @@ describe("reading pictures", () => {
       slug,
     }));
     const bytes = Object.fromEntries(artifacts.map((artifact) => [artifact.id, png(16)]));
-    // Message 1 embeds p0 and p1; each later reply one more, so p9 is the newest.
     const thread = conversation([["p0-png", "p1-png"], ...slugs.slice(2).map((slug) => [slug])]);
     const server = pictureServer(artifacts, bytes, (pathname) =>
       pathname === `/api/v1/messages/${conversationId}` ? json(thread) : undefined
@@ -871,7 +857,6 @@ describe("reading pictures", () => {
       `- not shown: dispatch://agent/${session}/artifact/p0-png@v1 (past this read's 8 pictures; dispatch doc-read shows it)`,
       `- not shown: dispatch://agent/${session}/artifact/p1-png@v1 (past this read's 8 pictures; dispatch doc-read shows it)`,
     ]);
-    // The two past the limit are named without being read.
     expect(server.requests.filter((pathname) => pathname.includes("p0-png"))).toEqual([]);
   });
 
@@ -992,7 +977,6 @@ describe("reading pictures", () => {
       const { pathname } = new URL(String(url));
       if (pathname === `/api/v1/comments/${id(0)}`) {
         return json({
-          // The oldest comment of the thread, corrected after the last reply was written.
           comment: post(0, { edited_at: "2026-10-04T10:09:00Z" }),
           replies: [1, 2, 3, 4, 5, 6, 7, 8].map((n) => post(n)),
         });
@@ -1167,7 +1151,6 @@ describe("reading pictures", () => {
       if (pathname === `/api/v1/issues/DSP-41/messages/${id(4)}`) {
         return json({ message: deleted(4), replies: [] });
       }
-      // Every picture is still there, the deleted posts' included: only the posts were deleted.
       const slug = pathname.match(/^\/api\/v1\/issues\/DSP-41\/artifacts\/([a-z-]+-png)$/)?.[1];
       if (slug !== undefined) {
         return json({
@@ -1201,8 +1184,6 @@ describe("reading pictures", () => {
       `- image 2: ${address("kept-comment")} (kept-comment.png, image/png, 16 bytes)`,
     ]);
     expect(result.images).toHaveLength(2);
-    // The two bodies cut on their events were read whole, and only the standing posts' pictures
-    // were fetched.
     expect(requests).toContain(`/api/v1/comments/${id(3)}`);
     expect(requests).toContain(`/api/v1/issues/DSP-41/messages/${id(4)}`);
     expect(requests.filter((pathname) => pathname.includes("/artifacts")).sort()).toEqual([
@@ -1323,7 +1304,6 @@ describe("reading pictures", () => {
           ["Pictures:", ...[7, 6, 5, 4, 3, 2, 1, 0].map((n) => earlier(address(n)))].join("\n")
         );
       }
-      // Three reads cost what one does: the later two fetch no picture and send none.
       expect(reads.reduce((total, read) => total + sent(read), 0)).toBe(sent(first));
       expect(fetched).toHaveLength(8);
     });
@@ -1460,7 +1440,6 @@ describe("reading pictures", () => {
           `- image 2: ${address(4)} (p4.png, image/png, 16 bytes)`,
         ].join("\n"),
         `envoy: card\n\nPictures:\n- image 1: ${address(1)} (p1.png, image/png, 16 bytes)`,
-        // Quoted inside a line, or naming no versioned Dispatch address: not a picture shown.
         `as the read said, - image 1: ${address(5)} (p5.png)`,
         "- image 1: https://example.com/p6.png (p6.png, image/png, 16 bytes)",
         "- image 1: dispatch://DSP-41/artifact/p7-png (p7.png, image/png, 16 bytes)",
@@ -1474,9 +1453,7 @@ describe("reading pictures", () => {
       const sessions = Array.from({ length: 66 }, () => randomUUID());
       const id = (n: number) => sessions[n] as string;
       for (let n = 0; n < 64; n++) shownPictures(id(n)).add(address);
-      // A 65th session forgets the first.
       shownPictures(id(64)).add(address);
-      // The second is used again, so a 66th forgets the third, now the one used longest ago.
       shownPictures(id(1));
       shownPictures(id(65)).add(address);
 

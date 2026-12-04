@@ -9,7 +9,6 @@ const OTHER_ISSUE = "notifications.dispatch.issue.DSP-2.>";
 const STORED_AT = Date.UTC(2026, 9, 26, 12, 0, 0);
 
 describe("a stored subscription removal", () => {
-  /** A Dispatch `subscription.removed` naming `session`, as the stream stores it. */
   const removal = (session: string, topics: readonly string[]) =>
     JSON.stringify({
       source: "dispatch",

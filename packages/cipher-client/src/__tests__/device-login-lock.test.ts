@@ -26,12 +26,10 @@ import { LockHeldError } from "../token-errors";
 
 const makeDirectory = temporaryDirectories("device-login-lock");
 
-/** A device login file's path in a directory of this test's own. */
 function loginPath(): string {
   return join(makeDirectory(), "legion", "device-login.json");
 }
 
-/** A modification time past the lock's stale bound: a holder that is gone. */
 function staleTime(): Date {
   return new Date(Date.now() - DEVICE_LOGIN_STALE_LOCK_MS - 1_000);
 }
@@ -98,8 +96,6 @@ test("the holder's beat is a timer every LOCK_HEARTBEAT_MS that touches its lock
   const path = loginPath();
   await writeDeviceLoginFile(path, "http://127.0.0.1:1");
   const lock = `${path}.lock`;
-  // The real beat: the timer the lock sets is read, and its callback run here instead of after
-  // LOCK_HEARTBEAT_MS.
   const timers = spyOn(globalThis, "setInterval");
   try {
     await withDeviceLoginLock(path, async () => {
@@ -121,7 +117,6 @@ test("the login's lock waits for a live holder and takes a stale one", async () 
   await writeDeviceLoginFile(path, "http://127.0.0.1:1");
   const lock = `${path}.lock`;
 
-  // A live holder: the work runs only once the holder lets go, which it does at the third wait.
   await writeFile(lock, "another process");
   let waits = 0;
   let ranAfter = -1;
@@ -140,7 +135,6 @@ test("the login's lock waits for a live holder and takes a stale one", async () 
   expect(ranAfter).toBe(3);
   expect(await stat(lock).catch(() => null)).toBeNull();
 
-  // A holder gone for longer than the stale bound: its lock is taken with no wait at all.
   await writeFile(lock, "a process that died holding it");
   const old = staleTime();
   await utimes(lock, old, old);
@@ -152,7 +146,6 @@ test("the login's lock waits for a live holder and takes a stale one", async () 
   });
   expect(staleWaits).toBe(0);
 
-  // A caller whose signal ends stops waiting, and never runs the work.
   await writeFile(lock, "another process");
   const caller = new AbortController();
   let ran = false;
@@ -171,12 +164,10 @@ test("the login's lock waits for a live holder and takes a stale one", async () 
     () => null,
     (error: unknown) => error as Error
   );
-  // The trade that waited names the lock, not the broker, and carries the caller's reason.
   expect(stopped).toBeInstanceOf(LockHeldError);
   expect(stopped?.message).toContain("lock beside");
   expect((stopped?.cause as Error | undefined)?.message).toBe("the caller's deadline");
   expect(ran).toBe(false);
-  // The holder's lock is the holder's: a caller that gave up leaves it where it was.
   expect(await readFile(lock, "utf8")).toBe("another process");
   await Bun.file(lock).delete();
 });
@@ -185,7 +176,6 @@ test("the lock tells its holder whether it still holds it, and its holder keeps 
   const path = loginPath();
   await writeDeviceLoginFile(path, "http://127.0.0.1:1");
   const lock = `${path}.lock`;
-  // The holder's timer, read here, and its beat run by hand instead of every LOCK_HEARTBEAT_MS.
   const timers = spyOn(globalThis, "setInterval");
   const cleared = spyOn(globalThis, "clearInterval");
   try {
@@ -198,18 +188,15 @@ test("the lock tells its holder whether it still holds it, and its holder keeps 
       const [beat] = timers.mock.calls[0] as unknown as [() => Promise<void>];
       await beat();
       expect(Date.now() - (await stat(lock)).mtimeMs).toBeLessThan(LOCK_HEARTBEAT_MS);
-      // Another caller took it over.
       await writeFile(lock, "another process that took the lock over");
       expect(await held()).toBe(false);
     });
-    // The holder stopped its timer when its work settled.
     const timer = timers.mock.results[0]?.value as ReturnType<typeof setInterval>;
     expect(cleared.mock.calls.map(([stopped]) => stopped)).toContain(timer);
   } finally {
     timers.mockRestore();
     cleared.mockRestore();
   }
-  // The lock is the new holder's, and stays where it is.
   expect(await readFile(lock, "utf8")).toBe("another process that took the lock over");
   await Bun.file(lock).delete();
 });
@@ -223,8 +210,6 @@ test("a take-over waits while another caller takes over, and not for one that di
   await writeFile(lock, "a process that died holding it");
   await utimes(lock, old, old);
 
-  // Another caller is taking the stale lock over: this one waits, and runs once that caller's
-  // take-over lock is gone, at its third wait.
   await writeFile(steal, "another caller taking over");
   let waits = 0;
   let ranAfter = -1;
@@ -242,8 +227,6 @@ test("a take-over waits while another caller takes over, and not for one that di
   );
   expect(ranAfter).toBe(3);
 
-  // A take-over lock 6 s old is one whose caller died inside its take-over: it is removed, and
-  // the stale lock taken, after one wait.
   await writeFile(lock, "a process that died holding it");
   await utimes(lock, old, old);
   await writeFile(steal, "a caller that died taking over");
@@ -273,10 +256,6 @@ test("of two callers inside one take-over, the one that comes second puts the lo
   const old = staleTime();
   await utimes(lock, old, old);
 
-  // A is under its own take-over lock, has found the lock still stale, and is held before it
-  // moves the lock aside: it stopped there for over 5 s, so B took A's take-over lock as dead,
-  // took the stale lock over and now holds a fresh one. A then goes on. It must find the lock it
-  // moves is B's, put it back and wait for B, never take it from B.
   const aTaking = Promise.withResolvers<void>();
   const aGoes = Promise.withResolvers<void>();
   let bHolds = false;
@@ -297,7 +276,6 @@ test("of two callers inside one take-over, the one that comes second puts the lo
         if (heldAtFirstWait === "") {
           heldAtFirstWait = await readFile(lock, "utf8").catch(() => "(no lock)");
         }
-        // B's work ends, and B lets go.
         bHolds = false;
         await Bun.file(lock).delete();
       },
@@ -325,9 +303,6 @@ test("a dead take-over lock is removed only while it is still the dead one", asy
   const stealOld = new Date(Date.now() - 6_000);
   await utimes(steal, stealOld, stealOld);
 
-  // B finds the take-over lock dead and is held before it removes it, while C removes that dead
-  // one and starts a take-over of its own. B then goes on: it must leave C's take-over lock in
-  // place, and wait for C.
   const bFound = Promise.withResolvers<void>();
   const bGoes = Promise.withResolvers<void>();
   let stealAtFirstWait = "";
@@ -341,7 +316,6 @@ test("a dead take-over lock is removed only while it is still the dead one", asy
       if (stealAtFirstWait === "") {
         stealAtFirstWait = await readFile(steal, "utf8").catch(() => "(no take-over lock)");
       }
-      // C's take-over ends.
       await Bun.file(steal).delete();
     },
   });
@@ -409,10 +383,6 @@ test("a take-over that finds the holder back just before it moves the lock puts 
   const old = staleTime();
   await utimes(lock, old, old);
 
-  // A has found the lock still stale under its take-over lock, and is held just before it moves
-  // the lock aside. The holder comes back then and touches its lock: the same file, holding the
-  // same value, touched a moment ago. A goes on: it must put the holder's lock back and wait for
-  // it, never take it from a holder that is back.
   const aTaking = Promise.withResolvers<void>();
   const aGoes = Promise.withResolvers<void>();
   let takingOnce = false;
@@ -434,7 +404,6 @@ test("a take-over that finds the holder back just before it moves the lock puts 
         if (lockAtFirstWait === "") {
           lockAtFirstWait = await readFile(lock, "utf8").catch(() => "(no lock)");
         }
-        // The holder's work ends, and it lets go.
         await Bun.file(lock).delete();
       },
     }
@@ -468,13 +437,11 @@ test("a holder that lets go leaves the lock another caller took from it while it
   const bEnds = Promise.withResolvers<void>();
   let b: Promise<void> | undefined;
   try {
-    // A's work ends, and A lets go: it is held just after it read its own value back.
     const a = withDeviceLoginLock(path, async () => {
       aValue = await readFile(lock, "utf8");
       look.arm();
     });
     await look.read;
-    // A was stopped there for over 15 s, so B finds A's lock stale, takes it over and works.
     const old = staleTime();
     await utimes(lock, old, old);
     b = withDeviceLoginLock(path, async (held) => {
@@ -485,7 +452,6 @@ test("a holder that lets go leaves the lock another caller took from it while it
     const bValue = await readFile(lock, "utf8");
     expect(bValue).not.toBe(aValue);
     expect(await bHeld()).toBe(true);
-    // A goes on: B's lock is where it was, and B still holds it.
     aGoes.resolve();
     await a;
     expect(await readFile(lock, "utf8").catch(() => "(no lock)")).toBe(bValue);
@@ -496,7 +462,6 @@ test("a holder that lets go leaves the lock another caller took from it while it
     await b;
     look.restore();
   }
-  // B let go too, and nothing either caller made is left beside the login.
   expect(await readdir(dirname(path))).toEqual(["device-login.json"]);
 });
 
@@ -579,7 +544,6 @@ test("a caller that lets go of its take-over lock leaves the one another caller 
     await a;
     look.restore();
   }
-  // D took the dead holder's lock and let go, then A did: nothing is left beside the login.
   expect(await readdir(dirname(path))).toEqual(["device-login.json"]);
 });
 
@@ -587,7 +551,6 @@ test("a holder whose work fails and whose release then fails is told the work's 
   const path = loginPath();
   await writeDeviceLoginFile(path, "http://127.0.0.1:1");
   const lock = `${path}.lock`;
-  // Letting go fails at the move of the lock aside.
   const realRename = fs.rename;
   const renames = spyOn(fs, "rename").mockImplementation((async (
     from: Parameters<typeof fs.rename>[0],
@@ -605,16 +568,12 @@ test("a holder whose work fails and whose release then fails is told the work's 
   } finally {
     renames.mockRestore();
   }
-  // The work's error is the one answered, and the release's is kept as its cause.
   expect(caught).toBe(failure);
   expect((failure.cause as Error | undefined)?.message).toContain("move the lock beside");
   expect((failure.cause as Error | undefined)?.message).toContain("EIO");
-  // Control: letting go did fail, so the lock is still there.
   expect(await readdir(dirname(path))).toContain("device-login.json.lock");
 });
 
-/** Fails each move of the lock at `lock` aside, `EIO`, until its `mockRestore`: a holder's
- *  release fails. */
 function failTheRelease(lock: string) {
   const realRename = fs.rename;
   return spyOn(fs, "rename").mockImplementation((async (
@@ -627,8 +586,6 @@ function failTheRelease(lock: string) {
 }
 
 test("a holder whose work fails with a cause of its own, and whose release then fails, keeps both", async () => {
-  // A caller tests what the work threw by its type, and reads its cause: the release's failure is
-  // kept beside that cause, which stays the work's own.
   class WorkFailure extends Error {}
   const path = loginPath();
   await writeDeviceLoginFile(path, "http://127.0.0.1:1");
@@ -652,7 +609,6 @@ test("a holder whose work fails with a cause of its own, and whose release then 
   const said = released instanceof Error ? released.message : "";
   expect(said).toContain("move the lock beside");
   expect(said).toContain("EIO");
-  // Control: letting go did fail, so the lock is still there.
   expect(await readdir(dirname(path))).toContain("device-login.json.lock");
 });
 
@@ -673,7 +629,6 @@ test("a holder whose work fails with an error that takes no field is told that v
     renames.mockRestore();
   }
   expect(caught).toBe(failure);
-  // Control: letting go did fail, so the lock is still there.
   expect(await readdir(dirname(path))).toContain("device-login.json.lock");
 });
 
@@ -709,7 +664,6 @@ test("a link at the lock's path is no holder's lock, even to a file holding the 
     heldThroughLink = await held();
   });
   expect(heldThroughLink).toBe(false);
-  // The holder leaves the link, as it leaves any lock that is not its own.
   expect((await fs.lstat(lock)).isSymbolicLink()).toBe(true);
 });
 
@@ -786,8 +740,6 @@ test("a look at the lock takes its status from its one open of it, not from its 
     stats.mockRestore();
     lstats.mockRestore();
   }
-  // The look read the holder's value through one open of the lock's path, which these spies see,
-  // and took no status of that path by name.
   expect(stillHeld).toBe(true);
   expect(opened).toEqual([lock]);
   expect(lookups).toEqual([]);
@@ -813,8 +765,6 @@ test("a link to nothing at the lock's path is waited for while fresh, and taken 
     return await realOpen(...args);
   }) as typeof fs.open);
   try {
-    // A fresh link is waited for, as a live holder's lock; at the first wait it goes, as a holder
-    // that lets go.
     await fs.symlink(join(dirname(path), "nothing"), lock);
     let waits = 0;
     await withDeviceLoginLock(path, async () => {}, {
@@ -825,7 +775,6 @@ test("a link to nothing at the lock's path is waited for while fresh, and taken 
       },
     });
     expect(waits).toBe(1);
-    // A link untouched for the stale bound is taken over with no wait.
     caller = new AbortController();
     makes = 0;
     await fs.symlink(join(dirname(path), "nothing"), lock);
@@ -852,7 +801,6 @@ test("a lock over 64 KiB is taken over as stale without being read whole", async
   await writeFile(lock, "x".repeat(1024 * 1024));
   const old = staleTime();
   await utimes(lock, old, old);
-  // The longest read of the lock, by its path or moved aside.
   let longest = 0;
   const realOpen = fs.open;
   const opens = spyOn(fs, "open").mockImplementation((async (

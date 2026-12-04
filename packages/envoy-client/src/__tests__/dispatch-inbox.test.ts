@@ -119,8 +119,6 @@ const PENDING = [
   },
 ];
 
-/** The line `rec-3` prints: the request time, then the mark and the deadline, and no page to
- *  decide it on, though the broker still names one. */
 const EXPIRED_LINE =
   "- agent_secret · stripe/key · 2026-11-01T08:00:00Z · expired 2026-11-01T08:30:00Z · session request=ses-7, enrollment=-";
 
@@ -184,8 +182,6 @@ function threadLine(stdout: string, ref: string): string | undefined {
   return stdout.split("\n").find((line) => line.startsWith("- ") && line.endsWith(` · ${ref}`));
 }
 
-/** How the stub answers one read: the rows it lists by default (`LISTED`), or a body and status
- *  of its own, a literal `null` body among them. */
 type Answer = typeof LISTED | { readonly status: number; readonly body: unknown };
 
 const LISTED = "listed" as const;
@@ -289,8 +285,6 @@ describe("dispatch inbox", () => {
     expect(stderr).toBe("");
     expect(code).toBe(0);
     expect(stdout.trimEnd().split("\n")).toEqual([
-      // Needs you: the two asks waiting on the person, and the two credential requests still
-      // waiting on a decision; the expired one waits on nobody.
       "Needs you 4",
       "- DSP-1 · P1 · question · Which store do we keep? · dispatch://DSP-1/ask/11111111-1111-4111-8111-111111111111",
       `- DSP-2 · P2 · approval · Approve spec.md (version 3)? ${"x".repeat(51)}… · dispatch://DSP-2/ask/22222222-2222-4222-8222-222222222222`,
@@ -333,7 +327,6 @@ describe("dispatch inbox", () => {
     );
     expect(stdout).toContain("Needs you 2\n");
     expect(stdout.trimEnd().endsWith("Credential requests 0")).toBe(true);
-    // The asks are the greater part of the Inbox, and one failed read does not cost them.
     expect(stdout).toContain("Waiting on agents 2\n");
     expect(stdout).toContain("Later 1\n");
   });
@@ -370,7 +363,6 @@ describe("dispatch inbox", () => {
 
     expect(stderr).toBe("");
     expect(code).toBe(0);
-    // The two asks waiting on the person, and no credential request.
     expect(stdout).toContain("Needs you 2\n");
     expect(
       stdout
@@ -550,8 +542,6 @@ describe("dispatch inbox", () => {
 
     expect(stderr).toBe("");
     expect(code).toBe(0);
-    // A thread on a document is named by its slug, an agent thread by the session's name, and a
-    // reply written in the last minute reads `<1m`.
     expect(stdout).toContain(
       [
         "Unread threads 2",
@@ -588,8 +578,6 @@ describe("dispatch inbox", () => {
 
     expect(stderr).toBe("");
     expect(code).toBe(0);
-    // The deleted line stands where the root's subject was; the thread's author and age are the
-    // fixture's, which this row does not read.
     expect(
       threadLine(stdout, "/issues/DSP-6/comments/eeeeeeee-eeee-4eee-8eee-eeeeeeeeeeee")
     ).toStartWith(
@@ -626,8 +614,6 @@ describe("dispatch inbox", () => {
 
     expect(stderr).toBe("");
     expect(code).toBe(0);
-    // The edited mark follows the root's subject, and a root nobody edited carries none; the
-    // thread's author and age are the fixture's, which this row does not read.
     expect(
       threadLine(stdout, "/issues/DSP-6/comments/eeeeeeee-eeee-4eee-8eee-eeeeeeeeeeee")
     ).toStartWith("- DSP-6 · comment · The staging box is back · edited 2026-11-02T08:00:00Z · ");
@@ -643,7 +629,6 @@ describe("dispatch inbox", () => {
     const { code } = await runInbox();
 
     expect(code).toBe(0);
-    // The counts are not printed; the command leaves them in the session's ledger line.
     const ledger = readFileSync(
       join(stateDir, "sessions", "ses-1", "results.jsonl"),
       "utf-8"

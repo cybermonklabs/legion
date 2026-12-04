@@ -77,10 +77,7 @@ export const RELAY_SUBPROTOCOL = "envoy-relay.v1";
 
 /** How long a socket stays open before its next close starts every run of waits afresh. */
 const RELAY_STABLE_MS = 60_000;
-/** The longest wait before a socket opens again. */
 const RELAY_LAST_WAIT_MS = 60_000;
-/** The first wait after a credential refusal (4403, an upgrade refused 401 or 403), a socket that
- *  never opened, a failed trade and a close this file has no rule of its own for. */
 const RELAY_FIRST_WAIT_MS = 1_000;
 /** The first wait after 1013: the listener could not ask the broker or NATS. */
 const RELAY_BROKER_FIRST_WAIT_MS = 5_000;
@@ -88,7 +85,6 @@ const RELAY_BROKER_FIRST_WAIT_MS = 5_000;
  *  one a path took and never answered connecting, with no close, for as long as the path holds it. */
 const RELAY_HANDSHAKE_MS = 20_000;
 
-/** The close codes the listener closes an open relay socket with. */
 const CLOSE_EXPIRED = 4401;
 const CLOSE_REFUSED = 4403;
 const CLOSE_TRY_AGAIN_LATER = 1013;
@@ -119,14 +115,12 @@ const SUBSCRIPTION_REFUSALS: Readonly<Record<string, true>> = {
   subscription_limit: true,
 };
 
-/** Every `err` code the wire names (this file's header). */
 const ERR_CODES: Readonly<Record<string, true>> = {
   ...SUBSCRIPTION_REFUSALS,
   publish_not_granted: true,
   bad_frame: true,
 };
 
-/** How long a drain waits for the listener to have taken its unsubscribes. */
 const DRAIN_BOUND_MS = 1_000;
 
 /** Bun's WebSocket client, which takes the upgrade's headers and sends pings. The package's lib
@@ -153,9 +147,6 @@ export type RelayEnd =
   | { readonly closed: number }
   | { readonly refused: number | undefined; readonly after: number | undefined };
 
-/** The run of waits an end counts in (`relayRun`): the token's (4403, an upgrade refused 401 or
- *  403), the broker's (1013, and the upgrades refused 503 after it), every open that never opened,
- *  or each other close code's own. */
 export type RelayRun = "token" | "broker" | "unopened" | `closed ${number}`;
 
 /**
@@ -174,8 +165,6 @@ export function relayRun(end: RelayEnd): RelayRun {
   return "unopened";
 }
 
-/** Whether `end` says the token was the cause, so the next open trades for a fresh one: 4401 (it
- *  lapsed), and every end of the token's run. */
 function tokenCaused(end: RelayEnd): boolean {
   return ("closed" in end && end.closed === CLOSE_EXPIRED) || relayRun(end) === "token";
 }
@@ -195,8 +184,6 @@ export function relayReopenDelay(end: RelayEnd, streak: number): number {
   return doubling(RELAY_FIRST_WAIT_MS, streak);
 }
 
-/** An async queue: what is pushed is read in order, and reading ends once it is ended and empty,
- *  or rejects with the error it failed with once that is read. */
 class Queue<T> implements AsyncIterable<T> {
   readonly #items: T[] = [];
   readonly #waiting: {
@@ -267,17 +254,14 @@ export interface RelaySocketHeaders extends RelayHeaders {
   values(name: string): readonly string[];
 }
 
-/** A message on one of the relay socket's subscriptions. */
 export interface RelaySocketMessage extends InboundMessage {
   readonly headers: RelaySocketHeaders;
 }
 
-/** A subscription of the relay socket. */
 export interface RelaySocketSubscription extends InboundSubscription {
   [Symbol.asyncIterator](): AsyncIterator<RelaySocketMessage>;
 }
 
-/** One subscription on the relay socket, taken again on every socket the connection opens. */
 class RelaySubscription implements RelaySocketSubscription {
   readonly sid: number;
   readonly subject: string;
@@ -309,9 +293,6 @@ class RelaySubscription implements RelaySocketSubscription {
   }
 }
 
-/** A `msg` frame's `headers`, or undefined when it is not the map of names to lists of strings
- *  this file's header describes: such a frame is no relay frame, and is dropped and logged rather
- *  than read. */
 function relayHeaders(raw: unknown): RelaySocketHeaders | undefined {
   if (typeof raw !== "object" || raw === null || Array.isArray(raw)) return undefined;
   const values = new Map<string, readonly string[]>();
@@ -325,7 +306,6 @@ function relayHeaders(raw: unknown): RelaySocketHeaders | undefined {
   };
 }
 
-/** A frame's or a pong's bytes as text, however Bun hands them over. */
 function frameText(data: unknown): string {
   if (typeof data === "string") return data;
   if (data instanceof ArrayBuffer) return Buffer.from(data).toString("utf8");
@@ -342,12 +322,8 @@ function frameText(data: unknown): string {
  */
 export type RelayOutage = Pick<InboundUnavailable, "refused">;
 
-/** What `ListenerRelay` is opened with. */
 export interface ListenerRelayOptions {
-  /** The listener's address (`EnabledEnvoySettings.url`); the socket is `relaySocketUrl`'s. */
   readonly url: string;
-  /** The session the socket is for, read at every open: a host that moves to another session
-   *  opens its socket under the new one (`ListenerRelay.follow`). */
   readonly session: BrokerSessionName;
   /** The session's broker credential (`brokerCredential`), which each upgrade presents with a
    *  fresh proof, and whose token is dropped (`stale`) where it was the cause of a close or a
@@ -357,7 +333,6 @@ export interface ListenerRelayOptions {
    *  host's own report (`inboundUnavailable`), which its registrations share and whose accepted
    *  registration alone ends the outage. */
   readonly outage: RelayOutage;
-  /** Where a line about the socket goes: a close, a refusal, a socket that stopped answering. */
   readonly log: (line: string) => void;
   /**
    * The host's reading that its session's stop has begun (R24 of dispatch://INFRA-3589). Once it
@@ -375,7 +350,6 @@ interface Pong {
   readonly reject: (error: Error) => void;
 }
 
-/** How a socket ended, as its close event and the events before it said. */
 interface SocketEnd {
   readonly end: RelayEnd;
   /** The close's code and its reason, as a log line names them. */
@@ -393,17 +367,12 @@ interface SocketEnd {
 export class ListenerRelay implements InboundConnection {
   readonly #options: ListenerRelayOptions;
   #outage: RelayOutage;
-  /** The socket opening or open, and the session and the presentation it was opened with. */
   #socket: Bun.WebSocket | undefined;
   #socketSession = "";
   #presented: Readonly<Record<string, string>> | undefined;
-  /** Bumped at every open and at the close: an event of an earlier socket changes nothing. */
   #generation = 0;
   #everOpened = false;
-  /** Each run's ends in a row (`relayRun`) with no socket between that stayed open
-   *  `RELAY_STABLE_MS`. */
   readonly #streaks = new Map<RelayRun, number>();
-  /** The code of the close that began the run of opens that have not opened since, if one did. */
   #closedWith: number | undefined;
   #stableTimer: ReturnType<typeof setTimeout> | undefined;
   #reopenTimer: ReturnType<typeof setTimeout> | undefined;
@@ -425,8 +394,6 @@ export class ListenerRelay implements InboundConnection {
   readonly #statuses = new Set<Queue<InboundStatus>>();
   #closedForGood = false;
   readonly #closed = Promise.withResolvers<void>();
-  /** What has been logged once: a refused subscription, by session, code and subject, and any
-   *  other error code. */
   readonly #logged = new Set<string>();
 
   constructor(options: ListenerRelayOptions) {
@@ -488,8 +455,6 @@ export class ListenerRelay implements InboundConnection {
     return this.#closedForGood;
   }
 
-  /** Unsubscribes every subscription, waits a little for the listener to have taken that, and
-   *  closes. */
   async drain(): Promise<void> {
     if (this.#closedForGood) return;
     for (const sid of [...this.#subs.keys()]) this.#unsubscribe(sid);
@@ -597,7 +562,6 @@ export class ListenerRelay implements InboundConnection {
     const waiter = {
       resolve: () => {
         const socket = ready();
-        // A socket of a session the host has since moved off: wait for the next one.
         if (socket === undefined) {
           this.#openWaiters.push(waiter);
           return;
@@ -699,8 +663,6 @@ export class ListenerRelay implements InboundConnection {
     );
   }
 
-  /** The upgrade's `Authorization` and proof for `session`, or why they could not be had: a trade
-   *  that failed, which the open that asked tells once per outage, if it still stands. */
   async #upgradeHeaders(
     session: string
   ): Promise<

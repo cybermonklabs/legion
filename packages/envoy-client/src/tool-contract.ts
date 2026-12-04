@@ -45,17 +45,12 @@ const PUBLISH_COUNTS =
   "recipients_connected is how many of those are running now. A listener that counts neither " +
   "sends neither, and a role topic names its holder instead.";
 
-/**
- * The sentence `stored`, with the kinds of topic it names (`kinds`), and what a stored message
- * does: it reaches each subscribed session once from its durable consumer.
- */
 const storedDelivery = (stored: string, kinds: readonly string[]): string =>
   `${stored} (${kinds.join(", ")}; a role message reaches its holder as a stored copy on the ` +
   "holder's agent topic), and reaches each subscribed session once from the durable consumer its " +
   "listener relays to it, also one that was away or restarted. A 200 means the stream stored " +
   "the message for each subscribed session's consumer, not that any recipient has read it.";
 
-/** What a subscription reaches, in envoy_subscribe's text: every kind of topic the stream stores. */
 export const STORED_DELIVERY = storedDelivery(
   "Every notification topic is stored",
   STORED_TOPIC_KINDS
@@ -67,8 +62,6 @@ export const STORED_DELIVERY = storedDelivery(
 // listener's own lanes (`bus.ListenerOwnLaneOf`). So the publish tool lists none of them as stored.
 const PUBLISH_REFUSED_KINDS: readonly string[] = ["agent", "dispatch", "github"];
 
-/** What a publish reaches, in envoy_publish's text: the topics it refuses, and every other kind
- *  of topic the stream stores. */
 export const PUBLISHED_DELIVERY =
   "The listener refuses a publish to each of these topics by name, and stores nothing: an agent " +
   "topic, since envoy_send sends to one session; a topic under notifications.dispatch., since " +
@@ -120,19 +113,16 @@ const URGENCY_VALUES = EnvelopeSchema.shape.urgency.unwrap().options as unknown 
   "blocking",
 ];
 
-/** What each reply mode asks of the recipient, keyed by every value of EXPECTS_REPLY_VALUES. */
 const EXPECTS_REPLY_MEANINGS: Readonly<Record<`${ExpectsReply}`, string>> = {
   false: "no reply wanted",
   optional: "a reply is welcome; nothing waits on it",
   required: "the sender waits on the answer",
 };
 
-/** Each value of EXPECTS_REPLY_VALUES as JSON, then its meaning: `false (no reply wanted), ...`. */
 const EXPECTS_REPLY_GUIDE = EXPECTS_REPLY_VALUES.map(
   (value) => `${JSON.stringify(value)} (${EXPECTS_REPLY_MEANINGS[`${value}`]})`
 ).join(", ");
 
-/** Message metadata arguments shared by envoy_send and envoy_publish, built on the host's Zod. */
 export function messageMetadataShape<Element extends SchemaNode<Element>>(
   schema: SchemaApi<Element>
 ): ToolArgumentsShape {
@@ -169,7 +159,6 @@ export type MessageMetadataArguments = {
   readonly expires_at?: number;
 };
 
-/** Converts validated tool-wire metadata into the Envoy client's camel-case input. */
 export function toMessageMetadata(args: MessageMetadataArguments): MessageMetadataInput {
   return {
     ...(args.in_reply_to === undefined ? {} : { inReplyTo: args.in_reply_to }),
@@ -354,10 +343,6 @@ function lastSeenText(lastSeen: number): string {
   return `${new Date(lastSeen).toISOString().slice(0, 19)}Z`;
 }
 
-/**
- * What a send says when the listener already held it under this target and idempotency key: the
- * resend stored nothing, so one copy is there and no second one.
- */
 const STORED_ONCE =
   "an earlier attempt under the same idempotency_key was already stored, so this one stored no " +
   "second copy";
@@ -446,8 +431,6 @@ export function keyTakenText(result: KeyTakenResult, tool: keyof typeof KEY_TAKE
   return `not delivered: another sender's message (${result.keyTaken.eventId}) already holds this idempotency_key, so Envoy stored nothing for you; ${KEY_TAKEN_AGAIN[tool]}`;
 }
 
-/** The fields of a key-taken result both hosts hand the model beside {@link keyTakenText}, under
- *  the listener's own snake_case names. */
 export function keyTakenDetails(result: KeyTakenResult) {
   return {
     event_id: result.keyTaken.eventId,

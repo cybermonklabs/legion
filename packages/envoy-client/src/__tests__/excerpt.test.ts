@@ -1,14 +1,7 @@
-// packages/envoy-client/src/__tests__/excerpt.test.ts
-//
-// The tokens a client presented lately (`SentTokens`, excerpt.ts), which every excerpt of an
-// answer redacts beside the credential's secret now.
-
 import { expect, test } from "bun:test";
 import { fixtureSecret } from "@legion/test-fixtures/fixture-secret";
 import { EXCERPT_SCAN_LIMIT, excerpt, SentTokens } from "../excerpt";
 
-// F2 (the review of be17859eca): the token the credential holds now is one of the tokens it
-// presented, so it is scanned once, not once as `secret()` and again as a kept token.
 test("the token held now and the same token presented are one token to redact", () => {
   const live = fixtureSecret("live");
   const sent = new SentTokens();
@@ -17,7 +10,6 @@ test("the token held now and the same token presented are one token to redact", 
   expect(sent.with("")).toEqual([live]);
 });
 
-// The newest first, each once, and at most four besides the one held now.
 test("a client keeps the tokens it presented, newest first, each once, at most four", () => {
   const tokens = Array.from({ length: 6 }, (_, index) => fixtureSecret(`t${index}`));
   const sent = new SentTokens();
@@ -27,7 +19,6 @@ test("a client keeps the tokens it presented, newest first, each once, at most f
   expect(sent.with(current)).toEqual([current, tokens[4], tokens[5], tokens[3], tokens[2]]);
 });
 
-// Every kept token is redacted from an answer, the one held now included.
 test("an excerpt redacts every token a client presented and the one it holds now", () => {
   const old = fixtureSecret("old");
   const live = fixtureSecret("live");
@@ -100,8 +91,6 @@ test("the JWS pattern does bounded work on twenty pages that start a JWS at ever
   }
 }, 5_000);
 
-// The same bound as every pattern of `excerpt`: a proof cut by the first `EXCERPT_SCAN_LIMIT`
-// characters is redacted whole, its piece inside the bound included, and nothing past it is read.
 test("an echoed DPoP proof cut by the excerpt's scan bound leaves none of it behind", () => {
   const proof = fixtureSecret("proof");
   const cut = `<style>${"s".repeat(EXCERPT_SCAN_LIMIT - 40)}</style>DPoP: ${proof} after the limit`;

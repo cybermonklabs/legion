@@ -25,7 +25,6 @@ export const FORM_SESSION = "session";
  *  refuses any other spelling. */
 export const FORM_LAUNCHER_CREDENTIAL = "launcher_credential";
 
-/** The one value of {@link FORM_LAUNCHER_CREDENTIAL} that declines the credential. */
 export const FORM_LAUNCHER_CREDENTIAL_DECLINED = "false";
 
 /** The broker's third form parameter: the projects the minted token names, project keys
@@ -63,7 +62,6 @@ export const HEADER_DPOP_HOLDER = "DPoP-Holder";
 export const SUBJECT_TOKEN_TYPE_KUBERNETES =
   "urn:envoy:params:oauth:token-type:kubernetes-service-account";
 
-/** The `subject_token_type` a machine presents its own Google identity token under. */
 export const SUBJECT_TOKEN_TYPE_GOOGLE = "urn:envoy:params:oauth:token-type:google-identity";
 
 /** The `subject_token_type` a GitHub Actions run presents the OIDC token GitHub minted for it
@@ -110,7 +108,6 @@ export const PROXY_APPROVE_NAME = "DISPATCH_APPROVE_TOKEN";
  *  presents with no actor, since the login already names the person who approved it. */
 export const SUBJECT_TYPE_ACCESS = "urn:ietf:params:oauth:token-type:access_token";
 
-/** The broker's RFC 8628 device authorization endpoint, where a machine login starts. */
 export const DEVICE_AUTHORIZATION_PATH = "/v1/oauth/device_authorization";
 
 /** RFC 8628's own grant name, under which a machine polls its device code. */

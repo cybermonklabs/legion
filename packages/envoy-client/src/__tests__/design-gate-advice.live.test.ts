@@ -33,9 +33,6 @@ const SECOND_TREE = "GATEB";
 const NEXT_STEP =
   "Meant to change the approved design? Request approval with `dispatch request-approval`. Meant a correction beside it? Tell the issue's architect, and keep the next one in a comment or in the plan.";
 
-/** The second sentence for a plan, whoever approved it: Dispatch refuses a request for a person's
- *  approval of any plan, so it names the command that records a plan review's approval of the
- *  version the write stored. */
 function planNextStep(issue: string, version: number): string {
   return `A plan is approved by its plan review, and Dispatch refuses a request for a person's approval of a plan. Once a plan review approves version ${version}, record it with \`dispatch plan-approve --issue ${issue} --version ${version}\`.`;
 }

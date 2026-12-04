@@ -47,7 +47,6 @@ function keyedStore() {
   return {
     comments,
     posts,
-    /** The replay of the comment `request`'s key holds, else the comment `request` stores. */
     async take(
       request: Request
     ): Promise<
@@ -78,17 +77,8 @@ function keyedStore() {
   };
 }
 
-/**
- * A test Dispatch that runs the keyed layer on its comment route: the first write under a key is
- * stored, and every later request under that key is answered the stored answer, with the key and
- * `Idempotency-Replayed: ?1`, and stores nothing. The first attempt's answer is lost after the
- * store, as `cut` says: held until the client cuts the attempt off, or replaced by a gateway's 502
- * page. Its `/healthz` behaves as `health` says; `refused` is a port nothing listens on, which
- * `fetchImpl` sends that request to.
- */
 function keyedDispatch(cut: Cut, health: Health) {
   const { comments, posts, take } = keyedStore();
-  // Requests held unanswered; the row's cleanup answers each, once its client has gone.
   const held: (() => void)[] = [];
   let served = 0;
   const hold = (): Promise<Response> => {
@@ -138,7 +128,6 @@ function keyedDispatch(cut: Cut, health: Health) {
     },
   });
   const url = `http://127.0.0.1:${server.port}`;
-  // Every request the client makes to /healthz, wherever it is sent.
   const asked: string[] = [];
   const fetchImpl = (async (input: RequestInfo | URL, init?: RequestInit) => {
     const { pathname } = new URL(String(input));
@@ -192,7 +181,6 @@ describe("a keyed write whose answer was lost after Dispatch stored it", () => {
           }
         );
 
-        // The call's answer, or what it threw, so the one comparison below shows either.
         const got: unknown = await client.comment("DSP-1", comment).then(
           (answer) => ({ answer }),
           (error: Error) => ({ error: `${error.name}: ${error.message}` })
@@ -219,9 +207,6 @@ describe("a keyed write whose answer was lost after Dispatch stored it", () => {
     }
   }
 
-  // The control: `/healthz` answers that the keyed layer runs, so a client that asks it and one
-  // that does not both send the write again under its key; Dispatch stores it once and the caller
-  // gets the stored comment. That shows the rig counts what the server stored and replays it.
   for (const cut of cuts) {
     test(`control: lost to ${cut}, with /healthz answering that the keyed layer runs, it is sent again under its key and lands once`, async () => {
       const dispatch = keyedDispatch(cut, "answering that the keyed layer runs");
@@ -254,15 +239,6 @@ describe("a keyed write whose answer was lost after Dispatch stored it", () => {
   }
 });
 
-/**
- * A release rolling out, as a keyed write meets it: the first request under a key is stored and
- * its answer replaced by a gateway's 502 page; the second request, whatever its key, reaches the
- * older build, which has no route for it (`404 NOT_FOUND`, "no route for …") and stores nothing;
- * every later request reaches the newer build's keyed layer, which answers a key it holds with the
- * stored answer and stores a key it does not hold as a new comment. Its `/healthz` answers that
- * the keyed layer runs, so a client that asks it before it resends after the 502 (as main's did)
- * sends the write again and reaches the no-route retry, which is what the rows judge.
- */
 function rollingDispatch() {
   const { comments, posts, take } = keyedStore();
   const server = Bun.serve({
@@ -301,9 +277,6 @@ function rollingDispatch() {
 }
 
 describe("a keyed write stored, then answered 502, then answered with no route", () => {
-  // The case: the 502 is asked again under the key and meets the older build's 404 with no route,
-  // so the client sends the request again once the wait for the newer build is over. That repeat
-  // is the same write, under its first key, and Dispatch answers it with the comment it stored.
   test("case: the no-route retry sends it again under its first key, and it lands once", async () => {
     const dispatch = rollingDispatch();
     const client = new DispatchClient(dispatch.url, bearerCredential("secret"), fetch, {
@@ -329,8 +302,6 @@ describe("a keyed write stored, then answered 502, then answered with no route",
     });
   });
 
-  // The control: the same three requests, the last under a fresh key, as a retry that mints its
-  // own key sends it. The rig stores it a second time, which shows it tells the keys apart.
   test("control: the same requests with the last under a fresh key land twice", async () => {
     const dispatch = rollingDispatch();
     const post = (key: string) =>
@@ -355,13 +326,6 @@ describe("a keyed write stored, then answered 502, then answered with no route",
 
 const ISSUE_ARTIFACTS = "/api/v1/issues/DSP-1/artifacts";
 
-/**
- * The same release rolling out, on the multipart upload route: the first upload under a key is
- * stored and answered with a gateway's 502 page, the second meets the older build's 404 with no
- * route, and every later one reaches the keyed layer, which replays the upload a key holds and
- * stores one it does not. Its `/healthz` answers that the keyed layer runs, as the comment rig's
- * does. Each attempt's bytes are kept, so a row tells one encoding of the form from another.
- */
 function rollingUploads() {
   const posts: { key: string | null; stored: boolean; bytes: string }[] = [];
   const answers = new Map<string, unknown>();
@@ -416,8 +380,6 @@ function rollingUploads() {
 }
 
 describe("a multipart upload stored, then answered 502, then answered with no route", () => {
-  // The case: the form is encoded once and keyed once, outside the no-route retry, so every
-  // attempt is the same bytes under the first key, and the upload lands once.
   test("case: the no-route retry sends the same bytes under its first key, and it lands once", async () => {
     const dispatch = rollingUploads();
     const client = new DispatchClient(dispatch.url, bearerCredential("secret"), fetch, {
@@ -456,8 +418,6 @@ describe("a multipart upload stored, then answered 502, then answered with no ro
     });
   });
 
-  // The control: the same three uploads, the last under a fresh key, as a retry that mints its own
-  // key sends it. The rig stores it a second time, which shows it tells the keys apart.
   test("control: the same uploads with the last under a fresh key land twice", async () => {
     const dispatch = rollingUploads();
     const post = (key: string) => {

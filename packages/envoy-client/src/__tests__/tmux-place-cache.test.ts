@@ -45,7 +45,6 @@ function slowReader() {
   }[] = [];
   return {
     answers,
-    /** One reading, left unanswered until the case answers it. */
     read: (): Promise<TmuxPlaceReading> => {
       const pending = Promise.withResolvers<TmuxPlaceReading>();
       answers.push(pending);
@@ -82,7 +81,6 @@ function fakeClock() {
         timer.stopped = true;
       };
     },
-    /** The timers still running, so a case can say the shutdown stopped the refresh. */
     live: () => timers.filter((timer) => !timer.stopped),
     advanceTo: async (toMs: number): Promise<void> => {
       for (;;) {
@@ -131,19 +129,15 @@ describe("createTmuxPlaceCache", () => {
       now: () => clock,
     });
 
-    // The first ask has no reading behind it: it answers none rather than waiting for one.
     expect(cache.place()).toBeUndefined();
     expect(reader.answers).toHaveLength(1);
     reader.answers[0]?.resolve({ kind: "place", place: PLACE });
     await settle();
 
     expect(cache.place()).toEqual(PLACE);
-    // Inside the lifetime the reading stands, however many asks arrive.
     clock += LIFETIME_MS - 1;
     expect(cache.place()).toEqual(PLACE);
     expect(reader.answers).toHaveLength(1);
-    // Past it the ask still answers at once, with the place it holds, and starts the reading the
-    // ask after it is answered from.
     clock += 1;
     expect(cache.place()).toEqual(PLACE);
     expect(reader.answers).toHaveLength(2);
@@ -296,7 +290,6 @@ describe("createTmuxPlaceCache", () => {
     expect(bodies[0]?.tmux_place).toBeUndefined();
     await first;
 
-    // The reading lands between registrations, and the next one carries it.
     reader.answers[0]?.resolve({ kind: "place", place: PLACE });
     await settle();
     await register();
@@ -310,7 +303,6 @@ describe("createTmuxPlaceCache", () => {
     expect(reader.answers).toHaveLength(2);
     expect(bodies.at(-1)?.tmux_place).toEqual(PLACE);
 
-    // The session shuts down and its entry is deleted while that reading is still away.
     cache.shutDown();
     await client.unregisterSession({ sessionID: "ses_slow" });
     reader.answers[1]?.resolve({ kind: "place", place: MOVED });
@@ -376,15 +368,11 @@ describe("createTmuxPlaceCache", () => {
     // itself, in the turn it is made, which is what a registration body is built from.
     expect(cache.place()).toEqual({ ...PLACE, window_name: `read-at-${3 * DEFAULT_HEARTBEAT_MS}` });
 
-    // The shutdown stops the refresh: no timer of this session's outlives it, and no reading
-    // starts once it has been seen, however long the host runs on.
     const readingsAtShutdown = reader.startedAt.length;
     cache.shutDown();
     expect(clock.live()).toEqual([]);
     await clock.advanceTo(3 * DEFAULT_HEARTBEAT_MS + 10 * LIFETIME_MS);
 
-    // And with the refresh stopped, the held place only ages: nothing reads tmux again, so its
-    // age passes the three minutes rather than staying one lifetime old.
     expect(reader.startedAt).toHaveLength(readingsAtShutdown);
     expect(ageOf(cache.place(), clock.now())).toBeGreaterThan(DRAWING_STALE_AFTER_MS);
   });

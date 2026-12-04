@@ -1,12 +1,3 @@
-// packages/cipher-client/src/device-login-reach.ts
-//
-// Whether a poll reaches a device login's code, and the refusal of a code no poll reaches
-// (`device-login.ts`: `startDeviceLogin` and `finishDeviceLogin` read every code by it): the
-// poll's interval bounds and a code's longest life, a number of seconds as a refusal prints it and
-// in the whole milliseconds the poll waits and a code's end holds, the one test both read a code
-// by, and the words of the refusal. Nothing here reads a clock: each takes the moment from its
-// caller.
-
 import type { DeviceAuthorizationResponse } from "openid-client";
 
 /** How many seconds apart a code is polled where the broker names no interval (RFC 8628 Section
@@ -69,9 +60,6 @@ export function waitMillisecondsOf(value: number): number {
   return wholeMillisecondsOf(value) + (pastTheMillisecond(value) ? 1 : 0);
 }
 
-/** Whether a digit of `value` seconds past the millisecond, as {@link seconds} prints it, is not
- *  0: where it is, {@link waitMillisecondsOf} counts the value up and {@link wholeMillisecondsOf}
- *  cuts it down. */
 export function pastTheMillisecond(value: number): boolean {
   return /\.\d{3}\d*[1-9]/.test(seconds(value));
 }
@@ -124,7 +112,6 @@ function unpollableRemedy(
 ): string {
   const outlivesLeast = left > LEAST_POLL_SECONDS * 1000;
   const wait = waitMillisecondsOf(intervalSeconds);
-  // What a lifetime must pass, and an interval fall short of, each by a millisecond or more.
   const pastWait = pastTheMillisecond(intervalSeconds)
     ? `${seconds(wait / 1000)} s, its poll interval counted up to a whole millisecond`
     : "its poll interval";
@@ -171,7 +158,6 @@ export function unpollableAnswer(
   const lapses = "the code would lapse before its first poll";
   const verdict = "no device login works at that broker until";
   const hour = lifetimeSeconds < answered.expires_in;
-  // Where the hour ends the code, only a shorter interval helps, by the wait's count too.
   const remedy = hour
     ? "its poll interval is a millisecond or more shorter than an hour"
     : unpollableRemedy(named, intervalSeconds, lifetimeSeconds, left);

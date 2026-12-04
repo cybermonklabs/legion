@@ -1,14 +1,6 @@
-// packages/envoy-client/test/spec-check-result.ts
-//
-// A result a CI job stored for a check of ACME's spec files, as Dispatch serves it, for the tests
-// of the session's `dispatch results --project` (dispatch-cli.test.ts) and of the job's own
-// `dispatch result --project` (dispatch-job-result.test.ts).
-
 /** The commit a CI job tested, which every result of a check of ACME's spec files is for. */
 export const SPEC_COMMIT = "1111111111111111111111111111111111111111";
 
-/** One result a CI job stored for check p-1 of ACME's spec files at SPEC_COMMIT, as Dispatch
- *  serves it: Dispatch's record number and an in-toto statement of the job's run. */
 export function storedSpecResult(seq: number, verdict: string, leg: string, attempt: number) {
   const workflow = "example-org/example-repo/.github/workflows/ci-results.yaml";
   return {

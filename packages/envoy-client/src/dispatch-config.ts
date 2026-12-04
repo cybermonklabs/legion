@@ -76,21 +76,13 @@ export interface ActiveDispatchConfig {
    */
   readonly credential: RequestCredential;
   readonly publicUrl?: string;
-  /**
-   * Set where the link base (`publicUrl`, else `url`) is not a plain http(s) URL, so every link
-   * the `dispatch` command prints is a `dispatch://` reference (`linkBaseOf`): the notice a
-   * session's start prints once, naming the setting that base came from and never its value.
-   */
   readonly linkNotice?: string;
 }
 
-/** Dispatch on, or off with the one notice or error that says why (`SectionOff`). */
 export type DispatchConfigResolution = ActiveDispatchConfig | SectionOff;
 
 type ValidCheckout = Extract<CheckoutEnvoyConfig, { readonly kind: "valid" }>;
 
-/** A checkout's own server and the token written beside it, which only that server gets. Throws
- * when the checkout names no token. */
 function checkoutPair(checkout: ValidCheckout, serverUrl: string): BearerSource {
   const { token } = checkout.dispatch;
   if (token === undefined) {
@@ -108,9 +100,6 @@ function checkoutPair(checkout: ValidCheckout, serverUrl: string): BearerSource 
   };
 }
 
-/** The token a file gives when no variable does: the chosen file's `dispatch.token`. A checkout's
- * `dispatch.token` here has no `dispatch.serverUrl` beside it (`checkoutPair` takes one that does),
- * and is refused. */
 function writtenToken(
   config: ReadEnvoyConfig,
   checkout: ValidCheckout | null
@@ -344,8 +333,6 @@ interface DispatchTarget {
   readonly source: TokenSource;
 }
 
-/** The settings the token files refuse beside them: every other Dispatch credential, and every
- *  setting that would trade at the secrets broker. */
 const BESIDE_TOKEN_FILES = [
   "DISPATCH_TOKEN_BROKER",
   "DISPATCH_TOKEN_BROKER_READ",
@@ -356,9 +343,6 @@ const BESIDE_TOKEN_FILES = [
   IDENTITY_VAR,
 ] as const;
 
-/** The clause the token files' refusals open with, naming each file whose setting `env` sets:
- *  "X is set" or "X and Y are set", or undefined when neither is. A plugin's refusal
- *  (`tokenFilesTarget` with `taken` false) and `dispatch login`'s (`loginCommand`) alike. */
 export function tokenFilesSet(env: DispatchEnvironment): string | undefined {
   const set = [
     ...(nonEmpty(env.DISPATCH_BROKER_TOKEN_FILE) === undefined ? [] : [TOKEN_FILE_VAR]),
@@ -368,8 +352,6 @@ export function tokenFilesSet(env: DispatchEnvironment): string | undefined {
   return `${set.join(" and ")} ${set.length === 1 ? "is" : "are"} set`;
 }
 
-/** Each of `BESIDE_TOKEN_FILES` that `env` sets, as the token files' refusal names it: a Dispatch
- *  call's (`tokenFilesTarget`) and `dispatch login`'s (`loginCommand`) alike. */
 export function settingsBesideTokenFiles(env: DispatchEnvironment): readonly string[] {
   return BESIDE_TOKEN_FILES.filter((name) => nonEmpty(env[name]) !== undefined).map(
     (name) => `${name} is set`
@@ -585,7 +567,6 @@ async function dispatchTarget(
   let source: BearerSource = { kind: "none" };
   if (!forced) {
     try {
-      // A checkout's server goes only with the token written beside it.
       source =
         checkout !== null && checkoutServer !== undefined
           ? checkoutPair(checkout, checkoutServer)
@@ -595,7 +576,6 @@ async function dispatchTarget(
     }
   }
   if (source.kind === "none") {
-    // No bearer at all: this machine may still have an identity of its own to trade.
     let route: BrokerRoute;
     try {
       route = brokerRouteConfigured(env);
@@ -637,7 +617,6 @@ async function dispatchTarget(
   return { enabled: true, url, urlSetting, source };
 }
 
-/** What names Dispatch's default address, which no setting wrote. */
 const DEFAULT_URL_SETTING = "Dispatch's default URL";
 
 /**
@@ -650,11 +629,6 @@ function linkNoticeFor(linkBase: string, setting: string): string | undefined {
   return `${setting} is not a plain http(s) URL (it carries user info, a query, a fragment, '%' or '\\'), so the links Dispatch commands print are dispatch:// references; set DISPATCH_PUBLIC_URL to a plain https URL for dashboard links`;
 }
 
-/**
- * `resolution` when it has Dispatch enabled, or null when none is configured. A file, URL, or
- * token that prevents Dispatch throws `dispatch config: <reason>` rather than reading as
- * unconfigured.
- */
 export function activeDispatchSettings(
   resolution: DispatchConfigResolution
 ): ActiveDispatchConfig | null {

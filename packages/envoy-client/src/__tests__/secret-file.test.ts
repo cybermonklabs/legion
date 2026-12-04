@@ -10,7 +10,6 @@ import { readSecretFile } from "../secret-file";
 // is a hang guard, not a verdict, for every row of this file that states none of its own.
 setDefaultTimeout(HANG_GUARD_MS);
 
-/** The message `run` rejects with. */
 async function refusal(run: () => Promise<unknown>): Promise<string> {
   try {
     await run();

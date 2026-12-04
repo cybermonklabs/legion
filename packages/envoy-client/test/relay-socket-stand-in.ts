@@ -40,22 +40,14 @@ import {
 import { thumbprintOf } from "@legion/cipher-client/test/sign-ins";
 import type { ServerWebSocket } from "bun";
 
-/** The subprotocol a relay socket speaks. */
 const SUBPROTOCOL = "envoy-relay.v1";
-/** The prefix of a session's relay subject. */
 const DELIVER_PREFIX = "notifications.envoy.deliver.";
-/** How long a forwarded frame's reply may be answered on the socket that forwarded it. */
 const REPLY_WINDOW_MS = 10 * 60_000;
-/** The most sockets one session may hold open. */
 const MOST_SOCKETS = 4;
-/** The most subscriptions one socket may hold. */
 const MOST_SUBSCRIPTIONS = 1;
-/** The largest frame a socket takes. */
 const MOST_FRAME_BYTES = 1 << 20;
-/** How often the server pings an open socket. */
 const PING_EVERY_MS = 20_000;
 
-/** One token the stand-in's broker minted. */
 export interface StandInToken {
   readonly value: string;
   readonly session: string;
@@ -63,7 +55,6 @@ export interface StandInToken {
   readonly expiresAt: number;
 }
 
-/** One upgrade the stand-in was asked for, and how it answered. */
 export interface StandInUpgrade {
   readonly session: string;
   readonly token: string;
@@ -75,8 +66,6 @@ export interface StandInUpgrade {
   readonly proof: string;
 }
 
-/** A frame the stand-in delivers: the headers a listener's relay frame carries, each name to the
- *  list of its values, and its body. */
 export interface StandInFrame {
   readonly headers: Readonly<Record<string, readonly string[]>>;
   readonly data: string;
@@ -94,41 +83,28 @@ interface SocketData {
   readonly session: string;
   readonly token: string;
   readonly subs: Map<number, string>;
-  /** Each reply this socket forwarded, and when. */
   readonly replies: Map<string, number>;
   ping?: ReturnType<typeof setInterval>;
 }
 
-/** What the stand-in heard and did, for a test to read. */
 export interface RelaySocketStandIn {
   /** The origin of both the broker and the listener: `AGENT_SECRETS_URL` and `ENVOY_URL`. */
   readonly url: string;
-  /** Every token the broker minted, in order. */
   readonly minted: StandInToken[];
-  /** Every upgrade asked for, opened or refused, in order. */
   readonly upgrades: StandInUpgrade[];
-  /** Every `sub` refused, `subject_not_granted` or `subscription_limit`, by the session its socket
-   *  was for. */
   readonly refusedSubs: {
     readonly session: string;
     readonly subject: string;
     readonly code: string;
   }[];
-  /** Every `sub` granted. */
   readonly subs: { readonly session: string; readonly subject: string }[];
-  /** Every `pub` the stand-in took: a receipt on a reply it forwarded. */
   readonly receipts: { readonly reply: string; readonly body: string }[];
-  /** Every `pub` refused `publish_not_granted`. */
   readonly refusedPublishes: string[];
-  /** Every frame each socket's reader handled, in order (`StandInHandled`). */
   readonly handled: StandInHandled[];
-  /** Every client frame whose members are not the wire's for its `op` (the file's header), as it
-   *  was sent. */
   readonly malformed: string[];
   /** How the broker answers a trade: `mint` (the default), or `refuse`, as a broker that says no
    *  to the identity it was shown. */
   trades: "mint" | "refuse";
-  /** How many trades the broker was asked, answered or refused. */
   tradesAsked: number;
   /** How long each token the broker mints lives: an hour by default, past the token client's
    *  five-minute renewal window, so a token in hand is presented again rather than traded anew. */
@@ -139,11 +115,7 @@ export interface RelaySocketStandIn {
    *  the wire allows it, though #4658 answers so only another subject (it closes the socket 1013
    *  when NATS refuses a subscribe), for a row on what a client does with such a refusal. */
   refuseOwnSubject: boolean;
-  /** The open sockets of `session`. */
   sockets(session: string): number;
-  /** Sends `frame` to every subscription of `session`'s relay subject, on every socket of the
-   *  session, and answers the reply it named; undefined when no socket of the session holds that
-   *  subject. */
   deliver(session: string, frame: StandInFrame): string | undefined;
   /** Answers every open socket of `session` as the listener answers a frame it cannot read: the
    *  err frame `bad_frame`, then a close 1008 with reason `bad_frame`. */
@@ -154,20 +126,15 @@ export interface RelaySocketStandIn {
   /** Ends every open socket of `session` with no close frame, as a path that drops the
    *  connection does: the client sees 1006. */
   drop(session: string): void;
-  /** Closes every open socket of `session`, or of every session, with `code`. */
   close(code: number, reason: string, session?: string): void;
-  /** Ends a token before it lapses, as a revoke does. */
   revoke(token: string): void;
   stop(): void;
 }
 
-/** The relay subject of `session`. */
 export function standInDeliverSubject(session: string): string {
   return `${DELIVER_PREFIX}${session}`;
 }
 
-/** A proof's header and claims as sent: the members the stand-in reads, any of which may be
- *  missing or of the wrong type. */
 interface ProofPart {
   readonly jwk?: unknown;
   readonly htm?: unknown;
@@ -179,8 +146,6 @@ function decoded(part: string): ProofPart {
   return JSON.parse(Buffer.from(part, "base64url").toString("utf8")) as ProofPart;
 }
 
-/** A frame a client sent, before the handler checks it: the wire's members (the file's header),
- *  any of which may be missing or of the wrong type, and nothing else read. */
 interface ClientFrame {
   readonly op?: unknown;
   readonly sid?: unknown;
@@ -188,8 +153,6 @@ interface ClientFrame {
   readonly data?: unknown;
 }
 
-/** A proof's header and claims, verified with the key its own header embeds; undefined when it
- *  is not a compact JWS or its signature does not verify. */
 function verifiedProof(
   proof: string
 ): { readonly jwk: JsonWebKeyInput["key"]; readonly claims: ProofPart } | undefined {
@@ -208,7 +171,6 @@ function verifiedProof(
   }
 }
 
-/** How a test starts the stand-in. */
 export interface RelaySocketStandInOptions {
   /**
    * Asked first for every request but the relay upgrade (`GET /v1/sessions/<session>/relay`), the
@@ -222,7 +184,6 @@ export interface RelaySocketStandInOptions {
   ) => Response | undefined | Promise<Response | undefined>;
 }
 
-/** Starts the stand-in on a port the kernel picks. */
 export function startRelaySocketStandIn(
   options: RelaySocketStandInOptions = {}
 ): RelaySocketStandIn {
@@ -445,7 +406,6 @@ export function startRelaySocketStandIn(
         });
       },
       message(socket, raw) {
-        // Its members as sent, each read and checked below; any other is counted in `malformed`.
         let frame: ClientFrame | null;
         try {
           frame = JSON.parse(String(raw)) as ClientFrame | null;
@@ -480,7 +440,6 @@ export function startRelaySocketStandIn(
             return;
           }
           if (socket.data.subs.size >= MOST_SUBSCRIPTIONS) {
-            // The socket stays open: its subscriptions up to the bound go on.
             standIn.refusedSubs.push({ session, subject, code: "subscription_limit" });
             send(socket, { op: "err", sid, code: "subscription_limit" });
             return;

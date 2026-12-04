@@ -24,11 +24,6 @@ const DEAD = {
   error: "the secrets broker does not hold this access token as live",
 };
 
-/**
- * A Dispatch whose first request's token it calls dead, and which moves the host to `then` while
- * that answer is on its way; a request presenting that token again is dead too, and any other is
- * answered `answer` (the key echoed back where the request carried one).
- */
 function deadFirst(moveTo: () => void, answer: (key: string) => Response) {
   const presented: string[] = [];
   const server = Bun.serve({
@@ -75,7 +70,6 @@ test.each([
     }, answer);
     const credential = brokerCredential(podEnvironment(broker.url, dispatch.url), () => session);
     const url = `${dispatch.url}/api/v1/whoami`;
-    // The session the host moves to already holds a live token.
     const warm = (await credential.headers("GET", url)).Authorization;
     session = "ses-one";
 
@@ -86,13 +80,10 @@ test.each([
       call(new DispatchClient(dispatch.url, credential, fetch))
     );
 
-    // ses-one's token went out first and was dead; the resend went as ses-two, with its live token,
-    // which no trade replaced.
     expect(broker.trades.map((trade) => trade.form.get("session"))).toEqual(["ses-two", "ses-one"]);
     expect(dispatch.presented).toEqual([broker.trades[1]?.token, broker.trades[0]?.token]);
     expect((await credential.headers("GET", url)).Authorization).toBe(warm);
     expect(broker.trades).toHaveLength(2);
-    // The dead session trades afresh the next time it presents, rather than present its dead token.
     session = "ses-one";
     expect((await credential.headers("GET", url)).Authorization).toBe(
       `DPoP ${broker.trades[2]?.token}`

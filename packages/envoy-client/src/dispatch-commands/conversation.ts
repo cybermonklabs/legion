@@ -49,13 +49,6 @@ import {
   writeResultDetails,
 } from "./results";
 
-/**
- * The comment a `comment` argument names: its full id, and the project document it is on where
- * the reference named one. A bare id is read as it is; a reference resolves a prefix against
- * its owner's comments and then holds the comment read to that owner, so a full id under the
- * wrong owner is refused rather than written to. `argumentProblems` refused any dispatch://
- * value that is not a comment reference.
- */
 export async function resolveCommentArgument(
   tool: string,
   reference: string,
@@ -71,8 +64,6 @@ export async function resolveCommentArgument(
       client.getComments(issueKey)
     );
   } else {
-    // The document is read once, here: the prefix match, the check that the comment read is on
-    // it, and the owner read of a failing comment read below all use this one read.
     const artifact = (await resolveArtifact(client, ref.owner, ref.artifact, { canonical: true }))
       .artifact;
     document = artifact;
@@ -156,7 +147,6 @@ function messageIssueKey(message: { readonly issue_key: string | null }): string
   return message.issue_key;
 }
 
-/** `dispatch resolve-comment`: close a comment thread on an issue or a document. */
 export async function resolveCommentCommand(context: CommandContext): Promise<DispatchToolResult> {
   const { args, client, actor, input } = context;
   const reference = stringArg(args, "comment");
@@ -226,12 +216,10 @@ async function setFollow(context: CommandContext, follow: boolean): Promise<Disp
   };
 }
 
-/** `dispatch follow`: follow an ask or a comment thread (`setFollow`). */
 export function followCommand(context: CommandContext): Promise<DispatchToolResult> {
   return setFollow(context, true);
 }
 
-/** `dispatch unfollow`: unfollow an ask or leave a comment thread (`setFollow`). */
 export function unfollowCommand(context: CommandContext): Promise<DispatchToolResult> {
   return setFollow(context, false);
 }
@@ -305,7 +293,6 @@ async function throughDelete<T>(
   }
 }
 
-/** `dispatch delete-comment`: the author withdraws their own comment. */
 export async function deleteCommentCommand(context: CommandContext): Promise<DispatchToolResult> {
   const { args, client, actor, input } = context;
   const reference = stringArg(args, "comment");
@@ -321,7 +308,6 @@ export async function deleteCommentCommand(context: CommandContext): Promise<Dis
   };
 }
 
-/** `dispatch edit-message`: the author replaces the body of their own issue message. */
 export async function editMessageCommand(context: CommandContext): Promise<DispatchToolResult> {
   const { args, client, actor, input, configUrl, hostSession } = context;
   const id = await resolveMessageArgument(
@@ -346,7 +332,6 @@ export async function editMessageCommand(context: CommandContext): Promise<Dispa
   };
 }
 
-/** `dispatch delete-message`: the author withdraws their own issue message. */
 export async function deleteMessageCommand(context: CommandContext): Promise<DispatchToolResult> {
   const { args, client, actor, input, hostSession } = context;
   const id = await resolveMessageArgument(
@@ -367,7 +352,6 @@ export async function deleteMessageCommand(context: CommandContext): Promise<Dis
   };
 }
 
-/** `dispatch comment`: post a comment, a reply in a thread, or a reply under an ask. */
 export async function commentCommand(context: CommandContext): Promise<DispatchToolResult> {
   const { args, client, actor, input, documentOwner, resolveDocument, writePictures, issue } =
     context;

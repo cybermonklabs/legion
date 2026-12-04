@@ -59,7 +59,6 @@ import { LockHeldError } from "./token-errors";
  */
 export const DEVICE_LOGIN_STALE_LOCK_MS = TRADE_ATTEMPT_MS / 2;
 
-/** How often a lock's holder touches it: three times in each {@link DEVICE_LOGIN_STALE_LOCK_MS}. */
 export const LOCK_HEARTBEAT_MS = DEVICE_LOGIN_STALE_LOCK_MS / 3;
 
 /** The most a device login or its lock is read of: 64 KiB, many times a login's size, so a file
@@ -72,16 +71,13 @@ export const DEVICE_LOGIN_MOST_BYTES = 64 * 1024;
 const LOCK_READ =
   constants.O_RDONLY | constants.O_NONBLOCK | constants.O_NOCTTY | constants.O_NOFOLLOW;
 
-/** How long a caller waits between two tries of a lock another process holds. */
 const LOCK_RETRY_MS = 100;
 
 /** How long a take-over's own lock (`<lock>.steal`) may stand before it is one whose taker
  *  died: a take-over is a look, a rename and a removal, so this is far longer than one takes. */
 const STEAL_STALE_MS = 5_000;
 
-/** How {@link withLoginLock} waits. */
 export interface DeviceLoginLockOptions {
-  /** Ends the wait for a lock another process holds, as `LockHeldError`. */
   readonly signal?: AbortSignal | undefined;
   /** Waits between two tries of a held lock; a timer that holds the process open unless a test
    *  replaces it. */
@@ -99,8 +95,6 @@ export interface DeviceLoginLockOptions {
  */
 export type TakeOverStep = "lock-stale" | "steal-stale" | "taking";
 
-/** `path`'s own status, a link's and not what it names, or null where nothing is there. `what`
- *  names the file in an error. */
 async function statOrNone(path: string, what: string): Promise<Stats | null> {
   try {
     return await lstat(path);
@@ -110,8 +104,6 @@ async function statOrNone(path: string, what: string): Promise<Stats | null> {
   }
 }
 
-/** Creates `path` exclusively, 0600, holding `value`, and says whether it did: false where a
- *  file is already there. `named` names the login in an error. */
 async function createOwn(path: string, value: string, named: string): Promise<boolean> {
   let handle: FileHandle;
   try {
@@ -128,7 +120,6 @@ async function createOwn(path: string, value: string, named: string): Promise<bo
   return true;
 }
 
-/** A lock file as a caller looked at it: its status and the holder value written in it. */
 interface Seen {
   readonly stats: Stats;
   readonly value: string;
@@ -168,8 +159,6 @@ async function look(path: string, what: string): Promise<Seen | null> {
   return seen;
 }
 
-/** Whether a file as a caller looks at it is the very file `was` names: the same device, inode,
- *  modification time and holder value. */
 function sameFile(was: Seen): (seen: Seen) => boolean {
   return (seen) =>
     seen.stats.dev === was.stats.dev &&
@@ -178,12 +167,6 @@ function sameFile(was: Seen): (seen: Seen) => boolean {
     seen.value === was.value;
 }
 
-/**
- * Removes `path` where it is still the file `isIt` takes it for, and says whether the caller may
- * go on: true where it removed that file or nothing was there. It moves the file aside first, and
- * then looks at what it moved: a file `isIt` does not take is linked back in place, unless a file
- * is there again, and the answer is false. `what` names the file in an error.
- */
 async function removeIfStill(
   path: string,
   isIt: (seen: Seen) => boolean,
@@ -365,7 +348,6 @@ export function loginLockHeldBy(path: string, pid: number): boolean {
   }
 }
 
-/** Whether `name` is `prefix` and a UUID: a file a caller named with a fresh value of its own. */
 function namedWithUuid(name: string, prefix: string): boolean {
   return name.startsWith(prefix) && /^[0-9a-f-]{36}$/.test(name.slice(prefix.length));
 }

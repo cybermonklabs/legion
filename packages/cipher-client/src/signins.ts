@@ -23,8 +23,6 @@ import { isHttpUrl } from "@legion/contracts/log-text";
 import { withoutTrailingSlashes } from "@legion/contracts/trailing-slash";
 import { messageOf, readErrorCode } from "./error-text";
 
-/** Names the directory a machine keeps its sign-ins in, for a deployment that places it itself
- *  (Go's `SignInDirVar`). Unset, {@link signInDirectory} answers the XDG state directory. */
 export const SIGNIN_DIR_VAR = "AGENT_SECRETS_SIGNIN_DIR";
 /** Names which person a session acts for where the machine holds more than one sign-in (Go's
  *  `PersonVar`). */
@@ -64,9 +62,6 @@ export const SIGNIN_COMMAND = "agent-secrets login";
  *  `SignInsDir`). */
 const SIGNINS_DIR = "signins";
 
-/** An environment these functions read their variables out of: a process's own, or a caller's
- *  record of one. `environment.ts`'s `BrokerVariables` names every variable they read; the two
- *  named here are the ones read by property, the base of the default sign-in directory. */
 type Environment = Readonly<Record<string, string | undefined>> & {
   readonly XDG_STATE_HOME?: string | undefined;
   readonly HOME?: string | undefined;
@@ -101,7 +96,6 @@ export interface SignInRecord {
   readonly signed_in_at: string;
 }
 
-/** The members of {@link SignInRecord}, each read out of a record's JSON as a string. */
 const RECORD_MEMBERS = [
   "person",
   "issuer",
@@ -213,7 +207,6 @@ export async function listSignIns(dir: string): Promise<SignInRecord[]> {
   return records.sort((a, b) => (a.person < b.person ? -1 : a.person > b.person ? 1 : 0));
 }
 
-/** The people signed in here, for a refusal to name them (Go's `namesOf`). */
 function namesOf(records: readonly SignInRecord[]): string {
   return records.map((record) => record.person).join(", ");
 }

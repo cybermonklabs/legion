@@ -17,8 +17,6 @@ const userinfo = (...parts: string[]) => `${parts.join(":")}@`;
 const canary = () => `canary${randomBytes(4).toString("hex")}`;
 const sixDigits = () => String(randomInt(100000, 1000000));
 
-/** The calls the stand-in resolver answered during the last {@link realFailure}, each as
- *  `<syscall> <name>`. */
 let resolverAsked: string[] = [];
 
 /**
@@ -72,12 +70,9 @@ async function realFailure(server: string, timeout = 5_000): Promise<unknown> {
 const carried = (error: unknown) =>
   `${error instanceof Error ? error.message : String(error)} ${String((error as { input?: unknown }).input ?? "")}`.toLowerCase();
 
-/** The line every caller prints for a failed dial at the servers ENVOY_NATS_URL names. */
 const failureLine = (error: unknown) =>
   natsDialFailure(natsServersForLog("ENVOY_NATS_URL", 1), error, "no credential");
 
-/** A reason a log may print for a dial that failed at the transport: one code, or a syscall and
- *  its code. Nothing in it is any part of what the server was set to. */
 const CODE_REASON = /^(?:[a-z]+ )?[A-Za-z][A-Za-z0-9_]*$/;
 
 // Every spelling a red team found where nats.js dials, and its error then names, something a
@@ -201,7 +196,6 @@ describe("a failed dial's line holds no part of the server", () => {
       aName,
     ],
     ["a Unicode name under ws://", unicodeHost("ws://"), unicodeSecrets, aName],
-    // F6 and F5: a secret in one case, and the first half of a token split at its comma.
     ["a one-case token pasted as the server", `nats://${tokens.lower}:4222`, [tokens.lower], aName],
     [
       "the first half of a token ENVOY_NATS_URL split at its comma",
@@ -227,8 +221,6 @@ describe("a failed dial's line holds no part of the server", () => {
 // A server that takes the connection and never sends its INFO, for a dial that times out.
 const mute = Bun.listen({ hostname: "127.0.0.1", port: 0, socket: { data() {} } });
 
-/** A peer that speaks enough of NATS to send a nonce, and answers the CONNECT with the `-ERR`
- *  `answer` makes of the CONNECT's own text. */
 function refusingPeer(answer: (connect: string) => string) {
   return Bun.listen({
     hostname: "127.0.0.1",
@@ -251,7 +243,6 @@ afterAll(() => {
   for (const peer of peers) peer.stop(true);
 });
 
-/** What real nats.js throws when the peer `answer` makes refuses a CONNECT presenting `token`. */
 async function refusedBy(answer: (connect: string) => string, token: string): Promise<unknown> {
   const peer = refusingPeer(answer);
   peers.push(peer);
@@ -269,8 +260,6 @@ async function refusedBy(answer: (connect: string) => string, token: string): Pr
   throw new Error("the peer admitted the connection, which this row needs it not to");
 }
 
-// What an operator still reads: each error nats.js and the runtime give a failed dial, as the line
-// prints it.
 describe("a failed dial's line says why it failed", () => {
   test("a server that refuses the connection: CONNECTION_REFUSED", async () => {
     const error = await realFailure("nats://127.0.0.1:1");

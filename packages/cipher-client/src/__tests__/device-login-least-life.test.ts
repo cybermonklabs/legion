@@ -1,11 +1,3 @@
-// packages/cipher-client/src/__tests__/device-login-least-life.test.ts
-//
-// The least life a device login's kept access token must have left for a trade to spend it
-// without a refresh first (`leastAccessLifeMs`, `DeviceLoginIdentity.spend`): for a read trade its
-// ask, capped at half the life the last refresh gave and never under the minute every trade keeps,
-// and for a plain trade the minute alone. The device login's other rows live in
-// device-login.test.ts.
-
 import { afterEach, expect, setSystemTime, test } from "bun:test";
 import { join } from "node:path";
 import { fixtureSecret } from "@legion/test-fixtures/fixture-secret";
@@ -22,14 +14,12 @@ afterEach(() => {
   for (const stop of stops.splice(0)) stop();
 });
 
-/** A stand-in broker stopped after the test. */
 function broker(options: Parameters<typeof stubDeviceLoginBroker>[0] = {}) {
   const stub = stubDeviceLoginBroker(options);
   stops.push(stub.stop);
   return stub;
 }
 
-/** A device login file's path in a directory of this test's own. */
 function loginPath(): string {
   return join(makeDirectory(), "legion", "device-login.json");
 }

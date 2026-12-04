@@ -40,7 +40,6 @@ const REVIEW = routeAnswer("POST /api/v1/artifacts/{id}/versions/{number}/review
   state: "approved",
 });
 
-/** A credential whose own headers are a bearer's, with `route` as its approve route. */
 function credential(
   route: ApproveRoute | undefined
 ): RequestCredential & { readonly asked: number[] } {
@@ -63,8 +62,6 @@ interface Sent {
   readonly init: RequestInit & { readonly proxy?: string; readonly tls?: { readonly ca?: string } };
 }
 
-/** A fetch that answers `status` with `body` through Dispatch's keyed layer and keeps what it was
- *  sent. */
 function recordingFetch(status: number, body: unknown): typeof fetch & { readonly sent: Sent[] } {
   const sent: Sent[] = [];
   const impl = keyedLayer(
@@ -215,9 +212,6 @@ function proxyAnswer(status: number, code: string, forwarded: "false" | "unknown
   });
 }
 
-/** A fetch that answers each request with the next of `answers` (the last one from then on)
- *  through Dispatch's keyed layer, which names the key back on a 2xx alone, and keeps what it was
- *  sent. */
 function scriptedFetch(answers: readonly (() => Response)[]): typeof fetch & {
   readonly sent: Sent[];
 } {

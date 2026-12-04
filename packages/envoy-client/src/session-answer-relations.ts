@@ -29,8 +29,6 @@ function isSessionAnswerRelation(value: string): value is SessionAnswerRelation 
   return Object.hasOwn(RELATION_PHRASES, value);
 }
 
-/** `relation` in words: this build's phrase for it, or the relation as it came when this build
- *  words no such relation. */
 export function sessionAnswerRelationPhrase(relation: string): string {
   return isSessionAnswerRelation(relation) ? RELATION_PHRASES[relation] : relation;
 }

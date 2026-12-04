@@ -62,7 +62,6 @@ export interface NewAsk {
    * ask block's body as written; empty for a retype, whose block's text is in the document.
    */
   text: string;
-  /** An ask block's own `#id`, or the block a retype names. */
   id?: string;
   /** The text's first words, which name the ask in a refusal. */
   opening: string;
@@ -71,7 +70,6 @@ export interface NewAsk {
 /** How many code points of an ask's text name it: as many as `dispatch doc-read --blocks` shows. */
 const OPENING_CODE_POINTS = 60;
 
-/** The new asks in a call's arguments. */
 export function newAsks(toolName: string, input: Readonly<Record<string, unknown>>): NewAsk[] {
   switch (toolName) {
     case "dispatch_ask":
@@ -88,9 +86,6 @@ export function newAsks(toolName: string, input: Readonly<Record<string, unknown
         if (kind === "insert" && typeof markdown === "string") {
           return scanAsks(markdown, op.before === "start" || op.after === "start");
         }
-        // A `with` is read as an `insert`'s markdown is, over each string the server might parse
-        // it as: the module comment says why the scan reads it that way and what that
-        // over-reports.
         if (kind === "replace" && typeof replacement === "string") {
           return replacementAsks(replacement);
         }
@@ -127,7 +122,6 @@ export function newAskCount(toolName: string, input: Readonly<Record<string, unk
   return count;
 }
 
-/** A `dispatch doc-edit`'s operations, each an object; anything else in `ops` is no operation. */
 function editOps(input: Readonly<Record<string, unknown>>): Record<string, unknown>[] {
   return (Array.isArray(input.ops) ? input.ops : []).filter(
     (op: unknown): op is Record<string, unknown> => typeof op === "object" && op !== null

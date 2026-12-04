@@ -9,7 +9,6 @@
 
 import { DispatchClient } from "../dispatch-http";
 
-/** The names of DispatchClient's methods: every function member but the injected fetch. */
 export type ClientMethod = Exclude<
   {
     [K in keyof DispatchClient]: DispatchClient[K] extends (...args: never[]) => unknown
@@ -27,8 +26,6 @@ const inline = { name: "notes.md", content: "# Notes", actor };
  *  with it, so its read at a cut goes through the same request function. */
 const AT = { asOf: "2026-11-10T12:00:00Z" };
 
-/** One call of each method, with arguments of the shapes it takes; what it answers is not read,
- *  except by the census, which reads each write's answer and not a read's. */
 export const CALLS: Record<ClientMethod, (client: DispatchClient) => Promise<unknown>> = {
   issue: (client) => client.issue({ project: "DSP", title: "A title", actor }),
   resolveIssue: (client) => client.resolveIssue("owner/repo#1", AT),

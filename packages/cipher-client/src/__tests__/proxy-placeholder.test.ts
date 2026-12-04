@@ -37,7 +37,6 @@ function fixed(token: string, tokenType: string, person?: string): TokenSource {
   };
 }
 
-/** The broker's answer to a placeholder trade, with `change` applied to it. */
 function placeholderAnswer(
   change: (answer: Record<string, unknown>) => void = () => {}
 ): Record<string, unknown> {

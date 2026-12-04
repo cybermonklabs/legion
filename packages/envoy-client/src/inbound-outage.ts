@@ -61,7 +61,6 @@ export interface InboundOutage {
  */
 const REPOSITORIES_UNKNOWN = "repositories_unknown";
 
-/** The kind of a registration the listener refused or that failed (`InboundOutageKind`). */
 function refusalKind(error: unknown): InboundOutageKind {
   if (isBusUnanswered(error)) return "unrecorded";
   if (error instanceof EnvoyApiError && error.reason === REPOSITORIES_UNKNOWN) {
@@ -70,7 +69,6 @@ function refusalKind(error: unknown): InboundOutageKind {
   return "refused";
 }
 
-/** How much each kind of outage keeps from the session (`InboundOutageKind`): more at 2 than 0. */
 const OUTAGE_DEPTH: Record<InboundOutageKind, number> = {
   unrecorded: 0,
   github_withheld: 1,
@@ -169,7 +167,6 @@ export function inboundRestoredNoticeText(kind: InboundOutageKind): string {
  */
 export const INBOUND_FIRST_OPEN_BOUND_MS = 120_000;
 
-/** One session's outage report (`inboundUnavailable`). */
 export interface InboundUnavailable {
   /**
    * No registration was sent, because the session holds no relay subject (`no_relay`). Before
@@ -182,36 +179,13 @@ export interface InboundUnavailable {
    * (`RelayRegistration.relayMissing`), undefined when the host named no reason.
    */
   noRelay(error: unknown, relayMissing?: string): void;
-  /**
-   * A registration was refused or failed: its kind is read from `error` (`InboundOutageKind`),
-   * and the session is told at once, through the host's `tell`, unless this outage already told
-   * it. A registration the listener answered with the bus-outage 503 (`unrecorded`) is held
-   * instead, as the start race is: the first such refusal since the last accepted registration
-   * starts the bound, and only one at or after its end tells the session. A refusal that lets
-   * less reach the session than the told outage is told once more.
-   */
   refused(error: unknown): void;
-  /**
-   * A registration was accepted: an outage the session was told of ends with `restored`, which
-   * takes the last outage that was told, and the next outage tells the session again. An outage
-   * held and never told ends with nothing said.
-   */
   accepted(): void;
 }
 
-/** What `inboundUnavailable` takes besides `tell`. */
 export interface InboundUnavailableOptions {
-  /** The clock the bound is read on; `Date.now` unless a test passes its own. */
   readonly now?: () => number;
-  /**
-   * How long the start race, and a run of registrations the bus-outage 503 answers, is held
-   * (`INBOUND_FIRST_OPEN_BOUND_MS` unless a test passes one).
-   */
   readonly firstOpenBoundMs?: number;
-  /**
-   * Tells the session once that an outage it was told of has ended, because a registration was
-   * accepted. `told` is the last outage `tell` took.
-   */
   readonly restored?: (told: InboundOutage) => void;
   /**
    * Called once, at once, when the start race's hold begins: the first registration before the
@@ -267,12 +241,10 @@ export function inboundUnavailable(
     stopping = () => false,
   }: InboundUnavailableOptions = {}
 ): InboundUnavailable {
-  // The outage this report told the session last, until a registration is accepted.
   let told: InboundOutage | undefined;
   let everAccepted = false;
   let heldSince: number | undefined;
   let unansweredSince: number | undefined;
-  // A failure that lets less reach the session than the told one is told once more.
   const say = (kind: InboundOutageKind, error: unknown) => {
     if (stopping()) return;
     if (told !== undefined && OUTAGE_DEPTH[kind] <= OUTAGE_DEPTH[told.kind]) return;

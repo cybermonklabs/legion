@@ -33,8 +33,6 @@ const fixture = JSON.parse(
 const session = "ses_v";
 const own = `notifications.agent.${session}`;
 
-/** The payload value the plugin's earlier raw display showed whole for a frame it read no event
- *  of, or undefined for a frame whose payload it read as an event. */
 function rawShownPayload(frame: string): unknown {
   const envelope = JSON.parse(frame) as { readonly payload?: unknown };
   if (typeof envelope.payload !== "string") return undefined;
@@ -47,7 +45,6 @@ function rawShownPayload(frame: string): unknown {
   return readDispatchPayload(value).kind === "event" ? undefined : value;
 }
 
-/** Whether that earlier plugin's card of frame shows another project's event. */
 function cardShowsPub(frame: string): boolean {
   let content: string;
   try {

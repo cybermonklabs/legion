@@ -24,21 +24,18 @@ afterAll(() => {
   for (const server of servers) server.stop(true);
 });
 
-/** A file in a directory of this test's own, holding `contents`. */
 async function tokenFile(contents: string): Promise<string> {
   const path = join(makeDirectory(), "token");
   await writeFile(path, contents, { mode: 0o600 });
   return path;
 }
 
-/** One request the stub metadata server was asked, as it saw it. */
 interface MetadataRequest {
   readonly path: string;
   readonly query: string;
   readonly flavor: string | null;
 }
 
-/** A stand-in metadata server answering `token`, and what it was asked. */
 function stubMetadata(token: string): { host: string; asked: MetadataRequest[] } {
   const asked: MetadataRequest[] = [];
   const server = Bun.serve({
@@ -235,7 +232,6 @@ test("a machine's identity names GCE_METADATA_HOST only while it is set", () => 
   expect(metadataIdentity("example-audience", {} as NodeJS.ProcessEnv).describe()).toBe(
     "this machine's Google identity token for example-audience"
   );
-  // Control: a set variable is named.
   expect(
     metadataIdentity("example-audience", {
       [METADATA_HOST_VAR]: "127.0.0.1:9",

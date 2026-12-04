@@ -49,8 +49,6 @@ export { loginLockHeldBy } from "./device-login-lock";
 import { messageOf, readErrorCode } from "./error-text";
 import { DEVICE_LOGIN_COMMAND } from "./token-errors";
 
-/** Names the file a machine keeps its device login in. Unset, it is
- *  `~/.config/legion/device-login.json` ({@link deviceLoginFile}). */
 export const DEVICE_LOGIN_FILE_VAR = "AGENT_SECRETS_DEVICE_LOGIN_FILE";
 
 /** How every message names the login's file: by its setting, never by its path. The file holds
@@ -58,13 +56,10 @@ export const DEVICE_LOGIN_FILE_VAR = "AGENT_SECRETS_DEVICE_LOGIN_FILE";
  *  place of a path put it, as the Go helper's `MachineFileNamed` says of its own file. */
 export const DEVICE_LOGIN_FILE_NAMED = `the device login ${DEVICE_LOGIN_FILE_VAR} names (default ~/.config/legion/device-login.json)`;
 
-/** Whether `name` is a temporary copy of a login a save left when it died (`saveDeviceLogin`). */
 function isTemporaryCopy(name: string): boolean {
   return /^\.device-login-[0-9a-f-]{36}\.json\.tmp$/.test(name);
 }
 
-/** The file a machine keeps its device login in: {@link DEVICE_LOGIN_FILE_VAR}, else
- *  `$HOME/.config/legion/device-login.json`. */
 export function deviceLoginFile(env: Readonly<Record<string, string | undefined>>): string {
   const named = (env[DEVICE_LOGIN_FILE_VAR] ?? "").trim();
   if (named !== "") return named;
@@ -77,7 +72,6 @@ export function deviceLoginFile(env: Readonly<Record<string, string | undefined>
   return join(home, ".config", "legion", "device-login.json");
 }
 
-/** A machine's device login as its file keeps it. */
 export interface DeviceLogin {
   /** The key the login is bound to, which signs every request of it. */
   readonly key: KeyObject;
@@ -103,13 +97,11 @@ export interface DeviceLogin {
   readonly dispatchScopes: readonly DispatchSignInScope[] | null;
 }
 
-/** A member of the file's JSON as a string, "" where it is absent or not one. */
 function member(json: Record<string, unknown>, name: string): string {
   const value = json[name];
   return typeof value === "string" ? value : "";
 }
 
-/** A member of the file's JSON as a positive whole number, null where it is absent or not one. */
 function wholeMember(json: Record<string, unknown>, name: string): number | null {
   const value = json[name];
   return typeof value === "number" && Number.isSafeInteger(value) && value > 0 ? value : null;
@@ -140,11 +132,6 @@ function scopesMember(
   return value as DispatchSignInScope[];
 }
 
-/**
- * Refuses `what`, the login's file or its directory, whose status is `info`, where its mode has a
- * bit of `forbidden` (`opens` says what that lets others do, and the fix), or where this user does
- * not own it (`notOwned` says the fix).
- */
 function checkPrivate(
   info: Stats,
   what: string,
@@ -173,7 +160,6 @@ const INITIAL_UID_MAP = "0 0 4294967295";
  *  `/proc/sys/kernel/overflowuid` cannot be read. */
 const DEFAULT_OVERFLOW_UID = 65534;
 
-/** What {@link systemFile} read of each file, with the status the file had then. */
 const systemFiles = new Map<string, { readonly status: string; readonly text: string }>();
 
 /**
@@ -281,12 +267,6 @@ async function privateGroup(gid: number, mine: number): Promise<boolean> {
   return members > 0;
 }
 
-/**
- * Refuses `info`, a directory the system looks a name up in on the way to `what`, where another
- * user could replace what is in it: one anyone else may write to without the sticky bit, one its
- * group may write to without it where that group is not this user's private group
- * ({@link privateGroup}), or one whose owner is not {@link safeOwner}'s.
- */
 async function checkOnTheWay(info: Stats, what: string): Promise<void> {
   const onTheWay = `a directory on the way to ${what}`;
   const mode = info.mode & 0o7777;
@@ -327,8 +307,6 @@ async function checkLinkOnTheWay(info: Stats, what: string): Promise<void> {
   }
 }
 
-/** `path`'s own status, a link's and not what it names, or null where nothing is there. `what`
- *  names the directory it is on the way to in an error. */
 async function lstatOnTheWay(path: string, what: string): Promise<Stats | null> {
   try {
     return await lstat(path);
@@ -338,23 +316,11 @@ async function lstatOnTheWay(path: string, what: string): Promise<Stats | null> 
   }
 }
 
-/** What {@link walkTheWay} meets: each directory it looks a name up in, and each link it follows,
- *  with the directory that link is in, each by the path the walk reached it by. */
 interface OnTheWay {
   readonly directory: (reached: string, info: Stats) => Promise<void>;
   readonly link: (inside: string, info: Stats) => Promise<void>;
 }
 
-/**
- * Walks `path` as an open walks it, and answers the path it reaches, which holds no link, or null
- * where a name on the way is not there. Each name is looked at by its `lstat`, a link by its
- * `readlink`, from `/` where its target is absolute and else from the directory it is in, and
- * `..` goes up from the directory reached. A relative `path` is walked from the working
- * directory. At most {@link LINKS_FOLLOWED_AT_MOST} looks at a link are made, a look again after
- * a `readlink` that found the link replaced included. `meet` is told of each directory before a
- * name is looked up in it, and of each link before it is read. `what` names where the walk goes,
- * for an error.
- */
 async function walkTheWay(path: string, what: string, meet?: OnTheWay): Promise<string | null> {
   const names = (isAbsolute(path) ? path : `${process.cwd()}/${path}`).split("/");
   let reached = "/";
@@ -377,7 +343,6 @@ async function walkTheWay(path: string, what: string, meet?: OnTheWay): Promise<
       continue;
     }
     await meet?.link(reached, here);
-    // Each look at a link is a hop, a look again after its readlink failed included.
     followed += 1;
     if (followed > LINKS_FOLLOWED_AT_MOST) throw notARegularFile("a loop of links");
     let target: string;
@@ -538,11 +503,6 @@ function refusedBy(error: unknown, doing: string): Error {
   return new Error(`${doing}: ${code}`);
 }
 
-/**
- * Makes the directory of the login at `path`, 0700, where it is absent, and refuses one another
- * user could replace the login or its lock in ({@link checkLoginDirectory}). The login's lock runs
- * it before it opens anything there (`withDeviceLoginLock`), and so does {@link deviceLoginPlace}.
- */
 export async function deviceLoginDirectory(path: string): Promise<void> {
   const dir = dirname(path);
   try {
@@ -761,8 +721,6 @@ export async function readDeviceLogin(path: string): Promise<DeviceLogin> {
   };
 }
 
-/** The refusal of a holder whose lock another caller took while it was stopped; `then` says what
- *  the holder did and did not do. */
 export function lockLost(
   then = "this trade refreshes and keeps nothing, and the next one reads the login again"
 ): Error {
@@ -788,13 +746,6 @@ export class KeptCopyError extends Error {
   }
 }
 
-/**
- * Keeps `temp`, a whole copy of a new login that could not be saved to the login's file at `path`
- * (`error` says why), beside that file as `<path>.kept-<uuid>`, a name no save removes, and
- * answers {@link KeptCopyError}, which names the copy by the suffix its name has, never by its
- * path. Where even that rename fails, `error` is answered as it is, and the save removes its
- * temporary file as it removes any other.
- */
 async function keptCopy(temp: string, path: string, error: unknown): Promise<unknown> {
   const suffix = `.kept-${randomUUID()}`;
   try {

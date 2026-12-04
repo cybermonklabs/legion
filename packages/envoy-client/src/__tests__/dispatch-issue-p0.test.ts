@@ -21,30 +21,20 @@ const makeDirectory = temporaryDirectories("dispatch-issue-p0");
 /** The Dispatch bearer each command is handed. */
 const TOKEN = fixtureSecret("dsp");
 
-/** The words Dispatch refuses a priority of 0 with, from a credential that does not hold p0. */
 const P0_REFUSAL =
   "this request's credential does not hold the p0 scope, which a priority of 0 needs: a person sets P0 at a browser, gives p0 to a personal token in Settings, Agent tokens, or ticks Set P0 for a Dispatch sign-in (dispatch login --device --scope person,p0)";
 
-/** The challenge that refusal carries, naming the scope the request lacks. */
 const P0_CHALLENGE = 'Bearer error="insufficient_scope", scope="p0"';
 
 /** DSP-9, the P0 issue the move and the new child go under. */
 const P0_PARENT = "DSP-9";
 
-/** The words Dispatch refuses a move of DSP-1 under DSP-9 with, from a credential without p0
- *  (`p0MoveRefusal`). */
 const MOVE_REFUSAL = `this request's credential does not hold the p0 scope, which a move that makes work P0 needs: under ${P0_PARENT}, which reads P0, DSP-1 would take priority 0, and so would each issue under it that takes its priority from it. Give DSP-1 a priority from 1 to 3 before the move, or ask a person with p0: a person moves it at a browser, gives p0 to a personal token in Settings, Agent tokens, or ticks Set P0 for a Dispatch sign-in (dispatch login --device --scope person,p0)`;
 
-/** The words Dispatch refuses a clear of DSP-1's own priority with, where DSP-1 would then take P0
- *  from DSP-9, from a credential without p0 (`p0ClearRefusal`). */
 const CLEAR_REFUSAL = `this request's credential does not hold the p0 scope, which a clear that makes work P0 needs: with no priority of its own, DSP-1 would take priority 0 from ${P0_PARENT}, and so would each issue under it that takes its priority from it. Set a priority from 1 to 3 in place of the clear, or ask a person with p0: a person clears it at a browser, gives p0 to a personal token in Settings, Agent tokens, or ticks Set P0 for a Dispatch sign-in (dispatch login --device --scope person,p0)`;
 
-/** The words Dispatch refuses a new issue with no priority under DSP-9 with, from a credential
- *  without p0 whose session is not DSP-9's architect (`p0NewChildRefusal`). */
 const NEW_CHILD_REFUSAL = `this request's credential does not hold the p0 scope, which a new issue with no priority under a P0 issue needs: ${P0_PARENT} reads P0, so the new issue would take priority 0 from it. Give it a priority from 1 to 3, file it as the architect of ${P0_PARENT}, or ask a person with p0: a person files it at a browser, gives p0 to a personal token in Settings, Agent tokens, or ticks Set P0 for a Dispatch sign-in (dispatch login --device --scope person,p0)`;
 
-/** The refusal the stub answers a write with, by what the write carries: a priority of 0, else a
- *  create (a new child), else a clear, else a move. */
 function refusalWords(method: string, body: Record<string, unknown>): string {
   if (body.priority === 0) return P0_REFUSAL;
   if (method === "POST") return NEW_CHILD_REFUSAL;
@@ -69,7 +59,6 @@ interface Recorded {
 
 const requests: Recorded[] = [];
 
-/** DSP-1 as `GET /api/v1/issues/DSP-1` reads it: open, at priority 2. */
 const ISSUE = {
   key: "DSP-1",
   title: "Native workspace",
@@ -187,8 +176,6 @@ describe("a priority of 0 needs the p0 scope", () => {
 
       expect(result.code, what).toBe(1);
       expect(result.stdout, what).toBe(`OAUTH_SCOPE_REQUIRED: ${P0_REFUSAL}\n`);
-      // Dispatch's refusal is final: the write went once, with the priority it was given, and
-      // not again.
       expect(
         requests.filter((recorded) => recorded.method !== "GET"),
         what
@@ -233,9 +220,7 @@ describe("a move, a clear or a new child that makes work P0 needs the p0 scope",
       const result = await run(argv);
 
       expect(result.code, what).toBe(1);
-      // One line, Dispatch's code and its words, which name the scope.
       expect(result.stdout, what).toBe(`OAUTH_SCOPE_REQUIRED: ${words}\n`);
-      // The refusal is final: the write went once, with what it was given, and not again.
       expect(
         requests.filter((recorded) => recorded.method !== "GET"),
         what

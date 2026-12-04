@@ -15,7 +15,6 @@ import { type DeliveryRequest, EnvoyApiError, expandSubscriptionTopics } from ".
 /** What a registration needs of a session's relay; `ConsumerDelivery` is one. */
 export type RegisteringRelay = Pick<ConsumerDelivery, "setFollowed" | "unfollow" | "registration">;
 
-/** What `registerWithRelay` is handed; `Result` is the host client's registration answer. */
 export interface RelayRegistration<Result> {
   /**
    * The relay this registration asks the listener for a consumer on, or `undefined` when the
@@ -39,7 +38,6 @@ export interface RelayRegistration<Result> {
   readonly roles?: readonly string[];
   /** This session's outage report, told once per outage. */
   readonly outage: InboundUnavailable;
-  /** Sends the registration carrying these topics and this delivery request. */
   readonly send: (topics: readonly string[], delivery: DeliveryRequest) => Promise<Result>;
   /**
    * Takes the answer's consumer, once the registration was accepted: the host drops it when it
@@ -55,7 +53,6 @@ export interface RelayRegistration<Result> {
    * the host's stop began (`stopping`).
    */
   readonly drop: (topics: readonly string[], reason: string) => void;
-  /** Where the one line naming the topics `drop` was given goes. */
   readonly log: (line: string) => void;
   /**
    * The host's own reading that the session's stop began. Once it answers true, no registration

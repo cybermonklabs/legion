@@ -35,14 +35,12 @@ function withProtoKey(fields: object, proto: unknown): object {
   });
 }
 
-/** The envelope `renderInbound` hands on for `raw`, which every row here expects it to hand on. */
 function renderedEnvelope(raw: string): Readonly<Record<string, unknown>> {
   const { envelope } = renderInbound(raw, reader);
   if (envelope === undefined) throw new Error(`renderInbound handed on no envelope for ${raw}`);
   return envelope;
 }
 
-/** A Dispatch envelope carrying `event` as its payload's JSON text. */
 function dispatchFrame(
   event: object,
   topic: string = legacyDispatchIssueSubject("DSP-1", ">")
@@ -52,8 +50,6 @@ function dispatchFrame(
   return JSON.stringify({ event_id: "dispatch-1", source: "dispatch", topic, payload });
 }
 
-/** The targeted message of the shared fixture, its payload's `body` only inside a `__proto__`
- *  key, and without the payload fields `without` names. */
 function targetedMessageBodyInProto(without: readonly string[] = []): string {
   const frame = JSON.parse(targetedDispatchPayload) as {
     event: { payload: Record<string, unknown> } & Record<string, unknown>;

@@ -1,13 +1,3 @@
-// packages/cipher-client/src/__tests__/person-route.test.ts
-//
-// The client the factory builds on a machine where a person ran `agent-secrets login`: it trades
-// that person, with this machine as the actor and the sign-in's box key as the proof's key, under
-// the caller's own session or the sign-in's name and never the machine's. With no sign-in it is
-// the machine's own client, with every field the factory always gave it. Anything that stops the
-// person's route is an error, never the machine's client in its place, except in a process that
-// turns the person trade off (`PERSON_SIGNIN_TRADE=off`), which is the machine's own client
-// whatever the sign-in store holds, and reads none of it.
-
 import { afterEach, expect, test } from "bun:test";
 import { createPublicKey, generateKeyPairSync } from "node:crypto";
 import { mkdir, writeFile } from "node:fs/promises";
@@ -45,12 +35,10 @@ import { accepted, stubBroker } from "./stub";
 
 const PERSON = "ada@example.com";
 const MACHINE_TOKEN = fixtureSecret("machine");
-/** The token the stub broker answers a read trade's nth trade with, at READ_TOKENS[n - 1]. */
 const READ_TOKENS = [fixtureSecret("read1"), fixtureSecret("read2"), fixtureSecret("read3")];
 
 const makeDirectory = temporaryDirectories("person-route");
 
-/** The metadata server this file's machine asks for its own Google identity token. */
 serveMetadataIdentity(MACHINE_TOKEN);
 
 const stops: (() => void)[] = [];
@@ -58,8 +46,6 @@ afterEach(() => {
   for (const stop of stops.splice(0)) stop();
 });
 
-/** A stub broker that accepts every trade, and a stub issuer for {@link PERSON}, both stopped
- *  after the test. */
 async function stubs() {
   const broker = stubBroker((_trade, count) => ({ body: accepted(`broker-token-${count}`, 600) }));
   const issuer = await stubIssuer({ clientId: CLIENT_ID, person: PERSON });
@@ -67,17 +53,14 @@ async function stubs() {
   return { broker, issuer };
 }
 
-/** This file's box environments, each in a directory of its own ({@link boxes}). */
 const box = boxes(makeDirectory);
 
-/** The client the factory answers, which these tests expect it to answer. */
 async function clientOf(env: BrokerEnvironment, own?: string): Promise<BrokerTokenClient> {
   const made = await brokerTokenClient(env, own);
   if (made === undefined) throw new Error("the factory answered no client");
   return made.client;
 }
 
-/** The error the factory rejects with, or null where it answers a client. */
 async function refusalOf(env: BrokerEnvironment): Promise<Error | null> {
   return await brokerTokenClient(env).then(
     () => null,
@@ -180,12 +163,10 @@ test("a person's read trade asks for scope read, sends no launcher_credential an
   expect(token.accessToken).toBe(READ_TOKENS[0]);
   expect(token.credentialId).toBe("");
   expect(token.credentialExpiresAt).toBeNull();
-  // The sign-in a refusal is remembered by is still the box key's.
   expect(made.signIn).toEqual({ person: PERSON, thumbprint: record.thumbprint });
 });
 
 test("a person's read trade signs its DPoP proof with the box key, sends a DPoP-Holder proof with a key of its own, and signs every later proof with that key", async () => {
-  // The first answer asks for a nonce, which both proofs of the retried trade must carry.
   const broker = stubBroker((_trade, count) =>
     count === 1
       ? { status: 400, body: { error: "use_dpop_nonce" }, nonce: "nonce-1" }
@@ -199,7 +180,6 @@ test("a person's read trade signs its DPoP proof with the box key, sends a DPoP-
   if (made === undefined) throw new Error("the factory answered no client");
   const { client } = made;
   const token = await client.token();
-  // A later trade of the same client, as a renewal makes.
   client.drop();
   await client.token();
 
@@ -209,9 +189,7 @@ test("a person's read trade signs its DPoP proof with the box key, sends a DPoP-
   expect(broker.trades).toHaveLength(3);
   const endpoint = broker.url + TOKEN_PATH;
   for (const trade of [asked, traded, renewed]) {
-    // The sign-in is proved by the box key, as every trade of it is.
     expect(trade?.proofHeader.jwk).toEqual(boxJwk);
-    // The holder proof is a DPoP proof of the same request, by another P-256 key.
     expect(trade?.holderHeader).toMatchObject({ typ: "dpop+jwt", alg: "ES256" });
     const holderJwk = trade?.holderHeader.jwk as JWK;
     expect(Object.keys(holderJwk).sort()).toEqual(["crv", "kty", "x", "y"]);
@@ -228,7 +206,6 @@ test("a person's read trade signs its DPoP proof with the box key, sends a DPoP-
   const holderJwk = traded?.holderHeader.jwk as JWK;
   expect(renewed?.holderHeader.jwk).toEqual(holderJwk);
 
-  // The key a caller signs Dispatch's proofs with is the holder key, and never the box key.
   expect(client.key.publicJwk).toEqual(holderJwk);
   const proof = await client.key.proof({
     method: "GET",
@@ -290,7 +267,6 @@ test("with no sign-in, the client is the machine's own: launcher_credential=fals
   expect(machine?.proofHeader.jwk).toEqual(first.key.publicJwk);
   expect(first.key.publicJwk).not.toEqual(second.key.publicJwk);
   expect(Object.hasOwn(first.key.publicJwk, "d")).toBe(false);
-  // Nobody signed in, so no issuer was asked for anyone.
   expect(issuer.requests).toHaveLength(0);
 });
 
@@ -331,7 +307,6 @@ test("two sign-ins with nobody named are refused naming AGENT_SECRETS_PERSON, an
     `2 people are signed in on this machine (ada@example.com, grace@example.com), so this session must say which one it acts for: set ${PERSON_VAR} to one of them`
   );
   expect(broker.trades).toHaveLength(0);
-  // Named, the same machine trades that person.
   await (await clientOf({ ...env, [PERSON_VAR]: PERSON })).token();
   expect(broker.trades[0]?.form.get("subject_token_type")).toBe(SUBJECT_TOKEN_TYPE_PERSON);
 });
@@ -375,7 +350,6 @@ test("with PERSON_SIGNIN_TRADE=off, a machine with a sign-in trades itself: its 
   const env = { ...(await box(broker.url, issuer.url, [record])), [PERSON_TRADE_VAR]: "off" };
   const made = await brokerTokenClient(env);
   const acting = await brokerTokenClient(env, " ses_01a9 ");
-  // The answer names no sign-in, as on a machine where nobody signed in.
   expect(made?.signIn).toBeUndefined();
   expect(acting?.signIn).toBeUndefined();
   expect(made?.client.describe()).toContain("this machine's Google identity token");
@@ -387,15 +361,12 @@ test("with PERSON_SIGNIN_TRADE=off, a machine with a sign-in trades itself: its 
   expect(machine?.form.has("actor_token")).toBe(false);
   expect(machine?.form.has("actor_token_type")).toBe(false);
   expect(machine?.form.get(FORM_LAUNCHER_CREDENTIAL)).toBe(FORM_LAUNCHER_CREDENTIAL_DECLINED);
-  // Under the name the machine trades under, never the sign-in's.
   expect(machine?.form.get(FORM_SESSION)).toBe(MACHINE_SESSION);
   expect(own?.form.get(FORM_SESSION)).toBe("ses_01a9");
   expect(own?.form.get("subject_token_type")).toBe(SUBJECT_TOKEN_TYPE_GOOGLE);
-  // The proof is signed with a key this process made, never the sign-in's box key.
   const jwk = machine?.proofHeader.jwk;
   expect(jwk).toEqual(made?.client.key.publicJwk);
   expect(await calculateJwkThumbprint(jwk as JWK)).not.toBe(record.thumbprint);
-  // Nobody's sign-in was renewed.
   expect(issuer.requests).toHaveLength(0);
 });
 
@@ -410,7 +381,6 @@ test("with PERSON_SIGNIN_TRADE=off, a store that refuses the person's trade refu
   await mkdir(signins, { recursive: true, mode: 0o700 });
   await writeFile(join(signins, "broken.json"), "{", { mode: 0o600 });
   for (const env of [two, broken]) {
-    // With the person trade on, each store is refused.
     expect(await refusalOf(env)).not.toBeNull();
     const made = await brokerTokenClient({ ...env, [PERSON_TRADE_VAR]: "off" });
     expect(made?.signIn).toBeUndefined();
@@ -441,7 +411,6 @@ test("a PERSON_SIGNIN_TRADE that is neither off nor blank is refused naming the 
       `${PERSON_TRADE_VAR} is "${written.trim()}" and takes off or nothing:`
     );
   }
-  // Refused as well where nobody signed in: the setting is read before the store.
   const nobody = await box(broker.url, issuer.url, []);
   expect((await refusalOf({ ...nobody, [PERSON_TRADE_VAR]: "on" }))?.message).toStartWith(
     `${PERSON_TRADE_VAR} is "on"`

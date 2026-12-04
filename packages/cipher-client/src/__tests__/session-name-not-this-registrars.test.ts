@@ -30,7 +30,6 @@ function boundToNone(session: string): string {
   return `${SESSION_NAME_NOT_THIS_REGISTRARS}: The session name '${session}' is bound to no daemon: a pod trades only under a session name the daemon that registered it holds.`;
 }
 
-/** The refusal a client trading for `session` reads from a broker that answers `description`. */
 async function refusalOf400(session: string, description: string): Promise<BrokerRefusedError> {
   const broker = stubBroker(() => ({
     status: 400,

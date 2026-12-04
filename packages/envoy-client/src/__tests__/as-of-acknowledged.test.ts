@@ -18,8 +18,6 @@ describe("an answer that does not name the cut is refused", () => {
     test(`dispatch ${argv.join(" ")} --as-of ${CUT}`, async () => {
       const run = await standIn.run([...argv, "--as-of", CUT], { acknowledges: false });
       const output = `${run.stdout}${run.stderr}`;
-      // The route the refusal names is one the command asked at the cut: its path and query as
-      // sent, `as_of` among them.
       const named = run.calls.filter(
         (call) => call.asOf.length > 0 && output.includes(call.text.slice("GET ".length))
       );

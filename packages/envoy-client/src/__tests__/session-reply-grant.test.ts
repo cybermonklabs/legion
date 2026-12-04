@@ -87,7 +87,6 @@ describe.skipIf(process.env.LEGION_E2E !== "1")("a session's replies under its o
     })
   );
   const open: NatsConnection[] = [];
-  /** The teardown's bound: the connections' closes and then the container's removal. */
   const STOP_HOOK_MS = CLOSE_MS + NATS_STOP_HOOK_MS;
 
   beforeAll(() => server.start(natsHookDeadline(NATS_START_HOOK_MS)), NATS_START_HOOK_MS);
@@ -191,7 +190,6 @@ describe.skipIf(process.env.LEGION_E2E !== "1")("a session's replies under its o
       expect(answersOn(ownProbe)).toEqual(["done"]);
       expect(refusals).toEqual([]);
 
-      // The control: the reply shapes the listener asked on before this change.
       const inbox = createInbox();
       const counterFrame = `${inbox}.2`;
       const plainProbe = createInbox();

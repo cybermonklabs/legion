@@ -1,8 +1,6 @@
 import { createConnection, createServer, type Socket } from "node:net";
 
-/** One connection a client opened through the proxy. */
 export interface ProxiedConnection {
-  /** When the proxy accepted it (`Date.now()`). */
   readonly acceptedAt: number;
   /** When the proxy first forwarded client bytes holding a `SUB ` line: the client subscribed
    *  through it. Undefined until then, and for good on a connection stalled from its first byte. */
@@ -19,9 +17,7 @@ export interface ProxiedConnection {
  * packets stop, nothing is acknowledged, and neither side is closed.
  */
 export interface StallProxy {
-  /** `nats://127.0.0.1:<port>`, the address clients dial. */
   readonly url: string;
-  /** Every connection accepted so far, oldest first. */
   readonly connections: readonly ProxiedConnection[];
   /**
    * Every connection open now stops forwarding and stops reading both of its sockets, and the
@@ -34,11 +30,9 @@ export interface StallProxy {
    *  is read and discarded, never forwarded, and the proxy never closes them, so a `closedAt` on
    *  one is the client's own close. */
   stallNext(count: number): void;
-  /** Destroys every socket and stops listening. */
   close(): Promise<void>;
 }
 
-/** Starts a proxy on a free 127.0.0.1 port to `upstream`, `host:port`. */
 export async function startStallProxy(upstream: string): Promise<StallProxy> {
   const separator = upstream.lastIndexOf(":");
   const host = upstream.slice(0, separator);
@@ -50,7 +44,6 @@ export async function startStallProxy(upstream: string): Promise<StallProxy> {
 
   const track = (socket: Socket): Socket => {
     sockets.add(socket);
-    // A peer's reset is the peer's business; the proxy never reacts to it.
     socket.on("error", () => undefined);
     socket.on("close", () => sockets.delete(socket));
     return socket;
@@ -89,7 +82,6 @@ export async function startStallProxy(upstream: string): Promise<StallProxy> {
     target.on("data", (chunk: Buffer) => {
       client.write(chunk);
     });
-    // While the path forwards, an end on one side is passed to the other, as a live route does.
     client.on("close", () => {
       if (!path.frozen) target.destroy();
     });

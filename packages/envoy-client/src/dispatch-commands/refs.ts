@@ -93,8 +93,6 @@ export function messageArgumentId(
   return { id: full ?? ref.id, ref: { ...ref, owner } };
 }
 
-/** A block reference to a part of an ask, or to a block of a comment or message: the item and
- *  the block's id. */
 type ItemBlockRef = ParsedDispatchRef & {
   readonly item: NonNullable<ParsedDispatchRef["item"]>;
   readonly block: string;
@@ -110,7 +108,6 @@ function itemBlockOf(value: string): ItemBlockRef | undefined {
     ? undefined
     : { ...ref, item: ref.item, block: ref.block };
 }
-/** The address of the ask or comment `id` under a parsed ref's owner (a project-owned ref names its document). */
 export function refTarget(ref: ParsedDispatchRef, kind: "ask" | "comment", id: string): string {
   const ownerRef =
     ref.owner.kind === "issue"
@@ -118,18 +115,10 @@ export function refTarget(ref: ParsedDispatchRef, kind: "ask" | "comment", id: s
       : dispatchDocumentRef(ref.owner.project, `${ref.artifact}`);
   return dispatchChildRef(ownerRef, kind, id);
 }
-/** The indefinite article a kind of item takes, with the kind: "an ask", "a comment". */
 function article(kind: string): string {
   return kind === "ask" ? "an ask" : `a ${kind}`;
 }
 
-/**
- * Why `value`, given to `field` of a `kind` reply, names no block that reply can answer: a block
- * of another kind of item (a document's included), or one pinned to a revision, since a reply
- * answers the block whatever its text becomes. A part of an ask is what `reply_to_ask` answers,
- * as a comment's block is what `reply_to` answers. Undefined for a block of a `kind` and for a
- * value that is no block reference at all.
- */
 export function replyBlockProblem(
   field: "reply_to" | "in_reply_to" | "reply_to_ask",
   kind: ItemKind,
@@ -166,7 +155,6 @@ export function replyBlockProblem(
   return undefined;
 }
 
-/** How a refusal names the owner whose asks or comments a prefix was matched against. */
 export function refOwnerName(ref: ParsedDispatchRef): string {
   return ref.owner.kind === "issue"
     ? ref.owner.issue
@@ -236,11 +224,6 @@ export interface PrefixCandidates<Item> {
   readonly refusal: (matched: readonly Item[], candidates: readonly Item[]) => string;
 }
 
-/**
- * The full id an ask, comment or message reference names. A full uuid passes through; a unique
- * prefix is resolved against `list()`, the candidate set `ownerName` names; anything else is
- * refused.
- */
 export async function resolveIdPrefix<Item extends { readonly id: string }>(
   tool: string,
   kind: "ask" | "comment" | "message",
@@ -277,8 +260,6 @@ export interface ReplyTarget {
   readonly block?: string;
 }
 
-/** The validated reply target; `argumentProblems` refused anything that is not a message id, a
- *  message reference, or a block of a message. */
 export function messageInReplyTo(args: ToolArguments): ReplyTarget | undefined {
   const inReplyTo = optionalString(args, "in_reply_to");
   if (inReplyTo === undefined) return undefined;

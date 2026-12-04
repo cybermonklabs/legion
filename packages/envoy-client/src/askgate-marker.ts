@@ -55,7 +55,6 @@ import { hasErrnoCode, messageFor } from "./errors";
  * it post with a warning.
  */
 
-/** The record's directory in a session's state directory: one file for each owner. */
 export const ASKGATE_RECORD = "askgate";
 /**
  * How old a marker may be when the CLI consumes it. The gate mints a marker when it prepares the
@@ -78,7 +77,6 @@ const MARKERS = "markers";
 
 export type AskgateMode = "warn" | "block";
 
-/** One process that keeps a session's record live. */
 export interface AskgateOwner {
   readonly pid: number;
   /** Field 22 of `/proc/<pid>/stat`; null where there is no `/proc`. */
@@ -162,7 +160,6 @@ export function gatedWrite(
 const digest = (value: unknown): string =>
   createHash("sha256").update(JSON.stringify(value)).digest("hex");
 
-/** The key of a marker: the digest of the words after the program, as the CLI receives them. */
 export function argvDigest(argv: readonly string[]): string {
   return digest(argv);
 }
@@ -176,7 +173,6 @@ export function argsDigest(args: Readonly<Record<string, unknown>>): string {
 export interface FileOperand {
   /** The flag that names it: a `--<field>-file`, or an upload's `--path`. */
   readonly flag: string;
-  /** The operand as written. */
   readonly operand: string;
 }
 
@@ -217,7 +213,6 @@ export function operandPath(cwd: string, file: FileOperand): string {
   return isAbsolute(file.operand) ? file.operand : `${cwd}/${file.operand}`;
 }
 
-/** The sha256 of a file's bytes, as a marker binds it. */
 export function bytesDigest(bytes: Uint8Array): string {
   return createHash("sha256").update(bytes).digest("hex");
 }
@@ -251,7 +246,6 @@ export function pidNamespace(): string | null {
   return ownNamespace;
 }
 
-/** The parts of an owner its name is made of. */
 type OwnerIdentity = Pick<AskgateOwner, "pid" | "start" | "ns">;
 
 /**
@@ -264,7 +258,6 @@ function ownerName({ pid, start, ns }: OwnerIdentity): string {
   return ns === null ? `${pid}-${start}` : `${pid}-${start}-${ns}`;
 }
 
-/** `<root>/askgate/<name>`: a store of its own for each process, never reused by a pid's next owner. */
 export function askgateStore(
   root: string,
   pid: number,
@@ -274,7 +267,6 @@ export function askgateStore(
   return join(root, "askgate", ownerName({ pid, start, ns }));
 }
 
-/** This process as an owner, its store under the CLI state root `root`. */
 export function selfOwner(root: string): AskgateOwner {
   const start = processStart(process.pid);
   const ns = pidNamespace();
@@ -308,21 +300,15 @@ function ownerLive(owner: AskgateOwner, now: number): boolean {
   }
 }
 
-/** An owner file's content, as `isOwnerText` admits it. */
 interface OwnerText {
   readonly v?: unknown;
   readonly pid: number;
   readonly start: string | null;
-  /** Absent in a file written before the namespace was kept. */
   readonly ns?: string | null;
   readonly store: string;
   readonly mode?: unknown;
 }
 
-/**
- * Whether `value` is an owner file's content: its pid, start time and store, and its pid namespace,
- * which a file written before the namespace was kept does not carry.
- */
 function isOwnerText(value: unknown): value is OwnerText {
   if (typeof value !== "object" || value === null) return false;
   const { pid, start, ns, store } = value as Record<string, unknown>;
@@ -357,7 +343,6 @@ function parseOwner(text: string): { owner: AskgateOwner; mode: AskgateMode } | 
   };
 }
 
-/** Writes `text` to `file` through an exclusive owner-only temporary file and `rename`. */
 function writeAtomically(file: string, text: string): void {
   const temporary = `${file}.${randomBytes(8).toString("hex")}.tmp`;
   writeFileSync(temporary, text, { flag: "wx", mode: PRIVATE_FILE });
@@ -366,7 +351,6 @@ function writeAtomically(file: string, text: string): void {
 
 const OWNER_FILE = ".json";
 
-/** `owner`'s own file in session directory `dir`'s record. */
 function ownerFile(dir: string, owner: AskgateOwner): string {
   return join(dir, ASKGATE_RECORD, `${ownerName(owner)}${OWNER_FILE}`);
 }
@@ -458,7 +442,6 @@ export function dropAskgateRecord(dir: string, owner: AskgateOwner): void {
   rmSync(ownerFile(dir, owner), { force: true });
 }
 
-/** Makes a store and its markers directory, owner-only. */
 export function openStore(store: string): void {
   mkdirSync(join(store, MARKERS), { recursive: true, mode: PRIVATE_DIR });
 }
@@ -475,12 +458,10 @@ export function keepStore(store: string, now: number): void {
   utimesSync(store, at, at);
 }
 
-/** Removes a store and every marker in it. */
 export function closeStore(store: string): void {
   rmSync(store, { recursive: true, force: true });
 }
 
-/** A store's name under `<root>/askgate/`, as `askgateStore` makes it (`ownerName`). */
 const STORE_NAME = /^([1-9][0-9]*)(?:-([0-9]+)(?:-([0-9]+))?)?$/;
 
 /** The last change to a store: its own or its markers directory's, whichever is later. */
@@ -568,7 +549,6 @@ export function recordNamesStore(dir: string): boolean {
   return false;
 }
 
-/** What the record of a session's state directory requires of a gated write. */
 export type AskgateState =
   | { readonly kind: "off" }
   | { readonly kind: "on"; readonly stores: readonly string[]; readonly mode: AskgateMode }
@@ -655,7 +635,6 @@ const isFileDigest = (value: unknown): value is FileDigest =>
   typeof (value as FileDigest).operand === "string" &&
   typeof (value as FileDigest).sha256 === "string";
 
-/** Removes the markers and temporary files older than MARKER_MAX_AGE_MS from a markers directory. */
 function sweepMarkers(dir: string, now: number): void {
   for (const name of readdirSync(dir)) {
     const file = join(dir, name);
@@ -667,7 +646,6 @@ function sweepMarkers(dir: string, now: number): void {
   }
 }
 
-/** Mints one marker in `store` and returns its path. Throws when the store cannot take it. */
 export function mintMarker(store: string, input: MarkerInput, now: number): string {
   openStore(store);
   const dir = join(store, MARKERS);
@@ -694,7 +672,6 @@ export function mintMarker(store: string, input: MarkerInput, now: number): stri
   return file;
 }
 
-/** A marker's binding, read without following a link; undefined when it is gone or malformed. */
 function readMarker(file: string): Marker | undefined {
   let text: string;
   try {
@@ -728,13 +705,6 @@ export type Consumed =
   | { readonly ok: true }
   | { readonly ok: false; readonly why: string; readonly changed?: FileOperand };
 
-/**
- * Consumes one marker for `argv` from `stores`: a marker bound to `args` and to `files` (each file
- * the argv names, as the CLI read it) first, else an argv-only one. A marker past
- * MARKER_MAX_AGE_MS is removed and never used; one bound to other files or other arguments is left
- * for the call it was minted for. A lost race for a marker (another process unlinked it first)
- * goes on to the next.
- */
 export function consumeMarker(
   stores: readonly string[],
   argv: readonly string[],

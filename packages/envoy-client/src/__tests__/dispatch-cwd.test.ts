@@ -54,7 +54,6 @@ function slowTmux(answerAfterMs: number | null) {
   return { exec, seen };
 }
 
-/** Route each call by `${file} ${args.join(" ")}` to a canned stdout or a thrown error. */
 function fakeExec(script: Record<string, string>): { exec: ExecFn; calls: string[] } {
   const calls: string[] = [];
   const exec: ExecFn = async (file, args) => {
@@ -300,7 +299,6 @@ describe("resolveOrigin", () => {
     const pending = resolveOrigin({ TMUX_PANE: "%3" }, exec, "/repo").finally(() => {
       settled = true;
     });
-    // One advance of the clock fires both the bound and the late answer before the test awaits.
     jest.advanceTimersByTime(PANE_BOUND_MS + 500);
     expect(await seen.answer).toEqual({ stdout: "main:3.0 %3\n" });
     await settle();

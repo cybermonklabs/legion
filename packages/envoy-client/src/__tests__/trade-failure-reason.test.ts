@@ -55,8 +55,6 @@ describe("tradeFailureReason", () => {
     }
   );
 
-  // The broker's sentences that carry a remedy print, with only a person or a project in their
-  // slots; the same sentence with a token in the slot is withheld.
   test("a broker sentence naming a person prints, and the same sentence with a token in it does not", () => {
     const sentence = (person: string) =>
       `${person} revoked this machine's sign-in, so the key this proof was signed with trades nothing. Sign in again with \`agent-secrets login\`.`;
@@ -100,8 +98,6 @@ describe("tradeFailureReason", () => {
   });
 
   test("this code's own failures print whole, not as an error whose message is withheld", async () => {
-    // The review of 2fa6fbf7cf, m8: a closed client, and a machine whose broker route went away
-    // between two trades, printed as "Error (message withheld)".
     const client = new BrokerTokenClient({
       brokerUrl: "http://127.0.0.1:1",
       key: await newDpopKey(),

@@ -36,15 +36,11 @@ const SCOPE = "https://www.googleapis.com/auth/cloud-platform";
 /** The `subjectTokenType` the security token service reads a Kubernetes projected token under. */
 const SUBJECT_TOKEN_TYPE_JWT = "urn:ietf:params:oauth:token-type:jwt";
 
-/** Bounds each of the two calls a mint makes (Go's `poolTimeout`). */
 const POOL_TIMEOUT_MS = 20_000;
 
-/** What names each service in a text where its URL is not a plain http(s) URL (`urlForText`,
- *  `requestForText`): the option of `PoolIdentityOptions` that holds it. */
 const STS_SETTING = "securityTokenServiceUrl";
 const IAM_SETTING = "iamCredentialsUrl";
 
-/** What {@link poolIdentity} takes, member for member Go's `PoolIdentity`. */
 export interface PoolIdentityOptions {
   /** The external credential the pool federates: the identity this machine already holds, such as
    *  a projected Kubernetes service-account token minted for {@link audience}. */
@@ -59,9 +55,7 @@ export interface PoolIdentityOptions {
   /** The `aud` of the identity token `generateIdToken` mints: the client id the broker checks
    *  against `BROKER_GOOGLE_OIDC_AUDIENCE`. */
   readonly tokenAudience: string;
-  /** {@link DEFAULT_SECURITY_TOKEN_SERVICE_URL} unless a dev stack or a test names a stand-in. */
   readonly securityTokenServiceUrl?: string | undefined;
-  /** {@link DEFAULT_IAM_CREDENTIALS_URL} unless a dev stack or a test names a stand-in. */
   readonly iamCredentialsUrl?: string | undefined;
   /** The fetch both calls go through; the global one by default (Go's `HTTP`). Only a test
    *  replaces it. */
@@ -238,8 +232,6 @@ export function poolIdentity(options: PoolIdentityOptions): TokenSource {
     return federated;
   };
 
-  /** IAM Credentials' half: the federated access token spent on one `generateIdToken` for the
-   *  managed identity, with `includeEmail` set (Go's `generateIDToken`). */
   const generateIdToken = async (federated: string, signal: AbortSignal | undefined) => {
     let token: string;
     try {

@@ -10,8 +10,6 @@ import { DISPATCH_SIGN_IN_SCOPES, type DispatchSignInScope } from "@legion/contr
 import type { TokenEndpointResponse } from "openid-client";
 import { DISPATCH_LOGIN_SCOPE } from "./wire";
 
-/** `scopes` as a Dispatch sign-in asks for them: sorted and distinct, each one a scope its person
- *  may approve (contracts' `DISPATCH_SIGN_IN_SCOPES`), else refused with a `RangeError`. */
 export function signInScopes(scopes: readonly string[]): readonly DispatchSignInScope[] {
   const consentable: readonly string[] = DISPATCH_SIGN_IN_SCOPES;
   const unique = [...new Set(scopes)].sort();

@@ -25,7 +25,6 @@ import { asksWhoami, WHOAMI_NO_CUT } from "./whoami-stand-in";
 
 const makeDirectory = temporaryDirectories("artifact-held-file-name");
 
-/** The Dispatch bearer each command is handed. */
 const TOKEN = fixtureSecret("dsp");
 
 type Kind = "doc" | "file" | "image";
@@ -34,7 +33,6 @@ interface StoredVersion {
   readonly number: number;
   readonly bytes: Uint8Array;
   readonly mime: string;
-  /** Whether the stub states this version's token: false for a version stored with no hash. */
   readonly hashed: boolean;
 }
 
@@ -72,7 +70,6 @@ const hexOf = (bytes: Uint8Array) => createHash("sha256").update(bytes).digest("
  *  which refuses any token on a file's upload 400 INVALID_PRECONDITION. */
 let statesTokens = true;
 let held: StoredArtifact[] = [];
-/** Every upload Dispatch was sent: its name and the precondition it named. */
 const uploads: Array<{ readonly name: string; readonly precondition: unknown }> = [];
 let stateDir = "";
 
@@ -122,7 +119,6 @@ function kindOf(mime: string, bytes: Uint8Array): Kind {
 const refusal = (status: number, code: string, error: string) =>
   Response.json({ code, error }, { status });
 
-/** The upload's route, whose declared answer each stored upload serves (`routeAnswer`). */
 const UPLOAD = "POST /api/v1/issues/{key}/artifacts";
 
 /** The slugs of the documents that play a role on an issue (`model.RoleDocumentSlugs` in
@@ -229,7 +225,6 @@ function store(name: string, kind: Kind, bytes: Uint8Array, mime: string, precon
   );
 }
 
-/** Dispatch's routes as this test serves them, before the keyed layer (`stubDispatch`). */
 const answerDispatch = async (input: string | URL | Request, init?: RequestInit) => {
   const request = new Request(input, init);
   const { pathname } = new URL(request.url);
@@ -346,19 +341,16 @@ async function run(argv: readonly string[]): Promise<{ code: number; stdout: str
   return { code, stdout };
 }
 
-/** `bytes` written to a file named `file` in the row's directory, for --path. */
 function pathOf(file: string, bytes: Uint8Array): string {
   const path = join(stateDir, file);
   writeFileSync(path, bytes);
   return path;
 }
 
-/** An upload under `name` of `source` (--path of a file, or --content), plus `flags`. */
 function upload(name: string, source: readonly string[], flags: readonly string[] = []) {
   return run(["artifact", "--issue", "DSP-1", "--name", name, ...source, ...flags]);
 }
 
-/** The refusal's own line, without the allowed flags and the example every refusal prints. */
 function refusalOf(stdout: string, name: string): string {
   const line = stdout
     .split("\n")
@@ -367,7 +359,6 @@ function refusalOf(stdout: string, name: string): string {
   return line ?? "";
 }
 
-/** The token the writer's own `dispatch doc-read` of `slug` printed, read off its header. */
 async function readToken(slug: string): Promise<string> {
   const read = await run(["doc-read", "--issue", "DSP-1", "--artifact", slug]);
   expect(read.code, read.stdout).toBe(0);
@@ -376,8 +367,6 @@ async function readToken(slug: string): Promise<string> {
   return token ?? "";
 }
 
-/** The flags a refusal advises, read out of it: --force with the writer's own token where it names
- *  --precondition-json, --force alone where it says so. */
 function advisedFlags(text: string, ownToken: string | undefined): string[] {
   if (text.includes("(--force) alone")) return ["--force"];
   expect(text).toContain("--precondition-json");
@@ -385,9 +374,6 @@ function advisedFlags(text: string, ownToken: string | undefined): string[] {
 }
 
 describe("dispatch artifact under a name the owner holds", () => {
-  // R3: the refusal prints no token, and sends the writer to its own read: a writer who read v1
-  // and follows it after another session wrote v2 is refused 409, v2 stands, and the same writer
-  // reading again is taken.
   test.each([
     ["a file", "notes", "notes.txt", textOf],
     ["a picture", "chart", "chart.png", pictureOf],
@@ -429,8 +415,6 @@ describe("dispatch artifact under a name the owner holds", () => {
     }
   );
 
-  // R3: where the standing version states no token, --force alone, read out of the refusal, is
-  // taken: from a Dispatch without file tokens, and for a version stored with no hash.
   test.each([
     [
       "a Dispatch that states no file token",
@@ -466,9 +450,6 @@ describe("dispatch artifact under a name the owner holds", () => {
     }
   );
 
-  // R3: an upload of another kind than the name holds, by Dispatch's rule, is told to take another
-  // name and is offered no flag: Dispatch refuses it under that name with --force too, and takes
-  // it under another.
   test.each([
     ["a --content document over a file", "notes", ["--content", "# Notes\n"]],
     ["a --content document over a picture", "chart", ["--content", "# Chart\n"]],
@@ -508,9 +489,6 @@ describe("dispatch artifact under a name the owner holds", () => {
     expect(renamed.code, renamed.stdout).toBe(0);
   });
 
-  // R3: a picture of any of the four formats over a held picture, and a RIFF that holds no WebP
-  // chunk over a held file, is of the kind the name holds, so the refusal advises the replacement,
-  // and the upload sending exactly that, with the writer's own token, is taken as the next version.
   test.each([
     ["WebP bytes over a picture", "chart", "webp"],
     ["JPEG bytes over a picture", "chart", "jpeg"],

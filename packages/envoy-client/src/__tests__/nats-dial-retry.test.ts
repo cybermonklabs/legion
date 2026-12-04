@@ -39,7 +39,6 @@ import { type HeldNatsTimers, holdNatsTimers } from "./held-nats-timers";
 
 const servers: FakeNatsServer[] = [];
 const connections: NatsConnection[] = [];
-/** nats.js's own timers, while a row holds them. */
 let nats: HeldNatsTimers | undefined;
 afterEach(async () => {
   jest.useRealTimers();
@@ -63,11 +62,8 @@ function options(url: string): ConnectionOptions {
   });
 }
 
-/** What a dial on the driven clock did, and how it ended. */
 interface DialRun {
-  /** Each dial (`dial 2`) and each step of the clock, in order. */
   readonly steps: readonly string[];
-  /** The wait each failed dial announced to `onRetry`. */
   readonly delays: readonly number[];
   /** The `timeout` each dial handed nats.js, which for a dial of one server is its bound. */
   readonly bounds: readonly number[];
@@ -383,18 +379,10 @@ function brokerCredential(drops: readonly boolean[] = []) {
   return { credential: { kind: "broker", broker } as const, seen };
 }
 
-/** A dial's failure with nats.js's code. */
 function coded(code: string): Error {
   return Object.assign(new Error(code), { code });
 }
 
-/**
- * Runs `connectNats` over `codes` on a driven clock, no network: each dial fails with the next
- * code while one is left, and then opens. A code that no redial cures ends the run there, and so
- * does a wait past `budgetMs`. The row ends each wait as the dial arms it, so the dials take none
- * of the clock's time and the waits alone move it. Records each wait announced, each dial whose
- * refusal dropped the token, and the dials and the clock's steps in order.
- */
 async function scriptedDials(
   codes: readonly string[],
   hooks: Pick<NatsDialHooks, "credential" | "random"> = {},
@@ -470,7 +458,6 @@ describe("connectNats with a broker token", () => {
     expect(run.dropsAt).toEqual([2]);
     expect(seen.refused).toEqual([REFUSED, REFUSED, REFUSED]);
     expect(seen.trades).toBe(1);
-    // The fourth dial opened, and the credential is told when that dial began.
     expect(seen.admitted).toHaveLength(1);
     expect(seen.admitted[0]).toBeGreaterThanOrEqual(started);
     expect(seen.admitted[0]).toBeLessThanOrEqual(Date.now());

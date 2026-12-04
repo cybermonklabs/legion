@@ -54,7 +54,6 @@ function exampleFor(tool: string): Record<string, unknown> {
   return { ...spec?.example };
 }
 
-/** Strips optional/nullable/default wrappers so the node's own `def.type` is visible. */
 function unwrap(schema: z.ZodType | undefined): z.ZodType | undefined {
   let current = schema;
   while (current !== undefined) {
@@ -69,7 +68,6 @@ function unwrap(schema: z.ZodType | undefined): z.ZodType | undefined {
   return current;
 }
 
-/** The object shape a schema declares, or undefined for anything that is not an object. */
 function shapeOf(schema: z.ZodType | undefined): Readonly<Record<string, z.ZodType>> | undefined {
   const unwrapped = unwrap(schema);
   if (unwrapped === undefined) return undefined;
@@ -79,7 +77,6 @@ function shapeOf(schema: z.ZodType | undefined): Readonly<Record<string, z.ZodTy
     : undefined;
 }
 
-/** The schema node a zod issue path addresses. */
 function schemaAt(schema: z.ZodType, path: readonly PropertyKey[]): z.ZodType | undefined {
   let current: z.ZodType | undefined = schema;
   for (const key of path) {
@@ -134,11 +131,6 @@ function describeExpected(expected: string, schema: z.ZodType | undefined): stri
   }
 }
 
-/**
- * How an issue path is written. As JSON it is the dotted path (`options.1.label`); as a command
- * line its first segment is the flag that sets the field and the rest follows it, so
- * `options.1.label` reads `--option[1] label` and `ops.0.find` reads `--ops-json[0] find`.
- */
 function pathText(path: readonly PropertyKey[], cliTool: string | undefined): string {
   const [head, ...rest] = path.map(String);
   if (cliTool === undefined || head === undefined) return path.map(String).join(".");

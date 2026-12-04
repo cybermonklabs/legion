@@ -41,7 +41,6 @@ interface ConnectionState {
   buffered: string;
 }
 
-/** The INFO line every fake server here sends, with `extra` fields beside the common ones. */
 function infoLine(port: number, extra: Record<string, unknown> = {}): string {
   return `INFO ${JSON.stringify({ server_id: "FAKE", server_name: "fake", version: "2.10.0", proto: 1, go: "go1", host: "127.0.0.1", port, headers: true, max_payload: 1048576, ...extra })}\r\n`;
 }
@@ -145,14 +144,10 @@ export interface AuthHubAnswer {
   readonly token: number;
 }
 
-/** A {@link startAuthHub}. */
 export interface AuthHub {
   readonly url: string;
-  /** Every CONNECT the hub answered, in order. */
   readonly answered: readonly AuthHubAnswer[];
-  /** Refuses every CONNECT from now on, and drops every connection it had admitted. */
   refuseAndDrop(): void;
-  /** Admits every CONNECT from now on. */
   admit(): void;
   stop(): void;
 }

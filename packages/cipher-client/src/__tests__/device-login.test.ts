@@ -74,14 +74,12 @@ afterEach(() => {
   for (const stop of stops.splice(0)) stop();
 });
 
-/** A stand-in broker stopped after the test. */
 function broker(options: Parameters<typeof stubDeviceLoginBroker>[0] = {}) {
   const stub = stubDeviceLoginBroker(options);
   stops.push(stub.stop);
   return stub;
 }
 
-/** A device login file's path in a directory of this test's own. */
 function loginPath(): string {
   return join(makeDirectory(), "legion", "device-login.json");
 }
@@ -98,8 +96,6 @@ test("the device authorization signs the request object the broker's verifyPerso
 
   expect(stub.authorizations).toHaveLength(1);
   const { form, proofHeader } = stub.authorizations[0] as (typeof stub.authorizations)[number];
-  // The machine-login client and its one scope, the key's thumbprint and the request object, and
-  // nothing else: the device authorization carries no proof.
   expect([...form.keys()].sort()).toEqual(["client_id", "dpop_jkt", "request", "scope"]);
   expect(form.get("client_id")).toBe("agent-secrets-helper");
   expect(form.get("scope")).toBe("machine");
@@ -113,7 +109,6 @@ test("the device authorization signs the request object the broker's verifyPerso
   const jwk = verified.protectedHeader.jwk as JWK;
   expect([jwk.kty, jwk.crv, Object.hasOwn(jwk, "d")]).toEqual(["EC", "P-256", false]);
   const thumbprint = await calculateJwkThumbprint(jwk);
-  // verifyPersonLogin: dpop_jkt is the request object's key thumbprint.
   expect(form.get("dpop_jkt")).toBe(thumbprint);
   const claims = JSON.parse(new TextDecoder().decode(verified.payload)) as Record<string, unknown>;
   expect(Object.keys(claims).sort()).toEqual(
@@ -303,10 +298,6 @@ test("a device login refuses a scope no sign-in may ask for and a reason past th
   expect(stub.authorizations).toHaveLength(1);
 });
 
-// A Dispatch sign-in keeps its approved scopes in its file, and each refresh must answer the same
-// scopes under the scope `dispatch`: an answer that drops them, narrows them, or names a machine
-// login is refused and the file keeps the login it held. The refusal names the broker as
-// `urlForText` does, and Dispatch's page in words, never an address built from the broker's.
 test("a Dispatch sign-in's refresh that drops its scopes is refused, and the file stays", async () => {
   for (const [name, options] of [
     ["no dispatch_scopes", { scope: "dispatch" }],
@@ -389,9 +380,6 @@ test("a file an earlier build's refresh stripped keeps the scopes its refresh an
   expect(ended?.message).toEndWith(`run: ${DEVICE_LOGIN_COMMAND} --scope person`);
 });
 
-// Such an answer naming scopes this build may not hold is refused rather than kept as a machine
-// login: the file stays as it was and the sign-in stays live. The control is the row above, whose
-// answer names a scope a sign-in may hold.
 test("a stripped file whose refresh answers scopes no sign-in may hold is refused, and the file stays", async () => {
   for (const scopes of [["approve"], ["person", "person"], "person"]) {
     const stub = broker({ dispatchScopes: scopes as string[], scope: "dispatch" });
@@ -412,8 +400,6 @@ test("a stripped file whose refresh answers scopes no sign-in may hold is refuse
   }
 });
 
-// A file whose dispatch_scopes is there but is no list of distinct scopes a sign-in may hold was
-// written by no build: it is refused, where a file that holds none reads as a machine login.
 test("a login file whose dispatch_scopes is malformed is refused at its read and at its trade", async () => {
   for (const scopes of [["approve"], ["person", "person"], "person", null, [1]]) {
     const stub = broker();
@@ -482,7 +468,6 @@ test("the poll proves the login's key, waits out a pending code and keeps the lo
   expect(file.credential_id).toBe(STAND_IN_CREDENTIAL);
   expect(file.access_token).toBe(stub.loginTokens[0] as string);
   expect(file.access_life_seconds).toBe(STAND_IN_ACCESS_SECONDS);
-  // The key is the PKCS#8 DER, base64, of the key whose thumbprint the login is bound to.
   const key = createPrivateKey({
     key: Buffer.from(file.key as string, "base64"),
     format: "der",
@@ -502,7 +487,6 @@ test("a poll the broker refuses with an error it does not expect stops at once, 
     () => null,
     (error: unknown) => error as Error
   );
-  // One poll, not one every interval until the code lapses and a refusal that says it expired.
   expect(stub.polls).toHaveLength(1);
   expect(refusal?.message).toContain("invalid_client");
   expect(refusal?.message).not.toContain("expired");
@@ -524,7 +508,6 @@ test("a poll the broker answers with a 4xx that carries no OAuth error stops at 
       () => null,
       (error: unknown) => error as Error
     );
-    // One poll, not one every interval until the code lapses and a refusal that says it expired.
     expect(stub.polls, answer).toHaveLength(1);
     expect(refusal?.message, answer).toContain(`HTTP ${status}`);
     expect(refusal?.message, answer).not.toContain("expired");
@@ -597,7 +580,6 @@ test("each poll the broker did not answer or answered with an outage polls 5 s f
   const stub = broker({ polls: ["unavailable-503", "approve"] });
   const started = await startDeviceLogin({ brokerUrl: stub.url, person: PERSON, host: HOST });
   const { waits, sleep } = recordedWaits();
-  // The first poll never reaches the broker; the second is answered 503; the third is approved.
   let sent = 0;
   const login = await finishDeviceLogin(started, {
     path: loginPath(),
@@ -623,12 +605,10 @@ test("a code that lapses after polls the broker did not answer names them", asyn
       ["pending", "pending", "empty-408"],
       "; the broker was unreachable or busy for the last poll;",
     ],
-    // Control: an answered poll since the outage, and the lapse names none.
     [["unavailable-503", "busy-429", "pending"], null],
   ] as const) {
     const stub = broker({ polls });
     const started = await startDeviceLogin({ brokerUrl: stub.url, person: PERSON, host: HOST });
-    // The code's lifetime passes on the poll's clock during the wait after the third poll.
     let now = 0;
     let waited = 0;
     const refusal = await finishDeviceLogin(started, {
@@ -652,9 +632,6 @@ test("a code that lapses after polls the broker did not answer names them", asyn
   }
 });
 
-// A wait never passes the code's lifetime: with 2 s of it left, a 503 that grows the interval to
-// 6 s waits what is left, and a code that lapses during that wait is not polled again, and names
-// the outage before it. Each wait passes on the poll's clock.
 test("a poll's wait ends at the code's lifetime, and a lapse in it names the outages before", async () => {
   const stub = broker({ polls: ["unavailable-503", "approve"] });
   const started = await startDeviceLogin({ brokerUrl: stub.url, person: PERSON, host: HOST });
@@ -701,8 +678,6 @@ test("a poll answered 429 with a Retry-After date waits until that date", async 
   expect(waits[1] ?? 0).toBeGreaterThanOrEqual(at - ended);
 });
 
-// The poll's clock moves by each wait, so the second wait, the 429's day cut at the code's end,
-// lapses the code, and no poll goes out after it.
 test("a Retry-After past the code's lifetime is waited until the code lapses, and polls no more", async () => {
   const stub = broker({ polls: ["busy-429", "approve"], retryAfter: "86400" });
   const started = await startDeviceLogin({ brokerUrl: stub.url, person: PERSON, host: HOST });
@@ -713,7 +688,6 @@ test("a Retry-After past the code's lifetime is waited until the code lapses, an
     (error: unknown) => error as Error
   );
   const ended = Date.now();
-  // The code's end is what was left of it as the poll began, read between `began` and `ended`.
   expect(waits).toHaveLength(2);
   expect(waits[0]).toBe(1000);
   expect(waits[1] ?? 0).toBeLessThanOrEqual(started.expiresAt.getTime() - began - 1000);
@@ -796,9 +770,6 @@ test("a step of the wall clock neither ends the poll early nor keeps it past the
     expect(login.credentialId).toBe(STAND_IN_CREDENTIAL);
     expect(forward.polls).toHaveLength(2);
 
-    // A code with 10 s left, polled every second, lapses on the monotonic clock in its tenth wait,
-    // though the wall clock stepped back two hours in each wait; the stand-in would approve the
-    // twenty-first poll.
     const back = broker({ polls: [...Array<"pending">(20).fill("pending"), "approve"] });
     const backStarted = await startDeviceLogin({ brokerUrl: back.url, person: PERSON, host: HOST });
     const refusal = await finishDeviceLogin(
@@ -828,7 +799,6 @@ test("a poll the broker did not answer is polled again", async () => {
   const stub = broker();
   const path = loginPath();
   const started = await startDeviceLogin({ brokerUrl: stub.url, person: PERSON, host: HOST });
-  // The first poll never reaches the broker; the second does, and is approved.
   let sent = 0;
   const login = await finishDeviceLogin(started, {
     path,
@@ -857,10 +827,8 @@ test("a broker refusal shows its OAuth code only where the clients know it", asy
     `HTTP 400 unrecognised error code (${STAND_IN_UNKNOWN_CODE.length} chars)`
   );
   expect(refusal?.message).not.toContain(STAND_IN_UNKNOWN_CODE);
-  // The description of a refusal the clients do not know is withheld too.
   expect(refusal?.message).not.toContain("the stand-in answered");
 
-  // A refusal of the device authorization itself is worded the same way.
   const refusing = broker({ refuseAuthorization: STAND_IN_UNKNOWN_CODE });
   const unstarted = await startDeviceLogin({
     brokerUrl: refusing.url,
@@ -1047,7 +1015,6 @@ test("a login nobody approves is refused, and writes no file", async () => {
       (error: unknown) => error as Error
     );
     expect(stub.polls, answer).toHaveLength(1);
-    // The denial's own words: a refusal naming `HTTP 403 access_denied` holds "denied" too.
     expect(refusal?.message, answer).toContain(
       answer === "deny" ? `denied, not approved as ${PERSON}` : "expired before"
     );
@@ -1098,7 +1065,6 @@ test("the identity trades the login's access token with no actor, proved with th
   const token = await made.client.token();
   made.client.close();
   expect(token.accessToken).toBe(stub.tradeTokens[0] as string);
-  // A live access token in the file is spent as it is: no refresh.
   expect(stub.refreshes).toHaveLength(0);
   expect(stub.trades).toHaveLength(1);
   const trade = stub.trades[0] as (typeof stub.trades)[number];
@@ -1110,7 +1076,6 @@ test("the identity trades the login's access token with no actor, proved with th
     session: "ses-laptop-1",
     projects: "EXAMPLE",
   });
-  // The library binds a trade of a machine login's token to that token's key.
   expect(trade.proofThumbprint).toBe(written.thumbprint);
   expect(await calculateJwkThumbprint(made.client.key.publicJwk)).toBe(written.thumbprint);
 });
@@ -1127,7 +1092,6 @@ test("a login with no live access token is refreshed first, under its key, keepi
       expect(subject.tokenType).toBe("urn:ietf:params:oauth:token-type:access_token");
     });
   }
-  // One refresh: the access token it answered is kept in the file and spent by the second trade.
   expect(stub.refreshes).toHaveLength(1);
   const refresh = stub.refreshes[0] as (typeof stub.refreshes)[number];
   expect(Object.fromEntries(refresh.form)).toEqual({
@@ -1216,8 +1180,6 @@ test("a session started before another login of this machine refuses to trade th
     await writeDeviceLoginFile(path, stub.url, { ...live, ...started });
     const identity = new DeviceLoginIdentity({ path, brokerUrl: stub.url });
     await identity.key();
-    // `dispatch login --device` ran again since: the file holds a login of another key, which the
-    // client this session made does not prove.
     await writeDeviceLoginFile(path, stub.url, { ...live, ...now });
     const refusal = await identity
       .spend(async () => {})
@@ -1249,7 +1211,6 @@ test("a session whose login file another login replaced stops trading at once an
     [IDENTITY_VAR]: IDENTITY_DEVICE_LOGIN,
     [DEVICE_LOGIN_FILE_VAR]: path,
   };
-  // The client reads the login's key when it is made, as a session's client is.
   const made = await brokerTokenClient(env, "ses-laptop-1");
   await writeDeviceLoginFile(path, stub.url, { ...live, dispatch_scopes: ["person"] });
   const spends = spyOn(DeviceLoginIdentity.prototype, "spend");
@@ -1331,7 +1292,6 @@ test("of two callers that find one stale lock, exactly one takes it", async () =
   const bGoes = Promise.withResolvers<void>();
   const aWorking = Promise.withResolvers<void>();
   const aEnds = Promise.withResolvers<void>();
-  // B has decided once it either waits for A's lock or runs its own work.
   const bDecided = Promise.withResolvers<void>();
   const b = withDeviceLoginLock(
     path,
@@ -1563,9 +1523,6 @@ test("a refresh refused other than invalid_grant is that refusal, and one unansw
   expect(unanswered?.message).toContain("refresh this machine's device login at");
 });
 
-// Only a 400 or a 401 `invalid_grant` ends a grant (Go's `oauthrefusal.EndsGrant`). At a 403 it is
-// the broker's refusal, worded as every other is; at a 429 it is the broker's rate limit, which a
-// later refresh gets past.
 test.each([
   [400, true],
   [401, true],

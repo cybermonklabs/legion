@@ -43,7 +43,6 @@ function firstNotUtf8(bytes: Uint8Array): number {
       at += 1;
       continue;
     }
-    // The width of the sequence `lead` opens, and the range of the byte after it.
     let width: number;
     let low = 0x80;
     let high = 0xbf;
@@ -111,8 +110,6 @@ export function unstorableBytes(field: string, bytes: Uint8Array): Error | undef
   );
 }
 
-/** `bytes` decoded as UTF-8, a byte order mark kept as U+FEFF; `NotUtf8Error` for bytes that are
- *  not UTF-8. */
 function utf8Text(bytes: Uint8Array): string {
   try {
     return decoder.decode(bytes);
@@ -122,8 +119,6 @@ function utf8Text(bytes: Uint8Array): string {
   }
 }
 
-/** The text of the file `path` names, or of all of stdin for `-` (`readStdin`: file descriptor
- *  0, unless a test hands its own bytes), read as bytes and decoded by `utf8Text`. */
 export function readFileText(
   path: string,
   readStdin: () => Uint8Array = () => readFileSync(0)

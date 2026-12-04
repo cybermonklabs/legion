@@ -16,7 +16,6 @@ export const refusalCorpus: readonly string[] = JSON.parse(
   )
 );
 
-/** The one refusal of the corpus that ends with `hint`, as the broker sends it. */
 export function sentAs(hint: string): string {
   const found = refusalCorpus.filter((one) => one.endsWith(hint));
   if (found.length !== 1) {

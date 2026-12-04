@@ -18,9 +18,6 @@ const issueViewReferences = DISPATCH_DASHBOARD_PAGES.tabs
   .map(({ reference }) => reference)
   .filter((reference) => !["log", "activity", "children"].includes(reference));
 
-/** An issue's own references: the issue, its spec, its events, its children, its comments, a view
- *  tab, a document at a version, and an ask, a comment and an issue message. Each kind's group
- *  stands in the order `parseDispatchRef` reads the match in. */
 const issueReferencePattern = new RegExp(
   `^dispatch://([A-Z][A-Z0-9]{1,9}-[1-9][0-9]*)(?:/(spec)|/(log|activity)|/(children)|/(comments)|/(${issueViewReferences.join("|")})|/artifact/([^/@]+)(?:@v(\\d+))?|/ask/([^/]+)|/comment/([^/]+)|/message/([^/]+))?$`
 );
@@ -34,7 +31,6 @@ export interface OwnerTopic {
   readonly topic: string;
 }
 
-/** How tool results name a project document: `<project>/<slug>`. */
 export function documentLabel(project: string, slug: string): string {
   return `${project}/${slug}`;
 }
@@ -60,7 +56,6 @@ export function documentTopicOf(project: string, slug: string): OwnerTopic {
   };
 }
 
-/** The `dispatch://` address of an issue. */
 export function dispatchIssueRef(key: string): string {
   return `dispatch://${key}`;
 }
@@ -76,15 +71,12 @@ export function dispatchDocumentRef(owner: string, slug: string): string {
  *  a message numbers none. They are the parents a block node naming no document has. */
 export const ITEM_KINDS = ["ask", "comment", "message"] as const;
 
-/** One of those kinds. */
 export type ItemKind = (typeof ITEM_KINDS)[number];
 
-/** The `dispatch://` address of an ask, comment, or message under an owner's address. */
 export function dispatchChildRef(ownerRef: string, kind: ItemKind, id: string): string {
   return `${ownerRef}/${kind}/${id}`;
 }
 
-/** What a `dispatch://` reference lives under: an issue or a project. */
 export type Owner =
   | { readonly kind: "issue"; readonly issue: string }
   | {
@@ -92,7 +84,6 @@ export type Owner =
       readonly project: string;
     };
 
-/** A `dispatch://` reference as `parseDispatchRef` reads it. */
 export interface ParsedDispatchRef {
   readonly owner: Owner;
   readonly kind:
@@ -107,17 +98,11 @@ export interface ParsedDispatchRef {
     | "ask"
     | "comment"
     | "message";
-  /** The item's id; for a block of a document, the id of its document (`spec` or the slug); for a
-   *  block of an ask, a comment or a message, the item's id; for a tab, its reference. */
   readonly id: string;
   readonly version?: number;
-  /** The document slug a project-owned ask, comment or block ref names. */
   readonly artifact?: string;
-  /** The id of the block a block ref names, decoded. */
   readonly block?: string;
-  /** The reference of the document a block ref of a document names a block of. */
   readonly document?: string;
-  /** The ask, comment or issue message a block ref of an item names a block of. */
   readonly item?: { readonly kind: ItemKind; readonly id: string };
   /** The version of its document, or the revision of its comment or of its ask's parts, a pinned
    *  block ref (`#b-<id>@v<N>`) names: N's decimal digits as written (`parseBlockFragment`),

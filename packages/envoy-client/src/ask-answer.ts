@@ -40,10 +40,6 @@ export function dispatchWordsText(
   return `${DISPATCH_WORDS_LABEL} ${render === undefined ? words : render(words)}`;
 }
 
-/**
- * How an answer reads as one line: the text alone when nothing was selected, the selected
- * options alone when nothing was typed, and `<options> - <text>` when a human did both.
- */
 export function askAnswerText(
   answer:
     | {

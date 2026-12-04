@@ -96,8 +96,6 @@ function expectOwnersCard(card: Card, askID = fixture.ask_id): void {
   });
 }
 
-/** The card of a reply that reached a session whose ask it is not: why it has the reply, and no
- *  command that answers the ask and no turn. */
 function expectOthersCard(card: Card): void {
   expect({
     relation: card.envoy.dispatch.relation,
@@ -159,7 +157,6 @@ describe("a reply too large for the bus, on an ask seven sessions own, as each s
    *  the comment cut (`renderInbound`'s `cutItem`), and renders the stand-in again with it. */
   const wholeBody = "Ship to the region whose queue is nearest. ".repeat(150);
 
-  /** The stand-in handed on `reader`'s own topic. */
   function standInOf(reader: string): StandInCopy {
     const found = standIn.copies.find((copy) => copy.reader === reader);
     if (found === undefined) throw new Error(`the fixture holds no stand-in for ${reader}`);

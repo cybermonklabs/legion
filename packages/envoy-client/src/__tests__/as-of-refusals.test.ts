@@ -35,7 +35,6 @@ function output(run: Run): string {
   return `${run.stdout}${run.stderr}`;
 }
 
-/** The refusal, the words it is printed with, and how the run reaches it. */
 interface Refused {
   readonly code: string;
   readonly status: number;

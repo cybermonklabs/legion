@@ -7,7 +7,6 @@ const SERVER_PID = "4242";
 const PANE = "%3";
 const ENV = { TMUX: `${SOCKET},${SERVER_PID},0`, TMUX_PANE: PANE };
 
-/** The bound the reader holds its one tmux call to (dispatch-cwd.ts's TMUX_PANE_LOOKUP_MS). */
 const PANE_BOUND_MS = 1_000;
 
 /** The format the reader asks for, written out here so a change to the fields or their order has
@@ -25,14 +24,12 @@ const FORMAT = [
   "#{window_zoomed_flag}",
 ].join("\t");
 
-/** The one call a reading may make, as `fakeExec` keys it. */
 function callOn(socket: string): string {
   return `tmux -u -S ${socket} display-message -p -t ${PANE} ${FORMAT}`;
 }
 
 const CALL = callOn(SOCKET);
 
-/** One answer's ten fields, as strings, before tmux joins them with tabs. */
 type Fields = {
   sessionName: string;
   windowId: string;

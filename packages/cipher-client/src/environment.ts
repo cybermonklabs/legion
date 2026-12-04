@@ -125,21 +125,16 @@ export const BROKER_VARIABLES = [
   SIGNIN_CLIENT_SECRET_FILE_VAR,
 ] as const;
 
-/** {@link BROKER_VARIABLES}, each an optional string. */
 type BrokerVariables = {
   readonly [Name in (typeof BROKER_VARIABLES)[number]]?: string | undefined;
 };
 
-/** An environment this module reads those variables out of, over whatever else it holds: a
- *  process's own, or a caller's record of one. */
 export type BrokerEnvironment = BrokerVariables & Readonly<Record<string, string | undefined>>;
 
-/** `name`'s value with its whitespace trimmed, or "" when it is unset or blank. */
 function value(env: BrokerEnvironment, name: keyof BrokerVariables): string {
   return (env[name] ?? "").trim();
 }
 
-/** A variable a named identity cannot do without. */
 function required(env: BrokerEnvironment, name: keyof BrokerVariables, kind: string): string {
   const named = value(env, name);
   if (named === "") throw new Error(`${name} is required by ${IDENTITY_VAR}=${kind}`);
@@ -278,7 +273,6 @@ async function machineKey(env: BrokerEnvironment): Promise<DpopKey> {
   return await importDpopKey(pem, ROLE_KEY_NAMED);
 }
 
-/** A client {@link brokerTokenClient} made, and the sign-in it trades. */
 export interface MadeBrokerClient {
   readonly client: BrokerTokenClient;
   /**

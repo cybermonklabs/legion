@@ -66,10 +66,6 @@ function inStoredOrder(given: HeadedOpener, stored: HeadedOpener): string | unde
   return `${line}}`;
 }
 
-/** Whether the written opening line `given` differs from the stored line `held`, read as the
- *  opener `stored`, only in the order of its attributes: `given` with them put in `stored`'s
- *  order is `held`. False when either line is no typed block's opening line (headedOpener, which
- *  gives undefined). The upload and the refusal both pass over such a line by this rule. */
 function onlyReordered(
   given: HeadedOpener | undefined,
   held: string,
@@ -78,10 +74,6 @@ function onlyReordered(
   return given !== undefined && stored !== undefined && inStoredOrder(given, stored) === held;
 }
 
-/** What the answer of an upload says of a block whose attributes it put in Dispatch's order, read
- *  off `opener`, its opening line as Dispatch stores it: the block by its name, which is its type,
- *  and its id as Dispatch reads it (directiveAttributes), its line (counted from 1), and that
- *  order. */
 function reorderedBlockLine(line: number, opener: HeadedOpener): string {
   const named = `${opener.name} block${opener.id === undefined ? "" : ` ${opener.id}`}`;
   const order = opener.attributes.map((attribute) => attribute.name).join(", ");
@@ -147,8 +139,6 @@ interface LineWord {
   readonly attribute: boolean;
 }
 
-/** `line` cut into its words, `opener` being that line read as a typed block's opening line
- *  (headedOpener), undefined for any other line. The words joined are the line. */
 function lineWords(line: string, opener: HeadedOpener | undefined): LineWord[] {
   const plain = (text: string): LineWord[] =>
     (text.match(/\s+|\S+/g) ?? []).map((word) => ({ text: word, attribute: false }));
@@ -163,24 +153,11 @@ function lineWords(line: string, opener: HeadedOpener | undefined): LineWord[] {
   return words;
 }
 
-/** A word as the refusal names it: an attribute as it is written, whole, and any other word by
- *  its `characters` (code points) from the one at index `from`, quoted as quotedStoredLine quotes
- *  them. */
 function wordText(word: LineWord, from = 0, characters = Array.from(word.text)): string {
   if (word.attribute) return `the attribute ${word.text}`;
   return `${/\S/.test(word.text) ? "the word" : "the space"} ${quotedStoredLine(characters, from)}`;
 }
 
-/**
- * Where two different lines, cut into the words `written` and `holds` (lineWords), first differ:
- * by the word that differs in each and the character it starts at (code points, counted from 1),
- * a word at most STORED_LINE_QUOTED characters long named whole. A word longer than that in
- * either spelling is quoted in each from the first character where the two differ, which is then
- * the character named, with the cut named. When one spelling of such a word is the start of the
- * other, nothing of the shorter stands from that character, so the shorter is quoted up to its
- * end, the longer from that character, and the refusal says which of the two ends there. An
- * attribute is named whole however long it is, and a word beside one is quoted from its start.
- */
 function wordDifference(written: readonly LineWord[], holds: readonly LineWord[]): string {
   let before = 0;
   for (let index = 0; index < Math.max(written.length, holds.length); index += 1) {
@@ -220,9 +197,6 @@ function wordDifference(written: readonly LineWord[], holds: readonly LineWord[]
   return "differs from the line Dispatch stores";
 }
 
-/** The first attribute two opening lines of a typed block hold otherwise, by its name: one whose
- *  text differs, one Dispatch adds, or one it drops. Undefined when every attribute is the same
- *  in both, and when the given line names one attribute twice. */
 function attributeDifference(
   line: number,
   given: HeadedOpener,
@@ -313,8 +287,6 @@ function firstStoredDifference(given: string, stored: string): string {
  */
 const STORED_TEXT_PRINTED = 2000;
 
-/** The stored text as a refusal prints it, and what the refusal says of the cut: whole while it
- *  is short, and otherwise its first whole lines up to STORED_TEXT_PRINTED characters. */
 function storedTextPrinted(stored: string): { readonly text: string; readonly cut: string } {
   if (stored.length <= STORED_TEXT_PRINTED) return { text: stored, cut: "" };
   const head = stored.slice(0, STORED_TEXT_PRINTED);
@@ -355,14 +327,6 @@ function withoutFinalLineFeed(text: string): string {
   return text.endsWith("\n") ? text.slice(0, -1) : text;
 }
 
-/**
- * What an upload of the inline text `given` under the name `name` does, Dispatch's round trip
- * (POST /api/v1/markdown/round-trip) storing it as `stored`. It sends `given` when the two differ
- * in nothing but the final line feed the store adds (withoutFinalLineFeed). It sends `stored`,
- * with the answer's line for each block (attributesReordered), when they differ only in the
- * order of typed blocks' attributes. It is refused (storedTextProblem) for every other
- * difference.
- */
 export function storedUpload(
   given: string,
   stored: string,

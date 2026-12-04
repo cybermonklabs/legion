@@ -28,7 +28,6 @@ const listener = {
 
 const makeDirectory = temporaryDirectories("session-timing");
 
-/** A configuration naming that listener, read from a file with no checkout file beside it. */
 async function listenerConfig() {
   const dir = makeDirectory();
   const file = path.join(dir, "envoy.json");

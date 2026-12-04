@@ -45,8 +45,6 @@ const PNG = Uint8Array.of(0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a, 0xff, 
 const DATA_VERSION = "/api/v1/artifacts/01234567-0000-4000-8000-000000000004/versions/1";
 const DATA_JSON = new TextEncoder().encode('{"id":12345678901234567890,"ratio":1.10,"name":"x"}');
 
-/** Each file version the stub answers, as `serveFileVersion` does: its stored bytes under its
- *  stored type, as an attachment. */
 const FILES: Readonly<
   Record<string, { readonly bytes: Uint8Array<ArrayBuffer>; readonly type: string }>
 > = {
@@ -56,10 +54,8 @@ const FILES: Readonly<
 
 const makeDirectory = temporaryDirectories("dispatch-bin");
 
-/** The Dispatch bearer the entry is handed. */
 const TOKEN = fixtureSecret("dsp");
 
-/** Every request the stub served, as `METHOD /path?query`, since the last test began. */
 let requests: string[] = [];
 
 beforeEach(() => {
@@ -92,7 +88,6 @@ const server = Bun.serve({
     if (url.pathname === "/api/v1/references") {
       return Response.json({ node: { kind: "ask", id: ASK_ID }, edges: [] });
     }
-    // `dispatch search --query` is one read of `/api/v1/search` (`searchCommand`).
     if (url.pathname === "/api/v1/search") {
       return Response.json(
         fakeSearchResponse([
@@ -129,7 +124,6 @@ afterAll(() => server.stop(true));
 /** The session an Oh My Pi shell names, which a run with a host is handed. */
 const OMP = { DISPATCH_HOST: "omp", DISPATCH_SESSION_ID: "ses-bin" };
 
-/** Runs `dispatch <args>` with `host`'s variables beside Dispatch's URL and bearer. */
 async function runEntry(
   args: readonly string[],
   host: Readonly<Record<string, string>>

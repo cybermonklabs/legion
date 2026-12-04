@@ -1,9 +1,3 @@
-// packages/cipher-client/src/__tests__/person-identity.test.ts
-//
-// A person's own identity token as the subject of a trade: renewed at their issuer from the
-// refresh token their sign-in keeps, at every read, and ended for good once the issuer no longer
-// honours it.
-
 import { afterEach, expect, test } from "bun:test";
 import { URL_NOT_PRINTED } from "@legion/contracts/log-text";
 import { fixtureSecret } from "@legion/test-fixtures/fixture-secret";
@@ -23,14 +17,12 @@ afterEach(() => {
   for (const stop of stops.splice(0)) stop();
 });
 
-/** A stub issuer for {@link PERSON}'s sign-in with {@link CLIENT_ID}, stopped after the test. */
 async function issuerFor(answer?: (count: number) => IssuerAnswer | undefined) {
   const issuer = await stubIssuer({ clientId: CLIENT_ID, person: PERSON, answer });
   stops.push(issuer.stop);
   return issuer;
 }
 
-/** The sign-in client the deployment configures, at `issuer`. */
 function flowAt(issuer: string): SignInFlow {
   return { issuer, clientId: CLIENT_ID, clientSecret: CLIENT_SECRET };
 }
@@ -49,7 +41,6 @@ test("each read refreshes once, with the client in the form, and answers the per
     token: issuer.idTokens[1] as string,
     tokenType: SUBJECT_TOKEN_TYPE_PERSON,
   });
-  // The discovery document once per source, then one refresh per read.
   expect(issuer.requests.map((request) => request.path)).toEqual([
     "/.well-known/openid-configuration",
     "/token",

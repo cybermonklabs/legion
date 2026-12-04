@@ -15,7 +15,6 @@ import { resetAdviceMemory } from "../dispatch-execute";
 
 const makeDirectory = temporaryDirectories("spec-form-ref-version");
 
-/** The Dispatch bearer each command is handed. */
 const TOKEN = fixtureSecret("dsp");
 const requests: string[] = [];
 

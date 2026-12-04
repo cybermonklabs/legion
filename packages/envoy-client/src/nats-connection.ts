@@ -73,8 +73,6 @@ export function clientBuild(
   return undefined;
 }
 
-/** The name a session plugin's NATS connection presents: `name`, then a space and its build
- *  (`clientBuild`) when it has one. */
 export function clientConnectionName(name: string, build: string | undefined): string {
   return build === undefined ? name : `${name} ${build}`;
 }
@@ -154,9 +152,6 @@ export const BROKER_REDIAL_POLL_MS = 1_000;
  *  answer and its own read of the clock, and too little to change any wait. */
 const DUE_SLACK_MS = 50;
 
-/** The range the wait before the `wait`-th planned redial of an outage is drawn from, uniformly:
- *  from half its highest to its highest, the highest being `BROKER_REDIAL_FIRST_MS` doubled
- *  `wait - 1` times, at most `BROKER_REDIAL_CAP_MS`. So 2-4 s, 4-8 s, 8-16 s, then 10-20 s on. */
 export function brokerRedialWaitBounds(wait: number): { lowestMs: number; highestMs: number } {
   const highestMs = Math.min(
     BROKER_REDIAL_CAP_MS,
@@ -165,9 +160,6 @@ export function brokerRedialWaitBounds(wait: number): { lowestMs: number; highes
   return { lowestMs: highestMs / 2, highestMs };
 }
 
-/** The wait before the `wait`-th planned redial: `random()`, uniform in [0, 1), placed across
- *  `brokerRedialWaitBounds(wait)`, to the millisecond. The open connection's redials
- *  (`brokerRedialDelays`) and a refused first dial's (`connectNats`) both draw it here. */
 export function brokerRedialWaitMs(wait: number, random: () => number): number {
   const { lowestMs, highestMs } = brokerRedialWaitBounds(wait);
   return Math.round(lowestMs + random() * (highestMs - lowestMs));
@@ -239,9 +231,6 @@ export function brokerRedialDelays(
   let dialedAt = 0;
   let dueAt = Number.NEGATIVE_INFINITY;
   let waits = 0;
-  // The generation of the last unpresented token a dial went out for, the session of the token
-  // the last dial presented, whether a token was dialed since the last planned redial or
-  // admission, and the last admission seen.
   let rushed: number | undefined;
   let dialedSession: string | undefined;
   let rushedInWait = false;
@@ -322,27 +311,15 @@ export function natsServersForLog(setting: string, count: number): string {
   return count === 1 ? `the server ${setting} names` : `the ${count} servers ${setting} names`;
 }
 
-/**
- * The line a failed dial is logged with: `could not connect to NATS at <named>[ presenting
- * <credential>]: <reason>`, `named` being the servers as a log names them (`natsServersForLog`)
- * and the reason `natsFailureReason`'s.
- */
 export function natsDialFailure(named: string, error: unknown, presenting?: string): string {
   const credential = presenting === undefined ? "" : ` presenting ${presenting}`;
   return `could not connect to NATS at ${named}${credential}: ${natsFailureReason(error)}`;
 }
 
-/** How `connectNats` dials again after a dial that failed. */
 export interface NatsDialPlan {
-  /** The wait before the second dial; each later wait is twice the one before. */
   readonly firstDelayMs: number;
   /** The longest wait between two dials. */
   readonly maxDelayMs: number;
-  /**
-   * How long after the first dial began a later dial may still run: one starts only when it can
-   * start before this, and its bound is the part of it left. 0 dials once; Infinity dials until
-   * the caller stops.
-   */
   readonly budgetMs: number;
 }
 
@@ -387,7 +364,6 @@ export interface NatsDialClock {
   arm(ms: number, expire: () => void): () => void;
 }
 
-/** The process's own clock, the one every dial of a session plugin runs on. */
 const PROCESS_CLOCK: NatsDialClock = {
   now: () => performance.now(),
   sleep: (ms) => delay(ms),
@@ -479,23 +455,16 @@ function redialCures(error: unknown, options: ConnectionOptions): boolean {
   return NEVER_CURED[code] !== true && !code.startsWith("ERR_");
 }
 
-/** The code of an error nats.js or the runtime gave, where it carries one. */
 function errorCode(error: unknown): string | undefined {
   return error instanceof Error && "code" in error && typeof error.code === "string"
     ? error.code
     : undefined;
 }
 
-/** How `connectNats` answers a failed dial of a session that presents its broker token. */
 interface BrokerDialRefusals {
-  /** For a dial that failed with `code`: undefined unless the hub refused it
-   *  (`AUTHORIZATION_REFUSALS`); else the wait before the next dial, the `n`-th refusal's drawn
-   *  from `brokerRedialWaitMs(n)`, and whether the refusal dropped the token in hand. */
   readonly refused: (
     code: string | undefined
   ) => { readonly waitMs: number; readonly dropped: boolean } | undefined;
-  /** A dial that began at `dialedAt` (`Date.now()`) was admitted
-   *  (`BrokerNatsCredential.admitted`). */
   readonly admitted: (dialedAt: number) => void;
 }
 

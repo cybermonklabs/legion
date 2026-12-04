@@ -277,8 +277,6 @@ export async function documentFileBytes(
   return read.bytes;
 }
 
-/** What a round trip answers for a text: the markdown Dispatch would store for it, Dispatch's
- *  refusal of it, or no answer about it, with what the round trip failed with. */
 type RoundTripAnswer =
   | { readonly kind: "stored"; readonly stored: string }
   | { readonly kind: "refused"; readonly refusal: Error }
@@ -289,8 +287,6 @@ type RoundTripAnswer =
       readonly routeAbsent: boolean;
     };
 
-/** The check of a text whose round trip gave no answer about it, which the call uploads
- *  unchecked: what the round trip failed with, and whether the route is absent. */
 function unchecked(answer: Extract<RoundTripAnswer, { kind: "unanswered" }>): StoredTextCheck {
   return { kind: "unchecked", failure: answer.failure, routeAbsent: answer.routeAbsent };
 }
@@ -397,7 +393,6 @@ async function storedTextCheck(
         : { kind: "failed", failure: answer.failure, error: answer.error };
     case "stored": {
       if (blank) return { kind: "kept" };
-      // What goes up, and what is refused, is storedUpload's rule (stored-spelling.ts).
       const upload = storedUpload(content, answer.stored, name);
       if ("refusal" in upload) {
         return { kind: "refused", refusal: new ToolInputError(tool, [upload.refusal]) };

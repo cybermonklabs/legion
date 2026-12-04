@@ -93,7 +93,6 @@ type Role =
   | "stop-in-flight"
   | "stop-wait";
 
-/** How the oracle says a write ends. */
 type Ending =
   | { readonly as: "resolved" }
   | { readonly as: "refusal"; readonly status: number }
@@ -123,31 +122,24 @@ interface Kind {
   /** Whether Dispatch may still be running the write when it comes (a silence cut,
    *  `KEY_IN_FLIGHT`), which lets the client ask for longer. */
   readonly running?: boolean;
-  /** The status of the answer it is. */
   readonly status?: number;
   /** Dispatch's error code, where its JSON body is one. A missing code is a page from something
    *  in Dispatch's place. */
   readonly code?: string;
-  /** Which server layer wrote this answer: before key claim, a keyed-layer answer, a handler after
-   *  the claim, or something other than Dispatch. */
   readonly writer?: "before-claim" | "keyed-layer" | "handler" | "other";
   /** Whether this answer is Dispatch's stored replay (`Idempotency-Replayed: ?1`). */
   readonly replayed?: boolean;
   /** How a write that ends after it with nothing landed is told: its own error. */
   readonly own?: Ending;
-  /** What a credential kind's presentation throws. */
   readonly fails?: () => Error;
   readonly respond?: (key: string, init: RequestInit, run: Run) => Response | Promise<Response>;
 }
 
-/** One run of the client: its script and what the scripted Dispatch saw. */
 interface Run {
   readonly script: readonly Kind[];
   cursor: number;
   readonly consumed: Kind[];
-  /** Whether the client asked for an attempt past its script. */
   wantedMore: boolean;
-  /** How many times a redirect was followed. */
   followed: number;
   /** The Idempotency-Key of each attempt. */
   readonly keys: (string | undefined)[];
@@ -184,7 +176,6 @@ function page(status: number, statusText: string): Response {
   });
 }
 
-/** An answer that never comes: the request fails with its signal's reason once that aborts. */
 function hang(signal: AbortSignal | null | undefined): Promise<Response> {
   const { promise, reject } = Promise.withResolvers<Response>();
   if (signal?.aborted) reject(signal.reason);
@@ -759,7 +750,6 @@ const kind = (name: string): Kind => {
   return found;
 };
 
-/** Takes the script's next step where it is a wait, ending the run's signal as it says. */
 function waitStep(run: Run): unknown {
   const next = run.script[run.cursor];
   if (next?.at !== "wait") return undefined;
@@ -833,11 +823,6 @@ function finalAfterLanding(event: Kind): boolean {
   }
 }
 
-/**
- * The rule, on its own: what follows each of `events`, read from what Dispatch and the secrets
- * broker say each is (`Kind`), and the write's state, its last attempt's own ending, and the
- * limits it has spent.
- */
 function oracle(events: readonly Kind[]): Decision[] {
   let landed = false;
   // The last attempt's own ending, where it had one: where the deadline ends a pause before
@@ -926,7 +911,6 @@ function oracle(events: readonly Kind[]): Decision[] {
   });
 }
 
-/** Drives one write through `script`. */
 async function drive(script: readonly Kind[]): Promise<{ run: Run; error?: unknown }> {
   const run: Run = {
     script,
@@ -1002,7 +986,6 @@ async function drive(script: readonly Kind[]): Promise<{ run: Run; error?: unkno
   }
 }
 
-/** Why `error` (or a resolved write, where it is undefined) is not `ending`; undefined where it is. */
 function mismatch(
   ending: Ending,
   error: unknown,
@@ -1052,12 +1035,6 @@ function mismatch(
   }
 }
 
-/**
- * What one run broke of the rule, if anything: a redirect followed; an attempt under another key;
- * an event after one the oracle says ends the write (the client asked again); the client stopping
- * after an event the oracle says it asks again after, while the script had nothing more to give
- * it (it gave up with its limits unspent); or an ending that is not the oracle's.
- */
 async function judge(script: readonly Kind[]): Promise<{ run: Run; findings: string[] }> {
   const { run, error } = await drive(script);
   const path = run.consumed.map((one) => one.name).join(" > ");
@@ -1244,7 +1221,6 @@ test("after a gateway page, a 400 text refusal echoing the key settles as Dispat
   );
 });
 
-/** The events of each kind of step that asks again, rotated along a path so each appears. */
 const ASKING_AGAIN: readonly (readonly Kind[])[] = [
   KINDS.filter((one) => one.role === "repeatable" && one.followsCommit === true),
   KINDS.filter(

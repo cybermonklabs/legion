@@ -1,13 +1,3 @@
-// packages/envoy-client/src/__tests__/broker-credential.test.ts
-//
-// The credential a machine makes out of the identities it holds: when a session uses it (only
-// when no bearer is configured at all, or when DISPATCH_TOKEN_BROKER tells it to hold its
-// credential at the broker), what it puts on a request, that it renews mid-session with nothing
-// restarted, that each session of one process trades under its own name and a session the host
-// has left keeps nothing, and that a pool machine has the same route. A person signed in on the
-// machine is broker-credential-signins.test.ts's; a pod session whose registration has not landed
-// is broker-credential-registration.test.ts's.
-
 import { expect, setDefaultTimeout, setSystemTime, test } from "bun:test";
 import { writeFileSync } from "node:fs";
 import * as path from "node:path";
@@ -99,8 +89,6 @@ test("told to hold its credential at the broker, a session reads no bearer varia
 });
 
 test("told to hold a credential it cannot trade for, a session writes Dispatch with nothing", async () => {
-  // The refusal is the point: a machine whose broker or identity has gone is one that writes
-  // nothing, never one that falls back to the bearer the box happens to hold.
   const broker = stubBroker(600);
   const env = {
     ...podEnvironment(broker.url, "http://dispatch.test"),
@@ -122,8 +110,6 @@ test("told to hold a credential it cannot trade for, a session writes Dispatch w
     "AGENT_SECRETS_MACHINE_IDENTITY names no identity this machine proves"
   );
 
-  // A pool machine trades here too, so a pool named without its own variables says which one is
-  // missing, as every other identity does, rather than reading as a machine with no route.
   const pool = await dispatchSettings(
     { ...env, AGENT_SECRETS_MACHINE_IDENTITY: "pool" },
     await noFile(env)
@@ -132,7 +118,6 @@ test("told to hold a credential it cannot trade for, a session writes Dispatch w
     "AGENT_SECRETS_MACHINE_AUDIENCE is required by AGENT_SECRETS_MACHINE_IDENTITY=pool"
   );
 
-  // A named identity missing its own variables still says which variable.
   const halfNamed = await dispatchSettings(
     { ...env, AGENT_SECRETS_MACHINE_TOKEN_FILE: "" },
     await noFile(env)
@@ -159,7 +144,6 @@ test("a DISPATCH_TOKEN_BROKER that is neither 1 nor unset is refused", async () 
   expect(resolution.enabled === false && resolution.error).not.toContain('"true"');
 });
 
-/** The Dispatch `env` resolves for a caller acting as `session`, which must be on. */
 async function dispatchOf(env: DispatchEnvironment, session: string): Promise<DispatchClient> {
   const resolution = await dispatchSettings(env, await noFile(env), { session });
   if (!resolution.enabled) throw new Error(`Dispatch is off: ${resolution.error}`);
@@ -167,7 +151,6 @@ async function dispatchOf(env: DispatchEnvironment, session: string): Promise<Di
   return new DispatchClient(resolution.url, resolution.credential);
 }
 
-/** The error `env` turns Dispatch off with; Dispatch on fails the test. */
 async function offError(env: DispatchEnvironment): Promise<string> {
   const resolution = await dispatchSettings(env, await noFile(env), { session: "session-one" });
   if (resolution.enabled) throw new Error("Dispatch is on");
@@ -212,8 +195,6 @@ test("DISPATCH_TOKEN_BROKER_AS_OF beside it asks for that cut", async () => {
 });
 
 test("the read settings take the broker route and read no DISPATCH_TOKEN", async () => {
-  // The shell holds a writing bearer too, in a variable and in the person's own envoy.json for
-  // the very server it reads: under the read settings neither is ever sent.
   const broker = stubBroker(600);
   const dispatch = stubDispatch();
   const env = {
@@ -232,7 +213,6 @@ test("the read settings take the broker route and read no DISPATCH_TOKEN", async
   ]);
   expect(JSON.stringify(dispatch.asked)).not.toContain(PERSON_TOKEN);
 
-  // With nothing to trade, Dispatch is off rather than written with the bearer the shell holds.
   const noBroker = await dispatchSettings({ ...env, AGENT_SECRETS_URL: "" }, config);
   expect(noBroker.enabled).toBe(false);
   expect(noBroker.enabled === false && noBroker.error).toContain(
@@ -269,7 +249,6 @@ test("DISPATCH_TOKEN_BROKER_READ other than 1 turns Dispatch off naming it", asy
     expect(error).not.toContain(`"${value}"`);
     expect(error).not.toContain(`'${value}'`);
   }
-  // Unset or blank, it reads as off, and the bearer is the credential.
   const blank = await dispatchSettings(
     { ...env, DISPATCH_TOKEN_BROKER_READ: "  " },
     await noFile(env)
@@ -333,7 +312,6 @@ test("the Envoy listener's and NATS's trades ask for no scope under the read set
   if (!envoy.enabled) throw new Error(`Envoy is off: ${envoy.error ?? envoy.notice}`);
   const listener = await envoy.credential?.headers("GET", `${dispatch.url}/v1/interests/a`);
   const nats = await brokerTokenFor(env, "session-one")();
-  // Dispatch's again: its own client answers out of the token it holds.
   await (await dispatchOf(env, "session-one")).listAllIssues({});
 
   expect(
@@ -383,8 +361,6 @@ test("a person's trade under the read setting sends no launcher_credential", asy
   // Absent, a read trade's launcher_credential reads as declined, and a person's trade may not
   // send `false`.
   expect(trade?.form.has(FORM_LAUNCHER_CREDENTIAL)).toBe(false);
-  // The token is bound to the holder's key, and Dispatch's proof is signed with it, never with
-  // the box key the sign-in is proved by.
   const [holderJwk, dispatchJwk] = [trade?.holder, dispatch.asked[0]?.proof].map(
     (proof) =>
       JSON.parse(Buffer.from((proof ?? "").split(".")[0] ?? "", "base64url").toString("utf8"))
@@ -407,8 +383,6 @@ test("with no bearer at all, the session's credential is its own identity traded
 
   await new DispatchClient(resolution.url, resolution.credential).listAllIssues({});
 
-  // One trade of the pod's own token, under the session this caller named: nothing in the
-  // environment does.
   expect(broker.trades.length).toBe(1);
   expect(broker.trades[0]?.form.get("subject_token")).toBe(projectedToken);
   expect(broker.trades[0]?.form.get("session")).toBe("example-worker-session");
@@ -470,7 +444,6 @@ test("each session of one process trades under its own name, read at every trade
   await new DispatchClient(resolution.url, resolution.credential).listAllIssues({});
   current = "session-two";
   await new DispatchClient(resolution.url, resolution.credential).listAllIssues({});
-  // Back to the first: its client is the one this process already made, so no third trade.
   current = "session-one";
   await new DispatchClient(resolution.url, resolution.credential).listAllIssues({});
 
@@ -530,8 +503,6 @@ function sessionBroker(): { url: string; sessions: string[]; sessionOf: Map<stri
   return { url: `http://127.0.0.1:${server.port}`, sessions, sessionOf };
 }
 
-/** One call the stub listener was sent: the session its body acts as, and the token it
- *  presented. */
 interface Acted {
   readonly path: string;
   readonly body: string;
@@ -617,7 +588,6 @@ test("a role handed back for the session this process left presents that session
     delivery: { consumer: true, epoch: "epoch-1" },
   });
 
-  // Each call presented a token the broker minted for the session its body acts as.
   expect(
     listener.acted.map((one) => [one.path, one.body, broker.sessionOf.get(one.token)])
   ).toEqual([
@@ -625,8 +595,6 @@ test("a role handed back for the session this process left presents that session
     ["/v1/interests/unsubscribe", "session-one", "session-one"],
     ["/v1/interests/subscribe", "session-two", "session-two"],
   ]);
-  // One trade per session, and the session this process left answered out of the token it
-  // already held rather than trading again.
   expect(broker.sessions).toEqual(["session-one", "session-two"]);
 });
 
@@ -669,13 +637,10 @@ test("a session the host has left keeps no key and no renewing token", async () 
   expect(broker.sessions).toEqual(["session-one", "session-two"]);
 
   forgetBrokerSession("session-one");
-  // The session left has nothing to present any more, so a call for it trades afresh, as one
-  // this process had never traded for does.
   await client.unsubscribe({
     sessionID: "session-one",
     topics: ["notifications.role.controller"],
   });
-  // The session running now was untouched by the drop: it still answers out of its own token.
   await subscribeAs("session-two");
   expect(broker.sessions).toEqual(["session-one", "session-two", "session-one"]);
 });
@@ -703,7 +668,6 @@ test("a pool machine has a route: Dispatch and the listener are given its broker
   if (!dispatch.enabled) throw new Error(`Dispatch is off: ${dispatch.error}`);
   expect(dispatch.credential.scheme).toBe("DPoP");
 
-  // An identity this client cannot prove at all is still a mistake in the deployment.
   const unknown = await envoySettings(
     { ...env, AGENT_SECRETS_MACHINE_IDENTITY: "nonsense" },
     await noFile(env),
@@ -728,7 +692,6 @@ test("stale() has the session's client drop its token, so its next headers() tra
     `DPoP ${broker.trades[1]?.token}`
   );
 
-  // A session a call names is told apart as `headers` tells it apart: only its client drops.
   await credential.headers("POST", url, "session-two");
   credential.stale?.("session-two");
   expect((await credential.headers("POST", url, "session-two")).Authorization).toBe(
@@ -757,23 +720,19 @@ test("stale() for a presentation drops that presentation's token alone, never th
   const url = "http://dispatch.test/api/v1/issues";
 
   const deadOne = await credential.headers("GET", url);
-  // The host moves to another session while Dispatch answers the first presentation.
   session = "session-two";
   const two = await credential.headers("GET", url);
   expect(broker.trades).toHaveLength(2);
 
   credential.stale?.(undefined, deadOne);
-  // The session the host is on now keeps its token: no trade.
   expect((await credential.headers("GET", url)).Authorization).toBe(two.Authorization);
   expect(broker.trades).toHaveLength(2);
-  // The session whose token was dead trades afresh when it is next presented.
   session = "session-one";
   expect((await credential.headers("GET", url)).Authorization).toBe(
     `DPoP ${broker.trades[2]?.token}`
   );
   expect(broker.trades).toHaveLength(3);
 
-  // A presentation told stale after its client traded a fresher token leaves the fresher one.
   const fresher = await credential.headers("GET", url);
   credential.stale?.(undefined, deadOne);
   expect((await credential.headers("GET", url)).Authorization).toBe(fresher.Authorization);

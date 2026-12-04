@@ -45,7 +45,6 @@ describe("searchAnswer: degraded wording", () => {
     expect(text).toContain(
       "Searched by keyword only: meaning search was unavailable for this request."
     );
-    // The degraded line follows the count line and precedes the first result line.
     expect(text.split("\n")).toEqual([
       '1 result for "astrolabe" (9 ms)',
       "Searched by keyword only: meaning search was unavailable for this request.",

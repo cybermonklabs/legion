@@ -38,26 +38,20 @@ import { stubBroker } from "./stub";
 
 const makeDirectory = temporaryDirectories("renewal-cycle");
 
-/** This file's person's machine environments, each in a directory of its own ({@link boxes}). */
 const box = boxes(makeDirectory);
 
 const PERSON = "ada@example.com";
 
-/** How far the clock moves between two calls. */
 const STEP_SECONDS = 10;
 
-/** How many lives of the access token a row runs across. */
 const LIVES = 6;
 
-/** What a row holds its client to in every life of the access token, as the row states it. */
 interface Bounds {
   readonly tradesPerLife: number;
   readonly refreshesPerLife: number;
-  /** Refreshes come more than this many seconds apart. */
   readonly refreshGap: number;
 }
 
-/** One row's client and what it is held to. */
 interface Cycle extends Bounds {
   readonly client: BrokerTokenClient;
   readonly trades: () => number;
@@ -66,18 +60,11 @@ interface Cycle extends Bounds {
   readonly afterCall?: () => Promise<void>;
 }
 
-/** What a row's client did over its span. */
 interface Counted {
   readonly trades: number;
   readonly refreshes: number;
 }
 
-/**
- * Builds `client`'s cycle at an access-token life of `life` seconds from `start`, held to
- * `bounds`, calls its client's `token()` every {@link STEP_SECONDS} across {@link LIVES} lives,
- * and after each call holds the trades and the refreshes of the last life, and the time since the
- * last refresh, to the row's bounds, naming the client, S and the call that broke one.
- */
 async function run(client: Client, life: number, start: number, bounds: Bounds): Promise<Counted> {
   const cycle = await client.cycle(life, start, bounds);
   const name = `${client.name} at S = ${life} s`;
@@ -205,15 +192,11 @@ async function personCycle(life: number, start: number, bounds: Bounds): Promise
 /** How long a row may take: every call is a turn of the event loop, and a trade a request. */
 const ROW_MS = 120_000;
 
-/** A row's client: its name, which the row's title and `run`'s failures carry, and the builder of
- *  its cycle at a life from a start, held to the row's bounds. */
 interface Client {
   readonly name: string;
   readonly cycle: (life: number, start: number, bounds: Bounds) => Promise<Cycle>;
 }
 
-/** A device login's read or plain client ({@link deviceLoginCycle}), whose file an older build
- *  rewrites where `olderBuild` is set. */
 function deviceLoginClient(read: boolean, olderBuild = false): Client {
   return {
     name: `a device login's ${read ? "read" : "plain"} client${olderBuild ? " whose file an older build rewrote" : ""}`,

@@ -43,7 +43,6 @@ export function messageFor(error: unknown): string {
   return scrub(hint === undefined ? message : `${message}; ${hint}`);
 }
 
-/** True when `error` is a Node errno error carrying `code` (ENOENT, EPERM, …). */
 export function hasErrnoCode(error: unknown, code: string): boolean {
   return error instanceof Error && "code" in error && error.code === code;
 }
@@ -100,8 +99,6 @@ const SERVER_ERROR_CODES: Record<string, true> = {
   NATS_PROTOCOL_ERR: true,
 };
 
-/** What a log says of a server's `-ERR` text: nats-server's own fixed words where the text is
- *  one of them, and otherwise that the text is withheld. */
 function serverText(code: string, text: string): string {
   const said = text
     .trim()

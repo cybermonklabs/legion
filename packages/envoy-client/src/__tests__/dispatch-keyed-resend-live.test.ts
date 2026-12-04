@@ -31,7 +31,6 @@ const PERSON = "alice";
 const SESSION = "session-keyed-resend-live";
 /** The project whose issue each row comments on. */
 const PROJECT = "KEYED";
-/** The comment body each row writes, which it then counts on the issue. */
 const BODY = "The write whose first attempt the caller lookup refused.";
 
 /**
@@ -45,7 +44,6 @@ const SERVICE_TOKEN = [
   "c2lnbmF0dXJlLW5vdGhpbmctdmVyaWZpZXM",
 ].join(".");
 
-/** One attempt the client made, as the row's own fetch saw it. */
 interface Attempt {
   readonly key: string | null;
   /** Whether the attempt presented the JWT-shaped bearer rather than the stack's own token. */
@@ -56,7 +54,6 @@ interface Attempt {
   readonly code: string | null;
 }
 
-/** A refusal's `code`, where its body is JSON that carries one as a string. */
 async function refusalCode(response: Response): Promise<string | null> {
   try {
     const body = (await response.json()) as { code?: unknown };
@@ -76,14 +73,12 @@ describe.skipIf(!dispatchStackEnabled)(
   () => {
     let stack: DispatchStack | undefined;
 
-    /** The running server, or the error that says why no row can run. */
     function server(): DispatchStack {
       const running = stack;
       if (running === undefined) throw new Error("the Dispatch stack did not start");
       return running;
     }
 
-    /** One request as the person the header identity names. */
     async function asPerson<T>(method: string, route: string, body?: unknown): Promise<T> {
       const response = await fetch(`${server().url}${route}`, {
         method,
@@ -95,7 +90,6 @@ describe.skipIf(!dispatchStackEnabled)(
       return JSON.parse(text) as T;
     }
 
-    /** The issue's comments as the server holds them now, by body. */
     async function commentBodies(issue: string): Promise<string[]> {
       const listed = await asPerson<{ body: string }[]>("GET", `/api/v1/issues/${issue}/comments`);
       return listed.map((comment) => comment.body);
@@ -111,11 +105,6 @@ describe.skipIf(!dispatchStackEnabled)(
       return issue.key;
     }
 
-    /**
-     * A client whose credential presents the JWT-shaped bearer on its first request when
-     * `refusedFirst`, and the stack's own token on every other, and whose fetch records every
-     * attempt.
-     */
     function clientPresenting(refusedFirst: boolean): { client: DispatchClient; made: Attempt[] } {
       const made: Attempt[] = [];
       let service = refusedFirst;

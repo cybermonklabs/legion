@@ -1,5 +1,3 @@
-// packages/cipher-client/src/projected-token.ts
-
 import { readFile } from "node:fs/promises";
 import { readErrorCode } from "./error-text";
 import type { SubjectToken, TokenSource } from "./source";

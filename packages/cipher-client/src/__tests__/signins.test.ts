@@ -30,7 +30,6 @@ import {
 import { refusalOf } from "./stub";
 
 const makeDirectory = temporaryDirectories("broker-signins");
-/** The sign-in client's secret, as its file holds it. */
 const CLIENT_SECRET = fixtureSecret("client");
 
 test("the directory is the variable's, else the XDG state directory's, else HOME's", () => {
@@ -70,7 +69,6 @@ test("one sign-in is the one a session acts under, read as Go wrote it", async (
   await writeSignIn(dir, ada);
   expect(await chooseSignIn({ [SIGNIN_DIR_VAR]: dir })).toEqual(ada);
   expect(await listSignIns(dir)).toEqual([ada]);
-  // The XDG state directory finds the same record.
   const state = makeDirectory();
   await writeSignIn(join(state, "agent-secrets", "signins"), ada);
   expect(await chooseSignIn({ XDG_STATE_HOME: state, HOME: "/nonexistent" })).toEqual(ada);
@@ -91,7 +89,6 @@ test("two sign-ins and nobody named is refused naming both, until one is named",
   const ada = await signedIn("ada@example.com");
   await writeSignIn(dir, grace);
   await writeSignIn(dir, ada);
-  // By person, whatever the order of the files.
   expect((await listSignIns(dir)).map((record) => record.person)).toEqual([
     "ada@example.com",
     "grace@example.com",
@@ -100,7 +97,6 @@ test("two sign-ins and nobody named is refused naming both, until one is named",
   expect(refusal?.message).toBe(
     `2 people are signed in on this machine (ada@example.com, grace@example.com), so this session must say which one it acts for: set ${PERSON_VAR} to one of them`
   );
-  // Each named, whatever the case and the whitespace of the variable.
   expect(
     await chooseSignIn({ [SIGNIN_DIR_VAR]: dir, [PERSON_VAR]: " GRACE@example.com " })
   ).toEqual(grace);
@@ -125,11 +121,9 @@ test("with the person trade off, no sign-in is chosen and the store is not read"
   const ada = await signedIn("ada@example.com");
   await writeSignIn(dir, ada);
   expect(await chooseSignIn({ [SIGNIN_DIR_VAR]: dir, [PERSON_TRADE_VAR]: "off" })).toBeUndefined();
-  // Its whitespace is trimmed.
   expect(
     await chooseSignIn({ [SIGNIN_DIR_VAR]: dir, [PERSON_TRADE_VAR]: " off\n" })
   ).toBeUndefined();
-  // A directory that is a file, which the store cannot read, refuses nothing either.
   const notADirectory = join(makeDirectory(), "signins");
   await writeFile(notADirectory, "not a directory\n");
   expect(
@@ -138,9 +132,7 @@ test("with the person trade off, no sign-in is chosen and the store is not read"
   expect(
     await chooseSignIn({ [SIGNIN_DIR_VAR]: notADirectory, [PERSON_TRADE_VAR]: "off" })
   ).toBeUndefined();
-  // Blank is unset: the one record is chosen.
   expect(await chooseSignIn({ [SIGNIN_DIR_VAR]: dir, [PERSON_TRADE_VAR]: " " })).toEqual(ada);
-  // Any other value is refused naming the variable and quoting the value, before the store.
   const refusal = await refusalOf(() =>
     chooseSignIn({ [SIGNIN_DIR_VAR]: notADirectory, [PERSON_TRADE_VAR]: "no" })
   );
@@ -161,7 +153,6 @@ test("a record missing a person, a refresh token or a box key is refused naming 
     expect(refusal?.message, member).toBe(
       `the sign-in at ${path} names no person, no refresh token or no box key; run: ${SIGNIN_COMMAND}`
     );
-    // The refusal carries nothing the record keeps.
     expect(refusal?.message).not.toContain(ada.refresh_token);
   }
 });
@@ -171,7 +162,6 @@ test("a record that is no JSON is refused naming its file, and quotes none of it
   const ada = await signedIn("ada@example.com");
   const path = signInPath(dir, ada.person);
   await mkdir(dir, { recursive: true, mode: 0o700 });
-  // A record cut short in the middle of its refresh token.
   const whole = JSON.stringify(ada, null, 2);
   await writeFile(path, whole.slice(0, whole.indexOf(ada.refresh_token) + 8), { mode: 0o600 });
   const refusal = await refusalOf(() => listSignIns(dir));
@@ -179,7 +169,6 @@ test("a record that is no JSON is refused naming its file, and quotes none of it
     `read the sign-in at ${path}: it is not JSON; run: ${SIGNIN_COMMAND}`
   );
   expect(refusal?.message).not.toContain(ada.refresh_token.slice(0, 8));
-  // A member of the wrong type is refused naming it.
   await writeFile(path, JSON.stringify({ ...ada, person: 7 }), { mode: 0o600 });
   expect((await refusalOf(() => listSignIns(dir)))?.message).toBe(
     `read the sign-in at ${path}: its person is not a string; run: ${SIGNIN_COMMAND}`

@@ -1,11 +1,3 @@
-// packages/envoy-client/src/__tests__/broker-credential-signins.test.ts
-//
-// The credential where a person signed in on the machine: that it trades that person under the
-// right session name, apart from the session the machine trades its own identity under, that a
-// client it failed to make is not kept, that it remembers a sign-in the broker or the issuer
-// refused for good, and that it never trades the machine in the person's place, unless the
-// process turned the person trade off. With nobody signed in, both callers trade the machine.
-
 import { expect, setDefaultTimeout, test } from "bun:test";
 import { writeFileSync } from "node:fs";
 import { rm } from "node:fs/promises";
@@ -54,23 +46,14 @@ const PERSON = "ada@example.com";
 const CLIENT_ID = "example-device-client";
 /** The name this machine trades its own identity under, as a daemon's environment sets it. */
 const MACHINE_SESSION = "legion-demo-controller";
-/** What the broker answers a trade proved with the box key of a sign-in its person revoked. */
 const REVOKED = `${PERSON} revoked this machine's sign-in, so the key this proof was signed with trades nothing. Sign in again with \`agent-secrets login\`.`;
 
-/** One trade the stub broker was asked, the thumbprint of the key its proof was signed with, and
- *  the access token it answered, none where it refused the trade. */
 interface ProvedTrade {
   readonly form: URLSearchParams;
   readonly thumbprint: string;
   readonly token: string | undefined;
 }
 
-/**
- * A broker that mints a random token good for ten minutes for every trade, kept with the trade,
- * except a trade proved with a key whose thumbprint `revoked` holds, which it refuses as it
- * refuses a sign-in its person revoked, and one proved with a key `away` holds, which it answers
- * 503, as a broker that is down for that one.
- */
 function signInBroker(): {
   url: string;
   trades: ProvedTrade[];
@@ -115,8 +98,6 @@ function signInBroker(): {
   return { url: `http://127.0.0.1:${server.port}`, trades, revoked, away };
 }
 
-/** The issuer {@link PERSON}'s sign-in is renewed at, stopped after the test; `answer` replaces
- *  a refresh's answer where it gives one. */
 async function issuerFor(answer?: (count: number) => IssuerAnswer | undefined) {
   const issuer = await stubIssuer({
     clientId: CLIENT_ID,
@@ -158,7 +139,6 @@ async function signedInPod(
   };
 }
 
-/** A Dispatch client of `env` for a caller acting as `session`, or as none. */
 async function dispatchOf(env: DispatchEnvironment, session?: string): Promise<DispatchClient> {
   const resolution = await dispatchSettings(
     env,
@@ -169,7 +149,6 @@ async function dispatchOf(env: DispatchEnvironment, session?: string): Promise<D
   return new DispatchClient(resolution.url, resolution.credential);
 }
 
-/** The words `call` failed with; a call that succeeds fails the test. */
 async function refusalOf(call: Promise<unknown>): Promise<string> {
   return await call.then(
     () => {
@@ -224,7 +203,6 @@ test("a caller acting as no session and one acting as AGENT_SECRETS_SESSION's se
   await asMachineSession();
   await asNone();
   await asMachineSession();
-  // A process that has traded nothing yet, whose first caller is the other one.
   forgetBrokerClients();
   await asMachineSession();
   await asNone();
@@ -237,7 +215,6 @@ test("a caller acting as no session and one acting as AGENT_SECRETS_SESSION's se
     MACHINE_SESSION,
     signInSessionName(record),
   ]);
-  // Every call presents the token its own caller's trade was answered.
   expect(dispatch.asked.map((one) => one.authorization)).toEqual([
     `DPoP ${broker.trades[0]?.token}`,
     `DPoP ${broker.trades[1]?.token}`,
@@ -264,8 +241,6 @@ test("with nobody signed in, a caller acting as no session and one acting as AGE
   await (await dispatchOf(env, MACHINE_SESSION)).listAllIssues({});
   await (await dispatchOf(env)).listAllIssues({});
 
-  // Every trade is the machine's identity under the session AGENT_SECRETS_SESSION names, and every
-  // call presents a token the broker answered.
   expect(broker.trades.length).toBeGreaterThan(0);
   for (const trade of broker.trades) {
     expect([trade.form.get("subject_token"), trade.form.get("session")]).toEqual([
@@ -316,8 +291,6 @@ test("a sign-in the broker refused for good fails every later call in its words,
   );
   const asked = issuer.requests.length;
 
-  // The same session's later calls, Dispatch's and the listener's alike, are refused in the same
-  // words with no refresh at the issuer, no trade at the broker and no request to Dispatch.
   expect(await refusalOf((await dispatchOf(env, "ses_01a9")).listAllIssues({}))).toBe(refused);
   const listener = await envoySettings(env, await noFile(env), {
     nats: false,
@@ -331,7 +304,6 @@ test("a sign-in the broker refused for good fails every later call in its words,
   ).toBe(refused);
   expect(issuer.requests).toHaveLength(asked);
   expect(dispatch.asked).toHaveLength(0);
-  // The one trade made is the person's: the machine is never traded in the person's place.
   expect(broker.trades.map((trade) => trade.form.get("subject_token_type"))).toEqual([
     SUBJECT_TOKEN_TYPE_PERSON,
   ]);
@@ -347,7 +319,6 @@ test("after a refusal, a new sign-in with a new box key gets a client of its own
   const client = await dispatchOf(env, "ses_01a9");
   expect(await refusalOf(client.listAllIssues({}))).toContain("agent-secrets login");
 
-  // `agent-secrets login` again: a new box key, written over the person's record.
   const renewed = await signedIn(PERSON, { client_id: CLIENT_ID });
   await writeSignIn(signins, renewed);
   await client.listAllIssues({});
@@ -381,7 +352,6 @@ test("a write whose person signs out between two attempts ends unsettled, presen
       const key = request.headers.get("Idempotency-Key") ?? "";
       asked.push({ authorization: request.headers.get("Authorization") ?? "", key });
       if (request.method === "POST" && asked.length === 1) {
-        // The person signs out while Dispatch answers the write's first attempt.
         await rm(signInPath(signins, (renewed as SignInRecord).person));
         return Response.json(
           { code: "UNAVAILABLE", error: "the database is restarting" },
@@ -403,7 +373,6 @@ test("a write whose person signs out between two attempts ends unsettled, presen
   broker.revoked.add(revoked.thumbprint);
   const client = await dispatchOf(pod.env, "ses_01a9");
   expect(await refusalOf(client.listAllIssues({}))).toContain("agent-secrets login");
-  // Signed in again: the write's first attempt goes as the person.
   renewed = await signedIn(PERSON, { client_id: CLIENT_ID });
   await writeSignIn(signins, renewed);
 
@@ -420,8 +389,6 @@ test("a write whose person signs out between two attempts ends unsettled, presen
     "would present as another identity"
   );
   expect(asked).toHaveLength(1);
-  // The revoked sign-in's trade, the renewed one's, which the attempt went out as, and then the
-  // machine's, whose token never reached Dispatch.
   expect(
     broker.trades.map((trade) => [trade.form.get("subject_token_type"), trade.thumbprint])
   ).toEqual([
@@ -445,12 +412,10 @@ test("a new sign-in closes the client it replaces, so a client whose trades were
   broker.revoked.add(revoked.thumbprint);
   const client = await dispatchOf(env, "ses_01a9");
   expect(await refusalOf(client.listAllIssues({}))).toContain("agent-secrets login");
-  // Signed in again, with a key the broker is down for.
   const failing = await signedIn(PERSON, { client_id: CLIENT_ID });
   broker.away.add(failing.thumbprint);
   await writeSignIn(signins, failing);
   expect(await refusalOf(client.listAllIssues({}))).toContain("HTTP 503");
-  // Signed in once more: that sign-in's client replaces the failing one's.
   const working = await signedIn(PERSON, { client_id: CLIENT_ID });
   await writeSignIn(signins, working);
   await client.listAllIssues({});
@@ -501,10 +466,7 @@ test("a process that turns the person trade off writes Dispatch as the machine w
   const { env } = await signedInPod(broker.url, dispatch.url, issuer.url, [record]);
 
   await (await dispatchOf({ ...env, [PERSON_TRADE_VAR]: "off" }, "ses_01a9")).listAllIssues({});
-  // Nobody's sign-in was renewed for it.
   expect(issuer.requests).toHaveLength(0);
-  // The setting is in the client's key, so the process without it is answered a client of its
-  // own, which trades the person.
   await (await dispatchOf(env, "ses_01a9")).listAllIssues({});
 
   expect(
@@ -518,7 +480,6 @@ test("a process that turns the person trade off writes Dispatch as the machine w
     [SUBJECT_TOKEN_TYPE_KUBERNETES, projectedToken, false, "ses_01a9"],
     [SUBJECT_TOKEN_TYPE_PERSON, issuer.idTokens[0], true, "ses_01a9"],
   ]);
-  // The machine's proof is signed with a key of this process's, the person's with the box key.
   expect(broker.trades[0]?.thumbprint).not.toBe(record.thumbprint);
   expect(broker.trades[1]?.thumbprint).toBe(record.thumbprint);
   expect(dispatch.asked.map((one) => one.authorization)).toEqual([
