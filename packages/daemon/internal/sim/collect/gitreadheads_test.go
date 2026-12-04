@@ -14,6 +14,7 @@ import (
 
 	"github.com/sjawhar/legion/daemon/internal/fixturegit"
 	"github.com/sjawhar/legion/daemon/internal/sim/raw"
+	"github.com/sjawhar/legion/daemon/internal/sim/window"
 )
 
 // A run asks git whether a head conflicts with the base branch only to decide a read of a merge
@@ -130,56 +131,45 @@ func TestAWindowThatLoggedNoReadMergesTheHeadsStandingAtTheStretchEnds(t *testin
 	t.Parallel()
 	clone, bases, heads := readHeadRepository(t)
 	whole := []int{1, 2, 3}
-	// The stretches the reader of the raw directory reads from these lines, and builds a read
-	// of a merge state at the end of each of: a conflict sends the issue back from testing at
-	// one o'clock, which ends the first, and its merge at six ends the second.
-	stretches := raw.StretchEndsOfLines(noReadManifest(t), noReadLines(t))
-	var ended []string
-	for _, end := range stretches["ACME-1"] {
-		ended = append(ended, end.Move.At.UTC().Format("15:04"))
-	}
-	if want := []string{"13:00", "18:00"}; !slices.Equal(ended, want) {
-		t.Fatalf("the stretches of ACME-1's recorded work end at %v, want %v, which these rows are of", ended, want)
+	// The stretches of the issue's recorded work the reader of the raw directory gives, and
+	// builds a read of a merge state at the end of each of: a conflict sends the issue back
+	// from testing at one o'clock, which ends the first, and its merge at six ends the second.
+	ends := []raw.StretchEnd{
+		{Phase: "testing", Opened: headMoment(t, "11:00"), Conflict: true,
+			Move: window.PhaseMove{At: headMoment(t, "13:00"), From: "testing", To: "implementing",
+				Trigger: "conflict", Cause: "conflict"}},
+		{Phase: "merging", Opened: headMoment(t, "15:00"),
+			Move: window.PhaseMove{At: headMoment(t, "18:00"), From: "merging", To: "done",
+				Trigger: "pull_request_merged"}},
 	}
 	for _, row := range []struct {
 		name string
-		// headRef is the branch the pull request's head stands on, and moved says whether the
-		// issue's Dispatch events move the pull request to it: either tells whose it is.
-		headRef string
-		moved   bool
-		want    [][]int
+		// of says whether the record makes #10 the issue's own pull request.
+		of   bool
+		want [][]int
 	}{
 		{
 			name: "the heads standing at the two stretch ends are merged, and the head between them is not",
-			// The pull request is the issue's by the branch its head stands on, as the reader
-			// reads a pull request nothing else names for an issue.
-			headRef: "legion/ACME-1",
-			want:    [][]int{whole, nil, whole},
+			of:   true,
+			want: [][]int{whole, nil, whole},
 		},
 		{
-			name:    "a pull request moved to the issue is the issue's own",
-			headRef: "person-1/work",
-			moved:   true,
-			want:    [][]int{whole, nil, whole},
-		},
-		{
-			name:    "a pull request of no issue of the window's project has no stretch, and no head of it is merged",
-			headRef: "person-1/work",
-			want:    [][]int{nil, nil, nil},
+			name: "a pull request of no issue of the window's project has no stretch, and no head of it is merged",
+			want: [][]int{nil, nil, nil},
 		},
 	} {
 		t.Run(row.name, func(t *testing.T) {
 			var argv [][]string
-			facts := &issueFacts{repo: "acme/repo-1"}
-			if row.moved {
-				facts.attributions = []raw.DispatchAttribution{{Repo: "acme/repo-1", Number: 10, To: "ACME-1"}}
+			work := raw.RecordedWork{Issues: map[raw.PullKey]string{},
+				Ends: map[string][]raw.StretchEnd{"ACME-1": ends}}
+			if row.of {
+				work.Issues[raw.PullKey{Repo: "acme/repo-1", Number: 10}] = "ACME-1"
 			}
 			c := &collection{out: t.TempDir(), files: map[string]string{},
-				cfg:       Config{Project: "ACME", OnGit: func(line []string) { argv = append(argv, line) }},
-				guard:     &gitGuard{limit: DefaultMemoryCap},
-				verdicts:  map[commitPair]mergeVerdict{},
-				issues:    map[string]*issueFacts{"ACME-1": facts},
-				stretches: stretches}
+				cfg:      Config{Project: "ACME", OnGit: func(line []string) { argv = append(argv, line) }},
+				guard:    &gitGuard{limit: DefaultMemoryCap},
+				verdicts: map[commitPair]mergeVerdict{},
+				work:     work}
 			r, pulls := readHeadReads(t, bases, heads, nil)
 			// The heads stand at ten, two and four, so the head standing at the end of the
 			// first stretch is the first and the head standing at the end of the second is the
@@ -188,7 +178,7 @@ func TestAWindowThatLoggedNoReadMergesTheHeadsStandingAtTheStretchEnds(t *testin
 				pulls[0].heads[place].At = headMoment(t, clock)
 				r.timelines[10][place].At = headMoment(t, clock)
 			}
-			r.pulls = map[int]raw.PullRequest{10: {Number: 10, HeadRef: row.headRef, Created: headMoment(t, "10:00")}}
+			r.pulls = map[int]raw.PullRequest{10: {Number: 10, Created: headMoment(t, "10:00")}}
 			lines := writeRepoGit(t, c, r, pulls, clone, newGitKept())
 
 			var want []string
@@ -231,53 +221,6 @@ func TestAWindowThatLoggedNoReadMergesTheHeadsStandingAtTheStretchEnds(t *testin
 			}
 		})
 	}
-}
-
-// noReadManifest is the window the rows of a log that holds no read of a merge state collect:
-// a day of one part, which the boot line of noReadLines stands at.
-func noReadManifest(t *testing.T) raw.RawManifest {
-	t.Helper()
-	return raw.RawManifest{
-		Format:  raw.RawFormat,
-		Project: "ACME",
-		From:    headMoment(t, "09:00"),
-		To:      headMoment(t, "20:00"),
-		Parts: []raw.RawPart{{Start: headMoment(t, "09:00"), Release: "legion-v20.42.5",
-			Commit: strings.Repeat("a", 40), Rule: "legion-v20.42.5"}},
-	}
-}
-
-// noReadLines is the daemon's lines of that window: the boot its part stands at, the slot the
-// issue holds over its work, and the issue's phase moves, with no read of a merge state at all,
-// as every window of a deployment before the release that wrote those reads holds none.
-func noReadLines(t *testing.T) []raw.LogLine {
-	t.Helper()
-	moved := func(clock, from, to, trigger string) string {
-		return fmt.Sprintf(`{"time":%q,"level":"INFO","msg":"workflow: phase changed","issue":"ACME-1",`+
-			`"tree":"ACME-1","from":%q,"to":%q,"trigger":%q,"status":"in_progress"}`,
-			headMoment(t, clock).Format(time.RFC3339), from, to, trigger)
-	}
-	texts := []string{
-		`{"time":"2001-03-05T09:30:00Z","level":"INFO","msg":"legion daemon started","project":"ACME","admissionCap":4}`,
-		`{"time":"2001-03-05T10:00:00Z","level":"INFO","msg":"admission: slot taken","issue":"ACME-1","slots":1,"cap":4}`,
-		moved("11:00", "implementing", "testing", "implementation_ready"),
-		moved("13:00", "testing", "implementing", "conflict"),
-		moved("15:00", "implementing", "testing", "implementation_ready"),
-		moved("17:00", "testing", "merging", "tester_passed"),
-		moved("18:00", "merging", "done", "pull_request_merged"),
-	}
-	lines := make([]raw.LogLine, 0, len(texts))
-	for _, text := range texts {
-		line, err := raw.ParseLogLine([]byte(text))
-		if err != nil {
-			t.Fatalf("the line %s: %v", text, err)
-		}
-		if line == nil {
-			t.Fatalf("the reader keeps no line of %s, so these rows read nothing of it", text)
-		}
-		lines = append(lines, line)
-	}
-	return lines
 }
 
 // A collection before this one that merged every head with the base commits of its chain kept

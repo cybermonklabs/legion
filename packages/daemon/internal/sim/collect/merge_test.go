@@ -15,7 +15,7 @@ import (
 // itself.
 func TestABatchOfMergesGivesTheVerdictsOneMergeAProcessGives(t *testing.T) {
 	t.Parallel()
-	dir, base1, base2, base3, head10, head20 := buildRepository(t)
+	dir, base1, base2, base3, head10, head20, _ := buildRepository(t)
 	ran := &gitCommands{}
 	clone := &gitClone{dir: dir, guard: &gitGuard{limit: DefaultMemoryCap}, onGit: ran.record}
 	pairs := []commitPair{{one: base2, two: head10}, {one: base3, two: head10}, {one: base1, two: head20}}
@@ -59,7 +59,7 @@ func TestABatchOfMergesGivesTheVerdictsOneMergeAProcessGives(t *testing.T) {
 // requests stands alone, so each of them reads the fallback its own way.
 func TestABatchGitCutsShortIsMergedOneCommandEach(t *testing.T) {
 	t.Parallel()
-	dir, _, base2, base3, head10, _ := buildRepository(t)
+	dir, _, base2, base3, head10, _, _ := buildRepository(t)
 	lacking := strings.Repeat("f", 40)
 	pairs := []commitPair{{one: base2, two: head10}, {one: lacking, two: head10}, {one: base3, two: head10}}
 
@@ -110,7 +110,7 @@ func TestABatchGitCutsShortIsMergedOneCommandEach(t *testing.T) {
 // blobs it writes until the command ends.
 func TestAPairAskedTwiceIsMergedOnce(t *testing.T) {
 	t.Parallel()
-	dir, _, base2, _, head10, _ := buildRepository(t)
+	dir, _, base2, _, head10, _, _ := buildRepository(t)
 	ran := &gitCommands{}
 	clone := &gitClone{dir: dir, guard: &gitGuard{limit: DefaultMemoryCap}, onGit: ran.record}
 	pair := commitPair{one: base2, two: head10}

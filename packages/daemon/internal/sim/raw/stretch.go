@@ -68,38 +68,6 @@ func StretchEnds(iss *window.Issue) []StretchEnd {
 	return out
 }
 
-// StretchEndsOfLines is the end of each stretch of each issue's recorded work, by the issue's
-// key, read from the daemon's own lines: the trace a window is built from runs over them, and
-// its moves, its work segments and its merge forward rounds are read as StretchEnds reads a
-// window's issue, so a collector that holds the lines and no window names the stretches the
-// reader of its raw directory will name, and so the same heads (buildStretchReads).
-//
-// It takes the lines alone. The trace a window is built from reads the issues' Dispatch events
-// beside them, which bear on an issue's work segments and so on the moment its recorded work
-// began, and on nothing else the stretches rest on: its phase moves and its merge forward
-// rounds are the lines' own.
-//
-// A part of the window no `legion daemon started` line of the lines stands at, which the reader
-// of a raw directory refuses, leaves the stretches read under the rule of the daemon's main
-// release, which moves no phase move of theirs.
-func StretchEndsOfLines(manifest RawManifest, lines []LogLine) map[string][]StretchEnd {
-	parts, err := resolveParts(manifest, lines)
-	if err != nil {
-		parts = nil
-	}
-	trace := buildTrace(manifest, parts, lines, nil)
-	ends := make(map[string][]StretchEnd, len(trace.issues))
-	for key, traced := range trace.issues {
-		iss := &window.Issue{Key: key}
-		iss.Timeline.Moves, iss.Timeline.Segments = issueWork(traced)
-		iss.Timeline.MergeForwards = traced.mergeForwards
-		if of := StretchEnds(iss); len(of) > 0 {
-			ends[key] = of
-		}
-	}
-	return ends
-}
-
 // StretchPhase says whether a stretch can end in p: a phase after implementing, in which an
 // issue's pull request stands on a head that can conflict with its base.
 func StretchPhase(p Phase) bool {

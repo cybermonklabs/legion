@@ -5,6 +5,7 @@ import (
 	"context"
 	"encoding/json"
 	"fmt"
+	"maps"
 	"slices"
 	"strings"
 	"time"
@@ -19,7 +20,20 @@ import (
 // paths meet. Every command runs in a clone the caller gave, with no transport at all: a
 // repository with no clone, and a head or base commit a clone does not hold, is an input the
 // window lacks rather than a fetch.
+//
+// It first reads what the record this collection has written makes of the work the window
+// holds, through the very reading the window's own reader takes: the issue each pull request
+// is of and the end of each stretch of each issue's recorded work, which name the heads a run
+// reads the merge state at (readHeads). Every file that reading rests on — the daemon's log,
+// each issue's Dispatch events and each pull request — stands whole in the directory by now,
+// of a collection that read them and of a resume that took them alike, and the reading holds
+// nothing of them past its answer.
 func (c *collection) readGit(ctx context.Context) error {
+	work, err := raw.ReadWork(c.out, c.manifest())
+	if err != nil {
+		return err
+	}
+	c.work = work
 	for _, repo := range c.repos {
 		if err := c.readRepositoryGit(ctx, repo); err != nil {
 			return err
@@ -695,11 +709,8 @@ func (c *collection) readHeads(r *repoReads, pulls []prGit) map[headKey]bool {
 	if len(c.lines.reads) > 0 {
 		return reads
 	}
-	for _, key := range sortedKeys(c.issues) {
-		if c.canonicalRepo(c.issues[key].repo) != r.name {
-			continue
-		}
-		for _, end := range c.stretches[key] {
+	for _, key := range c.issuesOf(r) {
+		for _, end := range c.work.Ends[key] {
 			if pull := repo.PullAt(key, end.Move.At); pull != nil {
 				reaches(pull, pull.HeadAt(end.Move.At))
 			}
@@ -708,76 +719,35 @@ func (c *collection) readHeads(r *repoReads, pulls []prGit) map[headKey]bool {
 	return reads
 }
 
+// issuesOf is each issue the record gives a pull request of the repository, sorted.
+func (c *collection) issuesOf(r *repoReads) []string {
+	of := map[string]bool{}
+	for pull, key := range c.work.Issues {
+		if pull.Repo == strings.ToLower(r.name) {
+			of[key] = true
+		}
+	}
+	return slices.Sorted(maps.Keys(of))
+}
+
 // windowRepository is the repository as the reading both the reader of the raw directory and
 // this collection take of it holds it (window/reading.go): the issue each pull request is of,
 // the moment it was opened and its heads in the order the record pushed them. The reader builds
 // a read of a merge state at the end of a stretch of an issue's work from the pull request that
-// reading gives the issue at that moment and the head it gives that pull request, so a
-// collection that reads the same facts the same way names the very same head.
+// reading gives the issue at that moment and the head it gives that pull request, and this
+// collection reads the issue of each pull request from the very same reading of the record
+// (raw.RecordedWork), so the two name the very same head.
 func (c *collection) windowRepository(r *repoReads, pulls []prGit) *window.Repository {
-	issues := c.issuesOfPulls(r)
 	repo := &window.Repository{PullRequests: make([]window.PullRequest, 0, len(pulls))}
 	for _, pull := range pulls {
-		of := window.PullRequest{Number: pull.number, Issue: issues[pull.number], Created: r.pulls[pull.number].Created}
+		of := window.PullRequest{Number: pull.number, Created: r.pulls[pull.number].Created,
+			Issue: c.work.Issues[raw.PullKey{Repo: strings.ToLower(r.name), Number: pull.number}]}
 		for _, head := range pull.heads {
 			of.Heads = append(of.Heads, window.PRHead{SHA: head.SHA, At: head.At, From: head.From})
 		}
 		repo.PullRequests = append(repo.PullRequests, of)
 	}
 	return repo
-}
-
-// issuesOfPulls is the issue each pull request of the repository is of, by its number, read as
-// the reader of the raw directory attributes them: for each issue of the window's project, in
-// the order of its key, the pull request each read of a merge state of it names, then each
-// move of a pull request to it, which takes the pull request away where it moves to an issue
-// outside the project; and, for a pull request none of those names, the issue of the project
-// whose branch the head of the pull request stands on.
-//
-// The reader names beside these the pull request each issue's Dispatch events link, which this
-// collection does not hold here.
-func (c *collection) issuesOfPulls(r *repoReads) map[int]string {
-	issues := map[int]string{}
-	reads := map[string][]mergeStateRead{}
-	for _, read := range r.reads {
-		reads[read.issue] = append(reads[read.issue], read)
-	}
-	for _, key := range sortedKeys(c.issues) {
-		if !c.ofProject(key) {
-			continue
-		}
-		for _, read := range reads[key] {
-			if read.number > 0 {
-				issues[read.number] = key
-			}
-		}
-		for _, moved := range c.issues[key].attributions {
-			if c.canonicalRepo(moved.Repo) != r.name || moved.Number <= 0 {
-				continue
-			}
-			if c.ofProject(moved.To) {
-				issues[moved.Number] = moved.To
-			} else {
-				delete(issues, moved.Number)
-			}
-		}
-	}
-	for number, pull := range r.pulls {
-		key, named := strings.CutPrefix(pull.HeadRef, "legion/")
-		if _, held := issues[number]; !held && named && c.ofProject(key) {
-			issues[number] = key
-		}
-	}
-	return issues
-}
-
-// ofProject says whether the key is that of an issue of the window's own project that the
-// collection read: a pull request of another project's issue is that project's, and the window
-// records it as such.
-func (c *collection) ofProject(key string) bool {
-	project, _, _ := strings.Cut(key, "-")
-	_, held := c.issues[key]
-	return held && project == c.cfg.Project
 }
 
 // readHead is git's reading of one head: its merge base with the tip its verdicts run to, the

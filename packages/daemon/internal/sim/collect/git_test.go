@@ -101,7 +101,7 @@ func TestTheCollectorsGitTakesNoTransportFromTheProcesssEnvironment(t *testing.T
 	if allowed := os.Getenv("GIT_ALLOW_PROTOCOL"); allowed != "file" {
 		t.Fatalf("the test process allows the transports %q, want file: this test proves nothing without one it allows", allowed)
 	}
-	clone, _, _, _, _, _ := buildRepository(t)
+	clone, _, _, _, _, _, _ := buildRepository(t)
 	remote := "file://" + clone
 	run := fixturegit.Isolated(t, t.TempDir())
 	if out, err := run.Try(clone, "git", "ls-remote", remote); err != nil {

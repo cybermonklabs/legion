@@ -238,11 +238,11 @@ type collection struct {
 	github     *githubReader
 	lines      lineFacts
 	issues     map[string]*issueFacts
-	// stretches is the end of each stretch of each issue's recorded work, by the issue's key,
-	// which the reader of the raw directory builds a read of a merge state at for a window
-	// whose log holds none of its own: the collector merges the head standing at each of those
-	// ends with the base commits of its chain (readHeads). It is read for such a window alone.
-	stretches map[string][]raw.StretchEnd
+	// work is what the record this collection has written makes of the work the window holds:
+	// the issue each pull request is of, and the end of each stretch of each issue's recorded
+	// work. The git phase reads it from the directory before it merges anything, through the
+	// reading the window's own reader takes (readHeads).
+	work      raw.RecordedWork
 	missing   []string
 	ancestors []string
 	repos     []*repoReads
@@ -520,9 +520,9 @@ func (c *collection) cannotRead(kind, subject, reason, detail string) {
 }
 
 // manifest is the configuration the collection reads the window under, as the raw directory's
-// manifest holds it: the window's span and reach, the project, the parts and the settings the
-// caller gave. The readings of the record a collection makes of its own inputs take it, the
-// reader's trace among them (readStretches).
+// manifest holds it: the window's span and reach, the project, the parts, the settings the
+// caller gave and each repository whose rename it followed. The readings of the record a
+// collection makes of its own inputs take it, the reader's own trace among them (readWork).
 func (c *collection) manifest() raw.RawManifest {
 	return raw.RawManifest{
 		Format:          raw.RawFormat,
@@ -536,6 +536,7 @@ func (c *collection) manifest() raw.RawManifest {
 		GateSteps:       slices.Clone(c.cfg.GateSteps),
 		DefaultAssignee: c.cfg.DefaultAssignee,
 		Collector:       c.cfg.Collector,
+		Renamed:         c.renamed,
 	}
 }
 
@@ -558,7 +559,6 @@ func (c *collection) writeManifest() error {
 	manifest := c.manifest()
 	manifest.MissingAncestors = c.ancestors
 	manifest.Skipped = c.skipped
-	manifest.Renamed = c.renamed
 	manifest.Unread = c.unread
 	manifest.Files = maps.Clone(c.files)
 	if len(c.collectors) > 1 {

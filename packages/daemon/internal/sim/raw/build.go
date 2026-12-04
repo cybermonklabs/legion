@@ -62,12 +62,7 @@ func Build(rawDir string, opts BuildOptions) (window.Window, error) {
 	// A repository GitHub renamed is one repository, and the window names it by the name it has
 	// now: an issue whose events, or whose lines, name it by a name it had before names the
 	// canonical one.
-	for _, iss := range trace.issues {
-		iss.repo = renames.canonical(iss.repo)
-		for i := range iss.mergeStateReads {
-			iss.mergeStateReads[i].Repo = renames.canonical(iss.mergeStateReads[i].Repo)
-		}
-	}
+	trace.canonicalRepos(renames)
 
 	killMatch, err := MatchKills(data.launcher, data.logLines)
 	if err != nil {
@@ -150,10 +145,13 @@ func Build(rawDir string, opts BuildOptions) (window.Window, error) {
 		}
 	}
 
-	// Build each Issue and collect PR -> Issue attribution and SignalAsks. An issue the window
-	// holds no fact of its own, which a child's filing named alone, is an ancestor above the
-	// window's reach: it stands among the missing ancestors and is no issue of the window.
-	prToIssue := make(map[prKey]string)
+	// Build each Issue and collect SignalAsks. An issue the window holds no fact of its own,
+	// which a child's filing named alone, is an ancestor above the window's reach: it stands
+	// among the missing ancestors and is no issue of the window.
+	//
+	// The issue each pull request is of is read from the same trace, through the reading a
+	// collection takes of its own record before it merges anything (RecordedWork).
+	prToIssue := recordedWork(manifest.Project, &trace, renames, headRefs(data)).Issues
 	var signalAsks []window.SignalAsk
 	for _, key := range slices.Sorted(maps.Keys(trace.issues)) {
 		iss := trace.issues[key]
@@ -162,31 +160,6 @@ func Build(rawDir string, opts BuildOptions) (window.Window, error) {
 		}
 		wi := buildWindowIssue(iss, priorities)
 		w.Issues[key] = wi
-
-		// Only the window's project's issues claim a pull request: one that another project's
-		// issue links is that project's, and the window records it as such (types.go's
-		// PullRequest).
-		if iss.project == manifest.Project {
-			for repo, prNum := range iss.linkedPullRequests {
-				prToIssue[prKey{repo: renames.key(repo), num: prNum}] = key
-			}
-			for _, read := range iss.mergeStateReads {
-				if read.Repo != "" && read.PullRequest > 0 {
-					prToIssue[prKey{repo: strings.ToLower(read.Repo), num: read.PullRequest}] = key
-				}
-			}
-			for _, attr := range iss.attributions {
-				if attr.Repo == "" || attr.Number <= 0 {
-					continue
-				}
-				rk := prKey{repo: renames.key(attr.Repo), num: attr.Number}
-				if to, moved := trace.issues[attr.To]; moved && to.project == manifest.Project {
-					prToIssue[rk] = attr.To
-				} else {
-					delete(prToIssue, rk)
-				}
-			}
-		}
 		for _, ask := range wi.Asks {
 			signalAsks = append(signalAsks, window.SignalAsk{
 				Issue:    key,
@@ -254,9 +227,11 @@ func Build(rawDir string, opts BuildOptions) (window.Window, error) {
 	return w, nil
 }
 
-type prKey struct {
-	repo string
-	num  int
+// PullKey is one pull request of one repository as a window's record names it: the
+// repository's canonical name in lower case, and the pull request's number.
+type PullKey struct {
+	Repo   string
+	Number int
 }
 
 // repoRenames is the canonical name of each repository GitHub renamed, by the lower-case name an
@@ -563,7 +538,7 @@ func buildWindowRepo(
 	r *rawRepoData,
 	project string,
 	issues map[string]*issueTrace,
-	prToIssue map[prKey]string,
+	prToIssue map[PullKey]string,
 	removalReasons []RemovalReasonEntry,
 	intern *window.PathInterner,
 ) (*window.Repository, []window.UnreadableInput, []window.ValidationRemovalReason, error) {
@@ -875,7 +850,7 @@ type repoBuild struct {
 	prRuns              *runIndex
 	mgRuns              []Run
 	issues              map[string]*issueTrace
-	prToIssue           map[prKey]string
+	prToIssue           map[PullKey]string
 	removalReasons      []RemovalReasonEntry
 	baseIndexBySHA      map[string]int
 	intern              *window.PathInterner
@@ -885,13 +860,7 @@ type repoBuild struct {
 // pullRequest is one pull request of the repository as the window holds it, from what GitHub
 // served of it, its timeline, and git's reading of its heads.
 func (b *repoBuild) pullRequest(num int, pull PullRequest, timeline []TimelineEvent, gitPull *GitPull) window.PullRequest {
-	issue := b.prToIssue[prKey{repo: b.lowerRepo, num: num}]
-	if issue == "" && strings.HasPrefix(pull.HeadRef, "legion/") {
-		candidate := strings.TrimPrefix(pull.HeadRef, "legion/")
-		if iss, ok := b.issues[candidate]; ok && iss.project == b.project {
-			issue = candidate
-		}
-	}
+	issue := b.prToIssue[PullKey{Repo: b.lowerRepo, Number: num}]
 
 	wpr := window.PullRequest{
 		Number:       num,

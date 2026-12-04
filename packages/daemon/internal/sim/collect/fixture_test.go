@@ -121,9 +121,9 @@ func (s *served) since(mark int) []request {
 // fixture is one window to collect: a real git repository the collector reads, fake Dispatch and
 // GitHub servers that answer the window's reads, and the record of what each served.
 type fixture struct {
-	clone                               string
-	base1, base2, base3, head10, head20 string
-	dispatch, github                    *served
+	clone                                       string
+	base1, base2, base3, head10, head20, head11 string
+	dispatch, github                            *served
 	// others is each repository of the window beside acme/repo-1, each of another owner, and
 	// tokens the token the fake GitHub takes of a request for a repository of each owner.
 	others []string
@@ -143,6 +143,14 @@ type fixture struct {
 	// that wrote those reads holds: the reader of the raw directory builds a read at the end of
 	// each stretch of the issue's recorded work.
 	noReads bool
+	// linksPull, where set, has ACME-1's Dispatch events link #20, whose branch names no issue:
+	// nothing but those links makes that pull request the issue's.
+	linksPull bool
+	// blocked, where set, has ACME-1's Dispatch events show it blocked by an issue Dispatch
+	// does not have, and its first recorded move leave a phase past implementing: the stretch
+	// that move leaves opens at the start of the issue's first work segment, which rests on the
+	// slot those blocked_by states decide.
+	blocked bool
 	// afterRunOut, where set, gives the base branch the two commits it took after the window's
 	// run-out (fixtureAfterTheRunOut and fixturePastTheBound), has the subject of its second
 	// commit name fixtureWalkPull, the pull request that merged as it, and has GitHub list no
@@ -200,6 +208,24 @@ func newFixtureWithoutReads(t *testing.T, out string) *fixture {
 	return f.build(t, out)
 }
 
+// newFixtureLinkingItsPull is newFixtureWithoutReads whose ACME-1 links #20 in its Dispatch
+// events, and nothing else names that pull request for it: no read of a merge state, no move of
+// a pull request from one issue to another, and a branch that names no issue.
+func newFixtureLinkingItsPull(t *testing.T, out string) *fixture {
+	t.Helper()
+	f := &fixture{noReads: true, linksPull: true}
+	return f.build(t, out)
+}
+
+// newFixtureBlocked is newFixtureWithoutReads whose ACME-1 is blocked in its Dispatch events and
+// whose first recorded move leaves reviewing: whether the stretch that move leaves opens at all
+// rests on the issue's first work segment, and so on the slot those states decide.
+func newFixtureBlocked(t *testing.T, out string) *fixture {
+	t.Helper()
+	f := &fixture{noReads: true, blocked: true}
+	return f.build(t, out)
+}
+
 // newFixtureNamed is newFixtureOf whose daemon lines name acme/repo-1 by renamed, a name GitHub
 // renamed it from, where one is given: the fake GitHub answers a read of that name with the
 // repository's canonical name, as GitHub answers a read of a name it has renamed once the
@@ -223,7 +249,7 @@ func (f *fixture) build(t *testing.T, out string) *fixture {
 		owner, _, _ := strings.Cut(repo, "/")
 		f.tokens[owner] = "github-token-of-" + owner
 	}
-	f.clone, f.base1, f.base2, f.base3, f.head10, f.head20 = buildRepository(t)
+	f.clone, f.base1, f.base2, f.base3, f.head10, f.head20, f.head11 = buildRepository(t)
 	dispatch := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		f.dispatch.record(r)
 		f.serveDispatch(t, w, r)
@@ -341,7 +367,7 @@ func at(t *testing.T, s string) time.Time {
 // commit changes, so git's merge of either head with that base commit conflicts, and so does its
 // merge of the two heads with each other. The third base commit is the merge of the first pull
 // request, so the heads of that pull request are read against the second.
-func buildRepository(t *testing.T) (clone, base1, base2, base3, head10, head20 string) {
+func buildRepository(t *testing.T) (clone, base1, base2, base3, head10, head20, head11 string) {
 	t.Helper()
 	run := fixturegit.Isolated(t, t.TempDir()).With(
 		"GIT_AUTHOR_DATE=2001-03-05T09:00:00Z", "GIT_COMMITTER_DATE=2001-03-05T09:00:00Z")
@@ -363,10 +389,11 @@ func buildRepository(t *testing.T) (clone, base1, base2, base3, head10, head20 s
 	base3 = commit("base three", map[string]string{"c.txt": "c\n"})
 	run.Run(clone, "git", "checkout", "--quiet", "-b", "head-10", base1)
 	head10 = commit("ten", map[string]string{"shared.txt": "ten\n"})
+	head11 = commit("eleven", map[string]string{"shared.txt": "eleven\n"})
 	run.Run(clone, "git", "checkout", "--quiet", "-b", "head-20", base1)
 	head20 = commit("twenty", map[string]string{"shared.txt": "twenty\n"})
 	run.Run(clone, "git", "checkout", "--quiet", "main")
-	return clone, base1, base2, base3, head10, head20
+	return clone, base1, base2, base3, head10, head20, head11
 }
 
 // daemonLog is the daemon's lines the collector reads from a local file: a line before the reach,
@@ -382,21 +409,36 @@ func buildRepository(t *testing.T) (clone, base1, base2, base3, head10, head20 s
 // merge ends the next.
 func (f *fixture) daemonLog() string {
 	lines := []string{
-		`{"time":"2001-03-05T08:30:00Z","level":"INFO","msg":"admission: slot taken","issue":"ACME-1","slots":1,"cap":4}`,
 		`{"time":"2001-03-05T09:30:00Z","level":"INFO","msg":"legion daemon started","project":"ACME","admissionCap":4}`,
-		`{"time":"2001-03-05T10:05:00Z","level":"INFO","msg":"admission: slot taken","issue":"ACME-1","slots":1,"cap":4}`,
 		fmt.Sprintf(`{"time":"2001-03-05T11:30:00Z","level":"INFO","msg":"workflow: a pull request in merging left the merge queue; `+
 			`the daemon reads it from GitHub once","issue":"ACME-1","pullRequest":20,"head":%q}`, f.head20),
 		`{"time":"2001-03-05T12:35:00Z","level":"INFO","msg":"a line of a kind the reader keeps none of","issue":"ACME-1"}`,
 	}
+	if !f.blocked {
+		lines = append(lines,
+			`{"time":"2001-03-05T08:30:00Z","level":"INFO","msg":"admission: slot taken","issue":"ACME-1","slots":1,"cap":4}`,
+			`{"time":"2001-03-05T10:05:00Z","level":"INFO","msg":"admission: slot taken","issue":"ACME-1","slots":1,"cap":4}`)
+	}
 	if f.noReads {
-		for _, move := range [][3]string{
+		moves := [][3]string{
 			{"2001-03-05T10:20:00Z", "implementing testing", "implementation_ready"},
 			{"2001-03-05T11:20:00Z", "testing implementing", "conflict"},
 			{"2001-03-05T12:10:00Z", "implementing testing", "implementation_ready"},
 			{"2001-03-05T12:45:00Z", "testing merging", "tester_passed"},
 			{"2001-03-05T12:50:00Z", "merging done", "pull_request_merged"},
-		} {
+		}
+		if f.blocked {
+			// The issue's first recorded move leaves reviewing and its work never reaches
+			// merging, a phase the rule keeps no slot in: so whether the stretch that first
+			// move ends opens at all rests on the work segments the reader reads, and those
+			// rest on the issue's Dispatch events.
+			moves = [][3]string{
+				{"2001-03-05T10:20:00Z", "reviewing implementing", "review_rejected"},
+				{"2001-03-05T11:20:00Z", "implementing testing", "implementation_ready"},
+				{"2001-03-05T12:10:00Z", "testing implementing", "conflict"},
+			}
+		}
+		for _, move := range moves {
 			from, to, _ := strings.Cut(move[1], " ")
 			lines = append(lines, fmt.Sprintf(`{"time":%q,"level":"INFO","msg":"workflow: phase changed",`+
 				`"issue":"ACME-1","tree":"ACME-1","from":%q,"to":%q,"trigger":%q,"status":"in_progress"}`,
@@ -425,8 +467,10 @@ func (f *fixture) daemonLog() string {
 			`merging left the merge queue; the daemon reads it from GitHub once","issue":"ACME-1","pullRequest":%d,"head":%q}`,
 			fixtureSharedPull, f.head20))
 	}
-	lines = append(lines,
-		`{"time":"2001-03-05T12:40:00Z","level":"INFO","msg":"admission: slot released","issue":"ACME-1","slots":0,"cap":4}`)
+	if !f.blocked {
+		lines = append(lines,
+			`{"time":"2001-03-05T12:40:00Z","level":"INFO","msg":"admission: slot released","issue":"ACME-1","slots":0,"cap":4}`)
+	}
 	return strings.Join(lines, "\n") + "\n"
 }
 
@@ -507,25 +551,38 @@ func (f *fixture) serveDispatch(t *testing.T, w http.ResponseWriter, r *http.Req
 	}
 }
 
-// issueEvents is each issue Dispatch has, by its key, with its events: ACME-1, the window's issue,
-// under the parent OTHERA-1 of another project, which stands under OTHERA-99, which Dispatch does
+// issueEvents is each issue Dispatch has beside ACME-1, by its key: OTHERA-1, the parent of
+// another project ACME-1 stands under, which itself stands under OTHERA-99, which Dispatch does
 // not have.
 var issueEvents = map[string]string{
-	"ACME-1": `[` +
-		`{"id":101,"seq":1,"issue_key":"ACME-1","project":"ACME","type":"issue.created",` +
-		`"actor":{"kind":"person","id":"person-1"},"created_at":"2001-03-05T09:10:00Z",` +
-		`"payload":{"key":"ACME-1","status":"triage","priority":2,"resolved_priority":2,"rank":"m","parent":"OTHERA-1",` +
-		`"repo":"acme/repo-1","labels":["legion"],"blocked_by":[],"changed":["status","repo","parent"]}},` +
-		`{"id":102,"seq":2,"issue_key":"ACME-1","project":"ACME","type":"issue.updated",` +
-		`"actor":{"kind":"person","id":"person-1"},"created_at":"2001-03-05T10:30:00Z",` +
-		`"payload":{"key":"ACME-1","status":"in_progress","priority":2,"resolved_priority":2,"rank":"m","parent":"OTHERA-1",` +
-		`"repo":"acme/repo-1","changed":["status"]}}` +
-		`]`,
 	"OTHERA-1": `[` +
 		`{"id":201,"seq":1,"issue_key":"OTHERA-1","project":"OTHERA","type":"issue.created",` +
 		`"actor":{"kind":"person","id":"person-2"},"created_at":"2001-03-04T08:00:00Z",` +
 		`"payload":{"key":"OTHERA-1","status":"triage","priority":0,"rank":"a","parent":"OTHERA-99","changed":["status"]}}` +
 		`]`,
+}
+
+// acmeOneEvents is the events Dispatch has of ACME-1, the window's issue: its creation and one
+// update, which carry the pull request its external links name where the fixture links one, and
+// the issue it is blocked by where the fixture blocks it.
+func (f *fixture) acmeOneEvents() string {
+	links, blockers := "", "[]"
+	if f.linksPull {
+		links = `"external_links":[{"url":"https://github.com/acme/repo-1/pull/20"}],`
+	}
+	if f.blocked {
+		blockers = `["ACME-8"]`
+	}
+	return fmt.Sprintf(`[`+
+		`{"id":101,"seq":1,"issue_key":"ACME-1","project":"ACME","type":"issue.created",`+
+		`"actor":{"kind":"person","id":"person-1"},"created_at":"2001-03-05T09:10:00Z",`+
+		`"payload":{"key":"ACME-1","status":"triage","priority":2,"resolved_priority":2,"rank":"m","parent":"OTHERA-1",`+
+		`"repo":"acme/repo-1","labels":["legion"],%s"blocked_by":%s,"changed":["status","repo","parent"]}},`+
+		`{"id":102,"seq":2,"issue_key":"ACME-1","project":"ACME","type":"issue.updated",`+
+		`"actor":{"kind":"person","id":"person-1"},"created_at":"2001-03-05T10:30:00Z",`+
+		`"payload":{"key":"ACME-1","status":"in_progress","priority":2,"resolved_priority":2,"rank":"m","parent":"OTHERA-1",`+
+		`"repo":"acme/repo-1",%s"blocked_by":%s,"changed":["status"]}}`+
+		`]`, links, blockers, links, blockers)
 }
 
 // issueDetail is the issue key as Dispatch's detail serves it.
@@ -553,15 +610,18 @@ func (f *fixture) otherIssues() map[string]string {
 	return issues
 }
 
-// eventsOf is the events Dispatch has of the issue, and whether it has the issue at all: those
-// of issueEvents, and the creation of the issue of each repository of another owner, which names
-// that repository.
+// eventsOf is the events Dispatch has of the issue, and whether it has the issue at all: ACME-1's
+// own (acmeOneEvents), those of issueEvents, and the creation of the issue of each repository of
+// another owner, which names that repository.
 func (f *fixture) eventsOf(key string) (string, bool) {
 	if repo, held := f.otherIssues()[key]; held {
 		return fmt.Sprintf(`[{"id":301,"seq":1,"issue_key":%q,"project":"ACME","type":"issue.created",`+
 			`"actor":{"kind":"person","id":"person-3"},"created_at":"2001-03-05T09:20:00Z",`+
 			`"payload":{"key":%q,"status":"in_progress","priority":2,"resolved_priority":2,"rank":"n","repo":%q,`+
 			`"labels":["legion"],"blocked_by":[],"changed":["status","repo"]}}]`, key, key, repo), true
+	}
+	if key == "ACME-1" {
+		return f.acmeOneEvents(), true
 	}
 	events, held := issueEvents[key]
 	return events, held
@@ -740,10 +800,17 @@ func (f *fixture) sharedCommits() string {
 }
 
 // timeline10 is the timeline of #10: its head, its approval, its stay in the merge queue, the
-// queue's removal of it and its merge.
+// queue's removal of it and its merge. A fixture whose issue's work segments rest on its
+// Dispatch events gives it a second head, pushed between the two stretches of that work, so
+// that the two ends stand on two heads.
 func (f *fixture) timeline10() string {
+	pushed := ""
+	if f.blocked {
+		pushed = fmt.Sprintf(`{"event":"committed","sha":%q,"committer":{"date":"2001-03-05T11:00:00Z"}},`, f.head11)
+	}
 	return fmt.Sprintf(`[`+
 		`{"event":"committed","sha":%q,"committer":{"date":"2001-03-05T09:50:00Z"}},`+
+		`%s`+
 		`{"event":"reviewed","id":5001,"state":"approved","submitted_at":"2001-03-05T11:00:00Z","commit_id":%q,`+
 		`"user":{"login":"person-2"}},`+
 		`{"event":"added_to_merge_queue","id":5002,"created_at":"2001-03-05T12:00:00Z","actor":{"login":"person-1"}},`+
@@ -751,7 +818,7 @@ func (f *fixture) timeline10() string {
 		`"actor":{"login":"github-merge-queue[bot]"}},`+
 		`{"event":"merged","id":5004,"created_at":"2001-03-05T12:30:00Z","commit_id":%q,`+
 		`"actor":{"login":"github-merge-queue[bot]"}}`+
-		`]`, f.head10, f.head10, f.base3)
+		`]`, f.head10, pushed, f.head10, f.base3)
 }
 
 // timeline77 is the timeline of the queue's other entry: one head, which no clone holds.

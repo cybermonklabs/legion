@@ -44,15 +44,11 @@ type mergeStateRead struct {
 }
 
 // lineFacts is what the window's daemon lines name beside the lines themselves: every issue they
-// name, every pull request with the issue it is named for, every read of a merge state, and
-// the lines themselves as their kinds read them, which the stretches of each issue's recorded
-// work are read from (readStretches). The lines are held only while they are read: a window of
-// millions of them would otherwise stand in memory for the whole collection.
+// name, every pull request with the issue it is named for, and every read of a merge state.
 type lineFacts struct {
 	issues map[string]bool
 	pulls  map[namedPull]bool
 	reads  []mergeStateRead
-	lines  []raw.LogLine
 }
 
 // readLogs reads the daemon's lines, the launcher's lines and the provider's minutes of the
@@ -79,7 +75,6 @@ func (c *collection) readLogs() error {
 	if err := c.readDaemonLogs(digests); err != nil {
 		return err
 	}
-	c.readStretches()
 	if err := c.readLauncherLogs(digests); err != nil {
 		return err
 	}
@@ -160,20 +155,6 @@ func (c *collection) readDaemonLogs(digests gatheredDigests) error {
 	return c.putLines(raw.RawLogFile, content, true)
 }
 
-// readStretches reads the stretches of each issue's recorded work from the daemon's lines, and
-// lets the lines go: the collector merges the head standing at the end of each of them with
-// the base commits of its chain, for a window whose log holds no read of a merge state at all
-// (readHeads), and that is the one reading of the lines it makes beyond lineFacts.
-//
-// A window whose log holds a read of a merge state needs no stretch at all: its runs read the
-// heads those reads name, so the trace is not run and the lines go at once.
-func (c *collection) readStretches() {
-	if len(c.lines.reads) == 0 {
-		c.stretches = raw.StretchEndsOfLines(c.manifest(), c.lines.lines)
-	}
-	c.lines.lines = nil
-}
-
 // keep adds what one daemon line names to the facts the lines give.
 func (f *lineFacts) keep(line raw.LogLine) {
 	for _, key := range issuesOfLine(line) {
@@ -181,7 +162,6 @@ func (f *lineFacts) keep(line raw.LogLine) {
 			f.issues[key] = true
 		}
 	}
-	f.lines = append(f.lines, line)
 	switch l := line.(type) {
 	case raw.QueueLeftNothingRead:
 		f.pulls[namedPull{issue: l.Issue, number: l.PullRequest}] = true

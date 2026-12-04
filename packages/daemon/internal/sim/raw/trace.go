@@ -326,6 +326,18 @@ func (t *traceResult) Issues(key string) (*issueTrace, bool) {
 	return iss, ok
 }
 
+// canonicalRepos gives each issue of the trace the canonical name of the repository its events
+// name and of the repository each of its reads of a merge state names: a repository GitHub
+// renamed is one repository, and every reading of the window names it by the name it has now.
+func (t *traceResult) canonicalRepos(renames repoRenames) {
+	for _, iss := range t.issues {
+		iss.repo = renames.canonical(iss.repo)
+		for i := range iss.mergeStateReads {
+			iss.mergeStateReads[i].Repo = renames.canonical(iss.mergeStateReads[i].Repo)
+		}
+	}
+}
+
 func (b *traceBuilder) unplaced(kind, issue, format string, args ...any) {
 	b.t.unplaced = append(b.t.unplaced, window.UnreadableInput{
 		Kind:    "unplaced-" + kind,

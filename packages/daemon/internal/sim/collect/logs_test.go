@@ -12,6 +12,8 @@ import (
 	"slices"
 	"strings"
 	"testing"
+
+	"github.com/sjawhar/legion/daemon/internal/sim/raw"
 )
 
 // The project's log export holds a directory a day, an hour of that day a gzipped file of lines
@@ -27,16 +29,23 @@ func TestTheCollectorHoldsEachGatheredFileToItsManifest(t *testing.T) {
 		day1 = "2001-03-05"
 		day2 = "2001-03-06"
 	)
-	// slotTaken is one line of the daemon the export's hour holds, at the minute of the day.
+	// slotTaken is one line of the daemon the export's hour holds, at the minute of the day,
+	// and booted the `legion daemon started` line the window's part stands at, which every
+	// window's record holds and its reader rests the part on.
 	slotTaken := func(day, minute string) string {
 		return fmt.Sprintf(`{"time":"%sT%sZ","level":"INFO","msg":"admission: slot taken","issue":"ACME-1","slots":1,"cap":4}`,
 			day, minute) + "\n"
 	}
-	// gathered is the export both days arrived whole in: the first hour of each day, each with a
-	// line of its own, under the name every day's first hour bears.
+	booted := func(day, minute string) string {
+		return fmt.Sprintf(`{"time":"%sT%sZ","level":"INFO","msg":"legion daemon started","project":"ACME","admissionCap":4}`,
+			day, minute) + "\n"
+	}
+	// gathered is the export both days arrived whole in: the first hour of each day, each with
+	// a line of its own and the first with the boot line too, under the name every day's first
+	// hour bears.
 	gathered := func() []gatheredFile {
 		return []gatheredFile{
-			{day: day1, name: "00.jsonl.gz", lines: slotTaken(day1, "00:30:00")},
+			{day: day1, name: "00.jsonl.gz", lines: booted(day1, "00:10:00") + slotTaken(day1, "00:30:00")},
 			{day: day2, name: "00.jsonl.gz", lines: slotTaken(day2, "00:30:00")},
 		}
 	}
@@ -44,7 +53,7 @@ func TestTheCollectorHoldsEachGatheredFileToItsManifest(t *testing.T) {
 	// two files of the export's root, the second named with sha256sum's star.
 	beside := func() []gatheredFile {
 		return []gatheredFile{
-			{name: "daemon-1.jsonl.gz", lines: slotTaken(day1, "00:40:00")},
+			{name: "daemon-1.jsonl.gz", lines: booted(day1, "00:10:00") + slotTaken(day1, "00:40:00")},
 			{name: "daemon-2.jsonl.gz", lines: slotTaken(day1, "00:50:00"), star: true},
 		}
 	}
@@ -63,7 +72,7 @@ func TestTheCollectorHoldsEachGatheredFileToItsManifest(t *testing.T) {
 	}{
 		{
 			name:  "every hour of every day the manifests name is read",
-			lines: 2,
+			lines: 3,
 		},
 		{
 			name: "an hour whose bytes are not the ones its day's manifest gives",
@@ -81,7 +90,7 @@ func TestTheCollectorHoldsEachGatheredFileToItsManifest(t *testing.T) {
 		{
 			name:  "the files of a manifest sha256sum wrote beside them",
 			files: beside(),
-			lines: 2,
+			lines: 3,
 		},
 		{
 			name:  "a file of such a manifest whose bytes are not the ones it gives",
@@ -106,6 +115,8 @@ func TestTheCollectorHoldsEachGatheredFileToItsManifest(t *testing.T) {
 				row.change(t, export)
 			}
 			fixture.cfg.From, fixture.cfg.To = at(t, day1+"T00:00:00Z"), at(t, day2+"T01:00:00Z")
+			fixture.cfg.Parts = []raw.RawPart{{Start: fixture.cfg.From, Release: "legion-v20.42.5",
+				Commit: strings.Repeat("a", 40), Rule: "legion-v20.42.5"}}
 			fixture.cfg.Logs, fixture.cfg.Manifests = []string{export}, manifests
 			// What this test reads is the export; the repository of the window's issue is not it.
 			fixture.cfg.SkipRepositories = []string{"acme/repo-1"}
