@@ -158,7 +158,7 @@ func TestPhaseWorkersOfReadsEachTasksStepsAgent(t *testing.T) {
 	entries := map[record.PhaseRole]record.PhaseEntry{
 		{Issue: key, Role: claim.RoleImplementer}: {Entry: 2, Claim: implA, StepTask: "a"},
 	}
-	facts := record.LineFacts{Gates: map[string]record.TreeGate{key: {Open: true}}}
+	facts := record.LineFacts{}
 	admission := &Admission{project: testProject}
 
 	for _, tc := range []struct {
