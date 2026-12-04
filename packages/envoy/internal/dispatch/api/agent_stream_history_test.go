@@ -173,6 +173,22 @@ func TestAgentStreamHistoryRejectsInvalidOrOversizeReplies(t *testing.T) {
 	}
 }
 
+// A session caps a text part at 16,000 UTF-16 units (capAgentStreamText), and a cap that falls
+// between the two halves of an emoji keeps the first half alone, which JSON.stringify writes as
+// a lone \ud83d escape. The live socket relays that frame, and the turn shows; the page that
+// carries the same frame must be relayed too, or that page and every older one never load.
+func TestAgentStreamHistoryRelaysAPageWhoseTextWasCutInsideAnEmoji(t *testing.T) {
+	t.Parallel()
+	frame := `{"v":1,"kind":"message","seq":1,"message":{"id":"u1","role":"user","at":1,"streaming":false,` +
+		`"parts":[{"type":"text","text":"` + strings.Repeat("x", 15999) + `\ud83d\n… truncated"}]}}`
+	page := `{"v":1,"kind":"history","session_id":"` + plannerSessionID + `","frames":[` + frame + `],"earlier":"next"}`
+	source := agentstream.NewMemory()
+	handler, _, _ := newTestServer(t, testServerOptions{agentStream: source})
+	source.SetHistory(plannerSessionID, "cursor", agentstream.Frame(page))
+	response := dispatchRequest(t, handler, http.MethodGet, "/api/v2"+agentHistoryPath+"?before=cursor", nil, "alice")
+	requireHistoryPage(t, response, page)
+}
+
 func TestAgentStreamHistoryDistinguishesNoAnswerFromAnEmptyPageAndRelayFailure(t *testing.T) {
 	t.Parallel()
 	memory := agentstream.NewMemory()
