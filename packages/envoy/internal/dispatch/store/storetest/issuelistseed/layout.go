@@ -112,8 +112,9 @@ type issue struct {
 }
 
 // Epoch is the moment each profile's first issue was made. Its last issue is made creationSpan
-// later, and no event of an issue comes more than 17 days and an hour after the issue was made
-// (fill), so the whole corpus lies before 2026-11-29.
+// later; an issue's own events come at most 17 days and an hour after it was made (fill), and a
+// child.added a minute after the later of the parent and the child was made (planEvents), so the
+// whole corpus lies before 2026-11-29.
 var Epoch = time.Date(2026, 5, 15, 0, 0, 0, 0, time.UTC)
 
 const creationSpan = 180 * 24 * time.Hour
@@ -127,7 +128,7 @@ const people = 10
 func Login(n int) string { return "person-" + strconv.Itoa(n) }
 
 // sessions is how many sessions write the issues and hold the claims: the n'th session's actor is
-// sessionActor(n), whose owner is person n mod 10.
+// sessionActors[n] (sessionActor(n)), whose owner is person n mod 10.
 const sessions = 200
 
 // pinsPerProfile is how many open issues person-0 pins in each profile, an even spread of them:
@@ -541,10 +542,10 @@ func (l *layout) fill(node *issue) {
 			node.route = "session:" + ID("session", int(pick>>16%sessions))
 		}
 	}
-	creator := node.draw(drawCreator)
-	node.createdBy = userActor(int(creator >> 8 % people))
-	if creator%10 < 7 {
-		node.createdBy = sessionActor(int(creator >> 16 % sessions))
+	if creator := node.draw(drawCreator); creator%10 < 7 {
+		node.createdBy = sessionActors[creator>>16%sessions]
+	} else {
+		node.createdBy = userActors[creator>>8%people]
 	}
 	if node.parent < 0 && node.draw(drawComponents)%3 == 0 {
 		pick := node.draw(drawComponents) >> 8
@@ -562,8 +563,34 @@ func (l *layout) fill(node *issue) {
 	inFlight := slices.Contains(model.IssueStatusesInFlight, node.status)
 	if claim := node.draw(drawClaim); node.open && (inFlight || node.status == "todo" && claim%5 < 3) {
 		node.claimed = node.updated.Add(time.Minute + time.Duration(claim>>8%(6*60))*time.Minute)
-		node.claimedBy = sessionActor(int(claim >> 16 % sessions))
+		node.claimedBy = sessionActors[claim>>16%sessions]
 	}
+}
+
+// blockers are the numbers of the issues this one is blocked by: about 31% of the issues draw 1
+// to 4 of them, 0.56 an issue in all, the issues 1, 3, 7 and 12 numbers before it that its
+// project holds.
+func (i *issue) blockers() []int {
+	pick := i.draw(drawLinks)
+	if pick%100 >= 31 {
+		return nil
+	}
+	count := 1
+	switch share := pick >> 8 % 20; {
+	case share < 1:
+		count = 4
+	case share < 5:
+		count = 3
+	case share < 10:
+		count = 2
+	}
+	var numbers []int
+	for _, back := range []int{1, 3, 7, 12}[:count] {
+		if i.number-back >= 1 {
+			numbers = append(numbers, i.number-back)
+		}
+	}
+	return numbers
 }
 
 // componentsPerProject is how many components each project's architecture model holds.
@@ -589,7 +616,7 @@ func title(node *issue) string {
 }
 
 // rank is the board key of an issue numbered number: base 62, four digits, in the order of the
-// numbers, as a board key compares (bytes, collation "C").
+// numbers, as a board key compares (bytes, collation "C"), up to maxRankedNumber.
 func rank(number int) string {
 	const digits = "0123456789ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz"
 	key := []byte("0000")
@@ -599,20 +626,39 @@ func rank(number int) string {
 	return string(key)
 }
 
-// userActor is person n's actor as a signed-in browser's write records it.
-func userActor(n int) string {
-	return encodeActor(model.Actor{Kind: "user", ID: Login(n), Proven: true})
+// maxRankedNumber is the largest number rank keeps in order: its number·100 fits in four base-62
+// digits (62⁴ = 14,776,336), and from 147,764 on the keys wrap.
+const maxRankedNumber = (62*62*62*62 - 1) / 100
+
+// userActors are person-0 to person-9's actors (userActor) and sessionActors the sessions'
+// (sessionActor), each encoded once as a jsonb column holds it, which an issue's writer and claim
+// index.
+var (
+	userActors    = encodedActors(people, userActor)
+	sessionActors = encodedActors(sessions, sessionActor)
+)
+
+// encodedActors are actor(0) to actor(n-1), each as a jsonb column holds it (encodeActor).
+func encodedActors(n int, actor func(int) model.Actor) []string {
+	encoded := make([]string, n)
+	for k := range encoded {
+		encoded[k] = encodeActor(actor(k))
+	}
+	return encoded
 }
+
+// userActor is person n's actor as a signed-in browser's write records it.
+func userActor(n int) model.Actor { return model.Actor{Kind: "user", ID: Login(n), Proven: true} }
 
 // sessionActor is the n'th session's actor as a write under a token the secrets broker issued for
 // a person records it: the session the token proved, the origin the session sent, the person it
 // acts for, and the act that names it (the api package's bearerSessionActor). A claim's actor is
 // such an actor too, whole.
-func sessionActor(n int) string {
+func sessionActor(n int) model.Actor {
 	id := ID("session", n)
 	owner := Login(n % people)
 	roles := []string{"architect", "planner", "implementer", "tester", "reviewer"}
-	return encodeActor(model.Actor{
+	return model.Actor{
 		Kind: "session",
 		ID:   id,
 		Origin: &model.ActorOrigin{
@@ -626,7 +672,7 @@ func sessionActor(n int) string {
 		Owner:  &owner,
 		Act:    &model.ActorAct{Session: id, SessionProven: true, Scopes: []string{model.ScopePerson}},
 		Proven: true,
-	})
+	}
 }
 
 // encodeActor is actor as a jsonb column holds it.
@@ -639,7 +685,8 @@ func encodeActor(actor model.Actor) string {
 }
 
 // count plans the events (planEvents), fills each priority's counts, down the trees its roots
-// stand at the top of, each project's and the corpus's totals, and picks person-0's pins.
+// stand at the top of, each project's and the corpus's totals, and picks person-0's pins. Seed
+// calls it once, on the profile's whole layout, before it writes a row.
 func (l *layout) count() {
 	children := l.planEvents()
 	for k := range l.priorities {
@@ -830,7 +877,6 @@ func (l *layout) nameTrees(roles map[string][]int, largest []int) {
 		}
 	}
 	l.corpus.Leaf = l.issues[largest[len(largest)-1]].key
-	l.count()
 }
 
 // The shape of AccessTree: a tree of accessTreeIssues issues under its root, each issue with up to
@@ -905,6 +951,5 @@ func accessTreeLayout() *layout {
 		Member:         l.access.member,
 		Outsider:       l.access.outsider,
 	}
-	l.count()
 	return l
 }

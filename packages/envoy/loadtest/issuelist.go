@@ -4,11 +4,14 @@ import (
 	"compress/gzip"
 	"context"
 	"encoding/json"
+	"errors"
+	"flag"
 	"fmt"
 	"io"
 	"net/http"
 	"net/url"
 	"os"
+	"path/filepath"
 	"slices"
 	"strconv"
 	"strings"
@@ -58,11 +61,14 @@ const issueListUserAgent = "loadgen-issue-list/"
 // the issue list's load. Its requests ride the forms' own client (api.forms), which adds no
 // Accept-Encoding and decodes nothing, under issueListTimeout; they carry the form's encoding, the
 // trees header where the line names it, and the form's User-Agent; and each body is read to its
-// last byte, one that ends early counted apart from a transport error (callResult.cut).
+// last byte, one that ends early counted apart from a transport error (callResult.cut). keep says
+// the form's 2xx bodies are kept, which bindIssueList sets on a changed_after line, whose cursor
+// reads its pages.
 type routeForm struct {
 	gzip      bool
 	trees     bool
 	userAgent string
+	keep      bool
 }
 
 // parseRouteForm reads the words of a line after its template: none is no form, else the encoding
@@ -104,14 +110,14 @@ func (f *routeForm) setHeaders(h http.Header) {
 }
 
 // read reads an answer's body to its last byte and answers how many bytes of it came over the
-// wire. A 2xx body is kept only where keep says so (a changed_after line's page, which its cursor
-// reads) and is discarded as it arrives otherwise, so a listing of megabytes takes none of the
-// client's memory; a body outside 2xx is kept for its error code. A kept body that Dispatch
+// wire. A 2xx body is kept only where the form keeps its bodies (a changed_after line's page, which
+// its cursor reads) and is discarded as it arrives otherwise, so a listing of megabytes takes none
+// of the client's memory; a body outside 2xx is kept for its error code. A kept body that Dispatch
 // gzipped is decoded. The error is a body that ended before its last byte, or one that does not
 // decode.
-func (f *routeForm) read(resp *http.Response, keep bool) ([]byte, int64, error) {
+func (f *routeForm) read(resp *http.Response) ([]byte, int64, error) {
 	wire := &countedReader{r: resp.Body}
-	if !keep && resp.StatusCode/100 == 2 {
+	if !f.keep && resp.StatusCode/100 == 2 {
 		_, err := io.Copy(io.Discard, wire)
 		return nil, wire.n, err
 	}
@@ -140,13 +146,13 @@ func (c *countedReader) Read(p []byte) (int, error) {
 }
 
 // send sends one request of the route to path as w: a form through the forms' client with its
-// headers (api.callForm), keeping the body of a changed_after line's page for its cursor, and any
-// other route as a route has always been sent (api.call). It answers what the answer did to the
-// line's cursor (changedAfterLine.observe), "" for a route with none.
+// headers (api.callForm), which keeps the body of a changed_after line's page for its cursor, and
+// any other route as a route has always been sent (api.call). It answers what the answer did to
+// the line's cursor (changedAfterLine.observe), "" for a route with none.
 func (rt *route) send(ctx context.Context, a *api, path string, w who) (callResult, string) {
 	var res callResult
 	if rt.form != nil {
-		res = a.callForm(ctx, path, w, rt.form, rt.cursor != nil)
+		res = a.callForm(ctx, path, w, rt.form)
 	} else {
 		res = a.call(ctx, http.MethodGet, path, w, nil)
 	}
@@ -159,13 +165,17 @@ func (rt *route) send(ctx context.Context, a *api, path string, w who) (callResu
 // changedAfterHole is the placeholder of a changed_after line's own cursor (changedAfterLine).
 const changedAfterHole = "il_changed_after"
 
+// largestPriorityHole is the placeholder of the largest priority, whose list the web app's
+// priority page reads (listForm.priorityPage).
+const largestPriorityHole = "il_largest_priority"
+
 // issueListPlaceholders are the placeholders of the issue list's mix, in the order the refusal of
 // an unknown placeholder lists them. Each takes its value from the corpus loadgen
 // seed-issue-lists wrote (issueListValues), {il_changed_after} from its line's cursor.
 var issueListPlaceholders = []string{
 	"il_big_project", "il_project_2243", "il_project_108", "il_project_12_to_49", "il_one_issue_project",
 	"il_subtree_869", "il_subtree_869_project", "il_parent_20", "il_leaf",
-	"il_largest_priority", "il_open_priority", "il_keys_100", changedAfterHole, "il_after_every_update",
+	largestPriorityHole, "il_open_priority", "il_keys_100", changedAfterHole, "il_after_every_update",
 }
 
 // issueListValues are the values the issue list's placeholders take from corpus, each URL-escaped
@@ -208,7 +218,7 @@ func issueListValues(c issuelistseed.Corpus) map[string]string {
 		"il_subtree_869_project": subtreeProject,
 		"il_parent_20":           c.ParentOf20,
 		"il_leaf":                c.Leaf,
-		"il_largest_priority":    largest,
+		largestPriorityHole:      largest,
 		"il_open_priority":       c.OpenListPriority,
 		"il_after_every_update":  moment,
 	}
@@ -235,21 +245,15 @@ func readIssueListCorpus(path string) (issuelistseed.Corpus, error) {
 // routesUseIssueList says whether a route of any of the mixes uses a placeholder of the issue
 // list's.
 func routesUseIssueList(mixes ...routeMix) bool {
-	for _, m := range mixes {
-		for _, rt := range m.Routes {
-			if slices.ContainsFunc(rt.holes, isIssueListHole) {
-				return true
-			}
-		}
-	}
-	return false
+	return slices.ContainsFunc(issueListPlaceholders, func(hole string) bool { return routesUseHole(hole, mixes...) })
 }
 
 func isIssueListHole(hole string) bool { return slices.Contains(issueListPlaceholders, hole) }
 
 // bindIssueList gives each route of mixes that uses a placeholder of the issue list's the values
 // of corpus (issueListValues), and each that uses {il_changed_after} a cursor of its own, which
-// starts at the corpus's (issuelistseed.Corpus.ChangedAfter). It refuses a placeholder the corpus
+// starts at the corpus's (issuelistseed.Corpus.ChangedAfter), its form keeping the pages the
+// cursor reads (routeForm.keep). It refuses a placeholder the corpus
 // holds no value of, naming it, its route and the corpus file source, so no request goes out with
 // an empty key in it; and a line of pinned=true that reads as anyone but the person who pins the
 // corpus's issues (Corpus.PinnedBy), naming both, since anyone else's pins are none and the form's
@@ -279,6 +283,9 @@ func bindIssueList(corpus issuelistseed.Corpus, source string, mixes ...routeMix
 					if rt.cursor == nil {
 						rt.cursor = newChangedAfterLine(corpus.ChangedAfter)
 					}
+					if rt.form != nil {
+						rt.form.keep = true
+					}
 				case isIssueListHole(hole) && values[hole] == "":
 					return fmt.Errorf("route mix %s: %s uses {%s}, and the issue list's corpus %s holds no value of it", m.Source, rt.Name, hole, source)
 				}
@@ -302,6 +309,100 @@ func (r route) writeIssueList(b *strings.Builder, hole string) {
 		return
 	}
 	b.WriteString("{" + hole + "}")
+}
+
+// issueListFormLine is one form of a route mix as `loadgen issue-list-forms` prints it, a JSON
+// line each: the form's name, its rate a second, the path of its first request as the load client
+// renders it over the corpus (route.render after bindIssueList: the corpus's values, and a
+// changed_after line's seed cursor), who it is sent as (its line's identity word, person:<login>
+// for a line of one person), its encoding, whether it sends Dispatch-Trees, and whether it is a
+// form of the web app's priority page (listForm.priorityPage).
+type issueListFormLine struct {
+	Form         string  `json:"form"`
+	Rate         float64 `json:"rate"`
+	Path         string  `json:"path"`
+	Identity     string  `json:"identity"`
+	Encoding     string  `json:"encoding"`
+	Trees        bool    `json:"trees"`
+	PriorityPage bool    `json:"priority_page"`
+}
+
+// issueListFormLines is each form of the route mix at mixPath, in the mix's order, rendered over the
+// issue list's corpus at corpusPath by the code `loadgen run` sends them with: bound as the run
+// binds them (bindIssueList), so a corpus that holds no value of a placeholder a form uses, names
+// no cursor, or pins as another person than the pinned line reads as, is refused as the run refuses
+// it. A form that uses a placeholder only a step fills (the seed's or the loop's) is refused, and so
+// is a mix that names no form.
+func issueListFormLines(mixPath, corpusPath string) ([]issueListFormLine, error) {
+	mix, err := loadRouteMix(mixPath)
+	if err != nil {
+		return nil, err
+	}
+	corpus, err := readIssueListCorpus(corpusPath)
+	if err != nil {
+		return nil, err
+	}
+	if err := bindIssueList(corpus, corpusPath, mix); err != nil {
+		return nil, err
+	}
+	var out []issueListFormLine
+	for _, rt := range mix.Routes {
+		if rt.form == nil {
+			continue
+		}
+		for _, hole := range rt.holes {
+			if !isIssueListHole(hole) {
+				return nil, fmt.Errorf("route mix %s: %s uses {%s}, which a step fills and the issue list's corpus does not", mix.Source, rt.Name, hole)
+			}
+		}
+		ident := string(rt.Identity)
+		if rt.person != "" {
+			ident += ":" + rt.person
+		}
+		encoding := encodingIdentity
+		if rt.form.gzip {
+			encoding = encodingGzip
+		}
+		out = append(out, issueListFormLine{Form: rt.Caller, Rate: rt.Weight, Path: rt.render(seedIssue{}, "", ""), Identity: ident,
+			Encoding: encoding, Trees: rt.form.trees, PriorityPage: templateForm(rt.Template).priorityPage})
+	}
+	if len(out) == 0 {
+		return nil, fmt.Errorf("route mix %s names no form of the issue list (a line with an encoding)", mix.Source)
+	}
+	return out, nil
+}
+
+// runIssueListForms is `loadgen issue-list-forms`: each form of a route mix as the load client
+// sends it over the issue list's corpus (issueListFormLines), one JSON line a form, which the Job's
+// EXPLAIN of each form sends (job/issue-list-run.sh) in place of a renderer of its own.
+func runIssueListForms(args []string) error {
+	fs := flag.NewFlagSet("issue-list-forms", flag.ExitOnError)
+	mixPath := fs.String("mix", "", "the route mix whose forms are printed, each line that names an encoding (routes-INFRA-7548.txt) (required)")
+	corpusPath := fs.String("issue-list-corpus", "", "the issue list's corpus, whose values the {il_...} placeholders take (default $LOADTEST_ROOT/"+issueListCorpusFileName+", which loadgen seed-issue-lists writes)")
+	if err := parseArgs(fs, args); err != nil {
+		return err
+	}
+	if fs.NArg() > 0 {
+		return fmt.Errorf("unexpected argument %q", fs.Arg(0))
+	}
+	if *mixPath == "" {
+		return errors.New("-mix is required")
+	}
+	if *corpusPath == "" {
+		*corpusPath = filepath.Join(loadtestRoot(), issueListCorpusFileName)
+	}
+	forms, err := issueListFormLines(*mixPath, *corpusPath)
+	if err != nil {
+		return err
+	}
+	enc := json.NewEncoder(os.Stdout)
+	enc.SetEscapeHTML(false)
+	for _, f := range forms {
+		if err := enc.Encode(f); err != nil {
+			return err
+		}
+	}
+	return nil
 }
 
 // changedAfterLine is the cursor one changed_after line of the mix pages with, as a caller that

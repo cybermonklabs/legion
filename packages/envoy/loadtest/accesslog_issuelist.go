@@ -36,9 +36,15 @@ const (
 // issueListRoutes are the issue list's routes, in the report's order.
 var issueListRoutes = []string{issueListV1Route, issueListV2Route, issueListProjectRoute}
 
-// issueListPatterns are those routes' patterns, which a template of the mix is matched against
-// (dispatchRoute).
-var issueListPatterns = []string{"/api/v1/issues", "/api/v2/issues", "/api/v2/projects/{key}/issues"}
+// issueListPatterns are those routes' patterns, each route less its method, which a template of
+// the mix is matched against (dispatchRoute).
+var issueListPatterns = func() []string {
+	patterns := make([]string, len(issueListRoutes))
+	for i, route := range issueListRoutes {
+		_, patterns[i], _ = strings.Cut(route, " ")
+	}
+	return patterns
+}()
 
 // issueListFilters are the /api/v2 issue list's new filters, each a row over its lines of both
 // /api/v2 routes, named as filterRow names it.
@@ -73,6 +79,12 @@ const unmeasured = "unmeasured: the log holds no line of it"
 // fewer than its own, the last class having no bound. share is production's share of the route's
 // requests in the class over the 24 hours from 2026-12-02T02:00Z (the spec's Problem, "The shares
 // of answer sizes"), in hundredths of a percent, so that a run's share is held to it in integers.
+// Production's shares were read over every line of the route, its ?advances= lines among them,
+// since its log then could not tell them apart (the plan's "The rates of the load"). So a line
+// that no form of the mix names, as each of production's is, enters its class whatever its
+// advances_form; and of a run's lines, those of the web app's priority page (listForm.priorityPage),
+// which the mix drives beside the classes' forms, enter no class, so the classes hold the forms
+// the mix sets at production's shares.
 type answerClass struct {
 	name  string
 	below int64
@@ -120,12 +132,15 @@ func (c answerClass) outside(n, total int) bool {
 
 // listForm is what a request of the issue list is to the report: the route it reads, the new
 // filters it carries (on an /api/v2 route alone, where they are the filters of issueListFilters),
-// and whether it reads the list of one priority (GET /api/v1/issues whose advances filter names
-// one priority id alone).
+// whether it reads the list of one priority (GET /api/v1/issues whose advances filter names one
+// priority id alone), and whether it is a form of the web app's priority page, which reads the
+// list of the largest priority and stands beside the size classes' forms, so its lines count in
+// the list of one priority and in no size class.
 type listForm struct {
-	route       string
-	filters     []string
-	onePriority bool
+	route        string
+	filters      []string
+	onePriority  bool
+	priorityPage bool
 }
 
 // addFilter adds key to the form's filters where it is one of issueListFilters on an /api/v2
@@ -138,11 +153,13 @@ func (f *listForm) addFilter(key string) {
 
 // templateForm is the listForm of a route-mix template: the issue list's route its path reads
 // (dispatchRoute over issueListPatterns; a form with no route for another path), the filters its
-// query names (a placeholder of queryHoleKeys read as its key), and one priority where its
-// advances values name exactly one priority id and neither none nor any, as
-// accesslog.NoteAdvancesForm calls a filter one. In the stack's runs this is how the report knows
-// a line by its form, at the base, whose lines log no query_keys and no advances_form, and at the
-// head alike.
+// query names (a placeholder of queryHoleKeys read as its key), one priority where its advances
+// values name exactly one priority id and neither none nor any, as accesslog.NoteAdvancesForm
+// calls a filter one, and the priority page where that id is {il_largest_priority}, as the plan's
+// "The forms of the load" sets the page beside the classes' forms (a form of one priority with
+// another id, ?advances={il_open_priority}&open=true, is a form of its class). In the stack's runs
+// this is how the report knows a line by its form, at the base, whose lines log no query_keys and
+// no advances_form, and at the head alike.
 func templateForm(template string) listForm {
 	pattern, ok := dispatchRoute(template, issueListPatterns)
 	if !ok {
@@ -167,14 +184,16 @@ func templateForm(template string) listForm {
 		}
 	}
 	f.onePriority = f.route == issueListV1Route && len(ids) == 1 && !keyword
+	f.priorityPage = f.onePriority && ids[0] == "{"+largestPriorityHole+"}"
 	return f
 }
 
 // lineForm is the listForm of a line that no form of the mix names, as each of production's lines
 // is, from what the line itself logs (dispatch://INFRA-7548, "The request line"): its route, its
 // query_keys and its advances_form, advances_form=one alone naming the list of one priority, so a
-// line of ?advances=any or ?advances=none never enters it. A build that logs neither field reads
-// no filter and no list of one priority. A line of another route has no route.
+// line of ?advances=any or ?advances=none never enters it. Such a line is never the priority
+// page's: it enters its size class whatever its advances_form (answerClass). A build that logs
+// neither field reads no filter and no list of one priority. A line of another route has no route.
 func lineForm(l accessLine) listForm {
 	f := listForm{route: l.routeKey()}
 	if !slices.Contains(issueListRoutes, f.route) {
@@ -215,15 +234,14 @@ func (p percentiles) cell() string {
 
 // issueListRow is one row of the issue list's report: a route, the list of one priority, a filter,
 // a size class or a form, with a route's figures of its lines (routeReport) and, beside them, the
-// percentiles of the first_byte_ms its lines carry, of their elapsed_ms and of their db_ms;
-// ToFirstByte counts the lines judged to their first byte, the others being judged to their last.
-// Streamed says some line of it is a streamed answer (stream_fetches).
+// percentiles of the first_byte_ms its lines carry, whose count is the lines judged to their first
+// byte, the others being judged to their last, of their elapsed_ms and of their db_ms. Streamed
+// says some line of it is a streamed answer (stream_fetches).
 type issueListRow struct {
 	routeReport
 	FirstByteMs percentiles
 	ElapsedMs   percentiles
 	DBMs        percentiles
-	ToFirstByte int
 	Streamed    bool
 }
 
@@ -241,7 +259,6 @@ func issueListRowOf(name string, lines []accessLine, offered int) issueListRow {
 		elapsed[i], db[i] = l.ElapsedMs, l.DBMs
 		r.Streamed = r.Streamed || l.Streamed
 	}
-	r.ToFirstByte = len(firstByte)
 	r.FirstByteMs, r.ElapsedMs, r.DBMs = percentilesOf(firstByte), percentilesOf(elapsed), percentilesOf(db)
 	return r
 }
@@ -340,11 +357,12 @@ func readSamples(path string) ([]sample, error) {
 	return ss, nil
 }
 
-// issueListReport is the issue list's report of a log. Requests counts the lines of
-// GET /api/v1/issues and ClassLines those of each size class (answerClasses). Routes are the issue
-// list's routes with the list of one priority after GET /api/v1/issues, then the filters; Classes
-// the size classes; Forms the mix's forms in its order. Cores is nil when not known, and CoresWhy
-// then says why.
+// issueListReport is the issue list's report of a log. ClassLines counts the lines of
+// GET /api/v1/issues in each size class (answerClasses), and Requests the lines of every class, the
+// route's lines less those of the priority page's forms (answerClass). Routes are the issue list's
+// routes with the list of one priority after GET /api/v1/issues, then the filters; Classes the size
+// classes; Forms the mix's forms in its order. Cores is nil when not known, and CoresWhy then says
+// why.
 type issueListReport struct {
 	Requests   int
 	ClassLines []int
@@ -359,8 +377,10 @@ type issueListReport struct {
 // issueListReportOf is the report of the lines of the issue list's routes, by the mix's forms where
 // mix is given and by the lines' own fields otherwise (production's lines carry no form's
 // User-Agent). A line whose User-Agent is loadgen-issue-list/<form> for a form of the mix is that
-// form's, and its filters and list of one priority are its template's (templateForm), at the base
-// and at the head alike; every other line's are its own (lineForm).
+// form's, and its filters, its list of one priority and whether it is the priority page's are its
+// template's (templateForm), at the base and at the head alike; every other line's are its own
+// (lineForm). A line of GET /api/v1/issues enters the size class of its bytes unless it is the
+// priority page's (answerClass).
 //
 // What the generator offered (offered, summary.json's counts by mix line) adds up on each row its
 // lines read: a route, a filter, the list of one priority and a form take the offers of every mix
@@ -406,8 +426,10 @@ func issueListReportOf(lines []accessLine, mix *routeMix, offered map[string]int
 			continue
 		}
 		name, tagged := strings.CutPrefix(l.UserAgent, issueListUserAgent)
-		if mf, ok := forms[name]; tagged && ok {
-			f.filters, f.onePriority = mf.filters, mf.onePriority
+		mf, isForm := forms[name]
+		isForm = isForm && tagged
+		if isForm {
+			f.filters, f.onePriority, f.priorityPage = mf.filters, mf.onePriority, mf.priorityPage
 			byForm[name] = append(byForm[name], l)
 		}
 		byRow[f.route] = append(byRow[f.route], l)
@@ -420,9 +442,12 @@ func issueListReportOf(lines []accessLine, mix *routeMix, offered map[string]int
 		if f.onePriority {
 			byRow[issueListOnePriority] = append(byRow[issueListOnePriority], l)
 		}
+		if f.priorityPage {
+			continue
+		}
 		k := classOf(l.Bytes)
 		byClass[k] = append(byClass[k], l)
-		if _, ok := forms[name]; tagged && ok {
+		if isForm {
 			if formClasses[name] == nil {
 				formClasses[name] = make([]int, len(answerClasses))
 			}
@@ -442,7 +467,7 @@ func issueListReportOf(lines []accessLine, mix *routeMix, offered map[string]int
 		}
 		return int(math.Round(n))
 	}
-	rep := issueListReport{Requests: len(byRow[issueListV1Route]), ClassLines: make([]int, len(answerClasses)), Holds: streamHoldsOf(lines)}
+	rep := issueListReport{ClassLines: make([]int, len(answerClasses)), Holds: streamHoldsOf(lines)}
 	names := []string{issueListV1Route, issueListOnePriority, issueListV2Route, issueListProjectRoute}
 	for _, filter := range issueListFilters {
 		names = append(names, filterRow(filter))
@@ -452,6 +477,7 @@ func issueListReportOf(lines []accessLine, mix *routeMix, offered map[string]int
 	}
 	for k, c := range answerClasses {
 		rep.ClassLines[k] = len(byClass[k])
+		rep.Requests += len(byClass[k])
 		rep.Classes = append(rep.Classes, issueListRowOf(c.name, byClass[k], offer(classOffers[k])))
 	}
 	for _, name := range formOrder {
@@ -522,11 +548,11 @@ func (rep *issueListReport) judgeRows(head bool) int {
 // rows counts the report's rows.
 func (rep *issueListReport) rows() int { return len(rep.Routes) + len(rep.Classes) + len(rep.Forms) }
 
-// writeShares writes the table of the run's shares of GET /api/v1/issues's requests in each size
-// class, each beside production's share and its tolerance.
+// writeShares writes the table of the run's shares of the size classes' requests of
+// GET /api/v1/issues in each size class, each beside production's share and its tolerance.
 func (rep *issueListReport) writeShares(md *markdown) {
 	md.line("## The size classes of GET /api/v1/issues\n")
-	md.line("Each of the run's %d lines of `GET /api/v1/issues` is in the class of its answer's `bytes` (in bytes of 1,000), beside production's share of the route's requests in the 24 hours from 2026-12-02T02:00Z. A share is within production's when it is off it by at most the smaller of 1 point and a fifth of production's share.\n", rep.Requests)
+	md.line("Each of the run's %d lines of `GET /api/v1/issues` in the size classes is in the class of its answer's `bytes` (in bytes of 1,000), beside production's share of the route's requests in the 24 hours from 2026-12-02T02:00Z. The classes hold every line of the route but those of the web app's priority page's forms (`?advances={il_largest_priority}`), which the mix drives beside them; a line of no form, as each of production's is, is in its class whatever its `advances_form`, since production's shares were read over every line of the route. A share is within production's when it is off it by at most the smaller of 1 point and a fifth of production's share.\n", rep.Requests)
 	md.header("class", "requests", "share", "production's", "tolerance", "within")
 	for k, c := range answerClasses {
 		share := "-"
@@ -552,19 +578,11 @@ func writeIssueListRows(md *markdown, title, about string, rows []issueListRow, 
 	}
 	md.header(head...)
 	for _, r := range rows {
-		offered := "-"
-		if r.Offered >= 0 {
-			offered = strconv.Itoa(r.Offered)
-		}
 		judgedMs := percentiles{N: r.Completed, P50: r.P50Ms, P95: r.P95Ms, P99: r.P99Ms}
-		cells := []string{"`" + r.Route + "`", offered, strconv.Itoa(r.Completed), judgedMs.cell(), r.FirstByteMs.cell(), r.ElapsedMs.cell(), r.DBMs.cell(),
-			fmt.Sprintf("%d / %d", r.ToFirstByte, r.Completed-r.ToFirstByte), strconv.Itoa(r.Slow), strconv.Itoa(r.Faults), strconv.Itoa(r.Refused), strconv.Itoa(r.Left)}
+		cells := []string{"`" + r.Route + "`", r.offeredCell(), strconv.Itoa(r.Completed), judgedMs.cell(), r.FirstByteMs.cell(), r.ElapsedMs.cell(), r.DBMs.cell(),
+			fmt.Sprintf("%d / %d", r.FirstByteMs.N, r.Completed-r.FirstByteMs.N), strconv.Itoa(r.Slow), strconv.Itoa(r.Faults), strconv.Itoa(r.Refused), strconv.Itoa(r.Left)}
 		if judged {
-			verdict := "pass"
-			if len(r.Failures) > 0 {
-				verdict = "FAIL: " + strings.Join(r.Failures, "; ")
-			}
-			cells = append(cells, verdict)
+			cells = append(cells, r.verdict())
 		}
 		md.row(cells...)
 	}

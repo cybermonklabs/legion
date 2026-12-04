@@ -5,6 +5,7 @@ import (
 	"fmt"
 	"io/fs"
 	"maps"
+	"math"
 	"os"
 	"path/filepath"
 	"regexp"
@@ -13,6 +14,8 @@ import (
 	"strings"
 	"testing"
 	"time"
+
+	"github.com/sjawhar/envoy/internal/dispatch/accesslog"
 )
 
 // fixtureText is the request lines of testdata/accesslog/name as their text, in the file's order.
@@ -24,21 +27,26 @@ func fixtureText(t *testing.T, name string) []string {
 	}
 	var out []string
 	for _, line := range strings.Split(string(b), "\n") {
-		if strings.Contains(line, `msg="`+accessMessage+`"`) {
+		if strings.Contains(line, `msg="`+accesslog.Message+`"`) {
 			out = append(out, line)
 		}
 	}
 	return out
 }
 
-// capturedFixture reads the request lines of testdata/accesslog/name, a fixture a stack run
-// captures, and skips the row while the file is not captured yet, saying which run captures it.
-func capturedFixture(t *testing.T, name, capturedBy string) []accessLine {
+// capturedFixture reads the request lines of testdata/accesslog/name, a fixture a Job run writes
+// to its bucket and the orchestrator commits, and skips the row while the file is not committed,
+// naming the run that writes it.
+func capturedFixture(t *testing.T, name, writtenBy string) []accessLine {
 	t.Helper()
-	if _, err := os.Stat(filepath.Join("testdata", "accesslog", name)); errors.Is(err, fs.ErrNotExist) {
-		t.Skipf("testdata/accesslog/%s is not captured yet: %s. This row runs once the file is committed.", name, capturedBy)
+	b, err := os.ReadFile(filepath.Join("testdata", "accesslog", name))
+	if errors.Is(err, fs.ErrNotExist) {
+		t.Skipf("testdata/accesslog/%s is not committed yet: %s. This row runs once the file is committed.", name, writtenBy)
 	}
-	return readFixture(t, name)
+	if err != nil {
+		t.Fatal(err)
+	}
+	return judgedLines(t, string(b))
 }
 
 // fieldPattern matches one key=value field of a request line, its value plain or Go-quoted, with
@@ -118,9 +126,12 @@ func lineTime(at time.Time) string { return at.UTC().Format("2006-01-02T15:04:05
 // TestTheAccessLogJudgeGroupsByFormAndSizeClass holds the issue list's report to the rows it puts
 // each line in: production's lines by what they log, advances_form=one alone in the list of one
 // priority (the four forms of ?advances= the head's line names), and production's answers in their
-// size classes by bytes; and the stack's lines by the form their User-Agent names, at the base,
-// which logs no advances_form and no query_keys, and at the head alike. The rows over the lines the
-// stack runs capture are skipped while those files are not committed.
+// size classes by bytes, each line whatever its advances_form, since production's shares were read
+// over every line of the route; and the stack's lines by the form their User-Agent names, at the
+// base, which logs no advances_form and no query_keys, and at the head alike, the priority page's
+// forms in the list of one priority and in no size class, and a form of one priority of another id
+// in both. The rows over the lines the Job's load runs write are skipped while those files are not
+// committed.
 func TestTheAccessLogJudgeGroupsByFormAndSizeClass(t *testing.T) {
 	mix := issueListMix(t)
 	t.Run("production's advances forms", func(t *testing.T) {
@@ -137,8 +148,8 @@ func TestTheAccessLogJudgeGroupsByFormAndSizeClass(t *testing.T) {
 			if r := rowNamed(t, rep.Routes, issueListOnePriority); r.Completed != 1 || r.ElapsedMs.P99 != 15 {
 				t.Fatalf("the list of one priority holds %d lines (p99 %d ms), want the advances_form=one line of 15 ms alone", r.Completed, r.ElapsedMs.P99)
 			}
-			if r := rowNamed(t, rep.Routes, issueListV1Route); r.Completed != 4 {
-				t.Fatalf("GET /api/v1/issues holds %d lines, want all four", r.Completed)
+			if r := rowNamed(t, rep.Routes, issueListV1Route); r.Completed != 4 || rep.Requests != 4 {
+				t.Fatalf("GET /api/v1/issues holds %d lines and its size classes %d, want all four in both", r.Completed, rep.Requests)
 			}
 		}
 	})
@@ -167,11 +178,11 @@ func TestTheAccessLogJudgeGroupsByFormAndSizeClass(t *testing.T) {
 		one := fixtureText(t, "issue-list-advances-forms.txt")[0]
 		lines := linesOf(t,
 			// The base logs no advances_form: the form is its agent's, and its template's
-			// advances names one priority.
+			// advances names one priority, the largest: the priority page's, in no size class.
 			withFields(curl, map[string]string{"user_agent": formAgent("v1-advances")}),
 			// The head logs advances_form=one beside the same agent.
 			withFields(one, map[string]string{"user_agent": formAgent("v1-advances")}),
-			// A form of one priority among the size classes' forms.
+			// A form of one priority among the size classes' forms, in its class.
 			withFields(curl, map[string]string{"user_agent": formAgent("v1-open-priority"), "bytes": "200000"}),
 			// A whole project's listing reads no list of one priority.
 			withFields(curl, map[string]string{"user_agent": formAgent("v1-big-project"), "bytes": "9500000"}),
@@ -193,13 +204,13 @@ func TestTheAccessLogJudgeGroupsByFormAndSizeClass(t *testing.T) {
 				t.Errorf("the row %s holds %d lines, want %d", name, r.Completed, want)
 			}
 		}
-		if want := []int{1, 0, 1, 1, 1}; !slices.Equal(rep.ClassLines, want) {
-			t.Errorf("the stack's lines read the classes %v, want %v", rep.ClassLines, want)
+		if want := []int{0, 0, 1, 0, 1}; rep.Requests != 2 || !slices.Equal(rep.ClassLines, want) {
+			t.Errorf("the stack's lines read %d requests in the classes %v, want 2 in %v: the priority page's two in none", rep.Requests, rep.ClassLines, want)
 		}
 	})
 	t.Run("the base run's captured advances lines", func(t *testing.T) {
 		lines := capturedFixture(t, "issue-list-base-advances.txt",
-			"task 3's base run extracts it from its step's dispatch.log (grep -m 20 'user_agent=loadgen-issue-list/<the priority page's form> '), hosts and addresses made placeholders")
+			"job/issue-list-run.sh load at the base (ISSUE_LIST_SIDE=base) writes it to its bucket from its step's dispatch.log: the priority page's lines, hosts and addresses made placeholders")
 		holdsLinesOfItsForms(t, lines, mix)
 		for _, l := range lines {
 			if l.AdvancesForm != "" || l.QueryKeys != "" {
@@ -209,7 +220,7 @@ func TestTheAccessLogJudgeGroupsByFormAndSizeClass(t *testing.T) {
 	})
 	t.Run("the head run's captured stack lines", func(t *testing.T) {
 		lines := capturedFixture(t, "issue-list-stack.txt",
-			"task 7's head run extracts it from its step's dispatch.log (the lines with first_byte_ms, stream_end, status=499 or query_keys), hosts and addresses made placeholders")
+			"job/issue-list-run.sh load at the head (ISSUE_LIST_SIDE=head) writes it to its bucket from its step's dispatch.log: the forms' lines with first_byte_ms, stream_end, status=499 or query_keys, hosts and addresses made placeholders")
 		holdsLinesOfItsForms(t, lines, mix)
 		for _, l := range lines {
 			if l.FirstByte && (!l.Streamed || !l.Held) {
@@ -220,8 +231,9 @@ func TestTheAccessLogJudgeGroupsByFormAndSizeClass(t *testing.T) {
 }
 
 // holdsLinesOfItsForms checks that each line names a form of the mix by its agent, that the report
-// puts each in its form's row, and that the list of one priority holds exactly the lines of the
-// forms whose template names one priority.
+// puts each in its form's row, that the list of one priority holds exactly the lines of the forms
+// whose template names one priority, and that the size classes hold every line of
+// GET /api/v1/issues but the priority page's.
 func holdsLinesOfItsForms(t *testing.T, lines []accessLine, mix *routeMix) {
 	t.Helper()
 	if len(lines) == 0 {
@@ -231,7 +243,7 @@ func holdsLinesOfItsForms(t *testing.T, lines []accessLine, mix *routeMix) {
 	for _, rt := range mix.Routes {
 		templates[rt.Caller] = rt.Template
 	}
-	perForm, onePriority := map[string]int{}, 0
+	perForm, onePriority, classes := map[string]int{}, 0, 0
 	for _, l := range lines {
 		form, ok := strings.CutPrefix(l.UserAgent, issueListUserAgent)
 		template, inMix := templates[form]
@@ -239,8 +251,12 @@ func holdsLinesOfItsForms(t *testing.T, lines []accessLine, mix *routeMix) {
 			t.Fatalf("a line's User-Agent %q names no form of %s", l.UserAgent, mix.Source)
 		}
 		perForm[form]++
-		if templateForm(template).onePriority {
+		f := templateForm(template)
+		if f.onePriority {
 			onePriority++
+		}
+		if f.route == issueListV1Route && !f.priorityPage {
+			classes++
 		}
 	}
 	rep := reportOf(t, lines, mix, nil)
@@ -249,8 +265,8 @@ func holdsLinesOfItsForms(t *testing.T, lines []accessLine, mix *routeMix) {
 			t.Errorf("the form %s holds %d lines, want %d", form, r.Completed, n)
 		}
 	}
-	if r := rowNamed(t, rep.Routes, issueListOnePriority); r.Completed != onePriority {
-		t.Errorf("the list of one priority holds %d lines, want %d", r.Completed, onePriority)
+	if r := rowNamed(t, rep.Routes, issueListOnePriority); r.Completed != onePriority || rep.Requests != classes {
+		t.Errorf("the list of one priority holds %d lines and the size classes %d, want %d and %d", r.Completed, rep.Requests, onePriority, classes)
 	}
 }
 
@@ -291,11 +307,11 @@ func TestTheAccessLogJudgeJudgesAStreamedFormToItsFirstByte(t *testing.T) {
 		t.Run(c.name, func(t *testing.T) {
 			rep := reportOf(t, linesOf(t, c.line), mix, nil)
 			form := rowNamed(t, rep.Forms, "v1-big-project")
-			if form.P50Ms != c.judged || form.ToFirstByte != c.toFirstByte || form.Completed-form.ToFirstByte != 1-c.toFirstByte {
-				t.Fatalf("the form judged %d ms, %d to its first byte and %d to its last; want %d ms, %d to its first byte", form.P50Ms, form.ToFirstByte, form.Completed-form.ToFirstByte, c.judged, c.toFirstByte)
+			if toFirstByte := form.FirstByteMs.N; form.P50Ms != c.judged || toFirstByte != c.toFirstByte || form.Completed-toFirstByte != 1-c.toFirstByte {
+				t.Fatalf("the form judged %d ms, %d to its first byte and %d to its last; want %d ms, %d to its first byte", form.P50Ms, toFirstByte, form.Completed-toFirstByte, c.judged, c.toFirstByte)
 			}
-			if form.ElapsedMs.P50 != 813 || form.FirstByteMs.N != c.toFirstByte {
-				t.Fatalf("the form's elapsed_ms read %+v and first_byte_ms %+v, want 813 ms beside %d first bytes", form.ElapsedMs, form.FirstByteMs, c.toFirstByte)
+			if form.ElapsedMs.P50 != 813 {
+				t.Fatalf("the form's elapsed_ms read %+v, want 813 ms", form.ElapsedMs)
 			}
 			if route := rowNamed(t, rep.Routes, issueListV1Route); route.P50Ms != c.judged {
 				t.Fatalf("GET /api/v1/issues judged %d ms, want %d", route.P50Ms, c.judged)
@@ -645,7 +661,12 @@ func shareCounts(k, n int) []int {
 // at 2.28% passes and just outside each fails, as 0.1% and 0.9% do; the 1 MB-to-5 MB class (1.2%)
 // at 0.96% and 1.44% passes and just outside each fails; and a large class one point off passes
 // and just past it fails. A run outside the bound fails on its shares alone, and its report gives
-// each share beside production's and no latency; a run within them reports its latency.
+// each share beside production's and no latency; a run within them reports its latency. The
+// INFRA-7548 mix at its own rates (each line of GET /api/v1/issues 1,000 times its weight, as
+// TestTheIssueListMixNamesEveryFormAtItsRate reads the weights, each answer in its form's class)
+// puts every class within its tolerance, the priority page's forms counted in the list of one
+// priority and in no class; the same lines with no form's agent, as production's carry none, put
+// the priority page's lines in their class, and the shares leave production's.
 func TestTheAccessLogJudgeFailsAMixOutsideProductionsShares(t *testing.T) {
 	for _, c := range []struct {
 		class, n int
@@ -704,6 +725,56 @@ func TestTheAccessLogJudgeFailsAMixOutsideProductionsShares(t *testing.T) {
 			}
 			if err == nil || !strings.Contains(err.Error(), c.outside) || latency || strings.Contains(text, "p95") {
 				t.Fatalf("a run outside production's shares judged %v and reported latency %t:\n%s", err, latency, text)
+			}
+		})
+	}
+	class := map[string]int{}
+	for _, f := range issueListForms {
+		class[f.name] = f.class
+	}
+	mix := issueListMix(t)
+	for _, c := range []struct {
+		name    string
+		tagged  bool
+		outside bool
+	}{
+		{"the INFRA-7548 mix at its own rates", true, false},
+		{"the same lines with no form's agent, as production's carry none", false, true},
+	} {
+		t.Run(c.name, func(t *testing.T) {
+			var lines []accessLine
+			route, onePriority, classes := 0, 0, 0
+			for _, rt := range mix.Routes {
+				f := templateForm(rt.Template)
+				if f.route != issueListV1Route {
+					continue
+				}
+				k, agent, n := class[rt.Caller], formAgent(rt.Caller), int(math.Round(1000*rt.Weight))
+				tagged := c.tagged || !f.priorityPage
+				if f.priorityPage {
+					// The largest priority's list, gzipped as the web app reads it.
+					k = 2
+				}
+				if !tagged {
+					agent = `""`
+				}
+				line := linesOf(t, withFields(production[k], map[string]string{"user_agent": agent}))[0]
+				lines = append(lines, slices.Repeat([]accessLine{line}, n)...)
+				route += n
+				if f.onePriority && tagged {
+					onePriority += n
+				}
+				if !f.priorityPage || !tagged {
+					classes += n
+				}
+			}
+			rep := reportOf(t, lines, mix, nil)
+			outside := rep.sharesOutside()
+			if (len(outside) > 0) != c.outside || rep.Requests != classes {
+				t.Fatalf("%d lines in the classes %v of %d put %v outside production's shares, want %d in the classes and outside %t", rep.Requests, rep.ClassLines, route, outside, classes, c.outside)
+			}
+			if v1, one := rowNamed(t, rep.Routes, issueListV1Route), rowNamed(t, rep.Routes, issueListOnePriority); v1.Completed != route || one.Completed != onePriority {
+				t.Fatalf("GET /api/v1/issues holds %d lines and the list of one priority %d, want %d and %d", v1.Completed, one.Completed, route, onePriority)
 			}
 		})
 	}

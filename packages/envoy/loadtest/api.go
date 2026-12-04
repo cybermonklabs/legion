@@ -290,20 +290,20 @@ func (a *api) callRaw(ctx context.Context, method, path string, w who, contentTy
 
 // callRawKeyed is callRaw under an idempotency key; an empty key sends none.
 func (a *api) callRawKeyed(ctx context.Context, method, path string, w who, contentType string, payload []byte, key string) callResult {
-	return a.roundTrip(ctx, method, path, w, contentType, payload, key, nil, false)
+	return a.roundTrip(ctx, method, path, w, contentType, payload, key, nil)
 }
 
 // callForm sends one GET of an issue-list form through the forms' own client (api.forms), with
 // the form's headers (routeForm.setHeaders), and reads its body to the last byte
-// (routeForm.read): kept where keep says so or the answer is no 2xx, discarded as it arrives
-// otherwise. A body that ends early is cut, apart from an answer that never came.
-func (a *api) callForm(ctx context.Context, path string, w who, form *routeForm, keep bool) callResult {
-	return a.roundTrip(ctx, http.MethodGet, path, w, "", nil, "", form, keep)
+// (routeForm.read): kept where the form keeps its bodies or the answer is no 2xx, discarded as it
+// arrives otherwise. A body that ends early is cut, apart from an answer that never came.
+func (a *api) callForm(ctx context.Context, path string, w who, form *routeForm) callResult {
+	return a.roundTrip(ctx, http.MethodGet, path, w, "", nil, "", form)
 }
 
 // roundTrip sends one request and reads its answer, with what the client's trace saw of it; form
 // is the issue-list form a request of callForm is one of, nil for every other request.
-func (a *api) roundTrip(ctx context.Context, method, path string, w who, contentType string, payload []byte, key string, form *routeForm, keep bool) callResult {
+func (a *api) roundTrip(ctx context.Context, method, path string, w who, contentType string, payload []byte, key string, form *routeForm) callResult {
 	var getConn, gotConn, wrote atomic.Int64
 	var connectErr atomic.Pointer[error]
 	var conn atomic.Pointer[connInfo]
@@ -361,7 +361,7 @@ func (a *api) roundTrip(ctx context.Context, method, path string, w who, content
 		res.etag = resp.Header.Get("ETag")
 		res.replayed = resp.Header.Get(contracts.IdempotencyReplayedHeader) == "?1"
 		if form != nil {
-			res.body, res.bytes, err = form.read(resp, keep)
+			res.body, res.bytes, err = form.read(resp)
 			res.cut = err != nil
 		} else {
 			res.body, err = io.ReadAll(resp.Body)

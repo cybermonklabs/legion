@@ -64,8 +64,10 @@ var (
 	// issue's fields are those the /api/v1 listing answers, in production's shares (layout.go's
 	// fill): a title of 101 to 140 characters, labels, a priority, explicit components on a third of
 	// the roots and inherited below them in their project, a repository of its own on about 54%, an
-	// assignee, a writer and a claim that are whole session actors, a route on about 1%, blocked_by
-	// links on about 31% (0.56 an issue), and an issue.created and later events on every issue.
+	// assignee, one of the people's logins, on all but one issue in 40, a writer that is a whole
+	// session actor on seven issues in ten and a person's on the rest, a claim by a whole session
+	// actor, a route on about 1%, blocked_by links on about 31% (0.56 an issue), and an
+	// issue.created and later events on every issue.
 	Production = Profile{name: "production"}
 	// AccessTree is a tree 6 levels deep of 900 issues under one root in project PA, a part of it
 	// in project PB, which is private: person-0 owns both, person-1 is on PB's access list and
@@ -78,7 +80,8 @@ var (
 
 // Scale is one project, PS, of n issues in Production's per-issue shape, its trees and priority
 // lists Production's scaled to n (scaleLayout). For the streamed listing's tests at 7,558 and
-// 75,580 issues.
+// 75,580 issues. Its issues' ranks keep their numbers' order up to maxRankedNumber (147,763)
+// issues, and Seed refuses a larger n.
 func Scale(n int) Profile { return Profile{name: "scale", issues: n} }
 
 // String names the profile as the corpus does.
@@ -173,8 +176,9 @@ type PriorityList struct {
 }
 
 // Seed writes profile's corpus on a migrated Dispatch database that holds none of its projects,
-// and answers what it wrote. It writes each part in a statement of its own, so a failure names the
-// part, and all of them in one transaction.
+// and answers what it wrote. It lays the corpus out and counts it (layout.count) before its first
+// statement, writes each part in a statement of its own, so a failure names the part, and all of
+// them in one transaction.
 func Seed(ctx context.Context, db DB, profile Profile) (Corpus, error) {
 	var l *layout
 	switch {
@@ -182,11 +186,14 @@ func Seed(ctx context.Context, db DB, profile Profile) (Corpus, error) {
 		l = productionLayout()
 	case profile == AccessTree:
 		l = accessTreeLayout()
+	case profile.name == "scale" && profile.issues > maxRankedNumber:
+		return Corpus{}, fmt.Errorf("issuelistseed: %s holds more than %d issues, the most whose ranks keep their numbers' order", profile, maxRankedNumber)
 	case profile.name == "scale" && profile.issues > 0:
 		l = scaleLayout(profile.issues)
 	default:
 		return Corpus{}, fmt.Errorf("issuelistseed: no profile %s", profile)
 	}
+	l.count()
 	tx, err := db.Begin(ctx)
 	if err != nil {
 		return Corpus{}, fmt.Errorf("issuelistseed: begin the seed of %s: %w", profile, err)
@@ -213,7 +220,7 @@ func Seed(ctx context.Context, db DB, profile Profile) (Corpus, error) {
 	}
 	corpus := l.corpus
 	if len(l.events) > 0 {
-		if err := tx.QueryRow(ctx, changedAfterStatement, l.projectKeys(), len(l.events)*9/10).Scan(&corpus.ChangedAfter); err != nil {
+		if err := tx.QueryRow(ctx, changedAfterStatement, corpus.ProjectKeys(), len(l.events)*9/10).Scan(&corpus.ChangedAfter); err != nil {
 			return Corpus{}, fmt.Errorf("issuelistseed: read the event at 90%% of the log of %s: %w", profile, err)
 		}
 	}
@@ -238,11 +245,11 @@ func copyRows(ctx context.Context, tx pgx.Tx, table string, columns []string, ro
 	return nil
 }
 
-// projectKeys are the keys of the layout's projects.
-func (l *layout) projectKeys() []string {
-	keys := make([]string, len(l.projects))
-	for index, p := range l.projects {
-		keys[index] = p.key
+// ProjectKeys are the keys of the corpus's projects, in the order it makes them.
+func (c Corpus) ProjectKeys() []string {
+	keys := make([]string, len(c.Projects))
+	for index, p := range c.Projects {
+		keys[index] = p.Key
 	}
 	return keys
 }
@@ -287,7 +294,7 @@ func (l *layout) writeAccess(ctx context.Context, tx pgx.Tx) error {
 	if l.access == nil {
 		return nil
 	}
-	by := userActor(0)
+	by := userActors[0]
 	at := Epoch.Add(-12 * time.Hour)
 	if _, err := tx.Exec(ctx, `update projects set visibility = $2 where key = $1`, l.access.project, model.ProjectPrivate); err != nil {
 		return err
@@ -336,7 +343,7 @@ func (l *layout) writeArchitecture(ctx context.Context, tx pgx.Tx) error {
 		select s.project_key, 'component-' || k, 'Component ' || k || ' of ' || s.project_key,
 		       'What component ' || k || ' of ' || s.project_key || ' holds.', '{}', sn.id, s.id
 		from source s join snapshot sn using (project_key)
-		cross join generate_series(1, $4::int) k`, l.projectKeys(), userActor(0), Epoch.Add(-20*time.Hour), componentsPerProject)
+		cross join generate_series(1, $4::int) k`, l.corpus.ProjectKeys(), userActors[0], Epoch.Add(-20*time.Hour), componentsPerProject)
 	return err
 }
 
@@ -428,7 +435,7 @@ func copyIssues(ctx context.Context, tx pgx.Tx, rows [][]any) error {
 	return nil
 }
 
-// writeLinks copies the blocked_by links: an issue that draws them (layout.go's links) is blocked
+// writeLinks copies the blocked_by links: an issue that draws them (issue.blockers) is blocked
 // by the issues 1, 3, 7 and 12 numbers before it in its project, as many as it draws and its
 // project holds, each link made with the issue.
 func (l *layout) writeLinks(ctx context.Context, tx pgx.Tx) error {
@@ -440,32 +447,6 @@ func (l *layout) writeLinks(ctx context.Context, tx pgx.Tx) error {
 		}
 	}
 	return copyRows(ctx, tx, "issue_links", []string{"issue_key", "kind", "target_key", "created_at"}, rows)
-}
-
-// blockers are the numbers of the issues this one is blocked by: about 31% of the issues draw 1
-// to 4 of them, 0.56 an issue in all, the issues 1, 3, 7 and 12 numbers before it that its
-// project holds.
-func (i *issue) blockers() []int {
-	pick := i.draw(drawLinks)
-	if pick%100 >= 31 {
-		return nil
-	}
-	count := 1
-	switch share := pick >> 8 % 20; {
-	case share < 1:
-		count = 4
-	case share < 5:
-		count = 3
-	case share < 10:
-		count = 2
-	}
-	var numbers []int
-	for _, back := range []int{1, 3, 7, 12}[:count] {
-		if i.number-back >= 1 {
-			numbers = append(numbers, i.number-back)
-		}
-	}
-	return numbers
 }
 
 // writeComponents copies each explicit attachment and its members, as writeIssueComponents in the
@@ -497,7 +478,7 @@ func (l *layout) writePriorities(ctx context.Context, tx pgx.Tx) error {
 	if len(l.priorities) == 0 {
 		return nil
 	}
-	by := userActor(0)
+	by := userActors[0]
 	at := Epoch.Add(-6 * time.Hour)
 	var nodes, tuples [][]any
 	for index, p := range l.priorities {

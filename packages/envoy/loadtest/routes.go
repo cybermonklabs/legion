@@ -58,8 +58,8 @@ type route struct {
 // person-0 to person-6 in the trusted identity header, drawn for each request, or, on a line of
 // person:<login>, that one person (route.person); an agent's carries the stack's shared bearer; a
 // token's carries one of those people's own personal agent token (tokens.json, which loadgen
-// seed-lists mints), so the request resolves as that person's token (accesslog.KindToken), the
-// credential the command lines read with.
+// seed-tokens mints, and loadgen seed-lists runs it too), so the request resolves as that person's
+// token (accesslog.KindToken), the credential the command lines read with.
 type identity string
 
 const (

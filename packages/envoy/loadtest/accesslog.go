@@ -13,12 +13,9 @@ import (
 	"strconv"
 	"strings"
 	"time"
-)
 
-// accessMessage is the message of Dispatch's one line per served request (accesslog.Message,
-// internal/dispatch/accesslog). Lines are matched on the whole message: the previous-shared-token
-// warning's message starts with the same words.
-const accessMessage = "dispatch: request"
+	"github.com/sjawhar/envoy/internal/dispatch/accesslog"
+)
 
 // The read limits of c-limits (dispatch://INFRA-7293, R3): a route's p95 of its judged time
 // (accessLine.judgedMs) at most 300 ms and its p99 at most 1,000 ms, at most one 5xx answer in
@@ -30,7 +27,6 @@ const (
 	limitFaultsPer    = 1000
 	limitServedShare  = 0.95
 	slowRequestMs     = 1000
-	statusClientLeft  = 499
 	statusFaultLowest = 500
 )
 
@@ -138,14 +134,16 @@ func textFields(line string) (map[string]string, error) {
 // an error that names the field: a reader that skipped it would count fewer requests than the
 // route served.
 func parseAccessLine(line string) (accessLine, bool, error) {
-	if !strings.Contains(line, `msg="`+accessMessage+`"`) {
+	// A line is matched on the whole message: the previous-shared-token warning's message starts
+	// with the same words.
+	if !strings.Contains(line, `msg="`+accesslog.Message+`"`) {
 		return accessLine{}, false, nil
 	}
 	fields, err := textFields(line)
 	if err != nil {
 		return accessLine{}, false, err
 	}
-	if fields["msg"] != accessMessage {
+	if fields["msg"] != accesslog.Message {
 		return accessLine{}, false, nil
 	}
 	l := accessLine{Method: fields["method"], Route: fields["route"], Path: fields["path"],
@@ -246,14 +244,14 @@ func reportRoute(route string, lines []accessLine, offered int) routeReport {
 		switch {
 		case l.fault():
 			r.Faults++
-		case l.Status == statusClientLeft:
+		case l.Status == accesslog.StatusClientClosed:
 			r.Left++
 		case l.Status >= 400:
 			r.Refused++
 		}
 	}
-	slices.Sort(judged)
-	r.P50Ms, r.P95Ms, r.P99Ms = nearestRank(judged, 0.50), nearestRank(judged, 0.95), nearestRank(judged, 0.99)
+	p := percentilesOf(judged)
+	r.P50Ms, r.P95Ms, r.P99Ms = p.P50, p.P95, p.P99
 	return r
 }
 
@@ -282,6 +280,22 @@ func (r *routeReport) judge() {
 	if r.Refused > 0 {
 		r.Failures = append(r.Failures, fmt.Sprintf("%d requests were refused (4xx), which measure a refusal and not the route", r.Refused))
 	}
+}
+
+// offeredCell is the row's offered count as a cell of the report, "-" when not known.
+func (r *routeReport) offeredCell() string {
+	if r.Offered < 0 {
+		return "-"
+	}
+	return strconv.Itoa(r.Offered)
+}
+
+// verdict is the row's verdict as a cell of the report: pass, or each failure after FAIL.
+func (r *routeReport) verdict() string {
+	if len(r.Failures) == 0 {
+		return "pass"
+	}
+	return "FAIL: " + strings.Join(r.Failures, "; ")
 }
 
 // dispatchRoute is the route pattern among patterns that serves a request of the route-mix path
@@ -399,18 +413,10 @@ func writeAccessReport(w io.Writer, rows []routeReport, judged bool) {
 	fmt.Fprintln(w, head)
 	fmt.Fprintln(w, rule)
 	for _, r := range rows {
-		offered := "-"
-		if r.Offered >= 0 {
-			offered = strconv.Itoa(r.Offered)
-		}
-		fmt.Fprintf(w, "| `%s` | %s | %d | %d | %d | %d | %d | %d | %d | %d |", r.Route, offered, r.Completed,
+		fmt.Fprintf(w, "| `%s` | %s | %d | %d | %d | %d | %d | %d | %d | %d |", r.Route, r.offeredCell(), r.Completed,
 			r.P50Ms, r.P95Ms, r.P99Ms, r.Slow, r.Faults, r.Refused, r.Left)
 		if judged {
-			verdict := "pass"
-			if len(r.Failures) > 0 {
-				verdict = "FAIL: " + strings.Join(r.Failures, "; ")
-			}
-			fmt.Fprintf(w, " %s |", verdict)
+			fmt.Fprintf(w, " %s |", r.verdict())
 		}
 		fmt.Fprintln(w)
 	}

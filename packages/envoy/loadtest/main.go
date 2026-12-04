@@ -34,9 +34,13 @@ commands:
                    was not answered 2xx, or a marked write with no commit row
   roster-front     the front of the stack's listener that pads GET /v1/sessions with synthetic
                    sessions up to -pad and passes every other request through
-  accesslog        each route's offered and completed counts, p50, p95 and p99 of elapsed_ms, the
-                   count of 1 s or more and the 5xx count from Dispatch's access log; -judge holds
-                   each to the read limits and exits 1 on a route that fails
+  accesslog        each route's offered and completed counts, p50, p95 and p99 of its lines' judged
+                   time (first_byte_ms where a line carries one, else elapsed_ms), the count of 1 s
+                   or more and the 5xx count (status 500 or more, or aborted=true) from Dispatch's
+                   access log, or under -issue-list or a mix of its forms the issue list's report;
+                   -judge holds each to the read limits and exits 1 on a route that fails
+  issue-list-forms each form of a route mix as the load client sends it over the issue list's
+                   corpus, one JSON line a form: rate, rendered path, identity, encoding and trees
   refs-shape       check the references answers of the LGA issues against production's shape
   refs-fetch       write a TSV of every seeded issue's references answer (status, ETag, sha256, bytes)
   run              one load step against the stack in stack.json; writes summary.json and profiles
@@ -121,6 +125,8 @@ func main() {
 		err = runRosterFront(os.Args[2:])
 	case "accesslog":
 		err = runAccessLog(os.Args[2:])
+	case "issue-list-forms":
+		err = runIssueListForms(os.Args[2:])
 	case "refs-shape":
 		err = runRefsShape(os.Args[2:])
 	case "refs-fetch":

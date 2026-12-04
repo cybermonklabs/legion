@@ -90,7 +90,8 @@ func above(t *testing.T, database *store.Store, key string) (issues int, top str
 // advancingStatement counts, for each live priority, the issues that advance it by a relation of
 // their own or of an issue above them, and the open ones among them, as the listing's `advances`
 // filter reads them (the newest tuple of each issue and priority, asserted, to a live priority,
-// carried down the parent links); and, as the row of the empty id, the issues that advance any.
+// carried down the parent links, at most $1 of them, refs.IssueDepthCap); and, as the row of the
+// empty id, the issues that advance any.
 const advancingStatement = `
 	with recursive stated as (
 		select distinct on (t.from_id, t.to_id) t.from_id as key, t.to_id as priority, t.asserted
@@ -104,7 +105,7 @@ const advancingStatement = `
 	), spread as (
 		select key, priority, 0 as depth from live
 		union all
-		select c.key, s.priority, s.depth + 1 from spread s join issues c on c.parent_key = s.key where s.depth < 32
+		select c.key, s.priority, s.depth + 1 from spread s join issues c on c.parent_key = s.key where s.depth < $1
 	)
 	select s.priority, count(distinct s.key), count(distinct s.key) filter (where i.closed_at is null)
 	from spread s join issues i on i.key = s.key group by s.priority
@@ -114,7 +115,7 @@ const advancingStatement = `
 // lists reads every priority's list, and the issues that advance any under the empty id.
 func lists(t *testing.T, database *store.Store) map[string]PriorityList {
 	t.Helper()
-	rows, err := database.Pool.Query(context.Background(), advancingStatement)
+	rows, err := database.Pool.Query(context.Background(), advancingStatement, refs.IssueDepthCap)
 	if err != nil {
 		t.Fatalf("read the priorities' lists: %v", err)
 	}
@@ -188,15 +189,6 @@ func checkCorpusReads(t *testing.T, database *store.Store, corpus Corpus, projec
 	}
 }
 
-// keysOf are the keys of the corpus's projects.
-func keysOf(corpus Corpus) []string {
-	keys := make([]string, len(corpus.Projects))
-	for index, p := range corpus.Projects {
-		keys[index] = p.Key
-	}
-	return keys
-}
-
 // Production holds production's shape at production's sizes of 2026-12-03: the 25 projects' counts,
 // 5,012 open issues in production's shares of the open statuses, subtrees of 869 and 525 issues, a
 // tree 6 levels deep and none deeper, the priorities' lists and 11,106 issues advancing one, and
@@ -207,7 +199,7 @@ func keysOf(corpus Corpus) []string {
 func TestTheProductionProfileHoldsProductionsShape(t *testing.T) {
 	database, corpus := seeded(t, Production)
 	ctx := context.Background()
-	projects := keysOf(corpus)
+	projects := corpus.ProjectKeys()
 
 	rows, err := database.Pool.Query(ctx, `
 		select p.key, count(i.key), count(i.key) filter (where i.closed_at is null)
@@ -281,8 +273,8 @@ func TestTheProductionProfileHoldsProductionsShape(t *testing.T) {
 		with recursive walk as (
 			select key, 0 as depth from issues where parent_key is null and project_key = any($1::text[])
 			union all
-			select c.key, w.depth + 1 from walk w join issues c on c.parent_key = w.key where w.depth < 33
-		) select max(depth) from walk`, projects); deepest != 6 {
+			select c.key, w.depth + 1 from walk w join issues c on c.parent_key = w.key where w.depth < $2
+		) select max(depth) from walk`, projects, refs.IssueDepthCap+1); deepest != 6 {
 		t.Errorf("the deepest issue is %d levels below its root, want 6", deepest)
 	}
 	if depth, top := above(t, database, corpus.ThreeBelowRoot); depth != 3 || top != corpus.Subtree869 {
@@ -364,7 +356,7 @@ func TestTheProductionProfileHoldsProductionsShape(t *testing.T) {
 // Not parallel: it logs how long the seed took, as Production's test does.
 func TestTheAccessTreeProfileHoldsItsTreeAndItsPrivateProject(t *testing.T) {
 	database, corpus := seeded(t, AccessTree)
-	projects := keysOf(corpus)
+	projects := corpus.ProjectKeys()
 	if got, depth := below(t, database, corpus.Root); got != 900 || depth != 6 {
 		t.Errorf("%s has %d issues below it, the deepest %d levels down, want 900 and 6", corpus.Root, got, depth)
 	}
@@ -436,13 +428,14 @@ func TestTheAccessTreeProfileHoldsItsTreeAndItsPrivateProject(t *testing.T) {
 }
 
 // Scale(7558) holds one project of 7,558 issues, its issues' events as the broker's append keeps
-// them. Scale(75580) is written by the same body; a test over it runs in the Job and in CI, never
-// in the issue pod.
+// them. Scale(75580) is written by the same body; the api package's stream tests over it run in
+// the Job's check-stream mode alone, which sets DISPATCH_ISSUE_LIST_SCALE_TESTS=1, and CI skips
+// them (scripts/database-skips.sh), as the issue pod never runs them.
 //
 // Not parallel: its time is logged as Production's is.
 func TestTheScaleProfileHoldsOneProjectOfItsSize(t *testing.T) {
 	database, corpus := seeded(t, Scale(7558))
-	projects := keysOf(corpus)
+	projects := corpus.ProjectKeys()
 	if len(projects) != 1 || corpus.LargestProject != projects[0] {
 		t.Fatalf("Scale(7558) names projects %v, want one", projects)
 	}
@@ -458,5 +451,8 @@ func TestTheScaleProfileHoldsOneProjectOfItsSize(t *testing.T) {
 	checkCorpusReads(t, database, corpus, projects)
 	if _, err := Seed(context.Background(), database.Pool, Scale(0)); err == nil {
 		t.Error("Seed wrote Scale(0), a project of no issue")
+	}
+	if _, err := Seed(context.Background(), database.Pool, Scale(maxRankedNumber+1)); err == nil {
+		t.Errorf("Seed wrote Scale(%d), whose ranks would not keep their numbers' order", maxRankedNumber+1)
 	}
 }

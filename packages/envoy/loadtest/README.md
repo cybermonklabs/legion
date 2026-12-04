@@ -189,7 +189,7 @@ cd packages/envoy && (rc=0; for p in $(bash loadtest/vm/vm.test.sh --parts); do 
 | `LOADTEST_PORT_RANGE_FILE` | `/proc/sys/net/ipv4/ip_local_port_range` | The file the ephemeral range is read from, which decides `B` and the ports `stack.sh` refuses (below). Another file is for a test of a range this machine does not have. |
 | `LOADTEST_PROXY_RTT` | `1ms` | The round trip that the proxy adds, as a Go duration. Read when the proxy starts. |
 | `LOADTEST_PG_DIRECT` | unset (`1` for a `--replay` step) | `1` connects Dispatch to Postgres directly, without the proxy. Read when Dispatch starts, so set it on `run-step.sh`. `stack.json` and `meta.json` record it as `pg_direct`. |
-| `LOADTEST_PG_BINDIR` | unset: the `pgserver` wheel | A PostgreSQL `bin` directory (`postgres`, `initdb`, `pg_config`, `psql`) whose installation holds pgvector and `btree_gin`, which `stack.sh setup` runs in place of the wheel, such as the worker image's `/usr/lib/postgresql/18/bin` (PostgreSQL 18, production's major). Setup refuses a directory without them, naming the missing piece, and records the directory and the server's `postgres --version` in `stack.json` (`pg_bindir`, `postgres_version`); every later command with the variable unset runs the server `stack.json` names, so a step never starts another Postgres than the one that made the data directory. Setup refuses a directory other than the one that made `$LOADTEST_ROOT/pg/data` (a `stack.json` without `pg_bindir` was the wheel's): `stack.sh stop`, remove that directory, and set up again. `seed.meta.json` and `meta.json` record the version the seed and the step ran on. |
+| `LOADTEST_PG_BINDIR` | unset: the `pgserver` wheel | A PostgreSQL `bin` directory (`postgres`, `initdb` and `pg_config`, which setup checks; the stack's `psql` is taken from it too where it holds one, else from `/usr/bin`) whose installation holds pgvector and `btree_gin`, which `stack.sh setup` runs in place of the wheel, such as the worker image's `/usr/lib/postgresql/18/bin` (PostgreSQL 18, production's major). Setup refuses a directory without them, naming the missing piece, and records the directory and the server's `postgres --version` in `stack.json` (`pg_bindir`, `postgres_version`); every later command with the variable unset runs the server `stack.json` names, so a step never starts another Postgres than the one that made the data directory. Setup refuses a directory other than the one that made `$LOADTEST_ROOT/pg/data` (a `stack.json` without `pg_bindir` was the wheel's): `stack.sh stop`, remove that directory, and set up again. `seed.meta.json` and `meta.json` record the version the seed and the step ran on. |
 | `LOADTEST_ENVOY_RTT` | unset | A Go duration: Dispatch's `ENVOY_URL` goes through `envoy_proxy` with that round trip. Read when `stack.sh reset` starts Dispatch. `run-step.sh` sets it from `--envoy-rtt` and clears it otherwise. `stack.json` and `meta.json` record it as `envoy_rtt`. |
 | `LOADTEST_DISPATCH_COMMIT` | unset | `stack.sh setup` builds `envoy-dispatch` alone from that commit of `LOADTEST_SRC`, ahead of `LOADTEST_DISPATCH_SRC` (`run-step.sh --replay --dispatch-commit`). |
 | `LOADTEST_DISPATCH_ENV` | unset | A file of `NAME=value` lines appended to Dispatch's environment when `stack.sh` starts it, which is how the spec loop's stack points Dispatch at `loadgen stub-embed` (The embedding gate and the stub embedder, below), and how a lists run points its `ENVOY_URL` at `loadgen roster-front` (The roster front, below): a line that names a variable `stack.sh` sets too wins, as `env` takes the later of two. A line that is not `NAME=value`, and a file that cannot be read, are refused naming the file. It is a file rather than a variable so a key never reaches another process's argv or environment listing. |
@@ -1800,8 +1800,10 @@ placeholder.
 `GET /api/v1/issues` is ten times its 43,016 requests of the 24 hours from 2026-11-30T04:00Z,
 4.98 a second, split over the answer-size classes in production's shares of requests of the 24
 hours from 2026-12-02T02:00Z (below 2 KB 29.6%, 2 KB to 100 KB 45.1%, 100 KB to 1 MB 22.2%, 1 MB
-to 5 MB 1.2%, 5 MB or more 1.9%), and evenly over each class's forms; the web app's priority page
-is 1 a second beside it. The scripts' and curl's forms are read with a person's own token in
+to 5 MB 1.2%, 5 MB or more 1.9%), and evenly over each class's forms, each form in the class its
+answer falls in on the seeded corpus as the base run `load-base-1` measured it (the gzipped
+`?advances={il_open_priority}&open=true`, 87,461 bytes, is a form of 2 KB to 100 KB); the web app's
+priority page is 1 a second beside it. The scripts' and curl's forms are read with a person's own token in
 `identity`, and the web app's as a signed-in person in `gzip` with `trees`. The pinned listing
 reads as `person-0`, who pins the corpus's issues (its `pinned_by`, which `loadgen run` holds the
 line to), so its answer is that person's pins and falls in its class. Which class a form's answer
@@ -2581,8 +2583,10 @@ delivery latency. So is `live.live_frame_ms_from_write_response`, and
 `(commit rows not read)`, and the step fails (Run one step, above). A step with no write in the
 window reads no rows: nothing depends on them.
 
-Every percentile in the harness is the lower nearest rank: the value at index
-⌊p/100 × (n − 1)⌋ of the sorted values.
+Every percentile of a step's `summary.json` and `TABLES.md` is the lower nearest rank: the value at
+index ⌊p/100 × (n − 1)⌋ of the sorted values (`sample.go`). `loadgen accesslog`'s report, the issue
+list's report among it, takes the nearest rank instead: the value at rank ⌈q·n⌉ of the sorted
+values, counted from one (`accesslog.go`, `nearestRank`).
 
 ## The step directory
 
@@ -3458,7 +3462,15 @@ packages/envoy/loadtest/stack.sh loadgen accesslog -log <dispatch.log> [-from <R
      2 KB, 2 KB to 100 KB, 100 KB to 1 MB, 1 MB to 5 MB, and 5 MB or more, in bytes of 1,000),
      the run's share of each beside production's share of the route's requests over the 24 hours
      from 2026-12-02T02:00Z (29.6%, 45.1%, 22.2%, 1.2% and 1.9%), and its tolerance, the smaller
-     of 1 point and a fifth of production's share;
+     of 1 point and a fifth of production's share. Production's shares were read over every line
+     of the route, its `?advances=` lines among them, since its log could not tell them apart
+     then. So a line that no form names, as each of production's is, is in its class whatever its
+     `advances_form`; and of a run's lines, those of the web app's priority page, the forms whose
+     template's advances value is `{il_largest_priority}`, which the mix drives at 1 a second beside
+     the classes' forms, are in no class (they count in the list of one priority), so the classes
+     hold the forms the mix sets at production's shares of 4.98 a second. A form of one priority
+     with another id (`?advances={il_open_priority}&open=true`) is in its class and in the list of
+     one priority both;
   2. the issue list's routes and filters: `GET /api/v1/issues`; the list of one priority,
      `GET /api/v1/issues?advances={id}`, whose advances filter names one priority id (a form by
      its template, any other line by `advances_form=one`); `GET /api/v2/issues`;
@@ -3579,29 +3591,42 @@ mode, which the script's header describes in full:
   `LOADTEST_PG_BINDIR` at the image's PostgreSQL 18 and Dispatch's `GOMAXPROCS` at the
   container's CPU limit, `start`, and `seed --corpus issue-lists`. Before the load, on a clone of
   the template that Dispatch serves, it sends one request of each form of `routes-INFRA-7548.txt`,
-  one at a time, reads the statements each sent from the stack Postgres's own log (for that phase
-  alone `log_min_duration_statement = 0`, with a `jsonlog` destination): the reads (`select`,
-  `with` with no `insert`, `update` or `delete` in it, `declare` or `fetch`, after leading
-  whitespace and comments) that name `issues` or fetch, less each whose text, without its
+  one at a time, as `loadgen issue-list-forms -mix <file> [-issue-list-corpus <path>]` prints it:
+  one JSON line a form, with its rate, its path rendered over the seeded corpus by the load client's
+  own code (the corpus's values, the `changed_after` line's seed cursor), its identity
+  (`person:<login>` for a line of one person), its encoding, its trees header and whether it is a
+  form of the priority page; the step's `--requests` is the sum of those rates, which the mix's
+  header must name. It reads the statements each form sent from the stack Postgres's own log (for
+  that phase alone `log_min_duration_statement = 0`, with a `jsonlog` destination), the bytes the
+  log gained between its files' sizes before the request and 2 s after the answer: the reads
+  (`select`, `with` with no `insert`, `update` or `delete` in it, `declare` or `fetch`, after
+  leading whitespace and comments) that name `issues` or fetch, less each whose text, without its
   parameters, a request-free window of 10 s before the forms read (Dispatch's own loops), each text
   with its parameters once. It runs each under `EXPLAIN (ANALYZE, BUFFERS)` with its parameters,
   once on a custom plan and once on a generic one, in a transaction it rolls back (`explain.md`; a
   refused form records 0 listing statements). Then `run-step.sh issue-lists --probe` with
-  the mix at `--requests 10.98`, the sum of its rates, which its header names and the script
-  checks, 1,000 sessions, writes at 20.6 a second (ten times production's ~177,700 a day), a
-  5-minute warm-up, a 30-minute window and `LOADTEST_MAX_BUSY_BEFORE=1`; then
+  the mix at `--requests 10.98`, 1,000 sessions, writes at 20.6 a second (ten times production's
+  ~177,700 a day), a 5-minute warm-up, a 30-minute window and `LOADTEST_MAX_BUSY_BEFORE=1`; then
   `loadgen accesslog -judge` over the window with the step's `summary.json` and `samples.json`,
   and `-expect-head` on the head side, into `report.md`, which names both commits, the PostgreSQL
-  version and its extensions, and the container's CPU and memory at the step's start and end.
+  version and its extensions, and the container's CPU and memory at the step's start and end. It
+  also writes to the bucket the request lines `TestTheAccessLogJudgeGroupsByFormAndSizeClass`
+  reads from `testdata/accesslog/`, each host, address and peer made a placeholder: at the base
+  the first 20 lines of the priority page's forms, `issue-list-base-advances.txt`; at the head, of
+  the forms' lines, the first 5 with each of `first_byte_ms`, `stream_end`, `status=499` and
+  `query_keys`, `issue-list-stack.txt`. The base side alone fetches the base commit.
 - `check-stream`, c-stream: the `internal/dispatch/api` test binary built at `ISSUE_LIST_COMMIT`,
-  run against the Job's own PostgreSQL 18 (an `initdb` of its own, with pgvector) with
-  `DISPATCH_ISSUE_LIST_SCALE_TESTS=1`, without which the four scale stream tests skip and which CI
-  never sets: the eight stream tests in one run, the heap test in a run of its own, and the four
-  priority-list harness tests in a third. Then the stream's block of 250, 500 and 1,000 rows on
-  the 7,558-issue listing: for each block but the tree's default, it rewrites
-  `defaultIssueStreamBlockSize` in its own clone, never committed, builds a binary of it, puts the
-  file back, and runs the first-row test and the heap test, and its report names the block the
-  plan's rule takes, the smallest whose `db_ms` is within 5% of the largest block's. With
+  run against the Job's own PostgreSQL 18 (an `initdb` of its own, with pgvector, started with the
+  settings of CI's Postgres services: `bash .github/scripts/postgres-service-settings.sh --command`
+  given to `pg_ctl -o`, which `testpg.txt` records beside each setting the server read from its
+  command line) with `DISPATCH_ISSUE_LIST_SCALE_TESTS=1`, without which the four scale stream
+  tests skip and which CI never sets: the eight stream tests in one run, the heap test in a run of
+  its own, and the four priority-list harness tests in a third. Then the stream's block of 250,
+  500 and 1,000 rows on the 7,558-issue listing: for each block but the tree's default
+  (`defaultIssueStreamBlockSize`), the same binary runs the first-row test and the heap test again,
+  each in a run of its own, with `DISPATCH_ISSUE_STREAM_TEST_BLOCK` at that block, which those two
+  tests give their server through `setIssueStreamBlockSize`; its report names the block the plan's
+  rule takes, the smallest whose `db_ms` is within 5% of the largest block's. With
   `ISSUE_LIST_BASE_COMMIT` set, it runs the same three runs in a tree of the base into which each
   named test's file that the base lacks is copied, and records each verdict beside the one the
   test's doc comment names (`Base verdict:`).
@@ -3609,7 +3634,8 @@ mode, which the script's header describes in full:
   and `TestEveryChangedV1IssueListFormAnswersTheBaseBytes` and
   `TestTheV1CompareMatrixCoversEveryIssueListQueryKey` of `cmd/dispatch` run at the head with
   `DISPATCH_BASE_SERVER` at that server and `ISSUE_LIST_V1_SCALE=1` (`cmd/dispatch/README.md`,
-  "Tests").
+  "Tests"), under `go test -timeout` of 2 h (`ISSUE_LIST_TEST_TIMEOUT`), inside the mode's 3-hour
+  deadline less its setup, so a test that hangs prints its panic and its log reaches the bucket.
 - `lint-counts`, c-quality's counts: golangci-lint at the quality adapter's pin, with the base's
   `.golangci.yml`, over `./internal/dispatch/...` and `./cmd/dispatch/...` at the base and at the
   head, each count by linter, and each head finding that the base has fewer of; with
@@ -3625,7 +3651,9 @@ or 4 when the harness could not run it, which it reads from the text its tools p
 from their status. The manifest's `podFailurePolicy` ends the Job on 3 and 4, and a reclaimed pod
 runs again from the start. Each result goes to `$ISSUE_LIST_BUCKET/$ISSUE_LIST_RUN/` as it is
 made, with the pod's own Google identity, and every log the run wrote goes there as `logs.tgz` at
-its end.
+its end (the archives already there, `out/explain` among them, left out). The script is the
+container's PID 1, which ignores a signal it has no handler for, so it traps `TERM` and `INT` and
+exits 143: a Spot reclaim's SIGTERM then copies `logs.tgz` once the command running returns.
 
 The manifest is agent-infra's `build-warm` template, run under gVisor, as the issue pod runs
 Postgres and the same tests; the `load` mode compares the base and the head on one manifest and

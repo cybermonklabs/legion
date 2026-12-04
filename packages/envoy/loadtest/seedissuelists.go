@@ -98,10 +98,7 @@ const (
 
 // readIssueListCounts reads corpus's counts back from the database db reaches.
 func readIssueListCounts(ctx context.Context, db issueListDB, corpus issuelistseed.Corpus) (issueListCounts, error) {
-	projects := make([]string, len(corpus.Projects))
-	for i, p := range corpus.Projects {
-		projects[i] = p.Key
-	}
+	projects := corpus.ProjectKeys()
 	walk := refs.IssueDepthCap + 1
 	var c issueListCounts
 	rows, err := db.Query(ctx, issueListProjectsStatement, projects)

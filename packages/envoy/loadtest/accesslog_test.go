@@ -8,6 +8,8 @@ import (
 	"strings"
 	"testing"
 	"time"
+
+	"github.com/sjawhar/envoy/internal/dispatch/accesslog"
 )
 
 // TestTheAccessLogReaderReadsEveryShapeOfLine reads every captured access-log fixture
@@ -115,7 +117,7 @@ func TestTheAccessLogReaderReadsEveryShapeOfLine(t *testing.T) {
 			t.Errorf("the stream that ended early by %s read as %+v", end, l)
 		}
 	}
-	if l := shapes[4]; l.Status != statusClientLeft || l.Aborted || l.StreamEnd != "" || !l.Streamed {
+	if l := shapes[4]; l.Status != accesslog.StatusClientClosed || l.Aborted || l.StreamEnd != "" || !l.Streamed {
 		t.Errorf("the stream its client closed read as %+v", l)
 	}
 	if l := shapes[5]; l.Route != "/api/v2/issues" || l.QueryKeys != "ancestor,changed_after,key" || l.Streamed || l.Held || l.FirstByte {

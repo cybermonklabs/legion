@@ -241,6 +241,27 @@ func requireIssueListScaleTests(t *testing.T) {
 // scaleCorpusReader is who a scale test reads as: a Scale corpus is all public and names no owner.
 var scaleCorpusReader = issuelistseed.Login(0)
 
+// issueStreamTestBlockEnv names the block B, in rows, that the first-row test and the heap test
+// serve their streamed listings with where it is set (setIssueStreamTestBlock): the Job's
+// check-stream mode sets it to each B it measures on the 7,558-issue listing, so one binary reads
+// every B. Unset, the stream fetches defaultIssueStreamBlockSize rows.
+const issueStreamTestBlockEnv = "DISPATCH_ISSUE_STREAM_TEST_BLOCK"
+
+// setIssueStreamTestBlock sets served's block to the B issueStreamTestBlockEnv names, through the
+// test seam setIssueStreamBlockSize, and leaves it alone where the variable is unset.
+func setIssueStreamTestBlock(t *testing.T, served *server) {
+	t.Helper()
+	raw := os.Getenv(issueStreamTestBlockEnv)
+	if raw == "" {
+		return
+	}
+	block, err := strconv.Atoi(raw)
+	if err != nil || block <= 0 {
+		t.Fatalf("%s=%q is not a positive count of rows", issueStreamTestBlockEnv, raw)
+	}
+	setIssueStreamBlockSize(served, block)
+}
+
 // TestTheUnpagedListingWritesItsFirstRowsBeforeItReadsItsLast proves R6's first term over
 // Scale(7558) and Scale(75580) through a real HTTP server, with identity and with gzip: a test
 // hook holds the stream before its last fetch; the client decodes the first issue while the stream
@@ -248,7 +269,9 @@ var scaleCorpusReader = issuelistseed.Login(0)
 // the body equals the buffered answer byte for byte.
 //
 // Scale test: the Job's check-stream mode runs it with DISPATCH_ISSUE_LIST_SCALE_TESTS=1 set; CI
-// skips it (requireIssueListScaleTests), and the pod compiles it and never runs it.
+// skips it (requireIssueListScaleTests), and the pod compiles it and never runs it. Where
+// DISPATCH_ISSUE_STREAM_TEST_BLOCK is set, its stream fetches that many rows at a time
+// (setIssueStreamTestBlock), as the Job's measurement of the block reads it.
 // Base verdict: fails at the base commit (the base buffers the whole listing and sends no cursor).
 func TestTheUnpagedListingWritesItsFirstRowsBeforeItReadsItsLast(t *testing.T) {
 	// Not parallel: measures and holds the process with one large listing at a time.
@@ -266,6 +289,7 @@ func TestTheUnpagedListingWritesItsFirstRowsBeforeItReadsItsLast(t *testing.T) {
 				store:    sentDB,
 				identity: headerIdentity(sentDB),
 			})
+			setIssueStreamTestBlock(t, served)
 			ts := httptest.NewServer(handler)
 			t.Cleanup(ts.Close)
 
@@ -544,7 +568,9 @@ func TestAStreamedListingReadsTheListOnce(t *testing.T) {
 // grows past twice.
 //
 // Scale test: the Job's check-stream mode runs it with DISPATCH_ISSUE_LIST_SCALE_TESTS=1 set; CI
-// skips it (requireIssueListScaleTests), and the pod compiles it and never runs it.
+// skips it (requireIssueListScaleTests), and the pod compiles it and never runs it. Where
+// DISPATCH_ISSUE_STREAM_TEST_BLOCK is set, its streams fetch that many rows at a time
+// (setIssueStreamTestBlock), as the Job's measurement of the block reads it.
 // Base verdict: fails at the base commit (base buffers the whole listing so heap grows ~10x).
 func TestTheUnpagedListingsHeapDoesNotGrowWithTheProject(t *testing.T) {
 	// Not parallel: measures process-wide heap bytes with one listing running at a time.
@@ -624,6 +650,7 @@ func TestTheUnpagedListingsHeapDoesNotGrowWithTheProject(t *testing.T) {
 			store:    db,
 			identity: headerIdentity(db),
 		})
+		setIssueStreamTestBlock(t, served)
 		ts := httptest.NewServer(handler)
 		t.Cleanup(ts.Close)
 		rigs = append(rigs, scaleRig{

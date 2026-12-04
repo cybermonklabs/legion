@@ -10,8 +10,8 @@ import (
 	"path/filepath"
 )
 
-// tokensFileName is the people's own agent tokens under $LOADTEST_ROOT, which loadgen seed-lists
-// writes and a route of the token identity reads.
+// tokensFileName is the people's own agent tokens under $LOADTEST_ROOT, which loadgen seed-tokens
+// writes (loadgen seed-lists runs it too) and a route of the token identity reads.
 const tokensFileName = "tokens.json"
 
 // personTokens are the plaintext personal agent tokens of person-0 to person-6, by login. Each was

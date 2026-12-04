@@ -8,7 +8,8 @@
 # requests of the 24 hours from 2026-11-30T04:00Z, 4.98 a second, split over the answer-size
 # classes in production's shares of requests of the 24 hours from 2026-12-02T02:00Z (below 2 KB
 # 29.6%, 2 KB to 100 KB 45.1%, 100 KB to 1 MB 22.2%, 1 MB to 5 MB 1.2%, 5 MB or more 1.9%), and
-# evenly over each class's forms; a later run calibrates these weights on the seeded corpus. The
+# evenly over each class's forms, each form in the class its answer falls in on the seeded corpus,
+# as the base run load-base-1 measured them (the plan's task 3 calibration). The
 # web app's priority page (?advances={id}) is 1 a second on lines of its own beside the 4.98. Each
 # /api/v2 route is 1 a second, and each new filter (ancestor, changed_after, key) 1 a second, half
 # on each /api/v2 route; one in four changed_after requests adds status=in_progress.
@@ -32,16 +33,18 @@
 0.49136 v1-one-issue-project token GET /api/v1/issues?project={il_one_issue_project} identity
 
 # GET /api/v1/issues, 2 KB to 100 KB: 2.24598
-0.561495 v1-big-page-50 token GET /api/v1/issues?project={il_big_project}&limit=50&offset=1000 identity
-0.561495 v1-small-project token GET /api/v1/issues?project={il_project_12_to_49} identity
-0.561495 v1-parent-of-20 token GET /api/v1/issues?parent={il_parent_20} identity
-0.561495 v1-pinned person:person-0 GET /api/v1/issues?pinned=true gzip trees
+0.449196 v1-big-page-50 token GET /api/v1/issues?project={il_big_project}&limit=50&offset=1000 identity
+0.449196 v1-small-project token GET /api/v1/issues?project={il_project_12_to_49} identity
+0.449196 v1-parent-of-20 token GET /api/v1/issues?parent={il_parent_20} identity
+0.449196 v1-pinned person:person-0 GET /api/v1/issues?pinned=true gzip trees
+# The open list of priority-04 (426 open issues), gzipped, answered 87,461 bytes on every request
+# of load-base-1 on the seeded corpus: a form of 2 KB to 100 KB, not of 100 KB to 1 MB.
+0.449196 v1-open-priority person GET /api/v1/issues?advances={il_open_priority}&open=true gzip trees
 
 # GET /api/v1/issues, 100 KB to 1 MB: 1.10556
-0.27639 v1-big-page-250 token GET /api/v1/issues?project={il_big_project}&limit=250&offset=2000 identity
-0.27639 v1-project-108 token GET /api/v1/issues?project={il_project_108} identity
-0.27639 v1-open-priority person GET /api/v1/issues?advances={il_open_priority}&open=true gzip trees
-0.27639 v1-big-in-progress token GET /api/v1/issues?project={il_big_project}&status=in_progress identity
+0.36852 v1-big-page-250 token GET /api/v1/issues?project={il_big_project}&limit=250&offset=2000 identity
+0.36852 v1-project-108 token GET /api/v1/issues?project={il_project_108} identity
+0.36852 v1-big-in-progress token GET /api/v1/issues?project={il_big_project}&status=in_progress identity
 
 # GET /api/v1/issues, 1 MB to 5 MB: 0.05976
 0.02988 v1-project-2243 token GET /api/v1/issues?project={il_project_2243} identity
