@@ -448,6 +448,163 @@ func unclosedRawHTMLRows() []linearRow {
 	return rows
 }
 
+// A cut fragment of many `<!--` that no `-->` closes is balanced (balanceCutMarkdown), and its tags
+// read (headlineTags), in time linear in its length. A comment runs to the first `-->` past its
+// `<!--`, and the reader searches for that `-->` once over any byte: where a search finds none, a
+// search from a later `<!--` reads nothing (headlineTagReader). Each `<!--` below opens no tag, and
+// each `*` pairs with the next, so the text holds no tag and the balancer keeps every byte of it.
+// The search is one call into the standard library, which no counter sees, so the rows are held by
+// their CPU time (linearRow.uncounted).
+func TestBalanceCutMarkdownAndHeadlineTagsAreLinearInUnclosedComments(t *testing.T) {
+	t.Parallel()
+	growEachLinearly(t, unclosedCommentCutRows())
+}
+
+// commentCloserScan is the call the rows of unclosedCommentCutRows would repeat from each `<!--`
+// were a failed search for a comment's end not remembered (headlineTagReader).
+const commentCloserScan = "headlineTagReader's strings.Index for the `-->` that ends a comment, over the rest of the text"
+
+// unclosedCommentCutRows are TestBalanceCutMarkdownAndHeadlineTagsAreLinearInUnclosedComments's
+// rows.
+func unclosedCommentCutRows() []linearRow {
+	const shape = "<!--*"
+	var rows []linearRow
+	for _, reader := range []struct {
+		name string
+		read func(text string) bool
+	}{
+		{"balanceCutMarkdown", func(text string) bool { balanced, _ := balanceCutMarkdown(text); return balanced == text }},
+		{"headlineTags", func(text string) bool { return len(headlineTags(text)) == 0 }},
+	} {
+		rows = append(rows, linearRow{fmt.Sprintf("%s of %q", reader.name, shape), timedParseTarget, commentCloserScan, func(size int) func() (string, error) {
+			// An even count of them, so that every `*` has another to pair with.
+			text := strings.Repeat(shape, size/len(shape)/2*2)
+			return func() (string, error) {
+				if !reader.read(text) {
+					return "", fmt.Errorf("%s of %d bytes of %q read a tag or took a byte out", reader.name, size, shape)
+				}
+				return "no tag, every byte kept", nil
+			}
+		}})
+	}
+	return rows
+}
+
+// A search hit's snippet is answered in work linear in its source, up to the most characters a
+// source holds (searchSnippetWindow), on the shapes of searchSnippetCostRows: a source of many
+// lines whose cut draws code, and a cut of many code spans the balancer takes leftovers from
+// between. SearchSnippet reads a hit three times at most, each read one display parse of a text no
+// longer than the source (TestASearchSnippetReadsAHitThreeTimesAtMost), and the rest of its work
+// is walks of the source, so its work grows with the source alone. The rows are counted
+// (countedWork): the display parse is goldmark's, which the counted build counts, and the calls
+// into the standard library and its regular expressions are made once a hit, not once a line.
+// Each row is held at its shape's size (searchSnippetCostRow.full).
+func TestSearchSnippetIsLinearInItsSource(t *testing.T) {
+	t.Parallel()
+	growEachLinearly(t, searchSnippetRows())
+}
+
+// searchSnippetWindow is the most characters of a body a search hit's source holds: api/search.go
+// hands ts_headline the 4000 characters around the query's first term, and SearchSnippet is given
+// the text ts_headline read.
+const searchSnippetWindow = 4_000
+
+// searchSnippetRows are TestSearchSnippetIsLinearInItsSource's rows, one for each shape of
+// searchSnippetCostRows, its size a count of the source's characters.
+func searchSnippetRows() []linearRow {
+	var rows []linearRow
+	for _, shape := range searchSnippetCostRows() {
+		rows = append(rows, linearRow{"SearchSnippet of " + shape.name, shape.full, "", func(size int) func() (string, error) {
+			headline, source := shape.build(size)
+			return func() (string, error) {
+				snippet := SearchSnippet(headline, source, snippetStart, snippetStop, DisplayLatest)
+				if !strings.Contains(snippet, snippetStart+"zqai"+snippetStop) {
+					return "", fmt.Errorf("the snippet %q of a source of %d characters marks no zqai", snippet, size)
+				}
+				return fmt.Sprintf("a snippet of %d bytes", len(snippet)), nil
+			}
+		}})
+	}
+	return rows
+}
+
+// searchSnippetCostRow is a shape of a search hit: its name, the display reads SearchSnippet makes
+// of it, the size its row of TestSearchSnippetIsLinearInItsSource is held at, and the hit with a
+// source of size characters, its headline the window ts_headline answers for zqai there with
+// headlineOptions.
+type searchSnippetCostRow struct {
+	name  string
+	reads int
+	full  int
+	build func(size int) (headline, source string)
+}
+
+// searchSnippetCostRows are hits whose cut draws code. In the first a comment runs over blank-line
+// paragraphs to the line of the match, so the source is one block of HTML that draws no code, the
+// cut draws the code span `y`, and the run of blocks that holds the cut is the whole source. In the
+// next three a block of HTML ends in a line that text.CodeRanges reads as a fence's opening line,
+// so it reads the cut as prose, where the display read opens a fenced code block under the block of
+// HTML and holds the cut's code span in it: 1,491 characters of a source of 3,941 stand above the
+// match, in lines of `c`, `€` or `😀`, and the rest below it, in lines of `m`, `€` or `😀`. In the
+// last the cut is one token of code spans with a `_` after each, which opens nothing the cut
+// closes, so the balancer takes every `_` out and the answer draws every code span: each byte it
+// draws as code is checked against the ranges the balancer took out, which grow with the spans,
+// so a check that read every range taken out for each span it read would read pairs of them
+// (drawsCodeOutside). Each is read twice, the answer and the source. Each is held at the window,
+// but the last at four windows: such pairs are a few statements each, so a check that read them
+// would stay under the bound of growsLinearly at one window and pass it at four.
+func searchSnippetCostRows() []searchSnippetCostRow {
+	const words = " end one two three four five six seven eight nine ten eleven twelve thirteen fourteen " +
+		"fifteen sixteen seventeen eighteen nineteen twenty"
+	rows := []searchSnippetCostRow{{
+		name:  "a comment over blank-line paragraphs",
+		reads: 2,
+		full:  searchSnippetWindow,
+		build: func(size int) (string, string) {
+			head, tail := "<!-- note\n", "--> zqai `y`"+words
+			return snippetStart + "zqai" + snippetStop + " `y`" + words,
+				head + strings.Repeat("w\n\n", (size-len(head)-len(tail))/3) + tail
+		},
+	}}
+	var match strings.Builder
+	match.WriteString("`y-z` zqai")
+	for index := range 21 {
+		fmt.Fprintf(&match, " w%d", index)
+	}
+	for _, lines := range [][2]string{{"c", "m"}, {"€", "€"}, {"😀", "😀"}} {
+		rows = append(rows, searchSnippetCostRow{
+			name:  fmt.Sprintf("a fenced code block under a block of HTML, in lines of %q", lines[0]),
+			reads: 2,
+			full:  searchSnippetWindow,
+			build: func(size int) (string, string) {
+				head, line, tail := "<!-- a note\n\n```--> closes it\n\n```\n\n", match.String()+"\n\n", "\n```"
+				// Each line above is three characters and each below two, split as the 1,455 and
+				// 2,360 characters of the source of 3,941.
+				room := size - len(head) - len(line) - len(tail)
+				above := room * 1_455 / 3_815 / 3
+				below := (room - 3*above) / 2
+				source := head + strings.Repeat(lines[0]+"\n\n", above) + line + strings.Repeat(lines[1]+"\n", below) + tail
+				return strings.Replace(match.String(), "zqai", snippetStart+"zqai"+snippetStop, 1), source
+			},
+		})
+	}
+	var before strings.Builder
+	before.WriteString("Before")
+	for index := 1; index <= 25; index++ {
+		fmt.Fprintf(&before, " w%d", index)
+	}
+	rows = append(rows, searchSnippetCostRow{
+		name:  "a token of code spans with a leftover after each",
+		reads: 2,
+		full:  4 * searchSnippetWindow,
+		build: func(size int) (string, string) {
+			head, tail := before.String()+" ", "zqai After."
+			return snippetStart + "zqai" + snippetStop, head + strings.Repeat("`a`_b", (size-len(head)-len(tail))/5) + tail
+		},
+	})
+	return rows
+}
+
 // The calls the rows of TestUnclosedRawHTMLShapesParseAndRenderLinearly would repeat from each
 // opener of a line were its record (unclosedRawHTML) to answer none: the walk of a declaration
 // (parseDeclaration) and of a comment, a processing instruction and a CDATA section (goldmark's
@@ -931,7 +1088,7 @@ func TestLinearRowHelper(t *testing.T) {
 func allLinearRows() []linearRow {
 	var rows []linearRow
 	for _, group := range [][]linearRow{
-		delimiterRows(), runRows(), tablePipeRows(), footnoteRows(), bareURLRows(), unclosedRawHTMLRows(), updateRows(),
+		delimiterRows(), runRows(), tablePipeRows(), footnoteRows(), bareURLRows(), unclosedRawHTMLRows(), updateRows(), unclosedCommentCutRows(), searchSnippetRows(),
 		{alternatingUpdateRow, alternatingWalksRow}, bodyCommentRows(),
 	} {
 		rows = append(rows, group...)
