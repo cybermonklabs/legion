@@ -1,7 +1,7 @@
 /**
  * c-chunk of dispatch://INFRA-5702 (R14 and R22, amending dispatch://INFRA-3946 R12): which
  * chunks today's pages fetch, which chunks Dashboard fetches, and which of the new page's modules
- * each holds; and, for dispatch://INFRA-7738/spec#b-echarts-core, which chunks hold ECharts.
+ * each holds. It also says which chunks hold ECharts.
  *
  * `bun web/scripts/today-chunks.ts <outDir>` reads a build made with `--manifest`, its `<outDir>`
  * read as Vite reads `--outDir`: a relative path is below `web/`, Vite's root. It reads
@@ -90,8 +90,7 @@ const THREADS_DIR = "threads/";
  *  source path a map resolves to. Bun installs each package below
  *  `node_modules/.bun/<package>@<version>/`, so the part is matched anywhere in the path. */
 const ECHARTS_DIRS: readonly string[] = ["/node_modules/echarts/", "/node_modules/zrender/"];
-/** Rule (4): the most raw bytes the ECharts chunks hold together
- *  (dispatch://INFRA-7738/spec#b-echarts-core). */
+/** Rule (4): the most raw bytes the ECharts chunks hold together. */
 const ECHARTS_MAX_BYTES = 600_000;
 
 /** The option, before the out dir, that prints under each chunk every module its map lists. */
