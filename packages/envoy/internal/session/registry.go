@@ -129,25 +129,25 @@ type SessionEntry struct {
 	// Projects is the projects the token that wrote this registration lists: the broker
 	// token's own list, sorted, each once, and [] for a registration that presented none or
 	// whose token lists none. Every listener writes it at each registration (cmd/listener's
-	// sessionEntryFromSubscribe), and an entry an earlier build wrote decodes it as nil. The edge
-	// listener reads it to hold a send and a read to the target's projects, and takes nil as no
-	// project's (cmd/listener's project_scope.go), except cmd/listener's gainedKeys, which takes
-	// an earlier build's record as one that may list the project and restarts the session's
-	// consumer for it; that only hands the session again what it acknowledged since. GET
-	// /v1/sessions and GET /v1/registry/<session_id> answer it (listenerwire.SessionInfo.Projects),
-	// [] included, and leave the key out for nil, so Dispatch tells a list that names nothing from
-	// no list.
+	// sessionEntryFromSubscribe), and an entry an earlier build wrote decodes it as nil, which
+	// cmd/listener's gainedKeys takes as a record that may list the project, restarting the
+	// session's consumer for it; that only hands the session again what it acknowledged since.
+	// The edge listener reads it to hold a send and a read to the target's projects, and takes
+	// nil as no project's (cmd/listener's project_scope.go). GET /v1/sessions and GET
+	// /v1/registry/<session_id> answer it (listenerwire.SessionInfo.Projects), [] included, and
+	// leave the key out for nil, so Dispatch tells a list that names nothing from no list.
 	Projects []string `json:"projects"`
 	// Person is the person the token that wrote this registration acts for, in the form
 	// ciphertoken.Caller.Person takes, and "" for a registration whose token names no person (a
 	// service's) or that presented no broker token. Every listener writes it with Projects at each
-	// registration and claim refresh (cmd/listener's sessionEntryFromSubscribe, claimRefreshProjects),
-	// and an entry an earlier build wrote decodes it as "", which passes the person check of a closing
-	// or private project there. The send route, the fan-out, the publish route's recipient counts
-	// and the readers of a role's holder read it with Projects to judge whether the session sees
-	// such a project (cmd/listener's projectAnswer.seenBy); the relay never does, since any writer
-	// of the bucket can write it, and holds a session's frames to what its own replica admitted
-	// instead. It is the registry's own record: no answer of the listener's API carries it.
+	// registration and claim refresh (cmd/listener's sessionEntryFromSubscribe, and roleSetHandler
+	// through PutClearingGap), and an entry an earlier build wrote decodes it as "", which passes
+	// the person check of a closing or private project there. The send route, the fan-out, the
+	// publish route's recipient counts and the readers of a role's holder read it with Projects to
+	// judge whether the session sees such a project (cmd/listener's projectAnswer.seenBy); the
+	// relay never does, since any writer of the bucket can write it, and holds a session's frames
+	// to what its own replica admitted instead. It is the registry's own record: no answer of the
+	// listener's API carries it.
 	Person string `json:"person,omitempty"`
 	// RepositoryGap is the gap mark the session is owed, "" for none: an edge listener withheld a
 	// GitHub event of the session while no fresh repository answer stood, and no frame carrying

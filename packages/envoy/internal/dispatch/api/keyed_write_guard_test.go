@@ -58,6 +58,12 @@ var keyedWriteGuardStops = map[string]string{
 	// (repo, number) and hold what GitHub says, so a repeat after a takeover writes exactly the
 	// same rows; a failure is only logged, and the result is never undone for it.
 	"api.server.readThroughPullRequests": "stores what GitHub says about a commit's pull requests, after the result marked its key",
+	// The post-commit mark an issue write leaves on the open or merged head rows of the pull
+	// requests whose links it changed (delivery.Attributor.LeaveLinkedHeadsUnread): it runs as the
+	// owner after that issue write's own transaction committed and marked the key; setting
+	// checked_at = null again changes nothing; a failure is only logged, and the write is never
+	// undone for it.
+	"api.server.leaveRelinkedHeadsUnread": "marks linked pull request heads unread after the issue write marked its key; idempotent and only logged on failure",
 	// A document's newest version at a cut, read in one batch of one or two selects on the bare pool
 	// (versionAtTheCut), only where the context carries a cut: by the text read (documentText),
 	// which the answers of PATCH /api/v2/artifacts/{id} and of the /api/v2 uploads share through
@@ -102,12 +108,6 @@ var keyedWriteGuardAllowed = map[string]string{
 	// one only when it was sent later (storeRouteRosterQuery), so a repeat after a crash stores the
 	// newer answer or nothing, and no Idempotency-Key is involved.
 	"api.server.storeRouteRoster": "stores the server's own listener record on the server's lifetime context, newest sent_at winning, which no key marks",
-	// The post-commit mark an issue write leaves on the open or merged head rows of the pull
-	// requests whose links it changed (api's leaveRelinkedHeadsUnread,
-	// delivery.Attributor.LeaveLinkedHeadsUnread): it runs as the owner after that issue write's
-	// own transaction committed and marked the key; setting checked_at = null again changes
-	// nothing; a failure is only logged, and the write is never undone for it.
-	"delivery.leaveHeadsUnread": "marks linked pull request heads unread after the issue write marked its key; idempotent and only logged on failure",
 }
 
 // keyedWriteOffence is one statement a keyed route's handler can reach that commits a write outside

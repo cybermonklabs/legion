@@ -10,11 +10,10 @@
 -- (delivery.UpsertPullRequestHead, through the results read-through, and
 -- delivery.Attributor.FreshPullRequestHead, through the results read's refresh) makes a parked
 -- entry due (unparkLinkedRead) and owes a new read where the write's attribution was overtaken
--- (oweWindowReads), incomplete (incompleteWindowAttribution) or refused by GitHub
--- (stampRefusedWindowHead). The window's reconcile reads, parks and deletes it on the system pool
--- (delivery.WindowReconcile), the window's snapshot reads it there (delivery.LoadWindowSnapshot),
--- and the boot's repository-rename pass (store.RewriteRenamedRepositories) moves it to a
--- repository's new name, as the owner.
+-- (oweWindowReads) or refused by GitHub (stampRefusedWindowHead). The window's reconcile reads,
+-- parks and deletes it on the system pool (delivery.WindowReconcile), the window's snapshot reads
+-- it there (delivery.LoadWindowSnapshot), and the boot's repository-rename pass
+-- (store.RewriteRenamedRepositories) moves it to a repository's new name, as the owner.
 --
 -- Its rule is the repository rule, dispatch_repo_visible(repo), or the rule of its pull request,
 -- dispatch_pull_request_visible(repo, number) (20261201042846_row_security_pull_request_reads),
@@ -30,10 +29,11 @@
 --     renamed away from while the read is keyed by the canonical name, so each runs as the owner
 --     (store.QueueAsOwner, store.AsOwnerIn), the refused read's with the stamp it shares a
 --     statement with.
---   - The head write's read owed for an incomplete attribution runs under the request role because
---     no request reaches that statement: only delivery.Attributor.FreshPullRequestHead sets
---     windowAttributionPending, and only for a head GitHub answers as open, while the only refresh
---     on the request pool, api's refreshMerge (api/results_merge.go), refreshes merged rows.
+--   - The head write's read owed for an incomplete attribution is not wrapped as the owner because
+--     only the system pool reaches that statement: only delivery.Attributor.FreshPullRequestHead
+--     sets windowAttributionPending, and only for a head GitHub answers as open, while the only
+--     refresh on the request pool, api's refreshMerge (api/results_merge.go), refreshes merged
+--     rows.
 -- dispatch_repo_visible compares a repository by its lower case form, which is the form the row
 -- stores. Each rule function runs as its owner (20261128165628_row_security_functions), so no
 -- policy reads pull_request_heads, projects or issues under row security. The sequence
