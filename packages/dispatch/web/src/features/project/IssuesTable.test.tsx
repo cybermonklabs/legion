@@ -1,9 +1,11 @@
 import { afterEach, beforeAll, describe, expect, jest, spyOn, test } from "bun:test";
+import { SEARCH_QUERY_MAX } from "@legion/contracts/dispatch-tools";
 import { onlineManager, QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import { act, render, renderHook, screen, waitFor, within } from "@testing-library/react";
 import userEvent, { type UserEvent } from "@testing-library/user-event";
 import type { ComponentProps, ReactNode } from "react";
 import { MemoryRouter, useLocation } from "react-router-dom";
+import { withCss } from "../../__tests__/chips-line";
 import { drawnSize } from "../../__tests__/control-size";
 import { realClock, tick } from "../../__tests__/fake-clock";
 import { FootFloat } from "../../__tests__/foot-float";
@@ -17,6 +19,7 @@ import { ApiError, api, issuePatchRequest, REQUEST_DEADLINE_MS } from "../../api
 import { boardMoveMutationKey, projectIssuesQuery, userStateQuery } from "../../api/queries";
 import { DispatchQueryClient } from "../../api/query-client";
 import type { Agent, CreateIssueInput, Issue, IssueDetails, IssueSummary } from "../../api/types";
+import { HAND_OFF_CONTAINER_ATTRIBUTE } from "../../components/DataTable";
 import { causedByReader, holdHandOff, pressArmed, pressMadeIn } from "../../components/focus-place";
 import { SELECTION_BAR_TOP_PROPERTY } from "../../components/SelectionBar";
 import { useTableLayout } from "../../components/table-layout";
@@ -256,7 +259,7 @@ test("rows keep parent links, unread marks, asks, progress and route reach, with
     "Nobody holds it right now"
   );
   expect(within(row).getByTitle("Unread")).toBeDefined();
-  expect(within(row).getByRole("combobox", { name: "Priority of CORE-1" })).toBeDefined();
+  expect(within(row).getByRole("button", { name: pickNamed("Priority of CORE-1") })).toBeDefined();
 });
 
 test("j and k focus table issues and o and Enter open the issue rather than its parent", async () => {
@@ -338,8 +341,9 @@ test("a row shows ten of its labels and a +N, and its opened labels stay open wh
 
   const search = screen.getByRole("searchbox", { name: "Search issues" });
   await user.type(search, "sextant");
-  // A query longer than the box ends in an ellipsis, so the whole query is the box's title.
-  expect(search).toHaveAttribute("title", "sextant");
+  // A query longer than the box ends in an ellipsis, so the whole query is the title's first
+  // line, and the box's cap its second.
+  expect(search).toHaveAttribute("title", `sextant\nAt most ${SEARCH_QUERY_MAX} characters`);
   await waitFor(() =>
     expect(screen.queryByRole("row", { name: "CORE-1 Work with many labels" })).toBeNull()
   );
@@ -5044,7 +5048,7 @@ describe("the selection bar's hand-off over the List, by each rule and each kind
     await waitFor(() =>
       expect(screen.queryByRole("checkbox", { name: `Select ${last}` })).toBeNull()
     );
-    expect(`${focusedRow()} ${focusedName()}`).toBe(`${before} Priority of ${before}`);
+    expect(`${focusedRow()} ${focusedName()}`).toBe(`${before} Priority`);
   });
 });
 
@@ -5507,7 +5511,7 @@ const priorityRows = [
 test("the List's Priority column shows the inherited level and links its source", async () => {
   table(priorityRows);
   const row = await screen.findByRole("row", { name: "ACME-2 Work ACME-2" });
-  const picker = within(row).getByRole("combobox", { name: "Priority of ACME-2" });
+  const picker = within(row).getByRole("button", { name: pickNamed("Priority of ACME-2") });
   const cell = picker.closest("td");
   expect(cell, "List Priority cell for ACME-2").toHaveTextContent("P0 · from ACME-1");
   if (cell === null) throw new Error("List Priority cell missing");
@@ -6567,12 +6571,11 @@ test("Finish of a merge whose source closed since drops its refused move of the 
 // An epic group's Merge: the confirmation hands the focus back to the source's Epic actions, and
 // the list read after the merge takes the source's heading line away with them once the epic's
 // last issue has moved out. The confirm armed the hand-off at those actions too, and the table
-// counts a group's heading line as a row for its hand-off, so the focus walks back over the main
-// content from where the Epic actions stood. The source's issue CORE-3 now stands at that place,
-// under the heading line of the epic it merged into, but it never stood in the source's line, so
-// the walk passes over its checkbox to the nearest control before it in sight: the Epic actions of
-// that heading line. So it goes for a source group drawn first, with the target's group after it,
-// and for the last group, with no group after it. Never the page's body.
+// counts a group's heading line as a row for its hand-off, so the focus goes to the heading line
+// now at the source line's place among the table's heading lines, else to the one before it, at
+// the Epic actions' place in that line: its own Epic actions. A source group drawn first leaves its
+// place to the target's heading line, drawn after it; the last group, with no group after it,
+// hands the focus to the line before it, the target's. Never the page's body.
 test.each([
   {
     where: "first, before the target's",
@@ -6593,7 +6596,7 @@ test.each([
     target: "CORE-1",
   },
 ])(
-  "an epic group's Merge, its group drawn $where, hands the focus from its Epic actions to the nearest control before their place once its heading line goes, never to the body",
+  "an epic group's Merge, its group drawn $where, hands the focus from its Epic actions to the Epic actions of the heading line now at their place, else of the one before it, once its heading line goes, never to the body",
   async (merge) => {
     const user = userEvent.setup();
     const rows = merge.rows();
@@ -6631,6 +6634,225 @@ test.each([
     expect(target?.contains(document.activeElement)).toBe(true);
   }
 );
+
+/**
+ * An epic group's Merge of "Source" into "Target" in the order the browser draws it (the
+ * architect's census, dispatch://INFRA-3135/comment/329916e9-0496-4bd9-afcf-63d27d2f8d70, item 2,
+ * measured in builds Job infra-3135-m32-p09i-8smhv): the merge's moves land, and the list is read
+ * again before the source closes, as the live update a landed write sends reads it. That read
+ * draws the source's issue under the target's heading line while the source's line still stands,
+ * the source epic's own row under it now that no issue is. The source is CORE-1, whose group the
+ * List draws first, before the target CORE-2's; with `drawnLast`, it is CORE-2, whose group the
+ * List draws after the target CORE-1's, so the read draws the source's issue above the source's
+ * line. The source's close waits until the case lets it go (`letClose`), and the read after it
+ * takes the source's line and that row away together, so the line drawn after them, if any, moves
+ * up into their place. Answers the source's Epic actions (`trigger`), which hold the focus the
+ * confirm handed back, each element the focus lands on from the confirm on (`landed`), the heading
+ * line of an epic by its key (`lineOf`), and `letClose`, which ends once the merge is over and the
+ * source's line has gone.
+ */
+async function mergeDrawnBeforeClose(
+  user: UserEvent,
+  { drawnLast = false, extraRows = [] }: { drawnLast?: boolean; extraRows?: IssueSummary[] } = {}
+) {
+  const [sourceKey, targetKey] = drawnLast ? ["CORE-2", "CORE-1"] : ["CORE-1", "CORE-2"];
+  // `mergeRows("in_progress")`, with the source and the target as `sourceKey` and `targetKey` say.
+  const titles: Record<string, string> = { [sourceKey]: "Source", [targetKey]: "Target" };
+  const epic = (key: string) =>
+    issue(key, { labels: ["epic"], status: "in_progress", title: titles[key] });
+  const rows = [
+    epic("CORE-1"),
+    epic("CORE-2"),
+    issue("CORE-3", { parent: sourceKey, status: "in_progress" }),
+    ...extraRows,
+  ];
+  const sent = answerOnRows(rows);
+  // A route answered later answers first, so this one takes every `PATCH` from `answerOnRows`'s.
+  const closing = Promise.withResolvers<void>();
+  answerIssuePatches().mockImplementation(async (key, input) => {
+    sent.push(["PATCH", key, input]);
+    if (input.status === "done") await closing.promise;
+    rewrite(rows, key, {
+      ...(input.parent === undefined ? {} : { parent: input.parent }),
+      ...(typeof input.status === "string" ? { status: input.status } : {}),
+    });
+    return savedIssue(key);
+  });
+  const { client } = table(rows, "?group=epic", { inMain: true });
+  await mergeInto(user, sourceKey, "Target");
+  const lineOf = (key: string) =>
+    screen.getByRole("link", { name: new RegExp(`^${key} · `) }).closest("tr");
+  const source = lineOf(sourceKey);
+  if (!source) throw new Error("The source epic has no heading row");
+  const trigger = within(source).getByRole("button", { name: "Epic actions ▾" });
+  const landed: Element[] = [];
+  const note = ({ target }: FocusEvent) => {
+    if (target instanceof Element) landed.push(target);
+  };
+  document.addEventListener("focusin", note);
+  restores.push(() => document.removeEventListener("focusin", note));
+  const question = await screen.findByRole("dialog", { name: "Merge this epic?" });
+  await user.click(within(question).getByRole("button", { name: "Merge" }));
+  await waitFor(() => expect(sent).toContainEqual(["PATCH", "CORE-3", { parent: targetKey }]));
+  // The read the live update of the landed move makes, while the close waits.
+  await act(() => client.invalidateQueries({ queryKey: ["issues"] }));
+  // The target's line with CORE-3 under it, and the source's line with the source epic's own row
+  // under it: the source's first, then the target's, or the target's first where the source's
+  // group is drawn last.
+  await waitFor(() =>
+    expect(lineOf(targetKey)?.nextElementSibling?.getAttribute("data-issue-row")).toBe("CORE-3")
+  );
+  expect(source.nextElementSibling?.getAttribute("data-issue-row")).toBe(sourceKey);
+  const [first, second] = drawnLast ? [lineOf(targetKey), source] : [source, lineOf(targetKey)];
+  expect(first?.nextElementSibling?.nextElementSibling).toBe(second);
+  // The confirm handed the focus back to the source's Epic actions, which still hold it.
+  expect(landed.includes(trigger)).toBe(true);
+  expect(document.activeElement).toBe(trigger);
+  const letClose = async () => {
+    closing.resolve();
+    await noticeOnceDone("Merged “Source” into “Target”.");
+    await waitFor(() => expect(trigger.isConnected).toBe(false));
+  };
+  return { landed, letClose, lineOf, trigger };
+}
+
+// The read after the close leaves the target's line at the lost line's place, and no control of
+// the lost line stands there, so the walk back over the main content from that place reached the
+// table's column head first: the focus landed on "Filter Created". The heading line now at the
+// lost line's place takes it instead, at the lost control's place in its own line: the target's
+// Epic actions (`mergeDrawnBeforeClose`).
+test("an epic group's Merge whose moves the list draws before the source closes hands the focus from the source's Epic actions to the Epic actions of the target's heading line, now at their place, never to the column head or the body", async () => {
+  const user = userEvent.setup();
+  const { landed, letClose, lineOf, trigger } = await mergeDrawnBeforeClose(user);
+  await letClose();
+  const target = lineOf("CORE-2");
+  await waitFor(() => expect(focusedName()).toBe("Epic actions ▾"));
+  expect(target?.contains(document.activeElement)).toBe(true);
+  // A frame and two tasks on, the focus is still there, and no control of the column head took
+  // it on the way.
+  await afterFrameAndTasks();
+  expect(target?.contains(document.activeElement)).toBe(true);
+  const handedOn = landed.slice(landed.indexOf(trigger) + 1);
+  expect(handedOn.filter((element) => element.closest("thead") !== null)).toEqual([]);
+});
+
+// The step inside a line: No epic sorts after both epics, so it is directly after the source
+// when the source is the last epic. Once the source closes, the No epic heading takes its place.
+// That line has no Epic actions or epic link, so its earlier control, the toggle, takes the focus.
+test("merging the last epic group before No epic focuses the No epic heading's toggle", async () => {
+  const user = userEvent.setup();
+  const { landed, letClose, lineOf, trigger } = await mergeDrawnBeforeClose(user, {
+    drawnLast: true,
+    extraRows: [issue("CORE-4")],
+  });
+  const name = "Collapse No epic, 1 issue";
+  const toggle = screen.getByRole("button", { name });
+  const heading = toggle.closest("tr");
+  if (heading === null) throw new Error("No epic has no heading row");
+  const source = lineOf("CORE-2");
+  if (!source) throw new Error("The source epic has no heading row");
+  expect(source.nextElementSibling?.nextElementSibling).toBe(heading);
+  expect(heading.nextElementSibling).toHaveAttribute("data-issue-row", "CORE-4");
+  const rect = spyOn(toggle, "getBoundingClientRect").mockReturnValue(new DOMRect(16, 48, 160, 32));
+  restores.push(() => rect.mockRestore());
+
+  await letClose();
+  expect(heading.getAttribute("data-index")).toBe(source.getAttribute("data-index"));
+  await waitFor(() => expect(focusedName()).toBe(name));
+  await afterFrameAndTasks();
+  expect(toggle).toHaveFocus();
+  const handedOn = landed.slice(landed.indexOf(trigger) + 1);
+  expect(handedOn.filter((element) => element.closest("thead") !== null)).toEqual([]);
+});
+
+// The same Merge with the source's group drawn last, as the browser row draws it at 390x664
+// (`e2e/table-controls-interactions.e2e.ts`). The read before the close draws the source's issue under the
+// target's heading line, above the source's line, and the source epic's own row under the
+// source's line. Measured in builds Jobs infra-3135-m33-p09c-l66gj and infra-3135-m33-p09d-wqwm8,
+// that draw took the source's Epic actions, which hold the focus, 153 px down, from 347..391 px to
+// 500..544 px, below the bottom of the List's box, which stands from -8 to 392 px, with no scroll:
+// the page's `scrollY` stayed 513 and the box's `scrollTop` 20. A move of the page's own draw is
+// no scroll of the reader's (`readSight`), so the close's loss of those actions is handed on, to
+// the Epic actions of the target's heading line, the line before the source's, which is in sight.
+// Read as a scroll of the reader's, the loss left the focus on the body.
+test("an epic group's Merge, its group drawn last, whose draw of the moves takes its Epic actions out of sight with no scroll, hands the focus to the Epic actions of the target's heading line before it, in sight, never to the body", async () => {
+  const user = userEvent.setup();
+  // The List's box scrolls (`overflow-auto`) and clips the rows it holds, but happy-dom loads none
+  // of the app's CSS, so the case gives the box its overflow. It does so in a style sheet, which
+  // holds from the box's first draw: the case can reach the box only once the confirm has handed
+  // the focus back (`mergeDrawnBeforeClose`), and by then the press has read which boxes clip the
+  // focused actions, the only boxes it reads after (`sightOfFocused`), so an inline style given
+  // there would come too late. happy-dom does not expand the `overflow` shorthand.
+  restores.push(withCss('[data-testid="issues-table-scroll"]{overflow-x:auto;overflow-y:auto}'));
+  const { letClose, lineOf, trigger } = await mergeDrawnBeforeClose(user, { drawnLast: true });
+  const box = tableBox();
+  const target = lineOf("CORE-1");
+  if (box === null || target === null) throw new Error("The List drew no box, or no target line");
+  const scrolled = { box: box.scrollTop, window: window.scrollY };
+  // The draw of the moves, as the browser lays it out: happy-dom lays nothing out. The target's
+  // Epic actions stand in sight, and the source's below the box's bottom.
+  const targetActions = within(target).getByRole("button", { name: "Epic actions ▾" });
+  for (const [element, drawn] of [
+    [box, new DOMRect(0, -8, 390, 400)],
+    [targetActions, new DOMRect(280, 200, 100, 44)],
+    [trigger, new DOMRect(280, 500, 100, 44)],
+  ] as const) {
+    const rect = spyOn(element, "getBoundingClientRect").mockReturnValue(drawn);
+    restores.push(() => rect.mockRestore());
+  }
+  // The armed press reads what the reader can see of the focused actions at its next frame.
+  await afterFrameAndTasks();
+  const moves = watchMoves();
+  restores.push(moves.restore);
+  await letClose();
+  await waitFor(() => expect(focusedName()).toBe("Epic actions ▾"));
+  expect(lineOf("CORE-1")?.contains(document.activeElement)).toBe(true);
+  // A frame and two tasks on, the focus is still there, and nothing scrolled.
+  await afterFrameAndTasks();
+  expect(lineOf("CORE-1")?.contains(document.activeElement)).toBe(true);
+  expect(moves.scrolled).toEqual([]);
+  expect({ box: box.scrollTop, window: window.scrollY }).toEqual(scrolled);
+});
+
+// The same Merge with the target's heading line, the one now at the lost line's place and the only
+// one left, out of the reader's sight: no heading line the focus could go to is in sight, so the
+// List's own stop, its named table, takes it with no scroll (`DataTable`'s `headingAtPlace`). With
+// no such stop the walk back over the main content from the place reached the column head first.
+test("an epic group's Merge whose heading line goes with no heading line in sight to take the focus hands it from the source's Epic actions to the List's own stop, its named table, with no scroll, never to the column head or the body", async () => {
+  const user = userEvent.setup();
+  const { landed, letClose, trigger } = await mergeDrawnBeforeClose(user);
+  const stop = screen.getByRole("table", { name: "Project issues table" });
+  const box = tableBox();
+  if (box === null) throw new Error("The List drew no scroll box");
+  // Every heading line the table draws, and each control in one, drawn below the window's
+  // bottom: happy-dom lays nothing out, and every other element keeps its own box, in sight.
+  const real = Element.prototype.getBoundingClientRect;
+  const rect = spyOn(Element.prototype, "getBoundingClientRect").mockImplementation(function (
+    this: Element
+  ) {
+    return this.closest(`tbody [${HAND_OFF_CONTAINER_ATTRIBUTE}]`) === null
+      ? real.call(this)
+      : new DOMRect(0, window.innerHeight + 1000, 200, 48);
+  });
+  restores.push(() => rect.mockRestore());
+  const moves = watchMoves();
+  restores.push(moves.restore);
+  const scrollTop = box.scrollTop;
+  await letClose();
+  await waitFor(() => expect(document.activeElement).toBe(stop));
+  // Focused with no scroll of the engine's own, and nothing scrolled after.
+  expect(moves.focused.filter(({ target }) => target === stop)).toEqual([
+    { options: { preventScroll: true }, target: stop },
+  ]);
+  expect(moves.scrolled).toEqual([]);
+  expect(box.scrollTop).toBe(scrollTop);
+  // A frame and two tasks on, the focus is still there, and no control of the column head took
+  // it on the way.
+  await afterFrameAndTasks();
+  expect(document.activeElement).toBe(stop);
+  const handedOn = landed.slice(landed.indexOf(trigger) + 1);
+  expect(handedOn.filter((element) => element.closest("thead") !== null)).toEqual([]);
+});
 
 /** The dry run of a merge's close of its source CORE-1. */
 const sourceDoneDryRun = { dry_run: true, status: "done" };

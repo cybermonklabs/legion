@@ -42,6 +42,7 @@ import type { Agent, Message, MessageRead, UserAgentStates } from "../../api/typ
 import { messageDeliveryFields } from "../agents/delivery-fixture";
 import { thePageLeftItThere } from "../doc/readers-place";
 import { warmMarkdownRenderer } from "../refs/markdown-engine";
+import { DIALOG_RETURN_ATTRIBUTE, useDialog } from "../shell/useDialog";
 import { Sidebar } from "../sidebar/Sidebar";
 import {
   KEYED_SEND_ATTEMPT_MS,
@@ -3453,6 +3454,42 @@ test("a clearing frame leaves the ring's open panel open and saying so, the next
   );
   expect(screen.getByTestId("agent-context-ring")).toHaveAttribute("aria-expanded", "false");
   expect(screen.queryByTestId("agent-context-popover")).not.toBeInTheDocument();
+});
+
+/** A dialog with an element of its own, open while it is drawn, as the search bar is. */
+function OpenDialog(): ReactNode {
+  const dialog = useDialog<HTMLDivElement>({ onClose: () => undefined, open: true });
+  return (
+    <div aria-label="Search" ref={dialog.containerRef} role="dialog">
+      <input aria-label="Search words" />
+    </div>
+  );
+}
+
+// A ring with no reading is drawn only while its panel is open. A dialog opening over the panel -
+// the search bar - closes it, and the ring goes with it, so the dialog had no control to give the
+// focus back to as it closed, and the focus fell to the page's body. It now goes back to the group
+// the ring stood in, beside the question mark, which stays.
+test("a dialog opened over the open panel of a ring with no reading gives the focus back to the ring's group as it closes", async () => {
+  const user = userEvent.setup();
+  const view = await renderWithPickers([settingsFrame(1), commandsFrame(2, SWITCHES)]);
+  view.frame(contextFrame(3, 8_192, 32_768));
+  await waitFor(() => expect(screen.getByTestId("agent-context-ring")).toBeTruthy());
+  await user.click(screen.getByTestId("agent-context-ring"));
+  view.frame(clearedFrame(4));
+  await waitFor(() =>
+    expect(screen.getByTestId("agent-context-share").textContent).toBe("No reading")
+  );
+  expect(screen.getByTestId("agent-context-ring")).toHaveFocus();
+
+  const dialog = render(<OpenDialog />);
+  await waitFor(() => expect(screen.queryByTestId("agent-context-ring")).toBeNull());
+  dialog.unmount();
+  const group = screen.getByTestId("agent-help").closest(`[${DIALOG_RETURN_ATTRIBUTE}]`);
+  expect(
+    document.activeElement,
+    `the dialog gave the focus to ${document.activeElement?.tagName}`
+  ).toBe(group);
 });
 
 // R6. The page prints no rule, so the question mark is where a person reads what `!` does, where
