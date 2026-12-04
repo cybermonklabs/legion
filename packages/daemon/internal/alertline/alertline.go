@@ -1,0 +1,136 @@
+// Package alertline sends operational alerts to the people who run the deployment.
+// The controller receives daemon wakes, requests from people, and escalations, not alerts.
+//
+// An alert is always written to the daemon's log as one alert line. Where the deployment names an
+// alert topic (TopicVariable), the alert is also published to that Pub/Sub topic as Legion's alert
+// notification (programNotification), a JSON object an alert sink reads as a program's own
+// notification and posts once for each key and day. A publish that fails is the caller's error, so
+// the caller tries the alert again rather than lose it.
+package alertline
+
+import (
+	"context"
+	"encoding/base64"
+	"encoding/json"
+	"fmt"
+	"log/slog"
+	"regexp"
+	"strings"
+	"time"
+
+	"google.golang.org/api/option"
+	"google.golang.org/api/pubsub/v1"
+)
+
+// Message is the message of every alert line.
+const Message = "legion alert"
+
+// TopicVariable is the daemon's environment variable that names the deployment's alert topic, a
+// Pub/Sub topic's full name (projects/<project>/topics/<topic>). Unset, the alert line is the whole
+// of each alert. A daemon of an earlier release ignores the variable.
+const TopicVariable = "LEGION_ALERT_TOPIC"
+
+// topicName is a Pub/Sub topic's full name, as Pub/Sub's own rules spell its parts.
+var topicName = regexp.MustCompile(`^projects/[a-z][a-z0-9-]{4,28}[a-z0-9]/topics/[A-Za-z][A-Za-z0-9._~+%-]{2,254}$`)
+
+// publishBound bounds one publish, so a topic that does not answer holds the caller's work no
+// longer than this before the caller tries again.
+const publishBound = 30 * time.Second
+
+// Alert is one alert: the Dispatch project key it is of, its kind (a record.NoticeKind, or the
+// name of what the daemon saw), the issue it is about (the project key for one of no issue), the
+// role it names where it names one, its key, which names this alert and no other of the project
+// (an outbox row, a workflow run's attempt), and its whole text.
+type Alert struct {
+	Project string
+	Kind    string
+	Issue   string
+	Role    string
+	Key     string
+	Text    string
+}
+
+// Log writes alert as one entry at WARN, its fields beside the message, the role left out where
+// the alert names none. The text is written whole: a post cuts it, the log keeps it.
+func Log(ctx context.Context, logger *slog.Logger, alert Alert) {
+	attrs := []slog.Attr{slog.String("project", alert.Project), slog.String("kind", alert.Kind),
+		slog.String("issue", alert.Issue)}
+	if alert.Role != "" {
+		attrs = append(attrs, slog.String("role", alert.Role))
+	}
+	attrs = append(attrs, slog.String("key", alert.Key), slog.String("text", alert.Text))
+	logger.LogAttrs(ctx, slog.LevelWarn, Message, attrs...)
+}
+
+// Route is where the daemon of one project sends its alerts: its log, and the deployment's alert
+// topic where one is named.
+type Route struct {
+	logger  *slog.Logger
+	project string
+	topic   string
+	topics  *pubsub.ProjectsTopicsService
+}
+
+// NewRoute is the alert route of project's daemon, logging to logger and publishing to topic, the
+// value of TopicVariable; an empty topic publishes nothing. A topic that is not a topic's full name
+// is refused. opts reach the Pub/Sub client: none in production, which then signs its requests with
+// the daemon's own Google identity (Application Default Credentials).
+func NewRoute(ctx context.Context, logger *slog.Logger, project, topic string, opts ...option.ClientOption) (*Route, error) {
+	route := &Route{logger: logger, project: project}
+	if topic == "" {
+		return route, nil
+	}
+	if !topicName.MatchString(topic) {
+		return nil, fmt.Errorf("%s is %q, which is not a Pub/Sub topic's full name, projects/<project>/topics/<topic>", TopicVariable, topic)
+	}
+	service, err := pubsub.NewService(ctx, opts...)
+	if err != nil {
+		return nil, fmt.Errorf("make the Pub/Sub client of the alert topic %s: %w", topic, err)
+	}
+	route.topic, route.topics = topic, service.Projects.Topics
+	return route, nil
+}
+
+// Topic is the route's alert topic, empty where it has none.
+func (r *Route) Topic() string { return r.topic }
+
+// Deliver writes alert's line and, where the route has a topic, publishes alert to it once
+// (programNotification). It answers the publish's failure, naming the topic: the alert line alone
+// reaches no person, so the caller tries the alert again.
+func (r *Route) Deliver(ctx context.Context, alert Alert) error {
+	Log(ctx, r.logger, alert)
+	if r.topics == nil {
+		return nil
+	}
+	data, err := json.Marshal(r.programNotification(alert))
+	if err != nil {
+		return fmt.Errorf("encode the alert %s for the alert topic %s: %w", alert.Key, r.topic, err)
+	}
+	publish, cancel := context.WithTimeout(ctx, publishBound)
+	defer cancel()
+	request := &pubsub.PublishRequest{Messages: []*pubsub.PubsubMessage{{Data: base64.StdEncoding.EncodeToString(data)}}}
+	if _, err := r.topics.Publish(r.topic, request).Context(publish).Do(); err != nil {
+		return fmt.Errorf("publish the alert %s to the alert topic %s: %w", alert.Key, r.topic, err)
+	}
+	return nil
+}
+
+// programNotification is alert as Legion's alert notification: origin legion; the program, this
+// project's daemon; the key, the alert's key under the daemon's project, which a sink may claim
+// with the day, so a publish repeated within the day posts once; state firing, since an alert of
+// the daemon never clears; the kind, the issue and the role as the summary line; and the whole
+// text as the instructions, kept on lines of their own.
+func (r *Route) programNotification(alert Alert) map[string]string {
+	summary := alert.Kind + " on " + alert.Issue
+	if alert.Role != "" {
+		summary += ", role " + alert.Role
+	}
+	return map[string]string{
+		"origin":       "legion",
+		"program":      "Legion daemon of " + r.project,
+		"key":          "legion/" + r.project + "/" + strings.TrimPrefix(alert.Key, "/"),
+		"state":        "firing",
+		"summary":      summary,
+		"instructions": alert.Text,
+	}
+}

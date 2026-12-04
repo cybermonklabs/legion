@@ -93,10 +93,10 @@ func pagedClient() *http.Client {
 }
 
 // Client calls GitHub with an installation token. Its API is a REST base, which Get, GetHeaders,
-// Post, GetPage, GetPages and GetListPages take paths under: a repository's (RepositoryAPI), or
-// GitHub's root (APIRoot) for a call that names no repository. An empty endpoint is
-// api.github.com. A client whose API is GitHub's GraphQL endpoint (GraphQLEndpoint) sends queries
-// (GraphQL) instead.
+// Post, PostStatus, GetPage, GetPages and GetListPages take paths under: a repository's
+// (RepositoryAPI), or GitHub's root (APIRoot) for a call that names no repository. An empty
+// endpoint is api.github.com. A client whose API is GitHub's GraphQL endpoint (GraphQLEndpoint)
+// sends queries (GraphQL) instead.
 //
 // ETags, when set, makes every GET the client sends conditional: it carries the ETag GitHub last
 // answered for the same URL under the same Scope (If-None-Match), and GitHub's 304, which says the
@@ -122,7 +122,7 @@ func (c Client) WithETags(etags *ETags) Client {
 
 // Get reads path under the client's REST base into into. An answer other than 2xx is an *Answer.
 func (c Client) Get(ctx context.Context, path string, into any) error {
-	_, err := c.call(ctx, http.MethodGet, c.API+path, nil, into)
+	_, _, err := c.call(ctx, http.MethodGet, c.API+path, nil, into)
 	return err
 }
 
@@ -132,24 +132,34 @@ func (c Client) Get(ctx context.Context, path string, into any) error {
 // into into, and from its workflows read, which an answer other than 2xx names as well. A call
 // that got no answer returns no headers.
 func (c Client) GetHeaders(ctx context.Context, path string, into any) (http.Header, error) {
-	return c.call(ctx, http.MethodGet, c.API+path, nil, into)
+	_, headers, err := c.call(ctx, http.MethodGet, c.API+path, nil, into)
+	return headers, err
 }
 
 // Post sends body, as JSON, to path under the client's API, and reads GitHub's answer into into
 // when into is not nil. An answer other than 2xx is an *Answer.
 func (c Client) Post(ctx context.Context, path string, body, into any) error {
+	_, err := c.send(ctx, http.MethodPost, path, body, into)
+	return err
+}
+
+// PostStatus is Post that answers GitHub's 2xx status too, for a write GitHub answers with one of
+// two statuses that mean two things: POST /merges is 201 with the merge commit, or 204, which
+// carries no body, when the base holds the head already. A 204 reads nothing into into. An answer
+// other than 2xx is an *Answer, and the status 0.
+func (c Client) PostStatus(ctx context.Context, path string, body, into any) (int, error) {
 	return c.send(ctx, http.MethodPost, path, body, into)
 }
 
-// send sends body, as JSON, to path under the client's API with method, and reads GitHub's answer
-// into into when into is not nil.
-func (c Client) send(ctx context.Context, method, path string, body, into any) error {
+// send sends body, as JSON, to path under the client's API with method, reads GitHub's answer
+// into into when into is not nil, and answers GitHub's 2xx status.
+func (c Client) send(ctx context.Context, method, path string, body, into any) (int, error) {
 	encoded, err := json.Marshal(body)
 	if err != nil {
-		return fmt.Errorf("encode %s %s: %w", method, path, err)
+		return 0, fmt.Errorf("encode %s %s: %w", method, path, err)
 	}
-	_, err = c.call(ctx, method, c.API+path, encoded, into)
-	return err
+	status, _, err := c.call(ctx, method, c.API+path, encoded, into)
+	return status, err
 }
 
 // Budget is the GitHub rate-limit budget a call spends: the REST API's core budget, or GitHub's
@@ -294,7 +304,7 @@ func getPage[T any](ctx context.Context, c Client, base *url.URL, path, field st
 	if field != "" {
 		into = &object
 	}
-	next, redirect, _, err := c.exchange(ctx, pagedClient(), http.MethodGet, target, nil, into, restAccept)
+	_, next, redirect, _, err := c.exchange(ctx, pagedClient(), http.MethodGet, target, nil, into, restAccept)
 	if err != nil {
 		return Page[T]{}, err
 	}
@@ -342,30 +352,31 @@ func sameOrigin(target, base *url.URL) bool {
 const restAccept = "application/vnd.github+json"
 
 // call sends method to target, with body as JSON when it is not nil, reads a 2xx answer into into
-// when into is not nil, and returns GitHub's response headers. An answer other than 2xx is an
-// *Answer; when it is a rate limit, it names the budget spent, the REST API's core budget when
-// GitHub names no other. A GET of a client with ETags is conditional (Client.ETags): GitHub's 304
-// is read as the answer kept for target.
-func (c Client) call(ctx context.Context, method, target string, body []byte, into any) (http.Header, error) {
-	_, _, headers, err := c.exchange(ctx, HTTPClient(), method, target, body, into, restAccept)
-	return headers, err
+// when into is not nil and the answer is not a 204, which carries no body, and returns GitHub's
+// 2xx status and response headers. An answer other than 2xx is an *Answer, and the status 0; when
+// it is a rate limit, it names the budget spent, the REST API's core budget when GitHub names no
+// other. A GET of a client with ETags is conditional (Client.ETags): GitHub's 304 is read as the
+// answer kept for target, with the status 200.
+func (c Client) call(ctx context.Context, method, target string, body []byte, into any) (int, http.Header, error) {
+	status, _, _, headers, err := c.exchange(ctx, HTTPClient(), method, target, body, into, restAccept)
+	return status, headers, err
 }
 
 // exchange is call with accept as the request's Accept header, sent through through: HTTPClient,
 // which follows redirects Go's own way, or pagedClient, which follows none. A redirect through
 // pagedClient is returned as redirect, the URL its Location names resolved against target, with
-// no body read into into: the caller sends that GET itself, or refuses it. Its body is never read
-// whole: as Go's own client does with a redirect's, it is drained (redirectDrain) only where its
-// declared length is unknown or no longer than that bound, and closed unread otherwise, so a
-// connection cut in it fails nothing.
-func (c Client) exchange(ctx context.Context, through *http.Client, method, target string, body []byte, into any, accept string) (next, redirect string, headers http.Header, err error) {
+// the status 0 and no body read into into: the caller sends that GET itself, or refuses it. Its
+// body is never read whole: as Go's own client does with a redirect's, it is drained
+// (redirectDrain) only where its declared length is unknown or no longer than that bound, and
+// closed unread otherwise, so a connection cut in it fails nothing.
+func (c Client) exchange(ctx context.Context, through *http.Client, method, target string, body []byte, into any, accept string) (status int, next, redirect string, headers http.Header, err error) {
 	var payload io.Reader
 	if body != nil {
 		payload = bytes.NewReader(body)
 	}
 	request, err := http.NewRequestWithContext(ctx, method, target, payload)
 	if err != nil {
-		return "", "", nil, err
+		return 0, "", "", nil, err
 	}
 	request.Header.Set("Authorization", "Bearer "+c.Token)
 	request.Header.Set("Accept", accept)
@@ -383,7 +394,7 @@ func (c Client) exchange(ctx context.Context, through *http.Client, method, targ
 	}
 	response, err := through.Do(request)
 	if err != nil {
-		return "", "", nil, err
+		return 0, "", "", nil, err
 	}
 	defer response.Body.Close()
 	if location := response.Header.Get("Location"); location != "" && redirected(response.StatusCode) {
@@ -393,32 +404,32 @@ func (c Client) exchange(ctx context.Context, through *http.Client, method, targ
 		}
 		resolved, err := request.URL.Parse(location)
 		if err != nil {
-			return "", "", response.Header, fmt.Errorf("%s %s: GitHub's redirect to %q: %w", method, c.answerPath(request.URL), location, err)
+			return 0, "", "", response.Header, fmt.Errorf("%s %s: GitHub's redirect to %q: %w", method, c.answerPath(request.URL), location, err)
 		}
-		return "", resolved.String(), response.Header, nil
+		return 0, "", resolved.String(), response.Header, nil
 	}
 	answer, err := io.ReadAll(response.Body)
 	if err != nil {
-		return "", "", response.Header, err
+		return 0, "", "", response.Header, err
 	}
 	if response.StatusCode == http.StatusNotModified && kept.etag != "" {
 		// Unchanged since the answer kept for target: that answer is GitHub's answer now.
 		if into == nil {
-			return kept.next, "", response.Header, nil
+			return http.StatusOK, kept.next, "", response.Header, nil
 		}
-		return kept.next, "", response.Header, json.Unmarshal(kept.body, into)
+		return http.StatusOK, kept.next, "", response.Header, json.Unmarshal(kept.body, into)
 	}
 	if response.StatusCode < 200 || response.StatusCode > 299 {
-		return "", "", response.Header, c.refusal(method, request.URL, response, answer)
+		return 0, "", "", response.Header, c.refusal(method, request.URL, response, answer)
 	}
 	next = nextPage(response.Header.Get("Link"))
 	if conditional {
 		c.ETags.keep(cacheKey, response.Header.Get("ETag"), answer, next)
 	}
-	if into == nil {
-		return next, "", response.Header, nil
+	if into == nil || response.StatusCode == http.StatusNoContent {
+		return response.StatusCode, next, "", response.Header, nil
 	}
-	return next, "", response.Header, json.Unmarshal(answer, into)
+	return response.StatusCode, next, "", response.Header, json.Unmarshal(answer, into)
 }
 
 // redirectDrain is the most of a redirect's body exchange reads, and discards, before it closes

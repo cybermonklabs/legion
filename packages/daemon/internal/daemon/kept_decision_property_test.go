@@ -235,11 +235,11 @@ type keptPublisher struct {
 }
 
 func (p *keptPublisher) Publish(_ context.Context, topic, message string, payload any, key string) (string, error) {
-	return "", p.publish(topic, message, payload, key, false)
+	return "", p.publish(topic, message, unmarked(payload), key, false)
 }
 
 func (p *keptPublisher) PublishKept(_ context.Context, topic, message string, payload any, key string) (bool, error) {
-	return false, p.publish(topic, message, payload, key, true)
+	return false, p.publish(topic, message, unmarked(payload), key, true)
 }
 
 func (p *keptPublisher) publish(topic, message string, payload any, key string, keep bool) error {
@@ -2533,7 +2533,7 @@ func (r *keptRun) finishRow(row record.OutboxRow) error {
 // again now rather than after the lane's backoff, since the run's time is compressed.
 func (r *keptRun) retryRow(row record.OutboxRow, runErr error) error {
 	return store.Transact(r.ctx, r.pool, func(ctx context.Context, tx pgx.Tx) error {
-		return r.records.RetryOutbox(r.ctx, tx, row.ID, row.LeaseToken, time.Now().UTC(), runErr.Error())
+		return r.records.RetryOutbox(r.ctx, tx, row.ID, row.LeaseToken, time.Now().UTC(), runErr.Error(), nil)
 	})
 }
 
@@ -2670,7 +2670,7 @@ func (r *keptRun) noteRun(tree *keptTree, before supervise.ClaimState, answered 
 		}
 		if runErr == nil && r.publisher.answers()[keptNoHolder] > answered[keptNoHolder] {
 			r.counts.endedCatchUps++
-			if claimEnded(before) {
+			if record.ClaimEnded(before) {
 				r.counts.endedByFailure++
 			}
 			r.tracef("catch-up finished undelivered: nobody will hold the architect's role again (claim=%s)", keptClaimState(before))
@@ -2744,7 +2744,7 @@ func (r *keptRun) claimStates() map[string]supervise.ClaimState {
 
 // claimState is the architect's claim as the supervisor holds it now, and "" when this daemon
 // supervises none, which is what the notice executor reads for a claim it does not supervise
-// (claimEnded).
+// (record.ClaimEnded).
 func (r *keptRun) claimState(tree *keptTree) supervise.ClaimState {
 	if tree == nil {
 		return ""

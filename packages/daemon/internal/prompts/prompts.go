@@ -221,3 +221,13 @@ func subOwnerParts(role claim.Role) []string {
 func (c *Composer) prompt(role claim.Role, variant roleVariant) Parts {
 	return Parts{RolePromptPaths: []string{c.assembled[rolePromptKey{role, variant}]}}
 }
+
+// ComposeStep gives a deployment-defined role the pod guidance, its own prompt, and the
+// shared role guidance. The runtime adds addressing and deployment instructions.
+func (c *Composer) ComposeStep(promptFile string) Parts {
+	return Parts{RolePromptPaths: []string{
+		c.Part(podPart),
+		promptFile,
+		c.Part(commonPart),
+	}}
+}

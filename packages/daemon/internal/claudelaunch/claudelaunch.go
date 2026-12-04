@@ -63,17 +63,31 @@ func RolePluginDirs(pluginDir string, role claim.Role) []string {
 	return dirs
 }
 
+// Args are what one launch of Claude Code names beyond its host's Paths: the Role whose generated
+// plugin views it loads, the path of the worker's MCP document (MCPConfig's bytes), the session —
+// Session, a fresh one's id, or with Resume the one ResumeSession read — the file PromptFile the
+// runtime wrote the system prompt to, and Model, the model the launch runs (runtime.SpawnSpec.Model),
+// "" naming none, so that Claude Code runs its own default.
+type Args struct {
+	Role       claim.Role
+	MCPConfig  string
+	Session    string
+	Resume     bool
+	PromptFile string
+	Model      string
+}
+
 // Argv is the agent command a Legion phase worker's Claude Code runs under: `legion claude-bridge`
 // around `claude -p` in stream-json both ways, re-emitting each user message it takes from stdin
 // (`--replay-user-messages`, which is how the bridge answers an Envoy delivery once Claude Code
 // has taken it), with its thinking summarized rather than withheld
 // (`--thinking-display summarized`, so a worker's thinking reaches the pane and the Agents page
 // as text; the default, `updates`, writes a thinking block with no text in it), with every
-// permission granted (a headless worker has no one to ask), only the MCP server mcpConfig names
-// (an operator's own servers never load), the claude-envoy plugin and the role's own generated
-// plugins (RolePluginDirs) for their skills, agents and the `dispatch` command, the session —
-// `--session-id` for a fresh one, `--resume` to continue the one ResumeSession read — and the
-// system prompt, `--append-system-prompt-file` naming the file promptFile the runtime wrote it to.
+// permission granted (a headless worker has no one to ask), only the MCP server args.MCPConfig
+// names (an operator's own servers never load), the claude-envoy plugin and the role's own
+// generated plugins (RolePluginDirs) for their skills, agents and the `dispatch` command,
+// `--model` where args names a model, the session — `--session-id` for a fresh one, `--resume`
+// to continue one — and the system prompt, `--append-system-prompt-file` naming args.PromptFile.
 // A `-p` session is offered no `AskUserQuestion` (measured on 2.1.310 and 2.1.311 by
 // packages/claude-envoy/tests/legion-phase-hook-claude.test.ts), so a role reaches its person
 // through Dispatch alone, and no flag takes that tool away.
@@ -83,9 +97,9 @@ func RolePluginDirs(pluginDir string, role claim.Role) []string {
 // refuses to start on one that is missing ("Append
 // system prompt file not found"), measured on 2.1.310, the worker image's pin
 // (docker/claude-code), and on 2.1.311, `.claude-code-pin`'s.
-func Argv(paths Paths, role claim.Role, mcpConfig, session string, resume bool, promptFile string) []string {
+func Argv(paths Paths, args Args) []string {
 	flag := "--session-id"
-	if resume {
+	if args.Resume {
 		flag = "--resume"
 	}
 	argv := []string{
@@ -94,13 +108,16 @@ func Argv(paths Paths, role claim.Role, mcpConfig, session string, resume bool, 
 		"--replay-user-messages",
 		"--thinking-display", "summarized",
 		"--permission-mode", "bypassPermissions",
-		"--strict-mcp-config", "--mcp-config", mcpConfig,
+		"--strict-mcp-config", "--mcp-config", args.MCPConfig,
 		"--plugin-dir", paths.PluginDir,
 	}
-	for _, dir := range RolePluginDirs(paths.PluginDir, role) {
+	for _, dir := range RolePluginDirs(paths.PluginDir, args.Role) {
 		argv = append(argv, "--plugin-dir", dir)
 	}
-	return append(argv, flag, session, "--append-system-prompt-file", promptFile)
+	if args.Model != "" {
+		argv = append(argv, "--model", args.Model)
+	}
+	return append(argv, flag, args.Session, "--append-system-prompt-file", args.PromptFile)
 }
 
 // MCPConfig is the worker's MCP document, the JSON `--mcp-config` reads: the claude-envoy server

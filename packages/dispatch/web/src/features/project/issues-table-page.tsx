@@ -18,14 +18,14 @@ import { SearchBox } from "../../components/SearchBox";
 import { SelectionBar } from "../../components/SelectionBar";
 import { StepButton } from "../../components/StepButton";
 import { useAddressUpdate } from "../../lib/page-address";
+import { issueStatusScale } from "../../theme/classes";
 import {
   borderDefault,
-  issueStatusScale,
   surfaceBg,
   surfaceMutedBg,
   textPrimaryOnCanvas,
   textSecondaryOnCanvas,
-} from "../../theme/classes";
+} from "../../theme/shell-classes";
 import { issueStatuses, statusLabel } from "./board-model";
 import { IssueFlagChips, UnclaimedUnchecked } from "./IssueFlags";
 import { useIssueFilters } from "./issue-filters";
@@ -52,10 +52,11 @@ const SEGMENT = `px-3 ${SEGMENT_TYPE}`;
 const COUNT_SEGMENT = `px-2 ${SEGMENT_TYPE} md:px-3`;
 
 /** How narrow a segment that draws its count alone may be: 24 px, WCAG 2.5.8's least target
- *  width, in place of the 44 px floor `styles.css` gives every button below 1280 px, so the eight
- *  segments of a priority's work fit its 316 px bar at 390 px and none scrolls past its edge. Its
- *  height keeps that floor. Set as an inline style, since the floor stands in no cascade layer
- *  and outranks every utility class; from `md` up each count with its padding is wider anyway. */
+ *  width, in place of the 44 px floor `styles.css` gives buttons below 1280 px where a pointer
+ *  of the device is coarse. The eight segments of a priority's work fit its 316 px bar at
+ *  390 px and none scrolls past its edge. Its height keeps that floor where it applies.
+ *  Set as an inline style, since the floor stands in no cascade layer and outranks every
+ *  utility class; from `md` up each count with its padding is wider anyway. */
 const COUNT_SEGMENT_MIN = 24;
 
 /**
@@ -417,6 +418,7 @@ export function IssueTableToolbar({
  */
 export function IssueTableSelection({
   barRef,
+  marked,
   returnFocus,
   table,
   epics,
@@ -429,6 +431,9 @@ export function IssueTableSelection({
   /** The bar's own element while it is drawn (`SelectionBar`'s `barRef`), where the List arms the
    *  bar's hand-off for the press that answers a dialog the bar opened (`IssuesTable`). */
   barRef: RefObject<HTMLElement | null>;
+  /** The rows of the selected issues the table draws now (`SelectionBar`'s `marked`), which the
+   *  List reads from TanStack's own row selection. */
+  marked: () => readonly Element[];
   /** Where the focus goes when the bar goes with it (`SelectionBar`), which the List names. */
   returnFocus: () => HTMLElement | null;
   table: Table<Item>;
@@ -465,6 +470,7 @@ export function IssueTableSelection({
         ) : undefined
       }
       label="Selected issues"
+      marked={marked}
       returnFocus={returnFocus}
       size="compact"
     >

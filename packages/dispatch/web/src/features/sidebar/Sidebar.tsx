@@ -25,7 +25,7 @@ import {
   railNeedsYouBadgeBg,
   railNeedsYouBadgeText,
   railSecondaryText,
-} from "../../theme/classes";
+} from "../../theme/shell-classes";
 import { useLiveViewState } from "../agent-view/live-views";
 import { useAgentPinWrite, usePinnedAgents } from "../agents/pins";
 import { totalUnreadReplies, unreadRepliesLabel } from "../agents/unread";
@@ -42,7 +42,7 @@ import {
   parseProjectPath,
   routeIsInbox,
   unknownToShell,
-} from "../refs/routes";
+} from "../refs/page-routes";
 
 /** The rows the Agents heading folds, named so the heading's chevron can say what it controls. */
 const PINNED_AGENTS_ID = "rail-pinned-agents";
@@ -211,6 +211,7 @@ export function Sidebar({
       : prioritySummary.work_under_no_priority.count + prioritySummary.priority_work_parked.count;
   // One number on Inbox, composed in one place (`useInboxCount.ts`): the work waiting on
   // the reader plus the threads they have not read, which the Inbox lists beside those asks now.
+  // None until every read it adds up has answered, so the link is drawn without it meanwhile.
   const inboxCount = useInboxCount();
   const agentState = useQuery(userAgentStateQuery()).data;
   const unreadReplies = totalUnreadReplies(agentState);
@@ -272,7 +273,8 @@ export function Sidebar({
             to="/"
           >
             <span>Inbox</span>
-            <InboxCountBadge count={inboxCount} />
+            {/* No number while a read the count adds up has not answered (`useInboxCount`). */}
+            <InboxCountBadge count={inboxCount ?? 0} />
           </Link>
           {/* The Inbox page is the Inbox already, so there is nothing to peek at from it. */}
           {onOpenInboxDrawer === undefined || routeIsInbox(location.pathname) ? null : (

@@ -63,12 +63,12 @@ func writeClaudeMCPConfig(configDir string, launch ClaudeLaunch) (string, error)
 }
 
 // claudeInnerCommand is the command the shim runs for a Claude Code role: the agent command
-// claudelaunch.Argv builds from the pane's boot-resolved paths and the role, whose own generated
-// plugins it loads (claudelaunch.RolePluginDirs), ending in `--append-system-prompt-file` on
-// promptFile, every word quoted for the pane's shell.
-func claudeInnerCommand(legion string, launch ClaudeLaunch, role claim.Role, mcpConfig, session string, resume bool, promptFile string) string {
+// claudelaunch.Argv builds from the pane's boot-resolved paths and args, including the role whose
+// generated plugins it loads (claudelaunch.RolePluginDirs), ending in `--append-system-prompt-file`
+// on args.PromptFile, every word quoted for the pane's shell.
+func claudeInnerCommand(legion string, launch ClaudeLaunch, args claudelaunch.Args) string {
 	paths := claudelaunch.Paths{Legion: legion, Claude: launch.Binary, PluginDir: launch.PluginDir}
-	return shellprefix.Command(claudelaunch.Argv(paths, role, mcpConfig, session, resume, promptFile))
+	return shellprefix.Command(claudelaunch.Argv(paths, args))
 }
 
 // claudeEnvironment are the -e pairs a Claude Code pane carries beside every pane's: tmux's form of
@@ -113,6 +113,6 @@ func (l claudeLauncher) Launch(spec runtime.SpawnSpec, host Host, promptFile str
 	if err != nil {
 		return "", nil, fmt.Errorf("spawn %s: %w", spec.Claim, err)
 	}
-	return claudeInnerCommand(host.Legion, l.launch, spec.Role, mcpConfig, session, resume, promptFile),
-		claudeEnvironment(configDir), nil
+	args := claudelaunch.Args{Role: spec.Role, MCPConfig: mcpConfig, Session: session, Resume: resume, PromptFile: promptFile, Model: spec.Model}
+	return claudeInnerCommand(host.Legion, l.launch, args), claudeEnvironment(configDir), nil
 }

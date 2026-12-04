@@ -2,7 +2,8 @@
 // left there. DISPATCH_E2E_PORT names the server, which e2e/api.ts addresses. e2e/api.ts addresses
 // PLAYWRIGHT_BASE_URL instead, with E2E_AGENT_TOKEN as its bearer, whenever it is set, so seed.ts
 // refuses to run while either is set. Each mode is also an exported function, which seed.test.ts
-// calls against a stubbed fetch.
+// calls against a stubbed fetch. The requests seed.ts and owner-walk-seed.ts make as the agent
+// bearer live in seed-dispatch.ts.
 //
 //   seed.ts project                        project LWEVAL, which each run's own issue is filed in;
 //                                          the world of every scenario but brainstorm
@@ -90,6 +91,9 @@
 //                                          the world's Dispatch records after a scored run, as
 //                                          captured.json in <run dir> (owner-walk-seed.ts
 //                                          captureScored)
+//   seed.ts controller-p0 <file> <project>  (controller-p0-seed.ts seedControllerP0)
+//   seed.ts capture-controller-p0 <file> <run dir>
+//                                          own and resolved priorities and statuses in captured.json
 import { existsSync, mkdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import path from "node:path";
 import type { Actor, ArtifactBlock, Ask, AskOption } from "@legion/contracts";
@@ -116,10 +120,11 @@ import {
   listIssueMessages,
   putIssueRoleHolders,
 } from "../../../dispatch/e2e/api";
+import { captureControllerP0, seedControllerP0 } from "./controller-p0-seed";
 import { ENTRY_HEADER } from "./fetch-spec-sources";
 import { captureScored, ownerWalkIssues } from "./owner-walk-seed";
 import { parseInstant } from "./production-dispatch";
-import { APPROVE, handoffsOf, PERSON } from "./seed-dispatch";
+import { APPROVE, agentPost, handoffsOf, IMPLEMENTER, PERSON } from "./seed-dispatch";
 import { CREATED, session, sessionId, toolResults } from "./transcript";
 
 /** What `ask-on-message` writes and `capture` reads. */
@@ -144,9 +149,7 @@ const TesterFixture = z.object({
   issue: z.string(),
   implement: z.object({ id: z.string(), version: z.number().int() }).optional(),
 });
-/** The session the tester's predecessor wrote its implement handoff as: the implementer's, never
- * the run's own. */
-export const IMPLEMENTER = { kind: "session", id: "rig-implementer" } as const;
+
 /** How long spec-rewrite waits for Dispatch's settlement to open the old spec's ask blocks as asks
  * (it settles a seeded document 2 s after the issue is created), and how often it looks. */
 const BLOCK_ASKS_WAIT_MS = 30_000;
@@ -700,26 +703,13 @@ export async function implementHandoff(
  * sends the issue's whole set, which holds the tester alone: the implementer's claim retired when
  * the issue left its phase. Dispatch stores, as a result's role, the role its recording session
  * holds on the issue, and score.ts's testerProof reads the tester's line in the PR body by that
- * role (`recorded by tester`). rig.sh runs it once the session's claim registration names it. */
+ * role (`recorded by tester`). rig.sh's run_tester_proof runs it once the session's claim
+ * registration names it, and no other run does: the call replaces the issue's whole holder set,
+ * and testerProof is the one score that reads the role. */
 export async function testerRole(file: string, tester: string): Promise<void> {
   const { issue } = TesterFixture.parse(JSON.parse(readFileSync(file, "utf8")));
   await putIssueRoleHolders(issue, [{ role: "tester", session: tester }]);
   console.log(`seeded ${issue}'s tester, session ${tester}`);
-}
-
-/** `POST route` as the agent bearer, with `input` as its JSON body; a refusal names the route and
- * Dispatch's answer. */
-async function agentPost(route: string, input: unknown): Promise<void> {
-  const response = await fetch(new URL(route, baseUrl), {
-    method: "POST",
-    headers: {
-      Authorization: `Bearer ${e2eAgentToken}`,
-      "Content-Type": "application/json",
-    },
-    body: JSON.stringify(input),
-  });
-  if (!response.ok)
-    throw new Error(`POST ${route} failed: ${response.status} ${await response.text()}`);
 }
 
 /** `capture-handoffs <file> <run dir>`: every handoff record of the run's issue, the seeded
@@ -928,7 +918,7 @@ async function captureBrainstorm(runDir: string): Promise<void> {
 }
 
 const USAGE =
-  "usage: seed.ts project | ask-on-message <file> | measure-before-ask <file> | capture <file> <run dir> | brainstorm | capture-brainstorm <file> <run dir> | spec-writing <file> <source dir> | spec-rewrite <file> <source dir> | state <file> <turn> <run dir> | answer <file> <answers file> | approve <file> | capture-spec <file> <run dir> | askgate <file> | capture-askgate <file> <run dir> | tester-proof <file> | implement-handoff <file> <body file> <commit> | tester-role <file> <session> | capture-handoffs <file> <run dir> | owner-walk <file> <kind> <answer> | capture-scored <file> <run dir>";
+  "usage: seed.ts project | ask-on-message <file> | measure-before-ask <file> | capture <file> <run dir> | brainstorm | capture-brainstorm <file> <run dir> | spec-writing <file> <source dir> | spec-rewrite <file> <source dir> | state <file> <turn> <run dir> | answer <file> <answers file> | approve <file> | capture-spec <file> <run dir> | askgate <file> | capture-askgate <file> <run dir> | tester-proof <file> | implement-handoff <file> <body file> <commit> | tester-role <file> <session> | capture-handoffs <file> <run dir> | owner-walk <file> <kind> <answer> | capture-scored <file> <run dir> | controller-p0 <file> <project> | capture-controller-p0 <file> <run dir>";
 
 /** Runs the mode `argv` names; false when argv names no mode, with its arguments. The first six
  * modes take extra arguments and ignore them, as they always did; each new mode takes exactly its
@@ -983,6 +973,15 @@ async function main(argv: string[]): Promise<boolean> {
     await ownerWalkIssues(file, second, third);
   else if (command === "capture-scored" && file !== undefined && second !== undefined && n === 3)
     await captureScored(file, second);
+  else if (command === "controller-p0" && file !== undefined && second !== undefined && n === 3)
+    await seedControllerP0(file, second);
+  else if (
+    command === "capture-controller-p0" &&
+    file !== undefined &&
+    second !== undefined &&
+    n === 3
+  )
+    await captureControllerP0(file, second);
   else return false;
   return true;
 }

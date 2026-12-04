@@ -44,5 +44,5 @@ Your role's part names your skills and when to use each. Read a skill before the
 - **"Your human partner"** is the person behind the issue. Reach them through Dispatch. For a question on a plan task, comment for the architect on its thread. Use no interactive `ask` for issue work.
 - Treat a skill's stock advice as advice, even if it calls it your human partner's rule. Only the person behind the issue can state a rule.
 - **A spec or plan under `docs/superpowers/`** is the issue's spec or `plan.md` on Dispatch. Do not commit it to the repository. Commit as usual a file that the repository itself asks for, such as a Lean `Spec.lean`.
-- **A worktree** is the jj workspace that Legion made for your role. Make no other workspace. Use jj for each commit and push.
+- **A worktree** is the jj workspace that Legion assigned to your role. Use jj for commits and pushes in that workspace.
 - **Finishing a development branch** is your handoff. Legion and the merger take the work to `main`.

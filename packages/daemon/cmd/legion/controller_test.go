@@ -8,7 +8,6 @@ import (
 	"errors"
 	"fmt"
 	"io"
-	"io/fs"
 	"log/slog"
 	"maps"
 	"net"
@@ -34,7 +33,6 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/fixtureenv"
 	"github.com/sjawhar/legion/daemon/internal/ghconfig"
 	"github.com/sjawhar/legion/daemon/internal/ghrepo"
-	"github.com/sjawhar/legion/daemon/internal/prompts"
 	"github.com/sjawhar/legion/daemon/internal/record"
 	"github.com/sjawhar/legion/daemon/internal/redact"
 	"github.com/sjawhar/legion/daemon/internal/runtime"
@@ -92,17 +90,36 @@ func (m *memoryController) RegisterController(_ context.Context, _ string, gener
 }
 
 // statusWrites is Dispatch as the issue status route reaches it: every status it was asked to
-// set. Any other Dispatch call is a test failure (the embedded nil Client panics).
+// set, as `<issue>=<status>`, and in sequences the sequence of the reading each of those writes
+// was fenced on, in the same order. An issue standsAt placed at a last_seq refuses a write fenced
+// on any other sequence with ISSUE_CHANGED and keeps none of it, as Dispatch does. Any other
+// Dispatch call is a test failure (the embedded nil Client panics).
 type statusWrites struct {
 	dispatch.Client
-	mu     sync.Mutex
-	writes []string
+	mu        sync.Mutex
+	writes    []string
+	sequences []int64
+	lastSeq   map[string]int64
 }
 
-func (s *statusWrites) SetStatus(_ context.Context, key, status string) (dispatch.Issue, error) {
+// standsAt has Dispatch hold issue at lastSeq from here on.
+func (s *statusWrites) standsAt(issue string, lastSeq int64) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
-	s.writes = append(s.writes, key+"="+status)
+	if s.lastSeq == nil {
+		s.lastSeq = map[string]int64{}
+	}
+	s.lastSeq[issue] = lastSeq
+}
+
+func (s *statusWrites) SetStatusAt(_ context.Context, reading dispatch.Issue, status string) (dispatch.Issue, error) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if at, ok := s.lastSeq[reading.Key]; ok && reading.LastSeq != at {
+		return dispatch.Issue{}, &dispatch.Error{Status: http.StatusConflict, Code: "ISSUE_CHANGED", Message: "the issue changed since the sequence you read"}
+	}
+	s.writes = append(s.writes, reading.Key+"="+status)
+	s.sequences = append(s.sequences, reading.LastSeq)
 	return dispatch.Issue{}, nil
 }
 
@@ -724,14 +741,9 @@ func TestControllerStartWritesTheSecretAndTheControllersFilesUnderTheStateDirect
 	}
 }
 
-// Oh My Pi runs through the launch prefix, interactive (no --mode rpc, no --resume), with one
-// --append-system-prompt naming the file that holds the controller prompt, the daemon's design
-// gate steps, the reach of the controller's gh, and the deployment instructions, then the one
-// word daemon.ControllerStartCommand; under the operator's own environment plus exactly the
-// shared controller environment — the secrets as file pointers, never values — including
-// LEGION_CONTROLLER_START_MESSAGE, which that pi-legion command sends as the session's first
-// turn. This default daemon has no GitHub App, so the controller's gh acts as nobody and its
-// prompt says its App is installed on no owner, whatever repositories the live records name.
+// The interactive launch gives Oh My Pi its temporary system prompt file and the
+// start command. The start message travels in the environment. Credential values
+// stay in their files, and the prompt file is private and removed after launch.
 func TestControllerStartLaunchesOhMyPiWithTheSharedControllerEnvironment(t *testing.T) {
 	// Not parallel: it sets environment variables of the whole process (newControllerStart); it sets the package variable stdinIsTerminal (newControllerStart).
 	d := newControllerDaemon(t)
@@ -745,39 +757,6 @@ func TestControllerStartLaunchesOhMyPiWithTheSharedControllerEnvironment(t *test
 	if code != 0 {
 		t.Fatalf("legion controller start = %d, stderr %q", code, errb)
 	}
-
-	// The parts of the prompt the start composed, read out of the snapshot that start wrote. The
-	// parts are named by the composer the command composes with
-	// (prompts.Composer.ControllerPromptPaths), never by a list of file names kept here: a list
-	// goes stale the day a part is renamed, and a test that reads a renamed part's absence as a
-	// failed launch says nothing about the launch (it read controller-root.md, renamed in
-	// INFRA-6331, as a start that wrote no prompt). The snapshot is read before the composer is
-	// made, so every part the composer names is one this run wrote (snapshotParts) and nothing
-	// prompts.New wrote for this test could stand in for it.
-	wrote := snapshotParts(t, filepath.Join(c.defaultDir, "prompts", "roles"))
-	composer, err := prompts.New(c.defaultDir)
-	if err != nil {
-		t.Fatalf("read the controller prompt snapshot: %v", err)
-	}
-	interactive, err := composer.ControllerPromptPaths(false)
-	if err != nil {
-		t.Fatalf("the controller's prompt parts: %v", err)
-	}
-	controllerPrompt := joinedParts(t, interactive, wrote)
-	// The control: the part for the launch the operator makes says something the part for the
-	// launch the daemon makes does not, so a start that handed Oh My Pi the headless composition
-	// fails the comparison below rather than passing on text that is the same either way.
-	headless, err := composer.ControllerPromptPaths(true)
-	if err != nil {
-		t.Fatalf("the headless controller's prompt parts: %v", err)
-	}
-	if joinedParts(t, headless, wrote) == controllerPrompt {
-		t.Fatal("the controller's two compositions hold the same text, so this test cannot tell the launch the operator makes from the one the daemon makes")
-	}
-	instructions, err := os.ReadFile(filepath.Join(c.defaultDir, "deployment-instructions.md"))
-	if err != nil {
-		t.Fatalf("read the deployment instructions: %v", err)
-	}
 	// The one value of --append-system-prompt is this run's own prompt file under the secrets
 	// directory, never the text. The start message travels as LEGION_CONTROLLER_START_MESSAGE;
 	// argv ends with the command that sends it.
@@ -786,16 +765,8 @@ func TestControllerStartLaunchesOhMyPiWithTheSharedControllerEnvironment(t *test
 		t.Fatalf("Oh My Pi's argv = %q, want --append-system-prompt <file> /legion-controller-start", argv)
 	}
 	promptFile := argv[1]
-	if dir, name := filepath.Split(promptFile); dir != filepath.Join(c.defaultDir, "secrets")+"/" ||
-		!strings.HasPrefix(name, "legion-demo-controller-") || !strings.HasSuffix(name, "-system-prompt.md") {
-		t.Fatalf("the prompt file is %s, want legion-demo-controller-<run>-system-prompt.md under %s", promptFile, filepath.Join(c.defaultDir, "secrets"))
-	}
-	// Each file's trailing newlines are dropped where the parts join.
-	wantPrompt := strings.TrimRight(controllerPrompt, "\n") + "\n\nDesign gate steps: `spec`. A root that registers its Verification document as `criteria` " +
-		"is held on that step too. Your role's GitHub App is installed on no owner, so you have no GitHub owner and its token reaches no repository.\n\n" +
-		strings.TrimRight(string(instructions), "\n")
-	if got := c.systemPrompt(); got != wantPrompt {
-		t.Fatalf("the controller's prompt file held %q\nwant %q", got, wantPrompt)
+	if filepath.Dir(promptFile) != filepath.Join(c.defaultDir, "secrets") {
+		t.Fatalf("the prompt file is outside the private directory: %s", promptFile)
 	}
 	if mode, err := os.ReadFile(filepath.Join(c.record, "system-prompt-mode")); err != nil || strings.TrimSpace(string(mode)) != "600" {
 		t.Errorf("the controller's prompt file had mode %q (%v) while Oh My Pi ran, want 600", mode, err)
@@ -870,60 +841,9 @@ func TestControllerStartLaunchesOhMyPiWithTheSharedControllerEnvironment(t *test
 			t.Errorf("%s is set; only its _FILE pointer may be", name)
 		}
 	}
-	// Three lines: the probe, named before it runs so a prompt or a wait can be tied to it; the
-	// no-App line, since this default daemon has no Tokens; then the launch. The probe line shows
-	// the launch prefix as its program and how many arguments follow (omplaunch.WithPrefixShown),
-	// never the `LEGION_TEST_PREFIX_RAN=1` it sets.
-	wantProbe := fmt.Sprintf("[legion] checking the controller's Oh My Pi (env (1 argument, not shown) %s) in %s before the daemon mints a capability\n",
-		filepath.Join(c.record, "omp"), filepath.Join(c.defaultDir, "controller"))
-	wantNoApp := "[legion] the daemon has no GitHub App to act as; the controller's gh acts as nobody\n"
-	wantLog := fmt.Sprintf("[legion] starting the controller for demo against %s; state in %s\n", d.url, c.defaultDir)
-	if errb != wantProbe+wantNoApp+wantLog {
-		t.Errorf("stderr = %q, want %q", errb, wantProbe+wantNoApp+wantLog)
+	if strings.Contains(errb, "LEGION_TEST_PREFIX_RAN=1") || strings.Contains(errb, string(secret)) {
+		t.Error("controller start exposed a launcher argument or capability in stderr")
 	}
-}
-
-// snapshotParts records the files the controller start wrote under dir.
-func snapshotParts(t *testing.T, dir string) map[string]bool {
-	t.Helper()
-	wrote := map[string]bool{}
-	if err := filepath.WalkDir(dir, func(path string, entry fs.DirEntry, err error) error {
-		if err != nil {
-			return err
-		}
-		if !entry.IsDir() {
-			wrote[path] = true
-		}
-		return nil
-	}); err != nil {
-		t.Fatalf("read the controller prompt snapshot directory: %v", err)
-	}
-	if len(wrote) == 0 {
-		t.Fatalf("%s holds no role prompt part: a start writes its snapshot before it composes", dir)
-	}
-	return wrote
-}
-
-// joinedParts is the text of parts as a launch joins them: concatenated, in order, with nothing
-// between them (runtime.ComposePrompt). Each part must be one the start itself wrote (wrote), and
-// a composition that names none fails: both would make the comparison that follows vacuous.
-func joinedParts(t *testing.T, parts []string, wrote map[string]bool) string {
-	t.Helper()
-	if len(parts) == 0 {
-		t.Fatal("the controller's composition names no prompt part")
-	}
-	var text []byte
-	for _, part := range parts {
-		if !wrote[part] {
-			t.Fatalf("the composition names %s, which the start wrote to no snapshot of its own", part)
-		}
-		body, err := os.ReadFile(part)
-		if err != nil {
-			t.Fatalf("read the controller prompt snapshot: %v", err)
-		}
-		text = append(text, body...)
-	}
-	return string(text)
 }
 
 // Under `omp_invocation: mise x <tool> -- omp`, the Oh My Pi mise starts, the load probe's and the

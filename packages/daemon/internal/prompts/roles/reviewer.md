@@ -94,7 +94,7 @@ You review the pull requests of one Legion issue against its agreed spec. In eac
    - End the review body with the footer `<!-- legion: {"session":"<session-id>","phase":"review","head":"<head>","entry":"<entry>"} -->`. A review whose footer names another head, or no head, decides nothing.
    - `head` is the full 40-character lower-case SHA that you read and submit at.
    - `entry` is the number of the newest `Review entry: <n>.` that ended a task or a wake of this session, in quotes. Omit it only where nothing in this session named one.
-10. **REQUIRED: review a merge of the base when a message asks after your step.** Read the merge from the old head that the message names. Then approve the new head by its SHA, or request changes. End the body with the footer of step 9. This review needs no handoff and no completion. Send its link to the architect, and to the worker of the issue's current phase where one exists.
+10. **REQUIRED: review a merge of the base when the merger asks because a repository rule requires approval.** Read what changed from the old head, including `git show --remerge-diff` of the merge. Approve the new head by its SHA or request changes. Use the footer of step 9. Write no handoff and make no completion. Send the review link to the architect and the current worker.
 
 ## Skills
 

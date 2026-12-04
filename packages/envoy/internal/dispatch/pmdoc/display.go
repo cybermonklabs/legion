@@ -15,7 +15,10 @@ import (
 	"github.com/yuin/goldmark/util"
 )
 
-// DisplayMode is which of a stored document's two readings for display ReadForDisplay makes.
+// DisplayMode is which of a stored text's three readings for display ReadForDisplay makes: a
+// document as it stands now, a past version of one, or the body of a comment, a message or a
+// reply. The three read one text into different trees, so the mode is part of every key a tree
+// is kept under (displayCacheKey, texttrees).
 type DisplayMode int
 
 const (
@@ -29,13 +32,23 @@ const (
 	// is drawn against: the attributes the server wrote into that text are kept, since an answer
 	// a version recorded is part of what that version said.
 	DisplayVersion
+	// DisplayBody is the reading of a comment's, a message's (a broadcast is a message) or a
+	// reply's body: DisplayLatest, and then every HTML comment in the tree's raw HTML is dropped,
+	// as the browser drops it when it parses a body itself (remarkRawHtmlAsText, proof-editor's
+	// raw-html.ts, the headless parser's `rawHtml: 'text'` policy). A body's author writes what
+	// they like, and an agent's body ends in a `<!-- legion: … -->` footer GitHub draws as
+	// nothing, so a reader of the tree the server sent must not be shown it either. A document
+	// is never read in this mode: it keeps an HTML comment byte for byte and writes it back as it
+	// was written, so DisplayLatest, which serves documents too, keeps the comment's node.
+	DisplayBody
 )
 
 // ReadForDisplay reads markdown as the tree a reader is shown, and never refuses: a document the
-// writer would not store is still a document somebody has to read. It is Parse with five
-// differences, the first three of them the rules of the browser's read-only engine
+// writer would not store is still a document somebody has to read. It is Parse with six
+// differences, the first four of them the rules of the browser's read-only engine
 // (remarkReadOnlyDirectives and remarkDecideTypedBlocks, proof-editor's read-only-directives.ts
-// and typed-block-drawing.ts), which this reading must agree with block for block:
+// and typed-block-drawing.ts, and for a body remarkRawHtmlAsText, raw-html.ts), which this reading
+// must agree with block for block:
 //
 //   - A typed block the block schema refuses, one whose content breaks its content rule, and a
 //     container directive of a name the schema does not know are drawn in place as their literal
@@ -44,7 +57,14 @@ const (
 //     (`::: name`) and a directive opener standing inside maxTypedNesting open directives are the
 //     paragraph text the browser's tokenizer leaves them as: no parser of displayReader opens
 //     them, and the nesting guard declines the opener rather than refusing the document.
-//   - Under DisplayLatest every server-owned attribute takes its schema default.
+//   - Under DisplayLatest and DisplayBody every server-owned attribute takes its schema default.
+//   - Under DisplayBody raw HTML reads as the text a body shows for it (bodyRawHTML): every HTML
+//     comment in it is dropped and what is left trimmed, and a node left with nothing goes. A
+//     block of HTML left with nothing is dropped where the drawing meets it (drawDisplayHTML),
+//     before the conversion and before the directive around it is decided, as the browser drops
+//     the node before it wraps it in a paragraph and before it decides a typed block: the
+//     container it stood in is then read exactly as one written without it. Raw HTML inside a
+//     paragraph, a heading or a table cell is rewritten in the converted tree (readAsBody).
 //   - A block Parse refuses reads as one paragraph of its literal text, and every other block
 //     keeps its formatting.
 //   - A block carries the id the markdown named for it and no other. A display tree is a thing
@@ -105,9 +125,12 @@ const (
 // U+0000 is neither punctuation nor a symbol and U+FFFD is both, so the replacement ends a
 // directive's name where the raw character would have stood inside it (displayDirectiveName).
 func ReadForDisplay(markdown string, mode DisplayMode) *Node {
-	doc := displayDocument(nulAsReplacement(LineFeeds(markdown)))
-	if mode == DisplayLatest {
+	doc := displayDocument(nulAsReplacement(LineFeeds(markdown)), mode)
+	if mode != DisplayVersion {
 		StripServerOwnedAttrs(doc)
+	}
+	if mode == DisplayBody {
+		readAsBody(doc)
 	}
 	return doc
 }
@@ -135,10 +158,10 @@ var displayReader = markdownReader{display: true, md: goldmark.New(
 	),
 )}
 
-// displayDocument is markdown's display tree, with the fallbacks that keep the read from refusing
-// (ReadForDisplay). A panic anywhere in it is logged and answered with the document's literal
-// text, as recoverPanic answers one for a caller that may be refused.
-func displayDocument(markdown string) (doc *Node) {
+// displayDocument is markdown's display tree in mode, with the fallbacks that keep the read from
+// refusing (ReadForDisplay). A panic anywhere in it is logged and answered with the document's
+// literal text, as recoverPanic answers one for a caller that may be refused.
+func displayDocument(markdown string, mode DisplayMode) (doc *Node) {
 	defer func() {
 		if recovered := recover(); recovered != nil {
 			slog.Error("pmdoc: the display read panicked", "panic", recovered, "stack", string(debug.Stack()))
@@ -153,9 +176,9 @@ func displayDocument(markdown string) (doc *Node) {
 		return literalDocument(markdown)
 	}
 	spans := displaySpans(body, root)
-	children, err := displayChildren(body, root, context)
+	children, err := displayChildren(body, root, context, mode)
 	if err != nil {
-		children = displayBlockByBlock(body, spans)
+		children = displayBlockByBlock(body, spans, mode)
 	}
 	if front != nil {
 		children = append([]*Node{front}, children...)
@@ -166,12 +189,6 @@ func displayDocument(markdown string) (doc *Node) {
 	return &Node{Type: "doc", Children: children}
 }
 
-// displayRoot is goldmark's tree of body under the display reader, read on budget, with the
-// parser context the parse kept, or the refusal that leaves the display read no tree to draw:
-// inline marks nested past maxInlineNesting, whose tree no walk may enter, and markdown whose
-// elements pass MaxDocumentElements, whose parse stopped part-way through the document. A block
-// nested past maxNesting or maxTypedNesting is no refusal here (nestingRefusal reads the reader's
-// display flag): the guard declined the opener, which the paragraph around it keeps as text.
 func displayRoot(body []byte, unclosedFrontmatter bool, budget *WriteBudget) (ast.Node, parser.Context, error) {
 	root, count, context, err := displayReader.read(body, unclosedFrontmatter, budget, 0)
 	if err != nil {
@@ -184,19 +201,19 @@ func displayRoot(body []byte, unclosedFrontmatter bool, budget *WriteBudget) (as
 	return root, context, nil
 }
 
-// displayChildren is the document blocks body's tree reads as, or the refusal one of its blocks
-// earns: the display read answers that by reading the blocks one at a time
+// displayChildren is the document blocks body's tree reads as in mode, or the refusal one of its
+// blocks earns: the display read answers that by reading the blocks one at a time
 // (displayBlockByBlock). The tables' padding and the list spacing are read before the drawing, so
 // both see the blocks goldmark opened; the drawing then puts the directives the schema refuses
 // back as their fence lines, and only the blocks left over are held to blockRefusal.
-func displayChildren(body []byte, root ast.Node, context parser.Context) ([]*Node, error) {
+func displayChildren(body []byte, root ast.Node, context parser.Context, mode DisplayMode) ([]*Node, error) {
 	if padding, _ := context.Get(tablePaddingErrorKey).(error); padding != nil {
 		return nil, padding
 	}
 	if err := browserListSpacing(root, body); err != nil {
 		return nil, err
 	}
-	drawDisplayBlocks(root, body)
+	drawDisplayBlocks(root, body, mode)
 	if err := displayRefusals(root, body); err != nil {
 		return nil, err
 	}
@@ -247,27 +264,27 @@ func displaySpans(body []byte, root ast.Node) []displaySpan {
 	return spans
 }
 
-// displayBlockByBlock is body read one top-level block at a time, for a document one of whose
-// blocks the whole read refused: each span is read on its own, and one that still refuses is the
-// paragraph of its literal text that answers a refusal named for one block (ReadForDisplay). The
-// spans share one budget, so the whole document still makes at most MaxDocumentElements elements
-// and its tables at most one write's padding cells, as the whole read would have.
-func displayBlockByBlock(body []byte, spans []displaySpan) []*Node {
+// displayBlockByBlock is body read in mode one top-level block at a time, for a document one of
+// whose blocks the whole read refused: each span is read on its own, and one that still refuses is
+// the paragraph of its literal text that answers a refusal named for one block (ReadForDisplay).
+// The spans share one budget, so the whole document still makes at most MaxDocumentElements
+// elements and its tables at most one write's padding cells, as the whole read would have.
+func displayBlockByBlock(body []byte, spans []displaySpan, mode DisplayMode) []*Node {
 	budget := NewWriteBudget()
 	children := make([]*Node, 0, len(spans))
 	for _, span := range spans {
-		children = append(children, displaySpanNodes(body[span.start:span.stop], budget)...)
+		children = append(children, displaySpanNodes(body[span.start:span.stop], budget, mode)...)
 	}
 	return children
 }
 
-// displaySpanNodes is one span's blocks, or the one paragraph of literal text a span the display
-// read still refuses is shown as. A span is read with no front matter: a `---` line opens front
-// matter only where the document does, and the document's own front matter was read before the
-// body (displayDocument).
-func displaySpanNodes(part []byte, budget *WriteBudget) []*Node {
+// displaySpanNodes is one span's blocks read in mode, or the one paragraph of literal text a span
+// the display read still refuses is shown as. A span is read with no front matter: a `---` line
+// opens front matter only where the document does, and the document's own front matter was read
+// before the body (displayDocument).
+func displaySpanNodes(part []byte, budget *WriteBudget, mode DisplayMode) []*Node {
 	if root, context, err := displayRoot(part, false, budget); err == nil {
-		if children, err := displayChildren(part, root, context); err == nil {
+		if children, err := displayChildren(part, root, context, mode); err == nil {
 			return children
 		}
 	}
@@ -293,8 +310,6 @@ func literalDocument(markdown string) *Node {
 	return doc
 }
 
-// displayParts is text cut at its blank lines, the lines holding nothing but spaces and tabs,
-// with every part that holds no text left out.
 func displayParts(text string) []string {
 	var parts []string
 	for rest := text; rest != ""; {
@@ -347,8 +362,6 @@ func displayLiteral(text string) []*Node {
 	return children
 }
 
-// kindDisplayText is the node drawDisplayBlocks leaves where a block the display read shows as
-// its own text stood.
 var kindDisplayText = ast.NewNodeKind("DisplayText")
 
 // displayText is a block the display read shows as the markdown it is written as: one paragraph
@@ -368,7 +381,6 @@ func (n *displayText) Kind() ast.NodeKind {
 	return kindDisplayText
 }
 
-// kindDisplayHTML is the node drawDisplayBlocks leaves where a block of HTML stood.
 var kindDisplayHTML = ast.NewNodeKind("DisplayHTML")
 
 // displayHTML is a block of HTML the display read shows as the browser's engine draws it: one
@@ -403,20 +415,22 @@ var displayFillAttr = []byte("pmdoc-display-fill-paragraph")
 // content its content rule refuses, is drawn as its opening fence line, the blocks it held, and
 // its closing fence where the markdown closes it; a directive the schema takes keeps the
 // attribute values the conversion writes. A block of HTML, which the Proof schema carries inline
-// only, is drawn as a paragraph holding that block as an inline `html` node, and every other
+// only, is drawn as a paragraph holding that block as an inline `html` node (drawDisplayHTML),
+// or, read in DisplayBody and left with nothing once its comments are gone, dropped; every other
 // block conversion has no node for is shown as its own text. Each is decided after the blocks
-// inside it, so a drawn block's lines are weighed against its parent's content rule in turn.
-func drawDisplayBlocks(parent ast.Node, source []byte) {
+// inside it, so a drawn block's lines are weighed against its parent's content rule in turn, and
+// a directive's content rule against the blocks the body reading left it.
+func drawDisplayBlocks(parent ast.Node, source []byte, mode DisplayMode) {
 	for child := parent.FirstChild(); child != nil; {
 		next := child.NextSibling()
 		if entersDisplayBlocks(child) {
-			drawDisplayBlocks(child, source)
+			drawDisplayBlocks(child, source, mode)
 		}
 		switch block := child.(type) {
 		case *typedDirective:
 			drawDisplayDirective(parent, block, source)
 		case *ast.HTMLBlock:
-			parent.ReplaceChild(parent, child, displayHTMLOf(block, source))
+			drawDisplayHTML(parent, block, source, mode)
 		default:
 			drawn := child.Kind() == kindDisplayText || child.Kind() == kindDisplayHTML
 			if child.Type() == ast.TypeBlock && !convertedBlocks[child.Kind()] && !drawn {
@@ -438,10 +452,6 @@ func entersDisplayBlocks(node ast.Node) bool {
 	return false
 }
 
-// drawDisplayDirective decides one container directive: it keeps the typed block the schema takes
-// and whose blocks fit its content rule, writing the attribute values conversion reads
-// (typedDirective.values), and otherwise puts the directive back as its fence lines around the
-// blocks it held, which stay where they were written.
 func drawDisplayDirective(parent ast.Node, directive *typedDirective, source []byte) {
 	if values, known := displayTypedValues(directive); known {
 		if fill, fits := displayContentFit(directive.Name, displayChildTypes(directive)); fits {
@@ -498,7 +508,6 @@ func displayClosingFence(directive *typedDirective, source []byte) string {
 	return strings.Repeat(":", colons)
 }
 
-// displayTextOf is block shown as the markdown it is written as.
 func displayTextOf(block ast.Node, source []byte) *displayText {
 	node := &displayText{text: strings.TrimRight(segmentsText(block.Lines(), source), "\n")}
 	node.SetPos(max(sourceStart(block), 0))
@@ -523,12 +532,38 @@ func displayHTMLOf(block *ast.HTMLBlock, source []byte) *displayHTML {
 	return node
 }
 
+// drawDisplayHTML puts the paragraph a block of HTML is drawn as (displayHTMLOf) where block
+// stands under parent. Read in DisplayBody, the paragraph holds what a body shows for the block
+// (bodyRawHTML), and a block that shows nothing - one made of HTML comments, Legion's
+// `<!-- legion: … -->` footer among them - is taken out of parent instead.
+//
+// It is taken out here, before the conversion, rather than from the converted tree, because that
+// is where the browser takes it out: remarkRawHtmlAsText drops the block's node before
+// remarkHtmlBlockParagraphs wraps it in a paragraph and before remarkDecideTypedBlocks weighs the
+// directive around it (proof-editor's lib-headless.ts). The container it stood in is then read
+// exactly as one written without it - a list item or a quote left empty holds the empty paragraph
+// the conversion gives every empty container (emptyParagraphFirst), and a typed block is weighed
+// against its content rule (drawDisplayDirective) without a paragraph the browser never sees. A
+// converted tree could do neither: its paragraph of a block of HTML is the same paragraph[html]
+// as one of inline raw HTML, and the directive it stood in is decided already.
+func drawDisplayHTML(parent ast.Node, block *ast.HTMLBlock, source []byte, mode DisplayMode) {
+	drawn := displayHTMLOf(block, source)
+	if mode == DisplayBody {
+		drawn.value = bodyRawHTML(drawn.value)
+		if drawn.value == "" {
+			parent.RemoveChild(parent, block)
+			return
+		}
+	}
+	parent.ReplaceChild(parent, block, drawn)
+}
+
 // displayTypedValues is the attribute values a typed block of this directive's name and
 // attributes carries, and whether the schema takes it at all: the browser's typedBlockRefusal
 // (proof-editor's block-schema.ts), which knows the name and reads every attribute the type
 // declares. Unlike typedDirectiveRefusal it asks nothing of where the directive stands, since a
 // reader is shown the block a browser draws, and that engine draws an unclosed directive as the
-// typed block it opened.
+// typed block it opened. An attribute the markdown never carries is dropped, as there.
 func displayTypedValues(directive *typedDirective) (Attrs, bool) {
 	typ, known := typedBlock(directive.Name)
 	if !known {
@@ -543,7 +578,11 @@ func displayTypedValues(directive *typedDirective) (Attrs, bool) {
 			values[name] = raw
 			continue
 		}
-		value, err := parseTypedAttributeValue(name, typ.Attributes.Get(name), raw)
+		definition := typ.Attributes.Get(name)
+		if !definition.InMarkdown() {
+			continue
+		}
+		value, err := parseTypedAttributeValue(name, definition, raw)
 		if err != nil {
 			return nil, false
 		}
@@ -552,9 +591,6 @@ func displayTypedValues(directive *typedDirective) (Attrs, bool) {
 	return values, true
 }
 
-// displayChildTypes is the Proof node type each of the directive's blocks is read as, the
-// decision already made for the directives among them: a drawn directive left paragraphs of its
-// fence lines, and a kept one is a block of its own type.
 func displayChildTypes(directive *typedDirective) []string {
 	types := make([]string, 0, directive.ChildCount())
 	for child := directive.FirstChild(); child != nil; child = child.NextSibling() {
@@ -563,7 +599,6 @@ func displayChildTypes(directive *typedDirective) []string {
 	return types
 }
 
-// displayNodeType is the Proof node type block converts to, or "" for one no node holds.
 func displayNodeType(block ast.Node) string {
 	switch current := block.(type) {
 	case *ast.Paragraph, *ast.TextBlock, *displayText, *displayHTML:
@@ -599,29 +634,36 @@ func displayNodeType(block ast.Node) string {
 // NodeType.createAndFill, a null there being the block drawn as its fence lines instead. That
 // call fills what the rule wants before the content as well as after it, so an ask written with
 // its list alone keeps the empty paragraph the rule wants ahead of it (emptyParagraphFirst reads
-// displayFillAttr), while one written with a heading fits nowhere and is drawn.
+// displayFillAttr), while one written with a heading fits nowhere and is drawn. The blocks the
+// type admits after its content (TypedContent) close it, so the rule reads what stands before
+// them, and a block holding them alone is filled with a paragraph ahead of them.
 func displayContentFit(name string, children []string) (fill, fits bool) {
 	typ, known := typedBlock(name)
 	if !known {
 		return false, false
 	}
+	content := children
+	for len(content) > 0 && AdmitsAfterContent(name, content[len(content)-1]) {
+		content = content[:len(content)-1]
+	}
+	empty := len(content) == 0 && len(children) > 0
 	switch typ.Content {
 	case BlockContentBlocks:
-		for _, child := range children {
+		for _, child := range content {
 			if !isBlockNodeType(child) {
 				return false, false
 			}
 		}
-		return false, true
+		return empty, true
 	case BlockContentParagraphs:
-		for _, child := range children {
+		for _, child := range content {
 			if child != "paragraph" {
 				return false, false
 			}
 		}
-		return false, true
+		return empty, true
 	case BlockContentParagraphsOptionalBulletList:
-		rest := children
+		rest := content
 		for len(rest) > 0 && rest[0] == "paragraph" {
 			rest = rest[1:]
 		}

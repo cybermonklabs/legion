@@ -19,6 +19,7 @@ import "../features/agent-view/AgentConversationPage";
 import "../features/issue-page/IssuePage";
 import "../features/margin/Margin";
 import { warmMarkdownRenderer } from "../features/refs/markdown-engine";
+import { COMPACT_VIEWPORT_QUERY } from "../features/shell/useDialog";
 
 // The rows draw through the shared renderer, whose Markdown engine loads lazily, and they run in
 // random order, so the file loads the engine before its first row, whichever row that is.
@@ -56,6 +57,7 @@ const issue: IssueDetails = {
   created_at: "2026-09-10T00:00:00Z",
   created_by: { id: "alice", kind: "user" },
   design_gates: [],
+  due_date: null,
   external_links: [],
   key: "CORE-1",
   labels: [],
@@ -88,6 +90,7 @@ const issue: IssueDetails = {
 
 const originalApi = {
   getAsk: api.getAsk,
+  getCredentialPending: api.getCredentialPending,
   getInbox: api.getInbox,
   getIssue: api.getIssue,
   getIssueSubscribers: api.getIssueSubscribers,
@@ -111,7 +114,7 @@ function setViewport(width: number): void {
       addEventListener: () => {},
       addListener: () => {},
       dispatchEvent: () => true,
-      matches: query === "(max-width: 1279px)" && width <= 1279,
+      matches: query === COMPACT_VIEWPORT_QUERY && width < 1280,
       media: query,
       onchange: null,
       removeEventListener: () => {},
@@ -134,6 +137,9 @@ function renderShellAt(
     rows: [],
     total: unreadThreads,
   });
+  // No secrets broker, which is a credential list that answered: the shell's one Inbox number
+  // is drawn only once every read it adds up has answered (`useInboxCount`).
+  api.getCredentialPending = async () => null;
   api.listIssues = async () => [
     {
       advances: [],
@@ -141,6 +147,7 @@ function renderShellAt(
       route: null,
       repo: null,
       resolved_repo: null,
+      due_date: null,
       route_status: null,
       route_holder: null,
       route_status_reason: null,

@@ -1,0 +1,7 @@
+kind: Fixed
+body: |-
+    The controller's set_status help explains how to restart a root without a separate skill.
+    It names the claim states to check before setting todo and the note to leave if the restart must wait.
+time: 2026-12-01T18:17:05Z
+custom:
+    Issue: controller-root-restart

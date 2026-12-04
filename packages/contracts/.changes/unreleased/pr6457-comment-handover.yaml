@@ -1,0 +1,5 @@
+kind: Changed
+body: The Dispatch comment read describes the optional original recipient of a confirmed role handover.
+time: 2026-12-01T08:16:49Z
+custom:
+  Issue: pr6457

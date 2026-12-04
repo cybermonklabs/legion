@@ -36,7 +36,7 @@ func TestAPlanWithSeveralMergesIsRefusedUntilTheLift(t *testing.T) {
 		{"only the task with no needer merges", []Block{a, bNeedsA}, []Refusal{twoTasks, bNeeds}},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
-			if got := Supported(planOf(t, 1, tc.blocks...)); !reflect.DeepEqual(got, tc.want) {
+			if got := Supported(planOf(t, 1, tc.blocks...), Deployment{Roles: BuiltinRoles()}); !reflect.DeepEqual(got, tc.want) {
 				t.Fatalf("Supported =\n%+v\nwant\n%+v", got, tc.want)
 			}
 		})

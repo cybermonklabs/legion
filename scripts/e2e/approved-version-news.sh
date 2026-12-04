@@ -101,16 +101,18 @@
 # gateway-token check mints it into a key file of the run's own scratch, mode 600, before anything
 # is built, and a refresher in the background mints it again whenever the token in that file has
 # gateway_keep_seconds left, until the script ends (mint_gateway_token, refresh_gateway_token). A
-# run of part two with no key in the file and no audience is refused with exit 2. The driver reads
-# the key file at the start of each run of part two and gives the key to that run's panes'
-# environment alone, so a run that starts late reads the token minted last. This script exports
+# run of part two with no key in the file and no audience is refused with exit 2. Part two's
+# driver reads the key file in its counting proxy at each model request and adds the key to the
+# request it forwards, so a request made late carries the token minted last; each pane holds only
+# a placeholder, so a session that prints its environment shows no key. This script exports
 # no key and prints no token, and it unsets the caller's ANTHROPIC_API_KEY before either part, so
-# no build, broker or service it starts holds one. Each of its functions that holds the key or the
-# token turns the shell's xtrace off for itself (jwt_exp, mint_gateway_token, key_leaks), and the
-# loopback guard reads LEGION_TEST_PG_DSN by its name (require_loopback_env), so a run under
-# `bash -x` traces no part of the key, the token or the DSN. Once part two ran, the key-leak check
-# counts in the evidence directory, without printing them, the key file's first 8 characters, or,
-# for a minted token, the header of each token the run minted, and fails the run on any.
+# no build, broker or service it starts holds one. Each function it runs that holds the key or the
+# token turns the shell's xtrace off for itself (jwt_exp, mint_gateway_token, and key_leaks,
+# lib/live-daemon-proof.sh's), and the loopback guard reads LEGION_TEST_PG_DSN by its name
+# (require_loopback_env), so a run under `bash -x` traces no part of the key, the token or the DSN.
+# Once part two ran, the key-leak check counts in the evidence directory, without printing them,
+# the first 8 characters of the key file's key, or its header where that key is a JWT, or, for a
+# minted token, the header of each token the run minted, and fails the run on any.
 #
 # Three variables narrow part two to the runs one measurement needs, and the script passes them to
 # its driver unchanged: APPROVED_VERSION_NEWS_STEP names one step by the word the last line names
@@ -163,22 +165,24 @@
 # output (panes/) and each run's session transcripts (transcripts/). Nothing reaches github.com or
 # a deployed Dispatch.
 #
-# The base is e3152081a4c3, the commit before the change this proof measures: the first parent of
-# news_change, #3995's squash commit on main, which brought the approved-version news (news_base).
-# A commit hash names one tree for good, so no later edit of the prompts or of either driver moves
-# the base. The base was `git merge-base HEAD origin/main` until #3995 merged: the merge base of a
-# branch merged forward past it holds #3995's own change, and part one's control passes there, so
-# the merge base is no control. The base does not move with main, so it differs from the head by
-# main's later changes as well. The driver compiles there, and its registeredStep refuses nothing
-# A2 needs, since A2 registers its spec alone. The base's Dispatch serves no
-# PUT /api/v1/projects/{key}/default-repository, which #4457 added after #3995, so the driver sets
-# the project's default repository through the route that Dispatch serves where it answers 404
-# (setDefaultRepository in its file). The plan's own control runs used
-# 2a6ff6c03269dc9377bf60f8f06e6682df55419e, the base before the forward merges. Part two launches
-# the base arm with the role prompt files archived from the base. Part two and the control need the
-# checkout's history down to the base, which a shallow clone lacks: the arguments check refuses
-# with exit 2 a clone that holds no news_change, a HEAD whose history does not hold it, and a
-# news_change whose parent the clone lacks.
+# The base is the newest commit that carries none of the head's news marks: the first parent of
+# the first commit, in HEAD's history, that adds a news mark to packages/daemon/internal/prompts
+# (news_base). The news marks are the sentences part two's driver reads a pane's prompt for to
+# tell the arms apart, every sessions…Mark constant of its file, and this script reads them from
+# there and keeps no copy of them. The base was `git merge-base HEAD origin/main` until #3995
+# merged: that change brought the news marks to main, so the merge base of a branch merged forward
+# past it carries #3995's own sentences, part two's driver refuses a base arm whose prompts carry
+# the head's mark, and part one's control passes there, so the merge base is no control. The base
+# no longer moves with main, so it differs from the head by main's later changes as well. The
+# driver compiles there, and its registeredStep refuses nothing A2 needs, since A2 registers its
+# spec alone. Each tree's root names its repository as its own. The base's Dispatch accepts it too,
+# so the driver sets no project default. The plan's own control runs used
+# 2a6ff6c03269dc9377bf60f8f06e6682df55419e, the base before the forward merges.
+# Part two's base arm takes that commit's role prompt files (`git archive <base>
+# packages/daemon/internal/prompts/{roles,go}`), which its driver writes over the snapshot the
+# daemon takes at boot. So part two and the control need the checkout's history down to the base,
+# which a shallow clone lacks: the arguments check refuses with exit 2 a history in which no commit
+# adds a news mark, or whose first such commit has no parent in the clone.
 #
 # --control runs part one's negative control against the base, and --base-commit <rev> against
 # <rev> in its place, with no search for the base (news_base): `git archive <rev> | tar -x` into a
@@ -210,9 +214,9 @@ driver_file=packages/daemon/internal/daemon/approved_version_news_live_test.go
 # the test runs the steps and both call the seed's file.
 steps_file=packages/daemon/internal/daemon/approved_version_news_part_one_steps_live_test.go
 seed_file=packages/daemon/internal/daemon/approved_version_news_seed_live_test.go
-# The change this proof measures, #3995's squash commit on main: its first parent is the base
-# (news_base). The prompts part two's base arm takes from the base are prompts_dir.
-news_change=b537812fb53d1e42b5cfe629404aeeb38a708218
+# Part two's driver, whose sessions…Mark constants are the news marks news_base finds the base by,
+# and the prompts those marks are written in.
+sessions_file=packages/daemon/internal/daemon/approved_version_news_sessions_live_test.go
 prompts_dir=packages/daemon/internal/prompts
 driver_test=TestAnApprovedVersionReachesItsHolderLive
 sessions_test=TestRealSessionsTellAndAnswerANewVersionLive
@@ -383,40 +387,50 @@ control_verdict() {
   return 1
 }
 
-# check_jj fails the run unless the jj the daemon runs is 0.38 or later: LEGION_JJ_PATH where it is
-# set, which the daemon reads first (packages/daemon/internal/daemon/tools.go, toolEnv), and the jj
-# on PATH otherwise. Both parts boot the whole daemon over the tmux runtime with a project, and its
-# boot refuses a jj older than that (tools.go, minimumJJ), deep inside a driver this run has built
-# by then. The release is read as the daemon reads it: `jj <major>.<minor>.<patch>` opening the
-# first line of `jj --version`, a build's suffix after it ignored.
-check_jj() {
-  local jj=${LEGION_JJ_PATH:-jj} said
-  said=$("$jj" --version 2>/dev/null) || fail "$jj --version failed, so this run cannot tell its jj is 0.38 or later"
-  [[ "$said" =~ ^jj\ ([0-9]+)\.([0-9]+)\.[0-9]+ ]] ||
-    fail "$jj --version printed '${said%%$'\n'*}', which names no release, so this run cannot tell its jj is 0.38 or later"
-  ((BASH_REMATCH[1] > 0 || BASH_REMATCH[2] >= 38)) ||
-    fail "$jj is jj ${BASH_REMATCH[1]}.${BASH_REMATCH[2]}, below 0.38, the oldest jj the daemon's boot starts with"
-}
-
-# news_base sets base_sha to the base where no --base-commit names one: the first parent of
-# news_change, the change this proof measures, which HEAD's history must hold. A clone that holds
-# no commit news_change, as a shallow clone does not, a HEAD whose history does not hold it, and a
-# news_change whose parent the clone lacks, as at the edge of a shallow clone, are each refused
-# with exit 2, naming the remedies.
+# news_base sets base_sha to the base where no --base-commit names one: the first parent of the
+# first commit, in HEAD's history, that adds a news mark to prompts_dir, which is the newest commit
+# that carries none. The news marks are the text between the quotes of every sessions…Mark
+# constant of sessions_file, part two's driver; a driver that names none, writes one with a
+# backslash or a quote in its text, or assigns one in another form than its name, = and its text
+# in double quotes alone on the line, such as with a comment after it, fails the run, the last
+# naming the line, since a mark left unread would move the base later. `git log -S<mark>` names
+# each commit that adds or removes a mark and skips merge commits, so a forward merge that brings
+# a mark in from main is never the commit found. Of those commits, the first in
+# `git rev-list --topo-order --reverse HEAD`, where each commit comes after its parents, has none
+# of the others before it in its history. A history in which no commit adds a mark, and a first
+# such commit whose parent the clone lacks, as at the edge of a shallow clone, are refused with
+# exit 2, naming the remedies.
 news_base() {
-  local fetch status=0
-  fetch="a shallow clone lacks that history: fetch it (git fetch --unshallow), or, for part one's control alone, name its base with --base-commit <rev>"
-  git -C "$root" cat-file -e "$news_change^{commit}" 2>/dev/null ||
-    refuse "this clone holds no commit $news_change, the change this proof measures, so this run finds no base for part one's control or part two's base arm: $fetch"
-  git -C "$root" merge-base --is-ancestor "$news_change" HEAD || status=$?
-  case $status in
-    0) ;;
-    1) refuse "HEAD's history does not hold $news_change, the change this proof measures, so its parent is no base of this checkout: run from a checkout whose HEAD descends from it, or, for part one's control alone, name its base with --base-commit <rev>" ;;
-    *) fail "git merge-base could not read whether HEAD's history holds $news_change (status $status)" ;;
-  esac
-  base_sha=$(git -C "$root" rev-parse --verify --quiet "$news_change^1^{commit}") ||
-    refuse "$news_change, the change this proof measures, has no parent in this clone, so this run finds no base for part one's control or part two's base arm: $fetch"
-  note "the base: $base_sha, the parent of $news_change, the change this proof measures"
+  local line number=0 marks=() mark found sha adders=() order first remedy
+  remedy="a shallow clone lacks that history: fetch it (git fetch --unshallow), or, for part one's control alone, name its base with --base-commit <rev>"
+  [ -r "$root/$sessions_file" ] || fail "this checkout holds no $sessions_file to read the news marks from"
+  while IFS= read -r line; do
+    number=$((number + 1))
+    if [[ "$line" =~ ^[[:space:]]*(sessions[A-Za-z0-9_]*Mark)[[:space:]]*=[[:space:]]*\"(.*)\"[[:space:]]*$ ]]; then
+      [[ "${BASH_REMATCH[2]}" != *[\\\"]* ]] ||
+        fail "$sessions_file writes the news mark ${BASH_REMATCH[1]} with a backslash or a quote in its text, which this script does not read"
+      marks+=("${BASH_REMATCH[2]}")
+    elif [[ "$line" =~ (^|[^A-Za-z0-9_])(sessions[A-Za-z0-9_]*Mark)([[:space:]]+[A-Za-z_][A-Za-z0-9_.]*)?[[:space:]]*=([^=]|$) ]]; then
+      fail "$sessions_file line $number assigns the news mark ${BASH_REMATCH[2]} in a form this script does not read, so the run would find the base without that mark: write it as ${BASH_REMATCH[2]} = \"<text>\", alone on its line; the line reads: ${line#"${line%%[![:space:]]*}"}"
+    fi
+  done <"$root/$sessions_file"
+  [ "${#marks[@]}" -gt 0 ] ||
+    fail "$sessions_file names no news mark (no sessions…Mark constant), so this run cannot find the base, the parent of the first commit that adds one"
+  for mark in "${marks[@]}"; do
+    found=$(git -C "$root" log --format=%H -S"$mark" HEAD -- "$prompts_dir") ||
+      fail "git log could not read the history of $root for the commits that add a news mark"
+    while IFS= read -r sha; do
+      [ -z "$sha" ] || adders+=("$sha")
+    done <<<"$found"
+  done
+  [ "${#adders[@]}" -gt 0 ] ||
+    refuse "no commit in HEAD's history adds a news mark to $prompts_dir, so this run finds no base for part one's control or part two's base arm: $remedy"
+  order=$(git -C "$root" rev-list --topo-order --reverse HEAD) || fail "git rev-list could not read the history of $root"
+  first=$(grep -m1 -Fx -f <(printf '%s\n' "${adders[@]}") <<<"$order") ||
+    fail "git rev-list HEAD lists none of the commits git log names as adding a news mark: ${adders[*]}"
+  base_sha=$(git -C "$root" rev-parse --verify --quiet "$first^1^{commit}") ||
+    refuse "$first, the first commit in HEAD's history that adds a news mark to $prompts_dir, has no parent in this clone, so this run finds no base for part one's control or part two's base arm: $remedy"
+  note "the base: $base_sha, the parent of $first, the first commit that adds a news mark"
 }
 
 # control_compat TREE writes into TREE, the scratch copy of the base that part one's control
@@ -555,23 +569,6 @@ refresh_gateway_token() {
       note "the identity token for the audience $gateway_audience was not minted again at $(date -u +%Y-%m-%dT%H:%M:%SZ): $gateway_said; the token in $key_file has $((gateway_exp - now)) seconds left, and the next try is in $gateway_retry_seconds s" >&2
     fi
   done
-}
-
-# key_leaks prints how many times the first 8 characters of the key in key_file occur in the
-# evidence directory (the key-leak check), and prints nothing of the key: grep reads those
-# characters from a pipe, and only the count of matches leaves it. The key stands in a variable of
-# this function alone, which turns the shell's xtrace off for itself (`local -`) before it reads
-# the file, so a run under `bash -x` writes no part of the key into its transcript. It fails, and
-# prints no count, where the key file cannot be read or holds nothing: its caller runs it in a
-# command substitution, where bash clears -e, so a read that failed would otherwise count the
-# empty key's no characters and pass the check.
-key_leaks() {
-  local -
-  set +x
-  local key
-  key=$(<"$key_file") || return 1
-  [ -n "$key" ] || return 1
-  { grep -rFoa -f <(printf '%s\n' "${key:0:8}") "$version_news_evidence" || true; } | wc -l
 }
 
 # head_only_why WORD prints the why of WORD's entry of head_only, and answers 1 for a step that
@@ -831,7 +828,6 @@ pick=$pick_step$pick_arm$pick_runs
 for tool in go git tar awk python3; do
   command -v "$tool" >/dev/null || fail "$tool is not on PATH"
 done
-check_jj
 [ -n "${LEGION_TEST_PG_DSN:+set}" ] ||
   refuse "LEGION_TEST_PG_DSN is required: it names the PostgreSQL the daemon migrates and runs on (postgres://<user>@<host>:<port>/<database>?sslmode=disable). This script starts no database."
 # require_loopback_dsn in lib/loopback-dsn.sh says why a caller of the loopback guard clears
@@ -839,8 +835,8 @@ check_jj
 # the variable and not its value (require_loopback_env), so a run under `bash -x` traces no DSN.
 unset PGHOSTADDR PGSERVICE PGSERVICEFILE
 # A caller's own model key reaches nothing the run starts, in either part: no build, no Dispatch
-# and no daemon holds it, and part two's driver reads the key file and gives the key to each pane
-# alone.
+# and no daemon holds it. Part two's driver reads the key file in its counting proxy alone, which
+# adds the key to each model request; a pane holds only a placeholder.
 unset ANTHROPIC_API_KEY
 require_loopback_env db_host LEGION_TEST_PG_DSN "this run creates and drops databases there" ||
   refuse "$db_host"
@@ -1023,7 +1019,7 @@ fi
 # Part two is the lib's run too, over this checkout and of the driver the plan check built, with
 # the base commit's prompt files extracted for its base arm into a scratch directory of their own.
 prompts_tree=$(mktemp -d "${TMPDIR:-/tmp}/legion-e2e-approved-version-news-prompts.XXXXXXXX")
-git -C "$root" archive "$base_sha" "$prompts_dir" |
+git -C "$root" archive "$base_sha" "$prompts_dir/roles" "$prompts_dir/go" |
   tar -x -C "$prompts_tree" || fail "git archive of $base_sha's prompts into $prompts_tree failed"
 part_two=$(mktemp -d "$version_news_evidence/part-two.XXXXXX")
 check=part-two
@@ -1041,20 +1037,21 @@ proof=$part_two/proof.log
 
 # The key, counted in every file the run kept and printed nowhere: grep reads what it looks for from
 # a pipe or a file, and only the count of matches leaves it. For a key file's key that is the key's
-# first 8 characters (key_leaks). For the identity token it is the header of each token the run
-# minted, which mint_gateway_token lists: the first 8 characters of a JWT are those of every JWT
-# whose header names its algorithm first, while the header of a token Google signs also names the
-# key it signs with, and every token signed with that key opens with it, so the list stands for
-# every token a run of part two read.
+# first 8 characters, or its header where the key is a JWT (lib/live-daemon-proof.sh's key_leaks).
+# For the identity token it is the header of each token the run minted, which mint_gateway_token
+# lists: the first 8 characters of a JWT are those of every JWT whose header names its algorithm
+# first, while the header of a token Google signs also names the key it signs with, and every token
+# signed with that key opens with it, so the list stands for every token a run of part two read.
 begin key-leak
 if [ -n "$gateway_audience" ]; then
   leaks=$({ grep -rFoa -f "$gateway_tree/headers" "$version_news_evidence" || true; } | wc -l)
   note "the headers of the identity tokens the run minted occur $leaks times in $version_news_evidence"
   [ "$leaks" -eq 0 ] || fail "the header of an identity token the run minted is in the evidence directory $leaks times"
 else
-  leaks=$(key_leaks) || fail "the key-leak check could not read the model key file $key_file"
-  note "the key's first 8 characters occur $leaks times in $version_news_evidence"
-  [ "$leaks" -eq 0 ] || fail "the model key's first 8 characters are in the evidence directory $leaks times"
+  leaks=$(key_leaks "$key_file" "$version_news_evidence") ||
+    fail "the key-leak check could not read the model key file $key_file"
+  note "the model key's first 8 characters, or its header where it is a JWT, occur $leaks times in $version_news_evidence"
+  [ "$leaks" -eq 0 ] || fail "the model key is in the evidence directory $leaks times"
 fi
 pass
 

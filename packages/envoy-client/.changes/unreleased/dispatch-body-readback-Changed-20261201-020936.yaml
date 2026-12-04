@@ -1,0 +1,6 @@
+kind: Changed
+body: |-
+  A rendered Dispatch message uses the body the caller read from Dispatch, even when the original delivery was not truncated.
+time: 2026-12-01T02:09:36Z
+custom:
+    Issue: dispatch-body-readback

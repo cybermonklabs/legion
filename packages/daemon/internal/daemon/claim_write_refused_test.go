@@ -7,6 +7,7 @@ package daemon
 // for each key, also across a restart.
 
 import (
+	"bytes"
 	"context"
 	"errors"
 	"fmt"
@@ -29,8 +30,6 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/workflow"
 )
 
-// refusedWriteNotices is how many outbox rows of kind — the architect's notice or the controller's
-// — carry a claim-write-refused notice.
 func refusedWriteNotices(t *testing.T, pool *store.Pool, kind record.OutboxKind) int {
 	t.Helper()
 	var rows int
@@ -41,9 +40,6 @@ func refusedWriteNotices(t *testing.T, pool *store.Pool, kind record.OutboxKind)
 	return rows
 }
 
-// refusalWorkflow is the daemon's workflow runtime as newOlderLauncherRig wires it, over pool: a
-// real workflow engine its facts are applied to, which a test builds again to stand for the next
-// daemon reading the same records.
 func refusalWorkflow(pool *store.Pool, log *slog.Logger) *workflowRuntime {
 	records := record.NewStore()
 	engine := workflow.New(records, workflow.Config{Project: "LEGION", Repositories: testRepositories, Steps: config.DesignGateRootIssues.Steps()}, log)
@@ -208,38 +204,40 @@ func TestARefusedClaimWriteIsToldOnce(t *testing.T) {
 			}
 			publisher := &holderPublisher{}
 			publisher.holds(legionController, "ses-controller")
-			runner := &outbox{log: log, pool: pool, dispatchProject: "LEGION", records: records, notices: publisher, supervisor: sup, project: "legion", now: time.Now}
+			var logged bytes.Buffer
+			topic := &alertTopic{}
+			runner := &outbox{log: slog.New(slog.NewJSONHandler(&logged, nil)), pool: pool, dispatchProject: "LEGION", records: records,
+				notices: publisher, supervisor: sup, project: "legion", now: time.Now, alerts: alertRouteTo(t, &logged, topic)}
 			if err := runner.RunOnce(ctx); err != nil {
 				t.Fatalf("run the notices: %v", err)
 			}
+			// The controller's copy is an alert (record.ClassAlert): with an alert topic, the daemon
+			// publishes it there and writes its alert line, and publishes nothing to the controller
+			// (controller_notice_routes_test.go holds the route without a topic).
 			_, delivered := publisher.snapshot()
-			byTopic := map[string]outboxPublish{}
-			for _, published := range delivered {
-				byTopic[published.topic] = published
-			}
-			controller := controllerRoleTopic
-			topics := []string{controller}
+			var topics []string
 			if tc.architect != "" {
 				topics = append(topics, architectTopic(t, tc.architect))
 			}
-			if len(delivered) != len(topics) || len(byTopic) != len(topics) || outboxRows(t, pool) != 0 {
-				t.Fatalf("delivered %+v with %d rows left, want one publish on each of %v, none on any other topic, and no row left",
-					delivered, outboxRows(t, pool), topics)
+			if _, alerts := topic.state(); len(delivered) != len(topics) || len(alerts) != 1 || outboxRows(t, pool) != 0 {
+				t.Fatalf("delivered %+v and alerted %v with %d rows left, want one publish on each of %v, none on any other topic, one alert and no row left",
+					delivered, alerts, outboxRows(t, pool), topics)
 			}
-			told := byTopic[controller].payload
-			for _, topic := range topics {
-				published, ok := byTopic[topic]
-				if !ok {
-					t.Fatalf("delivered %+v, want a publish on %s", delivered, topic)
+			lines := alertLines(t, &logged)
+			if len(lines) != 1 || lines[0]["kind"] != string(record.ClaimWriteRefusedNotice) || lines[0]["issue"] != tc.issue ||
+				lines[0]["role"] != string(tc.role) {
+				t.Fatalf("logged the alert lines %v, want one claim-write-refused alert of the %s of %s", lines, tc.role, tc.issue)
+			}
+			reason, _ := lines[0]["text"].(string)
+			if tc.architect != "" {
+				published := delivered[0]
+				notice, ok := published.payload.(record.Notice)
+				if message := "claim-write-refused on " + tc.issue; published.message != message || !ok ||
+					notice.Kind != record.ClaimWriteRefusedNotice || notice.Role != tc.role || notice.Reason != reason {
+					t.Fatalf("the publish on %s = %q %+v, want %s carrying the alert's notice, reason %q", published.topic, published.message, published.payload, message, reason)
 				}
-				if message := "claim-write-refused on " + tc.issue; published.message != message || !reflect.DeepEqual(published.payload, told) {
-					t.Fatalf("the publish on %s = %q %+v, want %s carrying the controller's notice %+v", topic, published.message, published.payload, message, told)
-				}
 			}
-			notice, ok := told.(record.Notice)
-			if !ok || notice.Kind != record.ClaimWriteRefusedNotice || notice.Role != tc.role {
-				t.Fatalf("the controller was published %+v, want a claim-write-refused notice of the %s", told, tc.role)
-			}
+			notice := record.Notice{Reason: reason}
 			says := []string{"the " + string(tc.role) + " claim of " + tc.issue + " at generation 3", call, "is idle", "was suspended",
 				strconv.Quote(tc.constraint), strconv.Quote(supervise.RefusedWriteLine), strconv.Quote(supervise.RereadLine)}
 			if tc.sqlstate != "" {
@@ -270,16 +268,6 @@ func TestARefusedClaimWriteIsToldOnce(t *testing.T) {
 	}
 }
 
-// A suspension whose claim write a real server refuses leaves the claim and its process as the
-// store holds them: a CHECK constraint added to the test database's claims table refuses the state
-// suspended for this one claim, and an operator's suspension of the idle claim is made through the
-// supervisor. The SQLSTATE and the constraint's name come from the server, on the refusal's log
-// line and in the notice the controller is published. Memory reads the claim as its row does, idle
-// and recording its process, and the agent's capability stands: the broker revoked nothing, and
-// memory and the row both hold the enrollment. The runtime's stop comes before the record, so
-// nothing here says the runtime was asked to stop nothing. Once the constraint is dropped and the
-// clock has passed the window after the refusal, a second operator's suspension writes the row
-// suspended, and only then is the capability revoked.
 func TestARealConstraintRefusalOfASuspendLeavesTheClaimAndItsProcessAsStored(t *testing.T) {
 	t.Parallel()
 	ctx := context.Background()
@@ -297,9 +285,6 @@ func TestARealConstraintRefusalOfASuspendLeavesTheClaimAndItsProcessAsStored(t *
 		t.Fatalf("record the claim's enrollment: %v", err)
 	}
 
-	// The daemon's workflow over the rig's database, as newOlderLauncherRig wires it, told of each
-	// refusal through the machine's hook; a broker that records its revocations; and a clock the
-	// test moves past the window after the refusal.
 	workflowLog := &syncBuffer{}
 	w := refusalWorkflow(rig.pool, slog.New(slog.NewJSONHandler(workflowLog, nil)))
 	broker := &recordingEnroller{}
@@ -360,7 +345,6 @@ func TestARealConstraintRefusalOfASuspendLeavesTheClaimAndItsProcessAsStored(t *
 		t.Errorf("the broker revoked %v, want the agent's capability standing", revoked)
 	}
 
-	// The controller is told the server's code and constraint, as the issue's architect is.
 	testwait.Eventually(t, "the notices of the refusal to commit, or the workflow's line that it could not write them", func() bool {
 		return refusedWriteNotices(t, rig.pool, record.OutboxKindControllerNotice) == 1 || strings.Contains(workflowLog.String(), `"error":`)
 	})

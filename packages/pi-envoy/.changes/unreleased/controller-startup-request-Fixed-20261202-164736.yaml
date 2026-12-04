@@ -1,0 +1,7 @@
+kind: Fixed
+body: |-
+    Save a direct Dispatch request to the controller before its startup turn without starting the request first.
+    The relay retries the saved request once the controller starts.
+time: 2026-12-02T16:47:36Z
+custom:
+    Issue: controller-startup-request

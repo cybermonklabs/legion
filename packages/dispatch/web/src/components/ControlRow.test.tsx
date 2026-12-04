@@ -1,4 +1,4 @@
-import { expect, mock, spyOn, test } from "bun:test";
+import { expect, mock, test } from "bun:test";
 import { act, render, screen, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { useState } from "react";
@@ -6,7 +6,13 @@ import { useState } from "react";
 import { layOutLine, withCss } from "../__tests__/chips-line";
 import { MOUSE_CSS, SIZE_CSS, sizeUnder } from "../__tests__/control-size";
 import { afterFrameAndTasks } from "../__tests__/frames";
-import { installResizeObserver, layOutPanel, stacked } from "../__tests__/scroll-box";
+import {
+  installResizeObserver,
+  layOutPanel,
+  stacked,
+  type WatchedScroll,
+  watchScrolls,
+} from "../__tests__/scroll-box";
 import { Chip } from "./Chip";
 import { ControlRow, type ControlRowProps } from "./ControlRow";
 
@@ -545,7 +551,9 @@ test("a chip the focus reaches in the panel of +N more stands whole in the panel
   const names = ["Alpha", "Beta", "Gamma", "Delta", "Epsilon", "Zeta", "Eta"];
   const restore = layOutLine({ width: 300 }, Object.fromEntries(names.map((name) => [name, 100])));
   const view = render(<RemovableChips names={names} />);
-  const scrolls = spyOn(Element.prototype, "scrollIntoView");
+  // Every scroll the page is asked for. The panel scrolls its own box, which `walked` reads.
+  const scrolls: WatchedScroll[] = [];
+  const stopWatching = watchScrolls((scroll) => scrolls.push(scroll));
   try {
     await user.click(screen.getByRole("button", { name: "5 more filters" }));
     const panel = screen.getByRole("dialog", { name: "5 more filters" });
@@ -573,9 +581,14 @@ test("a chip the focus reaches in the panel of +N more stands whole in the panel
       ["Delta", 60],
       ["Gamma", 8],
     ]);
-    expect(scrolls).not.toHaveBeenCalled();
+    // Each by what scrolled and how, so a failed match prints a line rather than a whole tree.
+    expect(
+      scrolls
+        .filter(({ element }) => element !== panel)
+        .map(({ element, how }) => `${how} of ${element?.tagName ?? "the page"}`)
+    ).toEqual([]);
   } finally {
-    scrolls.mockRestore();
+    stopWatching();
     view.unmount();
     restore();
   }
@@ -834,7 +847,8 @@ test("a page's own control the reader scrolled out of sight goes with a live upd
   try {
     const mark = screen.getByRole("button", { name: "Mark all read" });
     act(() => mark.focus());
-    // The page scrolled the row 2,000 px above the window's top edge.
+    // The page scrolled 2,000 px down, which left the row that far above the window's top edge.
+    window.scrollTo(0, 2_000);
     mark.getBoundingClientRect = () => new DOMRect(0, -2_000, 120, 44);
     act(() => {
       document.dispatchEvent(new Event("scroll"));
@@ -845,6 +859,7 @@ test("a page's own control the reader scrolled out of sight goes with a live upd
     expect(screen.getByRole("button", { name: "Blocked on you" })).not.toHaveFocus();
     expect(document.activeElement).toBe(document.body);
   } finally {
+    window.scrollTo(0, 0);
     view.unmount();
   }
 });
@@ -884,7 +899,8 @@ function DialogInSlotRow() {
 test("a control of a dialog drawn in a slot hands its focus to no control of the row", async () => {
   const user = userEvent.setup();
   const view = render(<DialogInSlotRow />);
-  const scrolls = spyOn(Element.prototype, "scrollIntoView");
+  const scrolls: WatchedScroll[] = [];
+  const stopWatching = watchScrolls((scroll) => scrolls.push(scroll));
   try {
     const dialog = screen.getByRole("dialog", { name: "Session groups" });
     const deleteGroup = screen.getByRole("button", { name: "Delete group" });
@@ -905,11 +921,194 @@ test("a control of a dialog drawn in a slot hands its focus to no control of the
         focused === null || focused === document.body
           ? "the page"
           : (focused.getAttribute("aria-label") ?? focused.textContent),
-      scrolls: scrolls.mock.calls.length,
+      scrolls: scrolls.length,
     };
     expect(landed).toEqual({ focus: "the page", scrolls: 0 });
   } finally {
-    scrolls.mockRestore();
+    stopWatching();
+    view.unmount();
+  }
+});
+
+/** A phone's row (`ControlRowProps`'s `phone`): a bar of the page's own that draws the search box
+ *  the row hands it and spreads the row's props on its Options control, chips that each take
+ *  themselves away, and page controls that do too, as the Inbox's Mark all read does. */
+function PhoneRow({ label = "Options", names }: { label?: string; names: readonly string[] }) {
+  const [on, setOn] = useState(names);
+  const [own, setOwn] = useState(["Mark all read", "Blocked on you"]);
+  return (
+    <ControlRow
+      chips={
+        on.length === 0
+          ? undefined
+          : on.map((name) => (
+              <button
+                key={name}
+                onClick={() => setOn((left) => left.filter((other) => other !== name))}
+                type="button"
+              >
+                {name}
+              </button>
+            ))
+      }
+      display={<button type="button">View</button>}
+      onClear={() => setOn([])}
+      phone={{
+        bar: ({ options, search }) => (
+          <header data-testid="bar">
+            {search}
+            <button {...options} type="button">
+              {label}
+            </button>
+          </header>
+        ),
+        label,
+        lead: <a href="/answers">Answered by you</a>,
+      }}
+      search={<input aria-label="Search" type="search" />}
+      trigger={
+        <button data-control="panel-trigger" type="button">
+          Filter
+        </button>
+      }
+    >
+      {own.map((name) => (
+        <button
+          key={name}
+          onClick={() => setOwn((left) => left.filter((other) => other !== name))}
+          type="button"
+        >
+          {name}
+        </button>
+      ))}
+    </ControlRow>
+  );
+}
+
+test("Inbox options names its panel in aria-controls only while the panel is drawn", async () => {
+  const user = userEvent.setup();
+  const name = "Inbox options";
+  const view = render(<PhoneRow label={name} names={[]} />);
+  try {
+    const options = screen.getByRole("button", { name });
+    expect(options.getAttribute("aria-controls")).toBeNull();
+
+    await user.click(options);
+    const panel = screen.getByRole("dialog", { name });
+    expect(panel.id).not.toBe("");
+    expect(options).toHaveAttribute("aria-controls", panel.id);
+
+    await user.keyboard("{Escape}");
+    expect(panel).not.toBeInTheDocument();
+    expect(options.getAttribute("aria-controls")).toBeNull();
+  } finally {
+    view.unmount();
+  }
+});
+
+// On a phone the row is one component whose parts stand in three places: the page's bar, in the
+// first line's place, holds the search box the row hands it; the chips line stays under the bar;
+// and the first line - the trigger, the page's own controls and the display menu - stands in a
+// panel the bar's control opens, portalled over the page, so opening it adds no line to the row.
+// Escape closes it and hands the focus back to that control, as every panel does. A press outside
+// closes it too, and leaves the focus where the press put it.
+test("on a phone the row draws the page's bar in its first line's place, and its first line in a panel the bar's control opens over the page", async () => {
+  const user = userEvent.setup();
+  const view = render(<PhoneRow names={["Alpha"]} />);
+  try {
+    const options = screen.getByRole("button", { name: "Options" });
+    const bar = screen.getByTestId("bar");
+    // The row's own box: the bar, then the chips line; the first line's controls are nowhere.
+    expect(lines()).toEqual([bar, expect.any(HTMLElement)]);
+    expect(lines()[1].contains(screen.getByRole("button", { name: "Alpha" }))).toBe(true);
+    expect(bar.contains(screen.getByRole("searchbox", { name: "Search" }))).toBe(true);
+    for (const name of ["Filter", "Mark all read", "Blocked on you", "View"]) {
+      expect(screen.queryByRole("button", { name })).toBeNull();
+    }
+    expect(options).toHaveAttribute("aria-expanded", "false");
+    expect(options).toHaveAttribute("aria-haspopup", "dialog");
+
+    await user.click(options);
+    const panel = screen.getByRole("dialog", { name: "Options" });
+    expect(options).toHaveAttribute("aria-expanded", "true");
+    expect(options).toHaveAttribute("aria-controls", panel.id);
+    // Over the page, not in it: the row's box holds the same two lines.
+    expect(panel.parentElement).toBe(document.body);
+    expect(row().contains(panel)).toBe(false);
+    expect(lines()).toEqual([bar, expect.any(HTMLElement)]);
+    // What the page puts first, then the row's own line, which is no second control row: the
+    // page holds one element that carries the row's mark, the row itself.
+    const line = panel.lastElementChild;
+    expect(line).not.toBeNull();
+    expect(document.querySelectorAll('[data-control="control-row"]')).toHaveLength(1);
+    expect(
+      within(panel)
+        .getAllByRole("link")
+        .map((link) => link.textContent)
+    ).toEqual(["Answered by you"]);
+    expect(
+      within(line as HTMLElement)
+        .getAllByRole("button")
+        .map((each) => each.textContent)
+    ).toEqual(["Filter", "Mark all read", "Blocked on you", "View"]);
+    // The panel takes the focus as it opens, as every panel does.
+    expect(panel.contains(document.activeElement)).toBe(true);
+
+    await user.keyboard("{Escape}");
+    expect(screen.queryByRole("dialog", { name: "Options" })).toBeNull();
+    expect(options).toHaveAttribute("aria-expanded", "false");
+    expect(options).toHaveFocus();
+
+    // A press outside it closes it; the press keeps the focus it gave.
+    await user.click(options);
+    expect(screen.getByRole("dialog", { name: "Options" })).toBeTruthy();
+    await user.click(screen.getByRole("searchbox", { name: "Search" }));
+    expect(screen.queryByRole("dialog", { name: "Options" })).toBeNull();
+    expect(screen.getByRole("searchbox", { name: "Search" })).toHaveFocus();
+  } finally {
+    view.unmount();
+  }
+});
+
+// A hand-off that names the trigger lands where a phone draws it: on the trigger while the panel
+// that holds it is open, and on the bar's control that opens that panel while it is shut - never
+// on the bar's search box, whose focus would raise a phone's keyboard.
+test("on a phone the only chip taken off hands the focus to the bar's control while the panel is shut, and to the trigger in it while it is open", async () => {
+  const user = userEvent.setup();
+  const shut = render(<PhoneRow names={["Alpha"]} />);
+  try {
+    await user.click(screen.getByRole("button", { name: "Alpha" }));
+    expect(screen.queryByRole("button", { name: "Alpha" })).toBeNull();
+    expect(screen.getByRole("button", { name: "Options" })).toHaveFocus();
+  } finally {
+    shut.unmount();
+  }
+  const open = render(<PhoneRow names={["Alpha"]} />);
+  try {
+    await user.click(screen.getByRole("button", { name: "Options" }));
+    const chip = screen.getByRole("button", { name: "Alpha" });
+    act(() => chip.focus());
+    await user.keyboard("{Enter}");
+    expect(screen.queryByRole("button", { name: "Alpha" })).toBeNull();
+    expect(screen.getByRole("button", { name: "Filter" })).toHaveFocus();
+  } finally {
+    open.unmount();
+  }
+});
+
+// The panel's line is the row's own: a page control there that takes itself away hands the focus
+// to the next control in its slot, as it does in the row's first line.
+test("on a phone a page's own control in the panel that takes itself away hands the focus to the next control in its slot", async () => {
+  const user = userEvent.setup();
+  const view = render(<PhoneRow names={[]} />);
+  try {
+    await user.click(screen.getByRole("button", { name: "Options" }));
+    act(() => screen.getByRole("button", { name: "Mark all read" }).focus());
+    await user.keyboard("{Enter}");
+    expect(screen.queryByRole("button", { name: "Mark all read" })).toBeNull();
+    expect(screen.getByRole("dialog", { name: "Options" })).toBeTruthy();
+    expect(screen.getByRole("button", { name: "Blocked on you" })).toHaveFocus();
+  } finally {
     view.unmount();
   }
 });

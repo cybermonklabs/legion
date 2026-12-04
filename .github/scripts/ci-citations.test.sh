@@ -176,14 +176,14 @@ track() {
   git -C "$1" add -A
 }
 
-run_check() { # run_check <root>
+run_check() {
   set +e
   out=$(cd "$1" && python3 .github/scripts/ci_citations.py 2>&1)
   status=$?
   set -e
 }
 
-notes() { # notes <root>: the fixture's citing Markdown file under .github, from stdin
+notes() {
   cat > "$1/.github/ci-notes/notes.md"
 }
 

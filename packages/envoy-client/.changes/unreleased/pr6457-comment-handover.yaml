@@ -1,0 +1,5 @@
+kind: Changed
+body: Comment reads can request confirmation of the preceding recipient of a role delivery.
+time: 2026-12-01T08:16:49Z
+custom:
+  Issue: pr6457

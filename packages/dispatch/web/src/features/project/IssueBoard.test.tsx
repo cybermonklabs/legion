@@ -19,6 +19,7 @@ import { installCountingStorage } from "../../__tests__/counting-storage";
 import { realClock, settle, tick } from "../../__tests__/fake-clock";
 import { afterFrameAndTasks } from "../../__tests__/frames";
 import { keyedAttempt } from "../../__tests__/keyed-attempt";
+import { pick, pickNamed } from "../../__tests__/list-picks";
 import { answerIssuePatches } from "../../__tests__/send-answers";
 import { stopTheLateWrite } from "../../__tests__/stop-late-write";
 import { userOnFakeClock } from "../../__tests__/user";
@@ -66,6 +67,7 @@ function issue(overrides: Partial<IssueSummary> = {}): IssueSummary {
     route: null,
     repo: null,
     resolved_repo: null,
+    due_date: null,
     route_status: null,
     route_holder: null,
     route_status_reason: null,
@@ -190,7 +192,9 @@ test("the whole card is the drag activator: no Reorder button, no status pill, s
     // The column header names the status; the card does not repeat it.
     expect(within(card).queryByText("Triage")).not.toBeInTheDocument();
     expect(within(card).getByRole("link", { name: /CORE-1/ })).toBeDefined();
-    expect(within(card).getByRole("combobox", { name: "Priority of CORE-1" })).toBeDefined();
+    expect(
+      within(card).getByRole("button", { name: pickNamed("Priority of CORE-1") })
+    ).toBeDefined();
   } finally {
     cleanup();
   }
@@ -304,6 +308,7 @@ const patched: Issue = {
   closed_at: null,
   created_at: "2026-09-13T00:00:00Z",
   created_by: { id: "alice", kind: "user" },
+  due_date: null,
   external_links: [],
   key: "CORE-1",
   labels: [],
@@ -692,7 +697,7 @@ function priorityCard(): HTMLElement {
 }
 
 function priorityPicker(): HTMLElement {
-  return within(priorityCard()).getByRole("combobox", { name: "Priority of CORE-1" });
+  return within(priorityCard()).getByRole("button", { name: pickNamed("Priority of CORE-1") });
 }
 
 test("picking P1 on an inherited P0 board card gives it its own P1 before the answer", async () => {
@@ -702,7 +707,7 @@ test("picking P1 on an inherited P0 board card gives it its own P1 before the an
   try {
     const card = await screen.findByRole("article", { name: "CORE-1 Plan the work" });
     const before = card.textContent;
-    await user.selectOptions(priorityPicker(), "1");
+    await pick(user, "Priority of CORE-1", "P1");
     await waitFor(() =>
       expect(patchIssue, "board pick PATCH").toHaveBeenCalledWith(
         "CORE-1",
@@ -733,7 +738,7 @@ test("clearing an own P2 on the board keeps P2 pending until the answer says it 
   const { cleanup } = renderBoard({}, undefined, list, "/projects/CORE", true);
   try {
     await screen.findByRole("article", { name: "CORE-1 Plan the work" });
-    await user.selectOptions(priorityPicker(), "");
+    await pick(user, "Priority of CORE-1", "Unset");
     await waitFor(() =>
       expect(patchIssue, "board clear PATCH").toHaveBeenCalledWith(
         "CORE-1",
@@ -833,7 +838,7 @@ test("a refused board priority pick restores the inherited P0 and offers Retry",
   const { cleanup } = renderBoard({}, undefined, [priorityChild]);
   try {
     await screen.findByRole("article", { name: "CORE-1 Plan the work" });
-    await user.selectOptions(priorityPicker(), "1");
+    await pick(user, "Priority of CORE-1", "P1");
     await waitFor(() =>
       expect(patchIssue, "refused board pick PATCH").toHaveBeenCalledWith(
         "CORE-1",
@@ -1046,7 +1051,7 @@ test("j/k/h/l rove real focus over cards, columns and rails", async () => {
   }
 });
 
-test("Enter and o open the focused card once, p focuses its priority select, Escape returns to the card and then out", async () => {
+test("Enter and o open the focused card once, p focuses its priority list's trigger, Escape returns to the card and then out", async () => {
   const user = userEvent.setup();
   const { cleanup } = renderBoard({}, undefined, keyboardIssues);
   try {
@@ -1058,11 +1063,16 @@ test("Enter and o open the focused card once, p focuses its priority select, Esc
     act(() => alpha.focus());
 
     await user.keyboard("p");
-    const select = within(alpha).getByRole("combobox", { name: "Priority of CORE-1" });
-    expect(select).toHaveFocus();
-    // Single letters never fire on an editable target.
+    const priority = within(alpha).getByRole("button", { name: pickNamed("Priority of CORE-1") });
+    expect(priority).toHaveFocus();
+    // Single letters never fire on an editable target: on the closed trigger a letter is the
+    // list's, which opens with it in its text box, and the board's `j` moves to no other card.
     await user.keyboard("j");
-    expect(select).toHaveFocus();
+    const search = screen.getByRole("combobox", { name: "Search priorities" });
+    expect(search).toHaveFocus();
+    expect(search).toHaveValue("j");
+    await user.keyboard("{Escape}");
+    expect(priority).toHaveFocus();
     await user.keyboard("{Escape}");
     expect(alpha).toHaveFocus();
     await user.keyboard("{Escape}");
@@ -2805,7 +2815,14 @@ describe("board keymap with pointer focus on a scroll box", () => {
     const { cleanup } = renderBoard({}, undefined, keyboardIssues);
     let helpOpened = 0;
     const unregisterHelp = appKeymap.register("global", [
-      { id: "help", keys: "?", label: "Keyboard shortcuts", run: () => (helpOpened += 1) },
+      {
+        // It only counts its presses, so it moves no one's focus.
+        effect: "moves nothing",
+        id: "help",
+        keys: "?",
+        label: "Keyboard shortcuts",
+        run: () => (helpOpened += 1),
+      },
     ]);
     try {
       const board = await screen.findByRole("region", { name: "Project board" });

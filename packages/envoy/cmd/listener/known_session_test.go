@@ -281,7 +281,7 @@ func TestTheRoutesServeAListenerWithNoKnownSessionStore(t *testing.T) {
 		t.Fatal("the deps hold a known-session store, so this test is not the listener without one")
 	}
 	rig.subscribe(t, consumerRegistration("ses_degraded", "e", "notifications.team.deploy-squad"))
-	stopSession(t, rig.mux, "ses_degraded", "")
+	rig.deregister(t, "ses_degraded", "")
 }
 
 // A listener whose NATS user may not open the bucket yet carries neither recipient count, as one
@@ -312,7 +312,7 @@ func TestAListenerWhoseKnownSessionBucketIsNotOpenCarriesNeitherCount(t *testing
 	harness := newListenerDeliveryHarnessOn(t, client)
 	deps := harness.publishDeps(t)
 	deps.known = known
-	recipients, connected := recipientCounts(t.Context(), deps, "notifications.team.deploy-squad", "ses_sender")
+	recipients, connected := recipientCounts(t.Context(), deps, "notifications.team.deploy-squad", "ses_sender", deps.client.PublishTakesJetStream(t.Context(), "notifications.team.deploy-squad"))
 	if recipients != nil || connected != nil {
 		t.Errorf("the counts are %v and %v, want both left out while the bucket is not open", recipients, connected)
 	}

@@ -1,0 +1,7 @@
+kind: Fixed
+body: |-
+  A replacement session can read a direct Dispatch conversation after the listener confirms the handover.
+  The thread response names the original recipient so the controller can match the stored delivery attempt.
+time: 2026-12-01T03:20:13Z
+custom:
+    Issue: direct-thread-handover

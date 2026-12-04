@@ -22,7 +22,7 @@ import (
 
 	"github.com/sjawhar/envoy/internal/cipher/api"
 	"github.com/sjawhar/envoy/internal/cipher/approval"
-	"github.com/sjawhar/envoy/internal/cipher/enroll"
+	"github.com/sjawhar/envoy/internal/cipher/identity"
 	"github.com/sjawhar/envoy/internal/oidc"
 	"github.com/sjawhar/envoy/internal/oidc/oidctest"
 	"github.com/sjawhar/envoy/internal/ratelimit"
@@ -31,19 +31,19 @@ import (
 // countingAccountTokens is the test server's own account verifier, counting every token it is
 // asked to verify: the work a request the bucket refuses must never reach.
 type countingAccountTokens struct {
-	enroll.PodVerifier
+	identity.CallerVerifier
 	verified atomic.Int64
 }
 
-func (c *countingAccountTokens) VerifyAccount(ctx context.Context, raw string) (enroll.AccountClaims, error) {
+func (c *countingAccountTokens) VerifyCaller(ctx context.Context, raw string) (identity.Caller, error) {
 	c.verified.Add(1)
-	return c.PodVerifier.VerifyAccount(ctx, raw)
+	return c.CallerVerifier.VerifyCaller(ctx, raw)
 }
 
 // countVerifications wraps the account verifier newTestServerWith wires, for adjust to call.
 func countVerifications(d *api.Deps) *countingAccountTokens {
-	counting := &countingAccountTokens{PodVerifier: d.AccountTokens}
-	d.AccountTokens = counting
+	counting := &countingAccountTokens{CallerVerifier: d.Callers[0]}
+	d.Callers = []identity.CallerVerifier{counting}
 	return counting
 }
 
@@ -165,6 +165,31 @@ const floodTokens = 60
 // whole set rather than anything remembered per key id.
 const floodKeys = 4
 
+// floodSigningKeys are the floodKeys keys every flood's tokens are signed with, made once when the
+// test binary starts and shared by each test that mints a flood. Generating an RSA-2048 key is
+// expensive, and these keys are never published: the verifier never checks a signature with their
+// private halves, since a forgery misses on its key id first. The keys stay RS256, the algorithm
+// of every key the issuers publish, so a forgery reaches the key cache's key-id comparison
+// (internal/oidc/keys.go selectKey) rather than missing on its algorithm.
+var floodSigningKeys = newFloodSigningKeys()
+
+func newFloodSigningKeys() []*oidctest.Key {
+	keys := make([]*oidctest.Key, floodKeys)
+	for i := range keys {
+		keys[i] = oidctest.NewKey(floodKeysTB{}, fmt.Sprintf("never-published-%d", i))
+	}
+	return keys
+}
+
+// floodKeysTB is the oidctest.TB the keys above are made with before any test exists: a key that
+// cannot be generated panics, which stops the binary at its start rather than leaving every test
+// that reads floodSigningKeys to sign with a nil key.
+type floodKeysTB struct{}
+
+func (floodKeysTB) Helper()                           {}
+func (floodKeysTB) Cleanup(func())                    {}
+func (floodKeysTB) Fatalf(format string, args ...any) { panic(fmt.Sprintf(format, args...)) }
+
 // floodAddress is the source address the i-th token of a flood arrives from, through the trusted
 // proxy header: one address per token, so every one has a bucket of its own and reaches the
 // verifier. They are documentation addresses (RFC 5737), as the rest of this file's are.
@@ -180,15 +205,11 @@ const listedAddress = "198.51.100.200"
 // unpublished key ids rather than one token replayed.
 func forgedFlood(t *testing.T, issuer *oidctest.Issuer, count int) []string {
 	t.Helper()
-	keys := make([]*oidctest.Key, floodKeys)
-	for i := range keys {
-		keys[i] = oidctest.NewKey(t, fmt.Sprintf("never-published-%d", i))
-	}
 	flood := make([]string, count)
 	for i := range flood {
 		claims := issuer.Claims(dispatchAccount, podAudience)
 		claims["jti"] = fmt.Sprintf("forgery-%d", i)
-		flood[i] = issuer.Mint(t, keys[i%len(keys)], claims)
+		flood[i] = issuer.Mint(t, floodSigningKeys[i%len(floodSigningKeys)], claims)
 	}
 	return flood
 }
@@ -258,7 +279,7 @@ func TestAForgedAccountTokenFloodCostsAFetchEachWithoutTheKeyCachesMinimumRefres
 	var counting *countingAccountTokens
 	ts := newTestServerWith(t, func(d *api.Deps) {
 		d.TrustedProxyHeader = "X-Forwarded-For"
-		d.AccountTokens = enroll.K8sPodVerifier{Verifier: oidc.NewWithKeys(issuer.URL(), podAudience, keys)}
+		d.Callers = []identity.CallerVerifier{kubernetesCaller(t, issuer.URL(), keys, podAudience)}
 		counting = countVerifications(d)
 	})
 

@@ -1,0 +1,7 @@
+kind: Fixed
+body: |-
+    Mark the daemon-managed controller's startup turn as pending before it claims its role.
+    Early Dispatch requests cannot start a turn before its startup prompt.
+time: 2026-12-02T16:47:36Z
+custom:
+    Issue: controller-startup-request

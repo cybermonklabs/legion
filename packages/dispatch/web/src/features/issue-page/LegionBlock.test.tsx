@@ -18,10 +18,6 @@ import { LegionBlock } from "./LegionBlock";
 import { AUTHOR_TEXT_ATTRIBUTE } from "./page-structure";
 import { ANSWER_LINES, CONTROL_LABELS } from "./page-words";
 
-// The Legion block's own read of the issue's Legion state (dispatch://INFRA-4870/spec#b-r-block):
-// the live view `legion_issue` of `/ws/live`, which `legionIssueQuery` subscribes, answered here
-// by a socket the test drives. What the block draws of each state is `legion-block.test.ts`'s.
-
 const KEY = "ACME-1";
 const LEGION = CONTROL_LABELS.legion;
 
@@ -38,7 +34,6 @@ afterEach(() => {
   sockets.restore();
 });
 
-/** The state of an issue in `implementing`, with a slot and two roles in a turn. */
 const IMPLEMENTING: LegionIssueState = {
   blocked_by: [],
   phase: "implementing",
@@ -54,7 +49,6 @@ const IMPLEMENTING: LegionIssueState = {
   waiting_on: null,
 };
 
-/** The issue's Legion read: `state` over `IMPLEMENTING`, of a project that names a daemon. */
 function answerOf(state: Partial<LegionIssueState> = {}): LegionIssueResponse {
   return {
     configured: true,
@@ -89,17 +83,14 @@ async function subscribed(): Promise<{ socket: FakeLiveSocket; sub: string }> {
   return { socket, sub: frame.sub };
 }
 
-/** The `legion_issue` subscribe frames `socket` sent. */
 function legionSubscribes(socket: FakeLiveSocket): number {
   return socket.subscribes().filter((frame) => frame.view.kind === "legion_issue").length;
 }
 
-/** The block's region, by its heading. */
 function block(): HTMLElement {
   return screen.getByRole("region", { name: LEGION.heading });
 }
 
-/** Each line of the block's list of roles, as it reads: the role, then its claim's word. */
 function roleLines(region: HTMLElement): (string | null)[] {
   return within(region)
     .getAllByRole("listitem")
@@ -147,7 +138,6 @@ test("Q3: Retry subscribes again, and the block draws the answer", async () => {
   await waitFor(() => expect(within(block()).queryByRole("alert")).toBeNull());
   expect(within(block()).getByText("Implementing")).toBeDefined();
   expect(within(block()).queryByRole("button", { name: CONTROL_LABELS.retry })).toBeNull();
-  // Retry held the focus, and its read answered: the focus goes to the block's heading.
   expect(document.activeElement).toBe(
     within(block()).getByRole("heading", { name: LEGION.heading })
   );
@@ -181,7 +171,6 @@ test("the block holds no list of runs or handoffs", async () => {
     const { socket, sub } = await subscribed();
     act(() => socket.receive(snapshotFrame(sub, answerOf())));
     const region = await screen.findByRole("region", { name: LEGION.heading });
-    // Its one list is of the roles with a claim, one entry each.
     expect(within(region).getAllByRole("list")).toHaveLength(1);
     expect(roleLines(region)).toEqual([
       "architect in a turn",

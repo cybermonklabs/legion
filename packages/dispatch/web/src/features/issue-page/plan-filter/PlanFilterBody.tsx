@@ -15,19 +15,14 @@ import {
 import { Link, useNavigate } from "react-router-dom";
 
 import { artifactBlocksQuery } from "../../../api/queries";
-
+import { Chip } from "../../../components/Chip";
+import { pageHairBorder, pagePaperBg, textMutedOnCanvas } from "../../../theme/classes";
 import {
-  focusVisibleRing,
-  pageHairBorder,
-  pageInkBorder,
-  pageInkFill,
   pageInkText,
   pageLineBorder,
   pageMutedText,
-  pagePaperBg,
   pageQuietText,
-  textMutedOnCanvas,
-} from "../../../theme/classes";
+} from "../../../theme/shell-classes";
 import {
   type KnownReferences,
   namesBlockByLine,
@@ -229,12 +224,6 @@ export function PlanFilterBody({
     setTaken(revealed);
     setSteps(next);
   };
-  const view = (pressed: boolean): string =>
-    `rounded-full border px-3 py-0.5 text-sm leading-5 font-semibold ${focusVisibleRing} ${
-      pressed
-        ? `${pageInkFill} ${pageInkBorder}`
-        : `${pageHairBorder} ${pagePaperBg} ${pageMutedText}`
-    }`;
   // A view with no task to draw - none in the view, or the reads not yet answered - draws no
   // switch, having nothing to switch between, and draws its own tree (below), with the line the
   // slot hands on (`emptyLine`) once the reads have answered.
@@ -308,26 +297,22 @@ export function PlanFilterBody({
           data-plan-switch=""
           role="group"
         >
-          <button
-            aria-pressed={!steps}
-            className={view(!steps)}
-            data-plan-view="chart"
+          <Chip
+            hooks={{ "data-plan-view": "chart" }}
             onClick={() => show(false)}
-            type="button"
-            {...pageChrome}
+            pageShape="pill"
+            selected={!steps}
           >
-            {PLAN_WORDS.chart}
-          </button>
-          <button
-            aria-pressed={steps}
-            className={view(steps)}
-            data-plan-view="steps"
+            <span {...pageChrome}>{PLAN_WORDS.chart}</span>
+          </Chip>
+          <Chip
+            hooks={{ "data-plan-view": "steps" }}
             onClick={() => show(true)}
-            type="button"
-            {...pageChrome}
+            pageShape="pill"
+            selected={steps}
           >
-            {PLAN_WORDS.steps}
-          </button>
+            <span {...pageChrome}>{PLAN_WORDS.steps}</span>
+          </Chip>
         </div>
       )}
       {empty ? (
@@ -764,6 +749,7 @@ function PlanChart({
     // after Escape the same Tab goes back to the row under either drawing.
     treeEnterKey({ moveTo: (index) => moveTo(items(), index), rows: items }),
     {
+      effect: "moves the reader",
       id: "tree-next",
       keys: ["j", "ArrowDown"],
       label: "Move to the next row",
@@ -776,6 +762,7 @@ function PlanChart({
     },
     {
       // Up from the page itself goes to the first bar, as down does.
+      effect: "moves the reader",
       id: "tree-previous",
       keys: ["k", "ArrowUp"],
       label: "Move to the previous row",
@@ -788,6 +775,7 @@ function PlanChart({
       when: () => reading() && items().length > 0,
     },
     {
+      effect: "moves the reader",
       id: "tree-first",
       keys: "Home",
       label: "Move to the first row",
@@ -799,6 +787,7 @@ function PlanChart({
       when: () => at(items()) !== -1,
     },
     {
+      effect: "moves the reader",
       id: "tree-last",
       keys: "End",
       label: "Move to the last row",
@@ -814,6 +803,7 @@ function PlanChart({
       // one tab stop, so a key reaches them; Enter on the link it left the focus on is the
       // browser's own. The link is focused as the outline's f focuses one, letting the browser
       // bring it on screen, so a row the reader scrolled away does not keep its link off screen.
+      effect: "moves the reader",
       id: "tree-link",
       keys: "f",
       label: "Move to the next link on the focused row",
@@ -833,6 +823,7 @@ function PlanChart({
       // Enter on a row goes to its task in the conversation, where it is edited: the chart
       // draws each step and edits none. A cycle's row goes to the task it stands for. On a link
       // inside the row Enter is the link's own.
+      effect: "moves the reader",
       id: "tree-edit",
       keys: "Enter",
       label: "Go to the focused step in the conversation",
@@ -849,6 +840,7 @@ function PlanChart({
       // is where the keys that move through the chart are; from the row itself it leaves the
       // chart, once the page has cleared its words filter, which comes first in the key table's
       // order. The outline's own Escape, under its id (`useTreeKeymap.ts`'s `tree-leave`).
+      effect: "moves the reader",
       id: "tree-leave",
       keys: "Escape",
       label: "Leave the control, then the tree",

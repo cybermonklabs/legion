@@ -143,6 +143,29 @@ the repository root show how CI runs each.
 `pmdoc/gen`: they need `bun` and a `bun install` at the repository root. Without `bun` they
 skip, except where `CI` is set, where they fail.
 
+`modelreplay` tests need the pinned Quint and its Rust evaluator from `.github/ci-tools.yaml`; the package is outside `internal/` so that another module's model replays, the daemon's among them, can import it.
+The installer requires Linux (x86_64 or aarch64) with GNU coreutils, bash 4.2 or later, curl, tar, and Python 3 with PyYAML.
+From the repository root, run `bash .github/actions/install-model-tools/install.sh <tools dir>`.
+Add the directory of the printed `QUINT` to `PATH` and export the printed `QUINT_HOME`.
+The tests fail if Quint or its evaluator is missing.
+
+Set `LEGION_TEST_MODEL_TRACE_CACHE` to an absolute directory owned by one test run to share
+Quint traces across replay packages and fault trees. An entry is keyed by the pinned Quint and
+evaluator versions, the contents of both executables, every run option, every `QUINT_` variable
+the Quint child inherits, and the repository-relative names and contents of every source the
+pinned parser resolves for the main model. A cached call reads both executables the first time it
+needs their digests, once in a test binary for a file whose size and modification time stay the
+same, so a tool rewritten with both kept is not seen; a run without the cache reads neither. The list of sources
+the parser resolves is remembered in the cache directory, with the digest of each file in it,
+so a call runs the parser again only once one of those files has changed.
+Identical inputs reuse traces even in different checkout roots; a change to any of them
+generates new traces. Concurrent producers share a per-key file lock. A caller stops waiting
+for that lock when its test's context ends, and 30 seconds before the test binary's deadline
+at the latest, where it fails naming the lock it waited for rather than reaching go test's
+timeout panic. A run publishes its traces only once it has decoded every one of them, so a
+command that fails, that writes output which does not decode, or that is cancelled leaves no
+entry. With the variable unset, each call generates its own.
+
 ## Merge window conflict worker
 
 `cmd/merge-window` (`internal/dispatch/mergewindow/conflicts`) answers the merge window's
@@ -258,7 +281,9 @@ The header of `cmd/listener/project_scope.go` lists the rules and the function t
 
 - **GitHub repositories**: the edge asks the secrets broker which repositories each project's issues resolve to, `GET <ENVOY_AGENT_SECRETS_URL>/v1/project-repositories?project=<KEY>`, with its own broker account.
   It asks at each registration that follows a GitHub topic, and every 30 seconds for each project it serves, each project's read on its own (`cmd/listener/edge_repositories.go`), and it compares owner and name ignoring case.
+  When the broker answers a read `503` with `Retry-After`, as it does while it cannot read the key set of the issuer of the edge's own account token, the 30-second refresh skips that project until the wait, read as at most a minute, has passed; a registration still asks at once.
   A registration for which it gets no whole answer gets `503` with the reason `repositories_unknown`, whose text is the listener's own: what the broker answered goes to the log alone.
+  That `503` carries the broker's `Retry-After`, rounded up to whole seconds, where the broker's own `503` named one, and none otherwise.
   The relay delivers a GitHub event only while an answer no older than 60 seconds names the repository the event's own payload names.
   A subject writes a dot in a name as `_`, so `acme/a.b` and `acme/a_b` publish on one subject, and an answer that names one admits only that one's events.
   It acknowledges any other GitHub event undelivered and counts it in `envoy_edge_github_withheld_total`:
@@ -266,7 +291,7 @@ The header of `cmd/listener/project_scope.go` lists the rules and the function t
   In that second case the session's next frame carries `Envoy-Gap: true` with `Envoy-Gap-Reason: repository_withheld`, and every frame that is not GitHub's is delivered as before.
   The mark is kept for the session until a frame carrying it is published: across the session's relay runs on this listener, and on the session's entry in `envoy_sessions` (`session.SessionEntry.RepositoryGap`), which the next listener to relay the session reads after a move or a restart.
   The relay writes the mark on the entry before it acknowledges such an event, and gives the event back for redelivery when the write fails, does not answer within 2 seconds (`repositoryGapWriteTimeout`, which bounds the clear after a frame too), or the bucket holds no entry of the session; every other write of the entry, a registration's and the outage renewal's among them, keeps the mark the stored entry holds (`session.SessionRegistry.PutWithin`, `RenewWithin`).
-  Each of those writes is conditional on the revision it read, reads the entry again from the bucket stream's leader after a write it lost, and ends with an error once it has lost 32 writes to other writers (`entryWriteLosses`).
+  Each of those writes is conditional on the revision it read, reads the entry again from the bucket stream's leader after a write it lost, and ends with an error once it has lost 32 writes to other writers (`entryWriteLosses`), but for a role claim's refresh of the claimant's entry, which then reads the leader once more and succeeds where the session's own record already carries its change (`session.SessionRegistry.PutClearingGap`).
   Each withheld event's mark is a new id, and the clear after a frame removes the mark that frame carried alone (`ClearRepositoryGap`), so while two relays of one session run at once, as while it moves, a mark either relay wrote since, for an event withheld later, stays on the entry for a later frame, also where the relay that clears adopted the mark from the entry (`noteRepositoryGap`).
   A relay run reads the mark its listener's copy of the entry carries before each frame it owes no mark for (`owedRepositoryGap`), so a mark another relay of the session writes while the run is live rides the first frame of the run after that copy shows it: the copy follows the bucket, so that can be a frame later than the write, and the other relay's own next frame carries it too. A mark a frame of the run carried is not taken again, so a copy that trails the clear sends the session no second notice.
   A gap mark with no reason is the stream's own retention gap, and a frame that marks both carries no reason.

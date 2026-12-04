@@ -204,6 +204,7 @@ var (
 	DocumentLoads                      = both("DOCUMENT_LOADS", http.StatusConflict)
 	DocumentUnloadable                 = both("DOCUMENT_UNLOADABLE", http.StatusConflict)
 	DocumentWriterNotArchitect         = both("DOCUMENT_WRITER_NOT_ARCHITECT", http.StatusForbidden)
+	DueDateInput                       = both("DUE_DATE_INPUT", http.StatusBadRequest)
 	DurationInput                      = both("DURATION_INPUT", http.StatusBadRequest)
 	EditLostToConcurrentChange         = both("EDIT_LOST_TO_CONCURRENT_CHANGE", http.StatusConflict)
 	EditQueueFull                      = both("EDIT_QUEUE_FULL", http.StatusTooManyRequests)
@@ -394,6 +395,7 @@ var (
 	SearchCoverageFoldBehind       = both("SEARCH_COVERAGE_FOLD_BEHIND", http.StatusServiceUnavailable)
 	SearchCoverageNotFilled        = both("SEARCH_COVERAGE_NOT_FILLED", http.StatusServiceUnavailable)
 	SearchCoverageTimeout          = both("SEARCH_COVERAGE_TIMEOUT", http.StatusServiceUnavailable)
+	SearchBusy                     = both("SEARCH_BUSY", http.StatusServiceUnavailable)
 	SearchTimeout                  = both("SEARCH_TIMEOUT", http.StatusServiceUnavailable)
 	SessionGroupIDInput            = both("SESSION_GROUP_ID_INPUT", http.StatusBadRequest)
 	SessionGroupInput              = both("SESSION_GROUP_INPUT", http.StatusBadRequest)
@@ -438,6 +440,29 @@ var (
 	// same name.
 	VersionNotFound = both("VERSION_NOT_FOUND", http.StatusNotFound)
 	WaitInput       = both("WAIT_INPUT", http.StatusBadRequest)
+)
+
+// The refusals of an opened hit, POST /api/v1/search-records/{id}/opened-hits and its /api/v2
+// path, the hit a person opened from a search's answer in the command bar (the api package's
+// search_opened_hits.go). One row serves both versions, so both answer each code alike.
+var (
+	// SearchRecordNotFound answers an {id} that names no search record: an id no search made, or
+	// the id of a search whose record is not stored yet, since a search stores its record only once
+	// it has answered. The command bar sends a hit this refuses once more, a second later, under a
+	// new Idempotency-Key.
+	SearchRecordNotFound = both("SEARCH_RECORD_NOT_FOUND", http.StatusNotFound)
+	// SearchRecordNotYours refuses a hit of a search another caller made: the record's caller kind
+	// and id are not the caller's, compared as both are stored: cut as the request's access-log
+	// line cuts them, and, where the id holds text a column cannot store, with each run of bytes
+	// that are not UTF-8, and each U+0000, replaced by U+FFFD before the cut.
+	SearchRecordNotYours = both("SEARCH_RECORD_NOT_YOURS", http.StatusForbidden)
+	// OpenedHitNotAtRank refuses a hit the search's record does not hold at its rank: no result of
+	// the hit's kind and id at its place in the answer's results plus the answer's offset.
+	OpenedHitNotAtRank = both("OPENED_HIT_NOT_AT_RANK", http.StatusConflict)
+	// SearchRecordsWindowOver24Hours refuses a read of the search records whose window is no window
+	// of at most 24 hours: from or to left out, or to more than 24 hours after from, so no read
+	// counts or scans more than one day of records.
+	SearchRecordsWindowOver24Hours = both("SEARCH_RECORDS_WINDOW_OVER_24_HOURS", http.StatusBadRequest)
 )
 
 // The codes the contracts package names for its clients, whose names are those constants, so a
@@ -578,6 +603,18 @@ var (
 	StateInvalid = both("STATE_INVALID", http.StatusBadRequest)
 )
 
+// The refusals of a row served in both versions that no route of c8a44f97 answered. /api/v1
+// answers each at that row's /api/v1 path as /api/v2 answers it at the row's /api/v2 path (a new
+// row is served in both versions by one declaration), while every route of the /api/v1 table
+// keeps the answer it gave.
+var (
+	// StepNotFound is a step record's {id} that no record holds, under a write that does not
+	// name the run's identity and so cannot make one (StepMissing). The step, rating and
+	// experiment routes of the /api/v1 table answer that write 400 STEP_INPUT; the commits row,
+	// PUT /issues/{key}/steps/{id}/commit-set, answers it 404 STEP_NOT_FOUND at both its paths.
+	StepNotFound = both("STEP_NOT_FOUND", http.StatusNotFound)
+)
+
 // The codes only /api/v2 answers.
 var (
 	// NoRoute is a path under /api/v2 that no route serves.
@@ -598,10 +635,6 @@ var (
 	// ThreadNotFound is a thread mark's {id} that names no ask, root comment or root message
 	// (ThreadMissing): /api/v1 wrote nothing for such an id and answered 204.
 	ThreadNotFound = v2Only("THREAD_NOT_FOUND", http.StatusNotFound)
-	// StepNotFound is a step record's {id} that no record holds, under a write that does not
-	// name the run's identity and so cannot make one (StepMissing): /api/v1 answers that write 400
-	// STEP_INPUT.
-	StepNotFound = v2Only("STEP_NOT_FOUND", http.StatusNotFound)
 )
 
 // The codes of the secrets broker's refusals on the routes Dispatch's /api/v2 credential routes
@@ -659,10 +692,11 @@ var (
 
 	// The broker's refusals of Dispatch's own call, which it answers on any of those routes
 	// before the route runs (accountAuth in its route table), each under the broker's name: those
-	// of Dispatch's own ServiceAccount token, and RATE_LIMITED, which spends the bucket of the
-	// address Dispatch calls from before any token is verified. The broker refused Dispatch, not
-	// the caller, so none is answered at the 401, 403 or 429 the broker wrote, which would tell
-	// the caller its own credential failed or that it sent too many.
+	// of Dispatch's own ServiceAccount token, RATE_LIMITED, which spends the bucket of the
+	// address Dispatch calls from before any token is verified, and ISSUER_UNAVAILABLE, its 503
+	// when it could not check that token at all. The broker refused Dispatch, not the caller, so
+	// none is answered at the 401, 403 or 429 the broker wrote, which would tell the caller its own
+	// credential failed or that it sent too many.
 
 	// AccountLacksPower is the broker's 403 to Dispatch's account, listed in its
 	// BROKER_API_ACCOUNTS without the power the route needs. It is answered 502: the broker
@@ -690,6 +724,15 @@ var (
 	// is: the broker's configuration refused Dispatch, and a 401 would blame the caller's
 	// credential.
 	AccountTokensOff = v2Only("ACCOUNT_TOKENS_OFF", http.StatusBadGateway)
+	// IssuerUnavailable is the broker's 503 to Dispatch's call when it could not check Dispatch's
+	// own ServiceAccount token because the key set of the token's issuer could not be read: no
+	// refusal of the token, which may be sound, but an outage the broker asks to be waited out.
+	// It is answered at the broker's 503 with the broker's Retry-After, the spacing of its reads
+	// of that set, where AccountTokenInvalid is answered 502: nothing is wrong that a deployment
+	// must fix, the call succeeds once the broker reads the set again, and a 502 would carry no
+	// wait, so the caller would ask again sooner than the broker asked
+	// (dispatch://INFRA-6421/spec R2).
+	IssuerUnavailable = v2Only("ISSUER_UNAVAILABLE", http.StatusServiceUnavailable)
 	// RateLimited is the broker's 429 to Dispatch's calls, whose requests, those of the callers
 	// of Dispatch together, spent the broker's bucket for the address they come from, which the
 	// broker spends before it verifies any token. It is answered 503 with the broker's Retry-After
@@ -736,8 +779,8 @@ var (
 	CheckNotInFiles = v1Only("CHECK_NOT_IN_FILES", http.StatusConflict)
 	// CheckNotThisJobs refuses a check whose test part names another job than the run's.
 	CheckNotThisJobs = v1Only("CHECK_NOT_THIS_JOBS", http.StatusConflict)
-	// WorkflowNotShown refuses a check run whose job only the run's workflow file says, where
-	// GitHub refuses Dispatch that file for good, with its 403 or 404.
+	// WorkflowNotShown refuses a check run whose job only the workflow file the run's job ran says,
+	// where GitHub refuses Dispatch that file for good, with its 403 or 404.
 	WorkflowNotShown = v1Only("WORKFLOW_NOT_SHOWN", http.StatusConflict)
 	// CheckRunUnreadable, FilesUnreadable and WorkflowUnreadable are GitHub not answering the
 	// read of the check run, the spec files or the workflow file: the result was not judged, and
@@ -745,6 +788,43 @@ var (
 	CheckRunUnreadable = v1Only("CHECK_RUN_UNREADABLE", http.StatusServiceUnavailable)
 	FilesUnreadable    = v1Only("FILES_UNREADABLE", http.StatusServiceUnavailable)
 	WorkflowUnreadable = v1Only("WORKFLOW_UNREADABLE", http.StatusServiceUnavailable)
+
+	// The refusals Dispatch's own read of a CI-results run records (delivery.CIResults.Read, which
+	// keeps the code in spec_check_run_reads.reason_code with words that name what GitHub's record
+	// of the run showed), beside the codes above whose condition the read holds a run to as the
+	// results route holds a token's run: REPOSITORY_NOT_THE_PROJECTS, CHECK_RUN_NOT_THE_RUNS,
+	// SPEC_FILES_REFUSED, CHECK_NOT_IN_FILES and CHECK_NOT_THIS_JOBS. No route answers these: a
+	// refused run is a record, and the read answers no request. Each is declared as a /api/v1 code
+	// beside its kin, at the status the results route answers a refusal of that kind with: 403 for
+	// a run whose results Dispatch does not take, as COMMIT_NOT_THE_RUNS is, and 409 for a job's
+	// artifact that is not the report the job uploaded, as CHECK_NOT_IN_FILES is.
+	//
+	// RunNotThePairs refuses a run whose path, event and branch are neither of the two pairs whose
+	// runs Dispatch records: a push run of .github/workflows/ci-results-push.yaml, and a scheduled
+	// run of .github/workflows/ci-results.yaml on main.
+	RunNotThePairs = v1Only("RUN_NOT_THE_PAIRS", http.StatusForbidden)
+	// CallNotMains refuses a push run whose referenced workflows name no call of its repository's
+	// .github/workflows/ci-results.yaml at refs/heads/main, at a commit.
+	CallNotMains = v1Only("CALL_NOT_MAINS", http.StatusForbidden)
+	// CallerShapeRefused refuses a push run whose .github/workflows/ci-results-push.yaml at the
+	// run's commit is not the one shape rule 27 (p) of check-ci-filters.sh holds: one job, of
+	// exactly the keys permissions, {contents: read}, and uses, the call of main's ci-results.yaml.
+	CallerShapeRefused = v1Only("CALLER_SHAPE_REFUSED", http.StatusForbidden)
+	// ArtifactMissing refuses a run whose reporting job has no artifact
+	// spec-report--<job id>--<attempt>.
+	ArtifactMissing = v1Only("ARTIFACT_MISSING", http.StatusConflict)
+	// ArtifactNotTheRuns refuses a run whose listed artifact of a job's report GitHub names as an
+	// artifact of another run.
+	ArtifactNotTheRuns = v1Only("ARTIFACT_NOT_THE_RUNS", http.StatusConflict)
+	// ArtifactExpired refuses a run whose artifact of a job's report GitHub lists as expired, or
+	// answers as gone.
+	ArtifactExpired = v1Only("ARTIFACT_EXPIRED", http.StatusConflict)
+	// ArtifactNotItsDigest refuses a run whose artifact of a job's report has bytes that are not its
+	// sha256 digest, or a digest that is no sha256.
+	ArtifactNotItsDigest = v1Only("ARTIFACT_NOT_ITS_DIGEST", http.StatusConflict)
+	// ArtifactShapeRefused refuses a run whose artifact of a job's report is not a zip of the one
+	// file report.jsonl within the bound, a go test -json report.
+	ArtifactShapeRefused = v1Only("ARTIFACT_SHAPE_REFUSED", http.StatusConflict)
 
 	// The refusals of PUT and DELETE /api/v1/comments/{id}/followers/{session_id}, a session's
 	// follow or leave of a comment thread (thread_followers.go): routes a merge on main added

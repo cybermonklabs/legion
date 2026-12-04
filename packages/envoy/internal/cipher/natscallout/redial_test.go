@@ -4,7 +4,6 @@ package natscallout
 
 import (
 	"context"
-	"encoding/json"
 	"log/slog"
 	"net/http"
 	"testing"
@@ -23,14 +22,7 @@ import (
 // varz's total_connections.
 func hubConnects(t *testing.T, server *testnats.Server) int64 {
 	t.Helper()
-	resp, err := http.Get(server.MonitorURL() + "/varz")
-	require.NoError(t, err)
-	defer resp.Body.Close()
-	require.Equal(t, http.StatusOK, resp.StatusCode, "the hub's /varz")
-	var varz struct {
-		TotalConnections *int64 `json:"total_connections"`
-	}
-	require.NoError(t, json.NewDecoder(resp.Body).Decode(&varz))
+	varz := readHubVarz(t, server)
 	require.NotNil(t, varz.TotalConnections, "the hub's /varz names no total_connections")
 	return *varz.TotalConnections
 }
@@ -73,6 +65,7 @@ const (
 // low for a hub that does not count a refused connect; and the replica must be counted at least
 // redialsAtLeast times, so it cannot pass with a replica that stopped dialling.
 func TestAReplicaTheHubRefusesRedialsOnABackoffAndStaysLive(t *testing.T) {
+	// Not parallel: withLiveness writes livenessBound, livenessTick, package variables a replica reads
 	withLiveness(t, 20*time.Millisecond, 500*time.Millisecond)
 	keys := testnats.NewCalloutKeys(t)
 	_, other := testnats.User(t)
@@ -112,6 +105,7 @@ func TestAReplicaTheHubRefusesRedialsOnABackoffAndStaysLive(t *testing.T) {
 // practice), where a replica that kept its place in the backoff waits about 1 s or more before it
 // even dials, so the bound stays clear of both.
 func TestAReplicaRedialsAtOnceWhenItsAdmittedConnectionDrops(t *testing.T) {
+	// Not parallel: it requires the replica back within 500 ms of wall-clock time after its link is restored, which parallel load breaks
 	keys := testnats.NewCalloutKeys(t)
 	_, other := testnats.User(t)
 	server, url := testnats.StartNkeyAuthorizedServer(t, other)

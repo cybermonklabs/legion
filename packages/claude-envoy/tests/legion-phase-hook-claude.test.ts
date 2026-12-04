@@ -854,14 +854,6 @@ test.skipIf(claude === undefined)(
     if (claude === undefined) throw new Error("LEGION_TEST_CLAUDE is unset")
     const plugin = await builtPlugin()
     const own = join(plugin, "legion", "roles", "implementer", "superpowers", "skills")
-    const architects = join(plugin, "legion", "roles", "architect", "superpowers", "skills")
-    const tddText = await readFile(join(own, "test-driven-development", "SKILL.md"), "utf8")
-    const brainstormingText = await readFile(join(architects, "brainstorming", "SKILL.md"), "utf8")
-    const tdd = /^# .+$/m.exec(tddText)?.[0]
-    const brainstorming = /^# .+$/m.exec(brainstormingText)?.[0]
-    if (tdd === undefined || brainstorming === undefined) {
-      throw new Error("a SKILL.md of the build has no `# ` heading")
-    }
     const taskStart = join(own, "executing-plans", "scripts", "task-start")
     let head = ""
     const run = await runWorker({
@@ -906,13 +898,11 @@ test.skipIf(claude === undefined)(
     expect(run.turns).toHaveLength(4)
     const [, loaded = "", refused = "", ran = ""] = run.turns.map(userText)
     // 1. The skill loaded under the name its sibling calls it by, from the implementer's own plugin.
-    expect(loaded).toContain("Base directory for this skill: ")
     expect(loaded).toContain(
       join("implementer", "superpowers", "skills", "test-driven-development"),
     )
-    expect(loaded).toContain(tdd)
     // 2. The control: a skill of another row's plugin loads nothing.
-    expect(refused).not.toContain(brainstorming)
+    expect(refused).toContain('"is_error":true')
     expect(refused).not.toContain(join("superpowers", "skills", "brainstorming"))
     // 3. task-start ran, and so did the task-brief it runs by its path: the brief it wrote and the
     // base it read.

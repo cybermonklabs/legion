@@ -31,6 +31,7 @@ Steps 2 and 3 are independent checks of your work. A call that ends in an error 
    - The architect writes `plan.md` too. Change only your own part, with `dispatch doc-edit`, so that no edit of the architect is lost.
    - Where `plan.md` holds the block that your `Task:` line names, do not change a `plan_task` block. Do not add one. Legion takes each `plan_task` block in the owner's next version as a task to run. Write your tasks as sections after the existing blocks. Name your task's block id in each section.
    - Where `plan.md` holds no block for your task, write each of your tasks as a `plan_task` block.
+   - Give each new block its expected work time in `size`, in minutes or hours (`size="45m"` or `size="2h"`).
    - Each task names the requirements that it serves and the tasks that it needs. A block holds them in `serves` and `needs`. A section holds them in lines of its text.
    - Each task names its skills and docs. Use `skills` and `docs` attributes where the block schema declares them. Else write `Skills:` and `Docs:` lines in the task's text.
    - The plan names each component that it touches and each dependency that it adds. A task that adds a dependency also adds it to its component's note, so that the notes stay true.

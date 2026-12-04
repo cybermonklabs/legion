@@ -404,7 +404,7 @@ controller_session_file() {
   done
   return 1
 }
-start_message='Legion controller start:'
+start_message='Legion controller start: follow skill://legion-controller'
 # started_itself FILE: the file's first user message is the controller's start message, and an
 # assistant message follows (stage4b-sandbox-tree.sh's controller_started_itself, on one file).
 started_itself() {
@@ -485,7 +485,8 @@ parked() {
   daemon_state | jq -e --arg k "$1" '.issues[$k].phase == "done" and .issues[$k].slot == null and .issues[$k].architect.state == "suspended"' >/dev/null
 }
 active() { daemon_state | jq -e --arg k "$1" '.admission.active | index($k) != null' >/dev/null; }
-park() { "$work/legion" issue status "$1" backlog --operator-token-file "$work/operator-token" --config "$work/legion.yaml" >/dev/null; }
+# park ISSUE parks the tree ISSUE roots from the operator shell (operator_status, lib/workflow.sh).
+park() { operator_status "$1" backlog; }
 # parked_by ISSUE prints `<kind>:<id>` of the newest status write to backlog on ISSUE.
 parked_by() {
   dispatch_events "$1" | jq -er '[.[] | select(.type == "issue.updated" and .payload.status == "backlog")] | last | "\(.actor.kind):\(.actor.id)"'

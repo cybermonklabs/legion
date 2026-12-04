@@ -1,5 +1,5 @@
 import { beforeAll, beforeEach, expect, jest, type Mock, spyOn, test } from "bun:test";
-import { RECEIPT_TIMEOUT_CAUSE } from "@legion/contracts";
+import { RECEIPT_TIMEOUT_CAUSE } from "@legion/contracts/dispatch-api-constants";
 import {
   focusManager,
   onlineManager,
@@ -1459,6 +1459,7 @@ const coreIssue: IssueSummary = {
   route: null,
   repo: null,
   resolved_repo: null,
+  due_date: null,
   route_holder: null,
   route_status: null,
   route_status_reason: null,

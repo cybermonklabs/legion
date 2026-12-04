@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"net/http"
 	"net/http/httptest"
+	"net/url"
 	"strings"
 	"sync"
 	"sync/atomic"
@@ -612,6 +613,66 @@ func TestASuccessorsReplyIsHeldToThePrincipalTheListenerNamesIt(t *testing.T) {
 				t.Fatalf("the answered attempt = session %s reply %v, want A's attempt with B's reply", session, replyID)
 			}
 		})
+	}
+}
+
+func TestAnAuthorizedControllerCanReadItsRoleCommentAfterTheAttemptSettles(t *testing.T) {
+	t.Parallel()
+	listener := newRoleRouteListener(t)
+	brokered := newBrokerTokenRigOn(t, testServerOptions{envoyURL: listener.server.URL})
+	fixture := seedProject(t, brokered, brokerTestProject, "Controller request list")
+	rig := &roleRouteReplies{listener: listener, handler: brokered.handler, database: brokered.database, issue: fixture.issue}
+	const role, original, current = "legion-brk-controller", "ses_role_original", "ses_role_replacement"
+	listener.claim(role, original, true)
+	comment := rig.mention(t, role, original, "Please check the board.")
+	listener.claim(role, current, true)
+
+	caller := newBrokerCaller(t)
+	const token = "controller-replacement-token"
+	answer := liveNamedToken(caller.jkt)
+	answer.Session = current
+	brokered.broker.Says(token, answer)
+	path := "/api/v1/comments/" + comment.ID + "?" + (url.Values{
+		"delivery_session": {current}, "delivery_target": {"role:" + role}, "delivery_attempt": {"1"},
+	}).Encode()
+
+	// The listener can deliver the message before the sending transaction settles the attempt.
+	setState := func(state string) {
+		t.Helper()
+		if _, err := brokered.database.Pool.Exec(context.Background(), `
+			update comment_deliveries set state = $1 where comment_id = $2 and attempt = 1`, state, comment.ID); err != nil {
+			t.Fatal(err)
+		}
+	}
+	setState("pending")
+	pending := brokered.serve(caller.presenting(t, http.MethodGet, path, token, nil))
+	if pending.Code != http.StatusServiceUnavailable {
+		t.Errorf("the controller's read during settlement returned %d, want a retryable 503", pending.Code)
+	}
+
+	setState("sent")
+	// The kept role lane can reach this holder before the listener records its handover.
+	notRecorded := brokered.serve(caller.presenting(t, http.MethodGet, path, token, nil))
+	if notRecorded.Code != http.StatusServiceUnavailable {
+		t.Errorf("the controller's read before the handover record returned %d, want a retryable 503", notRecorded.Code)
+	}
+
+	// A claim can move again after the listener selects the session for this frame.
+	listener.claim(role, "ses_role_later", true)
+	moved := brokered.serve(caller.presenting(t, http.MethodGet, path, token, nil))
+	if moved.Code != http.StatusServiceUnavailable {
+		t.Errorf("the controller's read during a second claim returned %d, want a retryable 503", moved.Code)
+	}
+	listener.claim(role, current, true)
+	listener.replaceAs(original, current, "named:"+brokerTestProject+":"+brokerTestPerson)
+	ready := brokered.serve(caller.presenting(t, http.MethodGet, path, token, nil))
+	if ready.Code != http.StatusOK {
+		t.Fatalf("the controller's read after settlement returned %d: %s", ready.Code, ready.Body)
+	}
+	read := decodeBody[commentRead](t, ready)
+	if read.ReplacedSession != original || len(read.Comment.Deliveries) != 1 ||
+		read.Comment.Deliveries[0].SessionID == nil || *read.Comment.Deliveries[0].SessionID != original {
+		t.Fatalf("read named predecessor %q and deliveries %+v, want the original recipient %s", read.ReplacedSession, read.Comment.Deliveries, original)
 	}
 }
 
