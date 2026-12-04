@@ -414,6 +414,63 @@ test("RepoControl's pattern, as a browser compiles it, takes exactly the rows th
   }
 });
 
+// Inside `NoTooltips`, the issue page's Details (`IssueMargin.tsx`), the control is the box
+// (`RepositoryBox`), which reads what is typed by the server's own rule before it writes, as the
+// list does: each row of the shared table, typed into the box and given with Enter, is refused at
+// the box with what was typed still in it and nothing sent, or written as typed, trimmed.
+test.each(rowsAsTyped)(
+  "inside NoTooltips the repository box reads $value by the server's rule",
+  async (row) => {
+    // The repository the server stores for the row, which it answers the write with.
+    const taken = row.repository === null || row.repository === "clear" ? null : row.repository;
+    const stored = taken === null ? null : `${taken.owner}/${taken.name}`;
+    const patchIssue = answerIssuePatches().mockResolvedValue({
+      ...issue,
+      repo: stored,
+      resolved_repo: stored ?? "acme/widgets",
+    });
+    const listProjects = spyOn(api, "listProjects").mockResolvedValue(projects);
+    const queryClient = new QueryClient({
+      defaultOptions: { mutations: { retry: false }, queries: { retry: false } },
+    });
+    const user = userEvent.setup();
+    const view = render(
+      <QueryClientProvider client={queryClient}>
+        <NoTooltips>
+          <RepoControl issueKey="CORE-1" project="CORE" repo={null} resolvedRepo="acme/widgets" />
+        </NoTooltips>
+      </QueryClientProvider>
+    );
+    try {
+      const box = screen.getByLabelText(REPOSITORY) as HTMLInputElement;
+      await user.click(box);
+      if (row.value !== "") await user.paste(row.value);
+      await user.keyboard("{Enter}");
+      if (row.repository === null) {
+        expect(await screen.findByRole("alert")).toHaveTextContent(NOT_OWNER_NAME);
+        expect(box.value).toBe(row.value);
+        expect(box).toHaveAttribute("aria-invalid", "true");
+        expect(patchIssue).not.toHaveBeenCalled();
+        return;
+      }
+      if (row.repository === "clear") {
+        // An emptied box gives back the inherited repository the issue already has: nothing is sent.
+        expect(screen.queryByRole("alert")).toBeNull();
+        expect(patchIssue).not.toHaveBeenCalled();
+        return;
+      }
+      await waitFor(() =>
+        expect(patchIssue).toHaveBeenCalledWith("CORE-1", { repo: row.typed }, keyedAttempt)
+      );
+      expect(screen.queryByText(NOT_OWNER_NAME)).not.toBeInTheDocument();
+    } finally {
+      view.unmount();
+      listProjects.mockRestore();
+      patchIssue.mockRestore();
+    }
+  }
+);
+
 // A typo belongs in the list, not in a 400 a round trip later: the control reads `owner/name`
 // itself, writes nothing, and keeps the list open with what was typed for the reader to correct.
 test("RepoControl refuses a value that is not owner/name without writing it", async () => {
