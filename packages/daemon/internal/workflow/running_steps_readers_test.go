@@ -72,8 +72,8 @@ func twoRunningTasks(t *testing.T, pool *pgxpool.Pool, key string, generation ui
 // tester's step 3, while the issue stands in implementing, each path reaches the claim of the
 // implementer's step and of the reviewer's, each once, and not the tester's, whose task runs no
 // step. The paths are the readers of the worker of an issue's open step:
-//   - the boot's resume by rule names each step's suspended claim as an owner, at the phase its step
-//     runs as (suspendedPhaseOwners);
+//   - the boot's resume by rule names the suspended claim of each step's agent, the agent the plan
+//     names for its task's step, as an owner, at the phase its step runs as (suspendedPhaseOwners);
 //   - a resume, a release and a pause's stop arm a backstop for each step's worker (OpenWorkers);
 //   - a CI settlement wakes each step's released claim (wakeOnSettlement);
 //   - the catch-up gives the ready claim of each step its step's task (readyStep, which
@@ -109,28 +109,22 @@ func TestEachResumePathReachesEachRunningStep(t *testing.T) {
 
 	t.Run("the boot's resume by rule", func(t *testing.T) {
 		seedTreeLifecycle(t, pool, key)
-		project, err := claim.ProjectToken("LEGION")
-		if err != nil {
-			t.Fatal(err)
-		}
-		for _, role := range roles {
-			seedRuleSuspendedOwner(t, pool, project, key, role)
+		// The suspended claims are those of the agents of the plan's steps at each task's place, a's
+		// implementer, b's reviewer and the stopped c's tester (twoRunningTasks), and the roles' own,
+		// which works no step of a plan of several tasks.
+		agents := map[claim.Role]claim.Token{}
+		for i, role := range roles {
+			agents[role] = seedSuspendedAgent(t, pool, key, role, claim.Agent(string(role)+"-"+[]string{"a", "b", "c"}[i]))
+			seedSuspendedAgent(t, pool, key, role, claim.Agent(role))
 		}
 		engine := testEngine(config.DesignGateRootIssues, nil)
-		var owners phaseOwners
-		if err := pgx.BeginFunc(t.Context(), pool, func(tx pgx.Tx) error {
-			var err error
-			owners, err = engine.suspendedPhaseOwners(t.Context(), tx)
-			return err
-		}); err != nil {
-			t.Fatalf("read the boot's owners: %v", err)
-		}
 		var got []claim.Role
-		for _, owner := range owners.suspended {
+		for _, owner := range bootOwners(t, pool, engine) {
 			if owner.scope.issue.Key == key {
 				got = append(got, owner.role)
-				if owner.scope.issue.Phase != stepPhase[owner.role] {
-					t.Errorf("the boot's owner %s of %s stands at %s, want %s, the phase its step runs as", owner.role, key, owner.scope.issue.Phase, stepPhase[owner.role])
+				if owner.scope.issue.Phase != stepPhase[owner.role] || owner.token != agents[owner.role] {
+					t.Errorf("the boot's owner %s of %s is %s at %s, want %s at %s, the agent of its step at the phase its step runs as",
+						owner.role, key, owner.token, owner.scope.issue.Phase, agents[owner.role], stepPhase[owner.role])
 				}
 			}
 		}
