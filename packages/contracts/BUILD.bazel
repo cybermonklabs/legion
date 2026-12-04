@@ -176,6 +176,26 @@ filegroup(
     visibility = ["//visibility:public"],
 )
 
+# What //packages/envoy/scripts/build-dispatch-build.sh reads of this package when it builds the
+# tree at HEAD for dispatch-two-builds-same: `bun run gen:go` (scripts/gen-go.ts and its helpers,
+# the schemas it renders, the one fixture it reads, fixtures/dispatch-frame-verdicts.json, and the
+# modules it imports) and `bun run build` (src/**). The tests and the other fixtures are read by no
+# step of that build (//.github/ci/jobs:dispatch-two-builds-same_steps).
+filegroup(
+    name = "head_build_inputs",
+    srcs = [
+        "fixtures/dispatch-frame-verdicts.json",
+        ":srcs",
+    ] + glob(
+        [
+            "schemas/**",
+            "scripts/**",
+        ],
+        exclude = ["**/*.test.ts"],
+    ),
+    visibility = ["//.github/ci/jobs:__pkg__"],
+)
+
 # //:bun_install_inputs holds the manifest of every workspace package.
 exports_files(
     ["package.json"],
