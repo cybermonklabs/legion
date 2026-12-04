@@ -8,6 +8,7 @@ import (
 	"context"
 	"fmt"
 	"os"
+	"regexp"
 	"slices"
 	"strconv"
 	"strings"
@@ -45,6 +46,18 @@ func testPool(t *testing.T, migrate bool) *pgxpool.Pool {
 			if _, err := pool.Exec(t.Context(), string(p)); err != nil {
 				t.Fatalf("apply %s: %v", name, err)
 			}
+		}
+		// The priority_members lock is a function of a migration whose triggers need the whole
+		// schema, so only the function, in the migration's own text, is installed here.
+		const name = "20261203101732_priority_members"
+		p, err := os.ReadFile("../migrations/" + name + ".up.sql")
+		must(t, err)
+		function := regexp.MustCompile(`(?s)create or replace function priority_members_lock\(\).*?end \$\$;`).Find(p)
+		if function == nil {
+			t.Fatalf("%s defines no priority_members_lock", name)
+		}
+		if _, err := pool.Exec(t.Context(), string(function)); err != nil {
+			t.Fatalf("install %s's priority_members_lock: %v", name, err)
 		}
 	}
 	return pool
@@ -220,6 +233,8 @@ func fixtureTake(t *testing.T, conn *pgx.Conn, row *Row, statement Statement, in
 		return LockPullRequestLinkRead(in["repo"], number)
 	case &MergeWindowPostBudget:
 		return LockMergeWindowPostBudget(in["installation"])
+	case &PriorityMembers:
+		return LockPriorityMembers()
 	}
 	t.Fatalf("no fixture take for %s", row.Name)
 	return Take{}

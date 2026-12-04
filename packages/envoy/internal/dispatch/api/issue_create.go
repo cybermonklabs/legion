@@ -444,8 +444,9 @@ func (s *server) createIssueFrom(w http.ResponseWriter, r *http.Request, input c
 	// a spec gets an empty primary document.
 	key := fmt.Sprintf("%s-%d", input.Project, number)
 	// No other transaction can hold the new issue's owner lock, or the lock of its spec, which the
-	// issue owns: the lock-order recorder takes their takes as a class of their own.
-	r = r.WithContext(advisorystore.CreatedOwner(r.Context(), store.IssueOwner(key).LockKey()))
+	// issue owns, or the room of that spec, whose id the read above made (gen_random_uuid): the
+	// lock-order recorder takes their takes as classes of their own.
+	r = r.WithContext(advisorystore.CreatedRoom(advisorystore.CreatedOwner(r.Context(), store.IssueOwner(key).LockKey()), artifactID))
 	actorJSON, err := encodeJSON(actor)
 	if err != nil {
 		s.writeHandlerError(w, r, err)

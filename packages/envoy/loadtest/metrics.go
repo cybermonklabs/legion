@@ -178,6 +178,10 @@ type histBucket struct {
 	count float64
 }
 
+// histogramPct is the upper bound of the bucket that holds the p-th percentile of the histogram's
+// observations, by the nearest rank: the smallest bucket that holds at least ceil(p% of n) of
+// them. So in a window of fewer than 100 observations the 99th percentile is the slowest one's
+// bucket, never a faster one's.
 func histogramPct(buckets []histBucket, p float64) (float64, bool) {
 	bs := slices.Clone(buckets)
 	sort.Slice(bs, func(i, j int) bool { return bs[i].le < bs[j].le })
@@ -188,7 +192,7 @@ func histogramPct(buckets []histBucket, p float64) (float64, bool) {
 	if total <= 0 {
 		return 0, false
 	}
-	rank := math.Floor(p/100*(total-1)) + 1
+	rank := max(math.Ceil(p/100*total), 1)
 	for _, b := range bs {
 		if b.count >= rank {
 			return b.le, true

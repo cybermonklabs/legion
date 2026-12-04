@@ -40,7 +40,10 @@ const maxSites = 8
 // projects are taken in hash order on purpose (api/issue_parent.go). A statement that takes
 // several classes takes their keys in the order of their hashes, so it adds edges both ways
 // between them. A try never waits, so it adds no edge into what it took, as lockdep's trylock
-// does not; a class it took orders the takes after it as any held class does.
+// does not; a class it took orders the takes after it as any held class does. Nor does a take of a
+// created class (CreatedOwner, CreatedRoom): no other transaction can hold the key of something
+// its transaction creates, so that take never waits either, and a cycle through it could never
+// deadlock; a created class held orders the takes after it.
 func NewGraph(records []Record) Graph {
 	g := Graph{}
 	add := func(from, to Taken) {
@@ -57,6 +60,9 @@ func NewGraph(records []Record) Graph {
 			continue
 		}
 		for _, took := range r.Takes {
+			if strings.HasSuffix(took.Class, createdSuffix) {
+				continue
+			}
 			for _, held := range r.Held {
 				add(held, took)
 			}
@@ -88,8 +94,12 @@ func (c Cycle) String() string {
 	return b.String()
 }
 
-// Cycles is one cycle through each strongly connected set of two or more classes of g, with the
-// edges of skip taken out.
+// Cycles is each cycle of g that KnownCycles does not hold: one cycle through each strongly
+// connected set of two or more classes of g with the edges of skip taken out, and then each
+// elementary cycle through an edge of skip that is not a listed cycle whose exempt edges skip
+// holds. An exempt edge stays out of the sort that gives Order, but not out of this check: a
+// cycle that runs through it and is not its listed cycle is a cycle of its own
+// (dispatch://INFRA-7303/spec#b-r-order).
 func (g Graph) Cycles(skip map[Edge]bool) []Cycle {
 	next := map[string][]string{}
 	for e := range g {
@@ -144,8 +154,103 @@ func (g Graph) Cycles(skip map[Edge]bool) []Cycle {
 	for _, set := range sets {
 		cycles = append(cycles, g.cycleIn(set, next))
 	}
+	cycles = append(cycles, g.unlistedThrough(skip)...)
 	slices.SortFunc(cycles, func(a, b Cycle) int { return slices.Compare(a.Classes, b.Classes) })
 	return cycles
+}
+
+// maxCyclesThroughAnEdge bounds the elementary cycles unlistedThrough walks through one edge, so
+// a dense graph cannot make the check run for long; each one it reports names its writes, and
+// one is enough to fail the check.
+const maxCyclesThroughAnEdge = 256
+
+// unlistedThrough is each elementary cycle of g through an edge of skip that no listed cycle,
+// all of whose exempt edges skip holds, is a rotation of.
+func (g Graph) unlistedThrough(skip map[Edge]bool) []Cycle {
+	all := map[string][]string{}
+	into := map[string][]string{}
+	for e := range g {
+		all[e.From] = append(all[e.From], e.To)
+		into[e.To] = append(into[e.To], e.From)
+	}
+	for from := range all {
+		slices.Sort(all[from])
+	}
+	var cycles []Cycle
+	seen := map[string]bool{}
+	for _, e := range slices.SortedFunc(maps.Keys(skip), func(a, b Edge) int {
+		return cmp.Or(strings.Compare(a.From, b.From), strings.Compare(a.To, b.To))
+	}) {
+		if _, recorded := g[e]; !recorded || !skip[e] {
+			continue
+		}
+		// reach is every class from which e.From can be reached, so the walk never enters a
+		// class that leads back to no cycle through e.
+		reach := map[string]bool{e.From: true}
+		for queue := []string{e.From}; len(queue) > 0; queue = queue[1:] {
+			for _, w := range into[queue[0]] {
+				if !reach[w] {
+					reach[w] = true
+					queue = append(queue, w)
+				}
+			}
+		}
+		path := []string{e.From, e.To}
+		onPath := map[string]bool{e.From: true, e.To: true}
+		walked := 0
+		var walk func(string)
+		walk = func(v string) {
+			for _, w := range all[v] {
+				if walked >= maxCyclesThroughAnEdge {
+					return
+				}
+				if w == e.From {
+					walked++
+					classes := slices.Clone(path)
+					if key := rotationKey(classes); !seen[key] && !listed(classes, skip) {
+						seen[key] = true
+						cycles = append(cycles, g.cycle(classes))
+					}
+					continue
+				}
+				if onPath[w] || !reach[w] {
+					continue
+				}
+				onPath[w], path = true, append(path, w)
+				walk(w)
+				onPath[w], path = false, path[:len(path)-1]
+			}
+		}
+		if e.To == e.From {
+			continue
+		}
+		walk(e.To)
+	}
+	return cycles
+}
+
+// listed is whether classes, a cycle in the order it runs, is a rotation of a listed cycle whose
+// exempt edges skip holds.
+func listed(classes []string, skip map[Edge]bool) bool {
+	for _, c := range KnownCycles {
+		exempt := true
+		for _, e := range c.Exempt {
+			exempt = exempt && skip[e]
+		}
+		if exempt && rotationKey(c.Classes) == rotationKey(classes) {
+			return true
+		}
+	}
+	return false
+}
+
+// rotationKey is the same text for every rotation of one cycle: its classes from the least one.
+func rotationKey(classes []string) string {
+	if len(classes) == 0 {
+		return ""
+	}
+	least := slices.Index(classes, slices.Min(classes))
+	return strings.Join(append(slices.Clone(classes[least:]), classes[:least]...), "\x00")
 }
 
 // cycleIn is the shortest cycle through the first class of a strongly connected set.
@@ -180,8 +285,12 @@ func (g Graph) cycleIn(set []string, next map[string][]string) Cycle {
 		classes = append(classes, v)
 	}
 	slices.Reverse(classes)
-	var c Cycle
-	c.Classes = classes
+	return g.cycle(classes)
+}
+
+// cycle is the cycle of g through classes, in the order it runs, with the writes of each edge.
+func (g Graph) cycle(classes []string) Cycle {
+	c := Cycle{Classes: classes}
 	for i, from := range classes {
 		e := Edge{from, classes[(i+1)%len(classes)]}
 		c.Edges = append(c.Edges, e)
@@ -362,8 +471,10 @@ func ReadRecords(dir string) ([]Record, map[string]bool, error) {
 // takes the approval lock of the person it removes, a group's name and then that group's owner
 // before a project's owner lock (access.LockForAccessWrite, access.PutGroup), and the session
 // owners' lock last (store.RecordReachedProjects); a pull request's head write takes its link-read
-// lock before any owner lock (delivery.UpsertPullRequestHead). dispatch-store.md states it
-// between its order markers (TestTheStoreNoteStatesThePublishedOrder).
+// lock before any owner lock (delivery.UpsertPullRequestHead); and the priority members' lock
+// comes after every lock a transaction takes, since its deferred triggers take it at the commit
+// and the fill's batch takes no other. dispatch-store.md states it between its order markers
+// (TestTheStoreNoteStatesThePublishedOrder).
 var Order = []string{
 	DependencyLockGate.Name,
 	ProjectIssueDependencies.Name,
@@ -385,6 +496,7 @@ var Order = []string{
 	ProjectCopies.Name,
 	DecisionStep.Name,
 	DocumentRoom.Name,
+	DocumentRoom.Name + createdSuffix,
 	IssueRank.Name,
 	OwnerIssue.Name + createdSuffix,
 	OwnerArtifact.Name + createdSuffix,
@@ -405,5 +517,6 @@ var Order = []string{
 	ProcessRegistry.Name,
 	BuildAnnounce.Name,
 	RepoRename.Name,
+	PriorityMembers.Name,
 	Migration.Name,
 }

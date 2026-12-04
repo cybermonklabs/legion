@@ -44,9 +44,12 @@ func fixtureSamples(t *testing.T) []sample {
 
 // The report reads each lock the window moved, by its row's name, from the deltas of the two
 // histograms between the first and the last in-window sample (dispatch://INFRA-7303/spec#b-r-timers).
-// The fixture's creates each took the project's owner lock and the rank lock; the server's own
-// passes took others in the same seconds. A lock taken only before the first scrape (the boot's
-// migration lock) did not move, so the report leaves it out.
+// The fixture's creates each took the project's owner lock and the rank lock while a direct
+// connection held the rank lock for 2 s: the first create waited about 2 s at the rank lock, the
+// second about 2 s at the project's owner lock, which the first held, so each of those p99s is the
+// slower take's bucket. The server's own passes took other locks in the same seconds. A lock taken
+// only before the first scrape (the boot's migration lock) did not move, so the report leaves it
+// out.
 func TestTheReportSummarizesLockWaitsAndHoldsByName(t *testing.T) {
 	ss := fixtureSamples(t)
 	if _, booted := ss[0].Metrics[`envoy_dispatch_advisory_lock_wait_seconds_count{lock="migration"}`]; !booted {
@@ -55,10 +58,10 @@ func TestTheReportSummarizesLockWaitsAndHoldsByName(t *testing.T) {
 	got := summarizeAdvisoryLocks(ss)
 	ms := func(v float64) *float64 { return &v }
 	want := map[string]advisoryLockTimes{
-		"owner-lock/project": {Wait: lockTimer{Count: 2, P50Ms: ms(2), P99Ms: ms(2)}, Hold: lockTimer{Count: 2, P50Ms: ms(200), P99Ms: ms(200)}},
-		"issue-rank":         {Wait: lockTimer{Count: 2, P50Ms: ms(1), P99Ms: ms(1)}, Hold: lockTimer{Count: 2, P50Ms: ms(100), P99Ms: ms(100)}},
-		"owner-lock/issue":   {Wait: lockTimer{Count: 2, P50Ms: ms(50), P99Ms: ms(50)}, Hold: lockTimer{Count: 2, P50Ms: ms(1), P99Ms: ms(1)}},
-		"document-room":      {Wait: lockTimer{Count: 2, P50Ms: ms(1), P99Ms: ms(1)}, Hold: lockTimer{Count: 2, P50Ms: ms(200), P99Ms: ms(200)}},
+		"owner-lock/project": {Wait: lockTimer{Count: 2, P50Ms: ms(2), P99Ms: ms(2000)}, Hold: lockTimer{Count: 2, P50Ms: ms(200), P99Ms: ms(2000)}},
+		"issue-rank":         {Wait: lockTimer{Count: 2, P50Ms: ms(1), P99Ms: ms(2000)}, Hold: lockTimer{Count: 2, P50Ms: ms(100), P99Ms: ms(200)}},
+		"owner-lock/issue":   {Wait: lockTimer{Count: 2, P50Ms: ms(50), P99Ms: ms(50)}, Hold: lockTimer{Count: 2, P50Ms: ms(1), P99Ms: ms(2)}},
+		"document-room":      {Wait: lockTimer{Count: 2, P50Ms: ms(1), P99Ms: ms(5)}, Hold: lockTimer{Count: 2, P50Ms: ms(200), P99Ms: ms(2000)}},
 		"duty-lease":         {Wait: lockTimer{Count: 3, P50Ms: ms(1), P99Ms: ms(1)}, Hold: lockTimer{Count: 4, P50Ms: ms(20), P99Ms: ms(100)}},
 		"search-items":       {Wait: lockTimer{Count: 2, P50Ms: ms(1), P99Ms: ms(1)}, Hold: lockTimer{Count: 2, P50Ms: ms(5), P99Ms: ms(5)}},
 	}
@@ -71,7 +74,7 @@ func TestTheReportSummarizesLockWaitsAndHoldsByName(t *testing.T) {
 	md := renderTables([]stepData{{name: "fixture", sum: summary{Config: summaryConfig{Step: "fixture"}, AdvisoryLocks: got}}, {name: "none", sum: summary{Config: summaryConfig{Step: "none"}}}})
 	text := section(md, "Advisory locks")
 	for _, row := range []string{
-		"| fixture | owner-lock/project | 2 | 2 / 2 | 2 | 200 / 200 |",
+		"| fixture | owner-lock/project | 2 | 2 / 2,000 | 2 | 200 / 2,000 |",
 		"| fixture | duty-lease | 3 | 1 / 1 | 4 | 20 / 100 |",
 		"| none | - | - | - | - | - |",
 	} {
