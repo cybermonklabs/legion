@@ -1345,8 +1345,7 @@ stream's worst case comes back inside 1.2 seconds on the fastest of up to eight 
 the Agents page paints six hundred sessions inside 100 milliseconds while holding the main
 thread under 150 ms, the first load inside both of those bounds of up to twenty taken), and
 `e2e/large-document-cost.e2e.ts` (each press paints within 200 ms while typing, receiving a burst
-of remote edits and scrolling a 10,000-block document with 100 comment marks, with Chromium's
-CPU slowed 4×).
+of remote edits, and scrolling through a marked document sized to the server's element limit).
 `firefox-alone` and `webkit-alone` run `e2e/heavy-bodies.e2e.ts` in the other two engines.
 Each sets `default: false`, so a run that names no project holds none of their 52 rows, and each
 caps its own workers at one.
@@ -1355,15 +1354,16 @@ What holds a reading to a quiet machine is the run being one worker wide.
 `e2e/heavy-bodies.e2e.ts` or `e2e/nested-directive.e2e.ts` in a run of more than one worker,
 since four workers on one machine make a second of wall clock unmeasurable.
 `e2e/large-document-cost.e2e.ts` checks the same worker count directly.
-Before the app phases, it measures 50 presses in a bare 10,000-paragraph `contenteditable` at
-2× in a 1440×900 viewport, 4× in a 390×844 viewport, and at the app phase's own setting.
-It prints the median, 75th percentile and slowest press of every phase, plus Event Timing for
-the bare pages, which have no pass threshold.
-For diagnostic app runs, set `LARGE_DOCUMENT_CPU_RATE` and `LARGE_DOCUMENT_VIEWPORT` (for
-example, `2` and `1440x900`); otherwise the row uses 4× and the project viewport.
-Set `LARGE_DOCUMENT_PROFILE=<directory>` to save one Chromium CPU profile per phase, the
-press timestamps that locate the slowest presses, requests by method and URL path, and React
-root commits with the changed state hooks and the number of commits within each press.
+`e2e/large-document-census.json` records the source block mix and the seed measured by the server;
+the row checks the generated markdown against that file before uploading it.
+The row takes five measurements with Chromium slowed 2× at 1440×900 and five at 4× at 390×844.
+Each run opens new pages, and measures 50 presses in a bare `contenteditable` with the same block
+sequence as the app document.
+The row prints the press count, 75th percentile, slowest press, and long tasks for each app phase
+and the bare element, followed by all five slowest presses and their fourth smallest for each setting and phase.
+Every app press must still meet the 200 ms bound; the bare element has no pass threshold.
+Set `LARGE_DOCUMENT_PROFILE=<directory>` to save Chromium CPU profiles for the first run at each
+setting, with press timestamps, requests by method and URL path, and app React root commits.
 `e2e/agent-workspace-timing.e2e.ts` takes that one worker from the command that runs it.
 `bun run e2e:clock` is the command that runs all three projects, and it names `--workers=1`
 beside them; one file in one engine is
