@@ -33,19 +33,9 @@ func TestAgentV2CreatesUnassignedIssueAndNamedAsk(t *testing.T) {
 	invalid := agentRequest(t, handler, http.MethodPost, "/api/v2/issues/"+issue.Key+"/asks", map[string]any{
 		"question": "V2 unknown recipient?", "asked_of": "unknown@example.com", "actor": sessionActor(),
 	}, "agent-token")
-	if invalid.Code != http.StatusBadRequest {
-		t.Fatalf("invalid ask: %d %s", invalid.Code, invalid.Body.String())
-	}
-	if got := decodeBody[apiErrorBody](t, invalid).Code; got != "ASSIGNEE_NOT_ALLOWED" {
-		t.Fatalf("invalid ask code = %q", got)
-	}
+	expectRefusal(t, "v2 unknown recipient", invalid, http.StatusBadRequest, "ASSIGNEE_NOT_ALLOWED")
 	conflict := agentRequest(t, handler, http.MethodPost, "/api/v2/issues", map[string]any{
 		"project": "CORE", "title": "V2 conflict", "unassigned": true, "assignee": "bob@example.com", "actor": sessionActor(),
 	}, "agent-token")
-	if conflict.Code != http.StatusBadRequest {
-		t.Fatalf("conflicting issue: %d %s", conflict.Code, conflict.Body.String())
-	}
-	if got := decodeBody[apiErrorBody](t, conflict).Code; got != "INVALID_ISSUE" {
-		t.Fatalf("conflicting issue code = %q", got)
-	}
+	expectRefusal(t, "v2 unassigned with assignee", conflict, http.StatusBadRequest, "INVALID_ISSUE")
 }

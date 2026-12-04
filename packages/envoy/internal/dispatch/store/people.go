@@ -8,7 +8,6 @@ import (
 	"strings"
 	"time"
 	"unicode"
-	"unicode/utf8"
 
 	"github.com/jackc/pgx/v5"
 
@@ -71,44 +70,29 @@ func (s *PgPeopleStore) retirePlainBeforeSignIn(ctx context.Context, email strin
 	return nil
 }
 
-// Person names are rendered in the directory. Bound them and remove terminal and bidi controls
-// while retaining other Unicode characters, including joiners used in names and emoji.
+// MaxPersonNameRunes is the most Unicode code points a stored person name keeps.
+const MaxPersonNameRunes = 256
+
+// safePersonName is the name a sign-in stores, which every token reads from the directory. It
+// drops control characters (Cc) and invisible format characters (Cf, which include the bidi
+// controls and the tag characters that can carry hidden text), keeping the zero-width
+// non-joiner and joiner that names and emoji use, and then keeps at most MaxPersonNameRunes
+// code points.
 func safePersonName(name string) string {
-	const maxNameRunes = 256
-	count, size := 0, 0
-	changed := false
-	for _, r := range name {
-		if unicode.IsControl(r) || unicode.Is(unicode.Bidi_Control, r) {
-			changed = true
-			continue
+	name = strings.Map(func(r rune) rune {
+		if unicode.IsControl(r) || (unicode.Is(unicode.Cf, r) && r != '\u200c' && r != '\u200d') {
+			return -1
 		}
-		if count == maxNameRunes {
-			changed = true
-			break
+		return r
+	}, name)
+	count := 0
+	for i := range name {
+		if count == MaxPersonNameRunes {
+			return name[:i]
 		}
 		count++
-		size += utf8.RuneLen(r)
 	}
-	if !changed {
-		return name
-	}
-	if size == 0 {
-		return ""
-	}
-	var out strings.Builder
-	out.Grow(size)
-	count = 0
-	for _, r := range name {
-		if unicode.IsControl(r) || unicode.Is(unicode.Bidi_Control, r) {
-			continue
-		}
-		if count == maxNameRunes {
-			break
-		}
-		out.WriteRune(r)
-		count++
-	}
-	return out.String()
+	return name
 }
 
 // SignIn records a sign-in through a Cognito sign-in pool, replacing any membership email held

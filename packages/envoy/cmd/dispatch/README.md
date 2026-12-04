@@ -6948,7 +6948,7 @@ Each item below names a path with its method and identity, then its purpose.
 
   Every authenticated token permitted to read the present may list signed-in people, as `[{name, email}]` sorted by email.
   `name` is null until a sign-in supplies a name claim.
-  A name retains at most 256 Unicode code points after control and bidirectional-control characters are removed.
+  A stored name keeps at most `store.MaxPersonNameRunes` code points after control characters and invisible format characters other than the zero-width joiner and non-joiner are removed.
   A later sign-in without a name keeps the stored name for the same account.
   A token pinned to a past time receives `403 AS_OF_TOKEN_NOT_SERVED`: this directory has no history.
 

@@ -85,3 +85,27 @@ func TestSignInSanitizesProviderName(t *testing.T) {
 		t.Fatalf("name after controls-only claim = %v, want %q", got, want)
 	}
 }
+
+func TestSafePersonNameDropsInvisibleFormatCharacters(t *testing.T) {
+	t.Parallel()
+	for _, tc := range []struct {
+		name, in, want string
+	}{
+		{"zero-width space", "Sam\u200bOne", "SamOne"},
+		{"word joiner and invisible operators", "A\u2060B\u2061C\u2064D", "ABCD"},
+		{"byte order mark", "\ufeffSam", "Sam"},
+		{"tag characters spelling text", "Sam\U000E0068\U000E0069\U000E007F", "Sam"},
+		{"soft hyphen", "Sa\u00adm", "Sam"},
+		{"bidi controls", "\u202eSam\u2066\u200f", "Sam"},
+		{"zero-width joiner and non-joiner kept", "\U0001F469\u200d\U0001F52C a\u200cb", "\U0001F469\u200d\U0001F52C a\u200cb"},
+		{"plain name unchanged", "Sam One", "Sam One"},
+	} {
+		if got := safePersonName(tc.in); got != tc.want {
+			t.Errorf("%s: safePersonName(%q) = %q, want %q", tc.name, tc.in, got, tc.want)
+		}
+	}
+	long := strings.Repeat("界", MaxPersonNameRunes+10)
+	if got := safePersonName("\u200b" + long); got != strings.Repeat("界", MaxPersonNameRunes) {
+		t.Errorf("long name kept %d code points, want %d", len([]rune(got)), MaxPersonNameRunes)
+	}
+}
