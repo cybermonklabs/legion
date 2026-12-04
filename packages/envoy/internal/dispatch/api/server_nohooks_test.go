@@ -3,8 +3,11 @@
 package api
 
 import (
+	"context"
 	"net/http"
 	"testing"
+
+	"github.com/sjawhar/envoy/internal/dispatch/docs"
 )
 
 // buildTags is the build tags this test binary was built with: none, the production build.
@@ -27,4 +30,12 @@ func applyTestServerHooks(*DepsInput, testServerOptions) {}
 func quiesceDocumentRooms(t *testing.T, _ http.Handler) {
 	t.Helper()
 	t.Skip("closing the document rooms needs the testhooks build (POST /api/v1/artifacts/_test/quiesce)")
+}
+
+// documentsIdle skips the test: the quiet wait reads a document service's work through
+// docs.Service.IdleForTest, which only the testhooks build holds.
+func documentsIdle(t testing.TB, _ context.Context, _ *docs.Service) error {
+	t.Helper()
+	t.Skip("waiting out a document service's work needs the testhooks build (docs.Service.IdleForTest)")
+	return nil
 }

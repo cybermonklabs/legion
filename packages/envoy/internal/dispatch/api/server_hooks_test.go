@@ -3,9 +3,11 @@
 package api
 
 import (
+	"context"
 	"net/http"
 	"testing"
 
+	"github.com/sjawhar/envoy/internal/dispatch/docs"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 )
 
@@ -48,4 +50,12 @@ func newTestHandlerWithTestHooks(t *testing.T) (http.Handler, *store.Store) {
 func quiesceDocumentRooms(t *testing.T, handler http.Handler) {
 	t.Helper()
 	asOfWrite(t, handler, http.MethodPost, "/api/v1/artifacts/_test/quiesce", nil, "alice")
+}
+
+// documentsIdle is the quiet wait's read of a document service (quietBusy): it waits out the
+// updates and appends documents has not taken yet, and answers an error naming a settlement that
+// runs or is armed (docs.Service.IdleForTest, which only this build holds). The production build's
+// twin skips the test.
+func documentsIdle(_ testing.TB, ctx context.Context, documents *docs.Service) error {
+	return documents.IdleForTest(ctx)
 }

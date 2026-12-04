@@ -95,7 +95,9 @@ func measureIssueAskRepair(t *testing.T, f repairFixture, tracer *storetest.XidT
 // newRepairFixtureOn is newRepairFixtureSettlingAfter on a pool tracer traces (storetest.Traced),
 // so the repair's xid window can be measured on it (issue_ask_repair_xid_window_test.go); a nil
 // tracer leaves the pool untraced. Its rooms never idle out (repairRoomsNeverIdleOut), so a room
-// of the fixture leaves residency only through a close.
+// of the fixture leaves residency only through a close. Its server is registered for the quiet
+// wait (registerQuietServer), which that measurement waits on first, and its background work is
+// waited out once the test ends, as Register's Wait waits it out.
 func newRepairFixtureOn(t *testing.T, settle time.Duration, tracer pgx.QueryTracer) repairFixture {
 	t.Helper()
 	return newRepairFixtureWith(t, settle, tracer, "")

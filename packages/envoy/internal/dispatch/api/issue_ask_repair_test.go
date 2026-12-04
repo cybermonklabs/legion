@@ -29,12 +29,14 @@ import (
 // latest closer, restored by its reopener, and, on a closed issue whose document another
 // process's room wrote, the close's final sweep.
 
-// repairFixture is a server the repair runs against, with the dependencies it is handed.
+// repairFixture is a server the repair runs against, with the dependencies it is handed and the
+// server register mounted, whose background work a test may run on.
 type repairFixture struct {
 	handler   http.Handler
 	database  *store.Store
 	documents *docs.Service
 	deps      Deps
+	served    *server
 }
 
 func newRepairFixture(t *testing.T) repairFixture {
@@ -86,8 +88,10 @@ func newRepairFixtureWith(t *testing.T, settle time.Duration, tracer pgx.QueryTr
 		t.Fatalf("new API dependencies: %v", err)
 	}
 	mux := http.NewServeMux()
-	t.Cleanup(Register(mux, t.Context(), deps).Wait)
-	return repairFixture{handler: mux, database: database, documents: documents, deps: deps}
+	served := register(mux, t.Context(), deps)
+	registerQuietServer(t, database, served, documents)
+	t.Cleanup(served.waitBackground)
+	return repairFixture{handler: mux, database: database, documents: documents, deps: deps, served: served}
 }
 
 // repairActor is a session actor with every field an actor carries, so a record naming it proves

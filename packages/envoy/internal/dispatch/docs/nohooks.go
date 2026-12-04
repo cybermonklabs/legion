@@ -4,9 +4,19 @@ package docs
 
 import (
 	"context"
+	"time"
 
 	"github.com/jackc/pgx/v5"
+
+	"github.com/sjawhar/envoy/internal/clock"
 )
+
+// roomSettleDue is empty: the production build keeps no settlement's due time, which only the
+// testhooks build's IdleForTest reads. The testhooks build's twin holds it.
+type roomSettleDue struct{}
+
+// arm does nothing: the production build keeps no due time.
+func (*roomSettleDue) arm(clock.Clock, time.Duration) {}
 
 // settleSeams is empty: the production build sets no hook in a settlement. The testhooks build's
 // twin holds the three a test sets (AfterSettleLockForTest, BeforeSettleStartForTest,
