@@ -1624,9 +1624,10 @@ func (r *workerTakeoverRig) stageOwedWork() pgx.Tx {
 // cancelStagedWaiters cancels each statement of C that waits on a lock the staged transaction
 // holds, and waits until none is left and no statement of C still runs, so that no update C sent
 // before it stopped commits after the staged work: SIGSTOP stops C's process, not its Postgres
-// backends. A statement of C that waits on another session's lock is left alone. The wait holds
-// once its read has found nothing for stagedWaitersQuiet, which a statement C sent just before it
-// stopped reaches its backend within.
+// backends. A statement of C that waits on another session's lock is left alone. The waiters are
+// read from the lock queue (pg_blocking_pids), because a waiting backend's wait_event_type can read
+// no wait (packages/envoy/lockwaittest). The wait holds once its read has found nothing for
+// stagedWaitersQuiet, which a statement C sent just before it stopped reaches its backend within.
 func (r *workerTakeoverRig) cancelStagedWaiters(seed pgx.Tx) {
 	r.t.Helper()
 	ctx := testwait.Context(r.t)
@@ -1641,7 +1642,7 @@ func (r *workerTakeoverRig) cancelStagedWaiters(seed pgx.Tx) {
 			if err := r.database.Pool.QueryRow(ctx, `
 				with activity as materialized (
 					select pid, application_name, query, state,
-					       case when wait_event_type = 'Lock' then pg_blocking_pids(pid) end as blockers
+					       pg_blocking_pids(pid) as blockers
 					from pg_stat_activity
 					where datname = current_database() and starts_with(application_name, $1)
 				)
@@ -1649,7 +1650,7 @@ func (r *workerTakeoverRig) cancelStagedWaiters(seed pgx.Tx) {
 				                         case when $2 = any(blockers) then 'cancel sent: ' || pg_cancel_backend(pid)::text
 				                              else 'still running' end, query))
 				from activity
-				where $2 = any(blockers) or (state = 'active' and coalesce(cardinality(blockers), 0) = 0)
+				where $2 = any(blockers) or (state = 'active' and cardinality(blockers) = 0)
 			`, takeoverWorkerC, blocker).Scan(&pending); err != nil {
 				r.t.Fatalf("read C's statements before committing the staged work: %v", err)
 			}
