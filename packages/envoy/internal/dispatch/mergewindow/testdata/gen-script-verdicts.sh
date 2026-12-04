@@ -27,14 +27,14 @@ set -euo pipefail
 cat "$SCRIPT_VERDICT_PAGE"
 GH
 chmod +x "$work/bin/gh"
-printf '{"pull_request":{"number":20,"base":{"ref":"main"}}}' > "$work/event.json"
+printf '{"pull_request":{"number":20,"base":{"ref":"main"},"head":{"ref":"twenty"}},"repository":{"default_branch":"main"}}' > "$work/event.json"
 commit=$(git -C "$root" rev-parse HEAD)
 about="priority-conflicts.sh at $commit; bash packages/envoy/internal/dispatch/mergewindow/testdata/gen-script-verdicts.sh"
 cases=(m_conflict m_new m_far m_apart m_inside m_moved m_shared m_rename m_samename m_shortedit m_shortsame m_shortinside m_literal m_binedit m_binary m_binsame m_file m_dep)
 protected=(p11 p12 p14 p15 p16 p17 p18 p19 p40 p41 p50 p60)
 for case in "${cases[@]}"; do
   for p in "${protected[@]}"; do
-    jq -n --arg head "${sha[$p]}" --argjson number "${p#p}" '{data:{repository:{pullRequests:{pageInfo:{hasNextPage:false,endCursor:null},nodes:[{number:$number,title:"fixture",headRefOid:$head,reviewDecision:"APPROVED",isInMergeQueue:false}]}}}}' > "$work/page.json"
+    jq -n --arg head "${sha[$p]}" --argjson number "${p#p}" '{data:{repository:{pullRequests:{pageInfo:{hasNextPage:false,endCursor:null},nodes:[{number:$number,title:"fixture",headRefOid:$head,baseRefName:"main",reviewDecision:"APPROVED",isInMergeQueue:false}]}}}}' > "$work/page.json"
     status=0
     env -u GIT_DIR -u GIT_WORK_TREE -u GIT_INDEX_FILE PATH="$work/bin:$PATH" \
       SCRIPT_VERDICT_PAGE="$work/page.json" GH_TOKEN=fixture GH_RETRY_SECONDS=0 \
