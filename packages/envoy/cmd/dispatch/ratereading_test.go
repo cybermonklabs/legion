@@ -1736,8 +1736,7 @@ func TestRateReadingRejectsConflictingWindows(t *testing.T) {
 // second installation among them, on that installation's error line too. A line whose counters
 // were read carries graphql_points_own beside graphql_own: the points the process's own GraphQL
 // queries raised GitHub's used count by in the window, 6 for the second of the API's two queries,
-// and none for the first, which set the count the second rose from. Each member the line carried
-// before is there as it was.
+// and none for the first, which set the count the second rose from.
 func TestTheReadingLineCarriesTheAppJWTCountAndTheGraphQLPoints(t *testing.T) {
 	t.Parallel()
 	start := time.Now().Truncate(time.Second)

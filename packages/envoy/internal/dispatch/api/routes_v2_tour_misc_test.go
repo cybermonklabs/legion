@@ -243,9 +243,8 @@ func miscTourSteps() []tourStep {
 			},
 		},
 		{
-			// A broker-issued token that names a service and no person, one of the two credentials
-			// the route answers (R5 of dispatch://INFRA-7392/spec), reads a page holding a merged
-			// head's repository.
+			// The broker token of an account entry that names no person and no project, one of the
+			// two credentials the route answers, reads a page holding a merged head's repository.
 			Method: http.MethodGet, Pattern: "/covered-repositories", Status: http.StatusOK,
 			Setup: func(t *testing.T, tour *routeTour) tourRequest {
 				seedExec(t, tour.database, "a merged head of the tour", `

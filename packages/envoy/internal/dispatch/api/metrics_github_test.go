@@ -16,18 +16,17 @@ import (
 	"github.com/sjawhar/envoy/internal/metrics"
 )
 
-// A server built with the process's registry and its one Counter serves on /metrics each call
-// made through the Counter's transport: a read with a registered installation token, a call the
-// App's JWT signs, a pair of GraphQL queries whose second raised GitHub's used count by 12, and a
-// search, each under its installation, the budget GitHub named, its caller kind and its status
-// class, with the time each took by budget and caller kind and the GraphQL points by installation
-// and caller kind. No series names a repository, a path or a token. The top bucket of the time is
-// the GitHub client's own bound on a call.
+// The process's registry, with RegisterGitHubCalls run on it and the process's one Counter,
+// serves on /metrics each call made through the Counter's transport: a read with a registered
+// installation token, a call the App's JWT signs, a pair of GraphQL queries whose second raised
+// GitHub's used count by 12, and a search, each under its installation, the budget GitHub named,
+// its caller kind and its status class, with the time each took by budget and caller kind and the
+// GraphQL points by installation and caller kind. No series names a repository, a path or a token.
+// The top bucket of the time is the GitHub client's own bound on a call.
 func TestMetricsServeEachGitHubCountByInstallationBudgetAndCaller(t *testing.T) {
 	t.Parallel()
 	registry, counter := metrics.New(), githubrate.NewCounter()
-	served := register(http.NewServeMux(), t.Context(), Deps{Metrics: registry, GitHubRate: counter})
-	t.Cleanup(func() { waitBackgroundOf(t, served) })
+	RegisterGitHubCalls(registry, counter)
 
 	reset := strconv.FormatInt(time.Now().Add(time.Hour).Unix(), 10)
 	var queries atomic.Int64

@@ -266,13 +266,8 @@ type Deps struct {
 	// that runs no outbox.
 	OutboxPublishes bool
 	// Metrics is the process's registry, which register adds the gauges of the mention sends held
-	// behind an earlier event to (registerHeldGauges), and the series of the process's calls to
-	// GitHub (registerGitHubCalls); nil adds none, as this package's tests run.
+	// behind an earlier event to (registerHeldGauges); nil adds none, as this package's tests run.
 	Metrics *metrics.Registry
-	// GitHubRate is the process's one count of its calls to GitHub (DepsInput.GitHubRate), whose
-	// recorder register sets to count each call on Metrics (registerGitHubCalls); nil records
-	// none.
-	GitHubRate *githubrate.Counter
 	// AnswersLatency times each answers read this process serves, GET
 	// /api/v1/agents/{session_id}/answers and GET /api/v2/agents/{session_id}/answers alike
 	// (sessionAnswersRoute, sessionAnswersV2Route), from the moment it enters the route's handler
@@ -403,8 +398,8 @@ type DepsInput struct {
 	GitHubAPIBase string
 	OIDC          ServiceTokenVerifier
 	// GitHubRate is the process's one count of its calls to GitHub, which the GitHub client
-	// counts on (githubapp.WithRateCounter) and the rate reading reports; see Deps.GitHubRate. Nil
-	// counts none.
+	// counts on (githubapp.WithRateCounter), the rate reading reports and the GitHub series on
+	// /metrics record (RegisterGitHubCalls, which cmd/dispatch calls); nil counts none.
 	GitHubRate *githubrate.Counter
 	// BrokerTokens decides a broker-issued DPoP token; nil where no broker is configured. See
 	// Deps.BrokerTokens; cmd/dispatch builds it (brokerTokenVerifier).
@@ -562,7 +557,6 @@ func NewDeps(input DepsInput) (Deps, error) {
 		ListenerRosterUncached: input.ListenerRosterUncached,
 		OutboxPublishes:        input.OutboxPublishes,
 		Metrics:                input.Metrics,
-		GitHubRate:             input.GitHubRate,
 		AnswersLatency:         input.AnswersLatency,
 		DashboardEntry:         input.DashboardEntry,
 		BuildCommit:            input.BuildCommit,
@@ -1208,7 +1202,6 @@ func register(mux RouteMux, lifetime context.Context, deps Deps) *server {
 	s.takeBootMark()
 	s.mentions = s.startMentionSender()
 	s.registerHeldGauges(deps.Metrics)
-	registerGitHubCalls(deps.Metrics, deps.GitHubRate)
 	s.unguardedReplacements = registerUnguardedReplacements(deps.Metrics)
 	s.unguardedFileReplacements = registerUnguardedFileReplacements(deps.Metrics)
 	s.resultRolesNamed = registerResultRolesNamed(deps.Metrics)

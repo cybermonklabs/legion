@@ -1,10 +1,10 @@
 package api
 
 // covered_repositories_test.go holds GET /api/v2/covered-repositories (covered_repositories.go) to
-// R4 and R5 of dispatch://INFRA-7392/spec: the set is every repository of a stored pull request
-// head, in any state, and every project's default repository, each in lower case and under its
-// canonical name, sorted and paged; and only a caller that proves a service and no person reads
-// it.
+// what it answers and to whom: the set is every repository of a stored pull request head, in any
+// state, and every project's default repository, each in lower case and under its canonical name,
+// sorted and paged; and only a verified service-account token and the broker token of an account
+// entry that names no person and no project read it.
 
 import (
 	"fmt"
@@ -172,13 +172,15 @@ func firstOf(repos []string) string {
 	return repos[0]
 }
 
-// The route answers a caller that proves a service and no person, and no other (R5): a verified
-// service-account token and an account entry's broker token, which names a service
-// (system:serviceaccount:<namespace>:<name>) and no person under the project scope named with no
-// project, read the set, which holds a private project's default repository; a person signed in
-// at a browser, a personal token, a session's broker token acting for its person, the
-// deployment's shared token and the broker token of a machine nobody signed in on, which names its
-// fleet as its service and no person under the project scope person, are each 403
+// The route answers two callers and no other: a verified service-account token and an account
+// entry's broker token, which names a service (system:serviceaccount:<namespace>:<name>) and no
+// person under the project scope named with no project, read the set, which holds a private
+// project's default repository. A person signed in at a browser, a personal token, a session's
+// broker token acting for its person, the deployment's shared token, the broker token of a machine
+// nobody signed in on, which names its fleet as its service and no person under the project scope
+// person, a job's broker token under the project scope named with its one project, a job's broker
+// token under the project scope public, and the read entry's broker token under the project scope
+// none, each of the last four naming a service and no person, are each 403
 // SERVICE_CALLER_REQUIRED, and a request with no credential is 401 NO_IDENTITY, as on every route.
 // No refusal names the private project: not its key, its name or its repository.
 func TestTheCoveredRepositoriesRefuseACallerThatProvesNoService(t *testing.T) {
@@ -253,6 +255,23 @@ func TestTheCoveredRepositoriesRefuseACallerThatProvesNoService(t *testing.T) {
 		{
 			name:   "the broker token of a machine nobody signed in on, naming a service under the project scope person",
 			call:   broker(serviceOnlyToken, "a-token-of-a-machine-nobody-signed-in-on"),
+			status: http.StatusForbidden, code: apicode.ServiceCallerRequired,
+		},
+		{
+			name:   "a job's broker token, naming a service and no person under the project scope named with its one project",
+			call:   broker(liveJobNamedToken, "a-token-of-a-named-job"),
+			status: http.StatusForbidden, code: apicode.ServiceCallerRequired,
+		},
+		{
+			name: "a job's broker token, naming a service and no person under the project scope public",
+			call: broker(func(jkt string) ciphertoken.Introspection {
+				return liveJobPublicToken(jkt)
+			}, "a-token-of-a-public-job"),
+			status: http.StatusForbidden, code: apicode.ServiceCallerRequired,
+		},
+		{
+			name:   "the read entry's broker token, naming a service and no person under the project scope none",
+			call:   broker(readOnlyToken, "a-token-of-the-read-entry"),
 			status: http.StatusForbidden, code: apicode.ServiceCallerRequired,
 		},
 		{

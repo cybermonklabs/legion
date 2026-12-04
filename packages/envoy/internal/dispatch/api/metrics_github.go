@@ -7,7 +7,7 @@ import (
 )
 
 // The series of the process's calls to GitHub, each told to the recorder of the process's one
-// githubrate.Counter (registerGitHubCalls). No label holds a repository, a path or a token: the
+// githubrate.Counter (RegisterGitHubCalls). No label holds a repository, a path or a token: the
 // installation is GitHub's installation id, app-<id> for a call the App's JWT signs, or none; the
 // resource is the budget GitHub's X-RateLimit-Resource names, or none; the caller is one of the
 // process's fixed caller kinds (githubrate.WithCaller); and the status class is one of five.
@@ -22,13 +22,15 @@ const (
 // it lands in the top bucket or past it.
 var gitHubRequestBuckets = []float64{0.05, 0.1, 0.25, 0.5, 1, 2.5, 5, 10, githubapp.RequestTimeout.Seconds()}
 
-// registerGitHubCalls adds the three series of the process's calls to GitHub to registry and
+// RegisterGitHubCalls adds the three series of the process's calls to GitHub to registry and
 // sets counter's recorder to count each call there: envoy_dispatch_github_requests_total by
 // installation, resource, caller and status class; envoy_dispatch_github_request_seconds by
 // resource and caller; and envoy_dispatch_github_graphql_points_total, the points a GraphQL call
-// raised GitHub's used count by, by installation and caller. A nil registry, as this package's
-// tests run, or a nil counter, registers and sets nothing.
-func registerGitHubCalls(registry *metrics.Registry, counter *githubrate.Counter) {
+// raised GitHub's used count by, by installation and caller. cmd/dispatch calls it once, where it
+// makes the registry, before it builds any GitHub client or starts any loop, since a call the
+// Counter sees before its recorder is set is in no series; a second call would add each series to
+// registry a second time. A nil registry or a nil counter registers and sets nothing.
+func RegisterGitHubCalls(registry *metrics.Registry, counter *githubrate.Counter) {
 	if registry == nil || counter == nil {
 		return
 	}

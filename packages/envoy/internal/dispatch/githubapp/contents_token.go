@@ -42,12 +42,12 @@ func (c *Client) repositoryScopedToken(ctx context.Context, owner, repo, permiss
 	if err != nil {
 		return "", time.Time{}, err
 	}
-	appCtx, jwt, err := c.appJWT(ctx)
+	jwt, err := c.appJWT()
 	if err != nil {
 		return "", time.Time{}, err
 	}
 	if access == "write" {
-		granted, err := c.installationGrant(appCtx, id, jwt)
+		granted, err := c.installationGrant(ctx, id, jwt)
 		if err != nil {
 			return "", time.Time{}, err
 		}
@@ -75,7 +75,7 @@ func (c *Client) repositoryScopedToken(ctx context.Context, owner, repo, permiss
 		return "", time.Time{}, err
 	}
 	target := c.base + "/app/installations/" + strconv.FormatInt(id, 10) + "/access_tokens"
-	body, status, header, err = c.request(appCtx, AppScope, http.MethodPost, target, "Bearer "+jwt, mediaTypeJSON, "", bytes.NewReader(payload), responseLimit)
+	body, status, header, err = c.request(ctx, AppScope, http.MethodPost, target, "Bearer "+jwt, mediaTypeJSON, "", bytes.NewReader(payload), responseLimit)
 	if err != nil {
 		return "", time.Time{}, err
 	}

@@ -2,7 +2,7 @@
 
 package main
 
-// The live proof of INFRA-7392's GitHub call counts and covered repositories: each test starts the
+// The live proof of the server's GitHub call counts and covered repositories: each test starts the
 // real envoy-dispatch process on a Postgres database of its own, behind the TLS front door of
 // served_addresses_e2e_test.go's rig (newE2ERig, e2eRig.start), signs a person in through
 // packages/envoy/cmd/dev-oidc-issuer where a step needs one, checks broker tokens against the stub
@@ -15,7 +15,8 @@ package main
 //     issue's pull request head there, a signed-in person reads a pull request through
 //     /api/github/rest/*, and GET /metrics then counts each read under its own caller kind,
 //     results and proxy, in envoy_dispatch_github_requests_total and
-//     envoy_dispatch_github_request_seconds.
+//     envoy_dispatch_github_request_seconds, and the rate reading's first pass, which starts with
+//     the process, under rate_reading and the App, app-4242.
 //   - TestGitHubCountsServerListsTheCoveredRepositoriesToAService reads GET
 //     /api/v2/covered-repositories with an account entry's broker token, which names a service,
 //     system:serviceaccount:<namespace>:<name>, and no person under the project scope named with
@@ -364,7 +365,7 @@ func TestGitHubCountsServerCountsResultsAndProxyCallsApart(t *testing.T) {
 		}
 	})
 
-	t.Run("GET /metrics counts the results read's and the proxy's calls under their own callers", func(t *testing.T) {
+	t.Run("GET /metrics counts the results read's and the proxy's calls under their own callers, and the rate reading's first pass under the App", func(t *testing.T) {
 		answer := server.direct(t, http.MethodGet, "/metrics", "", nil, "")
 		if answer.status != http.StatusOK {
 			t.Fatalf("GET /metrics answered %s", answer)
@@ -387,6 +388,18 @@ func TestGitHubCountsServerCountsResultsAndProxyCallsApart(t *testing.T) {
 			if timed < max(requests, 1) {
 				t.Errorf("envoy_dispatch_github_request_seconds counts %v calls under caller %q, want at least one and no fewer than the %v of installation %s its requests count", timed, caller.kind, requests, countsInstallation)
 			}
+		}
+		// The rate reading's first pass, which starts with the process, lists the App's
+		// installations under the App's JWT, which GitHub charges to the App, so the series count it
+		// under the App, app-<id> (githubAppEnv's DISPATCH_APP_ID, 4242), and its caller kind. That
+		// the recorder is set before the pass starts is held by main's source
+		// (TestMainSetsTheGitHubCallRecorderBeforeAnyClientOrLoop), since a live process counts the
+		// pass with the recorder set either side of the router's build.
+		const app = "app-4242"
+		reading := counted(samples, "envoy_dispatch_github_requests_total", map[string]string{"caller": "rate_reading", "installation": app})
+		t.Logf("caller rate_reading: envoy_dispatch_github_requests_total{caller=\"rate_reading\",installation=%q} sums %v", app, reading)
+		if reading < 1 {
+			t.Errorf("envoy_dispatch_github_requests_total counts %v calls of the rate reading under %s, want its first pass's installation list at least", reading, app)
 		}
 	})
 }

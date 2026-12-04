@@ -681,8 +681,7 @@ type Reading struct {
 // after it. A line that names no installation, a failed or empty list's, names no permissions; one
 // that does names them as an object, {} where the list named none. Where AppJWT is set, every line
 // ends with app_jwt_own, the program's calls under the App's JWT by caller kind, a failed one's
-// too, since those calls are the App's and not the installation's. A program that sets neither map
-// writes the line it wrote before they were added.
+// too, since those calls are the App's and not the installation's.
 func Write(log *slog.Logger, r Reading) {
 	attrs := []slog.Attr{
 		slog.String("program", r.Program),

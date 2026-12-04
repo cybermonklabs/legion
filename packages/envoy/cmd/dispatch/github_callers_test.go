@@ -38,23 +38,22 @@ import (
 
 // Every caller of the GitHub client in the server counts its calls under a caller kind of its own
 // (githubrate.WithCaller), and no call counts as other or, where a narrower kind names its
-// caller, as api (INFRA-7392, R2). Each row drives one caller once, built as main builds it, against
-// one counting fake GitHub (serverRateGitHub, the rate reading's), whose Counter tells a recorder
-// the kind of every call (githubrate.Counter.SetRecorder), and reads the kinds recorded while the
-// row ran: the row fails where any call of its caller counts under another kind than its own, and
-// where its caller made no call at all.
+// caller, as api. Each row drives one caller once, built as main builds it, against one counting
+// fake GitHub (serverRateGitHub, the rate reading's), whose Counter tells a recorder the kind of
+// every call (githubrate.Counter.SetRecorder), and reads the kinds recorded while the row ran: the
+// row fails where any call of its caller counts under another kind than its own, and where its
+// caller made no call at all.
 //
 // The rows are the callers of every call site of the GitHub client, as
 //
 //	git grep -n -E '\b(client|github|GitHub)\.(AppIdentity|ArtifactZip|Branch|CheckRun|CheckSource|ClosePullRequest|CommitCheckRuns|CommitCheckSuites|CommitOnBranch|CommitStatuses|CreateCheckRun|CreateIssueComment|DefaultBranch|Deliveries|DeliveryPermissions|Dir|DirFiles|File|GraphQL|HasCommit|Installation|Installed|ListInstallationRepositoriesByID|ListInstallations|ListIssueCommentsSince|NewestIssueCloseEventSince|Read|ReadConditionalWithin|ReadInstallations|ReadPastHold|ReadWithin|Redeliver|Ref|RepositoryChecksToken|RepositoryContentsToken|RepositoryPullRequestsToken|RepositoryToken|RepositoryTokenWithStatuses|Token|UpdateCheckRunOutput)\b' -- 'packages/envoy/internal/dispatch/*.go' 'packages/envoy/cmd/dispatch/*.go' ':!*_test.go' ':!packages/envoy/internal/dispatch/githubapp/*'
 //
-// finds them: 76 lines, which are 75 call sites and one comment (delivery/github_prs.go). Two of
-// the call sites are method values, the token mints the merge window evaluator hands its token
-// cache (mergewindow/evaluator.go). The methods are every exported githubapp.Client method that
-// sends a request: each `func (c *Client)` of the package but RequestDeadline, TokenScope,
-// RateBucket, OwnCalls, AppJWTCalls and SecondaryUntil, which read the client's own state. The
-// call sites are grouped by the code path that reaches each one, one row for each path a tag of
-// its own covers:
+// finds them. Two of the call sites are method values, the token mints the merge window evaluator
+// hands its token cache (mergewindow/evaluator.go). The methods are every exported
+// githubapp.Client method that sends a request: each `func (c *Client)` of the package but
+// RequestDeadline, TokenScope, RateBucket, OwnCalls, AppJWTCalls and SecondaryUntil, which read
+// the client's own state. The call sites are grouped by the code path that reaches each one, one
+// row for each path a tag of its own covers:
 //
 //   - results: api/results_ci.go, from both results routes (deriveCIResults).
 //   - proxy: githubapi/proxy.go, from the proxy's mount (routes/router.go).
