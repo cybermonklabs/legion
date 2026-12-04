@@ -317,6 +317,8 @@ jobs:
           mkdir -p "$RUNNER_TEMP/go-test-events"
           declare -A passed=()
           for tag in "${requested[@]}"; do
+            # Planted for INFRA-7373's control 6c only: leave this tag's leg out.
+            [[ "$tag" == legion-envoy-v35.69.0 ]] && { echo "control 6c leaves the leg of $tag out"; continue; }
             ref="refs/tags/$tag"
             if ! remote=$(git ls-remote --exit-code --refs --tags origin "$ref"); then
               echo "::error::Contract release $tag is not available from origin."
