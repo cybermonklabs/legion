@@ -83,6 +83,15 @@ const stubSpecs = /\.stub\.e2e\.ts$/;
 // through the dev OIDC issuer alone: it runs only then, and every other multiprocess spec, which
 // signs in through dev sign-in, runs only without it.
 const signInSpecs = /\/signin\.multiprocess\.e2e\.ts$/;
+// The one spec that reads a pair of builds (e2e/two-builds.multiprocess.e2e.ts): it runs only in a
+// run that names a build B of its own, `DISPATCH_E2E_WEB_DIST_B` or `DISPATCH_E2E_BINARY_B` (whose
+// `web/` is then the dist B serves), the way the sign-in spec runs only under `oidc`. With neither,
+// B serves A's dist, and the file has no pair to test. Each is read as e2e/harness-processes.ts's
+// `webDistOf` reads it, so an empty value names no B there either.
+const twoBuildsSpecs = /\/two-builds\.multiprocess\.e2e\.ts$/;
+const namesBuildB = Boolean(
+  process.env.DISPATCH_E2E_WEB_DIST_B || process.env.DISPATCH_E2E_BINARY_B
+);
 if (harnessProcessCount === 2 && process.env.PLAYWRIGHT_BASE_URL) {
   throw new Error(
     "DISPATCH_E2E_PROCESSES=2 runs against two Dispatch servers of this run's own behind the " +
@@ -252,7 +261,8 @@ const testTimeout = 60_000;
 const actionTimeout = 45_000;
 
 // Two-process mode's one project: the multiprocess specs, in Chromium, the sign-in spec alone under
-// DISPATCH_E2E_SIGNIN=oidc and every other one without it.
+// DISPATCH_E2E_SIGNIN=oidc and every other one without it, the two-builds spec among them only
+// where the run names a B (`namesBuildB` above).
 //
 // `retries: 0`, against the one retry the run takes on CI, and for a reason of its own: the
 // `-alone` projects below also set it, but their argument is about the wall clock and does not
@@ -268,7 +278,12 @@ const multiprocessProjects = [
   {
     name: "chromium",
     testMatch: harnessSignIn === "oidc" ? signInSpecs : multiprocessSpecs,
-    testIgnore: harnessSignIn === "oidc" ? undefined : signInSpecs,
+    testIgnore:
+      harnessSignIn === "oidc"
+        ? undefined
+        : namesBuildB
+          ? signInSpecs
+          : [signInSpecs, twoBuildsSpecs],
     use: { ...devices["Desktop Chrome"] },
     retries: 0,
   },

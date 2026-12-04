@@ -123,8 +123,9 @@ export default defineConfig({
   worker: { format: "es", plugins: () => [notices.worker()] },
   define: {
     // Keep the entry chunk distinct across deployments, including no-source-change image rebuilds.
-    // DISPATCH_BUILD wins over GITHUB_SHA, which CI sets on every step, so one job can build two
-    // distinct dashboards of one commit (`bun run e2e:multiprocess`'s second build).
+    // DISPATCH_BUILD, where a caller sets it, wins over GITHUB_SHA, which CI sets on every step, so
+    // two builds of one commit can still carry distinct entry chunks. No script here sets it: the
+    // two-process rows take a B of their own from a release's web dist, not from this commit.
     __DISPATCH_BUILD__: JSON.stringify(
       process.env.DISPATCH_BUILD ?? process.env.GITHUB_SHA ?? Date.now().toString()
     ),

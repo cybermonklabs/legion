@@ -290,8 +290,6 @@ packages/dispatch/e2e/row-map.md
 # The blob report `--reporter=blob` writes, which the CI legs send to $RUNNER_TEMP through
 # PLAYWRIGHT_BLOB_OUTPUT_DIR and a run by hand leaves here (.github/workflows/dispatch-browser.yaml).
 packages/dispatch/blob-report/
-# The second dashboard build two-process browser runs serve (`bun run e2e:multiprocess`)
-packages/dispatch/web/dist-b/
 
 .superpowers/sdd/
 

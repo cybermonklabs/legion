@@ -61,7 +61,9 @@ import { signIn } from "./users";
  * `web/` beside `DISPATCH_E2E_BINARY_B`). B is never a second build of this tree. Before any row
  * the pair is read file by file (e2e/two-builds-pair.ts) and said: one build, where B's dist
  * equals A's, or two builds, with the lazily loaded files only the outgoing build of a roll holds
- * in each direction (its witnesses).
+ * in each direction (its witnesses). The file runs only in a run that names that B
+ * (`twoBuildsSpecs`, e2e/playwright.config.ts): without one, B serves A's dist and there is no
+ * pair to read.
  *
  * The walk rows open every route of the app with its page from one process and every `/assets/`
  * request pinned to the other. Each must render, ask for no asset that fails, and between the

@@ -318,8 +318,7 @@ names it in the broker's settings) starts `scripts/e2e/lib/held-port.py keep`
 first and sets `DISPATCH_E2E_LISTEN_FROM` to the keeper's unix socket: the
 server serves on the keeper's port.
 
-Two-process mode runs two Dispatch servers against the one database, behind a round-robin proxy,
-the way a rolling release serves a browser from two builds at once:
+Two-process mode runs two Dispatch servers against the one database, behind a round-robin proxy, the way a rolling release serves a browser from two builds at once:
 
 ```bash
 cd packages/dispatch
@@ -327,8 +326,7 @@ DATABASE_URL='postgres://postgres:dispatch@127.0.0.1:55432/dispatch_<issue>?sslm
   bun run e2e:multiprocess
 ```
 
-CI's multiprocess job runs it on the harness's own Postgres instead, with the disk stall the
-read-mark row needs, which a run by hand can do the same way:
+CI's multiprocess job runs it on the harness's own Postgres instead, with the disk stall the read-mark row needs, which a run by hand can do the same way:
 
 ```bash
 cd packages/dispatch
@@ -336,53 +334,59 @@ DISPATCH_E2E_PG_IMAGE=ghcr.io/cybermonklabs/legion/ci@sha256:2358fcba361ed2233a5
   DISPATCH_E2E_PG_STALL_DIR="$(mktemp -d)" bun run e2e:multiprocess
 ```
 
-It builds the dashboard twice (`web/dist`, and `web/dist-b` under another build id), then runs
-Playwright with `DISPATCH_E2E_PROCESSES=2`.
-Each half is a script you can call on its own: `bun run build:web-b` writes the second bundle,
-and `bun run e2e:multiprocess:run` runs Playwright over bundles that are already built, which
-is what CI's `dispatch-two-builds` job does after one `bun run build:web`, since its B is a
-previous build that brings its own web dist.
-The run is: Dispatch A on
-`DISPATCH_E2E_PORT_A` serving `web/dist`, Dispatch B on `DISPATCH_E2E_PORT_B` serving
-`DISPATCH_E2E_WEB_DIST_B` (here `web/dist-b`; default A's), and `e2e/round-robin-proxy.ts` on
-`DISPATCH_E2E_PORT`, which alternates requests and websockets between them. As every harness
-port, each is used as given when set and chosen by the OS when unset; the proxy starts before
-the servers, since both serve its origin, so A's and B's ports are held first (a
-`held-port.py keep` each) and each server serves on its keeper's port. Both servers sign
-cookies with one key the run generates, so a person stays signed in whichever answers.
-`DISPATCH_E2E_SERVER_BIN` runs a prebuilt `envoy-dispatch` instead of the one `run-server.sh`
-builds from this checkout, and `DISPATCH_E2E_BINARY_B` gives Dispatch B one of its own (the
-harness hands it on as B's `DISPATCH_E2E_SERVER_BIN`), so a run can put two builds of the server
-against the one database as `DISPATCH_E2E_WEB_DIST_B` puts two builds of the dashboard there;
-`scripts/e2e/dispatch-two-builds.sh` and the cross-build spec below are the proofs that use
-them. It runs
-the `*.multiprocess.e2e.ts` specs but the sign-in spec below, in Chromium, which the default run
-leaves out; arguments after `--` reach Playwright
-(`bun run e2e:multiprocess -- <name>.multiprocess.e2e.ts`). A spec
-pins a request to one process with the `X-Dispatch-E2E-Process: a|b` header or a whole browser
-context with the `dispatch-e2e-process` cookie, or splits a context with the `dispatch-e2e-page`
-and `dispatch-e2e-api` cookies (its page from one process, its API, sockets and `/auth` from the
-other), and reads which process served what from the proxy's `/_proxy/requests` and
-`/_proxy/sockets`; `e2e/harness-processes.ts` and `e2e/round-robin-proxy.ts` hold the whole
-contract. Any
-`DISPATCH_E2E_PROCESSES` other than `1`, `2` or unset is refused.
+It builds the contracts and the dashboard (`web/dist`), then runs Playwright with `DISPATCH_E2E_PROCESSES=2`.
+`bun run e2e:multiprocess:run` is that last part alone, over a dashboard that is already built, which is what CI's jobs run after their own `bun run build:web`.
+The run is: Dispatch A on `DISPATCH_E2E_PORT_A` serving `web/dist`, Dispatch B on `DISPATCH_E2E_PORT_B` serving `DISPATCH_E2E_WEB_DIST_B` (A's dist where it is unset), and `e2e/round-robin-proxy.ts` on `DISPATCH_E2E_PORT`, which alternates requests and websockets between them.
+As every harness port, each is used as given when set and chosen by the OS when unset.
+The proxy starts before the servers, since both serve its origin, so A's and B's ports are held first (a `held-port.py keep` each) and each server serves on its keeper's port.
+Both servers sign cookies with one key the run generates, so a person stays signed in whichever answers.
+`DISPATCH_E2E_SERVER_BIN` runs a prebuilt `envoy-dispatch` instead of the one `run-server.sh` builds from this checkout, and `DISPATCH_E2E_BINARY_B` gives Dispatch B one of its own (the harness hands it on as B's `DISPATCH_E2E_SERVER_BIN`), so a run can put two builds of the server against the one database.
+`scripts/e2e/dispatch-two-builds.sh` and the cross-build spec below are the proofs that use it.
+It runs the `*.multiprocess.e2e.ts` specs but the sign-in spec below, in Chromium, which the default run leaves out; arguments after `--` reach Playwright (`bun run e2e:multiprocess -- <name>.multiprocess.e2e.ts`).
+Of those, `e2e/two-builds.multiprocess.e2e.ts` runs only in a run that names a B of its own, with `DISPATCH_E2E_WEB_DIST_B` or `DISPATCH_E2E_BINARY_B`, the way the sign-in spec runs only under `oidc`: without one, B serves A's dist, and there is no pair to test.
+A spec pins a request to one process with the `X-Dispatch-E2E-Process: a|b` header or a whole browser context with the `dispatch-e2e-process` cookie, or splits a context with the `dispatch-e2e-page` and `dispatch-e2e-api` cookies (its page from one process, its API, sockets and `/auth` from the other).
+It reads which process served what from the proxy's `/_proxy/requests` and `/_proxy/sockets`; `e2e/harness-processes.ts` and `e2e/round-robin-proxy.ts` hold the whole contract.
+A row stops and starts one process through its stack's control: `stopProcess`, `startProcess` and `restoreProcesses` (`e2e/process-control.ts`) call the control server the harness pool runs beside each stack (`e2e/harness-pool.ts`).
+While a process is stopped, the proxy sends every request and websocket meant for it to the one still serving, as a load balancer does for a pod that has gone.
+`startProcess` can start a process on another web dist, and the reset before each row (`resetDatabase`, `e2e/seed.ts`) restores both processes with the builds the run gave them, so a row that failed leaves the next row the run's own pair.
+Any `DISPATCH_E2E_PROCESSES` other than `1`, `2` or unset is refused.
 
-To run one build's page against another build's server, give B a previous release, as CI's
-`dispatch-two-builds` job does with the directory `packages/envoy/scripts/build-dispatch-build.sh`
-writes:
+A B of its own comes from `packages/envoy/scripts/build-dispatch-build.sh`, which builds a release of this repository into one directory: the server as `envoy-dispatch`, its web dist as `web/`, and the commit it built as `COMMIT`.
+`--previous-release` builds the newest `legion-envoy-v*` release in the history of `git merge-base HEAD origin/main`, which is CI's B, and `--commit <sha|tag>` builds any release from `legion-envoy-v30.11.0` on.
+It reads `origin/main` and the release tags, which a clone may have to fetch first, from the repository root:
+
+```bash
+git fetch origin '+refs/heads/main:refs/remotes/origin/main' '+refs/tags/legion-envoy-v*:refs/tags/legion-envoy-v*'
+packages/envoy/scripts/build-dispatch-build.sh --previous-release --out "$TMPDIR/dispatch-previous"
+```
+
+To run one build's page against another build's server, give B the whole build, as CI's `dispatch-two-builds` job does:
 
 ```bash
 DISPATCH_E2E_BINARY_B=<dir>/envoy-dispatch DISPATCH_E2E_WEB_DIST_B=<dir>/web \
   bun run e2e:multiprocess -- cross-build.multiprocess
 ```
 
-B then runs that envoy-dispatch and serves that web dist (both paths absolute or from
-`packages/envoy`). That build must be `legion-envoy-v30.11.0` or later, which
-`build-dispatch-build.sh` refuses to go below: it writes the default assignee every project needs
-since migration `20261111210103`, it serves on the port the harness holds for it, as
-A does, and signs cookies with the run's shared key, so no run names a port for B and the run's
-global setup checks it like any other B. `e2e/cross-build.multiprocess.e2e.ts` splits each browser
-context, its page from one build and its API, sockets and `/auth` from the other.
+B then runs that envoy-dispatch and serves that web dist (both paths absolute or from `packages/envoy`).
+That build must be `legion-envoy-v30.11.0` or later, which `build-dispatch-build.sh` refuses to go below: it writes the default assignee every project needs since migration `20261111210103`, it serves on the port the harness holds for it, as A does, and signs cookies with the run's shared key, so no run names a port for B and the run's global setup checks it like any other B.
+`e2e/cross-build.multiprocess.e2e.ts` splits each browser context, its page from one build and its API, sockets and `/auth` from the other.
+It refuses a `DISPATCH_E2E_WEB_DIST_B` other than A's dist without `DISPATCH_E2E_BINARY_B`, since it reads a page of B only from the build beside that binary.
+
+The two-builds rows take B's web dist alone, served by this tree's server, as CI's multiprocess job gives them the previous release's:
+
+```bash
+DISPATCH_E2E_WEB_DIST_B=<dir>/web bun run e2e:multiprocess -- two-builds.multiprocess
+```
+
+Before any row, the spec reads the pair file by file (`e2e/two-builds-pair.ts`) and says what it is, in the log and in an annotation of each row.
+It is one build where B's web dist holds the same files with the same bytes as A's, and two builds otherwise, with each direction's witnesses: the lazily loaded files only the outgoing build of a roll holds.
+The walk and focus rows run either kind.
+The roll rows stop every process of one build under a tab of that build, and the tab then loads each of its lazy files from the process left.
+A direction with no witness cannot show that the survivor answered the outgoing build's own files, so where the pair lacks one either way, the retention rows run the roll again with B serving the newest earlier release that holds witnesses both ways with A.
+`bun e2e/tools/retention-pair.ts --a <A's web dist> --b <B's web dist> --out <dir>` finds that release.
+It prints the pair's verdict, and where a retention pair is needed it builds the release tags newest first with `build-dispatch-build.sh` until one qualifies.
+Its last line is that build's directory, or empty where none is needed, and its header holds the rest of its contract.
+`DISPATCH_E2E_RETENTION_BUILD` names a directory the tool took, as CI's multiprocess job sets it; where it is unset, the retention rows run the tool themselves, into a directory of the run's own.
 
 `DISPATCH_E2E_SIGNIN=oidc` signs people in as a deployment does instead of through dev sign-in:
 the harness also starts `packages/envoy/cmd/dev-oidc-issuer` (`e2e/run-signin-issuer.sh`), and

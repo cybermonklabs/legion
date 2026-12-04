@@ -2703,6 +2703,12 @@ BROWSER_SHARD_SPECS = "Browser-test dispatch dashboard (shard ${{ matrix.shard }
 BROWSER_ALONE_SPECS = "Browser-test dispatch dashboard (${{ matrix.project }})"
 BROWSER_MP_SPECS = "Browser-test dispatch dashboard against two server processes"
 BROWSER_MP_SIGNIN = "Browser-test a sign-in across two server processes"
+# The multiprocess job's two-builds rows against the previous release's web dist, and the steps that
+# resolve, build and pair that release before them.
+BROWSER_MP_TWO_BUILDS = "Browser-test the two-builds rows against the previous release's dashboard"
+BROWSER_MP_RESOLVE = "Resolve the previous build's commit"
+BROWSER_MP_PREVIOUS = "Build the previous build"
+BROWSER_MP_RETENTION = "Find the retention pair the roll rows need"
 BROWSER_EMBEDDER_SPECS = "Browser-test the bar's two tiers against a counting embedder"
 BROWSER_MP_BUILD = "Build the Dispatch server"
 BROWSER_EMBEDDER_BUILD = "Build the Dispatch server for the embedder lane"
@@ -2734,6 +2740,7 @@ BROWSER_VISUAL_SPECS = "Browser-test dispatch dashboard against its baselines"
 # here, below their names, rather than beside the first of them.
 BROWSER_SUITE_STEPS = (
     f"{at_browser(BROWSER_SHARD_SPECS)}, {at_browser(BROWSER_ALONE_SPECS, BROWSER_ALONE)}, "
+    f"{at_browser(BROWSER_MP_TWO_BUILDS, BROWSER_MP)}, "
     f"{at_browser(BROWSER_MP_SPECS, BROWSER_MP)}, {at_browser(BROWSER_MP_SIGNIN, BROWSER_MP)}, "
     f"{at_browser(BROWSER_EMBEDDER_SPECS, BROWSER_EMBEDDER)} and "
     f"{at_browser(BROWSER_VISUAL_SPECS, BROWSER_VISUAL)}"
@@ -2980,6 +2987,16 @@ def browser_gate(filter, job):
          "resolves each visual row's read to the route the table serves it by"),
         (f"{ENVOY}/internal/dispatch/pmdoc/testdata/fixtures.json", "read at `packages/dispatch/web/src/__tests__/pmdoc-fixtures.ts#pmdocFixtures` and `packages/dispatch/web/src/__tests__/pmdoc-fixtures.ts#TABLE_PATH`, from the new URL TABLE_PATH holds, in the module the browser rows of the seven markdown parity families it holds import; the web unit tests that read the same table run in dispatch-ui, which declares it too"),
         (f"{ENVOY}/internal/dispatch/api/testdata/text-refusals.json", "read at `packages/dispatch/e2e/artifact-dry-run.e2e.ts#rows` and `packages/dispatch/e2e/artifact-dry-run.e2e.ts#textRefusalsFile`, from the new URL textRefusalsFile holds, for that spec's rows, which are the list's rows in each combination the spec runs"),
+        (f"{ENVOY}/scripts/build-dispatch-build.sh",
+         f"{at_browser(BROWSER_MP_RESOLVE, BROWSER_MP)} resolves the previous release with it, the "
+         f"restore after it keys that release's entry on its hash, and "
+         f"{at_browser(BROWSER_MP_PREVIOUS, BROWSER_MP)} builds the release whose web dist "
+         f"{at_browser(BROWSER_MP_TWO_BUILDS, BROWSER_MP)} serves as B; "
+         f"`packages/dispatch/e2e/tools/retention-pair.ts#defaultBuilder`, which "
+         f"{at_browser(BROWSER_MP_RETENTION, BROWSER_MP)} runs, builds each candidate with it"),
+        ("packages/dispatch/e2e/tools/retention-pair.ts",
+         f"{at_browser(BROWSER_MP_RETENTION, BROWSER_MP)} runs it for the retention build "
+         f"{at_browser(BROWSER_MP_TWO_BUILDS, BROWSER_MP)} rolls over where the given pair lacks a witness"),
         ("scripts/e2e/lib/held-port.py", "`packages/dispatch/e2e/run-server.sh#held_port` holds each stack's server port through it"),
         (f"{ENVOY}/scripts/lib/pg-url.sh", "`packages/dispatch/e2e/run-broker.sh#$e2e_dir/../../envoy/scripts/lib/pg-url.sh` sources it, and `packages/dispatch/e2e/harness-listeners.ts#realBrokerListeners` "
                                            f"starts that script in a one-process run on the fake broker: {at_browser(BROWSER_SHARD_SPECS)} and "
