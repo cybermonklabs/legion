@@ -2140,7 +2140,9 @@ describe("A long body parsed in the worker", () => {
       view.rerender(<MarkdownBody markdown={edited} />);
       await act(() => worker.answer(1));
       // The edit has emptied the element and is filling it a batch at a time.
-      await waitFor(() => expect(topParagraphs(view.container).length).toBeLessThan(paragraphs + 1));
+      await waitFor(() =>
+        expect(topParagraphs(view.container).length).toBeLessThan(paragraphs + 1)
+      );
 
       view.rerender(<MarkdownBody markdown={editedAgain} />);
       await waitFor(() => expect(topParagraphs(view.container)).toHaveLength(paragraphs + 51));
@@ -2442,7 +2444,9 @@ describe("A long body parsed in the worker", () => {
 
       view.rerender(<MarkdownBody markdown={edited} />);
       await act(() => worker.answer(1));
-      await waitFor(() => expect(topParagraphs(view.container).length).toBeLessThan(paragraphs + 1));
+      await waitFor(() =>
+        expect(topParagraphs(view.container).length).toBeLessThan(paragraphs + 1)
+      );
 
       const changes = paragraphCounts(markdownElement(view.container));
       view.rerender(<MarkdownBody markdown={editedAgain} />);
@@ -2492,7 +2496,9 @@ describe("A long body parsed in the worker", () => {
       expect(original).toHaveLength(paragraphs + 1);
       expect(completed).toBe(1);
 
-      view.rerender(<MarkdownBody markdown={edited} onRendered={onRendered} preservePaintedNodes />);
+      view.rerender(
+        <MarkdownBody markdown={edited} onRendered={onRendered} preservePaintedNodes />
+      );
       await act(() => worker.answer(1));
       const count = await firstRepaintBatch(view.container, original.length + 50);
       expect(count).toBeGreaterThan(original.length + 50);

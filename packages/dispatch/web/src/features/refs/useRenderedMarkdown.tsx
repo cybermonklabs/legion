@@ -674,8 +674,9 @@ export function useRenderedMarkdown(
     const element = mounted;
     const runner =
       preservePaintedNodes && paintInSlices !== undefined
-        ? (preservingPaint.current ??= new PreservingPaintRunner(element))
+        ? (preservingPaint.current ?? new PreservingPaintRunner(element))
         : undefined;
+    preservingPaint.current = runner;
     setIsFallback(false);
     renders.current += 1;
     const render = renders.current;
@@ -866,11 +867,7 @@ export function useRenderedMarkdown(
           const hasPaint =
             painted.current !== undefined &&
             (!preservePaintedNodes || blockPaint.current?.element === element);
-          if (
-            hasPaint ||
-            replacingPaint.current !== undefined ||
-            runner?.busy === true
-          ) {
+          if (hasPaint || replacingPaint.current !== undefined || runner?.busy === true) {
             // Do not put literal text beside the formatted batches already reaching the page.
             return;
           }
