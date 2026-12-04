@@ -31,6 +31,7 @@ import {
   useCappedAddressParam,
   useRepeatableAddressParams,
   useTableAddress,
+  withAddressFields,
 } from "./page-address";
 
 /** `AddressRedirect` drawn on the bare project path and nowhere else, as `ProjectPage` draws it,
@@ -267,6 +268,19 @@ test("a parameter is absent from the address until the reader sets it", () => {
   } finally {
     hook.unmount();
   }
+});
+
+// A move that keeps the rest of the address, the Architecture page's move from a key to another
+// component, writes its own fields onto a copy: the live address is never mutated.
+test("fields written onto an address go through the spec, keep every other parameter, and leave the given address as it was", () => {
+  const given = copyAddress("other=1&other=2&view=board&size=50&label=a");
+  const written = withAddressFields(given, PAGE_FIELDS, {
+    label: ["b", "c"],
+    "needs-you": true,
+    view: "list",
+  });
+  expect(written.toString()).toBe("other=1&other=2&size=50&label=b&label=c&needs-you=1");
+  expect(given.toString()).toBe("other=1&other=2&view=board&size=50&label=a");
 });
 
 const FACET_KEYS = ["repo", "parentAgent"] as const;

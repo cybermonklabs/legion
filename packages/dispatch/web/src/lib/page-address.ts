@@ -20,18 +20,17 @@ import {
  *
  * Every page keeps its own parameter names - the Inbox's `?assignee=`, the project's `?label=`,
  * the Agents page's `?machine=`, the Delivery page's facets, the priorities page's `?p.sort=` -
- * but the pages this module serves do not reach for the address themselves. In the seven
+ * but the pages this module serves do not reach for the address themselves. In the eight
  * features `components/one-definition.test.ts` names in `ADDRESS_FEATURES` - `agents`,
- * `artifacts`, `delivery`, `inbox`, `priorities`, `project` and `search` - that test refuses
- * `useSearchParams`, `useLocation`, React Router's own `<Navigate>` (a page there redirects
- * through `AddressRedirect`), a hand-built `URLSearchParams`, a `navigate` or a `<Link>` to a
- * query of the page's own, the browser's own location (`window.location`, the bare `location`
- * and its other names), and `history.pushState` or `history.replaceState`, so for those pages
- * the address is read and written here alone and there is one rule for how a parameter is read,
- * how it is written, and what happens to the browser's history when it changes.
- * `features/architecture/` is outside that list and still reads the router itself
- * (`ArchitecturePage.tsx`'s own `useSearchParams`); a page moved onto this module joins the
- * list, and the next one is held to it from its first line.
+ * `architecture`, `artifacts`, `delivery`, `inbox`, `priorities`, `project` and `search` - that
+ * test refuses `useSearchParams`, `useLocation`, React Router's own `<Navigate>` (a page there
+ * redirects through `AddressRedirect`), a hand-built `URLSearchParams`, a `navigate` or a
+ * `<Link>` to a query of the page's own, the browser's own location (`window.location`, the bare
+ * `location` and its other names), and `history.pushState` or `history.replaceState`, so for
+ * those pages the address is read and written here alone and there is one rule for how a
+ * parameter is read, how it is written, and what happens to the browser's history when it
+ * changes. A page moved onto this module joins the list, and the next one is held to it from its
+ * first line.
  *
  * This module is the machinery every page shares, and it imports nothing from `features/`. A
  * page's own grammar - its parameter names and the words they take - lives beside the page,
@@ -48,8 +47,10 @@ import {
  *   `useAddressNavigate`'s explicit `{ replace: false }`, for a move that has always pushed:
  *   picking an artifact's version, so Back returns to the version the reader came from, the
  *   move off a document the reader has just removed, taking off the List's chip of the issues a
- *   link names (`only=`), so Back gives that narrowing back, and taking off the Inbox's agent
- *   chip, so Back gives the agent's asks back. A whole page load (`loadWholePage`) leaves an
+ *   link names (`only=`), so Back gives that narrowing back, taking off the Inbox's agent chip,
+ *   so Back gives the agent's asks back, and the Architecture page's move to another component,
+ *   by a key or a link, so Back returns to the level the reader came from (its change of
+ *   `?view=` alone is a filter, and replaces). A whole page load (`loadWholePage`) leaves an
  *   entry behind as following a link does, so Back returns to the page the reader left.
  * - **A parameter is absent until the reader sets it.** A control at its default writes nothing,
  *   so a shared link carries only what was changed and an address that arrives naming nothing is
@@ -195,7 +196,7 @@ export interface AddressRedirectProps {
  * whole id a short one stood for. Like every write here that does not ask to push, it replaces
  * the history entry, so Back leaves for the page the reader came from instead of returning to an
  * address that only sends them on again. It is React Router's `<Navigate>`, which no page of the
- * seven features draws for itself.
+ * eight features draws for itself.
  */
 export function AddressRedirect({ keepQuery = false, to }: AddressRedirectProps): ReactElement {
   const { search } = usePageAddress();
@@ -375,7 +376,8 @@ export type AddressValues<S extends AddressSpec> = {
 /** Writes each field `values` holds into `params` through its own parameter's `write`, under the
  *  name `spec` gives it, and hands `params` back; a parameter whose field `values` leaves out is
  *  left as it stands. The one way a spec's fields reach a query: `useAddressFields`'s setter
- *  writes through it, and so does `fieldsAddress`, the link to a page. */
+ *  writes through it, and so do `withAddressFields`, the address a move goes to, and
+ *  `fieldsAddress`, the link to a page. */
 function writeAddressFields<S extends AddressSpec>(
   params: URLSearchParams,
   spec: S,
@@ -386,6 +388,18 @@ function writeAddressFields<S extends AddressSpec>(
     if (name in written) param.write(params, name, written[name]);
   }
   return params;
+}
+
+/** A copy of `params` with each field `values` holds written through `spec`, and every other
+ *  parameter kept as it stands: the address of a move that keeps the rest of the page's address,
+ *  as the Architecture page's move from a key to another component does. `params` itself is left
+ *  as it was, so a caller hands in the live address. */
+export function withAddressFields<S extends AddressSpec>(
+  params: URLSearchParams,
+  spec: S,
+  values: Partial<AddressValues<S>>
+): URLSearchParams {
+  return writeAddressFields(copyAddress(params), spec, values);
 }
 
 /** The address of `pathname` narrowed by `values` and by nothing else, written through `spec`:
