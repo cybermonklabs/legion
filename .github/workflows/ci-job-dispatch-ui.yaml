@@ -9,8 +9,9 @@ name: CI job dispatch-ui
 #
 # The file holds two jobs, and both run under ci.yaml's dispatch-ui at once, each on a runner of
 # its own: dispatch-ui runs the proof editor's checks, the dashboard's web lane, its build and its
-# asset checks; dispatch-ui-harness runs the contracts build, the dashboard's typecheck and its
-# e2e/__tests__ lane. The caller's result is the result of both.
+# asset checks; dispatch-ui-harness runs the contracts build, the dashboard's typecheck, the census
+# of the two packages' programs and the dashboard's e2e/__tests__ lane. The caller's result is the
+# result of both.
 # why: .github/ci-notes/ci-job-dispatch-ui.md#why-the-checks-run-as-two-jobs
 #
 # Each job's last step reports ci-ok for the caller: on a merge-group run this job's own result
@@ -159,7 +160,7 @@ jobs:
       # Playwright's Node run reads from dist/legion-api.js, and that is why the script builds
       # that entry too; packages/dispatch/e2e/__tests__/contracts-build-entries.test.ts holds
       # the script to every contracts subpath the dashboard and the proof editor import. The
-      # dashboard's tsc program compiles ./legion-api through those imports, so the build
+      # dashboard's tsc programs compile ./legion-api through those imports, so the build
       # compiles no module outside the set the dashboard's tsc programs compile, which is what
       # this job's filter lists. package.json allows no comment, so this is where the list is
       # explained: a new import of a contracts subpath by packages/dispatch adds its entry to that
@@ -174,6 +175,17 @@ jobs:
         working-directory: packages/dispatch
       - name: Typecheck dispatch dashboard
         run: bun run typecheck
+        working-directory: packages/dispatch
+      # The census of the programs CI typechecks, packages/dispatch/scripts/check-programs.ts: every
+      # tracked TypeScript file of packages/dispatch and packages/proof-editor is a root file of
+      # exactly one of the dashboard's four programs or the proof editor's, no two tracked files
+      # differ only in their extension, and the dispatch_ui entries of
+      # .github/scripts/ci_ts_programs.py, which it reads with python3, are exactly those programs.
+      # The typecheck above compiles only the files some program holds, so a file that none holds
+      # would pass it unread. The census reads TypeScript's parse of each project file and compiles
+      # nothing, so it takes seconds; it runs after the typecheck, whose failure says more.
+      - name: Check every TypeScript file is a root of exactly one program
+        run: bun run check:programs
         working-directory: packages/dispatch
       # e2e/__tests__/outside-path-reach-input.test.ts runs the path-reach driver under zsh, and
       # outside-edge-refusals-input.test.ts the edge-refusal check, each of which must refuse to run
