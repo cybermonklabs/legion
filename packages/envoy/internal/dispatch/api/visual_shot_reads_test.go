@@ -288,6 +288,18 @@ func nothingOwed(t *testing.T, database *store.Store) {
 	}
 }
 
+// docUpdatesHead is the highest version of document's doc_updates rows, 0 for none, read on
+// database, untraced, so the read is no channel's.
+func docUpdatesHead(t *testing.T, database *store.Store, document string) int64 {
+	t.Helper()
+	var head int64
+	if err := database.Pool.QueryRow(context.Background(),
+		`select coalesce(max(version), 0) from doc_updates where artifact_id = $1`, document).Scan(&head); err != nil {
+		t.Fatalf("read the head of %s's doc_updates: %v", document, err)
+	}
+	return head
+}
+
 // shotPerson is the person the shot pages are drawn for, signed in with a session cookie.
 const shotPerson = "alice@d.example"
 
@@ -668,11 +680,17 @@ func TestTheVisualShotReadsWriteOnlyTheirCaches(t *testing.T) {
 	}
 	record(shotRoomChannel, seen)
 
-	// The planted edit: a person's keystroke in the room is named by the room and its table.
+	// The planted edit: a person's keystroke in the room is named by the room and its table. The
+	// room stores a keystroke on its own appends pool after a linger (roomAppendLinger), which can
+	// end after the socket's release, so the tracer stops once the edit's row is written.
+	before := docUpdatesHead(t, database, corpus.spec)
 	statements.watch()
 	page.connect(t)
 	page.appendParagraph(t, "A keystroke the visual guard would have stopped.")
 	page.closeAndWait(t)
+	if !testwait.Holds(10*time.Second, 20*time.Millisecond, func() bool { return docUpdatesHead(t, database, corpus.spec) > before }) {
+		t.Fatalf("the room stored no row of the edit within 10s: doc_updates of %s is at version %d", corpus.spec, before)
+	}
 	served.detached.wait()
 	nothingOwed(t, database)
 	edited := statements.stop()
