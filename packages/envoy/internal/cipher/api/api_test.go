@@ -31,6 +31,8 @@ import (
 	"github.com/sjawhar/envoy/internal/cipher/api"
 	"github.com/sjawhar/envoy/internal/cipher/ciphertest"
 	"github.com/sjawhar/envoy/internal/cipher/enroll"
+	"github.com/sjawhar/envoy/internal/cipher/identity"
+	"github.com/sjawhar/envoy/internal/cipher/identity/kubernetes"
 	"github.com/sjawhar/envoy/internal/cipher/machine"
 	"github.com/sjawhar/envoy/internal/cipher/oauthstore"
 	"github.com/sjawhar/envoy/internal/cipher/oauthwire"
@@ -173,14 +175,20 @@ func newTestServerOf(t *testing.T, file string, clk clock.Clock, adjust func(*ap
 	if err != nil {
 		t.Fatalf("oidc.NewKeys: %v", err)
 	}
-	podVerifier := oidc.NewWithKeys(issuer.URL(), podAudience, keys)
-	registrationVerifier := oidc.NewWithKeys(issuer.URL(), registrationAudience, keys)
+	// The kubernetes identity provider over the issuer's one key set, as cmd/cipherd's registry
+	// holds it: its pod verifiers at the enrolment and the registration audiences.
+	pods, err := kubernetes.New(kubernetes.Config{Issuer: issuer.URL(), Keys: keys})
+	if err != nil {
+		t.Fatalf("kubernetes.New: %v", err)
+	}
 	serviceLogins := map[string]string{daemonAccount: "legion-daemon", otherDaemonAccount: "legion-daemon"}
 	// BROKER_SERVICES: both accounts the pods these tests enrol run as, bound to the service both
 	// daemon accounts log in as, which is what lets their logins enrol those pods. An account
 	// outside it is a pod no login here launches (POD_NOT_LAUNCHED).
 	servicesByAccount := map[string]string{workerAccount: "legion-daemon", otherAccount: "legion-daemon"}
-	enr := &enroll.Service{Store: st, Lease: time.Hour, Pod: enroll.K8sPodVerifier{Verifier: podVerifier}, ServiceLogins: serviceLogins, ServicesByAccount: servicesByAccount}
+	subjects := identities(t)
+	enr := &enroll.Service{Store: st, Lease: time.Hour, Pod: pods.PodVerifier([]string{podAudience}), ServiceLogins: serviceLogins, ServicesByAccount: servicesByAccount,
+		Subjects: subjects, Policy: subjects.Policy()}
 	enr.Chain = enroll.NewChainVerifier(st, srv.URL, time.Minute)
 	// Wired as cmd/cipherd/main.go wires the enrollment route, so the route refuses a name another
 	// principal holds, unless a test pairs that principal's account with the enrolling pod's
@@ -207,7 +215,7 @@ func newTestServerOf(t *testing.T, file string, clk clock.Clock, adjust func(*ap
 	reqMachine := &requests.Machine{
 		Store: st, Policy: cur, Secrets: local,
 		PendingTTL: 12 * time.Hour,
-		Audience:   srv.URL, Skew: time.Minute, Replay: enr.Replay,
+		Audience:   srv.URL, Skew: time.Minute, Replay: enr.Replay, Subjects: enr.Subjects,
 	}
 	reqMachine.Chain = requests.NewChainVerifier(st, srv.URL, time.Minute, reqMachine.Policy)
 	provider := ciphertest.NewOAuthProvider(t, st, issuer)
@@ -219,11 +227,11 @@ func newTestServerOf(t *testing.T, file string, clk clock.Clock, adjust func(*ap
 	}
 
 	deps := api.Deps{
-		PublicURL:     srv.URL,
-		APIAccounts:   map[string]api.Account{dispatchAccount: ciphertest.Caller(t, dispatchCaller)},
-		AccountTokens: enroll.K8sPodVerifier{Verifier: podVerifier},
-		Enroll:        enr, Machine: reqMachine, MachineLogin: mach,
-		PodRegistrars: podRegistrars, PodRegistrationTokens: enroll.K8sPodVerifier{Verifier: registrationVerifier},
+		PublicURL:   srv.URL,
+		APIAccounts: map[identity.Account]api.Account{inCluster(dispatchAccount): ciphertest.Caller(t, dispatchCaller)},
+		Callers:     []identity.CallerVerifier{kubernetesCaller(t, issuer.URL(), keys, podAudience)},
+		Enroll:      enr, Machine: reqMachine, MachineLogin: mach,
+		PodRegistrars: podRegistrars, PodRegistrationTokens: pods.PodVerifier([]string{registrationAudience}),
 		OAuth: provider, DeviceLogin: mach.LoginDevice, TokenHooks: mach.TokenHooks(),
 		Proof:  &proof.Verifier{Skew: time.Minute, Lookup: enr.Lookup, LookupLauncher: enr.AuthenticateLauncher, Replay: enr.Replay},
 		Policy: cur, SecretsStore: aws.Name, SecretsPrefix: policytest.Prefix, SettingsFields: awsSettings(t),
@@ -1088,20 +1096,23 @@ func TestCreateRequestWithProofTypJWSIs400(t *testing.T) {
 
 // TestCreateRequestWithUnknownSecretNameIs400UnknownSecret pins, over real HTTP, that a request
 // naming a secret the policy does not serve is 400 UNKNOWN_SECRET at record time, not folded into
-// an ordinary deny decision.
+// an ordinary deny decision, and that the request route answers a dotted name that breaks the
+// rules of one, by a label that holds an underscore, the same.
 func TestCreateRequestWithUnknownSecretNameIs400UnknownSecret(t *testing.T) {
 	t.Parallel()
 	ts := newTestServer(t)
 	enrollmentID, sessionKey := ts.newSessionEnrollment(t, "session-"+t.Name(), "sjawhar")
-	compact := signAgentSecretRequest(t, sessionKey, ts.URL, "need it", "NOT_A_REAL_SECRET")
-	status, body := ts.session(t, sessionKey, enrollmentID, http.MethodPost, "/v1/requests",
-		map[string]any{"request": compact, "session_id": nil})
-	if status != http.StatusBadRequest {
-		t.Fatalf("POST /v1/requests (unknown secret) = %d, want 400: %s", status, body)
-	}
-	werr := decode[wireError](t, body)
-	if werr.Code != "UNKNOWN_SECRET" {
-		t.Fatalf("code = %q, want UNKNOWN_SECRET", werr.Code)
+	for _, name := range []string{"NOT_A_REAL_SECRET", "github.leg_ion"} {
+		compact := signAgentSecretRequest(t, sessionKey, ts.URL, "need it", name)
+		status, body := ts.session(t, sessionKey, enrollmentID, http.MethodPost, "/v1/requests",
+			map[string]any{"request": compact, "session_id": nil})
+		if status != http.StatusBadRequest {
+			t.Fatalf("POST /v1/requests (%s) = %d, want 400: %s", name, status, body)
+		}
+		werr := decode[wireError](t, body)
+		if werr.Code != "UNKNOWN_SECRET" {
+			t.Fatalf("POST /v1/requests (%s): code = %q, want UNKNOWN_SECRET", name, werr.Code)
+		}
 	}
 }
 
@@ -1118,7 +1129,8 @@ func TestCreateRequestForASourceOrARefusedProfileIs403(t *testing.T) {
 	), func(*api.Deps) {})
 	ts.Secrets.Put(policytest.TypeSecret("APP_KEY", testApprover, policy.TierAgent, policy.TypeGitHubApp, policytest.TypeValue(policy.TypeGitHubApp)))
 	ts.Secrets.Put(policytest.TypeSecret("OTHER_APP", testApprover, policy.TierAgent, policy.TypeGitHubApp, policytest.TypeValue(policy.TypeGitHubApp)))
-	for _, name := range []string{"APP_KEY", "OTHER_APP"} {
+	ts.Secrets.Put(policytest.TypeSecret("github.alice", "alice@example.com", policy.TierAgent, policy.TypeGitHubApp, policytest.TypeValue(policy.TypeGitHubApp)))
+	for _, name := range []string{"APP_KEY", "OTHER_APP", "github.alice"} {
 		if status, body := ts.sessionReread(t, name); status != http.StatusOK {
 			t.Fatalf("reread %s = %d %s", name, status, body)
 		}
@@ -1130,7 +1142,8 @@ func TestCreateRequestForASourceOrARefusedProfileIs403(t *testing.T) {
 	}{
 		{"APP_KEY", "SERVED_ONLY_AS_PROFILES", []string{"APP_KEY", "GITHUB_READ"}},
 		{"GHOST_READ", "PROFILE_REFUSED", []string{"GHOST_READ", policy.ReasonProfileSourceMissing, "NO_SUCH_APP"}},
-		{"OTHER_APP", "PROFILE_REFUSED", []string{"OTHER_APP", policy.ReasonGitHubAppNoProfile, "no profile"}},
+		{"OTHER_APP", "PROFILE_REFUSED", []string{"OTHER_APP", policy.ReasonGitHubAppByName, "no profile"}},
+		{"github.alice", "PROFILE_REFUSED", []string{"github.alice", policy.ReasonGitHubAppByName, "github.alice.read"}},
 	} {
 		compact := signAgentSecretRequest(t, sessionKey, ts.URL, "need it", row.name)
 		status, body := ts.session(t, sessionKey, enrollmentID, http.MethodPost, "/v1/requests",

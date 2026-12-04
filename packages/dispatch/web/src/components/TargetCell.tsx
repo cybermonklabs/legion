@@ -10,16 +10,12 @@ export interface TargetCellProps {
   /** The reading, or nothing where the row has none: a measure with no result yet reads as
    *  `empty` and never as zero. */
   readonly value: number | undefined;
-  /** What the reading is held to. */
   readonly target: number;
   /** How a reading, a target and a difference are written — a percentage, a count, a duration.
    *  One function for all three, so the difference is written in the units the reading is.
    *  Without it they read as the numbers they are. */
   readonly format?: (value: number) => string;
-  /** Whether meeting the target means reaching it (`atLeast`, the default) or staying under it
-   *  (`atMost`). */
   readonly direction?: TargetDirection;
-  /** What the cell says where there is no reading. */
   readonly empty?: ReactNode;
 }
 

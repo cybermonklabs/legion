@@ -55,9 +55,9 @@ When its tree lingers (`issues.<tree>.lingerUntil`) or has closed by the time yo
 
 The root's architect ran out of launches or prompts; it comes only while the root's `phase` is not `done`.
 When the root reads `done` by the time you read it, the tree is out of the workflow: take nothing.
-Otherwise look for the cause: `issues.<KEY>.architect.failure`, an open `capabilities` row naming its session, its last message on the root.
-With none, or a cause that is gone, restart the root in the same turn (`skill://legion-controller/references/session.md#restarting-a-root`).
-When the cause stays, ask whether to move it to backlog (`skill://legion-controller/references/backlog-asks.md`).
+Else look for the cause: `issues.<KEY>.architect.failure`, an open `capabilities` row naming its session, its last message on the root.
+Where `reason` says it is the owner of the root's acceptance, which only it is told, and the daemon starts it again at each failure, or a start of it is queued, take nothing; where it fails at each start for a cause that stays, ask whether to move it to backlog (`skill://legion-controller/references/backlog-asks.md`, under the key of an owner of a root's acceptance), as `reason` says.
+Otherwise, with no cause, or one that is gone, restart the root in the same turn (`skill://legion-controller/references/session.md#restarting-a-root`); when the cause stays, ask whether to move it to backlog (`skill://legion-controller/references/backlog-asks.md`).
 
 ## `worker-stalled` (architect)
 
@@ -92,4 +92,4 @@ Their words go there because the owner can read them nowhere else; a person's an
 A person who asks how to pass a design gate approves, in Dispatch, the document of each step your `Design gate steps:` line names, and the Verification document where the root registered it as `criteria`;
 a project that wants no gate sets `gates.design: []` in `legion.yaml`.
 
-Post that reply with the implement App token the secrets broker lends, narrowed to the repository, as `skill://legion-controller/references/operations-steps.md#a-reply-to-a-github-mention` says: it is your one GitHub write for a mention, and you post it once.
+Post that reply with your own `gh`, as `skill://legion-controller/references/operations-steps.md#a-reply-to-a-github-mention` says: it is your one GitHub write for a mention, and you post it once.

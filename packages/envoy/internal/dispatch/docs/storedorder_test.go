@@ -20,7 +20,7 @@ import (
 	"github.com/reearth/ygo/persistence"
 	ygsync "github.com/reearth/ygo/sync"
 
-	"github.com/sjawhar/envoy/internal/dispatch/docs/docstest"
+	"github.com/sjawhar/envoy/internal/dispatch/docs/docspeer"
 	"github.com/sjawhar/envoy/internal/dispatch/events"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/pmdoc"
@@ -775,7 +775,7 @@ func soakTyping(t *testing.T, service *Service, serverURL, artifactID string, ga
 					return
 				default:
 				}
-				update := docstest.Transact(peer.Doc, change)
+				update := docspeer.Transact(peer.Doc, change)
 				if update == nil {
 					continue
 				}

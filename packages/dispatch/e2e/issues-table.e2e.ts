@@ -1753,7 +1753,8 @@ test("phone status labels are readable and closed issues load from the Status fi
   const closed = await createIssue({ project: "CORE", title: "Completed member" });
   await createMessage(closed.key, { body: "Finished this member." });
   await patchIssue(closed.key, { status: "done" });
-  const context = await asUser(browser, "alice");
+  // With touch on, as on a phone: below 1280 px the 44 px floor holds only for a coarse pointer.
+  const context = await asUser(browser, "alice", { hasTouch: true });
   try {
     const page = await context.newPage();
     await page.setViewportSize({ width: 390, height: 844 });

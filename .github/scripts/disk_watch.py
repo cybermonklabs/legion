@@ -316,7 +316,7 @@ def keep_worst(state: dict, name: str, value: int | str, when: str, *, greater: 
         held = float(state[name])
         worse = float(value) > held if greater else float(value) < held
     except (KeyError, TypeError, ValueError):
-        worse = True  # nothing readable is held, so this reading is the worst there has been
+        worse = True
     if not worse:
         return False
     state[name] = value

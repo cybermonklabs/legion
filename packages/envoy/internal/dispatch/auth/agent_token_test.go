@@ -208,10 +208,10 @@ func TestAPreviousTokenIsLoggedOncePerCallerEveryTenMinutes(t *testing.T) {
 			t.Errorf("without X-Forwarded-For, address = %v, want the connection's 192.0.2.4", lines[3]["address"])
 		}
 
-		time.Sleep(previousTokenLogWindow - time.Second)
+		synctest.Sleep(previousTokenLogWindow - time.Second)
 		authenticate("/api/v1/whoami", "203.0.113.7", "agent/1", "old-token")
 		lineCount(4, "the same caller a second short of ten minutes")
-		time.Sleep(time.Second)
+		synctest.Sleep(time.Second)
 		authenticate("/api/v1/whoami", "203.0.113.7", "agent/1", "old-token")
 		lineCount(5, "the same caller ten minutes on")
 		authenticate("/api/v1/whoami", "203.0.113.7", "agent/1", "new-token")
@@ -341,14 +341,14 @@ func TestARememberedCallerIsRefreshedWhileTheLogIsFull(t *testing.T) {
 		}
 
 		authenticate("first") // the first sweep's mark
-		time.Sleep(previousTokenLogWindow / 2)
+		synctest.Sleep(previousTokenLogWindow / 2)
 		authenticate("remembered")
-		time.Sleep(previousTokenLogWindow / 2)
+		synctest.Sleep(previousTokenLogWindow / 2)
 		authenticate("sweeper") // sweeps "first" away; "remembered" is half a window old
 		for caller := len(tokens.logged); caller < previousTokenCallers; caller++ {
 			authenticate(fmt.Sprintf("agent/%d", caller))
 		}
-		time.Sleep(previousTokenLogWindow / 2) // "remembered" lapses; the next sweep is not due
+		synctest.Sleep(previousTokenLogWindow / 2) // "remembered" lapses; the next sweep is not due
 		before := len(logged())
 		for range 5 {
 			authenticate("remembered")

@@ -796,12 +796,7 @@ describe("the roots a draw is given", () => {
         {
           text,
           row,
-          issue: {
-            parent: null,
-            labels: [],
-            status: "backlog",
-            primaryArtifactId: "document-INFRA-7",
-          },
+          issue: { ...backlogRoot, labels: [] },
         },
         { ask: never, definition: "the rule" }
       )

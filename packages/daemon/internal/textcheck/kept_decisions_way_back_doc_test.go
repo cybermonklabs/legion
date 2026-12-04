@@ -42,7 +42,7 @@ func TestTheKeptDecisionsWayBackIsOneTextInTheHeaderAndTheGuide(t *testing.T) {
 // of the renamed table.
 func TestTheKeptDecisionsMigrationsEntryLinksItsWayBack(t *testing.T) {
 	migration := migrationNames(t, keptDecisionsVersion)[0]
-	if err := entryLinkIn(shippedText(t, wayBackGuide), migration, keptDecisionsWayBackSection); err != nil {
+	if err := entryLinkIn(shippedPages(t), migration, keptDecisionsWayBackSection); err != nil {
 		t.Errorf("%s's list of the migrations recorded above %s: %v: give the entry the link [%s](#%s), since "+
 			"a rollback to a release before %s runs that section's block with the phase entry's",
 			wayBackGuide, phaseEntryMigration, err, keptDecisionsWayBackSection,

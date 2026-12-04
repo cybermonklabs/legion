@@ -19,10 +19,14 @@ import (
 // retryRig is a mention sender whose sends to one recipient, session:waits, wait for an earlier
 // event (the send answers its item to take up again, as sendCommentMention does for a
 // *mentionHeldForOrder) until the test opens it, and whose every other send takes a moment and
-// records itself. Its timers are the sender's own (after, which starts a time.AfterFunc), counted:
-// pending is how many retries' timers have been started and not run, which the sender starts only
-// once no goroutine serves the waiting lane (serve), and fired how many have run. scheduled has a
-// value once a retry's timer has started since it was last read (awaitRetry).
+// records itself. It runs in a testing/synctest bubble (testwait.Bubble), whose clock is the time
+// package's own, so the sender's own clock (clock.Real, mentionSender.sendClock) is the bubble's:
+// the retries' timers, the claim refresh's ticks, the stand-in's latency and the moment each try is
+// stamped with all run on it, and the sender makes no network call that would hold it still. Its
+// timers are the sender's own (after, an AfterFunc on that clock), counted: pending is how many
+// retries' timers have been started and not run, which the sender starts only once no goroutine
+// serves the waiting lane (serve), and fired how many have run. scheduled has a value once a
+// retry's timer has started since it was last read (awaitRetry).
 type retryRig struct {
 	sender    *mentionSender
 	open      atomic.Bool
@@ -38,7 +42,7 @@ type retryRig struct {
 	gaveUp    []mentionClaim
 }
 
-func newRetryRig(t *testing.T, capacity int) *retryRig {
+func newRetryRig(t testing.TB, capacity int) *retryRig {
 	t.Helper()
 	lifetime, stop := context.WithCancel(context.Background())
 	rig := &retryRig{written: map[mentionKey]int{}, scheduled: make(chan struct{}, 1)}
@@ -54,6 +58,8 @@ func newRetryRig(t *testing.T, capacity int) *retryRig {
 			rig.active++
 			rig.most = max(rig.most, rig.active)
 			rig.mu.Unlock()
+			// A stand-in latency on the bubble's clock, so the other recipients' sends overlap and
+			// the bound on how many run at once is read: no wait for a fact.
 			time.Sleep(20 * time.Millisecond)
 			rig.mu.Lock()
 			rig.active--
@@ -93,10 +99,7 @@ func newRetryRig(t *testing.T, capacity int) *retryRig {
 		}
 	}
 	rig.sender.mu.Unlock()
-	t.Cleanup(func() {
-		stop()
-		rig.sender.wait()
-	})
+	t.Cleanup(func() { stopMentionSender(t, stop, rig.sender) })
 	return rig
 }
 
@@ -108,29 +111,24 @@ func (r *retryRig) enqueue(id, target string) mentionSend {
 	return item
 }
 
-// awaitRetry waits for the sender's next scheduled retry - which, in a synctest bubble, moves the bubble's
+// awaitRetry waits for the sender's next scheduled retry - which, in the bubble, moves the bubble's
 // clock on to the timers that make the next tries - and then for every goroutine of the bubble to
-// block. A lane that stops trying never waits for a retry again, and the bubble never deadlocks while the
-// sender's claim refresh ticks in it, so the wait is bounded on the bubble's clock (retryLiveness),
-// which costs no real time: past it the test fails at once, naming what the sender holds.
-func (r *retryRig) awaitRetry(t *testing.T) {
+// block. A lane that stops trying never waits for a retry again: the wait then gives up where the
+// shared wait does, on the bubble's clock (testwait.Bubble), which its own pace and the sender's
+// claim refresh keep moving at no real cost, naming what the sender holds.
+func (r *retryRig) awaitRetry(t testing.TB) {
 	t.Helper()
-	select {
-	case <-r.scheduled:
-	case <-time.After(retryLiveness()):
+	testwait.Until(t, "the sender's next scheduled retry (what the sender holds)", func() (string, bool) {
+		select {
+		case <-r.scheduled:
+			return "a retry's timer started", true
+		default:
+		}
 		serving, waiting, onLane, queued := r.state()
-		t.Fatalf("no retry scheduled within %v of the bubble's clock: %d goroutines serve lanes, the held lane waits for its retry %v with %d sends on it, %d sends queued; a lane that stops trying never waits for a retry again",
-			retryLiveness(), serving, waiting, onLane, queued)
-	}
+		return fmt.Sprintf("%d goroutines serve lanes, the held lane waits for its retry %v with %d sends on it, %d sends queued; a lane that stops trying never waits for a retry again",
+			serving, waiting, onLane, queued), false
+	})
 	synctest.Wait()
-}
-
-// retryLiveness is how long awaitRetry waits on the bubble's clock for the next scheduled retry. It is
-// liveness alone, never the bound under test, so it grows with the sender's own waits
-// (mentionOrderRetryFirst, mentionOrderRetryMax): a schedule of longer waits reads the rule less,
-// which the cost requirement allows, and must not fail here.
-func retryLiveness() time.Duration {
-	return time.Minute + 2*(mentionOrderRetryFirst+mentionOrderRetryMax)
 }
 
 // state is what the sender holds now: how many goroutines serve lanes, whether session:waits's
@@ -153,17 +151,18 @@ func (r *retryRig) state() (serving int, waiting bool, onLane, queued int) {
 }
 
 // countRetries has sender count each retry whose timer it starts - which it does once no goroutine
-// serves the waiting lane (serve) - and start that timer as the sender does, unless hold, which
-// leaves every waiting lane waiting for the rest of the test. It answers the count. Call it before
-// the first send is queued.
+// serves the waiting lane (serve) - and start that timer with the after it had, the sender's own (an
+// AfterFunc on its clock, sendClock), unless hold, which leaves every waiting lane waiting for the
+// rest of the test. It answers the count. Call it before the first send is queued.
 func countRetries(sender *mentionSender, hold bool) *atomic.Int32 {
 	retries := &atomic.Int32{}
 	sender.mu.Lock()
 	defer sender.mu.Unlock()
+	own := sender.after
 	sender.after = func(delay time.Duration, f func()) {
 		retries.Add(1)
 		if !hold {
-			time.AfterFunc(delay, f)
+			own(delay, f)
 		}
 	}
 	return retries
@@ -227,15 +226,16 @@ func shortWaits(tries []time.Time) (waits []time.Duration, short []string) {
 // are written again as every queued send's are. Once the earlier event is sent, the lane sends
 // its two in order.
 //
-// The test runs in a synctest bubble, so its clock is the bubble's: each wait is read as the
-// sender scheduled it, whatever the machine's load, and the test waits for pacedTries tries
-// however long the schedule makes them take; a lane that stops trying fails at once (awaitRetry).
-// The lane is read after each retry, once every goroutine of the bubble is blocked (awaitRetry),
-// which is when a goroutine that slept a retry's wait out on the lane would still be on it.
+// The test runs in a synctest bubble (testwait.Bubble), so its clock is the bubble's: each wait
+// is read as the sender scheduled it, whatever the machine's load, and the test waits for
+// pacedTries tries however long the schedule makes them take; a lane that stops trying fails
+// where the shared wait gives up on the bubble's clock, which costs no real time (awaitRetry). The
+// lane is read after each retry, once every goroutine of the bubble is blocked (awaitRetry), which
+// is when a goroutine that slept a retry's wait out on the lane would still be on it.
 func TestALaneWaitingForItsRetryHoldsNoGoroutineAndKeepsTheLanesBounds(t *testing.T) {
 	// Not parallel: serveStacks reads every goroutine of the process (runtime.Stack, all), so a
 	// lane loop of another test's sender counts as this lane's (envoy-go-race-api job 137408608768).
-	synctest.Test(t, func(t *testing.T) {
+	testwait.Bubble(t, func(t testing.TB) {
 		rig := newRetryRig(t, 2)
 		first := rig.enqueue("waits-first", "session:waits")
 		second := rig.enqueue("waits-second", "session:waits")
@@ -267,26 +267,17 @@ func TestALaneWaitingForItsRetryHoldsNoGoroutineAndKeepsTheLanesBounds(t *testin
 		}
 		// A send is in the rig's list before its goroutine lets it go (claimedDuring) and leaves
 		// its lane (next), so the ten are done only once the sender holds the two waiting sends
-		// alone and no goroutine serves a lane. The wait is bounded on the bubble's clock
-		// (retryLiveness), as awaitRetry's is, which costs no real time. waitUntil's bound is the
-		// test binary's deadline, a time on the machine's clock, which the bubble's clock, starting
-		// in 2000, never reaches, and the sender's claim refresh keeps the bubble from deadlocking,
-		// so a send that never goes would hold the row until go test's alarm.
-		othersDone := func() bool {
-			rig.mu.Lock()
-			sent := len(rig.sent)
-			rig.mu.Unlock()
-			serving, _, _, queued := rig.state()
-			return sent == 10 && queued == 2 && serving == 0
-		}
-		if !testwait.Holds(retryLiveness(), testwait.Poll, othersDone) {
+		// alone and no goroutine serves a lane. The wait gives up where the shared wait does, on
+		// the bubble's clock (testwait.Bubble), which costs no real time, so a send that never goes
+		// fails the row by name.
+		testwait.Until(t, "the other recipients' ten sends sent, the 2 waiting sends alone queued and no goroutine serving", func() (string, bool) {
 			rig.mu.Lock()
 			sent := append([]string(nil), rig.sent...)
 			rig.mu.Unlock()
 			serving, _, _, queued := rig.state()
-			t.Fatalf("the other recipients' sends were not done within %v of the bubble's clock: sent %v, %d sends queued (want the 2 waiting), %d goroutines serving (want none)",
-				retryLiveness(), sent, queued, serving)
-		}
+			return fmt.Sprintf("sent %v, %d sends queued, %d goroutines serving", sent, queued, serving),
+				len(sent) == 10 && queued == 2 && serving == 0
+		})
 
 		// The waiting send's tries until it has made pacedTries, the lane read after each retry.
 		for {
@@ -331,21 +322,21 @@ func TestALaneWaitingForItsRetryHoldsNoGoroutineAndKeepsTheLanesBounds(t *testin
 			t.Errorf("the waiting sends' claims were written again %d and %d times, want both kept live", writtenFirst, writtenSecond)
 		}
 
-		// Once open, the lane's next try sends both, whenever its timer runs.
+		// Once open, the lane's next try sends both, whenever its timer runs. Each reading is
+		// taken once every goroutine of the bubble is blocked, and a lane that has sent fewer than
+		// its two and neither waits for its retry nor is served never will.
 		rig.open.Store(true)
-		for {
+		testwait.Until(t, "the opened lane's two sends", func() (string, bool) {
 			synctest.Wait()
 			rig.mu.Lock()
 			sent := len(rig.sent)
 			rig.mu.Unlock()
-			if sent == 12 {
-				break
-			}
-			if serving, waiting, _, _ := rig.state(); !waiting && serving == 0 {
+			serving, waiting, _, _ := rig.state()
+			if sent < 12 && !waiting && serving == 0 {
 				t.Fatalf("the lane sent %d of its two once open and neither waits for its retry nor is served, so it never will", sent-10)
 			}
-			time.Sleep(time.Second)
-		}
+			return fmt.Sprintf("%d of its two sent, the lane waits for its retry %v, %d goroutines serving", sent-10, waiting, serving), sent == 12
+		})
 		rig.mu.Lock()
 		order := append([]string(nil), rig.sent[10:]...)
 		rig.mu.Unlock()
@@ -360,17 +351,16 @@ func TestALaneWaitingForItsRetryHoldsNoGoroutineAndKeepsTheLanesBounds(t *testin
 // that on the database), so N lanes held behind a stuck topic family read the rule at most N
 // times each retryReadEvery once their waits have ramped up - here 200 lanes, each tried at least
 // pacedTries times, every wait between two tries of one lane read. It runs in a synctest bubble,
-// as the test above does: each wait is the one the sender scheduled, the test waits for the tries
-// however long the schedule makes them take, and after each retry, with every goroutine of the
-// bubble blocked, no goroutine serves a lane. A retry that held its goroutine (slept its wait out
-// on it) would keep one on every lane it serves. The wait for the tries is bounded on the bubble's
-// clock by progress, as awaitRetry's is: it fails by name once the fewest tries of any lane has
-// not grown for retryLiveness, which costs no real time. One lane that keeps waiting for its retry
-// keeps awaitRetry answering, so a lane that is never tried, or stops being tried, would otherwise
-// hold the row until go test's alarm.
+// as the test above does: each wait is the one the sender scheduled, and the test waits for the
+// tries however long the schedule makes them take. Each reading of the wait is taken once every
+// goroutine of the bubble is blocked, which is when a retry that held its goroutine (slept its wait
+// out on it) would keep one on every lane it serves: none may serve a lane then, and every waiting
+// send stays queued. The wait gives up where the shared wait does, on the bubble's clock
+// (testwait.Bubble), which costs no real time, naming the fewest tries of any lane: a lane that is
+// never tried, or stops being tried, fails the row by name.
 func TestManyLanesWaitingForTheirRetryTryAtMostOncePerRetryMax(t *testing.T) {
 	t.Parallel()
-	synctest.Test(t, func(t *testing.T) {
+	testwait.Bubble(t, func(t testing.TB) {
 		const lanes = 200
 		rig := newRetryRig(t, maxQueuedMentionSends)
 		tries := map[string][]time.Time{}
@@ -385,9 +375,14 @@ func TestManyLanesWaitingForTheirRetryTryAtMostOncePerRetryMax(t *testing.T) {
 		for index := range lanes {
 			rig.enqueue(fmt.Sprintf("held-%d", index), fmt.Sprintf("session:held-%d", index))
 		}
-		progressed, lastFewest := time.Now(), -1
-		for {
+		testwait.Until(t, fmt.Sprintf("each of the %d waiting lanes tried %d times (the tries per lane)", lanes, pacedTries), func() (string, bool) {
+			synctest.Wait()
+			if serving, _, _, queued := rig.state(); serving != 0 || queued != lanes {
+				t.Fatalf("once every goroutine is blocked %d goroutines serve the waiting lanes and %d sends are queued; want none serving and the %d waiting sends queued",
+					serving, queued, lanes)
+			}
 			triesMu.Lock()
+			defer triesMu.Unlock()
 			fewest, tried := pacedTries, len(tries)
 			if tried < lanes {
 				fewest = 0
@@ -395,23 +390,8 @@ func TestManyLanesWaitingForTheirRetryTryAtMostOncePerRetryMax(t *testing.T) {
 			for _, times := range tries {
 				fewest = min(fewest, len(times))
 			}
-			triesMu.Unlock()
-			if fewest >= pacedTries {
-				break
-			}
-			if fewest > lastFewest {
-				progressed, lastFewest = time.Now(), fewest
-			} else if stalled := time.Since(progressed); stalled > retryLiveness() {
-				serving, _, _, queued := rig.state()
-				t.Fatalf("the fewest tries of any lane stayed %d for %v of the bubble's clock: %d of the %d lanes tried at all, %d goroutines serving, %d sends queued; a lane never tried, or no longer tried, never reaches %d tries",
-					fewest, stalled, tried, lanes, serving, queued, pacedTries)
-			}
-			rig.awaitRetry(t)
-			if serving, _, _, queued := rig.state(); serving != 0 || queued != lanes {
-				t.Fatalf("once every goroutine is blocked %d goroutines serve the waiting lanes and %d sends are queued; want none serving and the %d waiting sends queued",
-					serving, queued, lanes)
-			}
-		}
+			return fmt.Sprintf("the fewest tries of any lane %d, %d of the %d lanes tried at all", fewest, tried, lanes), fewest >= pacedTries
+		})
 		elapsed := time.Since(started)
 		triesMu.Lock()
 		total, read := 0, 0

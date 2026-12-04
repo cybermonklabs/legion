@@ -13,6 +13,7 @@ import {
   TableRow,
   TableShell,
 } from "../../components/TableShell";
+import { shortCommit } from "../../lib/commits";
 import {
   badgeMed,
   successText,
@@ -28,6 +29,7 @@ import {
 import {
   type PlannedStep,
   type ShownState,
+  type StepCommits,
   type StepRow,
   type StepTaskRows,
   stepTasks,
@@ -46,6 +48,7 @@ const COLUMNS = [
   "Result",
   "Set model",
   "Answered by",
+  "Commits",
 ] as const;
 
 /** A field the record does not hold: a merge GitHub made has no agent, a run that has not
@@ -204,13 +207,10 @@ function PlannedState({ step }: { step: PlannedStep }): ReactNode {
   return <StateLabel shown={step} />;
 }
 
-/** What a task's line of needs says, above its planned steps here and in Details' steps
- *  (`DetailsSteps.tsx`): `Needs <task>, <task>` for the tasks of the plan it needs, `Needs not
- *  recorded` where its plan node recorded none (`needs` null while the plan gives it steps), and
- *  null - no line - for a task that needs none (`needs` []) or that the plan does not hold
- *  (`needs` null and no planned step). */
-// `DetailsSteps.tsx` is gone: Details now draws this line once for each task, in the task's
-// group above the entries of its history (`issue-page/history-tasks.tsx`'s `TaskGroup`).
+/** What a task's line of needs says, above its planned steps here and in Details: `Needs <task>,
+ *  <task>` for the tasks of the plan it needs, `Needs not recorded` where its plan node recorded
+ *  none (`needs` null while the plan gives it steps), and null - no line - for a task that needs
+ *  none (`needs` []) or that the plan does not hold (`needs` null and no planned step). */
 export function taskNeedsLine({
   needs,
   planned,
@@ -225,17 +225,12 @@ export function taskNeedsLine({
 }
 
 /** The name of the list of the steps the plan gives `task`, as a reader hears it, here and in
- *  Details' steps. */
-// Details' steps are gone: Details now names this list in each task's group above the entries of
-// its history (`issue-page/history-tasks.tsx`'s `PlannedSteps`).
+ *  Details. */
 export function plannedStepsName(task: string): string {
   return `Planned steps of task ${task}`;
 }
 
-/** What a task none of whose steps has run says in place of its runs, here and in Details'
- *  steps. */
-// Details' steps are gone: Details now draws this line in each task's group above the entries of
-// its history (`issue-page/history-tasks.tsx`'s `TaskGroup`).
+/** What a task none of whose steps has run says in place of its runs, here and in Details. */
 export function noRunLine(task: string): string {
   return `No step of task ${task} has run yet.`;
 }
@@ -272,6 +267,25 @@ function TaskSection({ task: { needs, planned, rows, task } }: { task: StepTaskR
   );
 }
 
+/** The commits the run's task's head was at when the run started and when it ended, each cut to
+ *  ten characters and both whole in the title, or the dash for a record that holds none. A line
+ *  may break after the `..`, as an agent's id breaks at its hyphens, so the column is no wider
+ *  than one commit; each commit stays whole. */
+function Commits({ commits }: { commits: StepCommits | null }): ReactNode {
+  if (commits === null) return NONE;
+  return (
+    <span title={`${commits.start ?? NONE}..${commits.end ?? NONE}`}>
+      <span className="whitespace-nowrap">
+        {commits.start === null ? NONE : shortCommit(commits.start)}..
+      </span>
+      <wbr />
+      <span className="whitespace-nowrap">
+        {commits.end === null ? NONE : shortCommit(commits.end)}
+      </span>
+    </span>
+  );
+}
+
 /** One task's runs, one row each, in the order the server read them. */
 function RunsTable({ rows, task }: { rows: readonly StepRow[]; task: string }): ReactNode {
   return (
@@ -292,6 +306,13 @@ function RunsTable({ rows, task }: { rows: readonly StepRow[]; task: string }): 
             <TableRow key={row.id}>
               <TableCell tone="primary" top weight="medium" wrap="nowrap">
                 {row.label}
+                {row.fixOf === null ? null : (
+                  <span
+                    className={`mt-0.5 block w-fit rounded-sm px-1.5 py-0.5 text-xs font-medium ${badgeMed.bg} ${badgeMed.text}`}
+                  >
+                    Fix of {row.fixOf}
+                  </span>
+                )}
               </TableCell>
               <TableCell tone="primary" top wrap="nowrap">
                 {row.role}
@@ -322,6 +343,9 @@ function RunsTable({ rows, task }: { rows: readonly StepRow[]; task: string }): 
               </TableCell>
               <TableCell mono tone="secondary" top>
                 <Answered text={row.answered} />
+              </TableCell>
+              <TableCell mono tone="secondary" top>
+                <Commits commits={row.commits} />
               </TableCell>
             </TableRow>
           ))}

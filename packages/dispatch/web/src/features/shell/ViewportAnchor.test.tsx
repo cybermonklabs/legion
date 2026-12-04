@@ -20,6 +20,7 @@ import { installResizeObserver } from "../../__tests__/scroll-box";
 import { ControlRow } from "../../components/ControlRow";
 import { CONTROL } from "../../components/control-names";
 import { ARM_ON_PRESS } from "../../components/focus-place";
+import { thePageLeftItThere } from "../doc/readers-place";
 import { type AnchorRow, ViewportAnchor } from "./ViewportAnchor";
 
 const ROW_HEIGHT = 50;
@@ -159,7 +160,10 @@ let contentLeft = 0;
 let contentWidth = 100;
 /** The rows a case draws at another height than ROW_HEIGHT, by id. */
 let heights: Record<string, number> = {};
+/** The window's own `scrollY` and `innerHeight` as each row found them, which `afterEach` puts
+ *  back: a file run after this one in the same process reads the window happy-dom laid out. */
 let scrollYDescriptor: PropertyDescriptor | undefined;
+let innerHeightDescriptor: PropertyDescriptor | undefined;
 let originalScrollBy: typeof window.scrollBy;
 let restoreSpies: (() => void)[] = [];
 
@@ -219,8 +223,15 @@ function setScrollY(value: number): void {
   Object.defineProperty(window, "scrollY", { configurable: true, value, writable: true });
 }
 
+/** Puts the window's own `key` back as `descriptor` held it, or takes it off where it had none. */
+function putBack(key: "innerHeight" | "scrollY", descriptor: PropertyDescriptor | undefined): void {
+  if (descriptor === undefined) Reflect.deleteProperty(window, key);
+  else Object.defineProperty(window, key, descriptor);
+}
+
 beforeEach(() => {
   scrollYDescriptor = Object.getOwnPropertyDescriptor(window, "scrollY");
+  innerHeightDescriptor = Object.getOwnPropertyDescriptor(window, "innerHeight");
   originalScrollBy = window.scrollBy;
   listTop = LIST_TOP;
   contentLeft = 0;
@@ -282,11 +293,8 @@ beforeEach(() => {
 afterEach(() => {
   for (const restore of restoreSpies) restore();
   window.scrollBy = originalScrollBy;
-  if (scrollYDescriptor === undefined) {
-    Reflect.deleteProperty(window, "scrollY");
-  } else {
-    Object.defineProperty(window, "scrollY", scrollYDescriptor);
-  }
+  putBack("scrollY", scrollYDescriptor);
+  putBack("innerHeight", innerHeightDescriptor);
 });
 
 const ids = (count: number, from = 1) => Array.from({ length: count }, (_, i) => `r${from + i}`);
@@ -475,6 +483,53 @@ test("rows scrolling in an element are pinned by that element's scrollTop, and t
     expect(viewportTop("r7")).toBe(before);
     expect(scroller.scrollTop).toBe(200);
     expect(window.scrollY).toBe(0);
+  } finally {
+    view.unmount();
+  }
+});
+
+test("the compensation in a scroller is the page's own move, and the reader's scroll is not", () => {
+  const view = render(<List rows={ids(12)} scroller={scrollerRef} />);
+  try {
+    const scroller = scrollerRef.current;
+    if (scroller === null) throw new Error("scroller missing");
+    // The reader's own scroll: nothing of the page's left the box here.
+    scroller.scrollTop = 100;
+    expect(thePageLeftItThere(scroller)).toBe(false);
+
+    // Rows arriving above the hand's row push it down, and this anchor puts it back. That is
+    // the page moving what it draws, written through the one call that records it (`moveTheBox`,
+    // `features/doc/readers-place.ts`), so a landing correction watching the same box goes on
+    // watching rather than reading the compensation as the reader taking the list over
+    // (`refocus-when-settled.ts`).
+    view.rerender(<List rows={["new-a", "new-b", ...ids(12)]} scroller={scrollerRef} />);
+
+    expect(scroller.scrollTop).toBe(200);
+    expect(thePageLeftItThere(scroller)).toBe(true);
+
+    // The reader scrolls on: the box stands somewhere the page did not leave it.
+    scroller.scrollTop = 420;
+    expect(thePageLeftItThere(scroller)).toBe(false);
+  } finally {
+    view.unmount();
+  }
+});
+
+test("the compensation in the page itself is the page's own move", () => {
+  const view = render(<List rows={ids(12)} />);
+  try {
+    setScrollY(100);
+    expect(thePageLeftItThere(null)).toBe(false);
+
+    // The same compensation where the rows scroll in the document rather than in a box of
+    // their own: the page is what moves, and the page is what the record is kept against.
+    view.rerender(<List rows={["new-a", "new-b", ...ids(12)]} />);
+
+    expect(window.scrollY).toBe(200);
+    expect(thePageLeftItThere(null)).toBe(true);
+
+    setScrollY(640);
+    expect(thePageLeftItThere(null)).toBe(false);
   } finally {
     view.unmount();
   }
@@ -3437,6 +3492,12 @@ async function expectChipsHandOff({
     moves.push({ by: typeof x === "number" ? y : x.top, scroll: "window" });
     scrollBy(x as number, y as number);
   }) as typeof window.scrollBy;
+  // The page's placing port, which a browser reads as `document.documentElement.clientHeight` -
+  // the window, less a horizontal scrollbar it has none of here - and happy-dom lays out as 0. The
+  // landing measures the window against it (readers-place.ts's placeInView).
+  const root = document.documentElement;
+  const port = Object.getOwnPropertyDescriptor(root, "clientHeight");
+  Object.defineProperty(root, "clientHeight", { configurable: true, get: () => VIEWPORT_HEIGHT });
   try {
     const row = document.querySelector(`[data-control="${CONTROL.controlRow}"]`);
     const filter = screen.getByRole("button", { name: "Filter" });
@@ -3452,6 +3513,8 @@ async function expectChipsHandOff({
     expect(filter.getBoundingClientRect().top).toBe(0);
   } finally {
     scrolls.mockRestore();
+    if (port === undefined) Reflect.deleteProperty(root, "clientHeight");
+    else Object.defineProperty(root, "clientHeight", port);
     disarm();
     view.unmount();
   }
@@ -3469,10 +3532,13 @@ async function expectChipsHandOff({
 test("the control row's chips hand-off shows its landing whole again after the anchor puts the row back where the commit found it", async () => {
   await expectChipsHandOff({
     moves: [
-      { of: "Filter", options: { block: "nearest", inline: "nearest" }, scroll: "into view" },
+      // The landing goes through readers-place.ts's placeInView, which measures the browser's own
+      // `scrollIntoView({ block: "nearest" })` and scrolls the page by (0, dy): up the 20 px
+      // above the window's top, which show Filter whole.
+      { by: -20, scroll: "window" },
       // The anchor puts the row back where the commit found it, 20 px above the window's top.
       { by: 20, scroll: "window" },
-      { of: "Filter", options: { block: "nearest", inline: "nearest" }, scroll: "into view" },
+      { by: -20, scroll: "window" },
     ],
     scrolled: 80,
   });
@@ -3487,10 +3553,11 @@ test("the control row's chips hand-off shows its landing whole again after the a
 test("the control row's chips hand-off shows a landing wholly out of sight at its nearest edge, again after the anchor puts the row back", async () => {
   await expectChipsHandOff({
     moves: [
-      { of: "Filter", options: { block: "nearest", inline: "nearest" }, scroll: "into view" },
+      // The landing, through placeInView as above: up the 140 px above the window's top.
+      { by: -140, scroll: "window" },
       // The anchor puts the row back where the commit found it, 140 px above the window's top.
       { by: 140, scroll: "window" },
-      { of: "Filter", options: { block: "nearest", inline: "nearest" }, scroll: "into view" },
+      { by: -140, scroll: "window" },
     ],
     scrolled: 200,
   });

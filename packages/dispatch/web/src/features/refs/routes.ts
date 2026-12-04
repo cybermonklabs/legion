@@ -174,6 +174,18 @@ const machinePathPattern = /^\/machines\/([^/]+)$/;
  *  reference as its own name. */
 export const CONVERSATION_REFERENCE_SEGMENT = "log";
 
+/** The key of the issue `route` names as the issue itself: an issue, and a tab of its page whose
+ *  route is the tab itself or its conversation, each of which a reference reads as the issue, as
+ *  `@legion/contracts`'s text reader reads them and `buildDispatchReference` writes them. Each is
+ *  drawn as the issue's status mark and its key. Undefined for every other route: a document of the
+ *  issue, its spec among them, and an item on it. */
+export function issueOfRoute(route: DispatchReferenceRoute): string | undefined {
+  return "key" in route &&
+    (route.kind === "issue" || route.kind === "conversation" || isPlainIssueRoute(route))
+    ? route.key
+    : undefined;
+}
+
 export function isProjectRoute(
   route: DispatchRoute | DispatchReferenceRoute
 ): route is ProjectRoute {
@@ -646,13 +658,21 @@ export function pictureReference(attrs: {
   return { caption: alt === "" ? (named?.slug ?? "") : alt, named, route, source };
 }
 
+/** The project document an item with no issue belongs to: what `itemRoute` needs to name that
+ *  item's reference, and what every surface carrying one down to a header passes. One type
+ *  rather than a hand-written `{ project: string; slug: string }` at each of them. */
+export interface DocumentOwner {
+  readonly project: string;
+  readonly slug: string;
+}
+
 /** The route an ask or comment is referenced by: under its issue when it has one, else under the
  *  project document that owns it. Only Inbox rows carry `document`, so a caller showing a
  *  project document's items names that document; without either there is no reference. */
 export function itemRoute(
   kind: "ask" | "comment",
   item: { id: string; issue_key: string | null },
-  document: { project: string; slug: string } | undefined
+  document: DocumentOwner | undefined
 ): PagedReferenceRoute | undefined {
   if (item.issue_key !== null) {
     return { id: item.id, key: item.issue_key, kind };

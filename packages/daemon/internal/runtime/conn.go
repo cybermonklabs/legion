@@ -139,9 +139,11 @@ type Conn interface {
 	GetState(ctx context.Context) (ConnState, error)
 	// Shutdown asks the agent to end its own process — the graceful half of a stop.
 	Shutdown(ctx context.Context) error
-	// AdoptWorkingCopy makes the agent's side set the author of its working copy, for a
-	// workspace the daemon cannot reach itself.
-	AdoptWorkingCopy(ctx context.Context, id GitIdentity, timeout time.Duration) error
+	// AdoptWorkingCopy makes the agent's side set the author of the working copy of the task
+	// whose branch is branch ("" for the issue's own), for a workspace the daemon cannot reach
+	// itself. This release's shim adopts the issue's own working copy alone and refuses a task's
+	// branch, and its daemon sends none (shimwire.AdoptWorkingCopy).
+	AdoptWorkingCopy(ctx context.Context, id GitIdentity, branch string, timeout time.Duration) error
 	// StartAtBranch makes the agent's side start the working copy of its workspace at the
 	// issue's branch, within timeout, and answers what it did (Runtime.StartAtBranch).
 	StartAtBranch(ctx context.Context, at StartAt, timeout time.Duration) (StartedAt, error)

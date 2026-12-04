@@ -207,9 +207,17 @@ func claimStore(t *testing.T, pool *pgxpool.Pool) *store.Store {
 // alone.
 func seedClaim(t *testing.T, records *store.Store, tree, issue string, role claim.Role, state supervise.ClaimState) {
 	t.Helper()
-	project, err := claim.ProjectToken(testProject)
+	seedClaimForProject(t, records, testProject, tree, issue, role, state)
+}
+
+// seedClaimForProject is seedClaim under a Dispatch project key of its own.
+func seedClaimForProject(t *testing.T, records *store.Store, dispatchProject, tree, issue string, role claim.Role,
+	state supervise.ClaimState,
+) {
+	t.Helper()
+	project, err := claim.ProjectToken(dispatchProject)
 	if err != nil {
-		t.Fatalf("project token of %s: %v", testProject, err)
+		t.Fatalf("project token of %s: %v", dispatchProject, err)
 	}
 	token, err := claim.NewToken(project, issue, role)
 	if err != nil {
@@ -950,7 +958,7 @@ func TestAWaitByDesignIsNeverToldAsAStall(t *testing.T) {
 	// `worker_silence_minutes` (workflow.SilentPhaseWorker) — makes no phase change and no
 	// status change, so it gives no slot back and keeps the line moving no more than an idle
 	// claim does. silentWorkerProject seeds the deadlocked project above with one tree more: a
-	// root in merging, which holds no slot, as merging keeps none (record.PhaseKeepsSlot), so no
+	// root in merging, which holds no slot, as merging keeps none (record.SlotRule.PhaseKeepsSlot), so no
 	// slot holder of the project is added, and whose merger is that worker, its last step two
 	// hours before the movement the clock is measured from. silence is the
 	// `worker_silence_minutes` the admission registers, zero for an admission that registers none.
@@ -1396,6 +1404,46 @@ func TestAWaitOnAChildIsAWaitByDesignOnlyOnceTheChildIsReleased(t *testing.T) {
 			}
 		}
 	})
+}
+
+// A child of another project is never released by this daemon, since it runs as the top of a tree
+// of its own in its own project, so no act of the waiting tree moves it: a parent whose every open
+// child is of another project or released waits on work outside its tree, in awaiting_children and
+// in a children-first wait alike (lineHolds.waitsOnWorkOutsideItsTree), and is no stall. An open
+// child of the parent's own project that nobody released is still the tree's own work, beside a
+// child of another project or alone.
+func TestAParentWaitingOnlyOnAChildOfAnotherProjectIsNoStall(t *testing.T) {
+	t.Parallel()
+	const parent = "LEGION-950"
+	other := record.OpenChild{Key: "OTHR-9", Status: "todo"}
+	own := record.OpenChild{Key: "LEGION-951", Status: "backlog"}
+	for _, tc := range []struct {
+		name    string
+		open    []record.OpenChild
+		outside bool
+	}{
+		{name: "only an unreleased child of another project", open: []record.OpenChild{other}, outside: true},
+		{name: "an unreleased child of its own project", open: []record.OpenChild{own}},
+		{name: "both", open: []record.OpenChild{other, own}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			wait := record.ChildWait{Parent: parent, Open: tc.open}
+			awaiting := lineHolds{startedWaits: map[string]record.ChildWait{parent: wait}}
+			if got := awaiting.waitsOnWorkOutsideItsTree(record.Issue{Key: parent, Tree: parent, Phase: phase.AwaitingChildren}); got != tc.outside {
+				t.Errorf("a parent in awaiting_children on %+v waits on work outside its tree = %v, want %v", tc.open, got, tc.outside)
+			}
+			keys := make([]string, len(tc.open))
+			for i, child := range tc.open {
+				keys[i] = child.Key
+			}
+			first := lineHolds{line: map[string]record.LineEntry{parent: {Kind: record.LineWaitingOnIssue, Waits: keys}},
+				childWaits: map[string]record.ChildWait{parent: wait}}
+			if got := first.waitsOnWorkOutsideItsTree(record.Issue{Key: parent, Tree: parent, Phase: phase.Admitted}); got != tc.outside {
+				t.Errorf("a parent whose first phase waits on %+v waits on work outside its tree = %v, want %v", tc.open, got, tc.outside)
+			}
+		})
+	}
 }
 
 // A queued root in accepting, retro or merging holds no row and keeps none (slotFor), so its

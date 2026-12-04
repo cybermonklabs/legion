@@ -752,6 +752,6 @@ export function rootFactsOf(
   roots: ReadonlyArray<{ key: string } & IssueFacts> | null | undefined
 ): Map<string, IssueFacts> {
   const facts = new Map<string, IssueFacts>();
-  for (const { key, ...issue } of roots ?? []) facts.set(key, issue);
+  for (const root of roots ?? []) facts.set(root.key, root);
   return facts;
 }

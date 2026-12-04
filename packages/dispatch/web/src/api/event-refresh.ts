@@ -1104,6 +1104,7 @@ export const QUESTION_MAP_RULES: Record<EventType, "none" | "version" | "ask" | 
   "issue.created": "none",
   "issue.deployed": "none",
   "issue.pull_request_attribution_changed": "none",
+  "issue.pull_request_closed": "none",
   "issue.released": "none",
   "issue.role_holders_changed": "none",
   "issue.updated": "none",
@@ -1115,6 +1116,7 @@ export const QUESTION_MAP_RULES: Record<EventType, "none" | "version" | "ask" | 
   "message.edited": "none",
   "priority.updated": "none",
   "project.access_changed": "access",
+  "project.controller_changed": "none",
   "project.created": "none",
   "project.updated": "none",
   "result.recorded": "none",
@@ -1441,6 +1443,10 @@ function ownerTargets(event: DispatchEvent, viewer: string | undefined): Refresh
     // What the reader may see of each question map is read again by `questionMapTargets`.
     return [];
   }
+  if (event.type === "project.controller_changed") {
+    // No dashboard read includes the controller binding.
+    return [];
+  }
   if (event.type === "subscription.remove_requested") {
     return [];
   }
@@ -1538,6 +1544,10 @@ function ownerTargets(event: DispatchEvent, viewer: string | undefined): Refresh
     // envoy's internal/dispatch/events/broker.go). So a role change lights the issue's unread dot
     // (`issueIsUnread`, UnreadDot.tsx), and counts as activity of the priorities the issue
     // advances, as the quiet `comment.delivery`, `comment.anchor_refreshed` and `ask.edited` do.
+    return targets;
+  }
+  if (event.type === "issue.pull_request_closed") {
+    // The close event adds a log entry; only the pull_request webhook changes the stored head.
     return targets;
   }
   if (event.type === "artifact.human_edited") {
@@ -1990,12 +2000,13 @@ function projectDocumentSlug(event: DispatchEvent): string | undefined {
  * neither an issue nor a project document. An issue's event is on the issue or on something it
  * owns - a comment, an ask, a message, a document and its blocks - each written under
  * `dispatch://<KEY>`, with `/` or `#` next. The issue's own address, `dispatch://<KEY>`, is
- * named by the issue's title and by nothing else, since the names read names an issue by its
- * title alone and every other target by its own words, a document by its name and a block by its
- * text (the server's `refs.TargetNames`). So a write that changes the title (`issue.updated`) is
- * on that one address, and every other event is on the addresses under it and never on that one,
- * since none of them changes the title: a child's page cites its parent by its bare address, and
- * a new version of the parent's spec leaves the name of that address as it was. A project
+ * named by the issue's title and its status and by nothing else, since the names read names an
+ * issue by its title and its status alone and every other target by its own words, a document by
+ * its name and a block by its text (the server's `refs.TargetNames`). So a write of the issue
+ * itself (`issue.updated`, `issue.closed`) is on that one address, and every other event is on
+ * the addresses under it and never on that one, since none of them changes the title or the
+ * status: a child's page cites its parent by its bare address, and a new version of the parent's
+ * spec leaves the name of that address as it was. A project
  * document's event is on the document or on an ask, a comment or a block of it, each written
  * under `dispatch://<PROJECT>/artifact/<slug>`, with `@`, `/` or `#` next. An event whose payload
  * carries that slug (`projectDocumentSlug`) is on those addresses, and one that names the
@@ -2005,7 +2016,7 @@ function projectDocumentSlug(event: DispatchEvent): string | undefined {
 function eventAddresses(event: DispatchEvent): ((address: string) => boolean) | undefined {
   if (event.issue_key !== null) {
     const issue = buildDispatchReference({ key: event.issue_key, kind: "issue" });
-    if (event.type === "issue.updated") {
+    if (event.type === "issue.updated" || event.type === "issue.closed") {
       return (address) => address === issue;
     }
     return (address) => address !== issue && addressUnder(address, issue, "/#");
@@ -2097,9 +2108,11 @@ function namesReadsNaming(event: DispatchEvent): RefreshTarget {
  * never by their age, and a names read's key is the set of addresses it names, so a page that
  * comes to hold another set reads again under a key of its own: only a change of words under the
  * same address needs a rule.
- * An issue's write that changes its title (`issue.updated` naming `title` among its changes, or
- * naming none, as an older server sends it) renames the issue's own address, since a names read
- * names an issue by its title, so it refreshes the reads naming that address, and only those
+ * An issue's write that changes its title or its status (`issue.updated` naming `title`,
+ * `status` or `closed_at` among its changes - a reopen among them - or naming none, as an older
+ * server sends it, and every `issue.closed`) renames the issue's own address, since a names read
+ * names an issue by its title and answers its status beside it (a status change costs the reads a
+ * title change costs), so it refreshes the reads naming that address, and only those
  * (`eventAddresses`).
  * A document's creation (`artifact.created`) gives words to an address a page cited before the
  * document existed, its rename (`artifact.renamed`) moves the name the read answers for an
@@ -2171,10 +2184,16 @@ function referenceNameTargets(event: DispatchEvent): RefreshTarget[] {
     case "comment.deleted":
     case "message.edited":
     case "message.deleted":
+    case "issue.closed":
       return [namesReadsNaming(event)];
     case "issue.updated": {
       const changes = issueChanges(event);
-      return changes === undefined || changes.has("title") ? [namesReadsNaming(event)] : [];
+      return changes === undefined ||
+        changes.has("title") ||
+        changes.has("status") ||
+        changes.has("closed_at")
+        ? [namesReadsNaming(event)]
+        : [];
     }
     default:
       return [];

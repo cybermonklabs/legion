@@ -16,12 +16,8 @@ import (
 	"github.com/sjawhar/envoy/internal/logtest"
 )
 
-// revisionGoneKV is the CI bucket with one fault planted in the leader's read of a revision
-// (bus.LeaderRevisionReads): once armed, the next such read of key runs before, which a test uses to
-// land a later write first, and then answers err; every other read is the bucket's own.
 type revisionGoneKV struct {
 	natsgo.KeyValue
-	// leader is the bucket's own handle, which an unarmed read goes through, as the store's does.
 	leader bus.KeyValue
 	key    string
 
@@ -62,9 +58,6 @@ func (kv *revisionGoneKV) RevisionFromLeader(ctx context.Context, key string, re
 	return nil, err
 }
 
-// stuckHead records a head whose one check run is still running, with its last event past
-// heldAfter, so a summary pass files it stuck and owes its held line, and wraps the store's bucket
-// in a revisionGoneKV.
 func stuckHead(t *testing.T) (*Store, *revisionGoneKV, head) {
 	t.Helper()
 	conn, cleanup := connectNATS(t)
@@ -81,7 +74,6 @@ func stuckHead(t *testing.T) (*Store, *revisionGoneKV, head) {
 	return s, gone, h
 }
 
-// heldLines is each `checks held a head` line logged so far.
 func heldLines(logs *logtest.Buffer) []string {
 	var lines []string
 	for _, line := range strings.Split(logs.Lines("checks held a head"), "\n") {
@@ -92,8 +84,6 @@ func heldLines(logs *logtest.Buffer) []string {
 	return lines
 }
 
-// A held line whose record read fails is logged from the row at WARN, naming the error, and keeps
-// its mark, so the same snapshot is not owed again at every pass.
 func TestAHeldLineWhoseRecordReadFailsIsLoggedFromTheRowNamingTheError(t *testing.T) {
 	s, gone, h := stuckHead(t)
 	failed := errors.New("the stream's leader did not answer")
@@ -127,9 +117,6 @@ func TestAHeldLineWhoseRecordReadFailsIsLoggedFromTheRowNamingTheError(t *testin
 	}
 }
 
-// A held line whose record the leader no longer holds at its revision, because a later write
-// replaced it, which the cache has taken, logs nothing, and the later record's filing logs the line
-// once, read whole.
 func TestAHeldLineWhoseRevisionALaterWriteReplacedIsLoggedOnceFromTheLaterRecord(t *testing.T) {
 	s, gone, h := stuckHead(t)
 	gone.arm(func() {

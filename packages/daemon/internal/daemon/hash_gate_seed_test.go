@@ -76,7 +76,6 @@ func hashGateBody(t *testing.T, name, key string, change func(approval map[strin
 	return changed
 }
 
-// reviewed is change that marks the review the read shows: seq, its time and the person.
 func reviewed(seq int64, at time.Time, change func(approval map[string]any)) func(map[string]any) {
 	return func(approval map[string]any) {
 		approval["seq"], approval["at"] = seq, at.Format(time.RFC3339Nano)
@@ -87,15 +86,12 @@ func reviewed(seq int64, at time.Time, change func(approval map[string]any)) fun
 	}
 }
 
-// versions is change that sets the approved version and the latest one.
 func versions(approved, latest int) func(map[string]any) {
 	return func(approval map[string]any) {
 		approval["version"], approval["latest_version"] = approved, latest
 	}
 }
 
-// seedDispatch is the real client over a server that answers each document's GET with the body
-// bodies holds for it (answer), and the issues and document versions the cases read beside it.
 type seedDispatch struct {
 	*dispatch.HTTPClient
 	mu       sync.Mutex
@@ -126,7 +122,6 @@ func newSeedDispatch(t *testing.T) *seedDispatch {
 	return d
 }
 
-// answer makes the server answer the GET of artifact with body.
 func (d *seedDispatch) answer(artifact string, body []byte) {
 	d.mu.Lock()
 	defer d.mu.Unlock()
@@ -149,8 +144,6 @@ func (d *seedDispatch) DocumentVersion(_ context.Context, artifact string, versi
 	return markdown, nil
 }
 
-// seedRig is the root on a database of its own, the workflow's engine over it, and the outbox
-// that runs gate seeds against the fake Dispatch at clock, each fact it applies recorded too.
 type seedRig struct {
 	t        *testing.T
 	ctx      context.Context
@@ -175,8 +168,6 @@ func newSeedRig(t *testing.T) *seedRig {
 	return r
 }
 
-// issue records key, a root of its own tree in implementing, at status, and has Dispatch show it
-// at status, with no last_seq: a case that reads a sequence floor gives it its own.
 func (r *seedRig) issue(key, status string) {
 	r.t.Helper()
 	at := phase.Implementing
@@ -187,18 +178,14 @@ func (r *seedRig) issue(key, status string) {
 	r.client.issues[key] = dispatch.Issue{Key: key, Status: status}
 }
 
-// since has Dispatch show key's last_seq at seq, the sequence floor the seed's read of the issue
-// answers.
 func (r *seedRig) since(key string, seq int64) {
 	issue := r.client.issues[key]
 	issue.LastSeq = seq
 	r.client.issues[key] = issue
 }
 
-// put records gate.
 func (r *seedRig) put(gate record.DesignGate) { putOutboxGate(r.t, r.pool, r.records, gate) }
 
-// gate is key's spec gate as the store reads it.
 func (r *seedRig) gate(key string) record.DesignGate {
 	r.t.Helper()
 	var gate *record.DesignGate
@@ -212,13 +199,11 @@ func (r *seedRig) gate(key string) record.DesignGate {
 	return *gate
 }
 
-// seed runs the gate seed of key's spec step queued at version.
 func (r *seedRig) seed(key string, version int) {
 	r.t.Helper()
 	r.run(key, record.GateSeed{ArtifactID: seedDoc, Step: record.DesignStepSpec, Version: version, Generation: 1})
 }
 
-// run executes payload as a row of key.
 func (r *seedRig) run(key string, payload record.OutboxPayload) {
 	r.t.Helper()
 	if err := r.runner.execute(r.ctx, mustOutboxRow(r.t, key, payload, r.clock)); err != nil {
@@ -226,7 +211,6 @@ func (r *seedRig) run(key string, payload record.OutboxPayload) {
 	}
 }
 
-// processed is the id of every fact the outbox applied whose id begins with prefix, sorted.
 func (r *seedRig) processed(prefix string) []string {
 	r.t.Helper()
 	rows, err := r.pool.Query(r.ctx, `select event_id from processed_events where source = 'outbox' and event_id like $1`, prefix+"%")
@@ -241,7 +225,6 @@ func (r *seedRig) processed(prefix string) []string {
 	return ids
 }
 
-// readFacts is every DispatchArtifact the outbox applied.
 func (r *seedRig) readFacts() []intake.DispatchArtifact {
 	var facts []intake.DispatchArtifact
 	for _, fact := range r.recorded.facts() {
@@ -252,7 +235,6 @@ func (r *seedRig) readFacts() []intake.DispatchArtifact {
 	return facts
 }
 
-// gateSeedsOf is every gate_seed row the outbox holds for issue, oldest first, decoded.
 func gateSeedsOf(t *testing.T, pool *store.Pool, issue string) []record.GateSeed {
 	t.Helper()
 	rows, err := pool.Query(context.Background(), `select payload from outbox where kind = $1 and issue = $2 order by id`, string(record.OutboxKindGateSeed), issue)
@@ -274,8 +256,6 @@ func gateSeedsOf(t *testing.T, pool *store.Pool, issue string) []record.GateSeed
 	return seeds
 }
 
-// boot runs the boot's pass over the recorded gates (queueRecordedGatesPublish) under the
-// deployment's steps.
 func (r *seedRig) boot() {
 	r.t.Helper()
 	boot := &workflowRuntime{pool: r.pool, records: r.records, dispatchProject: "LEGION", gatedSteps: config.DesignGateRootIssues.Steps(), log: quietLogger()}
@@ -284,22 +264,6 @@ func (r *seedRig) boot() {
 	}
 }
 
-// The gate seed reads Dispatch's verdict where Dispatch sends one (R3 and R5 of
-// dispatch://INFRA-6065, "A read"), from the hash-gate fixtures' GET bodies: it records the
-// version the person approved (approval.version) with the review's mark, never the latest version,
-// and gives the verdict at the latest version, marked as register_gate marks its own: the issue's
-// last_seq, read before the approval, and the seed's own time taken before the read, each raised
-// to the review's where Dispatch's runs ahead; a Dispatch that gives no sequence leaves the time
-// alone. A read of the issue that fails holds the seed on its backoff. A row in version mode whose
-// approval of an older version Dispatch reports standing opens on it and stays open on a read
-// again, a read after the issue's last_seq moved on among them. A read whose only change is the
-// digest Dispatch filled is a fact of its own, and so are the gate-above and pending-basis reads;
-// a read with no digest_owed puts the row back in version mode. A read that shows the approval
-// not standing at the version the seed was queued at gives the verdict false. The re-parent read
-// names the latest version. A
-// carried copy's read reaches the copy as its old root's event does, with its verdict's sequence
-// the review's, never the copy's own last_seq, and is never reset. The boot seeds every closed step
-// in a tree in the workflow once, and the boot catch-up replays an artifact.digest.
 func TestHashGateSeedTakesDispatchVerdict(t *testing.T) {
 	t.Parallel()
 	reviewedAt := time.Date(2026, 11, 27, 11, 0, 0, 0, time.UTC)
@@ -388,8 +352,6 @@ func TestHashGateSeedTakesDispatchVerdict(t *testing.T) {
 		if gate := r.gate(seedRoot); !record.GateOpen(gate) || *gate.ApprovedVersion != 7 || gate.Verdict == nil || gate.Verdict.Version != 8 {
 			t.Fatalf("the gate after the seed = %+v (verdict %+v), want it open at 8 on the approval of 7", gate, gate.Verdict)
 		}
-		// The read again, after the issue's last_seq moved on, finds the same review, digest and
-		// verdict: the same fact, though its verdict's mark is later.
 		r.clock = r.clock.Add(time.Hour)
 		r.since(seedRoot, 14)
 		r.seed(seedRoot, 8)
@@ -462,7 +424,6 @@ func TestHashGateSeedTakesDispatchVerdict(t *testing.T) {
 	t.Run("the gate-above read names what it found", func(t *testing.T) {
 		t.Parallel()
 		r := newSeedRig(t)
-		// A gate above every version Dispatch holds: the seed was queued at its version 9.
 		r.put(record.DesignGate{Issue: seedRoot, Step: record.DesignStepSpec, ArtifactID: seedDoc, LatestVersion: 9})
 		for _, body := range [][]byte{
 			hashGateBody(t, "artifact-owed.json", seedRoot, reviewed(12, reviewedAt, versions(7, 8))),
@@ -653,14 +614,11 @@ func TestHashGateSeedTakesDispatchVerdict(t *testing.T) {
 	})
 }
 
-// withIssue is gate as issue's, on a document of issue's own (doc-<issue>).
 func withIssue(gate record.DesignGate, issue string) record.DesignGate {
 	gate.Issue, gate.ArtifactID = issue, "doc-"+issue
 	return gate
 }
 
-// hashGateEvent is the hash-gate fixture name, an event's type and payload, in the envelope
-// Dispatch's events route serves on key at seq, given by Dispatch's fill.
 func hashGateEvent(t *testing.T, name, key string, seq int64) json.RawMessage {
 	t.Helper()
 	raw := hashGateFixture(t, name)

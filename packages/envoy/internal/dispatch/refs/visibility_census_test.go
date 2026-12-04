@@ -414,12 +414,18 @@ func graphReads(ctx context.Context, database *store.Store, linked string) []gra
 			})
 		}
 	})
-	// TargetNames, Node and both halves of BacklinkCounts are each called once for each kind, and
-	// a kind's four calls are a family of their own.
+	// TargetNames, TargetNodes, Node and both halves of BacklinkCounts are each called once for each
+	// kind, and a kind's five calls are a family of their own.
 	for _, kind := range nodeKinds {
 		family("kind "+kind, func(recorder *recordingQueryer, record recordCall) {
 			record("TargetNames", "TargetNames of kind "+kind, func() error {
 				_, err := TargetNames(ctx, recorder, who, []Target{{Kind: kind, ID: "no-such-node"}}, text.Origins{})
+				return err
+			})
+			// TargetNodes names an artifact by its uuid, where TargetNames reads its ref_key, so the
+			// artifact loader's statement differs between the two and each is recorded.
+			record("TargetNodes", "TargetNodes of kind "+kind, func() error {
+				_, err := TargetNodes(ctx, recorder, who, []Target{{Kind: kind, ID: "no-such-node"}}, text.Origins{})
 				return err
 			})
 			record("Node", "Node of kind "+kind, func() error {

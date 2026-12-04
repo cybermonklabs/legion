@@ -225,9 +225,8 @@ func operatorSuspend(t *testing.T, sup *supervisor, token claim.Token) {
 }
 
 // An operator's suspend holds until the operator resumes the claim: a phase moving on to the role
-// does not resume it. The start waits, logged once at Info naming who suspended the claim (the line
-// Stage 4b's child-reentered control reads), and once the operator resumes the claim, its task is
-// given.
+// does not resume it. The start waits, logged once at Info naming who suspended the claim, and
+// once the operator resumes the claim, its task is given.
 func TestAStartWaitsForTheOperatorToResumeAClaimItSuspended(t *testing.T) {
 	t.Parallel()
 	pool := isolatedOutboxPool(t)
