@@ -11,12 +11,14 @@ import (
 
 	"github.com/jackc/pgx/v5"
 
+	"github.com/sjawhar/legion/daemon/internal/api"
 	"github.com/sjawhar/legion/daemon/internal/claim"
 	"github.com/sjawhar/legion/daemon/internal/config"
 	"github.com/sjawhar/legion/daemon/internal/pause"
 	"github.com/sjawhar/legion/daemon/internal/phase"
 	"github.com/sjawhar/legion/daemon/internal/pods"
 	"github.com/sjawhar/legion/daemon/internal/record"
+	"github.com/sjawhar/legion/daemon/internal/runtime"
 	"github.com/sjawhar/legion/daemon/internal/runtime/fake"
 	"github.com/sjawhar/legion/daemon/internal/store"
 	"github.com/sjawhar/legion/daemon/internal/supervise"
@@ -28,24 +30,27 @@ import (
 // TestEveryWalkOfAnIssuesClaimsReachesASecondClaimOfARole checks that a walk over an issue's claims
 // reaches a second claim of one role, not the role's own token alone: two claims of one issue can
 // hold one role (record.WorkerClaim), the agent of a key on a step beside the role's own claim of an
-// earlier version of the plan. Each row seeds two claims of the implementer role — its own token and
-// a keyed agent's — and runs the walk; the walk must act on the second claim.
+// earlier version of the plan. Each row seeds two claims of a role — its own token and a keyed
+// agent's (a `…-<role>-2`) — drives the walk, and asserts the walk acts on the second claim: it
+// stops, suspends, retires or releases it, names it in the row it builds, or, for the workspace
+// removal, waits while it is not retired.
 //
-// The control narrows each walk's claim read to the role's own claim: for the rows here, the read is
-// r.claimsOfIssue(issue), and narrowing it to r.supervisor.Machine(own) — the walk before it was
-// wired to claimsOfIssue — drops the second claim, so every row fails (reported with the change).
+// The walks are split by the package that owns each, and a test of this name holds the rows of its
+// package's walks; the acceptance runs all four:
 //
-// The six walks of plan v27 and the one further the sweep found dispose as:
-//   - stopElsewhere and removeWorkspace (daemon/outbox.go) walk r.claimsOfIssue and are the rows
-//     here, both reached through the one primitive.
-//   - retire_task (workflow/awaiting_children.go) already names the step worker's claim, and
-//     retireLook (workflow/check.go) now does too (workerClaimOf); both are workflow methods,
-//     unreachable from this package, tested where they are declared.
-//   - Engine.suspend (workflow/effects.go) names the role's own token, and leftPodStopRows and
-//     idleReleaseRows (daemon/idle.go) name one claim of each of decision.Roles: a second claim is
-//     reached once B5 lands — its executor fans a role's suspend to every claim of the role
-//     (SuperviseRequest.ClaimOf), and its idle decision carries the per-claim set these two idle
-//     walks then name in place of the roles. Those rows are B5's to add; this file names the walks.
+//   - this package (daemon): stopElsewhere, removeWorkspace's guard (daemon/outbox.go), the idle
+//     release's role stops and the left pod close's stops (idleReleaseRows, leftPodStopRows,
+//     daemon/idle.go), the whole idle release through the executor (release), the pause's stop
+//     (pause.StopRow) and the production check's look retirement (retireLook, driven through the
+//     exported RetireOpenLook).
+//   - internal/store: the cancel and the wake of a release (the resume per claim).
+//   - internal/workflow: Engine.suspend, the admission pass's retire_task (StopForChildren) and
+//     step_stop.
+//   - internal/admit: admission's start of every stored claim.
+//
+// Each row's control narrows that walk's read of the claim to the role's own token (claim.NewToken
+// of the role, in place of the row's ClaimOf), which leaves the second claim untouched, so that row
+// alone fails.
 func TestEveryWalkOfAnIssuesClaimsReachesASecondClaimOfARole(t *testing.T) {
 	t.Parallel()
 	for _, tc := range []struct {
@@ -58,6 +63,7 @@ func TestEveryWalkOfAnIssuesClaimsReachesASecondClaimOfARole(t *testing.T) {
 		{"pause.StopRow names the second claim of a role in its pause_stop row", pauseStopRowReachesSecondClaim},
 		{"retireLook names the claim that works the check's step in its retire_look row", retireLookReachesSecondClaim},
 		{"removeWorkspace waits while the second claim of a role is not retired", removeWorkspaceWaitsForSecondClaim},
+		{"the idle release suspends the second claim of a role as released", releaseReachesSecondClaim},
 	} {
 		t.Run(tc.name, func(t *testing.T) { tc.reach(t) })
 	}
@@ -341,5 +347,47 @@ func removeWorkspaceWaitsForSecondClaim(t *testing.T) {
 	}
 	if !strings.Contains(err.Error(), string(second)) {
 		t.Fatalf("removeWorkspace waits on %v, want it to name the second claim %s", err, second)
+	}
+}
+
+// releaseReachesSecondClaim seeds a pod whose implementer role holds two idle claims — the role's
+// own and a keyed agent's — and checks that the idle release suspends the second as released
+// (idleReleaseRows names each claim, the executor releases it). A release that named only the role's
+// own claim would leave the second running.
+func releaseReachesSecondClaim(t *testing.T) {
+	t.Parallel()
+	ctx := context.Background()
+	rig := newIdleRig(t)
+	second := secondAgentToken(t, rig.issue.Key, claim.RoleImplementer)
+	locator, err := rig.rt.Spawn(ctx, runtime.SpawnSpec{Claim: second, Role: claim.RoleImplementer})
+	if err != nil {
+		t.Fatalf("mint a locator for the second claim: %v", err)
+	}
+	pending := supervise.Delivery{ID: "outbox:8", Task: "implement it", Phase: phase.Implementing,
+		Generation: rig.issue.Generation, QueuedAt: time.Now().UTC().Add(-time.Hour)}
+	stored := supervise.Claim{Token: second, Project: "legion", Tree: rig.issue.Tree, Issue: rig.issue.Key,
+		Role: claim.RoleImplementer, TreeEpoch: 1, Generation: rig.issue.Generation, ServingGeneration: rig.issue.Generation,
+		State: supervise.StateIdle, Locator: &locator, Session: "ses-implementer-2",
+		SessionFile: "/tmp/implementer-2.jsonl", PluginContract: api.DaemonAPIVersion(), Pending: &pending}
+	if err := rig.st.PutClaimAndDelivery(ctx, stored, pending); err != nil {
+		t.Fatalf("seed the second idle claim: %v", err)
+	}
+	if _, err := rig.sup.restore(ctx, []supervise.Claim{stored}); err != nil {
+		t.Fatalf("restore the second claim: %v", err)
+	}
+	if _, err := rig.pool.Exec(ctx, `update claims set updated_at = now() - interval '30 minutes',
+		activity_at = now() - interval '25 minutes', activity_background = false,
+		activity_kinds = '', activity_next_reminder_at = null where token = $1`, string(second)); err != nil {
+		t.Fatalf("backdate the second claim: %v", err)
+	}
+	machine, ok := rig.sup.Machine(second)
+	if !ok {
+		t.Fatalf("no machine for the second claim %s", second)
+	}
+	rig.w.releaseIdlePod(ctx, rig.issue.Key)
+	rig.drain(t)
+	if got := machine.Claim(); !got.Released() {
+		t.Fatalf("the second claim %s = %s by %s, want it released: the idle release must reach every claim of the role",
+			second, got.State, got.SuspendedBy)
 	}
 }

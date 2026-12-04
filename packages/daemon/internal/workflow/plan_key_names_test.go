@@ -108,10 +108,10 @@ func TestANameAKeyHeldStaysItsAfterAVersionDropsTheKey(t *testing.T) {
 
 // The project's default steps are named from the earlier rows and the lasting record of the names
 // keys held, but they cannot be refused as an owner's version is: a default step whose agent would
-// take a name a key held is stored with no name, and the other steps are named for their roles.
+// take a name a key held gets a name of its own instead, the role with the first free number from 2.
 // Here key k held tester at generation 2, a record no row shows any more, so generation 3's default
-// tester gets none. The control: with no record, the tester is named tester; and the steps of a
-// key in the default steps share one name.
+// tester is named tester-2. The control: with no record, the tester is named tester; and the steps
+// of a key in the default steps share one name.
 func TestTheDefaultStepsGiveNoAgentANameAKeyHeld(t *testing.T) {
 	t.Parallel()
 	engine := returnEngine()
@@ -123,7 +123,7 @@ func TestTheDefaultStepsGiveNoAgentANameAKeyHeld(t *testing.T) {
 		held []record.KeyName
 		want []claim.Agent
 	}{
-		{"the record holds tester for key k", held, []claim.Agent{"", "reviewer"}},
+		{"the record holds tester for key k", held, []claim.Agent{"tester-2", "reviewer"}},
 		{"the control: no record", nil, []claim.Agent{"tester", "reviewer"}},
 	} {
 		_, _, steps := engine.defaultRows(issue, nil, tc.held, nil)
@@ -146,14 +146,13 @@ func TestTheDefaultStepsGiveNoAgentANameAKeyHeld(t *testing.T) {
 	}
 }
 
-// A task a version keeps keeps its stored steps with the names they hold, one stored with no name
-// among them, so only a task the version writes anew can be refused for a name. The owner gives
-// `implementer:a tester reviewer` at generation 0, which records key a's name implementer; the
-// issue is drawn into a group that runs the project's default steps, so its first step passes that
-// plan over and stores the default implementer with no name, since key a holds implementer. The
-// one version that group takes, a new text for its running task default, is taken all the same,
-// and so is that version given again, as the version in force. The fault: the stored steps named
-// again, and the version refused for the default implementer it does not change.
+// A task a version keeps keeps its stored steps with the names they hold, a default step named for
+// its role with a free number among them, so only a task the version writes anew can be refused for
+// a name. The owner gives `implementer:a tester reviewer` at generation 0, which records key a's
+// name implementer; the issue is drawn into a group that runs the project's default steps, so its
+// first step passes that plan over and stores the default implementer as implementer-2, since key a
+// holds implementer. The one version that group takes, a new text for its running task default, is
+// taken all the same, and so is that version given again, as the version in force.
 func TestAVersionThatKeepsATaskIsNotRefusedForANameItsStoredStepsLack(t *testing.T) {
 	t.Parallel()
 	pool := migratedPool(t)
@@ -164,8 +163,8 @@ func TestAVersionThatKeepsATaskIsNotRefusedForANameItsStoredStepsLack(t *testing
 	mustTake(t, "the owner's plan at generation 0", apply(planID(key, 0, 1), ownersPlan(t, key, 0, 1, givenTask(t, "Build the widget.", "implementer:a", "tester", "reviewer"))))
 	drawnInto(t, pool, key, "planning", "b", "default")
 	firstStep(t, pool, engine, key)
-	if got := storedAgentNames(t, planStandingOf(t, pool, engine, key, gen).plan, plan.DefaultTask); !slices.Equal(got, []claim.Agent{"planner", "", "tester", "reviewer", ""}) {
-		t.Fatalf("the default steps after the first step are named %q, want the implementer with no name, since key a holds implementer", got)
+	if got := storedAgentNames(t, planStandingOf(t, pool, engine, key, gen).plan, plan.DefaultTask); !slices.Equal(got, []claim.Agent{"planner", "implementer-2", "tester", "reviewer", ""}) {
+		t.Fatalf("the default steps after the first step are named %q, want the implementer named implementer-2, since key a holds implementer", got)
 	}
 
 	const now = "Start with the changelog entry."
@@ -174,7 +173,7 @@ func TestAVersionThatKeepsATaskIsNotRefusedForANameItsStoredStepsLack(t *testing
 	if text := after.task(t).BlockText; text != now {
 		t.Fatalf("the text of default after version 1 = %q, want %q", text, now)
 	}
-	if got := storedAgentNames(t, after.plan, plan.DefaultTask); !slices.Equal(got, []claim.Agent{"planner", "", "tester", "reviewer", ""}) {
+	if got := storedAgentNames(t, after.plan, plan.DefaultTask); !slices.Equal(got, []claim.Agent{"planner", "implementer-2", "tester", "reviewer", ""}) {
 		t.Fatalf("the default steps after version 1 are named %q, want the names they held", got)
 	}
 	mustTake(t, "version 1 given again", apply(planID(key, gen, 1), ownersPlan(t, key, gen, 1, defaultBlock(t, now))))

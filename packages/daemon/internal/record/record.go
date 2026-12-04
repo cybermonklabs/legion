@@ -987,12 +987,13 @@ func stepOfRow(row pods.RunningRow) RunningStep {
 	return step
 }
 
-// PlaceAgent is the name of the agent that works a place of a task whose phase is at, as
-// RunningStep.Agent names it: where a plan step works the place (planned), that step's agent
-// (PlanStep.AgentName, "" for a step of the key owner, whose agent has no name on the issue); and
-// otherwise — the merge, a retro no step of the type implementation runs, every place of a run
-// with no plan rows — the name of the role of at (phase.RoleFor), as the role's own claim token
-// names it.
+// PlaceAgent is the name of the agent whose claim runs a place of a task whose phase is at, as
+// RunningStep.Agent names it and as the design news follows it (the news record and its holders are
+// keyed by the agent that runs each step): where a plan step works the place (planned), that step's
+// agent (PlanStep.AgentName) — the name whose claim the start runs the step in (claim.AgentToken of
+// the stored name), "" for a step of the key owner, whose agent has no name on the issue; and
+// otherwise — the merge, a retro no step of the type implementation runs, every place of a run with
+// no plan rows — the name of the role of at (phase.RoleFor), as the role's own claim token names it.
 func PlaceAgent(step PlanStep, planned bool, at phase.Phase) claim.Agent {
 	if planned {
 		return step.AgentName()

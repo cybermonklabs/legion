@@ -7,6 +7,8 @@ import (
 	"testing"
 
 	"github.com/sjawhar/legion/daemon/internal/claim"
+	"github.com/sjawhar/legion/daemon/internal/phase"
+	"github.com/sjawhar/legion/daemon/internal/plan"
 )
 
 // Each agent of a version gets one name, the last part of its claim token: the steps of one key
@@ -614,5 +616,39 @@ func TestANameTheLastingRecordHoldsForAKeyIsKeptForThatKey(t *testing.T) {
 	})
 	if want := []claim.Agent{"implementer", "reviewer"}; !slices.Equal(agentNames(v3), want) {
 		t.Fatalf("key k back beside held record: names %q, want %q", agentNames(v3), want)
+	}
+}
+
+// PlaceAgent names the agent whose claim runs each step, which the design news record and its
+// holders key by (RunningStep.Agent). Under the plan `implementer reviewer implementer`, step 1
+// runs in the implementer role's own claim and names implementer, and step 3 runs in a second
+// agent's claim and names implementer-2, so their design news is recorded apart, each on its own
+// claim's session. A key keeps its name across roles: the tester step of
+// `implementer:a tester:a reviewer`, worked by key a's agent implementer, names implementer, the
+// claim claim.AgentToken runs it in. The key owner's step names none. The control: a PlaceAgent
+// that named every step for the role of its phase (claim.Agent(phase.RoleFor(at))) would give both
+// implementer steps one name, so step 3's news would collide with step 1's.
+func TestPlaceAgentNamesTheClaimThatRunsTheStep(t *testing.T) {
+	named := NameAgents(nil, nil, nil, []PlanStep{
+		{Task: "t", Position: 1, Role: "implementer"},
+		{Task: "t", Position: 2, Role: "reviewer"},
+		{Task: "t", Position: 3, Role: "implementer"},
+	})
+	want := []claim.Agent{"implementer", "reviewer", "implementer-2"}
+	for i, step := range named {
+		if got := PlaceAgent(step, true, plan.RunsAs(string(step.Role))); got != want[i] {
+			t.Errorf("step %d (%s) names %q, want %q: the agent whose claim runs it", step.Position, step.Role, got, want[i])
+		}
+	}
+	keyed := NameAgents(nil, nil, nil, []PlanStep{
+		{Task: "t", Position: 1, Role: "implementer", AgentKey: "a"},
+		{Task: "t", Position: 2, Role: "tester", AgentKey: "a"},
+		{Task: "t", Position: 3, Role: "reviewer"},
+	})
+	if got := PlaceAgent(keyed[1], true, plan.RunsAs("tester")); got != "implementer" {
+		t.Errorf("the tester step of key a (named implementer) names %q, want implementer, the claim that runs it", got)
+	}
+	if got := PlaceAgent(PlanStep{Task: "t", Position: 1, Role: "architect", AgentKey: "owner"}, true, phase.Accepting); got != "" {
+		t.Errorf("the key owner's step names %q, want none", got)
 	}
 }
