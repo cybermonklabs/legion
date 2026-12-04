@@ -10,6 +10,8 @@ go_library(
 go_test(
     name = "textcheck_test",
     srcs = [
+        "agent_secrets_env_analyzer_test.go",
+        "agent_secrets_env_reads_test.go",
         "agent_secrets_invocations_test.go",
         "claims_doc_test.go",
         "container_runtime_test.go",
@@ -27,11 +29,11 @@ go_test(
         "visible_markdown_test.go",
         "without_jit_test.go",
     ],
-    # The tests that run the host's go (go list ./... from packages/envoy, and go list over fixture
-    # modules) are textcheck_go_list_test's (below).
+    # The tests that run the host's go (go list ./... and go list -deps ./cmd/cipher from
+    # packages/envoy, and go list over fixture modules) are textcheck_go_list_test's (below).
     args = [
         "-test.skip",
-        "^(TestTestSupportStaysInTestsAndEachServerPackageIsInAProgram|TestTheTestSupportRulesFindEachBreak)$$",
+        "^(TestTestSupportStaysInTestsAndEachServerPackageIsInAProgram|TestTheAgentSecretsClientEnvironmentReadsAreListed|TestTheTestSupportRulesFindEachBreak)$$",
     ],  # keep
     data = [
         "//:docs/kubernetes.md",  # keep
@@ -55,7 +57,8 @@ go_test(
 )
 
 # The tests of this package that run the host's go (test_support_test.go: go list ./... from
-# packages/envoy, and go list over the fixture modules it writes), outside the sandbox: go needs
+# packages/envoy, and go list over the fixture modules it writes; agent_secrets_env_reads_test.go:
+# go list -deps ./cmd/cipher from packages/envoy), outside the sandbox: go needs
 # its module cache, its build cache and the network for a module the cache lacks, which .bazelrc's
 # ci config passes through (GOMODCACHE, GOCACHE, GOPATH, GOPROXY), and go embeds no link, which
 # every runfiles entry is, so go list runs in the checkout the runfiles link to. The module check
@@ -68,7 +71,7 @@ go_test_part(
     of = "textcheck_test",
     args = [
         "-test.run",
-        "^(TestTestSupportStaysInTestsAndEachServerPackageIsInAProgram|TestTheTestSupportRulesFindEachBreak)$$",
+        "^(TestTestSupportStaysInTestsAndEachServerPackageIsInAProgram|TestTheAgentSecretsClientEnvironmentReadsAreListed|TestTheTestSupportRulesFindEachBreak)$$",
     ],
     data = ["//:tree"],
     tags = [

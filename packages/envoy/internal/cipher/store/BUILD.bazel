@@ -138,5 +138,6 @@ filegroup(
         "//packages/envoy/cmd/cipherd:__pkg__",
         "//packages/envoy/internal/cipher/enroll:__pkg__",
         "//packages/envoy/internal/cipher/store/storetest:__pkg__",
+        "//packages/envoy/internal/pgmigrate:__pkg__",
     ],
 )

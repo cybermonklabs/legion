@@ -1091,5 +1091,6 @@ filegroup(
         "//packages/envoy/internal/dispatch/graphstore:__pkg__",
         "//packages/envoy/internal/dispatch/refs:__pkg__",
         "//packages/envoy/internal/dispatch/textversions:__pkg__",
+        "//packages/envoy/internal/pgmigrate:__pkg__",
     ],
 )

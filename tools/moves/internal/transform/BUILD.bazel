@@ -4,6 +4,7 @@ go_library(
     name = "transform",
     srcs = [
         "rename.go",
+        "split.go",
         "transform.go",
     ],
     importpath = "github.com/sjawhar/legion/tools/moves/internal/transform",
@@ -17,12 +18,16 @@ go_library(
 
 go_test(
     name = "transform_test",
-    srcs = ["rename_test.go"],
+    srcs = [
+        "rename_test.go",
+        "split_test.go",
+    ],
     deps = [
         ":transform",
         "//tools/moves/internal/gitx",
         "//tools/moves/internal/manifest",
         "//tools/moves/internal/refuse",
+        "//tools/moves/internal/splittest",
         "//tools/moves/internal/testrepo",
     ],
 )

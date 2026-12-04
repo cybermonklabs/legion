@@ -2,7 +2,10 @@ load("//bazel/go:defs.bzl", "go_library", "go_test")
 
 go_library(
     name = "carry",
-    srcs = ["carry.go"],
+    srcs = [
+        "carry.go",
+        "settle.go",
+    ],
     importpath = "github.com/sjawhar/legion/tools/moves/internal/carry",
     visibility = ["//tools/moves:__subpackages__"],
     deps = [
@@ -21,12 +24,15 @@ go_test(
         "fixture_test.go",
         "hook_test.go",
         "refuse_test.go",
+        "settle_test.go",
+        "split_test.go",
     ],
     embed = [":carry"],
     deps = [
         "//tools/moves/internal/gitx",
         "//tools/moves/internal/manifest",
         "//tools/moves/internal/refuse",
+        "//tools/moves/internal/splittest",
         "//tools/moves/internal/testrepo",
         "//tools/moves/internal/transform",
     ],

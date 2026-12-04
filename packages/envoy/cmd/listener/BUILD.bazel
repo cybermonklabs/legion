@@ -333,6 +333,7 @@ go_test(
         "role_takeover_unrecorded_warning_test.go",
         "role_window_unchanged_test.go",
         "roles_from_claims_test.go",
+        "roll_window_topic_test.go",
         "self_health_role_lane_order_test.go",
         "self_health_role_lane_test.go",
         "send_maybe_stored_test.go",

@@ -1050,6 +1050,7 @@ filegroup(
         "//tools/moves/internal/gitx:all_files",
         "//tools/moves/internal/manifest:all_files",
         "//tools/moves/internal/refuse:all_files",
+        "//tools/moves/internal/splittest:all_files",
         "//tools/moves/internal/testrepo:all_files",
         "//tools/moves/internal/transform:all_files",
         "//tools/moves/internal/vcs:all_files",

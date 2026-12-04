@@ -79,6 +79,7 @@ go_test(
         "api_test.go",
         "approver_group_test.go",
         "bound_ended_test.go",
+        "caller_timeout_test.go",
         "carried_decode_test.go",
         "carried_test.go",
         "client_address_test.go",
