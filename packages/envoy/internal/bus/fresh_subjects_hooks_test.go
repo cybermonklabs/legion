@@ -17,10 +17,6 @@ import (
 // build adds its subject; R2, a judgement of a topic only that subject captures
 // (SubjectsAsk.Uncaptured), reads the subjects again and keeps them; R1 then ends. The client
 // keeps R2's read, with the newer build's subject, and judges the topic captured.
-//
-// Before a read kept its answer only over one that started before it (keepSubjects), each read
-// kept its answer when it ended, so R1 put back the subjects as they stood before the newer
-// build's start, and the client judged the topic uncaptured until its next read.
 func TestASubjectsReadThatEndsAfterALaterOneKeepsTheLaterOnesSubjects(t *testing.T) {
 	t.Parallel()
 	const topic = newerTopic

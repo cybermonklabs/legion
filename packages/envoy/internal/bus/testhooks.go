@@ -64,8 +64,7 @@ func AfterSeverResetForTest(reset func()) (restore func()) {
 	return func() { severResetHook.Store(previous) }
 }
 
-// clientSeams holds the four hooks that afterInstallForTest, watchWentOnForTest,
-// afterPublishTransportForTest and beforeSubjectsKeptForTest run. The production build's
+// clientSeams holds the hooks that the Client's ...ForTest methods run. The production build's
 // clientSeams is struct{}.
 type clientSeams struct {
 	// afterInstall, when not nil, runs once an install has set the connected flag and let go of

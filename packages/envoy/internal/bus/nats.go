@@ -614,8 +614,8 @@ type Client struct {
 	// (WithReconnectWaitTick, export_test.go) to know a publish is inside that wait, or to act at
 	// the moment the wait ends.
 	reconnectWaitTick func()
-	// seams holds the afterInstall, watchWentOn, afterPublishTransport and beforeSubjectsKept hooks
-	// (clientSeams in testhooks.go); the production build's clientSeams is struct{}.
+	// seams holds the client's test hooks (clientSeams in testhooks.go); the production build's
+	// clientSeams is struct{}.
 	seams clientSeams
 	// beforeRequestFlush, when not nil, runs on the goroutine that flushes a Request's publish,
 	// right before that flush begins, while the wait for the request's answer runs beside it
