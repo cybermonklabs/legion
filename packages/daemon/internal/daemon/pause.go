@@ -6,6 +6,7 @@ import (
 	"errors"
 	"fmt"
 	"log/slog"
+	"slices"
 	"sync"
 	"time"
 
@@ -154,9 +155,9 @@ func releaseBackstop(cfg config.Config) time.Duration {
 // pod is live then (store.IssueHasLiveRoleTx, decision 6) — and its role's open resume closed
 // (store.CloseRoleOpenResumeTx); and either the launch it is owed — a held wake of the pause
 // (store.PodRecords.TakePodWake with pods.WakePause, which cancels the role's own backstop)
-// with its start row (workflow.PauseWakeRow) — or, owed none as the worker of the issue's open
-// phase (workflow.OpenRoleOf), its backstop, where it gets one by the rule a release's backstop
-// reads (getsBackstop,
+// with its start row (workflow.PauseWakeRow) — or, owed none as the worker of one of the issue's
+// steps that take work (workflow.OpenWorkers), its backstop, where it gets one by the rule a
+// release's backstop reads (getsBackstop,
 // dispatch://INFRA-2746 R1). That rule reads the run and the entry the worker serves from the
 // whole claim, as the owed answer reads them (supervise.Claim.ServingAt), so the stop reads no run
 // of its own and asks it whatever run the claim was left serving: a fresh claim whose first task
@@ -292,7 +293,7 @@ func (p *projectPause) stopTx(ctx context.Context, tx pgx.Tx, c supervise.Claim,
 		if issue, err = p.records.Issue(ctx, tx, c.Issue); err != nil {
 			return made, pauseStopRefused(err)
 		}
-		if !owed && issue != nil && p.backstop > 0 && c.Role == workflow.OpenRoleOf(*issue) {
+		if !owed && issue != nil && p.backstop > 0 && slices.Contains(workflow.OpenWorkers(*issue), c.Role) {
 			_, gets, err := getsBackstop(ctx, p.records, tx, issue.Phase, issue.Generation, c)
 			if err != nil {
 				return made, err
@@ -578,13 +579,15 @@ func (p *projectPause) applyResumePass(ctx context.Context, ended store.Pause) {
 // endLiveHolds ends the hold of each pod of the project in which a role is live (decision 13): that
 // pod is already in the state a released pod's wake leaves it in. Each hold is ended in a short
 // transaction of its own under its issue's lock, and the live role is read under that lock, so a
-// stop transaction of a role of the same pod commits first and the read sees it. A hold whose pod
-// has no live role stays, and so does the pod with its disk. That hold ends when a role of the pod
-// becomes ready, or when something takes the pod: an update round that replaces it, or, once
-// nothing needs the pod (store's unusedPausePod), the release of an unused held pod
-// (workflow.UnownedPodRelease), which, for a pod-owned disk, takes the pod only after the
-// launcher's all-heads read of its disk (workspace.ReadAllWork) finds nothing that origin lacks.
-// A failed end is logged and the hold stays.
+// stop transaction of a role of the same pod commits first and the read sees it
+// (store.Store.EndLivePausePodHold). A hold whose pod has no live role — including one whose
+// pauses owe a launch only to roles the pod was built without — stays standing, and so does the
+// pod with its disk. That hold ends when a role of the pod becomes ready, or when something takes
+// the pod: an update round that replaces it, or, once nothing the pod can run needs it (store's
+// unusedPausePod, or only roles the pod lacks via store.PausePodHold.RolesOnly and
+// pods.IdleView.PauseRolesOnly), the release of an unused held pod (workflow.UnownedPodRelease),
+// which, for a pod-owned disk, takes the pod only after the launcher's all-heads read of its disk
+// (workspace.ReadAllWork) finds nothing that origin lacks. A failed end is logged and the hold stays.
 func (p *projectPause) endLiveHolds(ctx context.Context, ended store.Pause) {
 	holds, err := p.store.OpenPausePodHolds(ctx, p.project)
 	if err != nil {
@@ -599,8 +602,8 @@ func (p *projectPause) endLiveHolds(ctx context.Context, ended store.Pause) {
 			p.log.Error("pause: the resume could not end a pod's hold; it stays until a role of the pod becomes ready or something takes the pod",
 				"pause", ended.ID, "issue", hold.Issue, "held_by", hold.Pause, "error", err)
 		case released:
-			p.log.Info("pause: the resume ended a pod's hold; a role of the pod is live", "pause", ended.ID,
-				"issue", hold.Issue, "held_by", hold.Pause)
+			p.log.Info("pause: the resume ended a pod's hold; a role of the pod is live",
+				"pause", ended.ID, "issue", hold.Issue, "held_by", hold.Pause)
 		}
 	}
 }

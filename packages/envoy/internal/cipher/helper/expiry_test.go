@@ -223,11 +223,12 @@ func TestATokenAnswerWithoutTheCredentialIsNotKept(t *testing.T) {
 	f.loginLifetime = 0
 	f.mu.Unlock()
 	b := &Broker{URL: cipheraddr.New(f.srv.URL), OperatorFile: operatorFile(t, "ada@example.com"), MachineFile: machineFilePath(t), HTTP: f.srv.Client(),
-		Log: slog.New(slog.NewJSONHandler(&out, nil))}
+		Clock: clocktest.New(time.Now()), Log: slog.New(slog.NewJSONHandler(&out, nil))}
 	t.Cleanup(b.Close)
 	if _, err := b.Login(context.Background(), "example-host-devbox"); err != nil {
 		t.Fatal(err)
 	}
+	fireFirstPoll(t, b)
 	line := waitForRecord(t, &out, "machine login approved, but the helper could not keep it; run: agent-secrets machine login, and have a human approve it")
 	if line["level"] != "ERROR" {
 		t.Fatalf("the line: %v; want an ERROR", line)

@@ -248,17 +248,22 @@ func TestAPIAuthBrokerToken(t *testing.T) {
 	caller := ciphertokentest.NewCaller(t)
 	stranger := ciphertokentest.NewCaller(t)
 	const (
-		personToken    = "access-token-of-a-person"
-		serviceToken   = "access-token-of-a-service"
-		jobNamedToken  = "access-token-of-a-named-job"
-		jobPublicToken = "access-token-of-a-public-job"
-		readOnlyToken  = "access-token-that-only-reads"
-		revokedToken   = "access-token-that-was-revoked"
-		unknownToken   = "access-token-the-broker-never-issued"
-		strangerToken  = "access-token-bound-to-another-key"
-		machineToken   = "access-token-of-a-machine-login"
+		personToken        = "access-token-of-a-person"
+		personApproveToken = "access-token-of-a-person-with-approve"
+		serviceToken       = "access-token-of-a-service"
+		jobNamedToken      = "access-token-of-a-named-job"
+		jobPublicToken     = "access-token-of-a-public-job"
+		readOnlyToken      = "access-token-that-only-reads"
+		revokedToken       = "access-token-that-was-revoked"
+		unknownToken       = "access-token-the-broker-never-issued"
+		strangerToken      = "access-token-bound-to-another-key"
+		machineToken       = "access-token-of-a-machine-login"
 	)
-	broker.Says(personToken, sessionAnswer("ses_person", "ada@example.com", caller.JKT()))
+	person := sessionAnswer("ses_person", "person@example.com", caller.JKT())
+	broker.Says(personToken, person)
+	personApprove := sessionAnswer("ses_person_approve", "person@example.com", caller.JKT())
+	personApprove.Scope = "person approve"
+	broker.Says(personApproveToken, personApprove)
 	broker.Says(serviceToken, serviceAnswer("ses_service", "example-fleet", caller.JKT()))
 	broker.Says(jobNamedToken, jobAnswer("ses_job_named", ciphertoken.ProjectScopeNamed, caller.JKT(), "ACME"))
 	broker.Says(jobPublicToken, jobAnswer("ses_job_public", ciphertoken.ProjectScopePublic, caller.JKT(), "PRIVA", "PRIVB"))
@@ -283,6 +288,7 @@ func TestAPIAuthBrokerToken(t *testing.T) {
 		wantReason string
 		// wantSession is the session the admitted caller is carried to the handler as.
 		wantSession string
+		wantPerson  string
 		wantService string
 	}{
 		{
@@ -292,6 +298,16 @@ func TestAPIAuthBrokerToken(t *testing.T) {
 			token:       personToken,
 			wantStatus:  http.StatusOK,
 			wantSession: "ses_person",
+			wantPerson:  person.Person,
+		},
+		{
+			name:        "admits a person approve token as its person's session",
+			configured:  true,
+			started:     true,
+			token:       personApproveToken,
+			wantStatus:  http.StatusOK,
+			wantSession: personApprove.Session,
+			wantPerson:  personApprove.Person,
 		},
 		{
 			name:        "admits a token naming a service and no person",
@@ -424,6 +440,7 @@ func TestAPIAuthBrokerToken(t *testing.T) {
 			if tc.wantStatus == http.StatusOK {
 				var admitted struct {
 					Session string `json:"session"`
+					Person  string `json:"person"`
 					Service string `json:"service"`
 					Bound   bool   `json:"bound"`
 				}
@@ -434,8 +451,9 @@ func TestAPIAuthBrokerToken(t *testing.T) {
 				// is refused not_a_session), so the request the listener bound one for is
 				// exactly the one that wants a session back. The listener that takes no broker
 				// token binds none: it passed the request through untouched.
-				if admitted.Bound != (tc.wantSession != "") || admitted.Session != tc.wantSession || admitted.Service != tc.wantService {
-					t.Fatalf("the handler was handed %+v, want session %q and service %q", admitted, tc.wantSession, tc.wantService)
+				if admitted.Bound != (tc.wantSession != "") || admitted.Session != tc.wantSession ||
+					admitted.Person != tc.wantPerson || admitted.Service != tc.wantService {
+					t.Fatalf("the handler was handed %+v, want session %q, person %q and service %q", admitted, tc.wantSession, tc.wantPerson, tc.wantService)
 				}
 			} else if body := recorder.Body.String(); tc.wantStatus == http.StatusUnauthorized && strings.Contains(body, tc.wantReason) {
 				// Every refusal of a credential shares one 401 body: the class belongs in the
