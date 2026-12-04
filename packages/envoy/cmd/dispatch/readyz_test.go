@@ -38,7 +38,7 @@ func readReadyz(t *testing.T, baseURL string, bound time.Duration) readyzObserva
 	if err != nil {
 		return readyzObservation{Err: err}
 	}
-	defer res.Body.Close()
+	defer func() { _ = res.Body.Close() }()
 	var got readyzObservation
 	got.Status = res.StatusCode
 	got.Err = json.NewDecoder(res.Body).Decode(&got)
@@ -351,7 +351,7 @@ func TestReadyzAnswersWithinASecondWhileTheFileStoreProbeIsHeld(t *testing.T) {
 			health <- healthResult{Err: err}
 			return
 		}
-		defer res.Body.Close()
+		defer func() { _ = res.Body.Close() }()
 		var body map[string]any
 		err = json.NewDecoder(res.Body).Decode(&body)
 		health <- healthResult{res.StatusCode, body, err}

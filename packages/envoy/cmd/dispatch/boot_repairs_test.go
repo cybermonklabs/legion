@@ -53,7 +53,7 @@ func seedLegacyBootReviews(t *testing.T, db *store.Store, n int) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	defer tx.Rollback(ctx)
+	defer func() { _ = tx.Rollback(ctx) }()
 	if _, err := tx.Exec(ctx, `alter table artifact_reviews disable trigger artifact_reviews_content_sha256_insert`); err != nil {
 		t.Fatal(err)
 	}

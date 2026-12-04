@@ -325,7 +325,7 @@ func TestTwoRegistrationsAtOnceStampTheFirstServingTimeOnce(t *testing.T) {
 	// Transaction timestamps need not order the two transactions as the registry lock did.
 	a, b := peers[0].StartedAt, peers[1].StartedAt
 	if first.Before(began) || !first.After(publication) ||
-		!(first.Equal(a) && last.Equal(b) || first.Equal(b) && last.Equal(a)) {
+		(!first.Equal(a) || !last.Equal(b)) && (!first.Equal(b) || !last.Equal(a)) {
 		t.Fatalf("serving times = %s, %s, want the two registration starts %s, %s (published at %s)",
 			first, last, peers[0].StartedAt, peers[1].StartedAt, publication)
 	}

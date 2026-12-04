@@ -165,8 +165,8 @@ func collectAzureEmbedder(env settingValues, problems *settingProblems) embedder
 	const keySetting = "DISPATCH_AZURE_EMBED_KEY"
 	cfg := embedderConfig{Place: embed.PlaceAzure}
 	endpoint := strings.TrimSpace(env.get(endpointSetting))
-	switch {
-	case endpoint == "":
+	switch endpoint {
+	case "":
 		problems.add(endpointSetting, "required", errors.New("DISPATCH_AZURE_EMBED_ENDPOINT is required when DISPATCH_EMBEDDER is azure"))
 	default:
 		if err := credentialURLRefusal(endpointSetting, "an endpoint's URL", endpoint); err != nil {

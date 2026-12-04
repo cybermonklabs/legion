@@ -36,10 +36,14 @@ func hashReleaseExecutable(exePath string) (string, error) {
 	if err != nil {
 		return "", fmt.Errorf("open the release executable: %w", err)
 	}
-	defer file.Close()
 	digest := sha256.New()
-	if _, err := io.Copy(digest, file); err != nil {
+	_, err = io.Copy(digest, file)
+	closeErr := file.Close()
+	if err != nil {
 		return "", fmt.Errorf("hash the release executable: %w", err)
+	}
+	if closeErr != nil {
+		return "", fmt.Errorf("close the release executable: %w", closeErr)
 	}
 	var sum [sha256.Size]byte
 	return hex.EncodeToString(digest.Sum(sum[:0])), nil

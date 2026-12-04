@@ -2,6 +2,7 @@ package main
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"io"
 	"log/slog"
@@ -73,7 +74,7 @@ func (p *settingProblems) has(names ...string) bool {
 
 func configCommand(_ context.Context, args []string, env settingValues, stdout, stderr io.Writer) int {
 	if len(args) != 1 || args[0] != "check" {
-		fmt.Fprintln(stderr, "Usage: envoy-dispatch config check")
+		printCommandOutput(stderr, "Usage: envoy-dispatch config check\n")
 		return 2
 	}
 	_, _, problems := collectConfig(env, processEnvironNames())
@@ -83,12 +84,20 @@ func configCommand(_ context.Context, args []string, env settingValues, stdout, 
 	return 0
 }
 
+// printCommandOutput reports a failed write even when the command is already exiting nonzero.
+func printCommandOutput(out io.Writer, format string, args ...any) bool {
+	if _, err := fmt.Fprintf(out, format, args...); err != nil {
+		slog.Error("dispatch: write command output", "error", err)
+		return false
+	}
+	return true
+}
+
 // printConfigCheck reports at most one problem per setting. A parse or file error takes precedence
 // over a conflict involving that setting. Never print a problem's underlying error.
 func printConfigCheck(problems []settingProblem, stdout, stderr io.Writer) bool {
 	if len(problems) == 0 {
-		fmt.Fprintln(stdout, "config check: OK")
-		return true
+		return printCommandOutput(stdout, "config check: OK\n")
 	}
 	byName := make(map[string]settingProblem, len(problems))
 	for _, problem := range problems {
@@ -101,11 +110,13 @@ func printConfigCheck(problems []settingProblem, stdout, stderr io.Writer) bool 
 		if strings.ContainsAny(name, "\r\n\t\x1b") {
 			name = strconv.Quote(name)
 		}
-		fmt.Fprintf(stderr, "%s: %s", name, problem.Class)
+		separator := ""
 		if problem.replacement != "" {
-			fmt.Fprintf(stderr, "; %s", problem.replacement)
+			separator = "; "
 		}
-		fmt.Fprintln(stderr)
+		if !printCommandOutput(stderr, "%s: %s%s%s\n", name, problem.Class, separator, problem.replacement) {
+			break
+		}
 	}
 	return false
 }
@@ -120,7 +131,7 @@ func collectConfig(env settingValues, names []string) (bootConfig, *config.Envoy
 		}
 	}
 	for _, removed := range removedSettings {
-		if _, set := env.lookup(removed.Name); set {
+		if removed.isSet(env) {
 			problems.found = append(problems.found, settingProblem{Name: removed.Name, Class: "removed", replacement: removed.Replacement})
 		}
 	}
@@ -139,7 +150,7 @@ func collectConfig(env settingValues, names []string) (bootConfig, *config.Envoy
 		pg, err := store.ConnConfig(boot.DatabaseURL)
 		if err == nil {
 			if _, declared := pg.RuntimeParams["pool_max_conns"]; declared {
-				err = fmt.Errorf("Dispatch sets its own pool size")
+				err = errors.New("the database pool size is set by Dispatch")
 			}
 		}
 		problems.invalid("DATABASE_URL", err)

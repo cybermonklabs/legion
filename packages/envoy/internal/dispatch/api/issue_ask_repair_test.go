@@ -294,7 +294,7 @@ func TestTheIssueAskRepairRunsItsFirstLeasedPassWhenItsLoopStarts(t *testing.T) 
 	if err != nil {
 		t.Fatal(err)
 	}
-	defer hold.Rollback(context.Background())
+	defer func() { _ = hold.Rollback(context.Background()) }()
 	if _, err := hold.Exec(ctx, `select id from asks where id = $1 for no key update`, ask); err != nil {
 		t.Fatal(err)
 	}

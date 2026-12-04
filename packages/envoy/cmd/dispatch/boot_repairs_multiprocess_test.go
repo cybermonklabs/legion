@@ -47,7 +47,7 @@ func TestEachBootRepairResumesOnTheOtherProcessAfterItsHolderIsKilled(t *testing
 			if err != nil {
 				t.Fatal(err)
 			}
-			defer hold.Rollback(ctx)
+			defer func() { _ = hold.Rollback(ctx) }()
 			var blocker int32
 			if err := hold.QueryRow(ctx, job.lock).Scan(&blocker); err != nil {
 				t.Fatalf("hold the later unit: %v", err)
@@ -229,7 +229,7 @@ var bootRepairTakeovers = []struct {
 			if err != nil {
 				t.Fatal(err)
 			}
-			defer tx.Rollback(ctx)
+			defer func() { _ = tx.Rollback(ctx) }()
 			broker := events.NewBroker()
 			author := model.Actor{Kind: "session", ID: "old"}
 			closer := model.Actor{Kind: "user", ID: "alice"}

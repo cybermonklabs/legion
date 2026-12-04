@@ -20,7 +20,9 @@ const migrateUsage = "Usage: envoy-dispatch migrate [--help] | migrate wait [--t
 func migrateCommand(ctx context.Context, args []string, env settingValues, stdout, stderr io.Writer) int {
 	wait := len(args) > 0 && args[0] == "wait"
 	if len(args) == 1 && (args[0] == "-h" || args[0] == "--help") {
-		fmt.Fprintln(stdout, migrateUsage)
+		if !printCommandOutput(stdout, "%s\n", migrateUsage) {
+			return 1
+		}
 		return 0
 	}
 	timeout := 30 * time.Minute
@@ -29,11 +31,11 @@ func migrateCommand(ctx context.Context, args []string, env settingValues, stdou
 		flags.SetOutput(io.Discard)
 		flags.DurationVar(&timeout, "timeout", timeout, "how long to wait for the release prerequisites")
 		if err := flags.Parse(args[1:]); err != nil || flags.NArg() != 0 || timeout <= 0 {
-			fmt.Fprintln(stderr, migrateUsage)
+			printCommandOutput(stderr, "%s\n", migrateUsage)
 			return 2
 		}
 	} else if len(args) != 0 {
-		fmt.Fprintln(stderr, migrateUsage)
+		printCommandOutput(stderr, "%s\n", migrateUsage)
 		return 2
 	}
 	if env == nil {
@@ -51,7 +53,7 @@ func migrateCommand(ctx context.Context, args []string, env settingValues, stdou
 		serverURL = cfg.Dispatch.ServerURL
 	}
 	if err := migrateRelease(ctx, boot, serverURL, stdout); err != nil {
-		fmt.Fprintf(stderr, "migrate: %v\n", err)
+		printCommandOutput(stderr, "migrate: %v\n", err)
 		return 1
 	}
 	return 0
@@ -105,7 +107,9 @@ func migrateRelease(ctx context.Context, boot bootConfig, serverURL string, stdo
 			if err != nil {
 				return fmt.Errorf("AsksOutsideAnchorArtifactIndex: %w", err)
 			}
-			fmt.Fprintf(stdout, "migrate: AsksOutsideAnchorArtifactIndex count=%d\n", outside)
+			if _, err := fmt.Fprintf(stdout, "migrate: AsksOutsideAnchorArtifactIndex count=%d\n", outside); err != nil {
+				return fmt.Errorf("write the AsksOutsideAnchorArtifactIndex count: %w", err)
+			}
 			env.WebDistDir, err = defaultWebDistDir(boot.WebDist)
 			if err != nil {
 				return fmt.Errorf("%s: resolve dashboard directory: %w", pass.Name, err)
@@ -115,19 +119,21 @@ func migrateRelease(ctx context.Context, boot bootConfig, serverURL string, stdo
 			return fmt.Errorf("%s: %w", pass.Name, err)
 		}
 	}
-	fmt.Fprintf(stdout, "migrate: completed release build %s\n", build)
+	if _, err := fmt.Fprintf(stdout, "migrate: completed release build %s\n", build); err != nil {
+		return fmt.Errorf("write the release completion message: %w", err)
+	}
 	return nil
 }
 
 func migrateWait(ctx context.Context, env settingValues, timeout time.Duration, stderr io.Writer) int {
 	boot, err := resolveBootConfig(env)
 	if err != nil {
-		fmt.Fprintf(stderr, "migrate wait: resolve boot config: %v\n", err)
+		printCommandOutput(stderr, "migrate wait: resolve boot config: %v\n", err)
 		return 1
 	}
 	build, err := readinessBuild(boot)
 	if err != nil {
-		fmt.Fprintf(stderr, "migrate wait: %v\n", err)
+		printCommandOutput(stderr, "migrate wait: %v\n", err)
 		return 1
 	}
 	ctx, cancel := context.WithTimeout(ctx, timeout)
@@ -165,7 +171,9 @@ func migrateWait(ctx context.Context, env settingValues, timeout time.Duration, 
 		}
 	}
 	for _, name := range missing {
-		fmt.Fprintf(stderr, "migrate wait: missing %s\n", name)
+		if !printCommandOutput(stderr, "migrate wait: missing %s\n", name) {
+			break
+		}
 	}
 	return 1
 }

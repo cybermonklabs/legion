@@ -513,7 +513,7 @@ func TestTheParentStatusRuleIsReadFromItsRecordWithoutAWrite(t *testing.T) {
 		if err != nil {
 			t.Fatal(err)
 		}
-		defer tx.Rollback(ctx)
+		defer func() { _ = tx.Rollback(ctx) }()
 		rule, err := ReadParentStatusFix(ctx, tx, true)
 		if rule.On() != wantOn || (err != nil) == wantOn {
 			t.Errorf("with the record present=%t: rule on=%t, err=%v; want the rule on iff the record exists", wantOn, rule.On(), err)

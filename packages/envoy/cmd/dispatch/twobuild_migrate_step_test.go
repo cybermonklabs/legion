@@ -48,7 +48,7 @@ func TestAFailedMigrateStepLeavesTheEarlierBuildServingEveryRequest(t *testing.T
 	if err != nil {
 		t.Fatal(err)
 	}
-	defer holder.Rollback(ctx)
+	defer func() { _ = holder.Rollback(ctx) }()
 	if _, err := holder.Exec(ctx, `lock table projects in access share mode`); err != nil {
 		t.Fatal(err)
 	}
@@ -251,7 +251,7 @@ func laneRead(ctx context.Context, p *dispatchProcess, path string) (time.Durati
 	if err != nil {
 		return time.Since(begin), err
 	}
-	defer res.Body.Close()
+	defer func() { _ = res.Body.Close() }()
 	if res.StatusCode != http.StatusOK {
 		body, err := io.ReadAll(io.LimitReader(res.Body, 4096))
 		return time.Since(begin), fmt.Errorf("status %d: %s (read error: %v)", res.StatusCode, body, err)

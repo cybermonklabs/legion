@@ -3,6 +3,7 @@ package main
 import (
 	"bytes"
 	"errors"
+	"io"
 	"maps"
 	"net"
 	"net/http"
@@ -341,5 +342,29 @@ func TestConfigCheckPassesAValidEnvironment(t *testing.T) {
 	}
 	if code, out, errOut := runReleaseCommand(t, nil, "config", "typo"); code != 2 || !strings.Contains(out+errOut, "Usage:") {
 		t.Errorf("config typo: %d, %q, %q; want usage, exit 2", code, out, errOut)
+	}
+}
+
+func TestConfigCheckIgnoresAnEmptyRemovedSetting(t *testing.T) {
+	t.Parallel()
+	out, errOut := requireConfigCheck(t, map[string]string{
+		"DISPATCH_PARENT_STATUS_RULE": "on", "DISPATCH_DEFAULT_PROJECT": "",
+	}, 0, "OK")
+	if strings.Contains(out, "DISPATCH_DEFAULT_PROJECT") || errOut != "" {
+		t.Errorf("config check reported an empty removed setting: stdout %q, stderr %q", out, errOut)
+	}
+}
+
+type failedCommandWriter struct{}
+
+func (failedCommandWriter) Write([]byte) (int, error) { return 0, io.ErrClosedPipe }
+
+func TestConfigCheckAndMigrateHelpFailWhenStdoutCannotBeWritten(t *testing.T) {
+	t.Parallel()
+	if printConfigCheck(nil, failedCommandWriter{}, io.Discard) {
+		t.Error("config check reported success after its stdout write failed")
+	}
+	if code := migrateCommand(t.Context(), []string{"--help"}, nil, failedCommandWriter{}, io.Discard); code != 1 {
+		t.Errorf("migrate --help with a failed stdout write: exit %d, want 1", code)
 	}
 }

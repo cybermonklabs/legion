@@ -40,7 +40,7 @@ func TestDispatchRefusesASignInDomainDispatchWouldRefuse(t *testing.T) {
 }
 
 // A whitespace-only signInClientId is no client: Dispatch trims DISPATCH_SIGNIN_CLIENT_ID and
-// refuses the boot without one ("Google sign-in needs ... DISPATCH_SIGNIN_CLIENT_ID ... missing"),
+// refuses the boot without one ("the Google sign-in needs ... DISPATCH_SIGNIN_CLIENT_ID ... missing"),
 // so the component refuses it, as refuseDispatchSecret refuses a blank signInClientSecret.
 func TestDispatchRefusesABlankSignInClientId(t *testing.T) {
 	args := dispatchArgs()

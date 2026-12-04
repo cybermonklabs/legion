@@ -286,11 +286,15 @@ var settings = []setting{
 		Description: "The first background wait and the minimum time between failed OIDC discovery attempts for both issuers, in place of a deployment's one-second wait and five-second spacing; a positive Go duration of at most `1s`, so an end-to-end test can watch discovery recover without lengthening either wait. Set only with `DISPATCH_TEST_HOOKS=1`."},
 }
 
+type removedSetting struct{ Name, Replacement string }
+
+func (s removedSetting) isSet(env settingValues) bool { return env.get(s.Name) != "" }
+
 // removedSettings are the variables a release stopped reading, each with what replaced it. None is
 // a setting: a deployment that still sets one carries configuration the server would silently
 // ignore, so resolveBootConfig refuses to start naming it. readSettings reads them with the rows,
 // so that refusal too reads the environment through the table.
-var removedSettings = []struct{ Name, Replacement string }{
+var removedSettings = []removedSetting{
 	{"DISPATCH_ALLOWED_LOGINS", "people sign in; DISPATCH_SIGNIN_GROUP or DISPATCH_SIGNIN_DOMAIN names who may"},
 	{"DISPATCH_APP_CLIENT_SECRET", "nobody signs in through the GitHub App; its JWT needs only DISPATCH_APP_CLIENT_ID and DISPATCH_APP_PEM_B64"},
 	{"COHERE_API_KEY", "meaning search (LEGION-549) calls Cohere Embed v4 through AWS Bedrock (the AWS SDK's default credential chain) or Azure AI Foundry (the DISPATCH_AZURE_EMBED_* settings and the shared Azure sign-in), chosen by DISPATCH_EMBEDDER, never with a Cohere API key"},
@@ -310,7 +314,7 @@ const noSharedBrokerBearer = "the secrets broker takes Dispatch's own projected 
 // resolveBootConfig runs it before it reads anything else.
 func refuseRemovedSettings(env settingValues) error {
 	for _, removed := range removedSettings {
-		if env.get(removed.Name) != "" {
+		if removed.isSet(env) {
 			return fmt.Errorf("%s is no longer read and must be unset: %s", removed.Name, removed.Replacement)
 		}
 	}

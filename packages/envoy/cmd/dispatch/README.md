@@ -2785,6 +2785,7 @@ It stops with the two delivery intakes, under the same 15 s from the signal, bef
 For a step-on deployment, run `envoy-dispatch migrate` once with the new image, database, dashboard files and configuration, before rolling out its serving processes.
 Run `envoy-dispatch config check` with the same configuration to check it separately without a database connection or an external service call.
 It reports unknown and removed `DISPATCH_` settings, including unknown `_FILE` forms, and local configuration errors by setting name without printing values.
+Like the serving process at startup, it treats an empty value for a removed setting as unset.
 It ignores unrelated environment variables.
 
 The migrate command runs the configuration check first, applies the embedded migrations, then runs the document-search fill, session-titles fill, decisions phase 1, parent status fix (if enabled), project-owner assignment and dashboard asset publication and pruning.
