@@ -36,6 +36,7 @@ import (
 	"log/slog"
 	"net"
 	"net/http"
+	"os"
 	"strings"
 	"sync"
 	"sync/atomic"
@@ -44,6 +45,7 @@ import (
 	"github.com/sjawhar/envoy/internal/clock"
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/dispatch/auth"
+	"github.com/sjawhar/envoy/internal/logging"
 )
 
 // The caller kinds the line names, one per way Dispatch authenticates a request.
@@ -70,9 +72,39 @@ const (
 	KindAnonymous = "anonymous"
 )
 
-// Message is the line every served request writes. Match it whole (msg="dispatch: request"):
-// the previous-shared-token warning's message starts with the same words.
+// Message is the message of the line every served request writes. Match it whole
+// (`"message":"dispatch: request"`): the previous-shared-token warning's message starts with the
+// same words.
 const Message = "dispatch: request"
+
+// The line is one JSON object, written by logging.NewCloudHandler (the shape Cloud Logging turns
+// into a structured entry): time in UTC, severity, message and then each field of the line as a
+// member of its own, a number for status, elapsed_ms, bytes and the four timings and true for
+// aborted. It is encoded when the request ends, on the request's goroutine, so its time and its
+// fields are the request's own. stderrLogger writes it to stderr in the same call, as it does
+// while no SetOutput is in effect (a subcommand, a test); Dispatch's server installs Lines
+// (SetOutput), which takes the write off the request's goroutine.
+var stderrLogger = slog.New(logging.NewCloudHandler(os.Stderr))
+
+// installed is the logger SetOutput installed, nil for none.
+var installed atomic.Pointer[slog.Logger]
+
+// lineLogger is the logger the line is written with.
+func lineLogger() *slog.Logger {
+	if logger := installed.Load(); logger != nil {
+		return logger
+	}
+	return stderrLogger
+}
+
+// SetOutput makes w the line's output: each line is one Write of one JSON object that ends in a
+// newline, from the request's goroutine. It returns the function that puts back the output that
+// was in effect. The output is process-wide, so a test that sets it runs beside no other that
+// reads or sets it.
+func SetOutput(w io.Writer) (restore func()) {
+	previous := installed.Swap(slog.New(logging.NewCloudHandler(w)))
+	return func() { installed.Store(previous) }
+}
 
 // RefusedRoute is the route the line of a request refused before any route read it names
 // (Refused), as an unmatched path's line names the router's own "unmatched".
@@ -598,46 +630,47 @@ func (rec *recorder) write(route string, r *http.Request, address string, elapse
 	// every line: a production look reads status, elapsed_ms and bytes as one run of adjacent
 	// fields (packages/dispatch/e2e/acceptance/priorities-production.sh), so nothing goes between
 	// them.
-	attrs := []any{
-		"method", Clip(r.Method),
-		"route", route,
-		"path", Clip(r.URL.EscapedPath()),
-		"caller_kind", kind,
-		"caller", Clip(id),
-		"host", Clip(r.Host),
-		"address", Clip(address),
-		"peer", peerAddress(r),
-		"user_agent", Clip(r.UserAgent()),
-		"status", status,
-		"elapsed_ms", elapsed.Milliseconds(),
-		"bytes", rec.written,
-		"db_ms", time.Duration(rec.timing.database.Load()).Milliseconds(),
-		"db_calls", rec.timing.statements.Load(),
-		"db_wait_ms", time.Duration(rec.timing.poolWait.Load()).Milliseconds(),
-		"roster_wait_ms", time.Duration(rec.timing.rosterWait.Load()).Milliseconds(),
-	}
+	attrs := make([]slog.Attr, 0, 23)
+	attrs = append(attrs,
+		slog.String("method", Clip(r.Method)),
+		slog.String("route", route),
+		slog.String("path", Clip(r.URL.EscapedPath())),
+		slog.String("caller_kind", kind),
+		slog.String("caller", Clip(id)),
+		slog.String("host", Clip(r.Host)),
+		slog.String("address", Clip(address)),
+		slog.String("peer", peerAddress(r)),
+		slog.String("user_agent", Clip(r.UserAgent())),
+		slog.Int("status", status),
+		slog.Int64("elapsed_ms", elapsed.Milliseconds()),
+		slog.Int64("bytes", rec.written),
+		slog.Int64("db_ms", time.Duration(rec.timing.database.Load()).Milliseconds()),
+		slog.Int64("db_calls", rec.timing.statements.Load()),
+		slog.Int64("db_wait_ms", time.Duration(rec.timing.poolWait.Load()).Milliseconds()),
+		slog.Int64("roster_wait_ms", time.Duration(rec.timing.rosterWait.Load()).Milliseconds()),
+	)
 	if credential != "" {
-		attrs = append(attrs, "credential", credential)
+		attrs = append(attrs, slog.String("credential", credential))
 	}
 	if searchKey != "" {
-		attrs = append(attrs, "search_key", searchKey)
+		attrs = append(attrs, slog.String("search_key", searchKey))
 	}
 	if searchShape != "" {
-		attrs = append(attrs, "search_shape", searchShape)
+		attrs = append(attrs, slog.String("search_shape", searchShape))
 	}
 	if searchFallback != "" {
-		attrs = append(attrs, "search_fallback", searchFallback)
+		attrs = append(attrs, slog.String("search_fallback", searchFallback))
 	}
 	if word := cut.word(); word != "" {
-		attrs = append(attrs, "cut", word)
+		attrs = append(attrs, slog.String("cut", word))
 	}
 	if build := pageBuild(route, r); build != "" {
-		attrs = append(attrs, "web_build", Clip(build))
+		attrs = append(attrs, slog.String("web_build", Clip(build)))
 	}
 	if aborted {
-		attrs = append(attrs, "aborted", true)
+		attrs = append(attrs, slog.Bool("aborted", true))
 	}
-	slog.Info(Message, attrs...)
+	lineLogger().LogAttrs(context.Background(), slog.LevelInfo, Message, attrs...)
 }
 
 // peerAddress is the connection's own address without its port: the hop that reached Dispatch,

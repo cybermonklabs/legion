@@ -1,0 +1,467 @@
+package accesslog
+
+import (
+	"errors"
+	"fmt"
+	"log/slog"
+	"net/http"
+	"net/http/httptest"
+	"slices"
+	"strconv"
+	"strings"
+	"sync"
+	"testing"
+	"time"
+
+	"github.com/sjawhar/envoy/internal/clock/clocktest"
+	"github.com/sjawhar/envoy/internal/dispatch/accesslog/accesslogtest"
+	"github.com/sjawhar/envoy/internal/logtest"
+	"github.com/sjawhar/envoy/internal/metrics"
+	"github.com/sjawhar/envoy/internal/testwait"
+)
+
+// scriptedOutput is the writer under Lines in a test: while it is held, each Write blocks until
+// open, as a full pipe's does (an operating-system pipe would take 64 KiB before it blocked), and
+// it fails the next fails Writes. It keeps what each Write was given, one entry for each Write.
+type scriptedOutput struct {
+	gate   chan struct{}
+	opened sync.Once
+	// entered holds one item for each Write that began, so a test waits until a Write holds a line.
+	entered chan struct{}
+
+	mu     sync.Mutex
+	writes []string
+	fails  int
+}
+
+func newScriptedOutput(held bool) *scriptedOutput {
+	output := &scriptedOutput{gate: make(chan struct{}), entered: make(chan struct{}, 4096)}
+	if !held {
+		output.open()
+	}
+	return output
+}
+
+// open lets every Write, the blocked ones and the later ones, go on.
+func (o *scriptedOutput) open() { o.opened.Do(func() { close(o.gate) }) }
+
+func (o *scriptedOutput) Write(p []byte) (int, error) {
+	o.entered <- struct{}{}
+	<-o.gate
+	o.mu.Lock()
+	defer o.mu.Unlock()
+	if o.fails > 0 {
+		o.fails--
+		return 0, errors.New("the output failed")
+	}
+	o.writes = append(o.writes, string(p))
+	return len(p), nil
+}
+
+// got is what the output was given, one entry for each Write that succeeded.
+func (o *scriptedOutput) got() []string {
+	o.mu.Lock()
+	defer o.mu.Unlock()
+	return slices.Clone(o.writes)
+}
+
+// held waits until a Write is in the output, and so holds a line.
+func (o *scriptedOutput) held(t *testing.T) {
+	t.Helper()
+	testwait.Receive(t, "a Write to reach the output", o.entered)
+}
+
+// outcomeCounts are the four outcomes of LinesMetric.
+type outcomeCounts struct{ written, dropped, failed, abandoned int64 }
+
+// linesRig is a Lines of a known small capacity over a scripted output, counting in a registry of
+// its own. Its cleanup opens the output and closes the Lines, so no goroutine outlives the test.
+type linesRig struct {
+	registry *metrics.Registry
+	output   *scriptedOutput
+	lines    *Lines
+}
+
+func newLinesRig(t *testing.T, held bool, maxLines, maxBytes int) *linesRig {
+	t.Helper()
+	rig := &linesRig{registry: metrics.New(), output: newScriptedOutput(held)}
+	rig.lines = NewLines(rig.output, rig.registry, maxLines, maxBytes)
+	t.Cleanup(func() {
+		rig.output.open()
+		rig.lines.Close(time.Minute)
+	})
+	return rig
+}
+
+// outcomes reads LinesMetric's four series from the registry's exposition text.
+func (r *linesRig) outcomes(t *testing.T) outcomeCounts {
+	t.Helper()
+	var counts outcomeCounts
+	prefix := LinesMetric + `{outcome="`
+	for line := range strings.SplitSeq(string(r.registry.Text(LinesMetric)), "\n") {
+		name, value, ok := strings.Cut(line, " ")
+		if !ok || !strings.HasPrefix(name, prefix) {
+			continue
+		}
+		n, err := strconv.ParseInt(value, 10, 64)
+		if err != nil {
+			t.Fatalf("the series line %q: %v", line, err)
+		}
+		switch outcome := strings.TrimSuffix(strings.TrimPrefix(name, prefix), `"}`); outcome {
+		case LineWritten:
+			counts.written = n
+		case LineDropped:
+			counts.dropped = n
+		case LineFailed:
+			counts.failed = n
+		case LineAbandoned:
+			counts.abandoned = n
+		default:
+			t.Fatalf("the series line %q has an outcome no row names", line)
+		}
+	}
+	return counts
+}
+
+// want fails t unless the outcomes are exactly want.
+func (r *linesRig) want(t *testing.T, want outcomeCounts) {
+	t.Helper()
+	if got := r.outcomes(t); got != want {
+		t.Fatalf("%s = %+v, want %+v", LinesMetric, got, want)
+	}
+}
+
+// close closes the Lines with a bound only a failure reaches, and waits for it to return.
+func (r *linesRig) close(t *testing.T) {
+	t.Helper()
+	testwait.Returns(t, "Close to return", func() { r.lines.Close(time.Minute) })
+}
+
+// numbered is the line a row offers as its n-th: one JSON object and a newline.
+func numbered(n int) string { return fmt.Sprintf("{\"n\":%d}\n", n) }
+
+// offer writes lines numbered from through to, inclusive.
+func (r *linesRig) offer(from, to int) {
+	for n := from; n <= to; n++ {
+		_, _ = r.lines.Write([]byte(numbered(n)))
+	}
+}
+
+func wantLines(t *testing.T, got []string, from, to int) {
+	t.Helper()
+	var want []string
+	for n := from; n <= to; n++ {
+		want = append(want, numbered(n))
+	}
+	if !slices.Equal(got, want) {
+		t.Fatalf("the output was given %q, want %q", got, want)
+	}
+}
+
+// The writer's state table, one test for each row. Each row's writer is blocked and released by
+// the test, never by a wait of the clock, and the queue holds a known small number of lines.
+
+// Each line is written to the output whole and in one Write, as its caller gave it, though the
+// caller reuses its buffer at once, as slog's handler does.
+func TestLinesWritesEachLineWhole(t *testing.T) {
+	rig := newLinesRig(t, false, 16, 1<<20)
+	buffer := make([]byte, 0, 64)
+	for n := 1; n <= 3; n++ {
+		buffer = append(buffer[:0], numbered(n)...)
+		if written, err := rig.lines.Write(buffer); written != len(buffer) || err != nil {
+			t.Fatalf("Write = %d, %v, want %d, nil", written, err, len(buffer))
+		}
+		clear(buffer)
+	}
+	rig.close(t)
+	wantLines(t, rig.output.got(), 1, 3)
+	rig.want(t, outcomeCounts{written: 3})
+}
+
+// A line offered while the output is blocked is taken at once and counts nothing yet: its outcome
+// is not known.
+func TestLinesNeverBlocksItsCaller(t *testing.T) {
+	rig := newLinesRig(t, true, 8, 1<<20)
+	testwait.Returns(t, "Write to return with the output blocked", func() { _, _ = rig.lines.Write([]byte(numbered(1))) })
+	rig.output.held(t)
+	testwait.Returns(t, "Write to return with a line in the blocked output", func() { _, _ = rig.lines.Write([]byte(numbered(2))) })
+	rig.want(t, outcomeCounts{})
+}
+
+// With the output blocked and the queue full by lines, the next line is dropped, counted at once.
+func TestLinesDropsALineWhenTheQueueIsFull(t *testing.T) {
+	rig := newLinesRig(t, true, 3, 1<<20)
+	rig.offer(1, 1)
+	rig.output.held(t)
+	rig.offer(2, 4)
+	rig.want(t, outcomeCounts{})
+	rig.offer(5, 5)
+	rig.want(t, outcomeCounts{dropped: 1})
+	rig.output.open()
+	rig.close(t)
+	wantLines(t, rig.output.got(), 1, 4)
+	rig.want(t, outcomeCounts{written: 4, dropped: 1})
+}
+
+// The byte bound counts the queued lines' bytes, and a line that fills it exactly is queued; a
+// line past it, and a line longer than the whole bound, are dropped.
+func TestLinesDropsALinePastItsByteBound(t *testing.T) {
+	rig := newLinesRig(t, true, 100, 8)
+	for _, queued := range []string{"aaa\n", "bbb\n", "ccc\n"} {
+		_, _ = rig.lines.Write([]byte(queued))
+		if queued == "aaa\n" {
+			rig.output.held(t)
+		}
+	}
+	rig.want(t, outcomeCounts{})
+	_, _ = rig.lines.Write([]byte("ddd\n"))
+	rig.want(t, outcomeCounts{dropped: 1})
+	rig.output.open()
+	rig.close(t)
+	if got := rig.output.got(); !slices.Equal(got, []string{"aaa\n", "bbb\n", "ccc\n"}) {
+		t.Fatalf("the output was given %q, want the three lines that fit", got)
+	}
+	rig.want(t, outcomeCounts{written: 3, dropped: 1})
+
+	whole := newLinesRig(t, false, 100, 8)
+	_, _ = whole.lines.Write([]byte("123456789\n"))
+	whole.want(t, outcomeCounts{dropped: 1})
+	_, _ = whole.lines.Write([]byte("1234567\n"))
+	whole.close(t)
+	if got := whole.output.got(); !slices.Equal(got, []string{"1234567\n"}) {
+		t.Fatalf("the output was given %q, want the line of 8 bytes alone", got)
+	}
+}
+
+// Every line offered has one outcome: after drops and a release, written and dropped add up to
+// the lines offered, exactly, and the output holds each queued line.
+func TestLinesCountsEveryLineOffered(t *testing.T) {
+	rig := newLinesRig(t, true, 4, 1<<20)
+	rig.offer(1, 1)
+	rig.output.held(t)
+	rig.offer(2, 20)
+	rig.want(t, outcomeCounts{dropped: 15})
+	rig.output.open()
+	rig.close(t)
+	counts := rig.outcomes(t)
+	if counts.written+counts.dropped != 20 || counts != (outcomeCounts{written: 5, dropped: 15}) {
+		t.Fatalf("%s = %+v, want 5 written and 15 dropped of the 20 offered", LinesMetric, counts)
+	}
+	wantLines(t, rig.output.got(), 1, 5)
+}
+
+// A write that fails counts failed, and the next line is still written.
+func TestLinesCountsAFailedWrite(t *testing.T) {
+	rig := newLinesRig(t, false, 8, 1<<20)
+	rig.output.fails = 1
+	rig.offer(1, 2)
+	rig.close(t)
+	wantLines(t, rig.output.got(), 2, 2)
+	rig.want(t, outcomeCounts{written: 1, failed: 1})
+}
+
+// Close with a healthy output writes every queued line before it returns, and a line offered
+// after it is dropped and never written.
+func TestLinesDrainsOnClose(t *testing.T) {
+	rig := newLinesRig(t, true, 8, 1<<20)
+	rig.offer(1, 1)
+	rig.output.held(t)
+	rig.offer(2, 5)
+	rig.output.open()
+	rig.close(t)
+	wantLines(t, rig.output.got(), 1, 5)
+	rig.want(t, outcomeCounts{written: 5})
+	rig.offer(6, 6)
+	rig.want(t, outcomeCounts{written: 5, dropped: 1})
+	wantLines(t, rig.output.got(), 1, 5)
+}
+
+// Close with the output blocked past its bound returns at the bound and counts abandoned each line
+// still queued and the one the blocked Write holds. It hands the WARN line that names them to a
+// goroutine of its own, which writes it on the default logger. A line it abandoned is never
+// written, though the Write in the output goes on once released: that one line reaches the output
+// and counts nothing more.
+func TestLinesAbandonsWhatItCannotDrain(t *testing.T) {
+	warned := &lockedBuffer{}
+	logtest.SetDefault(t, slog.NewTextHandler(warned, nil))
+	rig := newLinesRig(t, true, 8, 1<<20)
+	rig.offer(1, 1)
+	rig.output.held(t)
+	rig.offer(2, 4)
+	testwait.Returns(t, "Close to return at its bound", func() { rig.lines.Close(50 * time.Millisecond) })
+	rig.want(t, outcomeCounts{abandoned: 4})
+	logtest.AwaitLogged(t, warned, "the WARN line that names the abandoned lines", "level=WARN", abandonedMessage, "lines=4")
+	rig.output.open()
+	testwait.Receive(t, "the writer to end", rig.lines.stopped)
+	rig.want(t, outcomeCounts{abandoned: 4})
+	wantLines(t, rig.output.got(), 1, 1)
+}
+
+// The line writer and the default logger share one blocked output, as stderr is both. Close still
+// returns within its bound, with abandoned equal to the lines left, though the default logger
+// stays blocked: its WARN write is in a goroutine Close does not wait for, which has reached the
+// blocked output by the time the test looks.
+func TestLinesCloseReturnsWhileTheDefaultLoggerIsBlocked(t *testing.T) {
+	rig := newLinesRig(t, true, 8, 1<<20)
+	logtest.SetDefault(t, slog.NewTextHandler(rig.output, nil))
+	rig.offer(1, 1)
+	rig.output.held(t)
+	rig.offer(2, 3)
+	testwait.Returns(t, "Close to return while the default logger is blocked", func() { rig.lines.Close(50 * time.Millisecond) })
+	rig.want(t, outcomeCounts{abandoned: 3})
+	rig.output.held(t)
+	rig.output.open()
+	testwait.Receive(t, "the writer to end", rig.lines.stopped)
+	rig.want(t, outcomeCounts{abandoned: 3})
+}
+
+// Close at its bound with one line in a blocked Write and an empty queue abandons that line. The
+// Write then returns, and the line it wrote is not counted written: its outcome was set once.
+func TestLinesAbandonsTheLineInWrite(t *testing.T) {
+	rig := newLinesRig(t, true, 8, 1<<20)
+	rig.offer(1, 1)
+	rig.output.held(t)
+	testwait.Returns(t, "Close to return at its bound", func() { rig.lines.Close(50 * time.Millisecond) })
+	rig.want(t, outcomeCounts{abandoned: 1})
+	rig.output.open()
+	testwait.Receive(t, "the writer to end", rig.lines.stopped)
+	rig.want(t, outcomeCounts{abandoned: 1})
+	wantLines(t, rig.output.got(), 1, 1)
+}
+
+// Two goroutines offering lines at once each get their lines to the output whole: every Write the
+// output sees is one line some goroutine offered, and every line is seen once.
+func TestLinesKeepsEachLineWhole(t *testing.T) {
+	const each = 500
+	rig := newLinesRig(t, false, 2*each, 8<<20)
+	offered := map[string]bool{}
+	var group sync.WaitGroup
+	for writer := range 2 {
+		var lines []string
+		for n := range each {
+			lines = append(lines, fmt.Sprintf("{\"writer\":%d,\"n\":%d,\"pad\":%q}\n", writer, n, strings.Repeat("x", 200)))
+			offered[lines[n]] = true
+		}
+		group.Go(func() {
+			for _, line := range lines {
+				_, _ = rig.lines.Write([]byte(line))
+			}
+		})
+	}
+	group.Wait()
+	rig.close(t)
+	seen := map[string]bool{}
+	for _, got := range rig.output.got() {
+		if !offered[got] || seen[got] {
+			t.Fatalf("the output was given %q, which is no line offered, or one given twice", got)
+		}
+		seen[got] = true
+	}
+	if len(seen) != 2*each {
+		t.Fatalf("the output was given %d lines, want %d", len(seen), 2*each)
+	}
+	rig.want(t, outcomeCounts{written: 2 * each})
+}
+
+// writerFunc is an io.Writer that is a function.
+type writerFunc func(p []byte) (int, error)
+
+func (f writerFunc) Write(p []byte) (int, error) { return f(p) }
+
+// Queueing a line allocates nothing once the first has: the slot and its buffer come back to the
+// writer's free list when its line is written, so a line costs the request no buffer. The writer
+// counts into no registry here, since a counter's series key is a string made at each count.
+func TestLinesAllocatesNoBufferPerLine(t *testing.T) {
+	written := make(chan struct{}, 1)
+	lines := NewLines(writerFunc(func(p []byte) (int, error) {
+		written <- struct{}{}
+		return len(p), nil
+	}), nil, 8, 1<<20)
+	t.Cleanup(func() { lines.Close(time.Minute) })
+	line := []byte(strings.Repeat("x", 512) + "\n")
+	// AllocsPerRun runs one call first, so the first line's allocations are not counted. The
+	// receive is not a testwait one, which would allocate: a writer that never writes hangs here
+	// until the test binary's deadline.
+	allocs := testing.AllocsPerRun(200, func() {
+		_, _ = lines.Write(line)
+		<-written
+	})
+	if allocs != 0 {
+		t.Fatalf("queueing a line allocated %v times, want 0", allocs)
+	}
+}
+
+// A request answers while the log pipe is blocked, and no request's answer waits on it: 1,000
+// requests through Handler, over a Lines of 64 lines on a writer blocked until the test releases
+// it, each answer within 50 ms (a request that waited on the writer would wait until the release,
+// which comes after the last answer, so the span only bounds a slow machine's answer from above).
+// The release then writes the line the writer held and the 64 queued: 65 written and 935 dropped
+// of the 1,000. The base's access logger fails the same requests
+// (testdata/base_blocked_pipe_test.go).
+func TestABlockedLogPipeDelaysNoRequest(t *testing.T) {
+	const requests, queue = 1000, 64
+	rig := newLinesRig(t, true, queue, 8<<20)
+	t.Cleanup(SetOutput(rig.lines))
+	server := httptest.NewServer(Handler("/r", http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		_, _ = w.Write([]byte("ok"))
+	})))
+	t.Cleanup(server.Close)
+	slowest := time.Duration(0)
+	for n := range requests {
+		started := time.Now()
+		response, err := server.Client().Get(server.URL + "/r")
+		if err != nil {
+			t.Fatalf("request %d: %v", n+1, err)
+		}
+		_ = response.Body.Close()
+		slowest = max(slowest, time.Since(started))
+		if n == 0 {
+			// The writer holds the first line before the rest are offered, so the 64 that queue
+			// after it are all that can: 1 held and 64 queued of the 1,000.
+			rig.output.held(t)
+		}
+	}
+	if slowest > 50*time.Millisecond {
+		t.Errorf("the slowest of %d requests took %s with the log pipe blocked, want each within 50ms", requests, slowest)
+	}
+	rig.want(t, outcomeCounts{dropped: requests - queue - 1})
+	rig.output.open()
+	rig.close(t)
+	rig.want(t, outcomeCounts{written: queue + 1, dropped: requests - queue - 1})
+	if got := rig.output.got(); len(got) != queue+1 || len(accesslogtest.Lines(strings.Join(got, ""))) != queue+1 {
+		t.Fatalf("the output was given %d writes, want the %d request lines of the held line and the queue", len(got), queue+1)
+	}
+}
+
+// The line's time and elapsed_ms are the request's own, read when it ended: the writer writes the
+// line 200 ms later, and the line still names the moment the request ended and the 30 ms it took.
+func TestTheLineKeepsItsCompletionTime(t *testing.T) {
+	rig := newLinesRig(t, true, 8, 1<<20)
+	t.Cleanup(SetOutput(rig.lines))
+	requests := clocktest.New(time.Date(2026, 12, 4, 9, 0, 0, 0, time.UTC))
+	before := time.Now()
+	HandlerOn("/r", http.HandlerFunc(func(http.ResponseWriter, *http.Request) {
+		requests.Advance(30 * time.Millisecond)
+	}), requests).ServeHTTP(httptest.NewRecorder(), httptest.NewRequest(http.MethodGet, "/r", nil))
+	after := time.Now()
+	rig.output.held(t)
+	testwait.Span(t, 200*time.Millisecond, "the line's time is stamped when the request ends, so no state a wait reads tells that from a stamp made at the write: only a write later than the request does")
+	released := time.Now()
+	rig.output.open()
+	rig.close(t)
+	got := accesslogtest.Lines(strings.Join(rig.output.got(), ""))
+	if len(got) != 1 {
+		t.Fatalf("the output was given %d request lines, want 1", len(got))
+	}
+	at, err := time.Parse(time.RFC3339Nano, accesslogtest.Field(got[0], "time"))
+	if err != nil {
+		t.Fatalf("time: %v", err)
+	}
+	if at.Before(before) || at.After(after) {
+		t.Errorf("the line's time = %s, want the request's, between %s and %s", at.Format(time.RFC3339Nano), before.UTC().Format(time.RFC3339Nano), after.UTC().Format(time.RFC3339Nano))
+	}
+	if late := released.Sub(at); late < 200*time.Millisecond {
+		t.Errorf("the line's time is %s before the write, want at least 200ms: the request's end, not the write's", late)
+	}
+	carries(t, got[0], "elapsed_ms=30")
+}

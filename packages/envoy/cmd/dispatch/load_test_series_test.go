@@ -278,7 +278,7 @@ func startStopRig(t *testing.T, database *store.Store, registry *metrics.Registr
 	final := finalMetricsStep(true, delivery, registry, slog.New(slog.NewJSONHandler(rig.logged, nil)))
 	go func() {
 		rig.served <- serveUntilStopped(ctx, cancel, &http.Server{Handler: handler}, listener, documentService, database.Pool,
-			waitBackground, func() {}, func() {}, nil, outboxStopped, httpDrainBeforeDocuments, final)
+			waitBackground, func() {}, func() {}, nil, outboxStopped, httpDrainBeforeDocuments, nil, final)
 	}()
 	t.Cleanup(cancel)
 	return rig

@@ -1887,8 +1887,17 @@ func main() {
 		waitCounts()
 	}
 	httpDrain := cmp.Or(boot.HTTPDrain, httpDrainBeforeDocuments)
+	// The access line is encoded on its request's goroutine and written to stderr by a writer of
+	// its own (accesslog.Lines), installed before the server serves, so a log pipe that stops
+	// taking lines delays no request: a line the queue has no room for is dropped and counted.
+	// serveUntilStopped closes it in its last step, before the final metrics lines; the defers
+	// close it again on any other way out, which returns at once where that step has run.
+	accessLines := accesslog.NewLines(os.Stderr, met, accessLineCap, accessByteCap)
+	defer accessLines.Close(accessDrainBound)
+	restoreAccessLine := accesslog.SetOutput(accessLines)
+	defer restoreAccessLine()
 	if err := serveUntilStopped(ctx, cancel, server, listener, documentService, database.Pool, waitBackground, waitIntakes,
-		deregisterAfterDrain(registration), registration.Lost(), outboxStopped, httpDrain,
+		deregisterAfterDrain(registration), registration.Lost(), outboxStopped, httpDrain, accessLines,
 		finalMetricsStep(boot.FinalMetricsLog, liveDelivery, met, slog.Default())); err != nil {
 		slog.Error("dispatch: serve", "error", err)
 		os.Exit(1)
