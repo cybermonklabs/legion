@@ -662,8 +662,9 @@ type Row struct {
 
 // Insert is the one writer of spec_check_results: it appends row with the in-toto statement of
 // it, whose recorded_at is the row's own (the transaction's now(), written in UTC with a Z so
-// every reader decodes one instant the same way), and answers the row as the read answers it.
-// Nothing updates or deletes a row.
+// every reader decodes one instant the same way), and answers the stored row as a
+// model.SpecCheckResult, without the commit and the check that the results read answers beside it
+// (StoredResult). Nothing updates or deletes a row.
 func Insert(ctx context.Context, q RowQueryer, row Row) (model.SpecCheckResult, error) {
 	run := row.Run
 	statement := model.SpecCheckAttestation{

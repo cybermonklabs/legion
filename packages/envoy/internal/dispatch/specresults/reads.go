@@ -80,9 +80,10 @@ func ReadOf(ctx context.Context, q RowQueryer, key RunKey) (StoredRead, bool, er
 // RecordRead records read as recorded with rows, every result it wrote: through q, the
 // transaction the caller commits, it inserts first the read's row of spec_check_run_reads, which
 // counts the rows, and then each row of spec_check_results (Insert), whose recorder it sets to
-// Dispatch's read of the run (readRecorder) whatever the row carried, and answers the results as
-// the results read answers them. Each row is a result of the run and attempt read: one of another
-// run, attempt, repository, project or commit is refused before anything is written.
+// Dispatch's read of the run (readRecorder) whatever the row carried, and answers each result it
+// wrote as Insert answers it, a model.SpecCheckResult. Each row is a result of the run and attempt
+// read: one of another run, attempt, repository, project or commit is refused before anything is
+// written.
 //
 // alreadyRead is true, and nothing is written, where a read of the run and attempt is recorded
 // already: the row's insert is `on conflict do nothing` on the key. Of two readers of one run and
