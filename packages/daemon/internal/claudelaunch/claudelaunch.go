@@ -39,35 +39,40 @@ type Paths struct {
 // tools in Claude Code: `mcp__legion__legion`, `mcp__legion__envoy_publish`, …
 const MCPServer = "legion"
 
-// rolePlugins are the plugins claude-envoy's build writes for each role, each in a directory of its
-// own named for the plugin, under `legion/roles/<role>/` (packages/claude-envoy/scripts/build.ts,
-// buildLegionPlugins). `legion` is Legion's own: the role's Legion skills, the task agents and the
-// phase reminder's hooks. Each other is a community package Legion pins, under the plugin name
-// that package gives itself, holding the role's skills of that package and its LICENSE and no
-// other file of it: a community skill calls its siblings by that name (`superpowers:writing-plans`),
-// so each must load under it. A plugin holds the skills of its role's row alone, since Claude Code
-// loads a plugin's skills whole and a permission rule can deny a skill but not hide it. The build
-// writes every one for every role, so the launch needs no table of which role has which; the
-// release's check of a build (.github/scripts/release-push.sh check-built) and the image probe
+// rolePlugins are the plugins claude-envoy's build writes for each row of the role skill table,
+// each in a directory of its own named for the plugin, under `legion/roles/<row>/`
+// (packages/claude-envoy/scripts/build.ts, buildLegionPlugins). `legion` is Legion's own: the
+// row's Legion skills, the task agents and the phase reminder's hooks. Each other is a community
+// package Legion pins, under the plugin name that package gives itself, holding the row's skills
+// of that package and its LICENSE and no other file of it: a community skill calls its siblings
+// by that name (`superpowers:writing-plans`), so each must load under it. A plugin holds the
+// skills of its row alone, since Claude Code loads a plugin's skills whole and a permission rule
+// can deny a skill but not hide it. The build writes every one for every row, so the launch needs
+// no table of which row has which; the release's check of a build
+// (.github/scripts/release-push.sh check-built) and the image probe
 // (capabilities.ClaudePluginFiles) hold a build to this same list.
 var rolePlugins = [...]string{"legion", "superpowers", "compound-engineering"}
 
-// RolePluginDirs are the directories of the generated plugins a role on this harness loads, under
-// the claude-envoy root pluginDir: `legion/roles/<role>/<plugin>`, one for each of rolePlugins, in
-// that order.
-func RolePluginDirs(pluginDir string, role claim.Role) []string {
+// RolePluginDirs are the directories of the generated plugins of row, a row of the role skill
+// table, under the claude-envoy root pluginDir: `legion/roles/<row>/<plugin>`, one for each of
+// rolePlugins, in that order.
+func RolePluginDirs(pluginDir string, row claim.Role) []string {
 	dirs := make([]string, len(rolePlugins))
 	for i, plugin := range rolePlugins {
-		dirs[i] = filepath.Join(pluginDir, "legion", "roles", string(role), plugin)
+		dirs[i] = rolePluginDir(pluginDir, row, plugin)
 	}
 	return dirs
 }
 
-// Args are what one launch of Claude Code names beyond its host's Paths: the Role whose generated
-// plugin views it loads, the path of the worker's MCP document (MCPConfig's bytes), the session —
-// Session, a fresh one's id, or with Resume the one ResumeSession read — the file PromptFile the
-// runtime wrote the system prompt to, and Model, the model the launch runs (runtime.SpawnSpec.Model),
-// "" naming none, so that Claude Code runs its own default.
+func rolePluginDir(pluginDir string, row claim.Role, plugin string) string {
+	return filepath.Join(pluginDir, "legion", "roles", string(row), plugin)
+}
+
+// Args are what one launch of Claude Code names beyond its host's Paths: the Role, the path of
+// the worker's MCP document (MCPConfig's bytes), the session — Session, a fresh one's id, or with
+// Resume the one ResumeSession read — the file PromptFile the runtime wrote the system prompt to,
+// and Model, the model the launch runs (runtime.SpawnSpec.Model), "" naming none, so that Claude
+// Code runs its own default.
 type Args struct {
 	Role       claim.Role
 	MCPConfig  string
@@ -84,8 +89,8 @@ type Args struct {
 // (`--thinking-display summarized`, so a worker's thinking reaches the pane and the Agents page
 // as text; the default, `updates`, writes a thinking block with no text in it), with every
 // permission granted (a headless worker has no one to ask), only the MCP server args.MCPConfig
-// names (an operator's own servers never load), the claude-envoy plugin and the role's own
-// generated plugins (RolePluginDirs) for their skills, agents and the `dispatch` command,
+// names (an operator's own servers never load), the claude-envoy plugin and the generated plugins
+// selected for the role for their skills, agents and the `dispatch` command,
 // `--model` where args names a model, the session — `--session-id` for a fresh one, `--resume`
 // to continue one — and the system prompt, `--append-system-prompt-file` naming args.PromptFile.
 // A `-p` session is offered no `AskUserQuestion` (measured on 2.1.310 and 2.1.311 by
@@ -111,8 +116,14 @@ func Argv(paths Paths, args Args) []string {
 		"--strict-mcp-config", "--mcp-config", args.MCPConfig,
 		"--plugin-dir", paths.PluginDir,
 	}
-	for _, dir := range RolePluginDirs(paths.PluginDir, args.Role) {
-		argv = append(argv, "--plugin-dir", dir)
+	if claim.IsDeploymentRole(args.Role) {
+		// Deployment roles have no generated row. The implementer's Legion plugin preserves the
+		// phase hooks and task agents without loading another role's community skills.
+		argv = append(argv, "--plugin-dir", rolePluginDir(paths.PluginDir, claim.RoleImplementer, "legion"))
+	} else {
+		for _, dir := range RolePluginDirs(paths.PluginDir, args.Role) {
+			argv = append(argv, "--plugin-dir", dir)
+		}
 	}
 	if args.Model != "" {
 		argv = append(argv, "--model", args.Model)

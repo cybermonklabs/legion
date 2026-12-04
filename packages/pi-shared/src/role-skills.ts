@@ -13,8 +13,7 @@
  *   skill directory in its manifest's `omp.skills`, and runs no community package's extension.
  * - Claude Code: claude-envoy's build writes, for each row, one plugin for each source
  *   (`roles/<row>/<source>/`), named for its source so a community skill's calls of its siblings
- *   (`superpowers:writing-plans`) resolve, and the daemon names the role's three
- *   (`claudelaunch.RolePluginDirs`).
+ *   (`superpowers:writing-plans`) resolve.
  *
  * Every skill a session finds from another source (pi-envoy's, the repository's, the
  * deployment's) stays visible beside its row.

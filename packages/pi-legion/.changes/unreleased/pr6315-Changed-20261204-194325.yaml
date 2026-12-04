@@ -1,0 +1,8 @@
+kind: Changed
+body: |-
+    Plugin interface version 9: the Legion plugin sets the role-claim bridge's mark of a controller
+    process (`controllerProcess`), its notice read-back and its request store. Install this release
+    with the `@sjawhar/pi-envoy` released beside it.
+time: 2026-12-04T19:43:25Z
+custom:
+    Issue: pr6315

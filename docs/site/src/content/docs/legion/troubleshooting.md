@@ -959,11 +959,11 @@ rest on its approval or its open Dispatch children, and the refusal names which)
 and a retry of it is refused with `TASK_STOPPED` or `HELD_FOR_CHILDREN`. A root's
 architect that failed (`architect.state` is `failed` on the root) leaves nobody to act on the
 notices that come to it, and the controller is woken. Unless the root's `phase` is `done`, it
-restarts the tree when it finds no cause or the cause is gone, and asks a person whether to park
-it when the cause stays. A child's own architect that failed holds nothing and wakes no controller:
-the architect above it is told with a `worker-died` and takes the child's notices, and the child's
-next phase start starts it again. What brings a root's architect back depends on where its tree
-stands:
+relaunches the architect with `retry`, which keeps its session, and asks a person whether to park
+the tree when the failure's cause stays. A child's own architect that failed holds nothing and
+wakes no controller: the architect above it is told with a `worker-died` and takes the child's
+notices, and the child's next phase start starts it again. What brings a root's architect back
+depends on where its tree stands:
 
 - **Its tree runs and does not linger:** `legion state`'s `claims nothing will wake` line
   names the architect under `failed, retry`. Retry it, as [A tree does not move after a
@@ -971,10 +971,9 @@ stands:
   it kept, or on a new one once supervise's `forgetSession` has dropped that, with fresh budgets,
   and the tree carries on at the generation and phase it stands at.
 - **Its root is parked or lingers, or the controller restarted the tree** (`backlog`, then `todo`
-  once the root's claims have stopped, in that turn or at a later walk of the parked roots, as
-  `skills/legion-controller/references/session.md`, "Restarting a root", says): leave the claim as
-  it is. The tree's re-admission retries it at a new generation; a retry by hand would run it
-  outside the admission cap, and it would be sent no catch-up. To restart the tree by hand, write
+  once the root's claims have stopped): leave the claim as it is. The tree's re-admission retries
+  it at a new generation; a retry by hand would run it outside the admission cap, and it would be
+  sent no catch-up. To restart the tree by hand, write
   the same pair, each at the `last_seq` of a reading made right before it: the `backlog` write
   moves the root's `last_seq`, and so do the tree's roles as they stop, so read it again before the
   `todo`, once `legion state` shows the root's claims stopped.
@@ -2444,8 +2443,7 @@ stream sequence (`--consumer` with `--through-seq`, or `consumer` with `throughS
 3. **Have the cause removed.** A cause outside the daemon, such as the database out of reach, a
    Dispatch or GitHub outage, or GitHub's rate limit, needs no change to Legion: go on once it has
    cleared. A defect in the daemon needs a fix that runs in the daemon:
-   hand the defect over as an issue for Legion. The controller
-   hands over a clear defect as its skill says.
+   hand the defect over as an issue for Legion.
 4. **Replay once the fix runs in the daemon.** A replay applies the stored message through the
    handling a live delivery takes, and publishes nothing to the stream. It judges the fact against
    the records as they stand now: however late the replay comes, a fact older than what an issue

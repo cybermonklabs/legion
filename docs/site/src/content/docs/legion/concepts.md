@@ -492,13 +492,14 @@ With a Dispatch that sends a digest verdict, the gate follows Dispatch's own ver
 An edit that keeps the approved requirements and checks, such as a prose edit, keeps the gate open, and a change to them closes it until you approve again.
 So the gate can stand open while your approval is of an earlier version: `legion state` then shows the step `approved`, with an `approvedVersion` below its `currentVersion`.
 A new version can reach Legion before Dispatch's digest of it.
-While that version owes its digest, the gate holds each member's first phase and the merger until the digest comes, as a closed gate holds them, and Legion tells nobody of a change; when the digest comes, the gate opens or closes on it, and the tree is told only where that differs from what it was last told.
+While that version owes its digest, the gate holds each member's first phase and each merger that has not started until the digest comes, as a closed gate holds them, and Legion tells nobody of a change; when the digest comes, the gate opens or closes on it, and the tree is told only where that differs from what it was last told.
 Just before each of those starts, the daemon reads the approval of each gated document from Dispatch again, and a start whose approval Dispatch does not show standing waits for its next try.
 
 With a Dispatch that sends no digest verdict, the latest version must hold the approval: approval is pinned to a version, and a later edit to the spec closes the gate again until someone approves the new version.
 Dispatch carries the approval over a few changes, which [Documents](/legion/dispatch/documents/#approvals) lists: when every change since the approved version is one of them, such as your answer to a decision block, Dispatch records the approval at the new version and the gate reopens, so the architect asks you for nothing; when the answer means the spec's text changes too, the architect rewrites it and asks you to approve again, naming what changed since your approval.
 
-Work already in flight carries on while the gate is closed, and of that work only the merge waits until the gate opens again.
+Work already in flight carries on while the gate is closed, including a merger already at work.
+The first phase of an issue that has not started and a merger that has not started wait until the gate opens again.
 When you approve a new version, each worker that holds an affected issue gets a task that names the sections and checks that changed, and decides whether its work still matches.
 A worker whose work is stale moves its issue back, and a planner revises its plan instead and runs the plan review again.
 The daemon moves no issue and stops no turn itself, and an issue whose pull request has merged never moves back.
@@ -899,12 +900,11 @@ closes keeps its turn and counts as the run's retro. The close keeps the agent a
 the retro runs. An issue that waited in `backlog`, `icebox` or `triage` has no pod at its close, so
 its retro resumes the kept session in a new pod.
 
-The retro's task says that the issue is closed. The retro moves the closed issue nowhere. The steps
-of the retro skill that move work back do not apply to it, and the daemon refuses a backward move
-of a closed issue. A requirement that the retro finds unmet goes to the architect of the tree's
-root, which puts it to you as one decision. A requirement that another open child of the same
-parent carries is pending and goes to no one. The retro of an open issue whose pull request merged
-sends its findings in the same way.
+The retro's task says that the issue is closed. The retro moves the closed issue nowhere, and the
+daemon refuses a backward move of a closed issue. A requirement that the retro finds unmet goes to
+the architect of the tree's root, which puts it to you as one decision. A requirement that another
+open child of the same parent carries is pending and goes to no one. The retro of an open issue
+whose pull request merged sends its findings in the same way.
 
 The retro ends with its report, which rates the plan as every retro does, or 24 hours after it
 starts, with no rating. A `todo` that runs the issue again also ends it. The issue's status stays

@@ -63,9 +63,8 @@ func writeClaudeMCPConfig(configDir string, launch ClaudeLaunch) (string, error)
 }
 
 // claudeInnerCommand is the command the shim runs for a Claude Code role: the agent command
-// claudelaunch.Argv builds from the pane's boot-resolved paths and args, including the role whose
-// generated plugins it loads (claudelaunch.RolePluginDirs), ending in `--append-system-prompt-file`
-// on args.PromptFile, every word quoted for the pane's shell.
+// claudelaunch.Argv builds from the pane's boot-resolved paths and args, ending in
+// `--append-system-prompt-file` on args.PromptFile, every word quoted for the pane's shell.
 func claudeInnerCommand(legion string, launch ClaudeLaunch, args claudelaunch.Args) string {
 	paths := claudelaunch.Paths{Legion: legion, Claude: launch.Binary, PluginDir: launch.PluginDir}
 	return shellprefix.Command(claudelaunch.Argv(paths, args))

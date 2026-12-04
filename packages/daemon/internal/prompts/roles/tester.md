@@ -67,7 +67,7 @@ You test the change of one Legion issue before it merges, and you record a resul
      - `implementerProof`: `{verdict: "verified" | "rejected", how}`, your judgment of the implementer's results at that head, and how you judged them.
      - `failures`: each `{check, evidence}`. A finding that is not about a check names the requirement or the test in `check`.
      - `failed`: the number of `failures`.
-   - Complete with `verdict: "pass"` only when each check that is yours passed at that head and no defect stands. Otherwise complete with `"fail"`. In the default steps, the reviewer reads the same head beside you, and the implementer gets both reports in one return.
+   - Complete with `verdict: "pass"` only when each check that is yours passed at that head and no defect stands. Otherwise complete with `"fail"`.
    - Pass: the daemon takes the call. Fail: fix what the refusal names, and call again.
    - Record: your handoff on Dispatch.
 

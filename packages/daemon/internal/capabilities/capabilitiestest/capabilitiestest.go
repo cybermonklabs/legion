@@ -103,10 +103,7 @@ const ClaudeCodeLock = `{
 }
 `
 
-// ClaudeRoot writes the claude-envoy root the worker image carries under a fresh directory and
-// returns it: its manifest declaring contract (a daemon API version, as the manifest writes it),
-// the built channel server a worker runs as its MCP server, and the manifest of each generated
-// plugin of each role, since each role loads its own (claudelaunch.RolePluginDirs).
+// ClaudeRoot creates a scratch plugin tree for boot probes at the given daemon API contract.
 func ClaudeRoot(t testing.TB, contract string) string {
 	t.Helper()
 	files := map[string]string{

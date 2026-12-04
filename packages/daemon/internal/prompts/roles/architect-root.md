@@ -12,7 +12,7 @@ This part follows the architect's text for a root issue. You alone ask the perso
 
 ## Constraints
 
-- **A closed design gate holds each issue's first phase and each merger that has not started.** A merger already at work continues. If `gates.hold` is `work`, the daemon also stops the tree's other running work.
+- **A closed design gate holds each issue's first phase and each merger that has not started.** A merger already at work continues.
 - **Work that a new spec version adds waits for approval.** Until then, give that work no plan task and tell no worker about it.
 - **Write no new spec version while the approval request is open.** The one exception applies the person's answer to an ask block. A new version moves the request, and the person must read the spec again.
 - **An approval is of one version, and a new version closes the gate.** Two kinds of version keep the approval: one that holds only the person's answer to an ask block, and one that undoes an edit exactly.

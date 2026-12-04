@@ -269,11 +269,41 @@ const SKILL_EXECUTABLES: Partial<Record<CommunityPackage, Record<string, SkillSc
   },
 }
 
+/** The skills of a community package that Legion's role prompts load and that the pinned release
+ *  keeps for a person's command, by package: their frontmatter says `disable-model-invocation:
+ *  true`, which Claude Code's `Skill` tool takes to refuse the model the skill unless a person typed
+ *  its command that turn, and no person types in a role. A row's copy of each drops that one line
+ *  (`allowModelInvocation`) and keeps every other byte of the release. At compound-engineering
+ *  3.39.0 the tester's and the architect's prompts load ce-dogfood. Only a row that holds the skill
+ *  has the copy, so no other role finds it, and every other skill so marked keeps its mark. A
+ *  release whose copy holds no such line fails the build, so an entry goes when its mark does. */
+const MODEL_INVOKED: Partial<Record<CommunityPackage, readonly string[]>> = {
+  "compound-engineering": ["ce-dogfood"],
+}
+
+/** The frontmatter line `MODEL_INVOKED` drops. */
+const MODEL_INVOCATION_OFF = "disable-model-invocation: true\n"
+
+/** Takes `MODEL_INVOCATION_OFF` out of the frontmatter of `file`, a skill's copied SKILL.md,
+ *  leaving every other byte as it was, or refuses a file whose frontmatter holds no such line. */
+async function allowModelInvocation(file: string): Promise<void> {
+  const text = await readFile(file, "utf8")
+  const end = text.startsWith("---\n") ? text.indexOf("\n---\n", 3) : -1
+  const at = end < 0 ? -1 : text.slice(0, end + 1).indexOf(`\n${MODEL_INVOCATION_OFF}`)
+  if (at < 0) {
+    throw new Error(
+      `${file}'s frontmatter holds no "${MODEL_INVOCATION_OFF.trim()}" line, and MODEL_INVOKED names its skill`,
+    )
+  }
+  await writeFile(file, text.slice(0, at + 1) + text.slice(at + 1 + MODEL_INVOCATION_OFF.length))
+}
+
 /** Copies `names`, the skills of `source` in `row`, into `into`, made when there is one; returns
  *  the repository files it read, as `buildLegionPlugins` reports them. Each skill is copied whole,
  *  not linked: Claude Code resolves a component path inside the plugin root with every symlink
  *  followed, and a link to a sibling package directory escapes it. Each copied directory is 0755,
- *  each script `SKILL_EXECUTABLES` names 0755 and every other file 0644. */
+ *  each script `SKILL_EXECUTABLES` names 0755 and every other file 0644, and a skill
+ *  `MODEL_INVOKED` names loses its `disable-model-invocation` line. */
 async function copyRowSkills(
   row: RoleSkillRow,
   source: SkillSource,
@@ -306,6 +336,9 @@ async function copyRowSkills(
       const path = join(entry.parentPath, entry.name)
       const executable = entry.isDirectory() || executables.has(relative(target, path))
       await chmod(path, executable ? 0o755 : 0o644)
+    }
+    if (source !== "legion" && MODEL_INVOKED[source]?.includes(name)) {
+      await allowModelInvocation(join(target, "SKILL.md"))
     }
     if (source !== "legion") {
       reads.push(join(repoRoot, "bun.lock"), join(packageRoot, "package.json"))
@@ -351,7 +384,7 @@ async function writePluginManifest(root: string, manifest: Record<string, string
  *  source alone, copied whole (`copyRowSkills`), since Claude Code loads every skill of a plugin it
  *  is given and a permission rule can deny a skill but not hide it, and a component path must stay
  *  inside the plugin root. Every plugin is written for every row, one with no skill holding no
- *  `skills/`, so the launch names the same three for every role.
+ *  `skills/`.
  *
  *  `legion` also holds pi-legion's task agents in Claude Code's format (`claudeAgent`) and the
  *  phase reminder's hooks (`LEGION_HOOKS`). A community package's plugin holds its manifest under
@@ -383,7 +416,7 @@ export async function buildLegionPlugins(outdir: string): Promise<string[]> {
       await writePluginManifest(root, {
         name: source,
         version,
-        description: `The ${source} skills of the ${row}'s row of Legion's role skill table, copied unchanged from ${source} ${version} by packages/claude-envoy/scripts/build.ts, with no hook, command or agent of that package.`,
+        description: `The ${source} skills of the ${row}'s row of Legion's role skill table, copied from ${source} ${version} by packages/claude-envoy/scripts/build.ts, unchanged but for the disable-model-invocation line of a skill Legion's prompts load, with no hook, command or agent of that package.`,
       })
       reads.push(...(await copyRowSkills(row, source, skills[source], join(root, "skills"))))
       await cp(join(packageRoot, "node_modules", source, "LICENSE"), join(root, "LICENSE"), {

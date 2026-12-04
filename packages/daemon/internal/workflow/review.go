@@ -520,9 +520,8 @@ func (v settledView) line() string {
 // that fails again leaves such a settlement: `gh run rerun --failed` runs the failed job again
 // with the jobs that depend on it, which skip again under new run ids; a full re-run gives each
 // skipped job a new run; and a review or an edit can land while the re-run runs. The worker that
-// re-ran the red check is woken by that settlement (wakeOnSettlement), as
-// skills/legion-worker/references/results.md says it is, even where its line, which keeps the
-// failed check's word, is told's already, so that tellChecks tells it to no role.
+// re-ran the red check is woken by that settlement (wakeOnSettlement), even where its line, which
+// keeps the failed check's word, is told's already, so that tellChecks tells it to no role.
 //
 // A settlement in which no run changed - a newer generation of the same runs, or one whose commit
 // statuses the decoder could not read - is never this, and neither is one whose only change is
@@ -1241,9 +1240,7 @@ func (e *Engine) reviewHead(review intake.PullRequestReview) string {
 	return review.CommitID
 }
 
-// The fact that wrote a review-stuck notice, its summary. The architect prompt
-// (prompts/go/architect-common.md) reads a notice the reviewer's completion or answer wrote after
-// the architect asked as the reviewer answering, and every other as news about the round.
+// The fact that wrote a review-stuck notice, its summary.
 const (
 	byCompletion       = "the reviewer's completion"
 	byAnswer           = "the reviewer's review"

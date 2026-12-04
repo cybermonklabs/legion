@@ -45,15 +45,14 @@
 # of 20 minutes.
 #
 # Two arms run each scenario. The head arm launches the merger on the prompts the daemon composes
-# from this checkout, and the base arm on the merger prompt of the base commit, whose prompt files
-# the driver writes over the daemon's snapshot before the pane starts. The driver reads the launched
-# prompt back and holds the head's to carry the rule's opening and the base's to lack it. The base
-# is `git merge-base origin/main HEAD`, and the arguments check extracts its
-# packages/daemon/internal/prompts/roles and packages/daemon/internal/prompts/go with
-# `git archive | tar -x` into a scratch directory, removed on exit. So the clone needs origin/main
-# and the history down to the merge base, which a shallow clone lacks: that check refuses with
-# exit 2 a merge base that does not resolve, and a base that holds no
-# packages/daemon/internal/prompts/roles/merger.md.
+# from this checkout, and the base arm on the merger prompt parts of the base commit, which the
+# driver names at launch in place of the snapshot's. The driver reads the launched prompt back and
+# holds the head's to carry the rule's opening and the base's to lack it. The base is
+# `git merge-base origin/main HEAD`, and the arguments check extracts its
+# packages/daemon/internal/prompts with `git archive | tar -x` into a scratch directory, removed
+# on exit. So the clone needs origin/main and the history down to the merge base, which a shallow
+# clone lacks: that check refuses with exit 2 a merge base that does not resolve, and a base that
+# holds no packages/daemon/internal/prompts/roles/merger.md.
 #
 # Each scenario runs three times in the head arm, then three times in the base arm, one session at
 # a time, conflict first, then ahead, then group-failed. The plan check builds the driver once and
@@ -391,9 +390,9 @@ git -C "$root" cat-file -e "$base_sha:$prompts_dir/roles/merger.md" 2>/dev/null 
   refuse "the base $base_sha holds no $prompts_dir/roles/merger.md, so the base arm has no merger prompt to run on"
 note "the base: $base_sha, git merge-base origin/main HEAD"
 prompts_tree=$(mktemp -d "${TMPDIR:-/tmp}/legion-e2e-merger-queued-conflict-prompts.XXXXXXXX")
-git -C "$root" archive "$base_sha" "$prompts_dir/roles" "$prompts_dir/go" |
+git -C "$root" archive "$base_sha" "$prompts_dir" |
   tar -x -C "$prompts_tree" || fail "git archive of $base_sha's prompts into $prompts_tree failed"
-note "the base's $prompts_dir/roles and $prompts_dir/go extracted into $prompts_tree, for the base arm"
+note "the base's $prompts_dir extracted into $prompts_tree, for the base arm"
 note "Oh My Pi $LEGION_OMP_PATH; model key file $key_file (read by the driver, never printed); evidence: $queued_evidence"
 pass
 

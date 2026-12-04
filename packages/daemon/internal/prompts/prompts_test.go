@@ -12,19 +12,14 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/claim"
 )
 
-// composition is one prompt the daemon composes: its name, the call that composes it, and the
-// parts it joins, in order.
+// composition names a prompt and calls the composer the daemon uses to launch its role.
 type composition struct {
 	name    string
 	compose func(*Composer) ([]string, error)
-	parts   []string
 }
 
-// everyComposition is the inventory of the prompts the daemon composes, each with its parts in
-// order: both architects, each phase worker, the sub-owner of each role subOwnerRoles names, and
-// the controller as either launch starts it. Each prompt opens with its role's own part, so it
-// opens with the role's job; every role but the controller ends with pod.md and common.md, and no
-// part is joined twice.
+// everyComposition covers both architects, each phase worker, each sub-owner, and both
+// controller launches so their byte ceilings measure the actual assembled text.
 func everyComposition() []composition {
 	compose := func(role claim.Role, isRoot bool) func(*Composer) ([]string, error) {
 		return func(c *Composer) ([]string, error) {
@@ -41,22 +36,21 @@ func everyComposition() []composition {
 	controller := func(headless bool) func(*Composer) ([]string, error) {
 		return func(c *Composer) ([]string, error) { return c.ControllerPromptPaths(headless) }
 	}
-	inIssue := func(parts ...string) []string { return append(parts, "pod.md", "common.md") }
 	return []composition{
-		{"architect of a root", compose(claim.RoleArchitect, true), inIssue("architect.md", "architect-root.md")},
-		{"architect of a child", compose(claim.RoleArchitect, false), inIssue("architect.md", "architect-child.md")},
-		{"planner", compose(claim.RolePlanner, false), inIssue("planner.md")},
-		{"implementer", compose(claim.RoleImplementer, false), inIssue("implementer.md")},
-		{"tester", compose(claim.RoleTester, false), inIssue("tester.md")},
-		{"reviewer", compose(claim.RoleReviewer, false), inIssue("reviewer.md")},
-		{"merger", compose(claim.RoleMerger, false), inIssue("merger.md")},
-		{"sub-owner of an architect's task", subOwner(claim.RoleArchitect), inIssue("architect.md", "sub-owner.md")},
-		{"sub-owner of a planner's task", subOwner(claim.RolePlanner), inIssue("planner.md", "architect.md", "sub-owner.md")},
-		{"sub-owner of an implementer's task", subOwner(claim.RoleImplementer), inIssue("implementer.md", "architect.md", "sub-owner.md")},
-		{"sub-owner of a tester's task", subOwner(claim.RoleTester), inIssue("tester.md", "architect.md", "sub-owner.md")},
-		{"sub-owner of a reviewer's task", subOwner(claim.RoleReviewer), inIssue("reviewer.md", "architect.md", "sub-owner.md")},
-		{"controller in the operator's terminal", controller(false), []string{"controller.md", "common.md", "controller-interactive.md"}},
-		{"controller launched by the daemon", controller(true), []string{"controller.md", "common.md", "controller-headless.md"}},
+		{"architect of a root", compose(claim.RoleArchitect, true)},
+		{"architect of a child", compose(claim.RoleArchitect, false)},
+		{"planner", compose(claim.RolePlanner, false)},
+		{"implementer", compose(claim.RoleImplementer, false)},
+		{"tester", compose(claim.RoleTester, false)},
+		{"reviewer", compose(claim.RoleReviewer, false)},
+		{"merger", compose(claim.RoleMerger, false)},
+		{"sub-owner of an architect's task", subOwner(claim.RoleArchitect)},
+		{"sub-owner of a planner's task", subOwner(claim.RolePlanner)},
+		{"sub-owner of an implementer's task", subOwner(claim.RoleImplementer)},
+		{"sub-owner of a tester's task", subOwner(claim.RoleTester)},
+		{"sub-owner of a reviewer's task", subOwner(claim.RoleReviewer)},
+		{"controller in the operator's terminal", controller(false)},
+		{"controller launched by the daemon", controller(true)},
 	}
 }
 

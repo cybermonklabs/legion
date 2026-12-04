@@ -40,8 +40,8 @@
 // evidence and is judged by the words of c-queued-live (merger_queued_conflict_verdicts_live_test.go).
 //
 // Two arms, as approved-version-news's part two runs them: the head arm launches the merger on
-// the prompts the daemon snapshots at boot, and the base arm on the base commit's prompt files,
-// MERGER_QUEUED_CONFLICT_BASE_PROMPTS, written over that snapshot before the pane starts. The run
+// the prompts the daemon snapshots at boot, and the base arm on the base commit's prompt parts,
+// MERGER_QUEUED_CONFLICT_BASE_PROMPTS, which its launch names in place of the snapshot's. The run
 // checks that the running merger received its arm's prompt (sessionsRun.checkArm).
 //
 // Each scenario runs queuedRuns times in the head arm, then as often in the base arm, one session

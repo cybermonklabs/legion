@@ -470,10 +470,7 @@ type Notice struct {
 	// deaths are measured against the launch failure limit, as launch failures are. So each
 	// count travels inside the pair that names its own limit, where no reader has to pair them
 	// up, and a notice of anything else costs one absent key rather than seven. Reason is left
-	// to its one value `escalated`, since both agents' texts branch on whether it is there
-	// (skill://legion-controller/references/wakes.md,
-	// skill://legion-architect/references/wake-routing.md); the failure's own sentence is
-	// Failure.Detail.
+	// to its one value `escalated`; the failure's own sentence is Failure.Detail.
 	Failure *NoticeFailure `json:"failure,omitempty"`
 	// Escalation is the architect's own words for the escalation it made, carried by the held
 	// notice of that escalation and by no other kind or reason (validateOutboxPayload): a
@@ -481,10 +478,7 @@ type Notice struct {
 	// architect escalated are what it acts on. It is absent for an escalation whose
 	// retry_or_escalate named no reason, which is every escalation until an architect names one.
 	//
-	// It is a field of its own rather than Reason, which keeps its one value `escalated`
-	// because both agents' texts branch on whether Reason is there at all
-	// (skill://legion-controller/references/wakes.md,
-	// skill://legion-architect/references/wake-routing.md).
+	// It is a field of its own rather than Reason, which keeps its one value `escalated`.
 	Escalation string `json:"escalation,omitempty"`
 	// StoppedBy is the claim of the architect whose stop_task stopped the task a task-stopped
 	// notice reports (workflow's taskStopped), carried by no other kind (validateOutboxPayload),
@@ -545,16 +539,13 @@ type Notice struct {
 	// (capabilities.Deployment.Open) when the daemon reports them: a deployment row with no
 	// decision, or a live row a live session's check failed (LEGION-663). Only a tick controller
 	// notice carries it (admit.Admission.ReportCapabilities), and a tick with no open row carries
-	// none. The controller reads each row's detail in `legion state`, and on a deployment row alone
-	// the legion.yaml line that records a decision; a gap is the operator's to close or decide, a
-	// live row's the session's environment to fix, and neither is the controller's.
+	// none. A gap is the operator's to close or decide, a live row's the session's environment to
+	// fix, and neither is the controller's.
 	OpenCapabilities []string `json:"openCapabilities,omitempty"`
 	// Blocked is every issue Legion waits on a Dispatch issue nobody has finished for (INFRA-225),
 	// one it has still to start or one it started that gave its admission slot back for the wait,
-	// with what each still waits on. Only a tick controller
-	// notice carries it, as OpenCapabilities does: the tick is the turn that posts the day's
-	// report, so the controller names each there and takes nothing for it. A tick with nothing
-	// blocked carries none.
+	// with what each still waits on. Only a tick controller notice carries it, as OpenCapabilities
+	// does. A tick with nothing blocked carries none.
 	Blocked []BlockedIssue `json:"blocked,omitempty"`
 	// Held is every issue of the project the daemon's own record holds in the workflow that
 	// stands in neither the active set nor the waiting line, with the one word for why
@@ -1191,15 +1182,13 @@ func (ControllerNotice) OutboxKind() OutboxKind { return OutboxKindControllerNot
 // of an issue whose tree lingers or has closed. Its issue is where the decision was made, Root the
 // tree's root, Decision what the person did, Ref where in Dispatch, Actor who; a spec decision
 // carries its Version, a changes request its Reason. The controller decides whether the tree runs
-// again (skill://legion-controller/references/parked-decisions.md).
+// again.
 //
-// The daemon tells the controller no notice its skill says to do nothing on (#4065).
-// So a root that waits on a person (workflow's enterAwaiting) and a root admission took out
-// of the workflow (admit's releaseUnslotted) are told to nobody: the controller does nothing for
-// the first, and reads the second from the state, a root at `phase: done` whose status is one
-// only a running tree has. Their two kinds, `awaiting-person` and `unslotted`, went with their
-// notices, and the migration 20261115121838_drop_controller_wakes_for_nothing deletes the rows an
-// earlier release left queued.
+// The daemon tells the controller no notice on which it does nothing. So a root that waits on a
+// person (workflow's enterAwaiting) and a root admission took out of the workflow (admit's
+// releaseUnslotted) are told to nobody. Their two kinds, `awaiting-person` and `unslotted`, went
+// with their notices, and the migration 20261115121838_drop_controller_wakes_for_nothing deletes
+// the rows an earlier release left queued.
 //
 // An architect-stalled notice names a root whose own architect has stalled, in one of the three
 // readings ArchitectStallArm names below. Its Role is the architect, and its

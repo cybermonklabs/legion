@@ -799,18 +799,6 @@ func (c *versionNewsClaimant) endTurn() {
 		state := c.r.d.claim(c.token).State
 		return state != string(supervise.StateWorking), "state " + state
 	})
-	c.reportIdle(c.r.d)
-}
-
-// reportIdle sends the activity report the real plugin sends at the end of a turn.
-func (c *versionNewsClaimant) reportIdle(d *daemon) {
-	status, _ := d.request(http.MethodPost, "/legion/v1/claims/activity", claim.ActivityRequest{
-		ClaimToken: c.token, SessionID: c.session, Secret: c.secret,
-		Activity: claim.SessionActivity{At: time.Now()},
-	}, false)
-	if status != http.StatusNoContent {
-		d.t.Errorf("%s reported idle: status %d, want 204", c.name(), status)
-	}
 }
 
 // since is every prompt that arrived after mark, oldest first.

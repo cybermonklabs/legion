@@ -3265,10 +3265,15 @@ service on a job whose other steps would start it for nothing.
 Two jobs over packages/pi-legion, both calling ci-job-pi-legion.yaml
 (.github/ci-notes/ci.md#two-jobs-that-call-one-file). pi-legion runs
 the plugin's test suite with what only it needs - jj, the pinned Oh My Pi, Go and the go-daemon
-restore for daemon-pane's `go run`, and the NATS service controller-start-omp.test.ts's role
-claim needs - on ubuntu-24.04, since the Oh My Pi release ships linux-x64 alone. It is a slow
-suite (14.8 minutes at the 90th percentile as the one job it was), held back behind its
-`pi_legion` output (.github/ci-notes/ci.md#how-a-slow-suite-is-held-back-on-a-pull-request).
+restore for daemon-pane's `go run`, the NATS service controller-start-omp.test.ts's role claim
+needs, and a Postgres service - on ubuntu-24.04, since the Oh My Pi release ships linux-x64 alone.
+The Postgres service is for controller-start-omp.test.ts's request-list cases: the controller's
+request list over a compaction, a restart, a hand-over, a Dispatch outage and a refused write, on
+a real Dispatch server built from this tree (packages/envoy-client/test/dispatch-stack.ts). They need the pinned
+Oh My Pi, a NATS, Go and a Postgres at once, which no other job has, and with
+LEGION_E2E_DISPATCH_STACK=1, which the test step sets, they fail rather than skip when one is
+missing. It is a slow suite (14.8 minutes at the 90th percentile as the one job it was), held back
+behind its `pi_legion` output (.github/ci-notes/ci.md#how-a-slow-suite-is-held-back-on-a-pull-request).
 pi-legion-build builds contracts, typechecks the plugin, runs the skills' guard
 (src/skills-guard.test.ts: every skill within its budget, every link resolving, and the Legion
 guides' sentences on what counts a review round) and packs the plugin as the release does,

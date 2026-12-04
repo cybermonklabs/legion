@@ -266,13 +266,20 @@ func TestNewsOwedTheOpeningLeadsWithTheSentenceThatReleasesAMerge(t *testing.T) 
 
 // News composed while the gate stood open and sent after a later version closed it says closed,
 // naming the version with its reviewer, and never the opening that no longer stands: the gate
-// sentence is said of the gate at send.
+// sentence is said of the gate at send. A holder of merging is a merger at work, which the gate
+// does not stop: its gate sentence names the same closed gate and tells it to wait for nothing.
 func TestNewsSentAfterALaterVersionClosedTheGateSaysClosed(t *testing.T) {
 	t.Parallel()
 	text := RenderNews(closedHolderNews())
 	t.Logf("the news sent after version 6 closed the gate:\n%s", text)
-	if first := firstParagraph(text); first != gateClosedSentence(newsTree, record.DesignStepSpec, "artifact-spec", 6) {
+	if first := firstParagraph(text); first != gateClosedSentence(newsTree, record.DesignStepSpec, "artifact-spec", 6, false) {
 		t.Fatalf("the news opens %q, want the closed gate sentence of the spec's version 6 (artifact-spec), the one with its reviewer, first", first)
+	}
+	merging := closedHolderNews()
+	merging.Phase = phase.Merging
+	gate, _, _ := strings.Cut(firstParagraph(text), ". ")
+	if first := firstParagraph(RenderNews(merging)); !strings.HasPrefix(first, gate+".") || strings.Contains(first, "wait") {
+		t.Fatalf("the news to a holder of merging opens %q, want %q and nothing that tells it to wait: a merger at work goes on", first, gate+".")
 	}
 	if strings.Contains(text, "opened") {
 		t.Fatalf("news sent while the gate is closed says it opened:\n%s", text)

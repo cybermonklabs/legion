@@ -27,7 +27,11 @@ When your caller identifies the owner's task, leave that task out of the review.
 4. **Coverage.** Each requirement has a task that serves it, and each check has a task that makes it pass. A requirement marked `Delivered by` that names another issue is covered by that issue's checks. A view covers the ancestor requirements named in its `Delivers:` line.
 5. **Timing.** Reject an `after_merge` check that can run before the merge.
 6. **Scope.** The plan delivers the goal and every requirement within the non-goals. Reject any omission, narrowing or conflict between the spec's scope statements.
-7. **Tests before code.** Each clause has a test before its implementation step. When `legion-worker/references/plan-tests.md` requires an inventory, fixtures, a state table or a list of readers and writers, it must come first.
+7. **Tests before code.** Each clause of each requirement has a test before its implementation step. A clause is one thing that the requirement says is true. Four kinds of requirement need a list before any task that writes code. A list that a later task writes does not count:
+   - a requirement over a class of things: an inventory test of every member
+   - parsing the output of another system: fixtures captured from that system
+   - UI state with timing: a table of states and events, with a test for each row
+   - a change to a shared data shape: each reader and each writer of the shape, each with its test
 8. **Task parents.** If the caller gives the owner's task block as the expected `parent`, every other task block must name it as its `parent`.
 
 ## When you check a spec

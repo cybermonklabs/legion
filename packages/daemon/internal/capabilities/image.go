@@ -325,8 +325,8 @@ const claudePluginEvidence = "dist/envoy-channel.js and legion/roles/<role>/<plu
 
 // ClaudePluginFiles are the files under the claude-envoy root a worker on the `claude` backend
 // loads (packages/daemon/internal/claudelaunch), slash-separated: the built channel server, the
-// worker's one MCP server, and the manifest of each generated plugin of each role, which makes
-// that plugin's directory one Claude Code loads (claudelaunch.RolePluginDirs).
+// worker's one MCP server, and the manifest of each generated plugin of each of Legion's roles,
+// which makes that plugin's directory one Claude Code loads (claudelaunch.RolePluginDirs).
 func ClaudePluginFiles() []string {
 	files := []string{"dist/envoy-channel.js"}
 	for _, role := range claim.Roles {

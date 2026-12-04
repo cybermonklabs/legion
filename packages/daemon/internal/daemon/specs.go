@@ -20,6 +20,7 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/config"
 	"github.com/sjawhar/legion/daemon/internal/experiment"
 	"github.com/sjawhar/legion/daemon/internal/ghrepo"
+	"github.com/sjawhar/legion/daemon/internal/intake"
 	"github.com/sjawhar/legion/daemon/internal/notify"
 	"github.com/sjawhar/legion/daemon/internal/prompts"
 	"github.com/sjawhar/legion/daemon/internal/record"
@@ -948,7 +949,10 @@ func SlackChannelsFragment(channels []string) string {
 }
 
 // WatchedWorkflowsFragment names the project's watched workflows, each as `<owner>/<repo>/<file>`
-// with the events whose runs count, in the file's order: the runs the controller acts on. Its
+// with the events whose runs count, in the file's order, and which of their runs failed, by the
+// rule the GitHub intake alerts by (intake's failedConclusions and watchedRunAlert): a controller
+// is told the list only while the daemon's alert route has no topic (watchedWorkflowsFor), so each
+// failed run is an alert that the controller routes itself, as its role prompt says. Its
 // plugin subscribes each entry's default-branch topic for each event itself, while the session
 // holds the controller role, so the model subscribes to nothing. It is the controller's system
 // prompt that names them, the one text a turn an Envoy card starts still reads after a compaction.
@@ -965,5 +969,6 @@ func WatchedWorkflowsFragment(entries []api.WatchedWorkflow) string {
 	}
 	return "Watched workflows: " + strings.Join(named, ", ") +
 		": your session hears each one's completed runs on its repository's default branch, of the events named, " +
-		"while it holds the controller role."
+		"while it holds the controller role. A run fails with one of these conclusions: " + intake.FailedWorkflowConclusions() +
+		". Omit a `cancelled` run if a newer run of its workflow on the same branch and of a named event started before it ended."
 }

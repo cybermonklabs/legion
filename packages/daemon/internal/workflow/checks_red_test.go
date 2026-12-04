@@ -518,6 +518,20 @@ func roleToken(t *testing.T, role claim.Role) string {
 // assertRoleMessages holds the role messages the outbox has queued for issue, in order, to want.
 func assertRoleMessages(t *testing.T, pool *pgxpool.Pool, issue string, want []record.RoleMessage) {
 	t.Helper()
+	got := roleMessagesOf(t, pool, issue)
+	if len(got) != len(want) {
+		t.Fatalf("%d role messages %+v, want %d %+v", len(got), got, len(want), want)
+	}
+	for i, message := range got {
+		if message != want[i] {
+			t.Fatalf("role message %d is %+v, want %+v", i+1, message, want[i])
+		}
+	}
+}
+
+// roleMessagesOf is the role messages the outbox has queued for issue, in order.
+func roleMessagesOf(t *testing.T, pool *pgxpool.Pool, issue string) []record.RoleMessage {
+	t.Helper()
 	rows, err := pool.Query(t.Context(), "select payload->>'role', payload->>'body' from outbox where kind = 'role_message' and issue = $1 order by id", issue)
 	if err != nil {
 		t.Fatalf("read the role messages: %v", err)
@@ -534,14 +548,7 @@ func assertRoleMessages(t *testing.T, pool *pgxpool.Pool, issue string, want []r
 	if err := rows.Err(); err != nil {
 		t.Fatalf("iterate the role messages: %v", err)
 	}
-	if len(got) != len(want) {
-		t.Fatalf("%d role messages %+v, want %d %+v", len(got), got, len(want), want)
-	}
-	for i, message := range got {
-		if message != want[i] {
-			t.Fatalf("role message %d is %+v, want %+v", i+1, message, want[i])
-		}
-	}
+	return got
 }
 
 // checksRedNotice is the architect's checks-red notice the outbox holds: its reason, and the phase

@@ -1606,25 +1606,29 @@ func artifactReview(step record.DesignStep, fact intake.DispatchArtifact) Decisi
 // (dispatch://INFRA-3320, R2), so the opening then says which approval each such step stands on,
 // and never that a person approved it: gateOpenedMessage writes the opening either way.
 //
-// No phase is moved and no turn is interrupted: the gate holds the merger's start while it is
-// closed (the daemon's supervise row) and releases it at the opening, and every other worker
-// decides for itself what the version means for the work in hand. A phase no worker holds names
-// nobody. The gate is the root's, so the root's architect is told, once. A member in accepting is
-// passed over, since that phase is an architect's own: the root's is the root's architect, told
-// once as such, and a child's own architect is sent no message of the root's gate (the opening
-// reaches it only by the news it is owed, settleChildArchitectOpenings); that gate's merge hold
-// reaches the child's merger once it holds merging.
+// No phase is moved and no turn is interrupted: the gate holds the start of a merger that has not
+// started while it is closed (the daemon's supervise row) and releases it at the opening, a merger
+// at work goes on as every other phase does, and every worker decides for itself what the version
+// means for the work in hand. A phase no worker holds names nobody. The gate is the root's, so the
+// root's architect is told, once. A member in accepting is passed over, since that phase is an
+// architect's own: the root's is the root's architect, told once as such, and a child's own
+// architect is sent no message of the root's gate (the opening reaches it only by the news it is
+// owed, settleChildArchitectOpenings); that gate's hold of a merger's start reaches the child's
+// merger once it holds merging.
 //
 // Linger holds a member of a closed tree where it stood (record.TreeLingers): every role of it is
 // suspended there, so a gate that moves then tells nobody, as a CI settlement tells nobody.
 //
-// The closed message is sent to each of them alike. The opening is decided for each of them by
-// openingDelivery, over what the tree owes of its approved design as this transaction leaves the
-// record (record.OwedNews): a holder owed news is sent no message, and its told row records the
-// opening as owed, so the task that carries its news leads with the opening; every other holder is
-// sent the opened message, which says as well that nothing its issue holds changed since the
-// version its phase took. So each holder is told the opening once. A member in accepting that a
-// child's architect holds is told the opening by its news alone (settleChildArchitectOpenings).
+// The closed message is sent to each of them, with the ending of its recipient
+// (gateClosedSentence): a merger at work is told that its phase goes on, and every other holder
+// and the root's architect that a merger that has not started waits. The opening is decided for
+// each of them by openingDelivery, over what the tree owes of its approved design as this
+// transaction leaves the record (record.OwedNews): a holder owed news is sent no message, and its
+// told row records the opening as owed, so the task that carries its news leads with the opening;
+// every other holder is sent the opened message, which says as well that nothing its issue holds
+// changed since the version its phase took. So each holder is told the opening once. A member in
+// accepting that a child's architect holds is told the opening by its news alone
+// (settleChildArchitectOpenings).
 //
 // Each of those deliveries settles the told row's owed opening here, in the transaction that moves
 // the gate, through the one rule every writer of the owed opening calls (the SQL function
@@ -1680,8 +1684,13 @@ func (e *Engine) tellGateMoved(ctx context.Context, tx pgx.Tx, key string, step 
 	// version this event carries is that step's document's, and a message naming the spec would
 	// send a reader to the wrong one (INFRA-1272).
 	if !open {
-		body := gateClosedSentence(root.Tree, step, document, version)
+		closed := gateClosedSentence(root.Tree, step, document, version, false)
+		mergerClosed := gateClosedSentence(root.Tree, step, document, version, true)
 		for _, to := range addressed {
+			body := closed
+			if to.role == claim.RoleMerger {
+				body = mergerClosed
+			}
 			if err := e.enqueue(ctx, tx, to.issue, record.RoleMessage{Role: string(to.token), Body: body}); err != nil {
 				return err
 			}
@@ -1941,11 +1950,18 @@ func nothingChangedSince(took int) string {
 // version of step's document, now with its reviewer. Its two senders are gateOpenedMessage's: the
 // role message at the close, and a news task composed while the gate stood open and sent after a
 // later version closed it (RenderNews), which says closed rather than an opening that no longer
-// stands. The merger's prompt quotes its opening words as what holds a merge.
-func gateClosedSentence(tree string, step record.DesignStep, document string, version int) string {
+// stands. merger is whether the recipient is a merger: a merger that reads the message is at work,
+// which the gate does not stop, so it is told that its phase goes on. Every other phase holder and
+// the root's architect are told that their phase goes on and that a merger that has not started
+// waits until every gated step stands open again, as the daemon holds its start
+// (mergerWaitsForTheDesignGate).
+func gateClosedSentence(tree string, step record.DesignStep, document string, version int, merger bool) string {
+	end := "Your phase goes on; a merger that has not started waits until every gated step stands open again."
+	if merger {
+		end = "Your phase goes on."
+	}
 	return fmt.Sprintf("The design gate of %s closed: version %d of its %s document (%s) is with its reviewer, "+
-		"so the design you are working to may change. Your phase goes on; the merge waits until every gated step "+
-		"stands open again.", tree, version, step, document)
+		"so the design you are working to may change. %s", tree, version, step, document, end)
 }
 
 // putGateTold writes gate's row and, when that write moves the standing gate of its tree, tells

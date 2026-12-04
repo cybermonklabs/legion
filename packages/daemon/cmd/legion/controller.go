@@ -310,8 +310,7 @@ func controllerStart(ctx context.Context, configPath, daemonURL string, stderr, 
 		}
 	}
 	// The design-gate steps the daemon gates, then the owner accounts the controller's GitHub App
-	// is installed on, is the controller's addressing, the line its take comment reads before it
-	// promises anyone a design approval (skill://legion-controller). The owners are the ones the
+	// is installed on, is the controller's addressing. The owners are the ones the
 	// daemon has just answered with the controller's gh bundle (controllerStartGitHubCredential,
 	// controllerReach): the accounts it read the review App installed on, less any whose
 	// directory the bundle does not hold, and none where the daemon has no GitHub App to act as.

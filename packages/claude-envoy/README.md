@@ -413,11 +413,11 @@ reads, to `dispatch-writing-specs`, which the session loads by name.
 
 `envoy`, `dispatch`, `dispatch-first`, `dispatch-writing-specs`, `asd-ste100`, `outside-message`, `plain-words` and `agent-secrets` are the eight a standalone Claude Code session uses, `approval-review` the ninth, which only a session judging an approval request reads, and the
 reviewer's pair, `thermonuclear-code-quality` and `thermonuclear-deep-review`, ships here too, so
-one copy of each rubric reaches both harnesses. The other root skills
-stay out of this plugin: they belong to Legion's roles (the architect, controller, oracle and retro
-skills, and the phase workers' `legion-worker` and `simplify-settled-diff`; the partition is in `scripts/pi-plugin-prepack.sh` at the repository root). A phase worker on Claude Code gets them from its
-role's generated plugins under `legion/` (below). Link another root skill here only when a standalone Claude
-Code session needs it.
+one copy of each rubric reaches both harnesses. The other root skills stay out of this plugin:
+they belong to Legion's roles (`packages/pi-shared/src/role-skills.json` names each role's; the
+partition is in `scripts/pi-plugin-prepack.sh` at the repository root). A phase worker on Claude
+Code gets them from its role's generated plugins under `legion/` (below). Link another root skill
+here only when a standalone Claude Code session needs it.
 
 ## Legion phase workers
 
@@ -453,11 +453,14 @@ the plugin name the package gives itself: a community skill calls its siblings b
 (`superpowers:writing-plans`), and Claude Code names a plugin's skill `<plugin>:<skill>`. No other
 file of a community package is copied, so neither its start hook nor its commands reach a role.
 Every copied file is 0644 but the scripts a skill runs by their path rather than through an
-interpreter (`SKILL_EXECUTABLES` in `scripts/build.ts`), which stay executable. The daemon gives a
-role on Claude Code its own three directories as further `--plugin-dir`s
-(`claudelaunch.RolePluginDirs`). The release builds `legion/` with the bundle and packs it into
-the published package (below), and nobody edits it by hand. A standalone Claude Code session
-doesn't load it.
+interpreter (`SKILL_EXECUTABLES` in `scripts/build.ts`), which stay executable. A skill the role
+prompts load whose release keeps it for a person's command (`MODEL_INVOKED`: compound-engineering's
+`ce-dogfood`) loses its `disable-model-invocation` line, which Claude Code's `Skill` tool would
+otherwise take to refuse it to the role.
+Built-in roles load their own row.
+A role the deployment defines loads only the Legion helper plugin beside Claude Envoy, without a community skill row.
+The release builds `legion/` with the bundle and packs it into the published package.
+A standalone Claude Code session does not load it.
 
 ## The bundle
 

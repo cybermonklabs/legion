@@ -99,9 +99,6 @@ func resolveClaude(_ config.Config, lookupEnv func(string) (string, bool), _ fun
 	case !filepath.IsAbs(dir):
 		return launchReads{}, fmt.Errorf("%s is not an absolute path: %q", claudePluginDirEnv, dir)
 	default:
-		// Every file a Claude Code worker loads from the root: the channel server, and the manifest
-		// of each generated plugin of each role, since a launch gives Claude Code its own role's
-		// (claudelaunch.RolePluginDirs).
 		for _, file := range capabilities.ClaudePluginFiles() {
 			if _, err := os.Stat(filepath.Join(dir, filepath.FromSlash(file))); err != nil {
 				return launchReads{}, fmt.Errorf("%s %s holds no %s: build the plugin (unpack an npm pack of the published @sjawhar/claude-envoy, or run bun scripts/build.ts --out <dir> in packages/claude-envoy)", claudePluginDirEnv, dir, file)

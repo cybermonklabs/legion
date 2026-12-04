@@ -24,6 +24,12 @@ const WorkflowRunFailed = "workflow-run-failed"
 // timeout, as it ends one a newer run replaced, and watchedRunAlert tells the two apart.
 var failedConclusions = []string{"failure", "timed_out", "startup_failure", "cancelled"}
 
+// FailedWorkflowConclusions lists the conclusions that the controller must triage when
+// the deployment has no alert topic. A replaced cancellation can still be filtered out.
+func FailedWorkflowConclusions() string {
+	return strings.Join(failedConclusions, ", ")
+}
+
 // replacedReadBound bounds the read of whether a newer run replaced a cancelled one
 // (ConsumerSpec.WatchedRunReplaced), so a GitHub that does not answer delays the alert no longer.
 const replacedReadBound = 20 * time.Second
@@ -184,10 +190,9 @@ func (r WatchedRun) alert(project, note string) alertline.Alert {
 
 // watchedRunAlert is the alert run is, and whether it alerts at all. A cancelled run is quiet when
 // spec.WatchedRunReplaced answers that a newer run of the same workflow on the default branch, of
-// an event the entry names, started before it ended: that newer run's own completion decides, as
-// it did when the controller read these runs (skill://legion-controller/references/
-// watched-workflows.md, step 2). A cancelled run alerts where that read fails or cannot be made,
-// naming why, so no failed run is lost to the read. Any other failed run alerts with no read.
+// an event the entry names, started before it ended: that newer run's own completion decides. A
+// cancelled run alerts where that read fails or cannot be made, naming why, so no failed run is
+// lost to the read. Any other failed run alerts with no read.
 func watchedRunAlert(ctx context.Context, spec ConsumerSpec, run WatchedRun) (alertline.Alert, bool) {
 	if run.Conclusion != "cancelled" {
 		return run.alert(spec.Project, ""), true

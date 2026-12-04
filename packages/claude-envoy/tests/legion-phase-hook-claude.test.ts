@@ -912,3 +912,40 @@ test.skipIf(claude === undefined)(
   },
   180_000,
 )
+
+// Claude Code refuses a model's Skill call when the pinned release's explicit-invocation mark
+// survives packaging. Checking skill discovery alone would miss that refusal.
+test.skipIf(claude === undefined)(
+  "the tester's row loads ce-dogfood and the implementer's row refuses it",
+  async () => {
+    if (claude === undefined) throw new Error("LEGION_TEST_CLAUDE is unset")
+    const asks = async (role: Role): Promise<string> => {
+      const run = await runWorker({
+        binary: claude,
+        role,
+        prompts: ["Seed the session."],
+        replies: [
+          [
+            {
+              type: "tool_use",
+              name: "Skill",
+              input: { skill: "compound-engineering:ce-dogfood" },
+            },
+          ],
+          [{ type: "text", text: "WAITING on the daemon's assignment." }],
+        ],
+      })
+      expect(run.turns, role).toHaveLength(2)
+      const [, answered = ""] = run.turns.map(userText)
+      return answered
+    }
+
+    const tester = await asks("tester")
+    expect(tester).toContain(join("tester", "compound-engineering", "skills", "ce-dogfood"))
+    expect(tester).not.toContain('"is_error":true')
+    const implementer = await asks("implementer")
+    expect(implementer).toContain('"is_error":true')
+    expect(implementer).not.toContain(join("compound-engineering", "skills", "ce-dogfood"))
+  },
+  180_000,
+)

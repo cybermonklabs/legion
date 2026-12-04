@@ -196,3 +196,4 @@ Each other holder that it addresses is sent the opened role message.
 Where its told row shows it, that message adds that nothing its issue holds changed, or, for the root architect, that nothing the tree holds changed.
 A child's own architect is sent no role message of the root's gate: it gets the opening only through the news that it is owed for a member in accepting that it holds.
 The closed message goes, as before, to the root architect and to each member whose phase names a role other than the architect.
+Its ending depends on the recipient (`gateClosedSentence`): a merger is at work, so it is told that its phase goes on; every other holder and the root architect are told that a merger that has not started waits for the opening.
