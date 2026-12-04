@@ -13,6 +13,8 @@
 // `legion sessions import`), and keeps a Claude Code session's files in it as Oh My Pi's own writes
 // would (Append and Replace, the role launcher's, which no Oh My Pi runs beside).
 //
+// Titles, Describe and DescribeFile read session metadata from the table, content and files.
+//
 // Every statement runs in a transaction that one message opens and pins, OpenRead or OpenWrite
 // (open.go), which sets back for the transaction each setting of LeftSettings that another client
 // could have left on a pooled server connection, and names each statement legion-session-client in

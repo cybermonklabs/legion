@@ -400,6 +400,7 @@ func (tour *routeTour) handoff(t *testing.T, issue tourIssue) string {
 // A missing issue's list is 404 ISSUE_NOT_FOUND under
 // /api/v2, where /api/v1 answers it the empty list as it always has.
 func TestTheIssueCommentListAnswersEachVersionItsOwnShape(t *testing.T) {
+	t.Parallel()
 	tour := newRouteTour(t)
 	issue := tour.issue(t)
 	comment := tour.comment(t, issue)
@@ -495,6 +496,7 @@ func (tour *routeTour) editedMessage(t *testing.T, issue tourIssue) string {
 // and the edit and the delete of either post refuse a caller that is not its author 403
 // NOT_AUTHOR, a deleted post's edit 409 POST_DELETED.
 func TestV2PostCorrections(t *testing.T) {
+	t.Parallel()
 	tour := newRouteTour(t)
 	alice, bob := tourPerson("alice"), tourPerson("bob")
 	type corrections struct {

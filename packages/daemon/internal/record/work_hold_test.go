@@ -304,7 +304,7 @@ func TestWorkHoldRecordGoesWithItsTreesGeneration(t *testing.T) {
 		}
 	})
 	inTx(t, st, func(tx pgx.Tx) {
-		_, err := records.ClearTreeGeneration(ctx, tx, root.Key, forgetNothing)
+		_, err := records.ClearTreeGeneration(ctx, tx, root.Key, root.Generation, forgetNothing)
 		must(t, err)
 	})
 	inTx(t, st, func(tx pgx.Tx) {

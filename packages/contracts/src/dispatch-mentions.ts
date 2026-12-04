@@ -26,11 +26,11 @@
  *
  * Which address names a party is the reader's own grammar, so each caller says that much
  * (`WrittenReference.party`); everything else about the rule is here, so a reader that drew a
- * mention one way and an editor that offered it another cannot both compile.
+ * mention one way and an editor that offered it another cannot both compile. The sign and the
+ * words a mention draws (`MENTION_SIGN`, `mentionName`) are a module of their own
+ * (`dispatch-mention-sign.ts`), which a writer of mentions reads without the rest of this one.
  */
-
-/** The sign a mention's words open with. */
-export const MENTION_SIGN = "@";
+import { MENTION_SIGN, mentionName } from "./dispatch-mention-sign";
 
 /** What a reference reads as, by the one rule every record is read under (R8):
  *  - `name`: the target's current name - an address standing on its own, and a link whose words
@@ -78,8 +78,6 @@ export function wordsPieceUnder(
   };
 }
 
-/** How the words `pieces` make up are formatted (`WordsFormatting`): mixed where two of them
- *  differ, and otherwise whatever every one of them is. */
 export function wordsFormatting(pieces: readonly WordsPiece[]): WordsFormatting {
   const [first, ...rest] = pieces;
   if (first === undefined) {
@@ -98,15 +96,10 @@ export function wordsFormatting(pieces: readonly WordsPiece[]): WordsFormatting 
  *  both sides as the one link they are. */
 export const HARD_BREAK_PIECE: WordsPiece = { code: false, formatting: "hard break" };
 
-/** A reference as its text writes it, which is everything its reading depends on. */
 export interface WrittenReference {
-  /** The address as its author wrote it: a link's destination, or the reference standing on its
-   *  own. */
   readonly address: string;
   /** Whether the address names a party, by the caller's own reading of it. */
   readonly party: boolean;
-  /** The words of the link that holds the address, as a reader of the parsed text sees them, or
-   *  undefined for an address standing on its own. */
   readonly words?: string;
   /** How those words are formatted (`WordsFormatting`); plain where it is left out. */
   readonly wordsFormatting?: WordsFormatting;
@@ -144,11 +137,6 @@ export function referenceReading({
     return "name";
   }
   return party && isMentionWords(words, formatting) ? "mention" : "words";
-}
-
-/** The words a mention of a party named `name` draws: the mention sign, then the name. */
-export function mentionName(name: string): string {
-  return `${MENTION_SIGN}${name}`;
 }
 
 /** What a party's target answered, as far as a mention of it reads: its current name, and

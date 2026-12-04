@@ -55,11 +55,11 @@ body: |-
   the pod's launcher reads the workspace in its place, by the same rule. An issue at a phase
   worker's phase but `merging` of a held tree reads
   `why.state` `held`, with the version that closed the gate. A caller below the contract for entry
-  `20261126175637` is served such an issue with no `why`. While the hold stands, no architect is
+  `20261204061038` is served such an issue with no `why`. While the hold stands, no architect is
   told to start its own acceptance: the notice that an issue waits in `accepting` waits for the
   opening, the `awaiting-children` notice of an issue that comes back to `accepting` from its
-  wait on its children and a `merge-holds-changed` notice of an issue in `accepting` among them,
-  and every other notice goes. When the gate opens again, the daemon starts each claim it stopped
+  wait on its children among them, and every other notice goes. When the gate opens again, the
+  daemon starts each claim it stopped
   with one task, which names the version that closed the gate and tells the worker to check what
   its turn already did. The daemon builds that task when the start runs, so a start that waits
   through a second close and opening names the later version and the later approval. That task

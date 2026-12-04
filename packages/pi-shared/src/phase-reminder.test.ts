@@ -253,6 +253,40 @@ test("a claim the daemon says owes work is reminded of the work the daemon named
   expect(sent).toEqual([reminderText("Still here.", WORK)]);
 });
 
+test("a dropped continuation is uncounted and delivered once by the next reminder timer", async () => {
+  const now = Date.UTC(2026, 10, 30, 12);
+  const { reminder, timers, sent, entries } = rig({ now: () => now });
+  const text = '<invoke name="read">';
+  const continuation = await reminder.settle(said(text));
+  expect(continuation).toBe(reminderText(text, WORK));
+  expect(continuation).toContain("written as text");
+  expect(entries.map((entry) => entry.count)).toEqual([0, 1]);
+  expect(reminder.phaseWake()).toEqual({ nextReminderAt: null });
+
+  expect(reminder.continuationDropped()).toBe(true);
+  expect(entries.map((entry) => entry.count)).toEqual([0, 1, 0]);
+  const delay = DEFAULT_STALL_LIMITS.reminderMs;
+  expect(reminder.phaseWake()).toEqual({ nextReminderAt: new Date(now + delay).toISOString() });
+
+  expect(reminder.continuationDropped()).toBe(false);
+  expect(timers.map((timer) => timer.delayMs)).toEqual([delay]);
+  await fireLast(timers);
+  expect(sent).toEqual([reminderText(text, WORK)]);
+  expect(entries.at(-1)?.count).toBe(1);
+});
+
+test("a continuation is not dropped once its turn starts", async () => {
+  const { reminder, timers, entries } = rig({});
+  expect(await reminder.settle(said("Pushed."))).toBe(reminderText("Pushed.", WORK));
+
+  reminder.turnStarted();
+
+  expect(reminder.continuationDropped()).toBe(false);
+  expect(entries.at(-1)?.count).toBe(1);
+  expect(reminder.phaseWake()).toEqual({ nextReminderAt: null });
+  expect(timers).toEqual([]);
+});
+
 test("a claim the daemon says owes nothing is reminded of nothing, at the continuation or a timer", async () => {
   const { reminder, timers, sent, asked } = rig({ owed: async () => OWES_NOTHING });
 
@@ -266,6 +300,29 @@ test("a claim the daemon says owes nothing is reminded of nothing, at the contin
 
   expect(sent).toEqual([]);
   expect(asked()).toBe(3);
+});
+
+// An architect works no phase of its own, and the daemon answers its claim that it owes nothing
+// without reading anything (`claimOwed` in packages/daemon/internal/api/owed.go). So the check
+// gives that answer itself, at the continuation and at a timer, and asks the daemon nothing: here
+// a daemon that would answer that the claim owes work is never asked.
+test("an architect's claim is reminded of nothing, and the daemon is never asked what it owes", async () => {
+  const architect: ClaimCapability = {
+    ...implementer,
+    role: "architect",
+    claimToken: "legion-legion-legion-208-architect",
+  };
+  const { reminder, timers, sent, asked, warnings } = rig({ claim: () => architect });
+
+  expect(await reminder.settle(said("Pushed."))).toBeUndefined();
+  expect(await reminder.settle(said("Still here."))).toBeUndefined();
+  expect(await reminder.settle(said("WAITING on the children."))).toBeUndefined();
+  expect(timers.map((timer) => timer.delayMs)).toEqual([DEFAULT_STALL_LIMITS.waitingMs]);
+  await fireLast(timers);
+
+  expect(sent).toEqual([]);
+  expect(asked()).toBe(0);
+  expect(warnings).toEqual([]);
 });
 
 // Where the daemon's answer does not arrive, the worker is reminded of nothing, at its settle or

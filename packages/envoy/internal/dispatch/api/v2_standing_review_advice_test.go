@@ -9,6 +9,7 @@ import (
 // its newest version names that review on the write's advice (standing_review), as the /api/v1
 // create does: both open the ask through openAsk.
 func TestV2AskAdviceNamesThePersonsStandingReview(t *testing.T) {
+	t.Parallel()
 	handler := newTestHandler(t)
 	createAdviceProject(t, handler, "STANDV2")
 	spec := "# Transport\n\nThe design, as read.\n"

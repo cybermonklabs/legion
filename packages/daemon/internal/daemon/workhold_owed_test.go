@@ -13,7 +13,6 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/config"
 	"github.com/sjawhar/legion/daemon/internal/phase"
 	"github.com/sjawhar/legion/daemon/internal/supervise"
-	"github.com/sjawhar/legion/daemon/internal/workflow"
 )
 
 // The end-of-turn reminder under `gates.hold: work`. Both plugins' reminder renders the daemon's
@@ -60,7 +59,7 @@ func (r *workHoldRig) owed(role claim.Role, secret string) api.OwedResponse {
 	r.t.Helper()
 	handler := api.NewServer("127.0.0.1", 0, api.Options{
 		Supervisor: r.sup, Project: r.tokenProject, DispatchProject: r.tree.project, Pool: r.pool, Record: r.records,
-		RoleFor: workflow.RoleFor, Log: quietLogger(),
+		Log: quietLogger(),
 	}).Handler
 	body, err := json.Marshal(api.OwedRequest{ClaimToken: r.token(role), SessionID: "ses-" + string(role), Secret: secret})
 	if err != nil {

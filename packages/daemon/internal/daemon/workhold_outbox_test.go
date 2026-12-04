@@ -153,7 +153,7 @@ func newWorkHoldRig(t *testing.T, tree holdTree) *workHoldRig {
 		}
 		// The root's phase holder and its architect took version took of the spec (holdTree).
 		for _, audience := range []record.DesignAudience{record.AudienceHolder, record.AudienceArchitect} {
-			if err := records.RaiseTold(ctx, tx, tree.key, audience, []record.NewsItem{{Step: record.DesignStepSpec, To: tree.took}},
+			if err := records.RaiseTold(ctx, tx, tree.key, audience, "", []record.NewsItem{{Step: record.DesignStepSpec, To: tree.took}},
 				time.Now().UTC()); err != nil {
 				return err
 			}
@@ -176,9 +176,13 @@ func newWorkHoldRig(t *testing.T, tree holdTree) *workHoldRig {
 	r := &workHoldRig{t: t, ctx: ctx, tree: tree, tokenProject: tokenProject, pool: pool, records: records, trees: trees,
 		publisher: &holderPublisher{}, conns: map[claim.Role]*fake.Conn{}}
 	r.supervise(clock)
+	// The rig's gate is the record's alone: its Dispatch shows every document's approval standing
+	// for its latest version, as standingDispatch does, so a member's first phase that the record's
+	// open gate lets start passes its read of Dispatch (designGateStandsInDispatch).
 	r.runner = &outbox{
 		dispatchProject: tree.project, pool: pool, records: records, supervisor: r.sup, trees: trees, tokens: outboxTokens{},
-		project: tokenProject, stateDir: t.TempDir(), notices: r.publisher, dispatch: &outboxDispatch{},
+		project: tokenProject, stateDir: t.TempDir(), notices: r.publisher,
+		dispatch:   &outboxDispatch{approval: dispatch.Approval{State: "approved", DigestOwed: new(false)}},
 		gatedSteps: tree.steps, now: func() time.Time { return r.clock.Now() }, log: quietLogger(),
 		provision: func(context.Context, workspace.Request) (workspace.Workspace, error) {
 			return workspace.Workspace{Dir: t.TempDir(), Bookmark: "legion/" + tree.key}, nil
@@ -1129,9 +1133,10 @@ func TestWorkHoldStartsAnArchitect(t *testing.T) {
 }
 
 // H48 and decision 27: under `work` the hold's one start fence (startWaitsForTheHold) decides by
-// the role alone, not by the list of roles a claim can be on (claim.Roles). While the gate is
-// closed it holds the start of a role that list does not name, as a kind of step a later change
-// adds would start one, with the same routine wait it gives each role of the list but the
+// the role alone (claim.HeldByWorkHold), not by Legion's six roles (claim.Roles), which
+// claim.IsPhaseWorker reads and would let a role outside them through. While the gate is closed it
+// holds the start of a role that list does not name, a role a deployment defines
+// (claim.IsDeploymentRole), with the same routine wait it gives each role of the list but the
 // architect and the merger, and it holds neither the architect's start, nor the controller's, nor
 // the merger's (decision 28: no value of the hold holds the merge). Once the gate opens, the start
 // of the role no list names goes. The fence is read directly, as each start row and each wake of a
@@ -1139,8 +1144,9 @@ func TestWorkHoldStartsAnArchitect(t *testing.T) {
 func TestWorkHoldHoldsTheStartOfARoleNoListNames(t *testing.T) {
 	t.Parallel()
 	const unlisted claim.Role = "security-reviewer"
-	if claim.IsRole(unlisted) {
-		t.Fatalf("claim.Roles names the %s, want a role it does not name", unlisted)
+	if claim.IsBuiltin(unlisted) || claim.IsPhaseWorker(unlisted) || !claim.IsDeploymentRole(unlisted) {
+		t.Fatalf("the %s is one of claim.Roles %v, a phase worker %v, a deployment's role %v; want a role a deployment defines, which claim.Roles does not name and claim.IsPhaseWorker does not take",
+			unlisted, claim.IsBuiltin(unlisted), claim.IsPhaseWorker(unlisted), claim.IsDeploymentRole(unlisted))
 	}
 	r := newWorkHoldRig(t, legionTree(phase.Implementing, config.HoldWork))
 	r.close(4)
@@ -1185,7 +1191,7 @@ func mergingWithAReleasedMerger(t *testing.T, hold config.Hold) *workHoldRig {
 // (decision 28): no value of the hold holds the merge. The close neither wakes a released merger
 // nor stops it, and tells it nothing; and each start and wake of the merger goes on while the gate
 // stays closed, launching it once: a CI settlement's wake (deliveryWake), a merge-queue removal
-// and a merge-holds change (deliverHeld, through merge_queue_removal.go and merge_holds.go), a
+// (deliverHeld, through merge_queue_removal.go), a
 // start of its phase, and the cutover's repair of a merger it left released (the boot's start of a
 // merger). A merger in a turn at the close is told "Your phase goes on." and is not stopped.
 func mergerGoesOnWhileTheGateIsClosed(t *testing.T, hold config.Hold) {
@@ -1215,7 +1221,6 @@ func mergerGoesOnWhileTheGateIsClosed(t *testing.T, hold config.Hold) {
 				Snapshot: "head1-snapshot", CheckRuns: []record.AttemptRun{{Name: "build", ID: 1}}})
 		}},
 		{name: "a merge-queue removal", act: func(r *workHoldRig) { r.enqueue(record.MergeQueueRemoval{Number: 42, Head: "head1"}) }},
-		{name: "a merge-holds change", act: func(r *workHoldRig) { r.enqueue(record.MergeHoldsChanged{Project: r.tree.project}) }},
 		{name: "a start of its phase", act: func(r *workHoldRig) {
 			r.enqueue(record.SuperviseRequest{Op: "start", Tree: r.tree.key, Role: merger, Generation: 1, Phase: phase.Merging,
 				Task: "Merge the pull request."})
@@ -1294,8 +1299,8 @@ func (r *workHoldRig) toldOnly(role claim.Role, message string) {
 	}
 }
 
-// Decision 28: a held message (deliverHeld: a merge forward's message, a merge-queue removal and a
-// merge-holds change) reads the gate through the one fence that holds its role's start
+// Decision 28: a held message (deliverHeld: a merge forward's message and a merge-queue removal)
+// reads the gate through the one fence that holds its role's start
 // (startWaitsForTheHold), so it holds a released role as that role's own start is held, and no
 // other. Under `start` the fence holds no role for the gate, since every running phase goes on:
 // with the gate closed, a merge forward's ask to a released implementer wakes it, and the ask
@@ -1355,7 +1360,7 @@ func TestStartHoldWakesAReleasedWorkerForAHeldMessageAndWorkHoldsItUntilTheOpeni
 			r.clock.advance(65 * time.Second)
 			readyClaimAs(t, r.sup, r.token(implementer), implementer, "ses-implementer")
 			r.drain()
-			r.toldOnly(implementer, ask.Message(r.tree.key, record.PullRequest{Repo: "acme/widgets"}))
+			r.toldOnly(implementer, ask.Message(r.tree.key, "acme/widgets"))
 			if got := r.rows(record.OutboxKindMergeForward, "", ""); got != 0 {
 				t.Fatalf("the outbox still holds %d merge-forward rows, want the ask delivered and finished", got)
 			}
@@ -3498,7 +3503,7 @@ func TestWorkHoldPublishesNoCloseOfAnotherDocumentThatANewerCloseOutran(t *testi
 		// The holders took the approved Verification document too, so the spec's opening owes
 		// them no news of it (holdTree).
 		for _, audience := range []record.DesignAudience{record.AudienceHolder, record.AudienceArchitect} {
-			if err := r.records.RaiseTold(r.ctx, tx, r.tree.key, audience,
+			if err := r.records.RaiseTold(r.ctx, tx, r.tree.key, audience, "",
 				[]record.NewsItem{{Step: record.DesignStepCriteria, To: approved}}, time.Now().UTC()); err != nil {
 				return err
 			}
@@ -3706,14 +3711,21 @@ func TestWorkHoldOpeningSentencesSurviveALaterStartOfTheSameRole(t *testing.T) {
 }
 
 // openingOwed is whether the told row of the root's phase holder owes the gate's opening
-// (record.DesignTold.OpeningOwed), false where no such row stands.
+// (record.DesignTold.OpeningOwed), false where no such row stands. Each agent owns its own record,
+// so the row is the record of the agent of the root's one open step (workflow.OpenRoleSteps): that
+// agent's own row, or the issue's own record (agent "") where the agent has none, the row the store
+// settles for it (the SQL function design_news_recipient).
 func (r *workHoldRig) openingOwed() bool {
 	r.t.Helper()
+	steps := workflow.OpenRoleSteps(r.issue())
+	if len(steps) != 1 {
+		r.t.Fatalf("%s runs the open steps %+v, want the one step of its phase holder", r.tree.key, steps)
+	}
 	var owed bool
-	err := r.pool.QueryRow(r.ctx, `select opening_owed from design_news_told where issue = $1 and audience = $2`,
-		r.tree.key, string(record.AudienceHolder)).Scan(&owed)
+	err := r.pool.QueryRow(r.ctx, `select opening_owed from design_news_told where issue = $1 and audience = $2
+		and agent = design_news_recipient($1, $2, $3)`, r.tree.key, string(record.AudienceHolder), string(steps[0].Agent)).Scan(&owed)
 	if err != nil && !errors.Is(err, pgx.ErrNoRows) {
-		r.t.Fatalf("read the holder's told row of %s: %v", r.tree.key, err)
+		r.t.Fatalf("read the told row of %s's %s %s: %v", r.tree.key, steps[0].Role, steps[0].Agent, err)
 	}
 	return owed
 }
@@ -3880,11 +3892,12 @@ func TestWorkHoldOpeningStartGoesBeforeAPhaseStartBehindAnOperatorsTask(t *testi
 	}
 }
 
-// The same order where the issue's holder row owes the opening: the tester, the holder of the
+// The same order where the phase holder's told row owes the opening: the tester, the holder of the
 // phase, has no claim and is owed the news of version 4 (withNews), so the opening leaves its told
-// row owing the opening. The opening's start of the implementer, which holds the phase by then,
-// settles that row as told and gives the opening's sentences, with the news of version 4 after its
-// work, once. The phase start's task after it carries neither.
+// row owing the opening. The move back makes the implementer the holder, and each agent owns its
+// own row: the opening's start of the implementer settles the implementer's row as told and gives
+// the opening's sentences, with the news of version 4 after its work, once. The phase start's task
+// after it carries neither.
 func TestWorkHoldOpeningStartGoesBeforeAPhaseStartBehindAnOperatorsTaskWithTheNews(t *testing.T) {
 	t.Parallel()
 	r := heldWithAnOperatorsTask(t, legionTree(phase.Testing, config.HoldWork).withNews(), false)
@@ -3916,9 +3929,9 @@ func TestWorkHoldOpeningStartGoesBeforeAPhaseStartBehindAnOperatorsTaskWithTheNe
 // hold while the implementer holds no phase: it settles no holder row (settleHeldOpening), and the
 // tester's told row still owes the opening, as the tester has no claim and is owed the news of
 // version 4 (withNews). The move back then makes the implementer the holder, and the opening's
-// start's retry settles that row as told before it reads its news (startNewsOf, retriesItsStart).
-// So the one task gives today's open message once, in the opening's sentences, with the news of
-// version 4 after its work and no second gate sentence in front of that news.
+// start's retry settles the implementer's own row as told before it reads its news (startNewsOf,
+// retriesItsStart). So the one task gives today's open message once, in the opening's sentences,
+// with the news of version 4 after its work and no second gate sentence in front of that news.
 func TestWorkHoldOpeningStartsRetryTellsTheOpeningOnceToAHolderOfANewPhase(t *testing.T) {
 	t.Parallel()
 	r := heldWithAnOperatorsTask(t, legionTree(phase.Testing, config.HoldWork).withNews(), false)
@@ -3950,12 +3963,12 @@ func TestWorkHoldOpeningStartsRetryTellsTheOpeningOnceToAHolderOfANewPhase(t *te
 // the claim and the fact that starts it has not been applied yet, or a newer stop or run undid that
 // start; here its row is deleted — a phase start that carries no opening's sentences ends the hold
 // over the operator's task itself, and takes the opening on (startOfAHeldClaim). It settles the
-// holder's told row as told (startNewsOf), and writes the opening's sentences on its own row,
-// marked as a start that took them on (record.Store.TakeOnOpening), so the later attempt that
-// delivers its task behind the operator's task gives them again. The implementer is prompted with
-// the operator's task, and then with the phase work behind the opening's sentences, which say that
-// the hold stopped its turn and carry the gate's open message once, with the news of version 4
-// after the work.
+// told row of the implementer, the holder by then, as told (startNewsOf), and writes the opening's
+// sentences on its own row, marked as a start that took them on (record.Store.TakeOnOpening), so
+// the later attempt that delivers its task behind the operator's task gives them again. The
+// implementer is prompted with the operator's task, and then with the phase work behind the
+// opening's sentences, which say that the hold stopped its turn and carry the gate's open message
+// once, with the news of version 4 after the work.
 func TestWorkHoldPhaseStartWithNoOpeningStartQueuedGivesTheOpeningsSentences(t *testing.T) {
 	t.Parallel()
 	r := heldWithAnOperatorsTask(t, legionTree(phase.Testing, config.HoldWork).withNews(), false)

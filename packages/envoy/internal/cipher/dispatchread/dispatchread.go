@@ -24,6 +24,7 @@ import (
 	"time"
 
 	"github.com/sjawhar/envoy/internal/ciphertoken"
+	"github.com/sjawhar/envoy/internal/clock"
 )
 
 // ErrBrokerRefused is the broker's own account token not working: Dispatch answering 401 or 403 to
@@ -45,13 +46,14 @@ var ErrBrokerRefused = errors.New("dispatchread: the broker's own account token 
 var ErrNoAnswer = errors.New("dispatchread: dispatch gave no whole answer")
 
 // Reader reads Dispatch's routes at one base URL, presenting the broker's own account token and
-// naming its client in each call's User-Agent, each call bounded by its timeout and each body by
-// its limit.
+// naming its client in each call's User-Agent, each call bounded by its timeout, armed on its
+// clock, and each body by its limit.
 type Reader struct {
 	program string
 	base    string
 	account ciphertoken.Account
 	http    *http.Client
+	clock   clock.Timeouts
 	timeout time.Duration
 	limit   int
 }
@@ -59,12 +61,29 @@ type Reader struct {
 // New is a reader of the Dispatch at baseURL (BROKER_PROJECT_ACCESS_URL) for the client program
 // names, presenting account (BROKER_PROJECT_ACCESS_TOKEN_FILE's reader) on every call. A nil
 // httpClient is http.DefaultClient. Each call, the dial and the body's read included, is bounded by
-// timeout whatever the client, and a body longer than limit bytes is an error.
+// timeout on the real clock whatever the client, and a body longer than limit bytes is an error.
 func New(program, baseURL string, account ciphertoken.Account, httpClient *http.Client, timeout time.Duration, limit int) Reader {
+	return NewOn(nil, program, baseURL, account, httpClient, timeout, limit)
+}
+
+// NewOn is New whose calls' timeout is armed on clk, and a nil clk is clock.Real(). The clock is
+// there for a test that asserts the timeout: it passes a clocktest.Fake and moves it past the
+// timeout, rather than waiting the timeout out on the wall clock. Production passes none: its
+// readers come from New.
+func NewOn(clk clock.Timeouts, program, baseURL string, account ciphertoken.Account, httpClient *http.Client, timeout time.Duration, limit int) Reader {
 	if httpClient == nil {
 		httpClient = http.DefaultClient
 	}
-	return Reader{program: program, base: strings.TrimRight(baseURL, "/"), account: account, http: httpClient, timeout: timeout, limit: limit}
+	return Reader{program: program, base: strings.TrimRight(baseURL, "/"), account: account, http: httpClient, clock: clk, timeout: timeout, limit: limit}
+}
+
+// timeouts is the clock each call's timeout is armed on: the one NewOn was given, or clock.Real()
+// when it was given none, as a zero Reader was.
+func (r Reader) timeouts() clock.Timeouts {
+	if r.clock == nil {
+		return clock.Real()
+	}
+	return r.clock
 }
 
 // Answer is what Dispatch answered one call: its status, and its whole body.
@@ -91,7 +110,7 @@ func (r Reader) Get(ctx context.Context, commit, path string, query url.Values) 
 	if err != nil {
 		return Answer{}, fmt.Errorf("%w: BROKER_PROJECT_ACCESS_TOKEN_FILE could not be read: %w", ErrBrokerRefused, err)
 	}
-	ctx, cancel := context.WithTimeout(ctx, r.timeout)
+	ctx, cancel := r.timeouts().WithTimeout(ctx, r.timeout)
 	defer cancel()
 	target := r.base + path
 	if len(query) > 0 {

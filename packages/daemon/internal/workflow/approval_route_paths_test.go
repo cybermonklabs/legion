@@ -463,11 +463,15 @@ var noticeClasses = map[record.NoticeKind]noticeClass{
 	"checks-red": {}, "review-stuck": {}, "status-reasserted": {}, record.VolumeNearFullNotice: {},
 	record.WorkspaceKeptNotice: {}, record.WorkspaceTakenNotice: {},
 	"session-lost": {}, "session-forgotten": {}, "session-store-fault": {},
-	// main's merge holds change (the controller's merge-holds document, #4065), a role's run of
-	// provider errors, hook prompts that ended undelivered (#5733) and a claim write the store
-	// refused for good (#5879) tell no approval.
-	"merge-holds-changed": {}, record.ProviderErrorsNotice: {}, record.HookPromptUndeliveredNotice: {},
+	// A role's run of provider errors, hook prompts that ended undelivered (#5733) and a claim write
+	// the store refused for good (#5879) tell no approval.
+	record.ProviderErrorsNotice: {}, record.HookPromptUndeliveredNotice: {},
 	record.ClaimWriteRefusedNotice: {}, "task-stopped": {}, "plan-not-taken": {}, "retro-held": {},
+	// A merge into the branch of another issue's pull request (Engine.merged) and the merge of the
+	// pull request an issue's open one is based on (tellBaseMerged) tell of pull requests, and the
+	// owner's acceptance tells its owner the task its plan gives it (tellOwner): none tells an
+	// approval.
+	record.PRMergedIntoBaseNotice: {}, record.BaseMergedNotice: {}, record.OwnerStepNotice: {},
 }
 
 // Every notice kind the daemon tells an architect is classified as telling an approval or not, so

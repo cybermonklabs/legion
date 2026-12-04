@@ -126,7 +126,8 @@ func replacedOverPassedOverClaims(t *testing.T, drift string, script func(*podUp
 	if replaced[0].Pod.Locator == nil || podOf(replaced[0].Pod.Locator) != podUpdatePod {
 		t.Fatalf("the pod was replaced through %+v, want a process in pod %s", replaced[0].Pod, podUpdatePod)
 	}
-	through, _ := replaced[0].Pod.Claim.Role()
+	slot, _ := replaced[0].Pod.Claim.Slot()
+	through := claim.Role(slot)
 	reads := rig.rt.CallsOf("WorkspaceWork")
 	if reads[0].Issue != podUpdateIssue || reads[0].Role != through || !slices.Contains(passedOverWorkers, through) {
 		t.Fatalf("the workspace was read as %+v, want the issue %s read through the %s, whose process the pod is replaced through",
@@ -279,7 +280,8 @@ func TestWorkHoldAnUpdateRoundPassesOverAClaimTheHoldStopped(t *testing.T) {
 	if !slices.Equal(order, []string{"WorkspaceWork", "ReplacePod"}) {
 		t.Fatalf("the runtime was asked %v, want one read of the workspace and then the replacement it stood in front of", order)
 	}
-	through, _ := replaced[0].Pod.Claim.Role()
+	slot, _ := replaced[0].Pod.Claim.Slot()
+	through := claim.Role(slot)
 	if reads := rig.rt.CallsOf("WorkspaceWork"); reads[0].Role != through || !slices.Contains(workers, through) {
 		t.Fatalf("the workspace was read as %+v, want it read through the %s, whose process the pod is replaced through", reads[0], through)
 	}
@@ -398,7 +400,8 @@ func TestWorkHoldAnUpdateRoundKeepsThePodWhileTheWorkspaceHoldsTheHeldWork(t *te
 	}
 	rig.signal(workers[1], "a1b2c3d")
 	replaced := rig.awaitReplacement(1, "once a read found the held claim's work pushed and each worker answered again")
-	through, _ := replaced[0].Pod.Claim.Role()
+	slot, _ := replaced[0].Pod.Claim.Slot()
+	through := claim.Role(slot)
 	if !slices.Contains(workers, through) {
 		t.Fatalf("the pod was replaced through %+v, want a worker's process", replaced[0].Pod)
 	}

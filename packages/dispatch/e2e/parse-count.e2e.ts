@@ -56,12 +56,10 @@ const architecture = {
 const searchTerm = "astrolabe";
 
 /** The paragraph a block reference cites. Its markdown is the stored text `GET /api/v1/references`
- *  answers for that block, and the citing link's own title is read from the same node, so the
- *  card and the link both draw it. */
+ *  answers for that block, which the hover card over the citing link draws. The link itself
+ *  reads as the cited comment's citation, which holds none of these words, so the walk finds it
+ *  by its address (`Seeded.quotedReference`). */
 const quotedBlock = "A **quoted** paragraph of its own.";
-
-/** `quotedBlock` as a reader sees it, which is the citing link's accessible name. */
-const quotedTitle = "A quoted paragraph of its own.";
 
 /** The question of an answered ask the related-item check finds. Its rare words are the ones
  *  `relatedDraft` is typed with, and the issue the ask sits on carries none of them, so the ask
@@ -80,6 +78,9 @@ interface Seeded {
   readonly documentSlug: string;
   readonly issueKey: string;
   readonly openAskID: string;
+  /** The address of the block of a comment that another comment cites, which the citing link
+   *  carries (`data-dispatch-ref`). */
+  readonly quotedReference: string;
   readonly targetKey: string;
 }
 
@@ -192,18 +193,14 @@ async function seedStoredTexts(): Promise<Seeded> {
   );
   await createComment(issue.key, { body: untitledReference, reply_to: thread.id }, session);
   // A comment whose second paragraph another comment cites by its block id: a block reference
-  // reads `GET /api/v1/references`, and both the citing link's title and its hover card are
-  // drawn from the text that read's node carries.
+  // reads `GET /api/v1/references`, and its hover card draws the text that read's node carries.
   const quoted = await createComment(
     issue.key,
     { body: `First, a line of its own.\n\n${quotedBlock}` },
     session
   );
-  await createComment(
-    issue.key,
-    { body: `The detail is in dispatch://${issue.key}/comment/${quoted.id}#b-b2.` },
-    session
-  );
+  const quotedReference = `dispatch://${issue.key}/comment/${quoted.id}#b-b2`;
+  await createComment(issue.key, { body: `The detail is in ${quotedReference}.` }, session);
   // A message to an agent, which the Agents page draws, and a broadcast for the Broadcasts page.
   await setLiveSessions([plannerSession, reviewerSession]);
   await createAgentMessage(plannerSession.session_id, {
@@ -270,6 +267,7 @@ async function seedStoredTexts(): Promise<Seeded> {
     documentSlug: document.artifact.slug,
     issueKey: issue.key,
     openAskID: openAsk.id,
+    quotedReference,
     targetKey: target.key,
   };
 }
@@ -369,7 +367,10 @@ function surfaces(seeded: Seeded): Surface[] {
     {
       name: "the search palette",
       show: async (page) => {
+        // The key waits for the Inbox's heading: pressed as the page loads, before the shell
+        // has registered its keys, it can open nothing.
         await page.goto("/");
+        await expect(page.getByRole("heading", { level: 1, name: "Inbox" })).toBeVisible();
         await page.locator("body").focus();
         await page.keyboard.press("Control+k");
         const search = page.getByRole("combobox", { name: "Search" });
@@ -410,9 +411,10 @@ function surfaces(seeded: Seeded): Surface[] {
         await page.goto(`/issues/${seeded.issueKey}/conversation`);
         // The ask cards' read, as the row above waits for it.
         await expect(earlierAnswer(page)).toBeAttached();
-        // A reference to a block of a comment is the surface `GET /api/v1/references` draws:
-        // the link's title and the card under it are both the text that read's node carries.
-        await page.getByRole("link", { name: quotedTitle }).first().hover();
+        // A reference to a block of a comment is the surface `GET /api/v1/references` draws: the
+        // card under the link is the text that read's node carries. The link reads as the
+        // comment's citation, not the block's words, so it is found by the address it carries.
+        await page.locator(`a[data-dispatch-ref="${seeded.quotedReference}"]`).first().hover();
         const card = page.getByRole("tooltip");
         await expect(card.locator("strong").filter({ hasText: /^quoted$/ })).toBeVisible();
       },

@@ -17,28 +17,47 @@ const (
 	// own package, which parses the store's own BROKER_* variables and documents them.
 	storeRegistryDir = envoyDir + "/internal/cipher/secretstore/backends"
 	storeDir         = envoyDir + "/internal/cipher/secretstore/"
+	// identityRegistryDir holds one file per caller identity provider, <kind>.go, and
+	// identityDir is that provider's own package, which parses the provider's own BROKER_*
+	// variables and documents them, as a store's package does.
+	identityRegistryDir = envoyDir + "/internal/cipher/identity/boot"
+	identityDir         = envoyDir + "/internal/cipher/identity/"
 )
 
-// storeIDs are the stores this build holds, in registry file order: the registry's files but
-// backends.go, each named for its store.
-func storeIDs(root string) ([]string, error) {
-	entries, err := os.ReadDir(filepath.Join(root, storeRegistryDir))
+// registryIDs are the backends one registry holds, in file order: the registry's own files but
+// own, each named for its backend. A registry with no file is refused: the pages would then
+// document none of that layer's variables and read as complete.
+func registryIDs(root, registryDir, own string) ([]string, error) {
+	entries, err := os.ReadDir(filepath.Join(root, registryDir))
 	if err != nil {
 		return nil, err
 	}
 	var ids []string
 	for _, e := range entries {
 		name := e.Name()
-		if e.IsDir() || !strings.HasSuffix(name, ".go") || name == "backends.go" || strings.HasSuffix(name, "_test.go") {
+		if e.IsDir() || !strings.HasSuffix(name, ".go") || name == own || strings.HasSuffix(name, "_test.go") {
 			continue
 		}
 		ids = append(ids, strings.TrimSuffix(name, ".go"))
 	}
 	if len(ids) == 0 {
-		return nil, fmt.Errorf("%s holds no store file", storeRegistryDir)
+		return nil, fmt.Errorf("%s holds no backend file", registryDir)
 	}
 	slices.Sort(ids)
 	return ids, nil
+}
+
+// packagesOf parses the package of each id under dir, in id order.
+func packagesOf(root, dir string, ids []string) ([]*source, error) {
+	out := make([]*source, 0, len(ids))
+	for _, id := range ids {
+		src, err := parseDir(root, dir+id)
+		if err != nil {
+			return nil, err
+		}
+		out = append(out, src)
+	}
+	return out, nil
 }
 
 // variable is one environment variable the broker reads, or refuses because it was removed.
@@ -55,13 +74,14 @@ var brokerVar = regexp.MustCompile(`^BROKER_[A-Z0-9_]+$`)
 // "BROKER_X, BROKER_X_FILE: …".
 var documentedVars = regexp.MustCompile(`^((?:BROKER_[A-Z0-9_]+)(?:, BROKER_[A-Z0-9_]+)*): (.*)$`)
 
-// readConfig reads every BROKER_* variable config.Load, cmd/cipherd, the shared secretstore package
-// and each secret store's own package read (any BROKER_* name they spell out as a string is one
-// they read): each one's description from the doc comment that opens with its name (a Config
-// field's, or a comment in cmd/cipherd or in a store package), its default and accepted range from
-// Load's own tables, and the variables Load refuses because they were removed. It refuses a
-// variable the code reads that no comment documents, a comment that documents a variable nothing
-// reads, and a removed variable with no reason.
+// readConfig reads every BROKER_* variable config.Load, cmd/cipherd, the shared secretstore
+// package and each backend's own package read — a secret store's and a caller identity
+// provider's (any BROKER_* name they spell out as a string is one they read): each one's
+// description from the doc comment that opens with its name (a Config field's, or a comment in
+// cmd/cipherd or in the backend's package), its default and accepted range from Load's own
+// tables, and the variables Load refuses because they were removed. It refuses a variable the
+// code reads that no comment documents, a comment that documents a variable nothing reads, and a
+// removed variable with no reason.
 func readConfig(root string) ([]variable, error) {
 	cfg, err := parseDir(root, configDir)
 	if err != nil {
@@ -78,19 +98,22 @@ func readConfig(root string) ([]variable, error) {
 	if err != nil {
 		return nil, err
 	}
-	ids, err := storeIDs(root)
+	storeNames, err := registryIDs(root, storeRegistryDir, "backends.go")
 	if err != nil {
 		return nil, err
 	}
-	stores := make([]*source, 0, 1+len(ids))
-	stores = append(stores, shared)
-	for _, id := range ids {
-		store, err := parseDir(root, storeDir+id)
-		if err != nil {
-			return nil, err
-		}
-		stores = append(stores, store)
+	stores, err := packagesOf(root, storeDir, storeNames)
+	if err != nil {
+		return nil, err
 	}
+	stores = append([]*source{shared}, stores...)
+	providers, err := providerPackages(root, func(dir string) (*source, error) { return parseDir(root, dir) })
+	if err != nil {
+		return nil, err
+	}
+	// backends are the packages read beside config: cmd/cipherd, then the stores, then the
+	// identity providers.
+	backends := append(append([]*source{main}, stores...), providers...)
 	vars := map[string]*variable{}
 	// doc is what the comment documenting a variable says, the variables it documents together, and
 	// where it is.
@@ -113,7 +136,7 @@ func readConfig(root string) ([]variable, error) {
 	for _, f := range ts.Type.(*ast.StructType).Fields.List {
 		addDocs(cfg, f.Doc)
 	}
-	for _, src := range append([]*source{main}, stores...) {
+	for _, src := range backends {
 		for _, f := range src.files {
 			for _, cg := range f.Comments {
 				addDocs(src, cg)
@@ -130,12 +153,7 @@ func readConfig(root string) ([]variable, error) {
 		for _, elt := range vs.Values[0].(*ast.CompositeLit).Elts {
 			row := elt.(*ast.CompositeLit)
 			name, _ := strLit(row.Elts[0])
-			reason, ok := strLit(row.Elts[1])
-			if !ok {
-				if id, isIdent := row.Elts[1].(*ast.Ident); isIdent {
-					reason, ok = cfg.stringConst(id.Name)
-				}
-			}
+			reason, ok := stringValue(cfg, cfg.fileOf(row), row.Elts[1])
 			if name == "" || !ok {
 				return nil, fmt.Errorf("%s: a removedVars row is {name, reason}", cfg.at(row))
 			}
@@ -161,10 +179,7 @@ func readConfig(root string) ([]variable, error) {
 					inner, ok := x.Args[0].(*ast.CallExpr)
 					// The default is a literal, or another package's string constant, such as the
 					// store registry's name for the store a deployment that names none runs on.
-					def, ok2 := strLit(x.Args[1])
-					if !ok2 {
-						def, ok2 = constOf(cfg, cfg.fileOf(x), x.Args[1])
-					}
+					def, ok2 := stringValue(cfg, cfg.fileOf(x), x.Args[1])
 					if ok && ok2 && len(inner.Args) == 1 {
 						if name, ok := strLit(inner.Args[0]); ok {
 							read(cfg, name, x)
@@ -196,11 +211,11 @@ func readConfig(root string) ([]variable, error) {
 			return true
 		})
 	}
-	for _, src := range append([]*source{main}, stores...) {
+	for _, src := range backends {
 		for _, f := range src.files {
 			ast.Inspect(f, func(n ast.Node) bool {
-				// Every name cmd/cipherd and the store packages spell out is one they read,
-				// whichever call reads it.
+				// Every name cmd/cipherd, the store packages and the identity provider packages
+				// spell out is one they read, whichever call reads it.
 				if lit, ok := n.(*ast.BasicLit); ok {
 					if name, ok := strLit(lit); ok && brokerVar.MatchString(name) {
 						read(src, name, lit)
@@ -231,26 +246,4 @@ func readConfig(root string) ([]variable, error) {
 		}
 	}
 	return out, nil
-}
-
-// constOf is the string an expression naming another package's constant, pkg.Name, is set to, as
-// that package declares it; it answers false for anything else.
-func constOf(src *source, file *ast.File, e ast.Expr) (string, bool) {
-	sel, ok := e.(*ast.SelectorExpr)
-	if !ok {
-		return "", false
-	}
-	pkg, ok := sel.X.(*ast.Ident)
-	if !ok {
-		return "", false
-	}
-	dir, ok := importDir(file, pkg.Name)
-	if !ok {
-		return "", false
-	}
-	other, err := parseDir(src.root, dir)
-	if err != nil {
-		return "", false
-	}
-	return other.stringConst(sel.Sel.Name)
 }

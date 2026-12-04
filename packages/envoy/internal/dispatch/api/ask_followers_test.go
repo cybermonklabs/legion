@@ -517,6 +517,7 @@ func TestAHumanAddsAndRemovesAnyFollower(t *testing.T) {
 // Idempotency-Key unclaimed, so the retry under that key follows afresh, and the follower answered
 // is the one a fresh read of the followers holds.
 func TestAV2FollowReadsItsAnswerBeforeItCommits(t *testing.T) {
+	t.Parallel()
 	handler, database := newTestHandlerWithStore(t)
 	issue := createInteractionIssue(t, handler, "FOLV", "Followed", "# Spec\n\nA passage.")
 	askID := openAskAs(t, handler, issue.Key, "session-asker", "Which way?")

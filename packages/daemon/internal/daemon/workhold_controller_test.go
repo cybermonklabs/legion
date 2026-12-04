@@ -15,7 +15,6 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/intake"
 	"github.com/sjawhar/legion/daemon/internal/phase"
 	"github.com/sjawhar/legion/daemon/internal/supervise"
-	"github.com/sjawhar/legion/daemon/internal/workflow"
 )
 
 // The controller's agent door over a work-hold rig (#4065's agent actions, api's agentDoor), as
@@ -49,7 +48,7 @@ func askTheControllerDoorStating(r *workHoldRig, route string, role claim.Role, 
 	handler := api.NewServer("127.0.0.1", 0, api.Options{
 		Supervisor: r.sup, Project: r.tokenProject, DispatchProject: r.tree.project, Grants: grants,
 		Controller: r.trees, Trees: r.trees, Pool: r.pool, Record: r.records, Releaser: r.rt,
-		Handlers: []intake.Handler{r.engine, r.admission}, RoleFor: workflow.RoleFor, Log: quietLogger(),
+		Handlers: []intake.Handler{r.engine, r.admission}, Log: quietLogger(),
 	}).Handler
 	body, err := json.Marshal(api.ClaimRequest{GrantID: grant.ID, Issue: r.tree.key, Role: string(role)})
 	if err != nil {

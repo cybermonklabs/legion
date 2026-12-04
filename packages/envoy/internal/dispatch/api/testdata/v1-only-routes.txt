@@ -9,11 +9,10 @@
 # declares.
 #
 # It holds the 184 rows of c8a44f97's testdata/routes.txt that are no rows of the INFRA-979 tree
-# (those five are rows marked OfINFRA979, served in both versions), less the two a pull request merged
-# into main took out of /api/v1 (#4457 removed PUT and DELETE
-# /api/v1/settings/repo-projects/{owner}/{repo}, so 182), and each row another pull request
-# merged into main before /api/v2's change merged. Such a row is added here at the forward merge
-# that brings it, with its successor and its route-map entry in the same commit, and ends in a
+# (those five are rows marked OfINFRA979, served in both versions), less the rows that
+# v1RowsMainRemoved in routes_versions_test.go counts. It also holds each row another pull
+# request merged into main before /api/v2's change merged. Such a row is added here at the forward
+# merge that brings it, with its successor and its route-map entry in the same commit, and ends in a
 # ` # ` note naming that pull request: it is outside the bound of 137 /api/v2 routes for the rows
 # of c8a44f97 (TestEveryV1RowNamesItsV2Route). A row a pull request merged into main after
 # /api/v2's freeze (67bcd7c7) is added here the same way and to v1-awaiting-v2-routes.txt too: it
@@ -130,6 +129,7 @@ GET /api/v1/issues/{key}/decisions
 PUT /api/v1/issues/{key}/design-gates
 GET /api/v1/issues/{key}/events
 GET /api/v1/issues/{key}/handoffs
+GET /api/v1/issues/{key}/handoffs/bodies # #5759, the new issue page shows an issue's Legion state and one timeline of runs and handoffs (post-freeze, awaiting /api/v2)
 POST /api/v1/issues/{key}/handoffs/{phase}
 GET /api/v1/issues/{key}/handoffs/{phase}/latest
 GET /api/v1/issues/{key}/legion # #5300, one issue's Legion state, its live view and the runs' revision
@@ -218,6 +218,9 @@ GET /api/v1/projects/{key}/related
 POST /api/v1/projects/{key}/related
 GET /api/v1/projects/{key}/results # #4184, a CI run's token writes its project's results and nothing else (post-freeze, awaiting /api/v2)
 POST /api/v1/projects/{key}/results # #4184, a CI run's token writes its project's results and nothing else (post-freeze, awaiting /api/v2)
+GET /api/v1/projects/{key}/spec-sources # #6380, a project names the repositories whose approved spec it holds (post-freeze, awaiting /api/v2)
+DELETE /api/v1/projects/{key}/spec-sources/{owner}/{repo} # #6380, a project names the repositories whose approved spec it holds (post-freeze, awaiting /api/v2)
+PUT /api/v1/projects/{key}/spec-sources/{owner}/{repo} # #6380, a project names the repositories whose approved spec it holds (post-freeze, awaiting /api/v2)
 GET /api/v1/reference-targets # #4178, the reads the new issue page needs
 GET /api/v1/references
 GET /api/v1/references/questions
@@ -230,7 +233,6 @@ GET /api/v1/search/results
 GET /api/v1/settings/architecture-sources
 GET /api/v1/settings/new-issue
 GET /api/v1/settings/project-default-assignees
-GET /api/v1/settings/repo-projects
 GET /api/v1/signins
 POST /api/v1/signins/{id}/revoke
 GET /api/v1/users

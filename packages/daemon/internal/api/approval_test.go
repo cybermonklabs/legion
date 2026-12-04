@@ -126,7 +126,7 @@ func (r *approvalRig) serve(steps []record.DesignStep) {
 	r.handler = NewServer("127.0.0.1", 8437, Options{
 		Steps: steps, Supervisor: r.supervisor, BootTokens: r.tokens, Project: testProject, DispatchProject: approvalProject,
 		OperatorToken: testOperatorToken, Controller: r.store, Pool: r.store.Pool(), Record: r.records, Releaser: r.runtime,
-		Trees: r.store, RoleFor: phase.RoleFor, Log: slog.New(slog.NewTextHandler(r.serverLog, nil)),
+		Trees: r.store, Log: slog.New(slog.NewTextHandler(r.serverLog, nil)),
 	}).Handler
 }
 

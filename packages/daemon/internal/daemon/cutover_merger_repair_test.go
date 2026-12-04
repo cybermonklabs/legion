@@ -484,6 +484,10 @@ func newCutoverRig(t *testing.T) *cutoverRig {
 	}
 	rig.child = cfg.Project + "-11"
 	rig.board.place(rig.child, workflow.PhaseStatus(phase.Implementing), rig.d.key, false)
+	// Dispatch shows E's spec as its closed gate records it, the approval at 1 and version 2
+	// latest: the boot's gate seed of that closed step reads it and changes nothing, and the read
+	// before E's merger starts finds it standing once the test approves version 2 (below).
+	rig.board.approve("spec-"+rig.e.key, 1, 2)
 	rig.seed(t)
 	if _, err := st.Migrate(ctx); err != nil {
 		t.Fatalf("migrate the record legion-v19.57.3 left to this head's schema: %v", err)
@@ -525,6 +529,9 @@ func newCutoverRig(t *testing.T) *cutoverRig {
 	rig.rt = &releaseRuntime{Runtime: fake.NewRuntime(), image: runtime.PodImageConfigured, sandboxName: "legion-" + project + "-cutover"}
 	rig.rt.InPod = true
 	rig.o = fakeRuntime(rig.rt, rig.built)
+	// These stand-ins do not report turn-end activity. Use a clock that fires the daemon's
+	// grace timer so a merger can take its next task when the report never arrives.
+	rig.o.clock = supervise.RealClock{}
 	rig.o.workflowTokens = &workflowTokenRecorder{}
 	rig.o.githubAPI = rig.github(t)
 	rig.o.idleTick = cutoverIdleTick

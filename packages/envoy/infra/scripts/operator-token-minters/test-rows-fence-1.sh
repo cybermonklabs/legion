@@ -44,7 +44,6 @@
 # and (fd) a half without it. The check as at b14c08df3df is the other control of (fd), (fj) and
 # (fk), and as at 9d08e087406 of (fl), (fm) and (fn), which each fails.
 
-# --- (fa) The fence as reviewed credits what it refuses, live and declared. ---
 if row fa; then
   jq -e '.namespace == "dispatch" and .account == "envoy-broker" and .prefix == "envoy-broker-"
     and [.objects[] | "\(.kind) \(.name)"] == [("broker-pod-connect", "broker-pod-update", "broker-pod-create", "broker-workload-create", "broker-workload-update")
@@ -68,7 +67,6 @@ if row fa; then
   want_text "PASS code: RBAC: the renders give the rights" "the fence as reviewed"
   want_text ", beside 2 grants whose use on the broker's pods its pod fence refuses, declared and live alike" "the fence as reviewed"
   want_text "PASS live: RBAC on operator-cluster: " "the fence as reviewed"
-  # comment-delivery's credited grant carries the residual, so its minters are read; none is planted.
   want_text "PASS live: minters of $comment_delivery, whose credited grant reaches the broker's pod fence's residual: " "the fence as reviewed"
   jq -e --arg cd "serviceAccount:$comment_delivery" --arg residual "$fence_residual" '.findings == [] and (.credited | length) == 6
       and all(.credited[]; . as $c | keys == ["declared", "granted_at", "live", "policy", "principal", "resource", "right"]
@@ -125,8 +123,6 @@ if row fc; then
   passed "(fc) a principal that can patch the fence's binding or delete its policy, outright or by name, stays a finding beside the credits"
 fi
 
-# --- (fd) A chain through dispatch-measure, whose credited exec carries the residual, to a writer of
-# the admission policies. ---
 if row fd; then
   chain="create serviceaccounts/token dispatch-measure in legion, so it can become system:serviceaccount:legion:dispatch-measure, which can"
   fence_world
@@ -167,15 +163,12 @@ residual_chain_shared() {
   for item in "$@"; do
     case "$item" in
       token)
-        # An agent's ServiceAccount that can mint dispatch-measure's token.
         subject_grant operator-cluster "$(sa_subject agent-sessions runner-x)" create "" serviceaccounts token legion dispatch-measure
         ;;
       minter)
-        # A Google service account that can mint comment-delivery's token.
         iam "$comment_delivery_res" roles/iam.serviceAccountTokenCreator "serviceAccount:minter@$project.iam.gserviceaccount.com"
         ;;
       member)
-        # A Workload Identity member that acts as comment-delivery, and an agent that can become it.
         iam "$comment_delivery_res" roles/iam.workloadIdentityUser "serviceAccount:$project.svc.id.goog[agent-sessions/runner-w]"
         subject_grant operator-cluster "$(sa_subject agent-sessions runner-v)" create "" serviceaccounts token agent-sessions runner-w
         ;;
@@ -209,19 +202,12 @@ if row fj; then
   passed "(fj) an agent that can mint dispatch-measure's token, a Google account that can mint comment-delivery's, and an agent that can become comment-delivery's Workload Identity member each print an ALLOWANCE naming the chain and the residual"
 fi
 
-# --- (fl), (fm) and (fn): the Google service accounts the chains name are read to a fixed point,
-# so a chain that runs Google, Kubernetes, then Google again is named, and by the right verdict. ---
-# gsa_res NAME: the resource of the Google service account NAME@<project>.
 gsa_res() { echo "//iam.googleapis.com/projects/$project/serviceAccounts/$1@$project.iam.gserviceaccount.com"; }
 fixed_point_world() {
   fence_world
   edit "$world/clusters/operator-cluster/serviceaccounts.json" '. + [{namespace: "agent-sessions", name: "runner-w"}, {namespace: "agent-sessions", name: "runner-y"},
     {namespace: "agent-sessions", name: "runner-z"}]'
 }
-# (fl) An account found by a chain through a Workload Identity member, which also holds a credited
-# exec: its minters are findings, not ALLOWANCEs. fg@ can patch admission policies (a finding);
-# agent-sessions/runner-w is its Workload Identity member; g2@ can mint runner-w's token and holds
-# create pods/exec in dispatch; minter4@ can mint g2@'s token.
 if row fl; then
   fixed_point_world
   subject_grant operator-cluster "$(user_subject "fg@$project.iam.gserviceaccount.com")" patch admissionregistration.k8s.io validatingadmissionpolicies "" "" ""
@@ -238,8 +224,6 @@ if row fl; then
   ! has_prefix "ALLOWANCE serviceAccount:minter4@" || fail "an account found through a member, holding a credited exec: minter4 is an ALLOWANCE"
   passed "(fl) a Google account found through a Workload Identity member, which also holds a credited exec, has its minters found, never allowed"
 fi
-# (fm) Google, Kubernetes, then Google: runner-w is comment-delivery's Workload Identity member, g3@
-# can mint runner-w's token, and minter5@ can mint g3@'s.
 if row fm; then
   fixed_point_world
   iam "$comment_delivery_res" roles/iam.workloadIdentityUser "serviceAccount:$project.svc.id.goog[agent-sessions/runner-w]"
@@ -258,10 +242,6 @@ if row fm; then
     "a chain Google, Kubernetes, then Google to the residual"
   passed "(fm) a chain Google, Kubernetes, then Google to the residual names its last minter by an ALLOWANCE"
 fi
-# (fn) A target found partway through a round: dispatch-measure, listed for the residual, can mint
-# runner-z's token, and runner-z can patch admission policies; runner-y can mint dispatch-measure's
-# token. runner-y's lines name dispatch-measure by the right its verdict reads: an ALLOWANCE by the
-# residual's, then a FINDING by the found one's, and no FINDING by the residual's.
 if row fn; then
   fixed_point_world
   subject_grant operator-cluster "$(sa_subject agent-sessions runner-z)" patch admissionregistration.k8s.io validatingadmissionpolicies "" "" ""
@@ -276,10 +256,6 @@ if row fn; then
     fail "a target found partway through a round: a FINDING names the chain to the residual alone"
   passed "(fn) a chain to an account found partway through a round is a finding by the found right, never by the residual's"
 fi
-# (vb) (fm)'s chain with runner-w named by its UID (runner_uid, planted) on comment-delivery's account
-# in place of its name member: g3@ can still become runner-w, and minter5@ g3@, each an ALLOWANCE,
-# and the run's lines are the name member's with the member swapped. fixed_point_uid_run ITEM runs
-# (fm)'s world with runner-w's name member or its member by UID.
 runner_w_member="serviceAccount:$project.svc.id.goog[agent-sessions/runner-w]"
 runner_w_uid_member="$(uid_member "$runner_uid")"
 fixed_point_uid_run() {

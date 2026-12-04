@@ -34,21 +34,43 @@ var ErrAssetNotFound = errors.New("retained asset not found")
 // when this process's build does not hold the file a browser asks for: a page another process
 // served, of another build, while a rolling update or a rollback runs two builds at once.
 type AssetStore interface {
-	// GetAsset returns the whole object stored under key, at most MaxRetainedAssetSize bytes, or
-	// ErrAssetNotFound when there is none. Any other error is a store failure.
-	GetAsset(ctx context.Context, key string) ([]byte, error)
+	// GetAsset returns the first of keys, in order, that the store holds, with the whole object
+	// stored under it, at most MaxRetainedAssetSize bytes, in one read, or ErrAssetNotFound when it
+	// holds none of them. Any other error is a store failure.
+	GetAsset(ctx context.Context, keys []string) (key string, content []byte, err error)
 }
 
-// assetCache keeps the objects the store answered, whole and by key, so a burst of one stale
-// tab's chunks, or every tab of another build asking for the same ones, reads each from the store
-// once. A key names content-hashed build output, which never changes under its name, so an entry
-// is never stale. It holds at most the bytes it was made with, evicting the least recently used
-// entry first (bytelru), and collapses concurrent misses of one key into one store read (reads).
+// assetCache keeps the objects the store answered, whole, so a burst of one stale tab's chunks, or
+// every tab of another build asking for the same ones, reads each from the store once. An entry is
+// kept under the list of keys a request asked for and the key of that list that answered
+// (assetCacheKey). A key names content-hashed build output, which never changes under its name, so
+// an entry is never stale. It holds at most the bytes it was made with, evicting the least
+// recently used entry first (bytelru), and collapses concurrent misses of one list into one store
+// read (reads, keyed by the list).
 type assetCache struct {
-	*bytelru.Cache[string, []byte]
+	*bytelru.Cache[assetCacheKey, []byte]
 	reads singleflight.Group
 }
 
+// assetCacheKey is the key of one cached object: the keys a request asked the store for, best
+// first, joined by NUL, which no key holds (the static handler asks for none that text.Storable
+// refuses), and the one of them that the store answered.
+type assetCacheKey struct {
+	keys, answered string
+}
+
 func newAssetCache(limit int64) *assetCache {
-	return &assetCache{Cache: bytelru.New[string, []byte](limit)}
+	return &assetCache{Cache: bytelru.New[assetCacheKey, []byte](limit)}
+}
+
+// lookup returns the key that answered keys, joined as list, and its object, when the cache holds
+// it. The store answers a list with the first key it holds, so the first key held here is the one
+// it answered.
+func (c *assetCache) lookup(list string, keys []string) (answered string, asset []byte, ok bool) {
+	for _, key := range keys {
+		if asset, ok := c.Get(assetCacheKey{keys: list, answered: key}); ok {
+			return key, asset, true
+		}
+	}
+	return "", nil, false
 }

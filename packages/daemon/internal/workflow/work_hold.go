@@ -186,28 +186,26 @@ func workHoldStands(ctx context.Context, tx pgx.Tx, store record.Store, root *re
 
 // TellsOwnersAcceptance is whether notice, of issue as the record holds it now, tells issue's
 // architect that issue waits in its own acceptance, the owner's place, of an issue that stands in
-// accepting: a phase-finished notice; the notice of a return out of awaiting_children into
+// accepting: a phase-finished notice; and the notice of a return out of awaiting_children into
 // accepting, which tells the architect that the issue waits on its sign_off in place of the
-// phase-finished notice the wait replaced (ReturnFromChildren); and a merge-holds-changed notice
-// (mergeHoldsChanged), whose text tells the architect to sign off where no line of the merge holds
-// document holds its sign-off (record.MergeHoldsChangedReason), and which wakes a released
-// architect to do it. That return's notice is the one of its kind that names awaiting_children as
-// the phase the issue left (record.Notice.Phase); the notice of a move into the wait names the
-// phase the issue left for it, and tells no acceptance. In this release accepting is always the
+// phase-finished notice the wait replaced (ReturnFromChildren). That return's notice is the one of
+// its kind that names awaiting_children as the phase the issue left (record.Notice.Phase); the
+// notice of a move into the wait names the phase the issue left for it, and tells no acceptance.
+// In this release accepting is always the
 // owner's place, the step `acceptance:owner` of a plan and the accepting of today's line that an
 // issue with no plan rows walks (plan.Supported takes acceptance with the key owner alone), and the
 // phase-finished notice of the step before it is what tells the architect to accept
 // (prompts/go/architect-common.md). Under `work` the outbox holds such a notice while the tree's
 // standing gate is closed, and lets every later notice of the architect pass it (internal/daemon's
 // deliverNotice and earlierNoticeFor), and one still waiting at the gate's opening tells the
-// acceptance in place of the notice the opening would queue (tellOwnersAcceptance). The notice is
-// read against the issue at each attempt, so one whose issue has left accepting since, by the
-// architect's own sign-off or move back, tells nothing of the kind.
+// acceptance in place of the notice the opening would queue (tellAcceptancesAtTheOpening). The
+// notice is read against the issue at each attempt, so one whose issue has left accepting since,
+// by the architect's own sign-off or move back, tells nothing of the kind.
 func TellsOwnersAcceptance(issue record.Issue, notice record.Notice) bool {
 	if issue.Phase != phase.Accepting {
 		return false
 	}
-	return notice.Kind == "phase-finished" || notice.Kind == mergeHoldsChangedNoticeKind ||
+	return notice.Kind == "phase-finished" ||
 		(notice.Kind == AwaitingChildrenNoticeKind && notice.Phase == phase.AwaitingChildren)
 }
 
@@ -419,22 +417,24 @@ func (e *Engine) workHoldClose(ctx context.Context, tx pgx.Tx, root record.Issue
 }
 
 // workHoldOpen is the work hold's end at the gate's move to open under `work`: a person's approval
-// of version of step's document, Dispatch's carried approval after an exact undo, or a basis that
-// opened the last closed step on an ancestor's approval. Each live architect and phase worker of
-// the tree is told today's open message (gateOpenedMessage, which names each step of onBasis with
-// the ancestor's approval it stands on and never as a person's approval of the root's document),
-// a worker whose stop the outbox has not made among them, since that stop is not made now, as
-// openingDelivery decides for a holder; then the hold ends (tellAndEndWorkHold).
-func (e *Engine) workHoldOpen(ctx context.Context, tx pgx.Tx, root record.Issue, step record.DesignStep, document string, version int,
+// of version approved of step's document, which Dispatch can report current for a later version,
+// current (dispatch://INFRA-6065 R3), Dispatch's carried approval after an exact undo, or a basis
+// that opened the last closed step on an ancestor's approval. Each live architect and phase worker
+// of the tree is told today's open message (gateOpenedMessage, which names each step of onBasis
+// with the ancestor's approval it stands on and never as a person's approval of the root's
+// document), a worker whose stop the outbox has not made among them, since that stop is not made
+// now, as openingDelivery decides for a holder; then the hold ends (tellAndEndWorkHold).
+func (e *Engine) workHoldOpen(ctx context.Context, tx pgx.Tx, root record.Issue, step record.DesignStep, document string, approved, current int,
 	onBasis []record.DesignGate) error {
-	fallback := record.WorkHold{Project: root.Project, Tree: root.Tree, Step: step, ArtifactID: document, Version: version}
-	return e.tellAndEndWorkHold(ctx, tx, root, gateOpenedMessage(root.Tree, step, document, version, onBasis), &gateOpening{step: step, version: version},
-		fallback, "workflow: the design gate opened and the work hold ends", "tree", root.Tree, "step", step, "document", document, "version", version)
+	fallback := record.WorkHold{Project: root.Project, Tree: root.Tree, Step: step, ArtifactID: document, Version: current}
+	return e.tellAndEndWorkHold(ctx, tx, root, gateOpenedMessage(root.Tree, step, document, approved, current, onBasis), &gateOpening{step: step, version: approved},
+		fallback, "workflow: the design gate opened and the work hold ends", "tree", root.Tree, "step", step, "document", document,
+		"approved", approved, "version", current)
 }
 
 // gateOpening is the approval that opened a tree's standing gate under `work`: the step of the
-// document approved and its version, which the opening decides each holder's opening by
-// (openingDelivery).
+// document approved and the version approved, which the opening decides each holder's opening by
+// (openingDelivery), as tellGateMoved decides it under `start`.
 type gateOpening struct {
 	step    record.DesignStep
 	version int
@@ -450,7 +450,7 @@ type gateOpening struct {
 // openingDelivery, live or not, a claim the hold stopped by the task that starts it, and a child's
 // architect that holds a member owed news by that news (settleChildArchitectOpenings). Each
 // architect whose member stands in its owner's acceptance is told that the acceptance is its own
-// (tellOwnersAcceptance), which nothing told it while the hold stood.
+// (tellAcceptancesAtTheOpening), which nothing told it while the hold stood.
 //
 // It takes the tree's work_holds row for update before it reads the tree's claims
 // (record.Store.LockWorkHold), and the transaction deletes the row, keeps it as the record of the
@@ -505,25 +505,24 @@ func (e *Engine) tellAndEndWorkHold(ctx context.Context, tx pgx.Tx, root record.
 		e.logOnCommit(ctx, "workflow: the opening is owed to each holder owed news, and the task carrying their news tells it",
 			"tree", root.Tree, "step", string(opened.step), "version", opened.version, "holders", opening.byNews)
 	}
-	if err := e.tellOwnersAcceptance(ctx, tx, root); err != nil {
+	if err := e.tellAcceptancesAtTheOpening(ctx, tx, root); err != nil {
 		return err
 	}
 	return e.endWorkHold(ctx, tx, root, claims, ended, closing, locked != nil)
 }
 
-// tellOwnersAcceptance tells, at the end of the work hold of root's tree, the architect of each
-// member that stands in its owner's acceptance, in the workflow, that the acceptance is its own:
-// it queues again the phase-finished notice that moved the member there (ownersAcceptanceNotice),
-// which the outbox routes to the architect that owns the member now. While the hold stood, no
-// notice and no catch-up asked an architect for its own acceptance (TellsOwnersAcceptance,
-// QueueCatchUp), so an architect launched again during the hold with a session that lost what it
-// read before would otherwise learn of it from nothing. A member with a notice of its own
-// acceptance still waiting in the outbox (TellsOwnersAcceptance: a phase-finished notice, the
-// notice of its return out of awaiting_children into accepting, or a merge-holds-changed notice
-// written while it stood in accepting) is told by that notice, which goes once the gate is open,
-// and gets no second. An architect that knew already reads the notice again, which tells it
-// nothing new.
-func (e *Engine) tellOwnersAcceptance(ctx context.Context, tx pgx.Tx, root record.Issue) error {
+// tellAcceptancesAtTheOpening tells, at the end of the work hold of root's tree, the architect of
+// each member that stands in its owner's acceptance, in the workflow, that the acceptance is its
+// own: it queues again the phase-finished notice that moved the member there
+// (ownersAcceptanceNotice), which the outbox routes to the architect that owns the member now.
+// While the hold stood, no notice and no catch-up asked an architect for its own acceptance
+// (TellsOwnersAcceptance, QueueCatchUp), so an architect launched again during the hold with a
+// session that lost what it read before would otherwise learn of it from nothing. A member with a
+// notice of its own acceptance still waiting in the outbox (TellsOwnersAcceptance: a
+// phase-finished notice, or the notice of its return out of awaiting_children into accepting) is
+// told by that notice, which goes once the gate is open, and gets no second. An architect that
+// knew already reads the notice again, which tells it nothing new.
+func (e *Engine) tellAcceptancesAtTheOpening(ctx context.Context, tx pgx.Tx, root record.Issue) error {
 	members, err := e.store.TreeIssues(ctx, tx, root.Tree)
 	if err != nil {
 		return err
@@ -580,7 +579,7 @@ func (e *Engine) ownersAcceptanceNotice(ctx context.Context, tx pgx.Tx, issue re
 	if err != nil {
 		return record.Notice{}, err
 	}
-	row, err := e.phaseRow(ctx, tx, issue.Key, role)
+	row, err := e.phaseRow(ctx, tx, issue, role)
 	if err != nil {
 		return record.Notice{}, err
 	}
@@ -629,14 +628,14 @@ func (e *Engine) readHeldOpening(ctx context.Context, tx pgx.Tx, root record.Iss
 // heldOpeningMessage is the message the work hold's opening sends claim c of root's tree, "" for
 // none, the caller sending nothing to a claim that is not live:
 //
-//   - a holder the hold did not stop, the root's architect or the role that holds its member's
-//     phase, is told as openingDelivery decides, as tellGateMoved decides for every holder under
-//     `start`. Owed news, it is sent nothing and its told row owes the opening, which the task
-//     carrying its news leads with, whether its claim is live or not: a released claim, a claim
-//     that failed, retired or that an operator suspended, and a role with no claim among them.
-//     A live holder owed no news is sent the opened message, and its row is settled as told. A
-//     holder that is not live and owed no news is sent nothing, and its row stays as the close
-//     left it;
+//   - a holder the hold did not stop, the root's architect or a worker of a step of its member that
+//     takes work (HeldStep), is told as openingDelivery decides, as tellGateMoved decides for every
+//     holder under `start`, on the record of the step's agent. Owed news, it is sent nothing and
+//     its told row owes the opening, which the task carrying its news leads with, whether its
+//     claim is live or not: a released claim, a claim that failed, retired or that an operator
+//     suspended, and a role with no claim among them. A live holder owed no news is sent the
+//     opened message, and its row is settled as told. A holder that is not live and owed no news
+//     is sent nothing, and its row stays as the close left it;
 //   - a child's architect whose news carries the opening is sent nothing
 //     (settleChildArchitectOpenings);
 //   - any other live claim, a child's architect or a worker of a phase its issue has left, is sent
@@ -645,17 +644,18 @@ func (e *Engine) readHeldOpening(ctx context.Context, tx pgx.Tx, root record.Iss
 // A holder the hold stopped is told the opening by the one task that starts it, which settles its
 // row (openHeldClaims).
 func (e *Engine) heldOpeningMessage(ctx context.Context, tx pgx.Tx, opening *heldOpening, c treeClaim, root record.Issue) (string, error) {
-	audience, holder := record.AudienceHolder, c.role != claim.RoleArchitect && RoleFor(c.issue.Phase) == c.role
+	audience := record.AudienceHolder
+	step, holder := HeldStep(c.issue, c.role, c.token)
 	if c.role == claim.RoleArchitect && c.issue.Key == root.Tree {
-		audience, holder = record.AudienceArchitect, true
+		audience, holder, step = record.AudienceArchitect, true, record.RunningStep{}
 	}
 	switch {
 	case holder && !c.state().WorkHeld():
-		way := openingDelivery(opening.owed, opening.told, c.issue.Key, audience, opening.opened, opening.step, opening.version)
+		way := openingDelivery(opening.owed, opening.told, c.issue.Key, audience, step.Agent, opening.opened, opening.step, opening.version)
 		if !way.byNews && !c.live() {
 			return "", nil
 		}
-		if err := e.store.SettleOpening(ctx, tx, c.issue.Key, audience, way.byNews); err != nil {
+		if err := e.store.SettleOpening(ctx, tx, c.issue.Key, audience, step.Agent, way.byNews); err != nil {
 			return "", err
 		}
 		if way.byNews {
@@ -667,6 +667,37 @@ func (e *Engine) heldOpeningMessage(ctx context.Context, tx pgx.Tx, opening *hel
 		return "", nil
 	}
 	return opening.opened, nil
+}
+
+// HeldStep is the step of issue that the claim token of role works, as the workflow reads a
+// step's worker: a step of role among issue's steps that take work (OpenStepsOf), the one whose
+// agent names token's claim (claim.Token.Cut) where there is one, else the first in task id order;
+// ok is false for an architect, which works no step of its issue here (accepting is its own), and
+// for a role no such step names. The opening tells and starts a holder by it
+// (heldOpeningMessage, openHeldClaims), and a start that ends the hold of a claim settles the
+// opening on the record of its step's agent by it (internal/daemon's settleHeldOpening), whatever
+// role the plan gives the step, a role the deployment defines among them.
+func HeldStep(issue record.Issue, role claim.Role, token claim.Token) (record.RunningStep, bool) {
+	if role == claim.RoleArchitect {
+		return record.RunningStep{}, false
+	}
+	_, agent, _ := token.Cut()
+	var first *record.RunningStep
+	for _, step := range OpenStepsOf(issue) {
+		if step.Role != role {
+			continue
+		}
+		if step.Agent == agent {
+			return step, true
+		}
+		if first == nil {
+			first = &step
+		}
+	}
+	if first == nil {
+		return record.RunningStep{}, false
+	}
+	return *first, true
 }
 
 // endWorkHold ends root's work hold at the engine's now: the tree's work_holds row goes, and the
@@ -719,19 +750,20 @@ func tellsOpening(opened *record.WorkHold, root record.Issue) bool {
 // version, the version that closed the gate, which is 0 where no record or stop names it.
 //
 // Where opening tells the gate's opening (told, tellsOpening), the holder row of each such claim
-// that holds its member's phase is settled as told (record.Store.SettleOpening): the one task tells
-// the opening, so the news its start carries leads with no second gate sentence, and no later task
-// of news tells it again (openingDelivery's one delivery of the opening per holder). That holds
-// for a claim the opening read live and whose stop was made after it too, whose row the opening
-// left owing the opening (workHoldOpened).
+// that holds its member's phase, the record of the agent of the step it works (HeldStep), is
+// settled as told (record.Store.SettleOpening): the one task tells the opening, so the news its
+// start carries leads with no second gate sentence, and no later task of news tells it again
+// (openingDelivery's one delivery of the opening per holder). That holds for a claim the opening
+// read live and whose stop was made after it too, whose row the opening left owing the opening
+// (workHoldOpened).
 func (e *Engine) openHeldClaims(ctx context.Context, tx pgx.Tx, root record.Issue, claims []treeClaim, opening string, version int, told bool) error {
 	for _, c := range claims {
 		if c.role == claim.RoleArchitect || !c.state().WorkHeld() {
 			continue
 		}
-		holds := phase.RoleFor(c.issue.Phase) == c.role
+		step, holds := HeldStep(c.issue, c.role, c.token)
 		if told && holds {
-			if err := e.store.SettleOpening(ctx, tx, c.issue.Key, record.AudienceHolder, false); err != nil {
+			if err := e.store.SettleOpening(ctx, tx, c.issue.Key, record.AudienceHolder, step.Agent, false); err != nil {
 				return err
 			}
 		}
@@ -769,12 +801,12 @@ func (e *Engine) openHeldClaims(ctx context.Context, tx pgx.Tx, root record.Issu
 // phase: the work of the entry its phases row names where the claim stands behind it, and the
 // phase's resume task where it does not, each behind opening.
 func (e *Engine) startHeldPhase(ctx context.Context, tx pgx.Tx, c treeClaim, opening string) error {
-	row, err := e.phaseRow(ctx, tx, c.issue.Key, c.role)
+	row, err := e.phaseRow(ctx, tx, c.issue, c.role)
 	if err != nil {
 		return err
 	}
 	if GivenEntry(c.run) < row.Entry {
-		return e.sendOwedEntry(ctx, tx, c.issue, c.role, row, startMarks{opening: opening})
+		return e.sendOwedEntry(ctx, tx, c.issue, c.role, row, nil, startMarks{opening: opening})
 	}
 	resume, err := e.ResumeTask(ctx, tx, c.issue)
 	if err != nil {
@@ -792,9 +824,11 @@ func (e *Engine) startHeldPhase(ctx context.Context, tx pgx.Tx, c treeClaim, ope
 //     tree's last opening: the hold of a run that ended holds no newer one. A record of an opening
 //     of an older generation with no hold that stands is not dropped here, and no start uses it
 //     (openStoppedClaims);
-//   - a tree that holds work (the hold is `work` and the tree's standing gate stands closed,
-//     record.TreeGate.Standing) with no hold that stands is closed now: the deployment moved from
-//     `start` to `work` while its gate stood closed;
+//   - a tree that holds work (the hold is `work` and the tree's standing gate stands closed as the
+//     tree was last told it, record.TreeGate.StandingTold, which the close and the opening are
+//     told from, so a fill window closes no hold that no told opening would end) with no hold that
+//     stands is closed now: the deployment moved from `start` to `work` while its gate stood
+//     closed;
 //   - a tree that holds work with its hold that stands starts nothing: its drain is under way,
 //     and every stop stands as its row stored it;
 //   - a tree that holds no work with its hold that stands has its hold ended: the deployment
@@ -837,7 +871,7 @@ func (e *Engine) workHoldBooted(ctx context.Context, tx pgx.Tx, owners phaseOwne
 				"held", hold.RootGeneration, "generation", root.Generation)
 			held = false
 		}
-		closed, stands := owners.gates[root.Key].Standing()
+		closed, stands := owners.gates[root.Key].StandingTold()
 		holdsWork := stands && e.holdIsWork()
 		switch {
 		case holdsWork && !held:

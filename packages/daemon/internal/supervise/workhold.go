@@ -253,7 +253,10 @@ func (m *Machine) EndHold(ctx context.Context, task *RequestDeliver) (bool, erro
 		}
 	}
 	m.log.Info("supervise: the work hold ended; the claim it stopped starts again", "delivery", pendingID(m.claim.Pending))
-	if err := m.revive(ctx, false, nil, nil); err != nil {
+	// The hold's end is judged by nothing under the lock (the zero StartWork): its runner judged
+	// the start it ends the hold for (internal/daemon's outbox, record.Issue.HoldsStart), and a
+	// start of the opening whose phase the issue has left goes on as one of no phase.
+	if err := m.revive(ctx, false, nil, StartWork{}, nil); err != nil {
 		return false, err
 	}
 	return true, nil

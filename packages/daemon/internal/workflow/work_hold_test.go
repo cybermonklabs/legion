@@ -357,7 +357,7 @@ func legionRecord(version int) record.WorkHold {
 // carried apart for supervise's EndHold.
 func phaseOpening(issue record.Issue, role claim.Role, opening string) record.SuperviseRequest {
 	return record.SuperviseRequest{Op: "start", Tree: issue.Tree, Role: role, Task: opening + "\n\n" + resumeText(issue, WorkingCopy(issue, nil)),
-		Generation: issue.Generation, Phase: issue.Phase, ResumeTask: true, NeedsSlot: record.PhaseKeepsSlot(issue.Phase), Opening: opening}
+		Generation: issue.Generation, Phase: issue.Phase, ResumeTask: true, NeedsSlot: record.MainRule.PhaseKeepsSlot(issue.Phase), Opening: opening}
 }
 
 // otherOpening is the opening start of a claim that holds no phase of its issue.
@@ -1215,7 +1215,7 @@ func TestWorkHoldGivesWayToANewerGeneration(t *testing.T) {
 		rig := newHoldRig(t)
 		rig.close(rig.engine(config.HoldWork), 4)
 		seedRecord(t, rig.pool, func(tx pgx.Tx) error {
-			return rig.engine(config.HoldWork).ClearTreeGeneration(t.Context(), tx, "LEGION-208", holdNow)
+			return rig.engine(config.HoldWork).ClearTreeGeneration(t.Context(), tx, "LEGION-208", 1, holdNow)
 		})
 		if hold := workHoldOf(t, rig.pool, "LEGION-208"); hold != nil {
 			t.Fatalf("after the tree's new generation the record holds %+v, want none", hold)

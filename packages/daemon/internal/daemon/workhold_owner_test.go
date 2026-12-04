@@ -516,55 +516,6 @@ func TestWorkHoldTellsTheArchitectOfItsOwnAcceptanceAtTheOpening(t *testing.T) {
 	}
 }
 
-// H45 beside #4065's merge holds: the root stands in accepting, its owner's place, and the gate
-// closes under `work`. A change of the project's merge holds document then queues its architect a
-// merge-holds-changed notice (workflow's mergeHoldsChanged), whose text says to sign off where no
-// line holds the sign-off (record.MergeHoldsChangedReason), so it is a notice of the architect's
-// own acceptance (workflow.TellsOwnersAcceptance). While the gate is closed it waits, and a later
-// notice of the architect passes it. At the opening it goes, once, and the opening tells the
-// architect of its acceptance no second time: no phase-finished notice follows it (workflow's
-// tellOwnersAcceptance).
-func TestWorkHoldHoldsAMergeHoldsChangeOfTheOwnersAcceptanceUntilTheOpening(t *testing.T) {
-	t.Parallel()
-	r := newWorkHoldRig(t, legionTree(phase.Accepting, config.HoldWork))
-	r.live(claim.RoleArchitect)
-	r.close(4)
-	r.drain()
-	r.apply("merge-holds", intake.MergeHoldsChanged{Project: r.tree.project, Event: "dispatch-71"})
-	if got := r.noticeRowsOf("merge-holds-changed"); got != 1 {
-		t.Fatalf("the merge holds change queued %d merge-holds-changed notices, want one for the architect of the root in accepting", got)
-	}
-	r.enqueue(record.Notice{Kind: "child-status", Role: claim.RoleArchitect, Reason: ownersChild + " is todo; it runs again under LEGION-208"})
-	r.drain()
-	told := r.noticesTo(claim.RoleArchitect)
-	if got := noticesAmong(told, "merge-holds-changed"); len(got) != 0 {
-		t.Fatalf("the architect was told %+v with the gate closed, want the merge-holds-changed notice waiting: it asks for the architect's own acceptance", got)
-	}
-	if got := noticesAmong(told, "child-status"); len(got) != 1 {
-		t.Fatalf("the architect was told %d child-status notices with the gate closed, want the later notice delivered", len(got))
-	}
-	for _, notice := range told {
-		wantNoAcceptanceAsked(t, "the "+string(notice.Kind)+" notice the architect was told with the gate closed", notice)
-	}
-	if got := r.noticeRowsOf("merge-holds-changed"); got != 1 {
-		t.Fatalf("the outbox holds %d merge-holds-changed notices with the gate closed, want the one of the change, waiting", got)
-	}
-
-	r.approve(4, 12)
-	r.drain()
-	told = r.noticesTo(claim.RoleArchitect)
-	if got := noticesAmong(told, "merge-holds-changed"); len(got) != 1 || got[0].Phase != phase.Accepting ||
-		got[0].Reason != record.MergeHoldsChangedReason(r.tree.project) {
-		t.Fatalf("the architect was told the merge-holds-changed notices %+v once the gate opened, want the change's, once", got)
-	}
-	if got := noticesAmong(told, "phase-finished"); len(got) != 0 {
-		t.Fatalf("the architect was told %+v once the gate opened, want no phase-finished notice: the merge-holds-changed notice told the acceptance", got)
-	}
-	if got := r.noticeRowsOf("merge-holds-changed") + r.noticeRowsOf("phase-finished"); got != 0 {
-		t.Fatalf("the outbox holds %d notices of the acceptance once the gate opened, want none", got)
-	}
-}
-
 // Decision 28 beside H45: under `start` nothing of this changes. The reviewer's handoff that moves
 // the root into its owner's place with the gate closed tells the architect at once.
 func TestStartHoldTellsTheArchitectOfItsOwnAcceptanceAtOnce(t *testing.T) {

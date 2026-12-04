@@ -1,10 +1,11 @@
 import { type FocusEvent, type SyntheticEvent, useLayoutEffect, useRef } from "react";
 
 import { REQUEST_DEADLINE_MS } from "../api/client";
+import { moveTheBox, placeInView } from "../features/doc/readers-place";
 import { commitsOnBlur, PANEL_ATTRIBUTE, takesText } from "../features/shell/keymap";
 import { focusOnDocument } from "../features/shell/roving";
 import { SEND_DEADLINE_MS } from "../features/writes/keyed-write";
-import { inputMethodKey } from "../lib/input-method-key";
+import { inputMethodKey } from "../hooks/inputMethodKey";
 import { CONTROL } from "./control-names";
 import { ROW_SELECTOR } from "./row-marker";
 
@@ -450,7 +451,7 @@ function markedListAround(bar: Element): Element | null {
 }
 
 /** The selection bar, by the name its component draws on it (`SelectionBar`). */
-const SELECTION_BAR = `[data-control="${CONTROL.selectionBar}"]`;
+export const SELECTION_BAR = `[data-control="${CONTROL.selectionBar}"]`;
 
 /** The regions of their own a focus can sit in: a dialog or a panel (`DIALOG`), or the selection
  *  bar. A press that empties a selection could land in one and still be the reader's own, and a
@@ -566,12 +567,19 @@ function land(element: HTMLElement, show: () => void): boolean {
 }
 
 /** Shows a generic component hand-off at its nearest edge. A control wholly in sight scrolls
- *  nothing, as does one wholly out of sight when the hand-off only shows cut controls. */
+ *  nothing, as does one wholly out of sight when the hand-off only shows cut controls. Both axes
+ *  go through a call that records the page's own move: down, it is placed as the browser's own
+ *  `scrollIntoView({ block: "nearest" })` places it (`placeInView`); across, each box around it
+ *  and then the window scrolls the least that shows it whole (`scrollAcross`, by `moveTheBox`). */
 function showWhole(element: HTMLElement, clips: Map<Element, boolean>, onlyCut: boolean): void {
-  const sight = sightOf(clippingBoxes(element, clips));
+  const boxes = clippingBoxes(element, clips);
+  const sight = sightOf(boxes);
   const drawn = boxOf(element);
   if (liesWithin(drawn, sight) || (onlyCut && !meets(drawn, sight))) return;
-  element.scrollIntoView({ block: "nearest", inline: "nearest" });
+  placeInView(element, { block: "nearest" });
+  for (const box of [...boxes, null]) {
+    scrollAcross(box, boxOf(element), box === null ? viewport() : scrollportOf(box));
+  }
 }
 
 /** Lands the first of `candidates`, in their order, that the reader can see now (`inSightNow`)
@@ -600,13 +608,17 @@ export function landWhole(element: HTMLElement): boolean {
  *  already lies whole in a box's sight moves nothing there, even inside that padding. The window's
  *  scroll padding is not read: the root's bottom padding keeps what the browser scrolls into view
  *  clear of the review sheet below 1280 px, and a landing scrolls the window by the cut alone.
+ *  `over`, if given, is an element fixed over the window that no box holds, as the selection bar
+ *  stands under the header below `sm`: the window shows `element` whole below its bottom edge as
+ *  below a head no box holds, below the lower of the two, and a box's own sight does not read it.
  *  When `origin` is given, its box moves to `origin.top` where `element` lies whole in sight
  *  there, else to the closest position to it that brings `element` into the room, rather than
  *  anchoring to an approximate virtual jump. */
 export function scrollToNearest(
   element: Element,
   head: Element | null = null,
-  origin?: { readonly box: HTMLElement; readonly top: number }
+  origin?: { readonly box: HTMLElement; readonly top: number },
+  over: Element | null = null
 ): void {
   const boxes = clippingBoxes(element);
   const headBox = head === null ? undefined : boxes.find((box) => box.contains(head));
@@ -617,35 +629,39 @@ export function scrollToNearest(
     scrollNearestIn(box, drawn, sight, from, roomIn(box, sight));
   }
   scrollNearestIn(
-    window,
+    null,
     boxOf(element),
-    belowHead(viewport(), headBox === undefined ? head : null)
+    belowHead(belowHead(viewport(), headBox === undefined ? head : null), over)
   );
 }
 
 /** Lands the selection bar's target at its nearest visible edge, inside the room of each box
- *  that must scroll and by the cut alone in the window (`scrollToNearest`). The table can supply
- *  the scroll position before it had to draw a virtual row: show the measured checkbox at the
- *  closest position to that starting point, not to the draw's jump. */
+ *  that must scroll and by the cut alone in the window, below `over` there if given
+ *  (`scrollToNearest`). The table can supply the scroll position before it had to draw a virtual
+ *  row: show the measured checkbox at the closest position to that starting point, not to the
+ *  draw's jump. */
 export function landNearest(
   element: HTMLElement,
   head: Element | null = null,
-  origin?: { readonly box: HTMLElement; readonly top: number }
+  origin?: { readonly box: HTMLElement; readonly top: number },
+  over: Element | null = null
 ): boolean {
   let firstOrigin = origin;
   return land(element, () => {
-    scrollToNearest(element, head, firstOrigin);
+    scrollToNearest(element, head, firstOrigin, over);
     firstOrigin = undefined;
   });
 }
 
-/** Scrolls only the axes where the target needs to move. A target that lies whole in `sight` once
- *  scrolled by `from` moves by `from` alone, so one already whole in sight is not moved where
- *  `from` is 0; any other moves the least distance from `from` that brings it into `room`, the
- *  part of `sight` clear of a box's own scroll padding (`roomIn`), which is all of it for the
- *  window. */
+/** Scrolls `scroller` - the window where null - only on the axes where the target needs to move.
+ *  A target that lies whole in `sight` once scrolled by `from` moves by `from` alone, so one
+ *  already whole in sight is not moved where `from` is 0; any other moves the least distance from
+ *  `from` that brings it into `room`, the part of `sight` clear of a box's own scroll padding
+ *  (`roomIn`), which is all of it for the window. Both axes move in the one call that records the
+ *  page's own move (`moveTheBox`), across by the least distance that shows the target whole in
+ *  `sight` (`acrossBy`). */
 function scrollNearestIn(
-  scroller: Element | Window,
+  scroller: HTMLElement | null,
   drawn: Edges,
   sight: Edges,
   from = 0,
@@ -655,9 +671,20 @@ function scrollNearestIn(
   const fits =
     Math.ceil(drawn.bottom - sight.bottom) <= from && from <= Math.floor(drawn.top - sight.top);
   const top = fits ? from : nearestDelta(drawn.top, drawn.bottom, room.top, room.bottom, from);
-  const left = nearestDelta(drawn.left, drawn.right, sight.left, sight.right);
-  if (left !== 0) scroller.scrollBy(top === 0 ? { left } : { left, top });
-  else if (top !== 0) scroller.scrollBy({ top });
+  moveTheBox(scroller, top, acrossBy(drawn, sight));
+}
+
+/** Scrolls `scroller` - the window where null - the least distance across that shows `drawn`
+ *  whole in `sight`, and not at all where it stands whole across, through the call that records
+ *  the page's own move (`moveTheBox`). */
+function scrollAcross(scroller: HTMLElement | null, drawn: Edges, sight: Edges): void {
+  moveTheBox(scroller, 0, acrossBy(drawn, sight));
+}
+
+/** The least distance across that shows `drawn` whole in `sight`, and 0 where it stands whole
+ *  across. */
+function acrossBy(drawn: Edges, sight: Edges): number {
+  return nearestDelta(drawn.left, drawn.right, sight.left, sight.right);
 }
 
 /** The closest scroll delta to `from` that fits the target between the two visible edges.
@@ -704,7 +731,8 @@ function scrollportOf(box: Element): Edges {
   };
 }
 
-/** The part of `edges` below a list's sticky head. */
+/** The part of `edges` below `head`: a list's sticky head, or an element fixed over the window
+ *  (`scrollToNearest`'s `over`). */
 function belowHead(edges: Edges, head: Element | null): Edges {
   return head === null
     ? edges
@@ -812,8 +840,8 @@ export const CLIPPING_OVERFLOW: Record<string, true> = {
  *  overflow clips (`CLIPPING_OVERFLOW`), short of the body and the root, whose overflow is the
  *  viewport's. `clips` keeps whether each ancestor read clips, so a walk that measures many
  *  controls of one list reads each box's style once. */
-function clippingBoxes(element: Element, clips?: Map<Element, boolean>): Element[] {
-  const boxes: Element[] = [];
+function clippingBoxes(element: Element, clips?: Map<Element, boolean>): HTMLElement[] {
+  const boxes: HTMLElement[] = [];
   for (
     let box = element.parentElement;
     box !== null && box !== document.body && box !== document.documentElement;

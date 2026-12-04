@@ -56,8 +56,6 @@ func NestedLinkUpdate(doc *crdt.Doc, nested any) ([]byte, error) {
 	return bytes.Replace(update, placeholder, replacement, 1), nil
 }
 
-// FirstText is the first text node in document order under fragment, or nil for a fragment
-// without one.
 func FirstText(fragment *crdt.YXmlFragment) *crdt.YXmlText {
 	for _, child := range fragment.Children() {
 		switch node := child.(type) {

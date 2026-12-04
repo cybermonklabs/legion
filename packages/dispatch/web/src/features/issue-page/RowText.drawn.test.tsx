@@ -85,9 +85,9 @@ function commentRow(view: RenderResult): Promise<HTMLElement> {
   });
 }
 
-// The display schema ranks `link` innermost, so the reading's painter closes the anchor around a
-// marked run and opens it again after it: the one link drew three anchors, and `f` stopped on
-// each of them, as a screen reader read three links (decision 407). The row joins them into one.
+// A link whose words hold a mark is one link, one stop of `f` and one link read aloud: Proof's
+// schema ranks `link` first, so the painter draws one anchor holding the mark rather
+// than an anchor for each run of the words.
 test("a row's marked link is one stop of the f key", async () => {
   const user = userEvent.setup();
   const view = drawComment(MARKED_LINK);
@@ -113,9 +113,9 @@ test("a row's marked link is one stop of the f key", async () => {
   }
 });
 
-// Each anchor of a Dispatch reference is a portal's host: the painter empties it for the
-// portal that draws its words (`collectReferenceAnchors`). Joined into one, the second and the
-// third anchors left the page with their portals, and "spec rule" with them.
+// Each anchor of a Dispatch reference is a portal's host (`collectReferenceAnchors`). The painter
+// draws a marked link as one anchor holding every word, and `joinSplitLinks` skips a reference's
+// anchor, so no portal, and none of the words, is taken off the page.
 test("a row's reference link whose words carry a mark keeps all its words", async () => {
   const getIssueSummary = spyOn(api, "getIssueSummary").mockResolvedValue({
     documents: [
@@ -135,6 +135,48 @@ test("a row's reference link whose words carry a mark keeps all its words", asyn
         `the row drew its words as ${row.querySelector("[data-node-words]")?.innerHTML}`
       ).toBe("the spec rule")
     );
+  } finally {
+    getIssueSummary.mockRestore();
+    view.unmount();
+  }
+});
+
+// The reference link the painter draws as one anchor is one stop of `f`, and its words keep
+// their mark, so the stop reads as all of them.
+test("a row's marked reference link is one stop of the f key", async () => {
+  const getIssueSummary = spyOn(api, "getIssueSummary").mockResolvedValue({
+    documents: [
+      { id: "spec", kind: "doc", latest_version: 1, name: "Spec.md", primary: true, slug: "spec" },
+    ],
+    key: "CORE-1",
+    project: "CORE",
+    status: "in_progress",
+    title: "Core one",
+  });
+  const user = userEvent.setup();
+  const view = drawComment(MARKED_REFERENCE);
+  try {
+    const row = await commentRow(view);
+    await waitFor(() =>
+      expect(row.querySelector("[data-dispatch-ref]")?.getAttribute("href")).toBe(
+        "/issues/CORE-1/spec"
+      )
+    );
+    act(() => row.focus());
+    // Each `f` moves to the row's next stop, and the last comes back round to the first.
+    const stops: Element[] = [];
+    for (let press = 0; press < 10; press += 1) {
+      await user.keyboard("f");
+      const on = document.activeElement;
+      if (on === null || stops.includes(on)) break;
+      stops.push(on);
+    }
+    expect(
+      stops
+        .filter((stop) => stop.getAttribute("href") === "/issues/CORE-1/spec")
+        .map((stop) => stop.textContent),
+      `\`f\` stopped on ${stops.map((stop) => stop.outerHTML).join(", ")}`
+    ).toEqual(["the spec rule"]);
   } finally {
     getIssueSummary.mockRestore();
     view.unmount();

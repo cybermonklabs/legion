@@ -2,7 +2,6 @@ package docs
 
 import (
 	"context"
-	"encoding/json"
 	"errors"
 	"math"
 	"slices"
@@ -11,8 +10,11 @@ import (
 	"testing"
 	"time"
 
+	"github.com/jackc/pgx/v5"
+
 	"github.com/sjawhar/envoy/internal/clock"
 	"github.com/sjawhar/envoy/internal/clock/clocktest"
+	"github.com/sjawhar/envoy/internal/dispatch/docs/docstest"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/refs"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
@@ -30,7 +32,7 @@ func newSeamService(t *testing.T, deps Deps) *Service {
 	t.Helper()
 	service := New(deps)
 	testcleanup.Add(t, func() {
-		if err := service.Shutdown(context.Background()); err != nil {
+		if err := docstest.Shutdown(t, testwait.Context(t), service); err != nil {
 			t.Errorf("shutdown document service: %v", err)
 		}
 	})
@@ -61,7 +63,7 @@ func requireDueAt(t *testing.T, fake *clocktest.Fake, what string, due time.Time
 // zero is DefaultSettle. A clock a test hands is the one the service's timers run on, and the
 // reconciliation's moment is its reading; two moments stay the wall clock's whatever the clock
 // (the drain deadline and the excerpt retry's due time, the last two rows of this file), and so do
-// the timers duty runs until it takes a clock (INFRA-6392).
+// the timers duty runs until it takes a clock.
 func TestDepsClockIsTheRealClockUnlessATestHandsOne(t *testing.T) {
 	t.Parallel()
 	database := storetest.Open(t)
@@ -206,22 +208,51 @@ func TestARoomQueryWaitAskedAtEachAskOverridesTheFixedOne(t *testing.T) {
 	}
 }
 
-// An ask's resolution is stamped at the moment its caller hands, in UTC, on the ask and in the
-// bytes its row stores.
-func TestAnAskResolutionIsStampedAtTheMomentItsCallerTakes(t *testing.T) {
+// WriteAskResolutionAt stores the resolution it makes at the moment its caller hands, in UTC, on
+// the ask's row and on its node. An ask whose row names its node is withdrawn at a moment handed
+// in another zone, in a transaction joined to the service (joined); then the test reads the time of
+// the resolution the row holds (asks.resolution->>'at') and the time of the resolution the node
+// holds (its resolution tuple, as askNodeAnswers reads it), and requires each to be that moment,
+// in UTC.
+func TestAnAskResolutionsRowAndNodeHoldTheMomentItsCallerTakesInUTC(t *testing.T) {
 	t.Parallel()
+	service, artifactID := newTestService(t)
+	service.settle = time.Hour
+	ctx := context.Background()
+	seedServiceText(t, service, artifactID, "Context\n\n"+shipBlock)
+	settleCurrentGeneration(t, service, artifactID)
+	ask := blockAskOn(t, service, artifactID, "ship")
 	at := time.Date(2026, 11, 28, 10, 30, 0, 0, time.FixedZone("UTC+1", 3600))
 	actor := model.Actor{Kind: "user", ID: "alice@example.com"}
-	resolved, encoded, err := askResolution(model.Ask{ID: "ask-1", State: "open"}, model.AskResolutionWithdrawn, "Withdrawn.", actor, at)
+	joined(t, service, func(ctx context.Context, tx pgx.Tx) error {
+		_, err := WriteAskResolutionAt(ctx, tx, ask, model.AskResolutionWithdrawn, "Withdrawn.", actor, at, nil)
+		return err
+	})
+
+	var row string
+	if err := service.store.Pool.QueryRow(ctx, `select coalesce(resolution->>'at', '') from asks where id = $1`, ask.ID).Scan(&row); err != nil {
+		t.Fatalf("read the time of the resolution the ask's row holds: %v", err)
+	}
+	if stored, err := time.Parse(time.RFC3339Nano, row); err != nil || !stored.Equal(at) || stored.Location() != time.UTC {
+		t.Errorf("the ask's row holds its resolution made at %q, want %v in UTC", row, at)
+	}
+
+	tx, err := service.store.Pool.Begin(ctx)
 	if err != nil {
-		t.Fatalf("resolve the ask: %v", err)
+		t.Fatalf("begin the node's read: %v", err)
 	}
-	if resolved.Resolution == nil || !resolved.Resolution.At.Equal(at) || resolved.Resolution.At.Location() != time.UTC {
-		t.Fatalf("the resolution reads %+v, want it made at %v in UTC", resolved.Resolution, at)
+	defer tx.Rollback(ctx)
+	nodes, err := askNodeAnswers(ctx, tx, []string{ask.ID})
+	if err != nil {
+		t.Fatalf("read the ask's node: %v", err)
 	}
-	var stored model.AskResolution
-	if err := json.Unmarshal(encoded, &stored); err != nil || !stored.At.Equal(at) {
-		t.Fatalf("the row stores %s (%v), want the resolution made at %v", encoded, err, at)
+	switch node, named := nodes[ask.ID]; {
+	case !named:
+		t.Errorf("the ask's row names no node, want it to name the node its resolution stands on")
+	case node.Resolution == nil:
+		t.Errorf("the ask's node holds no resolution, want the one made at %v", at)
+	case !node.Resolution.At.Equal(at) || node.Resolution.At.Location() != time.UTC:
+		t.Errorf("the ask's node holds its resolution made at %v, want %v in UTC", node.Resolution.At, at)
 	}
 }
 
