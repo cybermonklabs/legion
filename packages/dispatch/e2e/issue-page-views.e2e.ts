@@ -4999,10 +4999,12 @@ test("A30 each view's first screen at a cold load, its longest task after the vi
               statement,
               `${view} draws no row of the long statement at ${sizeName(size)}`
             ).toHaveCount(1);
-            await statement.focus();
+            // The focus and the key take the slowed round's bound, `LOAD_BOUND_MS`, as the presses
+            // below do: at 58fcc420 the key did not land within the 45 s of the action timeout.
+            await statement.focus({ timeout: LOAD_BOUND_MS });
             await expectPageQuiet(page);
             await armAct(page, "enter", seed.long);
-            await statement.press("Enter");
+            await statement.press("Enter", { timeout: LOAD_BOUND_MS });
             // The act's record is frozen once the page answered it, which `actReading` waits for.
             const act = await actReading(
               page,
