@@ -40,8 +40,9 @@ import {
   useRegistryPolling,
 } from "./agent-registry";
 import { itemOfBlock } from "./block-reference";
+import { useMarkdownHeadline } from "./display-reading";
 import { knownSessionQuery } from "./known-sessions";
-import { type ReferenceNaming, useMarkdownHeadline } from "./markdown-engine";
+import type { ReferenceNaming } from "./markdown-engine";
 import type { IssueRoute } from "./page-routes";
 import { type AskPartType, type CitedPost, citedPostName, citesPost } from "./post-citation";
 import { deletedLineText, editedName, type PostDeletion, postDeletion } from "./post-marks";

@@ -7,7 +7,6 @@ import {
   parsedReading,
   plainReading,
   storedReading,
-  storedTextParses,
 } from "../decision-card/stored-reading";
 import fixtures from "../refs/__fixtures__/display-trees.json";
 import { warmMarkdownRenderer } from "../refs/markdown-engine";
@@ -22,8 +21,8 @@ beforeAll(async () => {
 
 /** The words of a stored text's reading on one line (`storedReading`), its white space
  *  collapsed to single spaces, which is what a chip's name is projected from. */
-function wordsOfText(markdown: string, holder?: object): string {
-  return collapsed(wordsOf(storedReading(markdown, holder)));
+function wordsOfText(markdown: string): string {
+  return collapsed(wordsOf(storedReading(markdown)));
 }
 
 /** The words of the first block of `reading` that holds any (`firstWordedBlock`), which is what
@@ -188,33 +187,6 @@ test("a stored text's front matter reads as its fenced lines, and an unclosed fe
   const unclosed = "---\n\nKeep the model pure.";
   expect(wordsOfText(unclosed)).toBe("Keep the model pure.");
   expect(firstBlockWords(storedReading(unclosed))).toBe("Keep the model pure.");
-});
-
-// A page draws its rows again on every read that lands and every event, and a chip naming an
-// ask, a comment or a message is named from its stored text's reading, as is the reading the
-// Change of a decision with no reading quotes. The readings of the texts a draw read are
-// remembered so that the next draw reads them rather than parses them again: 900 distinct stored
-// texts, each reading held by what asked for it, must draw again with no parse at all, the second
-// draw in the same order as the first, as a page draws its rows. The parses are counted
-// (`storedTextParses`), not timed: the redesign's own root issue held 431 results and 492 distinct
-// stored texts on 2026-11-18, and each text parsed again on every draw is what this row refuses.
-test("the readings of more stored texts than the memo holds are read again without parsing them again", () => {
-  // Texts of this run's own, so a rerun of the row (`--rerun-each`) finds none of them remembered.
-  const run = crypto.randomUUID();
-  const texts = Array.from(
-    { length: 900 },
-    (_, at) =>
-      `The run \`bun run test:web web/src/case-${at}.test.ts\` ends with **0 fail**, and names each test below as passed (${run}).\n` +
-      `- the first named test of case ${at}: pass\n- the second named test of case ${at}: pass\n` +
-      `${"It held at the head, read with the junit report. ".repeat(12)}`
-  );
-  const holders = texts.map(() => ({}));
-  const before = storedTextParses();
-  for (const [at, text] of texts.entries()) storedReading(text, holders[at]);
-  const firstDraw = storedTextParses();
-  expect(firstDraw - before, "the first draw parses each text once").toBe(texts.length);
-  for (const [at, text] of texts.entries()) storedReading(text, holders[at]);
-  expect(storedTextParses() - firstDraw, "texts the second draw parsed again").toBe(0);
 });
 
 /** `words` on one line, its white space collapsed to single spaces, as every one-line reading of
@@ -460,19 +432,6 @@ test("random short texts the plain path takes read as the parse reads them", () 
     if (isPlainText(text) && !readsAsParsed(text)) failing.push(JSON.stringify(text));
   }
   expect(failing).toEqual([]);
-});
-
-// A parsed reading is remembered while any holder that asked for its text lives, and shared:
-// another holder, and a caller that names none, read the same reading rather than a parse of
-// their own.
-test("a parsed reading is shared by every holder of its text and by a caller naming none", () => {
-  const text = "A **held** reading of `code` no other test reads.";
-  const first = {};
-  const second = {};
-  const reading = storedReading(text, first);
-  expect(storedReading(text, second)).toBe(reading);
-  expect(storedReading(text)).toBe(reading);
-  expect(storedReading(text, first)).toBe(reading);
 });
 
 // GFM's autolink literals are left out of the parse (`STORED_TEXT_PARSE`): a bare URL, a `www.`

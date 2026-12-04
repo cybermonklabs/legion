@@ -205,7 +205,7 @@ export function treeContext(reads: IssueTreeReads): TreeContext {
       // A post is named by its citation (`citing`), so only an ask's words are read: a `#id`
       // naming the ask reads it by its question.
       return target.kind === "ask" || !citesPost(route)
-        ? { tree: storedReading(target.name, target) }
+        ? { tree: storedReading(target.name) }
         : { words: "" };
     }
     if (target.kind === "issue") {

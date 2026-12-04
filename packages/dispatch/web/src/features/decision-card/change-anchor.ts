@@ -280,7 +280,7 @@ export function decisionWords(row: Pick<Decision, "text" | "text_tree">): string
  *  decision whose read sent one is read by its stored text. */
 function readingOf(row: Pick<Decision, "text" | "text_tree">): DisplayTree {
   const tree = row.text_tree;
-  return tree !== undefined && Array.isArray(tree.content) ? tree : storedReading(row.text, row);
+  return tree !== undefined && Array.isArray(tree.content) ? tree : storedReading(row.text);
 }
 
 /** How many places of `text` hold `quote` and start before `end`, overlapping ones included, as

@@ -1,19 +1,23 @@
 import { afterEach, beforeAll, beforeEach, expect, spyOn, test } from "bun:test";
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
-import { act, cleanup, render, waitFor } from "@testing-library/react";
+import { act, cleanup, render, renderHook, waitFor } from "@testing-library/react";
 import type { ReactNode } from "react";
 
 import { snippetSource } from "../../__tests__/display-trees";
 import { api } from "../../api/client";
 import type { DisplayTree } from "../../api/types";
 import fixtures from "./__fixtures__/display-trees.json";
+import {
+  forgetStoredTextReader,
+  useMarkdownHeadline,
+  useStoredTextReader,
+} from "./display-reading";
 import { MarkdownBody } from "./MarkdownBody";
 import { MarkdownPreview } from "./MarkdownPreview";
 import {
   loadedEngine,
   type MarkdownEngine,
   setParseWorkerFactory,
-  useMarkdownHeadline,
   warmMarkdownRenderer,
 } from "./markdown-engine";
 import { treeHead } from "./tree-fragment";
@@ -227,6 +231,27 @@ test("the version mode keeps the attributes the server wrote, where the latest r
   const decision = stored("an-answered-decision");
   expect(JSON.stringify(decision.version)).toContain("answered");
   expect(JSON.stringify(decision.latest)).not.toContain("answered");
+});
+
+function EmptyHeadline(): ReactNode {
+  return <span data-headline="">{useMarkdownHeadline(undefined, 100, "")?.text}</span>;
+}
+
+test("an empty stored text draws nothing, parses nothing and loads no reader", () => {
+  forgetStoredTextReader();
+  const reader = renderHook(() => useStoredTextReader());
+  try {
+    const view = render(withQueries(<MarkdownBody markdown="" />));
+    expect(view.container.textContent).toBe("");
+    expect(view.container.querySelector("[data-markdown-fallback]")).toBeNull();
+    expect(view.container.querySelector("[data-markdown-pending]")).toBeNull();
+    const headlineView = render(withQueries(<EmptyHeadline />));
+    expect(headlineView.container.querySelector("[data-headline]")?.textContent).toBe("");
+    expect(parses).toBe(0);
+    expect(reader.result.current).toBe("idle");
+  } finally {
+    reader.unmount();
+  }
 });
 
 test("a text Dispatch does not store is parsed, which is what the counter counts", () => {

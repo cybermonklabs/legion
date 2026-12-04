@@ -14,6 +14,7 @@ import { keepTheReadersPlace } from "../doc/readers-place";
 import { type AskBlockHost, applyAskBlockShell, askShellSlots } from "../doc/typed-block-drawing";
 import { registerBodyReferences } from "./copy-references";
 import { collectPictureAnchors, DispatchPicture, type PictureAnchor } from "./DispatchPicture";
+import { EMPTY_READING, storedTextChoice } from "./display-reading";
 import { TextAskCard } from "./markdown-cards";
 import {
   type MarkdownEngine,
@@ -502,12 +503,35 @@ export function useRenderedMarkdown(
     setIsFallback(false);
     renders.current += 1;
     const render = renders.current;
+    const choice = storedTextChoice(markdown, tree);
+    if ("tree" in choice && choice.tree === EMPTY_READING) {
+      paintedRender.current = render;
+      painting.current?.();
+      painting.current = undefined;
+      drawing.current?.();
+      drawing.current = undefined;
+      wasPending.current = false;
+      painted.current = "";
+      element.replaceChildren();
+      setIsPending(false);
+      setAskHosts(NO_ASK_HOSTS);
+      const { pictures: placeholders, references: anchors } = portalAnchors(
+        element,
+        decorate,
+        references,
+        host
+      );
+      setReferenceAnchors(anchors);
+      setPictureAnchors(placeholders);
+      onRenderedRef.current?.();
+      return;
+    }
     /** Whether a frame newer than this render's source is still owed, which is what leaves the
      *  element marked pending through a paint of an older one. */
     const owed = (): boolean => render !== renders.current;
     const cancelRender = renderWithEngine(
       markdown,
-      tree,
+      "tree" in choice ? choice.tree : undefined,
       softBreaks,
       rawHtml,
       ({ engine, openMermaidFence, parsed, pending }) => {

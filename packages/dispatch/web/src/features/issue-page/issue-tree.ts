@@ -526,7 +526,7 @@ export function lineWordsRaw(node: {
     return firstBlockWordsRaw(titleReading(node.text)).replace(/\s+/gu, " ").trim();
   }
   if (node.tree !== undefined) return firstBlockWordsRaw(node.tree);
-  return firstBlockWordsRaw(storedReading(node.text, node)).replace(/\s+/gu, " ").trim();
+  return firstBlockWordsRaw(storedReading(node.text)).replace(/\s+/gu, " ").trim();
 }
 
 /**
