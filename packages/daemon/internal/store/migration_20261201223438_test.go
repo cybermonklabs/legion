@@ -160,7 +160,7 @@ func TestTheMigrationOfMergedNewWork(t *testing.T) {
 // stranding its own version. Block B has taken the done-by-checks version row, so the statements
 // that read the defects table and restore the two kind checks are guarded off, and the
 // unconditional deletes, the column drop and the version-row delete still run. The store is
-// migrated through the outbox kinds' 20261203030347, and the ways back of the five of the seven
+// migrated through the outbox kinds' 20261203030347, and the ways back of the five of the eight
 // migrations above this one that it holds run first, newest first, as a rollback runs them: the
 // outbox kinds', the stacked merge record's 20261203030000_merged_into_issue_base, the branch
 // refusals', 20261202072700_pull_requests_by_task's and then the task copies'. The store holds no
