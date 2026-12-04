@@ -94,9 +94,11 @@ async function expectLoaded(picture: Locator): Promise<void> {
     .toBeGreaterThan(0);
 }
 
-/** The anchor around `picture` within `scope`: its link. */
-function linkAround(scope: Locator, picture: Locator): Locator {
-  return scope.locator("a", { has: picture });
+/** The anchor around `picture`: its nearest enclosing link, read from the picture itself, since a
+ *  `has` locator built from the picture's own scope would be queried inside each anchor and match
+ *  none. */
+function linkAround(picture: Locator): Locator {
+  return picture.locator("xpath=ancestor::a[1]");
 }
 
 /** Marks the page, so a later read tells an in-app navigation, which keeps the mark, from a page
@@ -153,9 +155,11 @@ test("a linked picture pasted into a spec keeps its link through a save and a re
     await openSpec(page, issue.key, "Intro.");
     await typeAtEnd(page, "Badge: ");
     await paste(page, { html: "", text: pasted });
+    // A paste is read through the editor's DOM, which gives a picture with no title its alt text
+    // as its title, as the base does for a plain picture; the link and its title are the row's.
     await expect
       .poll(async () => (await getIssueArtifactText(issue.key, "spec")).markdown)
-      .toContain(pasted);
+      .toContain(`[![build status](${BADGE} "build status")](${BUILD} "Build")`);
 
     await page.reload();
     await expect(documentEditor(page)).toContainText("Badge:");
@@ -163,7 +167,7 @@ test("a linked picture pasted into a spec keeps its link through a save and a re
     const editor = documentEditor(page);
     const picture = editor.getByRole("img", { name: "build status" });
     await expectLoaded(picture);
-    const link = linkAround(editor, picture);
+    const link = linkAround(picture);
     await expect(link).toHaveAttribute("href", BUILD);
     await expect(link).toHaveAttribute("title", "Build");
 
@@ -231,7 +235,7 @@ test("a linked picture written through the documents API opens its link, a linke
       "src",
       `/api/v1/issues/${issue.key}/artifacts/shot-png/versions/1`
     );
-    const shotLink = linkAround(editor, shotPicture);
+    const shotLink = linkAround(shotPicture);
     await expect(shotLink).toHaveAttribute("href", BUILD);
     await shotPicture.click();
     await expect(shotLink).toHaveClass(/ProseMirror-selectednode/);
@@ -246,7 +250,7 @@ test("a linked picture written through the documents API opens its link, a linke
     await notesPicture.scrollIntoViewIfNeeded();
     await expect(notesPicture).toHaveText(`${issue.key} notes-md`);
     await expect(notesPicture.locator("a, img")).toHaveCount(0);
-    await expect(linkAround(editor, notesPicture)).toHaveAttribute("href", BUILD);
+    await expect(linkAround(notesPicture)).toHaveAttribute("href", BUILD);
 
     // A past version is the read-only view, which opens a link on a plain click: the web picture's,
     // and the link around the picture that failed.
@@ -254,7 +258,7 @@ test("a linked picture written through the documents API opens its link, a linke
     const versionView = page.getByTestId("version-view");
     const pastPicture = versionView.getByRole("img", { name: "build status" });
     await expectLoaded(pastPicture);
-    await expect(linkAround(versionView, pastPicture)).toHaveAttribute("title", "Build");
+    await expect(linkAround(pastPicture)).toHaveAttribute("title", "Build");
     const pastHere = page.url();
     await pastPicture.click();
     await expect.poll(opened).toEqual([newTab(BUILD), newTab(BUILD)]);
@@ -307,7 +311,7 @@ test("a picture linked to a dispatch:// issue opens that issue in the dashboard,
     const editor = documentEditor(page);
     const picture = editor.getByRole("img", { name: "other badge" });
     await expectLoaded(picture);
-    await expect(linkAround(editor, picture)).toHaveAttribute("data-dispatch-href", target);
+    await expect(linkAround(picture)).toHaveAttribute("data-dispatch-href", target);
 
     // A Ctrl or Cmd click opens the issue in a new tab; the page stays where it is, the picture
     // drawn.
@@ -368,7 +372,7 @@ test("a linked picture in a comment is drawn inside its link and follows it, to 
     let thread = await expandComment();
     const otherPicture = thread.getByRole("img", { name: "other badge" });
     await expectLoaded(otherPicture);
-    await expect(linkAround(thread, otherPicture)).toHaveAttribute("href", `/issues/${other.key}`);
+    await expect(linkAround(otherPicture)).toHaveAttribute("href", `/issues/${other.key}`);
     await otherPicture.click();
     await expect(page).toHaveURL(issuePath(other.key));
 
@@ -376,7 +380,7 @@ test("a linked picture in a comment is drawn inside its link and follows it, to 
     thread = await expandComment();
     const webPicture = thread.getByRole("img", { name: "build status" });
     await expectLoaded(webPicture);
-    const webLink = linkAround(thread, webPicture);
+    const webLink = linkAround(webPicture);
     await expect(webLink).toHaveAttribute("href", BUILD);
     await expect(webLink).toHaveAttribute("title", "Build");
     await webPicture.click();
@@ -417,8 +421,8 @@ test("a picture with no link, and one linked to javascript:, have no link to fol
       const unsafe = scope.getByRole("img", { name: "unsafe badge" });
       await expectLoaded(plain);
       await expectLoaded(unsafe);
-      await expect(linkAround(scope, plain)).toHaveCount(0);
-      await expect(scope.locator("a[href]", { has: unsafe })).toHaveCount(0);
+      await expect(linkAround(plain)).toHaveCount(0);
+      await expect(unsafe.locator("xpath=ancestor::a[@href][1]")).toHaveCount(0);
       const here = page.url();
       for (const picture of [plain, unsafe]) {
         await picture.click();
@@ -481,7 +485,7 @@ test("a linked Dispatch picture that pins no version is its short form inside th
     const latestPicture = editor.locator(`[data-dispatch-doc-picture="${latest}"]`);
     await expect(latestPicture).toHaveText(`${issue.key} shot-png`);
     await expect(latestPicture.locator("a")).toHaveCount(0);
-    const latestLink = linkAround(editor, latestPicture);
+    const latestLink = linkAround(latestPicture);
     await expect(latestLink).toHaveAttribute("href", BUILD);
     await (await held).continue();
 
@@ -500,7 +504,7 @@ test("a linked Dispatch picture that pins no version is its short form inside th
     // A Dispatch picture no link holds opens at full size on a plain click, as before.
     const unlinked = editor.getByRole("img", { name: "shot.png" });
     await expectLoaded(unlinked);
-    await expect(linkAround(editor, unlinked)).toHaveCount(0);
+    await expect(linkAround(unlinked)).toHaveCount(0);
     await unlinked.click();
     await expect(page.getByRole("dialog", { name: "shot.png" })).toBeVisible();
   } finally {
