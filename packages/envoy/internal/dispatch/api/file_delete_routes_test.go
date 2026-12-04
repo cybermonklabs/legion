@@ -20,12 +20,12 @@ import (
 )
 
 // fileDeleteAnswer is what one route answers for a deleted file or image of an issue or a
-// project (dispatch://INFRA-4892/spec R1). Its zero value is no class, so an entry of
-// deletedFileAnswers always names one of the four.
+// project. Its zero value is no class, so an entry of deletedFileAnswers always names one of the
+// four.
 type fileDeleteAnswer int
 
 const (
-	// fileAnswer410 is R1's rule on a route that answers a live file with success: the deleted
+	// fileAnswer410 is the rule of a route that answers a live file with success: the deleted
 	// file is answered 410 ARTIFACT_DELETED, whose body says who deleted it and when, wherever
 	// the live file of the same owner and kind, sent the same request by the same caller, is
 	// answered with success, and with the live file's own refusal wherever that file is refused
@@ -33,14 +33,14 @@ const (
 	// route refuses the deleted file (fileDeletedError) after its own refusals.
 	fileAnswer410 fileDeleteAnswer = iota + 1
 	// fileAnswerLive is a read of what hangs on the file - its events, its comments, its asks and
-	// its references (R7) - which answers the deleted file as it answered it live.
+	// its references - which answers the deleted file as it answered it live.
 	fileAnswerLive
 	// fileAnswerRefused is a route that refuses every live file and image, whatever its owner and
 	// whoever calls (NOT_DOCUMENT, ARTIFACT_KIND_MISMATCH, TARGET_NOT_FOUND, a slug the route's
 	// owner holds no artifact at), and refuses the deleted file the same way.
 	fileAnswerRefused
 	// fileAnswerDelete is a delete, of the whole file or of one version of it: the first deletes,
-	// and a second answers 204 and writes nothing (R3).
+	// and a second answers 204 and writes nothing.
 	fileAnswerDelete
 )
 
@@ -144,7 +144,7 @@ var fileReachingRoutes = []string{
 // fileDeleteWalk reports whether the walk takes route on its own: a route whose declaration says
 // its {id} is an artifact's (idRoute's Kind, which GET and PUT /api/v1/me/documents/{id}/read
 // state too), or whose pattern holds /artifacts/{id} or /artifacts/{slug}, an agent's conversation's
-// included, and no test hook, which R1 leaves out.
+// included, and no test hook (a path with a `_test` segment), which no deleted file's answer covers.
 func fileDeleteWalk(route apiRoute) bool {
 	if strings.Contains(route.Pattern, "/_test/") {
 		return false
@@ -179,7 +179,7 @@ func fileAnswerFaults(mounted []apiRoute, answers map[string]fileDeleteAnswer) [
 	}
 	for name := range taken {
 		if _, classed := answers[name]; !classed {
-			faults = append(faults, fmt.Sprintf("%s reaches a file, and deletedFileAnswers gives it no answer: class it as R1 says", name))
+			faults = append(faults, fmt.Sprintf("%s reaches a file, and deletedFileAnswers gives it no answer: class it as fileDeleteAnswer says", name))
 		}
 	}
 	for name, answer := range answers {

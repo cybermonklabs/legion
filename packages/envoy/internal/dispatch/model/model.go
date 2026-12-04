@@ -1686,7 +1686,7 @@ type Artifact struct {
 	// DeletedAt and DeletedBy mark a deleted artifact (DELETE /api/v1/artifacts/{id}): when, and
 	// the actor that deleted it. A document's are its own row's, set together and cleared together
 	// by its restore (artifacts_deleted_together). A file's or an image's are its newest version's
-	// (Version.DeletedAt, read by docs.ArtifactColumnsOf), set by the delete that took every
+	// (Version.DeletedAt, read by docs.ArtifactColumns), set by the delete that took every
 	// version and cleared by the next upload under its name, which adds a live newest version. A
 	// live artifact carries neither, so its JSON is what it was before artifacts were deleted.
 	DeletedAt *time.Time `json:"deleted_at,omitempty"`
@@ -2674,7 +2674,7 @@ const VersionSize = `coalesce(v.size, octet_length(v.markdown))`
 // artifacts shadow, as it stood at the cut.
 //
 // It is the one spelling of that read: the artifact column list selects both columns through it
-// (docs.ArtifactColumnsOf), and each statement that filters on the mark (ArtifactLiveOf) or reads
+// (docs.ArtifactColumns), and each statement that filters on the mark (ArtifactLiveOf) or reads
 // it outside that list reads it here too, or through ArtifactMarkFrom where the statement joins
 // the newest version's mark once (NewestVersionMarkJoin), so no reader of a file's mark reads its
 // own row's.

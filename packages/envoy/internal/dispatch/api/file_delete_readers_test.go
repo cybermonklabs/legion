@@ -22,17 +22,17 @@ import (
 )
 
 // The tests of this file hold each read of a file's deleted mark that the artifact column list
-// (docs.ArtifactColumnsOf) does not make, Part 1 item 4 of INFRA-4892's plan, each in a row named
-// after it: the graph node of an artifact (refs' loadArtifactNodes, TestFileDeleteReferences), the
-// batched reference read (refs.TargetName and the pinned version's mark, TestFileDeleteReferences),
-// an issue's references read (loadArtifactsByRefKey, TestFileDeleteReferences), a project file's
-// summary (getProjectDocumentSummary, TestFileDeleteProjectFile), the caller's document marks
+// (docs.ArtifactColumns) does not make, each in a row named after it: the graph node of an
+// artifact (refs' loadArtifactNodes, TestFileDeleteReferences), the batched reference read
+// (refs.TargetName and the pinned version's mark, TestFileDeleteReferences), an issue's references
+// read (loadArtifactsByRefKey, TestFileDeleteReferences), a project file's summary
+// (getProjectDocumentSummary, TestFileDeleteProjectFile), the caller's document marks
 // (documentMarksQuery, TestFileDeleteProjectFile) and a result's screenshots
-// (refuseResultScreenshots, TestFileDeleteScreenshot). Three reads take a document's mark alone,
-// each in a row of TestFileDeleteProjectFile with its reason: the owner read of a write keyed by an
-// ask or a comment (owner.go's unlinkedArtifactRead), the document a transition of an ask writes
-// (asks.go's readAskForTransition), and a project's count of open asks (projects.go's
-// projectOpenAsksJoin).
+// (refuseResultScreenshots, TestFileDeleteScreenshot). Three reads hold a document's mark alone,
+// each in a row of TestFileDeleteProjectFile with its reason: the owner check of a write keyed by
+// an ask or a comment (owner.go's ownerStatus, which refuses no file's mark there), the document a
+// transition of an ask writes (asks.go's readAskForTransition), and a project's count of open asks
+// (projects.go's projectOpenAsksJoin).
 
 // fileDeleteScreenshot is one entry of the screenshots member of an image's references answer (GET
 // /api/v1/artifacts/{id}/references, and /api/v2's with direction=in) as the wire carries it.
@@ -163,11 +163,11 @@ func tombstoneUnderLock(t *testing.T, ctx context.Context, tx pgx.Tx, artifactID
 }
 
 // TestFileDeleteTheRefusal: a file or an image a delete took, and one version of a live file, are
-// refused 410 ARTIFACT_DELETED at /api/v1 and /api/v2 alike, with the body #6573 gives a deleted
-// document - code, error, deleted_at, deleted_by - and Cache-Control: no-store, the error in the
+// refused 410 ARTIFACT_DELETED at /api/v1 and /api/v2 alike, with the body a deleted document
+// gets - code, error, deleted_at, deleted_by - and Cache-Control: no-store, the error in the
 // spec's words naming no way back: `<name> was deleted by <kind> <id> at <time>.`, and for a
 // version `Version <N> of <name> was deleted by ...`, whose body names the version too. A deleted
-// document's refusal keeps #6573's words, which name the restore. A write keyed by a deleted
+// document's refusal keeps its own words, which name the restore. A write keyed by a deleted
 // image, a result whose screenshot names it, is refused alike (refuseResultScreenshots).
 func TestFileDeleteTheRefusal(t *testing.T) {
 	t.Parallel()
@@ -216,9 +216,9 @@ func TestFileDeleteTheRefusal(t *testing.T) {
 // a version of a live file that a delete took is gone with that version's mark, as `@v<N>` and as a
 // dashboard page's ?v= or ?version= pin it; a reference to the live file, or pinned to its live
 // version or to a version it does not have, is live; a deleted document is not gone and carries its
-// mark, as #6573 answers it. GET /api/v1/issues/{key}/references of an issue that links each file
-// reads each deleted file as a member and as a link carrying its mark (loadArtifactsByRefKey,
-// loadArtifactNodes), and each twin with none.
+// mark. GET /api/v1/issues/{key}/references of an issue that links each file reads each deleted
+// file as a member and as a link carrying its mark (loadArtifactsByRefKey, loadArtifactNodes), and
+// each twin with none.
 func TestFileDeleteReferences(t *testing.T) {
 	t.Parallel()
 	f := newFileDeleteFixture(t, "FDRR", false)
@@ -678,10 +678,10 @@ func TestFileDeleteScreenshot(t *testing.T) {
 	})
 }
 
-// TestFileDeleteProjectFile: a project's file keeps what hangs on it once its delete takes it
-// (D10). A new comment or ask keyed by the file is refused 410 ARTIFACT_DELETED, at /api/v1 and
-// /api/v2, before its transaction, and under the file's owner lock when the delete commits while
-// the create waits for that lock; neither inserts a row or an event. A write keyed by an ask or a
+// TestFileDeleteProjectFile: a project's file keeps what hangs on it once its delete takes it. A
+// new comment or ask keyed by the file is refused 410 ARTIFACT_DELETED, at /api/v1 and /api/v2,
+// before its transaction, and under the file's owner lock when the delete commits while the
+// create waits for that lock; neither inserts a row or an event. A write keyed by an ask or a
 // comment that already hangs on the file is taken: an answer and a resolve of its asks, a reply to
 // its comment at both versions and a reply in its ask's thread. Its comments, asks and events read
 // as they read live, its events holding the delete's artifact.removed by alice; the project counts
@@ -759,15 +759,15 @@ func TestFileDeleteProjectFile(t *testing.T) {
 
 	t.Run("projects.go's projectOpenAsksJoin counts its open asks, which stay answerable", func(t *testing.T) {
 		// The count reads a document's own mark alone: a deleted file's asks are taken by every
-		// write keyed by them (D10), so they are open asks of the project as they were.
+		// write keyed by them, so they are open asks of the project as they were.
 		if now := openAsks(); now != asksBefore {
 			t.Errorf("the project counts %d open asks after the file's delete, want the %d it counted before", now, asksBefore)
 		}
 	})
 
-	t.Run("owner.go's unlinkedArtifactRead and asks.go's ask document read: the writes keyed by an ask or a comment are taken", func(t *testing.T) {
-		// The owner read of a write keyed by an ask or a comment (transitionAskTx and
-		// lockCommentOwner through ownerStatus) reads a document's own mark alone, and the read of
+	t.Run("owner.go's ownerStatus and asks.go's ask document read: the writes keyed by an ask or a comment are taken", func(t *testing.T) {
+		// The owner check of a write keyed by an ask or a comment (transitionAskTx and
+		// lockCommentOwner through ownerStatus) refuses a document's own mark alone, and the read of
 		// the document a transition of an ask writes (readAskForTransition) names a block ask's or
 		// an approval request's document, never a file, which holds no block and takes no approval
 		// request: a deleted file's delete changes no record that links to it, and its open asks

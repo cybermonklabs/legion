@@ -715,17 +715,9 @@ func (s *server) writeUploadNoTokenError(w http.ResponseWriter, r *http.Request,
 // them (putUploadedFile), or while a live server process has no bucket and so serves a file only
 // from its row (fleetServesFilesFromRows, read here in the read phase through tx).
 //
-// Where a file store holds the bytes, it first makes the object putUploadedFile wrote stand at
-// this version's commit (files.KeepForUpload), the second of the upload's two steps on its hash.
-// In tx, which holds the owner's lock, and before every other read here, it takes the hash's
-// lock in a statement of its own, reads in the next whether a removal of the hash stands, owed or
-// removed, and where one does puts the bytes again and queues the delete of that removal's row
-// ahead of the version's insert. A removal pass deletes an object only under the same lock, and
-// only where it reads no version holding the hash (files.RemovalPass). So a pass either ended
-// before this transaction took the lock, which then finds the row it removed and writes the
-// object back, or waits for this commit and reads this version. A store that fails that Put
-// answers an error files.ErrStoreFailed matches, with nothing written, which storeArtifact
-// refuses as putUploadedFile refuses the first Put's failure (writeUploadStoreFailure).
+// Where a file store holds the bytes, it first, in tx and before every other read here, makes the
+// transaction's one store write, files.KeepForUpload's, whose comment gives the order of an
+// upload and a removal pass on one hash.
 func (s *server) queueFileVersion(
 	ctx context.Context,
 	tx pgx.Tx,
@@ -1064,7 +1056,7 @@ func (s *server) storeArtifact(
 			s.writeHandlerError(w, r, err)
 			return
 		}
-		// A file is deleted only while its newest version is (docs.ArtifactColumnsOf), and the
+		// A file is deleted only while its newest version is (docs.ArtifactColumns), and the
 		// version this upload queued is live. So the row in hand, read under the owner's lock
 		// before that version, no longer carries the mark of the delete that took its versions:
 		// an upload under a deleted file's name answers the file live, as every read after its

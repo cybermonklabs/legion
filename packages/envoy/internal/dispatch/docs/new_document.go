@@ -21,29 +21,23 @@ import (
 // with the document service (Join). They queue writes on the ledger, which Commit sends as one
 // batch in the write phase.
 
-// ArtifactColumnsOf is the canonical artifact column list ScanArtifact reads, over the artifacts
-// row the statement names alias: every column is read off that row by its alias, so the list
-// reads alike beside a join, and the deleted mark's read below names the row it is correlated
-// with. A statement that names the table by its own name reads ArtifactColumns. role is read
+// ArtifactColumns is the canonical artifact column list ScanArtifact reads, over a statement that
+// names the artifacts table by its own name, as every reader of one artifact row and every list of
+// them does: every column is read off that row by the table's name, so the list reads alike beside
+// a join, and the deleted mark's read below names the row it is correlated with. role is read
 // through coalesce because model.Artifact carries it as "" when the document plays no role.
 //
 // The last two columns are the artifact's deleted mark, deleted_at and deleted_by, so every read
 // of an artifact row carries it, and a write that reads the row first sees whether its artifact
 // is deleted: a document's mark is its own row's, and a file's or an image's its newest
 // version's, as model.ArtifactMarkOf, the one spelling of that read, says.
-func ArtifactColumnsOf(alias string) string {
-	return alias + `.id::text, ` + alias + `.issue_key, ` + alias + `.project_key, ` + alias + `.session_id, ` +
-		alias + `.ref_key, ` + alias + `.slug, ` + alias + `.name, ` + alias + `.kind, ` + alias + `.is_primary, ` +
-		`coalesce(` + alias + `.role, ''), ` + alias + `.created_by, ` + alias + `.created_at, ` +
-		model.ArtifactMarkOf(alias, "deleted_at") + `, ` + model.ArtifactMarkOf(alias, "deleted_by")
-}
+var ArtifactColumns = `artifacts.id::text, artifacts.issue_key, artifacts.project_key, artifacts.session_id, ` +
+	`artifacts.ref_key, artifacts.slug, artifacts.name, artifacts.kind, artifacts.is_primary, ` +
+	`coalesce(artifacts.role, ''), artifacts.created_by, artifacts.created_at, ` +
+	model.ArtifactMarkOf("artifacts", "deleted_at") + `, ` + model.ArtifactMarkOf("artifacts", "deleted_by")
 
-// ArtifactColumns is ArtifactColumnsOf over a statement that names the artifacts table by its own
-// name, as every reader of one artifact row and every list of them does.
-var ArtifactColumns = ArtifactColumnsOf("artifacts")
-
-// ScanArtifact reads the list ArtifactColumnsOf makes, under any alias; extra receives the columns
-// a row carries after them. A session-owned artifact's project is "".
+// ScanArtifact reads the list ArtifactColumns makes; extra receives the columns a row carries
+// after them. A session-owned artifact's project is "".
 func ScanArtifact(row pgx.Row, extra ...any) (model.Artifact, error) {
 	var artifact model.Artifact
 	var project *string

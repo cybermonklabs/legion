@@ -148,8 +148,8 @@ func (p Process) PredatesFleetColumns() bool { return p.SchemaVersion == 0 }
 // Build names the build p serves: "commit " and its commit, "unstamped" for an unstamped build.
 func (p Process) Build() string { return "commit " + cmp.Or(p.Commit, "unstamped") }
 
-// Querier is what Live and EarlierFileRemoval read through: the shared pool, or a transaction its
-// caller already holds.
+// Querier is what Live, EarlierLegionIntake and EarlierFileRemoval read through: the shared pool,
+// or a transaction its caller already holds.
 type Querier interface {
 	Query(ctx context.Context, sql string, args ...any) (pgx.Rows, error)
 }
@@ -172,25 +172,11 @@ const selectLive = `
 // rule of legion's startBlocked.
 const LegionStateIntake = 1
 
-// selectEarlierLegionIntake is the owner lock's fleet read of an earlier build
-// (public.owner_lock_fleet_read, migration 20261115200014) on legion_state_intake: a row at 0 whose
-// heartbeat is within $1 seconds of the database's now().
-const selectEarlierLegionIntake = `
-	select exists (
-		select from server_processes
-		where legion_state_intake = 0
-			and heartbeat_at > now() - make_interval(secs => $1))`
-
 // EarlierLegionIntake reports whether a process of a build before LegionStateIntake is in the
 // fleet: a server_processes row at legion_state_intake 0 that has heartbeated within
-// store.OwnerLockLegacyWindow of the database's now(), the window in which the owner lock counts a
-// row of an earlier build, so until that row is deregistered or pruned (PruneAge).
+// store.OwnerLockLegacyWindow of the database's now() (fleetGate.earlier).
 func EarlierLegionIntake(ctx context.Context, pool *store.Pool) (bool, error) {
-	var earlier bool
-	if err := pool.QueryRow(ctx, selectEarlierLegionIntake, store.OwnerLockLegacyWindow.Seconds()).Scan(&earlier); err != nil {
-		return false, fmt.Errorf("read whether a Dispatch process of an earlier build is in the fleet: %w", err)
-	}
-	return earlier, nil
+	return legionIntakeGate.earlier(ctx, pool)
 }
 
 // FileRemoval is the removal of a deleted file's objects this build registers in server_processes
@@ -205,36 +191,57 @@ func EarlierLegionIntake(ctx context.Context, pool *store.Pool) (bool, error) {
 // row is in the fleet (EarlierFileRemoval) the removal pass deletes no object.
 const FileRemoval = 1
 
-// selectEarlierFileRemoval is selectEarlierLegionIntake's read on file_removal: a row at 0 whose
-// heartbeat is within $1 seconds of the database's now(). Like it, it reads server_processes
-// itself, in the shape of the first arm of the owner lock's fleet read
-// (public.owner_lock_fleet_read, migration 20261115200014), rather than calling that function:
-// the function is no security definer, so it reads nothing for its caller that this statement
-// cannot, and its second arm, the mark of an earlier build's dashboard publish, covers the owner
-// writes that build's boot makes before it registers, while no build serves an upload before it
-// registers.
-const selectEarlierFileRemoval = `
-	select exists (
-		select from server_processes
-		where file_removal = 0
-			and heartbeat_at > now() - make_interval(secs => $1))`
-
 // EarlierFileRemoval reports whether a process of a build before FileRemoval is in the fleet: a
 // server_processes row at file_removal 0 that has heartbeated within store.OwnerLockLegacyWindow
-// of the database's now(), so until that row is deregistered or pruned (PruneAge). The window is
-// not LiveWindow: a process of an earlier build whose heartbeat lapsed still drains its requests
-// for up to about 30 s before its row goes (cmd/dispatch/shutdown.go, stopGrace), and an upload it
-// drains can commit then. db is the shared pool or a transaction its caller holds: the removal
-// pass reads the gate in each hash's transaction, after the hash's lock, so a process of an
-// earlier build that registers during a pass is seen before the pass deletes that hash's object.
+// of the database's now() (fleetGate.earlier). db is the shared pool or a transaction its caller
+// holds: the removal pass reads the gate in each hash's transaction, after the hash's lock, so a
+// process of an earlier build that registers during a pass is seen before the pass deletes that
+// hash's object.
 func EarlierFileRemoval(ctx context.Context, db Querier) (bool, error) {
-	rows, err := db.Query(ctx, selectEarlierFileRemoval, store.OwnerLockLegacyWindow.Seconds())
-	if err != nil {
-		return false, fmt.Errorf("read whether a Dispatch process of a build before the file removal is in the fleet: %w", err)
+	return fileRemovalGate.earlier(ctx, db)
+}
+
+// fleetGate is a column of server_processes that a build registers at 1 (LegionStateIntake,
+// FileRemoval) and a row of a build before it holds at 0, the column's default, with the read of
+// whether such a row is in the fleet (earlier).
+type fleetGate struct {
+	column, read string
+}
+
+var (
+	legionIntakeGate = newFleetGate("legion_state_intake")
+	fileRemovalGate  = newFleetGate("file_removal")
+)
+
+// newFleetGate is the gate of column, its read the owner lock's fleet read of an earlier build
+// (public.owner_lock_fleet_read, migration 20261115200014) on column: a row at 0 whose heartbeat
+// is within $1 seconds of the database's now(). The read takes server_processes itself, in the
+// shape of that function's first arm, rather than calling the function: the function is no
+// security definer, so it reads nothing for its caller that this statement cannot, and its second
+// arm, the mark of an earlier build's dashboard publish, covers the owner writes that build's boot
+// makes before it registers, while no build serves an upload before it registers.
+func newFleetGate(column string) fleetGate {
+	return fleetGate{column: column, read: `
+	select exists (
+		select from server_processes
+		where ` + column + ` = 0
+			and heartbeat_at > now() - make_interval(secs => $1))`}
+}
+
+// earlier reports whether a row of a build before g's is in the fleet: a row at g's column 0 that
+// has heartbeated within store.OwnerLockLegacyWindow of the database's now(), the window in which
+// the owner lock counts a row of an earlier build, so until that row is deregistered or pruned
+// (PruneAge). The window is not LiveWindow: a process of an earlier build whose heartbeat lapsed
+// still drains its requests for up to about 30 s before its row goes (cmd/dispatch/shutdown.go,
+// stopGrace), and what it drains can commit then.
+func (g fleetGate) earlier(ctx context.Context, db Querier) (bool, error) {
+	var earlier bool
+	rows, err := db.Query(ctx, g.read, store.OwnerLockLegacyWindow.Seconds())
+	if err == nil {
+		earlier, err = pgx.CollectExactlyOneRow(rows, pgx.RowTo[bool])
 	}
-	earlier, err := pgx.CollectExactlyOneRow(rows, pgx.RowTo[bool])
 	if err != nil {
-		return false, fmt.Errorf("read whether a Dispatch process of a build before the file removal is in the fleet: %w", err)
+		return false, fmt.Errorf("read whether a Dispatch process of an earlier build (%s 0) is in the fleet: %w", g.column, err)
 	}
 	return earlier, nil
 }

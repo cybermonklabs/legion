@@ -175,7 +175,7 @@ func (s *server) deleteArtifactAs(w http.ResponseWriter, r *http.Request, suppli
 // project: the delete of every live version of it, in tx, the transaction beginDocumentMarkWrite
 // opened under the owner's lock (the issue's for an issue file; the project's upload lock and then
 // the file's own for a project file), the lock every upload of the file takes too, so no version
-// is added while it runs. A file is deleted while its newest version is (docs.ArtifactColumnsOf),
+// is added while it runs. A file is deleted while its newest version is (docs.ArtifactColumns),
 // so a file already deleted is answered 204 with nothing written and no event appended, as a
 // second delete of a document is: the first delete's tombstones and event stand.
 //
@@ -539,7 +539,7 @@ func documentNotDeletableRefusal(artifact model.Artifact) error {
 // nil where it is live or is no document: 410 ARTIFACT_DELETED, whose body carries the mark beside
 // the code and the message (artifactDeletedRefusal). Every route that refuses a deleted document
 // refuses it here, so each answers it alike. It refuses a row of kind doc alone: a file's or an
-// image's mark, which docs.ArtifactColumnsOf reads from its newest version, is fileDeletedError's,
+// image's mark, which docs.ArtifactColumns reads from its newest version, is fileDeletedError's,
 // which a route calls after its own refusals, since a deleted file gets each refusal a live file
 // gets (NOT_DOCUMENT, ARTIFACT_LINKED, ARTIFACT_AGENT_OWNED, a scope). So liveArtifact and every
 // route that refuses a deleted document before anything else let a deleted file through to those
@@ -554,7 +554,7 @@ func artifactDeletedError(artifact model.Artifact) error {
 
 // fileDeletedError is the refusal of a read or a write of a file or an image, of an issue or a
 // project, whose delete took every version (deleteFileAs), and nil where it is live or is no file:
-// 410 ARTIFACT_DELETED with the mark its newest version holds, which docs.ArtifactColumnsOf read
+// 410 ARTIFACT_DELETED with the mark its newest version holds, which docs.ArtifactColumns read
 // into the artifact, and a message that names no restore, since a file's delete cannot be undone
 // (artifactDeletedRefusal). A route on which a live file gets a success calls it after that
 // route's own refusals.

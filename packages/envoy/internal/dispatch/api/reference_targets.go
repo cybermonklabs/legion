@@ -162,12 +162,20 @@ func (s *server) referenceTargets(ctx context.Context, who model.Actor, raw []st
 		return nil, countExceededError(apicode.CapExceeded, "ref", len(raw), referenceTargetsMax)
 	}
 	parsed := make([]text.Ref, len(raw))
+	// versions is the version each member pins, allocated at the first member that pins one.
+	var versions []int
 	for index, value := range raw {
-		ref, err := parseRequestRef(strings.TrimSpace(value), s.deps.Origins)
+		ref, version, err := parseRequestRef(strings.TrimSpace(value), s.deps.Origins)
 		if err != nil {
 			return nil, err
 		}
 		parsed[index] = ref
+		if version > 0 {
+			if versions == nil {
+				versions = make([]int, len(raw))
+			}
+			versions[index] = version
+		}
 	}
 	ambiguous, err := s.wholeReferences(ctx, who, parsed)
 	if err != nil {
@@ -198,7 +206,7 @@ func (s *server) referenceTargets(ctx context.Context, who model.Actor, raw []st
 			answer.Author, answer.AskPart, answer.DocumentName = name.Author, name.AskPart, name.DocumentName
 		}
 	}
-	if err := s.pinnedVersionMarks(ctx, raw, parsed, named, names, answers); err != nil {
+	if err := s.pinnedVersionMarks(ctx, versions, named, names, answers); err != nil {
 		return nil, err
 	}
 	if err := s.blockTrees(ctx, answers, named, trees); err != nil {
@@ -209,30 +217,29 @@ func (s *server) referenceTargets(ctx context.Context, who model.Actor, raw []st
 
 // pinnedVersionMarks marks gone each member that pins a version of a live file or image that a
 // delete took (removeArtifactVersion), with that version's deleted_at and deleted_by: no byte of
-// the version is served, where the file the member names stands live (refs.TargetName). The pin
-// is read from the reference as written (text.ArtifactPin), since refs.TargetOf keys a file and
-// every version of it as one target, the key of each stored edge to it, and the version's mark is
-// read here, in one statement for every member of the set that pins a version of a file named for
-// the reader (refs.TargetName.File), and in none where no member does. A member pinning a live
-// version, or a version the file does not have, stays as the file stands. A member naming a
-// document is not read, since no delete takes one version of a document; nor is one naming a file
-// a delete took, which is gone already with its newest version's mark. The reader may see each
-// file read, since refs.TargetNames named it for the reader, so the statement binds no
-// visibility predicate of its own.
+// the version is served, where the file the member names stands live (refs.TargetName). versions
+// is the version each member pins, as its parse answered it beside the reference
+// (parseRequestRef), and nil where none pins one: refs.TargetOf keys a file and every version of
+// it as one target, the key of each stored edge to it. The version's mark is read here, in one
+// statement for every member of the set that pins a version of a file named for the reader
+// (refs.TargetName.File), and in none where no member does. A member pinning a live version, or
+// a version the file does not have, stays as the file stands. A member naming a document is not
+// read, since no delete takes one version of a document; nor is one naming a file a delete took,
+// which is gone already with its newest version's mark. The reader may see each file read, since
+// refs.TargetNames named it for the reader, so the statement binds no visibility predicate of its
+// own.
 func (s *server) pinnedVersionMarks(
-	ctx context.Context, raw []string, parsed []text.Ref, named []refs.Target, names map[refs.Target]refs.TargetName,
+	ctx context.Context, versions []int, named []refs.Target, names map[refs.Target]refs.TargetName,
 	answers []model.ReferenceTarget,
 ) error {
 	var members, numbers []int
 	var keys []string
-	for index, target := range named {
-		name, found := names[target]
-		if !found || !name.File || name.Gone || parsed[index].Kind != "artifact" {
+	for index, number := range versions {
+		name, found := names[named[index]]
+		if number == 0 || !found || !name.File || name.Gone {
 			continue
 		}
-		if number := text.ArtifactPin(raw[index], parsed[index]); number > 0 {
-			members, keys, numbers = append(members, index), append(keys, target.ID), append(numbers, number)
-		}
+		members, keys, numbers = append(members, index), append(keys, named[index].ID), append(numbers, number)
 	}
 	if len(members) == 0 {
 		return nil

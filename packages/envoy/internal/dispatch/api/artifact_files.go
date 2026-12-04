@@ -26,8 +26,7 @@ import (
 // (writeUploadStoreFailure), whether its row keeps the bytes too (fleetServesFilesFromRows),
 // and a version's download (serveFileVersion). storeArtifact and getArtifactVersion
 // (artifacts.go) call them; the rows they read and write are theirs. The upload's transaction
-// itself writes to the store on one path alone, the second Put of an object whose removal a
-// delete owes (queueFileVersion, artifacts.go), which putUploadedFile's comment states.
+// itself makes one store write, files.KeepForUpload's (queueFileVersion, artifacts.go).
 
 // putUploadedFile writes an upload's bytes to the file store under sha before storeArtifact opens
 // its transaction, and answers the request itself when the upload is refused or the store refuses
@@ -50,20 +49,8 @@ import (
 // row records the hash the object is keyed by, and the bytes too only while a live server process
 // has no bucket (fleetServesFilesFromRows).
 //
-// The transaction writes to the store on one path alone. The delete of a file owes the removal of
-// each hash its versions held, and a removal pass can delete this upload's object between this Put
-// (U1) and the commit of the version that names it (U2): until that commit the pass reads no live
-// version of the hash. So the transaction takes the hash's lock in its read phase, after its
-// owner's lock, and reads under it whether a removal of the hash stands, owed or removed; where
-// one stands it puts the bytes again and queues the delete of that removal's row, all before its
-// commit (queueFileVersion, files.KeepForUpload, whose comment gives the order of an upload and a
-// pass on one hash). Only an upload of bytes whose removal stands takes that path: one a delete
-// owes, or one a pass made within the last 24 hours. On it the transaction holds the owner's
-// lock across one store write, bounded by files.WriteTimeout. An upload of any other bytes takes
-// the hash's lock, which it waits for only while a pass, the backfill's move or another upload
-// holds it for the same bytes, and writes nothing to the store inside its transaction. A store
-// that fails the second Put refuses the upload as one that fails this Put does
-// (writeUploadStoreFailure), so no committed row names an object the store lacks.
+// The transaction's one store write is files.KeepForUpload's (queueFileVersion), whose comment
+// gives the order of an upload and a removal pass on one hash.
 func (s *server) putUploadedFile(w http.ResponseWriter, r *http.Request, writer specWriter, kind, sha string, input artifactUploadInput, target artifactTarget) bool {
 	if kind == "doc" || s.deps.Files == nil {
 		return true

@@ -35,12 +35,11 @@ import (
 	"github.com/sjawhar/envoy/internal/testwait"
 )
 
-// The bytes of a deleted file leave the file store (INFRA-4892, R4): the tests of an upload and a
-// removal pass in each order on one hash, of the passes, of the backfill beside a delete, of an
-// upload the store refuses over an owed removal, of an upload under a deleted file's name, of a
-// deleted file read at a past time, and of a read of a version's bytes that a delete and its
-// removal pass race. The deletes' own tests are file_delete_test.go's, and the routes'
-// file_delete_routes_test.go's.
+// The bytes of a deleted file leave the file store: the tests of an upload and a removal pass in
+// each order on one hash, of the passes, of the backfill beside a delete, of an upload the store
+// refuses over an owed removal, of an upload under a deleted file's name, of a deleted file read
+// at a past time, and of a read of a version's bytes that a delete and its removal pass race. The
+// deletes' own tests are file_delete_test.go's, and the routes' file_delete_routes_test.go's.
 
 // What a removalStore records of one hash, in the order the store took the calls.
 const (
@@ -544,8 +543,8 @@ func interleavings(first, second []string) []string {
 // that hash, in each of the ten orders their steps can take: the upload's U1, the Put before its
 // transaction, and U2, its transaction, which commits the version; the pass's P1, its read that no
 // version holds the hash, P2, its delete of the object, and P3, its mark of the removal and its
-// commit. The rows are the table of the plan's D2, in its order, and every order of the five
-// steps is one of them. Each row deletes a file, so its hash is owed and its object stands, then
+// commit. The rows are every order of the five steps, each once, in the order interleavings
+// writes them. Each row deletes a file, so its hash is owed and its object stands, then
 // uploads the same bytes under the file's name while a pass runs, each stopped where the row's
 // order has the other go first, and holds the row to what the table says: whether U2 waits for
 // the hash's lock, read from the pass's own transaction while the pass holds it and again before
@@ -599,7 +598,7 @@ func TestFileDeleteOrders(t *testing.T) {
 		orders = append(orders, row.order)
 	}
 	if every := interleavings([]string{"U1", "U2"}, []string{"P1", "P2", "P3"}); !slices.Equal(orders, every) {
-		t.Fatalf("the rows' orders are %q, want every order of U1 U2 beside P1 P2 P3, as D2's table lists them: %q", orders, every)
+		t.Fatalf("the rows' orders are %q, want every order of U1 U2 beside P1 P2 P3, in the order interleavings writes them: %q", orders, every)
 	}
 
 	for index, row := range rows {

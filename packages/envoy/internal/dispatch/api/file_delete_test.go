@@ -152,7 +152,7 @@ func TestFileDeleteIndex(t *testing.T) {
 // and no hash, the mark of who deleted it and when - owes the removal of each hash they held,
 // appends one artifact.removed with the file as it stood and no version, to the issue's history
 // or to the project file's own events, and writes no mark on the file's own row. The row read
-// carries the mark of its newest version (docs.ArtifactColumnsOf), which fileDeletedError refuses
+// carries the mark of its newest version (docs.ArtifactColumns), which fileDeletedError refuses
 // in the words of the spec, naming no restore. A second delete answers 204 at both versions,
 // changes nothing and appends no event.
 func TestFileDeleteWholeFile(t *testing.T) {

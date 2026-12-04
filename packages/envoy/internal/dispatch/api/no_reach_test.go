@@ -1297,7 +1297,7 @@ func olderBuildReadsTheGraph(t *testing.T) {
 // (docs.Service.readStoredHeadAndDeletes), so that a room that outlived a delete is absent and
 // the stored document is what the anchor is read from.
 //
-// The block read loads its artifact through the artifact column list (docs.ArtifactColumnsOf),
+// The block read loads its artifact through the artifact column list (docs.ArtifactColumns),
 // which reads a file's or an image's deleted mark from its newest version (model.ArtifactMarkOf),
 // so the statement holds a subquery of artifact_versions and its plan names that table. The read's
 // artifact here is a document, for which the case reads the row's own mark and never runs the

@@ -903,25 +903,27 @@ func pinsAMessageBlock(raw string, origins text.Origins) bool {
 }
 
 // parseRequestRef reads one reference a request names - a ?to= or ?from=, or one ?ref= of the
-// batched read - by text.ParseRef, so a node is read whatever the length of its name: the target
-// bound decides only what text indexes, and a node no index holds an edge to simply has fewer
-// edges. Anything else is 400 INVALID_REFERENCE naming the value, with its own sentence for a
-// pinned block of a message, which the grammar reads as no reference at all. So is a party - an
-// agent's session, a role or a person - which the grammar reads but the graph holds no node for
-// (refs.TargetOf): each caller reads the graph, which has no edge of one in either direction and
-// no name for one, so every reference this answers has a target.
-func parseRequestRef(raw string, origins text.Origins) (text.Ref, error) {
-	ref, ok := text.ParseRef(raw, origins)
+// batched read - by text.ParseRefVersion, so a node is read whatever the length of its name: the
+// target bound decides only what text indexes, and a node no index holds an edge to simply has
+// fewer edges. It answers beside the reference the version a reference to an artifact pins, 0
+// where it pins none, which the graph does not key (text.Ref) and only the batched read reads
+// (pinnedVersionMarks). Anything else is 400 INVALID_REFERENCE naming the value, with its own
+// sentence for a pinned block of a message, which the grammar reads as no reference at all. So is
+// a party - an agent's session, a role or a person - which the grammar reads but the graph holds
+// no node for (refs.TargetOf): each caller reads the graph, which has no edge of one in either
+// direction and no name for one, so every reference this answers has a target.
+func parseRequestRef(raw string, origins text.Origins) (text.Ref, int, error) {
+	ref, version, ok := text.ParseRefVersion(raw, origins)
 	if !ok {
 		if pinsAMessageBlock(raw, origins) {
-			return text.Ref{}, errorf(apicode.InvalidReference, "%q pins a block of a message, which records no revisions; name the block without @v<N>", raw)
+			return text.Ref{}, 0, errorf(apicode.InvalidReference, "%q pins a block of a message, which records no revisions; name the block without @v<N>", raw)
 		}
-		return text.Ref{}, errorf(apicode.InvalidReference, "%q is not a dispatch:// reference to an issue, document, block, ask, comment, message, or component", raw)
+		return text.Ref{}, 0, errorf(apicode.InvalidReference, "%q is not a dispatch:// reference to an issue, document, block, ask, comment, message, or component", raw)
 	}
 	if _, stored := refs.TargetOf(ref); !stored {
-		return text.Ref{}, errorf(apicode.InvalidReference, "%q names a %s, which the reference graph holds no node for", raw, ref.Kind)
+		return text.Ref{}, 0, errorf(apicode.InvalidReference, "%q names a %s, which the reference graph holds no node for", raw, ref.Kind)
 	}
-	return ref, nil
+	return ref, version, nil
 }
 
 // parseReferencesQuery turns ?to=|?from=, ?kind=, and ?since= into an edge query addressed the
@@ -958,7 +960,7 @@ func referencesQueryFor(to, from, kinds string, origins text.Origins) (refs.Quer
 	if from != "" {
 		raw, direction = from, "out"
 	}
-	ref, err := parseRequestRef(raw, origins)
+	ref, _, err := parseRequestRef(raw, origins)
 	if err != nil {
 		return refs.Query{}, text.Ref{}, nil, err
 	}

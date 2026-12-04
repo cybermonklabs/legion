@@ -85,7 +85,10 @@ func IsSessionID(value string) bool {
 // A block (Kind "block") carries the block's id as written in Block, and in Pin the version or
 // revision a pinned reference (`@v<N>` after the fragment) names, or 0. A block of a document
 // carries its document's fields; a block of an ask, a comment or a message carries the item's
-// kind in Item and the item's fields, its id in ID.
+// kind in Item and the item's fields, its id in ID. A reference to an artifact carries no Pin:
+// the graph keys an artifact and every version of it as one target (TargetID), so two references
+// to one artifact are one Ref however each pins it, and the version it pins is answered beside
+// the Ref (Located.Version, ParseRefVersion).
 type Ref struct {
 	Kind     string
 	Item     string
@@ -99,7 +102,8 @@ type Ref struct {
 }
 
 // Located is a parsed reference, the byte offset of its first character in the body it
-// was extracted from, and whether that body writes it in a code context.
+// was extracted from, whether that body writes it in a code context, and the version it pins
+// when it names an artifact.
 type Located struct {
 	Ref
 	Offset int
@@ -109,6 +113,12 @@ type Located struct {
 	// (api.commentPartiesOf), while the reference itself is read and indexed as every other
 	// one is.
 	InCode bool
+	// Version is the version a reference to an artifact pins, as the parse reads it: `@v<N>`
+	// after a `dispatch://` reference's slug (parseArtifactSlug), and on a dashboard page
+	// `?v=<N>`, or `?version=<N>` on a project's document page (parseServer). It is 0 for every
+	// other reference, for one that pins none, and for one that pins a number no version can hold
+	// (versionNumber).
+	Version int
 }
 
 // Extract parses Dispatch links from body. A dashboard URL of any of origins is the reference its
@@ -146,11 +156,19 @@ func ExtractAt(body string, origins Origins) []Located {
 // names starts at its first byte, which every code context would have taken for a fence, an
 // indent or a backtick.
 func ParseRef(value string, origins Origins) (Ref, bool) {
+	ref, _, ok := ParseRefVersion(value, origins)
+	return ref, ok
+}
+
+// ParseRefVersion is ParseRef with the version that a reference to an artifact pins, as the parse
+// that holds the reference to the grammar reads it (Located.Version): 0 for every other
+// reference, for one that pins none, and for one that pins a number no version can hold.
+func ParseRefVersion(value string, origins Origins) (Ref, int, bool) {
 	located := extractAt(value, origins, false)
 	if len(located) != 1 || located[0].Offset != 0 || located[0].Kind == "url" {
-		return Ref{}, false
+		return Ref{}, 0, false
 	}
-	return located[0].Ref, true
+	return located[0].Ref, located[0].Version, true
 }
 
 // extractAt is ExtractAt, holding what each reference names to the bounds the index keys when
@@ -173,8 +191,8 @@ func extractSpans(body string, origins Origins, spans [][]int, bounded bool) ([]
 		if raw == "" {
 			continue
 		}
-		if ref, ok := locateSpan(raw, origins, bounded); ok {
-			refs = append(refs, Located{Ref: ref, Offset: span[0], InCode: inCode(code, span[0])})
+		if ref, version, ok := locateSpan(raw, origins, bounded); ok {
+			refs = append(refs, Located{Ref: ref, Offset: span[0], InCode: inCode(code, span[0]), Version: version})
 		}
 	}
 	return refs, code
@@ -184,21 +202,37 @@ func extractSpans(body string, origins Origins, spans [][]int, bounded bool) ([]
 // it: a `dispatch://` address that parses, held to the bounds the index keys when bounded
 // (inBound), else nothing; a page of the dashboard at one of origins (parseServer), held to the
 // bounds when bounded (pageInBound); and any other URL as itself, Kind "url", so a post never
-// loses an ordinary link.
-func locateSpan(raw string, origins Origins, bounded bool) (Ref, bool) {
+// loses an ordinary link. It answers the version a reference to an artifact pins beside the Ref
+// (Located.Version, unpinnedArtifact).
+func locateSpan(raw string, origins Origins, bounded bool) (Ref, int, bool) {
 	if rest, dispatch := strings.CutPrefix(raw, "dispatch://"); dispatch {
 		ref, ok := parseDispatch(rest)
-		return ref, ok && (!bounded || inBound(ref))
+		ref, version := unpinnedArtifact(ref)
+		return ref, version, ok && (!bounded || inBound(ref))
 	}
 	if ref, ok := parseServer(raw, origins); ok {
 		if bounded {
 			ref, ok = pageInBound(ref)
 		}
 		if ok {
-			return ref, true
+			unpinned, version := unpinnedArtifact(ref)
+			return unpinned, version, true
 		}
 	}
-	return Ref{Kind: "url", ID: raw}, true
+	return Ref{Kind: "url", ID: raw}, 0, true
+}
+
+// unpinnedArtifact is ref, and the version it pins when it names an artifact. parseDispatch and
+// parseServer carry that version in an artifact's Pin, the field a block's pin is read into, and
+// it is moved out here, the one place every reader of a reference takes its Ref from, so no Ref
+// any reader answers holds one (Ref).
+func unpinnedArtifact(ref Ref) (Ref, int) {
+	if ref.Kind != "artifact" {
+		return ref, 0
+	}
+	version := ref.Pin
+	ref.Pin = 0
+	return ref, version
 }
 
 // pageInBound is what a dashboard page cites in text: what the page names while it is in bound
@@ -306,13 +340,14 @@ func DispatchSpans(value string) [][2]int {
 }
 
 // parseDispatch reads a `dispatch://` reference, without its scheme, by the grammar the dashboard's
-// `parseDispatchReference` reads: a slug as written, an `@v` version, an agent's session id as
-// written, an item id decoded as `itemSegment` decodes it, a `#b-` block of a document, an
-// ask, a comment or a message as parseBlock reads it, and the three parties, `agent/<session
-// id>`, `role/<token>` and `person/<login>`. An issue's key with nothing after it, a trailing
-// slash, or a tab of its page by its page's segment or by its reference's (issueTabPages,
-// issueTabReferences: `plan`, `conversation`, and `log`, the conversation's older name) is the
-// issue. A reference holding a control character names nothing.
+// `parseDispatchReference` reads: a slug as written, an `@v` version (an artifact's in its Pin,
+// which locateSpan moves beside the Ref), an agent's session id as written, an item id decoded as
+// `itemSegment` decodes it, a `#b-` block of a document, an ask, a comment or a message as
+// parseBlock reads it, and the three parties, `agent/<session id>`, `role/<token>` and
+// `person/<login>`. An issue's key with nothing after it, a trailing slash, or a tab of its page
+// by its page's segment or by its reference's (issueTabPages, issueTabReferences: `plan`,
+// `conversation`, and `log`, the conversation's older name) is the issue. A reference holding a
+// control character names nothing.
 func parseDispatch(value string) (Ref, bool) {
 	if hasControl(value) {
 		return Ref{}, false
@@ -329,8 +364,8 @@ func parseDispatch(value string) (Ref, bool) {
 			return Ref{Kind: "artifact", IssueKey: key, ID: "spec"}, true
 		}
 		if artifact, ok := strings.CutPrefix(tail, "artifact/"); ok {
-			if slug, ok := parseArtifactSlug(artifact); ok {
-				return Ref{Kind: "artifact", IssueKey: key, ID: slug}, true
+			if slug, version, ok := parseArtifactSlug(artifact); ok {
+				return Ref{Kind: "artifact", IssueKey: key, ID: slug, Pin: version}, true
 			}
 			return Ref{}, false
 		}
@@ -380,13 +415,13 @@ func parseDispatch(value string) (Ref, bool) {
 		return Ref{}, false
 	}
 	parts := strings.Split(artifact, "/")
-	slug, ok := parseArtifactSlug(parts[0])
+	slug, version, ok := parseArtifactSlug(parts[0])
 	if !ok {
 		return Ref{}, false
 	}
 	switch {
 	case len(parts) == 1:
-		return Ref{Kind: "artifact", Project: key, ID: slug}, true
+		return Ref{Kind: "artifact", Project: key, ID: slug, Pin: version}, true
 	case len(parts) == 3 && (parts[1] == "ask" || parts[1] == "comment"):
 		// The document the item is written on is its owner, so the reference carries its slug.
 		if id, ok := itemSegment(parts[2]); ok {
@@ -413,50 +448,37 @@ func parseAgentArtifact(session, rest string) (Ref, bool) {
 	if !ok {
 		return Ref{}, false
 	}
-	slug, ok := parseArtifactSlug(artifact)
+	slug, version, ok := parseArtifactSlug(artifact)
 	if !ok {
 		return Ref{}, false
 	}
-	return Ref{Kind: "artifact", Session: session, ID: slug}, true
+	return Ref{Kind: "artifact", Session: session, ID: slug, Pin: version}, true
 }
 
-// parseArtifactSlug reads a slug as a reference writes it, whole, with an optional `@v` version.
-func parseArtifactSlug(value string) (string, bool) {
-	slug, version, versioned := strings.Cut(value, "@")
+// parseArtifactSlug reads a slug as a reference writes it, whole, with an optional `@v` version,
+// and the version's number (versionNumber), 0 where it writes none.
+func parseArtifactSlug(value string) (string, int, bool) {
+	slug, written, versioned := strings.Cut(value, "@")
+	version := 0
 	if versioned {
-		number, ok := strings.CutPrefix(version, "v")
+		number, ok := strings.CutPrefix(written, "v")
 		if !ok || !versionPattern.MatchString(number) {
-			return "", false
+			return "", 0, false
 		}
+		version = versionNumber(number)
 	}
 	if !artifactSlugPattern.MatchString(slug) {
-		return "", false
+		return "", 0, false
 	}
-	return slug, true
+	return slug, version, true
 }
 
-// ArtifactPin is the version a reference to an artifact pins, as written: `@v<N>` after a
-// `dispatch://` reference's slug (parseArtifactSlug), and on a dashboard page `?v=<N>`, or
-// `?version=<N>` on a project's document page, its query read as the dashboard reads one
-// (parseServer, searchParams). raw is the reference and ref what ParseRef answered for it, whose
-// Project says which of the two a page names its version by. It is 0 where the reference pins
-// none, or pins a number no version can hold: a version's number is an integer column's, from 1
-// to math.MaxInt32. ParseRef reads the version and keeps none of it in the Ref it answers, since
-// the graph keys an artifact and every version of it as one target (TargetID), so the pin is read
-// again here from the reference as ParseRef cut it (ReferenceAt).
-func ArtifactPin(raw string, ref Ref) int {
-	written := ReferenceAt(strings.TrimSpace(raw), 0)
-	var version string
-	if rest, ok := strings.CutPrefix(written, "dispatch://"); ok {
-		_, version, _ = strings.Cut(rest[strings.LastIndexByte(rest, '/')+1:], "@v")
-	} else if page, err := url.Parse(written); err == nil {
-		param := "v"
-		if ref.Project != "" {
-			param = "version"
-		}
-		version = searchParams(page.RawQuery).Get(param)
-	}
-	number, err := strconv.Atoi(version)
+// versionNumber is the version that written, a page's version parameter or the digits of an `@v`
+// pin, names: its number, or 0 where it is empty, is no decimal, or is a number no version can
+// hold, since a version's number is an integer column's, from 1 to math.MaxInt32. A reference
+// that pins such a number still names its artifact, as the grammar reads it.
+func versionNumber(written string) int {
+	number, err := strconv.Atoi(written)
 	if err != nil || number < 1 || number > math.MaxInt32 {
 		return 0
 	}
@@ -677,10 +699,11 @@ func decodeItemID(value string) (string, bool) {
 
 // parseServer reads a dashboard URL of one of origins, against that origin with its own base path,
 // as the dashboard's `referenceRouteFromHref` reads it: the key and the path's item id as written,
-// the query as `searchParams` reads it, a version a positive decimal, and a `#b-` fragment on a
-// document page as documentPage reads it and on an issue ask's, comment's or message's page as
-// pageBlock reads it. A URL holding a control character, or of no origin's scheme and host
-// (Origins.base), names nothing; net/url refuses only the ASCII control characters.
+// the query as `searchParams` reads it, a version a positive decimal (a document's in its Pin,
+// which locateSpan moves beside the Ref), and a `#b-` fragment on a document page as documentPage
+// reads it and on an issue ask's, comment's or message's page as pageBlock reads it. A URL
+// holding a control character, or of no origin's scheme and host (Origins.base), names nothing;
+// net/url refuses only the ASCII control characters.
 func parseServer(raw string, origins Origins) (Ref, bool) {
 	if len(origins.urls) == 0 || hasControl(raw) {
 		return Ref{}, false
@@ -714,11 +737,12 @@ func parseServer(raw string, origins Origins) (Ref, bool) {
 		// A document page of the issue, which `dispatch search` links to with the item in its query
 		// for an anchored comment or ask.
 		case len(parts) == 3 && parts[2] == "spec":
-			return documentPage(Ref{Kind: "artifact", IssueKey: key, ID: "spec"}, query, "v", value)
+			return documentPage(Ref{Kind: "artifact", IssueKey: key, ID: "spec", Pin: versionNumber(query.Get("v"))}, query, "v", value)
 		// The Decisions tab, a view of the issue's decisions.md: its page names that document,
-		// whatever its fragment, as the dashboard and the agent client read it.
+		// whatever its fragment, as the dashboard and the agent client read it, and the version it
+		// pins is its `?v=` (versionNumber), as on the spec page.
 		case len(parts) == 3 && parts[2] == "decisions":
-			return Ref{Kind: "artifact", IssueKey: key, ID: "decisions-md"}, true
+			return Ref{Kind: "artifact", IssueKey: key, ID: "decisions-md", Pin: versionNumber(query.Get("v"))}, true
 		// A document of the issue by slug, under each segment the dashboard reads, `artifacts` and
 		// the singular `artifact` it opens as the same page, which the dashboard's pages file names
 		// (issueDocumentSegments).
@@ -727,10 +751,11 @@ func parseServer(raw string, origins Origins) (Ref, bool) {
 			if err != nil || !artifactSlugPattern.MatchString(slug) {
 				return Ref{}, false
 			}
-			if version := query.Get("v"); version != "" && !versionPattern.MatchString(version) {
+			version := query.Get("v")
+			if version != "" && !versionPattern.MatchString(version) {
 				return Ref{}, false
 			}
-			return documentPage(Ref{Kind: "artifact", IssueKey: key, ID: slug}, query, "v", value)
+			return documentPage(Ref{Kind: "artifact", IssueKey: key, ID: slug, Pin: versionNumber(version)}, query, "v", value)
 		case len(parts) == 4 && (parts[2] == "asks" || parts[2] == "comments" || parts[2] == "messages"):
 			if id, ok := itemSegment(parts[3]); ok {
 				return pageBlock(Ref{Kind: strings.TrimSuffix(parts[2], "s"), IssueKey: key, ID: id}, value), true
@@ -749,10 +774,11 @@ func parseServer(raw string, origins Origins) (Ref, bool) {
 	if err != nil || !artifactSlugPattern.MatchString(slug) {
 		return Ref{}, false
 	}
-	if version := query.Get("version"); version != "" && !versionPattern.MatchString(version) {
+	version := query.Get("version")
+	if version != "" && !versionPattern.MatchString(version) {
 		return Ref{}, false
 	}
-	return documentPage(Ref{Kind: "artifact", Project: parts[1], ID: slug}, query, "version", value)
+	return documentPage(Ref{Kind: "artifact", Project: parts[1], ID: slug, Pin: versionNumber(version)}, query, "version", value)
 }
 
 // documentPage reads a document page of an issue or a project: the item its query names, as
@@ -803,13 +829,14 @@ func agentArtifactPage(sessionSegment, slugSegment string, query url.Values) (Re
 	if err != nil || !artifactSlugPattern.MatchString(slug) {
 		return Ref{}, false
 	}
-	if version := query.Get("v"); version != "" && !versionPattern.MatchString(version) {
+	version := query.Get("v")
+	if version != "" && !versionPattern.MatchString(version) {
 		return Ref{}, false
 	}
 	if query.Has("comment") || query.Has("ask") {
 		return Ref{}, false
 	}
-	return Ref{Kind: "artifact", Session: session, ID: slug}, true
+	return Ref{Kind: "artifact", Session: session, ID: slug, Pin: versionNumber(version)}, true
 }
 
 // documentItem is the one link rule every Dispatch URL parser applies: `?comment=` or `?ask=` on a

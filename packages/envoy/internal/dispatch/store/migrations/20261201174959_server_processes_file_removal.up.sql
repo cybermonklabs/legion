@@ -1,8 +1,8 @@
 -- 20261201174959_server_processes_file_removal.up.sql
--- INFRA-4892: whether each registered server process (migration 0135, internal/dispatch/processes)
--- is of a build that takes part in the removal of a deleted file's objects from the files bucket
--- (artifact_object_removals, 20261201174912), so the removal pass of this build knows while a
--- process of an earlier build, which does not, serves the same database.
+-- server_processes (migration 0135, internal/dispatch/processes) gains file_removal: whether each
+-- registered server process is of a build that takes part in the removal of a deleted file's
+-- objects from the files bucket (artifact_object_removals, 20261201174912), so the removal pass of
+-- this build knows while a process of an earlier build, which does not, serves the same database.
 --
 -- file_removal 1 is a build whose upload of a file, after it has put the file's object in the
 -- store, takes the lock of the object's hash in the transaction that writes the version naming

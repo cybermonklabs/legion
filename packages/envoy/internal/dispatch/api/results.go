@@ -1389,9 +1389,8 @@ func nonNilStrings(values []string) []string {
 // ARTIFACT_DELETED in that version's words, with its mark and its number
 // (fileVersionDeletedError), since it names bytes the delete removed, which the page draws as
 // Deleted. A pin of a live version, or of a number the image has no version of, is taken as the
-// image stands. So a check result whose screenshot names what a delete took is refused
-// (dispatch://INFRA-4892/spec R7). The image and the version a screenshot pins are read in one
-// statement.
+// image stands. So a check result whose screenshot names what a delete took is refused. The
+// image and the version a screenshot pins are read in one statement.
 func (s *server) refuseResultScreenshots(ctx context.Context, q queryer, issueKey, checkIssueKey string, screenshots []string) error {
 	var deleted error
 	for _, screenshot := range screenshots {
@@ -1434,17 +1433,17 @@ func (s *server) refuseResultScreenshots(ctx context.Context, q queryer, issueKe
 }
 
 // screenshotImage is the image document a result's screenshot names: the issue and the slug of
-// its dispatch:// reference, read by text.ParseRef with no origins, so a reference pinned to a
-// version names its image as an unpinned one does, and pin, the version it pins
-// (text.ArtifactPin), 0 where it pins none. ok is false for a screenshot that names no artifact of
-// an issue. The record holds each screenshot to it (refuseResultScreenshots), and an image's
+// its dispatch:// reference, read by text.ParseRefVersion with no origins, so a reference pinned
+// to a version names its image as an unpinned one does, and pin, the version it pins as that
+// parse reads it, 0 where it pins none. ok is false for a screenshot that names no artifact of an
+// issue. The record holds each screenshot to it (refuseResultScreenshots), and an image's
 // references answer finds the results that name it by it (artifactScreenshots).
 func screenshotImage(screenshot string) (issueKey, slug string, pin int, ok bool) {
-	ref, parsed := text.ParseRef(screenshot, text.Origins{})
+	ref, pin, parsed := text.ParseRefVersion(screenshot, text.Origins{})
 	if !parsed || ref.Kind != "artifact" || ref.IssueKey == "" {
 		return "", "", 0, false
 	}
-	return ref.IssueKey, ref.ID, text.ArtifactPin(screenshot, ref), true
+	return ref.IssueKey, ref.ID, pin, true
 }
 
 // readThroughPullRequests teaches Dispatch the pull requests GitHub names for a result's

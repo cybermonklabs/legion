@@ -3,7 +3,7 @@
 # end against a running server, as an agent and a person meet them: `DELETE /api/v1/artifacts/{id}`,
 # `DELETE /api/v1/artifacts/{id}/versions/{number}`, `dispatch artifact-delete` with and without
 # `--version`, and what every other route keyed by the file answers once it is deleted. Its rows
-# are the rows of the check c-harness of dispatch://INFRA-4892:
+# are:
 #
 #   agent-deletes      the agent's bearer deletes a file, an image and a file of a closed issue,
 #                      each answering 204 and then 410 ARTIFACT_DELETED naming the agent.
@@ -16,7 +16,8 @@
 #                      references, which answer as for the live file; where the live file gets a
 #                      refusal the deleted one gets the same; the two delete routes go to the
 #                      deleted file alone and answer 204 with no new event; and the count of routes
-#                      sent equals the count listed, which is not zero.
+#                      whose deleted file's answer came back equals the count listed, which is not
+#                      zero.
 #   version            `dispatch artifact-delete --version 1` of a file of two versions: its lines,
 #                      version 1 then 410 by id and by slug and version 2 200 with its bytes; the
 #                      latest version refused 409 ARTIFACT_VERSION_LATEST by the route and by the
@@ -552,16 +553,17 @@ subscribe_writer() {
 
 # walk_route AS OWNER METHOD PATH: one route of the walk for the deleted file ($gone_id, slug
 # $gone_slug) and the live one ($live_id, $live_slug) of OWNER, as AS, under the check's rule. Each
-# route sent adds a line to $rowdir/sent-AS-OWNER.
+# route whose deleted file's answer came back adds a line to $rowdir/sent-AS-OWNER (answered), so a
+# route the walk could not send, or did not reach, is missing from the count walk makes.
 walk_route() {
   local as="$1" owner="$2" method="$3" path="$4" label live_status live_code got_code before
   label="$method $path of ${owner%%:*} file as $as"
-  printf '%s %s\n' "$method" "$path" >>"$rowdir/sent-$as-${owner%%:*}"
   case "$method $path" in
     "DELETE /api/v1/artifacts/{id}" | "DELETE /api/v1/artifacts/{id}/versions/{number}")
       removals "$owner" "$gone_id"
       before="$removed"
       send_route "$as" "$method" "$path" "$gone_id" "$gone_slug"
+      answered "$as" "$owner" "$method" "$path"
       want_status 204 "$row" "$label answers 204 for the deleted file"
       removals_are "$owner" "$gone_id" "$before" "$label appends no event"
       return
@@ -577,6 +579,7 @@ walk_route() {
     fail "$row" "$label: the live file's answer" "no such route: $(body)"
   fi
   send_route "$as" "$method" "$path" "$gone_id" "$gone_slug"
+  answered "$as" "$owner" "$method" "$path"
   got_code="$(answer_code)"
   if [[ "$live_status" != 2?? ]]; then
     [[ "$status" == "$live_status" && "$got_code" == "$live_code" ]] ||
@@ -595,8 +598,16 @@ walk_route() {
   esac
 }
 
-# walk AS OWNER: the whole walk as AS over OWNER's two files, then the count of the routes sent
-# against the count listed.
+# answered AS OWNER METHOD PATH: where the last request, the deleted file's, got an HTTP answer,
+# adds METHOD PATH to $rowdir/sent-AS-OWNER, the routes walk counts as sent; a request curl could
+# not make, or one no answer came back to (status 000), adds nothing.
+answered() {
+  [[ "$status" =~ ^[0-9]{3}$ && "$status" != 000 ]] || return 0
+  printf '%s %s\n' "$3" "$4" >>"$rowdir/sent-$1-${2%%:*}"
+}
+
+# walk AS OWNER: the whole walk as AS over OWNER's two files, then the count of the routes whose
+# deleted file's answer came back against the count listed.
 walk() {
   local method path sent listed
   : >"$rowdir/sent-$1-${2%%:*}"
@@ -762,7 +773,8 @@ row_whole() {
     "the second deletes appended no artifact.removed"
 }
 
-# document: a document's version is refused, and the document's own delete is INFRA-6655's.
+# document: a document's version is refused, and the agent's delete takes the document as a
+# document's delete does.
 row_document() {
   tree
   document "issue:$key" design.md "# Design

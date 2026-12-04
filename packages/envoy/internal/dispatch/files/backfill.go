@@ -122,6 +122,25 @@ func (r *PassReport) fail(out io.Writer, id string, err error) {
 	fmt.Fprintf(out, "FAILED version %s: %v\n", id, err)
 }
 
+// failWhereHeld is the pass's answer to err, the store's failure on the object of the version id,
+// listed under the hash sha: a cancelled context stops the pass with its own error; else the row
+// is read again (rowStillHoldsHash), and err counts as a failure of the pass only where the row
+// still holds sha. A row a delete took since the pass listed it holds no hash, its object gone or
+// going with the delete, and is passed over as no failure. A failure of that read stops the pass.
+func (r *PassReport) failWhereHeld(ctx context.Context, db rowReader, out io.Writer, id, sha string, err error) error {
+	if ctx.Err() != nil {
+		return ctx.Err()
+	}
+	holds, holdsErr := rowStillHoldsHash(ctx, db, id, sha)
+	if holdsErr != nil {
+		return fmt.Errorf("version %s: %w", id, holdsErr)
+	}
+	if holds {
+		r.fail(out, id, err)
+	}
+	return nil
+}
+
 // PassOptions is what a caller sets for one run of BackfillRows, RestoreRows or VerifyRows, an
 // argument of each call rather than a package variable, so tests that run beside each other each
 // pass their own. Production passes the zero value.
@@ -316,15 +335,8 @@ func RestoreRows(ctx context.Context, pool Querier, store Store, out io.Writer, 
 		cursor = version
 		body, err := ReadAll(ctx, store, *version.sha)
 		if err != nil {
-			if ctx.Err() != nil {
-				return report, ctx.Err()
-			}
-			holds, holdsErr := rowStillHoldsHash(ctx, pool, version.id, *version.sha)
-			if holdsErr != nil {
-				return report, fmt.Errorf("version %s: %w", version.id, holdsErr)
-			}
-			if holds {
-				report.fail(out, version.id, err)
+			if stop := report.failWhereHeld(ctx, pool, out, version.id, *version.sha, err); stop != nil {
+				return report, stop
 			}
 			continue
 		}
@@ -371,15 +383,8 @@ func VerifyRows(ctx context.Context, pool Querier, store Store, out io.Writer, o
 	for _, r := range pending {
 		options.betweenReadAndWrite(ctx, r.id)
 		if err := Verify(ctx, store, r.sha); err != nil {
-			if ctx.Err() != nil {
-				return report, ctx.Err()
-			}
-			holds, holdsErr := rowStillHoldsHash(ctx, pool, r.id, r.sha)
-			if holdsErr != nil {
-				return report, fmt.Errorf("version %s: %w", r.id, holdsErr)
-			}
-			if holds {
-				report.fail(out, r.id, err)
+			if stop := report.failWhereHeld(ctx, pool, out, r.id, r.sha, err); stop != nil {
+				return report, stop
 			}
 			continue
 		}

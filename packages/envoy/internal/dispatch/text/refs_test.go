@@ -139,8 +139,8 @@ func TestReferenceAtIsWhatExtractReadsInTheSharedTextTable(t *testing.T) {
 				}
 				continue
 			}
-			if again := ExtractAt(reference, NewOrigins(server)); len(again) != 1 || again[0] != (Located{Ref: located.Ref}) {
-				t.Errorf("ReferenceAt(%q, %d) = %q, which reads as %#v, want %#v", row.Body, located.Offset, reference, again, located.Ref)
+			if again := ExtractAt(reference, NewOrigins(server)); len(again) != 1 || again[0] != (Located{Ref: located.Ref, Version: located.Version}) {
+				t.Errorf("ReferenceAt(%q, %d) = %q, which reads as %#v, want %#v at version %d", row.Body, located.Offset, reference, again, located.Ref, located.Version)
 			}
 		}
 	}
@@ -843,12 +843,13 @@ func TestExtractParsesAgentArtifactReferences(t *testing.T) {
 	}
 }
 
-// The version a reference to an artifact pins is read as ParseRef reads the reference: `@v<N>`
-// after a `dispatch://` slug, `?v=` on an issue's or an agent's page and `?version=` on a
+// The version a reference to an artifact pins is read by the parse that reads the reference:
+// `@v<N>` after a `dispatch://` slug, `?v=` on an issue's or an agent's page and `?version=` on a
 // project's document page, its query decoded as the dashboard decodes one. A reference that pins
 // nothing, a page's parameter of the other kind of page, and a number past what a version's
-// integer column holds all pin nothing.
-func TestArtifactPinReadsTheVersionAReferencePins(t *testing.T) {
+// integer column holds all pin nothing. The Ref is ParseRef's, which holds no pin, and ExtractAt
+// reads the same version in text.
+func TestParseRefVersionReadsTheVersionAReferencePins(t *testing.T) {
 	const server = "https://dispatch.example"
 	for raw, want := range map[string]int{
 		"dispatch://CORE-1/artifact/shot-png":                           0,
@@ -867,14 +868,22 @@ func TestArtifactPinReadsTheVersionAReferencePins(t *testing.T) {
 		server + "/issues/CORE-1/artifacts/shot-png?v=7&v=8":            7,
 		server + "/issues/CORE-1/artifacts/shot-png?v=2147483648":       0,
 		server + "/projects/CORE/documents/shot-png?x=1&version=9#b-a1": 9,
+		server + "/issues/CORE-1/decisions":                             0,
+		server + "/issues/CORE-1/decisions?v=3":                         3,
 	} {
-		ref, ok := ParseRef(raw, NewOrigins(server))
+		ref, got, ok := ParseRefVersion(raw, NewOrigins(server))
 		if !ok || ref.Kind != "artifact" {
-			t.Errorf("ParseRef(%q) = %#v, %t; want an artifact", raw, ref, ok)
+			t.Errorf("ParseRefVersion(%q) = %#v, %t; want an artifact", raw, ref, ok)
 			continue
 		}
-		if got := ArtifactPin(raw, ref); got != want {
-			t.Errorf("ArtifactPin(%q) = %d; want %d", raw, got, want)
+		if got != want {
+			t.Errorf("ParseRefVersion(%q) pins %d; want %d", raw, got, want)
+		}
+		if plain, _ := ParseRef(raw, NewOrigins(server)); ref != plain || ref.Pin != 0 {
+			t.Errorf("ParseRefVersion(%q) = %#v; want ParseRef's %#v, with no pin", raw, ref, plain)
+		}
+		if located := ExtractAt(raw, NewOrigins(server)); len(located) != 1 || located[0].Ref != ref || located[0].Version != want {
+			t.Errorf("ExtractAt(%q) = %#v; want %#v at version %d", raw, located, ref, want)
 		}
 	}
 }

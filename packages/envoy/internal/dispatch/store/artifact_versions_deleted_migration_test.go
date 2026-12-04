@@ -10,7 +10,7 @@ import (
 
 // artifactVersionsDeletedVersion is the migration that gives a file's version its tombstone:
 // deleted_at, deleted_by, and the checks that hold a deleted version to both and to no bytes and
-// no hash (INFRA-4892).
+// no hash.
 const artifactVersionsDeletedVersion = 20261201174845
 
 // TestFileDeleteARowHoldsNoBytesOnceDeleted: two versions of a file stored before the migration,
