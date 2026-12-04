@@ -1540,7 +1540,7 @@ func undecidedReason(row record.PhaseRow, pr record.PullRequest) string {
 // request event moves the issue on a completion recorded before it only through
 // heldImplementationReady.
 func (e *Engine) implementationReady(ctx context.Context, tx pgx.Tx, s TaskScope, row record.PhaseRow, pr *record.PullRequest) error {
-	return e.transition(ctx, tx, s, TriggerImplementationReady, "", row, pr, "")
+	return e.transition(ctx, tx, s, TriggerImplementationReady, record.TaskPlace{}, row, pr, "")
 }
 
 // heldImplementationReady moves s's task on the completion its implementer's row holds, the row
@@ -1596,9 +1596,9 @@ func (e *Engine) settleReview(ctx context.Context, tx pgx.Tx, s TaskScope, row r
 		if lingers, err := record.TreeLingers(ctx, e.store, tx, issue.Tree); err != nil || lingers {
 			return false, err
 		}
-		return true, e.transition(ctx, tx, s, TriggerReviewRejected, "", row, pr, row.Decision.Body)
+		return true, e.transition(ctx, tx, s, TriggerReviewRejected, record.TaskPlace{}, row, pr, row.Decision.Body)
 	case roundApproved:
-		return true, e.transition(ctx, tx, s, TriggerReviewApproved, "", row, pr, "")
+		return true, e.transition(ctx, tx, s, TriggerReviewApproved, record.TaskPlace{}, row, pr, "")
 	case roundStuck:
 		if r.cause == stuckMergeState {
 			return false, e.tellStuckMergeState(ctx, tx, issue, row, r, by)
