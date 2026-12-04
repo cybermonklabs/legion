@@ -11,7 +11,7 @@ import (
 
 // deliveryBranchVersion is the version of the migration this file tests, so the test can migrate
 // through everything before it whatever lands beside it.
-const deliveryBranchVersion = 20261203040816
+const deliveryBranchVersion = 20261204000300
 
 // The branch of the task a delivery's step is of (supervise.Delivery.Branch) reaches the store
 // with the delivery and comes back from it, through a re-put that replaces the delivery: a

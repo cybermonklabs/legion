@@ -43,7 +43,7 @@ const (
 // branch refusals' and 20261202072700_pull_requests_by_task's, which write no check, and the task
 // copies', which writes the check again last, over the seeded merge read, which both lists keep.
 // The store holds no migration above 20261203030347, so not the sixth, 20261203035000_task_held,
-// the seventh, 20261203040816_delivery_branch, or the eighth, 20261203085337_phase_step_key,
+// the seventh, 20261203085337_phase_step_key, or the eighth, 20261204000300_delivery_branch,
 // whose own ways back would run before theirs. It is then exactly the store the release before
 // migrated, every migration below this one, which is the store that release boots on.
 //
@@ -165,7 +165,7 @@ func TestTheMigrationOfMergedNewWork(t *testing.T) {
 // outbox kinds', the stacked merge record's 20261203030000_merged_into_issue_base, the branch
 // refusals', 20261202072700_pull_requests_by_task's and then the task copies'. The store holds no
 // migration above 20261203030347, so not 20261203035000_task_held,
-// 20261203040816_delivery_branch or 20261203085337_phase_step_key, whose own ways back would run
+// 20261203085337_phase_step_key or 20261204000300_delivery_branch, whose own ways back would run
 // before theirs. So the release before done-by-checks is the database of every migration below
 // 20261201223437.
 //

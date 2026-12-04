@@ -1,4 +1,4 @@
--- 20261203040816_delivery_branch.up.sql — the branch of the task whose step a claim's pending
+-- 20261204000300_delivery_branch.up.sql — the branch of the task whose step a claim's pending
 -- task starts.
 --
 -- pending_task_deliveries.branch is the branch of the task whose step the pending task starts
@@ -19,6 +19,6 @@
 -- begin;
 -- update outbox set payload = payload - 'branch' where kind = 'supervise' and payload ? 'branch';
 -- alter table pending_task_deliveries drop column if exists branch;
--- delete from schema_version where version = 20261203040816;
+-- delete from schema_version where version = 20261204000300;
 -- commit;
 alter table pending_task_deliveries add column branch text not null default '';
