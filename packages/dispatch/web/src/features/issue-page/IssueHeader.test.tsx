@@ -27,6 +27,7 @@ import {
 import { keyedAttempt } from "../../__tests__/keyed-attempt";
 import { pickNamed } from "../../__tests__/list-picks";
 import { answerRequests } from "../../__tests__/network";
+import { expectShape, stopBefore } from "../../__tests__/pill-shape-utilities";
 import {
   artifactRecordHandler,
   decisionsAndReadMarkHandlers,
@@ -46,6 +47,7 @@ import type {
   StatusChangeAnswer,
   UserIssueState,
 } from "../../api/types";
+import { pageStatusPillClassName, pillShapeClassName } from "../../components/Pill";
 import { subsetRanges } from "../../fonts/inter/subset-script";
 import {
   answerStatusChanges,
@@ -333,6 +335,39 @@ test("the header updates whose turn when a human clarification is latest", async
     );
   } finally {
     view.unmount();
+    restore();
+  }
+});
+
+// Waiting on you is a control in the pill's shape (INFRA-7677's census row 32): it stays a button
+// named by its words and its count, Tab reaches it from the properties row's control before it,
+// and it draws the shared one-line pill (`pillShapeClassName`) with no padding, font size or line
+// height of its own over it.
+test("Waiting on you keeps its name and focus and takes the pill shape", async () => {
+  const user = userEvent.setup();
+  const restore = stubHeader({
+    ...issue,
+    open_asks: [{ ...openIssueAsk, last_reply: null, waiting_on: "human" as const }],
+  });
+  const view = renderHeader("/issues/CORE-1");
+  // The assignee control before the count reads the people list as the focus reaches it; this
+  // row reads none of it, so the read is held and draws nothing.
+  const listUsers = spyOn(api, "listUsers").mockImplementation(
+    () => Promise.withResolvers<never>().promise
+  );
+
+  try {
+    // The count is an element of its own inside the words, and this harness's name computation
+    // spaces it as it would a block ("Waiting on you ( 1 )"), so either spacing names it.
+    const waiting = await screen.findByRole("button", { name: /^Waiting on you \(\s*1\s*\)$/ });
+    expect(waiting.tagName).toBe("BUTTON");
+    act(() => stopBefore(screen.getByTestId("issue-state-actions"), waiting).focus());
+    await user.tab();
+    expect(document.activeElement).toBe(waiting);
+    expectShape(waiting, pillShapeClassName);
+  } finally {
+    view.unmount();
+    listUsers.mockRestore();
     restore();
   }
 });
@@ -640,6 +675,34 @@ test("the header keeps state actions available while approval awaits", async () 
     // Close is an action, not a property, so it sits behind row one's one actions control.
     await openIssueActions();
     expect(screen.getByRole("button", { name: "Close issue" })).not.toBeNull();
+  } finally {
+    view.unmount();
+    restore();
+  }
+});
+
+// The status is a `<select>` inside a `<label>` in the page's status pill (INFRA-7677's census row
+// 31): the select keeps its name, its value and its place in the header's Tab order, and the
+// label around it draws the page's status pill (`pageStatusPillClassName`) with no padding, font
+// size or line height of its own over it.
+test("the status keeps its select, its name and Tab, and its label takes the page's status pill", async () => {
+  const user = userEvent.setup();
+  const restore = stubHeader(issue);
+  const view = renderHeader("/issues/CORE-1/conversation");
+
+  try {
+    await screen.findByRole("heading", { level: 1, name: issue.title });
+    const status = within(screen.getByTestId("issue-state-actions")).getByRole("combobox", {
+      name: "Status",
+    });
+    expect(status.tagName).toBe("SELECT");
+    act(() => stopBefore(screen.getByTestId("issue-header"), status).focus());
+    await user.tab();
+    expect(document.activeElement).toBe(status);
+    expect(status).toHaveValue(issue.status);
+    const label = status.closest("label");
+    if (label === null) throw new Error("the status select has no label around it");
+    expectShape(label, pageStatusPillClassName(issue.status));
   } finally {
     view.unmount();
     restore();

@@ -19,6 +19,7 @@ import { ControlRow } from "../../components/ControlRow";
 import { filterChips } from "../../components/filter-chips";
 import { MultiSelect } from "../../components/MultiSelect";
 import { PanelTrigger } from "../../components/PanelTrigger";
+import { pillShapeClassName } from "../../components/Pill";
 import { QueryError } from "../../components/QueryError";
 import { SearchBox } from "../../components/SearchBox";
 import { useNestedPanels } from "../../components/useNestedPanels";
@@ -228,7 +229,7 @@ function ResultOption({
         }`}
       >
         {kind === undefined ? null : <RefKindIcon kind={kind} />}
-        <span className={`rounded-full px-2 py-0.5 font-medium ${badgeLow.bg} ${badgeLow.text}`}>
+        <span className={`${pillShapeClassName} ${badgeLow.bg} ${badgeLow.text}`}>
           {kind === undefined ? result.kind : kindLabel(kind)}
         </span>
         {result.artifact === undefined ? null : (
@@ -1052,9 +1053,7 @@ function PaletteDialog({
                         {header.name}
                       </span>
                       {header.status === undefined ? null : (
-                        <span
-                          className={`rounded-full px-2 py-0.5 font-medium ${badgeLow.bg} ${badgeLow.text}`}
-                        >
+                        <span className={`${pillShapeClassName} ${badgeLow.bg} ${badgeLow.text}`}>
                           {statusText(header.status)}
                         </span>
                       )}

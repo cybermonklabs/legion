@@ -28,7 +28,7 @@ import { inboxPane, selectRow } from "./inbox-pane";
 import { agentRowId, newestDeliveryOf, seedAgentThread } from "./inbox-threads";
 import { expectConsecutiveLinksClear, expectUncovered } from "./layout";
 import { connect, isLiveSocketUrl, watchLiveSockets } from "./live-socket-watch";
-import { FRONT_LIVE_VIEW, frontLiveView } from "./live-views";
+import { FRONT_LIVE_VIEW, frontLiveView, longReplay, scrollThreadTo } from "./live-views";
 import { selectMention } from "./mention";
 import { keyboardFollowsFocus, PHONE_KEYBOARD } from "./phone-keyboard";
 import { dropPicture, MESSAGE_REFUSED, navigateInApp, pastePicture, refusePosts } from "./sends";
@@ -149,28 +149,6 @@ function liveTurn(
     seq,
     v: 1,
   };
-}
-
-/** A replay long enough that the thread must scroll at any viewport: forty turns of prose. */
-function longReplay(sessionID: string): Record<string, unknown> {
-  const frames = Array.from({ length: 40 }, (_, index) => ({
-    kind: "message",
-    message: {
-      at: 1_000 + index * 1_000,
-      id: `m${index}`,
-      parts: [
-        {
-          text: `Turn ${index}: ${"the relay carries this turn to the viewer. ".repeat(4)}`,
-          type: "text",
-        },
-      ],
-      role: index % 2 === 0 ? "user" : "assistant",
-      streaming: false,
-    },
-    seq: index + 1,
-    v: 1,
-  }));
-  return { frames, session_id: sessionID, v: 1 };
 }
 
 /** The short `replay`'s turns, re-dated into the middle of `longReplay`'s forty: the same folded
@@ -295,28 +273,6 @@ async function expectViewportBound(page: Page): Promise<void> {
     .evaluate((thread) => thread.scrollTo(0, 0));
   await expect(page.getByText("Turn 0:")).toBeInViewport();
   expect((await liveViewLayout(page)).composerBottom).toBe(layout.composerBottom);
-}
-
-/** Scrolls the thread the way a reader does, and waits for the scroll event to be delivered
- *  before going on. The thread follows its bottom only once that event has told it the reader is
- *  there, and WebKit delivers scroll events a frame later than Chromium: a keyboard raised before
- *  delivery raced the event and left the newest turn behind in about half of WebKit's runs. */
-async function scrollThreadTo(page: Page, top: number | "bottom"): Promise<void> {
-  await frontLiveView(page)
-    .getByTestId("agent-thread")
-    .evaluate(
-      (thread, target) =>
-        new Promise<void>((resolve) => {
-          const to = target === "bottom" ? thread.scrollHeight - thread.clientHeight : target;
-          if (Math.abs(thread.scrollTop - to) < 1) {
-            resolve();
-            return;
-          }
-          thread.addEventListener("scroll", () => resolve(), { once: true });
-          thread.scrollTo(0, to);
-        }),
-      top
-    );
 }
 
 /** Whether <main> carries a keyboard cap, and whether that cap is at or below <main>'s own

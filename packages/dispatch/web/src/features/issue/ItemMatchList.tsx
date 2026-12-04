@@ -2,6 +2,7 @@ import type { ReactNode } from "react";
 import { Link } from "react-router-dom";
 
 import type { IDCandidate } from "../../api/types";
+import { pillShapeClassName } from "../../components/Pill";
 import { badgeLow, textMutedOnCanvas } from "../../theme/classes";
 import {
   linkHoverText,
@@ -100,7 +101,7 @@ function ItemMatch({ candidate }: { candidate: IDCandidate }): ReactNode {
       <div
         className={`flex min-w-0 flex-wrap items-center gap-x-2 gap-y-0.5 text-xs ${textMutedOnCanvas}`}
       >
-        <span className={`rounded-full px-2 py-0.5 font-medium ${badgeLow.bg} ${badgeLow.text}`}>
+        <span className={`${pillShapeClassName} ${badgeLow.bg} ${badgeLow.text}`}>
           {candidateNoun[candidate.kind]}
         </span>
         {owner === undefined ? null : (

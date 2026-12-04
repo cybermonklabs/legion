@@ -2,6 +2,7 @@ import { actorActText } from "@legion/contracts/actor-label";
 import { Fragment, type ReactNode } from "react";
 
 import type { SearchAsk } from "../../api/types";
+import { pillShapeClassName } from "../../components/Pill";
 import { badgeLow, textMutedOnSelectedCard, textPrimaryOnSurface } from "../../theme/classes";
 import { textSecondaryOnSurface } from "../../theme/shell-classes";
 import { AskResolutionLine } from "../refs/AgentName";
@@ -48,7 +49,7 @@ export function AskHitStatus({
       className={`mt-1 min-w-0 text-xs ${muted ? textMutedOnSelectedCard : textSecondaryOnSurface}`}
     >
       <div className="flex min-w-0 flex-wrap items-center gap-x-2 gap-y-0.5">
-        <span className={`rounded-full px-2 py-0.5 font-medium ${badgeLow.bg} ${badgeLow.text}`}>
+        <span className={`${pillShapeClassName} ${badgeLow.bg} ${badgeLow.text}`}>
           {askStateLabel(ask)}
         </span>
         {ask.state === "resolved" && resolution !== undefined ? (

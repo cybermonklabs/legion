@@ -1,6 +1,7 @@
 import type { ReferenceReading } from "@legion/contracts";
 import { type ReactNode, useMemo, useState } from "react";
 
+import { pillWrapShapeClassName } from "../../components/Pill";
 import { useSettled } from "../../hooks/useSettled";
 import {
   badgeMed,
@@ -156,7 +157,7 @@ function DraftReferencePill({ pill }: { pill: ReferencePill }): ReactNode {
   const [anchor, setAnchor] = useState<HTMLAnchorElement | null>(null);
   return (
     <a
-      className={`rounded-full border px-2 py-1 text-xs font-medium ${referencePillBorder} ${surfaceRecessedBg} ${badgeMed.text} ${controlHoverBorder}`}
+      className={`${pillWrapShapeClassName()} gap-1 border ${referencePillBorder} ${surfaceRecessedBg} ${badgeMed.text} ${controlHoverBorder}`}
       href={pill.href}
       ref={setAnchor}
     >

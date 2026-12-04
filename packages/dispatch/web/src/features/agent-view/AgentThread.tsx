@@ -16,6 +16,7 @@ import type { AgentStreamCommand, MessageDeliveryMode } from "@legion/contracts"
 import { type ReactNode, type RefObject, useEffect, useId, useMemo, useRef, useState } from "react";
 
 import { ChevronIcon } from "../../components/DisclosureToggle";
+import { floatingPillClassName } from "../../components/Pill";
 import { RefusableButton } from "../../components/RefusableButton";
 import { TruncatedText } from "../../components/TruncatedText";
 import { useFootInset } from "../../hooks/useFootInset";
@@ -766,7 +767,7 @@ export function AgentThread({
           </ThreadPrimitive.Viewport>
           {follow.atEnd ? null : (
             <button
-              className={`absolute bottom-3 left-1/2 z-10 min-h-11 -translate-x-1/2 rounded-full px-4 text-sm font-semibold whitespace-nowrap shadow-lg ${primaryButtonBg} ${primaryButtonHoverBg}`}
+              className={`${floatingPillClassName} absolute bottom-3 left-1/2 z-10 min-h-11 -translate-x-1/2 font-semibold whitespace-nowrap ${primaryButtonBg} ${primaryButtonHoverBg}`}
               data-testid="jump-to-latest"
               onClick={follow.jumpToEnd}
               ref={jumpRef}

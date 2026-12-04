@@ -28,6 +28,7 @@ import {
   pickNamed,
   textBoxes,
 } from "../../__tests__/list-picks";
+import { stopBefore } from "../../__tests__/pill-shape-utilities";
 import {
   answerAskSnoozes,
   answerInboxDismisses,
@@ -53,6 +54,7 @@ import type {
   IssueDetails,
   MyReplyRow,
 } from "../../api/types";
+import { CONTROL } from "../../components/control-names";
 import { pressMadeIn } from "../../components/focus-place";
 import { warmMarkdownRenderer } from "../refs/markdown-engine";
 import { KeymapProvider } from "../shell/KeymapProvider";
@@ -1156,6 +1158,34 @@ test("the agent narrowing is the row's shared chip, and its press leaves for the
   } finally {
     unmount();
     listAgents.mockRestore();
+    getAsk.mockRestore();
+    getInbox.mockRestore();
+  }
+});
+
+// #3729 draws each filter token with `Chip` through `filterChips` (INFRA-7677's census row 25):
+// the token stays a button named for what its press does, pressed while its narrowing is on,
+// Tab reaches it from the control row's stop before it, and its comfortable size keeps the 44 px
+// touch target.
+test("a filter token keeps its name, Tab and Chip shape", async () => {
+  const user = userEvent.setup();
+  const rows = [issueAsk({ id: "ask-planner", question: "Planner question" })];
+  const getInbox = spyOn(api, "getInbox").mockResolvedValue(rows);
+  const getAsk = mockAskReads(rows);
+  const { unmount } = renderInbox("/?type=question");
+  try {
+    const token = await screen.findByRole("button", { name: "Remove Type: Question filter" });
+    expect(token.tagName).toBe("BUTTON");
+    const row = token.closest<HTMLElement>(`[data-control="${CONTROL.controlRow}"]`);
+    if (row === null) throw new Error("the token is outside the control row");
+    act(() => stopBefore(row, token).focus());
+    await user.tab();
+    expect(document.activeElement).toBe(token);
+    expect(token).toHaveAttribute("aria-pressed", "true");
+    expect(token).toHaveAttribute("data-control", CONTROL.chip);
+    expect(token).toHaveClass("min-h-11");
+  } finally {
+    unmount();
     getAsk.mockRestore();
     getInbox.mockRestore();
   }

@@ -8,7 +8,7 @@ import type {
   ArchitectureTreeNoneRead,
   ArchitectureTreeRetired,
 } from "../../api/types";
-import { StatusPill } from "../../components/Pill";
+import { pillShapeClassName, StatusPill } from "../../components/Pill";
 import { TruncatedText } from "../../components/TruncatedText";
 import { submitOnModifiedEnter } from "../../hooks/submitOnModifiedEnter";
 import { badgeHigh, textPrimaryOnSurface } from "../../theme/classes";
@@ -405,10 +405,7 @@ function RetiredRow({
       <div className="flex flex-wrap items-center gap-x-3 gap-y-2">
         <RowHead issue={issue} />
         {(issue.ids ?? []).map((id) => (
-          <span
-            className={`rounded-full px-2 py-0.5 text-xs font-medium ${badgeHigh.bg} ${badgeHigh.text}`}
-            key={id}
-          >
+          <span className={`${pillShapeClassName} ${badgeHigh.bg} ${badgeHigh.text}`} key={id}>
             retired: {id}
           </span>
         ))}

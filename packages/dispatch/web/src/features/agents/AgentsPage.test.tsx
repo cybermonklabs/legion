@@ -3998,6 +3998,40 @@ test("the broadcast composer shows a selected agent missing from a refilling lis
   }
 });
 
+// #3729 draws each recipient with `Chip` (INFRA-7677's census row 7): the recipient stays a
+// button named by its words and the ✕, Tab reaches it, and its size keeps the 44 px touch target
+// on a narrow or short screen, which a 390 px window is.
+test("a recipient keeps its name, Tab and Chip shape", async () => {
+  const user = userEvent.setup();
+  const page = renderAgents();
+
+  try {
+    const region = await screen.findByRole("region", { name: "Agents" });
+    await user.click(
+      within(region).getByRole("checkbox", { name: "Select Planner for broadcast" })
+    );
+    await user.click(
+      within(region).getByRole("checkbox", { name: "Select Reviewer for broadcast" })
+    );
+    const recipients = within(within(region).getByRole("region", { name: "Broadcast" })).getByRole(
+      "list",
+      { name: "Selected agents" }
+    );
+    const reviewer = within(recipients).getByRole("button", { name: "Reviewer ✕" });
+    expect(reviewer.tagName).toBe("BUTTON");
+    act(() =>
+      within(recipients).getByRole("link", { name: "Open live conversation with Planner" }).focus()
+    );
+    await user.tab();
+    expect(document.activeElement).toBe(reviewer);
+    expect(reviewer).toHaveAttribute("data-control", CONTROL.chip);
+    expect(reviewer).toHaveClass("narrow-or-short:min-h-11");
+  } finally {
+    page.view.unmount();
+    page.restore();
+  }
+});
+
 // A phone's closed composer shows one chip, cut to one line, and a touch reader has no hover to
 // read its title with. A recipient the list could not confirm is named in the notice with its
 // reason, in the page's text: here one is chosen alone, so no "+N" opens the chips either.

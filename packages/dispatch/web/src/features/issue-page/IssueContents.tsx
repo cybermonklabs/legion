@@ -2,7 +2,9 @@ import { useQuery } from "@tanstack/react-query";
 import { type KeyboardEvent, type ReactNode, useEffect, useMemo, useRef, useState } from "react";
 
 import { whoAmIQuery } from "../../api/queries";
+import { pillShapeClassName } from "../../components/Pill";
 import {
+  forcedColorsPressedOutline,
   pageFailedText,
   pageGuideBg,
   pageHairBg,
@@ -354,11 +356,14 @@ export function ContentsList({
         <h2 className={CAP} {...pageChrome}>
           {CONTROL_LABELS.contents}
         </h2>
+        {/* The one-line pill with a border, as the properties row's Waiting on you draws it. The
+            page's pill, 14 px words and 12 px of padding a side, made the switch wider than the
+            240 px pane holds beside its heading at 1024 px, and the pane scrolled sideways. */}
         <button
           aria-pressed={focusBranch}
-          className={`inline-flex items-center gap-[7px] rounded-full border py-px pr-2.5 pl-1 text-xs leading-5 font-medium whitespace-nowrap ${pagePaperBg} ${
+          className={`${pillShapeClassName} gap-[7px] border ${pagePaperBg} ${
             focusBranch ? `${pageInkBorder} ${pageInkText}` : `${pageHairBorder} ${pageMutedText}`
-          } ${focusVisibleRing}`}
+          } ${focusVisibleRing} ${forcedColorsPressedOutline}`}
           onClick={() => onFocusBranch(current)}
           type="button"
           {...pageChrome}

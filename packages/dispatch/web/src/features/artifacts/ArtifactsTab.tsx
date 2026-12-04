@@ -6,6 +6,7 @@ import { Link } from "react-router-dom";
 import { api, apiErrorMessage } from "../../api/client";
 import type { Artifact, IssueReferencesAnswer, ReferenceLink } from "../../api/types";
 import { ControlRow } from "../../components/ControlRow";
+import { pillShapeClassName } from "../../components/Pill";
 import { QueryError } from "../../components/QueryError";
 import { SearchBox } from "../../components/SearchBox";
 import { TruncatedText } from "../../components/TruncatedText";
@@ -435,9 +436,7 @@ function ArtifactRow({
       </div>
       <div className="flex min-w-0 max-w-full flex-wrap items-center gap-2 empty:hidden">
         {artifact.primary ? (
-          <span
-            className={`shrink-0 rounded-full px-2 py-1 text-xs font-semibold ${badgePrimary.bg} ${badgePrimary.text}`}
-          >
+          <span className={`${pillShapeClassName} ${badgePrimary.bg} ${badgePrimary.text}`}>
             Primary
           </span>
         ) : null}

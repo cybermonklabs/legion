@@ -50,3 +50,10 @@ export const controlPadding: Record<ControlSize, string> = {
   compact: "min-h-11 px-2 py-1 md:min-h-8",
   toolbar: `min-h-11 px-2 py-1 ${toolbarHeight}`,
 };
+
+/** The compact secondary button's shape, with no colour: a 44 px tap target below `sm`, 28 px
+ *  from `sm`. `theme/shell-classes.ts`'s `secondaryButtonCompact` composes it with the secondary
+ *  button's colours, and each host that paints the button in its own colours composes it with
+ *  those: `RefusableButton`'s page look, `ComponentPicker`'s and `IssueLabels`' triggers. */
+export const secondaryButtonCompactShape =
+  "min-h-11 shrink-0 rounded-lg border px-3 py-1 text-xs font-medium whitespace-nowrap sm:min-h-7 sm:px-2";
