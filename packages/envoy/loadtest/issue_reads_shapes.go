@@ -724,6 +724,11 @@ func markTextTargets(shapes []seedShape, writes writesFile) (map[string]int, err
 			return nil, fmt.Errorf("writes.json writes version %d of %s of %s %s, a %s whose newest version is %d",
 				d.Newest.Number, d.Artifact, d.OwnerKind, d.Owner, artifact.Kind, artifact.newest())
 		}
+		if !d.uploadsNewest() {
+			// An empty document: the SQL seed writes its one version, empty (uploadsNewest).
+			adjustments["an empty document whose version the SQL seed writes, not the writes"]++
+			continue
+		}
 		artifact.TextTarget = true
 		if shape := issues[d.Owner]; d.OwnerKind == "issue" && shape != nil {
 			for _, block := range d.Newest.Blocks {

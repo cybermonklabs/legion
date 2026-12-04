@@ -45,6 +45,13 @@ type writesDocument struct {
 	Live      writesLive `json:"live"`
 }
 
+// uploadsNewest reports whether the writes upload d's newest version through the stack's API:
+// every text target but an empty document, whose one version production's content-free create
+// made. The server refuses an upload with no content to a document that exists, and the SQL seed
+// holds the document's row, so the SQL seed writes that version, empty, as it writes every
+// version of a document that is no text target.
+func (d writesDocument) uploadsNewest() bool { return d.Newest.Bytes > 0 }
+
 // writesText is one text: its version's number, its markdown's byte length and its top-level
 // blocks in document order (documentStructure).
 type writesText struct {
@@ -393,6 +400,10 @@ func (w *issueReadsWriter) writeNewest(ctx context.Context) error {
 		coverage[c.Issue] = c
 	}
 	for _, d := range w.writes.Documents {
+		if !d.uploadsNewest() {
+			w.counts["empty documents whose version the SQL seed wrote"]++
+			continue
+		}
 		ref := artifactRef{d.OwnerKind, d.Owner, d.Artifact}
 		artifact := w.artifacts[ref]
 		if artifact == nil || !artifact.TextTarget {

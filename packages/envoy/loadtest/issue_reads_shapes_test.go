@@ -281,8 +281,9 @@ func cloneShapes(t *testing.T, shapes []seedShape) []seedShape {
 
 // TestTheTextTargetsMarkTheDocumentsTheWritesUpload holds markTextTargets to writes.json: a
 // document it writes the newest of is a text target, and its ask blocks take that many open asks
-// from its issue's shape; a served JSON file version takes its gzip size; and a document it
-// writes at a newest other than the shape's is refused, as is one no shape holds.
+// from its issue's shape; a served JSON file version takes its gzip size; an empty document
+// (production's content-free create) is no text target, so the SQL seed writes its one version;
+// and a document it writes at a newest other than the shape's is refused, as is one no shape holds.
 func TestTheTextTargetsMarkTheDocumentsTheWritesUpload(t *testing.T) {
 	t.Parallel()
 	shapes := []seedShape{{Key: "PRJA-1", OpenAsks: 2, Artifacts: []seedArtifact{
@@ -301,6 +302,11 @@ func TestTheTextTargetsMarkTheDocumentsTheWritesUpload(t *testing.T) {
 	}
 	if !marked[0].Artifacts[0].TextTarget || marked[0].OpenAsks != 1 || marked[0].Artifacts[1].Reads[0].GzipBytes != 30 {
 		t.Errorf("marked = %+v; want doc-1 a text target, one open ask fewer and file-2's gzip size 30", marked[0])
+	}
+	empty := cloneShapes(t, shapes)
+	emptyWrites := writesFile{Documents: []writesDocument{{Artifact: "doc-1", OwnerKind: "issue", Owner: "PRJA-1", Newest: writesText{Number: 5}}}}
+	if _, err := markTextTargets(empty, emptyWrites); err != nil || empty[0].Artifacts[0].TextTarget {
+		t.Errorf("an empty document marked %v, %v; want no text target and no error", empty[0].Artifacts[0].TextTarget, err)
 	}
 	for _, refused := range []struct {
 		why    string
