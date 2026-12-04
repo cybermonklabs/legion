@@ -389,6 +389,7 @@ printf 'seed-reader\n' >"$readers"
 before_window='printf "%s\n" "after listeners"'
 rm -f "${relay_root}/loadgen-run-args"
 rc=0
+# shellcheck disable=SC2016 # The Bash process that runs the preflight expands LOADTEST_TEST_PREFLIGHT.
 "${relay_env[@]}" LOADTEST_TEST_LOADGEN=early bash "${relay_dir}/run-step.sh" hook-pass "${step_args[@]}" \
   --readers "$readers" --preflight '"$LOADTEST_TEST_PREFLIGHT"' --before-window "$before_window" \
   >"${temporary_dir}/hook-output" 2>&1 || rc=$?
@@ -404,6 +405,7 @@ fi
 printf 'PASS: preflight sees the reset and step directory; loadgen gets the readers and before-window flags\n'
 rm -f "${relay_root}/loadgen-run-args"
 rc=0
+# shellcheck disable=SC2016 # The Bash process that runs the preflight expands LOADTEST_TEST_PREFLIGHT.
 "${relay_env[@]}" LOADTEST_TEST_PREFLIGHT_STATUS=17 bash "${relay_dir}/run-step.sh" hook-fail "${step_args[@]}" \
   --preflight '"$LOADTEST_TEST_PREFLIGHT"' --out "${relay_root}/step with spaces" \
   >"${temporary_dir}/hook-output" 2>&1 || rc=$?

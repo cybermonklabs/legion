@@ -17,6 +17,7 @@ usage() {
 
 routes_of() { awk '/^# route=/ { sub(/^# route=/, ""); print }' "$1"; }
 
+# shellcheck disable=SC2329 # run_preflight calls this function through "$command".
 run_command() { "$@"; }
 
 run_preflight() {
@@ -43,7 +44,7 @@ if [[ ${1:-} = --help || ${1:-} = -h ]]; then usage; exit 0; fi
 [ "$#" -gt 0 ] || { usage >&2; exit 2; }
 rev=$1
 shift
-merge_rev= dry=false duration=30m
+merge_rev='' dry=false duration=30m
 while [ "$#" -gt 0 ]; do
   case $1 in
     --subscribers-commit)
@@ -132,6 +133,7 @@ if $dry; then
   print_command "$stack" setup
   print_command "$stack" start
   print_command "$stack" seed --asks-census "$asks"
+  # shellcheck disable=SC2016 # Print the command substitution for the caller to run.
   printf 'export LOADTEST_SERIES_BUILD=$(%q build-info)\n' "$stack"
   print_command mkdir -- "$run"
   route_indexes
