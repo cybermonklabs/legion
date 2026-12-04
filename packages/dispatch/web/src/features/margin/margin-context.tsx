@@ -21,9 +21,9 @@ import type {
   RemarkRefusal,
   RetypedMark,
   RetypeOutcome,
-  RetypeRefusal,
 } from "../doc/editor";
 import { SendStoppedError } from "../writes/keyed-write";
+import { KIND_SWITCH_REFUSALS } from "./margin-words";
 import type { MarkPlacement } from "./useMarginItems";
 
 export interface DocumentBridge {
@@ -82,14 +82,6 @@ export function anchorAt(anchor: ComposerAnchor, mark: RetypedMark): ComposerAnc
     quote: mark.quote,
   };
 }
-
-/** What the composer says when its kind cannot change, in the reader's words. */
-const KIND_SWITCH_REFUSALS: Record<RetypeRefusal["refused"], string> = {
-  missing:
-    "That highlight is gone from the document. Close this composer and select the text again.",
-  unmarkable:
-    "A suggestion needs whole words inside one table cell. Comment or ask about this selection instead, or close this composer and select again.",
-};
 
 /** The tail every re-anchor refusal ends on: whichever of them the reader meets, a fresh
  *  selection is the way out of it, and the draft is waiting where they left it. */

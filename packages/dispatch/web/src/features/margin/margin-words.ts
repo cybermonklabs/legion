@@ -11,6 +11,14 @@ export const DELETED_EDIT_WORDS = {
     "Your edit was not copied: this browser refused the clipboard. It is still kept here.",
 } as const;
 
+/** What the composer says when its kind cannot change. */
+export const KIND_SWITCH_REFUSALS = {
+  missing:
+    "That highlight is gone from the document. Close this composer and select the text again.",
+  unmarkable:
+    "A suggestion needs whole words inside one table cell. Comment or ask about this selection instead, or close this composer and select again.",
+} as const;
+
 export function marginKeptDraftLead(label: string, what?: string): string {
   return `You wrote this draft${what === undefined ? "" : ` as ${what},`} for the words “${label}”. It is kept here, and offered in the next compose you open on this document:`;
 }
