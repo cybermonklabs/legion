@@ -469,6 +469,49 @@ test("the annotation sweep removes only indexes with a missing native transcript
   expect((await fs.stat(similar)).isDirectory()).toBe(true)
 })
 
+test("the annotation sweep keeps all orphan indexes when a project directory cannot be read", async () => {
+  const configDir = temp()
+  const projects = join(configDir, "projects")
+  await mkdir(join(projects, "-workspace"), { recursive: true })
+  const loop = join(projects, "unreadable")
+  const orphans = [
+    join(projects, ".first.envoy-stream.jsonl"),
+    join(projects, ".second.envoy-stream.jsonl"),
+  ]
+  const annotation = "annotation\n"
+  await Promise.all([fs.symlink(loop, loop), ...orphans.map((path) => writeFile(path, annotation))])
+
+  await pruneClaudeTranscriptAnnotations(configDir)
+
+  for (const orphan of orphans) expect(await fs.readFile(orphan, "utf8")).toBe(annotation)
+})
+
+test("the annotation sweep finds owners through directory links and skips file links", async () => {
+  const configDir = temp()
+  const projects = join(configDir, "projects")
+  const target = join(configDir, "linked-project")
+  await Promise.all([mkdir(projects), mkdir(target)])
+  const native = join(target, `${SESSION}.jsonl`)
+  const kept = join(projects, `.${SESSION}.envoy-stream.jsonl`)
+  const orphan = join(projects, ".orphan.envoy-stream.jsonl")
+  const fileLink = join(projects, ".linked-file.envoy-stream.jsonl")
+  const annotation = "annotation\n"
+  await Promise.all([
+    writeFile(native, "native\n"),
+    writeFile(kept, annotation),
+    writeFile(orphan, annotation),
+    fs.symlink(target, join(projects, "-linked-workspace")),
+    fs.symlink(native, fileLink),
+  ])
+
+  await pruneClaudeTranscriptAnnotations(configDir)
+
+  expect(await fs.readFile(kept, "utf8")).toBe(annotation)
+  await expect(fs.stat(orphan)).rejects.toMatchObject({ code: "ENOENT" })
+  expect(await fs.readlink(fileLink)).toBe(native)
+  expect(await fs.readFile(native, "utf8")).toBe("native\n")
+})
+
 test("a row reported before its native transcript exists keeps its live identity", async () => {
   const configDir = temp()
   const projects = join(configDir, "projects")

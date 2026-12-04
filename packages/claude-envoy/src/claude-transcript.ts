@@ -3,7 +3,7 @@ import { constants, type Stats } from "node:fs"
 import { type FileHandle, lstat, open, readdir, stat, unlink } from "node:fs/promises"
 import { join } from "node:path"
 import { AGENT_STREAM_LIMITS } from "@legion/contracts"
-import { messageFor } from "@legion/envoy-client/errors"
+import { hasErrnoCode, messageFor } from "@legion/envoy-client/errors"
 import type { AgentStreamHistoryRead } from "@legion/pi-shared/agent-stream"
 import type { ModContentBlock, ModEvent } from "../hooks/mod-protocol"
 import {
@@ -695,6 +695,8 @@ function describeIdentity(data: JsonObject): readonly [string, ClaudeRowIdentity
 export async function pruneClaudeTranscriptAnnotations(configDir: string): Promise<void> {
   const projects = join(configDir, "projects")
   const entries = await readdir(projects, { withFileTypes: true })
+  const candidates = new Map<string, { index: string; before: Stats }>()
+  // Capture each candidate before scanning so a write during the scan keeps the index.
   for (const entry of entries) {
     if (!entry.isFile() || !entry.name.startsWith(".") || !entry.name.endsWith(ANNOTATION_SUFFIX)) {
       continue
@@ -702,14 +704,37 @@ export async function pruneClaudeTranscriptAnnotations(configDir: string): Promi
     const sessionId = entry.name.slice(1, -ANNOTATION_SUFFIX.length)
     if (!isNativeClaudeSessionId(sessionId)) continue
     const index = join(projects, entry.name)
+    const before = await lstat(index).catch(() => undefined)
+    if (before?.isFile()) candidates.set(`${sessionId}.jsonl`, { index, before })
+  }
+  if (candidates.size === 0) return
+
+  for (const entry of entries) {
+    if (!entry.isDirectory() && !entry.isSymbolicLink()) continue
+    const project = join(projects, entry.name)
     try {
-      const before = await lstat(index)
-      if (!before.isFile()) continue
-      if ((await findClaudeTranscript(configDir, sessionId, true)) !== undefined) continue
+      // Even a non-regular entry with the exact native filename makes absence uncertain.
+      for (const name of await readdir(project)) candidates.delete(name)
+    } catch (error) {
+      if (
+        hasErrnoCode(error, "ENOTDIR") &&
+        entry.isSymbolicLink() &&
+        (await stat(project).catch(() => undefined))?.isFile()
+      ) {
+        continue
+      }
+      // A partial scan cannot prove that any remaining candidate has no native owner.
+      return
+    }
+    if (candidates.size === 0) return
+  }
+
+  for (const { index, before } of candidates.values()) {
+    try {
       const after = await lstat(index)
       if (sameFile(before, after) && sameSizeAndTimes(before, after)) await unlink(index)
     } catch {
-      // The owner could not be checked or the sidecar changed during cleanup. Leave it alone.
+      // An index may have disappeared during cleanup. Continue with the others.
     }
   }
 }

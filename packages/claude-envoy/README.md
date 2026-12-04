@@ -610,8 +610,9 @@ timestamps, stream step IDs and visibility flags so a resumed session can match 
 before the restart. It contains no conversation text, provider request IDs or model inputs.
 The plugin only writes this file while the matching native transcript exists. Creating a
 transcript reader (for example, the next time a session starts with live view enabled) removes
-these index files when their matching transcripts are gone. If the search fails, the file stays
-for the next reader to check. The sweep does not touch native transcripts or other files.
+these index files when their matching transcripts are gone. If the plugin cannot read a project
+directory, it leaves all index files for the next reader to check. The sweep does not touch
+native transcripts or other files.
 
 The plugin reads one envoy.json: `$CLAUDE_CONFIG_DIR/envoy.json` when `CLAUDE_CONFIG_DIR` is set,
 else the file `ENVOY_CONFIG_FILE` names, else `${XDG_CONFIG_HOME:-~/.config}/legion/envoy.json`,
