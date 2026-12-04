@@ -14,3 +14,12 @@ The row and read shapes the API and the document service share (`model`, a searc
 
 `model.Issue` and `model.IssueSummary` each carry `DueDate *string` (`due_date`, after `ResolvedRepo`), never omitted, holding a calendar day as `YYYY-MM-DD` or `null` when none is set.
 `model.IssueEventPayload` embeds `model.Issue` and carries `due_date` on `issue.created`, `issue.updated` and `issue.closed` events.
+
+`model.CheckStateChangedEventPayload` (`model.go`) is the payload of `check.state_changed` (`model.CheckStateChangedEventType`), the event of the system actor `model.CheckStatesActor` (`dispatch-check-states`).
+`events.Broker.Notify` is true only for a `user` actor (except the child events), so the event reaches no inbox; no Dispatch writer appends it yet.
+The payload holds the state of one `before_merge` check at one head, an open head or one an open pull request has left: `Issue`, `CheckArtifactID`, `Repo`, `Head`, `PullRequests`, `Checks` (the head's set of checks), `Check`, `CheckVersion`, `State`, `Reason`, `Roles`, `Results`, `CICase` and `Serial`.
+In the set form `Check`, `CheckVersion` and `State` are nil and the payload tells a head's set of checks alone; `CheckArtifactID` is nil where the issue has no Verification document.
+`State` and `Reason` carry `enum` tags (`yes`, `no`, `unknown`; empty, `fail`, `no_result`, `pass_and_fail`, `read_failed`), and the `enum` tag of `CICase` lists `""`, then the cases of `contracts.CheckCICasesEnded`, then those of `contracts.CheckCICasesNotEnded`, which `TestTheCICaseTagIsContractsList` holds to the generated lists.
+`CheckStateChangedEventPayload.MarshalJSON` writes each list a writer left nil (`PullRequests`, `Checks`, `Roles`, `Results`) as `[]`, never `null` (`TestCheckStateChangedEventPayloadWritesEachListAsAList`).
+`TestCheckStateChangedEventPayloadGolden` (`check_state_payload_test.go`) writes both forms to `packages/contracts/fixtures/dispatch-events/check-state-changed.json` under `UPDATE_GOLDEN=1` and otherwise compares the bytes.
+`model.HandoffSummary` carries `CheckStatesSerial *int64` (`check_states_serial`, omitted when nil), which no route or column sets, so every handoff omits it.

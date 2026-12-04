@@ -6,6 +6,8 @@ paths: [packages/envoy/internal/dispatch/textversions]
 ---
 `internal/dispatch/textversions` is the keyword fill: it writes the keyword table of each past version of the searchable text (`search_text_versions` and its cursor row `search_text_versions_fill`, which `dispatch-store` holds) from the event log, and it is the one writer of both tables.
 The rules (rules version 2) start a version at each create, reply and edit of a comment or an issue message, an empty one at its delete, and at each change of an issue's title or primary document version and of an ask; a post whose event cut its body takes it whole from its row, its body history (`post_body_history`) or a comment's first blocks.
+`unchangingTypes` (`rules.go`) names each event type that starts no text version, with its reason, and `TestEveryEventTypeIsSortedForTheKeywordFill` holds every type of `contracts.DispatchEventTypes` to a rule or to such a reason.
+`check.state_changed` is one of them, since a check's state is not an issue, comment, message or ask, so it starts no version.
 It runs in a serving process, under the hold `search-text-versions-fill`, so one process writes at a time and the others stand by.
 It starts only after the server listens and the registry of live server processes admits the process, so a process that the registry refuses writes nothing.
 It reads the event log up to the safe horizon in batches of at most 500 events and 2 MB of text, and after each batch it rests for as long as the batch ran.
