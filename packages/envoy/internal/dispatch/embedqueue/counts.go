@@ -486,13 +486,13 @@ func orFloat64(random func() float64) func() float64 {
 	return random
 }
 
-// RunCounts keeps the coverage counts until ctx ends. It waits for deps.Serving, so nothing of it
-// runs before the server listens and no start waits for a count. Its first run is the fill when no
-// fill has ended (fillUnlessFilled), and a recount otherwise; then it folds every
-// coverageFoldInterval plus up to coverageFoldJitter (foldGap, CountsDeps.fold), and starts each
-// recount the gap its bound's schedule names after the one before started (recountGap,
-// CountsDeps.recount), one fold or one recount at a time. Its schedule and its waits run on
-// deps' clock (CountsDeps.Clock).
+// RunCounts waits for deps.Serving, after the server listens and its process registry admits
+// it. Startup does not wait for the counts. It fills if no fill has finished (fillUnlessFilled)
+// or recounts at once otherwise, folds deltas after coverageFoldInterval plus up to
+// coverageFoldJitter, and schedules each recount from the preceding start (recountGap and
+// coverageRecountTimeout). A successful recount includes writes the triggers missed. Fill,
+// fold and recount take turns across processes on countsLock, not a duty lease. Waits use
+// deps' clock (CountsDeps.Clock); ctx ending stops the loop.
 //
 // A fill that fails, or that reaches its timeout, is logged at ERROR and run again after a capped
 // exponential backoff with full jitter (backoffWait), until one ends; a stop that cuts a fill off

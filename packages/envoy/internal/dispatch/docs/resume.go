@@ -22,12 +22,8 @@ const SettlementResumeInterval = time.Minute
 // and not only at start.
 const settlementResumeAge = time.Minute
 
-// settlementResumeBatch is the most documents one resumption pass arms, closed and open issues'
-// together; the rest wait for the passes after it. Each armed document loads its room and renders
-// it, and cold room loads share the rooms pool's four connections (store/pool.go), which take them
-// in turn. The last reading of the backlog was 21 documents, so one pass clears the known backlog,
-// and a larger one drains at 50 a SettlementResumeInterval rather than all at once. That is
-// reasoning, not a measurement: nobody has timed 50 settlements on the serving process.
+// settlementResumeBatch caps each pass across open and closed issues alike. Arming a settlement
+// can load and render a cold room, so the cap keeps a large backlog from starting all at once.
 const settlementResumeBatch = 50
 
 // settlementResumptionLease names the lease each resumption pass runs under (duty.Exclusive). A
@@ -43,6 +39,8 @@ const settlementResumptionLease = "settlement-resumption"
 // the database runs it per period, in that process, and the next pass may run in another. A
 // document nobody opens therefore settles too, whether or not its issue is closed: its ask blocks
 // reach the open asks, or are saved resolved on a closed issue, without anyone loading it.
+// It picks untried documents first and then the oldest tried_at, recording each try in
+// doc_settlements_pending.tried_at so the next lease holder reads the same order.
 func (s *Service) RunSettlementResumption(ctx context.Context, leases duty.Leases) {
 	duty.RunLeasedTo(ctx, s.logger, leases, settlementResumptionLease, SettlementResumeInterval, duty.TickAtStart, func(ctx context.Context) {
 		if err := s.resumeOwedSettlements(ctx, settlementResumeAge); err != nil && ctx.Err() == nil {

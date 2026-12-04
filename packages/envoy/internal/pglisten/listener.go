@@ -1,16 +1,20 @@
-// Package pglisten holds one Postgres LISTEN connection that redials: the loop every feature that
-// learns of another process's commits from the database runs. Two envoy-dispatch processes serve
-// one Postgres (INFRA-66), and the secrets broker now runs two pods over one database of its own,
-// so what one process commits reaches the others only through the database, and a connection
-// waiting for a notification must outlive every failure between it and the server. Its Dispatch
-// users are the delivery hub, the event stream relay and, under DISPATCH_TEST_HOOKS alone, the
-// test hooks' fan-out to every process (internal/dispatch/api), the events outbox
-// (internal/dispatch/outbox), and the process's shared listener hub (Hub), on which the document
-// rooms' room sync is registered (internal/dispatch/docs) and every change-driven background
-// loop of the server takes its wake (cmd/dispatch); the other is the broker's cross-pod
-// secret-reread fan-out (internal/cipher/reread). Serving two programs is why the package sits
-// here rather than under internal/dispatch, as internal/pgmigrate does for the two migration
-// runners.
+// Package pglisten keeps Postgres LISTEN connections open across failures and redials them with
+// RedialBackoff. Dispatch uses one shared Hub per process for the document rooms' room sync and
+// the wakes registered in cmd/dispatch/main.go. It holds one connection from store.Pool.Dedicated
+// and logs under dispatch. Its application name in pg_stat_activity is
+// docs.ListenerApplicationPrefix followed by the document service's process ID.
+//
+// Dispatch registers a wake only for a consumer that will run: dispatch_embeddings needs an
+// embedder, dispatch_delivery_settings needs NATS and the GitHub App, dispatch_legion_settings
+// needs NATS, and dispatch_github_read_attempts needs the GitHub App. No loop waits for LISTEN
+// before its first pass, and an outage does not stop its due-time timers. Postgres does not
+// replay missed notifications, so Hub signals every wake after each successful LISTEN,
+// including the first. A loop then reads any work it missed while the hub was redialing.
+//
+// The delivery live hub, event stream relay, events outbox and (under DISPATCH_TEST_HOOKS alone)
+// test-hook fan-out use their own listeners. The secrets broker uses Listener for cross-process
+// secret rereads (internal/cipher/reread). Serving both programs is why the package sits here
+// rather than under internal/dispatch, as internal/pgmigrate does for the two migration runners.
 package pglisten
 
 import (

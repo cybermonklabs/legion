@@ -16,18 +16,16 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 )
 
-// holdOptions are the fill's hold's TTL, renewal and margin: the delivery intakes' own
-// (delivery.intakeHoldTTL, intakeHoldRenew and intakeHoldMargin). The hold lasts 15 s on the
-// database's clock after each renewal, is renewed every 5 s, and reports itself lost 2 s before it
-// lapses, so the holder stops writing before any standby can take it. The renewal is also the
-// bound on the holder's own statements of the hold: the take and the release.
+// holdOptions match the delivery intakes (delivery.intakeHoldTTL, delivery.intakeHoldRenew and
+// delivery.intakeHoldMargin). TTL is measured on the database's clock from the last renewal.
+// The holder stops writing at the loss margin before the row expires; Renew also bounds the
+// take and release statements.
 var holdOptions = duty.HoldOptions{TTL: 15 * time.Second, Renew: 5 * time.Second, Margin: 2 * time.Second}
 
 const (
-	// standbyRetry is how often a process that does not hold the fill's hold tries for it with no
-	// wake: a holder that dies releases nothing, so its hold is taken within holdOptions.TTL and
-	// one standbyRetry, 25 s, of its last renewal, and a release the standby's listener missed
-	// within one standbyRetry.
+	// standbyRetry is the interval between attempts without a wake. A dead holder is replaced
+	// within holdOptions.TTL plus standbyRetry of its last renewal, assuming the store responds.
+	// A missed release notification costs at most one standbyRetry before the next attempt.
 	standbyRetry = 10 * time.Second
 	// failRetryMax bounds the wait after a pass that failed: 1 s after the first failure, doubling
 	// to a minute, so a failure that stays, an event whose payload the rules cannot read, logs its
@@ -105,24 +103,35 @@ type Config struct {
 	awaitingServing func()
 }
 
-// Run fills the keyword table in a serving process until ctx ends, under the fill's hold
-// (fillHoldName), so one process of all those serving the database writes it at a time. It waits
-// for cfg.Serving first, and takes nothing and writes nothing before.
+// Run fills search_text_versions under fillHoldName until ctx ends. It waits for cfg.Serving
+// (the server is listening and cmd/dispatch's joinRegistry admitted it); it neither writes
+// during migrations nor takes a hold in a refused process. A hold rather than a pass lease
+// keeps the writing process the same one whose answer reads the fill watches.
 //
-// A process that does not hold the hold stands by: it tries for it at once, each time
-// cfg.Released is signalled and every standbyRetry by default, so it takes a released hold at once
-// and a dead holder's within 25 s. The holder runs a pass at once, and then each time cfg.Events is
-// signalled, each up to one read of the horizon (filler.pass); while the horizon stands below an
-// id a read of it saw, it reads it again 1 s and then up to 8 s later, and otherwise it holds no
-// timer, so a fill caught up with nothing written sends no statement but its hold's renewal.
-// Before each batch it asks the answers reads' pause (pauser), and each batch checks in its own
-// transaction that the hold is still this holder's (filler.batch). Once the hold is lost it
-// writes nothing more and stands by again. A pass that fails is tried again 1 s later, doubling
-// to a minute, with its error logged each time.
+// A standby tries immediately, on cfg.Released (dispatch_duty_holds) and at standbyRetry
+// by default. The holder runs a pass immediately and on cfg.Events (dispatch_events). Each pass
+// reads the safe horizon and processes IDs above the cursor up to it. If events remain above
+// the horizon, it checks again after rereadFirst, doubling to rereadMax: a rolled-back write
+// sends no wake. At rest it sends nothing but hold renewals. A failed pass logs the error
+// and retries after rereadFirst, doubling up to failRetryMax.
 //
-// When ctx ends the batch in flight commits or rolls back, and the holder releases its hold, so
-// a standby takes it at once, before Run returns. Run answers an error only for a Config it cannot
-// run with, at once and with nothing done.
+// Before each batch it consults sessionanswers.Latency for the answer routes this process
+// serves, timed from the handler chain's start. A batch already in flight is not paused; pauser
+// defers the next one using sessionanswers.SlowRead, sessionanswers.SlowWithin and pauseAskEvery.
+// In one transaction filler.batch locks or creates search_text_versions_fill, checks the live
+// duty_holds row, writes versions, stores reach and advances event_id. A new holder resumes from
+// that cursor. A lost hold writes no further batches. A reset clears both tables and starts
+// again at event zero with no reach (events.EventLogWasReset). An unreadable event leaves the
+// cursor before that event. The bounds are batchEvents, batchBytes and batchBoundsQuery, with
+// statementTimeout adjusted for the counted bytes. After a batch the fill rests as long as it ran.
+//
+// The fill logs hold changes, pauses, log resets and cut bodies; it reports catch-up progress
+// at most every progressEvery and reports reach, lag and events behind at most every
+// caughtUpEvery. ReserveLeases names its work connection (fillCaller) and distinct renewal
+// connection (fillRenewalCaller).
+//
+// On cancellation the batch in flight commits or rolls back, then the holder releases the hold
+// before the server closes the pool. Run returns an error only for invalid configuration.
 func Run(ctx context.Context, cfg Config) error {
 	r, err := newRunner(cfg)
 	if err != nil {

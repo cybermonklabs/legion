@@ -161,6 +161,11 @@ const drainBatch = 250
 //     when its last one leaves, and drains nothing while no page subscribes;
 //   - the next Legion facts pass's, every pending row, after its commit (legionfacts' writePass);
 //   - with no process alive, the next process's boot drain, before it serves (cmd/dispatch's main).
+//
+// The boot takes no duty lease for this drain. If it moves rows, it logs
+// "dispatch: moved the delivery changes left pending into the change log" with moved, and the
+// drain's notification wakes hubs already listening. A failed drain is logged but does not
+// stop boot: the live hub and Legion facts consumer keep draining.
 func DrainPending(ctx context.Context, pool *store.Pool) (int64, error) {
 	var total int64
 	for {

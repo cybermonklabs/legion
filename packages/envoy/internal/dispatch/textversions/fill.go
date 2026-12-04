@@ -412,6 +412,9 @@ select s.id, s.type, s.issue_key, s.artifact_id::text,
 // than the one stored; and commits. A batch that reads no event still stores the reach, so a fill
 // caught up keeps it current. An event whose payload the rules cannot read stops the batch there:
 // the events before it are written and answered, with the error that names it.
+// batchBoundsQuery sets lock_timeout and idle_in_transaction_session_timeout; the latter frees
+// the cursor lock if the holder freezes inside a transaction. statementTimeout starts at
+// batchStatementBase and adds batchStatementPerMB for each MiB counted for the write.
 func (f *filler) batch(ctx context.Context, safe int64) (batchResult, error) {
 	started := f.clock.Now()
 	ctx = store.WithTransactionTracking(ctx)

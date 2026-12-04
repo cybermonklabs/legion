@@ -16,11 +16,10 @@ import (
 // stateMaxWaiting is how many messages one project keeps waiting on its runner, the one running
 // included (Intake.waiting). A message that arrives while that many wait does not wait: it runs on
 // its project's crowded key (crowdedKey), where judgeCrowded finishes it or has it owe a read. A
-// read the daemon does not answer holds the runner for RequestTimeout, and every message that
-// waits holds one message of the durable's window (stateMaxAckPending) until it is acknowledged, a
-// message handed back with a delay included. So a project in such a read holds stateMaxWaiting
-// messages that wait and one that holds the owed read, 17 of the 256, and 15 projects can be in
-// such a read at once before the window is full.
+// read the daemon does not answer holds the runner for RequestTimeout. During that read, up to
+// stateMaxWaiting messages occupy runner slots, plus one for the holder of the next owed read.
+// With no read in flight a project with an owed read holds only the holder's slot for that read.
+// The per-project caps keep a small number of slow daemons from exhausting stateMaxAckPending.
 const stateMaxWaiting = 16
 
 // crowdedKeyPrefix begins each project's crowded key (crowdedKey). Its first byte is not UTF-8, so
@@ -86,13 +85,12 @@ func (in *Intake) finished(msg *natsgo.Msg) {
 // events may be past the snapshot of the read in flight. The read rule decides the rest as for a
 // delivery that has made its read already, with the read in flight that inFlight answers
 // (cursor.readFor), so it never makes the read now: which message holds the read and goes back to
-// the stream, and which is acknowledged unapplied (outcomeCrowded). A message that goes back is
-// keyed to the runner at its redelivery once fewer messages wait there, and makes the read there
-// once it is due. A message the rule does not send back leaves its sequence as the highest the
-// cursor skipped in its store (cursor.skips, writeSkipped), for the read in flight to judge
-// (cursor.afterRead). A project with no cursor yet, whose starting read is queued and has not
-// begun, is given one that follows no daemon (lockCursor), so the read it owes is recorded; a read
-// gives its project a cursor before it calls the daemon (Intake.readWhole).
+// the stream and which is acknowledged unapplied (outcomeCrowded). The first overflow since
+// the current read started may replace the holder for the next read (readInFlight.pastCap).
+// Its redelivery reads only after it gets onto the runner and the next read is due. Other
+// overflow records the highest skipped sequence for its store (writeSkipped, maxSkippedStores)
+// so cursor.afterRead can compare it to the snapshot. When no cursor exists, lockCursor and
+// the whole read's record create it before modifying it and serialize both writes on its row.
 func (in *Intake) judgeCrowded(ctx context.Context, attempt *messageAttempt) (outcome, error) {
 	message := attempt.message
 	project := message.Project

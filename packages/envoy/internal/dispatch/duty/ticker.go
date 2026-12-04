@@ -1,14 +1,23 @@
-// Package duty holds the shapes Dispatch's background loops run in, and the lease that keeps two
-// processes from doing one loop's work twice. RunJittered is the timer loop, for work that has no
-// change to wake on - the GitHub-App importers (architecture.Run, delivery.Reconcile.Run), since
-// GitHub has no feed of what they would miss: a jittered start and a jittered wait after every pass,
-// so a restart does not stampede GitHub and two processes' ticks do not fall into step, and an idle
-// check so a caller with no App credentials configured skips the loop entirely rather than tick
-// forever doing nothing. RunLeased is the loop of every other leased maintenance loop of a fixed
-// cadence, and RunLeasedAfterEachPass the loop of those paced by their own passes. RunWoken is the
-// change-driven loop, for work a Postgres notification can announce: one pass at start, then a pass
-// only when woken or when the last pass asked for one, so an idle database costs it nothing.
-// Exclusive is the lease and period gate a pass of any of them may run through.
+// Package duty provides schedules and leases for Dispatch background work. A boot pass runs once.
+// A RunWoken loop runs at startup and then on a wake (usually a Postgres notification) or when its
+// last pass said work would be due, with at most one timer. With neither a wake nor work due, it
+// arms no timer and sends no statement. WokenLoop.MinGap can limit how often passes start; a loop
+// replacing a ticker can keep that ticker's interval as its minimum gap.
+//
+// Each leased woken pass uses Exclusive without a period. If the pass did not run, the loop
+// tries again after Jittered(WokenLoop.Retry) until it runs a pass of its own. The other process
+// may have read before the commit that woke this one, so skipping would lose that wake.
+//
+// A timer remains for work with no reliable notification, such as a missing GitHub webhook, an
+// expired key or a delivery owed by a process that died without writing anything. RunJittered
+// spreads starts across the first interval and uses JitteredWithin after each pass so the wait
+// never exceeds the interval and processes do not tick together. A caller that leases these
+// passes uses LeasePeriod, shorter than the wait, to record each served period in duty_passes
+// without having a lone process's last pass suppress its next. RunLeased provides a fixed
+// cadence; RunLeasedAfterEachPass lets a pass set the next delay.
+//
+// Exclusive uses a session advisory lock on a dedicated lease connection. A nonzero period
+// also prevents two processes from serving the same period even if their passes never overlap.
 package duty
 
 import (

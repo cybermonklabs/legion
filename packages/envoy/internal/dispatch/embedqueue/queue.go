@@ -221,13 +221,15 @@ func (d Deps) signalEnqueued() {
 	}
 }
 
-// Run drains pending embeddings at startup and then whenever something may have left a row
-// pending - deps.Wake, a row Cover wrote, or the due time of a row already pending (a failed row's
-// retry, another process's claim lapsing) - and beside that loop runs the coverage pass (Cover)
-// once at startup, so content no trigger saw is embedded with no person-run step (runCoverage
-// says when it runs the identity steps again). With nothing pending and nothing changing, the
-// scan loop holds no timer and makes no statement. The pass runs on its own goroutine: one over a
-// large database takes a while, and the scan loop keeps draining what the pass has already added
+// Run drains pending embeddings at startup, when a write enqueues work, and when a pending row's
+// retry or unrenewed claim (claimWindow) falls due. The server listens on WakeChannel:
+// embeddings_enqueue (migration 0151) and embeddings_enqueue_window (20261102233625) notify only
+// for a new row or a changed text hash. The coverage pass (Cover) wakes the queue in-process
+// when it writes pending rows. Scans start at least retryInterval apart; after a scan, scanPass
+// schedules the earliest pending row, no sooner than retryInterval from then. A throttled batch
+// waits retryInterval plus batchBackoff. An idle scan holds no timer and sends no statement.
+// Cover also runs at startup, so content no trigger saw is embedded. The pass runs separately:
+// it can take a while on a large database, and the scan keeps draining what it has already added
 // meanwhile. Each loop gets a connection mark of its own (store.ForConcurrentRead): the pool
 // refuses a caller a second connection while its mark says it holds one, so loops sharing one
 // mark would refuse each other whenever the other had a cursor open. It returns once ctx is
@@ -237,9 +239,9 @@ func (d Deps) signalEnqueued() {
 // built at boot, never starts either loop, and the next boot with an embedder covers everything
 // left behind.
 //
-// The scan loop takes no lease: scanPending's claim (for update skip locked, then next_attempt_at
-// pushed out by claimWindow) already keeps two processes' scans off each other's rows. Its one
-// timer and its gaps run on the queue's clock (Deps.Clock).
+// Only the active embedder identity can claim or embed (embedderActive). The scan takes no pass
+// lease: scanPending claims rows with FOR UPDATE SKIP LOCKED and sets next_attempt_at to keep
+// concurrent scans off them. Its timer and gaps run on Deps.Clock.
 func Run(ctx context.Context, deps Deps) {
 	if deps.Embedder == nil {
 		return

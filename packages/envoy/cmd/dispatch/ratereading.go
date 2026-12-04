@@ -25,28 +25,53 @@ import (
 // (githubrate.WithCaller), so its own reads show among the calls it reports.
 const rateReadingCaller = "rate_reading"
 
-// runRateReading is Dispatch's GitHub rate reading (githubrate): each pass lists the App's
-// installations and logs one github_rate_reading line for each of them through log, with the
-// installation's permissions as the list named them, the used count, the limit and the reset of
-// its REST core counter and its GraphQL counter, and this process's own calls on each since its
-// last reset by caller kind (client.OwnCalls). The first pass runs at once and each next one at
-// the time githubrate.NextWithin selects using the beforeReset lead (githubrate.BeforeReset in a
-// deployment) and the known resets of listed installations not yet tried in their last minute.
-// If a pass ends in a counter's last minute but read the installation before that minute, the next
-// pass runs at once. A reset the reading tried in its last minute asks for nothing more, whatever
-// its header drifts to. A pass that fails to read a counter keeps the reset read before it.
-// Each installation's line says before_reset when it was written in
-// the last minute before one of that installation's known resets, whether the pass was regular or
-// scheduled before a reset, and whether the reading succeeded or failed: a failed reading there is
-// a before_reset line carrying its error. It runs until ctx ends.
+// runRateReading logs the GitHub App's installation counters until ctx ends. The first pass
+// runs at once. GitHub does not announce resets; githubrate.NextWithin schedules the next pass
+// at the earliest of githubrate.Interval or the lead (normally githubrate.BeforeReset) before
+// an untried reset, at once if it is already inside githubrate.LastMinute. Those installations
+// go first, but a pass reads every installation. A new counter reading replaces its known
+// reset. Failures keep it; a passed reset or an unlisted installation is forgotten. A line
+// written in an installation's last minute, even an error from a failed list or read, marks
+// the reset tried, so repeated failure does not spin until the reset.
 //
-// log is a JSON logger of its own (main's slog.NewJSONHandler on stderr), not the process's text
-// logger, so that the line is one JSON object a log store reads field by field.
+// A pass uses Client.ReadInstallations to list every page of GET /app/installations with the
+// App JWT, bypassing the regular cache. It mints an installation token, reads the REST core
+// headers from GET /repos/OWNER/REPO/actions/workflows?per_page=1 on the first repository
+// named by GET /installation/repositories?per_page=1, and reads resources.graphql from
+// GET /rate_limit. A 404 evicts the remembered repository. A response without a usable
+// repository can still supply the core headers, even for a refusal or malformed listing.
+// Each installation costs one charged core request after the repository is cached, and one
+// additional call when a listing finds a repository. The probes bypass the shared primary
+// hold (Client.ReadPastHold); a returned limit still updates the ledger. They stop on a
+// secondary hold this process observed (Client.SecondaryUntil, githubrate.Counter), which
+// follows Retry-After with the fallback and cap in githubrate's secondaryWait.
 //
-// It runs in every process and takes no lease: the own counts are the process's, the used count
-// is every holder's, and each process's lines name it by its host name. A pass costs each
-// installation one core call, the workflows read; one more where the installation's repository
-// is listed again, at its first pass and after GitHub answered the remembered one 404.
+// Each pass writes INFO github_rate_reading JSON on stderr, independently of the ordinary
+// text logger. githubrate.Write emits program (dispatch), process (host name), project (empty),
+// app_id, app_slug, owner, installation_id, installations, permissions and before_reset;
+// then core_used, core_limit, core_reset, core_own and their graphql_ counterparts. The list
+// supplies the App identity with GET /app as a fallback for missing values; that lookup's
+// failure fails no reading. Permissions retain the list's string values even on error lines,
+// with an empty object when it gave none. before_reset refers only to this installation's
+// known resets, including the last known one for a counter this pass failed to read.
+//
+// An error replaces both counters: a refused token mint (logged to the App's rate ledger
+// when limited), secondary hold, failed or counterless probe, refused GET /rate_limit, or
+// reset before the own-call snapshot. githubrate.Write bounds its UTF-8 error to
+// githubrate.ErrorLimit and appends the original size when it cuts it. A failed list logs
+// one error per last known installation (refusedList), or one line without installation or
+// permissions if none is known. An empty list also produces one line without permissions.
+//
+// Every process with the App private key reads independently, without a lease. The API
+// client (shared by the importer, delivery intakes and reconcile) and CI reconcile client
+// count through the process's one githubrate.Counter (githubapp.WithRateCounter). Counters
+// associate minted installation tokens with the installation and count answered calls by
+// context tag: architecture_import, delivery_reconcile and ci_reconcile (githubreads.Begin),
+// webhook_intake, api, rate_reading or untagged other. JWT calls, including redelivery,
+// installation listing and token minting, do not count. Neither do GET /rate_limit at the
+// API or Enterprise API root and 304 responses. A repository named rate_limit is not exempt.
+// Used counts are REST requests or GraphQL points, not answered calls; subtracting this
+// process's calls therefore does not measure everyone else's use.
 func runRateReading(ctx context.Context, client *githubapp.Client, log *slog.Logger, beforeReset time.Duration) {
 	readRates(ctx, client, log, nil, beforeReset)
 }

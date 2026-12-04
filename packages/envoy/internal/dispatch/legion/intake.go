@@ -1,35 +1,5 @@
 package legion
 
-// intake.go is Dispatch's intake of each Legion daemon's state events (dispatch://INFRA-3931, the
-// plan's D9). A daemon publishes one message per transaction it committed that moved what
-// Dispatch observes, on notifications.legion.<token>.state: the project, the daemon's run, the
-// first and the last state sequence of the transaction, its commit time and its events (a change
-// of an issue's fields, the admission block, a boot). The intake takes them from one held durable
-// (bus.DispatchLegionStateDurable, delivery.HeldDurable), so of every envoy-dispatch process one
-// applies them, and writes legion_observations from them as a whole read would have written them.
-//
-// Each project's messages run one at a time on that project's runner (messageKey), and so does
-// every whole read of the project (readWhole): a take-over's and a settings change's are queued on
-// the same runner (delivery.HeldDurable.Queue), so a read never interleaves with a message the
-// project applies, and its snapshot is never older than a message already applied. A message that
-// arrives while a read is in flight waits on the runner behind it, for one RequestTimeout at the
-// most, and is judged against the cursor that read leaves. A message of a store the project's
-// cursor drops runs on the runner too, and applies nothing (cursor.drops). A project keeps at most
-// stateMaxWaiting messages waiting on its runner: a message past that runs on a key of its own
-// beside the runner and makes no read (judgeCrowded), and what the read in flight then leaves
-// owed is cursor.afterRead's rule. A project has at most one whole read in flight, since its reads
-// run on its runner, and at most one owed (cursor.readReasons). One rule decides whether a call
-// for a read makes it now or owes it, and which message holds an owed read (cursor.readFor), and
-// a project's whole reads start ReadRetryAfter apart at the least, whatever their reasons, the
-// starting read included. legion_event_cursors says how far the project's observations have
-// followed its daemon (cursor), and legion_event_parts holds the messages of a transaction the
-// daemon split over several until the last one arrives (part).
-//
-// This file holds the intake's lifecycle and wiring: the durable and its policy, the intake's run,
-// its take-over and its starting points, each message's key and delivery and what an attempt at it
-// comes to (outcome), the retry of a database step, the log lines and the hourly prune of
-// legion_reads. Each message's apply path is in apply.go.
-
 import (
 	"context"
 	"encoding/json"
@@ -156,8 +126,8 @@ const refusedLine = "legion intake: the database refuses a state message for goo
 // a ReadRetryAfter for each project that owes a read, and more often only where the message comes
 // back before the read is due. It names the read the message calls for (reason, "" for none), how
 // many times this durable has delivered the message (delivery, which a take-over starts again at
-// 1), and which of the hold's hand-backs this is as the cursor counts them (handBack, which a
-// take-over keeps; stateMaxHolds). It is logged only for a hand-back HandBackAfter admits
+// 1), the cursor's hand-back count (handBack, preserved across take-over; stateMaxHolds) and
+// the delay. It is logged only for a hand-back HandBackAfter admits
 // (delivery.HeldMessage.HandBackAfter), and such a delivery logs no line of reportEvery and no
 // refusedLine; a whole read it made logs its own line before it (finishWhole).
 const heldLine = "legion intake: a state message goes back to the stream until its project's owed whole read is due"
@@ -198,10 +168,35 @@ const (
 // by its subject, and none of them is empty.
 const settingsKey = ""
 
-// Intake applies every Legion daemon's state events to legion_observations from the durable
-// bus.DispatchLegionStateDurable, while this process holds the durable's hold, and reads a
-// daemon's state whole where the events cannot carry it (ReadReasonStart and the rest). It runs
-// whenever Dispatch has NATS, whether or not the GitHub App is configured.
+// Intake consumes Legion daemon state from notifications.legion.*.state on
+// bus.DispatchLegionStateDurable (legion-state-events), using delivery.NewHeldDurable. It runs
+// whenever Dispatch has NATS, with or without a GitHub App. A daemon publishes the committed
+// changes to an issue's phase, tree, slot, wait or stepRole, a role's claim, admission, or boot.
+// stepRole names the deployment role of the issue's current or held step and can change without
+// a phase change.
+//
+// Each project applies messages and performs whole reads in order on its runner. Until a
+// successful GET /legion/v1/state?view=observed identifies the store (daemon.stateId), it applies
+// no events. It then applies only events with that stateId. The publisher splits a transaction
+// at its stateMessageBound (packages/daemon/internal/daemon/outbox.go), with more on all but the
+// last part. applyBatch holds partial messages in legion_event_parts and applies the complete
+// transaction, its legion_reads row of kind events and its legion_event_cursors update together.
+// The commit wakes the project via StateChannel. A malformed sequence that does not run
+// consecutively from firstSeq to seq is logged at ERROR and acknowledged without moving the cursor.
+//
+// ReadReasonStart and the other ReadReason constants describe when events cannot replace a
+// whole read. No recurring timer reads a daemon. The shared SettingsChannel wake and take-over
+// queue a starting point; a message can also request one. Client.State observes RequestTimeout
+// and ResponseLimit. The cursor records the start before the request (last_read_started_at);
+// a later read cannot start before ReadRetryAfter even after a stop or settings write.
+//
+// The project's one read in flight and one owed read share its runner. Up to stateMaxWaiting
+// messages, including the running one, may use that runner; judgeCrowded handles overflow beside
+// it and makes no read itself. cursor.readFor governs the message that holds an owed read,
+// including delays of at least holdAtLeast, and cursor.afterRead decides which skipped sequences
+// a snapshot covers. resetCursor and cursor.reset preserve, replace or release the holder and
+// track prior and foreign stores as settings change. See watch and shutdown in StartIntake and
+// delivery.HeldDurable; Dispatch stops this intake with the GitHub intakes before pool closure.
 type Intake struct {
 	pool    *store.Pool
 	durable *delivery.HeldDurable
@@ -444,10 +439,10 @@ func (in *Intake) startLater(project string, d time.Duration) {
 }
 
 // startBlocked reports whether a whole read made for reason is a starting point the intake does
-// not take now: ReadReasonStart while a Dispatch process of an earlier build is in the fleet
-// (processes.EarlierLegionIntake). Such a build reads every daemon whole each minute and writes
-// its rows at its own clock, so a row of it could land after the starting point and after the
-// events applied on it. A starting point it blocks reads nothing (startingPoint), and a message
+// not take now: ReadReasonStart while processes.EarlierLegionIntake finds a server_processes row
+// at legion_state_intake 0 within store.OwnerLockLegacyWindow. That earlier build still samples
+// daemons and can write over events applied after a starting snapshot. A blocked starting point
+// reads nothing (startingPoint), and a message
 // whose starting read it blocks is acknowledged unapplied (outcomeEarlierBuild): where the cursor
 // names that message as the owed read's holder, it names no holder from then on, since the
 // message is acknowledged with no read made (applyMessage). The next message, settings change or

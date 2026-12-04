@@ -48,12 +48,10 @@ const holdAtLeast = time.Second
 // makes none (judgeCrowded). Where a read is still owed then, for the reasons the cursor holds
 // (readReasons, as afterRead and owe leave them), the cursor names no holder from then on
 // (readAnswer.release), and the read waits for the project's next message, boot, settings change or
-// take-over, which makes it once it is due, as R3 makes every failed read. So each message holds
-// the durable's ack floor below it for about 11 minutes at the most, however many take-overs and
-// writes of the setting there are, and a take-over replays at most that long of messages
-// (consumerConfig). One case is past that bound: a write of another URL or a delete that ends a
-// hold while maxReleasedHolders messages released before it are all still out, whose oldest record
-// then goes (cursor.reset), so that message may hold a read again for about 11 minutes more.
+// take-over, which makes it once it is due. The hand-back limit bounds the ack floor and the
+// amount replayed on take-over in normal delivery, not when a message cannot return promptly.
+// A settings write can release a holder whose record is later evicted by maxReleasedHolders
+// newer releases. That message may hold another read (cursor.reset).
 const stateMaxHolds = 10
 
 // owedRead is a whole read to make: the setting whose daemon it reads, the reason its legion_reads

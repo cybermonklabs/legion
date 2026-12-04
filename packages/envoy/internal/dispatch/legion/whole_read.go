@@ -262,11 +262,13 @@ func (in *Intake) reads(project string, started *time.Time) {
 	in.reading[project] = readInFlight{started: *started}
 }
 
-// finishWhole records read, made for owed (recordWhole, which announces it on StateChannel), then
-// logs it on the intake's logger (wholeReadLine), naming owed's recorded reason as its reason and
-// every reason it joined as its reasons, comma-separated, and answers the read as it was recorded.
-// A read it does not record, its setting moved or gone, it logs with a line of its own and answers
-// as nil. A record Postgres refused is recorded as a failed read instead, its failure
+// finishWhole records read, announces it on StateChannel, then logs wholeReadLine at INFO with
+// reason, joined reasons, ok, started (the start kept in last_read_started_at), and error if
+// it failed. A read the stop cuts short keeps only its start and does not reach this log.
+// If the setting no longer names the read's daemon, only the start is retained; the function
+// logs "legion intake: the Legion setting changed during a whole read; it is not recorded"
+// and returns no read.
+// A record Postgres refused is recorded as a failed read instead, its failure
 // `record: <why>` and none of its observations, so the last good observations stand and the read
 // is owed rather than its project's runner held on a value the database will never take. An error
 // is answered only when that record is refused too: the database itself is failing, and the caller

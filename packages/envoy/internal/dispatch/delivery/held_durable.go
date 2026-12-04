@@ -19,9 +19,8 @@ import (
 )
 
 // durableBindInterval is how often an intake that does not deliver tries for its durable's hold,
-// and for the durable under it. It is cmd/listener/durable.go's interval: a standby polls every two
-// seconds, so it takes the durable over within one interval of the holder releasing its hold, and
-// within one interval of the hold's lapse when the holder dies (intakeHoldTTL).
+// and for the durable under it. A standby polls on durableBindInterval, including after a
+// release or after a dead holder's last renewal plus intakeHoldTTL.
 //
 // Unlike the listener, which gives up at its durableBindDeadline and exits so the runtime starts
 // it again, Dispatch's standby polls for the life of the process: there is no deadline and no
@@ -854,10 +853,10 @@ func (d *heldDurable) severHandBacks() {
 // stopped delivery per take-over for as long as the hold lasted, which can be days. A stopped
 // delivery whose hand-back is still pending keeps its watcher, and is severed for on the loss.
 //
-// Each wait for a flush's answer is bounded on this goroutine: the flush itself takes nats.go's lock,
-// which a write to a stalled socket can hold for a minute, and runs on a goroutine of its own, which
-// the sever's reset of that socket ends. Nothing else the intake does -- the run loop's stop, a check
-// of the durable, the finalizer's own flush -- comes between the loss and the sever.
+// The confirmation wait on this goroutine is bounded. The flush itself may wait for nats.go's
+// lock behind a write bounded by IntakeWriteDeadline. Sever resets the socket without that
+// lock or the bus client's own lock, dropping queued bytes. The stop, durable checks and
+// the finalizer cannot delay the watcher's decision.
 //
 // A delivery that handed nothing back, or whose hand-backs the flush confirms, keeps its
 // connection, so the handlers the run loop's stop waits for still acknowledge their messages
