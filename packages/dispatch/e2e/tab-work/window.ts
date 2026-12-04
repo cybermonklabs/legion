@@ -35,10 +35,13 @@
  *    period on.
  * 3. A window opens only where no timer read of any tab may fall due inside the window's whole span
  *    (`WINDOW_GUARD_STEPS`: its opening step, its settle and its most flush steps). Where one may,
- *    the measure first jumps the clock to the last grid point at which those timers may fall due,
- *    so each fires there, outside any window, re-arms one period on, and its requests count under
- *    the steps between windows (`polls` lists every request of the quiet step, which holds each
- *    timer read). Then it asks again (`nextMove`).
+ *    the measure first jumps the clock to the last grid point at which any timer read due before
+ *    the shortest period has passed again may fall due, so every one of them fires there, at one
+ *    point, outside any window, and re-arms there. Jumping past only the timers due inside the span
+ *    re-arms each group at a point of its own, and five tabs' polls, each at a phase of its own,
+ *    then keep a group due inside every span (measured on the `ci` shape: 60 jumps and no window).
+ *    The jump's requests count under the steps between windows (`polls` lists every request of the
+ *    quiet step, which holds each timer read). Then it asks again (`nextMove`).
  * 4. A timer read whose period is no longer than a window's span can never be kept out: the run is
  *    UNKNOWN, naming it, rather than measured by chance.
  *
@@ -85,8 +88,11 @@ export const MAX_FLUSH_STEPS = 3;
  *  settle, and every flush step it may take. */
 export const WINDOW_GUARD_STEPS = 2 + MAX_FLUSH_STEPS;
 
-/** The page time a step keeps clear of the silence bound: two of the server's heartbeats. */
-export const SILENCE_MARGIN_MS = 30_000;
+/** The page time a step keeps clear of the silence bound. The measure waits for a real heartbeat
+ *  before any step that would pass the bound, so a step only has to stay under it by the time a
+ *  frame takes to reach the page and be stamped with its paused clock; 10 s is two thirds of the
+ *  server's heartbeat interval. */
+export const SILENCE_MARGIN_MS = 10_000;
 
 /** The most grid steps a tab's clock may stand past the point at which it last received a frame. */
 export const STEP_LIMIT_STEPS = Math.floor((LIVE_SOCKET_SILENT_MS - SILENCE_MARGIN_MS) / SETTLE_MS);
@@ -159,8 +165,11 @@ export function learnTimers(requests: readonly QuietRequest[], endIndex: number)
       continue;
     }
     const spacings = indices.slice(1).map((index, at) => index - (indices[at] ?? index));
+    // A fixed period of real time falls between two grid steps, so its spacings differ by at most
+    // one step; a longer spacing is a tick the timer skipped (its query was fetching already), and
+    // read as the period it would widen every due span the rule rolls on until no window fits.
     const minSteps = Math.min(...spacings);
-    const maxSteps = Math.max(...spacings);
+    const maxSteps = Math.min(Math.max(...spacings), minSteps + 1);
     timers.push({
       dueFrom: last + minSteps,
       dueTo: last + maxSteps,
@@ -232,7 +241,11 @@ export function nextMove(clock: ClockState, timers: readonly TimerRead[]): Clock
   const due = timers.filter((timer) => timer.dueFrom <= clock.index + WINDOW_GUARD_STEPS);
   const unkept = due.find((timer) => timer.minSteps <= WINDOW_GUARD_STEPS);
   if (unkept !== undefined) return { move: "refuse", timer: unkept };
-  const target = due.length === 0 ? undefined : Math.max(...due.map((timer) => timer.dueTo));
+  const horizon = clock.index + WINDOW_GUARD_STEPS + Math.min(...timers.map((t) => t.minSteps));
+  const target =
+    due.length === 0
+      ? undefined
+      : Math.max(...timers.filter((timer) => timer.dueFrom <= horizon).map((t) => t.dueTo));
   const reach = target ?? clock.index + WINDOW_GUARD_STEPS;
   if (reach - lastFrame <= STEP_LIMIT_STEPS) {
     return target === undefined ? { move: "open" } : { move: "jump", toIndex: target };
@@ -263,6 +276,8 @@ export interface EventReading {
   readonly projectKey: string | null;
   readonly artifactId: string | null;
   readonly payload: unknown;
+  /** The actor's id (a login for a person, a session id for an agent), where the frame names one. */
+  readonly actorId?: string | null;
 }
 
 /** A frame Dispatch sent on `/ws/live`, by what the measure reads of it. */
@@ -319,6 +334,7 @@ export function eventReading(value: unknown): EventReading | undefined {
   const eventType = textOf(event?.type);
   if (event === undefined || eventId === undefined || eventType === undefined) return undefined;
   return {
+    actorId: textOf(plainObject(event.actor)?.id) ?? null,
     artifactId: textOf(event.artifact_id) ?? null,
     eventId,
     eventType,

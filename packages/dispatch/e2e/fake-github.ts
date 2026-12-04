@@ -107,6 +107,9 @@ interface FakeRepo {
   /** A repository Dispatch's App is not installed on: every read of it answers, but the
    *  installation lookup is GitHub's 404, so the server can reach no token for it. */
   readonly installation_missing?: boolean;
+  /** Issues keyed by number, which a reference's GitHub card reads (`features/refs/Unfurl.tsx`);
+   *  a number not here answers GitHub's 404. */
+  readonly issues?: Record<string, { readonly title: string; readonly body?: string }>;
 }
 
 /** Deterministic commit sha for a repository's current files. */
@@ -450,6 +453,20 @@ const server = Bun.serve({
       return Response.json({
         content: Buffer.from(content).toString("base64"),
         encoding: "base64",
+      });
+    }
+
+    // A seeded issue answers as GitHub does, with the title and body a GitHub card draws.
+    const issue = url.pathname.match(/^\/repos\/([^/]+)\/([^/]+)\/issues\/(\d+)$/);
+    if (request.method === "GET" && issue !== null) {
+      const seeded = repos.get(`${issue[1]}/${issue[2]}`)?.issues?.[issue[3] ?? ""];
+      if (seeded === undefined) return Response.json({ message: "Not Found" }, { status: 404 });
+      return Response.json({
+        body: seeded.body ?? "",
+        html_url: `https://github.com/${issue[1]}/${issue[2]}/issues/${issue[3]}`,
+        number: Number(issue[3]),
+        state: "open",
+        title: seeded.title,
       });
     }
 

@@ -216,7 +216,6 @@ async function main(out: string): Promise<void> {
     const subjectsText = readFileSync(subjectsFile, "utf8");
     const subjects = plainObject(JSON.parse(subjectsText));
     const roster = Array.isArray(subjects?.roster_sessions) ? subjects.roster_sessions : [];
-    const blockIds = Array.isArray(subjects?.block_ids) ? subjects.block_ids : [];
     const session = roster[0];
     if (typeof session !== "string") throw new Error("the subjects file lists no roster session");
     const a = stringAt(subjects, "subject_issue");
@@ -396,21 +395,7 @@ async function main(out: string): Promise<void> {
       "ask.opened",
       { issue: b },
       inboxAskOpened(
-        {
-          otherLogin: "bob",
-          projectKey: stringAt(subjects, "project"),
-          pullRequestUrl: stringAt(subjects, "pull_request_url"),
-          readerLogin: "alice",
-          rosterSession: session,
-          round: 1,
-          secondIssue: b,
-          specArtifactId: spec,
-          specBlockId: typeof blockIds[0] === "string" ? blockIds[0] : "",
-          specSlug: stringAt(subjects, "spec_slug"),
-          subjectAskId: stringAt(subjects, "subject_ask_id"),
-          subjectCommentId: "",
-          subjectIssue: a,
-        },
+        { otherLogin: "bob", readerLogin: "alice", rosterSession: session, secondIssue: b },
         askId
       )
     );

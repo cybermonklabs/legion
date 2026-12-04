@@ -84,7 +84,7 @@ test("each page's mark is the view it opened: the conversation, the pane's ask, 
   ]);
   expect(TAB_WORK_PAGES.inbox.mark(pageSubjects)).toEqual([
     { locate: "testId", testId: "inbox-pane" },
-    { locate: "testId", testId: `ask-${subjects.subject_ask_id}` },
+    { locate: "css", selector: `a[href^="/issues/${subjects.subject_issue}/asks/"]` },
   ]);
   expect(TAB_WORK_PAGES.board.mark(pageSubjects)).toEqual([
     { accessibleName: "Project board", locate: "role", role: "region" },
@@ -106,7 +106,7 @@ test("every test id, name and attribute a mark names is one the app's source dra
     '"Conversation turns"',
     "data-turn",
     'data-testid="inbox-pane"',
-    "`ask-${",
+    "/asks/",
     'aria-label="Project board"',
     'data-testid="board-column-header"',
     'data-testid="agent-live-view"',
@@ -153,6 +153,6 @@ test("a mark's parts are each found inside the one before", () => {
   markLocator(scope("page") as unknown as Page, TAB_WORK_PAGES.inbox.mark(pageSubjects));
   expect(chain).toEqual([
     "page testId inbox-pane",
-    `page>testId.first testId ask-${subjects.subject_ask_id}`,
+    `page>testId.first css a[href^="/issues/${subjects.subject_issue}/asks/"]`,
   ]);
 });

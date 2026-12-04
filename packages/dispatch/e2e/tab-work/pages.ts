@@ -10,7 +10,9 @@
  *   drawn.
  * - `inbox`: `/?assignee=everyone&item=<ask>`, the reading pane open on one of A's asks. Bare `/`
  *   lists only the asks that wait on the reader, and every ask of A waits on `bob`, so the pane
- *   would hold none of A's. Mark: the pane shows that ask's card.
+ *   would hold none of A's. Mark: the pane shows an ask of A. At `production` the Inbox lists 150
+ *   rows and opens its newest row where `item` names one it has not loaded (measured on
+ *   2026-12-04: the pane drew a newer ask of A), so the mark asks for an ask of A, not that one.
  * - `board`: `/projects/<P>`, then its "Board" button: the project opens on its list. Mark: the
  *   region "Project board" with its columns.
  * - `agents`: `/agents`, then the agent view of a listed session opened from the rail, which lists
@@ -95,7 +97,7 @@ export const TAB_WORK_PAGES: { readonly [P in TabWorkPage]: TabWorkPageEntry } =
     address: (subjects) => `/?assignee=everyone&item=${encodeURIComponent(subjects.subjectAskId)}`,
     mark: (subjects) => [
       { locate: "testId", testId: "inbox-pane" },
-      { locate: "testId", testId: `ask-${subjects.subjectAskId}` },
+      { locate: "css", selector: `a[href^="/issues/${subjects.subjectIssue}/asks/"]` },
     ],
     steps: [],
   },

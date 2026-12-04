@@ -774,3 +774,52 @@ describe("the clock rule", () => {
     expect(breaks).toEqual([]);
   });
 });
+
+// The timers the quiet step of a `ci` run learned (the probe of 2026-12-04): each tab's roster and
+// credential polls every 14 steps at phases of their own, and two tabs' GitHub reads every 28. A
+// rule that jumped past only the timers due inside the coming span re-armed each group at a point
+// of its own and found no window in 60 jumps; one jump that fires every timer of the coming period
+// at one point opens a window at once.
+test("the timers a ci run learned place a window in a few jumps", () => {
+  const learned: [TabWorkPage, string, number, number][] = [
+    ["issue", "GET /api/v1/credential-requests?approver=me", 14, 283],
+    ["issue", "GET /api/v1/agents", 14, 284],
+    ["inbox", "GET /api/v1/credential-requests?approver=me", 14, 286],
+    ["inbox", "GET /api/v1/agents", 14, 286],
+    ["board", "GET /api/v1/credential-requests?approver=me", 14, 287],
+    ["board", "GET /api/v1/agents", 14, 274],
+    ["agents", "GET /api/v1/credential-requests?approver=me", 14, 275],
+    ["agents", "GET /api/v1/agents", 14, 275],
+    ["spec", "GET /api/v1/credential-requests?approver=me", 14, 277],
+    ["spec", "GET /api/v1/agents", 14, 278],
+    ["issue", "GET /api/github/rest/repos/acme/widgets/pulls/1", 28, 298],
+    ["spec", "GET /api/github/rest/repos/acme/widgets/pulls/1", 28, 278],
+  ];
+  let timers: TimerRead[] = learned.map(([page, key, period, due]) => ({
+    dueFrom: due,
+    dueTo: due,
+    key,
+    maxSteps: period,
+    minSteps: period,
+    page,
+  }));
+  let index = 273;
+  let jumps = 0;
+  for (;;) {
+    const move = nextMove({ index, lastFrameIndex: { issue: index } }, timers);
+    if (move.move === "open") break;
+    if (move.move !== "jump") throw new Error(move.move);
+    jumps += 1;
+    if (jumps > 4) throw new Error(`no window after ${jumps} jumps`);
+    const fired = timers.filter((timer) => timer.dueTo <= move.toIndex);
+    timers = afterStep(timers, {
+      fromIndex: index,
+      jump: true,
+      requests: fired.map(({ key, page }) => ({ key, page })),
+      toIndex: move.toIndex,
+    });
+    index = move.toIndex;
+  }
+  expect(jumps).toBeLessThanOrEqual(2);
+  expect(timers.every((timer) => timer.dueFrom > index + WINDOW_GUARD_STEPS)).toBe(true);
+});

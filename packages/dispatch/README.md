@@ -516,6 +516,35 @@ One run's times move with its runners (`.github/ci-notes/dispatch-browser.md` me
 on the shard job's browser step). Compare a spec's row-seconds with the lane's in the same run,
 not with another run's.
 
+## Measuring a tab's work
+
+`bun run measure:tab-work` measures what five tabs of one reader cost the real server, for each event type of `DISPATCH_EVENT_TYPES`, and prints one `tab-work` line for each page.
+The tabs are A's issue page, the Inbox with its reading pane on one of A's asks, the board of project P, the agents page with one agent's view, and A's spec opened to read.
+Each window holds one event of its class, made by the product write that makes it or by the test hook that publishes an event of a given type, and a closing event on project M, which no tab shows.
+The reads an event changed are judged by the server's answers before and after the window, as the tab's viewer.
+
+```bash
+cd packages/dispatch
+run="$(mktemp -d "$TMPDIR/tab-work.XXXXXX")"
+DISPATCH_E2E_PG_BIN=/usr/lib/postgresql/18/bin \
+  bun run measure:tab-work -- --shape ci --check requests,hidden,polls,lists,live,sign-in --out "$run/ci"
+```
+
+- `--shape ci|production|production-10x|empty` is the data shape of `e2e/shapes.ts`; `ci` when absent.
+- `--pages`, `--classes` and `--check` take comma-separated lists of pages, event types and bound groups (`requests`, `hidden`, `polls`, `lists`, `live`, `sign-in`, `sockets`); each is all of them when absent.
+- `--check` chooses the groups that decide the exit; every group that ran is printed.
+- `--out <dir>` is the run directory; without it the runner makes one under `$TMPDIR` and prints its path.
+- `--web <dir>` serves an already built `web/dist`, the base's for instance, and skips `build:web`.
+
+The runner builds the contracts and the web app, seeds a Postgres of its own under `$TMPDIR` (`DISPATCH_E2E_PG_BIN` names its binaries) with `dispatch-seed --counts`, starts one stack on it and runs `e2e/tab-work.e2e.ts` in Chromium.
+It exits 0 when every checked bound holds, 1 when one breaks, naming each breach, and 2 when a checked page, class or group counted nothing (UNKNOWN), on a usage error, and under `DISPATCH_E2E_PROCESSES=2`.
+The `empty` shape holds no row, so its run is UNKNOWN and exits 2.
+The run directory holds `counts.json` and `subjects.json` (the shape and its rows), `tab-work.jsonl` (one line per page), `verdict.json` (every breach and UNKNOWN, which the runner's exit reads) and `raw/` (each tab's requests and frames, and the measure's own subscription).
+`e2e/tab-work/line.ts` says what each field of a line holds.
+
+A run at `production-10x` may not fit an issue pod's shared memory.
+Record the peak memory of a `production` run's own processes first; where it is above 3 GiB, run `production-10x` as a Job of the cluster's builds namespace with the same command and counts.
+
 ## Local instance
 
 `bun run dispatch:local`, from the repository root or from this package, brings up a seeded

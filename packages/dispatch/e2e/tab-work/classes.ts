@@ -7,8 +7,13 @@
  * event of a given type (`publishTestEvent`), with a payload built from the shape's subjects and
  * read by the type's contract (`EVENT_PAYLOAD_CONTRACTS`). Each hook entry names the reason no
  * single-event harness write serves it. Which source a class takes was read from the writers of
- * each type (the plan's "Writers of each event type"); a run whose window holds a second event
- * names it UNKNOWN, and such a class moves to the hook.
+ * each type (the plan's "Writers of each event type") and from the run: a window whose write made
+ * a second event is UNKNOWN, naming it, and such a class moves to the hook with that event named.
+ *
+ * A product write that changes or ends a row works on a row of its own (`ClassTargets`), which
+ * `prepareTargets` writes before the pages load: an ask of A that is not the Inbox's subject ask,
+ * a comment of A that is not its last, a scratch document, issue and project. So no class write
+ * moves what a page's mark reads, and each class of a `--classes` subset has its row.
  *
  * A hook payload starts from the type's payload in `packages/contracts/fixtures/event-payloads.json`,
  * which its contract reads, with the ids that name a row put to the shape's own: issue A, issue B,
@@ -32,19 +37,66 @@ import {
 
 import type * as Api from "../api";
 
-/** The `e2e/api.ts` helpers a class's product write calls, handed in by the measure, so this
- *  module loads no server address of its own. */
-export type TabWorkApi = Pick<
-  typeof Api,
-  "createComment" | "createIssue" | "editArtifact" | "patchIssue" | "publishTestEvent"
->;
+/** The `e2e/api.ts` helpers the class writes and their rows call, which the measure hands in, so
+ *  this module loads no server address of its own. */
+export const TAB_WORK_API_HELPERS = [
+  "answerAsk",
+  "changeIssueStatus",
+  "claimIssue",
+  "createAsk",
+  "createComment",
+  "createIssue",
+  "createIssueArtifact",
+  "createPriority",
+  "createProject",
+  "deleteComment",
+  "editArtifact",
+  "editAsk",
+  "editComment",
+  "followAsk",
+  "handAskOn",
+  "patchIssue",
+  "publishTestEvent",
+  "putAgentState",
+  "putIssueState",
+  "putProjectDefaultAssignee",
+  "releaseClaim",
+  "renameArtifact",
+  "resolveAsk",
+  "resolveComment",
+  "setGatedSteps",
+] as const;
+
+export type TabWorkApi = Pick<typeof Api, (typeof TAB_WORK_API_HELPERS)[number]>;
 
 /** The name of an `e2e/api.ts` helper a class's product write calls. */
-export type WriteHelper = Exclude<keyof TabWorkApi, "publishTestEvent">;
+export type WriteHelper = Exclude<(typeof TAB_WORK_API_HELPERS)[number], "publishTestEvent">;
+
+/** The rows the product writes work on, one for each class that changes or ends a row, written
+ *  before the pages load (`prepareTargets`). */
+export interface ClassTargets {
+  readonly askToEdit: string;
+  readonly askToAnswer: string;
+  /** `askToAnswer`'s `edited_at` when it was written, which the answer names. */
+  readonly askToAnswerEditedAt: string | null;
+  readonly askToHand: string;
+  readonly askToResolve: string;
+  readonly askToFollow: string;
+  readonly commentToEdit: string;
+  readonly commentToResolve: string;
+  readonly commentToDelete: string;
+  readonly documentToRename: string;
+  readonly issueToClaim: string;
+  /** An issue of P that `claimant` holds, which the release gives back. */
+  readonly issueToRelease: string;
+  readonly issueToClose: string;
+  /** A project no page shows, whose settings the project writes change. */
+  readonly scratchProject: string;
+}
 
 /** What a class's write or payload is built from: the shape's subjects (the subjects file that
- *  `dispatch-seed --subjects` writes) and two rows of A that the measure reads before the
- *  windows. */
+ *  `dispatch-seed --subjects` writes), two rows of A the measure reads before the windows, and the
+ *  rows `prepareTargets` wrote. */
 export interface ClassContext {
   /** Issue A, which the issue page and the spec show. */
   readonly subjectIssue: string;
@@ -63,11 +115,14 @@ export interface ClassContext {
   readonly subjectCommentId: string;
   /** A session the roster lists, whose agent view the agents page shows. */
   readonly rosterSession: string;
+  /** A second listed session, which claims, follows and is pinned in the class writes. */
+  readonly otherSession: string;
   /** The person whose tabs are measured, and the one A's asks wait on. */
   readonly readerLogin: string;
   readonly otherLogin: string;
   /** A's pull request, which the issue header links to. */
   readonly pullRequestUrl: string;
+  readonly targets: ClassTargets;
   /** The window's own number, which a write's text carries so no two windows write one text. */
   readonly round: number;
 }
@@ -78,7 +133,6 @@ export interface WriteSource<T extends EventType> {
   readonly event: T;
   /** The `e2e/api.ts` helper the write calls. */
   readonly helper: WriteHelper;
-  /** The write, as `bob` unless it says otherwise. */
   readonly write: (api: TabWorkApi, context: ClassContext) => Promise<unknown>;
   /** Why this write makes exactly this one event, from its writer. */
   readonly oneEvent: string;
@@ -124,6 +178,77 @@ function plainObject(value: unknown): Readonly<Record<string, unknown>> | undefi
     : undefined;
 }
 
+function idOf(value: unknown, what: string): string {
+  const id = plainObject(value)?.id ?? plainObject(plainObject(value)?.artifact)?.id;
+  if (typeof id !== "string" && typeof id !== "number") throw new Error(`${what} answered no id`);
+  return String(id);
+}
+
+/** The rows every product write of a class works on, written as `bob` (and as `otherSession`, the
+ *  claim to release) before the pages load, so none of them is a second event of a window. */
+export async function prepareTargets(
+  api: TabWorkApi,
+  context: Omit<ClassContext, "round" | "targets">
+): Promise<ClassTargets> {
+  const bob = { login: context.otherLogin };
+  const session = { actor: { id: context.otherSession, kind: "session" }, as: "agent" } as const;
+  const ask = async (purpose: string) => {
+    const created = await api.createAsk(
+      context.subjectIssue,
+      { question: `Which way does the tab work measure's ${purpose} go?` },
+      bob
+    );
+    const editedAt = plainObject(created)?.edited_at;
+    return {
+      editedAt: typeof editedAt === "string" ? editedAt : null,
+      id: idOf(created, "createAsk"),
+    };
+  };
+  const comment = async (purpose: string) =>
+    idOf(
+      await api.createComment(
+        context.subjectIssue,
+        { body: `A note the tab work measure ${purpose}.` },
+        bob
+      ),
+      "createComment"
+    );
+  const issue = async (purpose: string) =>
+    plainObject(
+      await api.createIssue(
+        { force: true, project: context.projectKey, title: `Tab work issue to ${purpose}` },
+        bob
+      )
+    )?.key;
+  const answered = await ask("answer");
+  const targets = {
+    askToAnswer: answered.id,
+    askToAnswerEditedAt: answered.editedAt,
+    askToEdit: (await ask("edit")).id,
+    askToFollow: (await ask("follow")).id,
+    askToHand: (await ask("hand on")).id,
+    askToResolve: (await ask("resolve")).id,
+    commentToDelete: await comment("deletes"),
+    commentToEdit: await comment("edits"),
+    commentToResolve: await comment("resolves"),
+    documentToRename: idOf(
+      await api.createIssueArtifact(
+        context.subjectIssue,
+        { content: "Notes the tab work measure renames.\n", name: "Tab work notes" },
+        bob
+      ),
+      "createIssueArtifact"
+    ),
+    issueToClaim: String(await issue("claim")),
+    issueToClose: String(await issue("close")),
+    issueToRelease: String(await issue("release")),
+    scratchProject: "TWSCRATCH",
+  };
+  await api.claimIssue(targets.issueToRelease, session);
+  await api.createProject({ key: targets.scratchProject, name: "Tab work scratch" });
+  return targets;
+}
+
 /** Each type's payload in the contracts' fixture of event payloads, which its contract reads. */
 const TEMPLATES: ReadonlyMap<string, Readonly<Record<string, unknown>>> = (() => {
   const file = new URL("../../../contracts/fixtures/event-payloads.json", import.meta.url);
@@ -142,7 +267,10 @@ const TEMPLATES: ReadonlyMap<string, Readonly<Record<string, unknown>>> = (() =>
 function rowIds(context: ClassContext): Readonly<Record<string, unknown>> {
   return {
     artifact_id: context.specArtifactId,
-    ask_id: context.subjectAskId,
+    // An ask the setup opened: the event stream relay reads the opened event of every ask a
+    // payload names, and retries for ever on one with none (`applyOpenedEventIDs`,
+    // internal/dispatch/api/asks.go), which holds back every later event.
+    ask_id: context.targets.askToFollow,
     block_id: context.specBlockId,
     child_key: context.secondIssue,
     comment_id: context.subjectCommentId,
@@ -180,6 +308,18 @@ export function templatedPayload<T extends EventType>(
     throw new Error(`${type}'s contract is the OpenAPI component ${contract.openapi}`);
   }
   return contract.zod.parse(merged);
+}
+
+/** A payload of `type` whose ask is one the setup opened, for the reason `rowIds` names. */
+function ofAsk<T extends EventType>(type: T): (context: ClassContext) => PayloadOf<T> {
+  return (context) =>
+    templatedPayload(type, { ...rowIds(context), id: context.targets.askToFollow });
+}
+
+/** A payload of `type` whose comment is one the setup wrote. */
+function ofComment<T extends EventType>(type: T): (context: ClassContext) => PayloadOf<T> {
+  return (context) =>
+    templatedPayload(type, { ...rowIds(context), id: context.targets.commentToEdit });
 }
 
 /** A payload of `type` that names A's own rows. */
@@ -222,25 +362,15 @@ function ofPullRequest<T extends EventType>(type: T): (context: ClassContext) =>
   };
 }
 
-/** A project row of P, the payload of `project.created` and `project.updated`, whose contract is
- *  the OpenAPI component `Project`. */
-function projectRow(context: ClassContext): PayloadOf<"project.created"> {
-  return {
-    created_at: "2026-11-10T00:00:00Z",
-    gated_steps: [],
-    key: context.projectKey,
-    name: "Shape project",
-    open_asks: 0,
-    proven_sessions: false,
-  };
-}
-
 /**
  * The payload of the Inbox's `ask.opened` line (D1): an ask on issue B, opened by a listed
  * session, waiting on `bob`, whose id no ask row holds, so the Inbox answer holds no row of it
  * before the window or after it, and it is no ask of the reader's.
  */
-export function inboxAskOpened(context: ClassContext, askId: string): PayloadOf<"ask.opened"> {
+export function inboxAskOpened(
+  context: Pick<ClassContext, "otherLogin" | "readerLogin" | "rosterSession" | "secondIssue">,
+  askId: string
+): PayloadOf<"ask.opened"> {
   const author = plainObject(TEMPLATES.get("ask.opened")?.author) ?? {};
   return templatedPayload("ask.opened", {
     anchor: null,
@@ -257,12 +387,24 @@ export function inboxAskOpened(context: ClassContext, askId: string): PayloadOf<
   });
 }
 
+/** A project key of letters alone, new for each window. */
+function projectKeyOf(round: number): string {
+  let key = "";
+  for (let rest = round; ; rest = Math.floor(rest / 26) - 1) {
+    key = String.fromCharCode(65 + (rest % 26)) + key;
+    if (rest < 26) break;
+  }
+  return `TWP${key}`;
+}
+
 const internal = (writer: string) =>
   `its writer (${writer}) runs inside the server, and no route of e2e/api.ts makes it alone`;
 const manyEvents = (writer: string, others: string) =>
   `its write (${writer}) makes ${others} beside it, so its window would hold a second event`;
 const needsRow = (writer: string, row: string) =>
-  `its write (${writer}) needs ${row}, which the shape does not hold and whose own write is a second event of the issue`;
+  `its write (${writer}) needs ${row}, which the shape does not hold and whose own writes are events of the issue`;
+const noHelper = (writer: string, what: string) =>
+  `no e2e/api.ts helper ${what} (${writer}), and a new helper's route literal would raise the census's e2e-api-route-literal count above its baseline`;
 
 function write<T extends EventType>(
   event: T,
@@ -283,6 +425,9 @@ function hook<T extends EventType>(
 }
 
 const AS_BOB = (context: ClassContext) => ({ login: context.otherLogin });
+const AS_READER = (context: ClassContext) => ({ login: context.readerLogin });
+const AS_SESSION = (context: ClassContext) =>
+  ({ actor: { id: context.otherSession, kind: "session" }, as: "agent" }) as const;
 
 /** The source of every event class, one for each type of `DISPATCH_EVENT_TYPES`: a type with no
  *  entry fails the type check, and `e2e/__tests__/tab-work-classes.test.ts` holds the key set to
@@ -331,13 +476,18 @@ export const TAB_WORK_CLASSES: { readonly [T in EventType]: ClassSource<T> } = {
     "artifact.removed",
     "subject",
     ofSpec("artifact.removed"),
-    needsRow("api/artifact_removal.go:179", "a document of A that no page shows to remove")
+    noHelper("api/artifact_removal.go:179", "removes a document")
   ),
-  "artifact.renamed": hook(
+  "artifact.renamed": write(
     "artifact.renamed",
-    "subject",
-    ofSpec("artifact.renamed"),
-    "its write (api/artifact_rename.go:115) renames A's spec, and every later window of the run reads the spec by its slug"
+    "renameArtifact",
+    (api, context) =>
+      api.renameArtifact(
+        context.targets.documentToRename,
+        { name: `Tab work notes ${context.round}` },
+        AS_BOB(context)
+      ),
+    "a rename of a document of A that no page reads by its slug writes one event (api/artifact_rename.go:115)"
   ),
   "artifact.version": write(
     "artifact.version",
@@ -354,53 +504,67 @@ export const TAB_WORK_CLASSES: { readonly [T in EventType]: ClassSource<T> } = {
             },
           ],
         },
-        AS_BOB(context)
+        AS_SESSION(context)
       ),
-    "an insert of prose into A's spec writes one version (api/artifacts.go:1699) and opens no question block; question-map-load.e2e.ts's a_spec_version window holds that one event"
+    "an insert of prose into A's spec by a session writes one version (api/artifacts.go:1699) and opens no question block; a person's insert is followed, some windows later, by its artifact.human_edited notice (docs/edit_notices.go:373), which the ci run of 2026-12-04 saw land in the comment.created window"
   ),
   "ask.anchor_refreshed": hook(
     "ask.anchor_refreshed",
     "subject",
-    ofA("ask.anchor_refreshed"),
+    ofAsk("ask.anchor_refreshed"),
     `${internal("docs/anchor_refresh.go:293")}: it follows a version that moves an anchored ask's quote`
   ),
-  "ask.answered": hook(
+  "ask.answered": write(
     "ask.answered",
-    "subject",
-    ofA("ask.answered"),
-    "its write (api/ask_transitions.go:86) answers one of A's asks, which every later window's Inbox and issue page would read answered; a block ask's answer adds its settlement's artifact.version"
+    "answerAsk",
+    (api, context) =>
+      api.answerAsk(
+        context.targets.askToAnswer,
+        {
+          expected_edited_at: context.targets.askToAnswerEditedAt,
+          text: `Answered in tab work round ${context.round}.`,
+        },
+        AS_READER(context)
+      ),
+    "an answer of an ask of A on no block writes one event (api/ask_transitions.go:86): no settlement follows it"
   ),
-  "ask.asked_of": hook(
+  "ask.asked_of": write(
     "ask.asked_of",
-    "subject",
-    ofA("ask.asked_of"),
-    "its write (api/ask_asked_of.go:160) hands one of A's asks on, which moves the Inbox's rows for every later window"
+    "handAskOn",
+    (api, context) => api.handAskOn(context.targets.askToHand, context.readerLogin),
+    "handing an ask of A on to the reader writes one event (api/ask_asked_of.go:160)"
   ),
-  "ask.edited": hook(
+  "ask.edited": write(
     "ask.edited",
-    "subject",
-    ofA("ask.edited"),
-    needsRow(
-      "api/asks.go:718",
-      "an ask of A the measure may edit without changing the Inbox's subject ask"
-    )
+    "editAsk",
+    (api, context) =>
+      api.editAsk(
+        context.targets.askToEdit,
+        { question: `Which way does round ${context.round} of the tab work measure go?` },
+        AS_BOB(context)
+      ),
+    "its author's edit of an ask of A on no block writes one event (api/asks.go:718)"
   ),
-  "ask.follower_added": hook(
+  "ask.follower_added": write(
     "ask.follower_added",
-    "subject",
-    ofA("ask.follower_added"),
-    needsRow("api/ask_followers.go:174", "a session that does not yet follow the ask")
+    "followAsk",
+    (api, context) =>
+      api.followAsk(context.targets.askToFollow, context.otherSession, {
+        id: context.otherSession,
+        kind: "session",
+      }),
+    "a session that follows an ask of A writes one event (api/ask_followers.go:174)"
   ),
   "ask.follower_removed": hook(
     "ask.follower_removed",
     "subject",
     ofA("ask.follower_removed"),
-    needsRow("api/ask_followers.go:186", "a session that follows the ask")
+    noHelper("api/ask_followers.go:186", "removes a follower of an ask")
   ),
   "ask.handed_back": hook(
     "ask.handed_back",
     "subject",
-    ofA("ask.handed_back"),
+    ofAsk("ask.handed_back"),
     needsRow("api/reviews.go:1225", "an approval ask handed to a reviewer")
   ),
   "ask.opened": hook(
@@ -410,11 +574,16 @@ export const TAB_WORK_CLASSES: { readonly [T in EventType]: ClassSource<T> } = {
     (context) => inboxAskOpened(context, randomUUID()),
     "D1: the Inbox's ask.opened line needs an ask that the Inbox answer holds no row of, which no write can make (the Inbox lists every open ask on an open issue)"
   ),
-  "ask.resolved": hook(
+  "ask.resolved": write(
     "ask.resolved",
-    "subject",
-    ofA("ask.resolved"),
-    "its write (api/ask_transitions.go:460) closes one of A's asks, which every later window's Inbox reads closed"
+    "resolveAsk",
+    (api, context) =>
+      api.resolveAsk(
+        context.targets.askToResolve,
+        { kind: "resolved", reason: `Settled in tab work round ${context.round}.` },
+        AS_BOB(context)
+      ),
+    "its author's resolution of an ask of A on no block writes one event (api/ask_transitions.go:460)"
   ),
   "block.invalid": hook(
     "block.invalid",
@@ -458,13 +627,13 @@ export const TAB_WORK_CLASSES: { readonly [T in EventType]: ClassSource<T> } = {
   "comment.anchor_refreshed": hook(
     "comment.anchor_refreshed",
     "subject",
-    ofA("comment.anchor_refreshed"),
+    ofComment("comment.anchor_refreshed"),
     `${internal("api/comment_projection.go:275")}: it follows a version that moves an anchored comment's quote`
   ),
   "comment.answered": hook(
     "comment.answered",
     "subject",
-    ofA("comment.answered"),
+    ofComment("comment.answered"),
     manyEvents("api/comment_delivery.go:1810", "the reply's comment.created")
   ),
   "comment.created": write(
@@ -478,11 +647,11 @@ export const TAB_WORK_CLASSES: { readonly [T in EventType]: ClassSource<T> } = {
       ),
     "a root comment by a person that names no one writes one event (api/comment_create.go:1423) and one new reference, to B"
   ),
-  "comment.deleted": hook(
+  "comment.deleted": write(
     "comment.deleted",
-    "subject",
-    ofA("comment.deleted"),
-    "its write (api/comment_delete.go:288) clears a real comment of A, which every later window's issue page draws cleared"
+    "deleteComment",
+    (api, context) => api.deleteComment(context.targets.commentToDelete, AS_BOB(context)),
+    "its author's withdrawal of a comment of A that is not its last writes one event (api/comment_delete.go:288)"
   ),
   "comment.delivery": hook(
     "comment.delivery",
@@ -490,26 +659,28 @@ export const TAB_WORK_CLASSES: { readonly [T in EventType]: ClassSource<T> } = {
     ofA("comment.delivery"),
     `${internal("api/comment_delivery.go:504")}: it records a delivery to a session, which the fake listener does not acknowledge`
   ),
-  "comment.edited": hook(
+  "comment.edited": write(
     "comment.edited",
-    "subject",
-    ofA("comment.edited"),
-    needsRow(
-      "api/comment_actions.go:359",
-      "a comment of A by the writer, written in a window of its own"
-    )
+    "editComment",
+    (api, context) =>
+      api.editComment(
+        context.targets.commentToEdit,
+        { body: `A note the tab work measure edited in round ${context.round}.` },
+        AS_BOB(context)
+      ),
+    "its author's edit of a comment of A writes one event (api/comment_actions.go:359)"
   ),
   "comment.reopened": hook(
     "comment.reopened",
     "subject",
-    ofA("comment.reopened"),
-    needsRow("api/comment_actions.go:207", "a resolved comment of A")
+    ofComment("comment.reopened"),
+    noHelper("api/comment_actions.go:207", "reopens a resolved comment")
   ),
-  "comment.resolved": hook(
+  "comment.resolved": write(
     "comment.resolved",
-    "subject",
-    ofA("comment.resolved"),
-    "its write (api/comment_actions.go:472) resolves a real comment of A, which every later window's issue page draws resolved"
+    "resolveComment",
+    (api, context) => api.resolveComment(context.targets.commentToResolve, AS_BOB(context)),
+    "resolving a root comment of A that is not its last writes one event (api/comment_actions.go:472)"
   ),
   "decision.kept": hook(
     "decision.kept",
@@ -528,19 +699,20 @@ export const TAB_WORK_CLASSES: { readonly [T in EventType]: ClassSource<T> } = {
     "subject",
     (context) =>
       templatedPayload("handoff.recorded", { ...rowIds(context), handoff_id: randomUUID() }),
-    "its write (api/handoffs.go:137) records a phase's handoff, which A's Legion state and its steps read for every later window"
+    "its write (api/handoffs.go:137) records a phase of the issue's Legion route, and the shape seeds no Legion route"
   ),
-  "issue.claimed": hook(
+  "issue.claimed": write(
     "issue.claimed",
-    "subject",
-    ofA("issue.claimed"),
-    "its write (api/issue_claim.go:793) claims A for a session, which moves A's status and its claim for every later window"
+    "claimIssue",
+    (api, context) => api.claimIssue(context.targets.issueToClaim, AS_SESSION(context)),
+    "a session's claim of an unclaimed scratch issue of P writes one event (api/issue_claim.go:793)"
   ),
-  "issue.closed": hook(
+  "issue.closed": write(
     "issue.closed",
-    "subject",
-    ofA("issue.closed"),
-    "its write (api/issue_patch.go:918) closes an issue, which withdraws its open asks (ask.resolved) and refuses every later write on it"
+    "changeIssueStatus",
+    (api, context) =>
+      api.changeIssueStatus(context.targets.issueToClose, { status: "done" }, AS_BOB(context)),
+    "closing a scratch issue of P that holds no open ask and no child writes one event (api/issue_patch.go:918)"
   ),
   "issue.created": write(
     "issue.created",
@@ -575,17 +747,17 @@ export const TAB_WORK_CLASSES: { readonly [T in EventType]: ClassSource<T> } = {
     ofPullRequest("issue.pull_request_closed"),
     internal("prclose/records.go:315")
   ),
-  "issue.released": hook(
+  "issue.released": write(
     "issue.released",
-    "subject",
-    ofA("issue.released"),
-    needsRow("api/issue_claim.go:869", "a claim of A")
+    "releaseClaim",
+    (api, context) => api.releaseClaim(context.targets.issueToRelease, AS_SESSION(context)),
+    "the holder's release of its claim of a scratch issue of P writes one event (api/issue_claim.go:869)"
   ),
   "issue.role_holders_changed": hook(
     "issue.role_holders_changed",
     "subject",
     ofA("issue.role_holders_changed"),
-    "its write (api/issue_role_holders.go:502) records role holders that A's Legion state reads for every later window"
+    "its write (api/issue_role_holders.go:502) is the Legion daemon's of the issue's project, and the shape configures no Legion deployment"
   ),
   "issue.updated": write(
     "issue.updated",
@@ -634,11 +806,12 @@ export const TAB_WORK_CLASSES: { readonly [T in EventType]: ClassSource<T> } = {
     ofA("message.edited"),
     needsRow("api/message_corrections.go:172", "a message of the writer's to a session")
   ),
-  "priority.updated": hook(
+  "priority.updated": write(
     "priority.updated",
-    "none",
-    ofA("priority.updated"),
-    "its write (api/priorities.go:625) adds a priority, which the priorities and every issue's priority read for every later window"
+    "createPriority",
+    (api, context) =>
+      api.createPriority({ title: `Tab work priority ${context.round}` }, AS_BOB(context)),
+    "a new priority writes one event (api/priorities.go:625)"
   ),
   "project.access_changed": hook(
     "project.access_changed",
@@ -650,19 +823,24 @@ export const TAB_WORK_CLASSES: { readonly [T in EventType]: ClassSource<T> } = {
     "project.controller_changed",
     "project",
     ofA("project.controller_changed"),
-    "its write (api/project_controller.go:190) names P's controller session, which every later window's Legion reads hold"
+    "its write (api/project_controller.go:190) is the Legion daemon's, and the shape configures no Legion deployment"
   ),
-  "project.created": hook(
+  "project.created": write(
     "project.created",
-    "project",
-    projectRow,
-    "its write (api/projects.go:195) makes a project with its default assignee's settings event beside it"
+    "createProject",
+    (api, context) =>
+      api.createProject({
+        key: projectKeyOf(context.round),
+        name: `Tab work project ${context.round}`,
+      }),
+    "a new project with no default assignee named writes one event (api/projects.go:195)"
   ),
-  "project.updated": hook(
+  "project.updated": write(
     "project.updated",
-    "project",
-    projectRow,
-    "its write (api/project_gated_steps.go:172) changes P's gated steps, which every later window's steps read"
+    "setGatedSteps",
+    (api, context) =>
+      api.setGatedSteps(context.targets.scratchProject, context.round % 2 === 0 ? ["spec"] : []),
+    "a change of a scratch project's gated steps writes one event (api/project_gated_steps.go:172)"
   ),
   "result.recorded": hook(
     "result.recorded",
@@ -688,11 +866,16 @@ export const TAB_WORK_CLASSES: { readonly [T in EventType]: ClassSource<T> } = {
     ofA("settings.architecture_source.updated"),
     "its write (api/architecture_source.go:199) names P's architecture source, which starts a sync whose events follow it"
   ),
-  "settings.project_default_assignee.updated": hook(
+  "settings.project_default_assignee.updated": write(
     "settings.project_default_assignee.updated",
-    "project",
-    ofA("settings.project_default_assignee.updated"),
-    "its write (api/project_default_assignee.go:174) moves whom every open ask of P waits on, which the Inbox reads for every later window"
+    "putProjectDefaultAssignee",
+    (api, context) =>
+      api.putProjectDefaultAssignee(
+        context.targets.scratchProject,
+        { assignee: context.round % 2 === 0 ? context.otherLogin : context.readerLogin },
+        AS_READER(context)
+      ),
+    "naming a scratch project's default assignee writes one event (api/project_default_assignee.go:174), and the project holds no ask"
   ),
   "settings.repo_project.updated": hook(
     "settings.repo_project.updated",
@@ -721,13 +904,13 @@ export const TAB_WORK_CLASSES: { readonly [T in EventType]: ClassSource<T> } = {
   "suggestion.accepted": hook(
     "suggestion.accepted",
     "subject",
-    ofA("suggestion.accepted"),
+    ofComment("suggestion.accepted"),
     manyEvents("api/comment_actions.go:586", "the version that applies the suggestion to A's spec")
   ),
   "suggestion.rejected": hook(
     "suggestion.rejected",
     "subject",
-    ofA("suggestion.rejected"),
+    ofComment("suggestion.rejected"),
     needsRow("api/comment_actions.go:588", "a suggestion on A's spec")
   ),
   "thread.follower_added": hook(
@@ -742,22 +925,52 @@ export const TAB_WORK_CLASSES: { readonly [T in EventType]: ClassSource<T> } = {
     ofA("thread.follower_removed"),
     needsRow("api/thread_followers.go:106", "a session that follows the thread")
   ),
-  "user_agent_state.updated": hook(
+  "user_agent_state.updated": write(
     "user_agent_state.updated",
-    "none",
-    ofA("user_agent_state.updated"),
-    "its write (api/state.go:388) pins or reads a session for the reader, which the agents page's rail reads for every later window"
+    "putAgentState",
+    (api, context) =>
+      api.putAgentState(
+        context.otherSession,
+        { pinned: context.round % 2 === 0 },
+        AS_READER(context)
+      ),
+    "the reader's pin of a second listed session writes one event (api/state.go:388)"
   ),
-  "user_state.updated": hook(
+  "user_state.updated": write(
     "user_state.updated",
-    "subject",
-    ofA("user_state.updated"),
-    "its write (api/state.go:257) pins A or marks it read for the reader, which every later window's issue page reads"
+    "putIssueState",
+    (api, context) =>
+      api.putIssueState(
+        context.secondIssue,
+        { pinned: context.round % 2 === 0 },
+        AS_READER(context)
+      ),
+    "the reader's pin of B writes one event (api/state.go:257)"
   ),
   "user_thread_state.updated": hook(
     "user_thread_state.updated",
     "subject",
     ofA("user_thread_state.updated"),
-    "its write (api/inbox_read.go:584) marks the reader's threads read, which every later window's Inbox reads"
+    "its write (api/inbox_read.go:584) marks only threads the reader holds unread, and the shape seeds no thread that waits unread on the reader, so the write could make no event"
   ),
 };
+
+/** Makes the one event of class `type` in `context`: its product write, or the hook's publish. */
+export async function makeClassEvent<T extends EventType>(
+  api: TabWorkApi,
+  type: T,
+  context: ClassContext
+): Promise<void> {
+  const source: ClassSource<T> = TAB_WORK_CLASSES[type];
+  if (source.source === "write") {
+    await source.write(api, context);
+    return;
+  }
+  await api.publishTestEvent(type, hookOwner(source.owner, context), source.payload(context));
+}
+
+/** The call a class's line names: its `e2e/api.ts` helper, or the hook and its owner. */
+export function classCall(type: EventType): string {
+  const source = TAB_WORK_CLASSES[type];
+  return source.source === "write" ? source.helper : `publishTestEvent(${type}, ${source.owner})`;
+}

@@ -507,14 +507,21 @@ export interface ListRead {
 }
 
 /** The `lists` group: each read of a list family carries a `limit` of at most 200 and answers at
- *  most 200 items. UNKNOWN where no page read any of the families. */
+ *  most 200 items. A read is judged once for each page, its breach counting every request of it
+ *  and the most items one answer held. UNKNOWN where no page read any of the families. */
 export function judgeLists(reads: readonly ListRead[]): GroupVerdict {
   const breaches: Breach[] = [];
-  let listed = 0;
+  const byRead = new Map<string, { read: ListRead; requests: number; most: number | null }>();
   for (const read of reads) {
+    if (listFamilyOf(read.key) === undefined) continue;
+    const id = `${read.page} ${read.key}`;
+    const seen = byRead.get(id) ?? { most: null, read, requests: 0 };
+    const most =
+      read.itemsAnswered === null ? seen.most : Math.max(seen.most ?? 0, read.itemsAnswered);
+    byRead.set(id, { most, read, requests: seen.requests + 1 });
+  }
+  for (const { most, read, requests } of byRead.values()) {
     const family = listFamilyOf(read.key);
-    if (family === undefined) continue;
-    listed += 1;
     const limit = parseReadKey(read.key).url.searchParams.get("limit");
     const asked = limit === null ? Number.NaN : Number(limit);
     if (!Number.isFinite(asked) || asked > LIST_LIMIT) {
@@ -525,25 +532,20 @@ export function judgeLists(reads: readonly ListRead[]): GroupVerdict {
           limit === null
             ? `a read of ${family} with no limit`
             : `a read of ${family} with limit ${limit}`,
-          1,
+          requests,
           { read: read.key }
         )
       );
     }
-    if (read.itemsAnswered !== null && read.itemsAnswered > LIST_LIMIT) {
+    if (most !== null && most > LIST_LIMIT) {
       breaches.push(
-        breach(
-          "lists",
-          read.page,
-          `${family} answered more than ${LIST_LIMIT} items`,
-          read.itemsAnswered,
-          {
-            read: read.key,
-          }
-        )
+        breach("lists", read.page, `${family} answered more than ${LIST_LIMIT} items`, most, {
+          read: read.key,
+        })
       );
     }
   }
+  const listed = byRead.size;
   const unknowns: GroupUnknown[] =
     listed === 0
       ? [
