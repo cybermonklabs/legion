@@ -6,27 +6,41 @@
  * it stores for a priority, and the spec Markdown it stores for a moved picture - and the other
  * seven rows share the file so that one spec holds all ten rows.
  */
+import { fixture } from "../web/src/__tests__/pmdoc-fixtures";
 import { CONTROL } from "../web/src/components/control-names";
 
 import {
   createAsk,
   createIssue,
+  createIssueArtifact,
   createProject,
+  editArtifact,
+  getArtifact,
   getIssue,
+  getIssueArtifactText,
   listIssues,
   listPriorities,
   patchIssue,
+  uploadIssueFile,
 } from "./api";
+import { openTimeline, shownTimeRange } from "./delivery-chart";
+import { seedDeliveryFixture } from "./delivery-seed";
 import {
   armHeldMoveGuard,
   expectBeside,
+  expectInEntry,
   expectNoHeldMoves,
   expectTargets,
+  expectWithinSpan,
   pressTarget,
 } from "./drag-guard";
+import { documentEditor, openSpec } from "./editor";
 import { control, controlRow } from "./filters";
 import { inboxRow } from "./inbox-pane";
 import { inboxAt } from "./inbox-pane-scroll";
+import { gotoIssue, marginShell } from "./issue-page";
+import { withIssuePage } from "./issue-page-option";
+import { ONE_PIXEL_PNG } from "./one-pixel-png";
 import { seedPriorities } from "./priorities-seed";
 import { settledValue } from "./settled";
 import { openIssuesTab } from "./table-controls";
@@ -390,30 +404,6 @@ function headerControls(table: Locator): Promise<Record<string, string[]>> {
     );
 }
 
-/** Fails unless each of `controls` stands in the Columns menu's entry for the column `header`:
- *  the nearest box that holds both the control and that column's show and hide tick box holds no
- *  other tick box. */
-async function expectInEntry(
-  panel: Locator,
-  header: string,
-  controls: readonly Locator[]
-): Promise<void> {
-  const tick = await panel.getByRole("checkbox", { exact: true, name: header }).elementHandle();
-  try {
-    for (const one of controls) {
-      await expect(one).toBeVisible();
-      const ticks = await one.evaluate((element, own) => {
-        let entry = element.parentElement;
-        while (entry !== null && !entry.contains(own)) entry = entry.parentElement;
-        return entry?.querySelectorAll('input[type="checkbox"]').length ?? 0;
-      }, tick);
-      expect(ticks, `${one} stands in the Columns entry of ${header}, beside its tick box`).toBe(1);
-    }
-  } finally {
-    await tick.dispose();
-  }
-}
-
 /** The priorities table at a phone's width, as the row reads it before and after a reload: `#`
  *  and the title alone, `#` at 76 px and the two taking the whole box, both pinned and neither
  *  movable, no resize edge, `#`'s header holding its sort alone, and no Columns menu. */
@@ -668,6 +658,414 @@ test("margin sheet: a press on the handle opens the review panel and a second cl
     await expect(sheet).toHaveAttribute("data-expanded", "false");
     await expect(open).toBeFocused();
     await expectTargets(open);
+  } finally {
+    await context.close();
+    expectNoHeldMoves();
+  }
+});
+
+// SLOW(>=2s): the issue page's first load with its editor and its margin, then two presses that
+// each redraw the margin column.
+test("margin column: Make the margin narrower and wider step the margin column 24 px beside its handle", async ({
+  browser,
+}) => {
+  await createProject({ key: "CORE", name: "Core" });
+  const issue = await createIssue({
+    project: "CORE",
+    spec: "## Specification\n\nThe margin column narrows and widens by a press beside its handle.\n",
+    title: "Margin column width",
+  });
+  const context = await asUser(browser, "alice");
+  try {
+    const page = await context.newPage();
+    await armHeldMoveGuard(page);
+    await page.setViewportSize(WIDE);
+    await page.goto(`/issues/${issue.key}`);
+    await expect(page.getByRole("tab", { name: "Spec" })).toHaveAttribute("aria-selected", "true");
+    // The issue page every reader has unless they turn the new one on: its margin is a column
+    // beside the document, at its default width.
+    const shell = page.getByTestId("desktop-margin-shell");
+    const handle = shell.getByRole("separator", { exact: true, name: "Resize margin" });
+    await expect(handle).toBeVisible();
+    const shellWidth = () =>
+      shell.evaluate((column) => Math.round(column.getBoundingClientRect().width));
+    await expect.poll(shellWidth).toBe(384);
+    const narrower = page.getByRole("button", { exact: true, name: "Make the margin narrower" });
+    const wider = page.getByRole("button", { exact: true, name: "Make the margin wider" });
+    const controls = [narrower, wider];
+    await expectBeside(controls, handle);
+
+    await pressTarget(narrower, controls);
+    await expect.poll(shellWidth).toBe(360);
+    await expect(narrower).toBeFocused();
+    await pressTarget(wider, controls);
+    await expect.poll(shellWidth).toBe(384);
+    await expect(wider).toBeFocused();
+    await expectTargets(...controls);
+  } finally {
+    await context.close();
+    expectNoHeldMoves();
+  }
+});
+
+// SLOW(>=2s): the new issue page's first load, Details opened by its control, then two presses
+// that each redraw the drawer.
+test("Details drawer: Make Details narrower and wider step the open drawer 24 px beside its handle", async ({
+  browser,
+}) => {
+  await createProject({ key: "CORE", name: "Core" });
+  const issue = await createIssue({
+    project: "CORE",
+    spec: "## Specification\n\nDetails narrows and widens by a press beside its handle.\n",
+    title: "Details drawer width",
+  });
+  const context = await asUser(browser, "alice");
+  try {
+    await withIssuePage(context, "alice");
+    const page = await context.newPage();
+    await armHeldMoveGuard(page);
+    await page.setViewportSize(WIDE);
+    await gotoIssue(page, `/issues/${issue.key}`);
+    // Every load draws Details closed; its control in the page's header opens it.
+    const drawer = marginShell(page);
+    await expect(drawer).toHaveCount(1);
+    await expect(drawer).toBeHidden();
+    const details = page.getByTestId("issue-details-control");
+    await pressTarget(details, [details]);
+    await expect(drawer).toBeVisible();
+    const handle = drawer.getByRole("separator", { exact: true, name: "Resize margin" });
+    const drawerWidth = () =>
+      drawer.evaluate((aside) => Math.round(aside.getBoundingClientRect().width));
+    await expect.poll(drawerWidth).toBe(384);
+    const narrower = drawer.getByRole("button", { exact: true, name: "Make Details narrower" });
+    const wider = drawer.getByRole("button", { exact: true, name: "Make Details wider" });
+    const controls = [narrower, wider];
+    await expectBeside(controls, handle);
+
+    await pressTarget(narrower, controls);
+    await expect.poll(drawerWidth).toBe(360);
+    await expect(narrower).toBeFocused();
+    await pressTarget(wider, controls);
+    await expect.poll(drawerWidth).toBe(384);
+    await expect(wider).toBeFocused();
+    await expectTargets(...controls);
+  } finally {
+    await context.close();
+    expectNoHeldMoves();
+  }
+});
+
+/** The start of 2024-06-01, the day `seedDeliveryFixture` writes its runs in and the timeline
+ *  is opened on (`TIMELINE_FIXTURE_QUERY`), in epoch ms. */
+const FIXTURE_DAY = Date.parse("2024-06-01T00:00:00Z");
+
+/** The range of that day from hour `from` to hour `to`, as `shownTimeRange` answers it. */
+function hours(from: number, to: number): { start: number; end: number } {
+  return { end: FIXTURE_DAY + to * 3_600_000, start: FIXTURE_DAY + from * 3_600_000 };
+}
+
+/** The timeline's five buttons above its chart, by their names. */
+function timelineButtons(page: Page) {
+  const button = (name: string) => page.getByRole("button", { exact: true, name });
+  return {
+    brush: button("Set the brush window to the shown range"),
+    earlier: button("Show earlier on the timeline"),
+    later: button("Show later on the timeline"),
+    zoomIn: button("Zoom in on the timeline"),
+    zoomOut: button("Zoom out of the timeline"),
+  } as const;
+}
+
+/** The brush window the page's address names, each end in epoch ms, or null where it names
+ *  none. */
+function brushInAddress(page: Page): { ws: number | null; we: number | null } {
+  const params = new URL(page.url()).searchParams;
+  const at = (name: string) => {
+    const value = params.get(name);
+    return value === null ? null : Date.parse(value);
+  };
+  return { we: at("we"), ws: at("ws") };
+}
+
+// SLOW(>=2s): the Delivery fixture and the timeline's first paint, then five presses, each read
+// back from the chart.
+test("timeline zoom: Zoom in, Zoom out, Show earlier and Show later change the range the timeline shows, the focus on each pressed button", async ({
+  browser,
+}) => {
+  await seedDeliveryFixture();
+  const context = await asUser(browser, "alice");
+  try {
+    const page = await context.newPage();
+    await armHeldMoveGuard(page);
+    await page.setViewportSize(WIDE);
+    await openTimeline(page);
+    // The read window: the whole of the fixture's day, and no brush window.
+    await expect.poll(() => shownTimeRange(page)).toEqual(hours(0, 24));
+    await expect.poll(() => brushInAddress(page)).toEqual({ we: null, ws: null });
+    const buttons = timelineButtons(page);
+    const controls = Object.values(buttons);
+    // The five buttons are beside the chart, within its width.
+    const chart = page.getByTestId("delivery-chart");
+    await expectBeside(controls, chart);
+    await expectWithinSpan(controls, chart);
+
+    // Each press, the range it shows next, and whether the press left its button held: Show
+    // earlier stops at the window's start, with the span kept.
+    const steps = [
+      [buttons.zoomIn, hours(6, 18), false],
+      [buttons.zoomIn, hours(9, 15), false],
+      [buttons.zoomOut, hours(6, 18), false],
+      [buttons.earlier, hours(0, 12), true],
+      [buttons.later, hours(6, 18), false],
+    ] as const;
+    for (const [button, range, held] of steps) {
+      await pressTarget(button, controls);
+      await expect
+        .poll(() => shownTimeRange(page), {
+          message: `the range the timeline shows after ${button}`,
+        })
+        .toEqual(range);
+      await expect(button).toBeFocused();
+      if (held) await expect(button).toHaveAttribute("aria-disabled", "true");
+      else await expect(button).not.toHaveAttribute("aria-disabled", "true");
+      // A zoom or a move writes no brush window.
+      expect(brushInAddress(page), `the address after ${button}`).toEqual({ we: null, ws: null });
+    }
+    await expectTargets(...controls);
+  } finally {
+    await context.close();
+    expectNoHeldMoves();
+  }
+});
+
+// SLOW(>=2s): the Delivery fixture and the timeline's first paint, then a zoom, the brush press
+// and clear brush window.
+test("timeline brush: Set the brush window to the shown range writes the range the timeline shows into the address, and clear brush window takes it out", async ({
+  browser,
+}) => {
+  await seedDeliveryFixture();
+  const context = await asUser(browser, "alice");
+  try {
+    const page = await context.newPage();
+    await armHeldMoveGuard(page);
+    await page.setViewportSize(WIDE);
+    await openTimeline(page);
+    const day = hours(0, 24);
+    await expect.poll(() => shownTimeRange(page)).toEqual(day);
+    await expect.poll(() => brushInAddress(page)).toEqual({ we: null, ws: null });
+    const buttons = timelineButtons(page);
+    const controls = Object.values(buttons);
+    const chart = page.getByTestId("delivery-chart");
+    await expectBeside(controls, chart);
+    await expectWithinSpan(controls, chart);
+
+    // A range shown that is not the read window, so a brush of the read window fails below.
+    await pressTarget(buttons.zoomIn, controls);
+    await expect
+      .poll(() => shownTimeRange(page), { message: "the range the timeline shows after Zoom in" })
+      .not.toEqual(day);
+    const shown = await settledValue("the range the timeline shows after Zoom in", () =>
+      shownTimeRange(page)
+    );
+    if (shown === null) throw new Error("the timeline shows no range after Zoom in");
+    expect(shown, "Zoom in changed the range the timeline shows").not.toEqual(day);
+
+    await pressTarget(buttons.brush, controls);
+    await expect
+      .poll(() => brushInAddress(page), { message: "the address's brush window" })
+      .toEqual({ we: shown.end, ws: shown.start });
+    const clear = page.getByRole("button", { exact: true, name: "clear brush window" });
+    await expect(clear).toBeVisible();
+    await expect(buttons.brush).toBeFocused();
+
+    await pressTarget(clear, [...controls, clear]);
+    await expect
+      .poll(() => brushInAddress(page), { message: "the address after clear brush window" })
+      .toEqual({ we: null, ws: null });
+    await expect(clear).toHaveCount(0);
+    await expectTargets(...controls);
+  } finally {
+    await context.close();
+    expectNoHeldMoves();
+  }
+});
+
+/** The corpus's picture in a table cell (`pmdoc/testdata/corpus/table-cell-pipes.md`, its image
+ *  row): its alt text, its address and its title each hold a `|`, which the cell escapes. */
+const PIPES_CORPUS = fixture("table-cell-pipes").markdown.split("\n");
+const PIPES_IMAGE_ROW = PIPES_CORPUS.find((line) => line.startsWith("| image |")) ?? "";
+const CELL_PICTURE = /!\[.*\)/.exec(PIPES_IMAGE_ROW)?.[0] ?? "";
+
+/** A two-row table, the corpus's head and its image row, whose last cell holds that picture. */
+const PICTURE_TABLE = [PIPES_CORPUS[0], PIPES_CORPUS[1], PIPES_IMAGE_ROW].join("\n");
+
+/** The same picture as a paragraph spells it, with no `\` before any of its pipes; its alt text,
+ *  which names its controls; and its address, which its `img` carries. */
+const PARAGRAPH_PICTURE = CELL_PICTURE.replaceAll("\\|", "|");
+const PICTURE_ALT = /^!\[([^\]]*)\]/.exec(PARAGRAPH_PICTURE)?.[1] ?? "";
+const PICTURE_SRC = /\]\((\S+)/.exec(PARAGRAPH_PICTURE)?.[1] ?? "";
+
+// SLOW(>=2s): a picture uploaded and a spec written around it, the live editor's first load,
+// four presses each read back from the stored spec, then a past version.
+test("editor picture: Move picture down and up move a drawn picture, a fallback link and a picture leaving a table cell past the next block, each written once and unchanged", async ({
+  browser,
+}) => {
+  // What decides the last press's scope: the corpus's picture holds a `|` in its alt text and
+  // its address, which its cell escapes.
+  expect(
+    {
+      alt: PICTURE_ALT.includes("|"),
+      escaped: CELL_PICTURE.includes("\\|"),
+      src: PICTURE_SRC.includes("|"),
+    },
+    `the corpus's picture in a table cell (${PIPES_IMAGE_ROW})`
+  ).toEqual({ alt: true, escaped: true, src: true });
+  await createProject({ key: "CORE", name: "Core" });
+  const issue = await createIssue({
+    project: "CORE",
+    spec: "# Pictures\n\nIntro.",
+    title: "Pictures that move",
+  });
+  const shot = await uploadIssueFile(issue.key, {
+    bytes: new Uint8Array(Buffer.from(ONE_PIXEL_PNG, "base64")),
+    contentType: "image/png",
+    name: "shot.png",
+  });
+  // A markdown document: its version's route answers JSON, which no `<img>` can draw, so its
+  // picture shows as a link.
+  const notes = await createIssueArtifact(issue.key, { content: "# Notes\n", name: "notes.md" });
+  expect([shot.artifact.slug, notes.artifact.slug]).toEqual(["shot-png", "notes-md"]);
+  const shotRef = `dispatch://${issue.key}/artifact/shot-png@v1`;
+  const notesRef = `dispatch://${issue.key}/artifact/notes-md@v1`;
+  const shotLine = `![shot.png](${shotRef})`;
+  const notesLine = `![notes.md](${notesRef})`;
+  // An agent writes the pictures into the spec, each on its own line, as `dispatch doc-edit`
+  // does: a new version, whose number the server assigns.
+  await editArtifact(
+    issue.primary_artifact_id,
+    {
+      ops: [
+        {
+          after: "end",
+          markdown: [
+            shotLine,
+            "Middle paragraph.",
+            notesLine,
+            "Below the pictures.",
+            PICTURE_TABLE,
+            "After the table.",
+          ].join("\n\n"),
+          op: "insert",
+        },
+      ],
+    },
+    AGENT
+  );
+  const newestVersion = async () =>
+    Math.max(
+      ...((await getArtifact(issue.primary_artifact_id)).versions ?? []).map(({ number }) => number)
+    );
+  await expect.poll(newestVersion).toBeGreaterThan(1);
+  const pictured = await newestVersion();
+  const stored = async () => (await getIssueArtifactText(issue.key, "spec")).markdown;
+  /** The blocks just before and just after `block` in the stored spec, or null where it holds
+   *  no such block. A block is a run of lines between blank lines, trimmed. */
+  const beside = async (block: string) => {
+    const blocks = (await stored())
+      .split(/\n[ \t]*\n/)
+      .map((one) => one.trim())
+      .filter((one) => one !== "");
+    const at = blocks.indexOf(block);
+    return at < 0 ? null : { after: blocks[at + 1], before: blocks[at - 1] };
+  };
+
+  const context = await asUser(browser, "alice");
+  try {
+    const page = await context.newPage();
+    await armHeldMoveGuard(page);
+    await page.setViewportSize(WIDE);
+    await openSpec(page, issue.key, "After the table.");
+    const editor = documentEditor(page);
+    const shotPicture = editor.locator(`[data-dispatch-doc-picture="${shotRef}"]`);
+    const notesPicture = editor.locator(`[data-dispatch-doc-picture="${notesRef}"]`);
+    // A picture from elsewhere carries no Dispatch reference: its wrapper is the one that holds
+    // its `img`.
+    const tablePicture = editor
+      .locator("[data-dispatch-doc-picture-external]")
+      .filter({ has: page.locator(`img[src="${PICTURE_SRC}"]`) });
+    const move = (picture: Locator, label: string, way: "up" | "down") =>
+      picture.getByRole("button", { exact: true, name: `Move picture ${label} ${way}` });
+    const controls = [editor.getByRole("button", { name: /^Move picture .+ (up|down)$/ })];
+    await expect(shotPicture.getByRole("img", { name: "shot.png" })).toBeVisible();
+
+    // Each picture's two buttons are on the picture: inside its own wrapper, and nowhere else.
+    const pictures = [
+      [shotPicture, "shot.png"],
+      [notesPicture, "notes.md"],
+      [tablePicture, PICTURE_ALT],
+    ] as const;
+    for (const [picture, label] of pictures) {
+      for (const way of ["up", "down"] as const) {
+        await expect(move(picture, label, way)).toBeVisible();
+        await expect(
+          editor.getByRole("button", { exact: true, name: `Move picture ${label} ${way}` })
+        ).toHaveCount(1);
+      }
+    }
+
+    // The drawn picture, past the paragraph after it.
+    await pressTarget(move(shotPicture, "shot.png", "down"), controls);
+    await expect.poll(async () => (await beside("Middle paragraph."))?.after).toBe(shotLine);
+    expect((await stored()).split(shotLine), `${shotLine} is written once`).toHaveLength(2);
+    await expect(move(shotPicture, "shot.png", "down")).toBeFocused();
+
+    // The link a picture that cannot draw shows, past the paragraph after it and back. A
+    // versioned picture draws a lazy `img` first and turns into its link once that fails to
+    // load, so it is scrolled to and its link waited for.
+    await notesPicture.scrollIntoViewIfNeeded();
+    await expect(
+      notesPicture.getByRole("link", { exact: true, name: `${issue.key} notes-md` })
+    ).toBeVisible();
+    for (const [way, side] of [
+      ["down", "after"],
+      ["up", "before"],
+    ] as const) {
+      await pressTarget(move(notesPicture, "notes.md", way), controls);
+      await expect.poll(async () => (await beside("Below the pictures."))?.[side]).toBe(notesLine);
+      const text = await stored();
+      expect(text.split(notesLine), `${notesLine} is written once`).toHaveLength(2);
+      expect(text, "the link's words never reach the spec").not.toContain(
+        `[${issue.key} notes-md](`
+      );
+      await expect(move(notesPicture, "notes.md", way)).toBeFocused();
+    }
+
+    // The picture in the table's last cell leaves the table whole, for the boundary past the
+    // next block, and is written as a paragraph spells it: no table row holds it.
+    await pressTarget(move(tablePicture, PICTURE_ALT, "down"), controls);
+    await expect
+      .poll(async () => (await beside("After the table."))?.after)
+      .toBe(PARAGRAPH_PICTURE);
+    const moved = await stored();
+    expect(moved.split(PARAGRAPH_PICTURE), `${PARAGRAPH_PICTURE} is written once`).toHaveLength(2);
+    expect(moved, "the cell's spelling of the picture is gone").not.toContain(CELL_PICTURE);
+    const host = new URL(PICTURE_SRC).host;
+    expect(
+      moved.split("\n").filter((line) => line.trimStart().startsWith("|") && line.includes(host)),
+      "no table row holds the picture"
+    ).toEqual([]);
+    await expect(move(tablePicture, PICTURE_ALT, "down")).toBeFocused();
+    await expectTargets(...controls);
+
+    // A past version is read-only: it draws the pictures and no control that moves one. A
+    // version is chosen from a `select`, which a click chooses nothing from, so its box is
+    // measured as `pressTarget` measures a press and its option is picked as Playwright picks one.
+    const versionPicker = page.getByRole("combobox", { name: "Version" });
+    await expectTargets(versionPicker);
+    await versionPicker.selectOption(String(pictured));
+    const versionView = page.getByTestId("version-view");
+    await expect(versionView.getByRole("img", { name: "shot.png" })).toBeVisible();
+    await expect(versionView.getByRole("button", { name: /^Move picture / })).toHaveCount(0);
   } finally {
     await context.close();
     expectNoHeldMoves();

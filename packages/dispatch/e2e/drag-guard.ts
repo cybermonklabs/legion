@@ -5,6 +5,8 @@
  * control its surface draws in that state, is at least 24 by 24 CSS px; and that the controls
  * stand where the requirement names their place. It registers no rows, and it imports nothing
  * from `web/src`, so it holds a tree of any revision, the base of a change included.
+ * `e2e/columns-menu-tables.e2e.ts` presses each table's Columns trigger the same way and reads
+ * its menu's entries with `expectInEntry`.
  *
  * The held-move guard keeps what it records in this Node process, through a binding every
  * document of the page reports to, so a move in a document the row leaves later is still
@@ -141,6 +143,58 @@ export async function expectBeside(
     }
   }
   expect(far, `each control stands within ${gap} px of ${reference}`).toEqual([]);
+}
+
+/** Fails naming each element of `controls` whose box runs past the left or the right edge of the
+ *  box of `reference`, and each of `controls` that matches nothing: each control stands within
+ *  the reference's horizontal span. */
+export async function expectWithinSpan(
+  controls: readonly Locator[],
+  reference: Locator
+): Promise<void> {
+  await expect(reference, `${reference} matches nothing`).toBeVisible();
+  const [anchor] = await settledValue(`the box of ${reference}`, () =>
+    reference.evaluateAll(boxesOf)
+  );
+  if (anchor === undefined) throw new Error(`${reference} has no box`);
+  const outside: string[] = [];
+  for (const control of controls) {
+    await expect(control.first(), `${control} matches nothing`).toBeVisible();
+    const boxes = await settledValue(`the boxes of ${control}`, () => control.evaluateAll(boxesOf));
+    outside.push(
+      ...boxes
+        .filter((box) => box.left < anchor.left || box.right > anchor.right)
+        .map((box) => `${box.name} (${control}) spans ${box.left} to ${box.right} px`)
+    );
+  }
+  expect(
+    outside,
+    `each control stands within ${reference}'s span, ${anchor.left} to ${anchor.right} px`
+  ).toEqual([]);
+}
+
+/** Fails unless each of `controls` stands in the Columns menu's entry for the column `header`:
+ *  the nearest box that holds both the control and that column's show and hide tick box holds no
+ *  other tick box. */
+export async function expectInEntry(
+  panel: Locator,
+  header: string,
+  controls: readonly Locator[]
+): Promise<void> {
+  const tick = await panel.getByRole("checkbox", { exact: true, name: header }).elementHandle();
+  try {
+    for (const one of controls) {
+      await expect(one).toBeVisible();
+      const ticks = await one.evaluate((element, own) => {
+        let entry = element.parentElement;
+        while (entry !== null && !entry.contains(own)) entry = entry.parentElement;
+        return entry?.querySelectorAll('input[type="checkbox"]').length ?? 0;
+      }, tick);
+      expect(ticks, `${one} stands in the Columns entry of ${header}, beside its tick box`).toBe(1);
+    }
+  } finally {
+    await tick.dispose();
+  }
 }
 
 /** Presses `target` the way a row moves its item. First it measures `target` and every element
