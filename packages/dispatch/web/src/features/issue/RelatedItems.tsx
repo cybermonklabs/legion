@@ -14,8 +14,6 @@ import {
   textSecondaryOnSurface,
 } from "../../theme/shell-classes";
 import { statusText } from "../project/board-model";
-import { textSourceOf } from "../refs/text-references";
-import { AskHitStatus } from "../search/AskHitStatus";
 import { kindLabel, searchResultKind } from "../search/search-model";
 import { RELATED_DEBOUNCE_MS, RELATED_TITLE_MIN } from "./related-timing";
 
@@ -128,22 +126,7 @@ function RelatedForm({
         </p>
         <ul className="space-y-2">
           {check.related.map((item) => (
-            <RelatedItemRow item={item} key={`${item.kind}:${item.id}`}>
-              {item.kind === "ask" && item.ask !== undefined ? (
-                // The ask is the record its answer's text and the labels it chose belong to, and
-                // its issue is the item's owner, so a `#id` in them resolves as it does on the
-                // ask's own card (`refs.ScopeOf`).
-                <AskHitStatus
-                  ask={item.ask}
-                  muted={false}
-                  source={textSourceOf(
-                    "ask",
-                    item.id,
-                    item.owner.kind === "issue" ? item.owner.key : undefined
-                  )}
-                />
-              ) : null}
-            </RelatedItemRow>
+            <RelatedItemRow item={item} key={`${item.kind}:${item.id}`} />
           ))}
         </ul>
       </>
@@ -191,16 +174,9 @@ function ownerLabel(owner: SearchOwner): string {
 /**
  * One item: its kind, where it stands, and a link whose whole text is the owner's label, so a
  * screen reader's link list names the item and nothing else. It opens in a new tab, since the
- * draft in the dialog would be lost by navigating away from it. `children` renders under the
- * link, inside this item, so whatever an owner adds about the item is read as part of it.
+ * draft in the dialog would be lost by navigating away from it.
  */
-function RelatedItemRow({
-  children,
-  item,
-}: {
-  children: ReactNode;
-  item: WriteSuggestion;
-}): ReactNode {
+function RelatedItemRow({ item }: { item: WriteSuggestion }): ReactNode {
   const { owner } = item;
   return (
     <li className="min-w-0">
@@ -220,9 +196,24 @@ function RelatedItemRow({
       >
         {ownerLabel(owner)}
       </a>
-      {children}
+      {item.kind === "ask" ? (
+        <p className={`text-xs ${textMutedOnSurface}`}>{relatedAskStanding(item.ask?.state)}</p>
+      ) : null}
     </li>
   );
+}
+
+function relatedAskStanding(state: string | undefined): string {
+  switch (state) {
+    case "open":
+      return "Open";
+    case "answered":
+      return "Answered";
+    case "resolved":
+      return "Closed";
+    default:
+      return "Answer state not reported";
+  }
 }
 
 /**
