@@ -170,9 +170,10 @@ func TestAFailStateBeforeTheTesterCompletesStartsNothing(t *testing.T) {
 // on each testing step of two walks: the steps of the task default on today's line (todaysWalk),
 // for an issue with no plan rows, which takes no fix, since only a plan row holds the mark
 // (record.Store.RunFixesCI); and the steps the issue's owner picked in a plan,
-// `implementer tester acceptance:owner`, for an issue whose plan rows pick them and whose run is
-// marked. There a pass moves the task to the owner's acceptance, which no review comes before,
-// and the task stands where its plan rows say it moved.
+// `implementer tester acceptance:owner`, for an issue whose plan rows pick them and whose first
+// step (firstStep) marks its run as one that takes a fix (takeFirstPlan). There a pass moves the
+// task to the owner's acceptance, which no review comes before, and the task stands where its plan
+// rows say it moved.
 func TestATestingStepPassesWhenItsChecksPass(t *testing.T) {
 	t.Parallel()
 	owners := []string{"implementer", "tester", "acceptance:owner"}
@@ -224,8 +225,7 @@ func TestATestingStepPassesWhenItsChecksPass(t *testing.T) {
 					} else {
 						root := stepRoot(t, pool, phase.Admitted)
 						seedStepsPlan(t, pool, root.Key, root.Generation, walk.plan...)
-						move(t, pool, engine, root.Key, TriggerGateOpened, "", record.PhaseRow{})
-						markRunFixesCI(t, pool, root.Key, root.Generation)
+						firstStep(t, pool, engine, root.Key)
 					}
 					move(t, pool, engine, "LEGION-208", TriggerImplementationReady, "", record.PhaseRow{})
 					assertPhase(t, pool, p)

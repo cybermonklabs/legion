@@ -92,8 +92,9 @@ func newStatesRig(t *testing.T, at phase.Phase) *statesRig {
 
 // newMarkedStatesRig is the rig on a run that takes a fix: the plan rows of today's own steps,
 // so the walk is today's line step for step, with its one task running where the issue stands,
-// and the run marked as one that takes a fix (markRunFixesCI). Its testing move leaves out each
-// check a CI job runs (decideTesting), which the end of its task waits for instead (retroHold).
+// and the plan its first step walks settled as that step settles it (firstPlan), which marks the
+// run as one that takes a fix. Its testing move leaves out each check a CI job runs
+// (decideTesting), which the end of its task waits for instead (retroHold).
 func newMarkedStatesRig(t *testing.T, at phase.Phase) *statesRig {
 	t.Helper()
 	return statesRigAt(t, at, true)
@@ -103,6 +104,8 @@ func newMarkedStatesRig(t *testing.T, at phase.Phase) *statesRig {
 func statesRigAt(t *testing.T, at phase.Phase, marked bool) *statesRig {
 	t.Helper()
 	pool := migratedPool(t)
+	logged := &bytes.Buffer{}
+	engine := testEngine(config.DesignGateRootIssues, slog.New(slog.NewJSONHandler(logged, nil)))
 	seedIssue(t, pool, record.Issue{Key: "LEGION-208", Repo: statesRepo, DefaultBranch: "main", GitHubRepo: statesRepo, Tree: "LEGION-208", Project: "LEGION",
 		Title: "root", Phase: at, Generation: 1, Status: PhaseStatus(at), Rank: "U"})
 	if marked {
@@ -112,13 +115,12 @@ func statesRigAt(t *testing.T, at phase.Phase, marked bool) *statesRig {
 		}
 		seedPlanTask(t, pool, record.PlanTask{Issue: "LEGION-208", Generation: 1, Task: "a", PlanVersion: 2,
 			BlockText: "Build the widget.", State: record.TaskRunning, Place: place}, todaysPlanSteps("LEGION-208", 1))
-		markRunFixesCI(t, pool, "LEGION-208", 1)
+		firstPlan(t, pool, engine, "LEGION-208")
 	}
 	seedPR(t, pool, record.PullRequest{State: record.PullRequestOpen, Issue: "LEGION-208", Repo: statesRepo, Number: 42, Branch: "legion/LEGION-208",
 		HeadSHA: headOne, CheckedHead: headOne, Failing: []string{}})
 	seedPhase(t, pool, record.PhaseRow{Issue: "LEGION-208", Role: claim.RoleTester, Claim: "test-claim"})
-	logged := &bytes.Buffer{}
-	return &statesRig{t: t, pool: pool, engine: testEngine(config.DesignGateRootIssues, slog.New(slog.NewJSONHandler(logged, nil))), logged: logged}
+	return &statesRig{t: t, pool: pool, engine: engine, logged: logged}
 }
 
 // todaysPlanSteps is today's own steps (todaysSteps) as the plan rows of task a of key's run

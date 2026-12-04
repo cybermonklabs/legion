@@ -74,28 +74,6 @@ func newFixRig(t *testing.T, engine *Engine, words []string, moves ...TriggerKin
 	return &fixRig{t: t, pool: pool, engine: engine}
 }
 
-// markRunFixesCI marks every task of the plan of key's run generation as one whose run takes a
-// fix, as the first step of a run marks it (takeFirstPlan), through the store's own write of the
-// mark (record.Store.MarkRunFixesCI). A test whose task reaches a step by move alone, which runs
-// transition and not planFirstStep, marks its own run: nothing on that path writes the mark
-// (check_states_move_test.go's TestATestingStepPassesWhenItsChecksPass).
-func markRunFixesCI(t *testing.T, pool *pgxpool.Pool, key string, generation uint64) {
-	t.Helper()
-	var marked bool
-	seedRecord(t, pool, func(tx pgx.Tx) error {
-		records := record.NewStore()
-		if err := records.MarkRunFixesCI(t.Context(), tx, key, generation); err != nil {
-			return err
-		}
-		var err error
-		marked, err = records.RunFixesCI(t.Context(), tx, key, generation)
-		return err
-	})
-	if !marked {
-		t.Fatalf("mark %s at generation %d as one that takes a fix: RunFixesCI reads false after MarkRunFixesCI", key, generation)
-	}
-}
-
 // tested is the tester's completion of LEGION-208 at head, its test record naming serial as the
 // serial of the check states it was written after, with the claim the tester's start wrote.
 func (r *fixRig) tested(head string, serial int64) {

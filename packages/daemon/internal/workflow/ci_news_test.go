@@ -779,7 +779,7 @@ func TestAnIssueAtAdmittedHasNoReaderOfItsCINews(t *testing.T) {
 		engine := returnEngine()
 		root := stepRoot(t, pool, at)
 		seedStepsPlan(t, pool, root.Key, root.Generation, "implementer", "reviewer", "acceptance:owner")
-		markRunFixesCI(t, pool, root.Key, root.Generation)
+		firstPlan(t, pool, engine, root.Key)
 		seedPhase(t, pool, record.PhaseRow{Issue: root.Key, Role: claim.RoleArchitect, Claim: "architect-claim", Entry: 2, EntryTask: "Take the tree up."})
 		var lines []string
 		onStored(t, pool, engine, root.Key, func(ctx context.Context, tx pgx.Tx, issue record.Issue) error {
