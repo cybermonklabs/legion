@@ -592,26 +592,28 @@ func oracleAdvances(issues map[string]storedIssueMeta, stated map[string][]strin
 	return !own && slices.ContainsFunc(above, func(a string) bool { return slices.ContainsFunc(stated[a], named) })
 }
 
-// pageItemRows sums, under planKind, the rows rep's scans of issues read for the page's items
-// themselves (issueScanPageItem): own, the items' own rows read through issues_pkey (alias i), and
+// pageItemRows sums, under planKind, the rows rep's scans read for the page's items themselves
+// (issueScanPageItem): own, the items' own rows of issues read through issues_pkey (alias i);
 // children, each item's children counted for progress through issues_parent_key (alias c), which
-// classifyIssueScan puts in the same part.
-func pageItemRows(rep issueScanReport, planKind string) (own, children float64) {
+// classifyIssueScan puts in the same part; and lastEvent, each item's last_event_id read from
+// issue_last_event by its key (issueLastEventIDColumn), which the report puts in that part too.
+func pageItemRows(rep issueScanReport, planKind string) (own, children, lastEvent float64) {
 	scans := rep.Custom
 	if planKind == "generic" {
 		scans = rep.Generic
 	}
 	for _, scan := range scans {
-		if scan.Part != issueScanPageItem {
-			continue
-		}
-		if scan.Node.Alias == "c" || strings.HasPrefix(scan.Node.Alias, "c_") {
+		switch {
+		case scan.Part != issueScanPageItem:
+		case scan.Relation == lastEventTable:
+			lastEvent += scan.RowsRead
+		case scan.Node.Alias == "c" || strings.HasPrefix(scan.Node.Alias, "c_"):
 			children += scan.RowsRead
-		} else {
+		default:
 			own += scan.RowsRead
 		}
 	}
-	return own, children
+	return own, children, lastEvent
 }
 
 // keyStatementName is the inventory name (v2IssueListTextKey.name) of the key statement of a first
@@ -920,7 +922,8 @@ func TestEveryFirstPageReadPathKeepsItsWholeListAsAContinuation(t *testing.T) {
 
 			// The read by key is the one statement of the page that reads summaries: the key statement
 			// and the statement that keeps the kept keys name no summary term, and the read by key's own
-			// rows read through issues_pkey are at most the page's. Its replay writes nothing.
+			// rows read through issues_pkey, and its rows of issue_last_event, are each at most the
+			// page's. Its replay writes nothing.
 			for _, text := range inTransaction {
 				for _, summary := range []string{"subjects_chain", "blockers", "open_asks"} {
 					if text != byKeyText && regexp.MustCompile(`\b`+summary+`\b`).MatchString(text) {
@@ -936,12 +939,16 @@ func TestEveryFirstPageReadPathKeepsItsWholeListAsAContinuation(t *testing.T) {
 			}
 			rep := analyzeStatementsIssuesScans(t, database, measured, true)
 			for _, kind := range []string{"custom", "generic"} {
-				own, children := pageItemRows(rep, kind)
+				own, children, lastEvent := pageItemRows(rep, kind)
 				if own > float64(len(page.Items)) {
 					t.Errorf("(%s) the statements read %.0f page items' own rows through issues_pkey, more than the page's %d: a summary past the page\n%s",
 						kind, own, len(page.Items), rep.summary())
 				}
-				t.Logf("(%s) page items' own rows %.0f, their children for progress %.0f, the page %d", kind, own, children, len(page.Items))
+				if lastEvent > float64(len(page.Items)) {
+					t.Errorf("(%s) the statements read %.0f rows of issue_last_event for the page's items, more than the page's %d: a last_event_id past the page\n%s",
+						kind, lastEvent, len(page.Items), rep.summary())
+				}
+				t.Logf("(%s) page items' own rows %.0f, their children for progress %.0f, their rows of issue_last_event %.0f, the page %d", kind, own, children, lastEvent, len(page.Items))
 			}
 		})
 	}
