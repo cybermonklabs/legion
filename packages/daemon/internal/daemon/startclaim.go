@@ -24,7 +24,8 @@ import (
 // the turn's end and a launching one until its agent is ready (supervise's suspend rows), so the
 // work before it is not cut off mid-turn, and the start is a wait (wait.ErrWaiting) on the row's
 // backoff while the claim still runs. Once it runs nothing the decision that brings it back leaves
-// the session behind and records the start's agent (revive).
+// the session behind and records the start's agent (revive). The outbox asks it through
+// readyClaimForStart, which gives the claim the role of the start's work after it (reroleForStep).
 //
 // A phase start and a retro's start name a step; a start of no phase and no retro names none, so it
 // suspends nothing. A claim of the agent of its work, and a running claim that records no agent, are

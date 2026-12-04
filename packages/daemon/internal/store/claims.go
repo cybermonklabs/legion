@@ -313,12 +313,14 @@ func (s *Store) ClaimActivity(ctx context.Context, token claim.Token, generation
 
 // putClaim writes claim c inside tx, the transaction of a claim write and whatever goes with it,
 // and queues in the same transaction what the write owes Dispatch. The publication of c's issue's
-// role sessions is queued when the write changes the session the row names as the holder of c's
-// role (roleHolder, EnqueueRoleHolders): the agent registers, a new session takes the role, or the
-// claim leaves the states that hold it (supervise.HoldsRole) — it retires, fails, or is suspended
-// by any source but the idle release's — or comes back to them. The idle release's suspension and
-// a pause's stop, which both suspend as released, keep the session and its role, and so does the
-// launch that resumes that session, so none of them queues a publication. The state event is
+// role sessions is queued when the write changes what the row publishes of c (heldRoleMoves): the
+// session it names as the holder of c's role (roleHolder) — the agent registers, a new session takes
+// the role, or the claim leaves the states that hold it (supervise.HoldsRole) — it retires, fails,
+// or is suspended by any source but the idle release's — or comes back to them; or the role that
+// session holds, which a re-role changes (supervise.Machine.Rerole) while the claim the idle release
+// suspended keeps its session as its holder. The idle release's suspension and a pause's stop, which
+// both suspend as released, keep the session and its role, and so does the launch that resumes that
+// session, so none of them queues a publication. The state event is
 // queued when the write moves the state the state route serves at c's issue's role, or lists c's
 // issue first (storedClaim.unlisted, queueClaimState). The release of a left session's Dispatch
 // claim is queued when the write moves the claim off a session the stored row names — a fresh
@@ -350,7 +352,7 @@ func (s *Store) putClaim(ctx context.Context, tx pgx.Tx, c supervise.Claim) erro
 	if err := upsertClaim(ctx, tx, c); err != nil {
 		return err
 	}
-	if holders && roleHolder(c.State, c.SuspendedBy, c.Session) != roleHolder(stored.state, stored.suspendedBy, stored.session) {
+	if holders && heldRoleMoves(c, stored) {
 		queued, err := EnqueueRoleHolders(ctx, tx, c.Project, c.Issue, time.Now().UTC())
 		if err != nil {
 			return fmt.Errorf("put claim %s: %w", c.Token, err)
@@ -378,10 +380,10 @@ func (s *Store) putClaim(ctx context.Context, tx pgx.Tx, c supervise.Claim) erro
 }
 
 // storedClaim is what the row of a claim holds before a write replaces it (lockedClaim): its state,
-// the source of its suspension and its session, all empty for a claim the store does not hold yet.
-// unlisted is whether the write is the first to list the claim's issue in the state route at all:
-// the issue has no issues row of the daemon's Dispatch project, so the route serves it for its
-// claims alone, at phase unrecorded (internal/projection's Project, over the issues
+// the source of its suspension, its session and its role, all empty for a claim the store does not
+// hold yet. unlisted is whether the write is the first to list the claim's issue in the state route
+// at all: the issue has no issues row of the daemon's Dispatch project, so the route serves it for
+// its claims alone, at phase unrecorded (internal/projection's Project, over the issues
 // internal/daemon's projectRecords keeps), and no claim of the claim's project names it yet. It is
 // false for a claim the store holds a row of, since that row names the issue already, and it is
 // read only with the state events on (PublishState).
@@ -389,7 +391,23 @@ type storedClaim struct {
 	state       supervise.ClaimState
 	suspendedBy supervise.SuspendSource
 	session     string
+	role        claim.Role
 	unlisted    bool
+}
+
+// heldRoleMoves is whether the write of c over stored changes what a role-holder publication sends
+// of c (record.Postgres.RoleHolders): the session holding its role (roleHolder), or, while a
+// session holds it both before and after, the role that session holds. A re-role
+// (supervise.Machine.Rerole) changes the role of a claim that runs nothing: one the daemon suspended
+// holds no role, so its resume moves the holder and is published then, but one the idle release
+// suspended keeps its session as the holder through the re-role and the resume over that session,
+// and only the role says that Dispatch's set is stale.
+func heldRoleMoves(c supervise.Claim, stored storedClaim) bool {
+	holder := roleHolder(c.State, c.SuspendedBy, c.Session)
+	if holder != roleHolder(stored.state, stored.suspendedBy, stored.session) {
+		return true
+	}
+	return holder != "" && c.Role != stored.role
 }
 
 // lockedClaim reads the row of c before c is written, under the row's lock, so that no other write
@@ -402,9 +420,9 @@ type storedClaim struct {
 // and the claims table has no index on the issue.
 func lockedClaim(ctx context.Context, tx pgx.Tx, c supervise.Claim, state *statePublication) (storedClaim, error) {
 	var stored storedClaim
-	var storedState, by, session *string
-	err := tx.QueryRow(ctx, `select state, suspended_by, session from claims where token = $1 for update`,
-		string(c.Token)).Scan(&storedState, &by, &session)
+	var storedState, by, session, role *string
+	err := tx.QueryRow(ctx, `select state, suspended_by, session, role from claims where token = $1 for update`,
+		string(c.Token)).Scan(&storedState, &by, &session, &role)
 	if errors.Is(err, pgx.ErrNoRows) {
 		if state == nil {
 			return stored, nil
@@ -427,6 +445,9 @@ func lockedClaim(ctx context.Context, tx pgx.Tx, c supervise.Claim, state *state
 	}
 	if session != nil {
 		stored.session = *session
+	}
+	if role != nil {
+		stored.role = claim.Role(*role)
 	}
 	return stored, nil
 }

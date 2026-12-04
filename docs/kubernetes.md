@@ -3284,6 +3284,7 @@ A `role_holders_publish` row publishes the session of each role of one issue who
 The daemon queues one at the boot ready of a claim, at each boot, and in the transaction of each claim write that changes the session that holds a role: the agent registers, the claim takes another session or forgets its own, or the claim retires, fails, or is suspended by any source but the idle release.
 A claim whose idle pod the daemon released, or that a project pause's stop suspended, keeps its role, and so does a claim launched again over the session it kept.
 After a suspension by any other source, the resume's first write over the kept session, `queued` or `launching`, queues one too: it puts the session back in the set before the agent registers.
+A claim whose session holds its role and that takes another role, as the start of a key's step of another role re-roles a claim the idle release suspended, queues one in the transaction of that write too: the session holds the new role from then on, and no change of the session that holds it would queue the set.
 The migration changes no column.
 
 The daemon and Dispatch deploy in either order.

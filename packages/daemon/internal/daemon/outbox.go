@@ -3270,6 +3270,62 @@ func (r *outbox) stateEvents(ctx context.Context, head record.OutboxRow, payload
 	return nil
 }
 
+// startFence names the fence a supervise row of a phase's work fails (startFenceOf): fenceHolds where
+// every fence lets it through.
+type startFence int
+
+const (
+	// fenceHolds is a row every fence lets through.
+	fenceHolds startFence = iota
+	// fenceGeneration is a row of a generation its issue no longer runs.
+	fenceGeneration
+	// fenceStep is a start of a phase its issue has left (record.Issue.HoldsStart).
+	fenceStep
+	// fenceEntry is a start of an entry below the one its role's phases row names (entryHolds).
+	fenceEntry
+)
+
+// startFenceOf is the one judgment of whether a supervise row that is no production check's look
+// and no start of the retro after a close (payload) is still the work of its issue, and the first
+// fence it fails: the outbox's run of the row logs that fence and finishes the row (supervise), and
+// the judgment again under a machine's lock asks only whether every fence holds (stepStands, the
+// standing of a start's re-role). Three fences, all of them and not a part:
+//   - The issue runs the generation the row serves.
+//   - A row that names a phase names the phase the issue stands in (record.Issue.HoldsStart, which
+//     is record.PhaseHolds with the run left to the fence above). The supervisor asks
+//     record.PhaseHolds again under the machine's lock, with the run as well (supervise.StartWork).
+//   - A start of a phase entry (stepStart) is of no entry below the one its role's phases row names
+//     now (record.PhaseRow.Entry, entryHolds). A row below that number carries work a later entry
+//     of the same phase has superseded, whose own start carries that entry's task, so finishing it
+//     is what lets a start row be a message with no state of its own: a row that outlives its entry
+//     is harmless rather than something to rewrite. Only a row that carries an entry and names a
+//     phase is held to it: every start of no entry is held to the generation alone, and so is a
+//     root architect's start, which carries an entry and names no phase, since that architect
+//     serves every phase of its tree; the claim's own rule keeps one entry to one task for it
+//     (supervise.Claim.GivenEntry).
+//
+// roleRow reads the role's phases row (record.PhaseRowOf), and is called for the entry fence alone,
+// the one that reads it.
+func startFenceOf(issue record.Issue, payload record.SuperviseRequest, roleRow func() (record.PhaseRow, error)) (startFence, error) {
+	if payload.Generation != issue.Generation {
+		return fenceGeneration, nil
+	}
+	if payload.Phase != "" && !issue.HoldsStart(payload) {
+		return fenceStep, nil
+	}
+	if !stepStart(payload) {
+		return fenceHolds, nil
+	}
+	row, err := roleRow()
+	if err != nil {
+		return fenceHolds, err
+	}
+	if !entryHolds(payload.Entry, row.Entry) {
+		return fenceEntry, nil
+	}
+	return fenceHolds, nil
+}
+
 // startRetry is the retry a start row asks of a failed or retired claim (supervise.RequestRetry):
 // a new session where the row asks for one, and a decided retry where a person, the controller or
 // the issue's architect decided the start (record.SuperviseRequest.Decided: the held phase's retry
@@ -3372,16 +3428,16 @@ func (r *outbox) supervise(ctx context.Context, row record.OutboxRow, payload re
 	}
 	// A check start (CheckLook) runs after the close: its issue holds no phase, its generation may
 	// be a later run's and its tree may linger, so it is fenced on the open check — the instance the
-	// row names — its look and the look's id (checkLookHolds) where a phase start is fenced on the
-	// generation and the phase. So are the two starts of the retro Legion runs after a close
-	// (INFRA-5602): the start of the retro's agent (RetroRun), its task's or the wake of the agent
-	// the idle release released, is fenced on the run's open retro and its agent (retroHolds), and
-	// the wake of a tree root's architect for a finding that retro publishes (RetroWake) on the
-	// tree's open retros (retroWakeHolds).
+	// row names — its look and the look's id (checkLookHolds) where every other row is fenced on the
+	// generation, the phase and the entry (startFenceOf), and logs the fence it failed. So are the
+	// two starts of the retro Legion runs after a close (INFRA-5602): the start of the retro's agent
+	// (RetroRun), its task's or the wake of the agent the idle release released, is fenced on the
+	// run's open retro and its agent (retroHolds), and the wake of a tree root's architect for a
+	// finding that retro publishes (RetroWake) on the tree's open retros (retroWakeHolds).
 	var check *record.ProductionCheck
-	// roleRow is the role's phases row, read once for the entry fence below; the design gate's
-	// fence of a first phase reads its move from the same row (firstPhaseStart). A start the fence
-	// does not read it for keeps the zero row.
+	// roleRow is the role's phases row of a step's start (stepStart), read once, by the entry fence
+	// (startFenceOf); the design gate's fence of a first phase reads its move from the same row
+	// (firstPhaseStart). A start the fence does not read it for keeps the zero row.
 	var roleRow record.PhaseRow
 	// A claim no start has run against, of an issue that no longer stands in the workflow, is
 	// retired here, before the fences below finish that start's retry and every later start of the
@@ -3407,54 +3463,35 @@ func (r *outbox) supervise(ctx context.Context, row record.OutboxRow, payload re
 			return err
 		}
 	default:
-		if payload.Generation != issue.Generation {
+		fence, err := startFenceOf(issue, payload, func() (record.PhaseRow, error) {
+			var err error
+			roleRow, err = r.phaseRow(ctx, row.Issue, payload.Role)
+			return roleRow, err
+		})
+		if err != nil {
+			return err
+		}
+		switch {
+		case fence == fenceGeneration:
 			r.log.Info("outbox supervise row serves an earlier generation; finished without acting", "row", row.ID, "issue", issue.Key,
 				"generation", payload.Generation, "current", issue.Generation, "op", payload.Op, "role", payload.Role)
 			return nil
-		}
-		// A task's retirement names the phase that was stopped, which the issue has left by
-		// design — it waits in awaiting_children, or has come back to that phase on an entry of
-		// its own — so it is decided here, after the generation check and before the phase and
-		// entry fences below, which would finish it unrun. Its own bounds are the run and the
-		// entry it names (retireStoppedTask). It carries no check look (record's validation
-		// refuses one on any operation but a start), so it always reaches this branch.
-		if payload.Op == "retire_task" {
+		case payload.Op == "retire_task":
+			// A task's retirement names the phase that was stopped, which the issue has left by
+			// design — it waits in awaiting_children, or has come back to that phase on an entry of
+			// its own — so it is decided here, after the generation fence and before the phase and
+			// entry fences (startFenceOf), which would finish it unrun. Its own bounds are the run
+			// and the entry it names (retireStoppedTask). It carries no check look (record's
+			// validation refuses one on any operation but a start), so it always reaches this branch.
 			return r.retireStoppedTask(ctx, row, payload, issue, token)
-		}
-		// A start names the phase it was queued for, and one of a phase the issue has left is not
-		// its work (record.Issue.HoldsStart, which is record.PhaseHolds with the run left to the
-		// fence above). The supervisor asks record.PhaseHolds again under the machine's lock, with
-		// the run as well (supervise.StartWork, the machine's own judge below).
-		if payload.Phase != "" && !issue.HoldsStart(payload) {
+		case fence == fenceStep:
 			r.log.Info("outbox start serves a phase the issue has left; finished without acting", "row", row.ID, "issue", issue.Key,
 				"phase", payload.Phase, "current", issue.Phase, "role", payload.Role)
 			return nil
-		}
-		// A start carries the phase entry its task is of (record.SuperviseRequest.Entry), and the
-		// role's phases row names the entry its phase is on now (record.PhaseRow.Entry). A row
-		// below that number carries work a later entry of the same phase has superseded, and that
-		// entry's own start carries that entry's task, so running this one would hand the worker
-		// work the record has moved past. Finishing it here is what lets a start row be a message
-		// with no state of its own: a row that outlives its entry is harmless rather than
-		// something to rewrite.
-		//
-		// Only a row that carries an entry and names a phase is held to it: a production check's
-		// look carries neither and is fenced on its check above, every start of no entry
-		// (record.SuperviseRequest.Entry, which lists them) is held to the generation alone, and
-		// so is a root architect's start, which carries an entry and names no phase, since that
-		// architect serves every phase of its tree and its row must act whatever phase the root
-		// stands in. What keeps one entry to one task for the architect is the claim's own rule:
-		// a delivery of an entry it was already queued a task of queues no second one
-		// (supervise.Claim.GivenEntry).
-		if payload.Entry > 0 && payload.Phase != "" {
-			if roleRow, err = r.phaseRow(ctx, row.Issue, payload.Role); err != nil {
-				return err
-			}
-			if !entryHolds(payload.Entry, roleRow.Entry) {
-				r.log.Info("outbox start serves an entry its role has left; finished without acting", "row", row.ID, "issue", issue.Key,
-					"phase", payload.Phase, "entry", payload.Entry, "current", roleRow.Entry, "role", payload.Role)
-				return nil
-			}
+		case fence == fenceEntry:
+			r.log.Info("outbox start serves an entry its role has left; finished without acting", "row", row.ID, "issue", issue.Key,
+				"phase", payload.Phase, "entry", payload.Entry, "current", roleRow.Entry, "role", payload.Role)
+			return nil
 		}
 	}
 	if payload.Tree != issue.Tree {
@@ -3578,7 +3615,7 @@ func (r *outbox) supervise(ctx context.Context, row record.OutboxRow, payload re
 		if !ok {
 			return fmt.Errorf("the claim %s of outbox row %d names no slot", token, row.ID)
 		}
-		if err := r.roleWaitsForItsPod(ctx, row, issue, slot, payload.Role); err != nil {
+		if err := r.roleWaitsForItsPod(ctx, row, issue, slot, startRole(payload)); err != nil {
 			return err
 		}
 		// A child carried into a tree of its own — a finished root's hand-over, or a person's label
@@ -3641,12 +3678,23 @@ func (r *outbox) supervise(ctx context.Context, row record.OutboxRow, payload re
 		// The work this start brings its claim back for: the phase and run it was queued for, and
 		// the agent of its step (supervise.StartWork).
 		work := supervise.StartWork{Phase: payload.Phase, Generation: payload.Generation, Agent: agent}
-		// The claim is readied for the start before anything brings it back (prepareClaimForStep):
+		// The claim is readied for the start before anything brings it back (readyClaimForStart):
 		// its process stops where its session is another agent's, so the steps of one key, one
-		// claim, can follow one another across agents. The start then waits for that suspension to
-		// land before it brings the claim back for its own agent.
+		// claim, can follow one another across agents, and it takes the role of the step, the
+		// production check's look or the retro after a close the start is for. The start then waits
+		// for that suspension to land before it brings the claim back for its own agent. A step the
+		// issue left, a look that ended, or a retro that ended, after the fences above read it is no
+		// work to give a claim a role for: the re-role refuses it under the machine's lock, and the
+		// row finishes without acting, since the start of the step the issue stands in now readies
+		// the claim and brings it back, and the check answers a look that ended.
 		if found {
-			if err := r.prepareClaimForStep(ctx, machine, issue, payload, work); err != nil {
+			err := r.readyClaimForStart(ctx, machine, token, row, issue, payload, work)
+			if errors.Is(err, supervise.ErrStepLeft) {
+				r.log.Info("outbox start serves a step its issue left, or a look or a retro that ended, before its claim took its role; finished without acting", "row", row.ID,
+					"issue", issue.Key, "phase", payload.Phase, "entry", payload.Entry, "look", payload.CheckLook, "run", payload.RetroRun, "role", payload.Role, "claim", token)
+				return nil
+			}
+			if err != nil {
 				return err
 			}
 		}
@@ -6186,20 +6234,30 @@ func (r *outbox) enqueueNotice(ctx context.Context, issue string, notice record.
 // (an older daemon queued it, and its task gives no id) or with an id that is not the look's own
 // (the check holds none for this look, or another start of the look took its place): it finishes
 // without acting, logged with why (record.WhyLookDoesNotHold, the reason record.LookHolds rejects
-// it for). The line names the look by its number, and never the id or the task (R3 of
-// dispatch://INFRA-3518).
+// it for). The judgment is lookEnded's, which the readying of the claim for the start reads again
+// under the machine's lock (lookStands). The line names the look by its number, and never the id or
+// the task (R3 of dispatch://INFRA-3518).
 func (r *outbox) checkLookHolds(ctx context.Context, row record.OutboxRow, payload record.SuperviseRequest, issue record.Issue) (*record.ProductionCheck, error) {
 	check, err := r.productionCheck(ctx, row.Issue)
 	if err != nil {
 		return nil, err
 	}
-	look := supervise.CheckLook{Look: payload.CheckLook, OpenedAt: payload.CheckOpenedAt}
-	why := record.WhyLookDoesNotHold(&issue, check, look, payload.LookID)
+	why := lookEnded(issue, check, payload)
 	if why == "" {
 		return check, nil
 	}
 	r.log.Info("production check start finishes without acting", "row", row.ID, "issue", row.Issue, "look", payload.CheckLook, "why", why)
 	return nil, nil
+}
+
+// lookEnded is why the look a check start row (payload) names is no longer one to start in issue,
+// whose production check is check (nil for none), and "" while it is (record.WhyLookDoesNotHold,
+// the reason record.LookHolds rejects it for): the one judgment of it, which the outbox's run of
+// the row logs from (checkLookHolds) and the judgment again under a machine's lock reads
+// (lookStands), so neither can hold a look the other ends.
+func lookEnded(issue record.Issue, check *record.ProductionCheck, payload record.SuperviseRequest) string {
+	look := supervise.CheckLook{Look: payload.CheckLook, OpenedAt: payload.CheckOpenedAt}
+	return record.WhyLookDoesNotHold(&issue, check, look, payload.LookID)
 }
 
 // retroHolds is whether a start of the retro Legion runs after a close (record.SuperviseRequest.
@@ -6212,30 +6270,40 @@ func (r *outbox) checkLookHolds(ctx context.Context, row record.OutboxRow, paylo
 // ended, an issue back in the workflow (the todo that took it back ended the retro in the same
 // transaction) or a start of a claim that is not the retro's agent leave the row nothing to start,
 // and it finishes without acting, logged with why, as a check start whose look is gone does
-// (checkLookHolds).
+// (checkLookHolds). The judgment is retroEnded's, which the readying of the claim for the start
+// reads again under the machine's lock (retroStands).
 func (r *outbox) retroHolds(ctx context.Context, row record.OutboxRow, payload record.SuperviseRequest, issue record.Issue, agent claim.Token) (bool, error) {
 	retro, err := r.runRetro(ctx, row.Issue, payload.RetroRun)
 	if err != nil {
 		return false, err
 	}
-	var why string
-	switch {
-	case retro == nil:
-		why = "the issue has no record of the run"
-	case record.InWorkflow(issue):
-		why = fmt.Sprintf("the issue runs again (%s, %s)", issue.Phase, issue.Status)
-	case !retro.AfterClose():
-		why = "no retro after a close was opened on the run"
-	case !retro.Open():
-		why = fmt.Sprintf("the retro ended %s, by its %s", retro.Outcome, retro.EndedBy)
-	case retro.Agent != agent:
-		why = fmt.Sprintf("the retro is %s's", retro.Agent)
-	default:
+	why := retroEnded(issue, retro, agent)
+	if why == "" {
 		return true, nil
 	}
 	r.log.Info("retro start finishes without acting", "row", row.ID, "issue", row.Issue, "run", payload.RetroRun, "role", payload.Role,
 		"claim", agent, "wake", payload.WakeKind, "why", why)
 	return false, nil
+}
+
+// retroEnded is why the retro after a close a start of agent names (retro, the record of the run
+// the row names, nil for none) is no longer one to start in issue, and "" while it is: the one
+// judgment of it, which the outbox's run of the row logs from (retroHolds) and the judgment again
+// under a machine's lock reads (retroStands).
+func retroEnded(issue record.Issue, retro *record.RunRetro, agent claim.Token) string {
+	switch {
+	case retro == nil:
+		return "the issue has no record of the run"
+	case record.InWorkflow(issue):
+		return fmt.Sprintf("the issue runs again (%s, %s)", issue.Phase, issue.Status)
+	case !retro.AfterClose():
+		return "no retro after a close was opened on the run"
+	case !retro.Open():
+		return fmt.Sprintf("the retro ended %s, by its %s", retro.Outcome, retro.EndedBy)
+	case retro.Agent != agent:
+		return fmt.Sprintf("the retro is %s's", retro.Agent)
+	}
+	return ""
 }
 
 // retroWakeHolds is whether the wake of a tree root's architect for a finding of a retro after a
