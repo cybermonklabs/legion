@@ -372,7 +372,7 @@ mutants and two model mutants, and the kinds slice's `lean-no-widen`, `go-no-wid
 Before starting `k7`, set these operator inputs. An absent or empty input is a usage
 error (exit 2), reported before setup starts, and so is a broker name that is not
 uppercase letters, digits and single underscores starting with a letter, the one form
-the broker reads:
+`k7`'s fixtures map to a store id until their secrets take dotted names:
 
 - `AIRLOCK_GCLOUD_SECRET`: the broker name of the operator's gcloud login, which the
   `gcloud` step reads, for example `GCLOUD_OPERATOR`.
@@ -449,40 +449,56 @@ time.
 
 ## github-profile-check.sh
 
-Runs the end-to-end checks of the broker's named GitHub profiles on a local stack of
-its own — `p1`, the profiles file served; `p2`, a GitHub profile's token asked for with
-its permissions cut to what the installation holds; `p3`, a proxied profile's token
-kept in the proxy and sent only where its block allows; and `p4`, a body carrying the
-removed `github_app` field refused `GITHUB_APP_FIELD_REMOVED` — and prints one `PASS`
-or `FAIL` line for each property they name, then `all <n> assertions passed` when every
-one passed, so a reader tells a complete run from a cut-off one.
+Runs the end-to-end checks of the broker's GitHub credentials on a local stack of its own: `p1`,
+the profiles file served; `p2`, a GitHub profile's token asked for with its permissions cut to
+what the installation holds; `p3`, a proxied profile's token kept in the proxy and sent only where
+its kind allows; `p4`, a body carrying the removed `github_app` field refused
+`GITHUB_APP_FIELD_REMOVED`; `p5`, a dotted App's access words served, its own name refused and a
+target outside its accounts refused; and `p6`, the App's own token put only into a `GET` or a
+`HEAD` under `/app`. It prints one `PASS` or `FAIL` line for each property they name, then
+`all <n> assertions passed` when every one passed, so a reader tells a complete run from a
+cut-off one.
 
 ```bash
 DEV_BROKER_POSTGRES_URL="$LEGION_TEST_PG_DSN" packages/envoy/scripts/github-profile-check.sh
 ```
 
-It starts `dev-broker.sh`, whose profiles file declares the kind `github` and names three of
-its `github-app` secrets, and the two proxied profiles (`DEMO_GITHUB_READ` and
-`DEMO_GITHUB_ADMIN_READ`) whose source is `DEMO_GITHUB_APP_PROXIED`, a copy of
-`DEMO_GITHUB_APP` tagged `proxy=github`, with `DEV_BROKER_GITHUB_PERMISSIONS`, so the App's
-installations hold less than the profiles ask for, and `DEV_BROKER_PROXIED_GITHUB_IP`,
-so the stand-in GitHub is served over TLS on port 443 of a loopback address
-(`GITHUB_PROFILE_CHECK_GITHUB_IP`, 127.0.0.9 unless set), where the broker's proxy
-reaches it as `api.github.test`. It is the one driver that hands the stand-in an
-installation map (`dev-airlock-stands --installation-permissions`). It enrols one pod
+It starts `dev-broker.sh`, whose profiles file declares the kind `github` and the namespace
+`demo`, names three of its uppercase `github-app` secrets, the two proxied profiles
+(`DEMO_GITHUB_READ` and `DEMO_GITHUB_ADMIN_READ`) whose source is `DEMO_GITHUB_APP_PROXIED`, a copy
+of `DEMO_GITHUB_APP` tagged `proxy=github`, and `github.demo.app`, the profile of the App's own
+token of `github.demo`, a dotted App that serves its five access words with no profile of theirs.
+It sets `DEV_BROKER_GITHUB_PERMISSIONS`, so the App's installations hold less than the profiles
+and the words ask for, and `DEV_BROKER_PROXIED_GITHUB_IP`, so the stand-in GitHub is served over
+TLS on port 443 of a loopback address (`GITHUB_PROFILE_CHECK_GITHUB_IP`, 127.0.0.9 unless set),
+where the broker's proxy reaches it as `api.github.test`. It is the one driver that hands the
+stand-in an installation map (`dev-airlock-stands --installation-permissions`). It enrols one pod
 session of the service that owns the secrets, as the Legion daemon enrols a worker pod.
-`p1` reads the broker's `broker: profiles applied` line, runs `broker profiles check`
-on the stack's file, and adds a `github-app` secret no profile names to the store,
-which is refused `PROFILE_REFUSED` naming `github-app-no-profile`. `p2` reads the token
-request the stand-in recorded, the broker's left-out lines and the values answer's
-`github_left_out`, drives an empty cut (`PROFILE_MINT_REFUSED`, no token request) and a
-token wider than asked (`MINT_FAILED`, given back). `p3` runs a child under each proxied
-profile: its value, sent straight to the stand-in, is refused; its read through the
-proxy reaches the stand-in with a minted token; a `POST`, which the `github` kind's
-`allow` does not hold, is refused by the proxy and reaches nothing; and the stand-in's deploy-key,
-organization-installations and commit-status routes answer by what the cut left in
-each token. `p4` posts a `github_app` body with `curl` to `POST /v1/requests` and
-`POST /v1/grants/{id}/values`.
+
+- `p1` reads the broker's `broker: profiles applied` line, runs `broker profiles check` on the
+  stack's file with the store's tags (`--secrets-json`), which reports each profile and the
+  namespace `demo` added, and adds an uppercase `github-app` secret no profile names to the store,
+  which is refused `PROFILE_REFUSED` naming `github-app-by-name`.
+- `p2` reads the token request the stand-in recorded, the broker's left-out lines and the values
+  answer's `github_left_out`, drives an empty cut (`PROFILE_MINT_REFUSED`, no token request) and a
+  token wider than asked (`MINT_FAILED`, given back).
+- `p3` runs a child under each proxied profile: its value, sent straight to the stand-in, is
+  refused; its read through the proxy reaches the stand-in with a minted token; a `POST`, which
+  the `github` kind's `allow` does not hold, is refused by the proxy and reaches nothing; and the
+  stand-in's deploy-key, organization-installations and commit-status routes answer by what the
+  cut left in each token.
+- `p4` posts a `github_app` body with `curl` to `POST /v1/requests` and
+  `POST /v1/grants/{id}/values`.
+- `p5` runs `github.demo.read --target acme-org`, whose token request the stand-in records with
+  the `read` permissions cut; asks for `github.demo` by its own name, which is refused
+  `PROFILE_REFUSED` naming `github-app-by-name` and the five words, `github.demo.push` among
+  them, and runs nothing; and asks for `github.demo.push --target other-org`, which is refused
+  `TARGET_REFUSED` with no token request to the stand-in.
+- `p6` runs a child under `github.demo.app`, as `github.demo.app=DEMO_APP_TOKEN` since a dotted
+  name is no shell name and gets no variable of its own: its `GET /app` through the proxy reaches the
+  stand-in, which verifies the token as the App's own and answers 200, and its
+  `POST /app/installations/<id>/access_tokens` is refused by the proxy, `403 APP_TOKEN_REFUSED`,
+  so the stand-in is sent no such call.
 
 No line it prints is a credential: a child prints the status of each call and no part
 of any answer, a token read back from the stand-in is printed by its length, and a
@@ -493,11 +509,17 @@ every property passed, 1 when one did not, and 2 on a usage error; `--keep-stack
 leaves the stack and the run's work directory up to look at a failure with, and
 `--help` prints the usage.
 
-Its negative control swaps the broker alone: `DEV_BROKER_BROKER_BIN`, which it passes
+Its negative control swaps the broker and drops the namespaces list (and `github.demo.app`) for
+it: `DEV_BROKER_BROKER_BIN`, which it passes
 to `dev-broker.sh`, names a broker binary that script starts in place of the one it
-builds, and a broker built before the profile mint and the proxy's profile token fails
-`p2` and `p3`. It needs bash, curl, jq, go and setsid, and a machine that lets this
-user bind port 443 of a loopback address, as a Legion pod does; elsewhere the stand-in
+builds, and a broker built before dotted names fails `p5`, `p6` and the two lines of `p1` that
+want the namespace and the reason `github-app-by-name`. Such a broker reads no `namespaces` list,
+so the control sets `DEV_BROKER_PROFILES_WITHOUT_NAMESPACES=1` too, which `dev-broker.sh` takes to
+write the profiles file without the list and without `github.demo.app`:
+`DEV_BROKER_BROKER_BIN=<a broker built before dotted names>
+DEV_BROKER_PROFILES_WITHOUT_NAMESPACES=1 scripts/github-profile-check.sh`. It needs bash, curl 7.84 or
+later, jq, go and setsid, and a machine that
+lets this user bind port 443 of a loopback address, as a Legion pod does; elsewhere the stand-in
 cannot bind it and the run is `UNKNOWN`. It takes a few minutes once Go's build cache
 holds the stack's binaries; on a cold cache it waits for `dev-broker.sh`'s six builds
 under a bound of their own, up to 30 minutes. The stack runs in a session of its own and

@@ -1431,8 +1431,7 @@ type DuplicateCandidate struct {
 
 // WriteSuggestion is one item the related-item check judges like what was just filed: a search
 // hit of the asking project in Suggestions.Related, and of another project in
-// Suggestions.OtherProjects. Ask is where an ask item stands (its latest answer, who gave
-// it, when and the options chosen; or its resolution; or open).
+// Suggestions.OtherProjects. An ask suggestion shows its state. Its answer stays on the ask.
 type WriteSuggestion struct {
 	Kind     string          `json:"kind"`
 	Owner    SearchOwner     `json:"owner"`
@@ -1440,7 +1439,11 @@ type WriteSuggestion struct {
 	ID       string          `json:"id"`
 	Snippet  string          `json:"snippet"`
 	Href     string          `json:"href"`
-	Ask      *SearchAsk      `json:"ask,omitempty"`
+	Ask      *RelatedAsk     `json:"ask,omitempty"`
+}
+
+type RelatedAsk struct {
+	State string `json:"state" enum:"open,answered,resolved"`
 }
 
 // Suggestions is the related-item check's result on a newly created issue or ask: the
