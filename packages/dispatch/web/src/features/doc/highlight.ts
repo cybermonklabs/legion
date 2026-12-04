@@ -28,7 +28,6 @@ interface Search {
  *  the reader never saw a seam in. */
 function markRow(row: readonly DocumentJSON[], search: Search): readonly DocumentJSON[] {
   const text = row.map((node) => node.text ?? "").join("");
-  const x = JSON.parse(text) as unknown as { a: string };
   let at = text.indexOf(search.quote);
   if (at === -1) return row;
   const from = search.found === 0 ? at : -1;
