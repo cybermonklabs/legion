@@ -131,13 +131,17 @@ entry_based='mod:
 root=$(tree package-entries "$entry_based")
 mkdir -p "$root/.github/go-legs/mod/entries"
 mkdir -p "$root/.github/go-legs/mod/entries/b"
-printf '%s\n' 'package: a' 'placements:' '- job: job' '  leg: 1' '  order: 200' > "$root/.github/go-legs/mod/entries/a.yaml"
+printf '%s\n' 'package: a' 'placements:' '- job: job' '  leg: 1' '  order: 100' > "$root/.github/go-legs/mod/entries/a.yaml"
 printf '%s\n' 'package: b' 'placements:' '- job: job' '  leg: 1' '  order: 100' > "$root/.github/go-legs/mod/entries/b.yaml"
 printf '%s\n' 'package: b/c' 'placements:' '- job: job' '  leg: 2' '  order: 100' > "$root/.github/go-legs/mod/entries/b/c.yaml"
 printf '%s\n' 'package: testonly' 'placements: []' 'elsewhere: another-job' > "$root/.github/go-legs/mod/entries/testonly.yaml"
-check "the entry files preserve leg order" "$(is "$(legs "$root" job 1)" "./b/
-./a/
+tied=$(legs "$root" job 1)
+check "equal orders break by the package path" "$(is "$tied" "./a/
+./b/
 exit=0")"
+check "and reject the reverse tie-break" "$(is "$(is "$tied" "./b/
+./a/
+exit=0")" false)"
 check "and select the other leg" "$(is "$(legs "$root" job 2)" "./b/c/
 exit=0")"
 printf '[]\n' > "$root/.github/go-legs/mod/entries/a.yaml"
