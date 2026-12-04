@@ -245,8 +245,6 @@ packages/dispatch/e2e/legion-seed.ts	INSERT INTO people (email) VALUES ('alice')
 packages/dispatch/e2e/legion-seed.ts	INSERT INTO projects (key, name, default_assignee) VALUES ('${LEGION_PROJECT}', 'Acme', 'alice') ON CONFLICT DO NOTHING
 packages/dispatch/e2e/legion-state-seed.ts	INSERT INTO legion_settings (project, state_url, created_by, updated_at) VALUES (${sqlLiteral(project)}, ${sqlLiteral(NOTHING_ANSWERS)}, '{"kind":"user","id":"alice"}', now()) ON CONFLICT (project) DO NOTHING
 packages/dispatch/e2e/legion-state-seed.ts	WITH found (issue_key, field, value) AS (VALUES ${found}), newest AS ( SELECT issue_key, field, value FROM legion_current WHERE project = ${projectLiteral} AND (issue_key = ${sqlLiteral(key)} OR (issue_key = '' AND field = 'admission')) ), written AS ( INSERT INTO legion_observations (project, issue_key, field, value, observed_at) SELECT ${projectLiteral}, coalesce(found.issue_key, newest.issue_key), coalesce(found.field, newest.field), coalesce(found.value, 'null'::jsonb), now() FROM found FULL JOIN newest ON newest.issue_key = found.issue_key AND newest.field = found.field WHERE coalesce(newest.value, 'null'::jsonb) IS DISTINCT FROM coalesce(found.value, 'null'::jsonb) RETURNING 1 ) INSERT INTO legion_reads (project, read_at, ok, error, bytes) VALUES (${projectLiteral}, now() + ${READ_AHEAD}, ${read.ok}, ${read.ok ? "NULL" : sqlLiteral(read.error)}, ${Buffer.byteLength(JSON.stringify(legion))})
-packages/dispatch/e2e/local-instance.ts	create database ${localDatabase}
-packages/dispatch/e2e/local-instance.ts	select 1 from pg_database where datname = '${localDatabase}'
 packages/dispatch/e2e/parse-count.e2e.ts	create temporary table twin_comment as select * from comments where id = '${beside.id}'
 packages/dispatch/e2e/parse-count.e2e.ts	drop table twin_comment
 packages/dispatch/e2e/parse-count.e2e.ts	insert into comments select * from twin_comment
@@ -293,7 +291,6 @@ packages/dispatch/e2e/seed.ts	UPDATE events SET created_at = created_at - ${by} 
 packages/dispatch/e2e/seed.ts	UPDATE issues SET created_at = created_at - ${by}, updated_at = updated_at - ${by}, last_event_at = last_event_at - ${by} WHERE key = ${sqlLiteral(key)}
 packages/dispatch/e2e/seed.ts	UPDATE issues SET created_by = 'null'::jsonb WHERE key = ${sqlLiteral(issueKey)}
 packages/dispatch/e2e/seed.ts	UPDATE projects SET next_number = ${Number(number)} WHERE key = ${sqlLiteral(project)}
-packages/dispatch/e2e/served-addresses.e2e.ts	create database ${name}
 packages/dispatch/e2e/table-controls-interactions.e2e.ts	.truncate
 packages/dispatch/e2e/table-controls-real.ts	UPDATE delivery_settings SET last_error = 'the GitHub App is not installed on acme/widgets' WHERE singleton
 packages/dispatch/e2e/table-controls.e2e.ts	INSERT INTO delivery_pull_requests ( repo, number, title, url, author, created_at, merged_at, additions, deletions, rework, issue_key, sessions, partial ) SELECT 'acme/widgets', 100 + n, 'feat: scrolled widget ' || n, 'https://github.com/acme/widgets/pull/' || (100 + n), 'octocat', timestamptz '2024-06-01T04:00:00Z' + n * interval '1 minute', timestamptz '2024-06-01T06:00:00Z' + n * interval '1 minute', 1, 1, false, null, ARRAY[]::text[], false FROM generate_series(1, 120) AS n

@@ -23,7 +23,6 @@
 import { accessSync, constants as fsConstants } from "node:fs";
 import { join, resolve } from "node:path";
 import type { Readable } from "node:stream";
-import { setTimeout as sleep } from "node:timers/promises";
 import { fileURLToPath } from "node:url";
 
 import { Interrupted, Supervisor, untilAborted } from "./local-instance-support";
@@ -167,7 +166,8 @@ async function runPipedCommand(
       if (error instanceof Interrupted || options.mapSpawnError === undefined) throw error;
       throw options.mapSpawnError(error as NodeJS.ErrnoException);
     }
-    await Promise.race([drained, sleep(1000)]);
+    // Its output pipes end at its exit: no process it starts holds them past it.
+    await drained;
     return { code, signalCode: running.child.signalCode };
   } catch (error) {
     await supervisor.stop();
@@ -415,7 +415,10 @@ export async function startLauncher(options: LauncherOptions = {}): Promise<Laun
   const onChildEnded = async (codeOrError: number | null | Error): Promise<void> => {
     if (!readySettled) {
       // Let the launcher's final stderr lines reach `stderrTail` before constructing the error.
-      await Promise.race([stderrDrained, sleep(1000)]);
+      // The launcher's standard error ends at its exit: each process it starts writes to a pipe
+      // of its own (`startChild` in packages/envoy/internal/dispatchstack/services.go), and the
+      // builds and pg_ctl it runs end before it does, so nothing holds the stream past it.
+      await stderrDrained;
       if (codeOrError instanceof Error) {
         failReady(
           new Error(
@@ -435,8 +438,9 @@ export async function startLauncher(options: LauncherOptions = {}): Promise<Laun
       return;
     }
     if (stopped) return;
-    // Let any `{"kind":"exited"}` line flushed just before exit arrive on stdout first.
-    await Promise.race([stdoutDrained, sleep(250)]);
+    // Let any `{"kind":"exited"}` line flushed just before exit arrive on stdout first; stdout,
+    // like standard error, ends at the launcher's exit.
+    await stdoutDrained;
     if (codeOrError instanceof Error) {
       reportExit(
         new Error(`dispatch-stack failed while the harness was up: ${codeOrError.message}`)
@@ -451,22 +455,6 @@ export async function startLauncher(options: LauncherOptions = {}): Promise<Laun
     (code) => void onChildEnded(code),
     (error: unknown) => void onChildEnded(error instanceof Error ? error : new Error(String(error)))
   );
-
-  // If stdout hits EOF without a `ready` line while the child is still exiting, wait for exit
-  // (handled above) or, if the child stays alive after closing stdout, fail once it closes.
-  void stdoutDrained.then(async () => {
-    if (readySettled) return;
-    await Promise.race([running.exited.catch(() => null), sleep(1000)]);
-    if (readySettled) return;
-    await Promise.race([stderrDrained, sleep(250)]);
-    const tail = stderrTail.length === 0 ? "(no stderr output)" : stderrTail.join("\n");
-    failReady(
-      new Error(
-        `The Dispatch e2e harness cannot start: dispatch-stack closed stdout before its ready ` +
-          `line. Its last lines:\n${tail}`
-      )
-    );
-  });
 
   const onAbort = (): void => {
     supervisor.interrupt();

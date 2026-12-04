@@ -64,9 +64,7 @@ packages/dispatch/e2e/__tests__/fixtures/row-limits.fixture.ts	boundedBy("listin
 packages/dispatch/e2e/__tests__/fsync-stall.test.ts	`dd conv=${conv} waits while the stall file exists, and goes through once it is removed`
 packages/dispatch/e2e/__tests__/fsync-stall.test.ts	`dd conv=${conv} with the library preloaded ends at once where no stall file is named, or the named one is absent`
 packages/dispatch/e2e/__tests__/fsync-stall.test.ts	`dd conv=${conv} with the stall file present and no library preloaded ends at once`
-packages/dispatch/e2e/__tests__/fsync-stall.test.ts	a build clears a stall file an earlier run left behind
 packages/dispatch/e2e/__tests__/fsync-stall.test.ts	a stall directory holding whitespace or a colon is refused, the message naming what it holds
-packages/dispatch/e2e/__tests__/fsync-stall.test.ts	a stall directory that holds files of its own is refused and keeps its mode
 packages/dispatch/e2e/__tests__/graph-database-guard.test.ts	`${driver} accepts the loopback authority ${new URL(databaseUrl).hostname}`
 packages/dispatch/e2e/__tests__/graph-database-guard.test.ts	`${driver} refuses ${shape} before any HTTP request`
 packages/dispatch/e2e/__tests__/harness-launcher.test.ts	a SIGTERM stops the launcher and every stack	#7119
@@ -75,11 +73,8 @@ packages/dispatch/e2e/__tests__/harness-launcher.test.ts	firstExit rejects namin
 packages/dispatch/e2e/__tests__/harness-launcher.test.ts	the pool starts its stacks through the launcher and hands each worker its record	#7119
 packages/dispatch/e2e/__tests__/harness-pool-signals.test.ts	`a ${row.up}${"stop" in row ? ` and a ${row.stop} while the stack stops` : ""}${ignored === undefined ? "" : ` to a run started ignoring SIG${ignored}`} stops the pool's stack once and ends the process by the ${row.up}`
 packages/dispatch/e2e/__tests__/harness-pool-signals.test.ts	`a ${signal} to e2e/harness-up.ts over the pool stops its stack once`
-packages/dispatch/e2e/__tests__/harness-signin.test.ts	DISPATCH_E2E_BINARY_B > an earlier build given as B starts before A, this tree, and A starts first without one
-packages/dispatch/e2e/__tests__/harness-signin.test.ts	DISPATCH_E2E_SIGNIN > dev sign-in starts no issuer and hands both servers one dev sign-in key
 packages/dispatch/e2e/__tests__/harness-signin.test.ts	DISPATCH_E2E_SIGNIN > every harness importer refuses a value other than oidc or unset, naming those
 packages/dispatch/e2e/__tests__/harness-signin.test.ts	DISPATCH_E2E_SIGNIN > oidc is refused without two processes
-packages/dispatch/e2e/__tests__/harness-signin.test.ts	DISPATCH_E2E_SIGNIN > oidc starts the issuer before both servers and hands all three one client secret
 packages/dispatch/e2e/__tests__/harness-signin.test.ts	DISPATCH_E2E_SIGNIN > the issuer's port joins the collision check under oidc only
 packages/dispatch/e2e/__tests__/harness-stacks.test.ts	psql names both variables when neither its stack nor the plain name has a database
 packages/dispatch/e2e/__tests__/harness-stacks.test.ts	psql reads its own stack's database

@@ -49,11 +49,6 @@ packages/dispatch/e2e/frames.ts	setTimeout(drawn.resolve, 100)
 packages/dispatch/e2e/going-agent-fast-tier.e2e.ts	page.waitForTimeout(1500)	#3924
 packages/dispatch/e2e/going-unconfigured.e2e.ts	page.waitForTimeout(ABSENCE_WINDOW_MS)	#3924
 packages/dispatch/e2e/graph-store.e2e.ts	sleep(200)
-packages/dispatch/e2e/harness-launcher.ts	sleep(1000)	#7119
-packages/dispatch/e2e/harness-launcher.ts	sleep(1000)	#7119
-packages/dispatch/e2e/harness-launcher.ts	sleep(1000)	#7119
-packages/dispatch/e2e/harness-launcher.ts	sleep(250)	#7119
-packages/dispatch/e2e/harness-launcher.ts	sleep(250)	#7119
 packages/dispatch/e2e/harness-pool.ts	sleep(terminateGraceMs)
 packages/dispatch/e2e/heavy-streamed-turn.e2e.ts	setTimeout(resolve, Math.max(0, at - Date.now()))
 packages/dispatch/e2e/inbox-pane-scroll.ts	page.waitForTimeout(COLUMN_LIMIT_MS + 500)
@@ -108,8 +103,6 @@ packages/dispatch/e2e/live.e2e.ts	sleep(100)
 packages/dispatch/e2e/live.e2e.ts	sleep(100)
 packages/dispatch/e2e/live.e2e.ts	sleep(100)
 packages/dispatch/e2e/live.e2e.ts	sleep(250)
-packages/dispatch/e2e/local-instance-support.ts	sleep(100)
-packages/dispatch/e2e/local-instance-support.ts	sleep(1000)
 packages/dispatch/e2e/local-instance-support.ts	sleep(Math.min(intervalMs, left), undefined, { signal })
 packages/dispatch/e2e/mermaid-helpers.ts	new Promise<number>((resolve) => { const start = performance.now(); setTimeout(() => resolve(performance.now() - start), 100); })
 packages/dispatch/e2e/mermaid.e2e.ts	sleep(PULL_BACK_MARGIN_MS)
