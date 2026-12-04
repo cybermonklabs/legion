@@ -39,6 +39,8 @@ type twobuildListedToken struct {
 // answers 200; and GET /api/v1/me/agent-tokens answers 200 and lists the token. Nothing in it
 // depends on which build is the earlier one, so it passes in the same-build job too.
 func TestAPersonalTokenHoldingP0KeepsItsRoutesOnBothBuilds(t *testing.T) {
+	t.Parallel()
+	dispatchSlots.reserve(t, 2)
 	builds := newTwoBuilds(t)
 	previous := builds.startPrevious(t, nil)
 	current := builds.startCurrent(t, nil)

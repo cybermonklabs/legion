@@ -64,6 +64,8 @@ func withoutTheEightAskAttributes(markdown string) string {
 // where answered, and nothing more; the live text serves that version, character for character,
 // with none of the eight.
 func TestThePreviousReleasesCLIRequestsApprovalOverDecidedAsksOnceTheFleetIsOneBuild(t *testing.T) {
+	t.Parallel()
+	dispatchSlots.reserve(t, 2)
 	ctx := context.Background()
 	builds := newTwoBuilds(t)
 	previous := builds.startPrevious(t, nil)
@@ -193,6 +195,8 @@ func TestThePreviousReleasesCLIRequestsApprovalOverDecidedAsksOnceTheFleetIsOneB
 // answer and invalid; and the previous build's CLI then requests approval of the spec against this
 // build's server and is refused nothing.
 func TestThePreviousReleasesCLIRequestsApprovalOverAnAskItAnsweredBeforeTheCatchUp(t *testing.T) {
+	t.Parallel()
+	dispatchSlots.reserve(t, 2)
 	ctx := context.Background()
 	builds := newTwoBuilds(t)
 	previous := builds.startPrevious(t, nil)

@@ -59,6 +59,8 @@ import (
 // issue and its child, and the census refuses it:
 // `census: priority_members REFUSED (2 difference(s))`.
 func TestTwoBuildsKeepThePriorityMembersEqualToTheWalk(t *testing.T) {
+	t.Parallel()
+	dispatchSlots.reserve(t, 3)
 	ctx := context.Background()
 	builds := newTwoBuilds(t)
 	previous := builds.startPrevious(t, nil)

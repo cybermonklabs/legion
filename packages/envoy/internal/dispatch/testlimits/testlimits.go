@@ -33,10 +33,11 @@ import "github.com/sjawhar/envoy/internal/dispatch/store"
 // reserved = 1015, the 1015 every CI lane's service allows
 // (.github/scripts/postgres-service-settings.sh).
 //
-// The peak of each binary of cmd/dispatch with a tag: 3 with multiprocess
-// (TestAProcessStoppedWhileWaitingForAdmissionReleasesItsDurables); 2 with twobuild and with
-// basebuild. A test that comes to need more than this is refused by name, and this number is
-// raised to what it runs.
+// The most processes one test runs at once in each binary of cmd/dispatch with a tag: 3 with
+// multiprocess (TestAProcessStoppedWhileWaitingForAdmissionReleasesItsDurables) and with twobuild
+// (TestTwoBuildsKeepThePriorityMembersEqualToTheWalk), whose rows run beside each other within
+// this many slots; 2 with basebuild. A test that comes to need more than this is refused by name,
+// and this number is raised to what it runs.
 const MaxProcessesAtOnce = 8
 
 // RequiredConnections is what MaxProcessesAtOnce Dispatch processes may open together.

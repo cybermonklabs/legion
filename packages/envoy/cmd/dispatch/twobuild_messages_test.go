@@ -506,6 +506,8 @@ func pullRequestNumbers(first, count int) []int {
 // holds, such as the first-rollout build, delivers under no hold, and the restarted process
 // stands by because it finds the durable bound to a subject no hold recorded (boundElsewhere).
 func TestTwoBuildsPassMessagesBothWays(t *testing.T) {
+	t.Parallel()
+	dispatchSlots.reserve(t, 2)
 	builds := newTwoBuilds(t)
 	seedPullRequestSettings(t, builds)
 	// One App key for both builds; each build calls its own server of the one fake, so each
