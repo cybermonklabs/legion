@@ -9,8 +9,10 @@ import type {
   SortingState,
 } from "@tanstack/react-table";
 import { type ReactNode, useLayoutEffect, useMemo, useRef, useState } from "react";
+import { createPortal } from "react-dom";
 
 import type { DeliveryPR, DeliverySessionGroup } from "../../api/types";
+import { ColumnsMenu } from "../../components/ColumnsMenu";
 import {
   DataTable,
   type DataTableNames,
@@ -307,6 +309,8 @@ function usePRColumns(inputs: PRCellInputs): ColumnDef<PRListRow>[] {
   return useMemo(() => {
     const renderings: Record<ColumnId, Partial<ColumnDef<PRListRow>>> = {
       color: {
+        // Its header draws no words, so the Columns menu names it.
+        meta: { name: "Colour" },
         cell: ({ row }) => (
           <span
             aria-hidden="true"
@@ -468,12 +472,19 @@ function usePRColumns(inputs: PRCellInputs): ColumnDef<PRListRow>[] {
  * Nothing here narrows or counts anything itself: Dispatch answers with the filtered rows and
  * with every facet's counts, and the page hands both in, so a header's filter writes the page's
  * own parameter and reads the server's count (R2 and decision 7).
+ *
+ * The table is the list's own, so its model, its virtualizer and its keys exist only while the
+ * List view draws the list, and a scroll draws the list again rather than the page. Its Columns
+ * menu stands in the page's control row all the same: the row keeps an empty slot for it while
+ * the list is drawn (`columnsMenuSlot`, `DeliveryControls`), and the list draws the menu into
+ * that slot through a portal.
  */
 export function PRList({
   allRepos,
   colorBy,
   colorScale,
   columnFilters,
+  columnsMenuSlot,
   counted,
   facetCounts,
   issueTitles,
@@ -492,6 +503,9 @@ export function PRList({
   colorScale: Map<string, string>;
   /** The picked values of the five facets that are columns, as TanStack holds them. */
   columnFilters: ColumnFiltersState;
+  /** The empty box the page's control row keeps for this table's Columns menu while the list is
+   *  drawn (`DeliveryControls`), which the list draws the menu into; none draws no menu. */
+  columnsMenuSlot?: HTMLElement | null;
   /** Whether `facetCounts` is the answer for the window, filters and search the address names
    *  (`DeliveryPage`'s `counted`): while it is not, a header's filter draws no count beside a
    *  value, since the counts on screen are the previous filter's. */
@@ -596,31 +610,39 @@ export function PRList({
   }, [facetCounts, openFacet]);
 
   return (
-    <DataTable
-      empty="No PRs in the current filter/window."
-      fillColumn="title"
-      filterCounted={counted}
-      filterCounts={counts}
-      label="Merged pull requests"
-      model={model}
-      noun={PR_NOUN}
-      onOpenFilterChange={setOpenFilter}
-      openFilter={openFilter}
-      renderGroup={() => null}
-      renderRow={({ index, measure, row }) => (
-        <PRRow
-          index={index}
-          measure={measure}
-          onJump={jump}
-          onSelect={onSelect}
-          row={row}
-          selected={row.original.pr.id === selectedId}
-        />
-      )}
-      scrollTestId="delivery-pr-list"
-      size="compact"
-      stackColumn="title"
-    />
+    <>
+      {columnsMenuSlot
+        ? createPortal(
+            <ColumnsMenu layout={model.layout} size="compact" table={model.table} />,
+            columnsMenuSlot
+          )
+        : null}
+      <DataTable
+        empty="No PRs in the current filter/window."
+        fillColumn="title"
+        filterCounted={counted}
+        filterCounts={counts}
+        label="Merged pull requests"
+        model={model}
+        noun={PR_NOUN}
+        onOpenFilterChange={setOpenFilter}
+        openFilter={openFilter}
+        renderGroup={() => null}
+        renderRow={({ index, measure, row }) => (
+          <PRRow
+            index={index}
+            measure={measure}
+            onJump={jump}
+            onSelect={onSelect}
+            row={row}
+            selected={row.original.pr.id === selectedId}
+          />
+        )}
+        scrollTestId="delivery-pr-list"
+        size="compact"
+        stackColumn="title"
+      />
+    </>
   );
 }
 

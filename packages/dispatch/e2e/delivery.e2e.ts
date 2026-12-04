@@ -1,5 +1,13 @@
 import { mintAgentToken } from "./api";
 import {
+  chartInstance,
+  chartReading,
+  DEPLOY_500,
+  FAILURE_501,
+  openTimeline,
+  shownTimeRange,
+} from "./delivery-chart";
+import {
   FIXTURE_WINDOW as MEASURES_WINDOW,
   seedDeliveryFixture,
   seedMeasuresFixture,
@@ -12,66 +20,6 @@ import { expect, type Page, test } from "./test";
 import { pressFinger } from "./touch";
 import { asUser } from "./users";
 
-/** Where the chart draws a run's shape: its series' name, its column on the x axis (the deploys
- *  at 0.15 and the failures at 0.85 of the Deploys/fails column, `Timeline.tsx`'s
- *  GLOBAL_DEPLOY_X/GLOBAL_FAILURE_X) and its time. Run 500's production job finished at 01:40 and
- *  run 501's integration tests failed at 12:20 (`seedDeliveryFixture`). */
-const DEPLOY_500 = { series: "Deploys", x: 0.15, at: "2024-06-01T01:40:00Z" };
-const FAILURE_501 = { series: "Pipeline failures", x: 0.85, at: "2024-06-01T12:20:00Z" };
-
-/** One reading of the chart the page made: where a point of a series stands on the page, and
- *  whether the chart has taken the size of its host. Both answers come from ECharts' own
- *  instance, because the chart draws on a canvas and a deploy dot or a failure triangle has no
- *  element to click: the page loads the echarts chunk once, so importing the same URL here hands
- *  back that module, whose `getInstanceByDom` finds the chart. `x` and `at` name the point;
- *  without them it is the series' first data point (a merge dot's x carries a per-PR jitter).
- *  Null until the chart exists, and `position` is null on its own until the chart has painted
- *  the series, the moments it holds an instance that has drawn nothing included: `Timeline.tsx`
- *  registers the chart with `echarts.init` in its mount effect and pushes the first `setOption`
- *  from a second effect React runs in a later task, and in between `getOption()` answers
- *  undefined (`this._model && this._model.getOption()`, echarts' own `core/echarts.js`). A
- *  caller polls this function, and a poll fails on a throw rather than asking again, so those
- *  moments have to read as "nothing painted yet". */
-async function chartReading(
-  page: Page,
-  shape: { series: string; x?: number; at?: string }
-): Promise<{ position: { x: number; y: number } | null; tookItsHost: boolean } | null> {
-  return page.evaluate(async ({ series, x, at }) => {
-    interface Chart {
-      convertToPixel: (finder: { seriesName: string }, value: number[]) => number[];
-      getHeight: () => number;
-      getOption: () => { series?: { name?: string; data?: { value?: number[] }[] }[] } | undefined;
-      getWidth: () => number;
-    }
-    const host = document.querySelector<HTMLElement>("[data-testid=delivery-chart]");
-    if (host === null) return null;
-    const chunks = performance
-      .getEntriesByType("resource")
-      .map((resource) => resource.name)
-      .filter((name) => /\/assets\/index-[\w-]+\.js$/.test(name));
-    let chart: Chart | undefined;
-    for (const chunk of chunks) {
-      // The page's own chunks, found by URL at run time: no specifier is known in advance.
-      const loaded = (await import(chunk)) as {
-        getInstanceByDom?: (element: HTMLElement) => Chart | undefined;
-      };
-      chart = loaded.getInstanceByDom?.(host);
-      if (chart !== undefined) break;
-    }
-    if (chart === undefined) return null;
-    const tookItsHost =
-      chart.getWidth() === host.clientWidth && chart.getHeight() === host.clientHeight;
-    const painted = chart.getOption()?.series?.find((candidate) => candidate.name === series);
-    const first = painted?.data?.[0]?.value;
-    if (first === undefined) return { position: null, tookItsHost };
-    const value = x !== undefined && at !== undefined ? [x, Date.parse(at)] : first;
-    const [px, py] = chart.convertToPixel({ seriesName: series }, value);
-    if (px === undefined || py === undefined) return { position: null, tookItsHost };
-    const rect = host.getBoundingClientRect();
-    return { position: { x: rect.left + px, y: rect.top + py }, tookItsHost };
-  }, shape);
-}
-
 /** The page position of a chart point, from ECharts' own coordinate conversion. Null until the
  *  chart has painted the series the shape names. */
 async function shapePosition(
@@ -79,30 +27,6 @@ async function shapePosition(
   shape: { series: string; x?: number; at?: string }
 ): Promise<{ x: number; y: number } | null> {
   return (await chartReading(page, shape))?.position ?? null;
-}
-
-/** Opens the seeded timeline and waits for its chart to paint run 500's deploy and to have taken
- *  the size of its host, so a position or a page measurement read next is the settled one rather
- *  than one of a layout still running. On a phone the facets sit above the chart, so the chart is
- *  scrolled into view before anything points at it.
- *
- *  Both are read out of one `chartReading`, the one in-page call that answers them: ECharts
- *  measures the host once at `echarts.init` and again on every notice its `ResizeObserver` gets,
- *  and the lane header above it is relaid out from the same `containerWidth` (`Timeline.tsx`), so
- *  until a pass it owes has run its canvas is drawn to a size the host no longer has, every shape
- *  on it stands somewhere other than where it will stand, and the page is still being laid out
- *  around it. The poll's answer names both so a failure says which of the two the chart never
- *  reached. */
-async function openTimeline(page: Page, query = ""): Promise<void> {
-  await page.goto(`/delivery?${TIMELINE_FIXTURE_QUERY}${query}`);
-  await expect(page.getByRole("heading", { name: "Delivery timeline" })).toBeVisible();
-  await page.getByTestId("delivery-chart").scrollIntoViewIfNeeded();
-  await expect
-    .poll(async () => {
-      const reading = await chartReading(page, DEPLOY_500);
-      return { painted: reading?.position != null, tookItsHost: reading?.tookItsHost === true };
-    })
-    .toEqual({ painted: true, tookItsHost: true });
 }
 
 /** Clicks a run's shape, placed again at the moment of the click: a phone's browser can scroll
@@ -278,6 +202,130 @@ test("dragging the zoom slider zooms without setting a brush window", async ({ b
   await expect(page).not.toHaveURL(/[?&](ws|we)=/);
   await expect(page.getByText("2 PRs in current filter/window")).toBeVisible();
   await context.close();
+});
+
+/** The 28-day custom window the next row opens (`isCustomWindow` accepts it, `lib/window.ts`):
+ *  the timeline shows its last five days on first paint (`INITIAL_VISIBLE_MS`, `Timeline.tsx`),
+ *  which it sets through `setOption` and fires no `datazoom` event for. */
+const LONG_WINDOW = { from: "2024-05-05T00:00:00Z", to: "2024-06-02T00:00:00Z" };
+const DAY_MS = 86_400_000;
+
+// SLOW(>=2s): the Delivery fixture opened three times on a 28-day window, each paint read back
+// from the chart, with three presses and two reloads.
+test("the timeline's controls work on a long window's first paint, before any zoom", async ({
+  browser,
+}) => {
+  await seedDeliveryFixture();
+  const context = await asUser(browser, "alice");
+  try {
+    const page = await context.newPage();
+    const buttons = {
+      brush: page.getByRole("button", {
+        exact: true,
+        name: "Set the brush window to the shown range",
+      }),
+      earlier: page.getByRole("button", { exact: true, name: "Show earlier on the timeline" }),
+      later: page.getByRole("button", { exact: true, name: "Show later on the timeline" }),
+      zoomOut: page.getByRole("button", { exact: true, name: "Zoom out of the timeline" }),
+    } as const;
+    /** Runs `navigate` and waits for the chart to paint run 500's deploy at the size of its
+     *  host, as `openTimeline` does for the one-day window it opens. */
+    const painted = async (navigate: () => Promise<unknown>) => {
+      await navigate();
+      await expect(page.getByRole("heading", { name: "Delivery timeline" })).toBeVisible();
+      await page.getByTestId("delivery-chart").scrollIntoViewIfNeeded();
+      await expect
+        .poll(async () => {
+          const reading = await chartReading(page, DEPLOY_500);
+          return { painted: reading?.position != null, tookItsHost: reading?.tookItsHost === true };
+        })
+        .toEqual({ painted: true, tookItsHost: true });
+    };
+    const end = Date.parse(LONG_WINDOW.to);
+    const lastFiveDays = { start: end - 5 * DAY_MS, end };
+    const held = (button: typeof buttons.later) =>
+      expect(button).toHaveAttribute("aria-disabled", "true");
+    const live = (button: typeof buttons.later) =>
+      expect(button).not.toHaveAttribute("aria-disabled", "true");
+
+    // T4: the first paint shows the window's last five days, set through `setOption`, and no
+    // button has been pressed: Earlier and Zoom out have somewhere to go, Later has none.
+    await painted(() =>
+      page.goto(
+        `/delivery?from=${encodeURIComponent(LONG_WINDOW.from)}&to=${encodeURIComponent(LONG_WINDOW.to)}`
+      )
+    );
+    await expect.poll(() => shownTimeRange(page)).toEqual(lastFiveDays);
+    await live(buttons.earlier);
+    await live(buttons.zoomOut);
+    await held(buttons.later);
+
+    // T5: Show earlier moves the range back by half its span, the span kept.
+    await buttons.earlier.click();
+    await expect
+      .poll(() => shownTimeRange(page), { message: "the range after Show earlier" })
+      .toEqual({ start: lastFiveDays.start - 2.5 * DAY_MS, end: lastFiveDays.end - 2.5 * DAY_MS });
+    await live(buttons.later);
+
+    // T6: after a reload, Zoom out doubles the span about its midpoint, shifted in from the end
+    // the doubled range passes and clamped to the window.
+    await painted(() => page.reload());
+    await expect.poll(() => shownTimeRange(page)).toEqual(lastFiveDays);
+    await buttons.zoomOut.click();
+    await expect
+      .poll(() => shownTimeRange(page), { message: "the range after Zoom out" })
+      .toEqual({ start: end - 10 * DAY_MS, end });
+
+    // T8: with the slider's two handles met at one time, which the driver does with the chart's
+    // own action, the brush button writes the range the plot draws, read here before the press
+    // (after it the page hands the written brush back as the timeline's window).
+    await painted(() => page.reload());
+    await expect.poll(() => shownTimeRange(page)).toEqual(lastFiveDays);
+    const met = Date.parse("2024-05-31T00:00:00Z");
+    const chart = await chartInstance(page);
+    try {
+      await chart.evaluate((instance, at) => {
+        if (instance === null) throw new Error("no chart");
+        instance.dispatchAction({ type: "dataZoom", startValue: at, endValue: at });
+      }, met);
+      await expect
+        .poll(() =>
+          chart.evaluate((instance) => {
+            const option = instance?.getOption() as
+              | { dataZoom?: { startValue?: number; endValue?: number }[] }
+              | undefined;
+            return [option?.dataZoom?.[0]?.startValue, option?.dataZoom?.[0]?.endValue];
+          })
+        )
+        .toEqual([met, met]);
+      // The times at the plot grid's top and bottom offsets (8 and the height less 8), cut to
+      // whole milliseconds as `brushWindow` cuts them.
+      const drawn = await chart.evaluate((instance) => {
+        if (instance === null) throw new Error("no chart");
+        const at = (y: number) => Math.trunc(instance.convertFromPixel({ yAxisIndex: 0 }, y));
+        return [at(8), at(instance.getHeight() - 8)];
+      });
+      expect(drawn[0], "the plot draws a range around the one time").not.toBe(drawn[1]);
+      await buttons.brush.click();
+      await expect
+        .poll(
+          () => {
+            const params = new URL(page.url()).searchParams;
+            const at = (name: string) => {
+              const value = params.get(name);
+              return value === null ? null : Date.parse(value);
+            };
+            return { we: at("we"), ws: at("ws") };
+          },
+          { message: "the address's brush window" }
+        )
+        .toEqual({ we: Math.max(...drawn), ws: Math.min(...drawn) });
+    } finally {
+      await chart.dispose();
+    }
+  } finally {
+    await context.close();
+  }
 });
 
 test("on a phone a finger dragged along the chart sets a brush window and moves nothing else @phone @phone-only", async ({

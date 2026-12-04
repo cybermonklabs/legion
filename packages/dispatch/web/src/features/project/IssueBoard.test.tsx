@@ -2878,3 +2878,702 @@ describe("board keymap with pointer focus on a scroll box", () => {
     }
   });
 });
+
+// State table 1: board Move menu (S1-S5, E1, E1b, E2, E3, E4, E4b, E5, E5b, E6-E14).
+describe("board card Move menu (State table 1)", () => {
+  function moveTrigger(board: HTMLElement, key: string): HTMLElement {
+    const trigger = board.querySelector<HTMLElement>(
+      `[data-board-card="${key}"] [data-board-move]`
+    );
+    if (trigger === null) throw new Error(`${key} draws no [data-board-move] trigger`);
+    return trigger;
+  }
+
+  async function openMoveMenu(
+    user: UserEvent,
+    board: HTMLElement,
+    key: string
+  ): Promise<HTMLElement> {
+    await user.click(moveTrigger(board, key));
+    return screen.getByRole("dialog", { name: `Move ${key}` });
+  }
+
+  async function pickChoice(user: UserEvent, panel: HTMLElement, name: string): Promise<void> {
+    const radio = within(panel).getByRole("radio", { name });
+    const label = radio.closest("label");
+    if (label === null) throw new Error(`radio ${name} has no enclosing label`);
+    await user.click(label);
+  }
+
+  test("S1: lanes off, pressing Move opens panel with Up, Down, 9 Status radios and Place list holding the current slot, with zero requests", async () => {
+    const user = userEvent.setup();
+    const patchIssue = patchInFlight();
+    const { cleanup } = renderBoard({}, undefined, keyboardIssues);
+    try {
+      const board = await screen.findByRole("region", { name: "Project board" });
+      const panel = await openMoveMenu(user, board, "CORE-2");
+      expect(within(panel).getByRole("button", { name: "Move CORE-2 up" })).toBeVisible();
+      expect(within(panel).getByRole("button", { name: "Move CORE-2 down" })).toBeVisible();
+      expect(within(panel).queryByRole("group", { name: "Lane" })).toBeNull();
+
+      const statusGroup = within(panel).getByRole("group", { name: "Status" });
+      expect(within(statusGroup).getAllByRole("radio")).toHaveLength(9);
+      expect(within(statusGroup).getByRole("radio", { name: "Todo" })).toBeChecked();
+
+      const placeGroup = within(panel).getByRole("group", { name: "Place" });
+      expect(
+        within(placeGroup).getByRole("button", { name: "Move CORE-2 to top of Todo" })
+      ).not.toHaveAttribute("aria-disabled");
+      expect(
+        within(placeGroup).getByRole("button", { name: "Move CORE-2 after CORE-1 in Todo" })
+      ).toHaveAttribute("aria-disabled", "true");
+      expect(
+        within(placeGroup).getByRole("button", { name: "Move CORE-2 after CORE-3 in Todo" })
+      ).not.toHaveAttribute("aria-disabled");
+      expect(patchIssue).not.toHaveBeenCalled();
+    } finally {
+      cleanup();
+      patchIssue.mockRestore();
+    }
+  });
+
+  test("S2: lanes off, top card holds Move up and keeps Move down live", async () => {
+    const user = userEvent.setup();
+    const patchIssue = patchInFlight();
+    const { cleanup } = renderBoard({}, undefined, keyboardIssues);
+    try {
+      const board = await screen.findByRole("region", { name: "Project board" });
+      const panel = await openMoveMenu(user, board, "CORE-1");
+      const up = within(panel).getByRole("button", { name: "Move CORE-1 up" });
+      const down = within(panel).getByRole("button", { name: "Move CORE-1 down" });
+      expect(up).toHaveAttribute("aria-disabled", "true");
+      expect(down).not.toHaveAttribute("aria-disabled");
+      await user.click(up);
+      expect(patchIssue).not.toHaveBeenCalled();
+      expect(up).toHaveFocus();
+      expect(panel).toBeInTheDocument();
+    } finally {
+      cleanup();
+      patchIssue.mockRestore();
+    }
+  });
+
+  test("S3: lanes on, pressing Move opens panel with 5 Lane radios, 9 Status radios and Place list, with zero requests", async () => {
+    const user = userEvent.setup();
+    const patchIssue = patchInFlight();
+    const { cleanup } = renderBoard({}, undefined, laneIssues, "/projects/CORE", true);
+    try {
+      const board = await screen.findByRole("region", { name: "Project board" });
+      const panel = await openMoveMenu(user, board, "CORE-2");
+      const laneGroup = within(panel).getByRole("group", { name: "Lane" });
+      expect(within(laneGroup).getAllByRole("radio")).toHaveLength(5);
+      expect(within(laneGroup).getByRole("radio", { name: "P3" })).toBeChecked();
+
+      const statusGroup = within(panel).getByRole("group", { name: "Status" });
+      expect(within(statusGroup).getAllByRole("radio")).toHaveLength(9);
+      expect(within(statusGroup).getByRole("radio", { name: "Todo" })).toBeChecked();
+
+      const placeGroup = within(panel).getByRole("group", { name: "Place" });
+      expect(
+        within(placeGroup).getByRole("button", { name: "Move CORE-2 to top of P3, Todo" })
+      ).toHaveAttribute("aria-disabled", "true");
+      expect(patchIssue).not.toHaveBeenCalled();
+    } finally {
+      cleanup();
+      patchIssue.mockRestore();
+    }
+  });
+
+  test("S4: lanes on, selecting another lane or status writes nothing and updates Place to the destination cell with all slots live", async () => {
+    const user = userEvent.setup();
+    const patchIssue = patchInFlight();
+    const seed: IssueSummary[] = [
+      issue({ key: "CORE-1", priority: 3, rank: "a", status: "todo", title: "Alpha" }),
+      issue({ key: "CORE-2", priority: 0, rank: "b", status: "needs_review", title: "Delta" }),
+      issue({ key: "CORE-3", priority: 0, rank: "c", status: "needs_review", title: "Foxtrot" }),
+    ];
+    const { cleanup } = renderBoard({}, undefined, seed, "/projects/CORE", true);
+    try {
+      const board = await screen.findByRole("region", { name: "Project board" });
+      const panel = await openMoveMenu(user, board, "CORE-1");
+      await pickChoice(user, panel, "P0");
+      await pickChoice(user, panel, "Needs review");
+      expect(patchIssue).not.toHaveBeenCalled();
+
+      const placeGroup = within(panel).getByRole("group", { name: "Place" });
+      const buttons = within(placeGroup).getAllByRole("button");
+      expect(buttons.map((button) => button.textContent)).toEqual([
+        "Move CORE-1 to top of P0, Needs review",
+        "Move CORE-1 after CORE-2 in P0, Needs review",
+        "Move CORE-1 after CORE-3 in P0, Needs review",
+      ]);
+      for (const button of buttons) {
+        expect(button).not.toHaveAttribute("aria-disabled");
+      }
+    } finally {
+      cleanup();
+      patchIssue.mockRestore();
+    }
+  });
+
+  test("S5: lanes on, a card with inherited priority holds the No priority lane radio and keeps other lanes live", async () => {
+    const user = userEvent.setup();
+    const patchIssue = patchInFlight();
+    const { cleanup } = renderBoard({}, undefined, [priorityChild], "/projects/CORE", true);
+    try {
+      const board = await screen.findByRole("region", { name: "Project board" });
+      const panel = await openMoveMenu(user, board, "CORE-1");
+      const laneGroup = within(panel).getByRole("group", { name: "Lane" });
+      const noPriority = within(laneGroup).getByRole("radio", { name: "No priority" });
+      expect(noPriority).toHaveAttribute("aria-disabled", "true");
+      for (const name of ["P0", "P1", "P2", "P3"]) {
+        expect(within(laneGroup).getByRole("radio", { name })).not.toHaveAttribute("aria-disabled");
+      }
+      expect(within(laneGroup).getByRole("radio", { name: "P0" })).toBeChecked();
+      await pickChoice(user, panel, "No priority");
+      expect(within(laneGroup).getByRole("radio", { name: "P0" })).toBeChecked();
+      expect(noPriority).not.toBeChecked();
+      expect(patchIssue).not.toHaveBeenCalled();
+    } finally {
+      cleanup();
+      patchIssue.mockRestore();
+    }
+  });
+
+  test("E1: pressing Move down on card at index 0 sends Shift+J's PATCH, closes panel, focuses card and announces", async () => {
+    const user = userEvent.setup();
+    const patchIssue = patchInFlight();
+    const { cleanup } = renderBoard({}, undefined, keyboardIssues);
+    try {
+      const board = await screen.findByRole("region", { name: "Project board" });
+      const panel = await openMoveMenu(user, board, "CORE-1");
+      await user.click(within(panel).getByRole("button", { name: "Move CORE-1 down" }));
+      expect(screen.queryByRole("dialog", { name: "Move CORE-1" })).toBeNull();
+      expect(patchIssue).toHaveBeenCalledTimes(1);
+      expect(patchIssue).toHaveBeenCalledWith(
+        "CORE-1",
+        { rank: { after: "CORE-2", before: "CORE-3" } },
+        keyedAttempt
+      );
+      expect(within(board).getByRole("status", { name: "Board announcements" }).textContent).toBe(
+        "CORE-1 → Todo, position 2 of 3"
+      );
+      expect(within(board).getByRole("article", { name: "CORE-1 Alpha" })).toHaveFocus();
+    } finally {
+      cleanup();
+      patchIssue.mockRestore();
+    }
+  });
+
+  test("E1b: pressing Move up on card at index 1 sends Shift+K's PATCH, closes panel, focuses card and announces", async () => {
+    const user = userEvent.setup();
+    const patchIssue = patchInFlight();
+    const { cleanup } = renderBoard({}, undefined, keyboardIssues);
+    try {
+      const board = await screen.findByRole("region", { name: "Project board" });
+      const panel = await openMoveMenu(user, board, "CORE-2");
+      await user.click(within(panel).getByRole("button", { name: "Move CORE-2 up" }));
+      expect(screen.queryByRole("dialog", { name: "Move CORE-2" })).toBeNull();
+      expect(patchIssue).toHaveBeenCalledTimes(1);
+      expect(patchIssue).toHaveBeenCalledWith(
+        "CORE-2",
+        { rank: { before: "CORE-1" } },
+        keyedAttempt
+      );
+      expect(within(board).getByRole("status", { name: "Board announcements" }).textContent).toBe(
+        "CORE-2 → Todo, position 1 of 3"
+      );
+      expect(within(board).getByRole("article", { name: "CORE-2 Bravo" })).toHaveFocus();
+    } finally {
+      cleanup();
+      patchIssue.mockRestore();
+    }
+  });
+
+  test("E2: selecting next status and pressing to top of sends Shift+L's PATCH and focuses card in new column", async () => {
+    const user = userEvent.setup();
+    const patchIssue = patchInFlight();
+    const { cleanup } = renderBoard({}, undefined, keyboardIssues);
+    try {
+      const board = await screen.findByRole("region", { name: "Project board" });
+      const panel = await openMoveMenu(user, board, "CORE-2");
+      await pickChoice(user, panel, "In progress");
+      await user.click(
+        within(panel).getByRole("button", { name: "Move CORE-2 to top of In progress" })
+      );
+      expect(patchIssue).toHaveBeenCalledTimes(1);
+      expect(patchIssue).toHaveBeenCalledWith(
+        "CORE-2",
+        { rank: { before: "CORE-4" }, status: "in_progress" },
+        keyedAttempt
+      );
+      const inProgress = within(board).getByRole("region", { name: "In progress" });
+      await waitFor(() =>
+        expect(within(inProgress).getByRole("article", { name: "CORE-2 Bravo" })).toBeDefined()
+      );
+      expect(within(inProgress).getByRole("article", { name: "CORE-2 Bravo" })).toHaveFocus();
+    } finally {
+      cleanup();
+      patchIssue.mockRestore();
+    }
+  });
+
+  test("E3: selecting a status two away and pressing to top of sends one PATCH and focuses card's Move button", async () => {
+    const user = userEvent.setup();
+    const patchIssue = patchInFlight();
+    const { cleanup } = renderBoard({}, undefined, keyboardIssues);
+    try {
+      const board = await screen.findByRole("region", { name: "Project board" });
+      const panel = await openMoveMenu(user, board, "CORE-2");
+      await pickChoice(user, panel, "Testing");
+      await user.click(
+        within(panel).getByRole("button", { name: "Move CORE-2 to top of Testing" })
+      );
+      expect(patchIssue).toHaveBeenCalledTimes(1);
+      expect(patchIssue).toHaveBeenCalledWith(
+        "CORE-2",
+        { rank: {}, status: "testing" },
+        keyedAttempt
+      );
+      const testing = within(board).getByRole("region", { name: "Testing" });
+      await waitFor(() =>
+        expect(within(testing).getByRole("article", { name: "CORE-2 Bravo" })).toBeDefined()
+      );
+      expect(moveTrigger(board, "CORE-2")).toHaveFocus();
+    } finally {
+      cleanup();
+      patchIssue.mockRestore();
+    }
+  });
+
+  test("E4: lanes on, moving across lane and status between two cards sends status, priority and rank in one PATCH and focuses Move button", async () => {
+    const user = userEvent.setup();
+    const patchIssue = patchInFlight();
+    const seed: IssueSummary[] = [
+      issue({ key: "CORE-1", priority: 3, rank: "a", status: "todo", title: "Alpha" }),
+      issue({ key: "CORE-2", priority: 0, rank: "b", status: "needs_review", title: "Delta" }),
+      issue({ key: "CORE-3", priority: 0, rank: "c", status: "needs_review", title: "Foxtrot" }),
+    ];
+    const { cleanup } = renderBoard({}, undefined, seed, "/projects/CORE", true);
+    try {
+      const board = await screen.findByRole("region", { name: "Project board" });
+      const panel = await openMoveMenu(user, board, "CORE-1");
+      await pickChoice(user, panel, "P0");
+      await pickChoice(user, panel, "Needs review");
+      await user.click(
+        within(panel).getByRole("button", { name: "Move CORE-1 after CORE-2 in P0, Needs review" })
+      );
+      expect(patchIssue).toHaveBeenCalledTimes(1);
+      expect(patchIssue).toHaveBeenCalledWith(
+        "CORE-1",
+        { priority: 0, rank: { after: "CORE-2", before: "CORE-3" }, status: "needs_review" },
+        keyedAttempt
+      );
+      const p0Review = within(within(board).getByRole("region", { name: "P0 lane" })).getByRole(
+        "region",
+        { name: "Needs review" }
+      );
+      await waitFor(() =>
+        expect(articleLabels(p0Review)).toEqual(["CORE-2 Delta", "CORE-1 Alpha", "CORE-3 Foxtrot"])
+      );
+      expect(moveTrigger(board, "CORE-1")).toHaveFocus();
+    } finally {
+      cleanup();
+      patchIssue.mockRestore();
+    }
+  });
+
+  test("E4b: lanes on, moving to another lane in the same status between two cards sends priority and rank (no status) in one PATCH and focuses Move button", async () => {
+    const user = userEvent.setup();
+    const patchIssue = patchInFlight();
+    const seed: IssueSummary[] = [
+      issue({ key: "CORE-1", priority: 3, rank: "a", status: "todo", title: "Alpha" }),
+      issue({ key: "CORE-2", priority: 0, rank: "b", status: "todo", title: "Delta" }),
+      issue({ key: "CORE-3", priority: 0, rank: "c", status: "todo", title: "Foxtrot" }),
+    ];
+    const { cleanup } = renderBoard({}, undefined, seed, "/projects/CORE", true);
+    try {
+      const board = await screen.findByRole("region", { name: "Project board" });
+      const panel = await openMoveMenu(user, board, "CORE-1");
+      await pickChoice(user, panel, "P0");
+      await user.click(
+        within(panel).getByRole("button", { name: "Move CORE-1 after CORE-2 in P0, Todo" })
+      );
+      expect(patchIssue).toHaveBeenCalledTimes(1);
+      expect(patchIssue).toHaveBeenCalledWith(
+        "CORE-1",
+        { priority: 0, rank: { after: "CORE-2", before: "CORE-3" } },
+        keyedAttempt
+      );
+      const p0Todo = within(within(board).getByRole("region", { name: "P0 lane" })).getByRole(
+        "region",
+        { name: "Todo" }
+      );
+      await waitFor(() =>
+        expect(articleLabels(p0Todo)).toEqual(["CORE-2 Delta", "CORE-1 Alpha", "CORE-3 Foxtrot"])
+      );
+      expect(moveTrigger(board, "CORE-1")).toHaveFocus();
+    } finally {
+      cleanup();
+      patchIssue.mockRestore();
+    }
+  });
+
+  test("E5: edges hidden, lanes off, moving to collapsed Done appends and focuses the Done rail", async () => {
+    const user = userEvent.setup();
+    const patchIssue = patchInFlight();
+    const seed: IssueSummary[] = [
+      issue({ key: "CORE-1", rank: "a", status: "todo", title: "Alpha" }),
+      issue({ key: "CORE-2", rank: "b", status: "done", title: "Shipped" }),
+    ];
+    const { cleanup } = renderBoard({}, false, seed);
+    try {
+      const board = await screen.findByRole("region", { name: "Project board" });
+      const panel = await openMoveMenu(user, board, "CORE-1");
+      await pickChoice(user, panel, "Done");
+      await user.click(within(panel).getByRole("button", { name: "Move CORE-1 to Done" }));
+      expect(patchIssue).toHaveBeenCalledTimes(1);
+      expect(patchIssue).toHaveBeenCalledWith(
+        "CORE-1",
+        { rank: { after: "CORE-2" }, status: "done" },
+        keyedAttempt
+      );
+      await waitFor(() =>
+        expect(within(board).queryByRole("article", { name: "CORE-1 Alpha" })).toBeNull()
+      );
+      expect(board.querySelector('[data-board-column="done"]')).toHaveFocus();
+    } finally {
+      cleanup();
+      patchIssue.mockRestore();
+    }
+  });
+
+  test("E5b: edges hidden, lanes on, moving from P3 In progress to P0 Done sends status and priority and focuses the P0 Done rail", async () => {
+    const user = userEvent.setup();
+    const patchIssue = patchInFlight();
+    const seed: IssueSummary[] = [
+      issue({ key: "CORE-1", priority: 3, rank: "a", status: "in_progress", title: "Charlie" }),
+    ];
+    const { cleanup } = renderBoard({}, false, seed, "/projects/CORE", true);
+    try {
+      const board = await screen.findByRole("region", { name: "Project board" });
+      const panel = await openMoveMenu(user, board, "CORE-1");
+      await pickChoice(user, panel, "P0");
+      await pickChoice(user, panel, "Done");
+      await user.click(within(panel).getByRole("button", { name: "Move CORE-1 to P0, Done" }));
+      expect(patchIssue).toHaveBeenCalledTimes(1);
+      expect(patchIssue).toHaveBeenCalledWith(
+        "CORE-1",
+        { priority: 0, rank: {}, status: "done" },
+        keyedAttempt
+      );
+      await waitFor(() =>
+        expect(within(board).queryByRole("article", { name: "CORE-1 Charlie" })).toBeNull()
+      );
+      expect(board.querySelector('[data-board-column="done"][data-board-lane="0"]')).toHaveFocus();
+    } finally {
+      cleanup();
+      patchIssue.mockRestore();
+    }
+  });
+
+  const childOfParentIssues: IssueSummary[] = [
+    issue({ key: "CORE-1", parent: "ACME-1", rank: "a", status: "todo", title: "Child card" }),
+    issue({ key: "CORE-2", rank: "b", status: "todo", title: "Bravo" }),
+    issue({ key: "CORE-3", rank: "c", status: "in_progress", title: "Charlie" }),
+  ];
+
+  for (const [label, status, statusText, focusTargetKind] of [
+    ["next status top (E2 rule -> card)", "in_progress", "In progress", "card"],
+    ["two statuses away (E3 rule -> Move button)", "testing", "Testing", "move"],
+  ] as const) {
+    test(`E6: card with parent, dry run returns 200, move proceeds and focuses per ${label}`, async () => {
+      const user = userEvent.setup();
+      const dryRun = Promise.withResolvers<StatusChangeAnswer>();
+      const statusChanges = answerStatusChanges().mockImplementation(() => dryRun.promise);
+      const patchIssue = patchInFlight();
+      const { cleanup } = renderBoard({}, undefined, childOfParentIssues);
+      try {
+        const board = await screen.findByRole("region", { name: "Project board" });
+        const panel = await openMoveMenu(user, board, "CORE-1");
+        await pickChoice(user, panel, statusText);
+        await user.click(
+          within(panel).getByRole("button", { name: `Move CORE-1 to top of ${statusText}` })
+        );
+        await waitFor(() => expect(statusChanges).toHaveBeenCalledTimes(1));
+        expect(patchIssue).not.toHaveBeenCalled();
+        // Focus returned to Move button when panel closed and stays there during dry run.
+        expect(moveTrigger(board, "CORE-1")).toHaveFocus();
+
+        await act(async () => {
+          dryRun.resolve(fixtureAnswer("dry-run"));
+          await settle();
+        });
+        expect(patchIssue).toHaveBeenCalledTimes(1);
+        expect(patchIssue).toHaveBeenCalledWith(
+          "CORE-1",
+          expect.objectContaining({ status }),
+          keyedAttempt
+        );
+        const dest = within(board).getByRole("region", { name: statusText });
+        await waitFor(() =>
+          expect(within(dest).getByRole("article", { name: "CORE-1 Child card" })).toBeDefined()
+        );
+        expect(
+          focusTargetKind === "card"
+            ? within(dest).getByRole("article", { name: "CORE-1 Child card" })
+            : moveTrigger(board, "CORE-1")
+        ).toHaveFocus();
+      } finally {
+        cleanup();
+        patchIssue.mockRestore();
+        statusChanges.mockRestore();
+      }
+    });
+  }
+
+  test("E7: card with parent, focus moves off card before dry run returns so card is placed without reclaiming focus", async () => {
+    const user = userEvent.setup();
+    const dryRun = Promise.withResolvers<StatusChangeAnswer>();
+    const statusChanges = answerStatusChanges().mockImplementation(() => dryRun.promise);
+    const patchIssue = patchInFlight();
+    const { cleanup } = renderBoard({}, undefined, childOfParentIssues);
+    try {
+      const board = await screen.findByRole("region", { name: "Project board" });
+      const panel = await openMoveMenu(user, board, "CORE-1");
+      await pickChoice(user, panel, "Testing");
+      await user.click(
+        within(panel).getByRole("button", { name: "Move CORE-1 to top of Testing" })
+      );
+      await waitFor(() => expect(statusChanges).toHaveBeenCalledTimes(1));
+      const bravo = within(board).getByRole("article", { name: "CORE-2 Bravo" });
+      act(() => bravo.focus());
+      expect(bravo).toHaveFocus();
+
+      await act(async () => {
+        dryRun.resolve(fixtureAnswer("dry-run"));
+        await settle();
+      });
+      const testing = within(board).getByRole("region", { name: "Testing" });
+      await waitFor(() =>
+        expect(within(testing).getByRole("article", { name: "CORE-1 Child card" })).toBeDefined()
+      );
+      await afterFrameAndTasks();
+      expect(bravo).toHaveFocus();
+    } finally {
+      cleanup();
+      patchIssue.mockRestore();
+      statusChanges.mockRestore();
+    }
+  });
+
+  for (const [label, statusText, focusTargetKind] of [
+    ["E2 -> card", "In progress", "card"],
+    ["E3 -> Move button", "Testing", "move"],
+  ] as const) {
+    test(`E8: card with parent, parent-status question confirmed sends status change then place PATCH and focuses per ${label}`, async () => {
+      const user = userEvent.setup();
+      const statusChanges = answerTheQuestion(async () => fixtureAnswer("changed"));
+      const patchIssue = patchInFlight();
+      const { cleanup } = renderBoard({}, undefined, childOfParentIssues);
+      try {
+        const board = await screen.findByRole("region", { name: "Project board" });
+        const panel = await openMoveMenu(user, board, "CORE-1");
+        await pickChoice(user, panel, statusText);
+        await user.click(
+          within(panel).getByRole("button", { name: `Move CORE-1 to top of ${statusText}` })
+        );
+        const question = await screen.findByRole("dialog", {
+          name: `Move CORE-1 to ${statusText}?`,
+        });
+        const moveThem = within(question).getByRole("button", { name: "Move them with it" });
+        await waitFor(() => expect(moveThem).toBeEnabled());
+        await user.click(moveThem);
+
+        const dest = within(board).getByRole("region", { name: statusText });
+        await waitFor(() =>
+          expect(within(dest).getByRole("article", { name: "CORE-1 Child card" })).toBeDefined()
+        );
+        await waitFor(() => expect(screen.queryByRole("dialog")).toBeNull());
+        await afterFrameAndTasks();
+        expect(patchIssue).toHaveBeenCalledTimes(1);
+        expect(statusChanges.mock.calls.some(([, input]) => input.dry_run !== true)).toBe(true);
+        expect(
+          focusTargetKind === "card"
+            ? within(dest).getByRole("article", { name: "CORE-1 Child card" })
+            : moveTrigger(board, "CORE-1")
+        ).toHaveFocus();
+      } finally {
+        cleanup();
+        patchIssue.mockRestore();
+        statusChanges.mockRestore();
+      }
+    });
+  }
+
+  test("E9: card with parent, parent-status question cancelled sends zero PATCHes, keeps card and focuses Move button", async () => {
+    const user = userEvent.setup();
+    const statusChanges = answerTheQuestion(() => new Promise<StatusChangeAnswer>(() => {}));
+    const patchIssue = patchInFlight();
+    const { cleanup } = renderBoard({}, undefined, childOfParentIssues);
+    try {
+      const board = await screen.findByRole("region", { name: "Project board" });
+      const panel = await openMoveMenu(user, board, "CORE-1");
+      await pickChoice(user, panel, "In progress");
+      await user.click(
+        within(panel).getByRole("button", { name: "Move CORE-1 to top of In progress" })
+      );
+      const question = await screen.findByRole("dialog", { name: "Move CORE-1 to In progress?" });
+      await user.click(within(question).getByRole("button", { name: "Cancel" }));
+      await waitFor(() => expect(screen.queryByRole("dialog")).toBeNull());
+      await afterFrameAndTasks();
+      expect(patchIssue).not.toHaveBeenCalled();
+      expect(
+        within(within(board).getByRole("region", { name: "Todo" })).getByRole("article", {
+          name: "CORE-1 Child card",
+        })
+      ).toBeDefined();
+      expect(moveTrigger(board, "CORE-1")).toHaveFocus();
+    } finally {
+      cleanup();
+      patchIssue.mockRestore();
+      statusChanges.mockRestore();
+    }
+  });
+
+  test("E10: PATCH refused RANK_INPUT rolls back with staleBoardMessage and leaves focus as Shift+L's refused move does", async () => {
+    const user = userEvent.setup();
+    const refusal = new ApiError(400, {
+      code: "RANK_INPUT",
+      error: "rank neighbors are not ordered",
+    });
+    const runRefused = async (via: "key" | "menu"): Promise<string> => {
+      const patchIssue = answerIssuePatches().mockRejectedValue(refusal);
+      const { cleanup } = renderBoard({}, undefined, keyboardIssues);
+      try {
+        const board = await screen.findByRole("region", { name: "Project board" });
+        if (via === "key") {
+          act(() => within(board).getByRole("article", { name: "CORE-2 Bravo" }).focus());
+          await user.keyboard("{Shift>}L{/Shift}");
+        } else {
+          const panel = await openMoveMenu(user, board, "CORE-2");
+          await pickChoice(user, panel, "In progress");
+          await user.click(
+            within(panel).getByRole("button", { name: "Move CORE-2 to top of In progress" })
+          );
+        }
+        await waitFor(() =>
+          expect(within(board).getByRole("alert").textContent).toBe(staleBoardMessage)
+        );
+        await waitFor(() =>
+          expect(articleLabels(within(board).getByRole("region", { name: "Todo" }))).toEqual([
+            "CORE-1 Alpha",
+            "CORE-2 Bravo",
+            "CORE-3 Charlie",
+          ])
+        );
+        return boardFocus();
+      } finally {
+        cleanup();
+        patchIssue.mockRestore();
+      }
+    };
+    const keyFocus = await runRefused("key");
+    const menuFocus = await runRefused("menu");
+    expect(menuFocus).toBe(keyFocus);
+  });
+
+  test("E11: pressing Escape with Move panel open shuts it with zero requests and focuses Move button", async () => {
+    const user = userEvent.setup();
+    const patchIssue = patchInFlight();
+    const { cleanup } = renderBoard({}, undefined, keyboardIssues);
+    try {
+      const board = await screen.findByRole("region", { name: "Project board" });
+      await openMoveMenu(user, board, "CORE-1");
+      await user.keyboard("{Escape}");
+      expect(screen.queryByRole("dialog", { name: "Move CORE-1" })).toBeNull();
+      expect(patchIssue).not.toHaveBeenCalled();
+      expect(moveTrigger(board, "CORE-1")).toHaveFocus();
+    } finally {
+      cleanup();
+      patchIssue.mockRestore();
+    }
+  });
+
+  test("E12: lanes on with interleaved Todo [A(P3), X(P0), B(P3)], Move B after A is live, sends rank after A and focuses B's Move button", async () => {
+    const user = userEvent.setup();
+    const patchIssue = patchInFlight();
+    const seed: IssueSummary[] = [
+      issue({ key: "CORE-1", priority: 3, rank: "a", status: "todo", title: "A" }),
+      issue({ key: "CORE-2", priority: 0, rank: "b", status: "todo", title: "X" }),
+      issue({ key: "CORE-3", priority: 3, rank: "c", status: "todo", title: "B" }),
+    ];
+    const { cleanup } = renderBoard({}, undefined, seed, "/projects/CORE", true);
+    try {
+      const board = await screen.findByRole("region", { name: "Project board" });
+      const panel = await openMoveMenu(user, board, "CORE-3");
+      const afterA = within(panel).getByRole("button", {
+        name: "Move CORE-3 after CORE-1 in P3, Todo",
+      });
+      expect(afterA).not.toHaveAttribute("aria-disabled");
+      await user.click(afterA);
+      expect(screen.queryByRole("dialog", { name: "Move CORE-3" })).toBeNull();
+      expect(patchIssue).toHaveBeenCalledTimes(1);
+      expect(patchIssue).toHaveBeenCalledWith(
+        "CORE-3",
+        { rank: { after: "CORE-1" } },
+        keyedAttempt
+      );
+      expect(moveTrigger(board, "CORE-3")).toHaveFocus();
+    } finally {
+      cleanup();
+      patchIssue.mockRestore();
+    }
+  });
+
+  test("E13: lanes off with Todo [A, B, C], pressing Move A after B sends Shift+J's PATCH and focuses A's card", async () => {
+    const user = userEvent.setup();
+    const patchIssue = patchInFlight();
+    const { cleanup } = renderBoard({}, undefined, keyboardIssues);
+    try {
+      const board = await screen.findByRole("region", { name: "Project board" });
+      const panel = await openMoveMenu(user, board, "CORE-1");
+      await user.click(
+        within(panel).getByRole("button", { name: "Move CORE-1 after CORE-2 in Todo" })
+      );
+      expect(patchIssue).toHaveBeenCalledTimes(1);
+      expect(patchIssue).toHaveBeenCalledWith(
+        "CORE-1",
+        { rank: { after: "CORE-2", before: "CORE-3" } },
+        keyedAttempt
+      );
+      expect(within(board).getByRole("article", { name: "CORE-1 Alpha" })).toHaveFocus();
+    } finally {
+      cleanup();
+      patchIssue.mockRestore();
+    }
+  });
+
+  test("E14: lanes off with Todo [A, B, C], pressing Move A after C sends one PATCH and focuses A's Move button", async () => {
+    const user = userEvent.setup();
+    const patchIssue = patchInFlight();
+    const { cleanup } = renderBoard({}, undefined, keyboardIssues);
+    try {
+      const board = await screen.findByRole("region", { name: "Project board" });
+      const panel = await openMoveMenu(user, board, "CORE-1");
+      await user.click(
+        within(panel).getByRole("button", { name: "Move CORE-1 after CORE-3 in Todo" })
+      );
+      expect(patchIssue).toHaveBeenCalledTimes(1);
+      expect(patchIssue).toHaveBeenCalledWith(
+        "CORE-1",
+        { rank: { after: "CORE-3" } },
+        keyedAttempt
+      );
+      expect(moveTrigger(board, "CORE-1")).toHaveFocus();
+    } finally {
+      cleanup();
+      patchIssue.mockRestore();
+    }
+  });
+});

@@ -522,12 +522,16 @@ test("project list rows and board cards set an issue's priority in place", async
     await expect(priorityBadge(unsetCard, "P0")).toBeVisible();
     await expect.poll(() => getIssue(unset.key)).toMatchObject({ priority: 0 });
 
-    // Tab order inside a card: the card itself (the drag activator), its title link, then the
-    // priority control, so a keyboard shortcut can focus it too; the screenshot shows the
-    // focus ring on the badge.
+    // Tab order inside a card: the card itself (the drag activator), its title link, its Move
+    // button at the end of the first line, then the priority control, so a keyboard shortcut can
+    // focus it too; the screenshot shows the focus ring on the badge.
     await unsetCard.focus();
     await page.keyboard.press("Tab");
     await expect(unsetCard.getByRole("link")).toBeFocused();
+    await page.keyboard.press("Tab");
+    await expect(
+      unsetCard.getByRole("button", { exact: true, name: `Move ${unset.key}` })
+    ).toBeFocused();
     await page.keyboard.press("Tab");
     await expect(listTrigger(unsetCard, `Priority of ${unset.key}`)).toBeFocused();
     const shot = testInfo.outputPath(`board-priority-${testInfo.project.name}.png`);

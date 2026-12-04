@@ -5,6 +5,7 @@ import { ControlRow } from "../../components/ControlRow";
 import { DisplayMenu } from "../../components/DisplayMenu";
 import { columnFilterChips, filterChips } from "../../components/filter-chips";
 import { SearchBox } from "../../components/SearchBox";
+import type { TableLayoutModel } from "../../components/table-layout";
 
 /**
  * The one row a table of these pages draws its controls in, as the project List draws its own
@@ -15,21 +16,26 @@ import { SearchBox } from "../../components/SearchBox";
  * its own header (`ColumnFilter`). Its chip is drawn here as well, whether the column is shown
  * or hidden, so a column the reader hid with the columns menu keeps its narrowing in sight, and
  * the chip's press takes it off. Every control stands at the one height of a toolbar's controls
- * from 1280 px up (the `toolbar` size). A phone's box (`compact`) draws no column control: its
- * one cell names every field whatever the reader shows (`PRIORITY_PHONE_HIDDEN`), so a choice of
- * columns there would change nothing the reader sees.
+ * from 1280 px up (the `toolbar` size). A phone (`phone`) draws no column control: the table
+ * there draws the place and the title alone, whose cell names every field whatever the reader
+ * shows (`PRIORITY_PHONE_HIDDEN`), and no edge, so a choice of columns, a move or a width there
+ * would change nothing the reader sees. Anywhere else the Columns menu is drawn, as the table
+ * draws a resize edge there, in a box as narrow as a phone's too.
  */
 export function TableToolbar<Row>({
   children,
-  compact,
+  layout,
+  phone,
   searchLabel,
   searchPlaceholder,
   table,
 }: {
   /** The page's own controls, such as the priorities table's **New priority**. */
   children?: ReactNode;
-  /** A phone's box (`useTableLayout`'s `compact`), which draws no column control. */
-  compact: boolean;
+  /** The table's layout, which the Columns menu saves a column's place and width through. */
+  layout: TableLayoutModel;
+  /** A phone's window (`PHONE_VIEWPORT_QUERY`), which draws no column control. */
+  phone: boolean;
   searchLabel: string;
   searchPlaceholder: string;
   table: Table<Row>;
@@ -78,7 +84,7 @@ export function TableToolbar<Row>({
       size="toolbar"
     >
       {children}
-      {compact ? null : <ColumnsMenu columns={table.getAllLeafColumns()} size="toolbar" />}
+      {phone ? null : <ColumnsMenu layout={layout} size="toolbar" table={table} />}
     </ControlRow>
   );
 }

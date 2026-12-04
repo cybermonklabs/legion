@@ -2,6 +2,7 @@ import type { ColumnDef } from "@tanstack/react-table";
 import { createContext, Fragment, type ReactNode, useContext } from "react";
 import { Link } from "react-router-dom";
 import { ChevronIcon } from "../../components/DisclosureToggle";
+import { focusedPress } from "../../components/held-press";
 import { textMutedOnCanvas } from "../../theme/classes";
 import {
   focusVisibleRing,
@@ -60,11 +61,16 @@ export interface PriorityRowActions {
   readonly dragging: string | undefined;
   readonly onDragStart: (id: string) => void;
   readonly onDragEnd: () => void;
-  /** One place up or down, which is the drag done from the keyboard. */
+  /** One place up or down in the whole order, which is the drag done from the keyboard: the
+   *  grip's ArrowUp and ArrowDown. */
   readonly onMove: (item: PriorityItem, by: -1 | 1) => void;
-  /** Whether the table stands in a phone's box (`useTableLayout`'s `compact`), where it draws
-   *  the place and the title alone (`PRIORITY_PHONE_HIDDEN`), and the title's cell names what
-   *  the other columns hold. */
+  /** One place up or down among the rows the table draws, which is the drag done by presses:
+   *  the drop of the priority onto the drawn row just above or below it (`OrderCell`'s Move up
+   *  and Move down). */
+  readonly onPressMove: (item: PriorityItem, by: -1 | 1) => void;
+  /** Whether the table stands on a phone (`PrioritiesTable`'s `phone`), where it draws the place
+   *  and the title alone (`PRIORITY_PHONE_HIDDEN`), and the title's cell names what the other
+   *  columns hold. */
   readonly compact: boolean;
 }
 
@@ -98,21 +104,46 @@ function GripIcon(): ReactNode {
   );
 }
 
+/** The arrow of a Move up or Move down button, pointing the way the button moves its row. */
+function StepIcon({ way }: { way: "up" | "down" }): ReactNode {
+  return (
+    <svg
+      aria-hidden="true"
+      className={`h-4 w-4 ${way === "down" ? "rotate-180" : ""}`}
+      fill="none"
+      viewBox="0 0 16 16"
+    >
+      <path
+        d="M8 13V3M4 7l4-4 4 4"
+        stroke="currentColor"
+        strokeLinecap="round"
+        strokeLinejoin="round"
+        strokeWidth="1.5"
+      />
+    </svg>
+  );
+}
+
 /**
  * A row's place in the one order, with the disclosure that opens the row under it: one cell at
- * every width, no wider than 80 px, in which a phone's 44 px targets stand one above the other.
- * Where the reader may drag the order, the place is the grip's words, so a row is dragged by its
- * place.
+ * every width, no wider than 80 px. Its groups, in this order, each on a line of its own: Place
+ * (the place, which is the grip's words where the reader may drag the order, so a row is dragged
+ * by its place), Steps (Move up and Move down, the drag done by presses, drawn only where the
+ * grip is: side by side at 24 px, and one above the other under the touch floor, where each takes
+ * its 44 px target) and Disclosure. `first` and `last` say whether the row is the first or the
+ * last the table draws, where Move up or Move down has no drawn row to drop onto and is held.
  */
-function OrderCell({ item }: { item: PriorityItem }) {
+function OrderCell({ first, item, last }: { first: boolean; item: PriorityItem; last: boolean }) {
   const actions = useRowActions();
   const open = actions.openId === item.priority.id;
+  const movable = actions.canWrite && actions.canReorder;
   const place = (
     <span className={`font-semibold tabular-nums ${textSecondaryOnCanvas}`}>{item.order}</span>
   );
+  const stepClass = `inline-flex size-[24px] items-center justify-center rounded refused:cursor-default refused:opacity-40 ${textMutedOnCanvas} ${focusVisibleRing}`;
   return (
     <div className="flex flex-col items-start gap-1">
-      {actions.canWrite && actions.canReorder ? (
+      {movable ? (
         <button
           aria-label={`Move ${item.order} ${item.priority.title}: drag it, or press the up and down arrows`}
           className={`-ml-1 flex cursor-grab items-center gap-1 rounded p-0.5 active:cursor-grabbing ${textMutedOnCanvas} ${focusVisibleRing}`}
@@ -137,6 +168,26 @@ function OrderCell({ item }: { item: PriorityItem }) {
       ) : (
         place
       )}
+      {movable ? (
+        <div className="-ml-1 flex flex-row gap-1 touch-floor:flex-col">
+          <button
+            aria-label={`Move ${item.order} ${item.priority.title} up`}
+            className={stepClass}
+            type="button"
+            {...focusedPress(first, () => actions.onPressMove(item, -1))}
+          >
+            <StepIcon way="up" />
+          </button>
+          <button
+            aria-label={`Move ${item.order} ${item.priority.title} down`}
+            className={stepClass}
+            type="button"
+            {...focusedPress(last, () => actions.onPressMove(item, 1))}
+          >
+            <StepIcon way="down" />
+          </button>
+        </div>
+      ) : null}
       <button
         aria-expanded={open}
         aria-label={`${open ? "Close" : "Open"} ${item.order} ${item.priority.title}`}
@@ -297,7 +348,19 @@ export const PRIORITY_COLUMN_DEFS: ColumnDef<PriorityItem>[] = columnDefs<Priori
   {
     order: {
       accessorFn: (item) => item.place,
-      cell: ({ row }) => <OrderCell item={row.original} />,
+      // The rows the table draws (`getRowModel`): this page, after the search, the filters and
+      // the sort. A drop lands only on one of them, so the first has no row to move up onto and
+      // the last none to move down onto.
+      cell: ({ row, table }) => {
+        const drawn = table.getRowModel().rows;
+        return (
+          <OrderCell
+            first={drawn[0]?.id === row.id}
+            item={row.original}
+            last={drawn.at(-1)?.id === row.id}
+          />
+        );
+      },
     },
     title: {
       accessorFn: (item) => item.priority.title,

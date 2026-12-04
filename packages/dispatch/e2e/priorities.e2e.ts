@@ -32,6 +32,7 @@ import { actionBar, placeCaretAtEnd } from "./editor";
 import { issueDetailsRow, openIssueDetails } from "./issue-details";
 import { pendingWrites } from "./keyed-writes";
 import { pauseClock } from "./page-clock";
+import { seedPriorities } from "./priorities-seed";
 import { settledValue } from "./settled";
 import { expect, type Locator, type Page, test } from "./test";
 import { asUser } from "./users";
@@ -95,117 +96,9 @@ const HIDDEN_COLUMNS = [
   "Advances",
 ] as const;
 
-/** The corpus every row seeds: three priorities in one order, work under each in three
- *  projects, an issue in each of the four in-flight statuses that advances none, an issue that
- *  advances one through its parent and stands in the backlog, and one whose own row names it
- *  that stands there too. */
-interface Seeded {
-  /** The three priority ids, in rank order: `#1`, `#2`, `#3` on the page. */
-  readonly ids: readonly [string, string, string];
-  readonly titles: readonly [string, string, string];
-  /** The description `#1` carries, several paragraphs of it. */
-  readonly description: string;
-  /** `#1`'s work: one issue in flight and one waiting. */
-  readonly rollout: string;
-  readonly smoke: string;
-  /** `#2`'s one issue, in `testing`. */
-  readonly queue: string;
-  /** `#3`'s work: an issue in `needs_review`, the parent that states the relation, the child
-   *  in `backlog` that inherits it, and the issue in `backlog` that states it on its own row -
-   *  the one priority work that stands in backlog or icebox (`own`). */
-  readonly ledger: string;
-  readonly cutover: string;
-  readonly child: string;
-  readonly archive: string;
-  /** Two of the issues in flight under no priority this file writes to. */
-  readonly clock: string;
-  readonly lease: string;
-}
-
-const FIRST_DESCRIPTION =
-  "Every machine of the fleet runs the daemon, or the rollout is not done.\n\n" +
-  "The work under this priority is the rollout itself, the smoke suite that proves a machine " +
-  "took the build, and the roll-back a machine that refused it needs.\n\n" +
-  "It is finished when no machine is left on the old build and nothing is waiting on one.";
-
 /** A description that nests emphasis 4,000 deep, 24,001 characters: the text #4835 measured at
  *  about 55 s of the browser's parser, which the server reads as its own characters. */
 const NESTED = `${"*a ".repeat(4_000)}b${" c*".repeat(4_000)}`;
-
-async function seedPriorities(): Promise<Seeded> {
-  await Promise.all([
-    createProject({ key: "CORE", name: "Core" }),
-    createProject({ key: "OPS", name: "Ops" }),
-    createProject({ key: "WEB", name: "Web" }),
-  ]);
-
-  // Created one after another, because a priority takes the last place of the one order as it
-  // is written (`POST /api/v1/priorities`), and these three are read as #1, #2 and #3.
-  const first = await createPriority({
-    description: FIRST_DESCRIPTION,
-    owner: "alice",
-    title: "Ship the daemon everywhere",
-  });
-  const second = await createPriority({ owner: "bob", title: "Cut the review queue" });
-  const third = await createPriority({ owner: "alice", title: "Retire the old ledger" });
-
-  const rollout = await createIssue({ project: "CORE", title: "Daemon rollout to the fleet" });
-  const smoke = await createIssue({ project: "CORE", title: "Daemon smoke suite" });
-  const queue = await createIssue({ project: "OPS", title: "Review queue triage" });
-  const ledger = await createIssue({ project: "WEB", title: "Ledger read path" });
-  const cutover = await createIssue({ project: "WEB", title: "Ledger cut-over" });
-  // The child states nothing of its own: it advances `#3` because the issue above it does
-  // (INFRA-2947, R4), which is what the issue page's inherited entry reads. Standing in the
-  // backlog, it is not on the backlog-or-icebox list, which holds the work whose own row names
-  // a priority, which the archive below is.
-  const child = await createIssue({
-    parent: cutover.key,
-    project: "WEB",
-    title: "Ledger client migration",
-  });
-  const archive = await createIssue({ project: "WEB", title: "Ledger archive" });
-  // One issue in each of the four statuses the first fault is about, spread over the three
-  // projects, so the count line under its rule names more than one board.
-  const clock = await createIssue({ project: "CORE", title: "Audit the clock" });
-  const lease = await createIssue({ project: "CORE", title: "Lease handover" });
-  const mirror = await createIssue({ project: "OPS", title: "Mirror retries" });
-  const sweep = await createIssue({ project: "WEB", title: "Phone layout sweep" });
-
-  // One write per issue: a status, and the one relation it states. A write naming no revision
-  // asserts one relation at a time, which is what each of these is (`api/issue_advances.go`).
-  await Promise.all([
-    patchIssue(rollout.key, { advances: [first.id], status: "in_progress" }),
-    patchIssue(smoke.key, { advances: [first.id], status: "todo" }),
-    patchIssue(queue.key, { advances: [second.id], status: "testing" }),
-    patchIssue(ledger.key, { advances: [third.id], status: "needs_review" }),
-    patchIssue(cutover.key, { advances: [third.id], status: "todo" }),
-    patchIssue(child.key, { status: "backlog" }),
-    patchIssue(archive.key, { advances: [third.id], status: "backlog" }),
-    patchIssue(clock.key, { status: "in_progress" }),
-    patchIssue(lease.key, { status: "retro" }),
-    patchIssue(mirror.key, { status: "testing" }),
-    patchIssue(sweep.key, { status: "needs_review" }),
-  ]);
-  // One of the two fault rows read cell by cell below is claimed and the other is not, while
-  // both are assigned to alice: "Claimed by" names the claim and nothing else, as the issues
-  // table of this application reads it (`features/project/issues-table-columns.tsx`).
-  await claimIssue(clock.key, { as: "user", login: "alice" });
-
-  return {
-    archive: archive.key,
-    child: child.key,
-    clock: clock.key,
-    cutover: cutover.key,
-    description: FIRST_DESCRIPTION,
-    ids: [first.id, second.id, third.id],
-    ledger: ledger.key,
-    lease: lease.key,
-    queue: queue.key,
-    rollout: rollout.key,
-    smoke: smoke.key,
-    titles: [first.title, second.title, third.title],
-  };
-}
 
 /** A page of alice's at the desktop size the page is measured at (1440 by 900 px, INFRA-2947
  *  R7), which is wider than the width the sidebar's rail is drawn from (1280 px,
@@ -2075,10 +1968,16 @@ test("on a phone the priorities tab keeps each place and title together as wide 
     const row = table.getByRole("row", { exact: true, name: `#1 ${seed.titles[0]}` });
     const disclosure = row.getByRole("button", { name: `Open #1 ${seed.titles[0]}` });
     const placeWidth = async () => {
-      const grip = await row.getByRole("button", { name: /^Move #1 / }).evaluate((element) => {
-        const cell = element.closest("td")?.getBoundingClientRect();
-        return { left: cell?.left ?? 0, right: cell?.right ?? 0 };
-      });
+      // The grip by its whole name: its Move up and Move down begin with the same words.
+      const grip = await row
+        .getByRole("button", {
+          exact: true,
+          name: `Move #1 ${seed.titles[0]}: drag it, or press the up and down arrows`,
+        })
+        .evaluate((element) => {
+          const cell = element.closest("td")?.getBoundingClientRect();
+          return { left: cell?.left ?? 0, right: cell?.right ?? 0 };
+        });
       const opener = await disclosure.evaluate((element) => element.getBoundingClientRect().right);
       return Math.round(Math.max(grip.right, opener) - grip.left);
     };
@@ -2252,6 +2151,143 @@ test("on a phone the priorities tab keeps each place and title together as wide 
     await expect.poll(() => documentOverflow(page)).toBeLessThanOrEqual(0);
   } finally {
     await context.close();
+  }
+});
+
+// INFRA-7684 (plan D2 and D10): the order cell's Move up and Move down stand as a pair between the
+// grip and the disclosure, in the place column's 76 px, with nothing cut and nothing overlapping.
+// Under the touch floor (`(width < 80rem) and (any-pointer: coarse)`, the `touch-floor` variant of
+// `styles.css`, where every button takes 44 by 44 px) the pair stands one above the other, so at
+// 900 px on a touch screen the grip, the two and the disclosure are each a 44 px target, one above
+// the other inside the cell. With a mouse at 1440 px the two stand side by side at 24 by 24 px.
+// SLOW(>=2s): the seed, and the page read in two browser contexts.
+test("the order cell's move buttons keep their targets inside the place column under the touch floor", async ({
+  browser,
+}) => {
+  const seed = await seedPriorities();
+  const title = seed.titles[0];
+  // #1's order cell's four controls, in the order the cell draws them, by their names.
+  const names = [
+    `Move #1 ${title}: drag it, or press the up and down arrows`,
+    `Move #1 ${title} up`,
+    `Move #1 ${title} down`,
+    `Open #1 ${title}`,
+  ];
+  // The boxes of #1's order cell, of each of its four controls (null for one it does not draw)
+  // and of the place column's header, read in one pass, once two reads agree.
+  const readCell = (page: Page) =>
+    settledValue("#1's order cell", () =>
+      page
+        .getByRole("table", { exact: true, name: "Priorities table" })
+        .getByRole("row", { exact: true, name: `#1 ${title}` })
+        .evaluate((row, labels) => {
+          const box = (element: Element | null | undefined) => {
+            const rect = element?.getBoundingClientRect();
+            return rect === undefined
+              ? null
+              : {
+                  bottom: rect.bottom,
+                  height: rect.height,
+                  left: rect.left,
+                  right: rect.right,
+                  top: rect.top,
+                  width: rect.width,
+                };
+          };
+          const buttons = [...row.querySelectorAll("button")];
+          const controls = labels.map((label) =>
+            buttons.find((one) => one.getAttribute("aria-label") === label)
+          );
+          return {
+            cell: box(controls[0]?.closest("td")),
+            controls: controls.map((control, at) => ({
+              box: box(control),
+              name: labels[at] ?? "",
+            })),
+            header: box(row.closest("table")?.querySelector("thead th")),
+          };
+        }, names)
+    );
+  // Fails unless the cell draws its four controls, no two of them overlapping, each inside the
+  // cell's box, in a place column 76 px wide; answers the four controls' boxes, in order.
+  const expectInCell = async (page: Page) => {
+    const { cell, controls, header } = await readCell(page);
+    if (cell === null) throw new Error("#1's grip stands in no cell");
+    const drawn = controls.flatMap(({ box, name }) => (box === null ? [] : [{ ...box, name }]));
+    expect(
+      drawn.map(({ name }) => name),
+      "the cell draws the grip, Move up, Move down and the disclosure"
+    ).toEqual(names);
+    const overlaps: string[] = [];
+    for (const [at, one] of drawn.entries()) {
+      for (const other of drawn.slice(at + 1)) {
+        const across = Math.min(one.right, other.right) - Math.max(one.left, other.left);
+        const down = Math.min(one.bottom, other.bottom) - Math.max(one.top, other.top);
+        if (across > 0.5 && down > 0.5) overlaps.push(`${one.name} and ${other.name}`);
+      }
+    }
+    expect(overlaps, "no two of the cell's controls overlap").toEqual([]);
+    expect(
+      drawn
+        .filter(
+          (box) =>
+            box.left < cell.left - 0.5 ||
+            box.right > cell.right + 0.5 ||
+            box.top < cell.top - 0.5 ||
+            box.bottom > cell.bottom + 0.5
+        )
+        .map(({ left, name, right }) => `${name} spans ${left} to ${right} px`),
+      `each control stands inside the cell, ${cell.left} to ${cell.right} px across`
+    ).toEqual([]);
+    expect(Math.round(header?.width ?? 0), "the place column's header is 76 px wide").toBe(76);
+    return drawn;
+  };
+  const touchFloor = (page: Page) =>
+    page.evaluate(() => matchMedia("(width < 80rem) and (any-pointer: coarse)").matches);
+
+  // A touch screen 900 px wide: below 80rem, with a coarse pointer.
+  const touch = await asUser(browser, "alice", {
+    hasTouch: true,
+    isMobile: true,
+    viewport: { height: 900, width: 900 },
+  });
+  try {
+    const page = await touch.newPage();
+    await page.goto(PRIORITIES_PATH);
+    expect(await touchFloor(page), "the touch floor holds: the scope of this part").toBe(true);
+    const drawn = await expectInCell(page);
+    expect(
+      drawn
+        .filter(({ height, width }) => width < 44 || height < 44)
+        .map(({ height, name, width }) => `${name} is ${width} by ${height} px`),
+      "each control takes a 44 by 44 px target"
+    ).toEqual([]);
+  } finally {
+    await touch.close();
+  }
+
+  // A mouse at 1440 by 900: no touch floor, so the two buttons are 24 by 24 px, side by side.
+  const mouse = await asUser(browser, "alice");
+  try {
+    const page = await mouse.newPage();
+    await priorityPage(page);
+    await page.goto(PRIORITIES_PATH);
+    expect(await touchFloor(page), "no touch floor with a mouse alone").toBe(false);
+    const [, up, down] = await expectInCell(page);
+    if (up === undefined || down === undefined) throw new Error("#1 draws no Move up or Move down");
+    expect(
+      [up, down].map(({ height, width }) => [Math.round(width), Math.round(height)]),
+      "Move up and Move down are each 24 by 24 px"
+    ).toEqual([
+      [24, 24],
+      [24, 24],
+    ]);
+    expect(Math.abs(up.top - down.top), "Move up and Move down stand on one line").toBeLessThan(
+      0.5
+    );
+    expect(up.right, "Move up stands before Move down").toBeLessThanOrEqual(down.left);
+  } finally {
+    await mouse.close();
   }
 });
 

@@ -13,7 +13,18 @@ import {
 import { SortableContext, useSortable, verticalListSortingStrategy } from "@dnd-kit/sortable";
 import { useQuery, useQueryClient } from "@tanstack/react-query";
 import type { CSSProperties, ReactNode, RefObject } from "react";
-import { memo, useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
+import {
+  createContext,
+  memo,
+  useCallback,
+  useContext,
+  useEffect,
+  useId,
+  useLayoutEffect,
+  useMemo,
+  useRef,
+  useState,
+} from "react";
 import { Link } from "react-router-dom";
 
 import { projectIssuesQuery, projectIssuesQueryKey, userStateQuery } from "../../api/queries";
@@ -24,6 +35,7 @@ import { Chip } from "../../components/Chip";
 import { ControlRow } from "../../components/ControlRow";
 import { EmptyState } from "../../components/EmptyState";
 import { filterChips } from "../../components/filter-chips";
+import { focusedPress } from "../../components/held-press";
 import { LoadingSkeleton } from "../../components/LoadingSkeleton";
 import { MultiSelect } from "../../components/MultiSelect";
 import { PanelTrigger } from "../../components/PanelTrigger";
@@ -33,7 +45,11 @@ import { useNestedPanels } from "../../components/useNestedPanels";
 import { copyText } from "../../lib/clipboard";
 import {
   cardHoverBorder,
+  enabledCardHoverBorder,
+  hasFocusVisibleRing,
+  selectedCardBg,
   selectedCardBorder,
+  surfaceMutedHoverBg,
   textMutedOnCanvas,
   textPrimaryOnSurface,
 } from "../../theme/classes";
@@ -45,6 +61,7 @@ import {
   linkHoverText,
   linkText,
   surfaceMutedBg,
+  textSecondaryOnCanvas,
   textSecondaryOnSurface,
 } from "../../theme/shell-classes";
 import { ClaimChip } from "../issue/ClaimChip";
@@ -66,6 +83,7 @@ import {
   focusTarget,
   keyboardMove,
   type MoveDirection,
+  placesIn,
   type RoveKey,
 } from "./board-keys";
 import {
@@ -75,12 +93,16 @@ import {
   groupIssuesByLane,
   groupIssuesByStatus,
   type IssueStatus,
+  issueStatuses,
   laneColumnId,
   laneDropTarget,
   laneFromKey,
   laneKey,
   laneLabel,
+  moveIssue,
+  moveIssueToLane,
   type PriorityLane,
+  priorityLanes,
   statusLabel,
 } from "./board-model";
 import { useBoardMoves } from "./board-moves";
@@ -111,6 +133,294 @@ function cardAround(node: Element | null): HTMLElement | null {
 function columnAround(node: Element | null): HTMLElement | null {
   return closestMatching(node, COLUMN_SELECTOR);
 }
+/** Where focus lands after a board move draws the card in its new place (falling back to the
+ *  destination column or collapsed rail when the card is not drawn): `"card"` for moves matching
+ *  Shift+J/K/H/L, `"move"` for every other Move menu placement. */
+type MoveFocusTarget = "card" | "move";
+
+interface BoardMoveTarget {
+  readonly status: IssueStatus;
+  readonly lane?: PriorityLane;
+  readonly insertionIndex: number;
+}
+
+interface BoardMoveMenuValue {
+  readonly allIssues: readonly IssueSummary[];
+  readonly boardLanes: readonly BoardLane[];
+  readonly columns: readonly BoardColumn[];
+  readonly isCollapsed: (status: IssueStatus) => boolean;
+  readonly isVisible: (issue: IssueSummary) => boolean;
+  readonly lanes: boolean;
+  readonly moveTo: (
+    key: string,
+    target: BoardMoveTarget,
+    focusOn: MoveFocusTarget,
+    moveButton?: HTMLElement | null
+  ) => void;
+  readonly visible: readonly IssueSummary[];
+}
+
+const BoardMoveMenuContext = createContext<BoardMoveMenuValue | null>(null);
+
+const BOARD_MOVE_MARKS = { "data-board-move": "" } as const;
+
+function MoveIcon(): ReactNode {
+  return (
+    <svg
+      aria-hidden="true"
+      className="size-3.5"
+      fill="none"
+      stroke="currentColor"
+      viewBox="0 0 16 16"
+    >
+      <path
+        d="M8 2.5v11M5 5.5 8 2.5l3 3M5 10.5l3 3 3-3"
+        strokeLinecap="round"
+        strokeLinejoin="round"
+        strokeWidth="1.5"
+      />
+    </svg>
+  );
+}
+
+/**
+ * The Move menu's open panel, mounted only while open so closed cards do not subscribe to board
+ * list updates. Its sections, top to bottom: Steps (`Move <KEY> up` and `Move <KEY> down` side by
+ * side), Lane (five priority-lane radios when swimlanes are on), Status (the nine lifecycle status
+ * radios) and Place (every valid insertion slot in the chosen destination cell). Lane and status
+ * picks stage the destination without writing; pressing a live step or Place button closes the
+ * panel and runs `moveTo` once.
+ */
+function BoardCardMovePanel({
+  close,
+  issue,
+  moveButton,
+}: {
+  close: () => void;
+  issue: IssueSummary;
+  moveButton: () => HTMLElement | null;
+}): ReactNode {
+  const menu = useContext(BoardMoveMenuContext);
+  const id = useId();
+  const priority = issuePriority(issue);
+  const currentLane = priority.level;
+  const currentStatus = issue.status as IssueStatus;
+  const [targetLane, setTargetLane] = useState<PriorityLane>(currentLane);
+  const [targetStatus, setTargetStatus] = useState<IssueStatus>(currentStatus);
+  if (menu === null) {
+    return null;
+  }
+  const { allIssues, boardLanes, columns, isCollapsed, isVisible, lanes, moveTo, visible } = menu;
+  const currentColumns = lanes
+    ? (boardLanes.find((entry) => entry.lane === currentLane)?.columns ?? [])
+    : columns;
+  const upTarget = keyboardMove(currentColumns, issue.key, "up");
+  const downTarget = keyboardMove(currentColumns, issue.key, "down");
+  const inheritedPriority = priority.own === null && priority.level !== null;
+  const destLane = lanes ? targetLane : undefined;
+  const places = placesIn(visible, issue, targetStatus, destLane, isCollapsed);
+  const sameLane = !lanes || targetLane === currentLane;
+
+  const focusForPlace = (insertionIndex: number): MoveFocusTarget => {
+    if (!sameLane) return "move";
+    const matchesKey = (["up", "down", "prev", "next"] as const).some((direction) => {
+      const keyTarget = keyboardMove(currentColumns, issue.key, direction);
+      return (
+        keyTarget !== undefined &&
+        keyTarget.status === targetStatus &&
+        keyTarget.insertionIndex === insertionIndex
+      );
+    });
+    return matchesKey ? "card" : "move";
+  };
+
+  const step = (target: { status: IssueStatus; insertionIndex: number } | undefined) => {
+    if (target === undefined) return;
+    const trigger = moveButton();
+    close();
+    moveTo(
+      issue.key,
+      {
+        insertionIndex: target.insertionIndex,
+        lane: lanes ? currentLane : undefined,
+        status: target.status,
+      },
+      "card",
+      trigger
+    );
+  };
+
+  const stepClass = `flex min-h-[24px] min-w-[24px] flex-1 items-center justify-center rounded border px-2 py-1 text-xs font-medium outline-none focus-visible:ring-2 ${focusVisibleRing} ${borderDefault} ${textPrimaryOnSurface} ${enabledCardHoverBorder} refused:cursor-default refused:opacity-40`;
+  const legendClass = `px-2 pb-1 text-xs font-semibold tracking-wide uppercase ${textMutedOnCanvas}`;
+
+  return (
+    <div className="flex flex-col gap-1">
+      <div className="flex gap-1 p-1">
+        <button
+          aria-label={`Move ${issue.key} up`}
+          className={stepClass}
+          type="button"
+          {...focusedPress(upTarget === undefined, () => step(upTarget))}
+        >
+          Up
+        </button>
+        <button
+          aria-label={`Move ${issue.key} down`}
+          className={stepClass}
+          type="button"
+          {...focusedPress(downTarget === undefined, () => step(downTarget))}
+        >
+          Down
+        </button>
+      </div>
+      {lanes ? (
+        <fieldset className="py-1">
+          <legend className={legendClass}>Lane</legend>
+          <div className="flex flex-wrap gap-1 px-1">
+            {priorityLanes.map((lane) => {
+              const held = lane === null && inheritedPriority;
+              const chosen = targetLane === lane;
+              return (
+                <label
+                  className={`inline-flex min-h-[24px] min-w-[24px] items-center justify-center rounded border px-2 py-0.5 text-xs has-focus-visible:ring-2 ${hasFocusVisibleRing} ${
+                    held
+                      ? `cursor-default opacity-40 ${borderDefault} ${textSecondaryOnCanvas}`
+                      : chosen
+                        ? `cursor-pointer font-semibold ${selectedCardBorder} ${selectedCardBg} ${textPrimaryOnSurface}`
+                        : `cursor-pointer ${borderDefault} ${surfaceMutedHoverBg} ${textSecondaryOnCanvas}`
+                  }`}
+                  key={laneKey(lane)}
+                >
+                  <input
+                    aria-disabled={held || undefined}
+                    checked={chosen}
+                    className="sr-only"
+                    name={`${id}-lane`}
+                    onChange={() => {
+                      if (!held) setTargetLane(lane);
+                    }}
+                    onClick={(event) => {
+                      event.currentTarget.focus({ preventScroll: true });
+                      if (held) event.preventDefault();
+                    }}
+                    type="radio"
+                    value={laneKey(lane)}
+                  />
+                  {laneLabel(lane)}
+                </label>
+              );
+            })}
+          </div>
+        </fieldset>
+      ) : null}
+      <fieldset className="py-1">
+        <legend className={legendClass}>Status</legend>
+        <div className="flex flex-wrap gap-1 px-1">
+          {issueStatuses.map((status) => {
+            const chosen = targetStatus === status;
+            return (
+              <label
+                className={`inline-flex min-h-[24px] min-w-[24px] cursor-pointer items-center justify-center rounded border px-2 py-0.5 text-xs has-focus-visible:ring-2 ${hasFocusVisibleRing} ${
+                  chosen
+                    ? `font-semibold ${selectedCardBorder} ${selectedCardBg} ${textPrimaryOnSurface}`
+                    : `${borderDefault} ${surfaceMutedHoverBg} ${textSecondaryOnCanvas}`
+                }`}
+                key={status}
+              >
+                <input
+                  checked={chosen}
+                  className="sr-only"
+                  name={`${id}-status`}
+                  onChange={() => setTargetStatus(status)}
+                  onClick={(event) => event.currentTarget.focus({ preventScroll: true })}
+                  type="radio"
+                  value={status}
+                />
+                {statusLabel(status)}
+              </label>
+            );
+          })}
+        </div>
+      </fieldset>
+      <fieldset className="py-1">
+        <legend className={legendClass}>Place</legend>
+        <div className="flex flex-col gap-1 px-1">
+          {places.map((place) => {
+            const planned = lanes
+              ? moveIssueToLane(
+                  allIssues,
+                  issue.key,
+                  targetStatus,
+                  targetLane,
+                  place.insertionIndex,
+                  isVisible
+                )
+              : moveIssue(allIssues, issue.key, targetStatus, place.insertionIndex, isVisible);
+            const held = planned === undefined;
+            return (
+              <button
+                className={`flex min-h-[24px] min-w-[24px] w-full items-center rounded border px-2 py-1 text-left text-xs [overflow-wrap:anywhere] outline-none focus-visible:ring-2 ${focusVisibleRing} ${borderDefault} ${textPrimaryOnSurface} ${enabledCardHoverBorder} refused:cursor-default refused:opacity-40`}
+                key={place.insertionIndex}
+                type="button"
+                {...focusedPress(held, () => {
+                  const trigger = moveButton();
+                  const focusOn = focusForPlace(place.insertionIndex);
+                  close();
+                  moveTo(
+                    issue.key,
+                    {
+                      insertionIndex: place.insertionIndex,
+                      lane: destLane,
+                      status: targetStatus,
+                    },
+                    focusOn,
+                    trigger
+                  );
+                })}
+              >
+                {place.label}
+              </button>
+            );
+          })}
+        </div>
+      </fieldset>
+    </div>
+  );
+}
+
+/**
+ * The card's Move trigger and its portalled Move panel. Its wrapper stops pointer, mouse and
+ * touch starts from reaching the card's whole-card drag activator (`useSortable`), like
+ * `PriorityControl` does, so pressing the trigger never lifts the card.
+ */
+function BoardCardMoveMenu({ issue }: { issue: IssueSummary }): ReactNode {
+  const [open, setOpen] = useState(false);
+  const wrapperRef = useRef<HTMLDivElement>(null);
+  const moveButton = () =>
+    wrapperRef.current?.querySelector<HTMLElement>("[data-board-move]") ?? null;
+  return (
+    // biome-ignore lint/a11y/noStaticElementInteractions: stops mouse, pointer and touch starts from bubbling to the card's drag activator (`useSortable`), matching `PriorityControl`.
+    <div
+      className="shrink-0"
+      onMouseDown={(event) => event.stopPropagation()}
+      onPointerDown={(event) => event.stopPropagation()}
+      onTouchStart={(event) => event.stopPropagation()}
+      ref={wrapperRef}
+    >
+      <PanelTrigger
+        align="right"
+        label={<MoveIcon />}
+        onOpenChange={setOpen}
+        open={open}
+        title={`Move ${issue.key}`}
+        triggerClassName={`inline-flex min-h-[24px] min-w-[24px] shrink-0 items-center justify-center rounded border outline-none focus-visible:ring-2 ${focusVisibleRing} ${borderDefault} ${surfaceMutedBg} ${textSecondaryOnCanvas} ${surfaceMutedHoverBg}`}
+        triggerMarks={BOARD_MOVE_MARKS}
+      >
+        {(close) => <BoardCardMovePanel close={close} issue={issue} moveButton={moveButton} />}
+      </PanelTrigger>
+    </div>
+  );
+}
 
 /**
  * The whole card is the drag activator: press and move 8 px (mouse) or hold 150 ms (touch)
@@ -123,12 +433,15 @@ function columnAround(node: Element | null): HTMLElement | null {
  * names it for them. dnd-kit's default drag attributes would make the card a `button`; it stays
  * an `article` so nothing interactive is nested in a control.
  *
- * Under its key and title, the card's row has these groups, in this order: Unread (the dot),
- * Priority, Claim, Progress (its task and child counts, together), Route (the mark of a route
- * nobody holds), Labels (the first ten, then "+N" for the rest, wrapping inside their own box)
- * and Asks (the open-asks count). Each is one flex item, so a card too narrow for them moves the
- * last group that does not fit to the next line whole. Which cards' labels the reader opened is
- * the board's (`OpenedLabelsContext`), so a card drawn again in another column keeps them open.
+ * Its first line has two groups, in this order: Title (the issue's key and title link, wrapping
+ * inside its own width) and Move (the `Move <KEY>` button opening the card's Move menu, at the
+ * end of the line). Under its key and title, the card's row has these groups, in this order:
+ * Unread (the dot), Priority, Claim, Progress (its task and child counts, together), Route (the
+ * mark of a route nobody holds), Labels (the first ten, then "+N" for the rest, wrapping inside
+ * their own box) and Asks (the open-asks count). Each is one flex item, so a card too narrow for
+ * them moves the last group that does not fit to the next line whole. Which cards' labels the
+ * reader opened is the board's (`OpenedLabelsContext`), so a card drawn again in another column
+ * keeps them open.
  */
 function IssueCard({ issue, unread }: { issue: IssueSummary; unread: boolean }): ReactNode {
   const {
@@ -176,21 +489,24 @@ function IssueCard({ issue, unread }: { issue: IssueSummary; unread: boolean }):
           `styles.css` makes the link `inline-flex` with centred items. The key and title are
           stacked and start-aligned explicitly and bounded to the card, so even an unbroken
           title wraps inside the card rather than past it. */}
-      <Link
-        className={`flex max-w-full flex-col text-sm ${linkText} ${linkHoverText}`}
-        data-issue-link
-        to={buildIssuePath({ key: issue.key, kind: "issue" })}
-        {...referenceTriggerProps({ key: issue.key, kind: "issue" })}
-      >
-        <span className="max-w-full self-start font-semibold [overflow-wrap:anywhere]">
-          {issue.key}
-        </span>
-        <span
-          className={`mt-1 max-w-full self-start [overflow-wrap:anywhere] ${textPrimaryOnSurface}`}
+      <div className="flex items-start justify-between gap-2">
+        <Link
+          className={`flex min-w-0 flex-1 flex-col text-sm ${linkText} ${linkHoverText}`}
+          data-issue-link
+          to={buildIssuePath({ key: issue.key, kind: "issue" })}
+          {...referenceTriggerProps({ key: issue.key, kind: "issue" })}
         >
-          {issue.title}
-        </span>
-      </Link>
+          <span className="max-w-full self-start font-semibold [overflow-wrap:anywhere]">
+            {issue.key}
+          </span>
+          <span
+            className={`mt-1 max-w-full self-start [overflow-wrap:anywhere] ${textPrimaryOnSurface}`}
+          >
+            {issue.title}
+          </span>
+        </Link>
+        <BoardCardMoveMenu issue={issue} />
+      </div>
       <div className="mt-3 flex flex-wrap items-center gap-2">
         {unread ? <UnreadDot /> : null}
         <PriorityControl
@@ -523,14 +839,17 @@ export function IssueBoard({
     clickBelongsToDrop.current = true;
     setDragging(false);
   };
-  const columns = useMemo(
-    () => (issues.data === undefined ? [] : groupIssuesByStatus(issues.data.filter(isVisible))),
+  const visibleIssues = useMemo(
+    () => (issues.data === undefined ? [] : issues.data.filter(isVisible)),
     [issues.data, isVisible]
   );
+  const columns = useMemo(
+    () => (issues.data === undefined ? [] : groupIssuesByStatus(visibleIssues)),
+    [issues.data, visibleIssues]
+  );
   const boardLanes = useMemo(
-    () =>
-      !lanes || issues.data === undefined ? [] : groupIssuesByLane(issues.data.filter(isVisible)),
-    [lanes, issues.data, isVisible]
+    () => (!lanes || issues.data === undefined ? [] : groupIssuesByLane(visibleIssues)),
+    [lanes, issues.data, visibleIssues]
   );
   const onDragEnd = ({ active, over }: DragEndEvent) => {
     landCard();
@@ -586,6 +905,7 @@ export function IssueBoard({
   // that element had gone.
   const [announcement, setAnnouncement] = useState("");
   const focusAfterMove = useRef<{
+    focusOn: MoveFocusTarget;
     key: string;
     status: IssueStatus;
     laneId: string | null;
@@ -611,10 +931,11 @@ export function IssueBoard({
     const { from } = pending;
     const stands = document.activeElement === from || (!from?.isConnected && focusOnDocument());
     if (!stands) return;
-    (
-      boardNode(`[data-board-card="${pending.key}"]`) ??
-      boardNode(laneColumnSelector(pending.status, pending.laneId))
-    )?.focus();
+    const cardTarget =
+      pending.focusOn === "move"
+        ? boardNode(`[data-board-card="${pending.key}"] [data-board-move]`)
+        : boardNode(`[data-board-card="${pending.key}"]`);
+    (cardTarget ?? boardNode(laneColumnSelector(pending.status, pending.laneId)))?.focus();
   }, [columns, boardLanes]);
   /** The columns `j`/`k`/`h`/`l` and `Shift+J/K/H/L` act on: the swimlane holding the current
    *  focus (by its `data-board-lane` key) while lanes are on, the board's flat columns
@@ -663,6 +984,63 @@ export function IssueBoard({
       : boardNode(`[data-board-card="${issue.key}"]`)
     )?.focus();
   };
+  const moveTo = (
+    key: string,
+    target: BoardMoveTarget,
+    focusOn: MoveFocusTarget,
+    moveButton?: HTMLElement | null
+  ) => {
+    // The card the press moves: the card holding `moveButton` (a Move menu press) or the focus
+    // (a keyboard move).
+    const pressed = cardAround(moveButton ?? document.activeElement);
+    if (pressed === null) {
+      return;
+    }
+    // Each move function tells `placed` (its `onPlaced`) once it has placed the card in the cache:
+    // in the call itself, before its request goes out, or, for a move the rule's question checks
+    // first, after the dry run or a choice of the question. So the announcement reads the
+    // optimistic position - the one the user sees - and, after a choice, each other issue it
+    // moved is already in its cell, so the count holds them. A move that ends without placing
+    // the card (kept, cancelled or refused) says nothing and takes no focus.
+    const targetLane = lanes ? target.lane : undefined;
+    const targetLaneId = targetLane === undefined ? null : laneKey(targetLane);
+    /** Says where the card stands now - its position and count in the visible cell, the one the
+     *  user sees, or nothing while it is not in that cell - and, while the focus stands in the
+     *  card the press moved, has focus follow the card (or its Move button, per D8) once the
+     *  board has drawn it there (`focusAfterMove`). */
+    const placed = () => {
+      const column = (queryClient.getQueryData<IssueSummary[]>(queryKey) ?? []).filter(
+        (issue) =>
+          issue.status === target.status &&
+          isVisible(issue) &&
+          (targetLane === undefined || issuePriority(issue).level === targetLane)
+      );
+      const position = column.findIndex((issue) => issue.key === key);
+      if (position !== -1) {
+        setAnnouncement(announceMove(key, target.status, position + 1, column.length));
+      }
+      // Read now, before the query observer notifies the board: the draw that follows takes the
+      // focus off the press's card, so after it a focus on the body cannot tell that draw from a
+      // reader's click. A choice of the question places the card while the question is still
+      // open, so `questionTookFocusFrom` still holds what the question took the focus from.
+      const active = document.activeElement;
+      const stood = pressed.contains(active) ? active : questionTookFocusFrom.current;
+      if (pressed.contains(stood)) {
+        focusAfterMove.current = {
+          focusOn,
+          from: stood,
+          key,
+          laneId: targetLaneId,
+          status: target.status,
+        };
+      }
+    };
+    if (lanes && targetLane !== undefined) {
+      void moveCardToLane(key, target.status, targetLane, target.insertionIndex, placed);
+    } else {
+      void moveCard(key, target.status, target.insertionIndex, placed);
+    }
+  };
   const move = (direction: MoveDirection) => {
     // The card the press moves: the focus stands on it, or on a control inside it.
     const pressed = cardAround(document.activeElement);
@@ -676,43 +1054,8 @@ export function IssueBoard({
     if (target === undefined) {
       return;
     }
-    // Each move function tells `placed` (its `onPlaced`) once it has placed the card in the cache:
-    // in the call itself, before its request goes out, or, for a move the rule's question checks
-    // first, after the dry run or a choice of the question. So the announcement reads the
-    // optimistic position - the one the user sees - and, after a choice, each other issue it
-    // moved is already in its cell, so the count holds them. A move that ends without placing
-    // the card (kept, cancelled or refused) says nothing and takes no focus.
     const lane: PriorityLane | undefined = laneId === null ? undefined : laneFromKey(laneId);
-    /** Says where the card stands now - its position and count in the visible cell, the one the
-     *  user sees, or nothing while it is not in that cell - and, while the focus stands in the
-     *  card the press moved, has focus follow the card once the board has drawn it there
-     *  (`focusAfterMove`). */
-    const placed = () => {
-      const column = (queryClient.getQueryData<IssueSummary[]>(queryKey) ?? []).filter(
-        (issue) =>
-          issue.status === target.status &&
-          isVisible(issue) &&
-          (lane === undefined || issuePriority(issue).level === lane)
-      );
-      const position = column.findIndex((issue) => issue.key === key);
-      if (position !== -1) {
-        setAnnouncement(announceMove(key, target.status, position + 1, column.length));
-      }
-      // Read now, before the query observer notifies the board: the draw that follows takes the
-      // focus off the press's card, so after it a focus on the body cannot tell that draw from a
-      // reader's click. A choice of the question places the card while the question is still
-      // open, so `questionTookFocusFrom` still holds what the question took the focus from.
-      const active = document.activeElement;
-      const stood = pressed.contains(active) ? active : questionTookFocusFrom.current;
-      if (pressed.contains(stood)) {
-        focusAfterMove.current = { from: stood, key, laneId, status: target.status };
-      }
-    };
-    if (lanes && lane !== undefined) {
-      void moveCardToLane(key, target.status, lane, target.insertionIndex, placed);
-    } else {
-      void moveCard(key, target.status, target.insertionIndex, placed);
-    }
+    moveTo(key, { insertionIndex: target.insertionIndex, lane, status: target.status }, "card");
   };
   const focusedCard = () => cardAround(document.activeElement) !== null;
   /** Copies the focused card's key or `dispatch://` reference and announces which. */
@@ -1029,11 +1372,23 @@ export function IssueBoard({
       )}
     </section>
   );
+  const moveMenuValue: BoardMoveMenuValue = {
+    allIssues: issues.data ?? [],
+    boardLanes,
+    columns,
+    isCollapsed,
+    isVisible,
+    lanes,
+    moveTo,
+    visible: visibleIssues,
+  };
   return (
     <OpenedLabelsContext.Provider value={openedLabels}>
-      {questionDialog}
-      {controls}
-      {body}
+      <BoardMoveMenuContext.Provider value={moveMenuValue}>
+        {questionDialog}
+        {controls}
+        {body}
+      </BoardMoveMenuContext.Provider>
     </OpenedLabelsContext.Provider>
   );
 }

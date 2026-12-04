@@ -8,7 +8,7 @@ import type {
 } from "@milkdown/kit/prose/view";
 
 import type { BlockSchema, BlockTypeSchema } from "../../api/types";
-import { pictureNodeView, type WatchPicture } from "./picture-view";
+import { pictureControlsPlugin, pictureNodeView, type WatchPicture } from "./picture-view";
 import {
   type AskBlockHost,
   applyAskBlockShell,
@@ -331,9 +331,10 @@ export function readingsInOpenAsksPlugin(askStateOf: AskStateOf): Plugin {
  * reporting the live set of hosts (in document order) whenever it changes,
  * `renderTypedBlock`'s node view for every other type in the block schema, `pictureNodeView` for
  * every `image` node (a picture whose source is a Dispatch reference draws from its version's
- * bytes route, a version-less one from its latest version's, which `watchPicture` reports), while
- * keeping the library's other node views, and `askBlockEditingPlugin`. Call once per editor,
- * right after it is created.
+ * bytes route, a version-less one from its latest version's, which `watchPicture` reports; while
+ * the editor is editable each picture draws its Move up and Move down), while keeping the
+ * library's other node views, `askBlockEditingPlugin`, and `pictureControlsPlugin`, which keeps
+ * those controls as the editor stands. Call once per editor, right after it is created.
  *
  * With `anchoredBlock`, every plain block type of the editor's schema that has no node view yet -
  * a paragraph, a heading, a quote, a list - takes `AnchoredBlockView`, which gives the one block
@@ -397,7 +398,7 @@ export function installTypedBlocks(
   }
   view.setProps({
     nodeViews,
-    plugins: [...(view.props.plugins ?? []), askBlockEditingPlugin],
+    plugins: [...(view.props.plugins ?? []), askBlockEditingPlugin, pictureControlsPlugin],
   });
   // A transaction filter is a state plugin's, so the refusal joins the state's plugins.
   if (askStateOf !== undefined) {

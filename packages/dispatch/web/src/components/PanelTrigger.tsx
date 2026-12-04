@@ -63,6 +63,8 @@ export interface PanelTriggerProps {
   readonly title?: string;
   /** For a trigger with a look of its own, such as the table header's funnel. */
   readonly triggerClassName?: string;
+  /** `data-*` attributes a host writes on the trigger button, for its own code to find it by. */
+  readonly triggerMarks?: Readonly<Record<`data-${string}`, string>>;
 }
 
 /**
@@ -100,6 +102,7 @@ export function PanelTrigger({
   stacked = false,
   title,
   triggerClassName,
+  triggerMarks,
 }: PanelTriggerProps): ReactNode {
   const trigger = useRef<HTMLButtonElement>(null);
   // The panel's content, without a box of its own (`contents`), so the panel lays it out as it
@@ -124,6 +127,7 @@ export function PanelTrigger({
   return (
     <>
       <button
+        {...triggerMarks}
         aria-disabled={press["aria-disabled"]}
         aria-expanded={open}
         aria-haspopup="dialog"

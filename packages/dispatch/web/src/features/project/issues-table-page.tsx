@@ -17,6 +17,7 @@ import { PanelTrigger } from "../../components/PanelTrigger";
 import { SearchBox } from "../../components/SearchBox";
 import { SelectionBar } from "../../components/SelectionBar";
 import { StepButton } from "../../components/StepButton";
+import type { TableLayoutModel } from "../../components/table-layout";
 import { useAddressUpdate } from "../../lib/page-address";
 import { issueStatusScale } from "../../theme/classes";
 import {
@@ -215,16 +216,20 @@ type ToolbarPanel = "flags" | "view";
  * The one row the List's controls sit in: the search box, the trigger over the three flags
  * (Needs you, Unread and Unclaimed), the chips of every narrowing that is on - the issues a link
  * names (`only=`), the flags, and every column's filter - **Clear filters** (which the row
- * draws), the columns menu, and the display menu carrying the grouping.
+ * draws), the columns menu, which also moves and sizes the columns, and the display menu
+ * carrying the grouping.
  * A column's filter is set on that column's header, where `ColumnFilter` draws it, and its chip
  * is drawn here as well, so a column the reader hid keeps its narrowing in sight.
  */
 export function IssueTableToolbar({
+  layout,
   selection,
   stateKey,
   table,
   unclaimedUnchecked,
 }: {
+  /** The table's layout, which the columns menu saves a column's place and width through. */
+  layout: TableLayoutModel;
   /** The chip of the issues a link names, which the row draws first among its chips. */
   selection?: FilterChip;
   /** The prefix this table's view is written under (`useTableView`), which **Clear filters**
@@ -393,7 +398,7 @@ export function IssueTableToolbar({
           </PanelTrigger>
         }
       >
-        <ColumnsMenu columns={table.getAllLeafColumns()} size="toolbar" />
+        <ColumnsMenu layout={layout} size="toolbar" table={table} />
       </ControlRow>
       <UnclaimedUnchecked reason={unclaimedUnchecked} />
     </>

@@ -1,5 +1,5 @@
 import type { ECharts } from "echarts";
-import { type ReactNode, useEffect, useMemo, useRef, useState } from "react";
+import { type ReactNode, useCallback, useEffect, useMemo, useRef, useState } from "react";
 
 import type {
   DeliveryComponent,
@@ -7,8 +7,17 @@ import type {
   DeliveryRun,
   DeliverySessionGroup,
 } from "../../api/types";
+import { focusedPress } from "../../components/held-press";
 import { brushBand, textMutedOnCanvas } from "../../theme/classes";
-import { borderDefault, surfaceBg } from "../../theme/shell-classes";
+import {
+  borderDefault,
+  focusVisibleRing,
+  secondaryButtonBorder,
+  secondaryButtonDisabledText,
+  secondaryButtonHoverBorder,
+  secondaryButtonText,
+  surfaceBg,
+} from "../../theme/shell-classes";
 import { useMediaQuery } from "../shell/useDialog";
 import { type ColorFacet, colorKeyFor, PLACEHOLDER_COLOR } from "./lib/colorScale";
 import type { Filters } from "./lib/facets";
@@ -21,6 +30,7 @@ import {
   RIGHT_SLIDER_WIDTH,
 } from "./lib/lanes";
 import { type WaitingMerge, waitingSeries } from "./lib/waiting";
+import { shownRange, stepRange, type TimeRange, type ZoomStep, zoomHolds } from "./lib/zoom";
 
 // echarts is loaded only here, dynamically, so it ships with the /delivery route's own chunk and
 // never the app shell — no other module in this feature imports it.
@@ -30,6 +40,9 @@ const GLOBAL_FAILURE_X = 0.85;
 const GLOBAL_WAITING_X0 = 0.15;
 const GLOBAL_WAITING_X1 = 0.85;
 const INITIAL_VISIBLE_MS = 5 * 86_400_000; // ~5 days on first paint
+/** The plot grid's top and bottom offsets, in chart pixels: the two edges a drag from one end of
+ *  the plot to the other reads, and the two the brush button reads (`drawnRange`). */
+const GRID_EDGE = 8;
 
 // The chart draws on a canvas, so its colours are values, not Tailwind classes: the prototype's
 // own dark palette, and its light counterpart for a light colour scheme.
@@ -91,11 +104,77 @@ function jitterFor(id: string): number {
   return (hash % 100) / 100;
 }
 
+/** The two times the plot draws at its top and bottom edges, as `instance.convertFromPixel` gives
+ *  them: the range a drag from one edge of the plot to the other brushes, whatever the zoom
+ *  slider's selection says (where its handles meet, ECharts draws a range around the one time). */
+function drawnRange(instance: ECharts): [unknown, unknown] {
+  return [
+    instance.convertFromPixel({ yAxisIndex: 0 }, GRID_EDGE),
+    instance.convertFromPixel({ yAxisIndex: 0 }, instance.getHeight() - GRID_EDGE),
+  ];
+}
+
+/** `next`, or `prev` itself where the two are one range, so a read that finds the range as it was
+ *  draws nothing again. */
+function sameRange(prev: TimeRange, next: TimeRange): TimeRange {
+  return prev.start === next.start && prev.end === next.end ? prev : next;
+}
+
+/** The picture each button of the bar draws, on a 16 px grid: time runs down the axis, so Show
+ *  earlier points down and Show later up. */
+const BAR_GLYPHS = {
+  brush: "M2 3.5h12M2 12.5h12M5 6.5h6v3H5z",
+  earlier: "M8 3v10M4 9l4 4 4-4",
+  later: "M8 13V3M4 7l4-4 4 4",
+  zoomIn: "M7 11.5a4.5 4.5 0 1 0 0-9 4.5 4.5 0 0 0 0 9ZM10.5 10.5 14 14M7 5v4M5 7h4",
+  zoomOut: "M7 11.5a4.5 4.5 0 1 0 0-9 4.5 4.5 0 0 0 0 9ZM10.5 10.5 14 14M5 7h4",
+} as const;
+
+const barButtonClass = `inline-flex min-h-[24px] min-w-[24px] shrink-0 items-center justify-center rounded border refused:cursor-default refused:opacity-40 focus-visible:outline-none focus-visible:ring-2 ${surfaceBg} ${secondaryButtonBorder} ${secondaryButtonText} ${secondaryButtonHoverBorder} ${secondaryButtonDisabledText} ${focusVisibleRing}`;
+
+/** One button of the timeline's bar: at least 24 by 24 CSS px at every font size, named by its
+ *  `label`. Its press takes the focus first (`focusedPress`), so the focus stays on it where a
+ *  pointer's click focuses no button, held or not; held, it does nothing and keeps the focus. */
+function BarButton({
+  glyph,
+  held,
+  label,
+  onPress,
+}: {
+  glyph: string;
+  held: boolean;
+  label: string;
+  onPress: () => void;
+}): ReactNode {
+  return (
+    <button
+      aria-label={label}
+      className={barButtonClass}
+      type="button"
+      {...focusedPress(held, onPress)}
+    >
+      <svg aria-hidden="true" className="h-4 w-4" fill="none" viewBox="0 0 16 16">
+        <path
+          d={glyph}
+          stroke="currentColor"
+          strokeLinecap="round"
+          strokeLinejoin="round"
+          strokeWidth="1.5"
+        />
+      </svg>
+    </button>
+  );
+}
+
 /** The delivery timeline: time runs down the left axis, newest at the top. One column holds the
  *  successful production deploys (sized by the PRs they shipped), the pipeline failures and the
  *  step line of merged PRs waiting for production; the merges, coloured by `colorBy` and rework
  *  drawn as diamonds, fill one more column, or one per value with swimlanes on. A plain wheel pans
- *  through time and Ctrl+wheel zooms; dragging up or down sets a brush window. */
+ *  through time and Ctrl+wheel zooms; dragging up or down sets a brush window. The same moves
+ *  are buttons: a bar above the chart holds one group, in this order: Controls (Zoom in, Zoom
+ *  out, Show earlier, Show later, Set the brush window to the shown range). A zoom or a move
+ *  sets the range the chart shows and never writes the brush window; a button with nothing to do
+ *  is held (`zoomHolds`). */
 export function Timeline({
   prs,
   waiting,
@@ -130,12 +209,25 @@ export function Timeline({
 
   // Read inside the mount effect's handlers, which otherwise close over the first render's
   // values forever.
-  const boundsRef = useRef({ start: windowStartMs, end: windowEndMs });
-  boundsRef.current = { start: windowStartMs, end: windowEndMs };
+  const bounds: TimeRange = { start: windowStartMs, end: windowEndMs };
+  const boundsRef = useRef(bounds);
+  boundsRef.current = bounds;
   const onSelectRef = useRef(onSelect);
   onSelectRef.current = onSelect;
   const onBrushRef = useRef(onBrush);
   onBrushRef.current = onBrush;
+  // The range the chart shows, which the buttons' held states follow. It starts as the window the
+  // chart is handed and is read from the chart again after each paint of a window (which sets
+  // a window's range through `setOption`, with no `datazoom` event) and on each `datazoom` event.
+  const [shown, setShown] = useState<TimeRange>(bounds);
+  // The brush a drag sets and the brush button sets: `brushWindow` of the two times, and nothing
+  // where the chart could not place an end.
+  const brushTo = useCallback((t0: unknown, t1: unknown): void => {
+    const range = brushWindow(t0, t1);
+    if (range === null) return;
+    justBrushedRef.current = true;
+    onBrushRef.current(range);
+  }, []);
 
   const laneList = useMemo(
     () =>
@@ -219,6 +311,12 @@ export function Timeline({
         );
       });
 
+      // Every zoom of the range (a drag of the slider, the wheel, a button) lands here.
+      instance.on("datazoom", () => {
+        const next = shownRange(instance.getOption(), boundsRef.current);
+        setShown((prev) => sameRange(prev, next));
+      });
+
       // Ctrl+wheel (and trackpad pinch, which Chrome delivers as ctrl+wheel) zooms the time axis
       // around the pointer; a plain wheel keeps panning through time via the "inside" dataZoom's
       // own moveOnMouseWheel below. ECharts checks each wheel behavior independently, so
@@ -233,27 +331,11 @@ export function Timeline({
         const rect = el.getBoundingClientRect();
         const pointerTime = instance.convertFromPixel({ yAxisIndex: 0 }, event.clientY - rect.top);
         if (typeof pointerTime !== "number" || Number.isNaN(pointerTime)) return;
-        const option: unknown = instance.getOption();
-        const dataZoomOption =
-          option &&
-          typeof option === "object" &&
-          "dataZoom" in option &&
-          Array.isArray(option.dataZoom)
-            ? option.dataZoom[0]
-            : undefined;
         const { start: boundStart, end: boundEnd } = boundsRef.current;
-        const curStart =
-          dataZoomOption &&
-          typeof dataZoomOption === "object" &&
-          typeof dataZoomOption.startValue === "number"
-            ? dataZoomOption.startValue
-            : boundStart;
-        const curEnd =
-          dataZoomOption &&
-          typeof dataZoomOption === "object" &&
-          typeof dataZoomOption.endValue === "number"
-            ? dataZoomOption.endValue
-            : boundEnd;
+        const { start: curStart, end: curEnd } = shownRange(
+          instance.getOption(),
+          boundsRef.current
+        );
         const factor = event.deltaY < 0 ? 1 / 1.15 : 1.15;
         const newStart = Math.max(boundStart, pointerTime - (pointerTime - curStart) * factor);
         const newEnd = Math.min(boundEnd, pointerTime + (curEnd - pointerTime) * factor);
@@ -283,13 +365,10 @@ export function Timeline({
         dragStart = null;
         setDragBand(null);
         if (start === null || Math.abs(event.offsetY - start.y) < 4) return;
-        const range = brushWindow(
+        brushTo(
           instance.convertFromPixel({ yAxisIndex: 0 }, start.y),
           instance.convertFromPixel({ yAxisIndex: 0 }, event.offsetY)
         );
-        if (range === null) return;
-        justBrushedRef.current = true;
-        onBrushRef.current(range);
       };
       // A drag released outside the chart never reaches zrender's mouseup: cancel it.
       const onWindowMouseUp = (): void => {
@@ -317,7 +396,7 @@ export function Timeline({
       cleanup?.();
       setChart(undefined);
     };
-  }, []);
+  }, [brushTo]);
 
   // Data/option updates: pushed onto the live instance rather than re-creating the chart, so
   // zoom/pan state survives a filter change.
@@ -402,7 +481,12 @@ export function Timeline({
       {
         animation: false,
         aria: { enabled: true, label: { description: summary } },
-        grid: { left: LEFT_AXIS_WIDTH, right: RIGHT_SLIDER_WIDTH, top: 8, bottom: 8 },
+        grid: {
+          left: LEFT_AXIS_WIDTH,
+          right: RIGHT_SLIDER_WIDTH,
+          top: GRID_EDGE,
+          bottom: GRID_EDGE,
+        },
         xAxis: { type: "value", min: 0, max: totalLanes, show: false },
         yAxis: {
           type: "time",
@@ -494,6 +578,7 @@ export function Timeline({
       },
       { notMerge: false }
     );
+    setShown((prev) => sameRange(prev, shownRange(chart.getOption(), boundsRef.current)));
   }, [
     chart,
     prs,
@@ -514,6 +599,16 @@ export function Timeline({
     palette,
     summary,
   ]);
+
+  // A press of a zoom or move button: the range its step gives from the range the chart shows
+  // now, set with the chart's own action, so the slider and the `datazoom` event above follow as
+  // they do for a drag of the slider.
+  const pressStep = (step: ZoomStep): void => {
+    if (chart === undefined) return;
+    const next = stepRange(shownRange(chart.getOption(), bounds), bounds, step);
+    chart.dispatchAction({ type: "dataZoom", startValue: next.start, endValue: next.end });
+  };
+  const holds = zoomHolds(shown, bounds);
 
   return (
     <div className="flex min-h-0 w-full flex-1 flex-col select-none">
@@ -543,6 +638,45 @@ export function Timeline({
           </div>
         ))}
       </div>
+      <fieldset
+        aria-label="Timeline controls"
+        className="flex min-w-0 flex-wrap items-center justify-end gap-1 py-1"
+      >
+        <BarButton
+          glyph={BAR_GLYPHS.zoomIn}
+          held={holds.in}
+          label="Zoom in on the timeline"
+          onPress={() => pressStep("in")}
+        />
+        <BarButton
+          glyph={BAR_GLYPHS.zoomOut}
+          held={holds.out}
+          label="Zoom out of the timeline"
+          onPress={() => pressStep("out")}
+        />
+        <BarButton
+          glyph={BAR_GLYPHS.earlier}
+          held={holds.earlier}
+          label="Show earlier on the timeline"
+          onPress={() => pressStep("earlier")}
+        />
+        <BarButton
+          glyph={BAR_GLYPHS.later}
+          held={holds.later}
+          label="Show later on the timeline"
+          onPress={() => pressStep("later")}
+        />
+        <BarButton
+          glyph={BAR_GLYPHS.brush}
+          held={false}
+          label="Set the brush window to the shown range"
+          onPress={() => {
+            if (chart === undefined) return;
+            const [t0, t1] = drawnRange(chart);
+            brushTo(t0, t1);
+          }}
+        />
+      </fieldset>
       {/* Clipped: ECharts draws its tooltip inside the host, and its first paint at a press can
           stand past the chart's edge for a frame, which on a phone widens the layout viewport
           and scrolls the page under the finger. */}

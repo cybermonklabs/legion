@@ -701,3 +701,48 @@ test("a dialog opened inside another in one commit gives the focus back into the
     view.unmount();
   }
 });
+
+test("keepFocusOn overrides the element that receives focus when the dialog closes", async () => {
+  const user = userEvent.setup();
+  function PersistentDialog() {
+    const [open, setOpen] = useState(false);
+    const dialog = useDialog<HTMLElement>({ onClose: () => setOpen(false), open });
+    return (
+      <>
+        <button onClick={() => setOpen(true)} type="button">
+          Opener
+        </button>
+        <aside aria-label="Sheet" ref={dialog.containerRef} role={open ? "dialog" : undefined}>
+          <button
+            onClick={(event) => {
+              if (open) dialog.keepFocusOn(event.currentTarget);
+              setOpen((current) => !current);
+            }}
+            type="button"
+          >
+            Handle
+          </button>
+        </aside>
+      </>
+    );
+  }
+  const view = render(
+    <KeymapProvider>
+      <PersistentDialog />
+    </KeymapProvider>
+  );
+  try {
+    const opener = view.getByRole("button", { name: "Opener" });
+    const handle = view.getByRole("button", { name: "Handle" });
+    await user.click(opener);
+    await user.click(handle);
+    expect(document.activeElement).toBe(handle);
+
+    // Closing by Escape without calling keepFocusOn still returns focus to the opener.
+    await user.click(opener);
+    await user.keyboard("{Escape}");
+    expect(document.activeElement).toBe(opener);
+  } finally {
+    view.unmount();
+  }
+});

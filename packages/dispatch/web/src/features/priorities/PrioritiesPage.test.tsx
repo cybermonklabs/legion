@@ -41,6 +41,7 @@ import { DocumentRuntime } from "../doc/runtime";
 import { warmMarkdownRenderer } from "../refs/markdown-engine";
 import { KeymapProvider } from "../shell/KeymapProvider";
 import { appKeymap } from "../shell/keymap";
+import { PHONE_VIEWPORT_QUERY } from "../shell/useDialog";
 import { writesOf } from "../writes/write-store";
 import { SAVE_AFTER_MS } from "./InPlaceField";
 import { PrioritiesPage } from "./PrioritiesPage";
@@ -187,9 +188,11 @@ function Steer({ held }: { held: { navigate?: NavigateFunction } }) {
 /** The page as a signed-in person sees it, with the reads it makes answered from `answer`; a
  *  reader who is not a person, and so may not write a priority, where `writer` is false; at the
  *  address `at`; each table's box `box` px wide where a test names a width, which the unit DOM
- *  otherwise measures as none, a phone's; in the window's own history where `history` is
- *  `window`, so a test reads how many entries it holds, rather than in one of the router's own;
- *  and under React's StrictMode where `strict` is true, as the app is drawn (`main.tsx`). */
+ *  otherwise measures as none, a phone's; in a phone's window (`PHONE_VIEWPORT_QUERY`) where
+ *  `phone` is true, as it is unless the test says otherwise for a box narrower than a desktop's
+ *  640 px, and in a wider window where it is false; in the window's own history where `history`
+ *  is `window`, so a test reads how many entries it holds, rather than in one of the router's
+ *  own; and under React's StrictMode where `strict` is true, as the app is drawn (`main.tsx`). */
 function page(
   answer: Priorities,
   issues: IssueSummary[] = [],
@@ -198,8 +201,15 @@ function page(
     at = "/priorities",
     box,
     history = "memory",
+    phone = (box ?? 0) < 640,
     strict = false,
-  }: { at?: string; box?: number; history?: "memory" | "window"; strict?: boolean } = {}
+  }: {
+    at?: string;
+    box?: number;
+    history?: "memory" | "window";
+    phone?: boolean;
+    strict?: boolean;
+  } = {}
 ) {
   const priorities = spyOn(api, "listPriorities").mockResolvedValue(answer);
   const listing = spyOn(api, "listIssues").mockImplementation(answerListing(issues));
@@ -234,6 +244,21 @@ function page(
             ? new DOMRect(0, 0, box, 600)
             : measured.call(this);
         });
+  // The window's width as the phone query reads it; every other query as the unit DOM answers.
+  const media = window.matchMedia;
+  window.matchMedia = ((query: string) =>
+    query === PHONE_VIEWPORT_QUERY
+      ? ({
+          addEventListener: () => {},
+          addListener: () => {},
+          dispatchEvent: () => true,
+          matches: phone,
+          media: query,
+          onchange: null,
+          removeEventListener: () => {},
+          removeListener: () => {},
+        } as MediaQueryList)
+      : media.call(window, query)) as typeof window.matchMedia;
   const client = new QueryClient({ defaultOptions: { queries: { retry: false } } });
   client.setQueryData(["whoami"], whoami);
   // An open row's description is drawn in the documents' own editor, which a test edits through.
@@ -271,6 +296,7 @@ function page(
     for (const spy of [priorities, listing, state, agents, viewer, create, patch])
       spy.mockRestore();
     rect?.mockRestore();
+    window.matchMedia = media;
     if (descriptor) Object.defineProperty(HTMLElement.prototype, "clientHeight", descriptor);
     else Reflect.deleteProperty(HTMLElement.prototype, "clientHeight");
     if (history === "window") window.history.replaceState(null, "", "/");
@@ -1233,10 +1259,11 @@ test("a row counts the work in flight, waiting and in backlog or icebox, shows i
 // On a phone the table draws each priority as its place beside one cell and no other column, so
 // nothing scrolls sideways: the place and the title take the whole box, each header stands on
 // one line, the `#` header offers its sort and no filter, the one cell of the place holds the
-// grip and the disclosure that opens the row, and the title's cell names the owner, the three
-// counts under their headers' words and the newest event (INFRA-2947, R7). The tab offers no
-// Columns control there, since the one cell names every field whatever is shown, and the box's
-// right border is the one line at the title's right: no divider of the pinned columns beside it.
+// grip, its Move up and Move down (INFRA-7684) and the disclosure that opens the row, and the
+// title's cell names the owner, the three counts under their headers' words and the newest event
+// (INFRA-2947, R7). The tab offers no Columns control there, since the one cell names every field
+// whatever is shown, and the box's right border is the one line at the title's right: no divider
+// of the pinned columns beside it.
 test("on a phone the table draws the place and one cell, which names the owner, the counts and the newest event", async () => {
   page(FIFTEEN, [], true, { box: PHONE_BOX });
   const row = await screen.findByRole("row", { name: "#1 Legion works reliably first" });
@@ -1272,6 +1299,8 @@ test("on a phone the table draws the place and one cell, which names the owner, 
       .map((button) => button.getAttribute("aria-label"))
   ).toEqual([
     "Move #1 Legion works reliably first: drag it, or press the up and down arrows",
+    "Move #1 Legion works reliably first up",
+    "Move #1 Legion works reliably first down",
     "Open #1 Legion works reliably first",
   ]);
   // The line under the title that names the owner, the counts and the newest event: the last
@@ -1299,6 +1328,71 @@ test("on a phone held sideways the place and the title take the whole box", asyn
     "76px",
     `${560 - 76}px`,
   ]);
+});
+
+/** The columns the priorities table draws, by id, left to right. */
+const drawnColumns = () =>
+  within(screen.getByRole("table", { name: "Priorities table" }))
+    .getAllByRole("columnheader")
+    .map((header) => header.getAttribute("data-column"));
+
+// INFRA-7684 (plan D3): the phone's rules are the phone's, not the box's. Off a phone, a box as
+// narrow as a phone's - a window 768 px wide or wider whose shown columns do not fit the box -
+// draws the columns the reader shows, the place and the title pinned, each with its resize edge,
+// and scrolls sideways inside itself; so its toolbar holds the Columns menu, whose tick boxes act.
+test("a box as narrow as a phone's off a phone draws the reader's columns with their edges, and its Columns menu shows and hides Owner", async () => {
+  const user = userEvent.setup();
+  page(FIFTEEN, [], true, { box: PHONE_BOX, phone: false });
+  await screen.findByRole("row", { name: "#1 Legion works reliably first" });
+  const shown = ["order", "title", "owner", "in-flight", "waiting", "backlog", "newest"];
+  expect(drawnColumns()).toEqual(shown);
+  expect(
+    screen
+      .getByRole("table", { name: "Priorities table" })
+      .querySelectorAll("span.cursor-col-resize")
+  ).toHaveLength(shown.length);
+  await user.click(
+    within(screen.getByRole("region", { name: "Priorities" })).getByRole("button", {
+      name: "Columns",
+    })
+  );
+  const owner = within(screen.getByRole("dialog", { name: "Columns" })).getByRole("checkbox", {
+    name: "Owner",
+  });
+  await user.click(owner);
+  expect(drawnColumns()).toEqual(shown.filter((id) => id !== "owner"));
+  await user.click(owner);
+  expect(drawnColumns()).toEqual(shown);
+});
+
+// The same box on a phone draws the place and the title alone, whatever the reader shows, and
+// its toolbar no Columns menu: nothing there would change what the reader sees (plan D3).
+test("on a phone the same box draws the place and the title alone, and no Columns menu", async () => {
+  page(FIFTEEN, [], true, { box: PHONE_BOX, phone: true });
+  await screen.findByRole("row", { name: "#1 Legion works reliably first" });
+  expect(drawnColumns()).toEqual(["order", "title"]);
+  expect(
+    within(screen.getByRole("region", { name: "Priorities" })).queryByRole("button", {
+      name: "Columns",
+    })
+  ).toBeNull();
+});
+
+// R1's one exception (plan D3): a phone draws no resize edge, so no column's width moves there,
+// by a drag or by a press; a desktop draws one at the right of each header, every column of this
+// table resizing.
+test.each([
+  ["a phone's box draws no resize edge", PHONE_BOX, true, 0],
+  ["a desktop's box draws one resize edge at each header", DESKTOP_BOX, false, 1],
+] as const)("%s", async (_name, box, phone, edges) => {
+  page(FIFTEEN, [], true, { box, phone });
+  await screen.findByRole("row", { name: "#1 Legion works reliably first" });
+  const headers = within(screen.getByRole("table", { name: "Priorities table" })).getAllByRole(
+    "columnheader"
+  );
+  expect(headers.map((header) => header.querySelectorAll("span.cursor-col-resize").length)).toEqual(
+    headers.map(() => edges)
+  );
 });
 
 test("the start of a description shows on a closed row, its lines run together in two lines at most, and the whole of it when it opens", async () => {
@@ -1914,6 +2008,194 @@ test("the keyboard moves a priority one place, as the drag does", async () => {
     "legion-first",
     { rank: { after: "linkage-closure" } },
   ]);
+});
+
+/** The grip's drag of the row `from`, drawn `#<place> <title>`, dropped onto the row `onto`, in
+ *  the HTML drag events the grip and the row listen for, which user-event has no form for. */
+function dragOnto(from: HTMLElement, place: number, title: string, onto: HTMLElement): void {
+  const grip = within(from).getByRole("button", {
+    name: `Move #${place} ${title}: drag it, or press the up and down arrows`,
+  });
+  fireEvent(grip, createEvent.dragStart(grip, { dataTransfer: { setData: () => {} } }));
+  fireEvent(onto, createEvent.dragOver(onto, { dataTransfer: {} }));
+  fireEvent(onto, createEvent.drop(onto, { dataTransfer: {} }));
+}
+
+/** The order cell's Move up or Move down of the row drawn `#<place> <title>`. */
+const stepOf = (place: number, title: string, way: "up" | "down"): HTMLElement =>
+  within(screen.getByRole("row", { name: `#${place} ${title}` })).getByRole("button", {
+    name: `Move #${place} ${title} ${way}`,
+  });
+
+// INFRA-7684 (plan D2): Move up and Move down are the drag done by presses, so the order cell
+// draws them only where it draws the grip: for a reader who may write a priority, in the one
+// order, ascending, with no grouping.
+test.each([
+  ["for a reader who may not write a priority", false, "/priorities"],
+  ["under another sort", true, "/priorities?p.sort=title"],
+  ["under a grouping", true, "/priorities?p.group=owner"],
+] as const)(
+  "the order cell draws no Move up or Move down %s, as it draws no grip",
+  async (_case, writer, at) => {
+    page(FIFTEEN, [], writer, { at });
+    const row = await screen.findByRole("row", { name: "#1 Legion works reliably first" });
+    expect(
+      within(row)
+        .getAllByRole("button")
+        .map((button) => button.getAttribute("aria-label"))
+    ).toEqual(["Open #1 Legion works reliably first"]);
+    expect(screen.queryAllByRole("button", { name: /^Move #\d+ .+ (up|down)$/ })).toEqual([]);
+  }
+);
+
+// Plan D2: a press of Move up or Move down is the drop of its priority onto the drawn row just
+// above or below it, so it writes the rank that drop writes, the drop made here by the grip.
+test("Move up and Move down write the rank a drop onto the drawn row above or below writes", async () => {
+  const user = userEvent.setup();
+  const { patch } = page(FIFTEEN);
+  const third = await screen.findByRole("row", { name: "#3 OSS Verify" });
+  const first = screen.getByRole("row", { name: "#1 Legion works reliably first" });
+  const second = screen.getByRole("row", { name: "#2 Linkage closure eval" });
+  await user.click(stepOf(3, "OSS Verify", "up"));
+  await waitFor(() => expect(patch).toHaveBeenCalledTimes(1));
+  dragOnto(third, 3, "OSS Verify", second);
+  await waitFor(() => expect(patch).toHaveBeenCalledTimes(2));
+  await user.click(stepOf(1, "Legion works reliably first", "down"));
+  await waitFor(() => expect(patch).toHaveBeenCalledTimes(3));
+  dragOnto(first, 1, "Legion works reliably first", second);
+  await waitFor(() => expect(patch).toHaveBeenCalledTimes(4));
+  expect(patch.mock.calls.map((call) => call.slice(0, 2))).toEqual([
+    ["oss-verify", { rank: { before: "linkage-closure" } }],
+    ["oss-verify", { rank: { before: "linkage-closure" } }],
+    ["legion-first", { rank: { after: "linkage-closure" } }],
+    ["legion-first", { rank: { after: "linkage-closure" } }],
+  ]);
+});
+
+// Plan D9: the first drawn row has no row above it to drop onto, and the last none below, so its
+// Move up and the last row's Move down are held, never disabled: a press writes nothing and the
+// focus stays on the pressed button.
+test("the first row's Move up and the last row's Move down are held: a press writes nothing and keeps the focus", async () => {
+  const user = userEvent.setup();
+  const { client, patch } = page(FIFTEEN);
+  await screen.findByRole("row", { name: "#3 OSS Verify" });
+  const up = stepOf(1, "Legion works reliably first", "up");
+  const down = stepOf(3, "OSS Verify", "down");
+  expect([up, down].map((button) => button.getAttribute("aria-disabled"))).toEqual([
+    "true",
+    "true",
+  ]);
+  expect(
+    [stepOf(1, "Legion works reliably first", "down"), stepOf(3, "OSS Verify", "up")].map(
+      (button) => button.getAttribute("aria-disabled")
+    )
+  ).toEqual([null, null]);
+  for (const held of [up, down]) {
+    await user.click(held);
+    expect(document.activeElement).toBe(held);
+  }
+  expect(writesOf(client).rows()).toEqual([]);
+  expect(patch).not.toHaveBeenCalled();
+});
+
+/** Twenty-six priorities, `#1` to `#26`: one more than the smallest page holds. */
+const TWENTY_SIX = body({
+  priorities: Array.from({ length: 26 }, (_, at) =>
+    priority(`p${String(at + 1).padStart(2, "0")}`)
+  ),
+});
+
+// Plan D2: a drop lands only on a row the page draws, so a press that would move a row off its
+// page is held: at 25 rows a page, #25's Move down, while #24's moves onto #25, and on page 2
+// #26's Move up.
+test("at 25 rows a page the last row's Move down and the next page's first row's Move up are held", async () => {
+  const user = userEvent.setup();
+  const { client, patch } = page(TWENTY_SIX, [], true, { at: "/priorities?p.size=25" });
+  const last = await screen.findByRole("button", { name: "Move #25 Priority p25 down" });
+  expect(last.getAttribute("aria-disabled")).toBe("true");
+  await user.click(last);
+  expect(document.activeElement).toBe(last);
+  expect(writesOf(client).rows()).toEqual([]);
+  expect(patch).not.toHaveBeenCalled();
+  expect(stepOf(24, "Priority p24", "down").getAttribute("aria-disabled")).toBeNull();
+  await user.click(screen.getByRole("button", { name: "Next ›" }));
+  const next = await screen.findByRole("button", { name: "Move #26 Priority p26 up" });
+  expect(next.getAttribute("aria-disabled")).toBe("true");
+});
+
+// Plan D2: under a filter that leaves #1 and #3 drawn, #3's Move up is the drop of #3 onto #1,
+// the drawn row above it, which moves it past the #2 the filter hides, as a drag can only do;
+// the grip's ArrowUp moves it one place in the whole order, past #2, as it did before.
+test("under the Owner filter Move up writes the drop onto the drawn row above, and the grip's ArrowUp one place in the whole order", async () => {
+  const user = userEvent.setup();
+  const { patch } = page(
+    body({
+      priorities: [
+        priority("rollout", { owner: "Alice", title: "Daemon rollout" }),
+        priority("queue", { owner: "Bob", title: "Review queue" }),
+        priority("ledger", { owner: "Alice", title: "Old ledger" }),
+      ],
+    }),
+    [],
+    true,
+    { at: "/priorities?p.f.owner=Alice" }
+  );
+  const third = await screen.findByRole("row", { name: "#3 Old ledger" });
+  const first = screen.getByRole("row", { name: "#1 Daemon rollout" });
+  expect(screen.queryByRole("row", { name: "#2 Review queue" })).toBeNull();
+  await user.click(stepOf(3, "Old ledger", "up"));
+  await waitFor(() => expect(patch).toHaveBeenCalledTimes(1));
+  dragOnto(third, 3, "Old ledger", first);
+  await waitFor(() => expect(patch).toHaveBeenCalledTimes(2));
+  within(third)
+    .getByRole("button", { name: "Move #3 Old ledger: drag it, or press the up and down arrows" })
+    .focus();
+  await user.keyboard("{ArrowUp}");
+  await waitFor(() => expect(patch).toHaveBeenCalledTimes(3));
+  expect(patch.mock.calls.map((call) => call.slice(0, 2))).toEqual([
+    ["ledger", { rank: { before: "rollout" } }],
+    ["ledger", { rank: { before: "rollout" } }],
+    ["ledger", { rank: { before: "queue" } }],
+  ]);
+});
+
+// Plans D8 and D9: Safari's pointer click focuses no button, which `fireEvent.click` stands for
+// here. The press focuses its own button, which stands in the moved row and goes with it, so once
+// the read after the write draws the row in its new place the focus is on that button, whether
+// React moved the row's node (Move down) or the nodes beside it (Move up); a held press keeps the
+// focus on the held button.
+test("a click that focuses nothing leaves the focus on the pressed Move up or Move down, in the moved row after the read, and on a held one", async () => {
+  const { patch, priorities } = page(FIFTEEN);
+  await screen.findByRole("row", { name: "#3 OSS Verify" });
+  // The focus on the body, where a click on a button leaves it in Safari.
+  const onBody = () => {
+    if (document.activeElement instanceof HTMLElement) document.activeElement.blur();
+    expect(document.activeElement).toBe(document.body);
+  };
+  onBody();
+  // The server's order once the move lands, which the read after the write answers.
+  priorities.mockResolvedValue({
+    ...FIFTEEN,
+    priorities: ["legion-first", "oss-verify", "linkage-closure"].flatMap((id) =>
+      (FIFTEEN.priorities ?? []).filter((row) => row.id === id)
+    ),
+  });
+  fireEvent.click(stepOf(3, "OSS Verify", "up"));
+  await screen.findByRole("row", { name: "#2 OSS Verify" });
+  expect(document.activeElement).toBe(stepOf(2, "OSS Verify", "up"));
+
+  onBody();
+  priorities.mockResolvedValue(FIFTEEN);
+  fireEvent.click(stepOf(2, "OSS Verify", "down"));
+  await screen.findByRole("row", { name: "#3 OSS Verify" });
+  expect(document.activeElement).toBe(stepOf(3, "OSS Verify", "down"));
+  expect(patch).toHaveBeenCalledTimes(2);
+
+  onBody();
+  const held = stepOf(1, "Legion works reliably first", "up");
+  fireEvent.click(held);
+  expect(document.activeElement).toBe(held);
+  expect(patch).toHaveBeenCalledTimes(2);
 });
 
 test("j, k and Enter act on the priorities and x is no key of theirs, a row opened or not", async () => {

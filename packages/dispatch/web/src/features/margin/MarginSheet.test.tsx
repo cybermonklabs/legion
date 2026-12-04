@@ -1,13 +1,16 @@
 import { beforeAll, expect, test } from "bun:test";
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
-import { render, screen, within } from "@testing-library/react";
+// biome-ignore lint/style/noRestrictedImports: D5 rows (a) and (b) test fireEvent.click (which moves no focus, matching Safari's pointer click) on the margin sheet handle.
+import { act, fireEvent, render, screen, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
+import { type ReactNode, useState } from "react";
 import { commentDeliveryFields } from "../../__tests__/comment-fixture";
 import { renderWithQueries } from "../../__tests__/query-provider";
 import type { Artifact, Comment } from "../../api/types";
 import { warmMarkdownRenderer } from "../refs/markdown-engine";
 import { KeymapProvider } from "../shell/KeymapProvider";
-import { MarginSheet } from "./MarginSheet";
+import { COMPACT_VIEWPORT_QUERY, PHONE_VIEWPORT_QUERY } from "../shell/useDialog";
+import { MarginSheet, type MarginSheetModel } from "./MarginSheet";
 
 // The rows draw through the shared renderer, whose Markdown engine loads lazily, and they run in
 // random order, so the file loads the engine before its first row, whichever row that is.
@@ -541,5 +544,241 @@ test("the standalone document phone sheet shows each suggestion's diff and Accep
   } finally {
     view.unmount();
     window.matchMedia = originalMatchMedia;
+  }
+});
+
+function compactMatchMedia() {
+  const original = window.matchMedia;
+  window.matchMedia = ((query: string) =>
+    ({
+      addEventListener: () => {},
+      addListener: () => {},
+      dispatchEvent: () => true,
+      matches: query === COMPACT_VIEWPORT_QUERY || query === PHONE_VIEWPORT_QUERY,
+      media: query,
+      onchange: null,
+      removeEventListener: () => {},
+      removeListener: () => {},
+    }) as MediaQueryList) as typeof window.matchMedia;
+  return () => {
+    window.matchMedia = original;
+  };
+}
+
+/** Stateful compact `MarginSheet` harness for D5 focus tests. */
+function CompactSheetHarness({
+  onReady,
+  outside,
+}: {
+  onReady?: (controls: { open: () => void; openComment: () => void }) => void;
+  outside?: (controls: { open: () => void; openComment: () => void }) => ReactNode;
+}): ReactNode {
+  const [expanded, setExpanded] = useState(false);
+  const [composer, setComposer] = useState<MarginSheetModel["composer"]>(undefined);
+  const controls = {
+    open: () => setExpanded(true),
+    openComment: () => {
+      setComposer({
+        anchor: { artifact: specArtifact.id, mark_id: "mark-1", quote: "selected" },
+        kind: "comment",
+        owner: { artifactId: specArtifact.id, kind: "artifact", project: "CORE" },
+        seq: 1,
+        turnedAway: false,
+      });
+      setExpanded(true);
+    },
+  };
+  onReady?.(controls);
+  return (
+    <>
+      {outside?.(controls)}
+      <MarginSheet
+        model={{
+          actions: {
+            closeComposer: () => setComposer(undefined),
+            discardKeptDraft: () => {},
+            onAction: () => {},
+            onComposerKindChange: () => undefined,
+            onEdit: async () => undefined,
+            onEditingChange: () => {},
+            onRetryAction: () => {},
+            onRetryAnsweredAsk: undefined,
+            onRetryComments: () => {},
+            onRetryIssue: () => {},
+            onToggleResolved: () => {},
+            onToggleThread: () => {},
+            onUnpin: () => {},
+            onUnpinConversation: () => {},
+          },
+          composer,
+          filter: { blockId: undefined, clear: () => {} },
+          items: {
+            actionFailure: undefined,
+            answeredAsksPending: false,
+            arriving: false,
+            asksPending: false,
+            commentsError: false,
+            commentsPending: false,
+            decisions: [],
+            foldedAskCount: 0,
+            historicalAsks: [],
+            isClosed: false,
+            issueError: false,
+            issuePending: false,
+            keptDrafts: [],
+            marginRef: { current: null },
+            needsYou: [],
+            onSelectCard: () => {},
+            openAskCount: 1,
+            owner: { key: "CORE-1", kind: "issue" },
+            pendingActionIds: new Set<string>(),
+            pinned: [],
+            pinnedConversations: [],
+            pinnedIds: [],
+            resolvedThreads: [],
+            threads: [],
+            viewerLogin: "alice",
+            visibleArtifact: specArtifact,
+          },
+          placement: { blockPlacements: new Map(), markPlacements: new Map() },
+          selection: {
+            editingCommentId: undefined,
+            expandedThreadKey: undefined,
+            hoveredItemId: undefined,
+            hoveredMarkId: undefined,
+            landedCard: undefined,
+            routeMarkedItemId: undefined,
+            savingCommentEditId: undefined,
+            selectedItemId: undefined,
+            showResolved: false,
+          },
+          sheet: {
+            closeThread: () => {},
+            expanded,
+            replySending: false,
+            thread: undefined,
+            toggle: (next?: boolean) => setExpanded((current) => next ?? !current),
+          },
+          tab: { set: () => {}, value: "comments" },
+        }}
+      />
+    </>
+  );
+}
+
+// D5 (a): handle opens and closes the sheet by pointer clicks that move no focus of their own;
+// after the dialog's cleanup the focus stands on the handle named `Open review panel (...)`.
+test("D5 (a): fireEvent.click on the handle opens and closes the sheet, leaving focus on the handle named Open review panel", () => {
+  const restoreMatchMedia = compactMatchMedia();
+  const queryClient = new QueryClient({
+    defaultOptions: { mutations: { retry: false }, queries: { retry: false } },
+  });
+  const view = render(
+    <QueryClientProvider client={queryClient}>
+      <KeymapProvider>
+        <CompactSheetHarness outside={() => <button type="button">Outside</button>} />
+      </KeymapProvider>
+    </QueryClientProvider>
+  );
+  try {
+    const outside = screen.getByRole("button", { name: "Outside" });
+    outside.focus();
+    expect(document.activeElement).toBe(outside);
+
+    const openHandle = screen.getByRole("button", { name: "Open review panel (1 open ask)" });
+    fireEvent.click(openHandle);
+    expect(screen.getByTestId("margin-sheet")).toHaveAttribute("data-expanded", "true");
+    const closeHandle = screen.getByRole("button", { name: "Close review panel (1 open ask)" });
+    expect(document.activeElement).toBe(closeHandle);
+
+    fireEvent.click(closeHandle);
+    expect(screen.getByTestId("margin-sheet")).toHaveAttribute("data-expanded", "false");
+    expect(document.activeElement).toBe(
+      screen.getByRole("button", { name: "Open review panel (1 open ask)" })
+    );
+  } finally {
+    view.unmount();
+    restoreMatchMedia();
+  }
+});
+
+// D5 (b): Comment opens the sheet, then fireEvent.click on the handle closes it, leaving focus on
+// the handle rather than returning it to Comment.
+test("D5 (b): when Comment opens the sheet, fireEvent.click on the handle closes it and leaves focus on the handle", () => {
+  const restoreMatchMedia = compactMatchMedia();
+  const queryClient = new QueryClient({
+    defaultOptions: { mutations: { retry: false }, queries: { retry: false } },
+  });
+  const view = render(
+    <QueryClientProvider client={queryClient}>
+      <KeymapProvider>
+        <CompactSheetHarness
+          outside={({ openComment }) => (
+            <button onClick={openComment} type="button">
+              Comment
+            </button>
+          )}
+        />
+      </KeymapProvider>
+    </QueryClientProvider>
+  );
+  try {
+    const comment = screen.getByRole("button", { name: "Comment" });
+    comment.focus();
+    fireEvent.click(comment);
+    expect(screen.getByTestId("margin-sheet")).toHaveAttribute("data-expanded", "true");
+
+    const closeHandle = screen.getByRole("button", { name: "Close review panel (1 open ask)" });
+    fireEvent.click(closeHandle);
+    expect(screen.getByTestId("margin-sheet")).toHaveAttribute("data-expanded", "false");
+    expect(document.activeElement).toBe(
+      screen.getByRole("button", { name: "Open review panel (1 open ask)" })
+    );
+  } finally {
+    view.unmount();
+    restoreMatchMedia();
+  }
+});
+
+// D5 (c): opening through the margin's own open call while focus stands on button E outside the
+// sheet, then closing by Escape from a sheet control outside the composer, gives focus back to E.
+test("D5 (c): closing an externally opened sheet with Escape from a sheet control returns focus to E", async () => {
+  const user = userEvent.setup();
+  const restoreMatchMedia = compactMatchMedia();
+  const queryClient = new QueryClient({
+    defaultOptions: { mutations: { retry: false }, queries: { retry: false } },
+  });
+  let openSheet: (() => void) | undefined;
+  const view = render(
+    <QueryClientProvider client={queryClient}>
+      <KeymapProvider>
+        <CompactSheetHarness
+          onReady={({ open }) => {
+            openSheet = open;
+          }}
+          outside={() => <button type="button">E</button>}
+        />
+      </KeymapProvider>
+    </QueryClientProvider>
+  );
+  try {
+    const external = screen.getByRole("button", { name: "E" });
+    external.focus();
+    expect(document.activeElement).toBe(external);
+
+    act(() => openSheet?.());
+    expect(screen.getByTestId("margin-sheet")).toHaveAttribute("data-expanded", "true");
+
+    // Send Escape from a sheet control outside the composer (the Comments tab).
+    const commentsTab = screen.getByRole("tab", { name: "Comments" });
+    act(() => commentsTab.focus());
+    expect(document.activeElement).toBe(commentsTab);
+    await user.keyboard("{Escape}");
+
+    expect(screen.getByTestId("margin-sheet")).toHaveAttribute("data-expanded", "false");
+    expect(document.activeElement).toBe(external);
+  } finally {
+    view.unmount();
+    restoreMatchMedia();
   }
 });

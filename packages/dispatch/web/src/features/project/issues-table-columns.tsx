@@ -57,6 +57,10 @@ declare module "@tanstack/react-table" {
     /** A header whose words wrap onto a second line rather than be cut, in a column narrower
      *  than its words on one line. */
     wrap?: boolean;
+    /** The column's name where its header draws no words, as Delivery's colour column's empty
+     *  header: the Columns menu names the column's tick box and its controls by it
+     *  (`components/ColumnsMenu.tsx`), and by the header's words where it has none. */
+    name?: string;
     /** The types for the declaration's own parameters, which it does not otherwise use. */
     value?: [TData, TValue];
   }

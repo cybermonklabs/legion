@@ -1,4 +1,13 @@
-import { type BoardColumn, type IssueStatus, issueStatuses, statusLabel } from "./board-model";
+import type { IssueSummary } from "../../api/types";
+import { issuePriority } from "../issue/issue-priority";
+import {
+  type BoardColumn,
+  type IssueStatus,
+  issueStatuses,
+  laneLabel,
+  type PriorityLane,
+  statusLabel,
+} from "./board-model";
 
 /** Where keyboard focus sits on the board: `index: null` is the column or rail itself. */
 export interface BoardFocus {
@@ -100,6 +109,53 @@ export function keyboardMove(
       return status === undefined ? undefined : { status, insertionIndex: 0 };
     }
   }
+}
+
+/** One destination slot in a board card's Move menu: its `moveIssue`/`moveIssueToLane`
+ *  insertion index (counting the visible destination cell without the moving card) and its
+ *  button's accessible name. */
+export interface BoardPlace {
+  readonly insertionIndex: number;
+  readonly label: string;
+}
+
+/**
+ * The insertion slots the Move menu lists for `issue` in `targetStatus` (and `targetLane` when
+ * swimlanes are on; `undefined` on the flat board). `visible` is the board's visible cards in
+ * display order; `others` are those in the chosen destination cell excluding `issue`.
+ *
+ * A collapsed rail (`isCollapsed(targetStatus)`) offers one append slot (`insertionIndex =
+ * others.length`, matching `resolveDropTarget` in `board-model.ts`); an expanded column offers
+ * index `0` (`to top of <dest>`) and `i + 1` after each card `c` at index `i` of `others`
+ * (`after <c.key> in <dest>`).
+ */
+export function placesIn(
+  visible: readonly IssueSummary[],
+  issue: IssueSummary,
+  targetStatus: IssueStatus,
+  targetLane: PriorityLane | undefined,
+  isCollapsed: (status: IssueStatus) => boolean
+): BoardPlace[] {
+  const others = visible.filter(
+    (entry) =>
+      entry.key !== issue.key &&
+      entry.status === targetStatus &&
+      (targetLane === undefined || issuePriority(entry).level === targetLane)
+  );
+  const dest =
+    targetLane === undefined
+      ? statusLabel(targetStatus)
+      : `${laneLabel(targetLane)}, ${statusLabel(targetStatus)}`;
+  if (isCollapsed(targetStatus)) {
+    return [{ insertionIndex: others.length, label: `Move ${issue.key} to ${dest}` }];
+  }
+  return [
+    { insertionIndex: 0, label: `Move ${issue.key} to top of ${dest}` },
+    ...others.map((other, index) => ({
+      insertionIndex: index + 1,
+      label: `Move ${issue.key} after ${other.key} in ${dest}`,
+    })),
+  ];
 }
 
 /** What the live region reads after a move: `"CORE-12 → Todo, position 2 of 5"`, or

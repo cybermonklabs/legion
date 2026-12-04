@@ -89,6 +89,7 @@ export const SURFACE_CONTROLS: Record<SurfaceName, readonly ControlName[]> = {
     CONTROL.searchBox,
     CONTROL.panelTrigger,
     CONTROL.chip,
+    CONTROL.columnsMenu,
     CONTROL.columnFilter,
     CONTROL.dataTable,
   ],

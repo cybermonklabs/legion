@@ -127,6 +127,11 @@ export interface DataTableOptions<Row> {
    *  an unmeasured row at 64 px until it is drawn. A group's heading is counted at 48 px either
    *  way. */
   readonly rowHeight?: number;
+  /** Whether a column's edge resizes it: TanStack's `enableColumnResizing`, so where it is false
+   *  no column can resize (`getCanResize`), no header draws its edge and the Columns menu offers
+   *  no width step (`ColumnsMenu`). A table given none resizes its columns. The priorities table
+   *  passes false on a phone, which draws no edge (`PrioritiesTable`). */
+  readonly resizable?: boolean;
   /** The selected rows, by id. A table without it selects nothing; one with it selects leaf
    *  rows, never a group's heading. */
   readonly selection?: {
@@ -216,6 +221,7 @@ export function useDataTable<Row>({
   onGroupingChange,
   onPaginationChange,
   onSortingChange,
+  resizable = true,
   rowHeight = 64,
   rows,
   search,
@@ -242,6 +248,7 @@ export function useDataTable<Row>({
     getRowId,
     onColumnSizingChange: layout.setSizing,
     onColumnOrderChange: layout.setOrder,
+    enableColumnResizing: resizable,
     columnResizeMode: "onChange",
     onSortingChange,
     onGroupingChange,
