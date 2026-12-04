@@ -245,7 +245,7 @@ export function LegionDaemonsSection(): ReactNode {
 
   return (
     <section aria-labelledby="legion-daemons-heading" data-legion-daemons>
-      <h2 className={`text-xl font-semibold ${textPrimaryOnCanvas}`} id="legion-daemons-heading">
+      <h2 className="text-xl font-semibold text-rose-700 dark:text-rose-300" id="legion-daemons-heading">
         Legion
       </h2>
       <p className={`mt-1 text-sm ${textSecondaryOnCanvas}`}>
