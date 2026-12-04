@@ -746,7 +746,7 @@ func messageDeliveryReceipt(
 }
 
 // completeMessageDelivery records what a targeted delivery did and appends its message.delivery
-// receipt. At the exit cutoff it instead leaves a still-owned attempt pending for the sweep.
+// receipt.
 func (s *server) completeMessageDelivery(
 	ctx context.Context,
 	message model.Message,
@@ -754,21 +754,13 @@ func (s *server) completeMessageDelivery(
 	pending pendingMessageDelivery,
 	outcome sendOutcome,
 ) (model.MessageDelivery, error) {
-	if outcome.queueCutoff != nil {
-		waiting, err := s.releaseMessageDeliveryClaim(ctx, message, pending, 0)
-		if !errors.Is(err, pgx.ErrNoRows) {
-			return waiting, err
-		}
-		// The same fence below cannot match a row the release did not own. Read the actual
-		// row and pay its receipt if the recipient answered while this sender held the claim.
-	}
 	state, failure := deliveryOutcome(outcome.failure, outcome.queued)
 	// The receipt this send owes, read off the row it is about to write.
 	receipt := messageDeliveryReceipt(message, actor, model.MessageDelivery{
 		MessageID: message.ID, Attempt: pending.attempt, Delivery: pending.resolved.Delivery,
 		SessionID: pending.resolved.attemptSessionID, State: state, Duplicate: outcome.duplicate, Error: failure,
 	}, pending.resolved.title)
-	return settleDeliveryAttempt(ctx, s, receipt,
+	return s.settleMessageDelivery(ctx, message, actor, pending, receipt,
 		func(ctx context.Context, tx pgx.Tx) (model.MessageDelivery, error) {
 			settled, err := scanMessageDelivery(tx.QueryRow(ctx, `
 				update message_deliveries set envelope_id = $4, state = $5, error = $6, duplicate = $7
@@ -778,6 +770,25 @@ func (s *server) completeMessageDelivery(
 			))
 			return settled, err
 		},
+		// The session this attempt reached, in the transaction that records that it did and
+		// under the receipt that records it (graphstore.QueueReached): an attempt the listener
+		// took, sent or queued (model.DeliveryTaken), is a delivery and its session is a node
+		// from this moment, a pending or failed one reached nobody and writes nothing.
+		func(b *store.WriteBatch, settled model.MessageDelivery) error {
+			return graphstore.QueueReached(b, settled.State, settled.SessionID, actor, settled.CreatedAt, graphstore.LatestEvent)
+		},
+	)
+}
+
+// settleMessageDelivery reads the actual attempt if settle is nil or did not write the row.
+// It then appends only the receipt still owed for a reply under this sender's claim.
+func (s *server) settleMessageDelivery(
+	ctx context.Context, message model.Message, actor model.Actor, pending pendingMessageDelivery,
+	receipt model.Event,
+	settle func(context.Context, pgx.Tx) (model.MessageDelivery, error),
+	stated func(*store.WriteBatch, model.MessageDelivery) error,
+) (model.MessageDelivery, error) {
+	return settleDeliveryAttempt(ctx, s, receipt, settle,
 		func(ctx context.Context, tx pgx.Tx) (model.MessageDelivery, bool, *string, error) {
 			var mine bool
 			answered, err := scanMessageDelivery(tx.QueryRow(ctx, `
@@ -789,13 +800,7 @@ func (s *server) completeMessageDelivery(
 		func(answered model.MessageDelivery) model.Event {
 			return messageDeliveryReceipt(message, actor, answered, pending.resolved.title)
 		},
-		// The session this attempt reached, in the transaction that records that it did and
-		// under the receipt that records it (graphstore.QueueReached): an attempt the listener
-		// took, sent or queued (model.DeliveryTaken), is a delivery and its session is a node
-		// from this moment, a pending or failed one reached nobody and writes nothing.
-		func(b *store.WriteBatch, settled model.MessageDelivery) error {
-			return graphstore.QueueReached(b, settled.State, settled.SessionID, actor, settled.CreatedAt, graphstore.LatestEvent)
-		},
+		stated,
 	)
 }
 
@@ -935,7 +940,19 @@ func (s *server) deliverMessageResuming(
 			return model.MessageDelivery{}, err
 		}
 		if held {
-			outcome = s.queueForUnknownSession(ctx, message, pending, key, wanted, outcome.failure)
+			var cutoff error
+			outcome, cutoff = s.queueForUnknownSession(ctx, message, pending, key, wanted, outcome.failure)
+			if cutoff != nil {
+				waiting, released, err := s.releaseMessageDeliveryClaim(ctx, message, pending, 0)
+				if err != nil || released {
+					return waiting, err
+				}
+				// The row changed while the publish was in flight. Read it under the receipt's
+				// owner lock, without attempting to settle it using the publish result.
+				owner := messageEvent(message, "message.delivery", actor,
+					model.MessageDeliveryEventPayload{Target: messageTarget(message.Target)})
+				return s.settleMessageDelivery(ctx, message, actor, pending, owner, nil, nil)
+			}
 		}
 	}
 	return s.completeMessageDelivery(ctx, message, actor, pending, outcome)
@@ -1017,21 +1034,18 @@ const roleHolderWait = bus.KeptRoleWindow
 func (s *server) awaitRoleHolder(
 	ctx context.Context, message model.Message, pending pendingMessageDelivery,
 ) (model.MessageDelivery, bool, error) {
-	waiting, err := s.releaseMessageDeliveryClaim(ctx, message, pending, roleHolderWait)
-	if errors.Is(err, pgx.ErrNoRows) {
-		return model.MessageDelivery{}, false, nil
-	}
-	return waiting, err == nil, err
+	return s.releaseMessageDeliveryClaim(ctx, message, pending, roleHolderWait)
 }
 
 // releaseMessageDeliveryClaim gives up only the claim this sender holds on a pending attempt.
-// maxAge bounds the role-holder wait; zero leaves age to the sweep's own predicate.
+// maxAge bounds the role-holder wait; zero leaves age to the sweep's own predicate. If the
+// claim or age no longer matches, it returns released=false and no error.
 func (s *server) releaseMessageDeliveryClaim(
 	ctx context.Context, message model.Message, pending pendingMessageDelivery, maxAge time.Duration,
-) (model.MessageDelivery, error) {
+) (model.MessageDelivery, bool, error) {
 	tx, err := s.begin(ctx)
 	if err != nil {
-		return model.MessageDelivery{}, err
+		return model.MessageDelivery{}, false, err
 	}
 	defer tx.Rollback(ctx)
 	waiting, err := scanMessageDelivery(tx.QueryRow(ctx, `
@@ -1041,13 +1055,16 @@ func (s *server) releaseMessageDeliveryClaim(
 		returning `+messageDeliveryColumns,
 		message.ID, pending.attempt, pending.claimedAt, maxAge.Seconds(),
 	))
+	if errors.Is(err, pgx.ErrNoRows) {
+		return model.MessageDelivery{}, false, nil
+	}
 	if err != nil {
-		return model.MessageDelivery{}, err
+		return model.MessageDelivery{}, false, err
 	}
 	if err := tx.Commit(ctx); err != nil {
-		return model.MessageDelivery{}, err
+		return model.MessageDelivery{}, false, err
 	}
-	return waiting, nil
+	return waiting, true, nil
 }
 
 // messageReplyInput is the body of POST /api/v1/messages/{id}/reply and of POST

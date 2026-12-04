@@ -2,6 +2,7 @@ package api
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"net/http"
 	"strings"
@@ -52,12 +53,13 @@ func TestDispatchQueuedPublishesStopWaitingAtExitDeadline(t *testing.T) {
 			served := register(http.NewServeMux(), lifetime, Deps{AgentPublisher: publisher})
 
 			pending := pendingMessageDelivery{resolved: ResolvedMention{attemptSessionID: "ses_stalled", Delivery: "send"}}
-			queue := func(key string) sendOutcome {
+			queue := func(key string) (sendOutcome, error) {
 				return served.queueForUnknownSession(t.Context(), model.Message{Body: "queue this"}, pending,
 					key, contracts.ExpectsReplyOptional, "no live session ses_stalled")
 			}
 			type result struct {
 				outcome sendOutcome
+				cutoff  error
 				at      time.Time
 			}
 			publishing, published := make(chan uint64, 1), make(chan result, 1)
@@ -65,8 +67,8 @@ func TestDispatchQueuedPublishesStopWaitingAtExitDeadline(t *testing.T) {
 			defer settled()
 			run := func() {
 				publishing <- goroutinetest.ID()
-				outcome := queue("msg-1:send")
-				published <- result{outcome, time.Now()}
+				outcome, cutoff := queue("msg-1:send")
+				published <- result{outcome: outcome, cutoff: cutoff, at: time.Now()}
 				<-settling // The detached join must still wait for work after the publish.
 			}
 			if row.detached {
@@ -78,7 +80,7 @@ func TestDispatchQueuedPublishesStopWaitingAtExitDeadline(t *testing.T) {
 			awaitParked(t, "the queued publish", id, "select", "(*server).publishQueuedMessage", func() string {
 				select {
 				case got := <-published:
-					return fmt.Sprintf("the queued publish finished before shutdown: %+v", got.outcome)
+					return fmt.Sprintf("the queued publish finished before shutdown: %+v, cutoff %v", got.outcome, got.cutoff)
 				default:
 					return ""
 				}
@@ -119,8 +121,8 @@ func TestDispatchQueuedPublishesStopWaitingAtExitDeadline(t *testing.T) {
 				t.Fatalf("publish returned %s after the exit deadline, want between 0 and 1s", late)
 			}
 			if got.outcome.queued || got.outcome.duplicate || got.outcome.envelopeID != nil ||
-				got.outcome.failure != "" || got.outcome.queueCutoff != errQueuedPublishWaitAtExit {
-				t.Fatalf("cutoff recorded %+v, want a recoverable unconfirmed publish with no envelope ID", got.outcome)
+				got.outcome.failure != "" || !errors.Is(got.cutoff, errQueuedPublishWaitAtExit) {
+				t.Fatalf("cutoff recorded %+v, cutoff %v; want a recoverable unconfirmed publish with no envelope ID", got.outcome, got.cutoff)
 			}
 			testnats.RequireLockHeld(t, conn)
 			if row.detached {
@@ -132,13 +134,14 @@ func TestDispatchQueuedPublishesStopWaitingAtExitDeadline(t *testing.T) {
 			} else {
 				// A later HTTP call or recipient must not take another publish wait after cutoff.
 				var late sendOutcome
+				var cutoff error
 				testnats.AnswersWithin(t, time.Second, "a publish started after the exit deadline", func() error {
-					late = queue("msg-2:send")
+					late, cutoff = queue("msg-2:send")
 					return nil
 				})
 				if late.queued || late.duplicate || late.envelopeID != nil ||
-					late.failure != "" || late.queueCutoff != errQueuedPublishNotStartedAtExit {
-					t.Fatalf("late queue call recorded %+v, want a recoverable cutoff before any publish", late)
+					late.failure != "" || !errors.Is(cutoff, errQueuedPublishNotStartedAtExit) {
+					t.Fatalf("late queue call recorded %+v, cutoff %v; want a recoverable cutoff before any publish", late, cutoff)
 				}
 			}
 			settled()

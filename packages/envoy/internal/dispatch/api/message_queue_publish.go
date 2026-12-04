@@ -64,35 +64,34 @@ func (s *server) mayQueueForUnknownSession(
 // this publish and its settle, or a Retry in the same mode - is the duplicate the stream reports,
 // not a second copy.
 //
-// The attempt settles failed on an ordinary publish error. If the exit deadline stops the
-// publish from starting or stops Dispatch waiting for it, the sweep can resume the same attempt
-// under the same key. A publish that started may still have stored the message.
+// An ordinary publish error becomes a failed outcome. An exit cutoff is returned separately:
+// the sweep can resume the same attempt under the same key, and a publish that started may
+// still have stored the message.
 func (s *server) queueForUnknownSession(
 	ctx context.Context, message model.Message, pending pendingMessageDelivery, key string,
 	wanted contracts.ExpectsReply, failure string,
-) sendOutcome {
+) (sendOutcome, error) {
 	envelope := queuedEnvelope(listenerSendInput(
 		pending.resolved.attemptSessionID, pending.resolved.Delivery, message.Body, key,
 		pending.urgency, wanted, pending.frame, false,
 	))
 	// The listener refuses to store an envelope that does not validate, and so does this.
 	if err := envelope.Validate(); err != nil {
-		return sendOutcome{failure: queueFailure(failure, err)}
+		return sendOutcome{failure: queueFailure(failure, err)}, nil
 	}
 	duplicate, err := s.publishQueuedMessage(ctx, envelope)
-	switch err {
-	case errQueuedPublishNotStartedAtExit, errQueuedPublishWaitAtExit:
-		return sendOutcome{queueCutoff: err}
-	case nil:
-	default:
-		return sendOutcome{failure: queueFailure(failure, err)}
+	if err != nil {
+		if errors.Is(err, errQueuedPublishNotStartedAtExit) || errors.Is(err, errQueuedPublishWaitAtExit) {
+			return sendOutcome{}, err
+		}
+		return sendOutcome{failure: queueFailure(failure, err)}, nil
 	}
 	// A duplicate names an envelope JetStream discarded, so the attempt records none, as a send's
 	// does.
 	if duplicate {
-		return sendOutcome{duplicate: true, queued: true}
+		return sendOutcome{duplicate: true, queued: true}, nil
 	}
-	return sendOutcome{envelopeID: &envelope.EventID, queued: true}
+	return sendOutcome{envelopeID: &envelope.EventID, queued: true}, nil
 }
 
 var (

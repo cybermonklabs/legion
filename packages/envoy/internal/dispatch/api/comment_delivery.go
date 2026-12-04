@@ -113,15 +113,12 @@ func (s *server) resolveMentionTarget(
 // running one (queued), and the failure to record otherwise. roleNotKept says that failure is the
 // listener's refusal of a send marked with a role no session holds live, which kept nothing
 // (dispatchenvoy.ErrRoleNotKept). The sender can let the delivery sweep retry the same attempt.
-// queueCutoff says the server reached its exit deadline before it could start or confirm a
-// queued-message publish. The attempt is still owed, not failed.
 type sendOutcome struct {
 	envelopeID  *string
 	duplicate   bool
 	queued      bool
 	failure     string
 	roleNotKept bool
-	queueCutoff error
 }
 
 // sendResolvedDelivery sends one already-resolved delivery and reports what the listener did.

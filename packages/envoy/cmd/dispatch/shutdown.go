@@ -187,8 +187,8 @@ func serveUntilStopped(ctx context.Context, cancel context.CancelFunc, server *h
 // wait on that database too, and its row's heartbeat stops with the process
 // instead. The HTTP drain's share (httpDrain), the document service's timeout and the wait for
 // the outbox run on c, the wall clock in production (serveUntilStopped), so a test moves a fake
-// clock through them (TestShutdownGivesUpOnAnOutboxThatNeverStopsAtItsBudget); the health probes
-// and the pauses between them (waitUntilIdle, closePool) run on the wall clock.
+// clock through them (TestShutdownGivesUpOnAnOutboxThatNeverStopsByTheExitDeadline); the health
+// probes and the pauses between them (waitUntilIdle, closePool) run on the wall clock.
 func shutdown(c clock.Clock, server *http.Server, documentService *docs.Service, pool *store.Pool, waitBackground, waitIntakes, deregister func(), outboxStopped <-chan struct{}, httpDrain time.Duration, exitDeadline time.Time) {
 	drained := make(chan struct{})
 	go func() {

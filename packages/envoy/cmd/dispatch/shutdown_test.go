@@ -752,9 +752,9 @@ func TestShutdownWaitsForTheOutboxToReleaseThePublisherHold(t *testing.T) {
 // A graceful stop waits for the events outbox until the serving exit deadline and no longer,
 // even if waiting from a new shutdown start would give it more time. Shutdown reads the
 // outbox only through outboxStopped, so one that never closes is an outbox that never stops.
-// The fake clock reaches the supplied deadline once the wait is armed: shutdown then warns
-// with that deadline, closes the pool and returns.
-func TestShutdownGivesUpOnAnOutboxThatNeverStopsAtItsBudget(t *testing.T) {
+// Once the wait is armed, the fake's wall clock moves past the deadline. Shutdown warns with
+// the supplied deadline, closes the pool and returns.
+func TestShutdownGivesUpOnAnOutboxThatNeverStopsByTheExitDeadline(t *testing.T) {
 	// Not parallel: it swaps the process-wide default logger (logtest.SetDefault).
 	database := storetest.Open(t)
 	documentService := docs.New(docs.Deps{Store: database, Events: events.NewBroker()})
@@ -778,6 +778,9 @@ func TestShutdownGivesUpOnAnOutboxThatNeverStopsAtItsBudget(t *testing.T) {
 		t.Fatal("shutdown returned before its wait for the outbox reached the exit deadline, with the outbox not stopped")
 	default:
 	}
+	// Set fires the timer at its armed moment. Step Now ahead first so even a warning written
+	// as the timer fires cannot confuse Now with the configured deadline.
+	fake.StepWall(time.Second)
 	fake.Set(exitDeadline)
 	testwait.Receive(t, "shutdown to return once its wait for the outbox reached the exit deadline", done)
 	line := logged.Lines("dispatch: close the pool with the events outbox still stopping")
