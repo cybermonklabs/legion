@@ -497,8 +497,8 @@ func TestFileReplacementWithNoTokenIsTakenCountedAndLogged(t *testing.T) {
 	if sample, want := unguardedFileReplacementSample(t, registry), unguardedFileReplacementsMetric+" 1"; sample != want {
 		t.Fatalf("the file counter reads %q, want %q: the one replacement naming no token", sample, want)
 	}
-	if sample := unguardedReplacementSample(t, registry); sample != "" {
-		t.Fatalf("the documents' counter reads %q, want no document replacement counted", sample)
+	if sample, want := unguardedReplacementSample(t, registry), unguardedReplacementsMetric+" 0"; sample != want {
+		t.Fatalf("the documents' counter reads %q, want %q: no document replacement counted", sample, want)
 	}
 	var lines []string
 	for line := range strings.Lines(logs.String()) {

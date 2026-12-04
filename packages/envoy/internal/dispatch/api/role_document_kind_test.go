@@ -328,8 +328,9 @@ func approveTheFileByPlanReview(t *testing.T, database *store.Store, deps Deps, 
 // An R15 conversion of a role file into its document replaced a file, which has no token to name,
 // and was seeded as a create is, so it counts no unguarded replacement and logs none
 // (noteUnguardedReplacement): envoy_dispatch_document_replacements_unguarded_total is the signal
-// for bringing back the refusal of a replacement that names no token (unguarded_replacements.go).
-// The upload that then replaces the document the conversion made, naming no token, is such a
+// for bringing back the refusal of a replacement that names no token (unguarded_replacements.go),
+// and its sample line reads 0 after the conversion, as it does from the server's start. The
+// upload that then replaces the document the conversion made, naming no token, is such a
 // replacement, and counts and logs one (#4775).
 func TestARoleFilesConversionCountsNoUnguardedReplacement(t *testing.T) {
 	// Not parallel: it swaps the default logger (captureLog, logtest.SetDefault).
@@ -348,12 +349,8 @@ func TestARoleFilesConversionCountsNoUnguardedReplacement(t *testing.T) {
 	}
 	counted := func(want int, after string) {
 		t.Helper()
-		sample := unguardedReplacementSample(t, registry)
-		if want == 0 && sample != "" && sample != unguardedReplacementsMetric+" 0" {
-			t.Errorf("after %s the counter reads %q, want no unguarded replacement", after, sample)
-		}
-		if want > 0 && sample != fmt.Sprintf("%s %d", unguardedReplacementsMetric, want) {
-			t.Errorf("after %s the counter reads %q, want %d", after, sample, want)
+		if sample, line := unguardedReplacementSample(t, registry), fmt.Sprintf("%s %d", unguardedReplacementsMetric, want); sample != line {
+			t.Errorf("after %s the counter reads %q, want %q", after, sample, line)
 		}
 		if lines := strings.Count(logged.String(), unguardedReplacementMessage); lines != want {
 			t.Errorf("after %s the log holds %d unguarded replacement lines, want %d", after, lines, want)

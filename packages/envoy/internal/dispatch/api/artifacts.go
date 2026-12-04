@@ -964,6 +964,10 @@ func (s *server) storeArtifact(
 	// the event this upload queues below: that event is the cause every node and tuple of the
 	// pass carries, and no tuple may be updated once appended.
 	var indexedBlocks graphstore.Uncaused
+	// repaired says the document's write replaced a live tree outside the Proof schema, which the
+	// write knows under its own locks (docs.WrittenText.Repaired): a repair, counted once it
+	// commits apart from the replacements that name no token (noteDocumentRepair).
+	var repaired bool
 	// A first upload under a name the owner holds nothing under replaces nothing, so a token names
 	// a version that is not there: the caller read something this owner does not hold, or another
 	// writer has taken the name since. The caller believed its write was conditional, so it is
@@ -981,8 +985,8 @@ func (s *server) storeArtifact(
 		// it was before #3000, and counted once it commits (noteUnguardedReplacement): the refusal
 		// of a missing token comes back once every deployed client sends one (INFRA-4980). A
 		// repair - a live tree outside the Proof schema, which has no token for anyone to name -
-		// names none by design. A role file converted above has no live document tree to replace,
-		// so its text is seeded, as a new document's is.
+		// names none by design, and is counted apart (noteDocumentRepair). A role file converted
+		// above has no live document tree to replace, so its text is seeded, as a new document's is.
 		written, err := docs.WriteDocumentText(documentCtx, s.deps.Docs, artifact.ID, string(input.content), actor, documentSummary, created || converted, input.precondition)
 		if err != nil {
 			// The document service knows the tree a token missed and nothing of this route's
@@ -992,6 +996,7 @@ func (s *server) storeArtifact(
 			return
 		}
 		documentMarkdown, version, documentReadBack, documentChanges, indexedBlocks = written.Markdown, written.Version, written.ReadBack, written.Changes, written.Blocks
+		repaired = written.Repaired
 	} else {
 		// An upload over a file or an image that already exists names the token of the version
 		// it is replacing, as a document's does, checked here under the owner's lock against the
@@ -1132,12 +1137,17 @@ func (s *server) storeArtifact(
 		s.writeHandlerError(w, r, err)
 		return
 	}
-	// A conversion seeds a live tree instead of replacing either kind of content unchecked.
+	// A conversion seeds a live tree instead of replacing either kind of content unchecked. A
+	// repair names no token by design, and is counted apart from the replacements a refusal of a
+	// missing token would refuse.
 	if !created && !converted && input.precondition == nil {
-		if kind == "doc" {
-			s.noteUnguardedReplacement(artifact)
-		} else {
+		switch {
+		case kind != "doc":
 			s.noteUnguardedFileReplacement(artifact)
+		case repaired:
+			s.noteDocumentRepair(artifact)
+		default:
+			s.noteUnguardedReplacement(artifact)
 		}
 	}
 	if kind == "doc" {

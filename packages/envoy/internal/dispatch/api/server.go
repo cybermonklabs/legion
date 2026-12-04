@@ -621,9 +621,12 @@ type server struct {
 	going   GoingCatalogue
 	goingV2 GoingCatalogue
 	// unguardedReplacements counts the document replacements stored naming no token
-	// (noteUnguardedReplacement), and unguardedFileReplacements the file and picture ones
-	// (noteUnguardedFileReplacement); nil, which counts nothing, where Deps.Metrics is nil.
+	// (noteUnguardedReplacement), documentRepairs the repairs of documents outside the Proof
+	// schema (noteDocumentRepair), and unguardedFileReplacements the file and picture
+	// replacements stored naming no token (noteUnguardedFileReplacement); nil, which counts
+	// nothing, where Deps.Metrics is nil.
 	unguardedReplacements     *metrics.Counter
+	documentRepairs           *metrics.Counter
 	unguardedFileReplacements *metrics.Counter
 	// resultRolesNamed counts the result writes whose body named a role (noteResultRoleNamed); nil,
 	// which counts nothing, where Deps.Metrics is nil.
@@ -1203,6 +1206,7 @@ func register(mux RouteMux, lifetime context.Context, deps Deps) *server {
 	s.mentions = s.startMentionSender()
 	s.registerHeldGauges(deps.Metrics)
 	s.unguardedReplacements = registerUnguardedReplacements(deps.Metrics)
+	s.documentRepairs = registerDocumentRepairs(deps.Metrics)
 	s.unguardedFileReplacements = registerUnguardedFileReplacements(deps.Metrics)
 	s.resultRolesNamed = registerResultRolesNamed(deps.Metrics)
 	s.searchRecordFailures = registerSearchRecordFailures(deps.Metrics)

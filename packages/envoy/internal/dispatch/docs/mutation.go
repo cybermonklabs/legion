@@ -846,6 +846,9 @@ func (s *Service) ReplaceText(ctx context.Context, artifactID, markdown string, 
 	// its layout, which a warm operation hands the room's update observer with it
 	// (replicaRendering), so taking it costs the observer no render either.
 	var written renderedTree
+	// repaired says this write replaced a tree outside the Proof schema, which it knows only under
+	// the locks the operation holds; the ledger records it beside the rendering (noteRepaired).
+	var repaired bool
 	err = s.applyLiveOperation(ctx, artifactID, actor, &written, func(doc *crdt.Doc, start pmdoc.ValidDocument, transact func(func(*crdt.Transaction))) error {
 		fragment := doc.GetXmlFragment(fragmentName)
 		valid, err := startTree(start, doc)
@@ -859,6 +862,7 @@ func (s *Service) ReplaceText(ctx context.Context, artifactID, markdown string, 
 		// A tree holding an element this build does not know (ErrDocNewerContent) is refused, as
 		// applyLive refuses it before this runs, so no replacement deletes that element.
 		repairing := errors.Is(err, ErrDocOutsideSchema)
+		repaired = repairing
 		if err != nil && !repairing {
 			return err
 		}
@@ -877,7 +881,8 @@ func (s *Service) ReplaceText(ctx context.Context, artifactID, markdown string, 
 		// upload is the only way to repair the document, so a repair names no token, and one
 		// that names a token names a token this document has never had. That token is refused
 		// rather than dropped, since a dropped guard tells the caller its write was conditional
-		// when nothing had checked it.
+		// when nothing had checked it. The upload route counts a repair it stores apart from the
+		// replacements that name no token (api's noteDocumentRepair, WrittenText.Repaired).
 		if repairing {
 			if precondition != nil {
 				return ErrPreconditionUnavailable
@@ -1029,14 +1034,19 @@ func (s *Service) ReplaceText(ctx context.Context, artifactID, markdown string, 
 		}
 		return "", wrapUnlessTooLarge(err, "replace live document")
 	}
+	ledger := ledgerFrom(ctx)
 	// The parse read its markdown back already, to refuse a document that reads back otherwise;
 	// the rest of the request reads the rendering through that parse rather than making a second
 	// one of it (Ledger.ReadBackOf).
-	ledgerFrom(ctx).wroteReadBack(artifactID, read)
+	ledger.wroteReadBack(artifactID, read)
 	// The version the caller queues of this rendering records the schema version that reads the
 	// tree it was rendered from, the replacement as parsed (Ledger.SchemaVersionOf): a write the
 	// document already held stores that rendering too.
-	ledgerFrom(ctx).wroteWholeText(artifactID, canonical, written.tree)
+	ledger.wroteWholeText(artifactID, canonical, written.tree)
+	// A repair is noted on that record, which this write has just made its own (noteRepaired).
+	if repaired {
+		ledger.noteRepaired(artifactID)
+	}
 	return canonical, nil
 }
 

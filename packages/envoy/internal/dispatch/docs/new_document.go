@@ -199,6 +199,11 @@ func stringOf(value *string) string {
 // schedules once the transaction has committed (Service.ScheduleSettlement). Every write does but
 // the seed of a document CreateDocument creates whose tree a settlement has nothing to write into
 // (seedOwesSettlement), which records nothing owed (SeedText).
+//
+// Repaired is whether the write replaced a live tree outside the Proof schema, which has no token
+// to name: a repair, which ReplaceText knows under the write's own locks and records on the ledger
+// (Ledger.noteRepaired). The upload route counts a repair apart from a replacement that names no
+// token (INFRA-4980). A seed repairs nothing.
 type WrittenText struct {
 	Markdown       string
 	Version        model.Version
@@ -207,6 +212,7 @@ type WrittenText struct {
 	Blocks         graphstore.Uncaused
 	Node           graphstore.Uncaused
 	OwesSettlement bool
+	Repaired       bool
 }
 
 // WriteDocumentText writes markdown as the whole text of the document artifactID and queues it as
@@ -222,7 +228,9 @@ type WrittenText struct {
 // and indexes the version's references. ctx is the context Join returned: every read runs in the
 // transaction it joined, and every write is queued on its ledger. It answers whether the write
 // left the document owing a settlement (WrittenText.OwesSettlement): a replacement does, and so
-// does a seed, unless CreateDocument made it and its tree needs no settlement (SeedText).
+// does a seed, unless CreateDocument made it and its tree needs no settlement (SeedText). It
+// answers too whether the replacement repaired a tree outside the Proof schema, as ReplaceText
+// noted on the ledger (WrittenText.Repaired), which the upload route counts apart from those.
 //
 // It appends no event, so it states none of Blocks: the caller appends them under the event
 // that records the write (graphstore.QueueCaused). An upload appends its event after any
@@ -263,7 +271,10 @@ func WriteDocumentText(ctx context.Context, documents API, artifactID, markdown 
 		return WrittenText{}, err
 	}
 	owes := !created || ledger.seedOwes(artifactID)
-	return WrittenText{Markdown: stored, Version: version, ReadBack: readBack, Changes: changes, Blocks: blocks, OwesSettlement: owes}, nil
+	return WrittenText{
+		Markdown: stored, Version: version, ReadBack: readBack, Changes: changes, Blocks: blocks, OwesSettlement: owes,
+		Repaired: ledger.repairedOf(artifactID, stored),
+	}, nil
 }
 
 // CreateDocument creates a markdown document with no request behind it: it queues row's insert

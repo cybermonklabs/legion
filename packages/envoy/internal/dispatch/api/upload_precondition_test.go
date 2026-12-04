@@ -307,7 +307,7 @@ func TestUploadNamingABaseBehindTheDocumentIsRefusedAndWritesNothing(t *testing.
 
 // unguardedReplacementSample is the sample line of the no-token replacement counter in a /metrics
 // body, "" when the body holds none: the counter carries no label, so it has one series, which
-// appears with the first replacement it counts.
+// registration declares at 0 (registerUnguardedReplacements).
 func unguardedReplacementSample(t *testing.T, registry *metrics.Registry) string {
 	t.Helper()
 	for line := range strings.Lines(scrape(t, registry)) {
@@ -361,8 +361,8 @@ func TestUploadReplacingADocumentWithNoTokenIsTakenCountedAndLogged(t *testing.T
 	handler, database, _ := newTestServer(t, testServerOptions{settle: time.Hour, metrics: registry})
 	issue := createArtifactIssue(t, handler)
 	artifactID := seedUploadedDocument(t, handler, issue.Key, "notes.md", "# Notes\n\nbefore\n")
-	if sample := unguardedReplacementSample(t, registry); sample != "" {
-		t.Fatalf("after a first upload the counter reads %q, want no replacement counted", sample)
+	if sample, want := unguardedReplacementSample(t, registry), unguardedReplacementsMetric+" 0"; sample != want {
+		t.Fatalf("after a first upload the counter reads %q, want %q: no replacement counted", sample, want)
 	}
 
 	for _, upload := range []struct {

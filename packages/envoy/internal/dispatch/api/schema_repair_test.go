@@ -3,6 +3,7 @@ package api
 import (
 	"context"
 	"errors"
+	"fmt"
 	"net/http"
 	"slices"
 	"strings"
@@ -16,6 +17,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/pmdoc"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
+	"github.com/sjawhar/envoy/internal/metrics"
 )
 
 // loadStoredDocument is the document artifactID's stored history decodes to.
@@ -243,7 +245,9 @@ func TestEveryRouteAnswersAStoredTreeOutsideTheSchemaAlike(t *testing.T) {
 // names the replacement, what it discards and that a person decides it, and uploading markdown
 // under the same name restores the document. That holds for every stored tree
 // outsideSchemaCorruptions lists, one whose text holds an embed among them, which the upload
-// replaces whole rather than diffing against.
+// replaces whole rather than diffing against. The upload names no token, since the tree has none,
+// and counts as a repair (envoy_dispatch_document_repairs_total) and never as a replacement naming
+// no token (envoy_dispatch_document_replacements_unguarded_total).
 func TestOutsideSchemaArtifactIsRepairableThroughUpload(t *testing.T) {
 	t.Parallel()
 	for _, test := range outsideSchemaCorruptions {
@@ -254,7 +258,8 @@ func TestOutsideSchemaArtifactIsRepairableThroughUpload(t *testing.T) {
 			// timer fired between that read and the repair upload and failed the room, which then
 			// answered the upload 503 in place of 201.
 			t.Parallel()
-			handler, database, deps := newTestServer(t, testServerOptions{settle: pastTheRun})
+			registry := metrics.New()
+			handler, database, deps := newTestServer(t, testServerOptions{settle: pastTheRun, metrics: registry})
 			issue := createArtifactIssue(t, handler)
 			artifact := createCorruptedDocument(t, handler, database, deps, issue.Key, "repair.md", test.Corrupt)
 
@@ -265,6 +270,14 @@ func TestOutsideSchemaArtifactIsRepairableThroughUpload(t *testing.T) {
 			repaired := multipartRequest(t, handler, "/api/v1/issues/"+issue.Key+"/artifacts", map[string]string{"name": "repair.md"}, "repair.md", "text/markdown", []byte("repaired\n"), "alice")
 			if repaired.Code != http.StatusCreated {
 				t.Fatalf("repair document upload: status=%d body=%s", repaired.Code, repaired.Body.String())
+			}
+			for _, counter := range []struct {
+				name string
+				want int
+			}{{documentRepairsMetric, 1}, {unguardedReplacementsMetric, 0}} {
+				if sample, want := counterSampleLine(t, registry, counter.name), fmt.Sprintf("%s %d", counter.name, counter.want); sample != want {
+					t.Errorf("after the repair the counter reads %q, want %q", sample, want)
+				}
 			}
 			text = dispatchRequest(t, handler, http.MethodGet, "/api/v1/artifacts/"+artifact.ID+"/text", nil, "alice")
 			if text.Code != http.StatusOK || !strings.Contains(text.Body.String(), `"markdown":"repaired\n"`) {

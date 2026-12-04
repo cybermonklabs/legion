@@ -93,8 +93,9 @@ type Ledger struct {
 	// wholeTexts holds, per document this transaction wrote whole (SeedText, ReplaceText), the
 	// rendering that write stores and the schema version that reads it, pmdoc.DocumentSince of
 	// the tree it was rendered from, which the version its caller queues of that rendering
-	// records (SchemaVersionOf, QueueVersion). Discard drops them: each holds its document's
-	// whole markdown.
+	// records (SchemaVersionOf, QueueVersion), and whether the write repaired a tree outside the
+	// Proof schema (noteRepaired, WrittenText.Repaired). Discard drops them: each holds its
+	// document's whole markdown.
 	wholeTexts map[string]wholeText
 	// copies are the documents showing a copy of an ask this transaction answered or resolved,
 	// whose settlement it marked owed (SettleCopiesOf); Commit arms each once it has committed.
@@ -1741,17 +1742,21 @@ func (l *Ledger) ReadBackOf(artifactID, markdown string) *pmdoc.Node {
 	return read.Tree
 }
 
-// wholeText is the rendering a write of a document's whole text stores and the schema version
-// that reads it (Ledger.wroteWholeText).
+// wholeText is the rendering a write of a document's whole text stores, the schema version that
+// reads it (Ledger.wroteWholeText), and whether that write repaired a tree outside the Proof
+// schema (Ledger.noteRepaired).
 type wholeText struct {
 	markdown      string
 	schemaVersion int
+	repaired      bool
 }
 
 // wroteWholeText records that a write of artifactID's whole text (SeedText, ReplaceText) stores
 // markdown, the rendering of tree, with the schema version that reads tree
 // (pmdoc.DocumentSince): what the version its caller queues of that markdown records
-// (SchemaVersionOf). The schema version is kept rather than the tree, which the write lets go.
+// (SchemaVersionOf). The schema version is kept rather than the tree, which the write lets go. It
+// replaces the record of an earlier such write of artifactID in this transaction, its repair note
+// (noteRepaired) included.
 func (l *Ledger) wroteWholeText(artifactID, markdown string, tree *pmdoc.Node) {
 	if l == nil {
 		return
@@ -1777,6 +1782,32 @@ func (l *Ledger) SchemaVersionOf(artifactID, markdown string) int {
 		return 0
 	}
 	return written.schemaVersion
+}
+
+// noteRepaired records that the write of artifactID's whole text that wroteWholeText recorded
+// last replaced a live tree outside the Proof schema (ReplaceText): a repair, which the upload
+// route counts apart from a replacement that names no token (WrittenText.Repaired). The write
+// knows it under its own locks, from the tree it replaced, so nothing reads the document again to
+// guess it. It records nothing where this transaction wrote no whole text of artifactID.
+func (l *Ledger) noteRepaired(artifactID string) {
+	if l == nil {
+		return
+	}
+	if written, held := l.wholeTexts[artifactID]; held {
+		written.repaired = true
+		l.wholeTexts[artifactID] = written
+	}
+}
+
+// repairedOf reports whether this transaction's write of artifactID's whole text that stores
+// markdown repaired a tree outside the Proof schema (noteRepaired): false where it made no such
+// write, made one that stores another rendering, or replaced a tree it could read.
+func (l *Ledger) repairedOf(artifactID, markdown string) bool {
+	if l == nil {
+		return false
+	}
+	written, held := l.wholeTexts[artifactID]
+	return held && written.markdown == markdown && written.repaired
 }
 
 // publish applies the committed transaction's live writes to their rooms and broadcasts them.
