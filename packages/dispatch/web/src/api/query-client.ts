@@ -425,6 +425,35 @@ export function invalidateWaitingForPaused(client: QueryClient, queryKey: QueryK
 }
 
 /**
+ * Reads again every query under `queryKey` that something renders, joining a fetch of it that is
+ * already out (`cancelRefetch: false`) rather than ending it or sending another after it, and
+ * answers once each read has settled, with an answer or an error. It is for a write whose landing
+ * has just asked the refresh scheduler for those reads (`refreshQueries` in `query-refresh.ts`)
+ * and holds its control through one of them under a bound of its own (`useListReadBound`'s
+ * `holdThrough`): the fetch the scheduler began is the one the write waits on, and where the
+ * scheduler holds that fetch back - for its interval, or while the page is hidden - this one
+ * begins it, which pays what the scheduler owed. `refetchQueries` would send a second request
+ * either way: TanStack's ends the fetch out and sends another, and `DispatchQueryClient`'s sends
+ * another once it settles. A fetch the network has paused is waited on until it answers, and one
+ * a cancel gives up settles the read.
+ */
+export function refetchJoining(client: QueryClient, queryKey: QueryKey): Promise<void> {
+  const reads = notifyManager.batch(() =>
+    client
+      .getQueryCache()
+      .findAll({ queryKey, type: "active" })
+      .filter((query) => !query.isDisabled() && !query.isStatic() && !heldAfterSearchTimeout(query))
+      .map((query) =>
+        query.fetch(undefined, { cancelRefetch: false }).then(
+          () => undefined,
+          () => undefined
+        )
+      )
+  );
+  return Promise.all(reads).then(() => undefined);
+}
+
+/**
  * Reads who is signed in (`whoAmIQuery`) again for news that it may have changed, cancelling a
  * check still out first: that check was sent before the news and may name the person signed in
  * before, and an invalidation would wait for its answer rather than start another (TanStack's

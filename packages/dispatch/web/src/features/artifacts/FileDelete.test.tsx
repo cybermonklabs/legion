@@ -5,6 +5,7 @@ import userEvent from "@testing-library/user-event";
 import type { ReactNode } from "react";
 import { MemoryRouter, useLocation } from "react-router-dom";
 
+import { appQueryClient } from "../../__tests__/app-query-client";
 import { realClock } from "../../__tests__/fake-clock";
 import { keyedAttempt } from "../../__tests__/keyed-attempt";
 import { openList } from "../../__tests__/list-picks";
@@ -113,15 +114,34 @@ function FilePage({ isClosed = false }: { readonly isClosed?: boolean }): ReactN
   );
 }
 
-function renderFilePage(path: string, isClosed = false) {
-  const queryClient = new QueryClient({
+/** TanStack's own client, which a row renders under unless it names the app's (`appQueryClient`). */
+function testQueryClient(): QueryClient {
+  return new QueryClient({
     defaultOptions: { mutations: { retry: false }, queries: { retry: false } },
   });
+}
+
+/** The file's page at `path` under `queryClient`, signed in as alice, as the app is whenever it
+ *  draws a page (`AuthGate`), with `beside` drawn next to it under the same client. */
+function renderFilePage(
+  path: string,
+  {
+    beside = null,
+    isClosed = false,
+    queryClient = testQueryClient(),
+  }: {
+    readonly beside?: ReactNode;
+    readonly isClosed?: boolean;
+    readonly queryClient?: QueryClient;
+  } = {}
+) {
+  queryClient.setQueryData(["whoami"], { event_head: "0", kind: "user", login: "alice" });
   const view = render(
     <MemoryRouter initialEntries={[path]}>
       <QueryClientProvider client={queryClient}>
         <FilePage isClosed={isClosed} />
         <Location />
+        {beside}
       </QueryClientProvider>
     </MemoryRouter>
   );
@@ -535,7 +555,6 @@ test("when the delete stops, stoppedWriteNote shows and nothing reads as deleted
     new NetworkError("/api/v1/artifacts/file-1", new TypeError("Failed to fetch"))
   );
   const view = renderFilePage(filePath);
-  view.queryClient.setQueryData(["whoami"], { event_head: "0", kind: "user", login: "alice" });
 
   try {
     await screen.findByRole("heading", { name: "bundle.tar.gz" });
@@ -640,7 +659,7 @@ test("a closed issue's file can be deleted and returns to the owner's list", asy
     stored = [];
     return Promise.resolve();
   });
-  const view = renderFilePage(filePath, true);
+  const view = renderFilePage(filePath, { isClosed: true });
 
   try {
     await screen.findByRole("heading", { name: "bundle.tar.gz" });
@@ -729,6 +748,86 @@ test.each([
     } finally {
       view.unmount();
       listArtifacts.mockRestore();
+      getArtifactReferences.mockRestore();
+      deleteArtifact.mockRestore();
+      deleteArtifactVersion.mockRestore();
+    }
+  }
+);
+
+/** The file's own read (`["artifact", id]`), drawn beside its page: a read the delete moves beside
+ *  the owner's list. */
+function FileRead(): ReactNode {
+  useQuery({ queryKey: ["artifact", "file-1"], queryFn: () => api.getArtifact("file-1") });
+  return null;
+}
+
+// The delete reads each read it moves once, under TanStack's client and the app's alike: its
+// refresh (`fileRemovalTargets`) fetches the owner's list and the file's own read, and the wait on
+// the list joins the fetch of it that refresh began. A second ask of either read would end that
+// fetch and send another under TanStack's client, and send another once it settled under the
+// app's (`DispatchQueryClient`).
+test.each([
+  ["the whole file", "TanStack's client", filePath, "Delete"],
+  ["the whole file", "the app's client", filePath, "Delete"],
+  ["an earlier version", "TanStack's client", version1Path, "Delete version 1"],
+  ["an earlier version", "the app's client", version1Path, "Delete version 1"],
+] as const)(
+  "the delete of %s reads the owner's list and the file's own read once each, under %s",
+  async (_case, client, path, press) => {
+    const user = userEvent.setup();
+    let stored: Artifact[] = [fileArtifact()];
+    const listArtifacts = spyOn(api, "listArtifacts").mockImplementation(() =>
+      Promise.resolve(stored)
+    );
+    const getArtifact = spyOn(api, "getArtifact").mockResolvedValue(fileArtifact());
+    const getArtifactReferences = spyOn(api, "getArtifactReferences").mockResolvedValue(
+      EMPTY_REFERENCES
+    );
+    const deleteArtifact = spyOn(api, "deleteArtifact").mockImplementation(() => {
+      stored = [];
+      return Promise.resolve();
+    });
+    const deleteArtifactVersion = spyOn(api, "deleteArtifactVersion").mockImplementation(
+      (_id, number) => {
+        stored = stored.map((artifact) => ({
+          ...artifact,
+          versions: (artifact.versions ?? []).map((item) =>
+            item.number === number
+              ? {
+                  ...item,
+                  deleted_at: "2026-12-01T12:00:00Z",
+                  deleted_by: { id: "alice", kind: "user" },
+                  sha256: undefined,
+                }
+              : item
+          ),
+        }));
+        return Promise.resolve();
+      }
+    );
+    const view = renderFilePage(path, {
+      beside: <FileRead />,
+      queryClient: client === "the app's client" ? appQueryClient() : testQueryClient(),
+    });
+
+    try {
+      await screen.findByRole("heading", { name: "bundle.tar.gz" });
+      await waitFor(() => expect(getArtifact).toHaveBeenCalledTimes(1));
+      expect(listArtifacts).toHaveBeenCalledTimes(1);
+      await user.click(screen.getByRole("button", { name: press }));
+      await user.click(within(screen.getByRole("dialog")).getByRole("button", { name: "Delete" }));
+      await waitFor(() => {
+        expect(screen.queryByRole("dialog")).toBeNull();
+        expect(view.queryClient.isFetching()).toBe(0);
+      });
+
+      expect(listArtifacts).toHaveBeenCalledTimes(2);
+      expect(getArtifact).toHaveBeenCalledTimes(2);
+    } finally {
+      view.unmount();
+      listArtifacts.mockRestore();
+      getArtifact.mockRestore();
       getArtifactReferences.mockRestore();
       deleteArtifact.mockRestore();
       deleteArtifactVersion.mockRestore();

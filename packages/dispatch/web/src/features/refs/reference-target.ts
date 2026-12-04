@@ -888,7 +888,7 @@ export function useReferenceData(
   // reference's thumbnail while it holds an answer from before this reference observed it
   // (`useReadHeld`).
   const summaryHeld = useReadHeld(
-    route?.kind === "artifact" ? issue : projectDocument,
+    listing,
     route?.kind === "artifact"
       ? summaryKey
       : document === undefined

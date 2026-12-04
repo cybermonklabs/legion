@@ -1,11 +1,11 @@
 import { linkedItemReferences, linkedItemsCountLine } from "@legion/contracts";
-import { useQuery, useQueryClient } from "@tanstack/react-query";
+import { type QueryKey, useQuery, useQueryClient } from "@tanstack/react-query";
 import { type ReactNode, useState } from "react";
 import { Link } from "react-router-dom";
 
 import { api, apiErrorMessage, isArtifactNotFound, removedEvenIfGone } from "../../api/client";
 import { fileRemovalTargets } from "../../api/event-refresh";
-import { waitingForPausedReads } from "../../api/query-client";
+import { refetchJoining } from "../../api/query-client";
 import { refreshQueries } from "../../api/query-refresh";
 import { useListReadBound } from "../../api/read-bound";
 import type { Artifact, ArtifactReferences } from "../../api/types";
@@ -23,7 +23,8 @@ import { ConfirmDialog } from "../project/ConfirmDialog";
 import { parseNodeReference, referenceHref, shortForm } from "../refs/routes";
 import { stoppedWriteNote } from "../writes/keyed-write";
 import { endedStopped, useKeyedWrite } from "../writes/useKeyedWrite";
-import { ARTIFACTS_NOT_LOADED, refreshArtifact } from "./DocumentWayBack";
+import { signedInLogin } from "../writes/write-store";
+import { ARTIFACTS_NOT_LOADED } from "./DocumentWayBack";
 
 /**
  * Whether a whole-file delete control is offered on `artifact`'s own page: any file or image of
@@ -82,7 +83,7 @@ export function linkedItemsOf(references: ArtifactReferences): LinkedItem[] {
  * While the read is in flight it says so; when it fails it shows the error without blocking
  * Delete; when it answers empty it says "Nothing links to this file."; otherwise it shows the
  * count line and one link per item. The read is keyed outside `["artifact", <id>]`, which the
- * delete's own refresh (`refreshArtifact`) and the live stream's (`api/event-refresh.ts`) mark
+ * delete's own refresh (`fileRemovalTargets`) and the live stream's (`api/event-refresh.ts`) mark
  * stale, so the delete does not read the list again while the dialog closes.
  */
 function LinkedItemsList({ artifactId }: { readonly artifactId: string }): ReactNode {
@@ -156,11 +157,12 @@ export function RemoveFile({
   const queryClient = useQueryClient();
   const submitGuard = useSubmitGuard();
   const [confirming, setConfirming] = useState(false);
-  const [unsettledOf, holdThrough] = useListReadBound(
+  // The owner's list, which the delete's row waits on to take the file away.
+  const listKey: QueryKey =
     artifact.issue_key === null
       ? ["project", artifact.project, "artifacts"]
-      : ["artifacts", artifact.issue_key]
-  );
+      : ["artifacts", artifact.issue_key];
+  const [unsettledOf, holdThrough] = useListReadBound(listKey);
 
   type RemoveVariables = { readonly artifact: Artifact; readonly version: number | undefined };
 
@@ -181,11 +183,18 @@ export function RemoveFile({
     onSettled: () => submitGuard.release(),
     onMutate: pressOfWrite,
     onSuccess: (_result, { artifact: removed, version: removedVersion }, press: WritePress) => {
-      // What names the file elsewhere in the app - the summary that lists it, the names reads of
-      // its address - is read again as its `artifact.removed` reads it, whether or not the live
-      // stream is up; then the file's own reads, whose list the button waits on.
-      refreshQueries(queryClient, fileRemovalTargets(removed, removedVersion));
-      const list = waitingForPausedReads(queryClient, () => refreshArtifact(queryClient, removed));
+      // Every read the delete moves is read again as its `artifact.removed` reads it, whether or
+      // not the live stream is up (`fileRemovalTargets`): the file's own reads and its owner's
+      // list, the summary that lists it and the names reads of its address. With no one signed
+      // in - a sign-out since the press - the sign-out took every read with it (`AuthGate`), and
+      // none is left to read again.
+      const deleter = signedInLogin(queryClient);
+      if (deleter !== undefined) {
+        refreshQueries(queryClient, fileRemovalTargets(removed, removedVersion, deleter));
+      }
+      // The button waits on the owner's list, which takes the row away: the fetch of it that
+      // refresh began, joined rather than sent again.
+      const list = refetchJoining(queryClient, listKey);
       onRemoved?.(removed);
       return holdThrough(removed.id, list, press).finally(() => setConfirming(false));
     },

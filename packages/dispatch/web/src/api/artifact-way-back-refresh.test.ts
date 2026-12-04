@@ -734,7 +734,7 @@ test("a file's delete in its own tab refreshes the summary that lists it and the
       ] as const;
       const queryClient = new QueryClient({ defaultOptions: { queries: { retry: false } } });
       for (const [queryKey, data] of reads) queryClient.setQueryData(queryKey, data);
-      refreshQueries(queryClient, fileRemovalTargets(removed, version));
+      refreshQueries(queryClient, fileRemovalTargets(removed, version, "alice"));
       const fresh = reads
         .filter(([queryKey]) => queryClient.getQueryState(queryKey)?.isInvalidated !== true)
         .map(([queryKey]) => JSON.stringify(queryKey));

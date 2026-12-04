@@ -62,6 +62,38 @@ import { isViewer } from "./write-events";
  * existed, or by an older server mid-rollout - falls back to what any value could have moved.
  */
 
+/** The members of an event no rule of this module reads: its id, its sequence, its time, whether
+ *  it wakes anyone and the display trees of its texts. */
+type UnreadEnvelope = "created_at" | "id" | "notify" | "seq" | "trees";
+
+/** One member of the feed's event union without the members no rule reads, member by member, so
+ *  each keeps its own `type` and `payload` (`RefreshedEvent`). */
+type WithoutUnreadEnvelope<Event> = Event extends unknown ? Omit<Event, UnreadEnvelope> : never;
+
+/** The delete of a document, a file or an image, as the feed carries it. */
+type ArtifactRemoval = Extract<DispatchEvent, { type: "artifact.removed" }>;
+
+/** An `artifact.removed` as the rules of this module read it: without the members no rule reads
+ *  (`UnreadEnvelope`), and with its artifact narrowed to the two members of it a rule reads, its
+ *  id and its slug, which name the reads that hold it and the addresses that name it. */
+type ArtifactRemovalAsRead = Omit<ArtifactRemoval, UnreadEnvelope | "payload"> & {
+  readonly payload: Omit<ArtifactRemoval["payload"], "artifact"> & {
+    readonly artifact: Pick<ArtifactRemoval["payload"]["artifact"], "id" | "slug">;
+  };
+};
+
+/**
+ * An event as the rules of this module read it: a member of the feed's `DispatchEvent` without the
+ * members no rule reads (`UnreadEnvelope`), and an `artifact.removed` with no member of its
+ * artifact but those a rule reads (`ArtifactRemovalAsRead`), so the compiler holds that no rule
+ * reads another. The feed hands each rule the event Dispatch appended; the tab that made a file's
+ * delete hands them one it builds of what its delete knows, before the live stream brings
+ * Dispatch's (`fileRemovalTargets`).
+ */
+export type RefreshedEvent =
+  | WithoutUnreadEnvelope<Exclude<DispatchEvent, ArtifactRemoval>>
+  | ArtifactRemovalAsRead;
+
 const inboxKey = inboxQuery().queryKey;
 const projectsKey = projectsQuery().queryKey;
 const pinnedKey = ["issues", "pinned"] as const;
@@ -224,17 +256,17 @@ function cachedIssueDocumentIds(issue: string, client: QueryClient | undefined):
 }
 
 /** One untyped-payload read for the fields the rules take off an event. */
-function payloadValue(event: DispatchEvent, key: string): unknown {
+function payloadValue(event: RefreshedEvent, key: string): unknown {
   return field(event.payload, key);
 }
 
-function payloadString(event: DispatchEvent, key: string): string | undefined {
+function payloadString(event: RefreshedEvent, key: string): string | undefined {
   const value = payloadValue(event, key);
   return typeof value === "string" ? value : undefined;
 }
 
 /** A list field the server writes, or undefined on an event written before it existed. */
-function payloadStrings(event: DispatchEvent, key: string): readonly string[] | undefined {
+function payloadStrings(event: RefreshedEvent, key: string): readonly string[] | undefined {
   const value = payloadValue(event, key);
   return Array.isArray(value)
     ? value.filter((item): item is string => typeof item === "string")
@@ -269,7 +301,7 @@ function pinnedRow(key: string): RefreshTarget {
  * one request per such word on screen. `issue.created` asks whatever the last answer was, and so
  * does the whole-cache refresh the stream's reconnect runs (`refreshQueries` with no targets).
  */
-function issueSummaryOf(key: string, event: DispatchEvent): RefreshTarget {
+function issueSummaryOf(key: string, event: RefreshedEvent): RefreshTarget {
   const target = { exact: true, queryKey: ["issue-summary", key] } as const;
   return event.type === "issue.created"
     ? target
@@ -496,7 +528,7 @@ function referencePanel(reference: string): RefreshTarget {
 // The document an ask or comment event touches: a block ask names the document that holds its
 // block, an anchored ask or comment names the document its mark lives in, and an ask or comment
 // with neither touches no document at all.
-function eventDocument(event: DispatchEvent): string | undefined {
+function eventDocument(event: RefreshedEvent): string | undefined {
   switch (event.type) {
     case "ask.opened":
     case "ask.edited":
@@ -524,7 +556,7 @@ function eventDocument(event: DispatchEvent): string | undefined {
 // Follower events carry the ask under `ask_id`; every other ask event is the ask itself and
 // carries its `id`. Both refresh the ask's read (a reference to it, an ask page) and its thread,
 // which lists followers.
-function appendAskReads(targets: RefreshTarget[], event: DispatchEvent): void {
+function appendAskReads(targets: RefreshTarget[], event: RefreshedEvent): void {
   const id =
     event.type === "ask.follower_added" || event.type === "ask.follower_removed"
       ? payloadString(event, "ask_id")
@@ -538,7 +570,7 @@ function appendAskReads(targets: RefreshTarget[], event: DispatchEvent): void {
 // whose read carries its replies, and the ask whose thread holds it. An edit rewrites the
 // comment's blocks, so every read of one of them; a reply that names a block moves that block's
 // read, which lists the reply.
-function appendCommentReads(targets: RefreshTarget[], event: DispatchEvent): void {
+function appendCommentReads(targets: RefreshTarget[], event: RefreshedEvent): void {
   const id =
     event.type === "comment.delivery" ? event.payload.comment_id : payloadString(event, "id");
   if (id !== undefined) {
@@ -654,7 +686,7 @@ const RESTORED_GRAPH_READS: readonly RefreshTarget[] = [
 
 /** The read of the block of a comment or message a reply names (`reply_block`, its node id),
  *  which lists the reply under the block. */
-function appendRepliedBlock(targets: RefreshTarget[], event: DispatchEvent): void {
+function appendRepliedBlock(targets: RefreshTarget[], event: RefreshedEvent): void {
   const replied = payloadValue(event, "reply_block");
   const node = field(replied, "node");
   if (typeof node === "string") {
@@ -666,7 +698,7 @@ function appendRepliedBlock(targets: RefreshTarget[], event: DispatchEvent): voi
  *  each reply's body with its edit and delete marks, so the two events that write one refresh
  *  it, and so do the edit and the delete of a reply on an ask. The query exists only while that
  *  page is open. */
-function appendAnswersPage(targets: RefreshTarget[], event: DispatchEvent): void {
+function appendAnswersPage(targets: RefreshTarget[], event: RefreshedEvent): void {
   if (
     event.type === "ask.answered" ||
     ((event.type === "comment.created" ||
@@ -684,7 +716,7 @@ function appendAnswersPage(targets: RefreshTarget[], event: DispatchEvent): void
  *  reads the new words: the cached correction (corrected-post.ts) writes the mark at once, but not
  *  the words, which an edit event can carry cut short. The query exists only while a person's page
  *  is open. */
-function appendPersonPages(targets: RefreshTarget[], event: DispatchEvent): void {
+function appendPersonPages(targets: RefreshTarget[], event: RefreshedEvent): void {
   if (event.type === "comment.edited" || event.type === "comment.deleted") {
     targets.push({ queryKey: ["people"] });
   }
@@ -695,7 +727,7 @@ function appendPersonPages(targets: RefreshTarget[], event: DispatchEvent): void
 // lists both, each row showing the head of the item's text, which an edit moves and a comment's
 // delete clears. A resolution, a reopen, an answer, a hand-back or a suggestion's verdict moves
 // neither the edge nor its text.
-function appendDocumentPanel(targets: RefreshTarget[], event: DispatchEvent): void {
+function appendDocumentPanel(targets: RefreshTarget[], event: RefreshedEvent): void {
   if (
     event.type !== "ask.opened" &&
     event.type !== "ask.edited" &&
@@ -718,7 +750,7 @@ function appendDocumentPanel(targets: RefreshTarget[], event: DispatchEvent): vo
 
 // The ask lifecycle events, listed rather than matched on the `ask.` prefix so a new one falls
 // to the default branch instead of silently routing here.
-function isAskEvent(event: DispatchEvent): boolean {
+function isAskEvent(event: RefreshedEvent): boolean {
   return (
     event.type === "ask.opened" ||
     event.type === "ask.anchor_refreshed" ||
@@ -736,7 +768,7 @@ function isAskEvent(event: DispatchEvent): boolean {
  *  issue's pinned row (`open_asks`) move with them. An edit, a hand-back, a hand-on to another
  *  person, an anchor refresh or a follower change moves neither: the ask stays open, and only
  *  whose list it sits in can change. A block event can open or retract a decision block's ask. */
-function movesOpenAsks(event: DispatchEvent): boolean {
+function movesOpenAsks(event: RefreshedEvent): boolean {
   return (
     event.type === "ask.opened" ||
     event.type === "ask.answered" ||
@@ -748,7 +780,7 @@ function movesOpenAsks(event: DispatchEvent): boolean {
 
 // The events that change a comment thread: creation, deliveries, lifecycle, suggestion
 // verdicts, and a cascaded anchor refresh (a document version orphaned or re-anchored it).
-function isCommentLikeEvent(event: DispatchEvent): boolean {
+function isCommentLikeEvent(event: RefreshedEvent): boolean {
   return (
     event.type === "comment.created" ||
     event.type === "comment.delivery" ||
@@ -769,7 +801,7 @@ function isCommentLikeEvent(event: DispatchEvent): boolean {
  *  row: both write paths file a reply under the ask at the head of its thread (`ask_id`), and a
  *  delivery receipt names that ask too. A citation of an ask moves its row's backlink count, which
  *  the targets the event names restore (`changedReferenceTargets`). */
-function movesInboxRows(event: DispatchEvent): boolean {
+function movesInboxRows(event: RefreshedEvent): boolean {
   return (
     isAskEvent(event) ||
     (isCommentLikeEvent(event) && payloadString(event, "ask_id") !== undefined) ||
@@ -797,7 +829,7 @@ function appendAgentConversation(targets: RefreshTarget[], target: string | unde
   }
 }
 
-function isMessageEvent(event: DispatchEvent): boolean {
+function isMessageEvent(event: RefreshedEvent): boolean {
   return (
     event.type === "message.created" ||
     event.type === "message.delivery" ||
@@ -882,7 +914,7 @@ const INBOX_THREAD_WRITES: Partial<Record<EventType, true>> = {
  * does not until the next list read. The conditional target beside this rule
  * (`inboxThreadRowsOf`) covers the other direction, where a listed row carries the issue's key.
  */
-function movesInboxThreads(event: DispatchEvent, viewer: string | undefined): boolean {
+function movesInboxThreads(event: RefreshedEvent, viewer: string | undefined): boolean {
   const issueWrite = event.type === "issue.closed" || event.type === "issue.updated";
   if (INBOX_THREAD_WRITES[event.type] !== true && !issueWrite) {
     return false;
@@ -904,7 +936,7 @@ function movesInboxThreads(event: DispatchEvent, viewer: string | undefined): bo
 
 /** The fields an `issue.created|updated|closed` write moved, or undefined when the event does not
  *  say, in which case any of them may have. */
-function issueChanges(event: DispatchEvent): ReadonlySet<string> | undefined {
+function issueChanges(event: RefreshedEvent): ReadonlySet<string> | undefined {
   const changed = payloadStrings(event, "changed");
   return changed === undefined ? undefined : new Set(changed);
 }
@@ -917,7 +949,7 @@ function issueChanges(event: DispatchEvent): ReadonlySet<string> | undefined {
  * link, and an issue write that moved a structural edge (its parent, its blockers, its components)
  * or the title every one of them shows as its excerpt.
  */
-function changesReferenceGraph(event: DispatchEvent): boolean {
+function changesReferenceGraph(event: RefreshedEvent): boolean {
   switch (event.type) {
     case "artifact.created":
     case "artifact.renamed":
@@ -957,7 +989,7 @@ function changesReferenceGraph(event: DispatchEvent): boolean {
  * event of the issue does.
  */
 function issueWriteTargets(
-  event: DispatchEvent,
+  event: RefreshedEvent,
   key: string,
   project: string | undefined
 ): RefreshTarget[] {
@@ -1110,7 +1142,7 @@ function issueWriteTargets(
  *   A row of `advances=any` that does not name it stays, since it still advances another.
  */
 function priorityWriteTargets(
-  event: Extract<DispatchEvent, { type: "priority.updated" }>
+  event: Extract<RefreshedEvent, { type: "priority.updated" }>
 ): RefreshTarget[] {
   const { change, id } = event.payload;
   const targets: RefreshTarget[] = [{ queryKey: ["priorities"] }];
@@ -1254,7 +1286,7 @@ const DOCUMENT_MAPS = [...QUESTION_MAPS, "artifact"] as const;
  * names that document, or names its issue where a read the page holds lists that document, and
  * the whole-cache refresh after a gap (`refreshQueries` with no targets).
  */
-export function questionMapTargets(event: DispatchEvent): RefreshTarget[] {
+export function questionMapTargets(event: RefreshedEvent): RefreshTarget[] {
   switch (QUESTION_MAP_RULES[event.type]) {
     case "version": {
       const document = payloadString(event, "artifact_id") ?? event.artifact_id ?? undefined;
@@ -1334,7 +1366,7 @@ export function questionMapTargets(event: DispatchEvent): RefreshTarget[] {
  * The assignee is a collaborator with no write of their own, so an `issue.updated` that moved
  * `assignee` - or that does not say what it moved - changes the list too.
  */
-function changesCollaborators(event: DispatchEvent): boolean {
+function changesCollaborators(event: RefreshedEvent): boolean {
   switch (event.type) {
     case "artifact.version":
     case "ask.answered":
@@ -1362,7 +1394,7 @@ function changesCollaborators(event: DispatchEvent): boolean {
  * ends the merge; and an issue write that moved the status or the route, or that does not say
  * what it moved.
  */
-function changesSteps(event: DispatchEvent): boolean {
+function changesSteps(event: RefreshedEvent): boolean {
   switch (event.type) {
     case "handoff.recorded":
     case "issue.claimed":
@@ -1380,7 +1412,7 @@ function changesSteps(event: DispatchEvent): boolean {
 
 /** What a project document's event refreshes: an ask, a comment, a version or a review on a
  *  document that belongs to no issue. */
-function documentTargets(event: DispatchEvent, viewer: string | undefined): RefreshTarget[] {
+function documentTargets(event: RefreshedEvent, viewer: string | undefined): RefreshTarget[] {
   if (event.artifact_id === null || event.artifact_id === undefined) {
     throw new Error("document event is missing its artifact id");
   }
@@ -1471,7 +1503,7 @@ function documentTargets(event: DispatchEvent, viewer: string | undefined): Refr
   return targets;
 }
 
-function ownerTargets(event: DispatchEvent, viewer: string | undefined): RefreshTarget[] {
+function ownerTargets(event: RefreshedEvent, viewer: string | undefined): RefreshTarget[] {
   if (event.type === "project.created" || event.type === "project.updated") {
     if (event.project === undefined) {
       throw new Error("project event is missing its project");
@@ -1928,7 +1960,7 @@ function ownerTargets(event: DispatchEvent, viewer: string | undefined): Refresh
 
 /** What the server says one write moved in the reference graph, read the same way on every
  *  event; an event recorded before the field existed carries nothing. */
-function changedReferences(event: DispatchEvent): readonly ChangedReference[] {
+function changedReferences(event: RefreshedEvent): readonly ChangedReference[] {
   const changed = payloadValue(event, "references_changed");
   return Array.isArray(changed) ? (changed as ChangedReference[]) : [];
 }
@@ -1992,7 +2024,7 @@ const UNLISTED_TRUNCATED_KINDS: readonly string[] = ["issue", "ask"];
  * without the list (an older server) cut issues or asks, and one that lists a kind this build
  * does not know refreshes every read that holds a count or a panel.
  */
-function changedReferenceTargets(event: DispatchEvent): RefreshTarget[] {
+function changedReferenceTargets(event: RefreshedEvent): RefreshTarget[] {
   const listedKinds = payloadStrings(event, "references_changed_truncated_kinds");
   if (listedKinds?.some((kind) => TRUNCATED_KIND_READS[kind] === undefined) === true) {
     return [...EVERY_REFERENCE_READ];
@@ -2069,7 +2101,7 @@ function changedReferenceTargets(event: DispatchEvent): RefreshTarget[] {
  * the status `done` emits `issue.closed` alone). Without `changed` (an older server) every update
  * and close may have. A deploy moves neither.
  */
-export function askThreadsIssue(event: DispatchEvent): string | null {
+export function askThreadsIssue(event: RefreshedEvent): string | null {
   switch (event.type) {
     case "issue.claimed":
     case "issue.released":
@@ -2147,7 +2179,7 @@ function addressUnder(address: string, owner: string, next: string): boolean {
  *  carry none, and name the document by its id alone, which no address is written with: a new
  *  version, a comment's edit written before `artifact_slug` existed, and the edit of a question
  *  asked of the document as a whole, with no anchor, no block and no approval. */
-function projectDocumentSlug(event: DispatchEvent): string | undefined {
+function projectDocumentSlug(event: RefreshedEvent): string | undefined {
   switch (event.type) {
     case "artifact.created":
     case "artifact.removed":
@@ -2186,7 +2218,7 @@ function projectDocumentSlug(event: DispatchEvent): string | undefined {
  * document by its id alone, as `projectDocumentSlug` lists, is on the addresses of every document
  * of the project.
  */
-function eventAddresses(event: DispatchEvent): ((address: string) => boolean) | undefined {
+function eventAddresses(event: RefreshedEvent): ((address: string) => boolean) | undefined {
   if (event.issue_key !== null) {
     const issue = buildDispatchReference({ key: event.issue_key, kind: "issue" });
     if (event.type === "issue.updated" || event.type === "issue.closed") {
@@ -2226,7 +2258,7 @@ function eventAddresses(event: DispatchEvent): ((address: string) => boolean) | 
  * reads too, is not read here: the issue page names every read by its `dispatch://` address.
  */
 export function correctedPostAddresses(
-  event: DispatchEvent
+  event: RefreshedEvent
 ): ((address: string) => boolean) | undefined {
   const kind = POST_CORRECTIONS[event.type];
   const id = payloadString(event, "id");
@@ -2254,7 +2286,7 @@ export function correctedPostAddresses(
  * `dispatch://` and its owner, which could name anything and so is refreshed for rather than
  * missed. An event on neither an issue nor a project document refreshes every names read.
  */
-function namesReadsNaming(event: DispatchEvent): RefreshTarget {
+function namesReadsNaming(event: RefreshedEvent): RefreshTarget {
   const touched = eventAddresses(event);
   if (touched === undefined) {
     return { queryKey: ["reference-targets"] };
@@ -2347,7 +2379,7 @@ function namesReadsNaming(event: DispatchEvent): RefreshTarget {
  * marked nothing in is out, writing its marks into the answer that read lands (`keepCorrection`
  * in `corrected-post.ts`).
  */
-function referenceNameTargets(event: DispatchEvent): RefreshTarget[] {
+function referenceNameTargets(event: RefreshedEvent): RefreshTarget[] {
   switch (event.type) {
     case "artifact.created":
     case "artifact.removed":
@@ -2380,7 +2412,10 @@ function referenceNameTargets(event: DispatchEvent): RefreshTarget[] {
  * only some of a family's reads can have moved, a test of the read's data. `signedInLogin` is the
  * viewer's: the per-viewer events and the Replies rule read it.
  */
-export function eventRefreshTargets(event: DispatchEvent, signedInLogin?: string): RefreshTarget[] {
+export function eventRefreshTargets(
+  event: RefreshedEvent,
+  signedInLogin?: string
+): RefreshTarget[] {
   const targets = [...ownerTargets(event, signedInLogin), ...changedReferenceTargets(event)];
   targets.push(...referenceNameTargets(event), ...questionMapTargets(event));
   const threadsIssue = askThreadsIssue(event);
@@ -2395,31 +2430,33 @@ export function eventRefreshTargets(event: DispatchEvent, signedInLogin?: string
 
 /**
  * The reads the delete of the file or image `artifact` moves - of the whole file, or of its
- * `version` alone - which the tab that made the delete reads again itself (`RemoveFile`): every
- * read its `artifact.removed` refreshes once the live stream brings it (`eventRefreshTargets`),
- * by the same rules. Among them are the summary of the file's issue or of the project file, and
- * the names reads of its address, pinned and unpinned, which events alone keep fresh
- * (`EVENT_FRESH`), so without them a tab whose stream is down would go on drawing the deleted file
- * elsewhere in the app, from the summary it holds and the bytes the browser kept. The event is the
- * one Dispatch appends for the delete as the rules read it: no rule of an `artifact.removed` reads
- * its id, its sequence, its time, whether it wakes anyone or its actor, so those are left empty.
- * Its artifact is the one the tab deleted, as the page read it: that read's type spells each of
- * the artifact's enums as a string, where the event log's spells their values.
+ * `version` alone - which the tab that made the delete, signed in as `deleter`, reads again itself
+ * (`RemoveFile`): every read its `artifact.removed` refreshes once the live stream brings it
+ * (`eventRefreshTargets`), by the same rules. Among them are the summary of the file's issue or of
+ * the project file, and the names reads of its address, pinned and unpinned, which events alone
+ * keep fresh (`EVENT_FRESH`), so without them a tab whose stream is down would go on drawing the
+ * deleted file elsewhere in the app, from the summary it holds and the bytes the browser kept.
+ *
+ * The event is the one Dispatch appends for the delete, as far as the delete knows it: its actor
+ * is the person signed in, as Dispatch writes a person who acts at a browser, and its artifact is
+ * the one the tab deleted, of which the rules read its id and its slug alone. What the delete
+ * cannot know - the event's id, its sequence, its time and whether it wakes anyone - no rule
+ * reads (`RefreshedEvent`).
  */
 export function fileRemovalTargets(
   artifact: Artifact,
-  version: number | undefined
+  version: number | undefined,
+  deleter: string
 ): RefreshTarget[] {
-  return eventRefreshTargets({
-    actor: { id: "", kind: "user" },
-    artifact_id: artifact.id,
-    created_at: "",
-    id: 0,
-    issue_key: artifact.issue_key,
-    notify: false,
-    payload: version === undefined ? { artifact } : { artifact, version },
-    project: artifact.project,
-    seq: 0,
-    type: "artifact.removed",
-  } as DispatchEvent);
+  return eventRefreshTargets(
+    {
+      actor: { id: deleter, kind: "user", proven: true },
+      artifact_id: artifact.id,
+      issue_key: artifact.issue_key,
+      payload: { artifact: { id: artifact.id, slug: artifact.slug }, version },
+      project: artifact.project,
+      type: "artifact.removed",
+    } satisfies Extract<RefreshedEvent, { type: "artifact.removed" }>,
+    deleter
+  );
 }
