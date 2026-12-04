@@ -9,7 +9,10 @@ import (
 	"testing"
 	"time"
 
+	"github.com/jackc/pgx/v5"
+	"github.com/jackc/pgx/v5/pgconn"
 	"github.com/jackc/pgx/v5/pgxpool"
+
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
 	"github.com/sjawhar/envoy/internal/explaintest"
 )
@@ -47,10 +50,15 @@ var roleEventsStatistics = filepath.Join("testdata", "role_events_statistics.sql
 func TestTheRoleEventsReadReadsTheIssuesRowsByIssue(t *testing.T) {
 	database := storetest.Open(t)
 	ctx := t.Context()
+	// Loads 10,003 issues and a million events with statement_timeout off; the reads under test keep the role's default.
 	exec := func(what, sql string, args ...any) int64 {
 		t.Helper()
-		tag, err := database.Pool.Exec(ctx, sql, args...)
-		if err != nil {
+		var tag pgconn.CommandTag
+		if err := storetest.WithoutStatementTimeout(ctx, database.Pool, func(tx pgx.Tx) error {
+			var err error
+			tag, err = tx.Exec(ctx, sql, args...)
+			return err
+		}); err != nil {
 			t.Fatalf("%s: %v", what, err)
 		}
 		return tag.RowsAffected()

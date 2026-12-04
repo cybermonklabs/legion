@@ -1,3 +1,11 @@
+-- An operator's read-only audit of one comment the operator chooses, run as the server's role,
+-- whose sessions start at the role's default statement_timeout. No measurement of its statements
+-- exists, so its transaction runs with no bound, as it did before that default. The set local
+-- holds for the one transaction both forms run (the subcommand's, and psql's
+-- --single-transaction), and writes nothing to the output: the subcommand writes nothing for it,
+-- and psql -q prints no SET tag.
+set local statement_timeout = 0;
+
 -- transaction_events: every event the comment's write appended, with the destinations each reached
 -- (published_destinations) and those NATS refused for good (refused_destinations: a JSON object of
 -- subject to error, empty when there is none). Events of one transaction share their owner and
