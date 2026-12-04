@@ -210,21 +210,33 @@ func TestCommitOnBranchReadsAComparisonWhoseFirstPagePassesTheLimit(t *testing.T
 // TestCommitOnBranchTellsTheComparesNotFoundFromARefusal: GitHub's 404 on the compare, which it
 // answers for a pair it cannot compare as for a repository the installation cannot see, is
 // ErrCompareNotFound and ErrRepositoryUnreadable both; GitHub's 422 whose message begins `No commit
-// found` is ErrCompareNotFound and GitHub's 422 both; any other 422 (a validation failure, an
-// endpoint GitHub has throttled) is GitHub's 422 alone; a 403 that is no rate limit is
+// found` is ErrCompareNotFound and GitHub's 422 both; GitHub's 422 whose errors name the Comparison
+// `not_available` (testdata/compare-not-available.json) is no failure but the answer that the branch
+// does not hold the commit, false with no error; any other 422 (a validation failure, an endpoint
+// GitHub has throttled) is GitHub's 422 alone; a 403 that is no rate limit is
 // ErrRepositoryUnreadable alone; and a rate limit is none of them.
 func TestCommitOnBranchTellsTheComparesNotFoundFromARefusal(t *testing.T) {
+	// The fixture holds GitHub's body alone, as it sent it for google/material-design-icons's
+	// compare 3.0.2...4.0.0 (page 2 of one commit), as every compare-*.json holds its body alone;
+	// the 422 GitHub sent it with is no part of the file, so the row sends it.
+	notAvailable, err := os.ReadFile(filepath.Join("testdata", "compare-not-available.json"))
+	if err != nil {
+		t.Fatal(err)
+	}
 	for _, tc := range []struct {
 		name                 string
 		status               int
 		header               http.Header
 		body                 string
 		notFound, unreadable bool
+		// answered is a row CommitOnBranch answers "does not hold": false with no error.
+		answered bool
 	}{
 		{name: "NotFound", status: http.StatusNotFound, body: `{"message":"Not Found"}`, notFound: true, unreadable: true},
 		{name: "Forbidden", status: http.StatusForbidden, body: `{"message":"Resource not accessible by integration"}`, unreadable: true},
 		{name: "RateLimited", status: http.StatusForbidden, header: http.Header{"X-Ratelimit-Remaining": {"0"}}, body: `{"message":"API rate limit exceeded"}`},
 		{name: "NoCommitFound", status: http.StatusUnprocessableEntity, body: `{"message":"No commit found for SHA: ` + mainCommit + `"}`, notFound: true},
+		{name: "NotAvailable", status: http.StatusUnprocessableEntity, body: string(notAvailable), answered: true},
 		{name: "Unprocessable", status: http.StatusUnprocessableEntity, body: `{"message":"Validation Failed"}`},
 		{name: "Spammed", status: http.StatusUnprocessableEntity, body: `{"message":"Validation failed, or the endpoint has been spammed."}`},
 	} {
@@ -237,6 +249,12 @@ func TestCommitOnBranchTellsTheComparesNotFoundFromARefusal(t *testing.T) {
 				_, _ = fmt.Fprint(w, tc.body)
 			})
 			held, err := client.CommitOnBranch(t.Context(), "ghs_installation", "legion", "arch", "main", mainCommit)
+			if tc.answered {
+				if held || err != nil {
+					t.Fatalf("CommitOnBranch answered %d = %v, %v; want false and no error: GitHub cannot build the diff only where the branch does not hold the commit", tc.status, held, err)
+				}
+				return
+			}
 			if held || err == nil {
 				t.Fatalf("CommitOnBranch answered %d = %v, %v; want false and an error", tc.status, held, err)
 			}
@@ -260,9 +278,10 @@ func TestCommitOnBranchTellsTheComparesNotFoundFromARefusal(t *testing.T) {
 
 // TestTheCompareReadNeverAsksForPageOne: a deploy is attributed by whether its commit holds a
 // pull request's merge commit, read from GitHub's compare of the two.
-// Over the four answers GitHub gave for cybermonklabs/legion (testdata/compare-*.json, each
-// captured as page 2 of one commit), behind and identical hold the merge, ahead and diverged do
-// not, and every request asks for page 2 with one commit, so no answer carries page 1's files.
+// Over the four answers GitHub gave for cybermonklabs/legion (testdata/compare-behind.json,
+// -identical, -ahead and -diverged, each captured as page 2 of one commit), behind and identical
+// hold the merge, ahead and diverged do not, and every request asks for page 2 with one commit, so
+// no answer carries page 1's files.
 func TestTheCompareReadNeverAsksForPageOne(t *testing.T) {
 	for _, tc := range []struct {
 		fixture string

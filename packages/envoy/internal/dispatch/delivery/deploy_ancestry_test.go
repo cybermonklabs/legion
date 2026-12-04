@@ -18,9 +18,10 @@ import (
 )
 
 // compareAnswers is a GitHub stand-in for the compare a deploy's attribution reads: for each pair of
-// a deploy's commit and a merge commit, the answer GitHub gave for cybermonklabs/legion that the
-// pair stands for (githubapp/testdata/compare-*.json), or one of GitHub's failures. It counts each
-// pair it is asked.
+// a deploy's commit and a merge commit, the answer GitHub gave that the pair stands for
+// (githubapp/testdata/compare-*.json, captured for cybermonklabs/legion, and for
+// google/material-design-icons where GitHub could not build the diff), or one of GitHub's failures.
+// It counts each pair it is asked.
 type compareAnswers struct {
 	t       *testing.T
 	mu      sync.Mutex
@@ -29,21 +30,24 @@ type compareAnswers struct {
 }
 
 // The answers a pair can stand for: the deploy holds the merge (behind, identical), or not (ahead,
-// diverged), or GitHub cannot compute the pair (not found: the 404 GitHub answers for a commit a
-// readable repository does not hold, a failure of the pair), or GitHub fails for a reason of the
-// repository: its own failure (a 502), its rate limit (a 403 that carries the limit), a refusal
-// (a 403 that is no rate limit: the App may not read the repository), or a 422 that says nothing
-// of the pair (GitHub's throttle of the endpoint).
+// diverged, and not available: GitHub's 422 `not_available`, "this diff is taking too long to
+// generate", which it answers only where the deploy does not hold the merge), or GitHub cannot
+// compute the pair (not found: the 404 GitHub answers for a commit a readable repository does not
+// hold, a failure of the pair), or GitHub fails for a reason of the repository: its own failure (a
+// 502), its rate limit (a 403 that carries the limit), a refusal (a 403 that is no rate limit: the
+// App may not read the repository), or a 422 that says nothing of the pair (GitHub's throttle of
+// the endpoint).
 const (
-	answerBehind      = "compare-behind.json"
-	answerIdentical   = "compare-identical.json"
-	answerAhead       = "compare-ahead.json"
-	answerDiverged    = "compare-diverged.json"
-	answerNotFound    = "not found"
-	answerFails       = "fails"
-	answerRateLimited = "rate limited"
-	answerRefused     = "refused"
-	answerThrottled   = "throttled"
+	answerBehind       = "compare-behind.json"
+	answerIdentical    = "compare-identical.json"
+	answerAhead        = "compare-ahead.json"
+	answerDiverged     = "compare-diverged.json"
+	answerNotAvailable = "compare-not-available.json"
+	answerNotFound     = "not found"
+	answerFails        = "fails"
+	answerRateLimited  = "rate limited"
+	answerRefused      = "refused"
+	answerThrottled    = "throttled"
 )
 
 func newCompareAnswers(t *testing.T, fake *fakeGitHub) *compareAnswers {
@@ -82,6 +86,11 @@ func newCompareAnswers(t *testing.T, fake *fakeGitHub) *compareAnswers {
 			body, err := os.ReadFile(filepath.Join("..", "githubapp", "testdata", answer))
 			if err != nil {
 				t.Errorf("read %s: %v", answer, err)
+			}
+			// compare-not-available.json holds GitHub's body alone, as every compare-*.json holds
+			// its own, so its 422 is sent here, as GitHub sent it.
+			if answer == answerNotAvailable {
+				w.WriteHeader(http.StatusUnprocessableEntity)
 			}
 			_, _ = w.Write(body)
 		}

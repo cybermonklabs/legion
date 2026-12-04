@@ -195,12 +195,13 @@ func (a HoldAnswer) String() string {
 // commit. A stored answer answers first; else GitHub's compare of commit with merge
 // (githubapp.Client.CommitOnBranch with commit as its base side: `behind` and `identical` say the
 // commit holds the merge) is asked, and its answer stored in commit_holds and kept for good, a no
-// as a yes is, since two commits never change. A read that fails is stored nowhere and answers
-// HoldUnknown, so the next read asks GitHub again: a 403 or a 404 (the App cannot read the
-// repository, or the repository does not hold one of the commits) as a rate limit, a 5xx or a
-// timeout does. The repository is lowercased in the key, as branch_commits keys its own
-// (readBranchCommit), since one repository reaches here under GitHub's spelling and under the
-// lowercased one an issue's repository is stored under.
+// as a yes is, since two commits never change. GitHub's 422 `not_available`, a diff it cannot
+// build, is such a no, which CommitOnBranch answers as it answers `ahead`. A read that fails is
+// stored nowhere and answers HoldUnknown, so the next read asks GitHub again: a 403 or a 404 (the
+// App cannot read the repository, or the repository does not hold one of the commits) as a rate
+// limit, a 5xx or a timeout does. The repository is lowercased in the key, as branch_commits keys
+// its own (readBranchCommit), since one repository reaches here under GitHub's spelling and under
+// the lowercased one an issue's repository is stored under.
 func (c *Branches) CommitHolds(
 	ctx context.Context, pool *store.Pool, client *githubapp.Client, repoFull, commit, merge string, now time.Time, readOnly bool,
 ) HoldAnswer {
@@ -242,15 +243,13 @@ func (c *Branches) commitHolds(
 }
 
 // pairFailure reports whether err, the failure commitHolds answers beside HoldUnknown, is the
-// pair's, and is the one place that says whose failure each is. The pair's is GitHub's answer that
-// it cannot compare the pair, githubapp.ErrCompareNotFound, which CommitOnBranch alone decides: the
-// compare's 404 that is no rate limit, which GitHub answers for a commit or a comparison it does
-// not have in a readable repository as for a repository the App cannot see, and its 422 `No commit
-// found`. Only the read of the commit can then say whose failure it is (firstHoldingDeploy). Every
-// other failure is the repository's: any other 422 (a validation failure, or an endpoint GitHub has
-// throttled), a 403 that is no rate limit (the App may not read the repository), the token mint's
-// (ErrTokenMint, an App installed on no repository covering this one among them), a name GitHub's
-// names do not allow, a deployment with no App key, a rate limit, a 5xx and a transport failure.
+// pair's, so that only the read of the deploy's commit can say whose failure it is
+// (firstHoldingDeploy). It reads the tag githubapp.Client.CommitOnBranch puts on the pair's
+// failures, githubapp.ErrCompareNotFound, and classes nothing itself: CommitOnBranch decides how
+// GitHub's answer to the compare is classed. Every failure without that tag is the repository's,
+// the compare's and those of the reads before it (repositoryRead's) alike. GitHub's 422
+// `not_available` is no failure but an answer, "does not hold", which commitHolds stores in
+// commit_holds as it stores any answer, so it never reaches here.
 func pairFailure(err error) bool {
 	return errors.Is(err, githubapp.ErrCompareNotFound)
 }

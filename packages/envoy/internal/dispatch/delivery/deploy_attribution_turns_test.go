@@ -39,7 +39,7 @@ func turnsEnded(t *testing.T, rig *attributionRig) map[int]time.Time {
 }
 
 // requireTurnsInOrder holds that each of numbers has an attribution_tried_at, each after the one
-// before it, and the first after since. Every turn that ends with no holder sets it (passTried).
+// before it, and the first after since. Only a turn that ends passTried sets it.
 func requireTurnsInOrder(t *testing.T, ended map[int]time.Time, numbers []int, since time.Time, what string) {
 	t.Helper()
 	previous := since
@@ -115,8 +115,8 @@ func TestAPullRequestWhosePairCannotBeAnsweredTakesItsTurn(t *testing.T) {
 	if total, most := rig.compares.calls(); total != blocked+1 || most != 1 {
 		t.Fatalf("the first pass asked %d compares, the most for one pair %d: want %d, one for each pull request, and none of the deploy after the one GitHub could not answer", total, most, blocked+1)
 	}
-	if _, reads := rig.commits.reads("acme/widgets", unanswerable); reads != 1 {
-		t.Fatalf("the first pass read the deploy's commit %d times, want once", reads)
+	if _, total := rig.commits.reads("acme/widgets", unanswerable); total != 1 {
+		t.Fatalf("the first pass read commits %d times in all, want once: the deploy's commit, once", total)
 	}
 	blockedAttributed("after the first pass")
 	first := turnsEnded(t, rig)
@@ -149,8 +149,8 @@ func TestAPullRequestWhosePairCannotBeAnsweredTakesItsTurn(t *testing.T) {
 	if total, _ := rig.compares.calls(); total != 2*(blocked+1) {
 		t.Fatalf("the second pass asked %d compares, want %d, one for each blocked pull request", total-(blocked+1), blocked+1)
 	}
-	if _, reads := rig.commits.reads("acme/widgets", unanswerable); reads != 2 {
-		t.Fatalf("the two passes read the deploy's commit %d times, want once each", reads)
+	if _, total := rig.commits.reads("acme/widgets", unanswerable); total != 2 {
+		t.Fatalf("the two passes read commits %d times in all, want twice: the deploy's commit, once each", total)
 	}
 	blockedAttributed("after the second pass")
 	requireTurnsInOrder(t, turnsEnded(t, rig), turns, first[blocked], "the second pass")
