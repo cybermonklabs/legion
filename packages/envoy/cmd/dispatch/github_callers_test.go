@@ -12,6 +12,8 @@ import (
 	"testing"
 	"time"
 
+	natsgo "github.com/nats-io/nats.go"
+
 	"github.com/sjawhar/envoy/githubrate"
 	"github.com/sjawhar/envoy/internal/bus"
 	"github.com/sjawhar/envoy/internal/cistore"
@@ -22,7 +24,6 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/delivery"
 	"github.com/sjawhar/envoy/internal/dispatch/duty"
 	"github.com/sjawhar/envoy/internal/dispatch/events"
-	"github.com/sjawhar/envoy/internal/dispatch/githubapp"
 	"github.com/sjawhar/envoy/internal/dispatch/githubapp/githubapptest"
 	"github.com/sjawhar/envoy/internal/dispatch/githubreads"
 	"github.com/sjawhar/envoy/internal/dispatch/mergewindow"
@@ -51,9 +52,9 @@ import (
 // the call sites are method values, the token mints the merge window evaluator hands its token
 // cache (mergewindow/evaluator.go). The methods are every exported githubapp.Client method that
 // sends a request: each `func (c *Client)` of the package but RequestDeadline, TokenScope,
-// RateBucket, OwnCalls, OwnGraphQLPoints, AppJWTCalls and SecondaryUntil, which read the client's
-// own state. The call sites are grouped by the code path that reaches each one, one row for each
-// path a tag of its own covers:
+// RateBucket, OwnCalls, AppJWTCalls and SecondaryUntil, which read the client's own state. The
+// call sites are grouped by the code path that reaches each one, one row for each path a tag of
+// its own covers:
 //
 //   - results: api/results_ci.go, from both results routes (deriveCIResults).
 //   - proxy: githubapi/proxy.go, from the proxy's mount (routes/router.go).
@@ -195,16 +196,16 @@ func TestEveryGitHubCallerCountsUnderItsOwnKind(t *testing.T) {
 		stopIntakeCtx()
 		stopIntakes()
 	})
-	consumer := func(durable string) *natsConsumer {
+	consumer := func(durable string) *natsgo.ConsumerInfo {
 		info, err := natsClient.JS().ConsumerInfo(bus.Stream, durable)
 		if err != nil {
 			return nil
 		}
-		return &natsConsumer{bound: info.PushBound, acked: info.AckFloor.Consumer, pending: info.NumAckPending}
+		return info
 	}
 	testwait.Eventually(t, "both intakes' durables bound", func() bool {
 		events, jobs := consumer(bus.DispatchDeliveryDurable), consumer(bus.DispatchJobDurable)
-		return events != nil && events.bound && jobs != nil && jobs.bound
+		return events != nil && events.PushBound && jobs != nil && jobs.PushBound
 	})
 
 	callers, err := database.Pool.Leases()
@@ -313,7 +314,7 @@ func TestEveryGitHubCallerCountsUnderItsOwnKind(t *testing.T) {
 			})
 			testwait.Eventually(t, "the GitHub intake to handle and acknowledge the merged pull request", func() bool {
 				events := consumer(bus.DispatchDeliveryDurable)
-				return events != nil && events.acked >= 1 && events.pending == 0 && kinds.rowTotal() > 0
+				return events != nil && events.AckFloor.Consumer >= 1 && events.NumAckPending == 0 && kinds.rowTotal() > 0
 			})
 		}},
 		{"job_intake", "the job intake's read of a tracked deploy run's jobs", "webhook_intake", func(t *testing.T) {
@@ -375,7 +376,7 @@ func TestEveryGitHubCallerCountsUnderItsOwnKind(t *testing.T) {
 				fmt.Sprintf(`{"kind":"read","owner":"acme","repo":"requested","number":"12","sha":%q}`, sha))
 		}},
 		{"webhook_redelivery", "the webhook redelivery sweep", "webhook_redelivery", func(t *testing.T) {
-			sweeper, err := webhookSweeper(natsClient, database, app, server.URL, boot.NATSReplicas, githubapp.WithRateCounter(counter))
+			sweeper, err := webhookSweeper(natsClient, database, app, server.URL, boot.NATSReplicas, counter)
 			if err != nil || sweeper == nil {
 				t.Fatalf("build the webhook redelivery sweep: %v, %v", sweeper, err)
 			}
@@ -444,12 +445,4 @@ func (k *gitHubCallKinds) total() int64 {
 	k.mu.Lock()
 	defer k.mu.Unlock()
 	return int64(k.recorded)
-}
-
-// natsConsumer is what the test reads of an intake's durable: whether an intake binds it, its
-// acknowledged floor and the messages delivered and not yet acknowledged.
-type natsConsumer struct {
-	bound   bool
-	acked   uint64
-	pending int
 }

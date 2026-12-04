@@ -130,7 +130,7 @@ var rateLimitPaths = map[string]bool{"/rate_limit": true, "/api/v3/rate_limit": 
 // Counter counts the calls a program makes to GitHub. For the installation tokens it registered,
 // it counts the calls on each installation's core and GraphQL counters by caller kind, and the
 // GraphQL points they cost, since each counter's last reset as GitHub's answers name it (Own,
-// GraphQLPoints), and notes the secondary limits GitHub answers those tokens with
+// OwnWithPoints), and notes the secondary limits GitHub answers those tokens with
 // (SecondaryUntil). It counts the calls the App's JWT signs by caller kind since it was made
 // (AppJWT), and tells its recorder of every call (SetRecorder). It keeps the SHA-256 of each token
 // it is given, never the token. It is the program's own: a secondary limit another program, or
@@ -580,18 +580,19 @@ func (c *Counter) established(installation, counter string) *counted {
 	return counts
 }
 
-// GraphQLPoints is the GraphQL points installation's own calls cost in its established GraphQL
-// window by caller kind (Transport): empty, never nil, where none cost any, and where the window's
-// reset has passed with none costing any since. Only a registered token's answers hold a window,
-// so the App's installation, app-<id>, and None always answer empty.
-func (c *Counter) GraphQLPoints(installation string) map[string]int {
+// OwnWithPoints is Own and the GraphQL points installation's own calls cost in its established
+// GraphQL window by caller kind (Transport), all three read under one lock, so the points are
+// those of the calls the GraphQL counts hold. The points are empty, never nil, where none cost
+// any, and where the window's reset has passed with none costing any since. Only a registered
+// token's answers hold a window, so the App's installation, app-<id>, and None always answer empty.
+func (c *Counter) OwnWithPoints(installation string) (core, graphql, points map[string]int) {
 	c.mu.Lock()
 	defer c.mu.Unlock()
-	points := map[string]int{}
+	points = map[string]int{}
 	if counts := c.established(installation, GraphQL); counts != nil {
 		maps.Copy(points, counts.points)
 	}
-	return points
+	return c.own(installation, Core), c.own(installation, GraphQL), points
 }
 
 // AppJWT is the answered calls the App's JWT signed (WithApp) since the Counter was made, by
@@ -664,7 +665,7 @@ type Reading struct {
 	Permissions               map[string]string // the installation's permissions as GET /app/installations answered them to the App's JWT
 	BeforeReset               bool              // the reading in the last minute before a reset
 	Core, GraphQL             Bucket
-	GraphQLPoints             map[string]int // the GraphQL points the program's own calls cost in the window, by caller kind (Counter.GraphQLPoints); nil writes none
+	GraphQLPoints             map[string]int // the GraphQL points the program's own calls cost in the window, by caller kind (Counter.OwnWithPoints); nil writes none
 	AppJWT                    map[string]int // the program's calls under the App's JWT since it started, by caller kind (Counter.AppJWT); nil writes none
 	Error                     string         // set on a failed reading, which then carries no Bucket
 }

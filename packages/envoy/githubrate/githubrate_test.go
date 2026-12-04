@@ -1009,7 +1009,8 @@ func TestAnAppJWTAnswerIsCountedUnderTheApp(t *testing.T) {
 		Call{Installation: "101", Resource: Core, Caller: "api", StatusClass: "2xx"},
 	)
 	wantCounts(t, "the App's calls after them", counter.AppJWT(), map[string]int{"rate_reading": 2, "webhook_redelivery": 2, Other: 1})
-	wantCounts(t, "the App's GraphQL points", counter.GraphQLPoints("app-4242"), map[string]int{})
+	_, _, appPoints := counter.OwnWithPoints("app-4242")
+	wantCounts(t, "the App's GraphQL points", appPoints, map[string]int{})
 	core, _ := counter.Own("101")
 	wantCounts(t, "installation 101's own core calls", core, map[string]int{"api": 1})
 
@@ -1084,6 +1085,11 @@ func TestGraphQLPointsAreTheChangeOfTheUsedCount(t *testing.T) {
 			t.Fatalf("%s: the answers cost %v points, want %v", what, got, want)
 		}
 	}
+	// spent is the GraphQL points installation's own calls cost in its window.
+	spent := func(installation string) map[string]int {
+		_, _, cost := counter.OwnWithPoints(installation)
+		return cost
+	}
 
 	call(t, client, server.URL+"/graphql", "Bearer ghs_first", "outbox")
 	for _, step := range []struct {
@@ -1094,7 +1100,7 @@ func TestGraphQLPointsAreTheChangeOfTheUsedCount(t *testing.T) {
 		call(t, client, server.URL+"/graphql", "Bearer ghs_first", step.caller)
 	}
 	points("one window's answers", 0, 3, 5, 0, 0, 2)
-	wantCounts(t, "the window's points", counter.GraphQLPoints("101"), map[string]int{"outbox": 5, "pull_request_reads": 5})
+	wantCounts(t, "the window's points", spent("101"), map[string]int{"outbox": 5, "pull_request_reads": 5})
 	_, graphql := counter.Own("101")
 	wantCounts(t, "the window's own calls", graphql, map[string]int{"outbox": 5, "pull_request_reads": 1})
 
@@ -1102,18 +1108,18 @@ func TestGraphQLPointsAreTheChangeOfTheUsedCount(t *testing.T) {
 	callIn(t, client, WithApp(WithCaller(context.Background(), "rate_reading"), "4242"), server.URL+"/graphql", "Bearer app-jwt")
 	call(t, client, server.URL+"/graphql", "Bearer ghs_someone_else", "outbox")
 	points("answers to the App and to a token nobody registered", 0, 0)
-	wantCounts(t, "the window's points after them", counter.GraphQLPoints("101"), map[string]int{"outbox": 5, "pull_request_reads": 5})
+	wantCounts(t, "the window's points after them", spent("101"), map[string]int{"outbox": 5, "pull_request_reads": 5})
 
 	next := reset.Add(time.Hour)
 	now = reset.Add(time.Minute)
-	wantCounts(t, "the points of a window that ended", counter.GraphQLPoints("101"), map[string]int{})
+	wantCounts(t, "the points of a window that ended", spent("101"), map[string]int{})
 	answering(4, next)
 	call(t, client, server.URL+"/graphql", "Bearer ghs_first", "outbox")
 	answering(9, next)
 	call(t, client, server.URL+"/graphql", "Bearer ghs_first", "outbox")
 	points("the next window's answers", 0, 5)
-	wantCounts(t, "the next window's points", counter.GraphQLPoints("101"), map[string]int{"outbox": 5})
-	wantCounts(t, "another installation's points", counter.GraphQLPoints("202"), map[string]int{})
+	wantCounts(t, "the next window's points", spent("101"), map[string]int{"outbox": 5})
+	wantCounts(t, "another installation's points", spent("202"), map[string]int{})
 }
 
 // roundTripFunc is a RoundTripper of a function.

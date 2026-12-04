@@ -21,18 +21,8 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 )
 
-// coveredRepositoriesAnswer is the page the route answers, as a client decodes it.
-type coveredRepositoriesAnswer struct {
-	Items []struct {
-		Repo string `json:"repo"`
-	} `json:"items"`
-	Total  int `json:"total"`
-	Limit  int `json:"limit"`
-	Offset int `json:"offset"`
-}
-
-// repos is the page's repositories in the order it answers them.
-func (answer coveredRepositoriesAnswer) repos() []string {
+// coveredRepos is the repositories of a page the route answers, in the order it answers them.
+func coveredRepos(answer page[coveredRepository]) []string {
 	repos := make([]string, 0, len(answer.Items))
 	for _, item := range answer.Items {
 		repos = append(repos, item.Repo)
@@ -40,38 +30,15 @@ func (answer coveredRepositoriesAnswer) repos() []string {
 	return repos
 }
 
-// seedCoveredHead stores the head of repo#number in state, as an event or a reconcile stores one.
-func seedCoveredHead(t *testing.T, database *store.Store, repo string, number int, state string) {
-	t.Helper()
-	seedExec(t, database, fmt.Sprintf("the %s head of %s#%d", state, repo, number), `
-		insert into pull_request_heads (repo, number, head_sha, state) values ($1, $2, $3, $4)
-	`, repo, number, fmt.Sprintf("%040d", number), state)
-}
-
-// seedCoveredProject makes the project key as alice, with repo as its default repository, or with
-// none where repo is empty. The default is written by SQL, as a build before the rename rule wrote
-// one, so a test can store a name a rename pair renames away.
-func seedCoveredProject(t *testing.T, handler http.Handler, database *store.Store, key, repo string) {
-	t.Helper()
-	if created := dispatchRequest(t, handler, http.MethodPost, "/api/v1/projects", map[string]string{
-		"key": key, "name": key + " project",
-	}, "alice"); created.Code != http.StatusCreated {
-		t.Fatalf("create the project %s: %d %s", key, created.Code, created.Body.String())
-	}
-	if repo != "" {
-		seedExec(t, database, "the default repository of "+key, `update projects set default_repo = $1 where key = $2`, repo, key)
-	}
-}
-
 // readCoveredRepositories reads target with token, a verified service-account token, and fails t
 // unless the route answers 200.
-func readCoveredRepositories(t *testing.T, handler http.Handler, target, token string) coveredRepositoriesAnswer {
+func readCoveredRepositories(t *testing.T, handler http.Handler, target, token string) page[coveredRepository] {
 	t.Helper()
 	response := agentRequest(t, handler, http.MethodGet, target, nil, token)
 	if response.Code != http.StatusOK {
 		t.Fatalf("GET %s as a service: %d %s", target, response.Code, response.Body.String())
 	}
-	return decodeBody[coveredRepositoriesAnswer](t, response)
+	return decodeBody[page[coveredRepository]](t, response)
 }
 
 // The covered repositories are the distinct repositories of the stored heads, open, merged and
@@ -89,22 +56,28 @@ func TestTheCoveredRepositoriesAreTheRepositoriesOfHeadsAndProjectDefaults(t *te
 		oidc:    issuer.verifier(t),
 		renames: refs.NewRenames([]store.RepoRename{{From: "acme/old-widgets", To: "acme/widgets"}}),
 	})
-	seedCoveredHead(t, database, "Acme/Gadgets", 1, "open")
-	seedCoveredHead(t, database, "acme/gadgets", 2, "merged")
-	seedCoveredHead(t, database, "Zeta/Closed-Only", 3, "closed")
-	seedCoveredHead(t, database, "beta/merged-only", 4, "merged")
-	seedCoveredHead(t, database, "acme/Old-Widgets", 5, "open")
-	seedCoveredHead(t, database, "acme/widgets", 6, "closed")
-	seedCoveredProject(t, handler, database, "GADGETS", "acme/gadgets")
-	seedCoveredProject(t, handler, database, "OMEGA", "omega/defaults-only")
-	seedCoveredProject(t, handler, database, "NODEFAULT", "")
-	seedCoveredProject(t, handler, database, "OLDNAME", "acme/old-widgets")
+	writePullRequestHeads(t, database,
+		pullRequestHead{repo: "Acme/Gadgets", number: 1, state: "open"},
+		pullRequestHead{repo: "acme/gadgets", number: 2, state: "merged"},
+		pullRequestHead{repo: "Zeta/Closed-Only", number: 3, state: "closed"},
+		pullRequestHead{repo: "beta/merged-only", number: 4, state: "merged"},
+		pullRequestHead{repo: "acme/Old-Widgets", number: 5, state: "open"},
+		pullRequestHead{repo: "acme/widgets", number: 6, state: "closed"},
+	)
+	createTestProject(t, handler, "GADGETS", "OMEGA", "NODEFAULT", "OLDNAME")
+	// The defaults are written by SQL, as a build before the rename rule wrote one, so a project
+	// can hold a name a rename pair renames away; NODEFAULT keeps none.
+	for _, project := range []struct{ key, repo string }{
+		{"GADGETS", "acme/gadgets"}, {"OMEGA", "omega/defaults-only"}, {"OLDNAME", "acme/old-widgets"},
+	} {
+		seedExec(t, database, "the default repository of "+project.key, `update projects set default_repo = $1 where key = $2`, project.repo, project.key)
+	}
 
 	want := []string{"acme/gadgets", "acme/widgets", "beta/merged-only", "omega/defaults-only", "zeta/closed-only"}
 	token := issuer.mint(t, serviceTokenAudience)
 	for _, version := range []string{"/api/v2", "/api/v1"} {
 		answer := readCoveredRepositories(t, handler, version+"/covered-repositories", token)
-		if got := answer.repos(); !slices.Equal(got, want) {
+		if got := coveredRepos(answer); !slices.Equal(got, want) {
 			t.Errorf("GET %s/covered-repositories = %q, want %q", version, got, want)
 		}
 		if answer.Total != len(want) || answer.Limit != 50 || answer.Offset != 0 {
@@ -154,7 +127,7 @@ func TestTheCoveredRepositoriesPageByLimitAndOffsetAndRefuseAnUnknownKey(t *test
 		for n := page.first; n < page.first+page.count; n++ {
 			want = append(want, repo(n))
 		}
-		if got := answer.repos(); !slices.Equal(got, want) {
+		if got := coveredRepos(answer); !slices.Equal(got, want) {
 			t.Errorf("GET %s = %d repositories %q…, want %d from %q", target, len(got), firstOf(got), len(want), firstOf(want))
 		}
 		if answer.Total != stored || answer.Limit != page.limit || answer.Offset != page.offset {
@@ -219,7 +192,7 @@ func TestTheCoveredRepositoriesRefuseACallerThatProvesNoService(t *testing.T) {
 	seedExec(t, database, "the private project's owner, visibility and default repository", `
 		update projects set owner = 'alice', visibility = 'private', default_repo = $1 where key = $2
 	`, privateRepo, privateKey)
-	seedCoveredHead(t, database, "acme/widgets", 1, "merged")
+	writePullRequestHeads(t, database, pullRequestHead{repo: "acme/widgets", number: 1, state: "merged"})
 	const target = "/api/v2/covered-repositories"
 	broker := func(answer func(jkt string) ciphertoken.Introspection, token string) func() *httptest.ResponseRecorder {
 		return func() *httptest.ResponseRecorder {
@@ -289,8 +262,8 @@ func TestTheCoveredRepositoriesRefuseACallerThatProvesNoService(t *testing.T) {
 			}
 			body := response.Body.String()
 			if test.status == http.StatusOK {
-				answer := decodeBody[coveredRepositoriesAnswer](t, response)
-				if got, want := answer.repos(), []string{privateRepo, "acme/widgets"}; !slices.Equal(got, want) {
+				answer := decodeBody[page[coveredRepository]](t, response)
+				if got, want := coveredRepos(answer), []string{privateRepo, "acme/widgets"}; !slices.Equal(got, want) {
 					t.Fatalf("answered %q, want %q", got, want)
 				}
 				return

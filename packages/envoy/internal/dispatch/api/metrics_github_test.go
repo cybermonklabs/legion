@@ -12,7 +12,6 @@ import (
 	"time"
 
 	"github.com/sjawhar/envoy/githubrate"
-	"github.com/sjawhar/envoy/internal/dispatch/githubapp"
 	"github.com/sjawhar/envoy/internal/githubtest"
 	"github.com/sjawhar/envoy/internal/metrics"
 )
@@ -97,8 +96,5 @@ func TestMetricsServeEachGitHubCountByInstallationBudgetAndCaller(t *testing.T) 
 		if strings.Contains(text, private) {
 			t.Errorf("/metrics names %q:\n%s", private, text)
 		}
-	}
-	if top := gitHubRequestBuckets[len(gitHubRequestBuckets)-1]; top != githubapp.RequestTimeout.Seconds() {
-		t.Errorf("the top bucket is %g s, want the client's bound on a call, githubapp.RequestTimeout, %g s", top, githubapp.RequestTimeout.Seconds())
 	}
 }

@@ -2,6 +2,7 @@ package api
 
 import (
 	"github.com/sjawhar/envoy/githubrate"
+	"github.com/sjawhar/envoy/internal/dispatch/githubapp"
 	"github.com/sjawhar/envoy/internal/metrics"
 )
 
@@ -17,9 +18,9 @@ const (
 )
 
 // gitHubRequestBuckets are the bounds, in seconds, of the time a call to GitHub takes to its
-// answer's headers. The top bound is githubapp.RequestTimeout, 20 seconds, the client's own bound
-// on one call, so a call that ran into that bound lands in the top bucket or past it.
-var gitHubRequestBuckets = []float64{0.05, 0.1, 0.25, 0.5, 1, 2.5, 5, 10, 20}
+// answer's headers. The top bound is the client's own bound on one call, so a call that ran into
+// it lands in the top bucket or past it.
+var gitHubRequestBuckets = []float64{0.05, 0.1, 0.25, 0.5, 1, 2.5, 5, 10, githubapp.RequestTimeout.Seconds()}
 
 // registerGitHubCalls adds the three series of the process's calls to GitHub to registry and
 // sets counter's recorder to count each call there: envoy_dispatch_github_requests_total by

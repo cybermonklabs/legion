@@ -15,10 +15,10 @@ var _ = declareRow(func(s *server) routeRow {
 			"and offset page them, and total counts them all. Only a caller that proves a service and no person " +
 			"reads them, a verified service-account token or a broker-issued token that names a service, since " +
 			"they hold the repositories of private projects: every other caller with a credential (a person's " +
-			"sign-in, a personal token, a session's broker token or the shared agent token) is 403 " +
-			"SERVICE_CALLER_REQUIRED before anything is read, naming no project, and a request with no credential, " +
-			"or one whose credential does not verify, is answered as every route answers it (401 NO_IDENTITY for " +
-			"none).",
+			"sign-in, a personal token, a session's broker token acting for its person or the shared agent token) " +
+			"is 403 SERVICE_CALLER_REQUIRED before anything is read, naming no project, and a request with no " +
+			"credential, or one whose credential does not verify, is answered as every route answers it (401 " +
+			"NO_IDENTITY for none).",
 		Handler:  s.listCoveredRepositories,
 		Resource: "covered-repositories", Kind: kindCollection,
 		Query:    coveredRepositoriesQuery{},

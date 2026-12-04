@@ -699,11 +699,12 @@ points, and a refused REST call can cost nothing, so subtracting the own counts 
 the use of the other servers or programs. A call that only the App's own credential makes, such as
 the webhook redelivery sweep's, the installation list, an installation lookup or a token mint, is
 charged to no installation, so neither own count holds it: the line's `app_jwt_own` counts those
-calls instead, every one the server made since it started, by the part of Dispatch that made
-them, and `/metrics` counts them with every other call (`envoy_dispatch_github_requests_total`,
-under the installation `app-<id>`). No count holds a call to GitHub's `GET /rate_limit`
-endpoint, nor an answer of `304 Not Modified`, which GitHub does not charge. A read of a
-repository that is named `rate_limit` is counted.
+calls instead, every one GitHub answered since the server started, by the part of Dispatch that
+made them. `/metrics` counts them with every other call (`envoy_dispatch_github_requests_total`,
+under the installation `app-<id>`), a call GitHub did not answer among them, with the status class
+`error`. No count holds a call to GitHub's `GET /rate_limit` endpoint, nor an answer of
+`304 Not Modified`, which GitHub does not charge. A read of a repository that is named
+`rate_limit` is counted.
 
 ## Behind a proxy
 

@@ -161,7 +161,7 @@ func TestDispatchMintsOnlyItsTokenSet(t *testing.T) {
 		"CreateCheckRun": true, "CreateIssueComment": true, "DefaultBranch": true, "Deliveries": true, "DeliveryPermissions": true,
 		"Dir": true, "DirFiles": true, "File": true, "GraphQL": true, "HasCommit": true,
 		"Installation": true, "Installed": true, "ListInstallations": true, "ListIssueCommentsSince": true,
-		"NewestIssueCloseEventSince": true, "OwnCalls": true, "OwnGraphQLPoints": true, "RateBucket": true, "Read": true, "ReadConditionalWithin": true,
+		"NewestIssueCloseEventSince": true, "OwnCalls": true, "RateBucket": true, "Read": true, "ReadConditionalWithin": true,
 		"ReadInstallations": true, "ReadPastHold": true, "ReadWithin": true, "Redeliver": true,
 		"Ref": true, "RequestDeadline": true, "SecondaryUntil": true, "TokenScope": true, "UpdateCheckRunOutput": true,
 	}

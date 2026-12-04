@@ -52,11 +52,11 @@ func (c *Client) Deliveries(ctx context.Context, since time.Time, before func() 
 				return nil, err
 			}
 		}
-		marked, jwt, err := c.appJWT(ctx)
+		appCtx, jwt, err := c.appJWT(ctx)
 		if err != nil {
 			return nil, err
 		}
-		body, status, header, err := c.request(marked, AppScope, http.MethodGet, target, "Bearer "+jwt, mediaTypeJSON, "", nil, responseLimit)
+		body, status, header, err := c.request(appCtx, AppScope, http.MethodGet, target, "Bearer "+jwt, mediaTypeJSON, "", nil, responseLimit)
 		if err != nil {
 			return nil, err
 		}

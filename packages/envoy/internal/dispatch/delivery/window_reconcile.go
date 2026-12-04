@@ -86,12 +86,6 @@ type CIRecords interface {
 	Head(ctx context.Context, owner, repo, number, sha string) (cistore.State, bool, error)
 }
 
-// windowCaller is the caller kind of every call to GitHub the merge window reconcile makes
-// (githubrate.WithCaller): each complete pass's and each refresh's, which Pass and Refresh tag
-// as they start, so the rate reading and the GitHub series on /metrics count them apart. The
-// window's evaluator counts under the same kind, mergewindow's evaluatorCaller.
-const windowCaller = "merge_window"
-
 // WindowReconcile is the merge window's reconcile pass over the repositories of
 // DISPATCH_MERGE_WINDOW_REPOS.
 type WindowReconcile struct {
@@ -316,12 +310,12 @@ func (r *WindowReconcile) Run(ctx context.Context, leases duty.Leases, wake <-ch
 // write, every unconfirmed approval of the repositories after it has its reviews marked unread,
 // and every link's read it did not end stays owed. Any other failure of one read leaves the other
 // reads to run. Run calls it under the lease; a caller that runs no Run, a test harness, may call
-// it directly. Its calls to GitHub count under windowCaller.
+// it directly. Its calls to GitHub count under mergewindow.GitHubCaller.
 func (r *WindowReconcile) Refresh(ctx context.Context) error {
 	if r == nil || len(r.repos) == 0 {
 		return nil
 	}
-	ctx = githubrate.WithCaller(ctx, windowCaller)
+	ctx = githubrate.WithCaller(ctx, mergewindow.GitHubCaller)
 	ctx, cancel := context.WithTimeout(ctx, windowPassTimeout)
 	defer cancel()
 	var errs []error
@@ -420,12 +414,12 @@ func (r *WindowReconcile) markApprovalsUnread(ctx context.Context, repos ...stri
 
 // Pass reads every repository once, within windowPassTimeout. A repository whose read
 // fails does not stop the others, except on a rate limit, which ends the pass (githubapp's
-// ledger records it). Its calls to GitHub count under windowCaller.
+// ledger records it). Its calls to GitHub count under mergewindow.GitHubCaller.
 func (r *WindowReconcile) Pass(ctx context.Context) error {
 	if r == nil || len(r.repos) == 0 {
 		return nil
 	}
-	ctx = githubrate.WithCaller(ctx, windowCaller)
+	ctx = githubrate.WithCaller(ctx, mergewindow.GitHubCaller)
 	ctx, cancel := context.WithTimeout(ctx, windowPassTimeout)
 	defer cancel()
 	start := r.now()

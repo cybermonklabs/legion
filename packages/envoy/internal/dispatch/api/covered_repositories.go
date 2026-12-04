@@ -12,8 +12,6 @@ import (
 	"net/http"
 	"slices"
 
-	"github.com/jackc/pgx/v5"
-
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 )
@@ -79,11 +77,7 @@ func provesServiceAlone(caller model.Actor) bool {
 // a repository for each project and each repository a pull request was seen in, so it is held
 // whole and paged in memory.
 func (s *server) coveredRepositories(ctx context.Context) ([]coveredRepository, error) {
-	rows, err := s.deps.Store.Pool.Query(ctx, coveredRepositoriesStatement)
-	if err != nil {
-		return nil, fmt.Errorf("read the covered repositories: %w", err)
-	}
-	names, err := pgx.CollectRows(rows, pgx.RowTo[string])
+	names, err := specFormStrings(ctx, s.deps.Store.Pool, coveredRepositoriesStatement)
 	if err != nil {
 		return nil, fmt.Errorf("read the covered repositories: %w", err)
 	}

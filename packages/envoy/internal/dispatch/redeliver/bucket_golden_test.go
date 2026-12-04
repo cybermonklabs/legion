@@ -4,7 +4,6 @@ import (
 	"bytes"
 	"context"
 	"encoding/json"
-	"errors"
 	"flag"
 	"fmt"
 	"log/slog"
@@ -15,7 +14,6 @@ import (
 	"testing"
 	"time"
 
-	natsgo "github.com/nats-io/nats.go"
 	"github.com/nats-io/nats.go/jetstream"
 	"github.com/sjawhar/envoy/internal/dispatch/githubapp/githubapptest"
 	"github.com/sjawhar/envoy/internal/dispatch/redeliver"
@@ -217,10 +215,10 @@ func (h *harness) bucketValues() map[string][]byte {
 	return held
 }
 
-// requireGoldenStates checks that the bucket holds what the golden is meant to pin: the record of
-// each state, read by its key guid.<GUID>; the index entry each open record names, read by its
-// key, which the bucket holds as no record's but an open one's; and the cursor, read by its key
-// cursor and marked indexed.
+// requireGoldenStates checks that got, the bucket as its scan read it (bucketValues), holds what
+// the golden is meant to pin: the record of each state under its key guid.<GUID>; the index entry
+// each open record names, which the bucket holds as no record's but an open one's; and the
+// cursor, under its key cursor and marked indexed.
 func (h *harness) requireGoldenStates(got map[string]any) {
 	h.t.Helper()
 	named := map[string]bool{}
@@ -250,8 +248,8 @@ func (h *harness) requireGoldenStates(got map[string]any) {
 			continue
 		}
 		named[pending] = true
-		if _, err := h.state.Get(pending); err != nil {
-			h.t.Errorf("the index entry %s the %s record names: %v", pending, state.name, err)
+		if _, held := got[pending]; !held {
+			h.t.Errorf("the bucket holds no index entry %s, which the %s record names", pending, state.name)
 		}
 	}
 	for key := range got {
@@ -259,17 +257,11 @@ func (h *harness) requireGoldenStates(got map[string]any) {
 			h.t.Errorf("the bucket holds the index entry %s, which no open record names", key)
 		}
 	}
-	entry, err := h.state.Get("cursor")
-	switch {
-	case errors.Is(err, natsgo.ErrKeyNotFound):
+	cursor, held := got["cursor"]
+	if !held {
 		h.t.Errorf("the bucket holds no cursor")
-	case err != nil:
-		h.t.Errorf("read the cursor: %v", err)
-	default:
-		cursor, _ := goldenValue(entry.Value()).(map[string]any)
-		if cursor["indexed"] != true {
-			h.t.Errorf("the cursor %s is not marked indexed", entry.Value())
-		}
+	} else if object, _ := cursor.(map[string]any); object["indexed"] != true {
+		h.t.Errorf("the cursor %s is not marked indexed", shownGolden(cursor))
 	}
 }
 

@@ -1739,6 +1739,7 @@ func TestRateReadingRejectsConflictingWindows(t *testing.T) {
 // and none for the first, which set the count the second rose from. Each member the line carried
 // before is there as it was.
 func TestTheReadingLineCarriesTheAppJWTCountAndTheGraphQLPoints(t *testing.T) {
+	t.Parallel()
 	start := time.Now().Truncate(time.Second)
 	github, base := newRateReadingGitHub(t, start.Add(time.Hour), start.Add(time.Hour),
 		rateInstallation{id: 101, owner: "acme", repository: "acme/widgets", coreUsed: 120, coreLimit: 5000, graphQLUsed: 40, graphQLLimit: 5000},

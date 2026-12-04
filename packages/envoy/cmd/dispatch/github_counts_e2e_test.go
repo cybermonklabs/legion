@@ -182,17 +182,7 @@ type e2eCommand struct {
 // CA, with a home of its own and nothing else of the test's environment.
 func (s *e2eServer) dispatchCommand(t *testing.T, token string, args ...string) e2eCommand {
 	t.Helper()
-	cli := os.Getenv(e2eDispatchCLIEnv)
-	if cli == "" {
-		var err error
-		if cli, err = filepath.Abs("../../../envoy-client/bin/dispatch.ts"); err != nil {
-			t.Fatal(err)
-		}
-	}
-	bun, err := exec.LookPath("bun")
-	if err != nil {
-		t.Fatalf("bun runs the dispatch command: %v", err)
-	}
+	bun, cli := e2eDispatchCLI(t)
 	home := t.TempDir()
 	authority := filepath.Join(home, "front-door-ca.pem")
 	if err := os.WriteFile(authority, s.rig.caPEM, 0o600); err != nil {

@@ -29,8 +29,8 @@ const rateReadingCaller = "rate_reading"
 // installations and logs one github_rate_reading line for each of them through log, with the
 // installation's permissions as the list named them, the used count, the limit and the reset of
 // its REST core counter and its GraphQL counter, this process's own calls on each since its last
-// reset by caller kind (client.OwnCalls), the GraphQL points those own calls cost by caller kind
-// (client.OwnGraphQLPoints), and on every line, a failed one's too, the process's calls under the
+// reset by caller kind and the GraphQL points those own calls cost by caller kind, read at once
+// (client.OwnCalls), and on every line, a failed one's too, the process's calls under the
 // App's JWT since it started by caller kind (client.AppJWTCalls). The first pass runs at once and
 // each next one at the time githubrate.NextWithin selects using the beforeReset lead
 // (githubrate.BeforeReset in a deployment) and the known resets of listed installations not yet
@@ -168,12 +168,14 @@ func (r *rateReading) pass(ctx context.Context) []time.Time {
 		return nil
 	}
 	r.app(ctx, installations)
-	line := githubrate.Reading{Program: "dispatch", Process: r.process, AppID: r.appID, AppSlug: r.appSlug, AppJWT: r.client.AppJWTCalls()}
+	line := githubrate.Reading{Program: "dispatch", Process: r.process, AppID: r.appID, AppSlug: r.appSlug}
 	switch {
 	case err != nil:
+		line.AppJWT = r.client.AppJWTCalls()
 		r.refusedList(line, "list the App's installations: "+err.Error())
 		return r.untriedResets()
 	case len(installations) == 0:
+		line.AppJWT = r.client.AppJWTCalls()
 		line.Error = "GET /app/installations listed no installation of the App"
 		clear(r.repositories)
 		clear(r.installations)
@@ -367,8 +369,7 @@ func (r *rateReading) read(ctx context.Context, installation int64, reading *git
 	accepted, conflict = r.client.RateBucket(installation, githubrate.GraphQL, graphql)
 	githubrate.WriteConflict(r.log, reading, githubrate.GraphQL, &graphql, conflict)
 	graphql = accepted
-	core.Own, graphql.Own = r.client.OwnCalls(installation)
-	reading.GraphQLPoints = r.client.OwnGraphQLPoints(installation)
+	core.Own, graphql.Own, reading.GraphQLPoints = r.client.OwnCalls(installation)
 	if at := r.clock.Now(); !at.Before(core.Reset) || !at.Before(graphql.Reset) {
 		return core, graphql, errors.New("a counter reset before its own-call snapshot; the reading spans two rate windows")
 	}

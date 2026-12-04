@@ -11,6 +11,7 @@ import (
 	"text/tabwriter"
 	"time"
 
+	"github.com/sjawhar/envoy/githubrate"
 	"github.com/sjawhar/envoy/internal/bus"
 	"github.com/sjawhar/envoy/internal/dispatch/auth"
 	"github.com/sjawhar/envoy/internal/dispatch/config"
@@ -31,17 +32,17 @@ const redeliveryPace = time.Second
 // the first sweep that finds the client connected, not here: the client connects in the background
 // (serverBus), and a bus that is down at boot must not stop the boot. A sweep before then is
 // skipped and logged as failed. Its App client and its own backoff obey the GitHub rate limits
-// every process shares, in the database's github_rate_limits. options are the App client's
-// beyond those limits: the server passes the process's one rate counter
-// (githubapp.WithRateCounter), which counts every call of the sweep under the App, since each is
-// the App's JWT's, and under the caller kind webhook_redelivery its pass tags it with
-// (githubreads.Begin); the operator command passes none.
-func webhookSweeper(natsClient *bus.Client, database *store.Store, app *auth.AppConfig, apiBase string, replicas int, options ...githubapp.Option) (*redeliver.Sweeper, error) {
+// every process shares, in the database's github_rate_limits. counted is the process's one count
+// of its calls to GitHub, which the sweep's client counts on (nil counts none): the server passes
+// it, and it counts every call of the sweep under the App, since each is the App's JWT's, and
+// under the caller kind webhook_redelivery its pass tags it with (githubreads.Begin); the operator
+// command passes nil.
+func webhookSweeper(natsClient *bus.Client, database *store.Store, app *auth.AppConfig, apiBase string, replicas int, counted *githubrate.Counter) (*redeliver.Sweeper, error) {
 	if natsClient == nil {
 		return nil, nil
 	}
 	limits := ratelimit.New(database.Pool)
-	github, err := githubapp.New(app, apiBase, append([]githubapp.Option{githubapp.WithLimits(limits)}, options...)...)
+	github, err := githubapp.New(app, apiBase, githubapp.WithLimits(limits), githubapp.WithRateCounter(counted))
 	if err != nil || github == nil {
 		return nil, err
 	}
@@ -125,7 +126,7 @@ func redeliverWebhooks(ctx context.Context, args []string, env settingValues, ou
 		fmt.Fprintf(out, "redeliver-webhooks: load app credentials: %v\n", err)
 		return 1
 	}
-	sweeper, err := webhookSweeper(natsClient, database, app, gitHubAPIBase, replicas)
+	sweeper, err := webhookSweeper(natsClient, database, app, gitHubAPIBase, replicas, nil)
 	if err != nil {
 		fmt.Fprintf(out, "redeliver-webhooks: %v\n", err)
 		return 1
