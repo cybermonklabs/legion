@@ -542,3 +542,111 @@ func TestAMessageToARootArchitectTheProjectReleaseStoppedAndTheBootStartItOnce(t
 		})
 	}
 }
+
+// A phase owner the project release stopped is started by the next boot from its phases row where
+// its task stands (Engine.phaseRow, record.RoleRowAt), the row the resume by rule reads, and not
+// from its row now (record.PhaseRowOf), the row with the highest entry that a reader with no walk
+// reads. The implementer keeps two rows, its step's and its retro's, and the two rules give one row
+// only while the role works where the task stands and its rows stand on two entries. Here the issue
+// stands in its retro and the implementer's two rows stand level on one entry, which the row now
+// tells apart by their step, the step's row first. The claim was given the entry before, so the
+// boot sends it the retro row's work at that row's entry, where the step's row would hand it the
+// implementation again.
+func TestTheBootStartsAClaimTheProjectReleaseStoppedFromTheRowWhereItsTaskStands(t *testing.T) {
+	t.Parallel()
+	pool := migratedPool(t)
+	engine := textEngine()
+	root := stepRoot(t, pool, phase.Admitted)
+	seedStepsPlan(t, pool, root.Key, root.Generation, "implementer", "reviewer")
+	move(t, pool, engine, root.Key, TriggerGateOpened, "", record.PhaseRow{})
+	completes(t, pool, engine, claim.RoleImplementer, "implement", 1)
+	completes(t, pool, engine, claim.RoleReviewer, "review", 1)
+	move(t, pool, engine, root.Key, TriggerReviewApproved, "", record.PhaseRow{})
+	assertWalksAt(t, pool, engine, root.Key, phase.Retro, record.TaskPlace{Kind: record.PlaceRetro})
+
+	rows := rolesRows(t, pool, root.Key, claim.RoleImplementer)
+	step, stepOK := rows[rowStep{"a", 1}]
+	retro, retroOK := rows[rowStep{"a", 0}]
+	if len(rows) != 2 || !stepOK || !retroOK || step.EntryTask == "" || retro.EntryTask == "" || step.EntryTask == retro.EntryTask || retro.Entry <= step.Entry {
+		t.Fatalf("the implementer's rows in the retro = %+v, want its step's and its retro's, each with its own work, the retro's on the higher entry", rows)
+	}
+	if _, err := pool.Exec(t.Context(), `update phases set entry = $3 where issue = $1 and role = $2 and step_task = 'a' and step_place = 1`,
+		root.Key, string(claim.RoleImplementer), retro.Entry); err != nil {
+		t.Fatalf("level the implementer's step row with its retro row: %v", err)
+	}
+	if now := roleRowNow(t, pool, root.Key, claim.RoleImplementer); now.StepPlace != 1 || now.Entry != retro.Entry {
+		t.Fatalf("the implementer's row now = %+v, want its step's row, level with its retro row on entry %d", now, retro.Entry)
+	}
+	// The outbox ran the starts the moves queued, and the release stopped the implementer before
+	// the retro's task reached it.
+	if _, err := pool.Exec(t.Context(), `delete from outbox where kind = 'supervise' and issue = $1 and payload->>'op' = 'start'`, root.Key); err != nil {
+		t.Fatalf("delete the starts the moves queued: %v", err)
+	}
+	seedReleaseStopped(t, pool, root.Key, claim.RoleImplementer, step.Entry)
+
+	if _, err := intake.ApplyFact(t.Context(), pool, "daemon", "boot:LEGION:1", intake.DaemonBooted{Boot: 1}, engine, admissionStub{}); err != nil {
+		t.Fatalf("apply the boot: %v", err)
+	}
+	starts := roleStartsOf(t, pool, root.Key, claim.RoleImplementer)
+	if len(starts) != 1 {
+		t.Fatalf("the boot left the implementer the starts %+v, want exactly one", starts)
+	}
+	if start := starts[0]; start.Task != retro.EntryTask || start.Entry != retro.Entry || start.Phase != phase.Retro || !start.RuleResume {
+		t.Fatalf("the boot's start of the implementer behind its retro's entry = %+v, want the retro row's work %q at entry %d, in retro, marked ruleResume",
+			start, retro.EntryTask, retro.Entry)
+	}
+}
+
+// A claim of a role the deployment defines, which the project release stopped while its step ran,
+// is started by the next boot as the owner of its issue's phase. Every such role runs as the phase
+// step, which no role of Legion's works (phase.RoleFor), so the boot reads the phase's owner as the
+// role of the step that runs there (record.Issue.WorkerAt): the claim level with the entry its
+// step's row names starts with the phase's resume task, and the claim behind that entry is sent
+// the entry's work, as a phase owner of Legion's own role is.
+func TestTheBootStartsADeploymentRolesClaimTheProjectReleaseStopped(t *testing.T) {
+	t.Parallel()
+	const work = "Check the widget against its spec."
+	for _, tc := range []struct {
+		name  string
+		given int64
+		level bool
+	}{
+		{name: "a claim level with its step's entry", given: seededEntry, level: true},
+		{name: "a claim behind its step's entry", given: seededEntry - 1},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			pool := migratedPool(t)
+			const key = "LEGION-208"
+			standAtStep(t, pool, record.Issue{Key: key, Repo: "sjawhar/legion", DefaultBranch: "main", GitHubRepo: "sjawhar/legion",
+				Tree: key, Project: "LEGION", Title: "root", Generation: 1, Status: "in_progress", Rank: "U"}, false)
+			seedTreeLifecycle(t, pool, key)
+			token := seedReleaseStopped(t, pool, key, deploymentChecker, tc.given)
+			seedPhase(t, pool, record.PhaseRow{Issue: key, Role: deploymentChecker, Claim: token, Entry: seededEntry, EntryTask: work,
+				EntryRaisedAt: seededRaisedAt, StepTask: "a", StepPlace: 2})
+			engine := testEngine(config.DesignGateRootIssues, nil)
+
+			if _, err := intake.ApplyFact(t.Context(), pool, "daemon", "boot:LEGION:1", intake.DaemonBooted{Boot: 1}, engine, admissionStub{}); err != nil {
+				t.Fatalf("apply the boot: %v", err)
+			}
+			starts := roleStartsOf(t, pool, key, deploymentChecker)
+			if len(starts) != 1 {
+				t.Fatalf("the boot left the checker the starts %+v, want exactly one", starts)
+			}
+			start := starts[0]
+			if start.Phase != phase.Step || !start.RuleResume {
+				t.Fatalf("the boot's start of the checker = %+v, want a start of its phase, step, marked ruleResume", start)
+			}
+			if tc.level {
+				if resume := phaseResumeTask(t, pool, engine, key); start.Task != resume || !start.ResumeTask || start.Entry != 0 || start.NeedsSlot {
+					t.Fatalf("the boot's start of the checker level with its entry = %+v, want the phase's resume task %q, marked ResumeTask, with no entry and no slot",
+						start, resume)
+				}
+				return
+			}
+			if start.Task != work || start.Entry != seededEntry || start.ResumeTask {
+				t.Fatalf("the boot's start of the checker behind its entry = %+v, want entry %d's work %q at that entry", start, seededEntry, work)
+			}
+		})
+	}
+}

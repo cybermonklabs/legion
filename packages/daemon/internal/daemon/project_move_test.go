@@ -264,8 +264,7 @@ func (m *projectMove) restartOn(t *testing.T, cluster *issueSandboxAPI, rd *move
 // boot wrote carries the ruleResume mark, and they went through the wake pace; no wake from
 // outside the daemon started any; the claim whose turn the release cut is sent that turn's task
 // again, no claim is sent the ask again, and no claim holds an open update round; and each new
-// pod's workspace holds the issue's pushed branch and nothing that was not pushed, or, with
-// cybermonklabs/legion#3831, nothing left after the issue's running copy was taken.
+// pod's workspace holds the issue's pushed branch and nothing that was not pushed.
 func (m *projectMove) checkStarts(t *testing.T, cluster *issueSandboxAPI, rd *moveRelease, wakesHeld int) {
 	t.Helper()
 	r := m.rig
@@ -373,19 +372,10 @@ func (m *projectMove) checkStarts(t *testing.T, cluster *issueSandboxAPI, rd *mo
 	if !strings.Contains(r.work.jj(t, m.push.pod, "log", "--no-graph", "-r", "legion/"+m.push.key, "-T", "description"), "pushed when the project release asked") {
 		t.Errorf("the new workspace's legion/%s is not the commit its role pushed", m.push.key)
 	}
-	// With cybermonklabs/legion#3831 a new pod restores the issue's running copy, so the work is
-	// lost only where no copy was taken after it was left: the new workspace may hold work a copy
-	// taken later carried.
-	copies := r.holdsRunningCopies()
 	for _, lost := range []struct {
 		issue idleRigIssue
 		file  string
 	}{{m.answer, "answer-" + rd.name + ".txt"}, {m.silent, "silent-" + rd.name + ".txt"}} {
-		if copies {
-			if at, ok := r.runningCopyAt(lost.issue.key); ok && at.After(m.workLeft[rd.name]) {
-				continue
-			}
-		}
 		if r.work.holds(t, lost.issue.pod, lost.file) {
 			t.Errorf("the new workspace of %s holds %s, which its role never pushed", lost.issue.name, lost.file)
 		}
@@ -809,39 +799,27 @@ func (m *projectMove) restartDuringRelease(t *testing.T) {
 // deleted by hand with no release, and the daemon restarted on the second cluster's configuration.
 // A move made so is charged a launch failure or a death, and loses the unpushed commit the release
 // would have asked its role to push.
-//
-// With cybermonklabs/legion#3831 the daemon keeps a copy of each running workspace and continues a
-// pod the cluster ended uncharged, so the control reads, in place of a charge, the loss of the work
-// newer than that copy: work left once the daemon has stopped, which no copy follows.
 func (m *projectMove) handDeletion(t *testing.T) {
 	r := m.rig
-	copies := r.holdsRunningCopies()
-	if !copies {
-		m.leaveWork(t, "hand")
-	}
+	m.leaveWork(t, "hand")
 	before := m.claimsNow()
 	r.stopDaemon()
-	if copies {
-		m.leaveWork(t, "hand")
-	}
 	if deleted := r.kube.deleteEverySandbox(); len(deleted) == 0 {
 		t.Fatal("the first cluster held no Sandbox to delete by hand")
 	}
 	r.aimAt(r.second)
 	r.restart()
-	if !copies {
-		charged := ""
-		idleRigEventually(t, "a launch failure or a death charged for a pod deleted by hand", func() bool {
-			for token, now := range m.claimsNow() {
-				if was, ok := before[token]; ok && (now.launchFailures > was.launchFailures || now.deaths > was.deaths) {
-					charged = fmt.Sprintf("%s: launch failures %d → %d, deaths %d → %d", token, was.launchFailures, now.launchFailures, was.deaths, now.deaths)
-					return true
-				}
+	charged := ""
+	idleRigEventually(t, "a launch failure or a death charged for a pod deleted by hand", func() bool {
+		for token, now := range m.claimsNow() {
+			if was, ok := before[token]; ok && (now.launchFailures > was.launchFailures || now.deaths > was.deaths) {
+				charged = fmt.Sprintf("%s: launch failures %d → %d, deaths %d → %d", token, was.launchFailures, now.launchFailures, was.deaths, now.deaths)
+				return true
 			}
-			return false
-		})
-		t.Logf("the hand deletion was charged: %s", charged)
-	}
+		}
+		return false
+	})
+	t.Logf("the hand deletion was charged: %s", charged)
 	token := r.token(m.silent)
 	idleRigEventually(t, "the claim of the pod with an unpushed commit running again in the second cluster", func() bool {
 		live, ok := r.work.running(m.silent.pod)

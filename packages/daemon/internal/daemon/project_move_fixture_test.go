@@ -76,9 +76,6 @@ type projectMove struct {
 	// resumes answers each operator's resume the setup leaves in flight, by its issue's name, once
 	// the daemon has answered that command (resumeInFlight).
 	resumes map[string]chan idleRigCommand
-	// workLeft is when each move's work was left in its workspaces (leaveWork), by move: the work
-	// a running copy taken after it holds (cybermonklabs/legion#3831, runningCopyAt).
-	workLeft map[string]time.Time
 }
 
 // newProjectMove readies the project on the first cluster: each case's pod running, its workspace
@@ -197,10 +194,6 @@ func (m *projectMove) leaveWork(t *testing.T, move string) {
 	work.work(t, m.push.pod, []string{"push-one-" + move + ".txt", "push-two-" + move + ".txt"}, "push-change-"+move+".txt")
 	work.work(t, m.answer.pod, []string{"answer-" + move + ".txt"}, "")
 	work.work(t, m.silent.pod, []string{"silent-" + move + ".txt"}, "")
-	if m.workLeft == nil {
-		m.workLeft = map[string]time.Time{}
-	}
-	m.workLeft[move] = time.Now()
 }
 
 // operator has the operator act on one role's claim over its route: stop or suspend.

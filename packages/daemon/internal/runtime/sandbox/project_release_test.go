@@ -10,6 +10,7 @@ import (
 	"testing"
 	"time"
 
+	corev1 "k8s.io/api/core/v1"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/apis/meta/v1/unstructured"
 	k8sruntime "k8s.io/apimachinery/pkg/runtime"
@@ -394,5 +395,51 @@ func TestProjectSandboxesFromAPIListsASandboxTheStoreHasNotHeardOf(t *testing.T)
 	}
 	if !slices.Equal(listed, want) {
 		t.Fatalf("the API server's list = %+v, want the project's Sandboxes not being deleted, in name order: %+v", listed, want)
+	}
+}
+
+// A project release's deletes of the controller's Sandbox, of a repository cache's and of an
+// image probe's each record the end of the pod that Sandbox owns as an end of the daemon's own
+// before the delete goes out (deleteFencedOrRefuse, meanToEndPodOf), as every other delete of a
+// Sandbox does. So once the garbage collector's foreground delete reaches the pod, its end reads as
+// the daemon's own, in the act of the delete (runtime.PodEndOurs, daemonDeletedAct), and not as an
+// end from outside the pod, which the supervisor continues uncharged as a cluster's end.
+func TestAProjectReleaseDeletionOfTheControllerIsAnIntendedEnd(t *testing.T) {
+	t.Parallel()
+	cache, controller := CacheSandboxName(testProject, cacheRepo), SandboxName(controllerToken)
+	g := newRig(t, []k8sruntime.Object{
+		cacheObject(t, cacheRepo, "uid-cache", modeRunning, ""),
+		sandboxObject(t, probeSandboxName, "uid-probe", modeRunning, map[string]string{labelProject: testProject, labelProbe: "image"}),
+	}, withWaitsToTheDeadline())
+	g.spawn(controllerSpec(t))
+	g.eventually("the pods of the controller, the repository cache and the image probe", func() bool {
+		return g.pod(controller) != nil && g.pod(cache) != nil && g.pod(probeSandboxName) != nil
+	})
+	for _, tc := range []struct {
+		name, sandbox string
+		release       func() error
+	}{
+		{"the controller's", controller, func() error { return g.r.ReleaseProjectController(g.ctx, controllerToken) }},
+		{"a repository cache's", cache, func() error { return g.r.DeleteProjectSandbox(g.ctx, cache) }},
+		{"an image probe's", probeSandboxName, func() error { return g.r.DeleteProjectSandbox(g.ctx, probeSandboxName) }},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			pod := g.pod(tc.sandbox)
+			if err := tc.release(); err != nil {
+				t.Fatalf("the release's delete of %s: %v", tc.sandbox, err)
+			}
+			if g.sandbox(tc.sandbox) != nil {
+				t.Fatalf("the Sandbox %s stands after the release's delete", tc.sandbox)
+			}
+			deleted := metav1.NewTime(rigNow)
+			g.update(pod, func(p *corev1.Pod) { p.DeletionTimestamp = &deleted })
+			if end := g.awaitEndReading(string(pod.UID)); end.reading != runtime.PodEndOurs || end.words != daemonDeletedAct {
+				t.Fatalf("read %+v of the pod of %s once the release deleted its Sandbox, want %s under the act %q", end, tc.sandbox,
+					runtime.PodEndOurs, daemonDeletedAct)
+			}
+		})
+	}
+	if held := g.intendedEnds(); held != 0 {
+		t.Errorf("the runtime holds %d records of an intended end, want none: each record goes with the pod it names", held)
 	}
 }

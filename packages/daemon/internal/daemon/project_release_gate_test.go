@@ -352,6 +352,8 @@ func TestProjectReleaseHoldsThePeriodicWork(t *testing.T) {
 // one state lane. Both shapes of a Dispatch claim's release run (claim_release,
 // dispatch://INFRA-3144), the one a claim write queues for a session it left behind among them: it
 // starts no role, and a claim the release stops keeps its session, so its stop leaves none behind.
+// The publish of the project's controller to Dispatch (project_controller_publish) and the GitHub
+// branch of a task of an issue's plan (task_branch) run: neither starts or prompts a role.
 func TestProjectReleaseHoldsEveryOutboxKindThatStartsOrPromptsARole(t *testing.T) {
 	t.Parallel()
 	const ownRound = "release:7"
@@ -408,23 +410,25 @@ func TestProjectReleaseHoldsEveryOutboxKindThatStartsOrPromptsARole(t *testing.T
 			{"a Dispatch claim's release", record.ClaimRelease{}, false},
 			{"the release of the Dispatch claim of a session a claim write left behind", record.ClaimRelease{Session: "ses_left"}, false},
 		},
-		record.OutboxKindGatedStepsPublish:  {{"the gated steps' publish", record.GatedStepsPublish{}, false}},
-		record.OutboxKindDesignGatesPublish: {{"an issue's design gates' publish", record.DesignGatesPublish{}, false}},
-		record.OutboxKindRoleHoldersPublish: {{"an issue's role holders' publish", record.RoleHoldersPublish{}, false}},
-		record.OutboxKindStepRecord:         {{"a step record's write", record.StepRecord{}, false}},
-		record.OutboxKindPlanRecord:         {{"a plan record's write", record.PlanRecord{}, false}},
-		record.OutboxKindIssueSuspend:       {{"a closed issue's pod deleted", record.IssueSuspend{}, false}},
-		record.OutboxKindLingerClose:        {{"a linger's close", record.LingerClose{}, false}},
-		record.OutboxKindWorkspaceRemove:    {{"a workspace's removal", record.WorkspaceRemove{}, false}},
-		record.OutboxKindGateSeed:           {{"a gate's seed", record.GateSeed{}, false}},
-		record.OutboxKindPendingBasisSeed:   {{"a pending basis's seed", record.PendingBasisSeed{}, false}},
-		record.OutboxKindReparentSeed:       {{"a re-parented root's seed", record.ReparentSeed{}, false}},
-		record.OutboxKindIssueBranch:        {{"an issue's branch", record.IssueBranch{}, false}},
-		record.OutboxKindDesignChanges:      {{"a tree's reconcile of its news of the approved design", record.DesignNewsReconcile{}, false}},
-		record.OutboxKindStateChange:        {{"a state change's event", record.StateChange{}, false}},
-		record.OutboxKindStateAdmission:     {{"an admission block's event", record.StateAdmission{}, false}},
-		record.OutboxKindStateBoot:          {{"a boot's event", record.StateBoot{}, false}},
-		record.OutboxKindRetroBound:         {{"the bound of a retro after a close", record.RetroBound{Generation: 1}, false}},
+		record.OutboxKindGatedStepsPublish:        {{"the gated steps' publish", record.GatedStepsPublish{}, false}},
+		record.OutboxKindProjectControllerPublish: {{"the publish of the project's controller", record.ProjectControllerPublish{}, false}},
+		record.OutboxKindDesignGatesPublish:       {{"an issue's design gates' publish", record.DesignGatesPublish{}, false}},
+		record.OutboxKindRoleHoldersPublish:       {{"an issue's role holders' publish", record.RoleHoldersPublish{}, false}},
+		record.OutboxKindStepRecord:               {{"a step record's write", record.StepRecord{}, false}},
+		record.OutboxKindPlanRecord:               {{"a plan record's write", record.PlanRecord{}, false}},
+		record.OutboxKindIssueSuspend:             {{"a closed issue's pod deleted", record.IssueSuspend{}, false}},
+		record.OutboxKindLingerClose:              {{"a linger's close", record.LingerClose{}, false}},
+		record.OutboxKindWorkspaceRemove:          {{"a workspace's removal", record.WorkspaceRemove{}, false}},
+		record.OutboxKindGateSeed:                 {{"a gate's seed", record.GateSeed{}, false}},
+		record.OutboxKindPendingBasisSeed:         {{"a pending basis's seed", record.PendingBasisSeed{}, false}},
+		record.OutboxKindReparentSeed:             {{"a re-parented root's seed", record.ReparentSeed{}, false}},
+		record.OutboxKindIssueBranch:              {{"an issue's branch", record.IssueBranch{}, false}},
+		record.OutboxKindTaskBranch:               {{"the branch of a task of an issue's plan", record.TaskBranch{Generation: 1, Task: "a"}, false}},
+		record.OutboxKindDesignChanges:            {{"a tree's reconcile of its news of the approved design", record.DesignNewsReconcile{}, false}},
+		record.OutboxKindStateChange:              {{"a state change's event", record.StateChange{}, false}},
+		record.OutboxKindStateAdmission:           {{"an admission block's event", record.StateAdmission{}, false}},
+		record.OutboxKindStateBoot:                {{"a boot's event", record.StateBoot{}, false}},
+		record.OutboxKindRetroBound:               {{"the bound of a retro after a close", record.RetroBound{Generation: 1}, false}},
 	}
 	for _, lane := range record.OutboxLanes() {
 		for _, kind := range record.LaneKinds(lane) {

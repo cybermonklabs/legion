@@ -254,9 +254,10 @@ func OutboxLanes() []OutboxLane {
 // release's time counts toward the hour.
 //
 // Every other row runs: the Dispatch writes and publishes (dispatch_status, dispatch_message,
-// gated_steps_publish, design_gates_publish and role_holders_publish; a claim the release stops
-// holds its role (supervise.HoldsRole), so its stop queues no publication and Dispatch's set names
-// its session through the release and the boot's start of it), the project's state events
+// gated_steps_publish, project_controller_publish, design_gates_publish and role_holders_publish;
+// a claim the release stops holds its role (supervise.HoldsRole), so its stop queues no
+// publication and Dispatch's set names its session through the release and the boot's start of
+// it), the project's state events
 // (state_change, state_admission and state_boot on the state lane, which publish what Dispatch
 // observes, the claims the release stops among it, and which a held row would hold every later
 // event of the project behind), the writes of an issue's step records and of the plan its run
@@ -276,9 +277,10 @@ func OutboxLanes() []OutboxLane {
 // removal (linger_close, workspace_remove), the bound of a retro after a close (retro_bound),
 // which ends a retro nobody reported and starts no turn, a gate's seed (gate_seed), the two reads
 // of Dispatch for a root's design-gate basis and for a re-parented root (pending_basis_seed,
-// reparent_seed), each of which applies what it read as a fact, and an issue's branch
-// (issue_branch). None of them makes a pod or prompts a role, and a start or a notice one of them
-// queues is a row this holds. A `pause_stop` that runs while the release holds suspends a role
+// reparent_seed), each of which applies what it read as a fact, and an issue's branch and the
+// branch of a task of its plan (issue_branch, task_branch). None of them makes a pod or prompts a
+// role, and a start or a notice one of them queues is a row this holds. A `pause_stop` that runs
+// while the release holds suspends a role
 // the release has not stopped yet with the idle release's source, which the release's own
 // suspension then takes over (supervise's suspensionRank), and leaves a role the release stopped
 // as it stands, ending its stop as taken over (internal/daemon's pauseStopAnswered).

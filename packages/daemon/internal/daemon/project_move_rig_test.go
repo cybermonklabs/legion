@@ -10,7 +10,6 @@ import (
 	"bytes"
 	"context"
 	"encoding/json"
-	"errors"
 	"fmt"
 	"os"
 	"os/exec"
@@ -206,36 +205,6 @@ func (r *idleWakeRig) claimsByToken() map[claim.Token]api.OperatorClaim {
 		listed[c.Token] = c
 	}
 	return listed
-}
-
-// holdsRunningCopies is whether the migrated database holds cybermonklabs/legion#3831's table of
-// each issue pod's running copy, which decides how the move test reads a deletion's lost work,
-// so whichever of that change and this one lands second changes no test.
-func (r *idleWakeRig) holdsRunningCopies() bool {
-	r.t.Helper()
-	var held bool
-	if err := r.pool.QueryRow(context.Background(), `select to_regclass('workspace_running_copies') is not null`).Scan(&held); err != nil {
-		r.t.Fatalf("read whether workspace_running_copies stands: %v", err)
-	}
-	return held
-}
-
-// runningCopyAt is when the running copy cybermonklabs/legion#3831 keeps of issue's workspace was
-// taken (workspace_running_copies.at, the store's clock as the copy began), and whether one is
-// kept. A copy holds the workspace as it stood then, so the work a pod restored from it misses is
-// the work left after that moment. Only a database that holds the table (holdsRunningCopies) is
-// asked.
-func (r *idleWakeRig) runningCopyAt(issue string) (time.Time, bool) {
-	r.t.Helper()
-	var at time.Time
-	err := r.pool.QueryRow(context.Background(), `select at from workspace_running_copies where issue = $1`, issue).Scan(&at)
-	if errors.Is(err, pgx.ErrNoRows) {
-		return time.Time{}, false
-	}
-	if err != nil {
-		r.t.Fatalf("read the running copy of %s: %v", issue, err)
-	}
-	return at, true
 }
 
 // idleRigStart is one `start` row of the outbox as the rig's database recorded it when the row was
