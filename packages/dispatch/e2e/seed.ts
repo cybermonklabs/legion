@@ -3,7 +3,9 @@ import { forgetSessions, quiesceDocuments, resetLogins } from "./api";
 import { resetFakeBroker } from "./fake-broker-helpers";
 import { resetFakeEmbedder } from "./fake-embedder-helpers";
 import { resetFakeGithub } from "./fake-github-helpers";
+import { harnessProcessCount } from "./harness-processes";
 import { measured } from "./measure";
+import { controlPort, restoreProcesses } from "./process-control";
 import { harnessApplicationName, sql } from "./psql";
 
 // The dashboard tables (dashboard_builds, dashboard_assets, dashboard_build_assets, migration 0136)
@@ -547,6 +549,14 @@ ${storeDeletes
  * the fakes are one part, settled together so one failing still lets the others finish.
  */
 export async function resetDatabase(): Promise<void> {
+  // In two-process mode a failed row or killed worker can leave one Dispatch process stopped or
+  // serving an override web dist, so restore both before quiescing documents across them.
+  if (
+    harnessProcessCount === 2 &&
+    !(process.env.DISPATCH_E2E_REUSE_SERVERS === "1" && controlPort() === undefined)
+  ) {
+    await restoreProcesses();
+  }
   const resets = await Promise.allSettled([
     measured("reset-sql", () => quiesceDocuments().then(resetDatabaseOnce)),
     measured("reset-fakes", async () => {

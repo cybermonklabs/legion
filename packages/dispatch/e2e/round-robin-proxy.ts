@@ -19,13 +19,17 @@
  *    alternation.
  *  - An HTTP request whose path contains `/_test/` (a `DISPATCH_TEST_HOOKS` route: close every
  *    live socket, quiesce every document) goes to both processes whatever its pin, since each
- *    holds its own connections and rooms. The answer is A's, or the first non-2xx of A's and B's.
+ *    holds its own connections and rooms, or to the remaining process alone while the other is
+ *    stopped. The answer is A's, or the first non-2xx of A's and B's.
  *  - A path containing `/_proxy/` is the proxy's own and never forwarded: `GET /_proxy/requests`
  *    lists every HTTP request forwarded (`[{path, method, upstream}]`, path with its query), `GET
  *    /_proxy/sockets` every websocket relayed (`[{id, path, upstream, open, openedAt}]` in the
  *    order they opened, `openedAt` in epoch milliseconds, `open` false once either side closed),
- *    and `POST /_proxy/reset` empties both lists and starts both alternations over at A.
- *
+ *    `POST /_proxy/stopped/{a|b}` and `POST /_proxy/started/{a|b}` mark a process stopped or
+ *    serving again (while a process is stopped, every pinned or unpinned request and websocket
+ *    upgrade that would go to it goes to the other, and logs name the process that answered),
+ *    and `POST /_proxy/reset` empties both lists and starts both alternations over at A while
+ *    leaving the stopped set as it is.
  *  The relay is e2e/http-relay.ts, which e2e/plain-http-proxy.ts shares. A spec reads the two
  *  lists' rows as `ProxiedRequest` and `ProxiedSocket`, imported as types only: importing this
  *  file's values starts the listener. */
@@ -93,11 +97,35 @@ let requests: ProxiedRequest[] = [];
 let sockets: ProxiedSocket[] = [];
 let nextSocketId = 1;
 const turns = { http: 0, websocket: 0 };
+const stopped = new Set<DispatchProcess>();
 
 function takeTurn(kind: keyof typeof turns): DispatchProcess {
   return dispatchProcesses[turns[kind]++ % dispatchProcesses.length] as DispatchProcess;
 }
 
+function runningProcesses(): readonly DispatchProcess[] {
+  return dispatchProcesses.filter((process) => !stopped.has(process));
+}
+
+/** The running process to send a request or websocket upgrade to, routing around a stopped
+ *  process to the other. Returns undefined when both processes are stopped. */
+function chooseTarget(
+  kind: keyof typeof turns,
+  pin: DispatchProcess | undefined
+): DispatchProcess | undefined {
+  const live = runningProcesses();
+  if (live.length === 0) return undefined;
+  if (pin !== undefined) return stopped.has(pin) ? live[0] : pin;
+  if (live.length === 1) return live[0];
+  return takeTurn(kind);
+}
+
+function noProcessRunning(): Response {
+  return Response.json(
+    { code: "E2E_NO_PROCESS_RUNNING", error: "both Dispatch processes are stopped" },
+    { status: 503 }
+  );
+}
 function isProcess(value: string): value is DispatchProcess {
   return (dispatchProcesses as readonly string[]).includes(value);
 }
@@ -182,7 +210,40 @@ const ownRoutes: Record<string, { readonly method: string; readonly answer: () =
   "/_proxy/sockets": { answer: () => Response.json(sockets), method: "GET" },
 };
 
+function answerStoppedToggle(
+  request: Request,
+  path: string,
+  prefix: string,
+  markStopped: boolean
+): Response {
+  if (request.method !== "POST") {
+    return Response.json(
+      { code: "METHOD_NOT_ALLOWED", error: `${path} answers POST only` },
+      { headers: { Allow: "POST" }, status: 405 }
+    );
+  }
+  const target = path.startsWith(`${prefix}/`) ? path.slice(prefix.length + 1) : "";
+  if (!isProcess(target)) {
+    return Response.json(
+      {
+        code: "E2E_PROCESS_UNKNOWN",
+        error: `${path} names process ${JSON.stringify(target)}; the processes are "a" and "b"`,
+      },
+      { status: 400 }
+    );
+  }
+  if (markStopped) stopped.add(target);
+  else stopped.delete(target);
+  return new Response(null, { status: 204 });
+}
+
 function answerOwn(request: Request, path: string): Response {
+  if (path === "/_proxy/stopped" || path.startsWith("/_proxy/stopped/")) {
+    return answerStoppedToggle(request, path, "/_proxy/stopped", true);
+  }
+  if (path === "/_proxy/started" || path.startsWith("/_proxy/started/")) {
+    return answerStoppedToggle(request, path, "/_proxy/started", false);
+  }
   const route = Object.hasOwn(ownRoutes, path) ? ownRoutes[path] : undefined;
   if (route === undefined) {
     return Response.json(
@@ -216,7 +277,8 @@ const listener = Bun.serve<RoundRobinSocket>({
     const host = request.headers.get("host");
     if (host !== null) headers.set("host", host);
     if (websocket) {
-      const target = pin ?? takeTurn("websocket");
+      const target = chooseTarget("websocket", pin);
+      if (target === undefined) return noProcessRunning();
       const url = upstreamUrl(request, upstreams[target].origin, true);
       const data: RoundRobinSocket = {
         headers: Object.fromEntries(headers),
@@ -231,8 +293,13 @@ const listener = Bun.serve<RoundRobinSocket>({
     }
     const body = await requestBody(request);
     if (!pathname.includes("/_test/")) {
-      return forward(request, pin ?? takeTurn("http"), headers, body);
+      const target = chooseTarget("http", pin);
+      if (target === undefined) return noProcessRunning();
+      return forward(request, target, headers, body);
     }
+    const targets = runningProcesses();
+    if (targets.length === 0) return noProcessRunning();
+    if (targets.length === 1) return forward(request, targets[0], headers, body);
     const [a, b] = await Promise.all([
       forward(request, "a", headers, body),
       forward(request, "b", headers, body),
