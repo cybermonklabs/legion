@@ -171,7 +171,8 @@ func TestAKeptDeliverysAttemptSettledAfterTheNoticeOfItsCopyWasReadEndsFailed(t 
 				store.KeptDeliveryEnd{Cause: "key_conflict"},
 				"The listener deferred the message, and did not forward it to the holder of role:" + role + ": the Envoy hub already stores a message for another role under its id."},
 			{"the outbox read the notice that the copy's forward may have reached the holder", role, envelope,
-				store.KeptDeliveryEnd{ForwardUnconfirmed: true, Cause: "expired"}, contracts.KeptForwardUnconfirmedCause},
+				store.KeptDeliveryEnd{ForwardUnconfirmed: true, Cause: "expired"},
+				"The listener deferred the message, and its forward to the holder of role:" + role + " was not confirmed. " + contracts.KeptForwardUnconfirmedCause},
 			{"the notice is another role's", another, envelope, store.KeptDeliveryEnd{ForwardUnconfirmed: true}, ""},
 			{"the notice is another copy's", role, "another-envelope", store.KeptDeliveryEnd{ForwardUnconfirmed: true}, ""},
 		} {

@@ -754,7 +754,8 @@ func TestAKeptDeliverysNoticeSaysWhetherItsForwardMayHaveReachedAHolder(t *testi
 			cause, mode string
 			failure     string
 		}{
-			{"the forward may have reached the holder", true, "expired", "", contracts.KeptForwardUnconfirmedCause},
+			{"the forward may have reached the holder", true, "expired", "",
+				"The listener deferred the message, and its forward to the holder of role:" + role + " was not confirmed. " + contracts.KeptForwardUnconfirmedCause},
 			{"the copy's hour ended", false, "expired", "", hourEndedFailure(role)},
 			{"a notice of an earlier listener names no cause", false, "", "", hourEndedFailure(role)},
 			{"the holder does not advertise the mode", false, "delivery_mode", "steer",

@@ -324,6 +324,10 @@ export function queuedAttemptParts(recipient: AgentPart, deferred: boolean): Age
   return deferred ? deferredForRoleParts(recipient) : queuedParts(recipient);
 }
 
+function isPossiblyDeliveredCause(cause: string): boolean {
+  return POSSIBLY_DELIVERED_CAUSES.some((known) => cause === known || cause.endsWith(` ${known}`));
+}
+
 /**
  * The guidance a failed attempt earns while a same-mode retry is still safe.
  *
@@ -331,13 +335,14 @@ export function queuedAttemptParts(recipient: AgentPart, deferred: boolean): Age
  * the send landed, its repeat is recognised and dropped, and if it never landed there is nothing
  * to duplicate. The second clause does not. "Sending in a different mode delivers it again" is
  * only true of a send that may already have reached the recipient — a receipt timeout, a send
- * whose store the listener could not confirm, or a copy kept for a role whose forward to the
+ * whose store the listener could not confirm, or a copy deferred for a role whose forward to the
  * role's holder was never confirmed (`POSSIBLY_DELIVERED_CAUSES`) — so it is keyed on those
- * causes. It is also withheld on the mention surface, which has no mode-change button to name.
+ * causes (by exact match or sentence-ending match). It is also withheld on the mention surface,
+ * which has no mode-change button to name.
  */
 export function safeRetryGuidance(surface: "card" | "mention", cause?: string | null): string {
   const safe = `Retry won't deliver it twice ${unlessRestarted}`;
-  if (surface === "mention" || cause == null || !POSSIBLY_DELIVERED_CAUSES.includes(cause)) {
+  if (surface === "mention" || cause == null || !isPossiblyDeliveredCause(cause)) {
     return `${safe}.`;
   }
   return `${safe}; sending in a different mode delivers it again.`;

@@ -177,14 +177,25 @@ test("the guidance is separated from a cause that has no trailing punctuation", 
 // "again"; and the mention surface has no mode-change button to name at all.
 test("the mode-change clause is offered only for a send that may have landed, and never on a mention", () => {
   const modeChange = "sending in a different mode delivers it again";
+  const forwardUnconfirmed = `The listener deferred the message, and its forward to the holder of role:legion-acme-acme-1-reviewer was not confirmed. ${KEPT_FORWARD_UNCONFIRMED_CAUSE}`;
+  const preRenameForwardUnconfirmed =
+    "The Envoy listener kept this message for the role, and a forward to its holder was not confirmed before the listener dropped it; the message may already have been delivered.";
+  const hourEnded =
+    "The listener deferred the message for one hour, and no live session was the holder of role:legion-acme-acme-1-reviewer in that time.";
   expect(safeRetryGuidance("card", RECEIPT_TIMEOUT_CAUSE)).toContain(modeChange);
   expect(safeRetryGuidance("card", STORE_UNCONFIRMED_CAUSE)).toContain(modeChange);
   expect(safeRetryGuidance("card", KEPT_FORWARD_UNCONFIRMED_CAUSE)).toContain(modeChange);
+  expect(safeRetryGuidance("card", forwardUnconfirmed)).toContain(modeChange);
+  expect(safeRetryGuidance("card", preRenameForwardUnconfirmed)).toContain(modeChange);
+  expect(safeRetryGuidance("card", hourEnded)).not.toContain(modeChange);
   expect(safeRetryGuidance("card", `${NO_LIVE_SESSION} s1`)).not.toContain(modeChange);
   expect(safeRetryGuidance("card", null)).not.toContain(modeChange);
   expect(safeRetryGuidance("mention", RECEIPT_TIMEOUT_CAUSE)).not.toContain(modeChange);
   expect(safeRetryGuidance("mention", STORE_UNCONFIRMED_CAUSE)).not.toContain(modeChange);
   expect(safeRetryGuidance("mention", KEPT_FORWARD_UNCONFIRMED_CAUSE)).not.toContain(modeChange);
+  expect(safeRetryGuidance("mention", forwardUnconfirmed)).not.toContain(modeChange);
+  expect(safeRetryGuidance("mention", preRenameForwardUnconfirmed)).not.toContain(modeChange);
+  expect(safeRetryGuidance("mention", hourEnded)).not.toContain(modeChange);
 });
 
 // A send to a Legion role whose agent the daemon suspended at a person's or at the controller's

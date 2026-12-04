@@ -200,17 +200,16 @@ test("a send whose store the listener could not confirm is named as such and tol
   }
 });
 
-// A copy the listener kept for a role and dropped after a forward of it to the role's holder began
-// and was never confirmed may have been delivered too (the expiry notice's forward_unconfirmed).
-// Its card names that cause in its own words and gives it the same mode-change warning, beside the
-// Retry the attempt is still offered.
-test("a kept copy whose forward to the role's holder was not confirmed is warned what a mode change would do, beside Retry", () => {
-  const view = render(card({ attempts: [attempt({ error: KEPT_FORWARD_UNCONFIRMED_CAUSE })] }));
+// A copy the listener deferred for a role and dropped after a forward of it to the role's holder
+// began and was never confirmed may have been delivered too (the expiry notice's
+// forward_unconfirmed). Its card names that cause in its own words and gives it the same
+// mode-change warning, beside the Retry the attempt is still offered.
+test("a deferred copy whose forward to the role's holder was not confirmed is warned what a mode change would do, beside Retry", () => {
+  const failure = `The listener deferred the message, and its forward to the holder of role:legion-acme-acme-1-reviewer was not confirmed. ${KEPT_FORWARD_UNCONFIRMED_CAUSE}`;
+  const view = render(card({ attempts: [attempt({ error: failure })] }));
   try {
     expect(
-      screen.getByText(
-        `Failed: ${KEPT_FORWARD_UNCONFIRMED_CAUSE} ${safeRetryGuidance("card", KEPT_FORWARD_UNCONFIRMED_CAUSE)}`
-      )
+      screen.getByText(`Failed: ${failure} ${safeRetryGuidance("card", failure)}`)
     ).toBeTruthy();
     expect(screen.queryByText(/didn't answer within the send window/)).not.toBeInTheDocument();
     expect(screen.getByText(/sending in a different mode delivers it again/)).toBeTruthy();
