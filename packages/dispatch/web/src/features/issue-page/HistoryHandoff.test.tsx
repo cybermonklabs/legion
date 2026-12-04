@@ -17,6 +17,7 @@ import capturedBodies from "./fixtures/handoff-bodies.json";
 import { useHandoffFold } from "./HistoryHandoff";
 import { HandoffBodyLoader } from "./handoff-body-loader";
 import { IssueHistory } from "./IssueHistory";
+import { framesByHand } from "./outline-fixtures";
 import { ANSWER_LINES, CONTROL_LABELS } from "./page-words";
 
 /**
@@ -575,23 +576,14 @@ test("H13: the fields go before the paint that draws their body: the frame they 
   const answer = Promise.withResolvers<HandoffBodies>();
   const bodies = spyOn(api, "getHandoffBodies").mockImplementation(() => answer.promise);
   // The frames the page asks for are held, so no paint comes until the row runs them.
-  const frames = new Map<number, FrameRequestCallback>();
-  let lastFrame = 0;
-  const requestFrame = spyOn(window, "requestAnimationFrame").mockImplementation((callback) => {
-    lastFrame += 1;
-    frames.set(lastFrame, callback);
-    return lastFrame;
-  });
-  const cancelFrame = spyOn(window, "cancelAnimationFrame").mockImplementation((frame) => {
-    frames.delete(frame);
-  });
+  const frames = framesByHand();
   const drawn = spyOn(HandoffBodyLoader.prototype, "drawn");
   let restore: (() => void) | undefined = drawHistoryWithHandoff();
   try {
     const entry = await handoffEntry();
     await showHandoffs(near);
     await waitFor(() => expect(bodies).toHaveBeenCalledWith(KEY, [LISTED.id]));
-    const before = lastFrame;
+    const before = new Set(frames.asked());
     await act(async () => {
       answer.resolve({
         bodies: [{ body: JSON.stringify({ summary: "First pass" }), id: LISTED.id }],
@@ -604,26 +596,22 @@ test("H13: the fields go before the paint that draws their body: the frame they 
         "DL"
       )
     );
-    const asked = [...frames.keys()].filter((frame) => frame > before);
+    const asked = frames.asked().filter((frame) => !before.has(frame));
     expect(asked, "drawing the body asked for no frame, or for more than one").toHaveLength(1);
     expect(drawn, "the wait for the ids left started before the paint").not.toHaveBeenCalled();
 
     restore();
     restore = undefined;
-    expect(cancelFrame, "the frame of fields that went was not cancelled").toHaveBeenCalledWith(
+    expect(frames.asked(), "the frame of fields that went was not cancelled").not.toContain(
       asked[0]
     );
     // The paint that would have come: every frame still held runs.
-    act(() => {
-      for (const callback of [...frames.values()]) callback(performance.now());
-      frames.clear();
-    });
+    await frames.run();
     expect(drawn, "fields that went before the paint started the wait").not.toHaveBeenCalled();
   } finally {
     restore?.();
     drawn.mockRestore();
-    cancelFrame.mockRestore();
-    requestFrame.mockRestore();
+    frames.restore();
     near.restore();
     bodies.mockRestore();
   }

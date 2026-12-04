@@ -11,7 +11,8 @@ import (
 )
 
 // The fixtures in testdata/ are dumps of every goroutine of a test process (runtime.Stack) that ran
-// a nats-server v2.15.1, captured on 2026-12-04: one right after a stream's delete, which holds the
+// a nats-server v2.15.1 whose stream delete's cleanup goroutine was made to sleep 1.5 s first, so a
+// dump could hold it, captured on 2026-12-04: one right after a stream's delete, which holds the
 // one goroutine that delete started, and the same process's dump 3 s later, which holds none. The
 // third row is the later dump with every line naming nats-server taken out, as the dump of a
 // process whose server's function names changed would read. AwaitStreamDeleteCleanups reads the
