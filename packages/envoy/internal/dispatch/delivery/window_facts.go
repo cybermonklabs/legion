@@ -506,9 +506,9 @@ func windowReviewer(login string) string {
 // chain steps onto one pull request for each head branch, the one windowLayers chooses, which each
 // answer marks SelectedLayer: never a fork's, since a fork's branch of the same name is no layer.
 // Before the reconcile's first complete read the default branch is unknown: every approved,
-// queued or queue-unread row is then a subject, and no chain is walked. Each pull request's facts
-// are those of its current head (readWindowPullRequests). It closes each cursor before asking for
-// the next, so it works on a transaction too.
+// queued, reviews-unread or queue-unread row is then a subject, and no chain is walked. Each pull
+// request's facts are those of its current head (readWindowPullRequests). It closes each cursor
+// before asking for the next, so it works on a transaction too.
 func ReadWindow(ctx context.Context, q refs.Queryer, repo string) (WindowRead, error) {
 	var read WindowRead
 	var repository WindowRepository
