@@ -69,20 +69,6 @@ func newChangedAfterPageV2(items []issueListItemV2, query pageQuery, through int
 	}
 }
 
-// issueListPageOfV2 slices an in-memory filtered list into an issueListPageV2.
-func issueListPageOfV2(items []issueListItemV2, query pageQuery) issueListPageV2 {
-	p := pageOf(items, query)
-	total := p.Total
-	return issueListPageV2{
-		logPage: logPage[issueListItemV2]{
-			Items:  p.Items,
-			Total:  &total,
-			Limit:  p.Limit,
-			Offset: p.Offset,
-		},
-	}
-}
-
 // issueListRowV2 scans one /api/v2 listing row: issueSummaryRow followed by the issue's
 // last_event_id (issue_last_event).
 type issueListRowV2 struct {
@@ -104,9 +90,11 @@ func (r *issueListRowV2) resolve() (issueListItemV2, error) {
 
 // v2IssueFilterSet names the subset of the /api/v2 issue list's own filters a statement text is
 // built for: the sets that ancestor=, key= (with ref=, whose resolution joins the key set) and
-// changed_after= start the read from, so the builder writes one arm-free text for each subset.
-// ProjectScan is a changed_after read with neither ancestor= nor key= over one project, which
-// walks issue_last_event_project_last_event_id in place of issue_last_event_last_event_id.
+// changed_after= start the read from, so the builder writes one arm-free text for each subset, and
+// the plain set, which names none of them. ProjectScan is a read with neither ancestor= nor key=
+// over one project: a changed_after read walks issue_last_event_project_last_event_id in place of
+// issue_last_event_last_event_id, and a plain read reads its keys through
+// issues_project_list_order in place of issues_list_order (issuePlainListingV2Query).
 type v2IssueFilterSet struct {
 	Ancestor     bool
 	Key          bool
@@ -118,9 +106,13 @@ func (f v2IssueFilterSet) hasFilter() bool {
 	return f.Ancestor || f.Key || f.ChangedAfter
 }
 
-// prefix names the set in a text's inventory name: its filters joined by underscores, or plain.
+// prefix names the set in a text's inventory name: its filters joined by underscores, plain for
+// the set of none, and project last where it reads one project.
 func (f v2IssueFilterSet) prefix() string {
 	var parts []string
+	if !f.hasFilter() {
+		parts = append(parts, "plain")
+	}
 	for _, part := range []struct {
 		set  bool
 		name string
@@ -129,20 +121,23 @@ func (f v2IssueFilterSet) prefix() string {
 			parts = append(parts, part.name)
 		}
 	}
-	if len(parts) == 0 {
-		return "plain"
-	}
 	return strings.Join(parts, "_")
 }
 
 // v2IssueListTextKey identifies one compiled statement text in v2IssueListTexts. examined is a
 // changed_after set's second statement, which counts the issues its read examined
-// (issueChangedAfterExaminedV2Query) and takes neither pinned nor routes.
+// (issueChangedAfterExaminedV2Query) and takes neither pinned nor routes. routes is the
+// keys-and-routes read of a route_status request, every candidate's key and route in the list's
+// order. A plain set's other texts are the page's keys (keys) and their count (count), and index
+// marks the two of them that read only the columns the list's order indexes hold
+// (issuePlainIndexListingV2Query); a filtered set's other text is its page (paged).
 type v2IssueListTextKey struct {
 	filters  v2IssueFilterSet
 	pinned   bool
-	routes   bool // for plain: unpaged (route_status); for filtered: keys-and-routes only
+	routes   bool
 	examined bool
+	count    bool
+	index    bool
 }
 
 func (k v2IssueListTextKey) name() string {
@@ -153,11 +148,16 @@ func (k v2IssueListTextKey) name() string {
 	if k.pinned {
 		name += "_pinned"
 	}
+	if k.index {
+		name += "_index"
+	}
 	switch {
-	case !k.filters.hasFilter() && k.routes:
-		name += "_unpaged"
 	case k.routes:
 		name += "_routes"
+	case k.count:
+		name += "_count"
+	case !k.filters.hasFilter():
+		name += "_keys"
 	default:
 		name += "_paged"
 	}
@@ -165,40 +165,159 @@ func (k v2IssueListTextKey) name() string {
 }
 
 // issueListAccessFilterV2 is the reader's access over the issue aliased `i` in every /api/v2
-// listing text: access.ProjectClause over $19, which binds access.VisibilityArgument(viewer), the
-// parameter after issueListFiltersV2's.
+// listing text but a plain index text: access.ProjectClause over $19, which binds
+// access.VisibilityArgument(viewer), the parameter after the filters' (issuePlainFiltersV2).
 var issueListAccessFilterV2 = access.ProjectClause("i.project_key", "$19")
 
-// issueListFiltersV2WithAccess and issuePriorityFilterTermsV2WithAccess are the plain /api/v2
-// texts' filters and priority terms: issueListFiltersV2 ($1..$18) and the priority terms over its
-// project arm, each with the reader's access (issueListAccessFilterV2, $19).
-var (
-	issueListFiltersV2WithAccess = issueListFiltersV2 + `
-		  and ` + issueListAccessFilterV2
-	issuePriorityFilterTermsV2WithAccess = issuePriorityFilterTermsOver(
-		issueListProjectFilterV2 + ` and ` + issueListAccessFilterV2,
-	)
+// issuePriorityFilterTermsV2WithAccess are the plain /api/v2 texts' priority terms: the priority
+// filter's terms over the /api/v2 project arm, with the reader's access (issueListAccessFilterV2,
+// $19).
+var issuePriorityFilterTermsV2WithAccess = issuePriorityFilterTermsOver(
+	issueListProjectFilterV2 + ` and ` + issueListAccessFilterV2,
 )
 
-// issueListFiltersV2WithAccessParameters is the last parameter every /api/v2 listing text binds
-// before its own: the viewer's ($19).
+// issueListFiltersV2WithAccessParameters is the last parameter every /api/v2 listing text but a
+// plain index text binds before its own: the viewer's ($19).
 const issueListFiltersV2WithAccessParameters = issueListFiltersV2Parameters + 1
 
+// issuePlainOneProjectFilterV2 is the project arm of a plain text over one project ($1 holds that
+// one project): an equality, which puts project_key in an equivalence class with the project, so
+// the planner drops the column from the list's order and reads issues_project_list_order
+// (project_key, then the order) as one range in the list's order, the first page and a page past
+// thousands of issues alike, on the plan made for the project and on the generic plan.
+// issueListProjectFilterV2's `= any` makes no such class, so the order would still begin with
+// project_key, which no index of issues holds in that place.
+const issuePlainOneProjectFilterV2 = `i.project_key = ($1::text[])[1]`
+
+// issuePlainFiltersV2 is the where clause of a plain /api/v2 text over `issues i`: the filters of
+// GET /api/v2/issues (R1.3, R1.5), which are issueListFilters with the project a list ($1, any of
+// the projects named, and the empty list every project, since the list across projects has no
+// default one: issueListProjectFilterV2, or issuePlainOneProjectFilterV2 over one project), and $4
+// and $18 the updated_at window [updated_from, updated_to) as $9 and $10 are closed_at's, then the
+// reader's access ($19). $14 is the gate on the move read, which a plain text does not make, so it
+// stands in issueMovedTypeGuard; $15 is `own`, and $16 and $17 the label filter's map, as in
+// issueListFilters. key= and ref= are no arm of it: a request that names either reads a filtered
+// text, which starts from the keys (issueFilteredStartTerms).
+func issuePlainFiltersV2(oneProject bool) string {
+	project := issueListProjectFilterV2
+	if oneProject {
+		project = issuePlainOneProjectFilterV2
+	}
+	return `where ` + project + issueListFilterTerms + `
+		  and ` + issueListUpdatedToFilter + `
+		  and ` + issueListAccessFilterV2 + issueMovedTypeGuard
+}
+
+// issueMovedTypeGuard is an arm over $14 (moved=true, the gate on the move read, issueMovedJoin)
+// for a text that binds $1 to $19 and reads no move: the plain texts and a filtered routes text.
+// Postgres takes a parameter's type from the text it is named in, and refuses to prepare a text
+// with a parameter it names nowhere, so the arm names it; it is always true, and the planner folds
+// it away.
+const issueMovedTypeGuard = "\n\t\t  and ($14::boolean or true)"
+
+// issuePlainListingV2Query writes one text of a plain /api/v2 read (answerPlainIssueListV2), each
+// over `issues i` with the read's filters and the reader's access (issuePlainFiltersV2) and with
+// the terms the priority and advances filters read (issueAdvancesFilterTerms,
+// issuePriorityFilterTermsV2WithAccess), which a request that names neither leaves gated off: the
+// keys of the page in the list's order (keys), which the plan made for the request's values reads
+// through issues_list_order, or issues_project_list_order over one project (k.filters.ProjectScan),
+// and stops at the page's offset and limit; the count of every issue the filters keep (count); or
+// every such issue's key and route in the list's order (routes), which a route_status request
+// judges in Go. None reads an issue's summary or components. A text of k.index is
+// issuePlainIndexListingV2Query's.
+//
+// Parameters: $1 to $19 as issuePlainFiltersV2 binds them, then the pinned login (if k.pinned) and
+// the limit and the offset (keys).
+func issuePlainListingV2Query(k v2IssueListTextKey) string {
+	if k.index {
+		return issuePlainIndexListingV2Query(k)
+	}
+	param := nextParameters(issueListFiltersV2WithAccessParameters)
+	pinnedJoin := ""
+	if k.pinned {
+		pinnedJoin = issuePinnedJoin(param())
+	}
+	read := func(columns string) string {
+		return `with recursive ` + issueAdvancesFilterTerms + `, ` + issuePriorityFilterTermsV2WithAccess + `
+	select ` + columns + `
+	from issues i` + pinnedJoin + `
+	` + issuePlainFiltersV2(k.filters.ProjectScan)
+	}
+	switch {
+	case k.count:
+		return read(`count(*)`) + `
+`
+	case k.routes:
+		return read(`i.key, i.route`) + `
+	order by ` + issueListOrder + `
+`
+	}
+	limit, offset := param(), param()
+	return read(`i.key`) + `
+	order by ` + issueListOrder + `
+	limit ` + limit + ` offset ` + offset + `
+`
+}
+
+// issuePlainIndexListingV2Query writes the keys (keys) or the count (count) of a plain /api/v2 read
+// whose only filters are the projects ($1) and the statuses ($2), pinned by nobody and with no
+// route_status: the columns it reads, key, project_key, status, rank and created_at, are the ones
+// issues_list_order and issues_project_list_order hold, so the planner reads them by an index-only
+// scan on the generic plan too, where issuePlainListingV2Query's every other filter, which a
+// generic plan cannot fold away, names columns no such index holds and leaves it a sequential scan
+// and a sort of every issue. The reader's access is access.ProjectClause over $3.
+//
+// Parameters: $1 projects text[], $2 statuses text[], $3 viewer jsonb, then the limit and the
+// offset (keys).
+func issuePlainIndexListingV2Query(k v2IssueListTextKey) string {
+	project := issueListProjectFilterV2
+	if k.filters.ProjectScan {
+		project = issuePlainOneProjectFilterV2
+	}
+	read := func(columns string) string {
+		return `select ` + columns + `
+	from issues i
+	where ` + project + `
+	  and ` + issueListStatusFilter + `
+	  and ` + access.ProjectClause("i.project_key", "$3")
+	}
+	if k.count {
+		return read(`count(*)`) + `
+`
+	}
+	return read(`i.key`) + `
+	order by ` + issueListOrder + `
+	limit $4 offset $5
+`
+}
+
 // buildV2IssueListTexts writes every /api/v2 issue-list statement text, keyed by what the handler
-// reads it by. A set with none of the list's own filters is a plain text, issueListingQuery over
-// the /api/v2 filters with the reader's access, answering each issue's last_event_id after its
-// summary (issueLastEventIDColumn).
+// reads it by: for the plain set, across every project and over one, the keys, the count and the
+// routes, pinned or not, and the index keys and count (issuePlainListingV2Query); for each set of
+// the list's own filters, the paged and the routes text, pinned or not, and a changed_after set's
+// examined count.
 func buildV2IssueListTexts() map[v2IssueListTextKey]string {
 	texts := map[v2IssueListTextKey]string{}
-	var sets []v2IssueFilterSet
+	for _, plain := range []v2IssueFilterSet{{}, {ProjectScan: true}} {
+		for _, key := range []v2IssueListTextKey{
+			{}, {count: true}, {routes: true},
+			{pinned: true}, {pinned: true, count: true}, {pinned: true, routes: true},
+			{index: true}, {index: true, count: true},
+		} {
+			key.filters = plain
+			texts[key] = issuePlainListingV2Query(key)
+		}
+	}
+	sets := []v2IssueFilterSet{{ChangedAfter: true, ProjectScan: true}}
 	for _, changedAfter := range []bool{false, true} {
 		for _, ancestor := range []bool{false, true} {
 			for _, key := range []bool{false, true} {
-				sets = append(sets, v2IssueFilterSet{Ancestor: ancestor, Key: key, ChangedAfter: changedAfter})
+				if set := (v2IssueFilterSet{Ancestor: ancestor, Key: key, ChangedAfter: changedAfter}); set.hasFilter() {
+					sets = append(sets, set)
+				}
 			}
 		}
 	}
-	sets = append(sets, v2IssueFilterSet{ChangedAfter: true, ProjectScan: true})
 	for _, set := range sets {
 		if set.ChangedAfter {
 			texts[v2IssueListTextKey{filters: set, examined: true}] = issueChangedAfterExaminedV2Query(set)
@@ -206,13 +325,9 @@ func buildV2IssueListTexts() map[v2IssueListTextKey]string {
 		for _, pinned := range []bool{false, true} {
 			for _, routes := range []bool{false, true} {
 				key := v2IssueListTextKey{filters: set, pinned: pinned, routes: routes}
-				switch {
-				case !set.hasFilter():
-					texts[key] = issueListingQuery(issueListFiltersV2WithAccess, issuePriorityFilterTermsV2WithAccess,
-						issueListFiltersV2WithAccessParameters, pinned, !routes, true, false, issueLastEventIDColumn("i"))
-				case set.ChangedAfter:
+				if set.ChangedAfter {
 					texts[key] = issueChangedAfterListingV2Query(set, pinned, routes)
-				default:
+				} else {
 					texts[key] = issueFilteredListingV2Query(set, pinned, routes)
 				}
 			}
@@ -221,17 +336,8 @@ func buildV2IssueListTexts() map[v2IssueListTextKey]string {
 	return texts
 }
 
-// v2IssueListBuiltByKey and the four plain /api/v2 statement variables are initialized as package
-// vars (before any init or test var such as priority_list_harness_test.go's listingStatements
-// reads them).
-var (
-	v2IssueListBuiltByKey = buildV2IssueListTexts()
-
-	listIssuesV2Query           = v2IssueListBuiltByKey[v2IssueListTextKey{pinned: false, routes: true}]
-	listPinnedIssuesV2Query     = v2IssueListBuiltByKey[v2IssueListTextKey{pinned: true, routes: true}]
-	listIssuesV2PageQuery       = v2IssueListBuiltByKey[v2IssueListTextKey{pinned: false, routes: false}]
-	listPinnedIssuesV2PageQuery = v2IssueListBuiltByKey[v2IssueListTextKey{pinned: true, routes: false}]
-)
+// v2IssueListBuiltByKey is initialized as a package var, before any init or test var reads it.
+var v2IssueListBuiltByKey = buildV2IssueListTexts()
 
 // V2IssueListTexts returns every statement text the /api/v2 issue-list builder wrote, keyed by its
 // inventory name (v2IssueListTextKey.name), so tests can hold every generated text to the access
@@ -433,7 +539,7 @@ func issueFilteredMatchTerms(from, pinnedJoin string, chainTerm func(chain, from
 func issueFilteredRowFilter(routes bool) string {
 	movedTypeGuard := ""
 	if routes {
-		movedTypeGuard = "\n\t\t  and ($14::boolean or true)"
+		movedTypeGuard = issueMovedTypeGuard
 	}
 	return issueListProjectFilterV2 + `
 		  and ` + issueListAccessFilterV2 + `
@@ -446,15 +552,89 @@ func issueFilteredRowFilter(routes bool) string {
 		  and ` + issueListClosedFilter + movedTypeGuard
 }
 
-// issueFilteredSummaryTerms are the terms that resolve each page item's inherited values (its
+// issueKeyedSummaryTerms are the terms that resolve each page item's inherited values (its
 // `advances` relations, components, repository and priority) over the page's own parent chains,
-// the walk named chain.
-func issueFilteredSummaryTerms(chain string) string {
-	return issueAdvancesTermsOn(chain, prioritystore.AdvancesLiveJoin) + `, ` +
-		issueComponentsTermsOn(chain) + `, ` +
-		refs.IssueRepoTermsOn(chain) + `, ` +
+// the walk named chain, every /api/v2 page's: each reads the rows of a relation for the issues of
+// the walk alone, each by the issue's key, so no page reads the advances relations or the
+// components of an issue outside its page and the issues above them (R7 of dispatch://INFRA-7548).
+// The listing's terms of /api/v1 (issueAdvancesTermsOn, issueComponentsTermsOn) read the same rows
+// through a semi-join to the walk, which the planner answers with a sequential scan of
+// priority_tuples, issue_components and issue_component_members once they are small beside the
+// walk: on production's corpus, for a page of 250, every row of each.
+//
+// advances answers prioritystore.AdvancesTermsJoining's rows over the same walk
+// (prioritystore.AdvancesChainOf): the newest tuple of each pair an issue of the walk states
+// (prioritystore.AdvancesTupleRead), read by a lateral for each row of the walk, which Postgres
+// runs per row through priority_tuples_current's (from_kind, from_id, ...) prefix. comp_owner is
+// issueComponentsOwnerTerms' owner, each row of the walk probing issue_components_pkey (the
+// lateral's `limit 1`, which Postgres never pulls up into a join, holds it to the probe), and comp
+// the owner's members, split as issueComponentsMemberArrays splits them, read for each owner by a
+// lateral through issue_component_members_pkey, in the byte order the listing's components take
+// (issueComponentsTermsWith). advances and comp are materialized, each read once for the page: the
+// statement joins each to the page's items once, and inlined, a plan that put it inside its loop
+// over the items ran it again for each item, on a changed_after page of 250 reading 26,270 rows of
+// issue_component_members where the page's own owners hold 117.
+func issueKeyedSummaryTerms(chain string) string {
+	return prioritystore.AdvancesChainOf(chain) + `, advances as materialized (
+		select c.start as issue_key,
+		       coalesce(array_agg(distinct cu.to_id collate "C" order by cu.to_id collate "C")
+		                filter (where cu.asserted and live.id is not null and c.depth = 0), '{}') as ids,
+		       coalesce(max(cu.seq) filter (where c.depth = 0), 0) as revision,
+		       coalesce(array_agg(distinct cu.to_id collate "C" order by cu.to_id collate "C")
+		                filter (where cu.asserted and live.id is not null and c.depth > 0), '{}') as inherited
+		from advances_chain c
+		left join lateral (
+			` + prioritystore.AdvancesTupleRead(`, t.seq, t.asserted`, `and t.from_id = c.issue_key`) + `
+		) cu on true
+		left join ` + prioritystore.AdvancesLiveJoin + `
+		group by c.start
+	), ` + issueComponentsChainOf(chain) + `, comp_owner as (
+		select distinct on (c.start collate "C") c.start as key, c.key as owner_key, ic.mode, ic.reason
+		from comp_chain c
+		cross join lateral (
+			select ic.mode, ic.reason from issue_components ic where ic.issue_key = c.key limit 1
+		) ic
+		order by c.start collate "C", c.depth
+	), comp as materialized (
+		select o.key, o.owner_key, o.mode, o.reason, cm.ids, cm.unknown
+		from comp_owner o
+		cross join lateral (
+			select ` + issueComponentsMemberArrays + `
+			from issue_component_members m
+			` + issueComponentsModelJoin + `
+			where m.issue_key = o.owner_key
+		) cm
+	), ` + refs.IssueRepoTermsOn(chain) + `, ` +
 		refs.IssuePriorityTermsOn(chain)
 }
+
+// issueKeyedSummaryJoins resolve each /api/v2 page item's values beside its own columns, as
+// issueSummaryJoins resolves a /api/v1 listing row's, each read by the item's key: its blockers,
+// its spec and its open asks each by a lateral of the item (issue_links_pkey, artifacts_one_primary,
+// asks_open), its children's count (issueProgressLateral), the terms of issueKeyedSummaryTerms, and
+// the move a moved= request asked for ($14, issueMovedJoin). A lateral that aggregates answers one
+// row for an item with none, an empty array or 0, where the grouped read answers none and the
+// columns' coalesce does the same, so the two answer alike.
+var issueKeyedSummaryJoins = `left join lateral (
+		select array_agg(l.target_key order by l.target_key) as keys
+		from issue_links l
+		where l.issue_key = i.key and l.kind = 'blocked_by'
+	) blockers on true
+	left join lateral (
+		select a.id::text as id
+		from artifacts a
+		where a.issue_key = i.key and a.is_primary
+	) spec on true
+	left join lateral (
+		select count(*) as total
+		from asks a
+		where a.issue_key = i.key and a.state = 'open'
+	) open_asks on true` + issueProgressLateral + `
+	` + issueListAdvancesJoin + `
+	` + issueComponentsJoin + `
+	` + refs.IssueRepoJoin + `
+	` + refs.IssuePriorityJoin + `
+	` + issueMovedJoin
 
 // issueFilteredSubjectsSeed is the FROM list the page's parent chains start from: the page's keys
 // joined to the walk's own rows under ancestor=, so a chain reads no issue the walk did not, and to
@@ -536,10 +716,10 @@ func issueFilteredListingV2Query(f v2IssueFilterSet, pinned, routes bool) string
 
 	return `with recursive ` + terms + `, ` + pageTerms + `, subjects as (
 		select key from listed
-	), ` + chainTerm(chain, issueFilteredSubjectsSeed(f)) + `, ` + issueFilteredSummaryTerms(chain) + `
+	), ` + chainTerm(chain, issueFilteredSubjectsSeed(f)) + `, ` + issueKeyedSummaryTerms(chain) + `
 	select ` + columns + `
 	from listed join issues i on i.key = listed.key
-	` + issueSummaryJoins(issueProgressLateral, true) + `
+	` + issueKeyedSummaryJoins + `
 	order by ` + issueListOrder + `
 `
 }
@@ -695,11 +875,11 @@ func issueChangedAfterListingV2Query(f v2IssueFilterSet, pinned, routes bool) st
 		limit ` + limitParam + `
 	), subjects as (
 		select key from page
-	), ` + chainTerm(chain, issueFilteredSubjectsSeed(f)) + `, ` + issueFilteredSummaryTerms(chain) + `
+	), ` + chainTerm(chain, issueFilteredSubjectsSeed(f)) + `, ` + issueKeyedSummaryTerms(chain) + `
 	select ` + issueSummaryColumns(issueAdvancesColumns) + `,
 	       page.last_event_id
 	from page join issues i on i.key = page.key
-	` + issueSummaryJoins(issueProgressLateral, true) + `
+	` + issueKeyedSummaryJoins + `
 	order by ` + changedAfterOrderOf("page") + `
 `
 }
@@ -803,9 +983,10 @@ func scanIssueSummariesV2(ctx context.Context, q queryer, listQuery string, argu
 	return issues, rows.Err()
 }
 
-// scanIssuePageV2 runs a paged /api/v2 listing query and returns the page's rows and total count.
-func (s *server) scanIssuePageV2(ctx context.Context, listQuery string, arguments []any) ([]issueListItemV2, int, error) {
-	rows, err := s.deps.Store.Pool.Query(ctx, listQuery, arguments...)
+// scanIssuePageV2 runs a paged /api/v2 listing query through q and returns the page's rows and
+// total count.
+func scanIssuePageV2(ctx context.Context, q queryer, listQuery string, arguments []any) ([]issueListItemV2, int, error) {
+	rows, err := q.Query(ctx, listQuery, arguments...)
 	if err != nil {
 		return nil, 0, err
 	}
@@ -857,55 +1038,67 @@ func scanIssueRouteCandidatesV2(ctx context.Context, q queryer, listQuery string
 // resolveRosterForListing loads the Envoy route roster for a listing of either version that holds
 // at least one routed issue, refusing 503 when a judged route_status filter cannot be evaluated.
 func (s *server) resolveRosterForListing(w http.ResponseWriter, r *http.Request, routeStatus string) (routeRoster, bool) {
-	judged := routeStatus != "" && routeStatus != model.RouteUnknown
-	var roster routeRoster
-	var err error
-	if judged {
-		// A filter for a judged state cannot be cut from an answer it could not read: a failed
-		// read of the stored answer is the database's failure and is answered as one, and only
-		// a listener that did not answer is the listener's.
-		if roster, err = s.readRouteRoster(r.Context()); err != nil {
-			s.writeHandlerError(w, r, err)
-			return routeRoster{}, false
-		}
-	} else {
-		roster = s.routeRosterOrUnknown(r.Context())
-	}
-	if judged && !roster.answered {
-		// No route can be judged, so a filter for a judged state refuses rather than answer
-		// a list that would read as "every route reaches someone" (or "nobody's does").
-		if roster.reason == model.RouteReasonRefilling {
-			writeEnvoyRefilling(w, r, roster.retryAfter)
-			return routeRoster{}, false
-		}
-		// A read whose own client left while it waited on the shared roster fetch is answered
-		// the same 503, but its line says 499: the client's leaving is no fault of the
-		// listener's (accesslog.ClosedByClient; readRouteRoster wraps the request's context
-		// error).
-		accesslog.ClosedByClient(w, roster.err)
-		writeError(w, r, apicode.EnvoyUnavailable,
-			"the Envoy listener did not answer, so Dispatch cannot tell which routes reach a live session; route_status=unknown lists the routed issues")
+	roster, err := s.readListingRoster(r.Context(), routeStatus)
+	if !s.admitListingRoster(w, r, roster, err, routeStatus) {
 		return routeRoster{}, false
 	}
 	return roster, true
 }
 
-// enrichIssueListV2 attaches Envoy route reach to routed rows of items (if any) and, when
-// routeStatus is non-empty, drops rows whose route does not stand in routeStatus.
-func (s *server) enrichIssueListV2(w http.ResponseWriter, r *http.Request, items []issueListItemV2, routeStatus string) ([]issueListItemV2, bool) {
-	if slices.ContainsFunc(items, func(item issueListItemV2) bool { return item.Route != nil }) {
-		roster, ok := s.resolveRosterForListing(w, r, routeStatus)
-		if !ok {
-			return nil, false
-		}
-		for i := range items {
-			items[i].IssueRouteReach = roster.reach(items[i].Route)
-		}
+// readListingRoster reads the roster a listing judges its routes by. A filter for a judged state
+// cannot be cut from an answer it could not read, so under one a failed read of the stored answer
+// is the database's failure and is answered as one (readRouteRoster), and only a listener that did
+// not answer is the listener's; any other listing only shows its routes, and reads every route
+// unknown rather than fail (routeRosterOrUnknown).
+func (s *server) readListingRoster(ctx context.Context, routeStatus string) (routeRoster, error) {
+	if routeStatus != "" && routeStatus != model.RouteUnknown {
+		return s.readRouteRoster(ctx)
 	}
-	if routeStatus != "" {
-		items = slices.DeleteFunc(items, func(item issueListItemV2) bool {
-			return item.RouteStatus == nil || *item.RouteStatus != routeStatus
-		})
+	return s.routeRosterOrUnknown(ctx), nil
+}
+
+// listingRosterJudges reports whether roster, which readListingRoster read with err, judges the
+// routes of a listing filtered by routeStatus: it was read, and it is answered where routeStatus is
+// a judged state.
+func listingRosterJudges(roster routeRoster, err error, routeStatus string) bool {
+	return err == nil && (routeStatus == "" || routeStatus == model.RouteUnknown || roster.answered)
+}
+
+// admitListingRoster answers whether roster, which readListingRoster read with err, judges the
+// listing's routes (listingRosterJudges), and otherwise answers the request's refusal and false.
+func (s *server) admitListingRoster(w http.ResponseWriter, r *http.Request, roster routeRoster, err error, routeStatus string) bool {
+	switch {
+	case listingRosterJudges(roster, err, routeStatus):
+		return true
+	case err != nil:
+		s.writeHandlerError(w, r, err)
+		return false
+	case roster.reason == model.RouteReasonRefilling:
+		// No route can be judged, so a filter for a judged state refuses rather than answer
+		// a list that would read as "every route reaches someone" (or "nobody's does").
+		writeEnvoyRefilling(w, r, roster.retryAfter)
+		return false
+	}
+	// A read whose own client left while it waited on the shared roster fetch is answered the same
+	// 503, but its line says 499: the client's leaving is no fault of the listener's
+	// (accesslog.ClosedByClient; readRouteRoster wraps the request's context error).
+	accesslog.ClosedByClient(w, roster.err)
+	writeError(w, r, apicode.EnvoyUnavailable,
+		"the Envoy listener did not answer, so Dispatch cannot tell which routes reach a live session; route_status=unknown lists the routed issues")
+	return false
+}
+
+// enrichIssueListV2 attaches Envoy route reach to every item where any item is routed.
+func (s *server) enrichIssueListV2(w http.ResponseWriter, r *http.Request, items []issueListItemV2) ([]issueListItemV2, bool) {
+	if !slices.ContainsFunc(items, func(item issueListItemV2) bool { return item.Route != nil }) {
+		return items, true
+	}
+	roster, ok := s.resolveRosterForListing(w, r, "")
+	if !ok {
+		return nil, false
+	}
+	for i := range items {
+		items[i].IssueRouteReach = roster.reach(items[i].Route)
 	}
 	return items, true
 }
@@ -974,24 +1167,27 @@ func (read v2IssueListRead) examinedArguments(cursor, horizon int64) []any {
 	return append(arguments, cursor, horizon)
 }
 
-// readPageSummaries reads the summaries of pageKeys alone through the key-set text, the second
-// step of a route_status read beside one of the list's own filters: every filter and the reader's
-// access already ran in its first step, and the key-set text holds the access clause again, so
-// every statement enforces it.
-func (s *server) readPageSummaries(ctx context.Context, read v2IssueListRead, pageKeys []string) ([]issueListItemV2, error) {
+// readPageSummaries reads, through q, the summaries of pageKeys alone, which a read has already
+// chosen under every filter and the reader's access, viewer: the plain page's keys
+// (answerPlainIssueListV2), and the page a route_status read keeps beside one of the list's own
+// filters. It reads them through the key-set text, whose summary reads each relation by the
+// page's keys (issueKeyedSummaryTerms), in the list's order, which is the order of every such page;
+// that text holds the access clause again, so every statement enforces it. moved asks for each
+// item's move (moved=true).
+func readPageSummaries(ctx context.Context, q queryer, viewer []byte, moved bool, pageKeys []string) ([]issueListItemV2, error) {
 	arguments := []any{
 		[]string{}, []string{}, "",
 		(*time.Time)(nil), []string{}, false,
 		[]int16{}, false,
 		(*time.Time)(nil), (*time.Time)(nil),
 		[]string{}, false, false,
-		read.moved, false, "", "",
+		moved, false, "", "",
 		(*time.Time)(nil),
-		read.viewer,
+		viewer,
 		pageKeys,
 		len(pageKeys), 0,
 	}
-	items, _, err := s.scanIssuePageV2(ctx, v2IssueListBuiltByKey[v2IssueListTextKey{filters: v2IssueFilterSet{Key: true}}], arguments)
+	items, _, err := scanIssuePageV2(ctx, q, v2IssueListBuiltByKey[v2IssueListTextKey{filters: v2IssueFilterSet{Key: true}}], arguments)
 	return items, err
 }
 
@@ -1017,12 +1213,12 @@ func keptRouteCandidates(candidates []v2IssueRouteCandidate, roster routeRoster,
 // page's keys, and reads full summaries for the page's keys alone through the key-set text.
 func (s *server) answerFilteredIssueListV2(w http.ResponseWriter, r *http.Request, read v2IssueListRead) {
 	if read.routeStatus == "" {
-		items, total, err := s.scanIssuePageV2(r.Context(), read.text(false), read.arguments(false, 0, 0))
+		items, total, err := scanIssuePageV2(r.Context(), s.deps.Store.Pool, read.text(false), read.arguments(false, 0, 0))
 		if err != nil {
 			s.writeHandlerError(w, r, err)
 			return
 		}
-		items, ok := s.enrichIssueListV2(w, r, items, "")
+		items, ok := s.enrichIssueListV2(w, r, items)
 		if !ok {
 			return
 		}
@@ -1056,9 +1252,164 @@ func (s *server) answerFilteredIssueListV2(w http.ResponseWriter, r *http.Reques
 	}
 
 	// Step 2: read full summaries of the page's keys alone through the key-set text.
-	items, err := s.readPageSummaries(r.Context(), read, pageKeys)
+	items, err := readPageSummaries(r.Context(), s.deps.Store.Pool, read.viewer, read.moved, pageKeys)
 	if err != nil {
 		s.writeHandlerError(w, r, err)
+		return
+	}
+	for i := range items {
+		items[i].IssueRouteReach = roster.reach(items[i].Route)
+	}
+	WriteJSON(w, http.StatusOK, newIssueListPageV2(items, total, read.page))
+}
+
+// readOneSnapshot are the options of a /api/v2 issue list's transaction, `repeatable read, read
+// only`, so every statement of the read sees one snapshot.
+var readOneSnapshot = pgx.TxOptions{IsoLevel: pgx.RepeatableRead, AccessMode: pgx.ReadOnly}
+
+// v2PlainRead is one /api/v2 issue-list request with none of ancestor=, key= and changed_after=, as
+// its texts bind it (issuePlainListingV2Query): the texts it reads (texts, whose
+// filters.ProjectScan, pinned and index it sets, each read choosing its count or its routes), the
+// parameters $1 to $19 every text but an index text binds first (common), and what the texts bind
+// after or in place of them.
+type v2PlainRead struct {
+	texts       v2IssueListTextKey
+	common      []any
+	projects    []string
+	statuses    []string
+	viewer      []byte
+	login       string
+	moved       bool
+	routeStatus string
+	page        pageQuery
+}
+
+// text is the builder's text of read's count, of its routes, or with neither of its keys.
+func (read v2PlainRead) text(count, routes bool) string {
+	key := read.texts
+	key.count, key.routes = count, routes
+	return v2IssueListBuiltByKey[key]
+}
+
+// arguments are the parameters of read's keys (page), count or routes text: an index text's
+// projects, statuses and viewer, any other's common and the pinned login, then the keys' limit and
+// offset.
+func (read v2PlainRead) arguments(page bool) []any {
+	var arguments []any
+	if read.texts.index {
+		arguments = []any{read.projects, read.statuses, read.viewer}
+	} else {
+		arguments = slices.Grow(slices.Clone(read.common), 3)
+		if read.texts.pinned {
+			arguments = append(arguments, read.login)
+		}
+	}
+	if page {
+		arguments = append(arguments, read.page.Limit, read.page.Offset)
+	}
+	return arguments
+}
+
+// answerPlainIssueListV2 answers a /api/v2 issue-list request with none of ancestor=, key= and
+// changed_after= in one transaction of readOneSnapshot, so its reads see one snapshot and its
+// total counts the issues its page is cut from (R7 of dispatch://INFRA-7548). It reads the page's
+// keys in the list's order, through issues_list_order, or issues_project_list_order for one
+// project, stopping at the page's offset and limit; then their count, which reads no summary and
+// no component; then the summaries of the page's keys alone (readPageSummaries). Its route reach
+// is the roster's, read after the transaction where an item is routed (enrichIssueListV2). A
+// route_status request is answerPlainRouteStatusListV2's.
+func (s *server) answerPlainIssueListV2(w http.ResponseWriter, r *http.Request, read v2PlainRead) {
+	if read.routeStatus != "" {
+		s.answerPlainRouteStatusListV2(w, r, read)
+		return
+	}
+	ctx := r.Context()
+	var items []issueListItemV2
+	var total int
+	err := pgx.BeginTxFunc(ctx, s.deps.Store.Pool, readOneSnapshot, func(tx pgx.Tx) error {
+		rows, err := tx.Query(ctx, read.text(false, false), read.arguments(true)...)
+		if err != nil {
+			return err
+		}
+		keys, err := pgx.CollectRows(rows, pgx.RowTo[string])
+		if err != nil {
+			return err
+		}
+		if err := tx.QueryRow(ctx, read.text(true, false), read.arguments(false)...).Scan(&total); err != nil {
+			return err
+		}
+		if len(keys) == 0 {
+			return nil
+		}
+		items, err = readPageSummaries(ctx, tx, read.viewer, read.moved, keys)
+		return err
+	})
+	if err != nil {
+		s.writeHandlerError(w, r, err)
+		return
+	}
+	items, ok := s.enrichIssueListV2(w, r, items)
+	if !ok {
+		return
+	}
+	WriteJSON(w, http.StatusOK, newIssueListPageV2(items, total, read.page))
+}
+
+// answerPlainRouteStatusListV2 answers a plain /api/v2 issue-list request with route_status in one
+// transaction of readOneSnapshot: it reads the key and the route of every issue the other filters
+// and the reader's access keep, in the list's order, and no summary (the routes text), keeps those
+// whose route stands in read.routeStatus by the roster (keptRouteCandidates), takes the total and
+// the page's keys from what it kept, and reads the summaries of those keys alone
+// (readPageSummaries).
+//
+// The roster is the listener's state, not a row the transaction's snapshot holds, and Dispatch
+// reads it outside a transaction: a read of its stored answer inside one would take a second
+// connection of the pool while the transaction holds one (store.ErrNestedAcquire). So it is read
+// before the transaction begins, and judged as resolveRosterForListing judges it only where a
+// candidate has a route: a roster that cannot judge a judged route_status refuses the request
+// (admitListingRoster) once the transaction has ended, and a request whose candidates are all
+// unrouted is answered without it. A request whose client left while its read of the roster waited
+// is answered that refusal at once, with no transaction: nobody reads the answer, and its line says
+// the client left (accesslog.ClosedByClient).
+func (s *server) answerPlainRouteStatusListV2(w http.ResponseWriter, r *http.Request, read v2PlainRead) {
+	ctx := r.Context()
+	roster, rosterErr := s.readListingRoster(ctx, read.routeStatus)
+	judges := listingRosterJudges(roster, rosterErr, read.routeStatus)
+	if !judges && ctx.Err() != nil {
+		s.admitListingRoster(w, r, roster, rosterErr, read.routeStatus)
+		return
+	}
+	var items []issueListItemV2
+	var total int
+	unjudged := false
+	err := pgx.BeginTxFunc(ctx, s.deps.Store.Pool, readOneSnapshot, func(tx pgx.Tx) error {
+		candidates, err := scanIssueRouteCandidatesV2(ctx, tx, read.text(false, true), read.arguments(false), false)
+		if err != nil {
+			return err
+		}
+		if !judges && slices.ContainsFunc(candidates, func(c v2IssueRouteCandidate) bool { return c.route != nil }) {
+			unjudged = true
+			return nil
+		}
+		kept := keptRouteCandidates(candidates, roster, read.routeStatus, 0)
+		total = len(kept)
+		listed := pageOf(kept, read.page).Items
+		if len(listed) == 0 {
+			return nil
+		}
+		keys := make([]string, len(listed))
+		for index, candidate := range listed {
+			keys[index] = candidate.key
+		}
+		items, err = readPageSummaries(ctx, tx, read.viewer, read.moved, keys)
+		return err
+	})
+	if err != nil {
+		s.writeHandlerError(w, r, err)
+		return
+	}
+	if unjudged {
+		s.admitListingRoster(w, r, roster, rosterErr, read.routeStatus)
 		return
 	}
 	for i := range items {
@@ -1121,7 +1472,7 @@ func (s *server) answerChangedAfterIssueListV2(w http.ResponseWriter, r *http.Re
 		var items []issueListItemV2
 		var through int64
 		var complete bool
-		err := pgx.BeginTxFunc(ctx, s.deps.Store.Pool, pgx.TxOptions{IsoLevel: pgx.RepeatableRead, AccessMode: pgx.ReadOnly}, func(tx pgx.Tx) error {
+		err := pgx.BeginTxFunc(ctx, s.deps.Store.Pool, readOneSnapshot, func(tx pgx.Tx) error {
 			var err error
 			if items, err = scanIssueSummariesV2(ctx, tx, read.text(false), read.arguments(false, cursor, horizon)); err != nil {
 				return err
@@ -1138,7 +1489,7 @@ func (s *server) answerChangedAfterIssueListV2(w http.ResponseWriter, r *http.Re
 			s.writeHandlerError(w, r, err)
 			return
 		}
-		items, ok := s.enrichIssueListV2(w, r, items, "")
+		items, ok := s.enrichIssueListV2(w, r, items)
 		if !ok {
 			return
 		}
@@ -1149,7 +1500,7 @@ func (s *server) answerChangedAfterIssueListV2(w http.ResponseWriter, r *http.Re
 	var candidates []v2IssueRouteCandidate
 	var examinedThrough int64
 	var examinedComplete bool
-	err = pgx.BeginTxFunc(ctx, s.deps.Store.Pool, pgx.TxOptions{IsoLevel: pgx.RepeatableRead, AccessMode: pgx.ReadOnly}, func(tx pgx.Tx) error {
+	err = pgx.BeginTxFunc(ctx, s.deps.Store.Pool, readOneSnapshot, func(tx pgx.Tx) error {
 		var err error
 		if candidates, err = scanIssueRouteCandidatesV2(ctx, tx, read.text(true), read.arguments(true, cursor, horizon), true); err != nil {
 			return err
@@ -1184,7 +1535,7 @@ func (s *server) answerChangedAfterIssueListV2(w http.ResponseWriter, r *http.Re
 		pageKeys[index] = candidate.key
 		position[candidate.key] = index
 	}
-	items, err := s.readPageSummaries(ctx, read, pageKeys)
+	items, err := readPageSummaries(ctx, s.deps.Store.Pool, read.viewer, read.moved, pageKeys)
 	if err != nil {
 		s.writeHandlerError(w, r, err)
 		return

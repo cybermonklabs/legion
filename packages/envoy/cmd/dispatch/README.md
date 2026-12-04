@@ -7134,6 +7134,13 @@ Each item below names a path with its method and identity, then its purpose.
   Each item carries `last_event_id`, the id of the issue's newest event, or `null` for an issue with none, which the list reads from `issue_last_event` (Database migrations, above); the items of `GET /api/v1/issues` do not carry it.
   A Dispatch from before the three filters answers each with `400 QUERY_KEY_UNKNOWN`, as every `/api/v2` route answers a query key it does not declare.
   It serves no read at a cut, as no `/api/v2` read does.
+  A page with none of the three filters reads in one `repeatable read, read only` transaction, so its `total` counts the issues its page is cut from:
+  first the keys of its page in the list's order, which the planner reads through the index `issues_list_order`, or `issues_project_list_order` for one project (Database migrations, above), stopping at the page's `offset` and `limit`;
+  then the count of the issues its filters keep that the reader may read, which reads no summary and no component, and reads only those indexes where the request names no filter but `project=` and `status=`;
+  then the summaries of the page's issues alone.
+  With `route_status`, it reads every matching issue's key and route in the list's order and no summary, keeps those whose route stands so by the listener's roster, which it reads before the transaction, and takes the `total` and the page from what it kept, before it reads the page's summaries.
+  `priority=` and `advances=` keep their terms over every issue of the request's projects.
+  Every page, with or without the three filters, reads each item's summary by the item's key: its blockers, spec, open asks, children and move, and the components and `advances` relations of the item and of each issue above it, which it inherits, and no other issue's.
 
   - `ancestor=<key>` keeps every issue below the named issue on its parent chain, within `refs.IssueDepthCap` links (32) and across projects, and not the named issue itself.
     Each item carries its stored `parent`, so an issue the reader may see under a parent it may not see still names that parent.

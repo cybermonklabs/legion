@@ -741,8 +741,8 @@ func (s *server) answerIssueListV2(w http.ResponseWriter, r *http.Request, viewe
 		WriteJSON(w, http.StatusOK, newIssueListPageV2(nil, 0, filters.pageQuery))
 		return
 	}
-	// Every text of the list binds these first ($1 to $19): issueListFiltersV2's parameters, then
-	// the reader's visibility (issueListAccessFilterV2).
+	// Every text of the list but a plain index text binds these first ($1 to $19): the filters'
+	// parameters (issuePlainFiltersV2), then the reader's visibility (issueListAccessFilterV2).
 	common := []any{
 		projects, statuses, parent,
 		store.MicrosecondCeiling(filters.UpdatedFrom), labels, open,
@@ -768,37 +768,18 @@ func (s *server) answerIssueListV2(w http.ResponseWriter, r *http.Request, viewe
 		return
 	}
 
-	arguments := common
-	if filters.Pinned {
-		arguments = append(arguments, login)
-	}
-	// SQL cuts the page only when no route_status filter runs after the read, as on /api/v1.
-	inSQL := routeStatus == ""
-	listQuery := v2IssueListBuiltByKey[v2IssueListTextKey{pinned: filters.Pinned, routes: !inSQL}]
-	if inSQL {
-		arguments = append(arguments, filters.Limit, filters.Offset)
-		items, total, err := s.scanIssuePageV2(r.Context(), listQuery, arguments)
-		if err != nil {
-			s.writeHandlerError(w, r, err)
-			return
-		}
-		items, ok := s.enrichIssueListV2(w, r, items, "")
-		if !ok {
-			return
-		}
-		WriteJSON(w, http.StatusOK, newIssueListPageV2(items, total, filters.pageQuery))
-		return
-	}
-	items, err := scanIssueSummariesV2(r.Context(), s.deps.Store.Pool, listQuery, arguments)
-	if err != nil {
-		s.writeHandlerError(w, r, err)
-		return
-	}
-	items, ok := s.enrichIssueListV2(w, r, items, routeStatus)
-	if !ok {
-		return
-	}
-	WriteJSON(w, http.StatusOK, issueListPageOfV2(items, filters.pageQuery))
+	// A request whose only filters are project= and status=, pinning nothing, reads its keys and
+	// its count through the columns the list's order indexes hold alone (issuePlainIndexListingV2Query).
+	index := !filters.Pinned && !open && parent == "" && len(labels) == 0 &&
+		len(priorities) == 0 && !unsetPriority && len(advances) == 0 && !noAdvances && !anyAdvances &&
+		filters.UpdatedFrom == nil && filters.UpdatedTo == nil && filters.ClosedFrom == nil && filters.ClosedTo == nil
+	s.answerPlainIssueListV2(w, r, v2PlainRead{
+		texts: v2IssueListTextKey{
+			filters: v2IssueFilterSet{ProjectScan: len(projects) == 1}, pinned: filters.Pinned, index: index,
+		},
+		common: common, projects: projects, statuses: statuses, viewer: viewerArg,
+		login: login, moved: filters.Moved, routeStatus: routeStatus, page: filters.pageQuery,
+	})
 }
 
 // createIssueV2 answers POST /api/v2/issues: the create POST /api/v1/issues makes
