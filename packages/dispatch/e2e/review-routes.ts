@@ -1969,12 +1969,14 @@ function headerUnsubscribeButton(page: Page): Locator {
     .first();
 }
 
-/** The issue margin's column (`MarginSheet.tsx`). */
+/** The margin column (`MarginSheet.tsx`) an issue tab draws, and the project document page draws
+ *  the same. */
 function issueMargin(page: Page): Locator {
   return page.locator("#review-margin");
 }
 
-/** The ask card the issue margin draws: the seeded spec's ask block, a person's question. */
+/** The ask card the margin draws: on an issue tab the seeded spec's ask block, a person's
+ *  question; on the project document the runbook's ask, the tester's (`e2e/workspace.ts`). */
 function marginAskCard(page: Page): Locator {
   return issueMargin(page).locator("article[data-ask-card]").first();
 }
@@ -3988,6 +3990,303 @@ const projectArchitectureStates: readonly [ReviewState, ...ReviewState[]] = [
   },
 ];
 
+/** The `project-documents` states: its New document, and the palette and shortcut list as this
+ *  page draws them (W2, table 2). It has no `reviews-open`, since its list draws no approval
+ *  chip: it lists the project's own documents (`DocumentList.tsx`, `listProjectArtifacts` with
+ *  `unlinked`), and the corpus's one, the runbook, carries no approval (the opener read of its
+ *  settled row, 2026-12-04, found no dialog trigger in the list). */
+const projectDocumentsStates: readonly [ReviewState, ...ReviewState[]] = [
+  {
+    covers: {
+      none: "Opened with New document (`CreateDocument.tsx`), a button that its form replaces and that carries no aria-expanded or aria-haspopup, so the opener inventory reads no element of it.",
+    },
+    name: "new-document-open",
+    open: async (page) => {
+      await page
+        .locator("#project-documents-panel")
+        .getByRole("button", { exact: true, name: "New document" })
+        .click();
+    },
+    opened: (page) =>
+      page
+        .locator("#project-documents-panel")
+        .getByRole("form", { exact: true, name: "New document" }),
+    opens: [],
+  },
+  {
+    covers: [
+      // The rail's Search button on `project-documents` (`app.tsx`, `RailButton`).
+      '[data-testid="app-shell"] aside button[aria-keyshortcuts="Control+K Meta+K"]',
+      // The Search palette's own combobox input (`SearchPalette.tsx`), expanded while the palette
+      // shows rows rather than opening a second popup.
+      '[role="dialog"][aria-label="Search"] input[role="combobox"][aria-controls="search-results"]',
+    ],
+    name: "search-open",
+    open: async (page) => {
+      await pressTrigger(railSearchButton(page));
+    },
+    opened: (page) => page.getByRole("dialog", { exact: true, name: "Search" }),
+    opens: ["features/search/SearchPalette.tsx"],
+    trigger: railSearchButton,
+  },
+  {
+    covers: {
+      none: "Opened with the `?` key (`app.tsx`), which presses no element the opener inventory reads.",
+    },
+    name: "shortcuts-open",
+    open: async (page) => {
+      await page.keyboard.press("?");
+    },
+    opened: (page) => page.getByRole("dialog", { exact: true, name: "Keyboard shortcuts" }),
+    opens: ["features/shell/ShortcutHelp.tsx"],
+  },
+];
+
+/** The words of the runbook's one paragraph (`e2e/workspace.ts`), which the project document's
+ *  editor states click into or select. */
+const RUNBOOK_WORDS = "Restart, reseed, reopen the signed-in URL.";
+
+/** The watcher's "Unsubscribe" in the project document's Subscribed agents (`DocumentPage.tsx`,
+ *  `SubscribedAgents.tsx`). */
+function documentUnsubscribeButton(page: Page): Locator {
+  return page
+    .locator("#main-content")
+    .getByRole("region", { exact: true, name: "Subscribed agents" })
+    .getByRole("button", { exact: true, name: "Unsubscribe" })
+    .first();
+}
+
+/** The field of the composer the margin opens for a selection of the document
+ *  (`CommentsTab.tsx`'s `MarginComposerSlot`, `MentionComposer.tsx`, `MentionField.tsx`). */
+const DOCUMENT_COMPOSER_FIELD =
+  '#review-margin [data-margin-composer] form[aria-label="Comment composer"] textarea[data-picker-field~="references"]';
+
+/** The `project-document` states: its document header (a "Project CORE" link, no Remove, no
+ *  `ArtifactDetails`), its Subscribed agents, its margin's ask card, a margin of another page than
+ *  the issue's, the palette and shortcut list as this page draws them, and the reference picker
+ *  of its editor, of its ask card's two fields and of the margin's composer (W2). Its
+ *  `ReferencedBy` is a section open at settle (`DocumentPage.tsx`), which the settled row scans,
+ *  and draws no opener there. */
+const projectDocumentStates: readonly [ReviewState, ...ReviewState[]] = [
+  // --- The document header (`ArtifactHeader.tsx`) ---
+  {
+    // The header's one version list, "Version Current" (`ArtifactHeader.tsx`, `MultiSelect`).
+    covers: ['[data-testid="artifact-header"] button[aria-haspopup="listbox"]'],
+    name: "version-options-open",
+    open: async (page) => {
+      await openMultiSelect(
+        page,
+        page
+          .getByTestId("artifact-header")
+          .getByRole("button", { exact: true, name: "Version Current" })
+      );
+    },
+    opened: (page) => openedMultiSelectPanel(page, "project-document/version-options-open"),
+    opens: ["components/MultiSelect.tsx"],
+  },
+  {
+    // The header's "Name version" trigger, its one dialog trigger: the runbook carries no
+    // approval, so the header draws no approval chip (`ArtifactHeader.tsx`).
+    covers: ['[data-testid="artifact-header"] button[aria-haspopup="dialog"]'],
+    name: "name-version-open",
+    open: async (page) => {
+      await pressTrigger(artifactNameVersionButton(page));
+    },
+    opened: (page) => page.getByRole("dialog", { exact: true, name: "Name this version" }),
+    opens: ["features/doc/NameVersionDialog.tsx"],
+    trigger: artifactNameVersionButton,
+  },
+  {
+    covers: {
+      none: "Opened with Correct title (`DocumentWayBack.tsx`, `TitleForm.tsx`), a button that its form replaces and that carries no aria-expanded or aria-haspopup, so the opener inventory reads no element of it.",
+    },
+    name: "correct-title-open",
+    open: async (page) => {
+      await page
+        .getByTestId("artifact-header")
+        .getByRole("button", { exact: true, name: "Correct title" })
+        .click();
+    },
+    opened: (page) =>
+      page.getByTestId("artifact-header").getByRole("form", { exact: true, name: "Correct title" }),
+    opens: [],
+  },
+  {
+    // Each subscriber's "Unsubscribe" in the document's Subscribed agents, the one trigger each
+    // subscriber row draws (`SubscribedAgents.tsx`).
+    covers: [
+      '#main-content section[aria-label="Subscribed agents"] button[aria-haspopup="dialog"]',
+    ],
+    name: "document-unsubscribe-open",
+    // The watcher `prepare` writes hears the runbook, so the page lists it. The dialog is left
+    // open with nothing confirmed.
+    open: async (page) => {
+      await pressTrigger(documentUnsubscribeButton(page));
+    },
+    opened: (page) =>
+      page
+        .locator("#main-content")
+        .getByRole("region", { exact: true, name: "Subscribed agents" })
+        .getByRole("dialog", { exact: true, name: "Unsubscribe" }),
+    opens: ["features/issue/UnsubscribeDialog.tsx"],
+    prepare: (writes, seed) => writes.documentWatcher(seed),
+    trigger: documentUnsubscribeButton,
+  },
+
+  // --- The margin's ask card (`AskCard.tsx`, `AskBody.tsx`, `AskRecipients.tsx`) ---
+  {
+    // The margin ask card's "Reaches N" (`AskRecipients.tsx`).
+    covers: ['#review-margin section[aria-label="Recipients"] > button[aria-expanded]'],
+    name: "recipients-open",
+    open: async (page) => {
+      await recipientsToggle(marginAskCard(page)).click();
+    },
+    opened: (page) =>
+      issueMargin(page)
+        .locator('section[aria-label="Recipients"]:has(> button[aria-expanded="true"]) ul')
+        .first(),
+    opens: [],
+  },
+  {
+    // A session ask card's asker toggle in the margin (`AskCard.tsx`'s `askerControl`): the
+    // runbook's ask is the tester's, so the card draws it ("Tester").
+    covers: ["#review-margin [data-ask-card-row] button[aria-expanded]"],
+    name: "askers-open",
+    open: async (page) => {
+      await marginAskCard(page)
+        .locator("[data-ask-card-row] button[aria-expanded]")
+        .first()
+        .click();
+    },
+    opened: (page) =>
+      issueMargin(page)
+        .getByRole("button", { name: /^Copy session ID/ })
+        .first(),
+    opens: [],
+  },
+  {
+    // Every session follower's "Unfollow" in the margin ask card's Recipients (`AskRecipients.tsx`).
+    covers: [
+      '#review-margin section[aria-label="Recipients"] ul[aria-label="Followers"] button[aria-haspopup="dialog"]',
+    ],
+    name: "unfollow-open",
+    // The runbook's ask is the tester's, a session's, which follows its own ask. The dialog is
+    // left open with nothing confirmed.
+    open: async (page) => {
+      await recipientsToggle(marginAskCard(page)).click();
+      await pressTrigger(marginUnfollowButton(page));
+    },
+    opened: (page) => issueMargin(page).getByRole("dialog", { exact: true, name: "Unfollow" }),
+    opens: ["features/issue/UnsubscribeDialog.tsx"],
+    trigger: marginUnfollowButton,
+  },
+  {
+    // The margin ask card's "Decline to answer" (`DeclineControl.tsx`), its one dialog trigger
+    // outside its Recipients list.
+    covers: [
+      '#review-margin article[data-ask-card] button[aria-haspopup="dialog"]:not(section[aria-label="Recipients"] *)',
+    ],
+    name: "decline-open",
+    // The dialog is drawn in place, inside the sticky margin, and nothing is submitted.
+    open: async (page) => {
+      await pressTrigger(declineButton(marginAskCard(page)));
+    },
+    opened: (page) =>
+      issueMargin(page).getByRole("dialog", { exact: true, name: "Decline to answer" }),
+    opens: ["features/ask-body/DeclineControl.tsx"],
+    trigger: (page) => declineButton(marginAskCard(page)),
+  },
+
+  // --- The palette and the shortcut list as this page draws them (W2, table 2) ---
+  {
+    covers: [
+      // The rail's Search button on `project-document` (`app.tsx`, `RailButton`).
+      '[data-testid="app-shell"] aside button[aria-keyshortcuts="Control+K Meta+K"]',
+      // The Search palette's own combobox input (`SearchPalette.tsx`), expanded while the palette
+      // shows rows rather than opening a second popup.
+      '[role="dialog"][aria-label="Search"] input[role="combobox"][aria-controls="search-results"]',
+    ],
+    name: "search-open",
+    open: async (page) => {
+      await pressTrigger(railSearchButton(page));
+    },
+    opened: (page) => page.getByRole("dialog", { exact: true, name: "Search" }),
+    opens: ["features/search/SearchPalette.tsx"],
+    trigger: railSearchButton,
+  },
+  {
+    covers: {
+      none: "Opened with the `?` key (`app.tsx`), which presses no element the opener inventory reads.",
+    },
+    name: "shortcuts-open",
+    open: async (page) => {
+      await page.keyboard.press("?");
+    },
+    opened: (page) => page.getByRole("dialog", { exact: true, name: "Keyboard shortcuts" }),
+    opens: ["features/shell/ShortcutHelp.tsx"],
+  },
+
+  // --- The reference pickers (W2, "The reference picker") ---
+  {
+    // The page's document editor (`ProofDocument.tsx`, `DocumentRefPicker.tsx`).
+    covers: [DOCUMENT_EDITOR_FIELD],
+    focusInWitness: true,
+    name: "editor-ref-picker-open",
+    open: async (page) => {
+      const field = page.locator(DOCUMENT_EDITOR_FIELD);
+      await expect(field).toBeVisible();
+      await field.getByText(RUNBOOK_WORDS).click();
+      await page.keyboard.type(" @");
+    },
+    opened: (page) => focusedWhileReferencesShow(page, DOCUMENT_EDITOR_FIELD),
+    opens: ["features/refs/RefPickerList.tsx"],
+  },
+  {
+    // The margin ask card's answer field (`AskBody.tsx`, `MentionField.tsx`).
+    covers: [MARGIN_ANSWER_FIELD],
+    focusInWitness: true,
+    name: "answer-ref-picker-open",
+    open: async (page) => {
+      await openRefPickerByTyping(page.locator(MARGIN_ANSWER_FIELD));
+    },
+    opened: (page) => focusedWhileReferencesShow(page, MARGIN_ANSWER_FIELD),
+    opens: ["features/refs/RefPickerList.tsx"],
+  },
+  {
+    // The note field of the margin's decline dialog (`DeclineControl.tsx`, `MentionField.tsx`).
+    covers: [MARGIN_DECLINE_NOTE_FIELD],
+    focusInWitness: true,
+    name: "decline-ref-picker-open",
+    open: async (page) => {
+      await pressTrigger(declineButton(marginAskCard(page)));
+      await openRefPickerByTyping(page.locator(MARGIN_DECLINE_NOTE_FIELD));
+    },
+    opened: (page) => focusedWhileReferencesShow(page, MARGIN_DECLINE_NOTE_FIELD),
+    opens: ["features/refs/RefPickerList.tsx"],
+  },
+  {
+    // Every field of the margin's composer: a selection's Comment, Suggest or Ask opens the one
+    // `MarginComposerSlot`, whose fields are each a `MentionField` (`CommentsTab.tsx`).
+    covers: [DOCUMENT_COMPOSER_FIELD],
+    focusInWitness: true,
+    name: "comment-ref-picker-open",
+    // Three clicks select the runbook's paragraph, as a person's triple click does; the editor
+    // then draws its selection bar beside it (`dispatch-action-bar.ts`), whose Comment opens the
+    // margin's composer (`ProofDocument.tsx`'s `onMarkAction`). Nothing is sent.
+    open: async (page) => {
+      const field = page.locator(DOCUMENT_EDITOR_FIELD);
+      await expect(field).toBeVisible();
+      await field.getByText(RUNBOOK_WORDS).click({ clickCount: 3 });
+      const bar = page.locator(".dispatch-action-bar");
+      await expect(bar).toBeInViewport();
+      await bar.getByRole("button", { exact: true, name: "Comment" }).click();
+      await openRefPickerByTyping(page.locator(DOCUMENT_COMPOSER_FIELD));
+    },
+    opened: (page) => focusedWhileReferencesShow(page, DOCUMENT_COMPOSER_FIELD),
+    opens: ["features/refs/RefPickerList.tsx"],
+  },
+];
+
 /** Which entries' states stand for the shared parts a page with no opener of its own draws: the
  *  shell, the generic palette and the generic shortcut list (W2, "Where each shared part's
  *  states are named"). */
@@ -4485,7 +4784,7 @@ export const reviewRoutes: readonly ReviewRoute[] = [
     path: (seed) => `/projects/${seed.project}/documents`,
     pattern: "/projects/:key/documents",
     ready: (page) => [page.locator("#project-documents-panel").getByRole("listitem").first()],
-    states: { none: "PENDING-STATES: written by a later batch of INFRA-7681" },
+    states: projectDocumentsStates,
   },
   {
     kind: "reviewed",
@@ -4499,7 +4798,7 @@ export const reviewRoutes: readonly ReviewRoute[] = [
     // which says its socket was up both times, not that it must be - the race is the one the
     // other two rows lost, so the row is held to the same proof rather than to its luck.
     ready: (page) => [page.getByRole("status", { name: "connected" })],
-    states: { none: "PENDING-STATES: written by a later batch of INFRA-7681" },
+    states: projectDocumentStates,
   },
   // Last of the project's pages, so the architecture source its `prepare` writes reaches no other
   // page of a foot-sweep row: `project`'s alias stays `project-issues` in every other row.
