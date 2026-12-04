@@ -2890,9 +2890,10 @@ func issueTurnEnded(m *Machine, ctx context.Context, _ Event) error { return m.s
 // so a task a newer one replaced while its turn still ran, or whose turn ended in a provider error
 // that the fence then dropped as stale, owes its news again once that row goes. A write of the mark
 // that fails leaves the delivery unsaved, and settle's next write of it folds the copy then. A task
-// this result confirms is confirmed with the news and sentences its own prompt carried (awaited, or
-// the in-flight send when this result beat its acknowledgement), or, for a prompt this daemon did
-// not see acknowledged, the copy the task holds and no sentences.
+// this result confirms is confirmed with the sentences of the prompt whose result it is: those its
+// entry among the prompts the task waits on a result for carried (awaited), else those of the send
+// in flight under its id, whose result beat its acknowledgement (sending.carried), else none. The
+// news it is confirmed with is that entry's, else the copy the task holds (Delivery.Carried).
 //
 // Such a result also ends the mark of a task sent again to a process a read found running
 // (EndedWork.SentAgain): a turn ran the task's prompt to its end, so no later prompt of the task

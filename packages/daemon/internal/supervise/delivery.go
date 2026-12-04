@@ -606,6 +606,13 @@ func pendingID(p *Delivery) string {
 // is owed again, and the next start of the phase, or the reconcile once the claim holds no untaken
 // task, tells it: told twice, never not at all.
 //
+// The record of the commits a stale working copy's update left the edits in (LeftEdits) that this
+// task's confirmation told while that confirmation is in doubt goes back to untold before the task
+// retires (untellLeftEditsInDoubt): the busy answer or late refusal that would take that
+// confirmation back is fenced once the task is gone. So the next prompt names those commits again,
+// and the next adoption's commits join them rather than taking their place (leftEdits). The record
+// of the last let-go that confirmation told stays told (RetireStoppedTask).
+//
 // An untaken pending delivery still refuses a second one, as it always has: that task has reached
 // nobody, so accepting over it would lose a task rather than save one. Four untaken deliveries are
 // not refused. Two of them are replaceable. One is the task a provider error took back, while the
@@ -774,6 +781,7 @@ func (m *Machine) queue(ctx context.Context, request RequestDeliver) error {
 		default:
 			m.log.Info("supervise: the pending task was taken by a turn, so the newer task takes its place",
 				"taken", pending.ID, "delivery", id, "phase", string(request.Phase), "generation", request.Generation)
+			m.untellLeftEditsInDoubt(pending.ID)
 			if err := m.retirePending(ctx); err != nil {
 				return err
 			}
@@ -1772,10 +1780,15 @@ var ErrTaskSending = wait.New("the task is on its way to the agent")
 // a busy answer recorded the claim working for (recordBusyTurn), are then no task's turn, and the
 // end of each sends the next task. A record of the last let-go that a turn's confirmation of this
 // task told stays told, as it does where a newer task retires one a turn has taken (queue): that
-// turn read the sentence the prompt carried. A record that still tells is handled as at each of
-// sendPending's drops (relaunchAfterDrop): the claim, which holds nothing now, is given the
-// daemon's own delivery of that record and sent it, since the task that would have carried the
-// sentence in front of itself is gone. That delivery names no phase, so this row never retires it.
+// turn read the sentence the prompt carried. The record of the commits a stale working copy's
+// update left the edits in (LeftEdits) that a confirmation still in doubt told goes back to untold,
+// as at queue's retirement (untellLeftEditsInDoubt): the busy answer or late refusal that would
+// take that confirmation back is fenced once the task is gone, so the next prompt names those
+// commits again, and the next adoption's commits join them rather than taking their place
+// (leftEdits). A record of the last let-go that still tells is handled as at each of sendPending's
+// drops (relaunchAfterDrop): the claim, which holds nothing now, is given the daemon's own delivery
+// of that record and sent it, since the task that would have carried the sentence in front of
+// itself is gone. That delivery names no phase, so this row never retires it.
 func (m *Machine) RetireStoppedTask(ctx context.Context, p phase.Phase, generation uint64, entry int64) (bool, error) {
 	m.mu.Lock()
 	defer m.unlock()
@@ -1792,6 +1805,7 @@ func (m *Machine) RetireStoppedTask(ctx context.Context, p phase.Phase, generati
 	m.log.Info("supervise: the workflow stopped the phase this task was queued for; it is retired rather than kept",
 		"delivery", d.ID, "issue", m.claim.Issue, "phase", p, "entry", d.Entry, "confirmed", !d.ConfirmedAt.IsZero(),
 		"outstanding", m.outstanding)
+	m.untellLeftEditsInDoubt(d.ID)
 	if err := m.retirePending(ctx); err != nil {
 		return false, err
 	}
@@ -2634,16 +2648,19 @@ const (
 // confirmation in doubt holds: told twice, never not at all (untellInFlight). So, before the
 // commits join the record, a record told by the pending task's id — the new one where the task
 // moves — goes back to untold while that confirmation is in doubt (confirmationInDoubt), and an
-// Info line names it. In the take-back the record is untold already (moveTelling to ""). The other
-// records keep their telling, since nothing joins them. A record told by any other id was told by
-// a confirmation nothing takes back any more, so its commits were read and these take their
-// place: an id the pending task leaves while its confirmation stands takes the telling with it
-// (takeBackPending, this decision), and a let-go that gives a confirmed task a new id untells
-// first whatever its doubt holds (untellInFlight, interrupted). A record untold keeps the commits
-// of the earlier adoption and takes these after them (LeftEdits.with), as recordEnd untells a
-// telling before it joins its record (untellInFlight, EndedWork.joined). Joined while still told,
-// the record would take these commits in place of the earlier ones, and no prompt would name
-// those, which no turn may have read.
+// Info line names it (untellLeftEditsInDoubt). In the take-back the record is untold already
+// (moveTelling to ""). The other records keep their telling, since nothing joins them. A record
+// told by any other id was told by a confirmation that stood, so its commits were read and these
+// take their place: an id the pending task leaves while its confirmation stands takes the telling
+// with it (takeBackPending, this decision), a let-go that gives a confirmed task a new id untells
+// first whatever its doubt holds (untellInFlight, interrupted), and the retirements of a task a
+// turn has taken while its confirmation is in doubt, by a newer task (queue) and by the workflow's
+// stop of its phase (RetireStoppedTask), untell the record that doubt holds before the task
+// retires (untellLeftEditsInDoubt). A record untold keeps the commits of the earlier adoption and
+// takes these after them (LeftEdits.with), as recordEnd untells a telling before it joins its
+// record (untellInFlight, EndedWork.joined). Joined while still told, the record would take these
+// commits in place of the earlier ones, and no prompt would name those, which no turn may have
+// read.
 //
 // The new id takes what the old one held of the task that is not the prompt's: the mark of a task
 // sent again to a process a read found running (EndedWork.SentAgain), as rewritePending and
@@ -2681,17 +2698,11 @@ func (m *Machine) leftEdits(ctx context.Context, send *sending, commits []string
 			m.moveTelling(was, id)
 		}
 	}
-	// The rule of the join, in either branch: a record told by the pending task's id, under the
-	// new id where the task moves, goes back to untold while that confirmation is in doubt.
 	told := pendingID(p)
 	if moves {
 		told = id
 	}
-	if l := &m.claim.LeftEdits; l.Told && l.ToldBy == told && m.confirmationInDoubt() {
-		l.Told, l.ToldBy = false, ""
-		m.log.Info("supervise: a confirmation still in doubt had told the agent where a stale working copy's update left its edits; the record goes back to untold, and the next prompt names those commits beside the new ones",
-			"delivery", told, "editsCommits", l.Commits)
-	}
+	m.untellLeftEditsInDoubt(told)
 	m.claim.LeftEdits = m.claim.LeftEdits.with(commits, was, now)
 	m.carriedEdits = m.carriedEdits.with(m.claim.LeftEdits.Commits, was, now)
 	m.unmarkCarried(sentences{leftEdits: true})
@@ -3769,4 +3780,27 @@ func (m *Machine) untellInFlight() bool {
 		return false
 	}
 	return m.moveTelling(m.claim.Pending.ID, "")
+}
+
+// untellLeftEditsInDoubt puts the claim's record of the commits a stale working copy's update left
+// the edits in (LeftEdits) back to untold where it is told by told, the pending task's id, and that
+// task's confirmation is in doubt (confirmationInDoubt), and an Info line names it. It is the rule
+// of the join (leftEdits), which calls it before the commits join the record: told twice, never
+// not at all (untellInFlight). The two retirements of a task a turn has taken call it too, with
+// the task still pending, before it retires: a newer task that takes its place (queue) and the
+// workflow's stop of its phase (RetireStoppedTask). The turn that confirmed the task may be
+// another input's, and the busy answer or late refusal that would say so is fenced once the task
+// is gone, so nothing would take the telling back, and the next adoption's commits would take the
+// record's place (LeftEdits.with). It untells LeftEdits alone; the retirements keep the other
+// records told (RetireStoppedTask). It changes memory, and the caller's write carries the claim:
+// leftEdits' own, or the retirement's, whose delete writes the claim memory holds beside it
+// (retirePending, Store.RetireDelivery).
+func (m *Machine) untellLeftEditsInDoubt(told string) {
+	l := &m.claim.LeftEdits
+	if !l.Told || l.ToldBy != told || !m.confirmationInDoubt() {
+		return
+	}
+	l.Told, l.ToldBy = false, ""
+	m.log.Info("supervise: a confirmation still in doubt had told the agent where a stale working copy's update left its edits; the record goes back to untold, and the next prompt names those commits again",
+		"delivery", told, "editsCommits", l.Commits)
 }
