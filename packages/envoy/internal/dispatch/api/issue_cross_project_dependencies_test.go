@@ -28,13 +28,14 @@ type dependencyEdge struct{ issue, target string }
 // another project, so an issue that waits on work tracked elsewhere can record that wait
 // (INFRA-3036). Every refusal that stood before stands across projects too — a ring, a child
 // waiting on its parent, a parent waiting on its descendant and an issue waiting on itself —
-// and concurrent writers that would close a ring between projects meet on the deployment-wide
-// dependency lock every dependency write takes exclusively, so each ends with the write applied
-// or with the cycle refusal, never with a deadlock and never with the ring committed — the pair
-// whose every target is its own project's included, which shares no project lock with the other
-// and has nothing but that one lock to order it. A caller whose credential names one project
-// links a target of another project as a caller whose credential names none does (INFRA-4799),
-// and a link to an issue that does not exist is refused it as it is refused every caller.
+// and concurrent writers that would close a ring between projects order their walks with tree
+// locks: each locks its subject's tree exclusively and takes at least a shared lock on every
+// tree its walk reads. That also orders the pair whose targets are each in its own project.
+// Beside an earlier build, a writer takes the earlier protocol's locks before the tree locks.
+// Each write is either applied or refused as a cycle: none deadlocks or commits the ring.
+// A caller whose credential names one project links a target of another project as a caller
+// whose credential names none does, and a link to an issue that does not exist is
+// refused it as it is refused every caller.
 func TestBlockedByCrossesAProjectAndStillRefusesACycle(t *testing.T) {
 	t.Parallel()
 	handler, database, _ := newTestServer(t, testServerOptions{settle: time.Hour})
@@ -202,17 +203,11 @@ func TestBlockedByCrossesAProjectAndStillRefusesACycle(t *testing.T) {
 			}
 		}
 	}
-	// raceOverRingJoinedUnderTheLock is raceOverRing for the pair no project lock orders: two
-	// writers whose every target is its own project's, in two different projects, which only the
-	// committed cross-project edges join into one component. A gate transaction of the test's own
-	// stands in for the cross-project writers those edges come from: it holds the deployment-wide
-	// dependency lock exclusively, as such a write does, waits until both writers have queued
-	// behind it — which is past every read either makes with no lock held — writes their edges,
-	// and commits, so the edges and the lock are released together. Each writer therefore walks a
-	// graph that gained the joining edges after it read anything outside a lock, which is the
-	// ordering a protocol deciding its lock from such a read would walk into. The edges are
-	// written as SQL rather than through the API because an API write of them would queue behind
-	// this very gate.
+	// The two writers name only their own projects. Hold both subject trees until the writers
+	// have queued, then insert the cross-project edges that join them. This forces each walk to
+	// see the edges added after its unlocked reads. An API write of the joining edges would
+	// need the tree locks the test holds, so insert them in the holder's transaction instead.
+	// The joined edges and the locks are released at the same commit.
 	raceOverRingJoinedUnderTheLock := func(name string, ring, committed, writes []dependencyEdge) {
 		t.Helper()
 		for round := range crossProjectRaceRounds {
@@ -225,8 +220,10 @@ func TestBlockedByCrossesAProjectAndStillRefusesACycle(t *testing.T) {
 					t.Fatal(err)
 				}
 				defer gate.Rollback(context.Background())
-				if err := lockDeploymentIssueDependencies(context.Background(), gate); err != nil {
-					t.Fatal(err)
+				for _, link := range writes {
+					if err := lockTree(context.Background(), gate, link.issue, treeExclusive); err != nil {
+						t.Fatal(err)
+					}
 				}
 				responses := make(chan *httptest.ResponseRecorder, len(writes))
 				for _, link := range writes {
@@ -255,8 +252,7 @@ func TestBlockedByCrossesAProjectAndStillRefusesACycle(t *testing.T) {
 		}
 	}
 
-	// Three writers closing a ring over three projects, each write crossing a boundary: the
-	// deployment-wide lock is what they meet on.
+	// Three writers close a ring over three projects, each write crossing a boundary.
 	threeWay := []dependencyEdge{
 		{alpha[3], beta[3]},
 		{beta[3], gamma[0]},
@@ -264,9 +260,8 @@ func TestBlockedByCrossesAProjectAndStillRefusesACycle(t *testing.T) {
 	}
 	raceOverRing("a ring over three projects", threeWay, nil, threeWay)
 
-	// One cross-project writer and one writer whose every target is its own project's, over a
-	// committed edge that closes the ring through the other project: the deployment lock orders
-	// them, and so would the project lock they share.
+	// One cross-project writer and one writer whose target is in its own project close a ring
+	// through a committed edge.
 	mixed := []dependencyEdge{
 		{alpha[4], beta[4]},
 		{beta[4], alpha[5]},
@@ -277,11 +272,8 @@ func TestBlockedByCrossesAProjectAndStillRefusesACycle(t *testing.T) {
 		[]dependencyEdge{{alpha[4], beta[4]}, {alpha[5], alpha[4]}})
 
 	// Two writers whose every target is its own project's, in two different projects, over
-	// committed cross-project edges that join their components. Neither write crosses a boundary
-	// and the two share no project, so no project lock holds them apart and the deployment lock
-	// is all there is: a protocol that took it shared for a write whose own targets stay inside
-	// one project would let both commit and close the ring, since the edges that join them land
-	// after each has read anything it reads unlocked.
+	// committed cross-project edges that join their trees. The joining edges land after each
+	// write's unlocked reads, before either can walk the graph.
 	joined := []dependencyEdge{
 		{alpha[6], beta[5]},
 		{beta[5], beta[6]},
@@ -523,9 +515,8 @@ func TestAnAcceptanceFieldGoesOnlyWithAnAcceptanceStatus(t *testing.T) {
 	}
 }
 
-// TestAnAcceptanceWriteTakesTheDependencyLock: the acceptance check and its write run under the
-// deployment dependency lock that every parent write takes, so no child is filed between the two.
-// A status write without the field takes no dependency lock, as before.
+// The acceptance holds its own tree exclusively, so no child can join it between its check
+// and its write. A status write without the field takes no tree lock.
 func TestAnAcceptanceWriteTakesTheDependencyLock(t *testing.T) {
 	t.Parallel()
 	handler, database, _ := newTestServer(t, testServerOptions{settle: time.Hour})
@@ -535,7 +526,7 @@ func TestAnAcceptanceWriteTakesTheDependencyLock(t *testing.T) {
 		t.Fatal(err)
 	}
 	defer gate.Rollback(context.Background())
-	if err := lockDeploymentIssueDependencies(context.Background(), gate); err != nil {
+	if err := lockTree(context.Background(), gate, core[0], treeExclusive); err != nil {
 		t.Fatal(err)
 	}
 	plain := make(chan *httptest.ResponseRecorder, 1)
@@ -543,7 +534,7 @@ func TestAnAcceptanceWriteTakesTheDependencyLock(t *testing.T) {
 		plain <- dispatchRequest(t, handler, http.MethodPatch, "/api/v1/issues/"+core[1], map[string]any{"status": "retro"}, "alice")
 	}()
 	if response := awaitResponse(t, plain); response.Code != http.StatusOK {
-		t.Fatalf("a status write with no field while the dependency lock is held: status=%d body=%s", response.Code, response.Body.String())
+		t.Fatalf("a status write with no field while the acceptance tree lock is held: status=%d body=%s", response.Code, response.Body.String())
 	}
 	waiting := make(chan *httptest.ResponseRecorder, 1)
 	go func() {
@@ -554,7 +545,7 @@ func TestAnAcceptanceWriteTakesTheDependencyLock(t *testing.T) {
 	waitForDatabaseLocks(t, gate, 1)
 	select {
 	case response := <-waiting:
-		t.Fatalf("the acceptance write was answered while the dependency lock was held: status=%d body=%s", response.Code, response.Body.String())
+		t.Fatalf("the acceptance write was answered while its tree lock was held: status=%d body=%s", response.Code, response.Body.String())
 	default:
 	}
 	if err := gate.Commit(context.Background()); err != nil {
@@ -679,9 +670,10 @@ func TestParentCrossesAProjectAndStillRefusesACycle(t *testing.T) {
 
 // TestRacingReparentsAcrossProjectsCommitNoRing: two writes that would close a ring of parents
 // through two projects, an ALPHA issue moved under a BETA issue and that BETA issue moved under
-// the ALPHA one, sent at once. Both take the deployment-wide dependency lock, and each locks the
-// other's project for its parent, so they run one after the other: each round ends with exactly
-// one taken and the other refused as a cycle, never with both committed, never with a deadlock.
+// the ALPHA one, sent at once. Each takes the exclusive tree locks of its subject and its new
+// parent, so they run one after the other. Beside an earlier build, each also takes the earlier
+// protocol's locks first. Each round ends with exactly one taken and the other refused as a
+// cycle, never with both committed, never with a deadlock.
 // The race is replayed crossProjectRaceRounds times, each round on the pair cleared of parents.
 func TestRacingReparentsAcrossProjectsCommitNoRing(t *testing.T) {
 	t.Parallel()
@@ -733,12 +725,9 @@ func TestRacingReparentsAcrossProjectsCommitNoRing(t *testing.T) {
 	}
 }
 
-// TestAParentWriteTakesTheParentsProjectLock: a create with a parent and a reparent take the
-// dependency lock of the parent's project, not only of the issue's own, so a writer that holds
-// that lock - an earlier build's dependency write of that project, which takes no other - fences
-// both. With ALPHA's lock held, a BETA create under ALPHA's issue and a BETA reparent under it
-// wait; once it is released, both land with that parent.
-func TestAParentWriteTakesTheParentsProjectLock(t *testing.T) {
+// A reparent takes the new parent's tree exclusively, and a create with no blocker takes it
+// shared. With ALPHA's tree held exclusively, both BETA writes wait before joining it.
+func TestAParentWriteTakesTheParentsTreeLock(t *testing.T) {
 	t.Parallel()
 	handler, database, _ := newTestServer(t, testServerOptions{settle: time.Hour})
 	alpha := createListedIssues(t, handler, "ALPHA", 1)[0]
@@ -748,7 +737,7 @@ func TestAParentWriteTakesTheParentsProjectLock(t *testing.T) {
 		t.Fatal(err)
 	}
 	defer gate.Rollback(context.Background())
-	if err := lockProjectIssueDependencies(context.Background(), gate, "ALPHA"); err != nil {
+	if err := lockTree(context.Background(), gate, alpha, treeExclusive); err != nil {
 		t.Fatal(err)
 	}
 	waiting := make(chan *httptest.ResponseRecorder, 2)
@@ -760,7 +749,7 @@ func TestAParentWriteTakesTheParentsProjectLock(t *testing.T) {
 	}()
 	waitForDatabaseLocks(t, gate, 2)
 	if parent := readTestIssue(t, handler, beta).Parent; parent != nil {
-		t.Fatalf("the reparent of %s landed under %s while ALPHA's dependency lock was held", beta, *parent)
+		t.Fatalf("the reparent of %s landed under %s while its tree lock was held", beta, *parent)
 	}
 	if err := gate.Commit(context.Background()); err != nil {
 		t.Fatal(err)

@@ -948,15 +948,19 @@ func TestBoardMoveStatusAndDependencyWriteDoNotDeadlock(t *testing.T) {
 func TestDependencyWaitDoesNotHoldIssueRankOrNumberLocks(t *testing.T) {
 	t.Parallel()
 	handler, database, _ := newTestServer(t, testServerOptions{settle: time.Hour})
-	keys := createListedIssues(t, handler, "CORE", 3)
+	keys := createListedIssues(t, handler, "CORE", 4)
 	other := createListedIssues(t, handler, "SIDE", 2)
 	gate, err := database.Pool.Begin(context.Background())
 	if err != nil {
 		t.Fatal(err)
 	}
 	defer gate.Rollback(context.Background())
-	if err := lockProjectIssueDependencies(context.Background(), gate, "CORE"); err != nil {
-		t.Fatal(err)
+	// The PATCH waits for its blocker's tree. The create needs a different parent:
+	// without a parent it takes no tree lock, and its blocker cannot also be its parent.
+	for _, root := range []string{keys[1], keys[3]} {
+		if err := lockTree(context.Background(), gate, root, treeExclusive); err != nil {
+			t.Fatal(err)
+		}
 	}
 	waiting := make(chan *httptest.ResponseRecorder, 2)
 	go func() {
@@ -966,7 +970,7 @@ func TestDependencyWaitDoesNotHoldIssueRankOrNumberLocks(t *testing.T) {
 	}()
 	go func() {
 		waiting <- dispatchRequest(t, handler, http.MethodPost, "/api/v1/issues", map[string]any{
-			"project": "CORE", "title": "Waiting dependent", "blocked_by": []string{keys[1]}, "force": true,
+			"project": "CORE", "title": "Waiting dependent", "parent": keys[3], "blocked_by": []string{keys[1]}, "force": true,
 		}, "alice")
 	}()
 	waitForDatabaseLocks(t, gate, 2)

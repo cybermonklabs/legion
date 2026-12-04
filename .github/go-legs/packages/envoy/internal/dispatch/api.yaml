@@ -184,6 +184,7 @@
   - TestARepairPassThatFailsOneIssueStillMovesTheWindowAndRetriesIt  # 1.9 s
   - TestARepairThatChangesNothingAppendsNoUpdateAndMarksNoDocument  # 3.5 s
   - TestAReparentAndACreateAreCheckedToo  # 0.6 s
+  - TestAReparentThatMovesATreesRootWhileAWalkReadsThatTreeCommitsOnlyASerialOutcome
   - TestAReparkedHeldLaneHasOneGoroutine  # 0.1 s
   - TestARepeatFoundInFlightIsJudgedOnceItsBodyHasArrived  # 0.2 s
   - TestARepeatOfAKeyedMessageReplyAnswersItsBlockAgain  # 0.6 s
@@ -289,6 +290,7 @@
   - TestAgentsIncludeGroupedOpenAskCountsAndLastActivity  # 0.2 s
   - TestAgentsTmuxPlaceIsAbsentForASessionOutsideTmux  # 0.2 s
   - TestAnAcceptanceFieldGoesOnlyWithAnAcceptanceStatus  # 0.7 s
+  - TestAnAcceptanceRacingAChildOfAnotherProjectLeavesNoAcceptedParentWithAnOpenChild
   - TestAnAgentViewAsksForItsReplayOffTheReadLoop  # 0.6 s
   - TestAnAgentViewIsServedToThePersonScopeAndRefusedWithoutIt  # 0.9 s
   - TestAnAgentsAnswerReviewAndSnoozeAreRecordedAsThePersonWithItsActBesideThem  # 1.1 s
@@ -314,6 +316,7 @@
   - TestAnAskOptionIsAddressable  # 1.1 s
   - TestAnAskWhoseIndexIsBehindItsRowCarriesNoWrongPartIDs  # 0.8 s
   - TestAnAsksPartsAreIndexedOnEveryWrite  # 1.2 s
+  - TestAnEarlierBuildsArrivalWhileADependencyWriteIsInFlightOrdersEveryLaterWrite
   - TestAnEarlyAnswerDrainsTheBodyUpToTheRoutesLimit  # 2.4 s
   - TestAnEditBesideABrokenCICheckIsNotRefused  # 1.0 s
   - TestAnEditBodyEndingInAStrayBracketIsReadAsItsOneValue  # 0.8 s
@@ -441,6 +444,7 @@
   - TestCommentPartySetRefusals  # 0.7 s
   - TestComputedAtAndFreshnessAloneAreNoChange  # 0.0 s
   - TestConcurrentBroadcastsWithOneKeyMakeOneBroadcast  # 0.5 s
+  - TestConcurrentDependencyWritesKeepTheGraphsInvariants
   - TestConcurrentUploadsOfOneBaseLandTheFirstAndRefuseTheSecond  # 0.7 s
   - TestConcurrentUploadsOfOneNameToAnAgentsConversationBecomeItsVersions  # 0.5 s
   - TestContractASharedSecretsRequestIsInItsOperatorsInboxAndAnyoneApprovesIt  # 1.7 s
@@ -919,6 +923,7 @@
   - TestTwoFileUploadsNamingOneTokenTakeOne  # 19.8 s
   - TestTwoIssueReadsWithinTheTTLMakeOneListenerCall  # 0.8 s
   - TestTwoPatchesOfOneIssueSerializeOnItsOwnerLockAndLoseNoUpdate  # 0.8 s
+  - TestTwoReparentsThatCloseARingThroughTwoBlockersCommitOneAndRefuseTheOther
   - TestTwoResultReadsSpendOneReadThroughOfACommit  # 1.2 s
   - TestUnlinkChildrenMakesEachARoot  # 0.6 s
   - TestUnroutedIssueHasNoRouteStatusAndCostsNoListenerCall  # 0.7 s
@@ -1035,6 +1040,7 @@
   - TestAKeyedRelatedCheckRepeatedAfterTheDeleteGivesNoSnippetOfThePost  # 1.1 s
   - TestAKeyedRepeatOfAQueuedMentionLeavesTheSenderHoldingTheNewClaim  # 0.7 s
   - TestAKeyedRequestThatWritesNothingLeavesItsKeyUncommitted  # 1.1 s
+  - TestAKeyedStatusChangeWhoseStepIsContendedGoesOnUnderItsKey
   - TestAKeyedWriteNeverRunsUnkeyed  # 2.2 s
   - TestALaterVersionMovesNoUnanchoredItemsVersion  # 1.4 s
   - TestALaterVersionOfAnOwnersPlanReplacesThePlanOfItsRun  # 0.8 s
@@ -1851,6 +1857,7 @@
   - TestTwoFileUploadsRacingOneTokenTakeOne  # 13.4 s
   - TestTwoHumansAnswersInOneVersionDoNotCarry  # 1.1 s
   - TestTwoPublicationsOfOneIssueAtOnceLeaveOneWholeSet  # 3.8 s
+  - TestTwoReparentsThatTogetherPassTheDepthCapCommitOne
   - TestTwoRepairsAtOnceWithdrawEachAskOnce  # 1.4 s
   - TestTwoRetractionsOfOneResultSentAtOnceAnswerOneRetractionAndOneConflict  # 1.1 s
   - TestTwoSectionsOfOneHeadingAreToldApartByOccurrence  # 0.8 s
@@ -1940,6 +1947,7 @@
   - TestADeleteWhoseSendMovesWhileItIsWrittenAnswersDeleteContended  # 1.1 s
   - TestADeletedAndRestoredAnsweredBlockIsApprovedOnceItsTextIsTheApprovedText  # 2.0 s
   - TestADeliveryClaimMovesTheCommentListsValidator  # 0.7 s
+  - TestADependencyWriteBesideAnEarlierProtocolProcessTakesTheEarlierLocksFirst
   - TestADeployFlipsEveryWaitingPullRequestItShipped  # 0.0 s
   - TestADeployOfANewDisplayParserVersionChangesBothListETags  # 0.2 s
   - TestADirectMessagesBlockHasNoAddress  # 0.5 s
@@ -2026,7 +2034,7 @@
   - TestANewVerificationVersionMovesTheRequestThatNamesBoth  # 1.1 s
   - TestAPIWritesStoredTimestampsInUTC  # 1.8 s
   - TestAParentIsDoneOnlyWhenEachChildIsDone  # 0.8 s
-  - TestAParentWriteTakesTheParentsProjectLock  # 0.4 s
+  - TestAParentWriteTakesTheParentsTreeLock
   - TestAParkedLaneHoldsNoGoroutineAndKeepsTheLanesBounds  # 0.0 s
   - TestAPersonPageAnswersOnlyWhereThePersonHoldsANodeTheReaderMaySee  # 0.6 s
   - TestAPersonPageMarksAnEditedCommentAndADeletedOne  # 0.7 s
@@ -2042,6 +2050,7 @@
   - TestAPresetViewSendsItsOldestPullRequestLeavingWithoutAReadingTheDatabase  # 0.9 s
   - TestAPriorityDescriptionNested4000DeepReadsBackAsATreeOfItsOwnText  # 0.9 s
   - TestAPriorityListAnswersAsTheMergeBaseAnswers  # 111.6 s
+  - TestAPriorityWriteRacingAReparentUnderItGivesTheEventsOfOneSerialOrder
   - TestAProductionJobFlipsTheWaitingPullRequestsItShips  # 1.0 s
   - TestAProjectScopedSearchAnswersWhileTheFillIsStillLabelling  # 1.6 s
   - TestAProjectScopedSearchDoesNotWaitOutTheStatementBoundForALockedProgressRow  # 0.5 s
@@ -2396,6 +2405,7 @@
   - TestDeliveryPipelineProductionCardMergesJobNames  # 0.0 s
   - TestDeliveryResolvesAnUnresponsiveHolderAndRefusesAGoneOne  # 0.0 s
   - TestDependencyWaitDoesNotHoldIssueRankOrNumberLocks  # 2.5 s
+  - TestDependencyWritesOnUnrelatedTreesInTwoProjectsDoNotWaitOnEachOther
   - TestDerivedApprovalMoveEditedAtIsTheRowsEditedAt  # 1.2 s
   - TestDismissAppendsOneEventPerProjectAndSession  # 1.9 s
   - TestDismissIgnoresAMemberANewerPageAdds  # 2.6 s
@@ -2721,6 +2731,7 @@
   - TestResultsReadAtACommitComparesEveryCheckWithThatCommit  # 1.0 s
   - TestResumeFromBeforeTheKeptDayGetsASnapshot  # 0.7 s
   - TestRevokingAReadOnlyPersonalTokenEndsIt  # 0.7 s
+  - TestRingsThroughThreeAndFourTreesEachInAProjectOfItsOwnCommitNone
   - TestRoleHolderPublicationOnAProvenProjectNeedsTheDaemonsProof  # 0.8 s
   - TestRouteIndexLinesOrderTwoMethodsOfOnePathByMethod  # 0.0 s
   - TestRouteIndexListsEveryRouteSortedByPathThenMethod  # 0.1 s
@@ -2803,6 +2814,7 @@
   - TestTheBackgroundWaitHoldsForTheDeliveryHub  # 0.6 s
   - TestTheBackgroundWaitHoldsForTheEventStreamRelay  # 0.5 s
   - TestTheBlocksRoutesListAnItemsBlocks  # 1.6 s
+  - TestTheBootsParentStatusFixRunsAContendedStepAgain
   - TestTheCILineEndsAtTheRunWhenTheCutKeepsNothing  # 0.0 s
   - TestTheCIPullRequestLineDropsIssueKeysFromTheChecksWords  # 1.0 s
   - TestTheCIVerdictLineNamesTheRunOnlyWhenItKeepsEveryWordOfIt  # 1.0 s
@@ -2867,6 +2879,7 @@
   - TestTheReferencesReadAnswersAnIssueLinkedIntoByTenThousandBlocks  # 4.8 s
   - TestTheRefusalAndTheIssueReadShareTheGracesBoundary  # 0.0 s
   - TestTheReviewSequenceTriggerReadsItsTransactionsSavepoints  # 0.7 s
+  - TestTheRigCatchesTheFaultThatStopsOrderingCaseA
   - TestTheRoleHolderShapesNameTheLegionRoles  # 0.0 s
   - TestTheRotateHookClosesEverySocketWithMaxAge  # 0.2 s
   - TestTheSessionsAnswersListCarriesTheActOfAnAnswerMadeForThePerson  # 1.1 s

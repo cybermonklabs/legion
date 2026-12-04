@@ -1362,9 +1362,9 @@ docs/solutions/github/join-a-job-to-the-ci-router.md walks through it.
 
 Caches: no step of the jobs this workflow calls saves an Actions cache entry itself; three
 actions its jobs call can save one, and only in a dispatched or a scheduled run (setup-bun, and
-architecture-check and spec-check at this paragraph's end). dispatch-two-builds restores the two
-earlier Dispatch builds it runs (ci-job-dispatch-two-builds.yaml) and builds one on a miss;
-ci-caches.yaml's dispatch-builds job fills both on main (the two-build section below says why).
+architecture-check and spec-check at this paragraph's end). dispatch-two-builds restores the three
+earlier Dispatch builds it runs (ci-job-dispatch-two-builds.yaml) and builds each on a miss;
+ci-caches.yaml's dispatch-builds job fills all three on main (the two-build section below says why).
 setup-go caches nothing here (`cache: false` on every step, the two check actions'
 included). The jobs that cache Go restore, in steps of their own, one of the families below with
 actions/cache/restore: go-daemon (typecheck, daemon-go, plugin-pack — which compiles internal/daemon's
@@ -3057,7 +3057,8 @@ for its new half, and a new job takes none either. test and tooling-checks call 
 pi-legion and pi-legion-build call ci-job-pi-legion.yaml, envoy-infra-go and envoy-infra-build
 call ci-job-envoy-infra-go.yaml,
 envoy-e2e-local and envoy-refill, which build the same listener and natsd, call
-ci-job-envoy-e2e-local.yaml, and plugin-pack and step-models-chain call ci-job-plugin-pack.yaml.
+ci-job-envoy-e2e-local.yaml, plugin-pack and step-models-chain call ci-job-plugin-pack.yaml, and
+dispatch-memory and dispatch-lock-order call ci-job-dispatch-memory.yaml.
 Such a file holds one job per caller and takes a `job` input. Each of its jobs carries exactly
 `if: inputs.job == '<its id>'`, and each caller passes `job: <its own id>`. Each job ends with the
 ci-ok-report step under its own id. A call runs the one job named for its caller, and the other
@@ -3947,6 +3948,29 @@ race build cannot run at all or at full size", and the xid window tests, whose g
 plain build judges, in envoy-go-alone's step "Test the xid window rows, the API's issue-list
 bound and the auth service's storm, alone", on a runner nothing else loads.
 
+## The lock-order job records what the concurrent write tests take
+
+dispatch-lock-order runs `.github/scripts/dispatch-lock-order.sh`: the Dispatch server's concurrent write tests, every
+top-level test of each file its `LOCK_ORDER_TESTS` names, by name, one go test for each package,
+with `DISPATCH_LOCK_ORDER_RECORD` set, so the advisory-lock registry writes what each take held
+(packages/envoy/internal/dispatch/store/advisorystore/recorder.go); then every test of that
+package, with `DISPATCH_LOCK_ORDER_PACKAGES` naming each test binary that must have written a
+record. The order tests fail on a cycle of the graph that the registry's `KnownCycles` does not
+hold, a cycle through a listed cycle's exempt edge among them, on a listed cycle no record shows,
+and on an edge that runs against the published `Order`; a failed run uploads the records as
+`lock-order-records`. The package's other tests are the registry's key, row, migration and timer
+tests: the package is in an envoy-go leg too, but
+envoy-go is held back on a pull request, so this job is where a pull request that changes the
+server runs them. The script is
+the one list of the tests: a file it names that is gone or holds no test fails the step, so no
+list beside it can drift. The tests are the access package's, the API's, events', the store's and
+prioritystore's, the packages a pull request to the Dispatch server changes, and the job compiles
+five test binaries of them, and the order tests' own, and runs some ninety tests, so it runs on
+the pull request rather than being held back for the
+queue. It shares ci-job-dispatch-memory.yaml with dispatch-memory
+(.github/ci-notes/ci.md#two-jobs-that-call-one-file) and restores go-envoy-test, as that job does
+(.github/ci-notes/ci.md#why-the-envoy-lanes-with-a-database-restore-go-envoy-test).
+
 ## The real-process memory tests, and why they are a job of their own
 
 The real-process memory tests (packages/envoy/cmd/dispatch/memory_test.go, LEGION-481): each
@@ -4009,14 +4033,19 @@ The first-rollout row runs the first-rollout build instead, the newest release b
 that registers its schema numbers: the job pins it by its commit (FIRST_ROLLOUT_COMMIT), the
 resolve step fails when its tag, legion-envoy-v30.20.2, names another commit, and the job builds
 it the same way.
+The Go dependency lock rows also use the pinned earlier dependency build (`EARLIER_DEPENDENCY_COMMIT`,
+tagged `legion-envoy-v35.83.0`), so they keep testing dependency-lock protocol 0 once the newest
+release uses tree locks. Each dependency lock row picks its case from the previous process's
+registration, including when the previous and pinned builds are the same release. The browser
+suite does not use the earlier dependency build.
 Each build is cached by its commit and the hash of the script that built it. The script removes
 the archive it built in (src/) once it has copied the parts out, since the test reads only those
 parts, so the entry holds the build alone. The `!<dir>/src` line the cache steps' path lists
 carried before left nothing out: actions/cache resolves its list with @actions/glob and
 `implicitDescendants: false`, so `<dir>` yields that one directory and tar archives it whole (a
 round trip of a `!` line under a listed directory kept every file it named: run 45722872215, job
-139585272669). The job restores each and
-saves neither: .github/workflows/ci-caches.yaml's dispatch-builds job builds both on a push to
+139585272669). The job restores each build it needs and saves none:
+.github/workflows/ci-caches.yaml's dispatch-builds job fills all three on a push to
 main, and again when release-envoy-listener.yaml has tagged a release (it dispatches
 ci-caches.yaml with `only: dispatch-builds`), and saves them in main's scope, which every pull
 request and merge group reads; its dispatch-builds-superseded job then deletes main's older
@@ -4041,7 +4070,7 @@ not after it, on the runs its own `if:` admits (that job's comment says why).
 Both jobs of ci-job-dispatch-two-builds.yaml restore go-envoy-test and save nothing, as
 envoy-go-claim-model and dispatch-browser.yaml's multiprocess job do. setup-go's own cache is off,
 so without a restore their Go steps start on an empty module cache and an empty build cache.
-When the two earlier builds come out of their own cache entries, the ceiling step's
+When the earlier builds come out of their own cache entries, the ceiling step's
 `go run ./internal/dispatch/store/cmd/connections` and the twobuild test step are the first
 go commands of the job, and they download and compile the set from nothing. In the 10 green
 merge groups after 2026-11-24T08:40Z, the ceiling step (then called the sizing step, which
@@ -4062,7 +4091,7 @@ outside the module cache on its directory.
 
 ## Why the envoy lanes with a database restore go-envoy-test
 
-dispatch-memory and dispatch-multiprocess restore go-envoy-test and save nothing, as the
+dispatch-memory, dispatch-lock-order and dispatch-multiprocess restore go-envoy-test and save nothing, as the
 two-builds jobs and envoy-go-claim-model do; envoy-go-race and envoy-go-race-api restored it too
 until go-envoy-race, which holds the same modules, the ceiling program's objects and their race
 objects, took its place for them (.github/ci-notes/ci-caches.md#the-envoy-race-lanes-family). Until they did, they

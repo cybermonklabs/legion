@@ -23,6 +23,7 @@ import (
 	"github.com/jackc/pgx/v5/pgconn"
 	"github.com/jackc/pgx/v5/pgxpool"
 
+	"github.com/sjawhar/envoy/internal/dispatch/store/advisorystore"
 	"github.com/sjawhar/envoy/internal/pgmigrate"
 	"github.com/sjawhar/envoy/internal/pgmigrate/pgmigratetest"
 	"github.com/sjawhar/envoy/internal/testpg/testdb"
@@ -1218,12 +1219,15 @@ func execOnAdmin(admin url.URL, statement string) error {
 // go test parses its flags inside m.Run, so a -parallel on the command line still wins.
 const storeTestParallelism = 8
 
-// TestMain sets the package's default -parallel, runs its tests, then drops every template
+// TestMain sets the package's default -parallel, hands the lock-order recorder its directory
+// (advisorystore.RecordTo, which storetest does for every other package; this package's tests
+// cannot import storetest, which imports it), runs its tests, then drops every template
 // openMigratedTestStore built.
 func TestMain(m *testing.M) {
 	if err := flag.Set("test.parallel", strconv.Itoa(storeTestParallelism)); err != nil {
 		panic("set this package's default -parallel: " + err.Error())
 	}
+	advisorystore.RecordTo(os.Getenv(advisorystore.RecordEnv))
 	code := m.Run()
 	migratedTemplates.Lock()
 	made := migratedTemplates.made

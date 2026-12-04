@@ -215,6 +215,21 @@ func TestRegisterRecordsTheProcessAsLive(t *testing.T) {
 	}
 }
 
+func TestARegisteredProcessRecordsItsDependencyLockProtocol(t *testing.T) {
+	t.Parallel()
+	database := storetest.Open(t)
+	registration := mustRegister(t, database, "c1", "K1 K0")
+	var protocol int
+	if err := database.Pool.QueryRow(t.Context(),
+		`select dependency_lock_protocol from server_processes where instance = $1`,
+		registration.ID).Scan(&protocol); err != nil {
+		t.Fatalf("read the registered process's dependency-lock protocol: %v", err)
+	}
+	if protocol != store.DependencyLockProtocol {
+		t.Errorf("registered dependency_lock_protocol = %d, want %d", protocol, store.DependencyLockProtocol)
+	}
+}
+
 // liveProcess is id's row as Live reads it.
 func liveProcess(t *testing.T, database *store.Store, id string) Process {
 	t.Helper()
@@ -718,9 +733,9 @@ func livePeer(t *testing.T, tx pgx.Tx, setting string) string {
 	t.Helper()
 	var id string
 	if err := tx.QueryRow(context.Background(), `
-		insert into server_processes (instance, commit, dashboard_build, signing_keys, owner_lock_protocol)
-		values (gen_random_uuid(), 'c9', 'build-c9', $1, $2)
-		returning instance::text`, fingerprints(t, setting), store.OwnerLockProtocol).Scan(&id); err != nil {
+		insert into server_processes (instance, commit, dashboard_build, signing_keys, owner_lock_protocol, dependency_lock_protocol)
+		values (gen_random_uuid(), 'c9', 'build-c9', $1, $2, $3)
+		returning instance::text`, fingerprints(t, setting), store.OwnerLockProtocol, store.DependencyLockProtocol).Scan(&id); err != nil {
 		t.Fatalf("add a live peer holding %q: %v", setting, err)
 	}
 	return id
@@ -1024,14 +1039,17 @@ func TestARegistrationOfThisBuildMarksNoEarlierBuild(t *testing.T) {
 	noEarlierBuild("the row written again after a prune")
 }
 
-// The owner lock counts a row of an earlier build in the fleet for store.OwnerLockLegacyWindow
-// after its last heartbeat, which its documents state as until the row is pruned: the two are one
-// duration, declared in two packages only because the store cannot import this one.
+// Both lock protocols count an earlier build's heartbeat until its row is pruned.
+// The windows repeat PruneAge because store cannot import this package.
 func TestTheOwnerLockLegacyWindowIsThePruneAge(t *testing.T) {
 	t.Parallel()
 	if store.OwnerLockLegacyWindow != PruneAge {
 		t.Errorf("store.OwnerLockLegacyWindow is %s and PruneAge %s; want them equal, so a row of an earlier build counts in the owner lock's fleet until it is pruned",
 			store.OwnerLockLegacyWindow, PruneAge)
+	}
+	if store.DependencyLockRowWindow != PruneAge {
+		t.Errorf("store.DependencyLockRowWindow is %s and PruneAge %s; want them equal, so a row of an earlier build counts in the dependency lock's fleet until it is pruned",
+			store.DependencyLockRowWindow, PruneAge)
 	}
 }
 

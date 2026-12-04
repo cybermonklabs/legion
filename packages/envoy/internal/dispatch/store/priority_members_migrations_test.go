@@ -16,16 +16,16 @@ import (
 )
 
 // The first and the last of the stored priority membership's migrations: the table with its
-// trigger on issues, then the trigger on priority_tuples, then the fill's progress row.
+// trigger on issues, then the trigger on priority_tuples, the fill's progress row, and the lock
+// function that takes its key shared for a write that holds its tree locks.
 const (
-	priorityMembersTableVersion = 20261203101732
-	priorityMembersFillVersion  = 20261203101734
+	priorityMembersTableVersion      = 20261203101732
+	priorityMembersSharedLockVersion = 20261204022000
 )
 
-// priorityMembersMigrationFiles are the three migrations of the stored priority membership, in the
-// order a runner applies them, with the existing tables each locks above ACCESS SHARE and the modes
-// it takes there: each trigger migration takes SHARE ROW EXCLUSIVE on its one table, and the fill's
-// progress row locks no existing table.
+// priorityMembersMigrationFiles lists the migrations of the stored priority membership in
+// application order. Each trigger migration takes SHARE ROW EXCLUSIVE on one existing table.
+// The fill's progress row and the lock function replacement lock no existing table.
 var priorityMembersMigrationFiles = []struct {
 	file                 string
 	wantAboveAccessShare map[string][]string
@@ -33,10 +33,11 @@ var priorityMembersMigrationFiles = []struct {
 	{"20261203101732_priority_members.up.sql", map[string][]string{"issues": {"ShareRowExclusiveLock"}}},
 	{"20261203101733_priority_members_tuples.up.sql", map[string][]string{"priority_tuples": {"ShareRowExclusiveLock"}}},
 	{"20261203101734_priority_members_fill.up.sql", map[string][]string{}},
+	{"20261204022000_priority_members_lock_shared.up.sql", map[string][]string{}},
 }
 
-// TestPriorityMembersMigrationsTakeNoAccessExclusiveLockOnReadTables proves that applying the three
-// priority_members migrations waits for no reader and takes no ACCESS EXCLUSIVE lock on an existing
+// TestPriorityMembersMigrationsTakeNoAccessExclusiveLockOnReadTables proves that the
+// priority_members migrations wait for no reader and take no ACCESS EXCLUSIVE lock on an existing
 // table, and that each takes SHARE ROW EXCLUSIVE on one existing table at most: by reading
 // pg_locks while a reader holds the tables each migration touches, and by pgmigrate's own census
 // under a 1-byte table limit.
@@ -209,11 +210,11 @@ func TestPriorityMembersMigrationsTakeNoAccessExclusiveLockOnReadTables(t *testi
 		}
 	}
 
-	// Part 2: pgmigrate pre-deploy census with a 1-byte table limit exempts both trigger migrations
-	// as catalog-only and passes the fill's progress row with zero refusals.
+	// Part 2: pgmigrate pre-deploy census with a 1-byte table limit exempts the trigger and
+	// lock function migrations as catalog-only and passes the fill's progress row.
 	censusDB := openMigratedTestStore(t, beforeVersion)
 	report, err := census(ctx, censusDB.Pool.Config().ConnString(),
-		migrationsThrough(t, priorityMembersFillVersion), pgmigrate.CensusOptions{TableLimit: 1})
+		migrationsThrough(t, priorityMembersSharedLockVersion), pgmigrate.CensusOptions{TableLimit: 1})
 	if err != nil {
 		t.Fatalf("census: %v", err)
 	}
@@ -236,6 +237,9 @@ func TestPriorityMembersMigrationsTakeNoAccessExclusiveLockOnReadTables(t *testi
 			t.Errorf("%s touched existing table %s, want only new table priority_members_fill", priorityMembersMigrationFiles[2].file, tbl.Name)
 		}
 	}
+	if shared := report.Pending[3]; shared.TableSizeExemption != "set and create function" || len(shared.Tables) != 0 {
+		t.Errorf("%s: exemption %q and tables %v, want set and create function and no tables", priorityMembersMigrationFiles[3].file, shared.TableSizeExemption, shared.Tables)
+	}
 
 	// Part 3: the tables each migration's statements lock above ACCESS SHARE, as the census reads
 	// them: each trigger migration names one source table.
@@ -243,6 +247,7 @@ func TestPriorityMembersMigrationsTakeNoAccessExclusiveLockOnReadTables(t *testi
 		{"issues", "priority_members"},
 		{"priority_tuples"},
 		{"priority_members_fill"},
+		nil,
 	} {
 		file := priorityMembersMigrationFiles[at].file
 		sqlBytes, err := migrationFiles.ReadFile("migrations/" + file)
@@ -263,7 +268,7 @@ func TestPriorityMembersMigrationsTakeNoAccessExclusiveLockOnReadTables(t *testi
 // trigger and commit.
 const priorityWriteWaitBound = 400 * time.Millisecond
 
-// TestThePriorityMembersMigrationsApplyBesideWritesInBothLockOrders applies the three
+// TestThePriorityMembersMigrationsApplyBesideWritesInBothLockOrders applies the
 // priority_members migrations, each in one attempt as the runner applies it (applyMigrationOnce),
 // while two writes that lock issues and priority_tuples in opposite orders are open:
 //
@@ -344,7 +349,7 @@ func TestThePriorityMembersMigrationsApplyBesideWritesInBothLockOrders(t *testin
 	go func() {
 		var attempts []attempt
 		for _, migration := range migrations {
-			if migration.Version < priorityMembersTableVersion || migration.Version > priorityMembersFillVersion {
+			if migration.Version < priorityMembersTableVersion || migration.Version > priorityMembersSharedLockVersion {
 				continue
 			}
 			err := db.applyMigrationOnce(ctx, migrations, migration)

@@ -12,12 +12,14 @@ package api
 import (
 	"cmp"
 	"context"
+	"errors"
 	"fmt"
 	"log/slog"
 	"slices"
 	"time"
 
 	"github.com/jackc/pgx/v5"
+	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
 	"github.com/sjawhar/envoy/internal/dispatch/duty"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 )
@@ -33,6 +35,8 @@ const (
 	parentStatusFixWait     = time.Second
 	parentStatusFixLogEvery = 15 * time.Second
 )
+
+const parentStatusFixRetries = 10
 
 // parentStatusRuleOn is the rule turned on. Only RunParentStatusFixAtBoot makes it, and only once
 // the fix's record exists.
@@ -50,10 +54,11 @@ func parentStatusRuleOn() ParentStatusRule { return ParentStatusRule{on: true} }
 // a skip at each try (duty.Exclusive). Else it takes the lease, reads the record again under it,
 // and when the record is still absent, runs the fix and then writes the record.
 //
-// A step that fails answers its error, and no record is written. The next boot plans again from
-// what stands, and since each step and its comment commit together, nothing is changed or
-// commented twice. A boot that stopped after its last step and before the record plans no step
-// the next time and writes only the record. A context that ends answers its error.
+// A contended dependency write is retried at its Retry-After, at most ten times. A step that
+// still fails answers its error, and no record is written. The next boot plans again from what
+// stands, and since each step and its comment commit together, nothing is changed or commented
+// twice. A boot that stopped after its last step and before the record plans no step the next
+// time and writes only the record. A context that ends answers its error.
 func RunParentStatusFixAtBoot(ctx context.Context, deps Deps, leases duty.Leases, on bool) (ParentStatusRule, error) {
 	if !on {
 		return ParentStatusRule{}, nil
@@ -146,7 +151,7 @@ func (s *server) fixParentStatuses(ctx context.Context) error {
 	}
 	unlinked, moved := 0, 0
 	for _, step := range steps {
-		written, err := s.writeIssue(ctx, step.call(ctx))
+		written, err := s.runParentStatusFixStep(ctx, step.call(ctx))
 		if err != nil {
 			return fmt.Errorf("the parent status fix's write of %s: %w", step.key, err)
 		}
@@ -163,6 +168,24 @@ func (s *server) fixParentStatuses(ctx context.Context) error {
 	}
 	slog.Info("dispatch: the parent status fix ran", "unlinked", unlinked, "moved", moved)
 	return nil
+}
+
+// runParentStatusFixStep retries only a dependency contention refusal, which applied nothing.
+// Each attempt opens a new write transaction; neither the previous step nor the plan runs again.
+func (s *server) runParentStatusFixStep(ctx context.Context, call issueWriteCall) (issueWriteResult, error) {
+	for retries := 0; ; retries++ {
+		written, err := s.writeStatusStep(ctx, call)
+		if err == nil || retries == parentStatusFixRetries {
+			return written, err
+		}
+		var refusal *apiError
+		if !errors.As(err, &refusal) || refusal.code != apicode.DependencyContended {
+			return written, err
+		}
+		if err := s.clock().Sleep(ctx, time.Duration(refusal.retryAfter)*time.Second); err != nil {
+			return issueWriteResult{}, err
+		}
+	}
 }
 
 // readParentStatusFixIssues reads every issue of the database, of every project, in key order:

@@ -604,6 +604,8 @@ type statusChangeRun struct {
 // own transaction (writeIssue, queueStatusChangeStep), under the request key's claim that each
 // step carries (issueWriteCallStep.claim). The close of the issue the call names leaves its ask
 // sweep to the call's answer (statusChangeRun.answer).
+// A dependency contention refusal leaves the step unwritten. The keyed layer releases the attempt
+// without storing its 503, so a repeat can resume from the recovery point the earlier steps kept.
 func (run *statusChangeRun) steps(ctx context.Context, steps []statusChangeStep) ([]statusChangeEntry, error) {
 	s := run.server
 	ran := []statusChangeEntry{}
@@ -616,7 +618,7 @@ func (run *statusChangeRun) steps(ctx context.Context, steps []statusChangeStep)
 		claim = &held
 	}
 	for index, step := range steps {
-		written, err := s.writeIssue(ctx, run.call(step, fence, claim))
+		written, err := s.writeStatusStep(ctx, run.call(step, fence, claim))
 		if err != nil {
 			return ran, err
 		}
@@ -641,6 +643,16 @@ func (run *statusChangeRun) steps(ctx context.Context, steps []statusChangeStep)
 		}
 	}
 	return ran, nil
+}
+
+// writeStatusStep runs the write shared by a status change and the boot's parent-status fix.
+func (s *server) writeStatusStep(ctx context.Context, call issueWriteCall) (issueWriteResult, error) {
+	if before := s.deps.beforeStatusStep; before != nil {
+		if err := before(call.key); err != nil {
+			return issueWriteResult{}, err
+		}
+	}
+	return s.writeIssue(ctx, call)
 }
 
 // answer ends the attempt, refused by err or not, with ran the entries of its own steps. After the

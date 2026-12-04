@@ -214,7 +214,13 @@ type ruleRig struct {
 
 func newRuleRig(t *testing.T, on bool) ruleRig {
 	t.Helper()
-	handler, database, deps := newTestServer(t, testServerOptions{parentStatusRule: on, documentClock: clocktest.Held()})
+	return newRuleRigOn(t, testServerOptions{parentStatusRule: on})
+}
+
+func newRuleRigOn(t *testing.T, options testServerOptions) ruleRig {
+	t.Helper()
+	options.documentClock = clocktest.Held()
+	handler, database, deps := newTestServer(t, options)
 	createTestProject(t, handler, ruleProject)
 	return ruleRig{handler: handler, database: database, deps: deps}
 }

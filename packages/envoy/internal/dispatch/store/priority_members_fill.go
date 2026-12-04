@@ -10,6 +10,7 @@ import (
 	"github.com/jackc/pgx/v5"
 
 	"github.com/sjawhar/envoy/internal/clock"
+	"github.com/sjawhar/envoy/internal/dispatch/store/advisorystore"
 )
 
 // ErrPriorityMembersProgressGone is the progress row 20261203101734 creates for the
@@ -46,15 +47,10 @@ const (
 	priorityMembersFillNothingLine  = "dispatch: the priority_members fill has nothing to do: every issue stored before this release has its membership"
 )
 
-// lockPriorityMembersQuery takes the one transaction-scoped advisory lock shared by the
-// priority_members triggers and the boot fill's batches, so every recompute runs serially after
-// every writer committed before it. Migration 20261203101732's priority_members_lock spells the
-// key, which priority_members_recompute takes through the same function.
-const lockPriorityMembersQuery = `select public.priority_members_lock()`
-
 // fillPriorityMembersCursorQuery locks the singleton progress row for the length of one batch
-// transaction, after lockPriorityMembersQuery, so two processes running the fill at once
-// serialize cleanly and share the remaining keyset without deadlocking.
+// transaction, after the priority_members lock (advisorystore.LockPriorityMembers), so two
+// processes running the fill at once serialize cleanly and share the remaining keyset without
+// deadlocking.
 const fillPriorityMembersCursorQuery = `select cursor, done from priority_members_fill for update`
 
 // fillPriorityMembersNextKeysQuery reads the next keyset page of issues above the cursor.
@@ -81,9 +77,10 @@ func (s *Store) PriorityMembersFillDone(ctx context.Context) (bool, error) {
 // batches processed.
 //
 // Why it takes no lease: each batch is a short transaction on the shared pool that acquires
-// lockPriorityMembersQuery first and then locks priority_members_fill for update. Two processes
-// booting together therefore serialize batch by batch, share the remaining cursor range without
-// repeating work, and stop as soon as done reads true.
+// the priority_members lock (advisorystore.LockPriorityMembers) first and then locks
+// priority_members_fill for update. Two processes booting together therefore serialize batch by
+// batch, share the remaining cursor range without repeating work, and stop as soon as done reads
+// true.
 //
 // Before its first batch, it waits until pg_snapshot_xmin(pg_current_snapshot()) is past
 // priority_members_fill.migration_xid (recorded by 20261203101734, strictly after both trigger
@@ -166,7 +163,11 @@ func (s *Store) fillPriorityMembersBatch(ctx context.Context, batchSize int) (in
 	}
 	defer tx.Rollback(ctx)
 
-	if _, err := tx.Exec(ctx, lockPriorityMembersQuery); err != nil {
+	// The priority_members key (advisorystore.PriorityMembers), which priority_members_lock spells
+	// and priority_members_recompute takes through the same function. A batch carries no
+	// dispatch.dependency_locks marker, so it takes the key exclusively: it runs after every
+	// recompute that holds the key and before every one that asks after it, in either mode.
+	if _, err := advisorystore.LockPriorityMembers().Exec(ctx, tx); err != nil {
 		return 0, false, fmt.Errorf("take the priority_members lock: %w", err)
 	}
 	var cursor string

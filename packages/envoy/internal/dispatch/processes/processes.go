@@ -43,6 +43,7 @@ import (
 	"github.com/sjawhar/envoy/internal/clock"
 	"github.com/sjawhar/envoy/internal/dispatch/duty"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
+	"github.com/sjawhar/envoy/internal/dispatch/store/advisorystore"
 )
 
 // The registry's intervals. Variables rather than constants only so this package's serial tests,
@@ -77,12 +78,7 @@ const heartbeatTimeout = 2 * time.Second
 // two processes booting at once are serialised and the second one's read sees the first one's row.
 // Every heartbeat takes it too, so a process whose heartbeat lapsed and a process registering
 // meanwhile are serialised the same way (Registration.renew).
-// It is a single 64-bit key ("DPROCREG"): every other single-key advisory lock of the server is
-// either a hashtext, which Postgres widens from 32 bits and so never reaches this value, or one of
-// three fixed keys of their own (the migration runner's 8150001 in store/store.go, the events'
-// commit order "DISPATCH" in events/broker.go and the file backfill's "LEGION52" in
-// files/backfill.go), and the two-key form other locks take is a key space of its own.
-const registryLock int64 = 0x4450524F43524547
+const registryLock = advisorystore.ProcessRegistryKey
 
 // pruneLease is the duty.Exclusive lease the prune loop runs under, so one process prunes per
 // PruneInterval however many serve the database.
@@ -371,7 +367,7 @@ func tryRegister(ctx context.Context, pool *pgxpool.Pool, id string, instance In
 	}
 	// A no-op once the transaction has committed.
 	defer func() { _ = tx.Rollback(context.Background()) }()
-	if _, err := tx.Exec(ctx, `select pg_advisory_xact_lock($1)`, registryLock); err != nil {
+	if _, err := advisorystore.LockProcessRegistry().Exec(ctx, tx); err != nil {
 		return nil, err
 	}
 	if refusal, err := admit(ctx, tx, id, instance); refusal != nil || err != nil {
@@ -409,12 +405,12 @@ func admit(ctx context.Context, tx pgx.Tx, id string, instance Instance) (refusa
 	if _, err := tx.Exec(ctx, `
 		insert into server_processes (instance, commit, dashboard_build, signing_keys,
 			schema_version, schema_creatable, embedder_identity, file_store, owner_lock_protocol,
-			legion_state_intake)
-		values ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10)
+			dependency_lock_protocol, legion_state_intake)
+		values ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11)
 		on conflict (instance) do update set heartbeat_at = now()`,
 		id, instance.Commit, instance.DashboardBuild, instance.SigningKeys,
 		instance.SchemaVersion, instance.SchemaCreatable, instance.EmbedderIdentity, instance.FileStore,
-		store.OwnerLockProtocol, LegionStateIntake); err != nil {
+		store.OwnerLockProtocol, store.DependencyLockProtocol, LegionStateIntake); err != nil {
 		return nil, err
 	}
 	return nil, nil
@@ -519,7 +515,7 @@ func (r *Registration) renew(ctx context.Context) (refusal error, err error) {
 	}
 	// A no-op once the transaction has committed.
 	defer func() { _ = tx.Rollback(context.Background()) }()
-	if _, err := tx.Exec(ctx, `select pg_advisory_xact_lock($1)`, registryLock); err != nil {
+	if _, err := advisorystore.LockProcessRegistry().Exec(ctx, tx); err != nil {
 		return nil, err
 	}
 	var live bool

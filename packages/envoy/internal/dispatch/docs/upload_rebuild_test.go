@@ -482,10 +482,10 @@ func liveProcess(t *testing.T, service *Service, commit string) func() {
 	t.Helper()
 	var instance string
 	if err := service.store.Pool.QueryRow(context.Background(), `
-		insert into server_processes (instance, commit, signing_keys, schema_version, schema_creatable, owner_lock_protocol)
-		values (gen_random_uuid(), $1, '{fingerprint}', $2, $3, $4)
+		insert into server_processes (instance, commit, signing_keys, schema_version, schema_creatable, owner_lock_protocol, dependency_lock_protocol)
+		values (gen_random_uuid(), $1, '{fingerprint}', $2, $3, $4, $5)
 		returning instance::text`,
-		commit, pmdoc.SchemaVersion(), pmdoc.SchemaCreatable(), store.OwnerLockProtocol).Scan(&instance); err != nil {
+		commit, pmdoc.SchemaVersion(), pmdoc.SchemaCreatable(), store.OwnerLockProtocol, store.DependencyLockProtocol).Scan(&instance); err != nil {
 		t.Fatalf("add a live server process of build %q: %v", commit, err)
 	}
 	return func() {

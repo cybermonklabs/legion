@@ -6,12 +6,17 @@ import (
 	"time"
 
 	"github.com/sjawhar/envoy/internal/dispatch/store"
+	"github.com/sjawhar/envoy/internal/dispatch/store/advisorystore"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
 	"github.com/sjawhar/envoy/internal/testwait"
 )
 
 const parkedLinkRepo = "acme/widgets"
 const parkedLinkURL = "https://github.com/acme/widgets/pull/20"
+
+// parkLinkReads is the statement that takes the park's link-read locks
+// (advisorystore.LockPullRequestLinkReads), which a test pauses after.
+var parkLinkReads, _ = advisorystore.LockPullRequestLinkReads("", nil).SQL()
 
 func TestAParkedLinkReadRunsAfterReopen(t *testing.T) {
 	t.Parallel()
@@ -128,7 +133,7 @@ func TestParkingDoesNotLoseARacingFirstHeadWrite(t *testing.T) {
 					}
 				}
 			} else {
-				pause := &pauseAfterQuery{sql: lockParkableLinkReads, paused: make(chan struct{}), release: make(chan struct{})}
+				pause := &pauseAfterQuery{sql: parkLinkReads, paused: make(chan struct{}), release: make(chan struct{})}
 				release := sync.OnceFunc(func() { close(pause.release) })
 				r.pool = storetest.Traced(t, pool, pause, nil)
 				defer release()

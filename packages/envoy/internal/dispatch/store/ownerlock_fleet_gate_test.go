@@ -66,7 +66,7 @@ func TestAnEarlierBuildsArrivalWaitsForATransactionThatReadNoEarlierBuild(t *tes
 			case <-time.After(300 * time.Millisecond):
 			}
 
-			if _, err := writer.Exec(ctx, ownerLock, OwnerLockNamespace, owners.issueA.LockKey()); err != nil {
+			if _, err := writer.Exec(ctx, ownerWriteLock, OwnerLockNamespace, owners.issueA.LockKey()); err != nil {
 				t.Fatal(err)
 			}
 			if _, err := writer.Exec(ctx, `update issues set last_seq = $2 where key = $1`, owners.issueA.Key, seq+1); err != nil {

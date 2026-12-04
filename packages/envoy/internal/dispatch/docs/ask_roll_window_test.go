@@ -77,11 +77,15 @@ func TestTheFleetGuardReadsAnotherBuildByTheSchemaVersionTheProcessesRegister(t 
 						insert into server_processes (instance, commit, heartbeat_at)
 						values (gen_random_uuid(), $1, now() + interval '1 hour')`, process.commit)
 				} else {
-					// The base release, this one and the one after register this build's owner
-					// lock protocol.
+					// The base release already has the owner lock protocol but not the dependency
+					// lock protocol. This release and the next one have both.
+					dependencyProtocol := store.DependencyLockProtocol
+					if process.commit == "the-release-before" {
+						dependencyProtocol = 0
+					}
 					_, err = database.Pool.Exec(ctx, `
-						insert into server_processes (instance, commit, schema_version, schema_creatable, heartbeat_at, owner_lock_protocol)
-						values (gen_random_uuid(), $1, $2, $2, now() + interval '1 hour', $3)`, process.commit, *process.version, store.OwnerLockProtocol)
+						insert into server_processes (instance, commit, schema_version, schema_creatable, heartbeat_at, owner_lock_protocol, dependency_lock_protocol)
+						values (gen_random_uuid(), $1, $2, $2, now() + interval '1 hour', $3, $4)`, process.commit, *process.version, store.OwnerLockProtocol, dependencyProtocol)
 				}
 				if err != nil {
 					t.Fatalf("register a process of %s: %v", process.commit, err)

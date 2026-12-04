@@ -326,6 +326,8 @@ type Deps struct {
 	// a parent's status out of line with its children's (R24) is refused 409
 	// PARENT_STATUS_CONFLICT. The zero value is off.
 	ParentStatusRule ParentStatusRule
+	// beforeStatusStep lets a test refuse a status change or boot fix step before it writes.
+	beforeStatusStep func(key string) error
 }
 
 // defaultStreamHeartbeat is StreamHeartbeat when DepsInput leaves it zero.
@@ -628,6 +630,14 @@ type server struct {
 	// which counts nothing, where Deps.Metrics is nil.
 	resultRolesNamed *metrics.Counter
 	adviceQueryHook  func(context.Context, pgx.Tx, string) error
+	// dependencyFault plants a fault in the dependency locks or the priority members marker for
+	// the rigs that prove them. Zero plants none, as every production server does; only the test
+	// server built with testServerOptions sets a fault.
+	dependencyFault dependencyFault
+	// recordDependencyStatement records root reads, lock waits and tries, and
+	// savepoint rollbacks for the round tests. Nil records nothing, as in production.
+	// Only the test server built with testServerOptions sets it.
+	recordDependencyStatement func(dependencyRoundStatement)
 	// suggestionTimeout overrides the allowance the related-item check runs under; zero, which
 	// every server the deployment builds leaves it, means relatedCheckAllowance. Only tests set it
 	// (newFailingAdviceHandler, and the check's bound tests), so a case's outcome is its own choice
@@ -1607,11 +1617,7 @@ type apiError struct {
 	message        string
 	statusOverride int // ANSWER_NOT_KEPT uses the original answer's status.
 	// retryAfter is the Retry-After the answer carries, in whole seconds, and 0 for an answer
-	// that carries none. Only a refusal that knows when the caller may come back sets it:
-	// brokerTokenActor's 429, the results write's 409 CHECK_CONTENDED, both deletes' 409
-	// DELETE_CONTENDED, linkedReadRefusal's 502 for a linked repository's read GitHub
-	// rate-limited with a wait, and the keyed layer's 409 KEY_IN_FLIGHT (writeKeyInFlight,
-	// writeKeyFreed). writeHandlerError writes the header.
+	// that carries none.
 	retryAfter int
 	// scope is the OAuth scope a missing-scope refusal names, and is empty for every other
 	// refusal. Only missingScopeError sets it; writeHandlerError writes the challenge header

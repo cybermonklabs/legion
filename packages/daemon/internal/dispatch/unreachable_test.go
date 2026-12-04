@@ -186,3 +186,13 @@ func TestPermanentRefusalTellsAConflictByItsCode(t *testing.T) {
 		t.Fatal("409 ISSUE_CLOSED read as an outage to ride out")
 	}
 }
+
+func TestAContendedDependencyWriteIsNotAPermanentRefusal(t *testing.T) {
+	err := &Error{Status: http.StatusServiceUnavailable, Code: "DEPENDENCY_CONTENDED"}
+	if _, permanent := PermanentRefusal(err); permanent {
+		t.Error("503 DEPENDENCY_CONTENDED was read as a permanent refusal, want a retry")
+	}
+	if !Unreachable(err) {
+		t.Error("503 DEPENDENCY_CONTENDED was not read as an outage")
+	}
+}

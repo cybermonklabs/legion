@@ -29,10 +29,10 @@ import (
 func registerTwoBuilds(t *testing.T, database *store.Store) {
 	t.Helper()
 	if _, err := database.Pool.Exec(context.Background(), `
-		insert into server_processes (instance, commit, schema_version, schema_creatable, heartbeat_at, owner_lock_protocol)
-		values (gen_random_uuid(), 'the-release-before', $1, $2, now() + interval '1 hour', $5),
-		       (gen_random_uuid(), 'this-release', $3, $4, now() + interval '1 hour', $5)
-	`, pmdoctest.ReleaseBeforeSchemaVersion, pmdoctest.ReleaseBeforeSchemaCreatable, pmdoc.SchemaVersion(), pmdoc.SchemaCreatable(), store.OwnerLockProtocol); err != nil {
+		insert into server_processes (instance, commit, schema_version, schema_creatable, heartbeat_at, owner_lock_protocol, dependency_lock_protocol)
+		values (gen_random_uuid(), 'the-release-before', $1, $2, now() + interval '1 hour', $5, default),
+		       (gen_random_uuid(), 'this-release', $3, $4, now() + interval '1 hour', $5, $6)
+	`, pmdoctest.ReleaseBeforeSchemaVersion, pmdoctest.ReleaseBeforeSchemaCreatable, pmdoc.SchemaVersion(), pmdoc.SchemaCreatable(), store.OwnerLockProtocol, store.DependencyLockProtocol); err != nil {
 		t.Fatalf("register a process of each of two builds: %v", err)
 	}
 }

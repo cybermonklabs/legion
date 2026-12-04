@@ -139,11 +139,17 @@ func TestPublishStoresEveryFileOfTheBuild(t *testing.T) {
 	requireNoAsset(t, assets, "favicon.svg")
 	requireNoAsset(t, assets, "assets/never-built.js")
 	var storedEntry, commit string
-	if err := pool.QueryRow(context.Background(), `select entry, commit from dashboard_builds where build = $1`, build).Scan(&storedEntry, &commit); err != nil {
+	var dependencyProtocol int
+	if err := pool.QueryRow(context.Background(),
+		`select entry, commit, dependency_lock_protocol from dashboard_builds where build = $1`,
+		build).Scan(&storedEntry, &commit, &dependencyProtocol); err != nil {
 		t.Fatal(err)
 	}
 	if storedEntry != "/assets/index-a1.js" || commit != "0123456789abcdef0123456789abcdef01234567" {
 		t.Errorf("build row: entry %q commit %q", storedEntry, commit)
+	}
+	if dependencyProtocol != store.DependencyLockProtocol {
+		t.Errorf("published dependency_lock_protocol = %d, want %d", dependencyProtocol, store.DependencyLockProtocol)
 	}
 	if n := count(t, pool, `select count(*) from dashboard_build_assets where build = $1`, build); n != 4 {
 		t.Errorf("the build links %d assets, want 4", n)

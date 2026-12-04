@@ -319,6 +319,16 @@ type testServerOptions struct {
 	// issue's owner lock (server.afterIssueLoad); nil holds nothing, as every server the
 	// deployment builds does.
 	afterIssueLoad func(ctx context.Context, key string)
+	// dependencyFault plants the fault a rig asks for. Zero plants none, as in
+	// production. faultParentTreeShared lets a reparent take the new parent's tree
+	// lock shared where production takes it exclusively; faultNoAdvancesTreeLock lets
+	// an advances-only write take no tree lock; faultMarkBesideEarlier records the
+	// priority members marker beside an earlier build, where production records none.
+	dependencyFault dependencyFault
+	// recordDependencyStatement observes the round's root reads, waits, tries
+	// and rollbacks. Nil records nothing, as on a production server.
+	recordDependencyStatement func(dependencyRoundStatement)
+	beforeStatusStep          func(key string) error
 	// relatedBound is the related-item check's meaning allowance and its wait for the
 	// cross-project leg, with the check's own allowance past them (server.withRelatedBound);
 	// zero keeps production's. A case whose verdict is what the check's meaning stage found
@@ -584,6 +594,7 @@ func buildTestServer(t testing.TB, options testServerOptions, atEnd func(func())
 	deps.LiveSocketPingClock = options.liveSocketPingClock
 	deps.GoingStreamPollClock = options.goingStreamPollClock
 	deps.BodyDrainClock = options.bodyDrainClock
+	deps.beforeStatusStep = options.beforeStatusStep
 	mux := http.NewServeMux()
 	served := register(mux, lifetime, deps)
 	maps.Copy(served.liveKinds, options.liveKinds)
@@ -594,6 +605,8 @@ func buildTestServer(t testing.TB, options testServerOptions, atEnd func(func())
 	served.mentionLookupBound = options.mentionLookupBound
 	served.processLiveWindow = options.processLiveWindow
 	served.afterIssueLoad = options.afterIssueLoad
+	served.dependencyFault = options.dependencyFault
+	served.recordDependencyStatement = options.recordDependencyStatement
 	served.withRelatedBound(options.relatedBound)
 	// The quiet wait (awaitQuietDatabase) finds the server by its database's name and waits out its
 	// background work and its document service's; registerQuietServerUntil counts its read workers too.
