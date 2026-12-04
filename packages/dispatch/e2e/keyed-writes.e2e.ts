@@ -347,8 +347,8 @@ test("a status change whose answer is lost survives a reload, lands once, and th
 // goes late and the shell offers Stop trying, which the reader reaches as a keyboard reader does,
 // from a control of the page and with no pointer press: the indicator notes that focus, and where
 // it came from. An indicator that handed the focus on as Stop trying went would move it, as the
-// write landed, to the control it had come from, the Status select. The body is read again two
-// frames later, so a late move fails the row too.
+// write landed, to the control it had come from, the header's Status (`headerStatus`). The body is
+// read again two frames later, so a late move fails the row too.
 // SLOW(>=2s): the store waits a second between attempts (`Retry-After: 1`) on the page's clock,
 // which runs at the wall clock's pace around the jump past the deadline, so the first attempt
 // after `admit` reaches Dispatch about a second later.
@@ -364,8 +364,8 @@ test("a late write that lands by itself while its Stop trying holds the focus le
     const stop = stopTrying(page, `${issue.key} set to Todo`);
     await page.clock.install();
     await page.goto(`/issues/${issue.key}`);
-    const status = page.getByLabel("Status");
-    await status.selectOption("todo");
+    const status = headerStatus(page);
+    await pickFromList(status, "Todo");
     // The store has tried the status change, so its deadline runs: the page's clock jumps past it.
     await expect
       .poll(() => busy.refused.length, "the store tried the status change")
