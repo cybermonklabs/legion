@@ -170,3 +170,14 @@ Each other holder that it addresses is sent the opened role message.
 Where its told row shows it, that message adds that nothing its issue holds changed, or, for the root architect, that nothing the tree holds changed.
 A child's own architect is sent no role message of the root's gate: it gets the opening only through the news that it is owed for a member in accepting that it holds.
 The closed message goes, as before, to the root architect and to each member whose phase names a role other than the architect.
+
+The testing move (`workflow/check_states.go`) moves a tested issue by the check states the daemon holds, and reads no verdict.
+The tester's completion names its `test` handoff record, which gives the head it tested and the serial of Dispatch's `check.state_changed` events it was written after (`check_states_serial`).
+`decideTesting` waits until the daemon holds every state event of the issue through that serial (`record.Store.StatesFenceReached`), and then judges the states at the tested head (`judgeStates`, the one rule of a passing check: it reads yes there).
+When every check it reads passes, the task moves to its next step; otherwise the work goes back to the step the completion named (`returnTo`), or to the first implementation step before the tester, with a task that names each check that does not pass.
+A check with no state, or one that a CI job runs while its job has not ended and its state names no result, holds the move in `testing`, and the tester's `phase-finished` notice tells the architect once, with `head`, `waits_for`, `waiting` and `failing` as fields.
+Each later state event decides the move again (`checkState`), and so does a move of the pull request's head while the move waits (`pullRequestSynchronized`); a fail state that arrives before the tester completes starts nothing.
+`Config.TestingLeavesCI` chooses whether the move reads the checks a CI job runs, and the daemon wires it false, so the move reads every check.
+Reading every check, a check a CI job runs does not hold the move at a tested head the pull request has moved away from, since Dispatch reads no CI job of a former head: the check does not pass, and its `failing` entry names the head the pull request moved to (`record.FailingCheck.MovedTo`).
+A state event the intake cannot read whose issue and serial it does read still counts its serial toward the fence, and holds no state, so a malformed payload strands no testing move; a state word this release does not know is held back, and the boot's catch-up reads it again until a release that knows the word holds it.
+A tester whose completion stands while the move waits holds nothing when its claim fails, and the stranded report does not name it (`completedTestAt`).

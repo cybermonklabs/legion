@@ -11,3 +11,5 @@ The channel-server process mints one client instance id when it starts and sends
 Its bundles inline `@legion/cipher-client` with the rest of the workspace, so the bundled `dispatch` command, `envoy-send` and the channel server all take a Dispatch or listener credential from the secrets broker when no bearer is configured; `scripts/build-inputs.txt` lists that package, since a change there changes this build.
 
 Its Dispatch requests name it in their `User-Agent`. They still call `/api/v1`, which Dispatch deprecates from the first `legion-envoy` release that carries pull request #4274, the release that first serves `/api/v2`.
+
+Its `legion` tool runs `@legion/pi-shared`'s phase ops, so its `handoff_complete` sends no verdict on a phase completion and refuses one there (`VERDICT_NOT_TAKEN`): Dispatch's check states at the tested head decide the testing move, and only a production check report names `pass`, `pending` or `fail`.
