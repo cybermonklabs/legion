@@ -157,9 +157,10 @@ func TestAProjectNamesItsSpecSources(t *testing.T) {
 
 // A save takes only the name of a branch of a repository the GitHub App reads, as an
 // architecture source's save does (checkSourceAccess): a full commit SHA, HEAD, a refs/ path and a
-// branch the repository does not have are each 409 SOURCE_ACCESS naming the value and the
-// repository, and so is a repository the App is not installed on. None writes a row or an event,
-// and re-pointing a saved source at one leaves it on its branch.
+// branch the repository does not have are each 409 SOURCE_ACCESS in Dispatch's own sentence
+// (sourceAccessMessage), naming the branch and the repository, and so is a repository the App is
+// not installed on. None writes a row or an event, and re-pointing a saved source at one leaves it
+// on its branch.
 func TestASpecSourceIsReadFromABranchTheAppReads(t *testing.T) {
 	t.Parallel()
 	handler, database := newArchitectureSourceServer(t, specSourceFake("acme/app"))
@@ -173,9 +174,9 @@ func TestASpecSourceIsReadFromABranchTheAppReads(t *testing.T) {
 	}
 	notBranches := []string{shaOne, "HEAD", "refs/heads/main", "gone"}
 	for _, branch := range notBranches {
-		refuse(t, "acme/app", branch, "the branch does not exist: "+branch+" on acme/app")
+		refuse(t, "acme/app", branch, "Dispatch cannot read branch "+branch+" of acme/app: the branch does not exist")
 	}
-	refuse(t, "acme/missing", "main", "not installed on acme/missing")
+	refuse(t, "acme/missing", "main", "Dispatch cannot read branch main of acme/missing: the GitHub App is not installed")
 	if sources := listSpecSources(t, handler, "CORE"); len(sources) != 0 {
 		t.Fatalf("the refused saves wrote the spec sources %v", specSourceStrings(sources))
 	}
@@ -187,7 +188,7 @@ func TestASpecSourceIsReadFromABranchTheAppReads(t *testing.T) {
 		t.Fatalf("name acme/app a spec source of CORE on main: status=%d body=%s", response.Code, response.Body.String())
 	}
 	for _, branch := range notBranches {
-		refuse(t, "acme/app", branch, "the branch does not exist: "+branch+" on acme/app")
+		refuse(t, "acme/app", branch, "Dispatch cannot read branch "+branch+" of acme/app: the branch does not exist")
 	}
 	if got, want := specSourceStrings(listSpecSources(t, handler, "CORE")), []string{"acme/app@main"}; !slices.Equal(got, want) {
 		t.Errorf("after the refused moves CORE lists the spec sources %v, want %v", got, want)
