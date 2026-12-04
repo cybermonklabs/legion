@@ -2147,7 +2147,6 @@ export function Inbox({
                       onBack={paneSelection.close}
                       row={subject}
                       steps={{
-                        // An arrow is enabled only when the move has a destination.
                         next: paneSelection.neighbour(1) === undefined ? undefined : () => move(1),
                         previous:
                           paneSelection.neighbour(-1) === undefined ? undefined : () => move(-1),

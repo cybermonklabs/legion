@@ -93,7 +93,9 @@ export interface PaneSelection {
    *  own card holds the `onAnswered` of the render its write began in, and by the time the
    *  server records that answer the row has left the list and the selection has moved on. */
   selectedNow: RefObject<string | undefined>;
-  /** The row ID the selection would move to, or undefined when there is no destination. */
+  /** Returns the destination's `rowId` in display order: `1` moves down and `-1` moves up.
+   *  If the selected row is gone, step from its last place. If that place is unknown, choose
+   *  the first row when moving down or the last when moving up. No destination returns undefined. */
   neighbour: (delta: 1 | -1) => string | undefined;
   /** The selected row's own element, or null while the list holds none. */
   selectedRow: () => HTMLElement | null;
