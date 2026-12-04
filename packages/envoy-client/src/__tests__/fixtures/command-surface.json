@@ -1,7 +1,100 @@
 {
-  "commands": 48,
-  "refusals": 34,
+  "commands": 49,
+  "refusals": 36,
   "runs": [
+    {
+      "tool": "dispatch_answer",
+      "call": "refusal: ask that is no whole id",
+      "args": {
+        "ask": "01234567",
+        "edited_at": "null",
+        "options": [
+          "Ship"
+        ]
+      },
+      "requests": [],
+      "outcome": "error",
+      "text": [
+        "dispatch answer was not called: 1 problem",
+        "- ask must be a whole ask id (uuid) or a dispatch://.../ask/<uuid> reference that holds the whole id: an answer names the one ask it answers",
+        "- Allowed flags: --ask, --ask-file, --option, --clear-options, --text, --text-file, --edited-at, --edited-at-file, --help, --dry-run",
+        "- Example: dispatch answer --ask 01234567-0000-4000-8000-000000000001 --option Ship --edited-at null"
+      ]
+    },
+    {
+      "tool": "dispatch_answer",
+      "call": "refusal: ask that is not an ask reference",
+      "args": {
+        "ask": "dispatch://DSP-1/comment/<id>",
+        "edited_at": "null",
+        "options": [
+          "Ship"
+        ]
+      },
+      "requests": [],
+      "outcome": "error",
+      "text": [
+        "dispatch answer was not called: 1 problem",
+        "- ask must be a bare ask id or a dispatch://.../ask/<id> reference",
+        "- Allowed flags: --ask, --ask-file, --option, --clear-options, --text, --text-file, --edited-at, --edited-at-file, --help, --dry-run",
+        "- Example: dispatch answer --ask 01234567-0000-4000-8000-000000000001 --option Ship --edited-at null"
+      ]
+    },
+    {
+      "tool": "dispatch_answer",
+      "call": "valid",
+      "args": {
+        "ask": "<id>",
+        "edited_at": "null",
+        "options": [
+          "Ship"
+        ]
+      },
+      "requests": [
+        {
+          "method": "GET",
+          "path": "/api/v1/asks/01234567-0000-4000-8000-000000000001",
+          "headers": {
+            "Accept": "application/json",
+            "Authorization": "Bearer secret",
+            "User-Agent": "dispatch-client/0.1.0"
+          },
+          "body": null
+        },
+        {
+          "method": "POST",
+          "path": "/api/v1/asks/01234567-0000-4000-8000-000000000001/answer",
+          "headers": {
+            "Accept": "application/json",
+            "Authorization": "Bearer secret",
+            "Content-Type": "application/json",
+            "User-Agent": "dispatch-client/0.1.0"
+          },
+          "body": {
+            "actor": {
+              "id": "session-1",
+              "kind": "session",
+              "origin": {
+                "cwd": "/workspace",
+                "host": "omp",
+                "machine": "test-machine",
+                "session_title": "Record the command surface"
+              }
+            },
+            "expected_edited_at": null,
+            "selected": [
+              "Ship"
+            ],
+            "text": null
+          }
+        }
+      ],
+      "outcome": "result",
+      "text": [
+        "Answered ask 01234567-0000-4000-8000-000000000001 on DSP-1 as user alice@example.com.",
+        "Selected: Ship"
+      ]
+    },
     {
       "tool": "dispatch_answers",
       "call": "valid",

@@ -4,6 +4,7 @@ import (
 	"os"
 	"testing"
 
+	"github.com/sjawhar/envoy/internal/cmdtest"
 	pgparser "github.com/wasilibs/go-pgquery/parser"
 )
 
@@ -15,9 +16,11 @@ import (
 // beside that one waits on the same sync.Once, so a test's time would hold setup that is not its
 // own. Here the package's time holds it once and no test's does. A parse that fails here would fail
 // every test that parses, so it ends the binary before any test runs, naming the parser's error.
+// It runs the tests through cmdtest.Run, which makes the directory the trap test's build goes into
+// and removes it once the tests end.
 func TestMain(m *testing.M) {
 	if _, err := pgparser.ParseToJSON("select 1"); err != nil {
 		panic("parse a statement with libpg_query before the tests: " + err.Error())
 	}
-	os.Exit(m.Run())
+	os.Exit(cmdtest.Run(m.Run))
 }
