@@ -1,5 +1,10 @@
 import { afterEach, beforeEach, expect, type Mock, setSystemTime, spyOn, test } from "bun:test";
-import type { IssueMapCard, IssueMapHead, IssueMapResponse } from "@legion/contracts";
+import {
+  type IssueMapCard,
+  type IssueMapHead,
+  type IssueMapResponse,
+  WrittenIssueEventPayloadSchema,
+} from "@legion/contracts";
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import { act, cleanup, screen, waitFor, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
@@ -8,8 +13,11 @@ import { MemoryRouter } from "react-router-dom";
 import { quietConsoleError } from "../../__tests__/act-warnings";
 import { appQueryClient } from "../../__tests__/app-query-client";
 import { onFakeClock, tick } from "../../__tests__/fake-clock";
+import { issue } from "../../__tests__/issue-picks";
 import { renderWithQueries as render } from "../../__tests__/query-provider";
 import { ApiError, api } from "../../api/client";
+import { eventRefreshTargets } from "../../api/event-refresh";
+import { refreshQueries } from "../../api/query-refresh";
 import { IssueMap } from "./IssueMap";
 import * as arrowRouter from "./issue-map-arrows";
 
@@ -551,6 +559,75 @@ test("a tree too large to walk says so, and is read once", async () => {
   await screen.findByText("The tree holds more than 10000 issues: too many to read.");
   expect(document.querySelector("[data-map-card]")).toBeNull();
   await waitFor(() => expect(getIssueMap).toHaveBeenCalledTimes(1));
+});
+
+test("a refused map reports a failed event reread and Retry recovers a valid map", async () => {
+  const client = new QueryClient({ defaultOptions: { queries: { retry: false } } });
+  const user = userEvent.setup();
+  getIssueMap
+    .mockRejectedValueOnce(
+      new ApiError(422, {
+        code: "MAP_TOO_LARGE",
+        error: "too large",
+        found: 10_001,
+        limit: 10_000,
+      })
+    )
+    .mockRejectedValueOnce(new ApiError(503, { code: "UNAVAILABLE", error: "unavailable" }))
+    .mockResolvedValue(seed());
+  try {
+    render(
+      <QueryClientProvider client={client}>
+        <MemoryRouter>
+          <IssueMap issueKey="R" />
+        </MemoryRouter>
+      </QueryClientProvider>
+    );
+    const refusal = await screen.findByText(
+      "The tree holds more than 10000 issues: too many to read."
+    );
+    expect(document.querySelector("[data-map-card]")).toBeNull();
+    expect(screen.queryByRole("alert")).toBeNull();
+    act(() => {
+      refreshQueries(
+        client,
+        eventRefreshTargets({
+          actor: { id: "alice", kind: "user" },
+          created_at: TODAY,
+          id: 1,
+          issue_key: "B2",
+          notify: true,
+          payload: WrittenIssueEventPayloadSchema.parse({
+            ...issue,
+            ancestors: ["R"],
+            changed: ["status"],
+            key: "B2",
+            parent: "R",
+            status: "testing",
+          }),
+          project: "CORE",
+          seq: 1,
+          type: "issue.updated",
+        })
+      );
+    });
+    await waitFor(() => expect(client.getQueryState(["issue-map", "R"])?.status).toBe("error"));
+    const warning = screen.getByRole("alert");
+    expect(warning.textContent).toContain(
+      "Could not refresh the map. Showing the last loaded map."
+    );
+    expect(refusal.isConnected).toBe(true);
+    expect(document.querySelector("[data-map-card]")).toBeNull();
+    await user.click(within(warning).getByRole("button", { name: "Retry" }));
+    await screen.findByText("The B2 issue");
+    within(cardOf("B2")).getByText("After B1");
+    expect(screen.queryByRole("alert")).toBeNull();
+    expect(refusal.isConnected).toBe(false);
+    expect(getIssueMap.mock.calls).toEqual([["R"], ["R"], ["R"]]);
+  } finally {
+    cleanup();
+    client.clear();
+  }
 });
 
 test.each([false, true])(

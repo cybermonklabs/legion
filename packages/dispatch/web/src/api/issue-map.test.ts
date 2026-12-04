@@ -228,6 +228,36 @@ test("a bounded refusal remains cached while the map is hidden beyond normal que
   });
 });
 
+test.each([false, true])(
+  "successful map payloads use the client's normal collection, including after refusal (%s)",
+  async (refusedFirst) => {
+    await onFakeClock(async () => {
+      const client = new QueryClient({
+        defaultOptions: { queries: { gcTime: 100, retry: false } },
+      });
+      const getIssueMap = spyOn(api, "getIssueMap").mockResolvedValue(EMPTY_MAP);
+      if (refusedFirst) getIssueMap.mockRejectedValueOnce(tooLarge());
+      const close = new QueryObserver(client, issueMapQuery("CORE-1")).subscribe(() => {});
+      try {
+        await settle();
+        if (refusedFirst) {
+          await client.invalidateQueries({ exact: true, queryKey: ["issue-map", "CORE-1"] });
+        }
+        expect(client.getQueryData<IssueMapResponse>(["issue-map", "CORE-1"])).toEqual(EMPTY_MAP);
+        close();
+        await tick(98);
+        expect(client.getQueryState(["issue-map", "CORE-1"])).toBeDefined();
+        await tick(2);
+        expect(client.getQueryState(["issue-map", "CORE-1"])).toBeUndefined();
+      } finally {
+        close();
+        getIssueMap.mockRestore();
+        client.clear();
+      }
+    });
+  }
+);
+
 test("the map is read under the issue's own key and kept fresh by events alone", () => {
   const query = issueMapQuery("CORE-1");
 

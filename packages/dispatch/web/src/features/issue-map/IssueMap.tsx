@@ -515,9 +515,19 @@ export function IssueMap({ issueKey }: { issueKey: string }): ReactNode {
   );
 
   const refusal = map.data !== undefined && "refusal" in map.data ? map.data.refusal : map.error;
+  const refreshFailure =
+    map.error === null || map.data === undefined ? null : (
+      <QueryError
+        error={map.error}
+        message="Could not refresh the map. Showing the last loaded map."
+        onRetry={() => void map.refetch()}
+        retrying={map.isFetching}
+      />
+    );
   if (isMapTooLarge(refusal) && refusal.limit !== undefined) {
     return (
       <MapRegion>
+        {refreshFailure}
         <p className={`text-sm ${textSecondaryOnCanvas}`}>{tooLargeToReadLine(refusal.limit)}</p>
       </MapRegion>
     );
@@ -537,6 +547,7 @@ export function IssueMap({ issueKey }: { issueKey: string }): ReactNode {
   if (answer.too_many !== undefined) {
     return (
       <MapRegion>
+        {refreshFailure}
         <p className={`text-sm ${textSecondaryOnCanvas}`}>
           {tooManyToDrawLine(answer.too_many.cards)}
         </p>
@@ -549,14 +560,7 @@ export function IssueMap({ issueKey }: { issueKey: string }): ReactNode {
 
   return (
     <MapRegion>
-      {refusal === null ? null : (
-        <QueryError
-          error={refusal}
-          message="Could not refresh the map. Showing the last loaded map."
-          onRetry={() => void map.refetch()}
-          retrying={map.isFetching}
-        />
-      )}
+      {refreshFailure}
       <div
         className={`overflow-x-auto rounded-xl border ${borderDefault}`}
         data-layout-scroll="map"

@@ -17,21 +17,35 @@ import { type ApiError, api, isMapTooLarge } from "./client";
  * A walk refused at its bound costs the database the whole of that bound. Keep that refusal as
  * an answer, rather than a failed query: another observer, window focus or reconnect must not
  * repeat an unchanged walk. An event invalidates it just like a drawn map, since a reparent can
- * take the tree under the bound. Retain visited maps for this query client's lifetime so time
- * spent away cannot discard a refusal and cause another full walk without an event. Transient
- * failures still throw and follow the usual retry and recovery policy.
+ * take the tree under the bound. Retain only refusal records for this query client's lifetime,
+ * so time spent away cannot cause another full walk without an event. Successful maps use the
+ * client's normal collection policy. Transient failures still throw and follow the usual retry
+ * and recovery policy.
  */
 export const issueMapQuery = (key: string) =>
   queryOptions({
     queryKey: ["issue-map", key],
-    queryFn: async (): Promise<IssueMapResponse | { refusal: ApiError }> => {
+    queryFn: async ({ client, queryKey }): Promise<IssueMapResponse | { refusal: ApiError }> => {
+      const query = client.getQueryCache().find({ exact: true, queryKey });
       try {
-        return await api.getIssueMap(key);
+        const answer = await api.getIssueMap(key);
+        if (query?.gcTime === Number.POSITIVE_INFINITY) {
+          // TanStack normally keeps the longest retention ever requested. A recovered map must
+          // release the refusal's lifetime retention before applying the client's normal default.
+          query.gcTime = 0;
+          query.setOptions({
+            ...query.options,
+            gcTime: client.defaultQueryOptions({ queryKey }).gcTime,
+          });
+        }
+        return answer;
       } catch (error) {
-        if (isMapTooLarge(error)) return { refusal: error };
+        if (isMapTooLarge(error)) {
+          query?.setOptions({ ...query.options, gcTime: Number.POSITIVE_INFINITY });
+          return { refusal: error };
+        }
         throw error;
       }
     },
     ...EVENT_FRESH,
-    gcTime: Number.POSITIVE_INFINITY,
   });
