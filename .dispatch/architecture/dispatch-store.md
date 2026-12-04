@@ -57,7 +57,7 @@ Migration `20261202073945_owner_lock_gate_retired` refuses such a build at both 
 Before changing the triggers it locks both tables against writes and refuses while a protocol-0 process has a heartbeat from the last 70 minutes or a protocol-0 build has a `last_live_at` from the last hour.
 The census counts the same blockers, and the migration error lists their window ends.
 A prune or deregistration stamps `last_live_at` when the process row is deleted, so a late deletion starts the hour then.
-These windows are a guard, not a substitute for keeping every build at or above rollback floor `91be99d7ce57` (`cmd/dispatch/README.md`, "Two builds at once").
+These windows are a guard, not a substitute for keeping every build at or above rollback floor `91be99d7ce57` (`cmd/dispatch/README.md`, "Running more than one process").
 
 The migration drops the arrival triggers, the fleet reads and `owner_lock_legacy_mark`.
 `public.owner_lock` takes just the advisory locks: exclusive and shared in hash order, or tried in the caller's order.

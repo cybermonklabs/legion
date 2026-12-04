@@ -14,6 +14,6 @@ Under the project's owner lock, `createIssueFrom` registers the spec's `Document
 The address holds the `<issue>/spec` reference key, the issue, project, pending parent and canonical `dispatch://` reference.
 `ResolveBlockTargets` validates pointer targets against that address without writing the index.
 
-After commit, `indexOwedDocument` reads the spec's blocks and resolves its references under the document owner's lock, so a self-reference sees the issue and spec rows.
+After the create commits, `indexOwedDocument` reads the spec's blocks before opening its transaction and resolves its references under the document owner's lock. A self-reference can see the issue and spec rows because the create has committed.
 It writes the block index, the links and their excerpts, and the blocks' graph facts together.
 The reference stamps and the block tuples' cause name `issue.created`; the separate `artifact.references_indexed` event tells backlink readers which references changed.
