@@ -2949,7 +2949,7 @@ The loader refuses the whole set, naming the file and the line, for a comment th
 A non-transactional migration's concurrent build, and the drop of its leftover, run under the bound the migration declares, else `pgmigrate.IndexBuildStatementTimeout`, twice the build's lock bound, ten minutes, set session-local beside the build's `lock_timeout` and restored on return.
 A build that outlasts it fails with SQLSTATE 57014, prefixed with the migration's file name.
 
-A statement production measured past 20 s keeps a bound of its own, set by a statement before it and given back by one after it (`store.QueueStatementTimeout`, `store.WriteBatch.QueueStatementTimeout`) or for its transaction or pipeline alone (`store.StatementTimeoutSetting`, `store.QueueBoundedRead`), at twice its longest measured statement rounded up to 10 s, or 140 s where only Query Insights' band of 16.8 to 67 s is known:
+Each statement that Query Insights named past 30 s, or in its band of 16.8 to 67 s, and that the server still sends keeps a bound of its own, set by a statement before it and given back by one after it (`store.QueueStatementTimeout`, `store.WriteBatch.QueueStatementTimeout`) or for its transaction or pipeline alone (`store.StatementTimeoutSetting`, `store.QueueBoundedRead`), at twice its longest measured statement rounded up to 10 s, or 140 s where only that band is known:
 
 | Path (under `internal/dispatch`) | Constant | Bound |
 | --- | --- | --- |
@@ -2968,6 +2968,9 @@ A statement production measured past 20 s keeps a bound of its own, set by a sta
 | The references' edge read, `refs/graph.go` `readEdgeRows` | `edgesStatementTimeout` | 120 s |
 | The embedding queue's commit, `embedqueue/queue.go` `commitEmbeddings` | `commitStatementTimeout` | 110 s |
 | The full priorities read, `api/priority_queries.go` `priorityReadQuery`, and `priorityReadWalkQuery` until the `priority_members` fill is done | `priorityReadStatementTimeout` | 70 s |
+
+Not every statement production measured past 20 s keeps a bound of its own.
+Twelve rows of production's `pg_stat_statements` measured at 30 to 64 s, and its row of 4,809,105 calls with a longest of 141 s and a mean of 8 ms, are statements that no Query Insights row names, and they run under the role's 30 s default.
 
 Each statement whose only work is to take a lock, a row lock and a table lock as much as an advisory lock, lifts only the session's default `statement_timeout`, for that statement alone, and keeps a bound its transaction set of its own, giving the bound in force before back after it (`store.LiftDefaultStatementTimeout`, `store.QueueLiftDefaultStatementTimeout`, `store.ExecLockWait`, `store.QueueLockWait`, `store.WriteBatch.QueueLockWait`): its holder may rightly hold the lock past the default, a block-index pass over a large document holds its owner's lock for tens of seconds, and a wait spends no database time.
 Each connection a Dispatch pool or `store.ConnConfig` opens records its session's default `statement_timeout` once in `dispatch.default_statement_timeout` when it connects, and the lift compares `current_setting('statement_timeout')` against that recorded value in the same statement without reading `pg_settings`, falling back to `pg_settings` (`setting = reset_val`) only where the recorded value is absent (such as after `discard all` or `reset all`): a transaction that set a bound of its own — such as the Inbox's mark-all, dismissal and marks transactions, which bound every statement at 10 s (`boundInboxStatements`) because they hold owners' locks in shared mode — keeps that bound on its lock waits too.
