@@ -135,8 +135,8 @@ test("CS5: a group that reports a hit fails", async () => {
   });
 });
 
-// `CensusHit` is the type the groups build their hits in (the runner contract's clause 1), so a
-// result whose hits are written in it is a group's result. Two hits, so the order is read too.
+// `CensusHit` is the type the groups build their hits in, so a result whose hits are written in
+// it is a group's result. Two hits, so the order is read too.
 test("CS6: a group's hits, each a CensusHit, print their path and detail in their order", async () => {
   const hits: CensusHit[] = [
     { path: "web/src/b.ts", detail: "the first hit" },

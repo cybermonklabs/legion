@@ -11,12 +11,12 @@ import { versionControlEnvironment } from "@legion/test-fixtures/version-control
 import { parseProgram } from "../../scripts/check-programs";
 import { rowLimit, runBounded } from "./bounded-subprocess";
 
-// R1 of dispatch://INFRA-7728 over every member: the package type-checks as four composite
-// programs joined by references, and each tracked TypeScript file is a root of the one program
-// its name and place name. The rule is written here from R1's text (`namedPrograms`), apart from
-// the include and exclude patterns that carry it, so a pattern that misses a name or a place R1
-// names fails here. The root sets are TypeScript's own parse of each project file, as the census
-// reads them (`parseProgram` of `scripts/check-programs.ts`).
+// The naming rule over every member: the package type-checks as four composite programs joined
+// by references, and each tracked TypeScript file is a root of the one program its name and place
+// name. The rule is written here (`namedPrograms`), apart from the include and exclude patterns
+// that carry it, so a pattern that misses a name or a place the naming rule names fails here. The
+// root sets are TypeScript's own parse of each project file, as the census reads them
+// (`parseProgram` of `scripts/check-programs.ts`).
 
 const repository = fileURLToPath(new URL("../../../../", import.meta.url));
 const dispatchPackage = join(repository, "packages/dispatch");
@@ -31,8 +31,8 @@ const programs = {
 type Program = keyof typeof programs;
 const programNames = Object.keys(programs) as Program[];
 
-/** The programs R1 puts `file` in, a path under `packages/dispatch`, by its name and its place:
- *  every `.ts` and `.tsx` file under `e2e/` is the e2e program's; `web/scripts/**`,
+/** The programs the naming rule puts `file` in, a path under `packages/dispatch`, by its name
+ *  and its place: every `.ts` and `.tsx` file under `e2e/` is the e2e program's; `web/scripts/**`,
  *  `web/vite.config.ts`, the package's own `scripts/**` and each file under `web/src` whose name
  *  holds `-in-build` are the scripts program's; each file under `web/src` whose name holds
  *  `.test.`, `.spec.`, `.e2e.`, `fixture` or `.coverage.`, or that is under a `__tests__`
@@ -113,7 +113,7 @@ test(
       return named.length === 1 && held.length === 1 && named[0] === held[0]
         ? []
         : [
-            `${file}: R1 names ${named.join(" and ") || "no program"}, ` +
+            `${file}: the naming rule names ${named.join(" and ") || "no program"}, ` +
               `and it is a root of ${held.join(" and ") || "no program"}`,
           ];
     });
@@ -169,7 +169,7 @@ test(
   rowLimit("short")
 );
 
-test("PM4: the programs reference each other as R1 says", () => {
+test("PM4: the scripts program references the app; the test program the app and the scripts; the e2e program all three", () => {
   const nameOf = (config: string): string =>
     programNames.find((program) => join(dispatchPackage, programs[program]) === config) ??
     relative(dispatchPackage, config);
@@ -192,8 +192,8 @@ const copies = temporaryDirectories("program-membership");
 /** The package's real `tsconfig.base.json`, `tsconfig.json` and four programs, copied into a
  *  repository laid out as this one is, with an empty module at each path of `planted` under its
  *  `packages/dispatch`; answers, for each planted path, the programs whose parse holds it as a
- *  root. Each plant is first held to R1's rule: `planted` says the program `namedPrograms` names.
- *  The copy holds the repository's `scripts/third-party-notices.ts` too, which the scripts
+ *  root. Each plant is first held to the naming rule: `planted` says the program `namedPrograms`
+ *  names. The copy holds the repository's `scripts/third-party-notices.ts` too, which the scripts
  *  program names by its path from `web/`, three directories up. */
 function plantedHolders(planted: Readonly<Record<string, Program[]>>): Record<string, Program[]> {
   const files = Object.keys(planted);

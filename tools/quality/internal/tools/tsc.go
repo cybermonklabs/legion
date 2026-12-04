@@ -13,6 +13,7 @@ import (
 	"strconv"
 	"strings"
 	"sync"
+	"time"
 
 	"github.com/sjawhar/legion/tools/quality/internal/census"
 	"github.com/sjawhar/legion/tools/quality/internal/diag"
@@ -25,9 +26,8 @@ import (
 var tscTriggers = []string{"package.json", "bun.lock", "tsconfig*.json"}
 
 // tscExcluded holds each tracked tsconfig*.json that is not a program of the report, with the
-// reason. packages/dispatch/tsconfig.json is no entry: on a base before that package's split into
-// composite programs it is the package's one program, and since the split it is a solution, which
-// the report reads as one and checks nothing of (tscConfig).
+// reason. packages/dispatch/tsconfig.json is no entry: it is a solution, which the report reads as
+// one and checks nothing of (tscConfig).
 var tscExcluded = map[string]string{
 	"docs/site/tsconfig.json":              "it includes .astro/types.d.ts, which `astro sync` writes in the docs job, so the program does not compile from the tree alone",
 	"packages/dispatch/tsconfig.base.json": "it holds the options the package's programs extend and no file list, so read alone its default include opens the whole package as one program",
@@ -52,6 +52,12 @@ var tscCompositeFlags = func() []string {
 
 // tscParallel is how many tsc processes run at once.
 const tscParallel = 4
+
+// tscCleanTimeout bounds Run's clean, which runs under a context the side's deadline does not end,
+// so that a side the deadline cut short still deletes what its build and checks wrote, and which
+// therefore needs a bound of its own. `tsc -b --clean` deletes files and compiles nothing, which
+// takes seconds, so one minute is ample.
+const tscCleanTimeout = time.Minute
 
 var (
 	// tscLockEntry is the root bun.lock's top-level typescript package: `"typescript":
@@ -145,9 +151,11 @@ func (tsc) Plan(ctx context.Context, env run.Env, base, head []string, whole boo
 // Run type-checks each program of the plan that exists on this side, in the side's root, with the
 // head's tsc, as tscSteps orders it: one build of what the composite programs reference, each
 // program's check, then the clean of what the two wrote. The clean runs whatever the build and
-// the checks returned, so a side tsc could not read leaves none of their output behind either. A
-// side that holds none of the plan's programs, such as an empty base, reads nothing and installs
-// nothing.
+// the checks returned, under a context the side's deadline does not end (tscCleanTimeout), so a
+// side tsc could not read, or one its deadline ended, leaves none of their output behind either.
+// The first error of the build and the checks is Run's; the clean's is Run's only where they
+// returned none. A side that holds none of the plan's programs, such as an empty base, reads
+// nothing and installs nothing.
 func (tsc) Run(ctx context.Context, env run.Env, side run.Side, plan run.Plan) (run.Result, error) {
 	var programs []string
 	for _, p := range plan.Units {
@@ -191,7 +199,10 @@ func (tsc) Run(ctx context.Context, env run.Env, side run.Side, plan run.Plan) (
 			return nil
 		})
 	}
-	if cleanErr := tscBuild(ctx, compiler, side.Root, true, steps.Clean); err == nil {
+	cleanCtx, cancel := context.WithTimeout(context.WithoutCancel(ctx), tscCleanTimeout)
+	cleanErr := tscBuild(cleanCtx, compiler, side.Root, true, steps.Clean)
+	cancel()
+	if err == nil {
 		err = cleanErr
 	}
 	if err != nil {
@@ -512,8 +523,7 @@ type tscCheck struct {
 
 // tscStepsFor returns the steps of programs, whose configurations configs holds. A composite
 // program is checked with tscCompositeFlags, and adds its references to Build and itself to
-// Clean; any other program is checked with tscFlags, as before the composite programs, and adds
-// nothing to either.
+// Clean; any other program is checked with tscFlags, and adds nothing to either.
 func tscStepsFor(programs []string, configs map[string]tscConfig) tscSteps {
 	var steps tscSteps
 	var references, composite []string

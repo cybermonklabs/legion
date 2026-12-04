@@ -7,7 +7,7 @@ import { parseProgram } from "../../scripts/check-programs";
 import { rowLimit, runBounded } from "./bounded-subprocess";
 import { committed, json, type Tree } from "./committed-tree";
 
-// `scripts/check-programs.ts`, the census of R2, run as `check:programs` runs it, over a small
+// `scripts/check-programs.ts`, the census, run as `check:programs` runs it, over a small
 // repository each row commits: the census reads the tracked files through `git ls-files`, the
 // programs through TypeScript's parse of the project files, and the CI table through `python3`
 // importing `.github/scripts/ci_ts_programs.py`, so each row writes a stand-in of that table and
@@ -171,8 +171,8 @@ test(
   rowLimit("short")
 );
 
-// The directory `packages/dispatch` names the solution, the base's one program, which is no
-// program once the solution has references.
+// The directory `packages/dispatch` names the solution, which is no program once it has
+// references.
 test(
   "CP6: a CI table entry that is no program fails",
   async () => {
@@ -318,7 +318,7 @@ test(
   rowLimit("short")
 );
 
-// The base's shape: one `tsconfig.json` that includes every file, and a CI table that names it.
+// One `tsconfig.json` that includes every file, and a CI table that names it.
 test(
   "CP11: a package tsconfig with no references is read as one program",
   async () => {

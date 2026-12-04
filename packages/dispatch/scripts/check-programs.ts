@@ -1,8 +1,7 @@
 /** `bun scripts/check-programs.ts [--repo <dir>]`: the census that holds every tracked TypeScript
- *  file of `packages/dispatch` and `packages/proof-editor` in exactly one program that CI checks
- *  (R2 of dispatch://INFRA-7728). `bun run check:programs` runs it from the package. The
- *  repository is `--repo`, else the one `git rev-parse --show-toplevel` names from the working
- *  directory.
+ *  file of `packages/dispatch` and `packages/proof-editor` in exactly one program that CI checks.
+ *  `bun run check:programs` runs it from the package. The repository is `--repo`, else the one
+ *  `git rev-parse --show-toplevel` names from the working directory.
  *
  *  The programs are the references of `packages/dispatch/tsconfig.json`, each resolved as tsc
  *  resolves a reference, or that file itself where it has none, and the project file the proof

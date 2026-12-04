@@ -140,7 +140,7 @@ func TestTscCompositeProgramRunsWithoutIncrementalFalse(t *testing.T) {
 				"--noEmit", "--pretty", "false",
 				"--strict", "--noUncheckedIndexedAccess", "--exactOptionalPropertyTypes", "--noImplicitOverride",
 			}},
-			// The plain program runs as every program did before the composite ones.
+			// The plain program is checked with tscFlags.
 			{Program: "plain/tsconfig.json", Flags: []string{
 				"--noEmit", "--pretty", "false", "--incremental", "false",
 				"--strict", "--noUncheckedIndexedAccess", "--exactOptionalPropertyTypes", "--noImplicitOverride",

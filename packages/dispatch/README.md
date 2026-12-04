@@ -51,11 +51,14 @@ runs the Vite development server for interface work. `bun run test:web <file>` r
 test file; a bare `bun test <file>` loads no DOM, since the DOM comes from the preloads
 `test:web` names (`web/src/__tests__/register-dom.ts`).
 
-`bun run typecheck` builds the package's four TypeScript programs with `tsc -b` over
-`tsconfig.json`: the app (`web/tsconfig.app.json`), its unit tests (`web/tsconfig.test.json`),
-the scripts and build checks (`web/tsconfig.scripts.json`) and the browser tests
-(`e2e/tsconfig.json`). Each writes declarations only, under the ignored `.tsbuild/`, and an
-import of another program's source file that no reference allows fails.
+`bun run typecheck` cleans the outputs of the package's four TypeScript programs with
+`tsc -b --clean`, then builds them with `tsc -b` over `tsconfig.json`: the app
+(`web/tsconfig.app.json`), its unit tests (`web/tsconfig.test.json`), the scripts and build
+checks (`web/tsconfig.scripts.json`) and the browser tests (`e2e/tsconfig.json`). Each writes
+declarations only, under the ignored `.tsbuild/`, and an import of another program's source file
+that no reference allows fails. The clean comes first so that every run checks every file:
+`tsc -b`'s up-to-date test reads no file a program reaches through a workspace package or
+`paths`, so a build over the outputs of an earlier run would pass a change there unchecked.
 
 ## End-to-end tests
 

@@ -1,9 +1,5 @@
 /** `bun web/scripts/census/census.ts [--group <name>]...`: the structure census of the Dispatch
- *  web package, which `bun run census:structure` runs from the package. Its path and interface are
- *  dispatch://INFRA-7726's design "The census and the ratchets", and its exports and its command
- *  keep the runner contract of the three pull requests that add this file
- *  (dispatch://INFRA-7111/comment/70028dfb-432d-4526-a5ad-9136afba9e5d), so whichever merges
- *  second keeps one runner and every group's tests.
+ *  web package, which `bun run census:structure` runs from the package.
  *
  *  A group is one file `groups/<name>.ts` whose default export is a `CensusGroup` of that name.
  *  The groups are found by reading that directory. Each `--group <name>` runs that group, in the
@@ -140,8 +136,9 @@ function groupFlags(): { readonly names: readonly string[] } | { readonly malfor
 if (import.meta.main) {
   const flags = groupFlags();
   if ("malformed" in flags) {
-    // The command lists the groups by this call, of the directory beside this file, because the
-    // runner contract's clause 2 names it: INFRA-7735's `scripts` group finds `groups/` by it.
+    // The command lists the groups by this call, of the directory beside this file, because a
+    // census group that names each file's loader reads this call by its text here, so it stays
+    // written out.
     const groups = groupNames(readdirSync(join(import.meta.dir, "groups")));
     console.log(
       `UNKNOWN: ${flags.malformed}; each argument is --group <name>, and the groups are: ` +

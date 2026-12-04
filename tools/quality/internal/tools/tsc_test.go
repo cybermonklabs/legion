@@ -15,6 +15,7 @@ import (
 	"sort"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/sjawhar/legion/tools/quality/internal/census"
 	"github.com/sjawhar/legion/tools/quality/internal/diag"
@@ -337,8 +338,7 @@ const (
 
 func TestIntegrationTscCompositeProgramWithAReference(t *testing.T) {
 	requireTools(t, "bun", "git")
-	// The base checks the app and its test as one plain program, as packages/dispatch was checked
-	// before its split.
+	// The base checks the app and its test as one plain program.
 	repo := prepareJSFixture(t, map[string]string{
 		"packages/app/tsconfig.json": `{
   "compilerOptions": { "target": "ES2022", "module": "ESNext", "moduleResolution": "bundler", "noEmit": true, "types": [] },
@@ -387,8 +387,15 @@ func TestIntegrationTscCompositeProgramWithAReference(t *testing.T) {
 	}
 	// The head's check read the app program's declarations, which its build wrote; the clean
 	// deleted them, and each program's .tsbuildinfo with them.
+	tscRequireNoOutput(t, repo)
+}
+
+// tscRequireNoOutput fails t for each file under the outDir of either program of
+// tscCompositeProgram's fixtures, .tsbuild/app and .tsbuild/test of packages/app in root.
+func tscRequireNoOutput(t *testing.T, root string) {
+	t.Helper()
 	for _, outDir := range []string{"app", "test"} {
-		err := filepath.WalkDir(filepath.Join(repo, "packages", "app", ".tsbuild", outDir), func(p string, d fs.DirEntry, err error) error {
+		err := filepath.WalkDir(filepath.Join(root, "packages", "app", ".tsbuild", outDir), func(p string, d fs.DirEntry, err error) error {
 			if err != nil {
 				return err
 			}
@@ -401,6 +408,62 @@ func TestIntegrationTscCompositeProgramWithAReference(t *testing.T) {
 			t.Fatal(err)
 		}
 	}
+}
+
+// A context that is already cancelled ends Run before it reads a configuration, so it reaches no
+// build and no clean. This row cancels its context the moment Run's own build has written the app
+// program's .tsbuildinfo, which the test program's check reads, so the cancel ends the build or a
+// check, and the clean must still delete what the build wrote.
+func TestIntegrationTscCleanRunsAfterTheContextEnds(t *testing.T) {
+	requireTools(t, "bun", "git")
+	repo := prepareJSFixture(t, map[string]string{
+		"packages/app/tsconfig.app.json":   tscCompositeProgram("app", "src"),
+		"packages/app/tsconfig.test.json":  tscCompositeProgram("test", "test", "./tsconfig.app.json"),
+		"packages/app/src/values.ts":       tscAppValues,
+		"packages/app/test/values.test.ts": tscTestValues,
+	})
+	env := prepareJSEnv(t, repo, testgit.Git(t, repo, "rev-parse", "HEAD"))
+	tool := NewTsc()
+	plan, err := tool.Plan(context.Background(), env, nil, nil, true)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if want := []string{"packages/app/tsconfig.app.json", "packages/app/tsconfig.test.json"}; !reflect.DeepEqual(plan.Units, want) {
+		t.Fatalf("plan units %v, want %v", plan.Units, want)
+	}
+	// The side's deadline of the report bounds the row too: a build that never writes ends Run at
+	// it, with an error that is no cancellation.
+	ctx, cancel := context.WithTimeout(context.Background(), env.Deadline)
+	defer cancel()
+	built := filepath.Join(repo, "packages", "app", ".tsbuild", "app", "tsconfig.app.tsbuildinfo")
+	ran := make(chan struct{})
+	polled := make(chan struct{})
+	go func() {
+		defer close(polled)
+		tick := time.NewTicker(5 * time.Millisecond)
+		defer tick.Stop()
+		for {
+			select {
+			case <-ran:
+				return
+			case <-tick.C:
+				if _, err := os.Stat(built); err == nil {
+					cancel()
+					return
+				}
+			}
+		}
+	}()
+	_, err = tool.Run(ctx, env, run.Side{Name: "head", Root: env.HeadRoot}, plan)
+	close(ran)
+	<-polled
+	if err == nil {
+		t.Fatal("Run returned no error: it ended before the cancel, so the row proved nothing")
+	}
+	if !errors.Is(err, context.Canceled) {
+		t.Fatalf("Run returned %v, want the cancellation", err)
+	}
+	tscRequireNoOutput(t, repo)
 }
 
 func TestIntegrationTscBuildThatCannotStartIsUnreadable(t *testing.T) {
