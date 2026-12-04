@@ -76,6 +76,7 @@ import {
   selectTextIn,
   typeAtEnd,
 } from "./editor";
+import { listTrigger } from "./filters";
 import { nextFrames } from "./frames";
 import {
   type AdvancingIssueSeed,
@@ -875,8 +876,8 @@ test("the issue scope reaches the header controls and the tab chords, and ? list
     await page.keyboard.press("Shift");
     await focusThePage(page);
     const header = page.getByTestId("issue-header");
-    const priority = page.getByRole("combobox", { name: `Priority of ${issue.key}` });
-    const status = page.getByRole("combobox", { name: "Status" });
+    const priority = listTrigger(page, `Priority of ${issue.key}`);
+    const status = listTrigger(header, "Status");
 
     // p and s reach their own control: two assertions, so a p that focused Status fails.
     await page.keyboard.press("p");
@@ -896,7 +897,7 @@ test("the issue scope reaches the header controls and the tab chords, and ? list
     );
     await page.keyboard.press("2");
     expect((await patch).postDataJSON()).toEqual({ priority: 2 });
-    await expect(header.locator("span", { hasText: /^P2$/ })).toBeVisible();
+    await expect(priority).toHaveAccessibleName(`Priority of ${issue.key} P2`);
     await expect.poll(() => getIssue(issue.key)).toMatchObject({ priority: 2 });
     await focusThePage(page);
 
@@ -915,7 +916,7 @@ test("the issue scope reaches the header controls and the tab chords, and ? list
     await focusThePage(page);
 
     await page.reload();
-    await expect(header.locator("span", { hasText: /^P2$/ })).toBeVisible();
+    await expect(priority).toHaveAccessibleName(`Priority of ${issue.key} P2`);
     await expect(header.locator('[data-issue-action="pin"]')).toHaveAttribute(
       "aria-pressed",
       "true"
