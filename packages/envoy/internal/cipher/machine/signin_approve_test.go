@@ -15,6 +15,7 @@ import (
 	"github.com/sjawhar/envoy/internal/cipher/record"
 	"github.com/sjawhar/envoy/internal/cipher/store"
 	"github.com/sjawhar/envoy/internal/testwait"
+	"github.com/sjawhar/envoy/lockwaittest"
 )
 
 // openBoxApprove records a new box's first trade. An already-expired fixture inserts
@@ -206,6 +207,106 @@ func TestADecisionRacingARevokeLeavesNoLiveApproveToken(t *testing.T) {
 	var active int
 	if err := svc.Store.Pool.QueryRow(ctx, `select count(*) from oauth_access_tokens where active`).Scan(&active); err != nil || active != 0 {
 		t.Fatalf("live tokens after race = %d, %v; want zero", active, err)
+	}
+}
+
+func TestARevokeWaitingOnATradeEndsTheTokenTheTradeCommits(t *testing.T) {
+	type revokeResult struct {
+		ended int
+		err   error
+	}
+	for _, tc := range []struct {
+		name       string
+		revoke     func(ctx context.Context, svc *Service, in store.SignInTrade, id string) (int, error)
+		checkEnded bool
+	}{
+		{
+			name: "store.RevokePersonSignInTx",
+			revoke: func(ctx context.Context, svc *Service, in store.SignInTrade, id string) (int, error) {
+				return 0, revokeBox(ctx, svc, in, id)
+			},
+		},
+		{
+			name: "enroll.Service.RevokePersonSignIn",
+			revoke: func(ctx context.Context, svc *Service, in store.SignInTrade, id string) (int, error) {
+				return svc.Enroll.RevokePersonSignIn(ctx, id, in.Person, "human:"+in.Person)
+			},
+			checkEnded: true,
+		},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			svc := newFixture(t)
+			ctx := t.Context()
+			in, req := openBoxApprove(t, svc, false)
+			if state, err := svc.DecideSignInApprove(ctx, req.ID, true, in.Person, req.Code, &[]string{"approve"}); err != nil || state != oauthwire.ApproveRequestApproved {
+				t.Fatalf("DecideSignInApprove = %q, %v; want %q", state, err, oauthwire.ApproveRequestApproved)
+			}
+			id := boxSignInID(t, svc, in)
+			in.AskApprove = false
+
+			tradeTx, err := svc.Store.Pool.Begin(ctx)
+			if err != nil {
+				t.Fatal(err)
+			}
+			defer tradeTx.Rollback(ctx)
+			state, err := store.RecordPersonSignIn(ctx, tradeTx, in)
+			if err != nil || !state.Approve {
+				t.Fatalf("RecordPersonSignIn in trade = approve=%t, %v; want true, nil", state.Approve, err)
+			}
+			signature := uuid.NewString()
+			if _, err := tradeTx.Exec(ctx, `insert into oauth_access_tokens (signature, request_id, request, expires_at)
+				values ($1, $1, jsonb_build_object('granted_scopes', array['person','approve'], 'session',
+				jsonb_build_object('jwk_thumbprint', $2::text, 'extra', jsonb_build_object('person', $3::text))),
+				now() + interval '15 minutes')`, signature, in.Thumbprint, in.Person); err != nil {
+				t.Fatalf("insert trade access token: %v", err)
+			}
+
+			revoked := make(chan revokeResult, 1)
+			go func() {
+				ended, err := tc.revoke(ctx, svc, in, id)
+				revoked <- revokeResult{ended: ended, err: err}
+			}()
+
+			tradePID := int32(tradeTx.Conn().PgConn().PID())
+			testwait.Until(t, "revoke to wait on a lock held by the trade transaction", func() (int, bool) {
+				select {
+				case res := <-revoked:
+					t.Fatalf("revoke returned (%d, %v) before waiting on a lock held by the trade transaction", res.ended, res.err)
+				default:
+				}
+				var waiting int
+				if err := svc.Store.Pool.QueryRow(ctx, `select count(*) from pg_stat_activity
+					where datname = current_database() and `+lockwaittest.Waiting+` and $1 = any(pg_blocking_pids(pid))`, tradePID).Scan(&waiting); err != nil {
+					t.Fatalf("inspect database locks: %v", err)
+				}
+				return waiting, waiting > 0
+			})
+
+			if err := tradeTx.Commit(ctx); err != nil {
+				t.Fatalf("commit trade: %v", err)
+			}
+			res := testwait.Receive(t, "revoke to finish after trade commit", revoked)
+			if res.err != nil {
+				t.Fatalf("revoke: %v", res.err)
+			}
+
+			var active int
+			if err := svc.Store.Pool.QueryRow(ctx, `select count(*) from oauth_access_tokens
+				where active and (request #>> '{session,extra,person}', request #>> '{session,jwk_thumbprint}') = ($1, $2)`,
+				in.Person, in.Thumbprint).Scan(&active); err != nil || active != 0 {
+				t.Fatalf("live access tokens left after revoke = %d, %v; want zero", active, err)
+			}
+			if tc.checkEnded && res.ended != 1 {
+				t.Fatalf("revoke tokens ended = %d; want 1", res.ended)
+			}
+			err = pgx.BeginFunc(ctx, svc.Store.Pool, func(tx pgx.Tx) error {
+				_, err := store.RecordPersonSignIn(ctx, tx, in)
+				return err
+			})
+			if !errors.Is(err, store.ErrSignInRevoked) {
+				t.Fatalf("RecordPersonSignIn after revoke = %v; want %v", err, store.ErrSignInRevoked)
+			}
+		})
 	}
 }
 
