@@ -429,15 +429,16 @@ decides when it finishes. So the time a spec adds to its leg is time each change
 queue waits.
 
 A spec's cost here is the row time of its rows on the lane's shard and alone legs, which the
-merge job of `.github/workflows/dispatch-browser.yaml` joins into one Playwright report and
-uploads as `dispatch-browser-report-<attempt>`. The multiprocess, embedder and visual jobs write
-no row into that report (`.github/ci-notes/dispatch-browser.md`), so a spec that only they run is
-not in it. A row is one test in one project. Its time is the duration of every attempt it ran,
-summed, since a retry is time its leg spent. An attempt Playwright skipped counts no time, and a
-file whose every row was skipped is not listed. `e2e/tools/shard-weights.ts` reads a row's time
-the same way. A test runs once in each project that takes it: `chromium` by its file, and
-`iphone`, `webkit` and `firefox` by a tag in its title (see "Projects" below). So a spec that
-four projects run can cost up to four times its tests.
+merge job of `.github/workflows/dispatch-browser.yaml` includes in the Playwright report it
+uploads as `dispatch-browser-report-<attempt>`.
+The same report includes the visual, embedder and multiprocess rows, with `job-visual`,
+`job-embedder` and `job-multiprocess` tags, which this cost calculation leaves out.
+A row is one test in one project.
+Its time is the duration of every attempt it ran, summed, since a retry is time its leg spent.
+An attempt Playwright skipped counts no time, and a file whose every row was skipped is not listed.
+`e2e/tools/shard-weights.ts` reads the same rows and times.
+A test runs once in each project that takes it: `chromium` by its file, and `iphone`, `webkit` and `firefox` by a tag in its title (see "Projects" below).
+So a spec that four projects run can cost up to four times its tests.
 
 To measure the lane, read the report of a passed merge-group run of ci.yaml. A run whose change
 did not select the browser lane holds no such report, and `gh run download` then fails. The
@@ -453,6 +454,7 @@ dir="$(mktemp -d)"
 gh run download "$run" --repo cybermonklabs/legion --name "dispatch-browser-report-$attempt" --dir "$dir"
 jq -er '
   [.. | objects | select(has("tests") and has("file")) as $spec
+    | select(any($spec.tags[]?; startswith("job-")) | not)
     | $spec.tests[] | .projectName as $project
     | [.results[] | select(.status != "skipped") | .duration] | select(length > 0)
     | {file: $spec.file, project: $project, seconds: (add / 1000)}]
@@ -468,8 +470,8 @@ jq -er '
 ' "$dir/report.json"
 ```
 
-A spec that only the multiprocess, embedder or visual job runs is not in that report. Read the
-time of each job's browser step instead:
+A spec that only the multiprocess, embedder or visual job runs is in the report under that job's tag.
+To measure the whole job's browser step rather than its row time, read the step's start and end:
 
 ```bash
 gh run view "$run" --repo cybermonklabs/legion --json jobs --jq '.jobs[] | select(.name | startswith("dispatch-browser / ")) | .name as $job | .steps[] | select(.name | startswith("Browser-test")) | [$job, .name, .startedAt, .completedAt] | @tsv'

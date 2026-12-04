@@ -12,10 +12,19 @@ import {
 import { expectTimeout } from "./expect-timeout";
 import { harnessProcessCount } from "./harness-processes";
 import { harnessSignIn } from "./harness-signin";
-import { measuring } from "./measure";
 import { plainHttpHost, plainHttpOrigin } from "./plain-http-origin";
 import { stubOrigin } from "./stub/origin";
 import { stubSelection } from "./stub/selection";
+
+const reportTag = process.env.DISPATCH_E2E_REPORT_TAG;
+if (
+  reportTag !== undefined &&
+  reportTag !== "@job-visual" &&
+  reportTag !== "@job-embedder" &&
+  reportTag !== "@job-multiprocess"
+) {
+  throw new Error(`Invalid DISPATCH_E2E_REPORT_TAG: ${JSON.stringify(reportTag)}`);
+}
 
 // The plain-HTTP project's origin is a proxy on PLAIN_HTTP_PORT, reached by a host name Chromium
 // maps to loopback. The page is a non-loopback plain-HTTP origin, while the proxy forwards to the
@@ -254,16 +263,8 @@ const actionTimeout = 45_000;
 // Two-process mode's one project: the multiprocess specs, in Chromium, the sign-in spec alone under
 // DISPATCH_E2E_SIGNIN=oidc and every other one without it.
 //
-// `retries: 0`, against the one retry the run takes on CI, and for a reason of its own: the
-// `-alone` projects below also set it, but their argument is about the wall clock and does not
-// reach here. This project's argument is that nothing publishes its flaky rows. The job that
-// runs it (.github/workflows/dispatch-browser.yaml's multiprocess job) writes no blob report,
-// and the merge job that reports the run's flake rate reads the shard and alone legs' blobs
-// alone, so a row that failed and passed on a retry here would appear in no rate and no list.
-// Its test-results upload is `if: failure()`, so a retried row would leave no trace either. With
-// no retry the job stays what it has always been: a failed row fails it, the upload runs, and
-// the trace of that one attempt is kept (`trace: 'retain-on-first-failure'` below). A blob leg
-// for this job would end the argument, and there is none.
+// `retries: 0` preserves the failed attempt's test results and trace. The job publishes
+// its blob reports even when it passes, but uploads `test-results` only on failure.
 const multiprocessProjects = [
   {
     name: "chromium",
@@ -886,23 +887,15 @@ export default defineConfig({
   retries: process.env.CI ? 1 : 0,
   // `failure-reporter.ts` writes nothing and prints nothing, and is the one way `globalTeardown`
   // learns how this run's rows ended, which is what decides whether its stack logs are kept
-  // (e2e/run-outcome.ts says why no other way reaches it). It is in every run that takes this
-  // list - and a `--reporter` on the command line REPLACES this list rather than adding to it,
-  // which is why a run given one keeps its logs whatever it did, and why
-  // .github/scripts/dispatch-browser-shard-suite.sh and dispatch-browser-alone-suite.sh name
-  // this file in theirs. `shard-reporter.ts` does nothing in a run without `--shard`, and in one
-  // with it places the rows on the legs by measured row time in place of Playwright's split by
-  // count (e2e/shard-split.ts says why), so a local `--shard` run holds the rows the CI leg of
-  // that number holds; the shard job names it in its own list for the same reason as above. With
-  // E2E_MEASURE_FILE set, the timing fixture's reporter writes one row per test beside the list
-  // reporter's own output (e2e/measure-reporter.ts); without it the run is untouched.
+  // (e2e/run-outcome.ts says why no other way reaches it). CI legs add their blob reporter
+  // with `--add-reporter=blob`, so both configured reporters still run. `shard-reporter.ts`
+  // does nothing without `--shard`; with it, the reporter places rows by measured time rather
+  // than count (e2e/shard-split.ts).
+  tag: reportTag,
   reporter: [
     ["list"],
     [fileURLToPath(new URL("./failure-reporter.ts", import.meta.url))],
     [fileURLToPath(new URL("./shard-reporter.ts", import.meta.url))],
-    ...(measuring
-      ? [[fileURLToPath(new URL("./measure-reporter.ts", import.meta.url))] as const]
-      : []),
   ] satisfies ReporterDescription[],
   timeout: testTimeout,
   expect: { timeout: expectTimeout },

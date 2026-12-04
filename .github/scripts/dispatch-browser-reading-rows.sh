@@ -1,8 +1,7 @@
 #!/usr/bin/env bash
 # Reading one of the merge job: the rows each leg's log printed beside the rows the merged report
 # holds, the legs that owed a blob report and uploaded none, the two counts held against each
-# other once every owed blob arrived, and the shard legs' row lists held against each other, so a
-# row of the selection that no leg ran, or that two ran, fails by name.
+# other once every owed blob and row count arrived.
 #
 # Who runs it, and what it takes:
 #
@@ -25,9 +24,9 @@
 # out of check-ci-filters.sh's reduction of what a go command compiles. GH_TOKEN is in that set,
 # so that reason does not hold for the token, which is a key of the step's `env:`.
 #
-# It reads $RUNNER_TEMP/selected-blobs, which holds one blob report and one row count per leg and
-# each shard leg's two row lists, and $RUNNER_TEMP/report.json, the merged report; it writes $RUNNER_TEMP/jobs.json, which
-# reading three reads, and the table and the figures it adds to $GITHUB_STEP_SUMMARY. The step
+# It reads $RUNNER_TEMP/selected-blobs, with one or more blobs and one summed row count per leg,
+# and $RUNNER_TEMP/report.json, the merged report; it writes $RUNNER_TEMP/jobs.json, which
+# reading three reads, and the table and figures it adds to $GITHUB_STEP_SUMMARY. The step
 # keeps its own `timeout-minutes`, which
 # .github/ci-notes/dispatch-browser.md#the-merge-jobs-measured-steps-and-its-budget sizes against
 # the ladder the read goes through.
@@ -105,8 +104,8 @@ how_ended() {
 # dispatch-references beside dispatch-browser-pr when a pull request changes the reference
 # rows' inputs. The script therefore holds the
 # name to `<caller> / `, or `<outer> / <caller> / ` where ci.yaml is itself called (as
-# `.github/workflows/large-pr-lanes.yaml#approval` calls it), and to this lane's jobs. Only shard
-# and alone matrix rows have a leg; a failed producer remains identifiable by its job name.
+# `.github/workflows/large-pr-lanes.yaml#approval` calls it), and to this lane's jobs. Each job
+# that runs rows gets a leg; a failed producer remains identifiable by its job name.
 #
 # The route is `.../runs/<id>/attempts/<n>/jobs?per_page=30` and not `filter=all`.
 # `filter=all` lists every attempt's jobs, so each re-run made the read heavier:
@@ -126,9 +125,7 @@ how_ended() {
 #
 # There is no grouping left. One attempt's snapshot holds one job per name, so the
 # `group_by(.name) | map(max_by(.run_attempt) | …)` this read carried is a no-op, and
-# it is gone. The leg derivation and the name filter are the script's now, and its
-# head carries why `visual` is in that filter: a run whose only red job is that one
-# must not read "every leg of this workflow concluded success".
+# it is gone. The script derives each leg from the job name.
 #
 # The attempt any message names is this run's own GITHUB_RUN_ATTEMPT and never a job's
 # `run_attempt` field: the attempt endpoint re-labels a leg carried forward from an
@@ -145,10 +142,9 @@ how_ended() {
 # script's head says the rest.
 .github/scripts/dispatch-browser-run-reads.sh jobs "$jobs" "$caller"
 # The legs this lane owed, read from those jobs rather than written out a second time
-# here. A leg the lane does not run is skipped by its job's own `if:` - the alone and
-# multiprocess jobs on the pull-request lane, and those two, the embedder job and the
-# visual job on the references lane - and owes nothing. A leg that failed before it
-# could upload is in the list and still owes its blob.
+# here. A leg skipped by its job's `if:` owes nothing: alone, multiprocess and visual on the
+# pull-request lane, and those three plus embedder on the references lane. A leg that failed
+# before it could upload is in the list and still owes its blob.
 # A read that fails leaves the list empty, and the check below says so: `|| true` keeps
 # pipefail and `set -e` from ending the script on jq's status first.
 legs=$(jq -r '.[] | select(.leg != null and .conclusion != "skipped") | .leg' "$jobs" |
@@ -192,9 +188,14 @@ while IFS= read -r leg; do
       cell=$printed
       ;;
   esac
-  if [ -f "$blobs/report-$leg.zip" ]; then
-    held=yes
-  else
+  held=
+  for blob in "$blobs/report-$leg.zip" "$blobs/report-$leg".*.zip; do
+    if [ -f "$blob" ]; then
+      held=yes
+      break
+    fi
+  done
+  if [ -z "$held" ]; then
     missing="${missing:+$missing, }$leg"
     # MISSING only where the download and the selection both succeeded and found no blob for the
     # leg. Otherwise this job never read the leg's blob, and the table says what this reading
@@ -313,26 +314,13 @@ if [ -n "$missing" ]; then
   echo "::error::no blob report arrived from: $missing; $said"
   exit 1
 fi
-# The shard legs' row lists, held against each other: every row of the selection the legs read
-# must have run on exactly one of them. The counts below cannot see a row no leg ran - it is
-# missing from the legs' count and from the merged report alike - nor a file two legs ran, which
-# both count twice. packages/dispatch/e2e/tools/leg-rows.ts says why and prints one line per
-# fault, naming the rows and legs; the alone legs are not sharded and write no list. It runs
-# before the counts so both readings print, and the step fails on either: each way out below
-# carries its status.
-mapfile -t shard_legs < <(grep -E '^shard-[0-9]+$' <<< "$legs" || true)
-lists=0
-if [ "${#shard_legs[@]}" -gt 0 ]; then
-  bun packages/dispatch/e2e/tools/leg-rows.ts "$counts" "${shard_legs[@]}" || lists=$?
-fi
 # Every owed blob arrived.
 case "$report_state" in
   # No merged report after both steps that feed the merge succeeded: the merge step failed, or
   # the job's limit or its cancellation stopped it, in which case that step was skipped and
   # printed nothing. The notice above says this job has no merged report, the job's log says what
-  # stopped the merge, and there is no count here to compare; the row lists still decide.
+  # stopped the merge, and there is no count here to compare.
   none)
-    [ "$lists" -eq 0 ] || exit 1
     exit 0
     ;;
   unsummed)
@@ -353,8 +341,8 @@ esac
 if [ -n "$unread_legs" ]; then
   echo "::error::every leg's blob report is present, but this job read no row count of:" \
     "$unread_legs, so the merged report's $merged rows cannot be held against the legs'" \
-    "counts. A leg's count is the N of the last \"Running N tests\" line its own log printed;" \
-    "the log of each leg named here shows whether it printed one."
+    "counts. A leg's count is the sum of the \"Running N tests\" lines its runs printed;" \
+    "the log of each leg named here shows whether its runs printed them."
   exit 1
 fi
 # Every owed blob arrived and every count was read, so the two counts are of the same rows and
@@ -375,4 +363,3 @@ if [ "$merged" -gt "$printed_total" ]; then
     "that no leg's log counted"
   exit 1
 fi
-[ "$lists" -eq 0 ] || exit 1

@@ -3019,13 +3019,15 @@ def browser_gate(filter, job):
         (".github/scripts/dispatch-browser-visual-suite.sh",
          f"{at_browser(BROWSER_VISUAL_SPECS, BROWSER_VISUAL)} runs it for the stack and the "
          "e2e/visual-run.sh the comparison against the baselines needs"),
+        (".github/scripts/dispatch-browser-record-blob.sh",
+         f"{BROWSER_SUITE_STEPS} run it to record each leg's blob reports and summed row count"),
         (".github/scripts/dispatch-browser-merge-reports.sh",
          f"{at_browser(BROWSER_MERGE_STEP, BROWSER_MERGE)} runs it to join the legs' blob "
          "reports into the one HTML and JSON report of the run"),
         (".github/scripts/dispatch-browser-reading-rows.sh",
          f"{at_browser(BROWSER_READ_ONE_STEP, BROWSER_MERGE)} runs it for the rows each leg's "
          "log printed against the rows the merged report holds, for the legs that owed a "
-         "blob report and uploaded none, and for the shard legs' row lists held against each other"),
+         "blob report and uploaded none"),
         (".github/scripts/dispatch-browser-reading-flake-rate.sh",
          f"{at_browser(BROWSER_READ_TWO_STEP, BROWSER_MERGE)} runs it for the count and the "
          "percentage of the rows that passed on a retry"),

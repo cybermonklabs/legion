@@ -47,6 +47,25 @@ test("a row's time is every attempt it took, and a row that never ran is no row"
   ]);
 });
 
+test("a row a job tag marks is no row of the table", () => {
+  const times = rowTimes({
+    suites: [
+      {
+        specs: [
+          { file: "a.e2e.ts", title: "untagged", tests: [{ results: [{ duration: 1000 }] }] },
+          {
+            file: "a.e2e.ts",
+            title: "embedder only",
+            tags: ["phone", "job-embedder"],
+            tests: [{ results: [{ duration: 90_000 }] }],
+          },
+        ],
+      },
+    ],
+  });
+  expect([...times]).toEqual([[JSON.stringify(["", "a.e2e.ts", "untagged"]), 1]]);
+});
+
 test("a row is its median over the reports, a file the mean of its rows, a project the median", () => {
   const runs = [
     { first: [1000], second: [4000] },

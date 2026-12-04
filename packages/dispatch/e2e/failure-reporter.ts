@@ -5,7 +5,8 @@ import { recordError, recordRow } from "./run-outcome";
 /** Tells `e2e/run-outcome.ts` how each row ended, so `e2e/global-teardown.ts` removes a green
  *  run's stack logs with its run directory and keeps every other run's. It reports nothing and
  *  prints nothing: the run's own reporters do that, and this one is beside them in
- *  `e2e/playwright.config.ts`.
+ *  `e2e/playwright.config.ts`. Every CI leg adds its blob with `--add-reporter=blob`, so
+ *  Playwright keeps this reporter in the run.
  *
  *  Every row is recorded, the ones that passed included, because "no row was recorded" is the
  *  answer that keeps the logs: a run this reporter never loaded for, and a run that died before

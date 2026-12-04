@@ -502,11 +502,11 @@ check "the alone job's too" \
 check "the first shard leg reads shard-1" "$(is "$(field 11 .leg)" shard-1)"
 check "the second reads shard-2" "$(is "$(field 12 .leg)" shard-2)"
 check "the alone leg reads alone-webkit-alone" "$(is "$(field 13 .leg)" alone-webkit-alone)"
-check "the multiprocess job carries a null leg" "$(is "$(field 14 .leg)" null)"
+check "the multiprocess leg reads multiprocess" "$(is "$(field 14 .leg)" multiprocess)"
 check "and keeps its conclusion" "$(is "$(field 14 .conclusion)" skipped)"
 check "the merge job carries a null leg" "$(is "$(field 15 .leg)" null)"
 check "and its conclusion, which is null while it runs" "$(is "$(field 15 .conclusion)" null)"
-check "the visual job is kept, with a null leg" "$(is "$(field 18 .leg)" null)"
+check "the visual leg reads visual" "$(is "$(field 18 .leg)" visual)"
 check "and keeps its conclusion, so reading three can name it when it is red" \
   "$(is "$(field 18 .conclusion)" failure)"
 check "the binaries job is kept, with a null leg" "$(is "$(field 10 .leg)" null)"
@@ -529,6 +529,33 @@ check "thirty to a page" "$(contains "$(args)" 'jobs?per_page=30')"
 check "and holds no filter=all" "$(is "$(contains "$(args)" 'filter=all')" false)"
 check "slurps the pages, since gh refuses --slurp beside --jq" \
   "$(contains "$(args)" '--paginate --slurp')"
+
+echo "case: every job of the full lane that runs rows gets a leg"
+fixture 0
+page "1|$caller / binaries|success" \
+  "2|$caller / dashboard|success" \
+  "3|$caller / shard (1)|success" \
+  "4|$caller / shard (2)|success" \
+  "5|$caller / shard (3)|success" \
+  "6|$caller / shard (4)|success" \
+  "7|$caller / shard (5)|success" \
+  "8|$caller / shard (6)|success" \
+  "9|$caller / alone (chromium-alone)|success" \
+  "10|$caller / alone (firefox-alone)|success" \
+  "11|$caller / alone (webkit-alone)|success" \
+  "12|$caller / alone (chromium-bus)|success" \
+  "13|$caller / visual|success" \
+  "14|$caller / embedder|success" \
+  "15|$caller / multiprocess|success" \
+  "16|$caller / merge|null"
+drive jobs "$work/out.json" "$caller"
+check "exits 0" "$(is "$status" 0)"
+check "reads all 16 jobs" "$(is "$(entries)" 16)"
+check "six shard, four alone, visual, embedder and multiprocess jobs have 13 legs" \
+  "$(is "$(jq '[.[] | select(.leg != null)] | length' "$work/out.json")" 13)"
+check "only binaries, dashboard and merge have no leg, and each leg has its own name" \
+  "$(is "$(jq -c 'sort_by(.id) | map(.leg)' "$work/out.json")" \
+    '[null,null,"shard-1","shard-2","shard-3","shard-4","shard-5","shard-6","alone-chromium-alone","alone-firefox-alone","alone-webkit-alone","alone-chromium-bus","visual","embedder","multiprocess",null]')"
 
 echo "case: an attempt of more jobs than a page: thirty to a page, and every page read"
 # Run 46179591750, a pull request labelled full-ci, had 122 jobs to an attempt, and GitHub
@@ -585,10 +612,10 @@ check "the first shard leg reads shard-1" "$(is "$(field 31 .leg)" shard-1)"
 check "the second reads shard-2" "$(is "$(field 32 .leg)" shard-2)"
 check "the alone leg reads alone-webkit-alone" "$(is "$(field 33 .leg)" alone-webkit-alone)"
 check "the binaries job is kept, with a null leg" "$(is "$(field 30 .leg)" null)"
-check "the multiprocess job is kept, with a null leg" "$(is "$(field 34 .leg)" null)"
-check "the embedder job is kept, with a null leg" "$(is "$(field 35 .leg)" null)"
-check "the visual job is kept, with a null leg and its conclusion" \
-  "$(is "$(field 36 '"\(.leg) \(.conclusion)"')" 'null failure')"
+check "the multiprocess leg reads multiprocess" "$(is "$(field 34 .leg)" multiprocess)"
+check "the embedder leg reads embedder" "$(is "$(field 35 .leg)" embedder)"
+check "the visual job keeps its leg and its conclusion" \
+  "$(is "$(field 36 '"\(.leg) \(.conclusion)"')" 'visual failure')"
 check "the merge job is kept, with a null leg" "$(is "$(field 37 .leg)" null)"
 check "ci.yaml's own jobs under the outer name are dropped" \
   "$(is "$(jq -r '[.[] | select(.id == 38 or .id == 39 or .id == 44)] | length' "$work/out.json")" 0)"

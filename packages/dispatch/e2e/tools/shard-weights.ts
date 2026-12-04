@@ -72,21 +72,23 @@ interface ReportSuite {
 interface ReportSpec {
   readonly file?: string;
   readonly title?: string;
+  readonly tags?: readonly string[];
   readonly tests?: readonly {
     readonly projectName?: string;
     readonly results?: readonly { readonly duration?: number; readonly status?: string }[];
   }[];
 }
 
-/** One report's rows that ran, each keyed by `project`, `file`, its `describe` titles and its own
- *  title as one JSON array, to the seconds all its attempts took. JSON is the separator-free way
- *  to key strings: a title may hold a newline, which Playwright allows, and it stays one title. */
+/** One report's shard and alone rows that ran, keyed by project, file, describe titles and test
+ *  title. Each value is the time of all its attempts in seconds. The JSON key keeps each title
+ *  whole even if it contains a newline. */
 export function rowTimes(report: {
   readonly suites?: readonly ReportSuite[];
 }): Map<string, number> {
   const rows = new Map<string, number>();
   const walk = (suite: ReportSuite, path: readonly string[]): void => {
     for (const spec of suite.specs ?? []) {
+      if (spec.tags?.some((tag) => tag.startsWith("job-"))) continue;
       for (const test of spec.tests ?? []) {
         const ran = (test.results ?? []).filter((result) => result.status !== "skipped");
         if (ran.length === 0) continue;

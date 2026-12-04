@@ -21,8 +21,8 @@ the full lane, under the job id dispatch-browser. Each caller passes its own id 
 GitHub puts before every job name of this file (`dispatch-browser-pr / shard (1)`) and which
 starts every artifact name, so two callers of one run share no artifact. Separate jobs build the
 Go binaries and the dashboard. The rows run on the shards, the three `-alone` projects, the
-`chromium-bus` project, and the two-process, fake-embedder and visual jobs. The merge job combines
-the reports from the shard and alone legs and publishes the run's flake rate.
+`chromium-bus` project, and the two-process, fake-embedder and visual jobs.
+The merge job combines all their blob reports and publishes the run's flake rate.
 
 Two lanes, one input. `pull-request` runs the projects a pull request is held to
 (.github/ci-notes/ci.md#what-the-lane-input-reads) over the rows tagged `@pr` and no others, with the
@@ -286,13 +286,9 @@ again, and `--run <id>` adds a named full-lane run's report. Each leg prints its
 its first row, `shard N of M, placed by measured row time: ...`, with the rows of it that were
 placed by an estimate.
 
-Each leg also writes two row lists into the rows/ directory its blob upload carries: every row
-of the selection it read, and the rows Playwright gave it to run
-(DISPATCH_E2E_LEG_ROWS_DIR in .github/scripts/dispatch-browser-shard-suite.sh). The merge
-job's reading one holds the legs' lists against each other and fails by name on a row of
-the selection that no leg ran or that two ran. Its row count cannot see either: a planted
-reporter that put the selection's last file on no leg ran 1,616 of the 1,617 rows, and the legs'
-count and the merged report both read 1,616.
+The shard legs add their blob reporter with `--add-reporter=blob`, keeping the configured list, failure and shard reporters.
+The list reporter prints each leg's row count, which reading one compares with the merged count.
+Equal counts mean the merge did not lose reported rows; they do not prove that the shards' selection ran exactly once.
 
 The image this repository builds and publishes for every CI job that can launch WebKit or
 Firefox (.github/docker/browser.Dockerfile, the one `built:` row of .github/ci-images.yaml,
@@ -1199,6 +1195,10 @@ row e2e/read-marker-disk-stall.multiprocess.e2e.ts stalls the disk on purpose, t
 library the harness preloads where DISPATCH_E2E_PG_STALL_DIR names a directory
 (e2e/disk-stall.ts), and holds this job to the same reset.
 
+The dashboard and sign-in runs both carry the `job-multiprocess` tag in the merged report.
+Each writes into a separate Playwright blob directory, because the reporter empties that directory, then moves its zip to `blob-report/`.
+The job uploads `report-multiprocess.zip`, `report-multiprocess.signin.zip` and the two runs' summed count in `rows/multiprocess.txt`, even on failure.
+
 ## The two-process job's measured steps and its budgets
 
 The budgets of the install, dashboard and sign-in steps, and the job's `timeout-minutes` from them, are
@@ -1237,8 +1237,9 @@ the 202 s its 4 min derives from. With budgets on the steps, the
 The two dashboard downloads have separate two-minute limits. B's distinct `bun run build:web-b`
 remains local to this job. Counting B's build at the previous dashboard build's 45 s and
 dashboard placement at 1 s gives 135 + 45 + 1 = 181 s for the steps without a budget.
-The total is 4 + 4 + 2 + 2 minutes, plus 181 s, 120 s and the two 120 s downloads:
-21 min 1 s, rounded up to 22 minutes.
+Before the blob upload, the total was 4 + 4 + 2 + 2 minutes, plus 181 s, 120 s and the two 120 s downloads: 21 min 1 s.
+The new blob upload has a two-minute step limit, this workflow's floor until it is measured.
+That brings the sum to 23 min 1 s and the job limit to 24 minutes.
 The browser step keeps the 4 minutes its 202 s derives from, which held
 `bun run e2e:multiprocess`'s two dashboard builds as well as its rows; it runs
 `bun run e2e:multiprocess:run` now, which runs the rows alone, so the first runs re-derive that
@@ -1372,10 +1373,9 @@ runs the spec files its arm of .github/scripts/dispatch-browser-shard-suite.sh n
 e2e/search-tiers.e2e.ts is none of them, and this job's check stays the pull-request lane's,
 which runs it.
 
-Its rows upload no blob report, as the multiprocess job's do not: the merge job joins the
-shard and alone legs, and this job's own conclusion is what the calling job (ci.yaml's
-dispatch-browser or dispatch-browser-pr) reads. It is in the merge job's `needs` and in that job's name filter, where it gets a
-null leg and is passed over by reading one, exactly as multiprocess is.
+The embedder job uploads a blob report and row count even on failure.
+Reading one expects its artifact on both the pull-request and full lanes.
+The merged report tags these rows `job-embedder`, so its `search-tiers.e2e.ts` results can be told apart from the shards' untagged skipped copies.
 
 No budget measured on this file's own runs yet, so the embedder job's two step budgets are derived from the
 multiprocess job's measured steps, which are the same steps on the same machine: its install
@@ -1386,8 +1386,9 @@ their own, as this file's head requires. Its Postgres then moved from a `service
 container to the harness's own, for the reason .github/ci-notes/dispatch-browser.md#what-the-two-process-job-runs gives, which
 added that job's two steps for it at that job's figures: the pull at 120 s and the
 connections read at its two-minute floor. 4 + 4 + 2 min plus 135 s and 120 s = 14 min 15 s
--> 15 min. The two dashboard download attempts now add up to four minutes. The job's limit is
-4 + 4 + 2 minutes plus 136 s (including placement), 120 s and 240 s: 18 min 16 s, rounded up to 19 minutes.
+-> 15 min. The two dashboard download attempts add up to four minutes.
+Before the blob upload, the limit came from 4 + 4 + 2 minutes plus 136 s (including placement), 120 s and 240 s: 18 min 16 s.
+The new blob upload has a two-minute step limit, this workflow's floor until it is measured, bringing the sum to 20 min 16 s and the job limit to 21 minutes.
 
 ## Why the embedder job builds contracts
 
@@ -1432,11 +1433,9 @@ is exported on the command line rather than set in an `env:`, which keeps it to 
 shape as the shard job's browser step.
 The browser step's body, those exports included, is .github/scripts/dispatch-browser-visual-suite.sh.
 
-It writes no blob report. The merge job's row accounting reads legs out of the job names with
-a capture that knows `shard (N)` and `alone (P)` alone, and it fails the run when the merged
-report holds rows no leg printed; the multiprocess job writes none for the same reason. This
-job joins `merge`'s `needs:` and the verdict step's pair list instead, which is what makes a
-red visual job fail the workflow.
+The visual job's browser run adds its blob reporter and tags its rows `job-visual`.
+It writes the blob under the checkout, which `e2e/visual-run.sh` mounts at the same path in Docker.
+The upload runs even when the browser step fails and publishes the zip and count separately from the visual diffs.
 
 The visual job's budgets, its `timeout-minutes` and its browser step's, are measured, from these runs of this job, in seconds. Later runs do not
 make this list stale: it names what the numbers were derived from, and a run that outran a
@@ -1498,7 +1497,8 @@ six columns above, the sixth being run 42614920253 (job 129152410516). So the su
 240 + 333 + 120 = 693 s, 11 min 33 s, and the budget stays 12 minutes. The dashboard build of
 that table, 37 s at its maximum, now runs in the producer. The steps without a budget total
 333 - 37 + 1 = 297 s with dashboard placement. The browser step, those steps, the container pull
-and both downloads sum to 240 + 297 + 120 + 240 = 897 s, or 14 min 57 s. The job allows 15 minutes.
+and both downloads sum to 240 + 297 + 120 + 240 = 897 s, or 14 min 57 s.
+The new blob upload has a two-minute step limit, this workflow's floor until it is measured, bringing the sum to 1,017 s and the job limit to 17 minutes.
 
 ## Why the visual job restores go-envoy-test
 
@@ -1607,10 +1607,10 @@ Delete it as unused and `test-results` moves to the top of the archive, off that
 
 ## What the merge job reports, and why it is never skipped
 
-What the legs together ran. It joins every shard's and every alone leg's blob report into one
-report, publishes four readings of it - the rows, the flake rate, the legs that did not
-succeed and the row durations - and is the one job of this workflow that reports ci-ok, so a run gets one verdict
-and not seven.
+The merge job joins the blob reports from every job that ran rows: six shard legs, four alone legs, visual, embedder and multiprocess on the full lane.
+A job skipped by its own lane condition owes no artifact.
+It publishes four readings of the report: the row counts, the flake rate, the legs that did not succeed, and the row durations.
+It is the only job of this workflow that reports ci-ok.
 
 This job must never be skipped: .github/scripts/ci-ok.sh fails a selected job whose result is
 `skipped`, and a shard leg that failed would otherwise skip it and take ci-ok with it. It
@@ -1664,13 +1664,9 @@ ladder bounds that wait rather than measuring it - three attempts, each bounded 
 The read is paginated, so gh-read.sh can read no answer of its own: after an attempt that
 exits 1 it reads GitHub's rate_limit route, bounded by its own `timeout 30`. So each attempt
 takes up to 30 + 30 s, and the ladder 3 x 60 + 10 + 20 = 210 s at most. The step's own work
-has a measured maximum of 4 s; it now also runs
-packages/dispatch/e2e/tools/leg-rows.ts over the shard legs' row lists (1.1 MB for the
-full lane's 1,617 rows at four legs; each leg lists the whole selection and its own rows, so at
-six legs and 2,255 rows about 2.1 MB), measured at 0.02 to 0.08 s on the development box over
-three runs;
-counted at a whole second, (4 + 1) x 1.15 = 5.75 s, and 210 + 5.75 = 215.75 s, at the next
-whole minute above, is the 4 min that step carries. The rule's two-minute floor does not bind.
+had a measured maximum of 4 s before visual, embedder and multiprocess were added to the report.
+The step no longer reads separate shard row lists.
+The four-minute step limit leaves 30 s above the bound on the ladder for the rest of reading one.
 
 A spent API budget is not in that bound: when the rate_limit route shows the core budget this
 read spends at 0, gh-read.sh's gh_wait_reset waits for its reset only when that falls at least
@@ -1698,10 +1694,10 @@ reached.
 
 ## Why every leg's blob report is downloaded without merge-multiple, and the two layouts it lands in
 
-Every leg's blob report and row count. A leg's artifact holds a blob-report/ directory, a
-rows/ directory or both (a leg whose browser step wrote a count and no blob uploads rows/
-alone), so the zips land together and the counts land beside them rather than among them:
-`merge-reports` reads the zips of the directory it is given.
+Every leg's blob report and row count.
+A leg's artifact holds `blob-report/` with one or more zips, `rows/` with one summed count, or both; a leg whose browser step wrote a count and no blob uploads `rows/` alone.
+The first run writes `report-<leg>.zip`; a following run writes `report-<leg>.<part>.zip`.
+The zips land together and the counts land beside them rather than among them, because `merge-reports` reads the zips of the directory it is given.
 
 No `merge-multiple`, so when more than one artifact matches, each is extracted into a
 directory named for it (dispatch-browser-blob-shard-1-2/blob-report/report-shard-1.zip, for the dispatch-browser caller)
@@ -1768,12 +1764,12 @@ uploaded before the job started.
 
 ## What the merged report's three outputs are for
 
-The JSON report is the one packages/dispatch/e2e/tools/check-slow-rows.ts reads, and
-this merged report is now its source: one run's rows, from every leg, in one file. The
-HTML report is for a person; the list reporter prints the run's result into this step's
-own log. It reads the selected directory the "Take the newest attempt of each leg's blob report" step wrote, which holds one attempt
-per leg. The three output paths are exported here rather than in an `env:` block, for
-the reason the shard job's head gives.
+The JSON report holds the rows of every leg and the `job-visual`, `job-embedder` and `job-multiprocess` tags on the rows of those jobs.
+The report gate reads that file to check slow-row markers and row timeouts.
+The HTML report is for a person, and the list reporter prints the run's result in the step's own log.
+The step reads the selected directory holding the newest attempt of each leg.
+It merges with `e2e/merge.config.ts` so that paths are relative to `e2e/` even when the jobs wrote their blobs under different checkout paths.
+The three output paths are exported in the script rather than in `env:`, for the reason the shard job's head gives.
 The step's body, those exports included, is .github/scripts/dispatch-browser-merge-reports.sh.
 
 ## Why each reading goes to the step summary and to the log
@@ -1784,9 +1780,9 @@ different places.
 
 ## Why a leg that exits red with no failed row is named apart
 
-Reading three. A leg that ended red with no failed row in the report died outside the
-suite - a budget, a runner fault, a step before the browser step - and that is a different
-fault from a failing row, so it is named apart.
+Reading three merges all blobs of each failed leg.
+A leg that ended red with no failed row in its report died outside the suite, such as at a step budget or on a runner fault.
+The summary names it apart from a leg with a failed row.
 
 ## What reading four measures, and which rows it reads
 

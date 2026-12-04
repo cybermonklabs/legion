@@ -73,6 +73,68 @@ const outOfDefaultListing =
       )
     : undefined;
 
+test(
+  "a report tag other than the three is refused at load",
+  async () => {
+    await expect(
+      listing(import.meta.url, "e2e/playwright.config.ts", {
+        DISPATCH_E2E_REPORT_TAG: "@job-invalid",
+      })
+    ).rejects.toThrow('Invalid DISPATCH_E2E_REPORT_TAG: "@job-invalid"');
+  },
+  rowLimit("listing")
+);
+
+const taggedRuns: ReadonlyArray<{
+  name: string;
+  tag: string;
+  environment: Record<string, string>;
+  args?: readonly string[];
+}> = [
+  {
+    name: "visual",
+    tag: "@job-visual",
+    environment: {},
+    args: projectArguments(["visual", "visual-phone"]),
+  },
+  {
+    name: "embedder",
+    tag: "@job-embedder",
+    environment: { DISPATCH_E2E_EMBEDDER: "fake" },
+    args: [...projectArguments(["chromium"]), "search-tiers"],
+  },
+  {
+    name: "multiprocess",
+    tag: "@job-multiprocess",
+    environment: { DISPATCH_E2E_PROCESSES: "2", DISPATCH_E2E_EMBEDDER: "1" },
+  },
+  {
+    name: "multiprocess sign-in",
+    tag: "@job-multiprocess",
+    environment: { DISPATCH_E2E_PROCESSES: "2", DISPATCH_E2E_SIGNIN: "oidc" },
+  },
+];
+for (const { name, tag, environment, args } of taggedRuns) {
+  test(
+    `the job tag changes no project's listing (${name})`,
+    async () => {
+      const config = "e2e/playwright.config.ts";
+      const untagged = await listing(import.meta.url, config, environment, args);
+      const tagged = await listing(
+        import.meta.url,
+        config,
+        { ...environment, DISPATCH_E2E_REPORT_TAG: tag },
+        args
+      );
+      expect(listedProjects(tagged)).toEqual(listedProjects(untagged));
+      const original = rowsOfListing(untagged);
+      expect(original.length).toBeGreaterThan(0);
+      expect(rowsOfListing(tagged)).toEqual(original);
+    },
+    rowLimit("listing", "listing")
+  );
+}
+
 /** The configuration each row runs in. A project the map holds no key for gets a configuration of
  *  its own, so its rows are never read as repeats of another project's; the assertion on
  *  `listedProjects` is what names such a project. */
