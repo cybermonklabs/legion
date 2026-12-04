@@ -23,8 +23,11 @@ const (
 	TriggerStepFailed        TriggerKind = "step_failed"
 	TriggerRetroCompleted    TriggerKind = "retro_completed"
 	TriggerPullRequestMerged TriggerKind = "pull_request_merged"
-	TriggerSignOff           TriggerKind = "sign_off"
-	TriggerBackward          TriggerKind = "backward"
+	// TriggerChecksPassed is the judge's answer that a merged issue's close waits for nothing
+	// (record.CloseWait.Done, judgeClose): the one trigger out of verifying.
+	TriggerChecksPassed TriggerKind = "checks_passed"
+	TriggerSignOff      TriggerKind = "sign_off"
+	TriggerBackward     TriggerKind = "backward"
 )
 
 // EffectKind identifies the durable outbox consequences selected by a row. EffectSuspend is the
@@ -43,10 +46,14 @@ const (
 // HasOpenOrMergedPR is whether the issue's pull request record is open or merged. A merged record
 // counts: the work landed, the merge told the architect (pr-merged), and the workflow runs on. A
 // completion never moves an issue on a pull request closed without merging, nor with none recorded.
+// CloseWaits is whether the close of a merged issue waits for anything (record.CloseWaitOf, read
+// by closeWait at the merge): transition fills it for TriggerPullRequestMerged alone, and it picks
+// which of the merge's two rows the merge takes.
 type Snapshot struct {
 	Phase             phase.Phase
 	HasOpenOrMergedPR bool
 	GateOpen          bool
+	CloseWaits        bool
 }
 
 // Row is one declarative workflow transition. The engine interprets its effects transactionally.
@@ -63,6 +70,11 @@ func allow(Snapshot) bool { return true }
 // hasOpenOrMergedPR is the guard of the implementer's move on: a completion moves an issue only on
 // a pull request that is open or merged (Snapshot).
 func hasOpenOrMergedPR(s Snapshot) bool { return s.HasOpenOrMergedPR }
+
+// closeWaits and closeWaitsNot are the guards of the merge's two rows: a merge whose close waits
+// for anything enters verifying, and only a merge whose close waits for nothing closes the issue.
+func closeWaits(s Snapshot) bool    { return s.CloseWaits }
+func closeWaitsNot(s Snapshot) bool { return !s.CloseWaits }
 
 // Table is the table of today's line, phase.Order: every row an issue with no plan rows walks
 // (Walk), built once. TableOf(phase.Order) is the table the workflow had before a plan picked an
@@ -92,17 +104,16 @@ var stepRows = []struct {
 	{phase.Retro, TriggerRetroCompleted, allow, ""},
 }
 
-// TableOf is the complete transition table of an issue whose task walks line: the phases of its
-// steps in the task's order, which holds implementing, then retro and merging where the task
-// merges (plan.Line of a plan plan.Validate took). Rows, not switch-case scheduling, define every
-// phase change. Its rows, in this order: the gate's opening, out of admitted into the first phase
-// of the line; each phase's rows on its role's trigger (stepRows), the last step of a line with no
-// retro moving to done, since its task is done there; the merge, out of merging into done, where
-// the line holds it; and a backward row from each phase of the line to each phase before it in the
-// line (backwardRows). A head that conflicts with its base moves no phase (merge_forward.go). A row
-// into accepting starts nobody, because accepting's role is the tree's architect; every other row
-// into a phase of the line starts its role, and a row into done starts nobody. No row carries a
-// status of its own: every status a row writes is its target phase's, which PhaseStatus holds.
+// TableOf is the complete transition table for a task's line: its steps in task order, followed
+// by retro and merging if the task merges. In order it lists the gate's opening from admitted
+// to the first phase, the declared step rows, the merge and checks-passed rows where applicable,
+// then a backward row from each phase of the line to every earlier phase on the line.
+// The last step's pass on a line that does not merge moves the task to done.
+// The merge guard selects done if the close does not wait, and verifying if it does.
+// TriggerChecksPassed takes verifying to done. A head conflict moves no phase.
+// Accepting starts no worker because its role is the tree's architect. Verifying and done
+// start nobody either. Other target phases start their role. Rows carry no status of their own.
+// PhaseStatus supplies the Dispatch status of the phase the issue reaches.
 func TableOf(line []phase.Phase) []Row {
 	rows := []Row{{From: phase.Admitted, Trigger: TriggerGateOpened, Guard: allow, To: line[0], Effects: effectsInto(line[0])}}
 	for _, step := range stepRows {
@@ -123,11 +134,15 @@ func TableOf(line []phase.Phase) []Row {
 		}
 		rows = append(rows, Row{From: step.from, Trigger: step.trigger, Guard: step.guard, To: to, Effects: effectsInto(to)})
 	}
-	// The merger merges, and the merge is what ends merging: the daemon submits none and reads
-	// GitHub's merge of the pull request as the phase's own terminating fact.
+	// GitHub's merge terminates the phase. Only a task that merges has these rows.
 	if slices.Contains(line, phase.Merging) {
-		rows = append(rows, Row{From: phase.Merging, Trigger: TriggerPullRequestMerged, Guard: allow, To: phase.Done,
-			Effects: []EffectKind{EffectSuspend, EffectNotice, EffectLinger}})
+		rows = append(rows,
+			Row{From: phase.Merging, Trigger: TriggerPullRequestMerged, Guard: closeWaitsNot, To: phase.Done,
+				Effects: []EffectKind{EffectSuspend, EffectNotice, EffectLinger}},
+			Row{From: phase.Merging, Trigger: TriggerPullRequestMerged, Guard: closeWaits, To: phase.Verifying,
+				Effects: []EffectKind{EffectNotice}},
+			Row{From: phase.Verifying, Trigger: TriggerChecksPassed, Guard: allow, To: phase.Done,
+				Effects: []EffectKind{EffectSuspend, EffectNotice, EffectLinger}})
 	}
 	return append(rows, backwardRows(line)...)
 }

@@ -183,9 +183,9 @@ type podUpdateRig struct {
 	// restart builds afresh, as a restarted daemon builds its one pacer anew; nil is the pacing
 	// off.
 	wakePace func(supervise.Clock) supervise.WakePace
-	// pod is what the issue's live pod was built without (podUpdateRigOptions.pod), which a
-	// restart keeps: the pod is the store's and the cluster's, not the daemon's memory, so the
-	// second daemon's runtime answers it too.
+	// pod holds what the live pod was built without and its plan-slot drift answer
+	// (podUpdateRigOptions.pod). The pod does not belong to the daemon's memory, so the
+	// runtime after restart answers the same facts.
 	pod podFacts
 }
 
@@ -219,11 +219,10 @@ func newPodUpdateRig(t *testing.T, roles ...podUpdateRole) *podUpdateRig {
 // false while the project runs. It is set before the boot restores the first machine, as the
 // pacing is. nil is a project that is never paused.
 //
-// pod is what the issue's live pod was built without, as the runtime the sweep reads answers it
-// (runtime.IssuePodRoles and runtime.IssuePodTaskBranches, podRolesRuntime): each role the
-// deployment defined since, with that pod's uid, and the uid of a pod that lacks task-branch
-// adoption. It is set before the supervision is built, so no launch the boot restores reads
-// another runtime. The zero value is a pod built with every role and with task-branch adoption.
+// pod supplies the live pod's missing roles and slots by pod UID, the UID of a pod that lacks
+// task-branch adoption, and the drift answer for slots the plan names (podRolesRuntime).
+// The rig installs it before building supervision so every launch the boot restores reads it.
+// The zero value supplies every role, slot and branch capability, with no plan-slot drift.
 //
 // pauseStopped is the stop transaction a project pause's suspension ends in
 // (supervise.Deps.PauseStopped), as openSupervision hands the daemon's projectPause.stopped to its

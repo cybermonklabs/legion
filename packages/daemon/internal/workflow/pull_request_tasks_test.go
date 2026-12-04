@@ -201,14 +201,16 @@ func assertOpen(t *testing.T, pool *pgxpool.Pool, engine *Engine, key, after str
 }
 
 // A fact of a stopped task's pull request moves no task, and the merge of the pull request of the
-// task that merges closes the issue even where that task was stopped at its merge, as on the base:
-// the merge is the one fact GitHub never sends again, and it puts the work on main. Task a needs b,
-// so a is the plan's one task that merges (record.StoredPlan.MergingTask); a's pull request is #42
-// on the issue's branch and b's is #45 on legion/LEGION-208.b.
+// task that merges is taken even where that task was stopped at its merge: the merge is the one
+// fact GitHub never sends again, and it puts the work on main. The issue then waits in verifying
+// for the checks of its goal, as every last merge does (closeWait); a merge alone closes nothing.
+// Task a needs b, so a is the plan's one task that merges (record.StoredPlan.MergingTask); a's
+// pull request is #42 on the issue's branch and b's is #45 on legion/LEGION-208.b.
 //   - b stopped at its review while a waits on it: a person's request for changes on #45, a push
 //     to its head and its merge each leave a waiting and b stopped at its review, and the issue
 //     open.
-//   - a stopped at its merge, b done: the merge of #42 closes the issue and a is done.
+//   - a stopped at its merge, b done: the merge of #42 makes a done and moves the issue out of
+//     merging into verifying.
 //
 // The fault it catches is a merge handler that drops the merge of a stopped task, so an issue whose
 // task was stopped at its merge stays open for ever (its control: the handler drops that merge,
@@ -259,8 +261,8 @@ func TestAStoppedTasksPullRequestMovesNoTaskAndItsMergeClosesTheIssue(t *testing
 		a.state, a.place, b.state = record.TaskStopped, record.TaskPlace{Kind: record.PlaceMerge}, record.TaskDone
 		pool, engine, apply := seed(t, a, b, phase.Merging)
 		mustTake(t, "the merge of #42", apply("merged-42", intake.PullRequestMerged{Repo: "sjawhar/legion", Number: 42, MergeSHA: "merge-a", HeadSHA: "head"}))
-		if issue := issueOf(t, pool, engine, "LEGION-208"); issue.Phase != phase.Done {
-			t.Fatalf("after the merge of #42 LEGION-208 stands in %s at status %s, want done: the merge of the task that merges closes the issue though the task was stopped at its merge",
+		if issue := issueOf(t, pool, engine, "LEGION-208"); issue.Phase != phase.Verifying {
+			t.Fatalf("after the merge of #42 LEGION-208 stands in %s at status %s, want verifying: the merge of the task that merges is taken though the task was stopped at its merge",
 				issue.Phase, issue.Status)
 		}
 		if got := tasksOf(t, pool, engine, "LEGION-208")["a"]; got.State != record.TaskDone {

@@ -234,13 +234,14 @@ func mergingScopeOn(issue record.Issue, stored *record.StoredPlan) (TaskScope, e
 // mergeSlotsAsStood reads the run's merge slots, including left tasks. The issue's
 // pull request rows belong to its current generation; a clear removes the old rows.
 func (e *Engine) mergeSlotsAsStood(ctx context.Context, tx pgx.Tx, issue record.Issue, stored *record.StoredPlan) ([]string, error) {
-	var prs []record.PullRequest
-	if issue.Generation == stored.Version.Generation {
-		var err error
-		prs, err = e.store.TaskPullRequestRows(ctx, tx, issue.Key)
-		if err != nil {
-			return nil, err
-		}
+	merging := stored.TasksThatMerge(nil)
+	// A recorded merge can only add a task, so no row can change a full set.
+	if len(merging) == len(stored.Tasks) || issue.Generation != stored.Version.Generation {
+		return merging, nil
+	}
+	prs, err := e.store.TaskPullRequestRows(ctx, tx, issue.Key)
+	if err != nil {
+		return nil, err
 	}
 	return stored.TasksThatMerge(prs), nil
 }
@@ -292,7 +293,7 @@ func (e *Engine) pullRequestScope(ctx context.Context, tx pgx.Tx, issue record.I
 		return noPlanScope(issue), err
 	}
 	s, err := pullRequestScopeIn(issue, stored, pr)
-	if err != nil || pr.State != record.PullRequestMerged || pr.MergedIntoIssueBase {
+	if err != nil || !record.IssueMerged(&pr) {
 		return s, err
 	}
 	return e.scopeAtRecordedMerge(ctx, tx, s)
@@ -770,18 +771,7 @@ func (e *Engine) scopePullRequestRow(ctx context.Context, tx pgx.Tx, s TaskScope
 	if err != nil {
 		return nil, err
 	}
-	return s.pullRequestRowIn(prs), nil
-}
-
-// pullRequestRowIn finds the row for the scope's task among the issue's pull requests.
-func (s TaskScope) pullRequestRowIn(prs []record.PullRequest) *record.PullRequest {
-	task := s.pullRequestTask()
-	for i := range prs {
-		if prs[i].Task == task {
-			return &prs[i]
-		}
-	}
-	return nil
+	return pullRequestOfTaskIn(prs, s.pullRequestTask()), nil
 }
 
 // pullRequestTask is the task a pull request of s's task names (record.PullRequest.Task), which
@@ -932,6 +922,8 @@ func derivedStanding(issue record.Issue, tasks []Walk, keepsHold bool) (phase.Ph
 	at, hold := issuePhaseOfTasks(tasks)
 	switch {
 	case at == phase.Admitted && issue.Phase == phase.AwaitingPerson:
+		return issue.Phase, nil
+	case at == phase.Done && issue.Phase == phase.Verifying:
 		return issue.Phase, nil
 	case startHeldAt(tasks):
 		return phase.AwaitingChildren, nil

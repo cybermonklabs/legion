@@ -30,6 +30,34 @@ func TestABackwardMoveWithoutAStepNamesNoTaskWhileSeveralTasksMerge(t *testing.T
 	}
 }
 
+// A sign-off with no task makes no promise that admission returns a parent with no task at its wait.
+func TestASignOffOfAWaitingParentNamesNoTaskWhileSeveralTasksMerge(t *testing.T) {
+	t.Parallel()
+	pool := migratedPool(t)
+	engine := returnEngine()
+	root := cwSeedWaiting(t, pool, cwParent, phase.Reviewing)
+	seedMergingPair(t, pool, root, atMerge, atMerge, false)
+	mirrorChild(t, pool, cwChild, root.Key, "todo", 1)
+	before := issueOf(t, pool, engine, root.Key)
+	tasks := tasksOf(t, pool, engine, root.Key)
+	var entry record.StepEntry
+	onStored(t, pool, engine, root.Key, func(ctx context.Context, tx pgx.Tx, issue record.Issue) error {
+		var err error
+		entry, err = engine.store.OpenStep(ctx, tx, issue.Key)
+		return err
+	})
+	mustTake(t, "the sign-off without a task", applyFacts(t, pool, engine)("sign-off-without-task", intake.SignOff{
+		Issue: root.Key, By: claim.Token(treeRoleToken(t, root.Key, claim.RoleArchitect)), Entry: entry,
+	}))
+	if got := issueOf(t, pool, engine, root.Key); !reflect.DeepEqual(got, before) {
+		t.Fatalf("parent after the sign-off = %+v, want it unchanged from %+v", got, before)
+	}
+	if got := tasksOf(t, pool, engine, root.Key); !reflect.DeepEqual(got, tasks) {
+		t.Fatalf("tasks after the sign-off = %+v, want them unchanged from %+v", got, tasks)
+	}
+	assertOutboxKinds(t, pool, nil)
+}
+
 // A promotion has no phase work to give a role that works neither task. The control
 // restores the one-merge fallback, which fails the promotion's scope read.
 func TestAPromotionOfARoleWithoutAStepNamesNoTaskWhileSeveralTasksMerge(t *testing.T) {

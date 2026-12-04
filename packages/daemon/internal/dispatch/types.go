@@ -41,7 +41,8 @@ type Client interface {
 	IssueRow(ctx context.Context, key string) (Issue, error)
 	// IssueChildren reads one issue's direct children as Dispatch lists them, every status, icebox
 	// included, in Dispatch's order: GET /api/v2/issues/{key}?exclude=artifacts&include=children,
-	// the issue's row with its children and none of its documents. Where Dispatch refuses that
+	// the issue's row with its children and none of its documents. It is the close's read of the
+	// children beside its record (record.CheckReadAnswer.Children). Where Dispatch refuses that
 	// read as one it does not serve (IssueRow's rule), it reads GET
 	// /api/v2/issues/{key}?include=children, and on the same refusal of that read GET
 	// /api/v1/issues/{key}, which lists the children unasked, and returns the answer of the last
@@ -86,6 +87,15 @@ type Client interface {
 	// (envoy_dispatch_document_replacements_unguarded_total); a token behind the live document is
 	// still refused 409 PRECONDITION_FAILED.
 	UploadArtifact(ctx context.Context, key, name, content string) (slug string, err error)
+	// ArtifactToken reads the whole-document token and the version of the issue's document at
+	// slug, which an upload names to replace exactly what it read (UploadArtifactOver). A
+	// document the issue does not hold is ErrDocumentNotFound.
+	ArtifactToken(ctx context.Context, key, slug string) (DocumentToken, error)
+	// UploadArtifactOver writes a markdown document on the issue under name over the version whose
+	// token it names, and answers the slug Dispatch filed it under. An empty token names none, as
+	// the first write of a document does. A token the document moved past is refused with the
+	// token that stands (StaleDocument).
+	UploadArtifactOver(ctx context.Context, key, name, content, token string) (slug string, err error)
 	// EventsAfter is the issue's event log after a sequence, oldest first, each event as Dispatch
 	// serves it: the boot catch-up's read of what a root's durable stream may not have delivered.
 	EventsAfter(ctx context.Context, key string, after int64) ([]json.RawMessage, error)
@@ -354,14 +364,17 @@ type Issue struct {
 	Claim       *Claim
 	ClaimUnread bool
 	// Links is the issue's external links as the issue's row read lists them (IssueRow, its
-	// external_links), in Dispatch's order. It is empty for an issue with none, and for an Issue
-	// made from a listing (IssueSummary.Issue), which carries none.
+	// external_links), in Dispatch's order. The merge read takes a link to a pull request as a
+	// candidate of the issue's merge. It is empty for an issue with none, and for an Issue made from
+	// a listing (IssueSummary.Issue), which carries none.
 	Links []IssueLink
 }
 
 // IssueChild is one direct child of an issue as Dispatch's read of its children lists it (its
-// model.IssueChild): its key and its status, the only fields of Dispatch's child it keeps. The
-// JSON names are Dispatch's own, which the read decodes a child by.
+// model.IssueChild): its key and its status, the only fields of Dispatch's child it keeps, since
+// record.ChildOpen reads the status alone. The JSON names are Dispatch's own, which the read
+// decodes a child by, so the close's stored read (record.CheckRead.Answer) keeps a child as
+// Dispatch answered it.
 type IssueChild struct {
 	Key    string `json:"key"`
 	Status string `json:"status"`
@@ -399,9 +412,11 @@ func (c *Claim) Holder() string {
 // as GET /api/v1/issues/{key}/results answers it (its issueCheckResults): the issue, the
 // document's id, empty where the issue has none, and each check in document order. An issue with
 // no Verification document answers no check. The JSON names are Dispatch's own (its
-// model.CheckBlock, model.CheckBasis, model.CheckPassStands and model.PassStandsSubject). No
-// mechanism shares a value between this module and Dispatch's, so the spellings change together.
-// A field of Dispatch's answer that these types do not name is not decoded.
+// model.CheckBlock, model.CheckBasis, model.CheckPassStands and model.PassStandsSubject), and the
+// close's stored read (record.CheckRead.Answer) keeps the answer in them, so a stored read decodes
+// as the read did. No mechanism shares a value between this module and Dispatch's, so the
+// spellings change together. A field of Dispatch's answer that these types do not name is not
+// decoded.
 type IssueResults struct {
 	Issue                  string       `json:"issue"`
 	VerificationArtifactID string       `json:"verification_artifact_id"`
@@ -826,13 +841,37 @@ const (
 var ErrNoChangesRoute = errors.New("dispatch has no changes route")
 
 // ErrDocumentNotFound is a Dispatch that holds no document of the id a read of one document
-// names, GET /api/v1/artifacts/{id}/changes or GET /api/v1/artifacts/{id}/reviews: it answered
-// 404 ARTIFACT_NOT_FOUND (ArtifactNotFound), a document deleted since its gate recorded it. A
-// build without a route answers its router's own 404, whose code is not this one (NoRoute), so
-// the two stay apart and the reason recorded says which it was. ArtifactChanges and
-// ApprovedVersionBefore wrap it around Dispatch's own refusal, and a caller records what it asked
-// unreadable at once: a deleted document does not come back with a wait.
+// names, GET /api/v1/artifacts/{id}/changes or GET /api/v1/artifacts/{id}/reviews, or no
+// document of the slug a read of an issue's document names (ArtifactToken): it answered 404
+// ARTIFACT_NOT_FOUND (ArtifactNotFound), a document deleted since its gate recorded it, or one
+// never written. A build without a route answers its router's own 404, whose code is not this one
+// (NoRoute), so the two stay apart and the reason recorded says which it was. ArtifactChanges,
+// ApprovedVersionBefore and ArtifactToken wrap it around Dispatch's own refusal. A caller of the
+// first two records what it asked unreadable at once: a deleted document does not come back with
+// a wait.
 var ErrDocumentNotFound = errors.New("dispatch holds no such document")
+
+// DocumentToken is a document's whole-document token and the number of its newest version, as GET
+// /api/v1/issues/{key}/artifacts/{slug}/text answers them (ArtifactToken). The token is what an
+// upload names to replace the document it read (UploadArtifactOver). Version is 0 where Dispatch
+// names none.
+type DocumentToken struct {
+	Token   string
+	Version int
+}
+
+// StaleDocument is Dispatch's 409 PRECONDITION_FAILED to an upload that named a token of a version
+// that no longer stands (UploadArtifactOver). Current is the token of the version that stands,
+// which an upload names to replace it, and "" where Dispatch named none: a token named where no
+// document stands, or a document that has no token. Err is Dispatch's own refusal, which
+// PermanentRefusal reads as it reads any coded 409.
+type StaleDocument struct {
+	Current string
+	Err     *Error
+}
+
+func (e *StaleDocument) Error() string { return e.Err.Error() }
+func (e *StaleDocument) Unwrap() error { return e.Err }
 
 // ArtifactNotFound is Dispatch's own spelling of the 404 its artifact routes answer for an id
 // that names no artifact (packages/envoy/internal/dispatch/api/artifacts.go,

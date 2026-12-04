@@ -191,7 +191,7 @@ func flippingSlotIn(stands phase.Phase) record.SlotRule {
 // phases_up_to_review_test.go give it.
 func statusIn(stands phase.Phase) string {
 	switch stands {
-	case phase.Testing:
+	case phase.Testing, phase.Verifying:
 		return "testing"
 	case phase.Reviewing, phase.Accepting:
 		return "needs_review"

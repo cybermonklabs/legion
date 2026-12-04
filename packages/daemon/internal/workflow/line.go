@@ -368,6 +368,7 @@ func orderRank(p phase.Phase) int {
 // copy's phase is to, as it always was, and its one running step stands at to (record.RunningOf). A
 // move to where the task already stands writes nothing. s's copy and walk are moved together, so no
 // move of a task is written on a bare issue.
+// A move to verifying keeps the merged task's place, done, while the issue waits to close.
 func (e *Engine) moveTask(ctx context.Context, tx pgx.Tx, s *TaskScope, to phase.Phase, state record.TaskState) error {
 	issue, w := &s.issue, &s.walk
 	if !w.Stored {
@@ -377,7 +378,7 @@ func (e *Engine) moveTask(ctx context.Context, tx pgx.Tx, s *TaskScope, to phase
 	}
 	place := w.Place
 	switch to {
-	case phase.Done:
+	case phase.Done, phase.Verifying:
 		// The task keeps its place.
 	case phase.Admitted:
 		place = record.TaskPlace{}
@@ -394,6 +395,9 @@ func (e *Engine) moveTask(ctx context.Context, tx pgx.Tx, s *TaskScope, to phase
 		w.Place, w.State, w.Wait, w.WaitSince = place, state, record.StepWaitNone, nil
 	}
 	issue.Phase = record.PhaseAt(w.Line, place, state)
+	if to == phase.Verifying && issue.Phase == phase.Done {
+		issue.Phase = phase.Verifying
+	}
 	running, err := e.store.RunningSteps(ctx, tx, unheld(*issue))
 	if err != nil {
 		return err
@@ -443,9 +447,9 @@ func (e *Engine) ReleaseHeldTasks(ctx context.Context, tx pgx.Tx, issue record.I
 // its first step in awaiting_person over admitted; a parent that waits on its open Dispatch
 // children in awaiting_children over the phase of the start it holds of a running task, that
 // task's own start where the tasks hold starts of their own (Walk.HeldStart) and else
-// record.ChildrenWait.Start;
-// and a hold the release before wrote on the issue alone, where a task runs and none is held or
-// stopped, heldBeforeOver), a hold from the phase its tasks' hold is from. No hold is from
+// record.ChildrenWait.Start; a hold on the issue alone, where a task runs and none is held or
+// stopped, heldBeforeOver; and verifying, where the tasks derive done). A hold must be from the
+// phase its tasks' hold is from. No hold is from
 // awaiting_person or awaiting_children, which the issues table refuses (issues_held_from_check,
 // issues_children_wait_shape). The refusal names the phase the write stands in (a hold by the
 // phase it is from, a wait on children by the start it holds) and the task whose standing decides

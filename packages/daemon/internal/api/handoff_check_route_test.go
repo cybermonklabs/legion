@@ -85,7 +85,7 @@ func (c liveClaim) worksLook(t *testing.T, look int, openedAt time.Time) {
 	t.Helper()
 	var lookID string
 	if err := store.Transact(context.Background(), c.h.store.Pool(), func(ctx context.Context, tx pgx.Tx) error {
-		check, err := record.NewStore().ProductionCheck(ctx, tx, c.issue)
+		check, err := record.NewStore().ProductionCheckAt(ctx, tx, c.issue, openedAt)
 		if check != nil && check.Looks == look && check.OpenedAt.Equal(openedAt) {
 			lookID = check.CurrentLookID()
 		}
@@ -553,5 +553,45 @@ func TestACheckReportOfAReplacedChecksLookIsRefused(t *testing.T) {
 	}
 	if got := facts.recorded(); len(got) != 0 {
 		t.Fatalf("facts = %#v, want none", got)
+	}
+}
+
+func TestAReportOfTheFirstOfTwoOpenChecksClosesTheFirst(t *testing.T) {
+	h, _, _ := newWorkflowHarness(t, workflow.Config{Project: testProject, Repositories: testRepositories,
+		Steps: config.DesignGateRootIssues.Steps(), ProductionCheckRole: claim.RoleImplementer, ProductionCheckBound: 336 * time.Hour,
+		Clock: func() time.Time { return checkOpenedAt.Add(2 * time.Hour) }})
+	const issue = "LEGION-208"
+	seedIssueAt(t, h, issue, phase.Done)
+	first, second := checkOpenedAt, checkOpenedAt.Add(time.Hour)
+	lookIDs := [...]string{"FIRSTCHECKLOOKIDABCDEFGHIJ", "SECONDCHECKLOOKIDABCDEFGHI"}
+	if err := store.Transact(t.Context(), h.store.Pool(), func(ctx context.Context, tx pgx.Tx) error {
+		for i, opened := range []time.Time{first, second} {
+			if err := record.NewStore().PutProductionCheck(t.Context(), tx, record.ProductionCheck{
+				Issue: issue, Project: testProject, Tree: issue, Repo: "acme/widgets", Number: 42 + i, Role: claim.RoleImplementer,
+				OpenedAt: opened, BoundAt: opened.Add(336 * time.Hour), Looks: 1, LookOpen: true, LookWakeAt: &opened, Generation: 1,
+				LookID: lookIDs[i], LookIDLook: 1, LookIDOpenedAt: opened,
+			}); err != nil {
+				return err
+			}
+		}
+		return nil
+	}); err != nil {
+		t.Fatal(err)
+	}
+	implementer := newLiveClaim(t, h, issue, claim.RoleImplementer)
+	implementer.worksLook(t, 1, first)
+	completion(t, completeCheck(h, HandoffCompleteRequest{GrantID: implementer.grant(t), Summary: "driven in production", Verdict: "pass", LookID: lookIDs[0]}, first))
+	if err := store.Transact(t.Context(), h.store.Pool(), func(ctx context.Context, tx pgx.Tx) error {
+		checks, err := record.NewStore().ProductionChecksOf(t.Context(), tx, issue, 1)
+		if err != nil {
+			return err
+		}
+		if len(checks) != 2 || !checks[0].OpenedAt.Equal(first) || checks[0].Open() || checks[0].Outcome != record.CheckRecorded ||
+			!checks[1].OpenedAt.Equal(second) || !checks[1].Open() || !checks[1].LookOpen {
+			t.Fatalf("checks after the first pass = %+v, want the first recorded and the second still open at look 1", checks)
+		}
+		return nil
+	}); err != nil {
+		t.Fatal(err)
 	}
 }

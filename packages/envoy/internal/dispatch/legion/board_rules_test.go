@@ -103,6 +103,35 @@ func TestEachPhaseIsInOneColumn(t *testing.T) {
 	}
 }
 
+// TestTheWaitForAMergedIssuesChecksHasAColumnOfItsOwn: `verifying`, the phase a merged issue waits
+// in while its close waits for the checks of its Verification document, stands in a column of its
+// own, between Merging and Waiting on children. The phase words are written out here rather than
+// read from the constants, since what this holds is the table, not the spelling.
+//
+// A phase no column holds is a phase the board shows nowhere: its issue is on no card and its
+// hours are under no column. For `done` that is the point, the issue having left the workflow.
+// `verifying` is the one state this change creates, the state where work now waits that never
+// waited before, so a board that drew it under Merging would tell the operator the story before
+// this change — an issue in the merger's hands — and a board that drew it nowhere would hide the
+// change's whole effect from the one view an operator watches.
+func TestTheWaitForAMergedIssuesChecksHasAColumnOfItsOwn(t *testing.T) {
+	column, named := PhaseColumns["verifying"]
+	if !named || column != "verifying" {
+		t.Fatalf("PhaseColumns[\"verifying\"] = %q (named %v), want the column %q of its own", column, named, "verifying")
+	}
+	ids := make([]string, len(Columns))
+	for index, held := range Columns {
+		ids[index] = held.ID
+	}
+	at := slices.Index(ids, "verifying")
+	if at < 1 || at+1 >= len(ids) || ids[at-1] != ColumnMerging || ids[at+1] != ColumnAwaitingChildren {
+		t.Errorf("the columns are %v, want verifying between merging and awaiting_children", ids)
+	}
+	if held := Columns[at].Phases; !slices.Equal(held, []string{"verifying"}) {
+		t.Errorf("the verifying column holds the phases %v, want `verifying` alone", held)
+	}
+}
+
 // slotUseRow is one row of the slot rule's state table: the plain values its one reader, the
 // board's cards, passes, which are the whole input, and the use the rule answers.
 type slotUseRow struct {
@@ -135,6 +164,9 @@ var slotUseRows = []slotUseRow{
 	{"nobody is in a turn in retro", PhaseRetro, nil, underTheCap, false, SlotUseBetweenTurns},
 	{"a merger is in a turn", PhaseMerging, []string{"merger"}, underTheCap, false, SlotUseWorking},
 	{"a child of the tree works while the merge waits", PhaseAwaitingMerge, nil, underTheCap, true, SlotUseHeldChildren},
+	// A merged issue whose close waits for its checks holds no slot: the daemon gives none to
+	// `verifying`.
+	{"a merged issue waiting for its checks holds no slot", PhaseVerifying, nil, nil, false, ""},
 	// A parent waiting on its children keeps no slot: the daemon gives it none while it waits, so
 	// it carries no use, even while a child of its tree works.
 	{"a parent waits on its children", PhaseAwaitingChildren, nil, nil, true, ""},
@@ -279,6 +311,9 @@ var cardWaitingRows = []waitingRow{
 		reason: WaitingSlot, since: rulesEntered,
 	},
 	{name: "a root awaits its merge in its slot", in: WaitingInput{Phase: PhaseAwaitingMerge, Column: ColumnMerging, PhaseSince: &rulesEntered}},
+	// A merged issue whose close waits for its checks holds no slot and is in no line: it waits for
+	// none of the four reasons the rule names.
+	{name: "a merged issue waits for its checks in its own column", in: WaitingInput{Phase: PhaseVerifying, Column: ColumnVerifying, PhaseSince: &rulesEntered}},
 	{name: "a root at the design gate in its slot", in: WaitingInput{Phase: PhaseAdmitted, Column: ColumnDesign, PhaseSince: &rulesEntered}},
 	{name: "a held issue", in: WaitingInput{Phase: PhaseHeld, Column: ColumnHeld, PhaseSince: &rulesEntered}},
 	// An issue on no column carries no card, and the rule answers that it waits for nothing.
@@ -362,6 +397,7 @@ var columnRows = []columnRow{
 	{"the line names an issue in retro", PhaseRetro, nil, QueuedYes, ColumnRetro},
 	{"no block was read of an issue merging", PhaseMerging, nil, QueuedUnread, ColumnMerging},
 	{"the line names nobody of a root awaiting its merge", PhaseAwaitingMerge, underTheCap, QueuedNo, ColumnMerging},
+	{"the line names nobody of a merged issue waiting for its checks", PhaseVerifying, nil, QueuedNo, ColumnVerifying},
 	// A parent waiting on its children keeps its own column whatever the reader knows of the line:
 	// the daemon's blocked list names it while one of its children is open, no list names it once
 	// its last child closed, and a read that recorded no block knows neither.

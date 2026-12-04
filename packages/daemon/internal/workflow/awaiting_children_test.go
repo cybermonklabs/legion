@@ -683,7 +683,7 @@ func TestAReleaseOfAHoldWithAnOpenChildWaitsOnTheChildren(t *testing.T) {
 // reviewing or accepting (%[1]s, the start it holds) comes back once no child under it is open: as
 // testing, and to the start it holds only where its pull request merged during the wait
 // (ReturnFromChildren; dispatch://INFRA-3320 R12).
-const cwBackAsTesting = "goes back to testing by itself, or to %[1]s, the start it holds, if its pull request merged during the wait"
+const cwBackAsTesting = "goes back to testing by itself, or to %[1]s, the start it holds, if its pull request merged during the wait (a merge into another issue's branch is no merge of it)"
 
 // request_backward_move — the architect's and a worker's — and sign_off on a parent in
 // awaiting_children are refused WAITING_ON_CHILDREN, naming the open children and the start the
@@ -843,8 +843,8 @@ func TestAMoveOfATaskWritesTheOneStatusWhereItsTasksPutTheIssue(t *testing.T) {
 	}
 }
 
-// planOf is a plan of tasks, each of which has the steps `implementer reviewer`.
-func planOf(tasks ...record.PlanTask) *record.StoredPlan {
+// childrenPlanOf is a plan of tasks, each of which has the steps `implementer reviewer`.
+func childrenPlanOf(tasks ...record.PlanTask) *record.StoredPlan {
 	stored := &record.StoredPlan{Tasks: tasks, Steps: map[string][]record.PlanStep{}}
 	for _, task := range tasks {
 		stored.Steps[task.Task] = []record.PlanStep{{Task: task.Task, Position: 1, Role: "implementer"}, {Task: task.Task, Position: 2, Role: "reviewer"}}
@@ -877,12 +877,12 @@ func TestAWaitOnChildrenStandsOverTheStartOfAnyRunningTask(t *testing.T) {
 		start  phase.Phase
 		want   phase.Phase
 	}{
-		{name: "two tasks, the start of the later one's phase", stored: planOf(a, b, c), start: phase.Reviewing, want: phase.AwaitingChildren},
-		{name: "two tasks, the start of the earlier one's phase", stored: planOf(a, b, c), start: phase.Implementing, want: phase.AwaitingChildren},
-		{name: "two tasks, the start of a phase no task stands at", stored: planOf(a, b, c), start: phase.Testing, want: phase.Implementing},
-		{name: "one task, the start of its phase", stored: planOf(alone), start: phase.Reviewing, want: phase.AwaitingChildren},
-		{name: "one task, the start of another phase", stored: planOf(alone), start: phase.Implementing, want: phase.Reviewing},
-		{name: "one held task", stored: planOf(held), start: phase.Reviewing, want: phase.Held},
+		{name: "two tasks, the start of the later one's phase", stored: childrenPlanOf(a, b, c), start: phase.Reviewing, want: phase.AwaitingChildren},
+		{name: "two tasks, the start of the earlier one's phase", stored: childrenPlanOf(a, b, c), start: phase.Implementing, want: phase.AwaitingChildren},
+		{name: "two tasks, the start of a phase no task stands at", stored: childrenPlanOf(a, b, c), start: phase.Testing, want: phase.Implementing},
+		{name: "one task, the start of its phase", stored: childrenPlanOf(alone), start: phase.Reviewing, want: phase.AwaitingChildren},
+		{name: "one task, the start of another phase", stored: childrenPlanOf(alone), start: phase.Implementing, want: phase.Reviewing},
+		{name: "one held task", stored: childrenPlanOf(held), start: phase.Reviewing, want: phase.Held},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			t.Parallel()
@@ -927,8 +927,8 @@ func TestEachTaskOfAWaitingParentStandsAtTheStartItHolds(t *testing.T) {
 		stored *record.StoredPlan
 		want   map[string]phase.Phase
 	}{
-		{name: "b holds its start", stored: planOf(a, holding), want: map[string]phase.Phase{"a": phase.Reviewing, "b": phase.AwaitingChildren}},
-		{name: "no task holds a start", stored: planOf(a, b), want: map[string]phase.Phase{"a": phase.AwaitingChildren, "b": phase.AwaitingChildren}},
+		{name: "b holds its start", stored: childrenPlanOf(a, holding), want: map[string]phase.Phase{"a": phase.Reviewing, "b": phase.AwaitingChildren}},
+		{name: "no task holds a start", stored: childrenPlanOf(a, b), want: map[string]phase.Phase{"a": phase.AwaitingChildren, "b": phase.AwaitingChildren}},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			t.Parallel()
@@ -1113,6 +1113,87 @@ func TestTheReturnFromChildrenWritesTheStatusOfWhereItsTasksStandOnce(t *testing
 			if back.Phase != tc.stands || back.Status != PhaseStatus(tc.stands) || back.ChildrenWait != nil {
 				t.Fatalf("%s after the return stands in %s with status %q holding %+v, want %s with status %q, holding nothing",
 					root.Key, back.Phase, back.Status, back.ChildrenWait, tc.stands, PhaseStatus(tc.stands))
+			}
+		})
+	}
+}
+
+// A merge into another issue's branch does not exempt a parent from its open child's hold.
+func TestAParentWhosePullRequestMergedIntoAnotherIssuesBranchWaitsInAwaitingChildren(t *testing.T) {
+	t.Parallel()
+	for _, tc := range []struct {
+		name    string
+		stacked bool
+		want    phase.Phase
+	}{
+		{name: "merged into another issue's branch", stacked: true, want: phase.AwaitingChildren},
+		{name: "merged into main", want: phase.Reviewing},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			pool := migratedPool(t)
+			engine := testEngine(config.DesignGateRootIssues, nil)
+			cwSeedParent(t, pool, cwParent, phase.Testing, 42)
+			pr := record.PullRequest{State: record.PullRequestMerged, Issue: cwParent, Repo: "sjawhar/legion", Number: 42,
+				Branch: "legion/" + cwParent, Base: "main", HeadSHA: "head", MergeSHA: "merge", Failing: []string{}}
+			if tc.stacked {
+				pr.Base, pr.MergedIntoIssueBase = "legion/LEGION-300", true
+			}
+			seedPR(t, pool, pr)
+			seedMirrorChild(t, pool, cwChild, "todo", cwParent)
+
+			cwTransition(t, pool, engine, cwParent, TriggerTesterPassed, phase.Reviewing,
+				record.PhaseRow{Issue: cwParent, Role: claim.RoleTester, Verdict: "pass"}, "tested")
+
+			got := storedIssue(t, pool, cwParent)
+			if got.Phase != tc.want {
+				t.Fatalf("%s after the tester's pass = %s holding %+v, want %s", cwParent, got.Phase, got.ChildrenWait, tc.want)
+			}
+			if held := got.ChildrenWait != nil && got.ChildrenWait.Start == phase.Reviewing; held != tc.stacked {
+				t.Fatalf("%s holds %+v after the tester's pass, want the start of reviewing held %t", cwParent, got.ChildrenWait, tc.stacked)
+			}
+		})
+	}
+}
+
+// The return names only children whose own pull request merged, not stacked merges.
+func TestAReturnFromChildrenNamesNoChildWhosePullRequestMergedIntoAnotherIssuesBranch(t *testing.T) {
+	t.Parallel()
+	const sibling = "LEGION-210"
+	for _, tc := range []struct {
+		name    string
+		stacked bool
+		named   string
+	}{
+		{name: "one merged into main and one into another issue's branch", stacked: true, named: cwChild + " (pull request #43)"},
+		{name: "both merged into main", named: cwChild + " (pull request #43), " + sibling + " (pull request #44)"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			pool := migratedPool(t)
+			engine := returnEngine()
+			waited := cwAt.Add(-time.Hour)
+			cwSeedParent(t, pool, cwParent, phase.AwaitingChildren, 42, func(issue *record.Issue) {
+				issue.Status, issue.ChildrenWaitedAt = "in_progress", &waited
+				issue.ChildrenWait = &record.ChildrenWait{Start: phase.Implementing, Task: "Continue parent. Issue: " + cwParent + ". Phase: implementing.",
+					Reason: "a child is open", Since: waited, Children: []string{cwChild, sibling}}
+			})
+			stepChild(t, pool, cwChild, phase.Done, nil)
+			stepChild(t, pool, sibling, phase.Done, nil)
+			seedChildPR(t, pool, record.PullRequestMerged)
+			pr := record.PullRequest{State: record.PullRequestMerged, Issue: sibling, Repo: "sjawhar/legion", Number: 44,
+				Branch: "legion/" + sibling, Base: "main", HeadSHA: "head-44", MergeSHA: "merge-44", Failing: []string{}}
+			if tc.stacked {
+				pr.Base, pr.MergedIntoIssueBase = "legion/"+cwChild, true
+			}
+			seedPR(t, pool, pr)
+
+			returnsFromChildren(t, pool, engine, cwParent)
+
+			starts := roleStartsOf(t, pool, cwParent, claim.RoleImplementer)
+			want := "These Dispatch children of " + cwParent + " merged during the wait: " + tc.named + "."
+			if len(starts) != 1 || !strings.Contains(starts[0].Task, want) {
+				t.Fatalf("the implementer's starts after the return = %+v, want one whose task says %q", starts, want)
 			}
 		})
 	}

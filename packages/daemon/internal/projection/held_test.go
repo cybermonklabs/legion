@@ -57,7 +57,8 @@ func shutGate(root string) map[record.DesignStep]record.DesignGate {
 // Dispatch link holds, a parent whose own children are still open, an issue beneath an accepted
 // ancestor, a parent held before its retro for the issue beneath it, a task stopped in its merge,
 // an issue in accepting, retro or merging that nothing holds, which reads at_work
-// (record.HeldAtWork), and an issue none of the others is true of — and the rows are read from
+// (record.HeldAtWork), a merged issue in verifying whose close waits, which reads close_waits
+// (record.HeldCloseWaits), and an issue none of the others is true of — and the rows are read from
 // the projected state, which is where a reader meets them.
 //
 // Five controls stand beside them, each an issue that must take no held row. Two are the shapes
@@ -105,13 +106,15 @@ func TestEveryIssueInTheWorkflowHasAPlace(t *testing.T) {
 	gatedMember := treeMember("LEGION-161", "LEGION-160", "LEGION-160", "todo", phase.Admitted)
 	// A running tree under an open gate: its root waits for the one open child Dispatch shows
 	// under it, so the admission pass has taken its slot back for that wait and marked it
-	// (admit.releaseSlotsForWaits, record.Issue.ReleasedForWaitAt), and its members carry four of
-	// the words: LEGION-171 dispatch_blocker, LEGION-172 at_work, LEGION-173 accepted_ancestor and
-	// LEGION-174 unclassified. LEGION-172, in merging, is an ancestor the daemon has accepted
-	// (record.Accepted) and holds no slot, since merging keeps none (record.KeepsSlot); nothing
-	// of LEGION-173 under it starts while it stands in merging. LEGION-174 is the issue at work in
-	// implementing, a phase that keeps a slot, that holds no row and that the line does not
-	// place, and LEGION-175, at work holding one, is the plain slot holder.
+	// (admit.releaseSlotsForWaits, record.Issue.ReleasedForWaitAt), and its members carry five of
+	// the words: LEGION-171 dispatch_blocker, LEGION-172 at_work, LEGION-173 accepted_ancestor,
+	// LEGION-174 unclassified and LEGION-176 close_waits. LEGION-172, in merging, is an ancestor
+	// the daemon has accepted (record.Accepted) and holds no slot, since merging keeps none
+	// (record.KeepsSlot); nothing of LEGION-173 under it starts while it stands in merging.
+	// LEGION-174 is the issue at work in implementing, a phase that keeps a slot, that holds no row
+	// and that the line does not place, and LEGION-175, at work holding one, is the plain slot
+	// holder. LEGION-176, merged and waiting in verifying for its close, holds no slot and reads
+	// close_waits (record.HeldCloseWaits).
 	openRoot := treeRoot("LEGION-170", "todo", phase.Admitted)
 	openRoot.ReleasedForWaitAt = &releasedAt
 	blockedChild := treeMember("LEGION-171", "LEGION-170", "LEGION-170", "todo", phase.Admitted)
@@ -119,6 +122,7 @@ func TestEveryIssueInTheWorkflowHasAPlace(t *testing.T) {
 	beneathMerging := treeMember("LEGION-173", "LEGION-170", "LEGION-172", "todo", phase.Admitted)
 	unplaced := treeMember("LEGION-174", "LEGION-170", "LEGION-170", "in_progress", phase.Implementing)
 	slotHolder := treeMember("LEGION-175", "LEGION-170", "LEGION-170", "in_progress", phase.Implementing)
+	verifyingMember := treeMember("LEGION-176", "LEGION-170", "LEGION-170", "testing", phase.Verifying)
 	// A second running tree, whose root an unfinished Dispatch link names, so the pass has taken
 	// its slot back for that wait as well, and whose member waits for a child nobody has released.
 	linkedRoot := treeRoot("LEGION-180", "todo", phase.Admitted)
@@ -145,7 +149,7 @@ func TestEveryIssueInTheWorkflowHasAPlace(t *testing.T) {
 	store := projectionStore{
 		issues: []record.Issue{closedRoot, closedMember, parkedRoot, parkedMember, unlabelled, queuedRoot, underQueued,
 			askingRoot, askingMember, gatedRoot, gatedMember, openRoot, blockedChild, merging, beneathMerging, unplaced,
-			slotHolder, linkedRoot, parentOfOpen, answeredRoot, heldParent, childAtWork, stoppedTask, waitingRoot, waitingParent},
+			slotHolder, verifyingMember, linkedRoot, parentOfOpen, answeredRoot, heldParent, childAtWork, stoppedTask, waitingRoot, waitingParent},
 		slots: []record.Slot{
 			{Issue: "LEGION-150", Index: 0, AdmittedAt: projectedAt},
 			{Issue: "LEGION-160", Index: 1, AdmittedAt: projectedAt},
@@ -196,6 +200,7 @@ func TestEveryIssueInTheWorkflowHasAPlace(t *testing.T) {
 		{Issue: "LEGION-172", Reason: record.HeldAtWork},
 		{Issue: "LEGION-173", Reason: record.HeldAcceptedAncestor, HeldBy: []string{"LEGION-172"}},
 		{Issue: "LEGION-174", Reason: record.HeldUnclassified},
+		{Issue: "LEGION-176", Reason: record.HeldCloseWaits},
 		{Issue: "LEGION-181", Reason: record.HeldChildrenFirst, HeldBy: []string{"LEGION-182"}},
 		{Issue: "LEGION-186", Reason: record.HeldAwaitingChildren, HeldBy: []string{"LEGION-187"}},
 		{Issue: "LEGION-195", Reason: record.HeldChildrenBeforeRetro, HeldBy: []string{"LEGION-196"}},
@@ -259,14 +264,15 @@ func TestEveryIssueInTheWorkflowHasAPlace(t *testing.T) {
 
 	// heldBy is absent where no issue holds the one that waits — a root whose label is off, a task
 	// that was stopped, an issue the pass names nowhere — which is a nil slice the wire form then
-	// omits, and not an empty array. at_work is beside them: the accepted ancestor in merging
-	// reads it, and nothing holds it (record.HeldAtWork).
+	// omits, and not an empty array. at_work and close_waits are beside them: the accepted ancestor
+	// in merging reads at_work and nothing holds it (record.HeldAtWork), and the merged issue in
+	// verifying reads close_waits and nothing holds it either (record.HeldCloseWaits).
 	for _, row := range got.Admission.Held {
 		wire, err := json.Marshal(row)
 		if err != nil {
 			t.Fatalf("marshal the held row of %s: %v", row.Issue, err)
 		}
-		holds := !slices.Contains([]record.HeldReason{record.HeldLabelOff, record.HeldTaskStopped, record.HeldAtWork, record.HeldUnclassified}, row.Reason)
+		holds := !slices.Contains([]record.HeldReason{record.HeldLabelOff, record.HeldTaskStopped, record.HeldAtWork, record.HeldCloseWaits, record.HeldUnclassified}, row.Reason)
 		if (row.HeldBy != nil) != holds || strings.Contains(string(wire), `"heldBy"`) != holds {
 			t.Errorf("the held row of %s reads %s, want heldBy carried %t under the word %s", row.Issue, wire, holds, row.Reason)
 		}

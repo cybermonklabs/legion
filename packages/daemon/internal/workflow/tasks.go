@@ -126,6 +126,11 @@ func (e *Engine) startReady(ctx context.Context, tx pgx.Tx, issue record.Issue, 
 	// opening holds until the first task the gate's opening starts has written the plan node and
 	// the notice, each once.
 	opening := trigger == TriggerGateOpened
+	changing, err := e.carriedByChange(ctx, tx, issue, opening && len(ready) != 0)
+	if err != nil {
+		return err
+	}
+	startReason := withChangeReasons("", changing)
 	written := issue
 	// readAgain reads the issue and the plan again after a write of a task that wrote the issue
 	// too, the hold of a start, so the next task reads both as written.
@@ -194,9 +199,9 @@ func (e *Engine) startReady(ctx context.Context, tx pgx.Tx, issue record.Issue, 
 				return err
 			}
 		}
-		// The first start of a task names no pull request, as the move out of admitted never named
-		// one, and no report or reason.
-		if err := e.start(ctx, tx, s, role, record.WaitedStart{StepWaitFrom: from}); err != nil {
+		// No first start of a task names a pull request or report. At the gate of a next
+		// change each ready task gets the change's reasons, including if it waits for an agent.
+		if err := e.start(ctx, tx, s, role, record.WaitedStart{StepWaitFrom: from, StartReason: startReason}); err != nil {
 			return err
 		}
 		if err := e.queueMovedNews(ctx, tx, s.issue); err != nil {

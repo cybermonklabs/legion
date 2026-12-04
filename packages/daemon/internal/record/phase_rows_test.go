@@ -288,3 +288,63 @@ func TestEachTaskHandedOffIsReadFromItsOwnImplementersStep(t *testing.T) {
 		}
 	})
 }
+
+// The handed-off list follows LetsImplementationMove for an implementer handoff in implementing.
+// It lists issues with no pull request, a closed unmerged request, or a merge into another issue's
+// branch. An open pull request and one merged into the default branch are controls and are not listed.
+func TestTheHandedOffListReadsTheRuleOfLetsImplementationMove(t *testing.T) {
+	t.Parallel()
+	ctx := context.Background()
+	st := migratedStore(t)
+	records := NewStore()
+	type pullRequestOf struct {
+		state   PullRequestState
+		stacked bool
+	}
+	cases := []struct {
+		key   string
+		pr    *pullRequestOf
+		moves bool
+	}{
+		{key: "LEGION-340"},
+		{key: "LEGION-341", pr: &pullRequestOf{state: PullRequestOpen}, moves: true},
+		{key: "LEGION-342", pr: &pullRequestOf{state: PullRequestClosed}},
+		{key: "LEGION-343", pr: &pullRequestOf{state: PullRequestMerged}, moves: true},
+		{key: "LEGION-344", pr: &pullRequestOf{state: PullRequestMerged, stacked: true}},
+	}
+	var listed []string
+	inTx(t, st, func(tx pgx.Tx) {
+		for i, tc := range cases {
+			issue := issueFixture(tc.key)
+			must(t, records.PutIssue(ctx, tx, issue))
+			must(t, records.PutPhase(ctx, tx, PhaseRow{Issue: issue.Key, Role: claim.RoleImplementer, Claim: "implement-claim", HandoffCommit: "handoff"}))
+			var pr *PullRequest
+			if tc.pr != nil {
+				pr = &PullRequest{Issue: issue.Key, Repo: issue.Repo, Number: 40 + i, Branch: "legion/" + issue.Key, Base: issue.DefaultBranch,
+					HeadSHA: "handoff", Failing: []string{}, State: tc.pr.state}
+				if tc.pr.stacked {
+					pr.Base, pr.MergedIntoIssueBase = "legion/LEGION-341", true
+				}
+				must(t, records.PutPullRequest(ctx, tx, *pr))
+			}
+			if got := LetsImplementationMove(pr); got != tc.moves {
+				t.Errorf("LetsImplementationMove of %s's pull request %+v = %t, want %t", issue.Key, pr, got, tc.moves)
+			}
+			if !tc.moves {
+				listed = append(listed, issue.Key)
+			}
+		}
+	})
+	var got []string
+	inTx(t, st, func(tx pgx.Tx) {
+		handedOff, err := records.HandedOffWithoutOpenOrMergedPullRequest(ctx, tx, "LEGION")
+		must(t, err)
+		for _, issue := range handedOff {
+			got = append(got, issue.Issue.Key)
+		}
+	})
+	if !reflect.DeepEqual(got, listed) {
+		t.Fatalf("the issues handed off with no pull request that lets them move = %v, want %v: the issues whose pull request "+
+			"LetsImplementationMove lets nothing move", got, listed)
+	}
+}

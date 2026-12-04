@@ -96,7 +96,11 @@ func staleTesterCompletionAfterTheReturn(t *testing.T) {
 		if err != nil {
 			return err
 		}
-		return engine.ReturnFromChildren(ctx, tx, *issue)
+		moved, err := engine.ReturnFromChildren(ctx, tx, *issue)
+		if err == nil && !moved {
+			t.Errorf("the pass left %s waiting, want it taken back", parent)
+		}
+		return err
 	})
 
 	// Before the return's task reaches the tester, the stopped round's turn reports its completion

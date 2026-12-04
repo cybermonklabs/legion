@@ -440,8 +440,10 @@ func walkOfRunEnd(key string, stored *record.StoredPlan, task string, merging []
 		return Walk{}, false, nil
 	}
 	w, err := walkOfTask(key, stored, row, merging)
-	return w, err == nil, err
+	return w, true, err
 }
+
+const offWalkEndLine = "workflow: a run on no step of the walk of its run is ended"
 
 // endOffWalk ends row, an open run that is over and whose place no step of the walk of its own
 // generation holds: the plan rows that named its step are gone, as the way back of a rollback
@@ -460,7 +462,7 @@ func (e *Engine) endOffWalk(ctx context.Context, tx pgx.Tx, row record.IssueStep
 	if err != nil || !ended {
 		return err
 	}
-	e.logOnCommit(ctx, "workflow: a run on no step of the walk of its run is ended", "issue", row.Issue, "generation", row.Generation,
+	e.logOnCommit(ctx, offWalkEndLine, "issue", row.Issue, "generation", row.Generation,
 		"task", row.Place.Task, "kind", row.Place.Kind, "place", row.Place.Place, "result", end.Result,
 		"reason", "no step of the walk of its run holds its place: the plan rows that named its step are gone")
 	return nil

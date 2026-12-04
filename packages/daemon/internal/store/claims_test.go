@@ -16,6 +16,7 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/claim"
 	"github.com/sjawhar/legion/daemon/internal/ghrepo"
 	"github.com/sjawhar/legion/daemon/internal/phase"
+	"github.com/sjawhar/legion/daemon/internal/plan"
 	"github.com/sjawhar/legion/daemon/internal/record"
 	"github.com/sjawhar/legion/daemon/internal/runtime"
 	"github.com/sjawhar/legion/daemon/internal/supervise"
@@ -376,6 +377,39 @@ func TestADeliveryCarriesTheFactThatItNamesItsReviewRound(t *testing.T) {
 	}
 }
 
+// Where a task of a next change written before the generation's start at the branch ran starts the
+// working copy (supervise.Delivery.StartAt) reaches the store with the delivery and comes back from
+// it: before the start, with what the start answered, and with the mark that the architect was told
+// of a refusal. A restart between the queue and the send reads the start back and makes it first. A
+// task that starts nothing reads back with none, also over a delivery that had one.
+func TestADeliveryKeepsItsStartAtBranchThroughARestart(t *testing.T) {
+	t.Parallel()
+	ctx := context.Background()
+	store := migratedStore(t)
+	c := tmuxClaim("legion-LEGION-213-implementer")
+	if err := store.PutClaim(ctx, c); err != nil {
+		t.Fatalf("put claim: %v", err)
+	}
+	branch := runtime.StartAt{Bookmark: "legion/LEGION-213", Base: "main"}
+	started := runtime.StartedAt{Moved: true, From: strings.Repeat("a", 40), At: strings.Repeat("b", 40), BehindBase: true}
+	queued := at(1)
+	for _, put := range []supervise.Delivery{
+		{ID: "outbox:7", Task: "Implement the next change.", Phase: phase.Implementing, QueuedAt: queued, StartAt: supervise.StartAt{StartAt: branch}},
+		{ID: "outbox:7", Task: "Implement the next change.", Phase: phase.Implementing, QueuedAt: queued, StartAt: supervise.StartAt{StartAt: branch, Told: true}},
+		{ID: "outbox:7", Task: "Implement the next change.", Phase: phase.Implementing, QueuedAt: queued, StartAt: supervise.StartAt{StartAt: branch, Started: &started, Told: true}},
+		{ID: "outbox:8", Task: "Continue. Phase: implementing.", Phase: phase.Implementing, QueuedAt: queued},
+	} {
+		if err := store.PutDelivery(ctx, c.Token, put); err != nil {
+			t.Fatalf("put the delivery %s: %v", put.ID, err)
+		}
+		got := onlyClaim(t, store).Pending
+		if got == nil || got.ID != put.ID || got.StartAt.StartAt != put.StartAt.StartAt || got.StartAt.Told != put.StartAt.Told ||
+			(got.StartAt.Started == nil) != (put.StartAt.Started == nil) || got.StartAt.Started != nil && *got.StartAt.Started != *put.StartAt.Started {
+			t.Fatalf("the delivery read back = %+v, want %s with the start %+v", got, put.ID, put.StartAt)
+		}
+	}
+}
+
 // The look id a look's task gives (supervise.Delivery.LookID) reaches the store with the delivery
 // and comes back from it, through a re-put that replaces the delivery with a task of no look and
 // through one that brings the look's task back: a restarted daemon fences the task it reads back on
@@ -574,6 +608,29 @@ func TestAClaimsAgentResumeGenerationRoundTrips(t *testing.T) {
 		t.Fatalf("put claim again: %v", err)
 	}
 	sameClaim(t, onlyClaim(t, store), want)
+}
+
+// The agent whose session a claim holds (SessionAgent) is a column of its own: a daemon restarted
+// between a step's start and the next reads it back, and with it whether the next step's agent
+// takes that session or starts in one of its own. A claim records none until a start for a step's
+// agent reaches it, and a later start for another agent replaces it.
+func TestAClaimsSessionAgentRoundTrips(t *testing.T) {
+	t.Parallel()
+	ctx := context.Background()
+	store := migratedStore(t)
+	want := tmuxClaim("legion-LEGION-209-implementer")
+	if err := store.PutClaim(ctx, want); err != nil {
+		t.Fatalf("put claim: %v", err)
+	}
+	sameClaim(t, onlyClaim(t, store), want)
+
+	for _, agent := range []plan.AgentID{"step:1:a", "key:b"} {
+		want.SessionAgent = agent
+		if err := store.PutClaim(ctx, want); err != nil {
+			t.Fatalf("put claim of agent %s: %v", agent, err)
+		}
+		sameClaim(t, onlyClaim(t, store), want)
+	}
 }
 
 // The head a reviewer's launch gave it (ReviewLaunchHead) and that launch's generation

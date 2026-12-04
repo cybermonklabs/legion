@@ -3,9 +3,7 @@ package workflow
 import (
 	"context"
 	"fmt"
-	"log/slog"
 	"slices"
-	"strings"
 	"testing"
 	"time"
 
@@ -13,7 +11,6 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/intake"
 	"github.com/sjawhar/legion/daemon/internal/phase"
 	"github.com/sjawhar/legion/daemon/internal/record"
-	"github.com/sjawhar/legion/daemon/internal/testlog"
 )
 
 // Every move of the table that leaves a step names the end of the run it leaves: the result the
@@ -184,15 +181,12 @@ func TestParkingEndsTheRetroOnTheWalkOfTheTaskThatLeft(t *testing.T) {
 	t.Parallel()
 	const key = "LEGION-209"
 	r := newRetroRig(t)
-	var logged testlog.Buffer
-	r.engine.log = slog.New(slog.NewTextHandler(&logged, nil))
+	assertNoOffWalkEnd := r.watchOffWalkEnds(t)
 	r.root(t, phase.Implementing)
 	r.member(t, key, "LEGION-208", phase.Admitted, 43)
 	r.runTo(t, key, phase.Retro)
 	r.person(t, key, "backlog")
-	if text := logged.String(); strings.Contains(text, "a run on no step of the walk of its run is ended") {
-		t.Fatalf("the park ended a retro as off its walk:\n%s", text)
-	}
+	assertNoOffWalkEnd("the park")
 	start, end := runOf(stepWrites(t, r.pool, key), "retro", 0)
 	if !isEnd(end) || end.ID != start.ID || resultOf(end) != string(ResultStopped) {
 		t.Fatalf("the retro after parking: start %+v, end %+v; want one stopped end on its start's record", start, end)

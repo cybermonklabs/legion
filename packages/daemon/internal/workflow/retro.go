@@ -143,12 +143,9 @@ func (e *Engine) retroAtClose(ctx context.Context, tx pgx.Tx, issue record.Issue
 		return retroClosePlan{}, err
 	}
 	plan := retroClosePlan{run: newest.Generation, role: role, agent: agent}
-	switch {
-	case !newest.RetroHad():
+	if !newest.RetroHad() {
 		plan.kind = retroCloseOwed
 		return plan, nil
-	case newest.Generation != issue.Generation || issue.Phase != phase.Retro:
-		return retroClosePlan{}, nil
 	}
 	plan.retroStart = *newest.RetroStartedAt
 	w := rs.walk
@@ -161,7 +158,7 @@ func (e *Engine) retroAtClose(ctx context.Context, tx pgx.Tx, issue record.Issue
 			plan.retroStart = latest.StartedAt
 		}
 	}
-	run, err := e.store.RoleRun(ctx, tx, agent, issue.Key, role, issue.Generation)
+	run, err := e.store.RoleRun(ctx, tx, agent, issue, role)
 	if err != nil {
 		return retroClosePlan{}, err
 	}
@@ -532,18 +529,20 @@ func (e *Engine) finishRetroAfterClose(ctx context.Context, tx pgx.Tx, issue rec
 // (Engine.workerClaim), the claim the check's close stops (closeCheck). The pod goes with an
 // IssueSuspend, unless the check is still open: its close writes the suspension.
 func (e *Engine) stopIssueAfterRetro(ctx context.Context, tx pgx.Tx, issue, root record.Issue, ended record.RunRetro) error {
-	check, err := e.store.ProductionCheck(ctx, tx, issue.Key)
+	open, err := e.store.OpenProductionChecksOfIssue(ctx, tx, issue.Key)
 	if err != nil {
 		return err
 	}
-	checking := check != nil && check.Open()
 	checks := false
-	if checking {
+	for _, check := range open {
 		worker, err := e.workerClaim(ctx, tx, issue, check.Role)
 		if err != nil {
 			return err
 		}
 		checks = worker == ended.Agent
+		if checks {
+			break
+		}
 	}
 	reason := fmt.Sprintf("the retro after %s's close ended %s", issue.Key, ended.Outcome)
 	if slot, ok := ended.Agent.Slot(); ok && !checks {
@@ -552,10 +551,10 @@ func (e *Engine) stopIssueAfterRetro(ctx context.Context, tx pgx.Tx, issue, root
 			return err
 		}
 	}
-	if checking {
+	if len(open) > 0 {
 		return nil
 	}
-	return e.enqueue(ctx, tx, issue.Key, record.IssueSuspend{Tree: issue.Tree, Generation: issue.Generation, TreeGeneration: root.Generation})
+	return e.enqueue(ctx, tx, issue.Key, record.IssueSuspend{Tree: issue.Tree, Generation: issue.Generation, TreeGeneration: root.TreeRun()})
 }
 
 // stopTreeAfterRetro stops what root's tree kept for its retros after a close, once one of them
@@ -619,14 +618,14 @@ func (e *Engine) stopTreeAfterRetro(ctx context.Context, tx pgx.Tx, root record.
 // suspendRootPod queues the IssueSuspend of root's pod, unless a production check of root is
 // open: that check's close writes the suspension.
 func (e *Engine) suspendRootPod(ctx context.Context, tx pgx.Tx, root record.Issue) error {
-	check, err := e.store.ProductionCheck(ctx, tx, root.Key)
+	open, err := e.store.OpenProductionChecksOfIssue(ctx, tx, root.Key)
 	if err != nil {
 		return err
 	}
-	if check != nil && check.Open() {
+	if len(open) > 0 {
 		return nil
 	}
-	return e.enqueue(ctx, tx, root.Key, record.IssueSuspend{Tree: root.Tree, Generation: root.Generation, TreeGeneration: root.Generation})
+	return e.enqueue(ctx, tx, root.Key, record.IssueSuspend{Tree: root.Tree, Generation: root.Generation, TreeGeneration: root.TreeRun()})
 }
 
 // suspendArchitectAfterRetros leaves the stop of root's architect, in a tree inside its linger, to
@@ -838,13 +837,14 @@ func (e *Engine) architectBack(ctx context.Context, tx pgx.Tx, root record.Issue
 	return run.Claim != nil && run.Claim.State != supervise.StateRetired, nil
 }
 
-// architectRun is the queued rows and the claim of root's own architect at root's generation.
+// architectRun is the queued rows and the claim of root's own architect, read as root's record
+// stands (record.RunKey): its starts at the run they serve, its other rows at root's generation.
 func (e *Engine) architectRun(ctx context.Context, tx pgx.Tx, root record.Issue) (record.RoleRun, error) {
 	token, err := stepClaim(root, root.Key, claim.RoleArchitect)
 	if err != nil {
 		return record.RoleRun{}, err
 	}
-	return e.store.RoleRun(ctx, tx, token, root.Key, claim.RoleArchitect, root.Generation)
+	return e.store.RoleRun(ctx, tx, token, root, claim.RoleArchitect)
 }
 
 // retroWake wakes the architect of a tree root whose claim the tree's close suspended, or the
@@ -872,7 +872,7 @@ func (e *Engine) retroWake(ctx context.Context, tx pgx.Tx, held supervise.Claim)
 	if _, architect, err := RetroWakeOf(ctx, e.store, tx, *root, token, e.now()); err != nil || !architect {
 		return err
 	}
-	run, err := e.store.RoleRun(ctx, tx, token, root.Key, claim.RoleArchitect, root.Generation)
+	run, err := e.store.RoleRun(ctx, tx, token, *root, claim.RoleArchitect)
 	if err != nil {
 		return err
 	}

@@ -716,7 +716,7 @@ func (r *childrenWaiter) Apply(ctx context.Context, tx pgx.Tx, fact intake.Fact)
 // or before that start, or to that start.
 func TestTheOperatorsRetryThatMovesTheIssueToAwaitingChildrenSaysItWaits(t *testing.T) {
 	const pastImplementing = "the daemon takes it back by itself to the first step of its walk after implementing, where that step stands at or before that start (testing on today's line)," +
-		" or to that start where the walk holds none or its pull request merged during the wait,"
+		" or to that start where the walk holds none or its pull request merged during the wait (a merge into another issue's branch is no merge of it),"
 	for _, tc := range []struct {
 		role claim.Role
 		from phase.Phase

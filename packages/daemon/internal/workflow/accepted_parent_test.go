@@ -37,11 +37,11 @@ func signOffNow(t *testing.T, pool *pgxpool.Pool, id, key string) intake.Result 
 }
 
 // A6. A parent is accepted after its children: sign_off is refused while any issue beneath the
-// one being accepted is still in the workflow, naming each of them, and is taken once the last
-// of them leaves, since a parent is accepted only once no issue beneath it is still in the
-// workflow. A parent is accepted once its checks pass on a base commit that carries its
-// children's merges, so accepting it first would send a head to the merge queue that no check ran
-// with that work.
+// one being accepted has work still to happen, in the workflow and not waiting in verifying
+// (record.WorkBeneath), naming each of them, and is taken once the last of them leaves, since a
+// parent is accepted only once the work of every issue beneath it has happened. A parent is
+// accepted once its checks pass on a base commit that carries its children's merges, so accepting
+// it first would send a head to the merge queue that no check ran with that work.
 func TestSignOffIsRefusedWhileAnIssueBeneathIsInTheWorkflow(t *testing.T) {
 	t.Parallel()
 	pool := migratedPool(t)
@@ -260,16 +260,17 @@ func leave(t *testing.T, pool *pgxpool.Pool, key string, at phase.Phase, status 
 }
 
 // A6, the recorded departure. A child the daemon itself holds at admitted beneath an ancestor it
-// has already accepted does not refuse that ancestor's sign-off. Without the exclusion the rules
-// deadlock: the child is pinned at admitted while the ancestor is accepted, and the ancestor cannot
-// be accepted or closed while the child is in the workflow. Decided by this tree's architect on
-// dispatch://INFRA-980/comment/d642164a-31d2-4d6c-ae5e-4da5dd0b9104.
+// has already accepted does not refuse that ancestor's sign-off. The exclusion was made while a
+// root whose pull request merged waited in merging, when without it the rules deadlocked: the
+// child was pinned at admitted while the ancestor was accepted, and the ancestor could not be
+// accepted or closed while the child was in the workflow (record.OpenBeneath). Decided by this
+// tree's architect on dispatch://INFRA-980/comment/d642164a-31d2-4d6c-ae5e-4da5dd0b9104.
 func TestAChildHeldUnderAnAcceptedAncestorDoesNotRefuseThatAncestorsSignOff(t *testing.T) {
 	t.Parallel()
 	pool := migratedPool(t)
-	// The root's own pull request has merged, and the root stands in merging, waiting for the
-	// rest of its tree. LEGION-209 is in accepting beneath it, and LEGION-300, a person's todo
-	// under LEGION-209, stands at admitted held by the root above it.
+	// The root stands in merging, a phase the daemon has accepted (record.AcceptedPhase).
+	// LEGION-209 is in accepting beneath it, and LEGION-300, a person's todo under LEGION-209,
+	// stands at admitted held by the root above it.
 	seedIssue(t, pool, record.Issue{Key: "LEGION-208", Repo: "sjawhar/legion", DefaultBranch: "main", GitHubRepo: "sjawhar/legion",
 		Tree: "LEGION-208", Project: "LEGION", Title: "root", Phase: phase.Merging, Generation: 1, Status: "needs_review", Rank: "U"})
 	seedBeneath(t, pool, "LEGION-209", "LEGION-208", "LEGION-208", phase.Accepting, "needs_review")
@@ -285,7 +286,7 @@ func TestAChildHeldUnderAnAcceptedAncestorDoesNotRefuseThatAncestorsSignOff(t *t
 		t.Fatalf("LEGION-209 = %s, %v; want retro", at, err)
 	}
 	// The hold stands, and is now the nearer ancestor's: the sign-off put LEGION-209 in retro,
-	// so LEGION-300 waits for it as well as for the merged root above it. It is still in the
+	// so LEGION-300 waits for it as well as for the root in merging above it. It is still in the
 	// workflow for every other reading.
 	if got := record.AcceptedAncestor(*issueRecord(t, pool, "LEGION-300"), treeByKey(t, pool, "LEGION-208")); got != "LEGION-209" {
 		t.Fatalf("the accepted ancestor of LEGION-300 = %q, want the issue just accepted above it, LEGION-209", got)
@@ -341,6 +342,68 @@ func TestCloseRootIsRefusedWhileAnIssueBeneathIsInTheWorkflow(t *testing.T) {
 		t.Fatalf("close_root once the issue beneath left = %+v, want it accepted", result.Refusal)
 	}
 	assertPhase(t, pool, phase.Done)
+}
+
+// close_root answers the two questions of the close of a tree that started no phase as the rest of
+// the close does. A root's merge refuses it (CLOSE_AFTER_MERGE) only where this generation's work
+// merged: a root re-run at admitted keeps the snapshot of an earlier generation's merge, which no
+// clear touches, and read from that snapshot alone its architect's close was refused with the false
+// reason that the checks of its goal close it, though no check of this generation ever will. And a
+// child beneath the root that waits in verifying holds the close (D10, OpenBeneath): the close
+// lingers the tree, and that child's checks and next change have still to happen in it. The
+// control is the same root on its own open next change, which its merge does refuse.
+func TestCloseRootReadsThisGenerationsMergeAndAChildInVerifying(t *testing.T) {
+	t.Parallel()
+	closeNow := func(t *testing.T, pool *pgxpool.Pool, id string) intake.Result {
+		t.Helper()
+		result, err := intake.ApplyFact(context.Background(), pool, "api", id, intake.CloseRoot{Issue: "LEGION-208", Reason: "moot"},
+			testEngine(config.DesignGateRootIssues, nil), admissionStub{})
+		if err != nil {
+			t.Fatalf("apply %s: %v", id, err)
+		}
+		return result
+	}
+	rerunRoot := func(t *testing.T, nextChange uint64) *pgxpool.Pool {
+		t.Helper()
+		pool := migratedPool(t)
+		seedIssue(t, pool, record.Issue{Key: "LEGION-208", Repo: "sjawhar/legion", DefaultBranch: "main", GitHubRepo: "sjawhar/legion",
+			Tree: "LEGION-208", Project: "LEGION", Title: "root", Phase: phase.Admitted, Generation: 2, Status: "in_progress", Rank: "U",
+			NextChange: nextChange})
+		seedRecord(t, pool, func(tx pgx.Tx) error {
+			_, err := record.NewStore().PutMergeSnapshot(context.Background(), tx, "LEGION-208", record.Merge{Number: 41, Head: "abc", SHA: "def",
+				Base: "main", Repo: "sjawhar/legion"})
+			return err
+		})
+		return pool
+	}
+	t.Run("a root re-run after an earlier merge closes", func(t *testing.T) {
+		t.Parallel()
+		pool := rerunRoot(t, 0)
+		if result := closeNow(t, pool, "close-rerun"); result.Refusal != nil {
+			t.Fatalf("close_root of a root re-run after an earlier generation's merge = %+v, want it closed: nothing of this generation merged", result.Refusal)
+		}
+		assertPhase(t, pool, phase.Done)
+	})
+	t.Run("control: a root on its own next change is refused", func(t *testing.T) {
+		t.Parallel()
+		pool := rerunRoot(t, 2)
+		if result := closeNow(t, pool, "close-change"); result.Refusal == nil || result.Refusal.Code != "CLOSE_AFTER_MERGE" {
+			t.Fatalf("close_root of a root whose next change is open = %+v, want 409 CLOSE_AFTER_MERGE", result.Refusal)
+		}
+		assertPhase(t, pool, phase.Admitted)
+	})
+	t.Run("a child beneath in verifying holds the close", func(t *testing.T) {
+		t.Parallel()
+		pool := migratedPool(t)
+		seedIssue(t, pool, record.Issue{Key: "LEGION-208", Repo: "sjawhar/legion", DefaultBranch: "main", GitHubRepo: "sjawhar/legion",
+			Tree: "LEGION-208", Project: "LEGION", Title: "root", Phase: phase.Admitted, Generation: 1, Status: "in_progress", Rank: "U"})
+		seedBeneath(t, pool, "LEGION-209", "LEGION-208", "LEGION-208", phase.Verifying, "testing")
+		if result := closeNow(t, pool, "close-verifying"); result.Refusal == nil || result.Refusal.Code != "SIGNOFF_CHILD_IN_WORKFLOW" ||
+			!strings.Contains(result.Refusal.Message, "LEGION-209") {
+			t.Fatalf("close_root with a child beneath in verifying = %+v, want 409 SIGNOFF_CHILD_IN_WORKFLOW naming LEGION-209", result.Refusal)
+		}
+		assertPhase(t, pool, phase.Admitted)
+	})
 }
 
 // A6. A person's move of an issue to todo beneath an ancestor the daemon has already accepted is
@@ -425,11 +488,11 @@ func TestTheNoticeOfATodoUnderAnAcceptedAncestorNamesTheHeadItsLastStepPassed(t 
 // The texts the daemon sends an architect about children still in the workflow tell it how a child
 // leaves: by the architect's own status write in Dispatch (record.EndChildRule), and never by an
 // operation the daemon no longer serves or by the old word for the move (dispatch://INFRA-3178 R6).
-// The sign_off and close_root refusals, the pr-merged notice, the pr-merged notice of a merge
-// into another base and the retro-held notice of a parent held before its retro for the issues
-// beneath it also say that a status the architect wrote counts only once the daemon has taken
-// it, because the Dispatch event that carries it can reach the daemon after the architect calls
-// again. The children-first notice ends a child, released or not,
+// The sign_off and close_root refusals, the pr-merged notice of a merge into another base and the
+// retro-held notice of a parent held before its retro for the issues beneath it also say that a
+// status the architect wrote counts only once the daemon has taken it, because the Dispatch event
+// that carries it can reach the daemon after the architect calls again. The children-first notice
+// ends a child, released or not,
 // by the same write. The why the daemon posts beside a person's todo on a held parent is for that
 // person, and carries none of this (heldParentWait's reason, held in restart_task_test.go). Each
 // row holds only that much of the wording.
@@ -461,16 +524,6 @@ func TestTheRefusalsOverChildrenInTheWorkflowNameTheStatusWrite(t *testing.T) {
 				t.Fatalf("close_root with an issue beneath = %+v, %v; want SIGNOFF_CHILD_IN_WORKFLOW", result.Refusal, err)
 			}
 			return result.Refusal.Message
-		}},
-		{"pr-merged", true, func(t *testing.T) string {
-			rig := seedMergedRoot(t, record.Issue{Key: "LEGION-209", Phase: phase.Implementing, Status: "in_progress"})
-			for _, notice := range architectNotices(t, rig.pool) {
-				if notice.Kind == "pr-merged" {
-					return notice.Reason
-				}
-			}
-			t.Fatalf("no pr-merged notice after a merge that waits for LEGION-209")
-			return ""
 		}},
 		{"pr-merged into a stacked base", true, func(*testing.T) string {
 			return otherIssueBaseReason(record.Issue{Key: "LEGION-209", Tree: "LEGION-208", DefaultBranch: "main"},

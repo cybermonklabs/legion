@@ -16,7 +16,7 @@ Read, against the goal, every check and every requirement:
 
 1. where a tester step comes before your acceptance, the tester's handoff: `dispatch handoff-read --issue <issue> --phase test`;
 
-2. `dispatch results --issue <issue>`: whether a pass stands for each `before_merge` check at the head the step before your acceptance passed;
+2. `dispatch results --issue <issue>`, the results recorded against the issue's checks: whether a pass stands for each `before_merge` check at the head the step before your acceptance passed;
 
 3. where a reviewer step comes before your acceptance, the reviewer's approval of the head its Legion footer names, never its `commit_id` (`skill://legion-worker/references/merge-gate.md`), and each claim of its prose, against the code at that head;
 
@@ -30,14 +30,14 @@ Read, against the goal, every check and every requirement:
 
 - A `catch-up` naming an issue waiting for your acceptance, or its `owner-step`, is its wake: the `phase-finished` may never have reached you.
 
-- `SIGNOFF_CHILD_IN_WORKFLOW` names each issue beneath still in the workflow: run each to done, and sign off again.
+- `SIGNOFF_CHILD_IN_WORKFLOW` names issues beneath in the workflow and not in `verifying`; run each to done and sign off.
 
 - A finding ask holds the acceptance: one a worker sent you, or one `dispatch read` lists under `Open asks:` whose question opens `Finding from ` or `Clear defect from `.
   Follow it (`dispatch follow --ask <id>`) and publish its reference to the controller topic.
   Accept only once it is resolved, or carries the controller's reply (`Filed dispatch://` or `Not filed:`):
   a closed issue hides its open questions from the controller.
 
-- No `after_merge` result is asked here; the production check records it after the close.
+- No `after_merge` result is asked here; the production check records it after the merge.
 
 ## The last round
 
@@ -103,7 +103,7 @@ When GitHub refuses its `resolveReviewThread`, open a `dispatch ask` with the th
 
 ## The close
 
-The merge closes the issue (`done`).
+The merge puts the issue in `verifying`; the daemon closes it (`done`) once each of its checks passes.
 A root's close lingers the tree for `linger_hours`.
 
 ## Hand-over at a root's linger

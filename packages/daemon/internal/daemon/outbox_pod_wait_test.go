@@ -24,34 +24,52 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/workspace"
 )
 
-// podFacts is what the fake runtime's issue pod was built without: lacks names each lacked role
-// with the uid of the pod (runtime.IssuePodRoles), and lacksTaskBranch names the uid of the pod
-// that lacks task-branch adoption (runtime.IssuePodTaskBranches). The zero value is a pod built
-// with every role and with task-branch adoption.
+// podFacts is what the fake runtime's issue pod was built without. lacks maps missing role and
+// slot keys to pod UIDs (runtime.IssuePodRoles). lacksTaskBranch is the UID of the pod that cannot
+// adopt a task's branch (runtime.IssuePodTaskBranches). slotsDrift answers drift for slots the
+// plan names. Nil answers no drift. The zero value supplies every role, slot and branch capability.
 type podFacts struct {
 	lacks           map[claim.Role]string
 	lacksTaskBranch string
+	slotsDrift      func(issue, podUID string) (runtime.DriftReasons, error)
 }
 
-// over is the runtime rt answering f (podRolesRuntime), and rt itself where f names no lacked role
-// and no pod that lacks task-branch adoption.
+// over installs the same pod facts at initial boot and at restart. It returns rt itself when
+// f has no pod facts to report.
 func (f podFacts) over(rt *fake.Runtime) runtime.Runtime {
-	if f.lacks == nil && f.lacksTaskBranch == "" {
+	if f.lacks == nil && f.lacksTaskBranch == "" && f.slotsDrift == nil {
 		return rt
 	}
 	return podRolesRuntime{Runtime: rt, podFacts: f}
 }
 
-// podRolesRuntime is the fake runtime with an issue pod built before some roles of the
-// deployment or before task-branch adoption, as its podFacts say.
+// podRolesRuntime reads missing roles, slots and task-branch adoption from podFacts. A test
+// can also set slotsDrift to answer which slots named by the plan the pod lacks.
 type podRolesRuntime struct {
 	*fake.Runtime
 	podFacts
 }
 
-func (r podRolesRuntime) PodLacksRole(_ string, role claim.Role) (string, bool) {
-	pod, lacks := r.lacks[role]
-	return pod, lacks
+func (r podRolesRuntime) PodSlotsDrift(_ context.Context, issue, podUID string) (runtime.DriftReasons, error) {
+	if r.slotsDrift == nil {
+		return nil, nil
+	}
+	return r.slotsDrift(issue, podUID)
+}
+
+func (r podRolesRuntime) PodLacks(_ string, slot claim.Agent, role claim.Role) (string, runtime.PodLack) {
+	var pod string
+	lack := runtime.PodLacks(func(name claim.Role) bool {
+		uid, lacks := r.lacks[name]
+		if lacks {
+			pod = uid
+		}
+		return lacks
+	}, slot, role)
+	if !lack.Any() {
+		return "", lack
+	}
+	return pod, lack
 }
 
 func (r podRolesRuntime) PodLacksTaskBranch(_ string) (string, bool) {
@@ -72,8 +90,9 @@ func podWaitRunner(t *testing.T, lacks map[claim.Role]string) (*outbox, *supervi
 	putOutboxIssue(t, pool, records, issue)
 	sup, rt := newOutboxSupervisor(t, "legion", t.TempDir())
 	sup.deps.Runtime = podRolesRuntime{Runtime: rt, podFacts: podFacts{lacks: lacks}}
-	sup.store = outboxTreeStore(t, pool, issue.Key)
-	runner := &outbox{log: quietLogger(), pool: pool, dispatchProject: "LEGION", records: records, supervisor: sup, tokens: outboxTokens{}, project: "legion", stateDir: t.TempDir(),
+	st := outboxTreeStore(t, pool, issue.Key)
+	sup.store = st
+	runner := &outbox{log: quietLogger(), pool: pool, dispatchProject: "LEGION", records: records, supervisor: sup, trees: st, tokens: outboxTokens{}, project: "legion", stateDir: t.TempDir(),
 		now: time.Now,
 		provision: func(context.Context, workspace.Request) (workspace.Workspace, error) {
 			return workspace.Workspace{Dir: t.TempDir(), Bookmark: "legion/LEGION-208"}, nil

@@ -322,7 +322,11 @@ func TestAParentReturningFromItsChildrenIsToldItsAcceptance(t *testing.T) {
 		if err != nil {
 			return err
 		}
-		return engine.ReturnFromChildren(ctx, tx, *issue)
+		moved, err := engine.ReturnFromChildren(ctx, tx, *issue)
+		if err == nil && !moved {
+			t.Errorf("the pass left %s waiting, want it taken back", cwParent)
+		}
+		return err
 	})
 
 	if got := issueAt(t, pool, cwParent); got != phase.Accepting {

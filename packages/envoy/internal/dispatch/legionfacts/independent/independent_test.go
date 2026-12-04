@@ -650,6 +650,113 @@ func TestAStepOfADeploymentRoleReadsAlikeOnBothSides(t *testing.T) {
 	}
 }
 
+// TestAWaitInVerifyingReadsAlikeOnBothSides is R1's check over the phase `verifying`, which the
+// history of the first check above never reaches: an issue whose pull request merged and whose
+// close waits for the checks of its Verification document stands there, and both sides put those
+// hours under a part of their own. VER-1 implements for 3 h, merges for 1 h and waits in
+// `verifying` from hour 4 to the read's end at hour 8. VER-2 implements for 2 h, waits in
+// `verifying` from hour 2 and closes on its checks at hour 5, so 3 h are under `verifying` and
+// its work time ends at its close.
+//
+// It fails where the two sides disagree on any fact of the two issues, where either side holds
+// facts the other does not, and where either side does not put an issue's hours in verifying
+// under `verifying`, so two sides that both lost the phase to `other` cannot pass as agreeing.
+func TestAWaitInVerifyingReadsAlikeOnBothSides(t *testing.T) {
+	database := storetest.Open(t)
+	ctx := t.Context()
+	start := time.Date(2026, 11, 10, 4, 0, 0, 0, time.UTC)
+	now := start.Add(8 * time.Hour)
+	at := func(hours int) time.Time { return start.Add(time.Duration(hours) * time.Hour) }
+	exec := func(what, sql string, args ...any) {
+		t.Helper()
+		if _, err := database.Pool.Exec(ctx, sql, args...); err != nil {
+			t.Fatalf("%s: %v", what, err)
+		}
+	}
+
+	exec("seed project", `insert into projects (key, name, default_assignee) values ('VER', 'Verifying', 'alice')`)
+	exec("seed issues", `
+		insert into issues (key, project_key, number, title, status, rank, parent_key, created_by, created_at, closed_at) values
+			('VER-1', 'VER', 1, 'Waiting for its checks', 'testing', '00000001', null, '{"kind":"system","id":"test"}', $1, null),
+			('VER-2', 'VER', 2, 'Closed on its checks', 'done', '00000002', null, '{"kind":"system","id":"test"}', $1, $2)
+	`, at(-1), at(5))
+	for _, key := range []string{"VER-1", "VER-2"} {
+		exec("seed "+key+"'s implementer", `
+			insert into events (issue_key, seq, type, actor, payload, notify, created_at)
+			values ($1, 1, 'comment.created', $2::text::jsonb, '{}', false, $3)
+		`, key, legiontest.SessionActor("implementer", key), at(0))
+	}
+	for _, observed := range []struct {
+		key, value string
+		hour       int
+	}{
+		{"VER-1", `"implementing"`, 0},
+		{"VER-1", `"merging"`, 3},
+		{"VER-1", `"verifying"`, 4},
+		{"VER-2", `"implementing"`, 0},
+		{"VER-2", `"verifying"`, 2},
+		{"VER-2", `"done"`, 5},
+	} {
+		exec("seed "+observed.key+"'s phase at hour "+strconv.Itoa(observed.hour), `
+			insert into legion_observations (project, issue_key, field, value, observed_at)
+			values ('VER', $1, 'phase', $2::text::jsonb, $3)
+		`, observed.key, observed.value, at(observed.hour))
+	}
+
+	population, err := metrics.ReadProject(ctx, database.Pool, "VER", now)
+	if err != nil {
+		t.Fatalf("read the project's population: %v", err)
+	}
+	computed := map[string]metrics.IssueFacts{}
+	for key, closed := range metrics.ProjectFactsClosed(population, nil) {
+		computed[key] = closed.FactsAt(population.To)
+	}
+	reading, err := independent.Read(ctx, database.Pool, independent.Scope{Project: "VER"}, independent.Window{To: now})
+	if err != nil {
+		t.Fatalf("read the project independently: %v", err)
+	}
+
+	keys := slices.Sorted(maps.Keys(union(reading.Issues, computed)))
+	if want := []string{"VER-1", "VER-2"}; !slices.Equal(keys, want) {
+		t.Errorf("the two sides hold facts of %v, want %v", keys, want)
+	}
+	differences := 0
+	for _, key := range keys {
+		mine, read := reading.Issues[key]
+		theirs, computedIt := computed[key]
+		if !read || !computedIt {
+			t.Errorf("%s has facts from the reading (%t) and from the computation (%t), want both", key, read, computedIt)
+			differences++
+			continue
+		}
+		differences += compareFacts(t, key, mine, theirs)
+	}
+	if differences > 0 {
+		t.Errorf("%d facts differ between the reading and the computation", differences)
+	}
+	for _, want := range []struct {
+		key             string
+		verifying, work float64
+		why             string
+	}{
+		{"VER-1", 4, 8, "it waited in verifying from hour 4 to the read's end"},
+		{"VER-2", 3, 5, "it waited in verifying from hour 2 to its close at hour 5"},
+	} {
+		for side, got := range map[string]struct {
+			hours map[string]float64
+			work  float64
+		}{
+			"the reading":     {reading.Issues[want.key].PhaseHours, reading.Issues[want.key].WorkHours},
+			"the computation": {computed[want.key].PhaseHours, computed[want.key].WorkHours},
+		} {
+			if math.Abs(got.hours["verifying"]-want.verifying) > hourTolerance || got.hours["other"] != 0 || math.Abs(got.work-want.work) > hourTolerance {
+				t.Errorf("%s by %s spent %g h in verifying and %g h in other of %g h of work, want %g h in verifying and none in other of %g h: %s",
+					want.key, side, got.hours["verifying"], got.hours["other"], got.work, want.verifying, want.work, want.why)
+			}
+		}
+	}
+}
+
 // TestIndependentReadAsOfSnapshotAndTitleTieBreak: Read stands what it takes from the log as of
 // Window.To, in one snapshot. An issue created after To is absent; an issue closed after To is open
 // and its work time runs to To; a retitle after To does not take a session's title away; a handoff

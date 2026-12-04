@@ -106,11 +106,22 @@ func sameHold(a, b *record.Hold) bool {
 	return a == b || a != nil && b != nil && *a == *b
 }
 
-// leaveWhereDone takes the done path when a version leaves only done or left tasks. It also
-// ends waits on the issue's approval request, since no later retro can end them.
+// leaveWhereDone runs when a plan version leaves only finished tasks. It takes the issue into
+// verifying if a done task holds its own merge, and closes the issue as done otherwise.
+// It ends waits on the issue's approval request, since no later retro can end them.
 func (e *Engine) leaveWhereDone(ctx context.Context, tx pgx.Tx, issue record.Issue, stored *record.StoredPlan) error {
-	if !otherTasksFinished(stored, "") {
+	if issue.Phase == phase.Verifying || !otherTasksFinished(stored, "") {
 		return nil
+	}
+	merged, pr, ok, err := e.doneTaskOfMerge(ctx, tx, issue, stored)
+	if err != nil {
+		return err
+	}
+	if ok {
+		if err := e.endPendingOn(ctx, tx, issue.Key, movedAccepted(issue.Key, phase.Verifying)); err != nil {
+			return err
+		}
+		return e.enterVerifying(ctx, tx, merged, TriggerPullRequestMerged, record.PhaseRow{}, pr)
 	}
 	s, err := scopeOfRow(issue, stored, stored.Tasks[0], stored.Merging())
 	if err != nil {
@@ -133,6 +144,23 @@ func (e *Engine) leaveWhereDone(ctx context.Context, tx pgx.Tx, issue record.Iss
 		return err
 	}
 	return e.leave(ctx, tx, closed, "done")
+}
+
+// doneTaskOfMerge returns the done task at the issue's recorded merge and that pull request.
+func (e *Engine) doneTaskOfMerge(ctx context.Context, tx pgx.Tx, issue record.Issue, stored *record.StoredPlan) (TaskScope, *record.PullRequest, bool, error) {
+	if !issue.Merge.Merged() {
+		return TaskScope{}, nil, false, nil
+	}
+	pr, err := e.pullRequestRow(ctx, tx, issue.Merge.Repo, issue.Merge.Number)
+	if err != nil || !record.IssueMerged(pr) || pr.Issue != issue.Key {
+		return TaskScope{}, nil, false, err
+	}
+	task, ok := stored.TaskOf(pr.Task)
+	if !ok || task.State != record.TaskDone || task.Place.Kind != record.PlaceMerge {
+		return TaskScope{}, nil, false, nil
+	}
+	s, err := scopeOfRow(issue, stored, task, []string{task.Task})
+	return s, pr, err == nil, err
 }
 
 // addGiver adds fact's giver to the givers of held, the version in force that fact gives again

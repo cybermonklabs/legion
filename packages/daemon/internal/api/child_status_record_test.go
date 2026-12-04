@@ -36,17 +36,17 @@ const (
 // whatever moves the record moves it inside the route's own request. The tree LEGION-208 is live
 // (slotted, its design gate approved) and its child LEGION-209 is in planning at Dispatch event
 // sequence 4. The server is the daemon of testDispatchProject, and its log is the harness's
-// (serverLog).
-func statusHarness(t *testing.T) (*harness, []intake.Handler, *statusRecorder) {
+// (serverLog). Each of configure changes the server's options before it is built.
+func statusHarness(t *testing.T, configure ...func(*Options)) (*harness, []intake.Handler, *statusRecorder) {
 	t.Helper()
-	return statusHarnessOver(t, nil)
+	return statusHarnessOver(t, nil, configure...)
 }
 
 // statusHarnessOver is statusHarness whose server takes its Dispatch from over, which is given the
 // fake the harness fills: a Dispatch that answers some of its calls elsewhere, as one whose status
 // write meets a refused connection (refusingStatusWrites) or the real client against a stand-in
 // (wireDispatch). A nil over serves the fake itself.
-func statusHarnessOver(t *testing.T, over func(*statusRecorder) dispatch.Client) (*harness, []intake.Handler, *statusRecorder) {
+func statusHarnessOver(t *testing.T, over func(*statusRecorder) dispatch.Client, configure ...func(*Options)) (*harness, []intake.Handler, *statusRecorder) {
 	t.Helper()
 	h := newHarness(t)
 	records := record.NewStore()
@@ -58,13 +58,17 @@ func statusHarnessOver(t *testing.T, over func(*statusRecorder) dispatch.Client)
 	if over != nil {
 		served = over(statuses)
 	}
-	h.handler = NewServer("127.0.0.1", 8437, Options{
+	opts := Options{
 		Steps:      config.DesignGateRootIssues.Steps(),
 		Supervisor: h.supervisor, BootTokens: h.tokens, Project: testProject, DispatchProject: testDispatchProject,
 		OperatorToken: testOperatorToken, Controller: h.store, Grants: credential.New(nil), Pool: h.store.Pool(), Record: records,
 		Handlers: handlers, Dispatch: served, PrepareRepository: testRepositories.prepare,
 		Log: slog.New(slog.NewTextHandler(h.serverLog, nil)),
-	}).Handler
+	}
+	for _, change := range configure {
+		change(&opts)
+	}
+	h.handler = NewServer("127.0.0.1", 8437, opts).Handler
 	root := statusRoot
 	h.recordIssue(record.Issue{Key: statusRoot, Repo: "acme/widgets", DefaultBranch: "main", GitHubRepo: "acme/widgets", Tree: statusRoot,
 		Project: testDispatchProject, Title: statusRoot, Phase: phase.Implementing, Generation: 1, Status: "in_progress", DispatchStatus: "in_progress",
@@ -262,7 +266,7 @@ func TestControllerStatusParksTheRecordWithoutWaitingForItsDispatchEvent(t *test
 // (record.EndChildRule), and never by an operation the daemon no longer serves (dispatch://INFRA-3178
 // R6). Each check that refuses it says so: the route's check of the issue the request names
 // (rootArchitectOf), and the workflow's check of the record the close fact reads (workflow's
-// closeRoot). Each row holds only that much of the wording.
+// closeRootRefusal, which closeRoot calls). Each row holds only that much of the wording.
 func TestTheRootRequiredRefusalNamesTheStatusWrite(t *testing.T) {
 	h, handlers, _ := statusHarness(t)
 	architect := newLiveClaim(t, h, statusRoot, claim.RoleArchitect)

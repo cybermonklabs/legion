@@ -42,7 +42,11 @@ func returnsFromChildren(t *testing.T, pool *pgxpool.Pool, engine *Engine, key s
 		if err != nil {
 			return err
 		}
-		return engine.ReturnFromChildren(ctx, tx, *issue)
+		moved, err := engine.ReturnFromChildren(ctx, tx, *issue)
+		if err == nil && !moved {
+			t.Errorf("the pass left %s waiting, want it taken back", key)
+		}
+		return err
 	})
 }
 
@@ -210,5 +214,76 @@ func TestARestartUnderAnOpenChildWaitsOnTheChild(t *testing.T) {
 	started := roleStartsOf(t, pool, root.Key, claim.RoleImplementer)
 	if len(started) != implementers+1 || !strings.Contains(started[len(started)-1].Task, restartedBy) {
 		t.Fatalf("the implementer's starts = %+v, want one more, on the task the restart held, which holds %q", started, restartedBy)
+	}
+}
+
+// A restart at step one that must wait for children keeps the next change's failed check
+// in the held task and gives it to the returning worker once. The fault is holding only
+// the restart's reason. The same restart outside a next change is the control.
+func TestARestartHeldForChildrenKeepsTheNextChangesReason(t *testing.T) {
+	t.Parallel()
+	for _, nextChange := range []bool{false, true} {
+		pool := migratedPool(t)
+		engine := returnEngine()
+		root := stepRoot(t, pool, phase.Admitted)
+		root.Generation++
+		if nextChange {
+			root.NextChange = root.Generation
+		}
+		seedIssue(t, pool, root)
+		seedCarriedStartReason(t, pool, root)
+		root = stopsAtTesting(t, pool, engine, root)
+		mirrorChild(t, pool, cwChild, root.Key, "todo", 1)
+		applyRefusingNothing(t, pool, engine, personsTodo(root.Key))
+		waiting := issueOf(t, pool, engine, root.Key)
+		if waiting.Phase != phase.AwaitingChildren || waiting.ChildrenWait == nil {
+			t.Fatalf("restart stands in %s, want a start held on its children", waiting.Phase)
+		}
+		returnsFromChildren(t, pool, engine, root.Key)
+		starts := roleStartsOf(t, pool, root.Key, claim.RoleImplementer)
+		want := 0
+		if nextChange {
+			want = 1
+		}
+		for _, task := range []string{waiting.ChildrenWait.Task, starts[len(starts)-1].Task} {
+			if got := strings.Count(task, startReasonCheck); got != want {
+				t.Errorf("next change %t: task names %s %d times, want %d: %q", nextChange, startReasonCheck, got, want, task)
+			}
+		}
+	}
+}
+
+// A plan can begin with testing. Rebuilding that first task after a child closes must
+// keep the check that the held start named. The control is the held task itself: if it
+// lacks the check, the wait lost the reason, not the rebuild.
+func TestARebuiltReturnToTheFirstStepNamesTheNextChangesReason(t *testing.T) {
+	t.Parallel()
+	pool := migratedPool(t)
+	engine := returnEngine()
+	root := stepRoot(t, pool, phase.Admitted)
+	root.Generation++
+	root.NextChange = root.Generation
+	seedIssue(t, pool, root)
+	seedCarriedStartReason(t, pool, root)
+	seedStepsPlan(t, pool, root.Key, root.Generation, "tester")
+	firstStep(t, pool, engine, root.Key)
+	entry := roleRowOf(t, pool, engine, root.Key, claim.RoleTester).Entry
+	mirrorChild(t, pool, cwChild, root.Key, "todo", 1)
+
+	onTask(t, pool, engine, root.Key, "a", func(ctx context.Context, tx pgx.Tx, s TaskScope) error {
+		_, err := engine.retryPhase(ctx, tx, s, "An operator requested a retry.", false)
+		return err
+	})
+	waiting := issueOf(t, pool, engine, root.Key)
+	if waiting.ChildrenWait == nil || !strings.Contains(waiting.ChildrenWait.Task, startReasonCheck) {
+		t.Fatalf("the wait holds %+v, want a testing task that already names %s", waiting.ChildrenWait, startReasonCheck)
+	}
+	returnsFromChildren(t, pool, engine, root.Key)
+	row := roleRowOf(t, pool, engine, root.Key, claim.RoleTester)
+	if row.Entry != entry+1 {
+		t.Fatalf("the tester stands at entry %d, want %d from the return", row.Entry, entry+1)
+	}
+	if got := strings.Count(row.EntryTask, startReasonCheck); got != 1 {
+		t.Errorf("the rebuilt return names %s %d times, want one: %q", startReasonCheck, got, row.EntryTask)
 	}
 }

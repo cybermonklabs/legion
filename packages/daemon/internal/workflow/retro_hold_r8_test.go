@@ -24,7 +24,7 @@ const heldParentNeverReleased = "LEGION-211"
 // retroHeldStarts is the sentence every retro-held notice, every refusal of a release of the hold
 // and every reason beside a todo set back on a held root says what starts the retro with
 // (intake.HeldParentRetroStarts), written out so the words are held here.
-const retroHeldStarts = "Legion starts the retro by itself once nothing holds it any longer: no issue beneath it is still in the workflow, " +
+const retroHeldStarts = "Legion starts the retro by itself once nothing holds it any longer: no issue beneath it is still in the workflow and not in verifying, " +
 	"no root that rests on its approval is still in the workflow, and no Dispatch child of it is open."
 
 // reviewingWithoutAcceptance walks key, a root at admitted with its open pull request, through the

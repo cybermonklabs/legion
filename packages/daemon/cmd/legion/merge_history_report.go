@@ -24,6 +24,7 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/phase"
 	"github.com/sjawhar/legion/daemon/internal/record"
 	"github.com/sjawhar/legion/daemon/internal/store"
+	"github.com/sjawhar/legion/daemon/internal/workflow"
 )
 
 // unknownCount is what the report prints for a count it could not read. A read that failed and a
@@ -147,13 +148,21 @@ func runMergeHistoryReport(ctx context.Context, configPath, project string, repo
 // (daemon.ReadMergeCandidates), with the configuration's Dispatch and GitHub Apps, resuming from
 // and saving to the progress file, which it keeps private (0600). The file carries a header of what
 // it was read against (censusHeaderOf), and a resume refuses a file of another project, database or
-// selection (loadCensusProgress). It writes nothing to the database: the reads take the database's
-// one merge read slot and apply no fact.
+// selection (loadCensusProgress). It judges each merged candidate's base over the row's default
+// branch as the daemon's merge read does, with a workflow engine of the configuration's repository
+// renames (daemon.CensusRead.Engine) over the project's scope of the record (daemon.ProjectRecords),
+// as the daemon reads it, so a branch of another project's issue is no issue's branch. Its reads
+// take the record's rows as this release's schema holds them: on a database older than
+// 20261203030000_merged_into_issue_base, a merged candidate whose base is not that branch fails its
+// judgment, which ends the run with its lines UNKNOWN rather than a guess. It writes nothing to the
+// database: the reads take the database's one merge read slot, the judge reads in a read-only
+// transaction, and none applies a fact.
 func readMergeCandidates(ctx context.Context, configPath, project string, repos []string, pool *store.Pool, rows []record.MergeHistoryRow, flags mergeCandidateFlags) (mergeCandidateReport, error) {
 	report := mergeCandidateReport{}
 	for _, row := range rows {
 		if row.Class != record.MergeHistoryAnswered {
-			report.issues = append(report.issues, daemon.CensusIssue{Key: row.Key, Repo: row.Repo, Class: row.Class, Evidence: row.Evidence})
+			report.issues = append(report.issues, daemon.CensusIssue{Key: row.Key, Repo: row.Repo, DefaultBranch: row.DefaultBranch, Class: row.Class,
+				Evidence: row.Evidence})
 		}
 	}
 	cfg, err := config.Load(configPath, nil)
@@ -180,6 +189,7 @@ func readMergeCandidates(ctx context.Context, configPath, project string, repos 
 		Tokens:    appauth.New(cfg.GitHubApps, appauth.Options{BaseURL: flags.githubAPI}),
 		GitHubAPI: flags.githubAPI,
 		Pool:      pool,
+		Engine:    workflow.New(daemon.ProjectRecords(project), workflow.Config{Project: project, RepositoryRenames: cfg.RepositoryRenames}, nil),
 		Now:       mergeHistoryNow,
 		MaxGets:   flags.maxGets,
 		Save: func(progress daemon.CensusProgress) error {
