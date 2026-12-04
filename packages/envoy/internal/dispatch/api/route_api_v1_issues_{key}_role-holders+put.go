@@ -13,8 +13,6 @@ var _ = declareRoute(routeDecl{
 		"\n\n"+
 		"With DISPATCH_LEGION_STATUS_SCOPE on, only a Legion daemon's own broker token can publish. With it "+
 		"off, the actor must still be an accepted daemon session.\n\n"+
-		"When dispatch_token_broker is enabled, a daemon that runs a claim on another project's issue "+
-		"publishes that issue's set with its own broker token. "+
 		"With DISPATCH_LEGION_STATUS_SCOPE on, only a marked pair can identify an architect for the "+
 		"exception that permits a status write on a Legion issue. The pair must name the architect's "+
 		"proved session on an ancestor in the same project.\n\n"+

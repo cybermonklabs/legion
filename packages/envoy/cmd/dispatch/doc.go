@@ -200,7 +200,7 @@
 //
 // A merged pull request search names the page cursor and the first GitHub error if a 200 carries
 // errors.
-// The note ends with page after "<cursor>": <message>.
+// The note includes page after "<cursor>": <message>.
 // It does not include the answer data.
 //
 // The loop can report a failure when it abandons part of the configured read, including a database
