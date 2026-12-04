@@ -25,10 +25,22 @@
 #
 # What it is checked against: every open pull request labelled `priority` that is approved
 # (reviewDecision APPROVED) or in the merge queue, read through GitHub's GraphQL API, whose budget
-# is apart from the REST one the rest of CI spends, a page of 100 at a time until the last. A
-# change whose every pull request carries the label passes. One of the change's own pull requests
-# is passed over, and in a merge group so is a queued priority pull request that stands in a group
-# in front of this one (the queue's branches say which, below), since it lands first.
+# is apart from the REST one the rest of CI spends, a page of 100 at a time until the last, each
+# with its base branch (baseRefName). A change whose every pull request carries the label passes.
+# One of the change's own pull requests is passed over, and in a merge group so is a queued
+# priority pull request that stands in a group in front of this one (the queue's branches say
+# which, below), since it lands first.
+# A stacked pull request, one based on a branch other than the repository's default branch, is
+# checked only against those based on its own base branch or on its own head branch (stacked on
+# it), and the log names each other one, with its base branch, as passed over. It lands on its
+# base, which a priority pull request P based elsewhere never merges: its work reaches P's base
+# only through a pull request into P's base, which is checked against P on its pull request and in
+# its merge group, so every change still meets P before it lands where P lands. Checked against
+# such a P, a stacked pull request whose base is behind main would be charged, through step 3
+# below, with main's own changes since its base forked, which neither it nor P made and no merge
+# of its base could clear; the ci.md section named at the top gives the case that showed it. A
+# pull request based on the default branch, and every merge group, is checked against every one,
+# whatever its base.
 #
 # What counts as the change's conflict with one of them, P, in up to four git merge-tree runs,
 # between refs named `change`, `priority` and `landed`, so git labels the conflicts of any two of
@@ -68,10 +80,10 @@
 # is not shallow; git merge-tree fetches the contents of the files it merges as it needs them.
 # Main's whole history read that way was 16 MB and took 1.8 s from a development machine on
 # 2026-11-26, and the job log prints the seconds the fetch and each pull request's merges took. A
-# run where no priority pull request but the one its event names is approved or queued fetches
-# nothing.
+# run with no approved or queued priority pull request left to check fetches nothing.
 #
 # A read it could not make fails the check rather than pass it, saying what it could not read: a
+# pull_request payload that names no base branch, head branch or repository default branch, a
 # label read GitHub refused at every attempt gh-read.sh's gh_read made, an answer that is not the
 # shape asked for, a fetch refused at every attempt, a merge git could not run or whose answer
 # could not be read.
@@ -130,12 +142,22 @@ temp=${RUNNER_TEMP:?RUNNER_TEMP must name the temporary directory of the runner}
 # the queue's branches below.
 queue_branch='gh-readonly-queue/.+/pr-([0-9]+)-[0-9a-f]{40}'
 
+stacked=no
 if [ "$event_name" = pull_request ]; then
   number=$(jq -r '.pull_request.number // ""' "$event")
   [[ $number =~ ^[0-9]+$ ]] || fail "the pull_request payload names no pull request number"
-  target=$(jq -r '.pull_request.base.ref // ""' "$event")
   change="pull request #$number"
-  remedy="merge ${target:-its base branch} into this pull request's branch and resolve the conflict there"
+  target=$(jq -r '.pull_request.base.ref // ""' "$event")
+  [ -n "$target" ] ||
+    fail "the pull_request payload names no base branch (pull_request.base.ref), so this check cannot tell where $change lands, and fails rather than pass unread"
+  branch=$(jq -r '.pull_request.head.ref // ""' "$event")
+  [ -n "$branch" ] ||
+    fail "the pull_request payload names no head branch (pull_request.head.ref), so this check cannot tell which priority pull requests are stacked on $change, and fails rather than pass unread"
+  default_branch=$(jq -r '.repository.default_branch // ""' "$event")
+  [ -n "$default_branch" ] ||
+    fail "the pull_request payload names no default branch (repository.default_branch), so this check cannot tell whether $change lands on it, and fails rather than pass unread"
+  remedy="merge $target into this pull request's branch and resolve the conflict there"
+  [ "$target" = "$default_branch" ] || stacked=yes
 else
   head_ref=$(jq -r '.merge_group.head_ref // ""' "$event")
   if ! [[ $head_ref =~ ^(refs/heads/)?${queue_branch}$ ]]; then
@@ -160,7 +182,7 @@ query PriorityPulls($owner: String!, $repo: String!, $after: String) {
   repository(owner: $owner, name: $repo) {
     pullRequests(states: OPEN, labels: ["priority"], first: 100, after: $after) {
       pageInfo { hasNextPage endCursor }
-      nodes { number title headRefOid reviewDecision isInMergeQueue }
+      nodes { number title headRefOid baseRefName reviewDecision isInMergeQueue }
     }
   }
 }
@@ -169,6 +191,7 @@ shape='.data.repository.pullRequests
   | (.pageInfo.hasNextPage | type == "boolean") and (.nodes | type == "array")
     and all(.nodes[]; (.number | type == "number") and (.title | type == "string")
       and (.headRefOid | type == "string" and test("^[0-9a-f]{40}$"))
+      and (.baseRefName | type == "string" and length > 0)
       and (.reviewDecision == null or (.reviewDecision | type == "string"))
       and (.isInMergeQueue | type == "boolean"))'
 : > "$work/nodes"
@@ -193,10 +216,10 @@ while :; do
   after=$next
 done
 # Each priority pull request, once, though a page boundary that moved between two reads lists it
-# twice: its number, title and head, whether it is in the merge queue, and whether it is approved
-# or queued.
+# twice: its number, title, head and base branch, whether it is in the merge queue, and whether it
+# is approved or queued.
 pulls=$(jq -s -c 'unique_by(.number)
-  | map({number, title, head: .headRefOid, queued: .isInMergeQueue,
+  | map({number, title, head: .headRefOid, base: .baseRefName, queued: .isInMergeQueue,
          landing: (.reviewDecision == "APPROVED" or .isInMergeQueue)})' \
   "$work/nodes")
 
@@ -208,14 +231,27 @@ if [ "$event_name" = pull_request ] && is_priority "$number"; then
   exit 0
 fi
 
-# The approved or queued priority pull requests, but the one this run's event names: `<number> <head>`.
+# The approved or queued priority pull requests, but the one this run's event names, a `<number>
+# <head> <base>` line each, kept in candidates as `<number> <head>`: on a stacked pull request,
+# only those based on its base or on its head branch, and each other one is named as passed over
+# (the header says why).
 list=$(jq -r --argjson number "$number" \
-  '.[] | select(.landing and .number != $number) | "\(.number) \(.head)"' <<<"$pulls") ||
+  '.[] | select(.landing and .number != $number) | "\(.number) \(.head) \(.base)"' <<<"$pulls") ||
   fail "jq could not read the priority pull requests GitHub listed, $unread"
 candidates=()
-[ -z "$list" ] || mapfile -t candidates <<<"$list"
+[ -z "$list" ] || while read -r pull pull_head pull_base; do
+  if [[ $stacked = yes && $pull_base != "$target" && $pull_base != "$branch" ]]; then
+    echo "#$pull lands on $pull_base, not on $target where $change lands, and is not stacked on its branch $branch: passed over, since only a pull request into $pull_base can carry $change there, and that one is checked against #$pull."
+    continue
+  fi
+  candidates+=("$pull $pull_head")
+done <<<"$list"
 if [ "${#candidates[@]}" -eq 0 ]; then
-  echo "No open pull request labelled priority is approved or in the merge queue but #$number: nothing to check."
+  if [ "$stacked" = yes ]; then
+    echo "No open pull request labelled priority but #$number is approved or in the merge queue and based on $target or on $branch: nothing to check."
+  else
+    echo "No open pull request labelled priority is approved or in the merge queue but #$number: nothing to check."
+  fi
   exit 0
 fi
 
