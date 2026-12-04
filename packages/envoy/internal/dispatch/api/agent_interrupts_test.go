@@ -1106,3 +1106,54 @@ func TestTheStopRouteLogsOneLineForEachStop(t *testing.T) {
 		expectStopLog(t, lines[i], fields)
 	}
 }
+
+// Shutdown ends only the wait for a late answer. A session that answers before the deadline,
+// while Dispatch drains, still answers its caller (found at 90d36079 by the tester's rig: a
+// Stop pressed 0.5 s before SIGTERM, answered stopped at 2 s, got 409 AGENT_NO_ANSWER with
+// cause=timeout, and its withdrawal was not recorded).
+func TestShutdownStillHandsAnInTimeStopAnswerToTheCaller(t *testing.T) {
+	t.Parallel()
+	testwait.Bubble(t, func(t testing.TB) {
+		lifetime, shutdown := context.WithCancel(t.Context())
+		defer shutdown()
+		fake := clocktest.New(time.Now())
+		start := fake.Now()
+		deadline := start.Add(time.Duration(contracts.AgentStreamInterruptAnswerMS) * time.Millisecond)
+		defer fake.Set(deadline.Add(lateStopAnswerWindow))
+		const stopped = `{"v":1,"outcome":"stopped","withdrawn":[]}`
+		asked := make(chan struct{})
+		answer := make(chan struct{})
+		source := interruptSource{Source: agentstream.NewMemory(), answer: func(_, reply context.Context, _, _ string) (agentstream.Frame, error) {
+			close(asked)
+			// As NATS.requestControl does: the reply context ends the wait for the answer.
+			select {
+			case <-reply.Done():
+				return nil, reply.Err()
+			case <-answer:
+				return agentstream.Frame(stopped), nil
+			}
+		}}
+		served := register(http.NewServeMux(), lifetime, Deps{AgentStream: source, Clock: fake})
+		type result struct {
+			frame agentstream.Frame
+			err   error
+		}
+		outcome := make(chan result, 1)
+		go func() {
+			frame, err := served.waitForAgentStop(t.Context(), model.Actor{}, interruptTestSession, "in-time", start)
+			outcome <- result{frame, err}
+		}()
+		testwait.Receive(t, "the Stop request to reach the session", asked)
+		// Dispatch starts to drain while the session's answer is on its way.
+		shutdown()
+		synctest.Wait()
+		// The session answers before the deadline.
+		close(answer)
+		synctest.Wait()
+		fake.Set(deadline)
+		got := testwait.Receive(t, "the Stop wait to return", outcome)
+		if got.err != nil || string(got.frame) != stopped {
+			t.Fatalf("Stop answered before its deadline during shutdown = %q, %v; want the session's answer %s", got.frame, got.err, stopped)
+		}
+	})
+}
