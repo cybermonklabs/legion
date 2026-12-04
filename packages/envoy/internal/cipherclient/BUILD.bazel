@@ -31,6 +31,7 @@ go_library(
         "//packages/envoy/internal/oidc",
         "//packages/envoy/internal/redact",
         "//packages/envoy/internal/redirects",
+        "//packages/envoy/internal/serverwait",
         "@com_github_coreos_go_oidc_v3//oidc",
         "@com_github_go_jose_go_jose_v4//:go-jose",
         "@com_github_googleapis_enterprise_certificate_proxy//client/util",
@@ -66,6 +67,7 @@ go_test(
         "refusal_test.go",
         "registration_test.go",
         "renewal_test.go",
+        "retryafter_test.go",
         "signinauthority_test.go",
         "signinstore_test.go",
         "stub_test.go",
@@ -83,6 +85,7 @@ go_test(
     ],  # keep
     deps = [
         "//packages/envoy/cipheraddr",
+        "//packages/envoy/internal/cipher/api/unreadablekeysettest",
         "//packages/envoy/internal/cipher/oauthwire",
         "//packages/envoy/internal/cipher/proof",
         "//packages/envoy/internal/cipherclient/repeatprobe",

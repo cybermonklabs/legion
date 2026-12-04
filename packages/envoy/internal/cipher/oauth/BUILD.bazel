@@ -25,6 +25,7 @@ go_library(
         "//packages/envoy/internal/cipher/placeholder",
         "//packages/envoy/internal/cipher/projectaccess",
         "//packages/envoy/internal/oidc",
+        "//packages/envoy/internal/ratelimit",
         "@com_authelia_provider_oauth2//:oauth2",
         "@com_authelia_provider_oauth2//compose",
         "@com_authelia_provider_oauth2//handler/oauth2",
@@ -68,6 +69,7 @@ go_test(
         "restricted_machine_test.go",
         "result_grant_test.go",
         "second_signin_test.go",
+        "unreadable_key_set_test.go",
     ],
     data = glob(["testdata/**"]) + [
         "//packages/envoy/internal/cipher/api:all_files",  # keep

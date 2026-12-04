@@ -55,6 +55,7 @@ go_test(
         "session_lock_test.go",
         "session_name_holder_test.go",
         "signin_no_account_test.go",
+        "unreadable_key_set_test.go",
     ],
     data = [
         "//packages/envoy/internal/cipher/store:files_migrations_any",  # keep

@@ -10,6 +10,7 @@ go_library(
     importpath = "github.com/sjawhar/legion/daemon/internal/cipher",
     visibility = ["//packages/daemon:__subpackages__"],
     deps = [
+        "//packages/daemon/internal/clock",
         "//packages/daemon/internal/redact",
         "//packages/daemon/internal/tlsalert",
         "//packages/envoy/fileerr",
@@ -28,8 +29,12 @@ go_test(
         "login_retry_test.go",
         "registration_test.go",
     ],
+    # keySetOutage reads the broker's answers through an unreadable key set by relative path
+    # (keySetAnswersFile).
+    data = ["//packages/envoy/internal/cipher/api:testdata/unreadable-key-set-answers.json"],  # keep
     embed = [":cipher"],
     deps = [
+        "//packages/daemon/internal/clock/clocktest",
         "//packages/daemon/internal/testlog",
         "//packages/daemon/internal/testport",
         "//packages/daemon/internal/testwait",

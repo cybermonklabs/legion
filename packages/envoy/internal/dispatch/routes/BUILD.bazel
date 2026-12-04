@@ -57,6 +57,7 @@ go_test(
         "router_test.go",
         "served_origins_base_test.go",
         "served_origins_test.go",
+        "unreadable_key_set_test.go",
         "whoami_test.go",
     ],
     embed = [":routes"],

@@ -24,6 +24,7 @@ go_library(
         "//packages/envoy/internal/ratelimit",
         "//packages/envoy/internal/redact",
         "//packages/envoy/internal/redirects",
+        "//packages/envoy/internal/serverwait",
         "//packages/envoy/internal/weborigin",
         "@com_authelia_provider_oauth2//:oauth2",
         "@com_authelia_provider_oauth2//handler/rfc9449",
@@ -52,6 +53,7 @@ go_test(
     data = glob(["testdata/**"]),
     deps = [
         ":ciphertoken",
+        "//packages/envoy/internal/cipher/api/unreadablekeysettest",
         "//packages/envoy/internal/cipher/oauthwire",
         "//packages/envoy/internal/cipher/proof",
         "//packages/envoy/internal/cipherclient",

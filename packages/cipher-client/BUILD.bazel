@@ -13,6 +13,7 @@ bun_test(
         "//packages/contracts:srcs",
         "//packages/test-fixtures:srcs",
         # The Go corpora its tests hold the client to, read by relative path.
+        "//packages/envoy/internal/cipher/api:testdata/unreadable-key-set-answers.json",
         "//packages/envoy/internal/cipher/oauth:testdata/refusal-codes.json",
         "//packages/envoy/internal/cipher/oauth:testdata/refusal-descriptions.json",
         "//packages/envoy/internal/cipherclient:testdata/github-actions-token.json",

@@ -147,6 +147,7 @@ go_test(
         "testmain_test.go",
         "token_exchange_test.go",
         "token_revocation_test.go",
+        "unreadable_key_set_test.go",
         "versions_test.go",
         "vm_identity_test.go",
         "watchdog_test.go",
@@ -170,6 +171,7 @@ go_test(
     deps = [
         "//packages/envoy/internal/cipher/answer",
         "//packages/envoy/internal/cipher/api",
+        "//packages/envoy/internal/cipher/api/unreadablekeysettest",
         "//packages/envoy/internal/cipher/approval",
         "//packages/envoy/internal/cipher/awssdk",
         "//packages/envoy/internal/cipher/ciphertest",

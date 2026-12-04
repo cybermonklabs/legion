@@ -105,6 +105,7 @@ go_test(
         "introspect_test.go",
         "judge_chain_test.go",
         "judge_hold_test.go",
+        "keyset_routes_export_test.go",
         "launcher_key_race_test.go",
         "launcher_read_key_test.go",
         "launcher_routes_export_test.go",
@@ -161,6 +162,8 @@ go_test(
         "testmain_test.go",
         "token_login_test.go",
         "unchanged_paths_test.go",
+        "unreadable_key_set_answers_test.go",
+        "unreadable_key_set_test.go",
     ],
     # The store-form row whose passes envoy-go's skips unit counts is api_backend_count_test's.
     args = [
@@ -175,6 +178,7 @@ go_test(
     deps = [
         "//packages/envoy/internal/bus/signedrecord",
         "//packages/envoy/internal/cipher/answer",
+        "//packages/envoy/internal/cipher/api/unreadablekeysettest",
         "//packages/envoy/internal/cipher/approval",
         "//packages/envoy/internal/cipher/ciphertest",
         "//packages/envoy/internal/cipher/config",
@@ -255,5 +259,19 @@ filegroup(
     ),
     visibility = [
         "//packages/envoy/cmd/cipher-refgen:__pkg__",
+    ],
+)
+
+# Files the tests of other packages read, each named in the data of that test, or of the
+# test-support library that reads it for them (unreadablekeysettest).
+# keep
+exports_files(
+    [
+        "testdata/unreadable-key-set-answers.json",
+    ],
+    visibility = [
+        "//packages/cipher-client:__pkg__",
+        "//packages/daemon/internal/cipher:__pkg__",
+        "//packages/envoy/internal/cipher/api/unreadablekeysettest:__pkg__",
     ],
 )

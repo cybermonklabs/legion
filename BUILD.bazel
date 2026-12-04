@@ -735,6 +735,7 @@ filegroup(
         "//packages/envoy/internal/bus/signedrecord:all_files",
         "//packages/envoy/internal/cipher/answer:all_files",
         "//packages/envoy/internal/cipher/api:all_files",
+        "//packages/envoy/internal/cipher/api/unreadablekeysettest:all_files",
         "//packages/envoy/internal/cipher/approval:all_files",
         "//packages/envoy/internal/cipher/awssdk:all_files",
         "//packages/envoy/internal/cipher/ciphertest:all_files",

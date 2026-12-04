@@ -41,6 +41,7 @@ go_test(
         "reason_projects_test.go",
         "restricted_member_test.go",
         "signin_approve_test.go",
+        "unreadable_key_set_test.go",
     ],
     embed = [":machine"],
     deps = [
@@ -60,6 +61,8 @@ go_test(
         "//packages/envoy/internal/cipher/store",
         "//packages/envoy/internal/cipher/store/storetest",
         "//packages/envoy/internal/clock/clocktest",
+        "//packages/envoy/internal/oidc",
+        "//packages/envoy/internal/oidc/oidctest",
         "//packages/envoy/internal/testwait",
         "//packages/envoy/lockwaittest",
         "@com_authelia_provider_oauth2//:oauth2",

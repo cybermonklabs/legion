@@ -18,6 +18,7 @@ go_test(
     srcs = ["client_test.go"],
     embed = [":cipher"],
     deps = [
+        "//packages/envoy/internal/cipher/api/unreadablekeysettest",
         "//packages/envoy/internal/cipher/wire",
         "//packages/envoy/internal/ciphertoken",
         "//packages/envoy/internal/testport",

@@ -40,6 +40,7 @@ go_test(
         "natsseeds_test.go",
         "outcome_test.go",
         "paneenv_test.go",
+        "podlacks_test.go",
         "runtime_test.go",
         "secretfiles_test.go",
         "secretname_test.go",
