@@ -410,10 +410,11 @@ export function useDialog<T extends HTMLElement>({
       const opener = giveBackTo?.element;
       if (opener !== undefined && giveBackTo?.readLoss != null) {
         if (!opener.isConnected) {
-          // Leave focus already placed outside the dialog.
           if (!focusLost() && container?.contains(document.activeElement) !== true) return;
           if (giveBackTo.readLoss()) return;
         } else if (container !== null && focusOnPressLandingFrom(container)) {
+          // Keep the loss owner's landing from a press inside the dialog: in the Inbox at 1024 px,
+          // Request changes on the last approval can move focus a commit before the opener leaves.
           return;
         }
       }
