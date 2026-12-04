@@ -25,6 +25,7 @@ import (
 	"github.com/sjawhar/envoy/internal/cipher/dispatchread"
 	"github.com/sjawhar/envoy/internal/cipher/hold"
 	"github.com/sjawhar/envoy/internal/cipher/identity"
+	"github.com/sjawhar/envoy/internal/cipher/identity/boot"
 	"github.com/sjawhar/envoy/internal/cipher/identity/google"
 	"github.com/sjawhar/envoy/internal/cipher/identity/kubernetes"
 	"github.com/sjawhar/envoy/internal/cipher/machine"
@@ -406,7 +407,7 @@ func TestADottedMachineIDStartsAndDelivers(t *testing.T) {
 	for _, kind := range []config.NATSServiceKind{config.NATSListener, config.NATSWebhookListener, config.NATSDispatch} {
 		t.Run(string(kind), func(t *testing.T) {
 			text := string(kind) + "/" + machineID + "/*=" + listenerAccount
-			services, err := config.ParseNATSServices(text)
+			services, err := config.ParseNATSServices(text, boot.Settings{})
 			require.NoError(t, err)
 			require.Equal(t, []config.NATSService{{Kind: kind, MachineID: machineID, Account: inCluster(listenerAccount), AllProjects: true, Text: text}}, services)
 			require.Equal(t, string(kind)+"/"+machineID, services[0].Name())
@@ -442,7 +443,7 @@ func TestTheAuthServiceAnswersTheEdgeItsGrant(t *testing.T) {
 		{entry: "edge-listener/edge-a/PRIV,OTHER=" + edgeAccount, projects: []string{"OTHER", "PRIV"}},
 	} {
 		t.Run(test.entry, func(t *testing.T) {
-			services, err := config.ParseNATSServices(test.entry)
+			services, err := config.ParseNATSServices(test.entry, boot.Settings{})
 			require.NoError(t, err)
 			decision, err := Decide(t.Context(), deps, services, serviceRequest("edge-token"))
 			require.NoError(t, err)
@@ -471,7 +472,7 @@ func TestTheAuthServiceAnswersTheEdgeItsGrant(t *testing.T) {
 func TestADottedEdgeMachineIDIsGrantedItsSpelledPrefix(t *testing.T) {
 	const machineID = "host.example.internal"
 	text := "edge-listener/" + machineID + "/PRIV=" + edgeAccount
-	services, err := config.ParseNATSServices(text)
+	services, err := config.ParseNATSServices(text, boot.Settings{})
 	require.NoError(t, err)
 	require.Equal(t, []config.NATSService{{Kind: config.NATSEdgeListener, MachineID: machineID, Account: inCluster(edgeAccount), Projects: []string{"PRIV"}, Text: text}}, services)
 	require.Equal(t, "edge-listener/"+machineID, services[0].Name())

@@ -289,6 +289,29 @@ func EntryFields(text string, want int) ([]string, bool) {
 	return nil, false
 }
 
+// EntryIssuerFields is EntryFields for an entry that may name, after its session, the issuers its
+// account's tokens come from: <issuer name>[,<issuer name>…], names nil where it gives none. A
+// session may hold "=", so everything after the entry's (want-1)th "=" is its session where that
+// holds no "=", and otherwise the session up to its last "=" and the issuer field after it; an
+// entry one field short gives a blank session. ok is false for an entry of fewer fields, and for
+// one whose issuer field is empty.
+func EntryIssuerFields(text string, want int) (fields, names []string, ok bool) {
+	fields, ok = EntryFields(text, want)
+	if !ok {
+		return nil, nil, false
+	}
+	session := fields[want-1]
+	last := strings.LastIndexByte(session, '=')
+	switch {
+	case last < 0:
+		return fields, nil, true
+	case last == len(session)-1:
+		return nil, nil, false
+	}
+	fields[want-1] = session[:last]
+	return fields, strings.Split(session[last+1:], ","), true
+}
+
 // Set is the listed identities as the identity providers of one configuration spell them. It is
 // immutable once built, so Machine on it is a pure function of its arguments, and every reader of
 // a listing reads the configuration the exchange decides against.

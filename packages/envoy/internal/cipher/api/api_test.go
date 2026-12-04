@@ -93,7 +93,7 @@ type testServer struct {
 	// ServiceLogins is the broker's live BROKER_SERVICE_LOGINS, daemonAccount and
 	// otherDaemonAccount each logging in as legion-daemon; a test removes an entry to take an
 	// account off it.
-	ServiceLogins map[string]string
+	ServiceLogins map[string]enroll.ServiceLogin
 	// registry is the server's own metrics, the answer recorder's broker_answers_total among them.
 	registry *metrics.Registry
 	// sessions is the store the enrollment route binds session names through
@@ -186,11 +186,11 @@ func newTestServerOf(t *testing.T, file string, clk clock.Clock, adjust func(*ap
 	}
 	// The kubernetes identity provider over the issuer's one key set, as cmd/cipherd's registry
 	// holds it: its pod verifiers at the enrolment and the registration audiences.
-	pods, err := kubernetes.New(kubernetes.Config{Issuer: issuer.URL(), Keys: keys})
+	pods, err := kubernetes.New(kubernetes.Config{Issuers: []oidc.NamedIssuer{{URL: issuer.URL()}}, Keys: keys})
 	if err != nil {
 		t.Fatalf("kubernetes.New: %v", err)
 	}
-	serviceLogins := map[string]string{daemonAccount: "legion-daemon", otherDaemonAccount: "legion-daemon"}
+	serviceLogins := map[string]enroll.ServiceLogin{daemonAccount: {Service: "legion-daemon"}, otherDaemonAccount: {Service: "legion-daemon"}}
 	// BROKER_SERVICES: both accounts the pods these tests enrol run as, bound to the service both
 	// daemon accounts log in as, which is what lets their logins enrol those pods. An account
 	// outside it is a pod no login here launches (POD_NOT_LAUNCHED).

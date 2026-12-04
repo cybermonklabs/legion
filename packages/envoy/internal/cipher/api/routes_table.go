@@ -82,12 +82,17 @@ const (
 )
 
 // Account is a caller of the accountAuth routes: the name BROKER_API_ACCOUNTS gives its
-// ServiceAccount, and the powers that name carries. Only AccountFor builds one with powers, so a
-// wiring site cannot invent a caller's authority, and the zero Account reaches no such route.
+// ServiceAccount, the powers that name carries, and the names of the issuers its token is taken
+// from. Only AccountFor builds one with powers, so a wiring site cannot invent a caller's
+// authority, and the zero Account reaches no such route.
 type Account struct {
 	// Name is what the caller calls as, the identity a handler logs when it acts.
 	Name   string
 	powers power
+	// Issuers is the names, in BROKER_K8S_OIDC_ISSUER, of the issuers a Kubernetes caller's token
+	// is taken from, as its entry names them or, where it names none, the first issuer alone;
+	// none for a Google caller.
+	Issuers []string
 }
 
 // may reports whether this caller holds p. noPower is held by nobody, so a route that declares

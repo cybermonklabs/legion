@@ -1,6 +1,10 @@
 package identity
 
-import "github.com/sjawhar/envoy/internal/oidc"
+import (
+	"context"
+
+	"github.com/sjawhar/envoy/internal/oidc"
+)
 
 // Shared is what the broker's own settings know and no provider's variables say: the kinds of
 // account those settings name as callers, the Workspace domain a person signs in from, the
@@ -31,8 +35,10 @@ type NATSService struct {
 	Name string
 }
 
-// Keys reads an issuer's published key set. The broker reads an issuer once a boot, however many
-// providers or verifiers that issuer's tokens serve.
+// Keys reads an issuer's published key set at boot, before the broker serves, and a failed read
+// refuses the boot. The broker reads an issuer through it once a boot, however many providers or
+// verifiers that issuer's tokens serve. A provider whose issuers must not stop the boot reads
+// them itself, in the background, and asks Keys for none of them.
 type Keys func(issuer string) (*oidc.Keys, error)
 
 // Opened is what one provider's configuration built: the provider itself, its caller verifier for
@@ -63,8 +69,8 @@ type Opened struct {
 // method that drifts from its interface fails to compile there.
 type ProviderConfig interface {
 	// Open builds the provider from this configuration, reading each issuer's key set through
-	// keys.
-	Open(keys Keys) (Opened, error)
+	// keys or, for an issuer it reads in the background, itself, until ctx ends.
+	Open(ctx context.Context, keys Keys) (Opened, error)
 	// Exchanges reports whether this provider accepts a subject token at all: the boot says the
 	// token exchange is unconfigured where no provider does.
 	Exchanges() bool
@@ -101,6 +107,19 @@ type CheckingConfig interface {
 // MentioningConfig answers every place its settings name an account.
 type MentioningConfig interface {
 	Mentions(account Account) []Mention
+}
+
+// IssuerNamingConfig is the configuration of a provider whose accounts the broker's own settings
+// name as callers (BROKER_API_ACCOUNTS, BROKER_SERVICE_LOGINS, BROKER_NATS_SERVICES), each entry of
+// which may end with the names of the issuers its account's token is taken from:
+// =<issuer name>[,<issuer name>…]. The setting cuts that field off its entry; the provider of the
+// account's kind reads it.
+type IssuerNamingConfig interface {
+	// EntryIssuers answers the names of the issuers whose tokens an account of setting's entry
+	// text is taken from: those names, the entry's field after its account as written, or, for
+	// an entry that writes none (names ""), the provider's own default. It refuses, in the
+	// provider's words naming setting and text, names its issuers cannot answer.
+	EntryIssuers(setting, text, names string) ([]string, error)
 }
 
 // ServicingConfig answers the services its entries register as owners of secrets.

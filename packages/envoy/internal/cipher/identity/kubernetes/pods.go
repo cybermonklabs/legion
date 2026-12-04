@@ -11,38 +11,26 @@ import (
 	"github.com/sjawhar/envoy/internal/cipher/exchange"
 	"github.com/sjawhar/envoy/internal/cipher/identity"
 	"github.com/sjawhar/envoy/internal/cipher/oauthwire"
-	"github.com/sjawhar/envoy/internal/oidc"
 )
 
 // podVerifier verifies a projected service-account token with the shared internal/oidc verifier
-// (issuer, audience, signature, expiry, subject) and reads the pod UID claim from the payload that
-// verification's signature covers (oidc.Verifier.VerifyClaims), never from the token's text — the
-// check Hawk's token broker makes (_is_pod_bound). A pod's enrollment needs the token bound to its
-// pod (Verify); a service's token login reads the account and, when the token has one, its pod
-// (VerifyAccount).
-type podVerifier struct{ verifier *oidc.Verifier }
+// of the issuer its iss names (issuer, audience, signature, expiry, subject) and reads the pod UID
+// claim from the payload that verification's signature covers (oidc.Verifier.VerifyClaims), never
+// from the token's text — the check Hawk's token broker makes (_is_pod_bound). A pod's enrollment
+// needs the token bound to its pod (Verify); a service's token login reads the account and, when
+// the token has one, its pod (VerifyAccount).
+type podVerifier struct{ issuers issuerVerifiers }
 
-// PodVerifier verifies the cluster's projected tokens of any audience audiences lists, over the
-// issuer's one key set; nil on a provider that trusts no cluster and on an empty list, since a
-// verifier of no audience takes no token. A pod presents a token of one listed audience and is
-// judged as at a verifier of that audience alone (oidc.NewWithKeysFor).
+// PodVerifier verifies the projected tokens of any audience audiences lists, each against the
+// issuer it names, over that issuer's one key set; nil on a provider that trusts no cluster and on
+// an empty list, since a verifier of no audience takes no token. A pod presents a token of one
+// listed audience and is judged as at a verifier of that audience alone (oidc.NewWithKeysFor).
 func (p *Provider) PodVerifier(audiences []string) identity.PodVerifier {
-	verifier := p.verifier(audiences)
-	if verifier == nil {
+	issuers := p.verifier(audiences)
+	if issuers == nil {
 		return nil
 	}
-	return podVerifier{verifier: verifier}
-}
-
-// verifier is the one oidc verifier of audiences on the cluster's key set, nil where the provider
-// trusts no cluster or the list is empty.
-func (p *Provider) verifier(audiences []string) *oidc.Verifier {
-	if p.config.Issuer == "" || len(audiences) == 0 {
-		return nil
-	}
-	// NewWithKeysFor refuses only an empty list, which is checked above.
-	verifier, _ := oidc.NewWithKeysFor(p.config.Issuer, audiences, p.config.Keys)
-	return verifier
+	return podVerifier{issuers: issuers}
 }
 
 // VerifyAccount verifies raw as Verify does but accepts a token bound to no pod. Every error wraps
@@ -56,7 +44,7 @@ func (v podVerifier) VerifyAccount(ctx context.Context, raw string) (identity.Ac
 			} `json:"pod"`
 		} `json:"kubernetes.io"`
 	}
-	claims, err := v.verifier.VerifyClaims(ctx, raw, &registered, &private)
+	claims, issuer, err := v.issuers.VerifyClaims(ctx, raw, &registered, &private)
 	if err != nil {
 		return identity.AccountClaims{}, err
 	}
@@ -64,7 +52,10 @@ func (v podVerifier) VerifyAccount(ctx context.Context, raw string) (identity.Ac
 	if registered.IssuedAt != nil {
 		issuedAt = registered.IssuedAt.Time()
 	}
-	return identity.AccountClaims{Subject: claims.Subject, PodUID: private.Kubernetes.Pod.UID, Expiry: claims.Expiry, IssuedAt: issuedAt}, nil
+	return identity.AccountClaims{
+		Subject: claims.Subject, PodUID: private.Kubernetes.Pod.UID, Issuer: issuer.Name,
+		Expiry: claims.Expiry, IssuedAt: issuedAt,
+	}, nil
 }
 
 // Verify verifies a pod's own token, which must be bound to its pod.
@@ -76,7 +67,7 @@ func (v podVerifier) Verify(ctx context.Context, raw string) (identity.PodClaims
 	if claims.PodUID == "" {
 		return identity.PodClaims{}, fmt.Errorf("projected token is not bound to a pod")
 	}
-	return identity.PodClaims{Subject: claims.Subject, PodUID: claims.PodUID}, nil
+	return identity.PodClaims{Subject: claims.Subject, PodUID: claims.PodUID, Issuer: claims.Issuer}, nil
 }
 
 // callerVerifier is the pod verifier as an API or NATS caller's: the account is the token's
@@ -87,13 +78,14 @@ type callerVerifier struct {
 }
 
 // CallerVerifier verifies a service's projected token of any audience audiences lists; nil on a
-// provider that trusts no cluster and on an empty list.
+// provider that trusts no cluster and on an empty list. Its Issuer is the URL of the first issuer
+// BROKER_K8S_OIDC_ISSUER lists.
 func (p *Provider) CallerVerifier(audiences []string) identity.CallerVerifier {
-	verifier := p.verifier(audiences)
-	if verifier == nil {
+	issuers := p.verifier(audiences)
+	if issuers == nil {
 		return nil
 	}
-	return callerVerifier{issuer: p.config.Issuer, pods: podVerifier{verifier: verifier}}
+	return callerVerifier{issuer: p.config.Issuers[0].URL, pods: podVerifier{issuers: issuers}}
 }
 
 func (v callerVerifier) Kind() identity.Kind { return Kind }
@@ -106,7 +98,7 @@ func (v callerVerifier) VerifyCaller(ctx context.Context, raw string) (identity.
 	}
 	return identity.Caller{
 		Account: identity.Account{Kind: Kind, Address: claims.Subject}, Subject: claims.Subject,
-		IssuedAt: claims.IssuedAt, Expiry: claims.Expiry,
+		Issuer: claims.Issuer, IssuedAt: claims.IssuedAt, Expiry: claims.Expiry,
 	}, nil
 }
 

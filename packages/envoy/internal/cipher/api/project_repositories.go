@@ -11,7 +11,10 @@ import (
 )
 
 type EdgeListener struct {
-	Account  identity.Account
+	Account identity.Account
+	// Issuers is the names of the issuers the account's token is taken from, as its
+	// BROKER_NATS_SERVICES entry names them, or the first issuer alone where it names none.
+	Issuers  []string
 	Projects []string
 }
 

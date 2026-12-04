@@ -174,8 +174,8 @@ func TestEachProviderLoadsItsVariablesAsConfigDid(t *testing.T) {
 			variable: "BROKER_K8S_OIDC_ISSUER",
 			good:     cluster(map[string]string{}),
 			read: func(t *testing.T, cfg config.Config) {
-				if pods, _ := boot.ConfigOf[kubernetes.Config](cfg.Identity, kubernetes.Kind); pods.Issuer != varIssuer {
-					t.Errorf("the pod provider's issuer = %q, want %q", pods.Issuer, varIssuer)
+				if pods, _ := boot.ConfigOf[kubernetes.Config](cfg.Identity, kubernetes.Kind); !reflect.DeepEqual(pods.Issuers, []oidc.NamedIssuer{{URL: varIssuer}}) {
+					t.Errorf("the pod provider's issuers = %+v, want the one bare URL %q", pods.Issuers, varIssuer)
 				}
 			},
 			bad:     map[string]string{"BROKER_K8S_OIDC_ISSUER": varIssuer},
@@ -583,7 +583,11 @@ func TestLoadRefusesAMalformedNATSServiceAccount(t *testing.T) {
 // sentences a side-by-side run of the two binaries caught all sat on a path no per-setting row
 // reached. Every sentence here was read from main itself, not written by this test's author: in a
 // worktree of 824cea7ea76f9c1e580ba168b2110aa0af98d4cb, this branch's base, each row's env was
-// handed to that commit's config.Load and the error it answered was taken whole.
+// handed to that commit's config.Load and the error it answered was taken whole. The three
+// grammar rows of BROKER_EXCHANGE_ACCOUNTS, BROKER_EXCHANGE_READ_ACCOUNTS and
+// BROKER_EXCHANGE_JOB_ACCOUNTS are the exception: an entry of those settings names its issuers in
+// a field after its session, so a session holds "=" only before that field, and the sentence says
+// so where main's said the session was everything after a given "=".
 //
 //	git worktree add --detach <tmp>/main 824cea7ea76f9c1e580ba168b2110aa0af98d4cb
 //	# in <tmp>/main/packages/envoy: config.Load(func(name string) string { return env[name] })
@@ -601,7 +605,8 @@ func TestEveryRefusalPathOfAnAccountSettingReadsAsConfigDid(t *testing.T) {
 		env  map[string]string
 		// nats is a row whose setting the broker reads only with the hub the auth service answers.
 		nats bool
-		// refusal is the whole sentence main's config.Load gave that input.
+		// refusal is the whole sentence main's config.Load gave that input (for the three
+		// exchange-grammar rows, the sentence that names the issuer field).
 		refusal string
 	}{
 		// A provider's own check against the broker's settings refuses before every setting the
@@ -782,7 +787,7 @@ func TestEveryRefusalPathOfAnAccountSettingReadsAsConfigDid(t *testing.T) {
 			site:    "config.go:2163",
 			env:     clusterExchange(map[string]string{"BROKER_EXCHANGE_ACCOUNTS": "system:serviceaccount:example-ns:worker"}),
 			nats:    false,
-			refusal: "BROKER_EXCHANGE_ACCOUNTS must be <service account>=<project>=<person>[=<session>] entries, the project empty for an entry naming none, the person empty only beside it, and the session everything after the third =, got \"system:serviceaccount:example-ns:worker\"",
+			refusal: "BROKER_EXCHANGE_ACCOUNTS must be <service account>=<project>=<person>[=<session>] or <service account>=<project>=<person>=[<session>]=<issuer name>[,<issuer name>…] entries, the project empty for an entry naming none and the person empty only beside it: an entry names its issuers in a fifth \"=\"-separated field, after its session field (empty for none), which the broker reads after the entry's last \"=\", got \"system:serviceaccount:example-ns:worker\"",
 		},
 		{
 			path:    "BROKER_EXCHANGE_ACCOUNTS/project-no-person",
@@ -817,7 +822,7 @@ func TestEveryRefusalPathOfAnAccountSettingReadsAsConfigDid(t *testing.T) {
 			site:    "config.go:2254",
 			env:     clusterExchange(map[string]string{"BROKER_EXCHANGE_JOB_ACCOUNTS": "system:serviceaccount:example-ns:job"}),
 			nats:    false,
-			refusal: "BROKER_EXCHANGE_JOB_ACCOUNTS must be <service account>=<projects>[=<session>] entries, the session everything after the second =, got \"system:serviceaccount:example-ns:job\"",
+			refusal: "BROKER_EXCHANGE_JOB_ACCOUNTS must be <service account>=<projects>[=<session>] or <service account>=<projects>=[<session>]=<issuer name>[,<issuer name>…] entries: an entry names its issuers in a fourth \"=\"-separated field, after its session field (empty for none), which the broker reads after the entry's last \"=\", got \"system:serviceaccount:example-ns:job\"",
 		},
 		{
 			path:    "BROKER_EXCHANGE_JOB_ACCOUNTS/job-projects",
@@ -852,7 +857,7 @@ func TestEveryRefusalPathOfAnAccountSettingReadsAsConfigDid(t *testing.T) {
 			site:    "config.go:2198",
 			env:     clusterExchange(map[string]string{"BROKER_EXCHANGE_READ_ACCOUNTS": "system:serviceaccount:example-ns:reader=example-reader"}),
 			nats:    false,
-			refusal: "BROKER_EXCHANGE_READ_ACCOUNTS must be <service account>=<service>=<session> entries, every field required and the session everything after the second =, got \"system:serviceaccount:example-ns:reader=example-reader\"",
+			refusal: "BROKER_EXCHANGE_READ_ACCOUNTS must be <service account>=<service>=<session> or <service account>=<service>=<session>=<issuer name>[,<issuer name>…] entries, every field but the issuer field required: an entry names its issuers in a fourth \"=\"-separated field, after its session, which the broker reads after the entry's last \"=\", got \"system:serviceaccount:example-ns:reader=example-reader\"",
 		},
 		{
 			path:    "BROKER_EXCHANGE_READ_ACCOUNTS/service-name",

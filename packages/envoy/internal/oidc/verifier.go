@@ -195,11 +195,12 @@ func NewWithKeysOn(issuer, audience string, keys KeySource, c clock.Clock) *Veri
 }
 
 // NewWithKeysFor is NewWithKeys for tokens issuer issued to any of audiences, all checked against
-// the one keys. The caller passes one or more audiences and none of them twice; config.Load holds
-// that for the broker's BROKER_K8S_OIDC_AUDIENCE. An empty list is refused with an error here,
-// where the verifier is built, since a verifier of no audience could take no token. The verifier
-// keeps no reference to audiences.
-func NewWithKeysFor(issuer string, audiences []string, keys *Keys) (*Verifier, error) {
+// the one keys: a *Keys, or one issuer of an IssuerSet read through the set (IssuerSet.Key). The
+// caller passes one or more audiences and none of them twice; config.Load holds that for the
+// broker's BROKER_K8S_OIDC_AUDIENCE. An empty list is refused with an error here, where the
+// verifier is built, since a verifier of no audience could take no token. The verifier keeps no
+// reference to audiences.
+func NewWithKeysFor(issuer string, audiences []string, keys KeySource) (*Verifier, error) {
 	if len(audiences) == 0 {
 		return nil, errors.New("oidc: a verifier needs one or more audiences")
 	}

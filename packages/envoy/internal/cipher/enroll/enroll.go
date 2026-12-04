@@ -288,6 +288,14 @@ type SessionBinder interface {
 	PairedWith(principal string) []string
 }
 
+// ServiceLogin is one BROKER_SERVICE_LOGINS entry, which Service.ServiceLogins keys by its
+// ServiceAccount subject: the service the account logs in as, and the names, in
+// BROKER_K8S_OIDC_ISSUER, of the issuers its token is taken from.
+type ServiceLogin struct {
+	Service string
+	Issuers []string
+}
+
 type Service struct {
 	Store *store.Store
 	Lease time.Duration
@@ -334,9 +342,9 @@ type Service struct {
 	Chain *record.ChainVerifier
 
 	// ServiceLogins is BROKER_SERVICE_LOGINS: each ServiceAccount subject that logs in as a service
-	// with its token, answering that service. AuthenticateLauncher reads it for every credential a
-	// Kubernetes token login issued.
-	ServiceLogins map[string]string
+	// with its token, answering that service and the issuers its token is taken from.
+	// AuthenticateLauncher reads it for every credential a Kubernetes token login issued.
+	ServiceLogins map[string]ServiceLogin
 	// PodOperators is BROKER_POD_OPERATORS: each Kubernetes ServiceAccount subject that the
 	// deployment maps to a person, answering that person's login (record.CanonicalLogin).
 	// machine.Service.TokenLogin reads it at each login of a mapped account from a pod-bound
@@ -722,8 +730,8 @@ func (s *Service) tokenLoginListed(subject, service string) bool {
 		listing, listed := s.Policy.Listed(read.Principal)
 		return listed && listing.Service == service
 	}
-	listed, found := s.ServiceLogins[subject]
-	return found && listed == service
+	login, found := s.ServiceLogins[subject]
+	return found && login.Service == service
 }
 
 // CredentialForKey loads a launcher credential's own identity (operator, service, host, and a

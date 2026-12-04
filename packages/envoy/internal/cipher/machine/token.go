@@ -133,13 +133,13 @@ func (s *Service) verifyKubernetes(claims identity.AccountClaims) (ServiceAccoun
 	if problem := s.lifetimeProblem(claims); problem != "" {
 		return ServiceAccount{}, fmt.Errorf("%w: it %s", ErrTokenTooLongLived, problem)
 	}
-	service, listed := s.Enroll.ServiceLogins[claims.Subject]
+	login, listed := s.Enroll.ServiceLogins[claims.Subject]
 	if !listed {
 		return ServiceAccount{}, fmt.Errorf("%w: %s is not in BROKER_SERVICE_LOGINS", ErrAccountNotListed, claims.Subject)
 	}
 	namespace, name, _ := strings.Cut(strings.TrimPrefix(claims.Subject, "system:serviceaccount:"), ":")
 	return ServiceAccount{
-		AccountClaims: claims, Service: service, Host: namespace + "/" + name,
+		AccountClaims: claims, Service: login.Service, Host: namespace + "/" + name,
 		Person: s.Enroll.PodOperator(&claims.Subject),
 	}, nil
 }

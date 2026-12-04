@@ -21,6 +21,7 @@ import (
 	"github.com/sjawhar/envoy/internal/cipher/api"
 	"github.com/sjawhar/envoy/internal/cipher/ciphertest"
 	"github.com/sjawhar/envoy/internal/cipher/config"
+	"github.com/sjawhar/envoy/internal/cipher/identity/boot"
 	"github.com/sjawhar/envoy/internal/cipher/projectaccess/projectaccesstest"
 	"github.com/sjawhar/envoy/internal/cipher/projectrepos"
 	"github.com/sjawhar/envoy/internal/oidc"
@@ -54,7 +55,7 @@ func repositoriesDispatch(t *testing.T) *projectaccesstest.Server {
 // broker's start reads them (config.ParseNATSServices, config.NATSCallout.EdgeListeners).
 func edgeListeners(t *testing.T, services string) []api.EdgeListener {
 	t.Helper()
-	parsed, err := config.ParseNATSServices(services)
+	parsed, err := config.ParseNATSServices(services, boot.Settings{})
 	if err != nil {
 		t.Fatal(err)
 	}

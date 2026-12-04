@@ -196,7 +196,7 @@ type Rig struct {
 	podKey    *oidctest.Key
 	// serviceLogins is the broker's live BROKER_SERVICE_LOGINS: DaemonAccount, as legion-daemon,
 	// and each account WithPersonPod names, as the service it names.
-	serviceLogins map[string]string
+	serviceLogins map[string]enroll.ServiceLogin
 	// podOperators is the broker's live BROKER_POD_OPERATORS: each account WithPersonPod names,
 	// answering its person, and no account by default. It is one map, which the enroll.Service
 	// and the requests.Machine share, and which the machine.Service reads through that
@@ -483,14 +483,14 @@ func NewRig(t *testing.T, options ...Option) *Rig {
 	issuer := oidctest.New(t)
 	podKey := issuer.PublishKey(t, "signing-key")
 
-	serviceLogins := map[string]string{DaemonAccount: "legion-daemon"}
+	serviceLogins := map[string]enroll.ServiceLogin{DaemonAccount: {Service: "legion-daemon"}}
 	// BROKER_POD_OPERATORS: one map, empty unless WithPersonPod names an account. An empty map
 	// maps no account, as nil does, so a Rig without the option decides as a broker with the
 	// setting unset does. Each mapped account logs in with its own token as its service, as
 	// config.Load requires.
 	podOperators := map[string]string{}
 	for _, pod := range config.personPods {
-		serviceLogins[pod.account] = pod.service
+		serviceLogins[pod.account] = enroll.ServiceLogin{Service: pod.service}
 		podOperators[pod.account] = pod.person
 	}
 	// BROKER_SERVICES: the account every pod MintPodToken mints a token for runs as, bound to the

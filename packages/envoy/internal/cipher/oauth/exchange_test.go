@@ -130,8 +130,12 @@ func (id identities) registry(t *testing.T) *identity.Registry {
 
 // build is registry answering the refusal rather than failing the test.
 func (id identities) build() (*identity.Registry, error) {
+	var clusters []oidc.NamedIssuer
+	if id.cluster.URL != "" {
+		clusters = []oidc.NamedIssuer{{URL: id.cluster.URL}}
+	}
 	pods, err := kubernetes.New(kubernetes.Config{
-		Issuer: id.cluster.URL, Keys: id.cluster.Keys, ExchangeAudience: id.cluster.Audience,
+		Issuers: clusters, ExchangeIssuers: clusters, Keys: id.cluster.Keys, ExchangeAudience: id.cluster.Audience,
 		Accounts: id.accounts, Reads: id.reads,
 	})
 	if err != nil {
