@@ -9492,7 +9492,7 @@ const REVIEWED_ROWS: readonly InboxRow[] = [
 /** `spec.md` awaiting its approval, at version 4: the version Approve approves. */
 const REVIEWED_DOCUMENT: Artifact = {
   ...SPEC_DOCUMENT,
-  approval: { latest_version: 4, state: "awaiting" },
+  approval: { carries_version: null, latest_version: 4, state: "awaiting" },
   versions: [
     {
       authors: [{ id: "alice", kind: "user" }],
@@ -9509,6 +9509,7 @@ const REVIEW: ArtifactReview = {
   actor: { id: "alice", kind: "user" },
   artifact_id: "artifact-1",
   ask_id: "ask-c",
+  carries_version: null,
   content_sha256: null,
   content_sha256_source: null,
   created_at: "2026-09-11T00:00:00Z",

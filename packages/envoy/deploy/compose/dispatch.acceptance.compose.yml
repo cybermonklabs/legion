@@ -5,9 +5,9 @@ services:
   # one key for its process alone. ENVOY_URL derives from the harness port, and no Envoy token is
   # set, so this server reaches only the fake listener Playwright starts. It presents the suite's
   # stand-in identity token (packages/dispatch/e2e/fake-listener-account-token) to that listener,
-  # which checks no bearer: a Dispatch with no identity refuses every send for a role: route. The
-  # acceptance service builds its own image, so the recipe needs none of the production service's
-  # variables.
+  # which checks no bearer: a Dispatch with no identity refuses every send, to a session: route and
+  # to a role: route alike. The acceptance service builds its own image, so the recipe needs none
+  # of the production service's variables.
   postgres-acceptance:
     image: mirror.gcr.io/pgvector/pgvector@sha256:2358fcba361ed2233a5ed81b5fe4ca779ccb304120ce531a3bf51c0ed7e2bc11
     network_mode: host
