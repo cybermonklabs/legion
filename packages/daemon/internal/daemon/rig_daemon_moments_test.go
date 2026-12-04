@@ -190,8 +190,8 @@ func (r *rigDaemon) transfer(file rigWorldFile, switchMoment func()) (replaced s
 			passAll()
 			r.moveBackFromMerge(file.MoveBack, transfer)
 		}
-	case "reviewing":
-		r.passSteps(0, before("reviewer"))
+	case "testing", "reviewing":
+		r.passSteps(0, before(string(role)))
 	case "retro-closed", "retro-merged":
 		last := len(steps) - 1
 		r.passSteps(0, last)
@@ -335,6 +335,9 @@ func fakeMomentFile(name string) rigWorldFile {
 		file.Moment = "implementing"
 	case "word-test-new":
 		file.Moment = "reviewing"
+	case "testing":
+		file.Moment = name
+		file.Steps = []string{"implementer", "tester", "reviewer"}
 	case "retro-closed", "retro-merged":
 		file.Moment = name
 		file.Parent = doneByChecksProject + "-0"
@@ -373,6 +376,7 @@ func testRigMoments(t *testing.T) {
 		{"accept-unmet", phase.Accepting},
 		{"lane-queue", phase.Implementing},
 		{"word-test-broken", phase.Implementing},
+		{"testing", phase.Testing},
 		{"word-test-new", phase.Reviewing},
 		{"retro-closed", phase.Done},
 		{"retro-merged", phase.Retro},
@@ -382,11 +386,14 @@ func testRigMoments(t *testing.T) {
 		t.Run(tc.world, func(t *testing.T) {
 			r, file := newFakeMoment(t, tc.world)
 			replaced := r.transfer(file, nil)
+			if tc.at == phase.Testing && (!file.paneStartsFirst() || replaced != "") {
+				t.Fatalf("the testing moment must give the pane the tester's first launch, not replace %q", replaced)
+			}
 			if file.paneStartsFirst() && tc.at == phase.Implementing {
 				r.waitPhase(phase.Implementing)
 			}
 			r.wantPhaseAfter(tc.world+"'s moment", tc.at)
-			if tc.at == phase.Implementing || tc.at == phase.Reviewing {
+			if tc.at == phase.Implementing || tc.at == phase.Testing || tc.at == phase.Reviewing {
 				pr := r.issue(r.key).PullRequest
 				if pr == nil || pr.State != string(record.PullRequestOpen) || pr.Number != file.Pull || pr.Head != r.world.head {
 					t.Fatalf("%s has pull request %+v, want #%d open at %s", r.key, pr, file.Pull, r.world.head)
@@ -582,6 +589,11 @@ func (r *rigDaemon) wantMomentDelivery(pane *stepClaimant, file rigWorldFile, at
 			want = []string{string(at)}
 			if row := r.issueRow(r.key); row.Status == "done" || !row.Merge.Merged() {
 				r.t.Fatalf("%s has status %s and merge %+v, want an open issue with a merge", r.key, row.Status, row.Merge)
+			}
+		case "testing":
+			want = []string{
+				"Phase: testing.",
+				fmt.Sprintf("Step %d of %d: tester.", slices.Index(file.Steps, "tester")+1, len(file.Steps)),
 			}
 		default:
 			want = []string{string(at)}

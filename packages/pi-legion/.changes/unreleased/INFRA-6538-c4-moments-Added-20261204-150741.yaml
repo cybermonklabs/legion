@@ -1,0 +1,6 @@
+kind: Added
+body: |-
+  A rebuilt case can run at the moment `testing` with the role `tester`: the rig passes the steps before the tester's, and the real pane gets the tester's first task of the testing step at the captured head.
+time: 2026-12-04T15:07:41Z
+custom:
+    Issue: INFRA-6538

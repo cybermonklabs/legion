@@ -162,9 +162,10 @@
 #                   (`score.ts runs --run`), and counted in cells (`score.ts cells`).
 #   forward-only, forward-owner
 #                   Scored scenarios whose agent is a real pane of the label's whole daemon: an
-#                   implementer, reviewer or merger (forward-only), or an architect (forward-owner),
-#                   in a world rebuilt from a case bundle. SKILL_SCENARIOS_FORWARD_WORLD names
-#                   the world, which the run's name carries: <scenario>-<world>-<label>-<n>.
+#                   implementer, tester, reviewer or merger (forward-only), or an architect
+#                   (forward-owner), in a world rebuilt from a case bundle.
+#                   SKILL_SCENARIOS_FORWARD_WORLD names the world, which the run's name carries:
+#                   <scenario>-<world>-<label>-<n>.
 #                   The run has no daemon stand-in, and the rig starts no Oh My Pi:
 #                   `label-texts.sh daemon` runs the label's TestRigDaemonLive, whose daemon
 #                   launches the pane (run_forward, below). Scored by forwardOnly, one run at a time

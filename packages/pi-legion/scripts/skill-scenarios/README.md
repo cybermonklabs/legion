@@ -15,6 +15,8 @@ The Job scores each bundle once with `claude-opus-5-5` and once with `gpt-6.2-so
 
 Supply the task's recorded step list. The daemon walks that list to the case's moment; a retro
 does not need an owner-acceptance step.
+For a `testing` moment, set `world.role` to `tester` and include the `tester` step.
+The daemon passes the preceding steps, then sends the first testing task to the real tester pane.
 For a `notice` moment, set `world.phase` to `merging` when the issue had reached merging.
 Omitting it or setting it to `retro` leaves the issue in retro for the notice.
 

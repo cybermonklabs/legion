@@ -249,7 +249,8 @@ type rigDaemonRequest struct {
 // rigMomentRoles is the role the real pane runs at each moment of transfer.
 var rigMomentRoles = map[string]claim.Role{
 	"retro": claim.RoleImplementer, "merging": claim.RoleMerger, "notice": claim.RoleArchitect,
-	"accepting": claim.RoleArchitect, "implementing": claim.RoleImplementer, "reviewing": claim.RoleReviewer,
+	"accepting": claim.RoleArchitect, "implementing": claim.RoleImplementer,
+	"testing": claim.RoleTester, "reviewing": claim.RoleReviewer,
 	"retro-closed": claim.RoleImplementer, "retro-merged": claim.RoleImplementer, "child-status": claim.RoleArchitect,
 }
 
@@ -518,7 +519,8 @@ type rigMoveBack struct {
 }
 
 func (w rigWorldFile) paneStartsFirst() bool {
-	return w.Moment == "merging" || w.Moment == "reviewing" || (w.Moment == "implementing" && w.MoveBack == nil)
+	return w.Moment == "merging" || w.Moment == "testing" || w.Moment == "reviewing" ||
+		(w.Moment == "implementing" && w.MoveBack == nil)
 }
 
 func (w rigWorldFile) watchesPushes() bool {
@@ -970,6 +972,36 @@ func TestRigDaemonLiveRefusesAnUnknownField(t *testing.T) {
 	unknownDaemon["paneDaemon"] = "standin"
 	if _, err := decodeRigDaemonRequest(encode(unknownDaemon)); err == nil || !strings.Contains(err.Error(), "paneDaemon") {
 		t.Errorf("the request with paneDaemon standin is answered %v, want a refusal naming paneDaemon", err)
+	}
+}
+
+func TestRigDaemonRequestMatchesMomentRole(t *testing.T) {
+	t.Parallel()
+	for _, tc := range []struct{ moment, role, otherRole string }{
+		{"reviewing", "reviewer", "tester"},
+		{"testing", "tester", "reviewer"},
+	} {
+		t.Run(tc.moment, func(t *testing.T) {
+			fields := rigOwnRequest()
+			fields["moment"], fields["role"] = tc.moment, tc.role
+			fields["steps"] = []string{"implementer", "tester", "reviewer"}
+			decode := func() (rigDaemonRequest, error) {
+				data, err := json.Marshal(fields)
+				if err != nil {
+					t.Fatal(err)
+				}
+				return decodeRigDaemonRequest(data)
+			}
+			req, err := decode()
+			if err != nil || req.Moment != tc.moment || req.Role != tc.role {
+				t.Fatalf("the %s request reads as %+v, %v; want the %s role", tc.moment, req, err, tc.role)
+			}
+			fields["role"] = tc.otherRole
+			want := fmt.Sprintf("role is %q, and the moment %s is the %s's", tc.otherRole, tc.moment, tc.role)
+			if _, err := decode(); err == nil || err.Error() != want {
+				t.Errorf("the request with a mismatched role is answered %v, want %q", err, want)
+			}
+		})
 	}
 }
 
