@@ -83,8 +83,9 @@ func removeCheckoutMarker(dir string) error {
 }
 
 // resetUnfinishedWorkspace takes away the workspace Provision or ProvisionTask found marked
-// (checkoutMarkerFile) with no sparse pattern (prepareCheckoutMarker), under the store lock, so
-// the provision adds it again from nothing (createWorkspace). The provision that added it stopped
+// (checkoutMarkerFile) with no sparse pattern (prepareCheckoutMarker), under the store lock for
+// Provision and the clone's lock (CloneLock) for ProvisionTask, so the provision adds it again
+// from nothing (createWorkspace). The provision that added it stopped
 // somewhere from its `jj workspace add` to its checkout's end, and no role starts in a workspace
 // before its provision returns, nor in a whole one before a provision has removed a marker left
 // there, so nothing there is anyone's work: the directory holds at most what a cut-short checkout
@@ -101,19 +102,20 @@ func removeCheckoutMarker(dir string) error {
 //     which has no description, so jj would refuse every push of the issue's branch. The deletion
 //     goes before the rename, so a kill between them leaves a marked workspace that the next
 //     provision resets again.
-//   - The directory is renamed aside (removingPath), in one atomic rename. Provision and
-//     ProvisionTask cleared that path before taking the store lock (clearStaleAside), so the rename
-//     finds nothing there.
+//   - The directory is renamed aside (removingPath), in one atomic rename. Provision cleared that
+//     path before taking the store lock, and ProvisionTask before taking the clone's lock
+//     (clearStaleAside), so the rename finds nothing there.
 //   - The workspace is forgotten in the shared clone, which abandons its working-copy commit, empty,
 //     undescribed and carrying no bookmark.
 //   - Its git worktree entry, which jj's forget leaves for a directory already gone, is removed.
 //
 // The directory renamed aside is not deleted here. That delete's time follows what the checkout
-// wrote, and it touches nothing of the clone's, so Provision and ProvisionTask run it once they
-// have let the store lock go (deleteResetAside, step workspace-delete), as Remove does, and the
-// provisions and removals of the repository's other issues do not wait for it. A stop anywhere
-// after the rename and before that delete ends leaves the directory aside, which the next provision
-// deletes before it takes the store lock (clearStaleAside, step workspace-delete too). A stop
+// wrote, and it touches nothing of the clone's, so Provision runs it once it has let the store
+// lock go and ProvisionTask once it has let the clone's lock go (deleteResetAside, step
+// workspace-delete), as Remove does, and the provisions and removals of the repository's other
+// issues do not wait for it. A stop anywhere after the rename and before that delete ends leaves
+// the directory aside, which the next provision deletes before it takes the store lock or the
+// clone's lock (clearStaleAside, step workspace-delete too). A stop
 // before the registration after this reset ended leaves no workspace at its own path, which the
 // next provision adds again, createWorkspace forgetting it first where
 // it is still registered; a stop after it leaves the new workspace marked, which the next provision
@@ -146,9 +148,9 @@ func resetUnfinishedWorkspace(ctx context.Context, run Runner, workspace Workspa
 	return removeGitWorktree(cloneDir, workspace.Dir)
 }
 
-// prepareCheckoutMarker inspects an existing workspace's checkout state under the store lock for
-// Provision and ProvisionTask alike: a whole workspace (CheckedOut) has any leftover marker
-// removed; an unfinished workspace carrying checkoutMarkerFile is reset via
+// prepareCheckoutMarker inspects an existing workspace's checkout state for Provision, under the
+// store lock, and for ProvisionTask, under the clone's lock: a whole workspace (CheckedOut) has
+// any leftover marker removed; an unfinished workspace carrying checkoutMarkerFile is reset via
 // resetUnfinishedWorkspace so the caller re-creates it from nothing and later deletes its aside
 // directory. It returns whether the workspace still needs a checkout, whether it was reset
 // (so it no longer exists at its path and its aside directory awaits deletion), and any error.
@@ -186,9 +188,9 @@ func prepareCheckoutMarker(ctx context.Context, run Runner, workspace Workspace,
 }
 
 // finishCheckout runs `jj sparse reset` into workspace within bound and removes its checkout
-// marker once the reset succeeds: the one checkout step Provision and ProvisionTask share once the
-// store lock is let go. acquire, when non-nil, acquires and returns the release function for a
-// checkout place around `jj sparse reset` alone.
+// marker once the reset succeeds: the one checkout step Provision and ProvisionTask share once
+// they have let go the store lock and the clone's lock respectively. acquire, when non-nil,
+// acquires and returns the release function for a checkout place around `jj sparse reset` alone.
 func finishCheckout(ctx context.Context, run Runner, workspace Workspace, bound time.Duration, acquire func(context.Context) (func(), error)) error {
 	var release func()
 	if acquire != nil {
@@ -214,9 +216,10 @@ func finishCheckout(ctx context.Context, run Runner, workspace Workspace, bound 
 }
 
 // clearStaleAside deletes any removal-in-progress directory left at removingPath(dir) by an
-// interrupted reset or Remove before a provision takes the store lock. It uses Lstat so a symlink
-// left at the aside path is found and removed rather than followed. steps, when non-nil, begins the
-// "workspace-delete" step when an aside directory is present.
+// interrupted reset or Remove before Provision takes the store lock or ProvisionTask the clone's
+// lock. It uses Lstat so a symlink left at the aside path is found and removed rather than
+// followed. steps, when non-nil, begins the "workspace-delete" step when an aside directory is
+// present.
 func clearStaleAside(dir string, steps *Steps) error {
 	aside := removingPath(dir)
 	if _, err := os.Lstat(aside); err == nil {
@@ -230,9 +233,10 @@ func clearStaleAside(dir string, steps *Steps) error {
 	return nil
 }
 
-// deleteResetAside deletes the directory resetUnfinishedWorkspace renamed aside for dir once the
-// store lock has been let go, so the space it held is free before the checkout writes the new tree.
-// steps, when non-nil, begins the "workspace-delete" step.
+// deleteResetAside deletes the directory resetUnfinishedWorkspace renamed aside for dir once
+// Provision has let the store lock go or ProvisionTask the clone's lock, so the space it held is
+// free before the checkout writes the new tree. steps, when non-nil, begins the "workspace-delete"
+// step.
 func deleteResetAside(dir string, steps *Steps) error {
 	steps.Begin("workspace-delete")
 	if err := rolefile.RemoveTree(removingPath(dir)); err != nil {
