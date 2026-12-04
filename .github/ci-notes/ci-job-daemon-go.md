@@ -130,7 +130,8 @@ this job's Postgres service, its images and its command, and the merge group's p
   crash safety off (`fsync`, `full_page_writes` and `synchronous_commit`; job 139190707452) took
   **458.7 s**, and iowait fell from 6.5% to 0.5%. That is #5515's change, which every Postgres
   service now starts with on its `command:` line (.github/scripts/postgres-service-settings.sh),
-  and the 537 s this package takes in go-legs.yaml is a median with it.
+  and the 537 s median the go-legs lists recorded for this package, before Bazel took over its
+  legs and the lists were deleted, was taken with it.
 - **The rest is test slots.** The tests' own times sum to 2,189 s over a 612 s package, a mean
   3.58 of the four slots `TestMain`'s `-parallel 4` gives, and the 65 tests that run alone sum
   69 s. More slots on the one runner did not help: at `-parallel 8` the package took 628.3 s

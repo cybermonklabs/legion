@@ -777,7 +777,8 @@ jobs:
         with:
           job: envoy-go
           export-go-env: 'true'
-      # Only what the natslive tag adds across the five packages (CUTOVER.md's cost rule).
+      # Only what the natslive tag adds across the five packages
+      # (.github/ci-notes/ci.md#how-the-changes-job-selects-jobs-and-targets-with-bazel).
       - name: List the natslive-tagged tests to run
         id: tagged-tests
         if: fromJSON(fromJSON(inputs.ci-ok-changes || '{}').outputs.bazel_units || '{}')['envoy-go']['natslive'] != null

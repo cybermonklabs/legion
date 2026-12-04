@@ -9,8 +9,10 @@
 #                              every change, or selected by an output of changes), and each job
 #                              an output selects has a unit: a BAZEL_UNIT and its BAZEL_TARGETS
 #                              in the env: of a sub-job of the workflow it calls, or of its
-#                              inline job (CUTOVER.md), as `bazel/bazel-select.sh units` reads
-#                              them, the reader the first job's answer uses. Each config a
+#                              inline job, as `bazel/bazel-select.sh units` reads them, the
+#                              reader the first job's answer uses
+#                              (.github/ci-notes/ci.md#how-the-changes-job-selects-jobs-and-targets-with-bazel).
+#                              Each config a
 #                              bazel-test step of a unit names among its flags (--config=<x>) is
 #                              a config of .bazelrc, and each config of .bazelrc but ci is named
 #                              so; each pattern of a unit matches at least one test target (a

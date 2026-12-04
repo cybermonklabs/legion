@@ -4,7 +4,8 @@
 # directory it is given; it prints the line count of each file it wrote.
 #
 # Two jobs run it, and that is why it is one script: ci.yaml's lint job (its notices step), on
-# every pull request and merge group the go_notices filter selects, and
+# every pull request and merge group whose `go_notices` output is true (Bazel reached a target of
+# lint's `lint/go-notices` unit), or whose `changes` job did not succeed, and
 # .github/workflows/ci-caches.yaml's notices job, on a push to main, to fill the go-notices cache
 # entry lint restores. The fill must build exactly what lint builds, or the entry warms nothing
 # and lint rebuilds it cold on every run with nothing failing, which is what two copies of these

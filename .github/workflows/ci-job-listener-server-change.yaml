@@ -65,7 +65,8 @@ jobs:
           job: listener-server-change
           export-go-env: 'true'
       # Only what the serverchange tag adds: envoy-go-race runs cmd/listener's untagged tests, so
-      # the filter comes from go-tagged-tests.sh at run time (CUTOVER.md's cost rule).
+      # the filter comes from go-tagged-tests.sh at run time
+      # (.github/ci-notes/ci.md#how-the-changes-job-selects-jobs-and-targets-with-bazel).
       - name: List the serverchange-tagged tests to run
         id: tagged-tests
         run: |

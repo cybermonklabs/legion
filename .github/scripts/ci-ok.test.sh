@@ -556,9 +556,10 @@ check "keeps it a failure" \
 # legs' file, and GitHub gives that job the combined result of every job the file ran: a job that
 # failed or was cancelled fails the call, and a job its own `if:` skipped fails nothing. So a
 # leg's result reaches ci-ok whole when the legs are jobs of the called file and the one `if:` a
-# job of that file carries is its own units' presence in `bazel_units` (CUTOVER.md's units: the
-# first job lists every unit that has a reached target, and a job skipped by that test has nothing
-# to fail). No job of the file waits for the legs to pass their result on: such a job's only work
+# job of that file carries is its own units' presence in `bazel_units` (the first job lists every
+# unit that has a reached target, and a job skipped by that test has nothing to fail:
+# .github/ci-notes/ci.md#how-the-changes-job-selects-jobs-and-targets-with-bazel). No job of the
+# file waits for the legs to pass their result on: such a job's only work
 # is a test of `needs.*.result`, and it costs a second wait for a runner between the last leg and
 # ci-ok (.github/ci-notes/ci.md#a-job-split-into-legs-is-judged-through-its-caller).
 # Each case below takes one caller as ci.yaml calls it, the classes ci-ok-classes.sh reads off

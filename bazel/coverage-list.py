@@ -21,8 +21,10 @@ held, and a detail. A test is, by kind (plan note 14):
 
 In a run's list the third field is the ci.yaml job id of the job that ran the test, and the fourth
 the job's name or the file that recorded the test. In the head's list the third field is the
-`<job>/<unit>` that runs the target (CUTOVER.md), or the job id of a job that runs in every merge
-group, and the fourth the target's label; a `job` line names each job of the head's ci.yaml that
+`<job>/<unit>` that runs the target
+(.github/ci-notes/ci.md#how-the-changes-job-selects-jobs-and-targets-with-bazel), or the job id
+of a job that runs in every merge group, and the fourth the target's label; a `job` line names
+each job of the head's ci.yaml that
 runs in a merge group, with why (its units, or the class ci-ok-classes.jq reads off its if:). A test
 target that no unit names runs in no job: --from-graph lists it on a `target` line, and each test it
 holds, with `no-unit` as the third field, which holds nothing in --compare.

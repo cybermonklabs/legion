@@ -1,16 +1,16 @@
 #!/usr/bin/env bash
 # The answer of ci.yaml's first job (`changes`): which jobs of .github/workflows/ci.yaml a run
-# starts, which of each job's units run, and on which targets (dispatch://INFRA-6699's plan, D2,
-# D4, D10, D11, D13, D14, D15, D21, and CUTOVER.md beside the plan). Nothing here reads a path
-# list of this repository's own: a job runs because the tool reached one of its targets, or
+# starts, which of each job's units run, and on which targets (the plan,
+# dispatch://INFRA-6699/artifact/plan-md: D2, D4, D10, D11, D13, D14, D15, D21). Nothing here reads
+# a path list of this repository's own: a job runs because the tool reached one of its targets, or
 # because one of the cases below runs it whole.
 #
 # A job's units are written in the workflows, in the env: of the sub-job that runs each
-# (CUTOVER.md): BAZEL_UNIT is `<ci.yaml job id>/<unit>[<legs>]` ([1] when it has no brackets) and
-# BAZEL_TARGETS its Bazel target patterns, a leading - subtracting; BAZEL_UNIT_<n> and
-# BAZEL_TARGETS_<n>, n from 2 to 9, are further units of the same sub-job. They are read at the
-# head, from every workflow ci.yaml's jobs call (and the workflows those call) and from ci.yaml's
-# own jobs.
+# (.github/ci-notes/ci.md#how-the-changes-job-selects-jobs-and-targets-with-bazel): BAZEL_UNIT is
+# `<ci.yaml job id>/<unit>[<legs>]` ([1] when it has no brackets) and BAZEL_TARGETS its Bazel
+# target patterns, a leading - subtracting; BAZEL_UNIT_<n> and BAZEL_TARGETS_<n>, n from 2 to 9,
+# are further units of the same sub-job. They are read at the head, from every workflow ci.yaml's
+# jobs call (and the workflows those call) and from ci.yaml's own jobs.
 #
 # THE VERBS, in the order the first job runs them.
 #
@@ -217,7 +217,7 @@ def job_workflows():
 
 def read_units(runs=None):
     """{job: {unit: {"legs": n, "patterns": [...]}}} from every BAZEL_UNIT the workflows of
-    ci.yaml's jobs write (CUTOVER.md), each checked: the job it names is a job of ci.yaml that
+    ci.yaml's jobs write (the header says how), each checked: the job it names is a job of ci.yaml that
     runs that workflow, its targets are not empty, and one unit is written one way. Where runs is
     a dict, it gets {job: {unit: [run, ...]}}, each sub-job that writes the unit (run_of), and each
     bazel-test step is checked to run a unit its sub-job's BAZEL_UNIT names."""

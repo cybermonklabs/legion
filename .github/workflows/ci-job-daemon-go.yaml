@@ -337,7 +337,8 @@ jobs:
           token: ''
           cache: false
 
-      # go-daemon, which holds the race build of these five packages too (ci-caches.yaml).
+      # go-daemon, for the host go this job's tests and its ceiling step run. Its race build is for
+      # forced-order.sh in daemon-go-legs: Bazel's caches hold this job's race-built tests.
       # why: .github/ci-notes/ci.md#a-cache-restore-comes-before-every-step-that-can-write-a-path-it-names
       - uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
         with:

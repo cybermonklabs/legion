@@ -90,7 +90,8 @@ jobs:
           job: dispatch-multiprocess
           export-go-env: 'true'
       # Only what the multiprocess tag adds: envoy-go runs cmd/dispatch's untagged tests, so the
-      # filter comes from go-tagged-tests.sh at run time (CUTOVER.md's cost rule).
+      # filter comes from go-tagged-tests.sh at run time
+      # (.github/ci-notes/ci.md#how-the-changes-job-selects-jobs-and-targets-with-bazel).
       - name: List the multiprocess-tagged tests to run
         id: tagged-tests
         run: |

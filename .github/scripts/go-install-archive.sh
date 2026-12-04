@@ -21,7 +21,8 @@
 # it is unpacked. That catches a cut or corrupted download, which tar would otherwise unpack in part.
 # Each fetch is bounded: curl starts the file again on a retry, gives a try at most --max-time, and
 # starts no retry once --retry-max-time has passed, so the listing takes at most about 45 s and the
-# archive 105 s, which together fit the 3-minute limit of each step that runs this.
+# archive 105 s, a small part of the 1,800 s the Job's activeDeadlineSeconds allows beyond the
+# model's own budget (the Manifest function of tools/models/internal/buildjob/job.go).
 set -euo pipefail
 
 echo "GOTOOLCHAIN=local" >>"${GITHUB_ENV:?GITHUB_ENV must name the env file of the runner}"

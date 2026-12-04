@@ -90,8 +90,10 @@ jobs:
         run: go vet -tags e2e ./...
         working-directory: packages/daemon
 
-      # The x86_64 leg alone. The race packages are the ones daemon-go's race step ran before its
-      # race unit became a Bazel run (--config=race); the test binaries are compiled, never run.
+      # The x86_64 leg alone; the test binaries are compiled, never run. The race build's reader is
+      # daemon-go's forced-order targets: forced-order.sh's host `go test -race` of internal/testnats
+      # takes from it the race standard library and each package it shares with these five. The
+      # race units themselves are Bazel runs (--config=race), whose objects Bazel's caches hold.
       - name: Build what daemon-go builds of the daemon module
         if: runner.arch == 'X64'
         run: |
@@ -298,13 +300,12 @@ jobs:
         run: go build -o "$RUNNER_TEMP/envoy-bin/" ./cmd/listener ./internal/testnats/cmd/natsd
         working-directory: packages/envoy
 
-      # envoy-go's set, its natslive step's five packages among it, each binary built and started
-      # as envoy-go's go test does; `-run '^$'` runs no test, so no Postgres or image is needed.
+      # envoy-go's set, each binary built and started; `-run '^$'` runs no test, so no Postgres or
+      # image is needed. No natslive build: envoy-go's natslive unit is a Bazel run
+      # (--config=natslive), and no reader's host go builds under that tag.
       # why: .github/ci-notes/ci-caches.md#why-the-go-envoy-test-fill-starts-each-test-binary
       - name: Build and start the test binary of every package of the envoy module, running no test
-        run: |
-          go test -count=1 -run '^$' ./...
-          go test -count=1 -run '^$' -tags natslive ./internal/testnats/ ./internal/bus/ ./internal/cipher/natscallout/ ./natsgrant/ ./cmd/listener/
+        run: go test -count=1 -run '^$' ./...
         working-directory: packages/envoy
 
       # agent-secrets as cmd/cipher's tests build it through cmdtest, which no test binary holds:
@@ -750,8 +751,9 @@ jobs:
           echo "key-$arch=$KEY" >>"$GITHUB_OUTPUT"
           echo "filled-$arch=$FILLED" >>"$GITHUB_OUTPUT"
 
-      # The readers' builds, compiled and not run: the arm64 leg runs scripts/race-unit.sh compile
-      # and no race build of its own.
+      # The readers' host go builds, compiled and not run: both vets, and on the x86_64 leg the test
+      # binaries of release-envoy-infra.yaml's go test. envoy-infra-build's race tests and
+      # envoy-infra-go's natslive tests are Bazel runs, whose objects Bazel's caches hold.
       - name: Build what envoy-infra-build and envoy-infra-go build
         if: steps.go-envoy-infra.outputs.cache-hit != 'true'
         run: |
@@ -760,12 +762,9 @@ jobs:
           while IFS= read -r flag; do
             GOOS=darwin GOARCH=arm64 go vet "$flag" ./...
           done <<< "$flags"
-          if [ "$RUNNER_ARCH" = ARM64 ]; then
-            scripts/race-unit.sh compile
-          else
+          if [ "$RUNNER_ARCH" = X64 ]; then
             go test -c -o /dev/null ./...
           fi
-          go test -c -o /dev/null -tags natslive ./core/ ./seed/ ./gcp/
         working-directory: packages/envoy/infra
 
       # This fill builds from nothing, so it runs no `begin`/`end` pair, only the zips half of `end`.

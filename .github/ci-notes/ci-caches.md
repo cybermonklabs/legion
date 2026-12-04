@@ -181,12 +181,17 @@ one build left out: its darwin objects, about 1.65 GB of build cache on a devbox
 entry every job that restores go-daemon downloads, and the step builds them in about two minutes
 (run 43990864191).
 
-What daemon-go builds is the test binary of every package, and the race build of the five packages
-daemon-go runs under the detector, whose objects are cache entries of their own. Those five are the
-packages of the `daemon-go/race` unit (internal/intake, internal/launcher, internal/sessionproxy
-and internal/shimwire) and of the `daemon-go/race-daemon` unit (internal/daemon), both of which
-`ci-job-daemon-go.yaml` runs, so a package that joins or leaves the detector there is the side the fill's
-command follows. The test binaries are compiled and never run (`go test
+What daemon-go builds is the test binary of every package, and the race build of five packages,
+whose objects are cache entries of their own. Those five are the packages of the `daemon-go/race`
+unit (internal/intake, internal/launcher, internal/sessionproxy and internal/shimwire) and of the
+`daemon-go/race-daemon` unit (internal/daemon). Those units are Bazel runs under `--config=race`,
+whose objects Bazel's own caches hold, so the race build's reader is the host go of daemon-go's
+forced-order targets (`forced_order_daemon_test` and `forced_order_daemon_v2_15_3_test`, in its
+`legs` unit): forced-order.sh runs `go test -tags odatrace -race ./internal/testnats/` in the
+daemon module, and of the 58 packages outside the standard library that build compiles, the 37
+that do not import nats-server, which it compiles from a hooked copy, are all in the five
+packages' race build, as is the race standard library (`go list -race -deps -test` of both, on
+2026-12-04). The test binaries are compiled and never run (`go test
 -c -o /dev/null` links each one and writes nothing): running them would want tmux, jj, Oh My Pi, uv,
 container images and a Postgres service, and the build cache this entry holds is what a compile
 leaves. The x86_64 leg alone: daemon-go, plugin-pack, step-models-chain and pi-legion, which read
@@ -342,7 +347,8 @@ chose other versions of the modules the two share (golang.org/x/sys 0.49 there, 
 workspace), and it holds the Pulumi SDKs, which no envoy job builds. go-envoy-infra's
 x86_64 entry holds the infra build, and took the live compile to 12 s, but restored in 32 to 56 s:
 its 1,114 MB unpack to 1,565 MB of modules and 6,938 MB of build cache, since its fill also builds
-the darwin vets and the natslive test binaries (ci-caches.yaml's envoy-infra job), and this job reads
+the darwin vets and, when this was measured, built the natslive test binaries too (ci-caches.yaml's
+envoy-infra job), and this job reads
 about 3 GB of it. The restore's time is the unpacking: 42 of its 49 s in job 140490649374, the
 download 7. Two
 restores into one module cache do not both land
@@ -397,8 +403,10 @@ a test asks for one (storetest under Main or Run, testdb, testnats and cmdtest a
 storetest.MainEager, which makes its templates in TestMain only where DISPATCH_TEST_DATABASE_URL
 is set (the fill sets none) and never under -test.list; a template it cannot make fails each test
 that asks for it, not the binary. So each binary starts and exits; the fill has no Postgres, so a
-TestMain that always opened one at its start would fail the fill and say so. The natslive build
-covers the five packages envoy-go's natslive step tests, not internal/testnats alone. -count=1
+TestMain that always opened one at its start would fail the fill and say so. The fill makes no
+natslive build: envoy-go's natslive unit is a Bazel run under `--config=natslive`, whose test
+binaries Bazel's caches hold, and no reader's host go builds under that tag (cmdtest's builds in
+those tests pass none). -count=1
 keeps the fill from saving test results, as every reader passes it too.
 
 Measured on one tree, each fill followed by an envoy-go that restored what it saved (scratch
@@ -679,19 +687,18 @@ holds the value of whichever leg ended last. envoy-infra-superseded keeps each f
 the entries it supersedes (this ref's go-envoy-infra entries of the same runner and Go with an older
 module-file hash), and runs only after a fill.
 
-What the envoy-infra job builds is what envoy-infra-build, envoy-infra-go and the release build
-build: the vet with both live-test tags, for linux and for darwin, the natslive binaries of the
-three packages envoy-infra-go's live step runs, and the test binaries of each leg's reader. On
-ubuntu-24.04-arm, the race build of the module's unit tests, by the host go through
-`scripts/race-unit.sh` in its compile mode. envoy-infra-build's race step ("Vet and race-test
-envoy-infra", `ci-job-envoy-infra-go.yaml`) is a Bazel run under `--config=race`: rules_go
-compiles its `go_test` targets into Bazel's own caches, not into the host go's build cache this
-entry holds, so of that job's steps only its two vet targets, which run the host go, read the
-entry. On
-ubuntu-24.04, release-envoy-infra.yaml's plain `go test ./...`. Compiled, not run: the live tests
-need nats-server, Postgres and container images, and the unit tests nothing a build cache keeps. The
-darwin vet is in the fill because, built cold, it is the step that brought the one envoy-infra-go
-job those halves were near its time limit.
+What the envoy-infra job builds is what the host go of envoy-infra-build, envoy-infra-go and the
+release build builds: the vet with both live-test tags, for linux and for darwin, on both legs, and
+on ubuntu-24.04 the test binaries of release-envoy-infra.yaml's plain `go test ./...`, compiled and
+not run. envoy-infra-build's race step ("Vet and race-test envoy-infra", `ci-job-envoy-infra-go.yaml`)
+and envoy-infra-go's live step are Bazel runs, under `--config=race` and `--config=natslive`:
+rules_go compiles their `go_test` targets into Bazel's own caches, not into the host go's build
+cache this entry holds, and no host go of either job builds with -race or builds a natslive test.
+So the fill makes neither build: of envoy-infra-build's steps only its two vet targets, which run
+the host go, read the entry, and of envoy-infra-go's the host go builds its live tests make.
+`scripts/race-unit.sh`, whose compile mode the fill ran for the race build, is run by no workflow
+now. The darwin vet is in the fill because, built cold, it is the step that brought the one
+envoy-infra-go job those halves were near its time limit.
 
 ## What envoy-infra-superseded deletes
 

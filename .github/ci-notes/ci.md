@@ -67,6 +67,17 @@ and runs `.github/actions/bazel-test` (`bazel test --config=ci <flags>` or `buil
 the Build Event Protocol file and, for each target, its log (`test.log`), its JUnit report
 (`test.xml`) and its undeclared test outputs.
 
+`bazel_units` is `{"<job>": {"<unit>": [<leg>, ...]}}`: every unit that runs, with the legs that
+have targets. A unit with no reached target is absent, so a sub-job whose `if:` tests its unit's
+presence there is skipped and has nothing to fail.
+A unit's own flags (`--config=<x>`, `--test_filter`, `--test_timeout`, `--test_env`) are written
+in the `.github/actions/bazel-test` step that runs it, beside the services its sub-job starts.
+A unit that runs Go tests under a build tag's configuration in packages whose untagged tests
+another unit runs (the memory, multiprocess, natslive, serverchange and twobuild steps) runs only
+the tests that tag adds, not the untagged ones again: its step derives its `--test_filter` at run
+time with `.github/scripts/go-tagged-tests.sh`, which reads the tests' own build constraints off
+the source, not which files a change touched.
+
 ## The changes job computes its filters when it runs
 
 History: before Bazel took over job selection, the `changes` job installed Go (via
@@ -1550,11 +1561,12 @@ names the open pull requests whose own lines the new formatter rewrites.
 
 Copies every row .github/ci-images.yaml names into ghcr.io/cybermonklabs/legion/ci, then reads the
 package to check that it holds every row. The order is the point: the read fails a row the
-package does not hold, so the copy for this change runs first. The ci_images filter selects
-this job, and names the files that decide what its steps do: the rows, the scripts, the
-module every reader of an image row goes through, the actions and this file. The gate's
+package does not hold, so the copy for this change runs first. Bazel selects this job when a change
+reaches its unit's targets, whose step files (`//.github/ci/jobs:ci-images_steps`) hold the files
+that decide what its steps do: the rows, the scripts, the module every reader of an image row goes
+through and the actions; a change to its workflow file runs it whole. The gate's
 other half reads the whole tree, and is a step of lint, which runs on every change: a file
-that names a third-party registry again can be any file, and this filter names few of them.
+that names a third-party registry again can be any file, and this job's targets hold few of them.
 This job is the one copy path: it runs on a pull request and on a merge group, which is every
 event that can bring a new row in, and a failed copy is re-run with `gh run rerun`.
 The copy of every tool asset is filled here too, in the step after the image half
@@ -2184,18 +2196,18 @@ It hashes no other rendering: not Go's rendering of the engine's tree, and not
 
 ## envoy-go-checks: envoy's script tests, in the merge queue only
 
-envoy's script tests: each step runs one bash harness of packages/envoy (scripts/, loadtest/
-and deploy/scripts/) over fakes. They shared a job with envoy-go-build's steps, and took 15.8
+envoy's script tests: the bash harnesses of packages/envoy (scripts/, loadtest/, deploy/scripts/
+and infra/scripts/), over fakes. They shared a job with envoy-go-build's steps, and took 15.8
 minutes of its 21.5 at the median over the 695 pull-request runs of 2026-11-22; split out, they
 are a slow suite the merge queue runs, and the build and checks beside them stay on the pull request.
 The job keeps the setup they ran under there (Bun, the workspace install, Go and the go-envoy
-restore), so no harness loses a tool it reads. Each step queues its harness through the harness
-pool (#the-harness-pool), so they run beside each other, and the job's last step but the ci-ok
-report is their verdict. The minter check's harness
-(packages/envoy/infra/scripts/operator-token-minters.test.sh) runs as one pool entry for each of
-its row files, all queued by one step from the harness's own list of them (`--parts`). Each part
-runs under OPERATOR_MINTERS_TEST_SLOTS=1, one row file and one item at a time, so it keeps about
-one core busy (rows (cy) and (cz) pin their overlapping review calls to one CPU).
+restore), so no harness loses a tool it reads. Each harness is a Bazel target of the job's one unit
+(`envoy-go-checks/envoy-go-checks`), and its step "Run the reached envoy script harnesses with
+Bazel" runs the reached ones beside each other and is their verdict. The minter check's harness
+(packages/envoy/infra/scripts/operator-token-minters.test.sh) is one target in eight shards, each
+of which runs its share of the row files the harness's own list names (`--parts`), one after
+another. Each part runs under OPERATOR_MINTERS_TEST_SLOTS=1, one row file and one item at a time,
+so it keeps about one core busy (rows (cy) and (cz) pin their overlapping review calls to one CPU).
 
 ## What the envoy-go job runs
 
@@ -2240,10 +2252,12 @@ each unit's reached targets across its legs:
   `pg_stat_statements` priorities tests on a second Postgres started on port 5433);
   `envoy-go-skips`, the skip counter's own test, the store-form count and the two vets; and
   `envoy-go-natslive`, the container-backed matrix, the integration suite and the callout check;
-- `envoy-go-race`'s unit (`envoy-go-race/legs[6]`) in six legs, with `cmd/listener` split into two
-  `go_test_part` groups (`packages/envoy/cmd/listener/test_groups.bzl`) and
-  `internal/dispatch/store` split into two (`packages/envoy/internal/dispatch/store/test_groups.bzl`),
-  plus the forced-order targets.
+- `envoy-go-race`'s four units: under `--config=race`, `envoy-go-race/listener[2]`, `cmd/listener`
+  split into two `go_test_part` groups (`packages/envoy/cmd/listener/test_groups.bzl`),
+  `envoy-go-race/packages[2]`, the job's other packages (the Dispatch store package itself is the
+  store unit's), and `envoy-go-race/store[2]`, `internal/dispatch/store` split into two
+  (`packages/envoy/internal/dispatch/store/test_groups.bzl`); and `envoy-go-race/forced-order` on
+  one runner, the forced-order targets, whose forced-order.sh passes -race to the host go itself.
 
 `envoy-go-alone` runs the rows whose assertion is a bound on how long something takes, on a runner
 nothing else loads, since beside a leg's other packages such a row measures the load as much as the
@@ -2882,8 +2896,9 @@ the listener's live window, gone horizon and reap interval): as one step after a
 thirteen were 628 s of the job's 673 s median (31 green merge-group jobs, runs 46065919629 to
 46103162044, 2026-11-27 and 28), and over the ten of them that ran on 2026-11-27 the runner's
 four cores were 9.6 to 10.5 % busy (vmstat every 5 s, four jobs of probe run 46024057392). So
-the job queues them through the harness pool (#the-harness-pool), and its wait step is their
-verdict.
+each suite is a Bazel target of the job's one unit (`envoy-session-stall/envoy-session-stall`), and
+its step "Run the reached session-stall suites with Bazel" runs the reached ones beside each other
+and is their verdict.
 
 The go-envoy entry holds no objects of ./cmd/dispatch, of the NATS auth service or of the four
 commands the CI-result stack builds (./cmd/cipherd, ./cmd/dev-oidc-issuer, ./cmd/dev-proxy-stands
@@ -2891,10 +2906,11 @@ and ./cmd/cipher), and each suite that runs one builds its own, so the first bui
 run compiles it. One step after another, only the first suite that built each paid that compile:
 22.6 s to the first Dispatch suite's first row against 5.9 s for the next (job 140522567454), and
 49.5 s to the first CI-result suite's first row against 11.3 s for the second (job 140850240061).
-Queued in the pool, the four Dispatch suites of 2026-11-27 started within 16 s of each other and
-each compiled ./cmd/dispatch again (66.8, 31.2, 16.3 and 16.6 s of CPU, job 140590752284), and a
-compile beside the suites shares the processors with rows that read real clocks. So the job
-compiles each command once, before the pool starts any suite, ./cmd/ci-report and ./cmd/spec-check
+Run beside each other, as the harness pool ran them on 2026-11-27, the four Dispatch suites started
+within 16 s of each other and each compiled ./cmd/dispatch again (66.8, 31.2, 16.3 and 16.6 s of
+CPU, job 140590752284), and a compile beside the suites shares the processors with rows that read
+real clocks. So the job
+compiles each command once, before any suite starts, ./cmd/ci-report and ./cmd/spec-check
 among them, which the fixture CI job's suite builds beside the CI-result stack's four.
 
 natsd and the listener are linked once as well: the step "Build natsd and the listener the

@@ -5,7 +5,8 @@
 #
 # Each row builds a small repository of its own: a router (ci.yaml) whose changes job answers
 # from steps.select, the workflows its jobs call, each sub-job's BAZEL_UNIT and BAZEL_TARGETS as
-# CUTOVER.md writes them, a base commit and a head commit. The event is a payload the
+# .github/ci-notes/ci.md#how-the-changes-job-selects-jobs-and-targets-with-bazel writes them, a
+# base commit and a head commit. The event is a payload the
 # script's own event-fields verb reads (fixture F4). bazel-diff's answer is fixture F1:
 # bazel/testdata/select/<change>.bazel-diff.txt and <change>.reached.txt, its raw answer
 # and bazel/affected.sh's stdout, captured in the pod over scratch commits of this repository,

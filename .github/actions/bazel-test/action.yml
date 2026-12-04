@@ -1,8 +1,9 @@
 name: Run one leg of a unit with Bazel
 description: >-
-  Runs one leg of one unit of a job of .github/workflows/ci.yaml (CUTOVER.md of
-  dispatch://INFRA-6699: a unit is one runner shape of the job, named by its sub-job's
-  BAZEL_UNIT and BAZEL_TARGETS). It reads the targets ci.yaml's first job wrote for this leg,
+  Runs one leg of one unit of a job of .github/workflows/ci.yaml (a unit is one runner shape of
+  the job, named by its sub-job's BAZEL_UNIT and BAZEL_TARGETS:
+  .github/ci-notes/ci.md#how-the-changes-job-selects-jobs-and-targets-with-bazel). It reads the
+  targets ci.yaml's first job wrote for this leg,
   bazel-reached/<job>/<unit>.<leg>.txt of the artifact bazel-reached, and runs
   `bazel <startup-flags> <command> --config=ci <flags>` on them, with the Build Event Protocol
   file kept. A file that reads `whole` and then the unit's patterns is a unit the first job runs
