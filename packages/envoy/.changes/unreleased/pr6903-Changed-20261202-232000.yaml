@@ -16,4 +16,4 @@ body: |-
   older `envoy-dispatch` refuses to start without the setting.
 time: 2026-12-02T23:20:00Z
 custom:
-    Issue: INFRA-7515
+    Issue: pr6903

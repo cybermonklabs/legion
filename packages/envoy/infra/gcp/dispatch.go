@@ -3091,13 +3091,7 @@ func NewDispatch(ctx *pulumi.Context, name string, args *DispatchArgs, opts ...p
 	comp.Principal = database.principal
 	comp.ServiceAccountUid = uids.app
 	comp.ListenerServiceAccountUid = uids.listener
-	if s.sharedAgentToken {
-		comp.AgentToken = database.agentToken.Result
-	} else {
-		// No shared agent token is generated, so the output is an explicit empty string, as under
-		// clusterOnly: the same value in a preview and in an update.
-		comp.AgentToken = pulumi.String("").ToStringOutput()
-	}
+	comp.AgentToken = database.agentToken
 	comp.Url = pulumi.String(s.serverURL()).ToStringOutput()
 	// The app's pods run as ServiceAccount <hostname> in the component's namespace, the account
 	// newDispatchKubernetes registers, and Kubernetes names a token's subject after it. The

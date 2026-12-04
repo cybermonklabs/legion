@@ -2014,8 +2014,6 @@ func resolveBootConfig(env settingValues) (bootConfig, error) {
 	if boot.EnvoyAccountTokenFile != "" && boot.EnvoyGoogleAudience != "" {
 		return bootConfig{}, errors.New("ENVOY_ACCOUNT_TOKEN_FILE and ENVOY_ACCOUNT_GOOGLE_AUDIENCE each name Dispatch's identity at the Envoy listener; set one of them")
 	}
-	// Unset or empty, no shared agent token is set: boot.AgentTokens stays nil, which matches no
-	// bearer (auth.MatchesSharedAgentToken), so every caller presents a credential of its own.
 	var err error
 	if agentTokens := env.get("DISPATCH_AGENT_TOKEN"); strings.TrimSpace(agentTokens) != "" {
 		if boot.AgentTokens, err = auth.ParseSharedAgentTokens(agentTokens); err != nil {
