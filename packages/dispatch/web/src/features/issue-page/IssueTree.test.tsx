@@ -52,6 +52,7 @@ import type {
   IssueDetails,
   MessageRead,
 } from "../../api/types";
+import { SCROLLER_LABELS } from "../../components/scroller-labels";
 import { pageFocusedRow } from "../../theme/classes";
 import { bindRemoteMarks, createEditor, type EditorHandle } from "../doc/editor";
 import { compiledBlockSchema } from "../doc/schema";
@@ -1542,8 +1543,8 @@ test("on a block of the focused row that keeps its tab stop, the keys the browse
       if (block === null) throw new Error(`the focused row keeps no tab stop named "${name}"`);
       return block;
     };
-    const code = await waitFor(() => kept(CONTROL_LABELS.scrolls_code));
-    const link = kept(CONTROL_LABELS.scrolls_table).querySelector<HTMLElement>("a[href]");
+    const code = await waitFor(() => kept(SCROLLER_LABELS.code));
+    const link = kept(SCROLLER_LABELS.table).querySelector<HTMLElement>("a[href]");
     if (link === null) throw new Error("the table draws no link");
     /** The rows as drawn, each with whether it is open: what a move or a fold changes. */
     const drawn = (): string[] =>

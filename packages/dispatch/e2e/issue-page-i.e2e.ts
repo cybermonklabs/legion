@@ -2,7 +2,7 @@ import AxeBuilder from "@axe-core/playwright";
 import type { Browser, BrowserContext, Locator, Page } from "@playwright/test";
 
 import { KEPT_SCROLLER } from "../web/src/components/scroll-box-names";
-import { STAGED_DOCUMENT_LABEL } from "../web/src/components/scroller-labels";
+import { SCROLLER_LABELS, STAGED_DOCUMENT_LABEL } from "../web/src/components/scroller-labels";
 import { firstLineOf } from "../web/src/features/issue-page/first-line";
 import {
   FOOT_HEIGHT_PROPERTY,
@@ -3731,7 +3731,7 @@ test("Tab from the focused row stops on its code block and its table, then leave
     await expect(
       focused,
       "the code block's tab stop is not named for what it holds"
-    ).toHaveAccessibleName(CONTROL_LABELS.scrolls_code);
+    ).toHaveAccessibleName(SCROLLER_LABELS.code);
 
     // On the code block the keys that scroll a box are the browser's: Right scrolls it sideways
     // with the focus still on it, and End, which the browser scrolls by in the other direction
@@ -3793,7 +3793,7 @@ test("Tab from the focused row stops on its code block and its table, then leave
     await expect(
       focused,
       "the table's tab stop is not named for what it holds"
-    ).toHaveAccessibleName(CONTROL_LABELS.scrolls_table);
+    ).toHaveAccessibleName(SCROLLER_LABELS.table);
     await page.keyboard.press("Tab");
     await expect
       .poll(() => focusAgainstRow(row), {

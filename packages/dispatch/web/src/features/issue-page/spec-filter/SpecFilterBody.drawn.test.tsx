@@ -37,6 +37,7 @@ import type {
   IssueDecisions,
   IssueDetails,
 } from "../../../api/types";
+import { SCROLLER_LABELS } from "../../../components/scroller-labels";
 import { pageFocusedRow } from "../../../theme/classes";
 import { KEY } from "../../decision-card/decision-fixture";
 import { issueDecisionsQuery } from "../../doc/spec-marks";
@@ -3764,7 +3765,7 @@ const OUT_OF_THE_TAB_ORDER = { kept: false, label: null, role: null, tabIndex: "
 /** A code block that keeps its Tab stop, named by what it scrolls. */
 const NAMED_TAB_STOP = {
   kept: true,
-  label: CONTROL_LABELS.scrolls_code,
+  label: SCROLLER_LABELS.code,
   role: "region",
   tabIndex: "0",
 } as const;

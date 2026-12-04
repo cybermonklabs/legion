@@ -17,6 +17,7 @@ import { graphNodeFields } from "../../__tests__/graph-fixture";
 import { installIntersectionObserver } from "../../__tests__/intersection-observer";
 import { api } from "../../api/client";
 import type { Actor, Agent, DisplayTree, IssueChild, ReferenceTarget } from "../../api/types";
+import { SCROLLER_LABELS } from "../../components/scroller-labels";
 import { pageKindBullet, pageKindTag } from "../../theme/classes";
 import type { ReplyTarget } from "../conversation/composer-model";
 import { heldSends } from "../conversation/held-sends";
@@ -1755,8 +1756,8 @@ test("out of the tab order, a focused row's code block and table keep their tab 
   };
   try {
     expect(drawn(true)).toEqual([
-      { label: CONTROL_LABELS.scrolls_code, role: "region", tabIndex: "0" },
-      { label: CONTROL_LABELS.scrolls_table, role: null, tabIndex: "0" },
+      { label: SCROLLER_LABELS.code, role: "region", tabIndex: "0" },
+      { label: SCROLLER_LABELS.table, role: null, tabIndex: "0" },
     ]);
     expect(drawn(false)).toEqual([
       { label: null, role: null, tabIndex: "-1" },

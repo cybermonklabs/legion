@@ -35,7 +35,7 @@ import { QueryError } from "../../components/QueryError";
 import { RefusableButton } from "../../components/RefusableButton";
 import { inputMethodKey } from "../../hooks/inputMethodKey";
 import { submitOnModifiedEnter } from "../../hooks/submitOnModifiedEnter";
-import { useFootInset } from "../../hooks/useFootInset";
+import { FOOT_COMPOSER_FRAME_BOUND, useFootInset } from "../../hooks/useFootInset";
 import {
   calloutInfoBg,
   calloutInfoBorder,
@@ -2324,14 +2324,18 @@ export function MentionComposer({
       {lateStatus}
     </form>
   );
-  return frame === undefined ? (
-    form
-  ) : (
-    // Every frame a host hands holds the composer at the foot of the screen and scrolls it past
-    // its bound (`FOOT_COMPOSER_FRAME_BOUND`). Firefox makes a box that scrolls and holds controls
-    // a Tab stop of its own, which Chromium and WebKit do not: -1 takes that stop away, while the
-    // composer's field and controls still take the focus by Tab and are scrolled into view.
-    <div className={frame} ref={frameRef} tabIndex={-1}>
+  if (frame === undefined) return form;
+  // A frame that holds the composer at the foot of the screen scrolls it past its bound
+  // (`FOOT_COMPOSER_FRAME_BOUND`). Firefox makes a box that scrolls and holds controls a Tab stop
+  // of its own, which Chromium and WebKit do not: -1 takes that stop away, while the composer's
+  // field and controls still take the focus by Tab and are scrolled into view. Every other frame
+  // a host hands (a card's, a block's, a margin) does not scroll and keeps no tab index.
+  return (
+    <div
+      className={frame}
+      ref={frameRef}
+      tabIndex={frame.includes(FOOT_COMPOSER_FRAME_BOUND) ? -1 : undefined}
+    >
       {form}
     </div>
   );

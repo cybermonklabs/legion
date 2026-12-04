@@ -17,6 +17,7 @@ import type {
   DecisionKeep,
   IssueDecisions,
 } from "../../../api/types";
+import { SCROLLER_LABELS } from "../../../components/scroller-labels";
 import { pageFocusedRow, pageOwnWordsRule, pageStateText } from "../../../theme/classes";
 import { pageInkText } from "../../../theme/shell-classes";
 import { decision, KEY } from "../../decision-card/decision-fixture";
@@ -2486,7 +2487,7 @@ test("a focused row's wide code block keeps a tab stop, and another row's does n
     await act(async () => rowOf(view, D("first")).focus());
     await waitFor(() =>
       expect(code(D("first")), "the focused row's wide code block keeps no tab stop").toEqual({
-        label: CONTROL_LABELS.scrolls_code,
+        label: SCROLLER_LABELS.code,
         tabIndex: "0",
       })
     );
@@ -2533,7 +2534,7 @@ test("a focused row's answer keeps its wide code block as a tab stop, and anothe
     await act(async () => rowOf(view, "a-first").focus());
     await waitFor(() =>
       expect(code("a-first"), "the focused row's wide answer block keeps no tab stop").toEqual({
-        label: CONTROL_LABELS.scrolls_code,
+        label: SCROLLER_LABELS.code,
         tabIndex: "0",
       })
     );

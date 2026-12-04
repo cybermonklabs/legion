@@ -8,6 +8,7 @@ import { displayTree } from "../../__tests__/display-trees";
 import { installIntersectionObserver } from "../../__tests__/intersection-observer";
 import { installResizeObserver } from "../../__tests__/scroll-box";
 import type { RowFocus } from "../../components/scroll-box-names";
+import { SCROLLER_LABELS } from "../../components/scroller-labels";
 import { warmMarkdownRenderer } from "../refs/markdown-engine";
 import { ReferenceNamesProvider } from "../refs/reference-names";
 import { CutWords } from "./CutWords";
@@ -480,8 +481,8 @@ test("useOutOfTabOrder with a held row focus keeps a code block and a table's wr
   const view = draw(<KeptScrollers rowFocus="held" />);
   try {
     expect(keptState(view.container, ["[data-code]", "[data-table]"])).toEqual([
-      { label: CONTROL_LABELS.scrolls_code, role: "region", tabIndex: "0" },
-      { label: CONTROL_LABELS.scrolls_table, role: "region", tabIndex: "0" },
+      { label: SCROLLER_LABELS.code, role: "region", tabIndex: "0" },
+      { label: SCROLLER_LABELS.table, role: "region", tabIndex: "0" },
     ]);
   } finally {
     view.unmount();
@@ -496,7 +497,7 @@ test("useOutOfTabOrder with a held row focus keeps a drawn diagram's preview in 
   const view = draw(<KeptScrollers rowFocus="held" />);
   try {
     expect(keptState(view.container, ["[data-diagram]"])).toEqual([
-      { label: CONTROL_LABELS.scrolls_diagram, role: "region", tabIndex: "0" },
+      { label: SCROLLER_LABELS.diagram, role: "region", tabIndex: "0" },
     ]);
   } finally {
     view.unmount();
@@ -512,7 +513,7 @@ test("useOutOfTabOrder with a held row focus keeps a scroller of any other kind 
   const view = draw(<KeptScrollers rowFocus="held" />);
   try {
     expect(keptState(view.container, ["[data-other]"])).toEqual([
-      { label: CONTROL_LABELS.scrolls_content, role: "region", tabIndex: "0" },
+      { label: SCROLLER_LABELS.content, role: "region", tabIndex: "0" },
     ]);
   } finally {
     view.unmount();
@@ -530,8 +531,8 @@ test("useOutOfTabOrder with a held row focus keeps only a scroller whose content
   const view = draw(<KeptScrollers rowFocus="held" />);
   try {
     expect(keptState(view.container, ["[data-code]", "[data-table]", "[data-diagram]"])).toEqual([
-      { label: CONTROL_LABELS.scrolls_code, role: "region", tabIndex: "0" },
-      { label: CONTROL_LABELS.scrolls_table, role: "region", tabIndex: "0" },
+      { label: SCROLLER_LABELS.code, role: "region", tabIndex: "0" },
+      { label: SCROLLER_LABELS.table, role: "region", tabIndex: "0" },
       { label: null, role: null, tabIndex: "-1" },
     ]);
     restore();
@@ -541,7 +542,7 @@ test("useOutOfTabOrder with a held row focus keeps only a scroller whose content
     });
     await waitFor(() => {
       expect(keptState(view.container, ["[data-code]", "[data-table]"])).toEqual([
-        { label: CONTROL_LABELS.scrolls_code, role: "region", tabIndex: "0" },
+        { label: SCROLLER_LABELS.code, role: "region", tabIndex: "0" },
         { label: null, role: null, tabIndex: "-1" },
       ]);
     });
@@ -576,7 +577,7 @@ test("useOutOfTabOrder with a held row focus judges a scroller again on every ch
       expect(
         keptState(view.container, ["[data-code]"]),
         "a code block that came to overflow as the box narrowed has no tab stop"
-      ).toEqual([{ label: CONTROL_LABELS.scrolls_code, role: "region", tabIndex: "0" }]);
+      ).toEqual([{ label: SCROLLER_LABELS.code, role: "region", tabIndex: "0" }]);
       // The code block widens again, and its line fits.
       restore();
       restore = () => {};
