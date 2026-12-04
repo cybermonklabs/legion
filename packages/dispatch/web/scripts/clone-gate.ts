@@ -23,8 +23,8 @@
  *     ignore file and no git attribute hides one from it or from the marks, and each jscpd run
  *     reads a configuration file the gate writes empty for it (`--config`), so no `.jscpd.json`
  *     and no `jscpd` key of a `package.json` in packages/dispatch changes its options. A file
- *     over `MAX_FILE_BYTES`, a file that is not valid UTF-8 and a listed path that holds
- *     non-UTF-8 bytes each fail by name, so no listed file passes unread. jscpd compares the
+ *     over `MAX_FILE_BYTES`, a file that is not valid UTF-8 and a listed path whose bytes are not
+ *     valid UTF-8 each fail by name, so no listed file passes unread. jscpd compares the
  *     typescript files with the tsx ones (`--cross-formats`), so a copy from a `.ts` file into a
  *     `.tsx` file is found. It reads the baseline on disk with `--fail-on-new-clones`.
  *     A clone whose fingerprint the baseline does not hold is new, and its line names both files
@@ -133,6 +133,7 @@ interface ScanFile {
 
 interface Ran {
   code: number;
+  stdoutBytes: Uint8Array;
   stdout: string;
   stderr: string;
 }
@@ -204,9 +205,19 @@ function run(command: string[]): Ran {
       stdout: "pipe",
       stderr: "pipe",
     });
-    return { code: done.exitCode, stdout: done.stdout.toString(), stderr: done.stderr.toString() };
+    return {
+      code: done.exitCode,
+      stdoutBytes: done.stdout,
+      stdout: done.stdout.toString(),
+      stderr: done.stderr.toString(),
+    };
   } catch (error) {
-    return { code: -1, stdout: "", stderr: `${command[0]} could not be run: ${String(error)}` };
+    return {
+      code: -1,
+      stdoutBytes: new Uint8Array(),
+      stdout: "",
+      stderr: `${command[0]} could not be run: ${String(error)}`,
+    };
   }
 }
 
@@ -334,27 +345,41 @@ function scanFiles(top: string, fault: Fault): ScanFile[] | null {
     fault(annotation(`clone gate: could not list files: ${said("git ls-files", done)}`));
     return null;
   }
+  // git's names are read as bytes, so a name that is not UTF-8 is told from one that spells U+FFFD.
+  const utf8 = new TextDecoder("utf-8", { fatal: true });
+  const lossy = new TextDecoder();
   const unscanned = SCAN_IGNORE.map((pattern) => new Bun.Glob(pattern));
   const seen = new Set<string>();
   const files: ScanFile[] = [];
-  for (const path of done.stdout.split("\0")) {
-    if (path === "" || seen.has(path)) continue;
+  const bytes = done.stdoutBytes;
+  let start = 0;
+  while (start < bytes.length) {
+    const nul = bytes.indexOf(0, start);
+    const end = nul === -1 ? bytes.length : nul;
+    const name = bytes.subarray(start, end);
+    start = end + 1;
+    if (name.length === 0) continue;
+    let path: string;
+    try {
+      path = utf8.decode(name);
+    } catch {
+      const repo = repoPath(top, resolve(PACKAGE_DIR, lossy.decode(name)));
+      if (SCAN_EXTENSIONS.has(extname(repo)) && !unscanned.some((glob) => glob.match(repo))) {
+        fault(
+          annotation(
+            `clone gate: listed path ${repo} holds non-UTF-8 bytes and cannot be scanned: rename it with a UTF-8 name`,
+            repo
+          )
+        );
+      }
+      continue;
+    }
+    if (seen.has(path)) continue;
     seen.add(path);
     if (!SCAN_EXTENSIONS.has(extname(path))) continue;
     const abs = resolve(PACKAGE_DIR, path);
     const repo = repoPath(top, abs);
     if (unscanned.some((glob) => glob.match(repo))) continue;
-    // `run` decodes git's output as UTF-8, so a path byte that is not UTF-8 reads as U+FFFD and
-    // the path names no file on disk.
-    if (path.includes("\uFFFD")) {
-      fault(
-        annotation(
-          `clone gate: listed path ${repo} holds non-UTF-8 bytes and cannot be scanned`,
-          repo
-        )
-      );
-      continue;
-    }
     let stat: Stats;
     try {
       stat = statSync(abs);

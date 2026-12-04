@@ -339,3 +339,13 @@ test("a listed path with non-UTF-8 bytes fails by name", () => {
   expect(out).toContain("listed path packages/dispatch/web/src/caf\uFFFD.ts holds non-UTF-8 bytes");
   expect(code).toBe(1);
 });
+
+test("a file whose name spells U+FFFD in valid UTF-8 is scanned", () => {
+  const repo = repository();
+  plant(repo, "web/src/ca\uFFFD.ts", ORIGINAL);
+  const { code, out } = gate(repo);
+  expect(out).toContain("packages/dispatch/web/src/ca\uFFFD.ts:1-10");
+  expect(out).toContain("packages/dispatch/web/src/original.ts:1-10");
+  expect(out).not.toContain("non-UTF-8");
+  expect(code).toBe(1);
+});
