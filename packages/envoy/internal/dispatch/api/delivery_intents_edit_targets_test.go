@@ -3,6 +3,7 @@ package api
 import (
 	"fmt"
 	"net/http"
+	"slices"
 	"strings"
 	"testing"
 )
@@ -11,25 +12,35 @@ import (
 // edit of a comment (editCommentAs) wrote no mention row and refused no body for the parties it
 // names, and the clients already deployed (the web app's editor, the dispatch command) edit a
 // comment on that contract. INFRA-7343's R1 adds only that the edit commits an intent for each
-// delivery target it adds, and this branch's own rule for the edit is that it "refuses nothing for
-// the parties its body names, as it never has" (TestACommentEditThatAddsAReferenceThatIsNoDelivery
-// TargetStoresItAndSendsNothing). So an edit whose body names more delivery targets than a
-// comment's create takes (maxCommentMentions) is stored, on /api/v1 and on /api/v2, and is not
-// answered 400 MENTION_INPUT - a code the committed /api/v2 document does not list for
-// PATCH /api/v2/comments/{id} at all. Which of the targets it adds as mentions is not this test's
-// to say.
+// delivery target it adds, while the comment holds fewer than maxCommentMentions mentions, in the
+// body's order; a target past that bound stays text in the stored body, with no mention, no attempt
+// and no intent (the architect's decision, dispatch://INFRA-7343/comment/29cb30a4-2047-401c-911b-181b34bd74f6).
+// So an edit whose body names more delivery targets than a comment's create takes is stored, on
+// /api/v1 and on /api/v2, is not answered 400 MENTION_INPUT - a code the committed /api/v2 document
+// does not list for PATCH /api/v2/comments/{id} - and leaves the comment holding the first
+// maxCommentMentions of them as its mentions, which the edit's own answer names too.
 func TestACommentEditNamingMoreTargetsThanACreateTakesIsStoredAsAtTheBase(t *testing.T) {
 	t.Parallel()
 	listener, _ := partyListener(t)
 	defer listener.Close()
-	handler, _ := newTargetedMessageHandler(t, listener.URL)
+	handler, database := newTargetedMessageHandler(t, listener.URL)
 	issue := createInteractionIssue(t, handler, "TEST", "An edit names eleven targets", "before")
 
 	names := make([]string, 0, maxCommentMentions+1)
+	targets := make([]string, 0, maxCommentMentions+1)
 	for index := range maxCommentMentions + 1 {
 		names = append(names, fmt.Sprintf("[s%d](dispatch://agent/s-eleven-%d)", index, index))
+		targets = append(targets, fmt.Sprintf("session:s-eleven-%d", index))
 	}
 	body := "Text after the edit, naming " + strings.Join(names, ", ") + "."
+	held := slices.Sorted(slices.Values(targets[:maxCommentMentions]))
+	targetsOf := func(mentions []commentMentionRead) []string {
+		out := make([]string, 0, len(mentions))
+		for _, mention := range mentions {
+			out = append(out, mention.Target)
+		}
+		return slices.Sorted(slices.Values(out))
+	}
 	for _, route := range []string{"/api/v1/comments/", "/api/v2/comments/"} {
 		created := decodeMentionedComment(t, postMentionedComment(t, handler, issue.Key, map[string]any{
 			"body": "Text before the edit, naming nobody.",
@@ -40,6 +51,11 @@ func TestACommentEditNamingMoreTargetsThanACreateTakesIsStoredAsAtTheBase(t *tes
 				route, maxCommentMentions+1, response.Code, strings.TrimSpace(response.Body.String()))
 			continue
 		}
+		if route == "/api/v1/comments/" {
+			if answered := targetsOf(decodeBody[mentionedCommentRead](t, response).Mentions); !slices.Equal(answered, held) {
+				t.Errorf("PATCH %s{id} answered the mentions %q, want the first %d targets of the body: %q", route, answered, maxCommentMentions, held)
+			}
+		}
 		got := dispatchRequest(t, handler, http.MethodGet, "/api/v1/comments/"+created.ID, nil, "alice")
 		if got.Code != http.StatusOK {
 			t.Fatalf("GET /api/v1/comments/%s: status=%d body=%s", created.ID, got.Code, got.Body.String())
@@ -47,6 +63,16 @@ func TestACommentEditNamingMoreTargetsThanACreateTakesIsStoredAsAtTheBase(t *tes
 		read := decodeBody[mentionedCommentRead](t, got)
 		if read.Body != body {
 			t.Errorf("after PATCH %s{id} the comment's body reads %q, want the text the edit sent", route, read.Body)
+		}
+		if mentions := targetsOf(read.Mentions); !slices.Equal(mentions, held) {
+			t.Errorf("after PATCH %s{id} the comment holds the mentions %q, want the first %d targets of the body: %q", route, mentions, maxCommentMentions, held)
+		}
+		var intended []string
+		for _, intent := range intentsOf(t, database, created.ID) {
+			intended = append(intended, intent.Target)
+		}
+		if intended = slices.Sorted(slices.Values(intended)); !slices.Equal(intended, held) {
+			t.Errorf("after PATCH %s{id} the comment's delivery intents target %q, want one for each of the first %d targets: %q", route, intended, maxCommentMentions, held)
 		}
 	}
 }
