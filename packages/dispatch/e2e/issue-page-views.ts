@@ -33,6 +33,7 @@ import {
   SPEC_WORDS,
   VERIFICATION_WORDS,
 } from "../web/src/features/issue-page/page-words";
+import { ROWS_PENDING } from "../web/src/features/issue-page/row-chunks";
 import { contentsPane, expectRowsDrawn, gotoIssue, issuePage, outlineSheet } from "./issue-page";
 import { pickPreset } from "./issue-page-i";
 import { withIssuePage } from "./issue-page-option";
@@ -2768,19 +2769,31 @@ export function threadsHeaderCounts(page: Page): Promise<number[]> {
 
 // ---------------------------------------------------------------------------------------------
 // The first screen at a cold load and the acts, with the processor slowed (rows A29 and A30).
+//
+// The two rows read the same load record (`coldLoad`) and hold different things, as this issue's
+// architect ruled (dispatch://INFRA-6968, plan version 60):
+// - A29 holds what the part is designed to meet, whatever `main` does: the load's layout shifts
+//   sum to at most `LAYOUT_SHIFT_SUM`, no row of the first drawing moves or goes, the landing row
+//   is in the viewport at the first drawing of the rows, the load ends with every row in the
+//   document within `LOAD_BOUND_MS`, and `window.find` finds the last row's last word. It holds no
+//   time of the first screen and no bound on a task.
+// - A30 holds the times against the base: the first screen (`firstScreen`), the longest task after
+//   the view row's first drawing (`longestTaskAfterRow`), Enter into the editor and each view
+//   control's press, each no slower at the head than at the base.
 
 /** How many times slower the processor runs in A29 and A30 (design part 8): CDP's
  *  `Emulation.setCPUThrottlingRate`. */
 export const PROCESSOR_SLOWED = 4;
 
-/** Root R43's bounds on a view's first screen (design part 3.4), which A29 holds: drawn with rows
- *  within 2.5 s of the navigation's start; no task after the view row's first drawing over
- *  200 ms; a load's layout shifts sum to at most 0.1; and a row in the viewport at the first
- *  drawing keeps its top within 1 px. */
-export const FIRST_SCREEN_MS = 2_500;
-export const LONG_TASK_MS = 200;
+/** What A29 holds of a cold load's movement: its layout shifts sum to at most 0.1, and a row in
+ *  the viewport at the first drawing keeps its top within 1 px. */
 export const LAYOUT_SHIFT_SUM = 0.1;
 export const ROW_STILL_PX = 1;
+
+/** The load's own bound, in ms: `coldLoad` waits this long for the load to end, with every row of
+ *  the view in the document and the rows' count and the page's height unchanged for a second.
+ *  A29 holds the load to it: a load still changing at the bound fails, naming what kept changing. */
+export const LOAD_BOUND_MS = 120_000;
 
 /** A thing the page drew: the frame whose DOM first held it, as `performance.now()` read it (so
  *  in ms from the navigation's start), and the frame after that one, which had it on the screen,
@@ -2799,16 +2812,44 @@ export interface DrawnRow {
   readonly top: number;
 }
 
-/** What one document recorded of its own load (`recordActs`). */
+/** One change of the view row's visible words: the row's words as they stood from the frame whose
+ *  DOM first held them (`seen`), `onScreen` the frame after. */
+export interface DrawnWords extends Drawn {
+  readonly words: string;
+}
+
+/** One change of the rows' count or the document's height, which `trail` keeps the last of: the
+ *  frame it was read in, as `performance.now()` read it. */
+export interface RowsChange {
+  readonly at: number;
+  readonly height: number;
+  readonly rows: number;
+}
+
+/** What the recorder says of a load that has not ended (`coldLoad`): the time of the read, the
+ *  view's rows and the document's height at the last frame, whether an outline still carries
+ *  `ROWS_PENDING`, and the last changes of the rows' count and the height. */
+export interface LoadTrail {
+  readonly at: number;
+  readonly changes: readonly RowsChange[];
+  readonly height: number;
+  readonly pending: boolean;
+  readonly rows: number;
+}
+
+/** What one document recorded of its own load (`recordActs`), each time in ms from the
+ *  navigation's start. */
 export interface LoadRecord {
-  /** The view row's first control. */
+  /** The view row's first drawing: the first frame whose DOM held a control of it. A30's longest
+   *  task is the longest one that starts after its `seen` (`longestTaskAfterRow`). */
   readonly controls: Drawn | null;
-  /** The view row's controls and the view's first rows in the viewport, in one frame: the first
-   *  screen drawn with rows (A29). */
+  /** The view row's controls and the view's first rows in the viewport, in one frame: the frame
+   *  whose rows A29 holds in place (`moved`, `gone`) and the landing row's place
+   *  (`landingFailures`). It is no reading of the first screen: that is `firstScreen`'s. */
   readonly drawn: (Drawn & { readonly rows: readonly DrawnRow[] }) | null;
   /** Each row of `drawn` that has left the document since. */
   readonly gone: readonly { readonly at: number; readonly id: string }[];
-  /** Every `longtask` entry. */
+  /** Every `longtask` entry of the load. */
   readonly longTasks: readonly { readonly duration: number; readonly start: number }[];
   /** Each row of `drawn` whose top moved by more than `ROW_STILL_PX` since, once. */
   readonly moved: readonly {
@@ -2817,12 +2858,46 @@ export interface LoadRecord {
     readonly id: string;
     readonly to: number;
   }[];
-  /** The view's first rows in the viewport, whatever the view row drew (A30's cold load). */
+  /** Whether an outline still carried `ROWS_PENDING` once the load had ended: rows still to come
+   *  (A29 fails it). The base on `main` has no such mark, so it reads false there. */
+  readonly pending: boolean;
+  /** The view row's visible words at each frame of the load, each change kept. The last is the
+   *  words as they finally stand (`firstScreen`). Empty where the document never held the row. */
+  readonly rowWords: readonly DrawnWords[];
+  /** The view's first rows in the viewport, whatever the view row drew. */
   readonly rows: Drawn | null;
   /** Every `layout-shift` entry without recent input. */
   readonly shifts: readonly { readonly at: number; readonly value: number }[];
   /** The view the document's address names. */
   readonly view: string;
+}
+
+/** The load's first screen, as A30 reads it at the base and at the head alike: the time on the
+ *  screen of the first frame that holds the view's first rows in the viewport (`rows`) and the
+ *  view row's words as they finally stand (the last of `rowWords`). `main`'s earlier frame holds
+ *  rows with no counts and its view row moves after it, so this is the moment its rows and its
+ *  counts both stand; where the row draws no count (the head at 390 px) it is the rows' frame with
+ *  the row's final words. Undefined where the view's first rows were never in the viewport, where
+ *  the row drew no word, or where that frame had not come. */
+export function firstScreen(record: LoadRecord): number | undefined {
+  const { rows } = record;
+  const words = record.rowWords.at(-1);
+  if (rows === null || words === undefined) return undefined;
+  return (words.seen <= rows.seen ? rows.onScreen : words.onScreen) ?? undefined;
+}
+
+/** The longest `longtask` that starts after the view row's first drawing (`controls.seen`): that
+ *  frame's own style, layout and paint is one task with the callback that read it, which starts no
+ *  later than `seen`, so a task that starts after it is one the page ran once the row was drawn,
+ *  the first chunk of later rows included. 0 where none starts after it; undefined where the view
+ *  row drew no control. */
+export function longestTaskAfterRow(record: LoadRecord): number | undefined {
+  const { controls } = record;
+  if (controls === null) return undefined;
+  return record.longTasks.reduce(
+    (longest, task) => (task.start > controls.seen ? Math.max(longest, task.duration) : longest),
+    0
+  );
 }
 
 /** One act the reader makes, as the page saw it. `start` is the time of the press's `click` or of
@@ -2868,9 +2943,10 @@ interface ActsInPage {
   done(): boolean;
   ended(ms: number): boolean;
   find(): FindReading;
-  load(): LoadRecord;
+  load(rowsPending: string): LoadRecord;
   quiet(ms: number): boolean;
   stop(): void;
+  trail(rowsPending: string): LoadTrail;
 }
 
 declare global {
@@ -2891,9 +2967,16 @@ declare global {
  *   body, and Threads' the list's rows. The view row's controls are as the row's own recorder
  *   (`recordViewRow`) takes them. A row is in the viewport where the browser's own hit test finds
  *   it, or a row inside it, at a point down the middle of the column, every 8 px from the view
- *   row's foot to the screen's foot. The recorder never asks the box of a row it has not found
- *   there: a layout read inside a group that `content-visibility: auto` skips makes the browser
- *   lay the group out, and the recorder would be timing its own reads.
+ *   row's foot to the screen's foot. Threads' point is down the middle of its list
+ *   (`[data-thread-list]`), since at 1440 px its view holds two columns, the list and the reader,
+ *   and the column's middle can fall on the reader. The recorder never asks the box of a row it
+ *   has not found there: a layout read inside a group that `content-visibility: auto` skips
+ *   makes the browser lay the group out, and the recorder would be timing its own reads. The
+ *   list's box is asked, since the list is a container and no row inside such a group.
+ * - The view row's words are read at each frame while the load is open: the text of the text
+ *   nodes under the row whose parent element is visible and stands in no menu, dialog or hidden
+ *   element, joined with single spaces. Each change is kept, as the other moments are
+ *   (`rowWords`).
  * - `longtask` and `layout-shift` entries are read as the browser reports them, `buffered`.
  * - An act is armed by the row (`arm`) just before it presses: a press takes the time of the
  *   last `click` it hears, since below 1280 px the view control is a menu whose first press
@@ -2902,11 +2985,15 @@ declare global {
  * - `quiet(ms)` says that nothing of the view's rows, the document's height or the main thread
  *   has changed for `ms`; `ended(ms)` adds, for a load, that the view's first rows have been
  *   drawn (or that the load has run 30 s without them).
+ * - `trail` is what a load that does not end shows of what kept it from ending: the last 20
+ *   changes of the view's rows' count and of the document's height, each with its time, and
+ *   whether an outline still carries the mark of rows to come, which the caller names.
  * - `find` is the browser's own find-in-page over the last row's last drawn word.
  */
 function recordActsInPage(): void {
   if (window.top !== window) return;
   const GIVE_UP = 30_000;
+  const TRAIL = 20;
   const BODIES =
     "[data-spec-body], [data-verification-body], [data-plan-body], [data-decisions-body]";
   const ROWS: Record<string, string> = {
@@ -2922,11 +3009,13 @@ function recordActsInPage(): void {
   const rowsInViewport = (view: string): HTMLElement[] => {
     const selector = ROWS[view];
     const column = document.querySelector('[data-testid="issue-column"]');
-    if (selector === undefined || column === null) return [];
+    const list = view === "threads" ? document.querySelector("[data-thread-list]") : null;
+    const within = list ?? column;
+    if (selector === undefined || within === null) return [];
     const band =
       document.querySelector("[data-issue-page] [data-filter-row]")?.getBoundingClientRect()
         .bottom ?? 0;
-    const box = column.getBoundingClientRect();
+    const box = within.getBoundingClientRect();
     const found = new Set<HTMLElement>();
     for (let y = Math.max(band, 0) + 1; y < window.innerHeight; y += 8) {
       let row = document
@@ -2952,6 +3041,25 @@ function recordActsInPage(): void {
     }
     return false;
   };
+  const rowWordsNow = (): string | null => {
+    const row = document.querySelector("[data-issue-page] [data-filter-row]");
+    if (row === null) return null;
+    const words: string[] = [];
+    const walker = document.createTreeWalker(row, NodeFilter.SHOW_TEXT);
+    for (let node = walker.nextNode(); node !== null; node = walker.nextNode()) {
+      const text = (node.textContent ?? "").replace(/\s+/g, " ").trim();
+      const parent = node.parentElement;
+      if (
+        text !== "" &&
+        parent !== null &&
+        parent.closest('[role="menu"], [role="dialog"], [hidden]') === null &&
+        parent.checkVisibility({ visibilityProperty: true })
+      ) {
+        words.push(text);
+      }
+    }
+    return words.join(" ");
+  };
 
   type Moment = { onScreen: number | null; seen: number };
   const load = {
@@ -2961,6 +3069,7 @@ function recordActsInPage(): void {
     longTasks: [] as { duration: number; start: number }[],
     moved: [] as { at: number; from: number; id: string; to: number }[],
     rows: null as Moment | null,
+    rowWords: [] as { onScreen: number | null; seen: number; words: string }[],
     shifts: [] as { at: number; value: number }[],
     view: viewOf(),
   };
@@ -2979,6 +3088,7 @@ function recordActsInPage(): void {
   let rowCount = -1;
   let height = -1;
   const pending: ((at: number) => void)[] = [];
+  const trail: { at: number; height: number; rows: number }[] = [];
 
   const observers: { observer: PerformanceObserver; take: (entry: PerformanceEntry) => void }[] =
     [];
@@ -3053,11 +3163,21 @@ function recordActsInPage(): void {
       rowCount = rows;
       height = tall;
       changedAt = now;
+      trail.push({ at: now, height: tall, rows });
+      if (trail.length > TRAIL) trail.shift();
     }
     if (loadOpen) {
       if (load.controls === null && controlsDrawn()) {
         const moment: Moment = { onScreen: null, seen: now };
         load.controls = moment;
+        pending.push((at) => {
+          moment.onScreen = at;
+        });
+      }
+      const words = rowWordsNow();
+      if (words !== null && words !== load.rowWords.at(-1)?.words) {
+        const moment = { onScreen: null as number | null, seen: now, words };
+        load.rowWords.push(moment);
         pending.push((at) => {
           moment.onScreen = at;
         });
@@ -3171,7 +3291,10 @@ function recordActsInPage(): void {
         word,
       };
     },
-    load: () => structuredClone(load),
+    load: (rowsPending) => ({
+      ...structuredClone(load),
+      pending: document.querySelector(rowsPending) !== null,
+    }),
     quiet: (ms) => performance.now() - changedAt >= ms,
     // The load's record is read once it is stopped, so its observers are taken out with what
     // they hold: on a page that stays busy, a long task after the load's end still came in, and
@@ -3183,6 +3306,13 @@ function recordActsInPage(): void {
       }
       loadOpen = false;
     },
+    trail: (rowsPending) => ({
+      at: round(performance.now()),
+      changes: structuredClone(trail),
+      height,
+      pending: document.querySelector(rowsPending) !== null,
+      rows: rowCount,
+    }),
   };
   requestAnimationFrame(tick);
 }
@@ -3230,38 +3360,59 @@ export async function expectPageQuiet(page: Page, ms = 1_000): Promise<void> {
  * One cold load of `path`, as A29 and A30 read it: the document before it is dropped
  * (`about:blank`), the navigation starts, and the record is read once the page's reads have gone
  * quiet and its first rows have been drawn and stood for a second (`ended`): the load's end, with
- * every row drawn. The row's own chunks, if the page draws them in chunks, are inside that wait.
+ * every row drawn, within `LOAD_BOUND_MS`. The row's own chunks, if the page draws them in chunks,
+ * are inside that wait; the record says whether any outline still carries `ROWS_PENDING` once it
+ * has ended (`pending`), which the base on `main` never does. A load that does not end within the
+ * bound fails naming the path, the rows' count and the height, whether an outline still carries
+ * `ROWS_PENDING`, and the last changes of the rows' count and the height (`trail`).
  */
 export async function coldLoad(page: Page, path: string): Promise<LoadRecord> {
   await page.goto("about:blank");
   const traffic = watchApiRequests(page);
   await page.goto(path);
   await expectLoadSettled(traffic);
-  await expect
-    .poll(
-      () =>
-        page.evaluate(() => {
-          if (window.__acts === undefined) throw new Error("the acts recorder was not turned on");
-          return window.__acts.ended(1_000);
-        }),
-      {
-        intervals: [100, 250, 500],
-        message: `${path} never ended its load: its rows kept changing, or none were drawn`,
-        timeout: 120_000,
-      }
-    )
-    .toBe(true);
+  try {
+    await expect
+      .poll(
+        () =>
+          page.evaluate(() => {
+            if (window.__acts === undefined) throw new Error("the acts recorder was not turned on");
+            return window.__acts.ended(1_000);
+          }),
+        {
+          intervals: [100, 250, 500],
+          message: `${path} never ended its load: its rows kept changing, or none were drawn`,
+          timeout: LOAD_BOUND_MS,
+        }
+      )
+      .toBe(true);
+  } catch (error) {
+    // This read fills the words of the error that follows and no later step branches on it, so
+    // the instant it is read at is safe: it is the page as the bound found it.
+    const standing = await page.evaluate((rowsPending) => {
+      if (window.__acts === undefined) throw new Error("the acts recorder was not turned on");
+      return window.__acts.trail(rowsPending);
+    }, ROWS_PENDING);
+    const changes = standing.changes
+      .map((change) => `${change.rows} rows, ${change.height} px at ${change.at} ms`)
+      .join("; ");
+    throw new Error(
+      `${path} never ended its load within ${LOAD_BOUND_MS} ms: its rows kept changing, or none were drawn. At ${standing.at} ms the view held ${standing.rows} rows and the document stood ${standing.height} px tall; ${standing.pending ? "an outline still carries" : "no outline carries"} ${ROWS_PENDING}. The last ${standing.changes.length} changes of the rows' count and the height: ${changes === "" ? "none" : changes}`,
+      { cause: error }
+    );
+  }
   await page.evaluate(() => {
     if (window.__acts === undefined) throw new Error("the acts recorder was not turned on");
     window.__acts.stop();
   });
   // The record is frozen once stopped (`stop` takes the observers out and closes the load), so
   // one read is the record: on a page slowed four times that stays busy past the load's end, a
-  // second read did not come within a poll's 15 s, and two reads a poll apart never agreed.
-  return page.evaluate(() => {
+  // second read did not come within a poll's 15 s, and two reads a poll apart never agreed. The
+  // mark of rows to come is read in that one read, once the load has ended.
+  return page.evaluate((rowsPending) => {
     if (window.__acts === undefined) throw new Error("the acts recorder was not turned on");
-    return window.__acts.load();
-  });
+    return window.__acts.load(rowsPending);
+  }, ROWS_PENDING);
 }
 
 /** `window.find` of the last row's last word, searched backwards from the document's end. It is
@@ -3312,31 +3463,18 @@ export async function actReading(page: Page, what: string): Promise<ActRecord> {
   });
 }
 
-/** Fails, for each reading of A29 that `record` and `find` break, with the reading named. */
+/** Fails, for each reading of A29 that `record` and `find` break, with the reading named. A29
+ *  holds what the part is designed to meet, whatever `main` does: a first drawing, a layout shift
+ *  of at most `LAYOUT_SHIFT_SUM`, no row of it that moves or goes, every row in the document
+ *  once the load has ended, and `window.find` finding the last row's last word. The times of the
+ *  first screen and of the tasks after the view row are A30's, against the base's. */
 export function loadFailures(record: LoadRecord, find: FindReading, where: string): string[] {
   const failures: string[] = [];
   const { controls, drawn } = record;
   if (drawn === null || drawn.onScreen === null) {
     failures.push(
-      `${where}, first screen: the view row's controls and the view's first rows stood in the viewport in no frame of the load${controls === null ? " (the row drew no control)" : ""}`
+      `${where}, first drawing: the view row's controls and the view's first rows stood in the viewport in no frame of the load${controls === null ? " (the row drew no control)" : ""}`
     );
-  } else if (drawn.onScreen > FIRST_SCREEN_MS) {
-    failures.push(
-      `${where}, first screen: drawn with rows ${drawn.onScreen} ms after the navigation's start, not within ${FIRST_SCREEN_MS} ms`
-    );
-  }
-  // The view row's first drawing is the frame whose DOM first held its controls (`seen`): that
-  // frame's own style, layout and paint is one task with the callback that read it, which starts
-  // no later than `seen`, so a task that starts after it is one the page ran once the row was
-  // drawn, the first chunk of later rows included.
-  if (controls !== null) {
-    for (const task of record.longTasks) {
-      if (task.start > controls.seen && task.duration > LONG_TASK_MS) {
-        failures.push(
-          `${where}, long task: a task of ${task.duration} ms starts at ${task.start} ms, after the view row's first drawing at ${controls.seen} ms, and the bound is ${LONG_TASK_MS} ms`
-        );
-      }
-    }
   }
   const shift = record.shifts.reduce((sum, entry) => sum + entry.value, 0);
   if (shift > LAYOUT_SHIFT_SUM) {
@@ -3356,6 +3494,11 @@ export function loadFailures(record: LoadRecord, find: FindReading, where: strin
   for (const row of record.gone) {
     failures.push(
       `${where}, a row's place: ${row.id}, in the viewport at the first drawing, left the document by ${row.at} ms`
+    );
+  }
+  if (record.pending) {
+    failures.push(
+      `${where}, rows: the load ended with rows still to come: an outline still carries ${ROWS_PENDING}`
     );
   }
   if (find.word === null) {

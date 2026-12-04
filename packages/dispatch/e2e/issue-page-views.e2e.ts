@@ -228,6 +228,7 @@ import {
   filterMenu,
   findLastWord,
   firstDrawn,
+  firstScreen,
   framesAfterTypeface,
   framesFromMark,
   group,
@@ -245,6 +246,7 @@ import {
   lastRowFrame,
   listLines,
   loadFailures,
+  longestTaskAfterRow,
   MOUSE_SIZES,
   markViewRow,
   mergeInventories,
@@ -4851,14 +4853,17 @@ test("A28 the reader's Retry of a failed read brings its counts in one frame and
 // session of the page before each navigation they time) and read each load or act from the page's
 // own recorder (`recordActs`, `e2e/issue-page-views.ts`): the animation frame that first held the
 // thing timed, and the frame after it, which had it on the screen. Both run on the seed at
-// 1440×900 with a mouse and 390×844 by touch.
+// 1440×900 with a mouse and 390×844 by touch. They hold different things (this issue's architect,
+// dispatch://INFRA-6968, plan version 60): A29 holds what the part is designed to meet whatever
+// `main` does, with no time of the first screen and no bound on a task; A30 holds the times
+// against the base's readings.
 
 /** A29's and A30's sizes. */
 const ACTS_SIZES: readonly ViewSize[] = [DESKTOP, PHONE];
 
 // SLOW(>=2s): the views seed, then at two sizes a cold load of each of five views and of the
 // landing issue's Conversation with the processor slowed four times, each read to the load's end.
-test("A29 each view's first screen is drawn with rows within 2.5 s of a cold load, after which no task runs over 200 ms and nothing moves @views", async ({
+test("A29 at a cold load with the processor slowed four times, the layout shift is at most 0.1, no row moves, the landing row is in view, every row is drawn within the load's bound and find-in-page finds the last row @views", async ({
   browser,
 }) => {
   test.setTimeout(1_200_000);
@@ -4889,7 +4894,7 @@ test("A29 each view's first screen is drawn with rows within 2.5 s of a cold loa
   }
   expect(
     failures,
-    `views whose first screen comes late or moves, or whose rows find-in-page does not find, at a cold load with the processor slowed four times:\n${failures.join("\n")}`
+    `views whose layout shifts or whose rows move, whose landing row is out of view, whose rows are not all drawn within the load's bound, or whose last row find-in-page does not find, at a cold load with the processor slowed four times:\n${failures.join("\n")}`
   ).toEqual([]);
 });
 
@@ -4912,7 +4917,7 @@ const PRESSED_VIEWS = [
 // SLOW(>=2s): the views seed, then at two sizes three cold loads of each of five views, three
 // Enters into the long statement's editor in Spec and in Conversation, and three rounds of six view
 // presses, with the processor slowed four times.
-test("A30 each view's first screen at a cold load, Enter into the 12,000-word statement's editor and each view control's press take no longer than at the base @views", async ({
+test("A30 each view's first screen at a cold load, its longest task after the view row, Enter into the 12,000-word statement's editor and each view control's press take no longer than at the base @views", async ({
   browser,
 }) => {
   // The pair of Jobs of check `c-acts` runs this row: the base Job on `main` with the word
@@ -4933,7 +4938,7 @@ test("A30 each view's first screen at a cold load, Enter into the 12,000-word st
   const take = (act: string, size: ViewSize, ms: number | undefined) => {
     if (ms === undefined) {
       failures.push(
-        `${actKey(act, size)}: a load read no time: the page never had the view's first rows on the screen, or never answered the act`
+        `${actKey(act, size)}: a load read no time: the page never had the view's first rows and the view row's words on the screen, never drew the view row, or never answered the act`
       );
       return;
     }
@@ -4947,7 +4952,12 @@ test("A30 each view's first screen at a cold load, Enter into the 12,000-word st
         for (const view of VIEWS) {
           for (let load = 0; load < ACT_LOADS; load += 1) {
             const record = await coldLoad(page, presetPath(seed.key, view));
-            take(`cold load of ${PRESET_NAMES[view]}`, size, record.rows?.onScreen ?? undefined);
+            take(`cold load of ${PRESET_NAMES[view]}`, size, firstScreen(record));
+            take(
+              `longest task after the view row in ${PRESET_NAMES[view]}`,
+              size,
+              longestTaskAfterRow(record)
+            );
           }
         }
         // Enter on the statement of 12,000 words, as A12 and A24 press it: the row focused, then
