@@ -123,6 +123,64 @@ func TestACollectionTakesTheVerdictsARunningCollectionRecords(t *testing.T) {
 	sameRawDirectories(t, alone, taking)
 }
 
+// A collection that stopped recorded every verdict it had merged, and a resume of its directory
+// carries that record on: the merges it holds are made no more, however far the blocks of the
+// git file reached. The batches a stop cuts off from the block they belong to are the ones that
+// record alone holds.
+func TestAResumeTakesTheVerdictsItsOwnRecordHolds(t *testing.T) {
+	t.Parallel()
+	dirs := t.TempDir()
+	whole, stopped := filepath.Join(dirs, "whole"), filepath.Join(dirs, "stopped")
+	fixture := newFixture(t, whole)
+	if _, err := Collect(context.Background(), fixture.cfg); err != nil {
+		t.Fatalf("the uninterrupted collection: %v", err)
+	}
+
+	// The same window into another directory, stopped where the git phase begins the second pull
+	// request: the merges of the first are made, and its record of verdicts holds them.
+	ctx, stop := context.WithCancel(context.Background())
+	cfg := fixture.cfg
+	cfg.Out = stopped
+	cfg.OnGit = func(argv []string) {
+		fixture.recordGit(argv)
+		if gitSubcommand(argv) == "merge-base" && slices.Contains(argv, fixture.head20) {
+			stop()
+		}
+	}
+	if _, err := Collect(ctx, cfg); err == nil {
+		t.Fatal("the collection the stop ended returned no error")
+	}
+	// The blocks of its git file carry those verdicts as well, and a resume writes them into the
+	// file before it carries on; this test is of the record, which holds them whether or not the
+	// block they belong to was finished.
+	if err := os.RemoveAll(filepath.Join(stopped, CollectGitDir)); err != nil {
+		t.Fatal(err)
+	}
+	recorded := recordedVerdicts(t, filepath.Join(stopped, CollectVerdictsDir, "acme__repo-1.jsonl"))
+	first := commitPair{one: fixture.base2, two: fixture.head10}
+	if !slices.Contains(recorded, first) {
+		t.Fatalf("the collection the stop ended recorded the verdicts %+v and not the merge of %s with %s it had made, "+
+			"so this test proves nothing", recorded, first.one, first.two)
+	}
+
+	cfg.OnGit = fixture.recordGit
+	cfg.Resume = true
+	mark := len(fixture.gitCommands())
+	if _, err := Collect(context.Background(), cfg); err != nil {
+		t.Fatalf("the resumed collection: %v", err)
+	}
+	again := mergedPairs(t, fixture.gitCommands()[mark:])
+	if slices.Contains(again, [2]string{first.one, first.two}) {
+		t.Errorf("the resumed collection merged %s with %s, which its own record of verdicts holds git's verdict of",
+			first.one, first.two)
+	}
+	if len(again) == 0 {
+		t.Error("the resumed collection made no merge at all, and its record holds the verdict of one of the three " +
+			"merges it was asked for")
+	}
+	sameRawDirectories(t, whole, stopped)
+}
+
 // The record a collection beside this one writes grows as that collection merges, so this one
 // reads the bytes it has not read yet before each batch of merges it makes: a verdict appended
 // before a batch is taken by that batch. The last line of such a file is as often as not one its

@@ -67,8 +67,8 @@ const sharedReadBuffer = 1 << 16
 
 // shareVerdicts opens the verdict exchange of the repository the git phase is about to read: the
 // files of each directory the caller named that hold verdicts of it, with what they hold now
-// taken, and the record this collection appends its own merges to. The directories are read and
-// never written.
+// taken, and the record this collection appends its own merges to, whose verdicts a resume takes
+// from the run it carries on. The directories named are read and never written.
 func (c *collection) shareVerdicts(name string) {
 	file := raw.RepoDir(name) + ".jsonl"
 	share := verdictShare{}
@@ -94,7 +94,24 @@ func (c *collection) shareVerdicts(name string) {
 		}
 	}
 	c.shared = share
+	c.takeRecorded()
 	c.takeVerdicts()
+}
+
+// takeRecorded takes the verdicts of this collection's own record, which the run it carries on
+// merged and recorded as it made them (CollectVerdictsDir): the blocks of a repository's git
+// file hold the verdicts of the pull requests that run reached, and this record holds those of
+// every batch after them as well, which the stop cut off from the block they belong to. A
+// collection that is no resume writes into a directory that holds no such record.
+func (c *collection) takeRecorded() {
+	if c.shared.record == "" || !c.cfg.Resume {
+		return
+	}
+	own := &sharedVerdicts{path: filepath.Join(c.out, filepath.FromSlash(c.shared.record)), kind: sharedVerdictsFile}
+	if err := own.read(c.verdicts); err != nil {
+		fmt.Fprintf(c.stderr(), "collect: %s of the collection this one carries on cannot be read (%v), and this "+
+			"collection merges again every verdict it holds\n", own.path, err)
+	}
 }
 
 // takeVerdicts reads the bytes each shared file has gained since this collection last read it
