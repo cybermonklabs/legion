@@ -1,5 +1,7 @@
 package shim_test
 
+//ci:reads .github/ci-tools.yaml TestThePinnedJJCarriesTheChunkedPackPatch's fixturegit.PinnedJJ reads the jj release pin named in .github/ci-tools.yaml
+
 import (
 	"bufio"
 	"bytes"

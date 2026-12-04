@@ -8,7 +8,7 @@
 # the same literal, and a refusal names the source that served the bytes.
 #
 # Each row's `version` agrees with the pin that decides which version a job installs:
-# the crane, changie, gotestsum, elan, pulumi-cli and temurin-jre rows are their own pins.
+# the crane, changie, gotestsum, bpftrace, elan, pulumi-cli and temurin-jre rows are their own pins.
 # Their installers read the row and hold no version of their own.
 #
 # The other rows read their pins from these files:
@@ -56,7 +56,7 @@
 # has today, which is what every install of it had before this file existed.
 #
 # WHY A ROW'S SECOND SOURCE IS WHAT IT IS.
-# crane, changie, gotestsum, mise and jj publish the exact bytes nowhere but GitHub release
+# crane, changie, gotestsum, bpftrace, mise and jj publish the exact bytes nowhere but GitHub release
 # assets, so their second source is a copy in ghcr.io/cybermonklabs/legion/ci. This repository
 # already publishes that package and reads it with no login for its container images.
 # Bun publishes the same binary to npm, one package per platform, so a bun row's second source is
@@ -242,6 +242,40 @@ tools:
     second_source: ghcr-mirror
     max_time: 60
     mirror_from: https://github.com/gotestyourself/gotestsum/releases/download/v1.13.0/gotestsum_1.13.0_linux_arm64.tar.gz
+    mirror_member: ""
+
+  # bpftrace, the tracer each Go test binary runs under on a runner (.github/scripts/go-test-trace.bt).
+  # .github/actions/install-bpftrace installs it. The release's static build is one binary, so the
+  # digest is of that file whole and there is no member to take out. The images' own bpftrace is
+  # 0.20.2, which refuses path() on these kernels, so each go-test job installs this one.
+  - name: bpftrace
+    version: 0.27.1
+    digest: c8d570302725bd1a3ed2f23bfa8d83dd78bde95daa98856279343052db5799c9
+    digest_of: the release binary bpftrace-x86_64, whole
+    primary_source: github-release
+    primary: https://github.com/bpftrace/bpftrace/releases/download/v0.27.1/bpftrace-x86_64
+    primary_digest: ""
+    primary_digest_of: ""
+    primary_member: ""
+    second_source: ghcr-mirror
+    max_time: 60
+    mirror_from: https://github.com/bpftrace/bpftrace/releases/download/v0.27.1/bpftrace-x86_64
+    mirror_member: ""
+
+  # bpftrace for an arm64 runner: the release of the row above, built for aarch64. The digest is the
+  # one the release's own assets give for this binary.
+  - name: bpftrace-aarch64
+    version: 0.27.1
+    digest: ad159222808d799eaa85424001535836314cf21977a71686b7b7c091b5195672
+    digest_of: the release binary bpftrace-aarch64, whole
+    primary_source: github-release
+    primary: https://github.com/bpftrace/bpftrace/releases/download/v0.27.1/bpftrace-aarch64
+    primary_digest: ""
+    primary_digest_of: ""
+    primary_member: ""
+    second_source: ghcr-mirror
+    max_time: 60
+    mirror_from: https://github.com/bpftrace/bpftrace/releases/download/v0.27.1/bpftrace-aarch64
     mirror_member: ""
 
   # mise, which .github/actions/install-jj installs jj with, and which the worker image's tools

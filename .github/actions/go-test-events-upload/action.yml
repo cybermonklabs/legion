@@ -2,8 +2,15 @@ name: Upload the go test events
 description: >-
   Uploads `$RUNNER_TEMP/go-test-events/<name>.jsonl`, one file per go test run, each written by
   the `--jsonfile` of the gotestsum .github/scripts/go-test.sh runs, with its rerun report beside
-  it. The artifact is named `go-test-events-<check run id>`,
+  it, and the `reads` directory beside them, where .github/scripts/go-test-trace.sh keeps the
+  record of what each test binary read of the repository. The artifact is named
+  `go-test-events-<check run id>`,
   so a reader can fetch the job's events by the id in its URL.
+  Then it holds each package's traced reads to what the changes job's filters attribute to that
+  package's tests (`.github/scripts/ci_filter_coverage.py reads-check`, over the run's ci-filters
+  artifact), and fails the job naming each read no //ci:reads line declares, or naming why it
+  could not check: no artifact, filters that fell open, a package that ran untraced
+  (.github/ci-notes/ci.md#the-trace-of-each-go-test-binary).
   The calling step uses `if: always()` when any of the job's go test steps has no condition of
   its own. Otherwise it uses `if: always() && (A || B)`, joining the go test steps' conditions
   with `||`, so a failed test still gets an upload and a job with no tests due does not.
@@ -27,3 +34,17 @@ runs:
         name: go-test-events-${{ inputs.check-run-id }}
         path: ${{ runner.temp }}/go-test-events/
         if-no-files-found: error
+    # A missing artifact is the check's to name, so this step's own failure stops nothing.
+    - name: Fetch the filters the changes job computed
+      if: always()
+      continue-on-error: true
+      uses: actions/download-artifact@3e5f45b2cfb9172054b4087a40e8e0b5a5461e7c # v8.0.1
+      with:
+        name: ci-filters
+        path: ${{ runner.temp }}/ci-filters
+    - name: Check each package's traced reads against the filters
+      if: always()
+      shell: bash
+      env:
+        PYTHONDONTWRITEBYTECODE: "1"
+      run: python3 "$GITHUB_ACTION_PATH/../../scripts/ci_filter_coverage.py" reads-check "$RUNNER_TEMP/go-test-events" "$RUNNER_TEMP/ci-filters"

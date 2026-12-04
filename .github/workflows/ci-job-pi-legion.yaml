@@ -77,10 +77,9 @@ jobs:
     # above is over the slowest of them. Since the bubblewrap step above, test:main also runs the
     # five view rows of visible-world.test.ts, whose first walk of the runner's /usr is cold
     # (`packages/pi-legion/scripts/skill-scenarios/test-limit.ts#COLD_VIEW_WALK` bounds it). With
-    # those rows, the one test step this job had then took 699 s in job 143252445739 (run
-    # 46819118834) and 627 s in job 143528939206 (run 46898679715, the file 151 s, the bubblewrap
-    # step 12 s), so the 500 is no bound on test:main with them. Before the control's three runs
-    # became one,
+    # those rows, a test step that ran both scripts took 699 s and 627 s in two runs, the file 151 s
+    # and the bubblewrap step 12 s of the second, so the 500 is no bound on test:main with them.
+    # Before the control's three runs became one,
     # the step took a median 492 s and at most 567 s on the 37 green merge groups of that day.
     # The row's own limit is 1,200 s, so a row that reaches it still
     # leaves the job under the 40 minutes below. Run one after another, the files took a median

@@ -1,5 +1,12 @@
 package daemon
 
+//ci:reads packages/cipher-client/** packedPlugin's `bun pm pack` of packages/pi-envoy and packages/pi-legion runs their prepack, whose bundle inlines cipher-client's sources
+//ci:reads docs/site/package.json packedPlugin's `bun pm pack` resolves the workspace, reading each member's package.json
+//ci:reads packages/dispatch/package.json packedPlugin's `bun pm pack` resolves the workspace, reading each member's package.json
+//ci:reads packages/proof-editor/package.json packedPlugin's `bun pm pack` resolves the workspace, reading each member's package.json
+//ci:reads packages/test-fixtures/package.json packedPlugin's `bun pm pack` resolves the workspace, reading each member's package.json
+//ci:reads packages/envoy/internal/dispatch/pmdoc/gen/package.json packedPlugin's `bun pm pack` resolves the workspace, reading each member's package.json
+
 import (
 	"bytes"
 	"context"

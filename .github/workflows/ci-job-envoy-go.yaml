@@ -36,7 +36,10 @@ on:
 env:
   GOPROXY: https://proxy.golang.org|direct
   # Every go test of these jobs, the scripts' among them, runs each test binary through the
-  # wrapper, which records its CPU time; go vet, list and build ignore -exec.
+  # wrapper, which records its CPU time; go vet, list and build ignore -exec. A go test that
+  # .github/scripts/go-test.sh runs gives go the trace's -exec, which go takes over this one, so
+  # go-test.sh puts this wrapper behind go-test-trace.sh in it, and the wrapper still starts the
+  # test binary.
   # why: .github/ci-notes/ci.md#the-cpu-time-of-each-envoy-go-test-binary
   GOFLAGS: -exec=${{ github.workspace }}/.github/scripts/go-cpu-exec.py
 
@@ -94,6 +97,9 @@ jobs:
       # The unit step runs its go test under .github/scripts/go-test.sh, through database-skips.sh.
       - name: Install gotestsum
         uses: ./.github/actions/install-gotestsum
+      - name: Install bpftrace
+        uses: ./.github/actions/install-bpftrace
+
       # go-envoy-test: the envoy module's test binaries, which the jobs of this file build between
       # them, each its share, and no other job builds, so they keep a family of their own.
       # why: .github/ci-notes/ci.md#a-cache-restore-comes-before-every-step-that-can-write-a-path-it-names
@@ -260,6 +266,9 @@ jobs:
       # Every go test below runs under .github/scripts/go-test.sh.
       - name: Install gotestsum
         uses: ./.github/actions/install-gotestsum
+      - name: Install bpftrace
+        uses: ./.github/actions/install-bpftrace
+
       # go-envoy-test: the envoy module's test binaries, which the jobs of this file build between
       # them, each its share, and no other job builds, so they keep a family of their own.
       # why: .github/ci-notes/ci.md#a-cache-restore-comes-before-every-step-that-can-write-a-path-it-names
@@ -399,6 +408,9 @@ jobs:
       # The four go tests below run under .github/scripts/go-test.sh.
       - name: Install gotestsum
         uses: ./.github/actions/install-gotestsum
+      - name: Install bpftrace
+        uses: ./.github/actions/install-bpftrace
+
       # go-envoy-test: the envoy module's test binaries, which the jobs of this file build between
       # them, each its share, and no other job builds, so they keep a family of their own.
       # why: .github/ci-notes/ci.md#a-cache-restore-comes-before-every-step-that-can-write-a-path-it-names
@@ -517,6 +529,9 @@ jobs:
       # and so does the route adopter's step.
       - name: Install gotestsum
         uses: ./.github/actions/install-gotestsum
+      - name: Install bpftrace
+        uses: ./.github/actions/install-bpftrace
+
       # go-envoy-test: the envoy module's test binaries, which the jobs of this file build between
       # them, each its share, and no other job builds, so they keep a family of their own.
       # why: .github/ci-notes/ci.md#a-cache-restore-comes-before-every-step-that-can-write-a-path-it-names
@@ -593,7 +608,7 @@ jobs:
       # standard-verbose format names each row in the log, as the legs' runs do;
       # .github/go-legs.yaml puts the package `elsewhere`, with this job, so no leg runs it and
       # this is its one run (ADOPTER_PACKAGES in .github/scripts/ci_job_reads.py). The package took
-      # 4.5 s in job 139022226359; the -timeout fires before the step's limit.
+      # 4.5 s; the -timeout fires before the step's limit.
       - uses: ./.github/actions/install-jj
       - name: Test the route adopter under git and jj
         timeout-minutes: 5
@@ -673,6 +688,9 @@ jobs:
       # The natslive step's and the integration step's go tests run under .github/scripts/go-test.sh.
       - name: Install gotestsum
         uses: ./.github/actions/install-gotestsum
+      - name: Install bpftrace
+        uses: ./.github/actions/install-bpftrace
+
       # go-envoy-test: the envoy module's test binaries, which the jobs of this file build between
       # them, each its share, and no other job builds, so they keep a family of their own.
       # why: .github/ci-notes/ci.md#a-cache-restore-comes-before-every-step-that-can-write-a-path-it-names

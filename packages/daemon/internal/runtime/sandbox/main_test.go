@@ -1,5 +1,7 @@
 package sandbox
 
+//ci:reads packages/daemon/internal/runtime/sandbox/*_test.go TestEveryTestCallsParallelOrSaysWhyNot's testparallel.Require parses every _test.go of this package directory, the e2e-tagged ones the build leaves out among them
+
 import (
 	"flag"
 	"fmt"

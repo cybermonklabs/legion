@@ -53,6 +53,9 @@ jobs:
       # The two go tests below run under .github/scripts/go-test.sh.
       - name: Install gotestsum
         uses: ./.github/actions/install-gotestsum
+      - name: Install bpftrace
+        uses: ./.github/actions/install-bpftrace
+
       # No Go test cache family: the proxyrules package imports only the standard library and
       # internal/fold, which imports only the standard library. The job downloads no Go module.
       # The gotestsum install uses no Actions cache.

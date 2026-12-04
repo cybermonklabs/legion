@@ -1,5 +1,9 @@
 package graphstore
 
+//ci:reads packages/envoy/internal/dispatch/**/*_test.go TestEveryStoreWriteCallSiteIsListed's testsDeclaredIn reads (build.Default.MatchFile and parser.ParseFile) every _test.go file of each store-writer package directory under internal/dispatch to find its lock-step driver test
+//ci:reads packages/envoy/cmd/dispatch-seed/**/*_test.go TestEveryStoreWriteCallSiteIsListed's testsDeclaredIn reads cmd/dispatch-seed's _test.go files for the lock-step driver test of its store-writer sites
+//ci:reads packages/envoy/infra/go.mod TestEveryStoreWriteCallSiteIsListed's skippedDirectory stats <dir>/go.mod to skip a nested module as testsDeclaredIn walks, reaching packages/envoy/infra
+
 import (
 	"bytes"
 	"errors"

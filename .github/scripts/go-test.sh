@@ -89,15 +89,141 @@
 # read finds no such attempt: the check's `TestMain check failed: ` line, which --as-go reads
 # (above), is what stops the rerun.
 #
+# Under GitHub Actions (GITHUB_ACTIONS=true) every test binary runs in a cgroup of its own, keyed to
+# one bpftrace this script starts for the whole run before gotestsum (go-test-trace.bt), through go
+# test's -exec: FLAGS get `-exec '<this directory>/go-test-trace.sh'`, or, where the command names an
+# -exec program already, that program behind the wrapper in the same value, at its place. go takes a
+# command-line -exec over the one GOFLAGS gives it, so where the command names none and GOFLAGS does,
+# FLAGS get one -exec whose value is the wrapper and then GOFLAGS' value (goflags_exec): envoy-go's
+# jobs set GOFLAGS to `-exec=<workspace>/.github/scripts/go-cpu-exec.py`, and the wrapper starts
+# go-cpu-exec.py, which starts the test binary and writes the binary's CPU row, a row of the class
+# `test` (docs/testing.md, "The CPU time of each test binary"). The wrapper records what the binary
+# and every process under it read of the repository in the `reads` directory beside the jsonfile
+# (GO_TEST_READS_DIR), which the job's artifact uploads and .github/actions/go-test-events-upload
+# holds to the filters (.github/ci-notes/ci.md#the-trace-of-each-go-test-binary). bpftrace stops no
+# process, so the binary's status, signals, timeouts and timing are as they are untraced, and
+# gotestsum, the retry and the jsonfile read the run as before. Before it starts the tracer, this
+# script runs `go-test-trace.sh --preflight`, which fails the step naming sudo, cgroup v2, the pinned
+# bpftrace or BTF where one is missing, so a runner without them runs no test untraced; after
+# gotestsum it stops the tracer and fails the step where the tracer died or lost an event, so no run
+# passes on a partial trace. GO_TEST_TRACE=off turns the trace off and GO_TEST_TRACE=on turns it on,
+# on any machine: a harness whose fixture repository is no checkout of this one, as go-test.test.sh's,
+# sets off.
+#
 # It exits with the status of what it ran - gotestsum's, or under --race-memory race_memory.py's,
 # which is gotestsum's where that failed, 2 where RACE_MEM_LIMIT_KB is no number of kB, else 1
 # where the peak passed it - or with 1 where that is 0 and the jsonfile shows such a package, is
-# missing or is no stream jq can read; with 1 where gotestsum is not on PATH, and 2 on a usage
-# error.
+# missing or is no stream jq can read; with 1 where gotestsum is not on PATH or the trace's
+# preflight fails, and 2 on a usage error.
 set -euo pipefail
 
 here=$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)
 events=${GO_TEST_EVENTS_DIR:-${RUNNER_TEMP:-${TMPDIR:-/tmp}}/go-test-events}
+
+# The tracer this script starts for the run, its scratch and the cgroups under it, and the retry's
+# throwaway go directory, all torn down on exit. Declared before the cleanup trap, under set -u.
+as_go="" tracer="" trace_parent="" tracer_scratch="" trace_stderr="" trace_fail=""
+
+# stop_tracer: ends the run's bpftrace, reads its stderr for a lost-event count (which fails the run
+# closed), prints how many lines the stream held, how many events the kernel filter dropped outside
+# the checkout root and how many repeated reads it dropped, kills and removes the run's cgroups and
+# the tracer's scratch. Idempotent.
+stop_tracer() {
+  if [ -n "$tracer" ]; then
+    # Signal as root: the tracer runs under sudo, so a plain kill from this user cannot reach it,
+    # and kill -0 on it can return EPERM on a live process (see start_tracer), so gating the kill on
+    # kill -0 would skip it and leave bpftrace running. sudo kill of a tracer already gone is a
+    # harmless no-op.
+    sudo kill -INT "$tracer" 2>/dev/null || true
+    wait "$tracer" 2>/dev/null || true
+    if [ -n "$trace_stderr" ] && grep -qiE 'lost [0-9]+ events|total lost event count' "$trace_stderr" 2>/dev/null; then
+      echo "::error::go-test.sh: the tracer (bpftrace) lost events, so a read may have gone unseen; the run fails closed ($(grep -iE 'lost' "$trace_stderr" | tr '\n' ' '))" >&2
+      trace_fail=1
+    fi
+    tracer=""
+  fi
+  if [ -n "${trace_stream:-}" ] && [ -f "$trace_stream" ]; then
+    held=$(wc -l <"$trace_stream" 2>/dev/null || echo 0)
+    dropped=$(sed -n 's/^@dropped: \([0-9]*\).*/\1/p' "$trace_stream" | tail -n1)
+    deduped=$(sed -n 's/^@deduped: \([0-9]*\).*/\1/p' "$trace_stream" | tail -n1)
+    echo "go-test.sh: the tracer's stream held $held line(s); the kernel filter dropped ${dropped:-0} event(s) outside the checkout root and ${deduped:-0} repeated read(s) (go-test-trace.bt)" >&2
+  fi
+  if [ -n "$trace_parent" ] && [ -d "$trace_parent" ]; then
+    for leaf in "$trace_parent"/*/; do
+      [ -d "$leaf" ] || continue
+      echo 1 | sudo tee "$leaf/cgroup.kill" >/dev/null 2>&1 || true
+      sudo rmdir "$leaf" 2>/dev/null || true
+    done
+    sudo rmdir "$trace_parent" 2>/dev/null || true
+    trace_parent=""
+  fi
+  [ -z "$tracer_scratch" ] || { rm -rf "$tracer_scratch"; tracer_scratch=""; }
+}
+
+cleanup() {
+  stop_tracer
+  [ -z "$as_go" ] || rm -rf "$as_go"
+}
+trap cleanup EXIT
+
+# start_tracer: starts one bpftrace for the run under a parent cgroup of its own, waits for its ready
+# line within 30 s, and exports the parent cgroup, the stream and the two marker paths for the
+# wrapper of each test binary. Returns 1 naming the cause where it cannot start or is not ready.
+start_tracer() {
+  tracer_scratch=$(mktemp -d)
+  trace_stream="$tracer_scratch/stream"
+  trace_stderr="$tracer_scratch/stderr"
+  : >"$trace_stream"
+  : >"$trace_stderr"
+  trace_marker="$tracer_scratch/marker"; : >"$trace_marker"
+  trace_endmarker="$tracer_scratch/endmarker"; : >"$trace_endmarker"
+  trace_parent="/sys/fs/cgroup/gotest-$$-$RANDOM"
+  sudo mkdir "$trace_parent" 2>/dev/null || {
+    echo "::error::go-test.sh: cannot make the run's parent cgroup $trace_parent; the trace needs cgroup v2 and sudo (go-test-trace.sh --preflight)" >&2
+    trace_parent=""
+    return 1
+  }
+  # The checkout root, which the tracer drops opens and stats outside of in the kernel, and its
+  # inode and device, at which the tracer's dentry walk stops (both are compared, so a directory of
+  # another filesystem that reuses the inode number is not taken for the root). A trailing slash
+  # keeps a sibling directory whose name begins with the root's off the kept set. The device is
+  # encoded as the kernel does s_dev, (major << 20) | minor, from stat's major and minor.
+  local root rootino rootmajor rootminor rootdev
+  root=$(cd "$here/../.." && pwd -P)
+  rootino=$(stat -c %i "$root" 2>/dev/null) &&
+    read -r rootmajor rootminor < <(stat -c '%Hd %Ld' "$root" 2>/dev/null) || {
+    echo "::error::go-test.sh: cannot read the inode and device of the checkout root $root for the tracer's walk" >&2
+    return 1
+  }
+  rootdev=$(( (rootmajor << 20) | rootminor ))
+  sudo "$(type -P bpftrace)" -B line "$here/go-test-trace.bt" "$trace_marker" "$trace_endmarker" "$root/" "$rootino" "$rootdev" >"$trace_stream" 2>"$trace_stderr" &
+  tracer=$!
+  local i=0 state rc
+  until grep -q 'go-test-trace.bt: ready' "$trace_stream" 2>/dev/null; do
+    # The tracer's liveness, read from /proc rather than with kill -0. $tracer is the backgrounded
+    # sudo, which runs bpftrace as root; once it has switched its real uid a kill -0 from this user
+    # returns EPERM on it while it is alive, which reads as an exit and, under the load of several
+    # tracers starting at once, failed a tracer that was only slow to print its ready line. A
+    # process still running or sleeping is alive; one gone from /proc, or a zombie (exited, this
+    # shell its parent, not yet reaped), is the real exit, whose status wait then records.
+    state=$(cat "/proc/$tracer/stat" 2>/dev/null || true)
+    state=${state#*) }
+    if [ -z "$state" ] || [ "${state%% *}" = Z ]; then
+      rc=0; wait "$tracer" 2>/dev/null || rc=$?
+      echo "::error::go-test.sh: the tracer (bpftrace) exited ($rc) before it was ready: $(tr '\n' ' ' <"$trace_stderr")" >&2
+      tracer=""
+      return 1
+    fi
+    if [ "$i" -ge 300 ]; then
+      echo "::error::go-test.sh: the tracer (bpftrace) was not ready within 30 s: $(tr '\n' ' ' <"$trace_stderr")" >&2
+      return 1
+    fi
+    sleep 0.1
+    i=$((i + 1))
+  done
+  export GO_TEST_TRACE_PARENT="$trace_parent" GO_TEST_TRACE_STREAM="$trace_stream" \
+         GO_TEST_TRACE_MARKER="$trace_marker" GO_TEST_TRACE_ENDMARKER="$trace_endmarker"
+}
 
 # The go build and test flags that take a value as the next argument when written without `=`
 # (`go help build`, `go help testflag`). Every other flag is a boolean, or written `-flag=value`.
@@ -111,6 +237,29 @@ GO_VALUE_FLAGS=${GO_VALUE_FLAGS//$'\n'/ }
 usage() {
   echo "go-test.sh: $1 (usage: go-test.sh [--race-memory] go [-C DIR] test [GO TEST ARGUMENT]...)" >&2
   exit 2
+}
+
+# goflags_exec: the -exec value GOFLAGS gives go test, which a command-line -exec replaces: the
+# text after the `=` of its last `-exec=` or `--exec=` word, GOFLAGS split into words as go splits
+# it (cmd/go/internal/base.InitGOFLAGS, through cmd/internal/quoted.Split): at spaces, tabs, CRs
+# and newlines, a word that opens with a quote running to the next same quote, which neither word
+# keeps. Status 1 where no word is one, or a quote is not closed, where go refuses GOFLAGS itself.
+goflags_exec() {
+  local rest=${GOFLAGS:-} blank=$' \t\r\n' word quote value="" found=false
+  while rest=${rest#"${rest%%[!$blank]*}"} && [ -n "$rest" ]; do
+    quote=${rest:0:1}
+    if [ "$quote" = "'" ] || [ "$quote" = '"' ]; then
+      rest=${rest:1}
+      [[ "$rest" == *"$quote"* ]] || return 1
+      word=${rest%%"$quote"*}
+      rest=${rest#*"$quote"}
+    else
+      word=${rest%%[$blank]*}
+      rest=${rest:${#word}}
+    fi
+    case "$word" in -exec=* | --exec=*) value=${word#*=} found=true ;; esac
+  done
+  [ "$found" = true ] && printf '%s' "$value"
 }
 
 # go-test.sh --as-go GO ARGUMENT...: the go gotestsum runs where the retry is on (the header says
@@ -165,6 +314,7 @@ shift
 
 packages=()
 flags=()
+exec_at=""
 while [ $# -gt 0 ]; do
   word=$1
   shift
@@ -179,12 +329,16 @@ while [ $# -gt 0 ]; do
     -json | -json=* | --json | --json=*)
       usage "$word is gotestsum's to pass"
       ;;
-    -*=*) flags+=("$word") ;;
+    -*=*)
+      flags+=("$word")
+      case "$word" in -exec=* | --exec=*) exec_at=$((${#flags[@]} - 1)) ;; esac
+      ;;
     -*)
       flags+=("$word")
       if [[ "$GO_VALUE_FLAGS" == *" -${word#"${word%%[!-]*}"} "* ]]; then
         [ $# -gt 0 ] || usage "$word takes a value"
         flags+=("$1")
+        case "$word" in -exec | --exec) exec_at=$((${#flags[@]} - 1)) ;; esac
         shift
       fi
       ;;
@@ -200,6 +354,31 @@ case "${GO_TEST_RETRY:-}" in
   off) ;;
   *) usage "GO_TEST_RETRY is \"$GO_TEST_RETRY\": on, off, or unset for on in a merge group alone" ;;
 esac
+
+trace=false
+case "${GO_TEST_TRACE:-}" in
+  "") [ "${GITHUB_ACTIONS:-}" = true ] && trace=true ;;
+  on) trace=true ;;
+  off) ;;
+  *) usage "GO_TEST_TRACE is \"$GO_TEST_TRACE\": on, off, or unset for on under GitHub Actions alone" ;;
+esac
+if [ "$trace" = true ]; then
+  "$here/go-test-trace.sh" --preflight || exit 1
+  # go splits -exec's value at blanks outside quotes (cmd/internal/quoted.Split), and keeps what
+  # a quote holds as it stands.
+  wrapper="'$here/go-test-trace.sh'"
+  if [ -n "$exec_at" ]; then
+    if [[ "${flags[$exec_at]}" == -*=* ]]; then
+      flags[exec_at]="${flags[$exec_at]%%=*}=$wrapper ${flags[$exec_at]#*=}"
+    else
+      flags[exec_at]="$wrapper ${flags[$exec_at]}"
+    fi
+  elif inherited=$(goflags_exec); then
+    flags=(-exec "$wrapper $inherited" "${flags[@]}")
+  else
+    flags=(-exec "$wrapper" "${flags[@]}")
+  fi
+fi
 
 command -v gotestsum >/dev/null 2>&1 ||
   { echo "::error::go-test.sh: gotestsum is not on PATH; .github/actions/install-gotestsum installs the version .github/ci-tools.yaml pins" >&2; exit 1; }
@@ -217,6 +396,12 @@ fi
 rerun_report="${jsonfile%.jsonl}.rerun-fails.txt"
 # A file an earlier run left under this name is no part of this run.
 rm -f "$jsonfile" "$rerun_report"
+if [ "$trace" = true ]; then
+  # The records of the wrapper beside the jsonfile, in the directory the job's artifact uploads.
+  export GO_TEST_READS_DIR
+  GO_TEST_READS_DIR="$(dirname "$jsonfile")/reads"
+  echo "go-test.sh: each test binary runs under .github/scripts/go-test-trace.sh, which records what it reads of the repository under $GO_TEST_READS_DIR (GO_TEST_TRACE=${GO_TEST_TRACE:-}, GITHUB_ACTIONS=${GITHUB_ACTIONS:-})"
+fi
 
 retry_flags=()
 state=off
@@ -229,7 +414,6 @@ if [ "$retry" = true ]; then
   real_go=$(command -v go) ||
     { echo "::error::go-test.sh: go is not on PATH" >&2; exit 1; }
   as_go=$(mktemp -d)
-  trap 'rm -rf "$as_go"' EXIT
   # shellcheck disable=SC2016 # "$@" is the arguments gotestsum gives that go, expanded there
   printf '#!/usr/bin/env bash\nPATH=%q exec %q --as-go %q "$@"\n' "$PATH" "$here/${BASH_SOURCE[0]##*/}" "$real_go" >"$as_go/go"
   chmod +x "$as_go/go"
@@ -239,6 +423,9 @@ why="the retry is $state (GITHUB_EVENT_NAME=${GITHUB_EVENT_NAME:-}, GO_TEST_RETR
 command=(gotestsum --format standard-verbose --jsonfile "$jsonfile" "${retry_flags[@]}" --packages "${packages[*]}" -- "${flags[@]}")
 [ "$race_memory" = false ] || command=("$here/race_memory.py" "${command[@]}")
 echo "go-test.sh: $why${dir:+, from $dir}: ${command[*]}"
+if [ "$trace" = true ]; then
+  start_tracer || { echo "::error::go-test.sh: the tracer did not start, so no test runs traced; the step fails" >&2; exit 1; }
+fi
 
 ran=0
 if [ -n "$dir" ]; then
@@ -247,6 +434,10 @@ else
   PATH=$path "${command[@]}" || ran=$?
 fi
 status=$ran
+if [ "$trace" = true ]; then
+  stop_tracer
+  [ -z "$trace_fail" ] || { [ "$status" -ne 0 ] || status=1; }
+fi
 
 if [ ! -s "$jsonfile" ]; then
   echo "::error::go-test.sh: gotestsum wrote no jsonfile at $jsonfile (exit $ran), so no attempt of any package can be read" >&2

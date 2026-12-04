@@ -1,5 +1,8 @@
 package record
 
+//ci:reads packages/daemon/cmd/**/*.go !**/*_test.go TestEveryWriterOfTheCopyIsAReading's copyWriters walks ../../cmd and parses every non-test .go file for a use of a copy-writer method
+//ci:reads packages/daemon/internal/**/*.go !**/*_test.go TestEveryWriterOfTheCopyIsAReading's copyWriters walks ../../internal and parses every non-test .go file for a use of a copy-writer method
+
 import (
 	"cmp"
 	"go/ast"

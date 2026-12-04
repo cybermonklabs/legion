@@ -36,6 +36,7 @@ import itertools
 import json
 import multiprocessing
 import os
+import posixpath
 import re
 import shutil
 import secrets
@@ -43,6 +44,7 @@ import subprocess
 import sys
 import tempfile
 import threading
+import time
 import traceback
 from collections import defaultdict
 from concurrent.futures import ThreadPoolExecutor
@@ -52,6 +54,11 @@ from pathlib import Path
 import yaml
 from audited_scripts import Unreadable, reading_of
 from go_build_tags import constraint_names, decode_stream, go_files, go_skips_dir, is_tag, platforms
+# The helpers that read a step's lines, its directory and the workflows a job calls, and the
+# wrapper a Go test step runs its command under, are go_test_steps.py's: the step reader the
+# test-reach search and go-test-step-expansion.py read a step with, so each has one definition.
+from go_test_steps import (GO_WRAPPER_OPTIONS, GO_WRAPPERS, LOCAL_WORKFLOW, called_workflows, run_default, script_lines,
+                           squash, step_workdir)
 from workflow_paths import (MERGE_GROUP_CHECK_JOB_IF, MERGE_GROUP_CHECKS, REQUIRED_CHECKS, PathsFilter,
                             UniqueKeyLoader, events, glob_regex, merge_group_check_name, one_line, unread_filter_patterns)
 
@@ -334,13 +341,12 @@ def at(job: str, step: str, workflow: str = WORKFLOW) -> str:
 
 
 # ---------------------------------------------------------------- the workflow documents
-# The prefix of a `uses:` that names a reusable workflow of this repository. A job of ci.yaml
-# that carries one keeps its id, its `needs: changes` and its whole if: condition and holds
-# its steps in the called file, which runs them inside the caller's own run. So the rules that
-# read a job's steps, its go commands or its cache restores read a set of documents - ci.yaml
-# and every file its jobs call - rather than ci.yaml alone, and each of them names the file it
-# found a job in rather than the constant WORKFLOW.
-LOCAL_WORKFLOW = "./.github/workflows/"
+# LOCAL_WORKFLOW, go_test_steps.py's, is the prefix of a `uses:` that names a reusable workflow of
+# this repository. A job of ci.yaml that carries one keeps its id, its `needs: changes` and its
+# whole if: condition and holds its steps in the called file, which runs them inside the caller's
+# own run. So the rules that read a job's steps, its go commands or its cache restores read a set
+# of documents - ci.yaml and every file its jobs call - rather than ci.yaml alone, and each of them
+# names the file it found a job in rather than the constant WORKFLOW.
 
 
 def workflow_callers(document: dict) -> dict:
@@ -353,12 +359,6 @@ def workflow_callers(document: dict) -> dict:
         if uses.startswith(LOCAL_WORKFLOW):
             callers.setdefault(uses.removeprefix("./"), []).append(job_id)
     return callers
-
-
-def called_workflows(document: dict) -> dict:
-    """Every reusable workflow of this repository a job of `document` calls, as {its
-    repository-relative path: the first job that calls it}, in the order the jobs name them."""
-    return {path: jobs[0] for path, jobs in workflow_callers(document).items()}
 
 
 # The input a workflow several jobs of ci.yaml call reads to run, under each caller, the jobs of it
@@ -948,6 +948,21 @@ def closure(session: Session, rules: dict, run_: Run, seen: set) -> list:
     if run_ in seen:
         return []
     seen.add(run_)
+    reads = build_reads(session, rules, run_, seen)
+    if run_.mode in ("test", "vet"):
+        # The packages the command names, which are the ones whose test files it compiles: a
+        # package reached only as a dependency is in the listing build_reads walks and not among
+        # these.
+        for pkg in session.named(run_):
+            reads += tested_reads(session, rules, run_, pkg, seen)
+    return reads
+
+
+def build_reads(session: Session, rules: dict, run_: Run, seen: set) -> list:
+    """The part of a run's closure every package it names shares: the module files, what a
+    `<root>/...` pattern reads, the overlay's replacements, and for each first-party package of
+    its `go list -deps` its directory's files but the test files, its embedded files and, for a
+    run that runs tests, the RULES rows keyed on its non-test sources."""
     listed = session.listing(run_)
     tests = test_build_files(listed)
     reads = list(session.module_files(run_)) + pattern_dirs(run_, tests)
@@ -970,22 +985,26 @@ def closure(session: Session, rules: dict, run_: Run, seen: set) -> list:
         if run_.mode == "test" and not pkg.get("ForTest"):
             for name in (pkg.get("GoFiles") or []) + (pkg.get("CgoFiles") or []):
                 reads += apply_rules(session, rules, f"{d}/{name}", seen)
-    if run_.mode in ("test", "vet"):
-        # The packages the command names, which are the ones whose test files it compiles: a
-        # package reached only as a dependency is in the listing above and not among these.
-        for pkg in session.named(run_):
-            d = rel(pkg["Dir"]) if pkg.get("Dir") else None
-            if d is None:
-                continue
-            test_files = (pkg.get("TestGoFiles") or []) + (pkg.get("XTestGoFiles") or [])
-            reads += [Read(f"{d}/{name}", f"{run_.why} (tests)") for name in test_files]
-            embeds = (pkg.get("TestEmbedPatterns") or []) + (pkg.get("XTestEmbedPatterns") or [])
-            reads += embed_reads(d, embeds, f"{run_.why} (tests)")
-            if run_.mode == "test":
-                if (REPO / d / "testdata").is_dir():
-                    reads.append(Read(f"{d}/testdata/**", f"{run_.why} (the testdata of a package it tests)"))
-                for name in test_files:
-                    reads += apply_rules(session, rules, f"{d}/{name}", seen)
+    return reads
+
+
+def tested_reads(session: Session, rules: dict, run_: Run, pkg: dict, seen: set) -> list:
+    """The part of a test or vet run's closure one package it names (pkg, an entry of
+    session.named) adds: its test files and their embedded files, and for a run that runs them
+    its testdata and the RULES rows keyed on its test files - the //ci:reads, //ci:reads-set and
+    //ci:builds lines of each, a //ci:builds line's own closure with it."""
+    d = rel(pkg["Dir"]) if pkg.get("Dir") else None
+    if d is None:
+        return []
+    test_files = (pkg.get("TestGoFiles") or []) + (pkg.get("XTestGoFiles") or [])
+    reads = [Read(f"{d}/{name}", f"{run_.why} (tests)") for name in test_files]
+    embeds = (pkg.get("TestEmbedPatterns") or []) + (pkg.get("XTestEmbedPatterns") or [])
+    reads += embed_reads(d, embeds, f"{run_.why} (tests)")
+    if run_.mode == "test":
+        if (REPO / d / "testdata").is_dir():
+            reads.append(Read(f"{d}/testdata/**", f"{run_.why} (the testdata of a package it tests)"))
+        for name in test_files:
+            reads += apply_rules(session, rules, f"{d}/{name}", seen)
     return reads
 
 
@@ -1180,6 +1199,10 @@ GENERATE_RUN = f'{GENERATE_SCRIPT} "$RUNNER_TEMP/ci-filters.yaml"'
 # filter `'**'`, so every job runs. A reader of the file (check-ts-filters.sh,
 # check-image-trigger-paths.sh) refuses one, since it holds nothing to check a filter against.
 FAIL_OPEN_HEAD = "# FAIL-OPEN:"
+# The file the generate mode writes beside its output: per Go package a test run of a gate tests,
+# what the computation attributes to that package's tests (package_attribution), which
+# .github/scripts/go-test-trace.sh's records are held to by this file's reads-check mode.
+PACKAGES_SUFFIX = ".packages.json"
 
 
 def filter_input_steps(job: dict) -> list:
@@ -1770,17 +1793,6 @@ def step_matches(step: dict, ref: str) -> bool:
                    str(step.get("run", "")).strip())
 
 
-def squash(text: str) -> str:
-    return " ".join(text.split())
-
-
-def script_lines(text: str) -> list:
-    """The lines of a run: script as bash splits them (at \\n alone), stripped of spaces and tabs,
-    comments and blank lines aside."""
-    stripped = (line.strip(" \t") for line in text.split("\n"))
-    return [line for line in stripped if line and not line.startswith("#")]
-
-
 @functools.lru_cache(maxsize=None)
 def composite_steps(folder: Path) -> tuple:
     """The steps of a composite action in a resolved directory, if present."""
@@ -1977,8 +1989,9 @@ PACKAGE = re.compile(r"\.\.?(/[A-Za-z0-9_./-]*)?")
 FLAG = re.compile(r"-v|-race|-count=[0-9]+|-timeout=[0-9]+[smh]|-buildvcs=false")
 DURATION = re.compile(r"[0-9]+[smh]")
 TAGS = re.compile(r"[A-Za-z0-9_,]+")
-# .github/scripts/go-test.sh, written from the repository root or from a directory under it.
-GO_TEST_WRAPPER = re.compile(r"(?:\.\./)*\.github/scripts/go-test\.sh")
+# A wrapper go_test_steps.GO_WRAPPERS names (.github/scripts/go-test.sh), written from the
+# repository root or from a directory under it.
+GO_TEST_WRAPPER = re.compile(r"(?:\.\./)*(?:" + "|".join(re.escape(wrapper) for wrapper in GO_WRAPPERS) + ")")
 
 
 def reduce_line(line: str) -> tuple:
@@ -2000,14 +2013,14 @@ def reduce_line(line: str) -> tuple:
             return *unreduced, f"it sets {assignment.group(1)}, which can change what go compiles"
         words = words[1:]
     # .github/scripts/go-test.sh, the wrapper every Go test step runs its go test command under,
-    # takes the command as its own words after its one option, --race-memory, and runs it under
-    # gotestsum with the same packages and flags: it compiles what the bare command compiles, so
-    # the wrapper is dropped as an ENV_ALLOWED assignment is. Its path is the one file of that name,
-    # written relative to the step's directory.
+    # takes the command as its own words after its one option (GO_WRAPPER_OPTIONS: --race-memory),
+    # and runs it under gotestsum with the same packages and flags: it compiles what the bare
+    # command compiles, so the wrapper is dropped as an ENV_ALLOWED assignment is. Its path is the
+    # one file of that name, written relative to the step's directory.
     wrapped = bool(words) and GO_TEST_WRAPPER.fullmatch(words[0]) is not None
     if wrapped:
         words = words[1:]
-        if words and words[0] == "--race-memory":
+        if words and words[0] in GO_WRAPPER_OPTIONS:
             words = words[1:]
     if not words or words[0] != "go":
         return *unreduced, f"it starts with `{words[0] if words else line}`, not go"
@@ -2179,11 +2192,6 @@ def env_reason(document: dict, job: dict, steps: list, exec_wrapped: bool = Fals
     return ""
 
 
-def run_default(holder: dict, key: str):
-    """The workflow's or a job's defaults.run.<key>, or None."""
-    return ((holder.get("defaults") or {}).get("run") or {}).get(key)
-
-
 def shell_reason(document: dict, job: dict, steps: list) -> str:
     """What runs the job's run: scripts other than GitHub's default bash does, unseen in the
     script: a container: on the job, a defaults.run.shell of the workflow or the job, or a shell:
@@ -2235,13 +2243,6 @@ def around_reason(document: dict, job: dict, steps: list, exec_wrapped: bool = F
     that may start it, and `exec_wrapped` is env_reason's: true only for the steps of a ci.yaml job
     of exec_wrapped_jobs."""
     return env_reason(document, job, steps, exec_wrapped) or job_reason(job) or shell_reason(document, job, steps)
-
-
-def step_workdir(document: dict, job: dict, step: dict) -> str:
-    """The directory a run: step runs in: its own working-directory, else the job's or the
-    workflow's defaults.run.working-directory, else the repository root."""
-    given = step.get("working-directory") or run_default(job, "working-directory") or run_default(document, "working-directory") or "."
-    return clean_dir(str(given))
 
 
 def clean_dir(path: str) -> str:
@@ -3163,8 +3164,9 @@ def step_go_lines(document: dict, job: dict, step: dict) -> list:
     """The `go test` lines a step runs, as this rule reads them: the comment-free lines of its
     run: that start a `go test`, or, for a run: that is an AUDITED_SCRIPTS script, those lines of
     audited_scripts.reading_of's reading of it. reading_of is the one function that says whether a run:
-    is such a script and what it runs, and go-test-step-expansion.py's audited_step calls it for
-    the same step, so the two read it alike (go-test-step-expansion.test.sh holds them to that over
+    is such a script and what it runs, and go_test_steps.py's audited_step, which
+    go-test-step-expansion.py reads a step through, calls it for the same step, so the two read
+    it alike (go-test-step-expansion.test.sh holds them to that over
     every step of this head). So a step that hands its go tests to a script (envoy-infra-go's
     natslive step runs packages/envoy/infra/scripts/natslive.sh) is read as the commands a person
     read out of it, whose SHA-256 the expansion harness checks. No script is read here: what a
@@ -5497,6 +5499,619 @@ def compute_filters(data, gate_files: dict, listed: dict, files: list, expander:
     return computed
 
 
+def read_patterns(read: set, tree: Tree, expander: Expander, tests: list) -> list:
+    """A filter's patterns for exactly the files of `read`, written as compute_filters writes a
+    gate filter's: compressed(), then negation_patterns() for the Go test files those select and
+    `read` lacks, checked against `read` before it is returned."""
+    positives = compressed(read, tree)
+    picked = selected(positives, expander)
+    read_tests = {f for f in read if f.endswith(TEST_SUFFIX)}
+    patterns = positives + negation_patterns({f for f in picked if f.endswith(TEST_SUFFIX)} - read_tests,
+                                              read_tests, tests)
+    got = selected(patterns, expander)
+    if got != read:
+        raise ValueError(f"the patterns of a package map's shared read set select {sorted(got - read)[:3] or 'nothing more'} "
+                         f"beyond it and miss {sorted(read - got)[:3] or 'nothing'} of it")
+    return patterns
+
+
+def package_attribution(session: Session, data, files: list, expander: Expander, listed: dict) -> dict:
+    """Per Go package a test run of a gate tests, what the filter computation attributes to that
+    package's tests: the closure() of each such run, read in its two parts. A run's build_reads,
+    which every package it names shares - its module files, the directories and embedded files of
+    its `go list -deps -test`, what a `<root>/...` pattern of it reads, and the //ci: lines of the
+    non-test sources it compiles, as rule 29 counts a run's closure - is written once per
+    distinct read set, as read_patterns writes it, under `filters`. A package's tested_reads -
+    its test files, their embedded files, its testdata and the //ci:reads, //ci:reads-set and
+    //ci:builds lines of its test files, a //ci:builds line's closure with it - is written under
+    the package as each Read's glob and its `!` globs, as the line wrote them. It is also held the
+    listed block of each filter a gate that tests it is on (`listed`): the files that gate's tsc
+    programs and bundles compile and load, which a test of the package that runs bun reads and no
+    //ci:reads line declares (`packages/envoy/cmd/dispatch/twobuild_cli_test.go`). A gate's own
+    reads (its file of .github/ci-gates) are in neither: a gate file that declares a path does not
+    stand in for the test file's own line, and neither does another package's test file. A package
+    several runs test (another tag, -race, another job) is attributed what any of them attributes.
+    This file's reads-check mode reads the map from the run's ci-filters artifact."""
+    before = len(session.problems)
+    tree, known = Tree(files), set(files)
+    tests = [f for f in files if f.endswith(TEST_SUFFIX)]
+    shared: dict = {}  # Run -> the id of its build_reads' filter
+    ids: dict = {}  # frozenset of files -> the id of its filter
+    filters: dict = {}
+    packages: dict = defaultdict(lambda: ({}, {}))  # directory -> (filter ids, own (glob, but) entries)
+    for g in data.GATES:
+        for r in gate_runs(g):
+            if r.mode != "test":
+                continue
+            if r not in shared:
+                read: set = set()
+                for each in build_reads(session, data.RULES, r, {r}):
+                    read.update(read_files(each, expander))
+                key = frozenset(read & known)
+                if key not in ids:
+                    ids[key] = f"f{len(ids)}"
+                    filters[ids[key]] = read_patterns(set(key), tree, expander, tests)
+                shared[r] = ids[key]
+            for pkg in session.named(r):
+                d = rel(pkg["Dir"]) if pkg.get("Dir") else None
+                if d is None:
+                    continue
+                used, own = packages[d]
+                used[shared[r]] = True
+                for each in tested_reads(session, data.RULES, r, pkg, {r}):
+                    own[(each.glob, each.but)] = True
+                for pattern in listed.get(g.filter, ()):
+                    own[(pattern, ())] = True
+    # Every problem a walk here meets, gate_read_sets met first and reported.
+    del session.problems[before:]
+    return {"filters": filters,
+            "packages": {d: {"filters": sorted(used), "own": [[glob, list(but)] for glob, but in sorted(own)]}
+                         for d, (used, own) in sorted(packages.items())}}
+
+
+# ---------------------------------------------------------------- traced reads
+# What each Go test binary of a CI job read of the repository, seen by the bpftrace that
+# .github/scripts/go-test-trace.sh keys on the binary's own cgroup, and the check that holds each
+# such read to package_attribution's map (.github/ci-notes/ci.md#the-trace-of-each-go-test-binary).
+# Two modes of this file run them, apart from check-ci-filters.sh's: `reads-parse`, which reads one
+# binary's slice of the tracer's event stream and prints the run's record, and `reads-check`, the
+# step of .github/actions/go-test-events-upload that reads a job's records.
+#
+# THE EVENT STREAM. go-test-trace.bt prints one line per event the kernel's hooks see for a
+# process of the binary's cgroup, tab-separated, each line a kind letter and its fields.
+# go-test-trace.sh hands this reader its binary's slice, the lines of its own cgroup between the
+# canary mark and the end mark, with the cgroup field stripped. A read event carries comm, the
+# process's program name when it made the read, which names the read whatever order the events of
+# different CPUs reached the stream in (a child's read can arrive before its own exec event); comm
+# is cut to 15 bytes, so a read whose comm is a prefix of a program a process execed (an X line) is
+# named by that full program. The open, stat, truncate and exec hooks bear a struct path, so the
+# kernel resolves it and the line holds the absolute path:
+#   O <pid> <comm> <w> <path>  an open; w is 1 where its flags write (O_WRONLY, O_RDWR, O_CREAT,
+#                        O_TRUNC).
+#   S <pid> <comm> <path>  a stat (security_inode_getattr, which every stat flavour reaches).
+#   T <pid> <path>       a truncate: a write of the path.
+#   X <pid> <path>       an exec: the program a process runs, whose base name spells the full name
+#                        of a comm cut to 15 bytes.
+#   F <ppid> <cpid>      a fork: the process tree (kept for the stream's shape; comm names reads).
+# access, readlink, unlink, rename, link and symlink reach hooks that bear a dentry but no struct
+# path the kernel's path() allowlist covers, so the tracer walks the dentry's d_parent chain toward
+# the checkout root, breaking at the root, so its components are the names below the root (leaf
+# first), keyed by the thread id, then a terminator line. This reader groups a thread's components,
+# reverses them and joins them onto the checkout root into the absolute path for a walk that met the
+# root:
+#   C <tid> <name>       one path component, from the leaf up; a thread's run of them ends at a
+#                        terminator below, which names the call that walked the chain.
+#   A <tid> <pid> <comm> <s>  access: a read of the walked path. s is 1 where the walk met the
+#                        checkout root, 2 where it met the filesystem root first (a path outside the
+#                        checkout), 0 where it passed the depth bound; 2 and 0 emit nothing, counted.
+#   L <tid> <pid> <comm> <s>  readlink: a read of the symbolic link.
+#   U <tid> <pid> <comm> <s>  unlink: a write of the path removed.
+#   R <tid> <pid> <comm> <s>  rename: a write of the path; the two sides are two R terminators.
+#   H <tid> <pid> <comm> <s>  link or symlink: a write of the new path.
+# A line of any other shape is counted and kept (up to TRACE_SAMPLES of them), never dropped.
+TRACE_EVENT = re.compile(r"^([A-Z])\t(.*)$", re.S)
+# How many unresolved lines a record names, and how many misses per package the check names.
+TRACE_SAMPLES = 20
+# The kinds of read a trace sees that are not the test's, which a record leaves out and counts by
+# kind (trace_left_out says which a read is, and why each is not the test's).
+TRACE_LEFT_OUT = ("git", "go_build_files", "exec_programs")
+# The dentry walk's depth bound (go-test-trace.bt's DEPTH) and the margin kept below it. The walk
+# counts the names of a path below the checkout root and emits nothing past the bound, so a tracked
+# file that deep would go unrecorded. check_trace_depth fails the filters' generation closed if the
+# deepest tracked file ever comes within TRACE_DEPTH_MARGIN of the bound; the bound sits that margin
+# above the measured depth today, which .github/ci-notes/ci.md states beside it.
+TRACE_DEPTH_BOUND = 40
+TRACE_DEPTH_MARGIN = 11
+
+
+def trace_left_out(package: str, path: str, program: str, through: frozenset) -> str | None:
+    """The kind of TRACE_LEFT_OUT a read of the repository file `path` by `program`, in the trace
+    of the test binary of `package` (its directory), is; or None for a read the record keeps:
+      git            a read by git. git reads its index and objects, and stats or hashes each
+                     work-tree file to compare it with the index: what the test uses is git's
+                     output, and the test's own reads of the files git names count as any read.
+      go_build_files a `_test.go` file, or a `go.mod` of a module that is not the package's own,
+                     read by the go command: go/build opens every .go file of each directory it
+                     loads, for its build constraints and imports, and reads the go.mod of each
+                     nested module it walks past, to skip it. A build compiles none of the test
+                     files a tag leaves out, and reads no file of another module. The go command's
+                     other reads count: non-test .go files, the package's own module files,
+                     embedded files. A file the go command and the compiler (compile) or the test
+                     binary both read is kept by the other read, so a .go file the run's compile
+                     holds counts.
+      exec_programs  a read of the file of an -exec program the wrapper starts the binary through
+                     (`through`, from Trace.result: a tracked file that a word of the wrapper's
+                     command before the binary names and a process of the trace executed), such as
+                     GOFLAGS' go-cpu-exec.py, which its execve reads, and then its interpreter
+                     (python3, which its `#!` line has env run). It is the program's own file
+                     whoever reads it; every other read of the program's process counts, the files
+                     it is handed among them."""
+    if program == "git":
+        return "git"
+    if program == "go":
+        if path.endswith(TEST_SUFFIX):
+            return "go_build_files"
+        if posixpath.basename(path) == "go.mod":
+            module = posixpath.dirname(path)
+            if not (module == "" or package == module or package.startswith(module + "/")):
+                return "go_build_files"
+    if path in through:
+        return "exec_programs"
+    return None
+
+
+class Trace:
+    """What one binary's slice of go-test-trace.sh's event stream says, read a line at a time
+    (feed) in the order the kernel's hooks saw it: every read of a tracked file and the program
+    that made it, the paths written, and the lines no event could be read from.
+
+    A read is a path inside `root` that `tracked` holds (git ls-files), outside `.git/`, that a
+    process of the binary's cgroup opened, stat-ed, checked with access or read the link of or
+    executed, and that no process of the cgroup wrote: an open whose flags write, a truncate,
+    truncate and exec lines carry the absolute path the kernel resolved; access, readlink, unlink,
+    rename, link and symlink carry no struct path, so the tracer walks the dentry's d_parent chain
+    toward the checkout root, breaking at it, and prints the names below the root (C lines) which
+    this reader reverses and joins onto the root into the absolute path for a walk that met the
+    root; a walk that met the filesystem root
+    first (a path outside the checkout) or passed the depth bound emits nothing and is counted
+    (walk_outside, walk_deep). No name is read against a working directory. A read event carries
+    comm, the program a process ran when it made the read, which names it; comm is cut to 15 bytes,
+    so a read whose comm is a prefix of a program the process execed (an X line) is named by that
+    full program, else by comm, else by `program`. A line that names no path this reads is counted
+    and kept (up to TRACE_SAMPLES of them), never dropped.
+
+    Every process's read of a path is kept until the end, each by the program it ran then, so a
+    path is the test's where any of its reads is (trace_left_out): one git stat-ed before the
+    binary opened it is the binary's. `package` is the binary's directory, relative to `root`, and
+    `command` the wrapper's command, whose -exec programs are the files Trace.named names that a
+    process of the trace executed."""
+
+    def __init__(self, root: str, tracked: set, program: str, package: str, command: list):
+        self.roots = tuple(dict.fromkeys((root.rstrip("/"), os.path.realpath(root))))
+        self.tracked = tracked
+        self.program = program
+        self.package = package
+        self.lines = self.resolved = self.unresolved = 0
+        self.samples: list = []
+        self.execs = defaultdict(list)  # pid -> [the base name of each program it execed]
+        # repository path -> {(pid, comm): the line of its first read by that program}, one entry
+        # for each program that read the path
+        self.reads: dict = {}
+        self.written: set = set()
+        self.executed: set = set()  # the tracked files a process of the trace executed
+        self.walks: dict = {}  # tid -> [the d_parent-chain components, leaf first] of its open walk
+        self.walk_outside = self.walk_deep = 0  # walks that emitted nothing, by why
+        self.candidates = self.named(command)
+
+    def relative(self, path: str) -> str | None:
+        """An absolute path as relative to the repository's root, or None outside it."""
+        for root in self.roots:
+            if path.startswith(root + "/"):
+                return path[len(root) + 1:]
+        return None
+
+    def tracked_at(self, name: str) -> str | None:
+        """The tracked file an absolute path names, read as it stands or with its links resolved,
+        or None."""
+        for path in (posixpath.normpath(name), os.path.realpath(name)):
+            relative = self.relative(path)
+            if relative in self.tracked:
+                return relative
+        return None
+
+    def named(self, command: list) -> frozenset:
+        """The tracked files the words of the wrapper's command before the test binary name: the
+        -exec programs the wrapper starts the binary through, and their arguments. go runs
+        `<wrapper> <-exec's other words> <test binary> <flags>`, and names a test binary for its
+        package with `.test` at its end, so the binary is the first word whose base name ends so;
+        a command with none has no program before it. A word is read against this process's
+        directory, the binary's, and one with no `/` through PATH as well, as exec reads it."""
+        end = next((i for i, word in enumerate(command) if posixpath.basename(word).endswith(".test")), 0)
+        here, found = os.getcwd(), set()
+        for word in command[:end]:
+            names = [os.path.join(here, word)] + ([shutil.which(word) or ""] if "/" not in word else [])
+            found.update(filter(None, (self.tracked_at(name) for name in names if name)))
+        return frozenset(found)
+
+    def feed(self, raw: str) -> None:
+        self.lines += 1
+        line = raw.rstrip("\n")
+        if not line.strip():
+            return
+        try:
+            known = self.record(line)
+        except (ValueError, IndexError, KeyError, RecursionError):
+            known = False
+        if known:
+            self.resolved += 1
+        else:
+            self.miss(line)
+
+    def miss(self, line: str) -> None:
+        self.unresolved += 1
+        if len(self.samples) < TRACE_SAMPLES:
+            self.samples.append(line if len(line) <= 400 else line[:400] + "...")
+
+    def record(self, line: str) -> bool:
+        """True for an event read whole, False for a line no path or process could be read from."""
+        match = TRACE_EVENT.match(line)
+        if not match:
+            return False
+        kind, parts = match.group(1), match.group(2).split("\t")
+        if kind == "F":
+            return len(parts) == 2 and parts[0].isdigit() and parts[1].isdigit()
+        if kind == "C":
+            if len(parts) != 2 or not parts[0].isdigit() or not parts[1]:
+                return False
+            self.walks.setdefault(int(parts[0]), []).append(parts[1])
+            return True
+        if kind in ("A", "L", "U", "R", "H"):
+            if len(parts) != 4 or not (parts[0].isdigit() and parts[1].isdigit()) or parts[3] not in ("0", "1", "2"):
+                return False
+            self.walked(int(parts[0]), int(parts[1]), parts[2], int(parts[3]), kind in ("U", "R", "H"))
+            return True
+        if not parts[0].isdigit():
+            return False
+        pid = int(parts[0])
+        if kind == "O":
+            if len(parts) != 4 or parts[2] not in ("0", "1") or not parts[3].startswith("/"):
+                return False
+            self.note(pid, parts[1], parts[3], parts[2] == "1")
+            return True
+        if kind == "S":
+            if len(parts) != 3 or not parts[2].startswith("/"):
+                return False
+            self.note(pid, parts[1], parts[2], False)
+            return True
+        if len(parts) != 2 or not parts[1].startswith("/"):
+            return False
+        path = parts[1]
+        if kind == "X":
+            self.execs[pid].append(posixpath.basename(path))
+            executed = self.tracked_at(path)
+            if executed is not None:
+                self.executed.add(executed)
+            self.note(pid, posixpath.basename(path), path, False)
+            return True
+        if kind == "T":
+            self.note(pid, "", path, True)
+            return True
+        return False
+
+    def walked(self, tid: int, pid: int, comm: str, outcome: int, write: bool) -> None:
+        """A dentry walk's terminator: for a walk that met the checkout root (outcome 1), its C
+        lines are the path's names below the checkout root (the tracer breaks at the root and prints
+        only what is under it), so this joins them onto the root into the absolute path, noted as a
+        read or a write of `pid` by `comm`. A walk that met the filesystem root first (outcome 2, a
+        path outside the checkout) or passed the depth bound (outcome 0) emits nothing and is
+        counted."""
+        names = self.walks.pop(tid, [])
+        if outcome == 1:
+            if names:
+                self.note(pid, comm, self.roots[0] + "/" + "/".join(reversed(names)), write)
+        elif outcome == 2:
+            self.walk_outside += 1
+        else:
+            self.walk_deep += 1
+
+    def note(self, pid: int, comm: str, path: str, write: bool) -> None:
+        path = posixpath.normpath(path)
+        relative = self.relative(path)
+        if relative is None or relative == ".git" or relative.startswith(".git/"):
+            return
+        if write:
+            self.written.add(relative)
+        elif relative in self.tracked:
+            readers = self.reads.get(relative)
+            if readers is None:
+                readers = self.reads[relative] = {}
+            readers.setdefault((pid, comm), self.lines)
+
+    def full_name(self, pid: int, comm: str) -> str:
+        """The program that read a file, named by comm: the full base name of a program the process
+        execed where comm is its 15-byte cut (TASK_COMM_LEN), else comm, else the fallback
+        `program` for an empty comm."""
+        if not comm:
+            return self.program
+        if len(comm) >= 15:
+            for name in self.execs.get(pid, ()):
+                if len(name) > len(comm) and name.startswith(comm):
+                    return name
+        return comm
+
+    def result(self) -> dict:
+        """The record: the counts of lines, the unresolved ones (a line no path could be read
+        from), each path a read of the test's read, with the program of the first such read
+        (trace_left_out says which reads are not the test's), the count of the other paths read, by
+        the kind of their first read (left_out), the -exec programs' files (through: those
+        Trace.named names that a process executed), the tracked paths written, and the counts of
+        dentry walks that emitted nothing because the path was outside the checkout (walk_outside)
+        or deeper than the bound (walk_deep)."""
+        through = self.candidates & self.executed
+        reads: dict = {}
+        left_out = dict.fromkeys(TRACE_LEFT_OUT, 0)
+        for path, readers in sorted(self.reads.items()):
+            if path in self.written:
+                continue
+            kinds = []
+            for (pid, comm), line in sorted(readers.items(), key=lambda reader: reader[1]):
+                program = self.full_name(pid, comm)
+                kind = trace_left_out(self.package, path, program, through)
+                if kind is None:
+                    reads[path] = program
+                    break
+                kinds.append(kind)
+            else:
+                left_out[kinds[0]] += 1
+        return {"lines": self.lines, "resolved": self.resolved, "unresolved": self.unresolved,
+                "unresolved_lines": self.samples, "reads": reads, "left_out": left_out,
+                "through": sorted(through), "written": sorted(p for p in self.written if p in self.tracked),
+                "walk_outside": self.walk_outside, "walk_deep": self.walk_deep}
+
+
+def trace_tracked(root: str) -> set:
+    """The paths `git ls-files` lists in the checkout at `root`, under an environment that names
+    no other repository (no GIT_* variable a step or a test set)."""
+    env = {k: v for k, v in os.environ.items() if not k.startswith("GIT_")}
+    listed = subprocess.run(["git", "-C", root, "ls-files", "-z"], capture_output=True, env=env)
+    if listed.returncode != 0:
+        raise RuntimeError(f"git ls-files failed in {root}: {os.fsdecode(listed.stderr).strip()}")
+    return {name for name in listed.stdout.decode("utf-8", "surrogateescape").split("\0") if name}
+
+
+def reads_parse(argv: list) -> int:
+    """`reads-parse --root ROOT --package DIR --attempt N --program NAME --end STRING -- COMMAND...`:
+    reads one binary's slice of go-test-trace.sh's event stream on standard input and prints the
+    run's record as JSON: the package, the attempt, the command (its first word's base name and the
+    rest), whether the record is complete, the binary's end as the wrapper read it (STRING, `exited
+    N` or `killed SIGNAME`, else empty for none), the counts of lines, the unresolved lines, each
+    read of the test's with the program that made it, the reads left out as no test's counted by
+    kind (trace_left_out), the tracked paths written, and the counts of dentry walks that emitted
+    nothing. COMMAND is the wrapper's own, run from the
+    package's directory, as this reader is: Trace.named reads the -exec programs in it."""
+    options: dict = {}
+    rest = list(argv)
+    while rest and rest[0] != "--":
+        if len(rest) < 2 or not rest[0].startswith("--"):
+            break
+        options[rest[0][2:]] = rest[1]
+        rest = rest[2:]
+    wanted = {"root", "package", "attempt", "program", "end"}
+    if set(options) != wanted or not rest or rest[0] != "--":
+        print("ci_filter_coverage.py: usage: reads-parse --root ROOT --package DIR --attempt N --program NAME "
+              "--end STRING -- COMMAND...", file=sys.stderr)
+        return 2
+    command = rest[1:]
+    trace = Trace(options["root"], trace_tracked(options["root"]), options["program"], options["package"], command)
+    for raw in sys.stdin.buffer:
+        trace.feed(raw.decode("utf-8", "surrogateescape"))
+    end = options["end"] or None
+    shown = [posixpath.basename(command[0]), *command[1:]] if command else []
+    result = trace.result()
+    print(json.dumps({"package": options["package"], "attempt": int(options["attempt"]), "command": shown,
+                      "complete": True, "end": end, **result}, indent=1, sort_keys=True))
+    return 0
+
+
+def go_module_of(directory: Path, root: Path) -> tuple | None:
+    """(the module's directory, its path) for the nearest go.mod at or above `directory` inside
+    `root`, or None."""
+    current = directory
+    while True:
+        gomod = current / "go.mod"
+        if gomod.is_file():
+            for line in gomod.read_text(errors="replace").splitlines():
+                match = re.match(r'^\s*module\s+"?([^"\s]+)"?', line)
+                if match:
+                    return current, match.group(1)
+            return None
+        if current == root or current.parent == current:
+            return None
+        current = current.parent
+
+
+def go_import_path(package: str, root: Path) -> str | None:
+    """The import path of a package directory a record names, relative to `root`, or None."""
+    if package.startswith("/"):
+        return None
+    directory = (root / package).resolve()
+    found = go_module_of(directory, root.resolve())
+    if found is None:
+        return None
+    module_dir, module = found
+    inner = directory.relative_to(module_dir).as_posix()
+    return module if inner == "." else f"{module}/{inner}"
+
+
+def tests_run(events: Path) -> dict:
+    """{import path: its top-level tests} of each package whose test binary ran a test, by the go
+    test events of the job's jsonfiles."""
+    found: dict = defaultdict(set)
+    for jsonfile in sorted(events.glob("**/*.jsonl")):
+        with open(jsonfile, errors="replace") as lines:
+            for line in lines:
+                try:
+                    event = json.loads(line)
+                except ValueError:
+                    continue
+                if isinstance(event, dict) and event.get("Action") == "run" and event.get("Test") and event.get("Package"):
+                    found[event["Package"]].add(event["Test"].split("/", 1)[0])
+    return found
+
+
+class Attribution:
+    """The package map of the run's ci-filters artifact (package_attribution), each path held to it
+    as dorny/paths-filter holds a path to a filter (PathsFilter under some-with-excludes): a read
+    of a package's tests is attributed to them where a shared filter of a run that tests the
+    package selects the path, or one of its own reads does."""
+
+    def __init__(self, content: dict):
+        self.filters = {name: PathsFilter(list(patterns), "some-with-excludes")
+                        for name, patterns in (content.get("filters") or {}).items()}
+        self.packages = content.get("packages") or {}
+        self.own = {package: [PathsFilter([glob, *(f"!{b}" for b in but)], "some-with-excludes")
+                              for glob, but in entry.get("own") or []]
+                    for package, entry in self.packages.items()}
+
+    def covers(self, package: str, path: str) -> bool:
+        return (any(f.covers(path) for f in self.own[package])
+                or any(self.filters[name].covers(path) for name in self.packages[package].get("filters") or []))
+
+
+def load_attribution(filters: Path, errors: list):
+    """The package map of the ci-filters artifact downloaded to `filters`, or None with the reason
+    it cannot be read in `errors`: no artifact, filters that fell open, no map."""
+    computed = filters / "ci-filters.computed.yaml"
+    mapped = filters / f"ci-filters.computed.yaml{PACKAGES_SUFFIX}"
+    if not computed.is_file():
+        errors.append(f"no ci-filters.computed.yaml is under {filters}: the run's ci-filters artifact was not "
+                      f"fetched, so no package's reads can be held to the filters")
+        return None
+    first = computed.read_text(errors="replace").split("\n", 1)[0]
+    if first.startswith(FAIL_OPEN_HEAD):
+        errors.append(f"the changes job's filters fell open ({first[2:].strip()}): no filter was computed, so what "
+                      f"each package's tests may read is unknown and no read of this job can be checked")
+        return None
+    if not mapped.is_file():
+        errors.append(f"the run's ci-filters artifact holds no {mapped.name}: the changes job wrote no package map "
+                      f"(ci_filter_coverage.package_attribution), so no package's reads can be held to the filters")
+        return None
+    try:
+        return Attribution(json.loads(mapped.read_text()))
+    except (ValueError, TypeError, AttributeError) as exc:
+        errors.append(f"{mapped.name} is no package map this check can read: {exc}")
+        return None
+
+
+def reads_check(argv: list) -> int:
+    """`reads-check EVENTS FILTERS`: holds each record go-test-trace.sh wrote under EVENTS (a
+    `reads` directory beside each jsonfile) to the package map of the ci-filters artifact at
+    FILTERS. It fails naming, for each read the map does not attribute to the package whose test
+    binary made it, the package, the path, the program that read it and the //ci:reads line to add;
+    and fails by name where the map cannot be read, a record is unfinished or unreadable, a
+    package ran tests (by the jsonfiles) with no record, or no test run of the table tests a
+    traced package. It prints how many packages, reads and lines it read, resolved and not, and how
+    many reads the records left out as no test's (trace_left_out), by kind."""
+    if len(argv) != 2:
+        print("ci_filter_coverage.py: usage: reads-check EVENTS FILTERS", file=sys.stderr)
+        return 2
+    events, filters = Path(argv[0]), Path(argv[1])
+    root = Path(__file__).resolve().parent.parent.parent
+    errors: list = []
+    attribution = load_attribution(filters, errors)
+    records: dict = defaultdict(list)
+    for path in sorted(events.glob("**/reads/**/*.json")):
+        try:
+            content = json.loads(path.read_text())
+        except ValueError:
+            content = {}
+        if not isinstance(content, dict) or not content.get("complete"):
+            errors.append(f"{path.relative_to(events)}: the trace of that run never ended: its wrapper or its "
+                          f"reader was stopped before the record was written, so that run's reads are unknown")
+            continue
+        records[content.get("package") or str(path.parent)].append(content)
+    ran = tests_run(events)
+    traced = {go_import_path(package, root) for package in records}
+    for name in sorted(set(ran) - traced):
+        errors.append(f"{name} ran tests in this job and no record of its test binary's trace is under {events}: "
+                      f"go-test.sh traces every go test on a runner, so this one ran untraced or lost its record")
+    lines = resolved = unresolved = reads = misses = walk_outside = walk_deep = 0
+    left_out = dict.fromkeys(TRACE_LEFT_OUT, 0)
+    for content in (r for attempts in records.values() for r in attempts):
+        for kind, count in (content.get("left_out") or {}).items():
+            left_out[kind] = left_out.get(kind, 0) + count
+        walk_outside += content.get("walk_outside", 0)
+        walk_deep += content.get("walk_deep", 0)
+    for package in sorted(records):
+        attempts = records[package]
+        lines += sum(r.get("lines", 0) for r in attempts)
+        resolved += sum(r.get("resolved", 0) for r in attempts)
+        count = sum(r.get("unresolved", 0) for r in attempts)
+        unresolved += count
+        if count:
+            named = [line for r in attempts for line in r.get("unresolved_lines") or []][:5]
+            print(annotation_line(warning(None, f"{package}: {count} line(s) of its trace named no path this check "
+                                                f"could read, so a read there is unchecked: " + " | ".join(named))))
+        union: dict = {}
+        for r in attempts:
+            for path, program in (r.get("reads") or {}).items():
+                union.setdefault(path, program)
+        reads += len(union)
+        if attribution is None:
+            continue
+        if package not in attribution.packages:
+            errors.append(f"{package}: its test binary ran in this job, and no test run of a gate in {GATES_DIR} "
+                          f"tests it, so the filters attribute nothing to its tests; add its go command to the "
+                          f"job's gate")
+            continue
+        missed = [(path, program) for path, program in sorted(union.items()) if not attribution.covers(package, path)]
+        misses += len(missed)
+        names = ran.get(go_import_path(package, root) or "", set())
+        test = next(iter(names)) if len(names) == 1 else "<the test that reads it>"
+        for path, program in missed[:TRACE_SAMPLES]:
+            errors.append(f"{package}: its tests read {path} (through {program}), which the filters attribute to no "
+                          f"test of the package, so a change to it starts no job that runs them; add `//ci:reads "
+                          f"{path} {test}` to the //ci: block of the test file whose test reads it")
+        if len(missed) > TRACE_SAMPLES:
+            errors.append(f"{package}: and {len(missed) - TRACE_SAMPLES} more read(s) the filters attribute to no "
+                          f"test of the package, {missed[TRACE_SAMPLES][0]} the first of them")
+    print(f"reads-check: {sum(len(r) for r in records.values())} trace(s) of {len(records)} package(s), {reads} "
+          f"read(s) of tracked files, {misses} attributed to no test of the package that made it; {lines} line(s), "
+          f"{resolved} resolved and {unresolved} unresolved; {len(ran)} package(s) ran tests by the jsonfiles; "
+          f"left out of the records as no test's: {left_out['git']} path(s) read by git alone, "
+          f"{left_out['go_build_files']} _test.go file(s) and other modules' go.mod read by the go "
+          f"command alone and {left_out['exec_programs']} -exec program file(s) read by that program alone; "
+          f"{walk_outside} dentry walk(s) ended outside the checkout and {walk_deep} passed the depth bound, "
+          f"each emitting nothing")
+    for message in errors:
+        print(annotation_line(error(None, message)))
+    if errors:
+        print(f"reads-check: {len(errors)} problem(s)")
+        return 1
+    return 0
+
+
+def check_trace_depth(files: list, problems: list) -> None:
+    """A tracked file whose path has as many names below the checkout root as comes within
+    TRACE_DEPTH_MARGIN of the trace's depth bound (go-test-trace.bt's DEPTH, TRACE_DEPTH_BOUND): the
+    tracer's dentry walk counts the names below the root and emits nothing past the bound, so a file
+    that deep would have its access, readlink, rename, link, symlink or unlink go unrecorded. This
+    fails the filters' generation closed before any file reaches the bound, naming the deepest, so
+    the margin stated in .github/ci-notes/ci.md is kept. The bound sits a wide margin above the
+    deepest tracked file today."""
+    limit = TRACE_DEPTH_BOUND - TRACE_DEPTH_MARGIN
+    deep = sorted((path for path in files if path.count("/") + 1 >= limit),
+                  key=lambda path: path.count("/"), reverse=True)
+    for path in deep[:TRACE_SAMPLES]:
+        depth = path.count("/") + 1
+        problems.append(error(path, f"{path} is {depth} names below the checkout root, within {TRACE_DEPTH_MARGIN} of "
+                                    f"the trace's depth bound {TRACE_DEPTH_BOUND}: the tracer's dentry walk "
+                                    f"(.github/scripts/go-test-trace.bt) emits nothing past the bound, so this file's "
+                                    f"reads through access, readlink, rename, link, symlink or unlink would go "
+                                    f"unrecorded. Raise DEPTH in go-test-trace.bt, TRACE_DEPTH_BOUND here, and the "
+                                    f"measured depth and margin in .github/ci-notes/ci.md#the-trace-of-each-go-test-binary"))
+
+
 def quote(pattern: str) -> str:
     """A pattern as a single-quoted YAML scalar."""
     return "'" + pattern.replace("'", "''") + "'"
@@ -5900,8 +6515,19 @@ def check() -> int:
             _PARSE.drain()
         except ParseError as exc:
             problems.append(error(None, str(exc)))
+    # The trace's depth bound holds at the filters' generation: the tracer's dentry walk emits
+    # nothing past it, so a tracked file within the margin of the bound would go unrecorded. It
+    # runs in the generate mode too, since a file added anywhere in the tree can pass the bound,
+    # and no filter selects every added file.
+    check_trace_depth(files, problems)
     if mode == "generate":
         out = os.environ.get("CI_FILTERS_OUT", "")
+        started = time.monotonic()
+        try:
+            packages = package_attribution(session, data, files, expander, listed)
+        except ValueError as exc:
+            problems.append(error(None, f"cannot compute the package map: {exc}"))
+            packages = {}
         problems = list(dict.fromkeys(problems))
         for problem in problems:
             print_annotation(problem)
@@ -5911,9 +6537,12 @@ def check() -> int:
             return 1
         Path(out).write_text(render_filters(computed))
         Path(out + ".inputs").write_text("".join(f"{path}\n" for path in engine_inputs()))
+        Path(out + PACKAGES_SUFFIX).write_text(json.dumps(packages, sort_keys=True) + "\n")
         print(f"wrote {len(computed)} filters to {out}: {sum(len(c.positives) for c in computed.values())} "
               f"patterns, {sum(len(c.listed) for c in computed.values())} listed files and "
-              f"{sum(len(c.negations) for c in computed.values())} `!` patterns")
+              f"{sum(len(c.negations) for c in computed.values())} `!` patterns; and the map of "
+              f"{len(packages['packages'])} tested packages to {out + PACKAGES_SUFFIX}, "
+              f"{len(packages['filters'])} shared read sets, in {time.monotonic() - started:.1f} s")
         return 0
 
     check_ci_ok(documents, problems)
@@ -5976,3 +6605,14 @@ def main() -> int:
         traceback.print_exc(file=sys.stdout)
         print(f"::{token}::", flush=True)
         return 1
+
+
+# check-ci-filters.sh imports this file and calls main(). Run as a program, it takes one of the
+# two modes of the traced reads, which need neither the table nor a go command.
+if __name__ == "__main__":
+    MODES = {"reads-parse": reads_parse, "reads-check": reads_check}
+    if len(sys.argv) < 2 or sys.argv[1] not in MODES:
+        print(f"ci_filter_coverage.py: run as a program it takes one of {', '.join(MODES)}; check-ci-filters.sh "
+              f"runs every other mode", file=sys.stderr)
+        sys.exit(2)
+    sys.exit(MODES[sys.argv[1]](sys.argv[2:]))

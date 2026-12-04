@@ -15,7 +15,7 @@
 # nothing. Two copies of ci.yaml, each with one label literal broken, show that a broken term
 # fails its case rather than leaving the set.
 #
-# It fixes the terms of three outputs, each with the job it gates (dispatch://INFRA-5794/spec#b-r8):
+# It fixes the terms of three outputs, each with the job it gates:
 # daemon_live and agent_harness held, lifted on a pull request by lane:<own name> alone,
 # and named as that label names them, with an underscore; kind on no pull request whatever the
 # labels, and on a merge group or a dispatch its filter selects, or on every-job. The changes job
@@ -246,7 +246,7 @@ PY
 }
 
 # sibling_terms <workflow> <filters file>: what keeps the outputs daemon_live, agent_harness and
-# kind from the terms dispatch://INFRA-5794/spec#b-r8 fixes, one line each; and `absent: <name>`
+# kind from the terms, one line each; and `absent: <name>`
 # for each of them the workflow's changes job does not have yet, since each comes with the job it
 # gates. daemon_live and agent_harness are held: on a pull request each is true only where its
 # filter says yes and the pull request carries lane:<its own name>, so the other's
@@ -301,7 +301,7 @@ sibling_terms() {
   done
 }
 
-# kind as dispatch://INFRA-5794/spec#b-r8 has it written, in main's form, on a filter of its own
+# kind as it is written, in main's form, on a filter of its own
 # name added to a copy of the computed filters. daemon_live and agent_harness are ci.yaml's own, on
 # the filters the generation computes for the daemon-live and agent-harness jobs.
 sibling_filters=$work/sibling-filters.yaml
@@ -455,10 +455,10 @@ check "every other lane label still turns its own output on" \
 # generator wrote.
 statement='Say what decided each slow suite on this run'
 # The scripts a copied tree runs lane-verdicts.py with: it, every module of this directory it
-# imports, directly or through another (ci_filter_coverage.py imports the last three), and the jq
+# imports, directly or through another (ci_filter_coverage.py imports the last four), and the jq
 # program ci_ok_classes.py runs.
 verdicts_modules=(lane-verdicts.py ci_ok_classes.py ci-ok-classes.jq ci_router_outputs.py ci_filter_coverage.py audited_scripts.py
-  go_build_tags.py workflow_paths.py)
+  go_test_steps.py go_build_tags.py workflow_paths.py)
 # statement_of <workflow> <event> [--filters-file <file>] <argument>...: lane-verdicts.py run once over
 # the env that workflow's statement step is handed on that run. The step's FILTERS_FILE must be the
 # file the workflow's paths-filter step reads (--filter-step's `filters`); a case whose step reads

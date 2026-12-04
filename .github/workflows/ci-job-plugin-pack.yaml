@@ -112,6 +112,8 @@ jobs:
       # The probes' go test runs under .github/scripts/go-test.sh.
       - name: Install gotestsum
         uses: ./.github/actions/install-gotestsum
+      - name: Install bpftrace
+        uses: ./.github/actions/install-bpftrace
 
       # go-daemon, shared with typecheck, daemon-go, step-models-chain, daemon-live, agent-harness
       # and pi-legion: this step compiles internal/daemon's test binary, with no race detector, on
@@ -237,6 +239,8 @@ jobs:
       # The chain's go test runs under .github/scripts/go-test.sh.
       - name: Install gotestsum
         uses: ./.github/actions/install-gotestsum
+      - name: Install bpftrace
+        uses: ./.github/actions/install-bpftrace
 
       # go-daemon, shared with typecheck, daemon-go, plugin-pack, daemon-live, agent-harness and
       # pi-legion. This step compiles internal/daemon's test binary under -tags e2e, with no -race.

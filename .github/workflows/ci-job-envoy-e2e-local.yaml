@@ -120,8 +120,8 @@ jobs:
     # their two runs takes about 2 to 4 minutes, up to 8 for the leg. recreate-live runs a shape
     # again when its verdict is INVALID, up to 3 attempts in all; one attempt took 74 to 76 s in
     # such a pod, so the 4 attempts this can add take up to about 5 minutes more, about 13 for
-    # that leg. On the runner the longest scenario, interrupt, took 2 min 47 s (job
-    # 140854851306). 20 minutes is half again the longest leg in a pod, which leaves room for a
+    # that leg. On the runner the longest scenario, interrupt, took 2 min 47 s. 20 minutes is half
+    # again the longest leg in a pod, which leaves room for a
     # cold Go cache.
     timeout-minutes: 20
     env:
@@ -146,7 +146,7 @@ jobs:
             ~/.cache/go-build
           key: go-envoy-${{ runner.os }}-${{ runner.arch }}-go${{ steps.setup-go.outputs.go-version }}
           restore-keys: ${{ format('go-envoy-{0}-{1}-', runner.os, runner.arch) }}
-      # The leg's scenario of the proof (INFRA-261): reread, interrupt (stop and restart),
+      # The leg's scenario of the proof: reread, interrupt (stop and restart),
       # recreate-live (both shapes) or refuse. The script needs curl, flock, go, jq and setsid,
       # which the runner image carries and setup-go adds. Its evidence directory is the runner's
       # temporary directory, so the upload below finds it.

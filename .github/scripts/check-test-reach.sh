@@ -118,7 +118,7 @@
 # `if:` admits only `schedule` or `workflow_dispatch`, a step whose own `if:` does, and a step
 # that carries `continue-on-error`, run no required test.
 #
-# A finding .github/test-reach-unhomed.yaml names passes: a test dispatch://INFRA-3411's lists give
+# A finding .github/test-reach-unhomed.yaml names passes: a test the interim list gives
 # a home the tree does not give it yet. An entry of that list that names no finding is a finding of
 # its own, `listed`: a required job runs the test now, or it is gone.
 #
@@ -257,9 +257,10 @@ set -euo pipefail
 cd "$(dirname "$0")/../.."
 
 # The step reader is .github/scripts/go_test_steps.py, beside this script in the repository it
-# checks, which PYTHONPATH names, with audited_scripts.py, which it imports, and go_build_tags.py,
-# which this search imports. PYTHONDONTWRITEBYTECODE keeps the imports from leaving a __pycache__
-# in the tree.
+# checks, which PYTHONPATH names, with audited_scripts.py, which it imports, and the modules this
+# search imports: go_build_tags.py, workflow_paths.py for a workflow's events and
+# bun_test_record.py for the wrapper a Bun test step runs under. PYTHONDONTWRITEBYTECODE keeps the
+# imports from leaving a __pycache__ in the tree.
 PYTHONDONTWRITEBYTECODE=1 PYTHONPATH=.github/scripts python3 <<'PY'
 from __future__ import annotations
 
@@ -278,16 +279,18 @@ from pathlib import Path
 import yaml
 
 import go_test_steps as steps
+from bun_test_record import WRAPPER as BUN_TEST_WRAPPER
 from go_test_steps import script_lines, squash, step_workdir
 from go_build_tags import EXTRA_ARCH, EXTRA_OS, go_skips_dir, is_tag
+from workflow_paths import events
 
 ROOT = Path.cwd()
 WORKFLOWS = ".github/workflows"
 CI = steps.WORKFLOW
 REGISTRY = ".github/test-variables.yaml"
 RELEASE_CHECKS = ".github/release-checks.yaml"
-# The tests dispatch://INFRA-3411's lists give a home the tree does not give them yet, until that
-# issue's last pull request: each passes while the search finds it, and fails once it does not.
+# The tests the interim list gives a home the tree does not give them yet: each passes while the
+# search finds it, and fails once it does not.
 UNHOMED = ".github/test-reach-unhomed.yaml"
 VERDICT = "ci-ok"
 # The jobs main's ruleset requires that ci-ok does not need: the verdict itself, and pr-title.
@@ -427,15 +430,6 @@ def load_yaml(path: str) -> dict:
     return _loaded[path]
 
 
-def triggers(document: dict) -> set[str]:
-    on = document.get("on", document.get(True))
-    if isinstance(on, str):
-        return {on}
-    if isinstance(on, list):
-        return {str(item) for item in on}
-    return {str(key) for key in (on or {})}
-
-
 SCHEDULED = {"schedule", "workflow_dispatch"}
 EVENT_TERM = re.compile(r"github\.event_name\s*==\s*'([a-z_]+)'")
 
@@ -448,8 +442,8 @@ def scheduled_only(condition) -> bool:
     text = str(condition).strip()
     text = text.removeprefix("${{").removesuffix("}}").strip()
     terms = [term.strip().strip("()").strip() for term in text.split("||")]
-    events = [EVENT_TERM.fullmatch(term) for term in terms]
-    return all(events) and {e.group(1) for e in events} <= SCHEDULED
+    matched = [EVENT_TERM.fullmatch(term) for term in terms]
+    return all(matched) and {m.group(1) for m in matched} <= SCHEDULED
 
 
 # What GitHub sets in every job's environment.
@@ -3517,8 +3511,10 @@ TIMEOUT_VALUE_OPTIONS = {"-s", "--signal", "-k", "--kill-after"}
 # step is its verdict.
 HARNESS_POOL = "harness-pool.sh"
 # The wrapper every Bun test step of ci.yaml's run runs its `bun test` or `bun run` under to keep
-# its JUnit report: `bun_test_run.py <name> bun test|run ...` runs that command unchanged.
-BUN_TEST_RUN = "bun_test_run.py"
+# its JUnit report, by its file name, since a step writes its path from its own directory:
+# `bun_test_run.py <name> bun test|run ...` runs that command unchanged. bun_test_record.py names
+# the wrapper.
+BUN_TEST_RUN = Path(BUN_TEST_WRAPPER).name
 
 
 def unwrapped(words: list[str], env: set[str]) -> list[str]:
@@ -4453,10 +4449,10 @@ def outside_steps(files: list[str], flows: Workflows) -> list[Outside]:
         if path == CI or path in called_by_required:
             continue
         document = load_yaml(path)
-        events = triggers(document)
-        if not events or events == {"workflow_call"}:
+        triggers = set(events(document))
+        if not triggers or triggers == {"workflow_call"}:
             continue
-        scheduled_workflow = events <= SCHEDULED
+        scheduled_workflow = triggers <= SCHEDULED
         for name, body in (document.get("jobs") or {}).items():
             body = body or {}
             uses = str(body.get("uses") or "")
@@ -4784,7 +4780,7 @@ def finding_key(finding: Finding) -> str:
 
 
 def unhomed() -> list[Unhomed]:
-    """The entries of UNHOMED, each a finding of a test that dispatch://INFRA-3411's two lists
+    """The entries of UNHOMED, each a finding of a test that the two lists
     (devbox-tests-md and test-value-md) give a home that the tree does not give it yet."""
     if not (ROOT / UNHOMED).is_file():
         return []
