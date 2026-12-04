@@ -19,4 +19,4 @@ body: |-
   of the role-holder `PUT`.
 time: 2026-12-03T02:02:28Z
 custom:
-  Issue: INFRA-7307
+  Issue: pr6854

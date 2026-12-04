@@ -9,8 +9,8 @@ body: |-
   fence answers `409 EPOCH_NOT_RAISED`; a malformed, repeated or wrong-project header answers
   `400 EPOCH_INPUT`; no header while the fence is 0 passes unfenced; and non-daemon writes ignore
   the header. A writing transaction at an isolation level other than read committed rolls back and
-  answers `500 INTERNAL`; a document write refused before `COMMIT` rolls back cleanly without
-  failing live rooms.
+  answers `500 INTERNAL`; a document write refused before `COMMIT` rolls back without failing a
+  live room, except a room whose load started during the refused commit, which fails and reloads.
 
   `PUT /api/v1/projects/{key}/legion/fence` and `PUT /api/v2/projects/{key}/legion/fence` (keyed at
   `/api/v2`), with body `{"epoch": <e>}`, raise a project's fence and return
@@ -43,4 +43,4 @@ body: |-
   negative.
 time: 2026-12-03T02:02:28Z
 custom:
-  Issue: INFRA-7307
+  Issue: pr6854
