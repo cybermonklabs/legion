@@ -277,9 +277,11 @@ var readsWithoutAViewer = map[string]string{
 	"ReadItemIndex":      serverWork + " - a write's read phase reads the item's block index it plans against",
 	"RecordExcerpts":     serverWork,
 	"RemovedBlockNode":   nodeDetail,
-	"ScopeSources":       serverWork,
-	"SourceText":         serverWork,
-	"StillOwed":          serverWork + " - a drain's read phase checks the queue row it listed is still owed under the source's owner lock",
+	"RemovedDocumentBlocks": serverWork + " - the test hook's removal reads the store's statement of the document's blocks " +
+		"to state each block gone and retract each link out of it",
+	"ScopeSources": serverWork,
+	"SourceText":   serverWork,
+	"StillOwed":    serverWork + " - a drain's read phase checks the queue row it listed is still owed under the source's owner lock",
 }
 
 // SeedStoreThroughItsWriters writes the people and agents a running deployment's store holds, as

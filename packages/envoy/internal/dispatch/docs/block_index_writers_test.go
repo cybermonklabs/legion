@@ -603,9 +603,12 @@ var indexPasses = map[string]string{
 	"api/messages.go#createStoredMessage":        "the message the request stores and the event it appended",
 	"api/message_delivery.go#insertSessionReply": "the session's reply the request stores and the event it appended",
 	"api/broadcasts.go#writeBroadcast":           "each copy the broadcast stores and the event it appended for it",
-	// The removal of an untouched document states its node gone before its row goes, caused by
-	// the artifact.removed event it appends.
-	"api/artifact_removal.go#removeArtifact": "the document the request removes and the event it appended",
+	// The removal of a document (runArtifactRemoval, which DELETE and the test hook's removal both
+	// run) states its node gone before its row goes, caused by the artifact.removed event it
+	// appends. On the test hook's path it also states gone each block node the store holds in the
+	// document and retracts each link out of one, read from the store's own statement of the
+	// document (refs.RemovedDocumentBlocks), which is the side it writes, so it mends no projection.
+	"api/artifact_removal.go#runArtifactRemoval": "the document the request removes, the event it appended, and on the test hook's path the store's statement of the document's blocks, which it states gone",
 	// The test hook that restates one node's visibility (POST /api/v1/_test/node-visibility): it
 	// reads that node's own row in the store and writes the node again through graphstore.Write
 	// with only its visibility moved, so it reads the side it writes and mends no projection.

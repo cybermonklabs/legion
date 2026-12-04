@@ -885,6 +885,39 @@ func unheldLinks(held map[string][]heldLink, refKey string, pairs []blockPair, s
 	return retracted
 }
 
+// RemovedDocumentBlocks is what the removal of the document record names states of that
+// document's blocks, so the store holds after it what a version holding none of the blocks would
+// have left before the document went: each block node the store holds in the document in any
+// state but gone (heldDocumentBlocks), stated gone, and each link the store states now out of one
+// of them, retracted. These are the rules a version's index states a block it no longer holds by,
+// applied with no block held (goneSinceStated, blockNode, unheldLinks): the node is restated
+// gone whatever state it held and keeps its visibility, its made_at and its made_by, and each
+// link is retracted as planBlockRefs retracts the pair of a row the version drops. Each block's
+// membership of the document and its placement stay as such a version leaves them. Every
+// statement is dated at and made by record's writer, the person who removes the document, in
+// record's project or between its parties, which are the document's own; a document the store
+// holds no block of answers nothing.
+//
+// The read runs through q inside the removal's transaction, before the document's row goes, and
+// under the document's owner lock, which every writer of a document's blocks takes before it
+// reads them (readBlockStand), so no version states a block between this read and the commit.
+// The nodes come in block id order, for the node write before the row (graphstore.PlanUncaused
+// and graphstore.QueueNodes), and the retractions in block id order and in the read's order
+// within a block, for the append under the removal's event. Every address the store holds is
+// inside MaxBlockNodeBytes, since a block past it is no node, so none is measured here.
+func RemovedDocumentBlocks(ctx context.Context, q Queryer, record IndexedVersion, at time.Time) ([]graphstore.Node, []graphstore.UncausedTuple, error) {
+	held, err := heldDocumentBlocks(ctx, q, record.RefKey)
+	if err != nil || len(held) == 0 {
+		return nil, nil, err
+	}
+	gone := goneSinceStated(held, nil, nil)
+	nodes := make([]graphstore.Node, 0, len(gone))
+	for _, id := range gone {
+		nodes = append(nodes, blockNode(blockNodeAddress(record.RefKey, id), record, at, graphstore.StateGone))
+	}
+	return nodes, unheldLinks(held, record.RefKey, nil, nil, at, record.Writer), nil
+}
+
 // blockParents names, for each block, the index of the tightest block of the same document
 // that holds it, or -1 for a block at the document's top level. blocks are in document order,
 // each parent before its children, which is the order innermostBlocks walks too; over a

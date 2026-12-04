@@ -29,8 +29,8 @@ func (s *server) removeArtifact(w http.ResponseWriter, r *http.Request) {
 // it removes only a document that is still untouched, which is the removal DELETE runs
 // (removeArtifact). Without it, it is the test hook's removal of an artifact its own test made
 // (removeTestArtifact): a document written in or a file or picture uploaded, which reads none of
-// the untouched tests - the kind and what the document holds - and runs everything else below
-// as DELETE runs it.
+// the untouched tests - the kind and what the document holds - runs everything else below as
+// DELETE runs it, and states the blocks of a written document gone besides.
 //
 // It needs the person scope (its route's OAuthScopes) and takes two locks: the owner's lock (store.LockOwner,
 // which beginArtifactWrite takes), as the title correction does (renameArtifact), so a correction
@@ -82,6 +82,22 @@ func (s *server) removeArtifact(w http.ResponseWriter, r *http.Request) {
 // left as it is, rather than moved live at a created_at that may predate its gone statement. The
 // first node stays for good: a rollback to any earlier release, and a write an older build makes
 // in any later roll, still reach it.
+//
+// A document written in holds blocks, and each block whose address fits the store's key is a node
+// of the store, which the artifact row's delete would leave standing live behind no row: the
+// delete cascades the document's document_blocks and block_refs rows, and states nothing. So the
+// test hook's removal states gone every block node the store holds in the document in another
+// state, and retracts every link the store states now out of one of them
+// (refs.RemovedDocumentBlocks), in the node write and under the event of the document's own gone
+// statement, dated at its time and stated by the same person: the store then holds what a version
+// that dropped every block would have left, and then the document gone. Such a link leaves every
+// count with its row all the same: Dispatch's backlink counts and graph_edges answer a link out
+// of a block only while its block_refs row stands and names the block's node and that node is not
+// gone (refs' blockRefCarries and liveVisibleNode, the block_refs arm, the view's tuple arm), and
+// the cascade takes the row. The retraction keeps the link out of the store's current reads as
+// well - the store census's block_ref kind and a stale index pass's heldDocumentBlocks - when a
+// later document takes the address again and its version brings a block of the same id back live.
+// DELETE reads none of it: an untouched document holds no block.
 //
 // The room is closed on every process that holds one, through the room-sync notification this
 // transaction sends before it commits (docs.AnnounceDocumentRemoved): a room left open on
@@ -138,6 +154,10 @@ func (s *server) runArtifactRemoval(w http.ResponseWriter, r *http.Request, unto
 	fits := graphstore.AddressFits(artifact.RefKey)
 	var held bool
 	var removedAt time.Time
+	// goneNodes are the block nodes the test hook's removal states gone, and then the document's
+	// own; retracted the links out of those blocks it retracts.
+	var goneNodes []graphstore.Node
+	var retracted []graphstore.UncausedTuple
 	if fits {
 		var err error
 		if _, held, err = graphstore.ReadNode(r.Context(), tx, graphstore.KindArtifact, artifact.RefKey); err != nil {
@@ -150,6 +170,19 @@ func (s *server) runArtifactRemoval(w http.ResponseWriter, r *http.Request, unto
 		}
 		if !held && !removedAt.After(artifact.CreatedAt) {
 			removedAt = artifact.CreatedAt.Add(time.Microsecond)
+		}
+		// A document written in holds blocks, each a node of the store, and the test hook's
+		// removal states every one of them gone, and retracts every link out of them, as a
+		// version holding none of them would, at the time and by the person of the document's
+		// own gone statement (refs.RemovedDocumentBlocks). An untouched document holds no block,
+		// so DELETE reads none.
+		if !untouched {
+			project, parties := graphstore.SessionScope(artifact.Project, deref(artifact.SessionID))
+			record := refs.IndexedVersion{RefKey: artifact.RefKey, Writer: actor, Project: project, Parties: parties}
+			if goneNodes, retracted, err = refs.RemovedDocumentBlocks(r.Context(), tx, record, removedAt); err != nil {
+				s.writeHandlerError(w, r, err)
+				return
+			}
 		}
 	}
 	for _, clear := range artifactRemovalClears(artifact) {
@@ -164,7 +197,8 @@ func (s *server) runArtifactRemoval(w http.ResponseWriter, r *http.Request, unto
 		s.writeHandlerError(w, r, err)
 		return
 	}
-	// The document's node, stated gone before its row goes; its state tuple waits for the event.
+	// The document's node, stated gone before its row goes, after the nodes of its blocks the test
+	// hook's removal states gone; their state tuples and the retracted links wait for the event.
 	var goneNode graphstore.Uncaused
 	if fits {
 		if !held {
@@ -176,12 +210,14 @@ func (s *server) runArtifactRemoval(w http.ResponseWriter, r *http.Request, unto
 		}
 		gone := graphstore.ArtifactNode(artifact.RefKey, artifact.Project, deref(artifact.SessionID), actor, removedAt)
 		gone.State = graphstore.StateGone
-		goneNode = graphstore.PlanUncaused([]graphstore.Node{gone}, nil)
+		goneNodes = append(goneNodes, gone)
+		goneNode = graphstore.PlanUncaused(goneNodes, nil)
+		goneNode.Tuples = append(goneNode.Tuples, retracted...)
 		if err := store.RunWrite(r.Context(), tx, func(b *store.WriteBatch) error {
 			graphstore.QueueNodes(b, goneNode)
 			return nil
 		}); err != nil {
-			s.writeHandlerError(w, r, fmt.Errorf("state the node of the removed document %s gone: %w", artifact.ID, err))
+			s.writeHandlerError(w, r, fmt.Errorf("state the nodes of the removed document %s gone: %w", artifact.ID, err))
 			return
 		}
 	}

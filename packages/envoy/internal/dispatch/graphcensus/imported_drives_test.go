@@ -464,10 +464,11 @@ func importedDrives(t *testing.T) []graphcensus.StoreDrive {
 		},
 		Counts: merged(sessionNodeCounted, objectNodeCounted(graphstore.KindAsk), askAuthorCounted, followCounted),
 	}, {
-		// The removal of an untouched document of the issue, made just before by typing a title:
+		// The removal of an untouched document of the issue, made just before by typing a title,
+		// through DELETE's route, which runs the one removal of an artifact (runArtifactRemoval):
 		// its node stated gone, which the term artifact_removed counts.
-		Name: "api/artifact_removal.go#removeArtifact", Database: r.database,
-		Sites: []string{"api/artifact_removal.go#removeArtifact", "api/server.go#appendCausingEvent"},
+		Name: "api/artifact_removal.go#runArtifactRemoval", Database: r.database,
+		Sites: []string{"api/artifact_removal.go#runArtifactRemoval", "api/server.go#appendCausingEvent"},
 		Ready: func(t *testing.T) {
 			r.removable = decoded[struct {
 				Artifact model.Artifact `json:"artifact"`

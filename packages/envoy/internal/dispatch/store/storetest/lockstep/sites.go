@@ -76,12 +76,13 @@ var storeWriteCallSites = map[string]string{
 	"api/messages.go#createStoredMessage":        "api#TestEveryObjectNodeWriterTakesTheStoreLockOrder",
 	"api/reviews.go#openApprovalAsk":             "api#TestEveryObjectNodeWriterTakesTheStoreLockOrder",
 	"docs/ask_blocks.go#createAskBlock":          "api#TestEveryObjectNodeWriterTakesTheStoreLockOrder",
-	// The removal of an untouched document states its node gone, before its row goes, caused by
-	// the artifact.removed event it appends after the row (Write of the node the document's
-	// create would have written, for a document an earlier build made with none, then
-	// node write it holds for its cause (PlanUncaused, QueueNodes), then the event and the gone
-	// statement in one batch, appendCausingEvent).
-	"api/artifact_removal.go#removeArtifact": "api#TestEveryObjectNodeWriterTakesTheStoreLockOrder",
+	// The removal of a document (runArtifactRemoval, which DELETE and the test hook's removal both
+	// run) states its node gone, before its row goes, caused by the artifact.removed event it
+	// appends after the row (Write of the node the document's create would have written, for a
+	// document an earlier build made with none, then the node write it holds for its cause
+	// (PlanUncaused, QueueNodes), with the test hook's block nodes in it, then the event and the
+	// gone statements in one batch, appendCausingEvent). The driver runs it through DELETE's route.
+	"api/artifact_removal.go#runArtifactRemoval": "api#TestEveryObjectNodeWriterTakesTheStoreLockOrder",
 	// The test hook that restates one node's visibility (POST /api/v1/_test/node-visibility): a
 	// write of one node already stored, with no event, then the visibility attribute it states,
 	// in one batch (graphstore.Write), and no other row.
