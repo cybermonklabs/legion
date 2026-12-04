@@ -32,6 +32,10 @@ test("the table holds each value the parser was written for, with its answer", (
       "http://github.com/o/r/issues/7",
       "https://github.com/o/r/issues/7#issuecomment-1",
       "https://example.com/o/r/issues/7",
+      "https://github.com/o/r/issues/7/../8",
+      "https://github.com/o/r/issues/7/%2e%2e/8",
+      "https://github.com/x/../o/r/issues/7",
+      "https:\\\\github.com/o/r/issues/7",
     ].map((value) => [value, answers.get(value)])
   ).toEqual([
     ["https://github.com/o/r/pull/7/", { kind: "pull", owner: "o", name: "r", number: 7 }],
@@ -41,15 +45,31 @@ test("the table holds each value the parser was written for, with its answer", (
       { kind: "issue", owner: "o", name: "r", number: 7 },
     ],
     ["https://example.com/o/r/issues/7", null],
+    ["https://github.com/o/r/issues/7/../8", null],
+    ["https://github.com/o/r/issues/7/%2e%2e/8", null],
+    ["https://github.com/x/../o/r/issues/7", null],
+    ["https:\\\\github.com/o/r/issues/7", null],
   ]);
   // One row a value: a second would leave a reader not knowing which answer holds.
   expect(answers.size).toBe(GITHUB_ADDRESSES.length);
 });
 
+// A row's `cited` is the server's answer alone, so the parser's answers are held to each row's
+// value and address.
 test("parseGitHubAddress answers each row's address, and refuses each refused row", () => {
   expect(
     GITHUB_ADDRESSES.map(({ value }) => ({ value, address: parseGitHubAddress(value) ?? null }))
-  ).toEqual([...GITHUB_ADDRESSES]);
+  ).toEqual(GITHUB_ADDRESSES.map(({ value, address }) => ({ value, address })));
+});
+
+// The server credits an address the parser reads as that address, or as nothing for a pull
+// request, so only a refused row may name another issue it credits.
+test("only a refused row names an issue the server credits for it", () => {
+  expect(
+    GITHUB_ADDRESSES.filter(({ address, cited }) => address !== null && cited !== undefined).map(
+      ({ value }) => value
+    )
+  ).toEqual([]);
 });
 
 test("each address the table holds reads back from the form an import records", () => {

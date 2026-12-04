@@ -20,9 +20,14 @@ import (
 // GITHUB_ADDRESSES, generated from it as the module says, and each row is a whole address with
 // what the parser reads it as: an issue, which citedIssues must credit as exactly that issue's
 // canonical URL; a pull request, which it must credit nothing for, since it reads only issue
-// paths; or null, a value it must credit nothing for. So a change to this reader that the
-// parser does not follow fails here, naming the row. A table read with no issue, no pull-request
-// or no refused row proves nothing about that kind, and fails as UNKNOWN.
+// paths; or null, a value the parser refuses. This reader reads a refused value as written, and
+// credits some, such as `https://github.com/o/r/issues/7/../8`, as the issue path it finds in
+// them: such a row names that issue's canonical URL in `cited`, and citedIssues must credit
+// exactly it, while for a refused row with no `cited` it must credit nothing. A row the parser
+// reads as an address and that names a `cited` fails, since this reader credits such a row as
+// its own address or not at all. So a change to this reader that the parser does not follow
+// fails here, naming the row. A table read with no issue, no pull-request or no refused row
+// proves nothing about that kind, and fails as UNKNOWN.
 //
 // This test needs no database: citedIssues is a pure function of the body.
 func TestSharedGitHubAddressTable(t *testing.T) {
@@ -39,6 +44,7 @@ func TestSharedGitHubAddressTable(t *testing.T) {
 			Name   string `json:"name"`
 			Number int    `json:"number"`
 		} `json:"address"`
+		Cited string `json:"cited"`
 	}
 	decoder := json.NewDecoder(bytes.NewReader(raw))
 	decoder.DisallowUnknownFields()
@@ -52,6 +58,12 @@ func TestSharedGitHubAddressTable(t *testing.T) {
 		switch {
 		case row.Address == nil:
 			refused++
+			if row.Cited != "" {
+				want = []string{row.Cited}
+			}
+		case row.Cited != "":
+			t.Errorf("row %q is read as a %s and names the citation %q, which only a refused row may name", row.Value, row.Address.Kind, row.Cited)
+			continue
 		case row.Address.Kind == "issue":
 			issues++
 			want = []string{fmt.Sprintf("https://github.com/%s/%s/issues/%d", row.Address.Owner, row.Address.Name, row.Address.Number)}
