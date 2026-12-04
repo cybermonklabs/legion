@@ -234,3 +234,38 @@ func TestAResultWaitsForTheIndexWhenTheVerificationTreeDoesNotRenderAsItsVersion
 		t.Fatalf("record a result after reconciliation: status=%d body=%s; want 201", response.Code, response.Body.String())
 	}
 }
+
+// A result recorded against a check of a Verification version whose block index is still owed
+// names the version and digest the index will hold, so its check's words have not moved: the
+// results read must not say they did, before the index settles or after it.
+func TestAResultRecordedBeforeItsVerificationIndexSettlesIsNotReadAsMoved(t *testing.T) {
+	t.Parallel()
+	handler, database, deps := newTestServer(t, testServerOptions{settle: pastTheRun, settleCreatedSpecs: true})
+	issue := createInteractionIssue(t, handler, "COV", "Read a result while the Verification index is owed", twoRequirements)
+	owner := "/api/v1/issues/" + issue.Key
+	target := "dispatch://" + issue.Key + "/spec#b-r1"
+	verification := uploadDocument(t, handler, owner, "verification.md",
+		checkServing("c1", target)+"\n"+deferralList(itemsOverTheBlockBound, "")).Artifact
+	if indexed := blockIndexVersion(t, database, verification.ID); indexed != nil {
+		t.Fatalf("the Verification block index is at version %d, want it owed", *indexed)
+	}
+	response := recordResult(t, handler, issue.Key, resultBody("c1", "pass", headCommit, nil))
+	if response.Code != http.StatusCreated {
+		t.Fatalf("record a result before reconciliation: status=%d body=%s; want 201", response.Code, response.Body.String())
+	}
+	result := decodeBody[recordedResult](t, response).Result
+
+	read := readRawResults(t, handler, issue.Key, noCommitNamed)
+	if moved := string(rawResult(t, read, "c1", result.ID)["check_words_moved"]); moved == "true" {
+		t.Errorf("before the index settles, the result just recorded reads check_words_moved=%s; want its check's words unmoved", moved)
+	}
+
+	if _, err := deps.Docs.(*docs.Service).ReconcileBlockIndex(t.Context(), docs.BlockIndexCursors{}, nil); err != nil {
+		t.Fatalf("reconcile the block index: %v", err)
+	}
+	requireIndexedAt(t, database, verification.ID, 1)
+	read = readRawResults(t, handler, issue.Key, noCommitNamed)
+	if moved := string(rawResult(t, read, "c1", result.ID)["check_words_moved"]); moved == "true" {
+		t.Errorf("after the index settles, the result reads check_words_moved=%s; want its check's words unmoved", moved)
+	}
+}
