@@ -13,7 +13,7 @@
 // - Dashboard is the first control of the view row (`presetRow` of `e2e/issue-page.ts`). From
 //   1280 px up it is the first toggle, whose `[data-preset-name]` reads "Dashboard" and which
 //   carries `aria-pressed="true"` while Dashboard is on. Below 1280 px it is the first
-//   `menuitemradio` of the one control's menu, and the one control's `[data-preset-name]` reads
+//   `radio` of the one control's menu, and the one control's `[data-preset-name]` reads
 //   "Dashboard" while Dashboard is on.
 // - Its parts are the `region`s "Phase", "Waiting on you", "Progress" and "Agents at work", as the
 //   today file's contract draws them: the count `dashboard-waiting-count`, each item
@@ -110,8 +110,10 @@ import {
   issuePage,
   marginShell,
   openMenu,
+  PRESET_CHOOSER,
   phase,
   presetChooser,
+  presetMenu,
   presetMenuItem,
   presetRow,
   presetToggle,
@@ -160,7 +162,7 @@ function seeded(): Promise<DashboardSeed> {
  *  control's below. */
 function viewOn(page: Page): Locator {
   return presetRow(page).locator(
-    'button[aria-pressed="true"] [data-preset-name], button[aria-haspopup="menu"] [data-preset-name]'
+    `button[aria-pressed="true"] [data-preset-name], ${PRESET_CHOOSER} [data-preset-name]`
   );
 }
 
@@ -197,7 +199,7 @@ async function expectDashboardFirst(page: Page, width: number): Promise<void> {
   );
   await presetChooser(page).click();
   await expect(
-    openMenu(page).getByRole("menuitemradio").first(),
+    presetMenu(page).getByRole("radio").first(),
     `the view row's first item is not Dashboard at ${width} px`
   ).toHaveAccessibleName(new RegExp(`^${PRESET_NAMES.dashboard}( |$)`));
   await page.keyboard.press("Escape");
