@@ -599,10 +599,18 @@ export function OutlineSheet({
         aria-haspopup={shows ? undefined : "dialog"}
         aria-label={compact ? CONTROL_LABELS.outline : undefined}
         className={rowLayerControl(compact)}
-        onClick={() => {
+        onClick={(event) => {
           if (pane.hidden) pane.setHidden(false);
-          if (shows) focusPaneLine();
-          else setOpen(true);
+          if (shows) {
+            focusPaneLine();
+            return;
+          }
+          // The sheet gives the focus back to what held it as it opened. Safari focuses no button
+          // a pointer presses, and a press here that closed the view chooser's menu took the
+          // focus off the menu to the body: so the control takes it first, and Escape and Close
+          // come back to it.
+          event.currentTarget.focus();
+          setOpen(true);
         }}
         type="button"
         {...{ [OUTLINE_CONTROL_ATTRIBUTE]: "" }}

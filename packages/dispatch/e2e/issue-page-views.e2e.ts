@@ -206,6 +206,8 @@ import {
   issuePage,
   openDetails,
   outlineSheet,
+  presetChooser,
+  presetMenu,
 } from "./issue-page";
 import { focusedNodeId, pickPreset } from "./issue-page-i";
 import {
@@ -384,10 +386,11 @@ interface ControlsRead {
 }
 
 /** The layers A1's states open over the page, each of which covers the page's controls under it:
- *  the Outline sheet below 1024 px, the view menu below 1280 px and the Filter menu, a dialog. */
+ *  the Outline sheet below 1024 px, and the view menu below 1280 px and the Filter menu, each the
+ *  shared display menu's dialog, the view menu's named as the row is (`presetMenu`). */
 const LAYERS = {
   filter: '[role="dialog"]',
-  menu: '[role="menu"]',
+  menu: `[role="dialog"][aria-label="${CONTROL_LABELS.presets}"]`,
   sheet: '[data-testid="issue-outline-sheet"]',
 } as const;
 
@@ -436,15 +439,15 @@ async function readEveryControl(
   };
   const menus = async (view: View) => {
     if (size.width < 1280) {
-      const chooser = viewRow(page).locator('button[aria-haspopup="menu"]');
+      const chooser = presetChooser(page);
       await expect(chooser, `the view row draws no view control at ${sizeName(size)}`).toHaveCount(
         1
       );
       await chooser.click();
-      await expect(page.getByRole("menu"), `the view menu did not open on ${view}`).toBeVisible();
+      await expect(presetMenu(page), `the view menu did not open on ${view}`).toBeVisible();
       await take(`${view}'s view menu`, LAYERS.menu);
       await page.keyboard.press("Escape");
-      await expect(page.getByRole("menu")).toHaveCount(0);
+      await expect(presetMenu(page)).toHaveCount(0);
     }
     // The Filter control is part 5's; where the page draws none, the row names it and reads the
     // heights of every other state rather than stopping at the first view.

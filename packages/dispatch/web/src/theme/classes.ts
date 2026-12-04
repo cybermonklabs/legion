@@ -936,6 +936,8 @@ export const pageComposer = {
   answering:
     "border-page-waiting shadow-[0_0_0_1px_var(--color-page-waiting),0_2px_12px_rgba(28,25,23,0.07)] focus-within:border-page-waiting",
   box: "group flex min-w-0 flex-col gap-[3px] rounded-[10px] border border-page-hair bg-page-paper py-[5px] pr-1.5 pl-3 shadow-[0_2px_12px_rgba(28,25,23,0.07)] focus-within:border-page-ink",
+  // The kinds' chips, which `components/Chip.tsx` draws as its composer kind shape
+  // (`ChipPageShape`): the shape here, and the kind's colours at rest and while pressed.
   chip: `inline-flex items-center gap-1 rounded-full border px-2 text-xs leading-5 font-semibold -my-0.5 any-pointer-coarse:-my-1.5 max-[761px]:hidden max-[761px]:group-focus-within:my-0 max-[761px]:group-focus-within:inline-flex ${pageControlHeight} ${pageControlHitArea}`,
   chipOff: {
     ask: "border-page-question bg-page-paper text-page-question",
@@ -988,15 +990,12 @@ export const pageRowAct = "hover:text-page-ink hover:underline";
 export const pageRowOption =
   "-ml-1.5 flex w-[calc(100%+6px)] items-baseline gap-2 rounded-[5px] px-1.5 text-left hover:bg-page-waiting-tint aria-pressed:bg-page-waiting-tint aria-pressed:font-semibold aria-pressed:text-page-ink";
 
-/** The one shape both menus of the filter row wear, the prototype's `#menu`: the presets' own at
- *  1024 px and below, and the node menu's at every width. The caller says which edge it hangs
- *  from (`left-0` or `right-0`). */
+/** The shape of the issue page's Add menu (`IssueAddMenu.tsx`), the prototype's `#menu`. The
+ *  caller says which edge it hangs from (`left-0` or `right-0`). */
 export const pageMenu = `absolute top-full z-30 mt-1 flex min-w-[260px] flex-col rounded-[10px] border p-1.5 shadow-[0_12px_30px_rgba(28,25,23,0.18)] ${pageHairBorder} ${pagePaperBg}`;
-/** One item of those menus, the prototype's `.mi`: 14 px in the ink, the mark grey under the
- *  pointer. */
-const pageMenuItemLook = `rounded-[7px] px-2 text-left text-sm font-medium ${pageInkText} ${pageRowHoverBg}`;
-/** The header's menu item, which keeps the 44 px floor below 1280 px (`styles.css`). */
-export const pageMenuItem = `min-h-11 py-[7px] md:min-h-0 ${pageMenuItemLook}`;
+/** One item of that menu, the prototype's `.mi`: 14 px in the ink, the mark grey under the
+ *  pointer. It keeps the 44 px floor below 1280 px (`styles.css`). */
+export const pageMenuItem = `min-h-11 rounded-[7px] px-2 py-[7px] text-left text-sm font-medium md:min-h-0 ${pageInkText} ${pageRowHoverBg}`;
 
 /** The 8 px between two controls side by side, with a mouse and by touch (part 4), on the
  *  element that holds them: by touch the 44 px hit areas of two 36 px controls then meet and
@@ -1012,10 +1011,6 @@ export const pageSmallControl = `${pageHeaderControl} ${pageControlHeight} ${pag
  *  wrap grows with them. It carries `pageControlHeight`'s mark, so a line that is a button
  *  leaves the 44 px floor too (`styles.css`). */
 export const pageListLine = "dispatch-page-control min-h-8 any-pointer-coarse:min-h-11";
-
-/** An item of the view row's menu (`IssuePresets.tsx`): a line of a list, its words in the middle
- *  of the line's height, which they share with a smaller signal on one baseline. */
-export const pageViewRowMenuItem = `${pageListLine} py-1.5 any-pointer-coarse:py-3 ${pageMenuItemLook}`;
 
 /** A link inside a line of words in the issue page's views: the hair-coloured underline marks it
  *  as one, and it stays inside its line, which the 44 px floor leaves alone
@@ -1075,16 +1070,9 @@ for (const [kind, tint] of [
 ] as const) {
   registerText(`${kind} text on ${tint}`, pageColor(kind), pageColor(tint));
 }
-registerText(
-  "page-paper text on page-waiting-text",
-  pageColor("page-paper"),
-  pageColor("page-waiting-text")
-);
-registerText(
-  "page-paper text on page-question",
-  pageColor("page-paper"),
-  pageColor("page-question")
-);
+for (const ground of ["page-waiting-text", "page-question", "page-failed"] as const) {
+  registerText(`page-paper text on ${ground}`, pageColor("page-paper"), pageColor(ground));
+}
 registerText(
   "page-ink text on page-waiting-tint",
   pageColor("page-ink"),

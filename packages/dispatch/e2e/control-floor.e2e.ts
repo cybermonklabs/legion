@@ -12,9 +12,10 @@
  *
  * - the Focus branch toggle above the Contents list (`IssueContents.tsx`): `pageControlHeight`,
  *   28 px with a mouse and 36 px by touch, at every width;
- * - each item of the view row's menu, which stands for the row of seven below 1280 px
- *   (`IssuePresets.tsx`): `pageViewRowMenuItem`, a line of a list, 32 px with a mouse and 44 px
- *   by touch;
+ * - each choice of the view row's menu, which stands for the row of seven below 1280 px: the
+ *   shared display menu's row, a label around its radio (`DisplayMenu.tsx`), whose
+ *   `optionClassName` in `IssuePresets.tsx` is `pageListLine`, a line of a list, 32 px with a
+ *   mouse and 44 px by touch;
  * - the owner link of a row of today's Inbox list, whose height at 1280 px is the one its classes
  *   give it, read there;
  * - with a mouse, the seeded question's answer box in the reading pane or reading view, whose
@@ -38,10 +39,10 @@ import { askCard, inboxRow } from "./inbox-pane";
 import {
   contentsPane,
   gotoIssue,
-  openMenu,
   outlineControl,
   outlineSheet,
   presetChooser,
+  presetMenu,
   presetToggles,
   presetToolbar,
   viewportAt,
@@ -101,10 +102,11 @@ async function focusToggle(page: Page, key: string, width: number): Promise<Loca
   return focusBranchControl(outlineSheet(page));
 }
 
-/** The items of the view row's menu, which the row's one control opens below 1280 px. */
+/** The choices of the view row's menu, which the row's one control opens below 1280 px: the
+ *  shared display menu's rows, each a label around its radio (`DisplayMenu.tsx`). */
 async function menuItems(page: Page): Promise<Locator> {
   await presetChooser(page).click();
-  const items = openMenu(page).getByRole("menuitemradio");
+  const items = presetMenu(page).locator("label:has(input[type='radio'])");
   await expect(items.first()).toBeVisible();
   return items;
 }

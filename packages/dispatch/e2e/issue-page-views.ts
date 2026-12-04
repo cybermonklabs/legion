@@ -36,7 +36,14 @@ import {
 } from "../web/src/features/issue-page/page-words";
 import { ROWS_PENDING, ROWS_PENDING_ATTRIBUTE } from "../web/src/features/issue-page/row-chunks";
 import type { ActReading, ActTimeout } from "./acts-interval";
-import { contentsPane, expectRowsDrawn, gotoIssue, issuePage, outlineSheet } from "./issue-page";
+import {
+  contentsPane,
+  expectRowsDrawn,
+  gotoIssue,
+  issuePage,
+  outlineSheet,
+  presetChooser,
+} from "./issue-page";
 import { pickPreset } from "./issue-page-i";
 import { withIssuePage } from "./issue-page-option";
 import { VIEWS_READER, type ViewsSeed } from "./issue-page-views-seed";
@@ -440,13 +447,14 @@ const CONTROL_REGIONS = [
 ] as const;
 
 /** A line of a list that is its own target (part 4's fourth row): a Contents or index entry, a
- *  menu item, a state of the Filter menu, a row of Plan's chart, and the two rows of In short,
- *  "How it gets done" and "What you will be shown", each one line of its list whose whole line is
- *  its target (`[data-brief-row]`). A state of the Filter menu is the shared display menu's
- *  choice (`DisplayMenu.tsx`'s `Choice`): a `label` whose whole line holds its native radio, so
- *  the line is the label, and the radio, 16 px, only its mark. */
+ *  menu item, a view of the view menu, a state of the Filter menu, a row of Plan's chart, and the
+ *  two rows of In short, "How it gets done" and "What you will be shown", each one line of its
+ *  list whose whole line is its target (`[data-brief-row]`). A view of the view menu and a state
+ *  of the Filter menu are the shared display menu's choice (`DisplayMenu.tsx`'s `Choice`): a
+ *  `label` whose whole line holds its native radio, so the line is the label, and the radio,
+ *  16 px, only its mark. */
 const LIST_LINES =
-  '[data-contents-entry], [data-index-entry], [role="menuitem"], [role="menuitemradio"], ' +
+  '[data-contents-entry], [data-index-entry], [role="menuitem"], ' +
   '[role="menuitemcheckbox"], [role="option"], [role="dialog"] [role="radio"], ' +
   '[role="dialog"] label:has(input[type="radio"]), ' +
   "[data-plan-chart] [data-node-row], [data-brief-row]";
@@ -1950,11 +1958,7 @@ export const PART_SIX_PRESSES: readonly {
     press: async (page, at) => {
       if (at > 0) return false;
       await closeTheSheet(page);
-      return pressWhereDrawn(
-        page,
-        viewRow(page).locator('button[aria-haspopup="menu"]'),
-        "the view row's one control"
-      );
+      return pressWhereDrawn(page, presetChooser(page), "the view row's one control");
     },
   },
   {
@@ -2505,7 +2509,7 @@ function recordRowFramesInPage(): void {
     if (row !== null) {
       const presets = row.querySelector('[data-testid="issue-presets"]');
       for (const child of presets?.children ?? []) {
-        if (!child.matches('[role="menu"]') && child.checkVisibility()) {
+        if (child.checkVisibility()) {
           roots.push({ kind: "view", root: child });
         }
       }
