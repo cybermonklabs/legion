@@ -1,7 +1,10 @@
 /**
- * The marks of the clone gate (packages/dispatch/web/scripts/clone-gate.ts, its part (2)): a copy
- * kept on purpose passes only between a start mark whose own comment says why the copy stays and
- * an end mark, and the gate reads marks in the files its scan reads, so a test file, which the
+ * The scan and the marks of the clone gate (packages/dispatch/web/scripts/clone-gate.ts, its
+ * parts (1) and (2)). The scan finds a copy in each file it lists, whatever ignore file, git
+ * attribute or jscpd configuration sits beside it, and fails by name on a listed file it cannot
+ * read. A copy kept on purpose passes only between a start mark that says why on its own line (up
+ * to the first end of a block comment, a `*` followed by a `/`, or to the end of the line) and an
+ * end mark, and the gate reads marks only in the files its scan reads, so a test file, which the
  * scan leaves out, holds no mark the gate reads.
  *
  * Each row runs the gate's own script, copied into a git repository of the row's own laid out as
@@ -55,8 +58,8 @@ interface Repository {
   env: Record<string, string>;
 }
 
-function run(cwd: string, env: Record<string, string>, cmd: string[]): string {
-  const done = Bun.spawnSync({ cmd, cwd, env, stdout: "pipe", stderr: "pipe" });
+function run(cwd: string, env: Record<string, string>, cmd: string[], stdin?: Uint8Array): string {
+  const done = Bun.spawnSync({ cmd, cwd, env, stdin, stdout: "pipe", stderr: "pipe" });
   const out = `${done.stdout.toString()}${done.stderr.toString()}`;
   if (done.exitCode !== 0) throw new Error(`${cmd.join(" ")} exited ${done.exitCode}: ${out}`);
   return out;
@@ -254,7 +257,7 @@ test("a jscpd configuration beside the gate hides no copy", () => {
   const byPackageKey = repository();
   plant(byPackageKey, "web/src/planted.ts", ORIGINAL);
   plant(byPackageKey, "package.json", [
-    JSON.stringify({ name: "fixture", private: true, jscpd: { minLines: 1000 } }),
+    JSON.stringify({ name: "fixture", private: true, jscpd: { ignore: ["**/planted.ts"] } }),
   ]);
   const fromPackage = gate(byPackageKey);
   expect(fromPackage.out).toContain("packages/dispatch/web/src/planted.ts:1-10");
@@ -282,5 +285,57 @@ test("a copy from a .ts file into a .tsx file fails, naming both files", () => {
   const { code, out } = gate(repo);
   expect(out).toContain("packages/dispatch/web/src/planted.tsx:1-10");
   expect(out).toContain("packages/dispatch/web/src/original.ts:1-10");
+  expect(code).toBe(1);
+});
+
+test("a file over 1 MiB is still scanned, and a file over the gate's size limit fails", () => {
+  const large = repository();
+  plant(large, "web/src/planted.ts", [...ORIGINAL, "//".padEnd(1_200_000, "x")]);
+  const scanned = gate(large);
+  expect(scanned.out).toContain("packages/dispatch/web/src/planted.ts:1-10");
+  expect(scanned.code).toBe(1);
+
+  const oversize = repository();
+  writeFileSync(
+    join(oversize.dispatch, "web", "src", "oversize.ts"),
+    "//".padEnd(4 * 1024 * 1024 + 1, "x")
+  );
+  const refused = gate(oversize);
+  expect(refused.out).toContain(
+    "packages/dispatch/web/src/oversize.ts is 4194305 bytes, above the 4194304-byte limit"
+  );
+  expect(refused.code).toBe(1);
+});
+
+test("a file that is not valid UTF-8 fails by name", () => {
+  const repo = repository();
+  writeFileSync(
+    join(repo.dispatch, "web", "src", "planted.ts"),
+    Buffer.from(`${ORIGINAL.join("\n")}\n// caf\xe9\n`, "latin1")
+  );
+  const { code, out } = gate(repo);
+  expect(out).toContain("packages/dispatch/web/src/planted.ts is not valid UTF-8");
+  expect(code).toBe(1);
+});
+
+test("a listed path with non-UTF-8 bytes fails by name", () => {
+  if (GIT === null) throw new Error("this host has no git");
+  const repo = repository();
+  const root = resolve(repo.dispatch, "..", "..");
+  const blob = run(
+    root,
+    repo.env,
+    [GIT, "hash-object", "-w", "--stdin"],
+    Buffer.from("export const cafe = 1;\n")
+  ).trim();
+  // The path goes into the index alone, since a file system may refuse a name that is not UTF-8.
+  run(
+    root,
+    repo.env,
+    [GIT, "update-index", "--index-info"],
+    Buffer.from(`100644 blob ${blob}\tpackages/dispatch/web/src/caf\xe9.ts\n`, "latin1")
+  );
+  const { code, out } = gate(repo);
+  expect(out).toContain("listed path packages/dispatch/web/src/caf\uFFFD.ts holds non-UTF-8 bytes");
   expect(code).toBe(1);
 });

@@ -22,9 +22,11 @@
  *     ignored by git, less the tests (`SCAN_IGNORE`). jscpd is given those files by path, so no
  *     ignore file and no git attribute hides one from it or from the marks, and each jscpd run
  *     reads a configuration file the gate writes empty for it (`--config`), so no `.jscpd.json`
- *     and no `jscpd` key of a `package.json` in packages/dispatch changes its options. jscpd
- *     compares the typescript files with the tsx ones (`--cross-formats`), so a copy from a `.ts`
- *     file into a `.tsx` file is found. It reads the baseline on disk with `--fail-on-new-clones`.
+ *     and no `jscpd` key of a `package.json` in packages/dispatch changes its options. A file
+ *     over `MAX_FILE_BYTES`, a file that is not valid UTF-8 and a listed path that holds
+ *     non-UTF-8 bytes each fail by name, so no listed file passes unread. jscpd compares the
+ *     typescript files with the tsx ones (`--cross-formats`), so a copy from a `.ts` file into a
+ *     `.tsx` file is found. It reads the baseline on disk with `--fail-on-new-clones`.
  *     A clone whose fingerprint the baseline does not hold is new, and its line names both files
  *     by their paths below the repository's root, with their lines. An empty file list, or a scan
  *     that read no file, prints a line that starts `UNKNOWN`: it looked for no copy, so it fails.
@@ -51,7 +53,15 @@
  * It exits 0 when every part passes, 1 when a part failed (a fault, a read that failed, or a scan
  * that read no file), and 2 with a usage line on an argument it does not know.
  */
-import { mkdtempSync, readFileSync, realpathSync, rmSync, statSync, writeFileSync } from "node:fs";
+import {
+  mkdtempSync,
+  readFileSync,
+  realpathSync,
+  rmSync,
+  type Stats,
+  statSync,
+  writeFileSync,
+} from "node:fs";
 import { tmpdir } from "node:os";
 import { extname, isAbsolute, join, relative, resolve } from "node:path";
 import { parseArgs } from "node:util";
@@ -64,16 +74,19 @@ const BASELINE = "web/scripts/jscpd-baseline.json";
 const SCAN_ROOTS = ["web/src", "../proof-editor/src"] as const;
 
 /** jscpd 5.4.3 reads `.ts`, `.mts` and `.cts` as typescript and `.tsx` as tsx, and compares the
- *  two formats with each other only under `--cross-formats`, which JSCPD_OPTIONS gives it. */
+ *  two formats with each other only under `--cross-formats`. */
 const SCAN_EXTENSIONS: ReadonlySet<string> = new Set([".ts", ".mts", ".cts", ".tsx"]);
 
 const SCAN_IGNORE = ["**/*.test.*", "**/__tests__/**"] as const;
 
+const MAX_FILE_BYTES = 4 * 1024 * 1024;
+
 /** The options of every jscpd run here, the gate's and `--update-baseline`'s: one list, so the
- *  baseline is recorded with the options it is read with. The paths come first, since
- *  `--fail-on-new-clones` takes an optional number. A copy counts at 50 tokens and 5 lines;
- *  `--min-lines` is jscpd's default, written out so it cannot drift. `--absolute` gives full paths
- *  that `repoPath` turns into paths below the repository's root. */
+ *  baseline is recorded with the options it is read with. `--min-lines` is jscpd's default,
+ *  written out so it cannot drift. jscpd's default `--max-size` of 1 MiB skips the files of 1 to
+ *  2 MiB that Biome's 2 MiB `files.maxSize` admits, so MAX_FILE_BYTES is set above Biome's limit
+ *  and `scanFiles` refuses a larger file. `--absolute` gives full paths that `repoPath` turns into
+ *  paths below the repository's root. */
 const JSCPD_OPTIONS: readonly string[] = [
   "--min-tokens",
   "50",
@@ -84,6 +97,8 @@ const JSCPD_OPTIONS: readonly string[] = [
   "--cross-formats",
   "typescript,tsx",
   "--no-colors",
+  "--max-size",
+  String(MAX_FILE_BYTES),
   "--absolute",
   "--fail-on-empty",
   "--baseline",
@@ -329,12 +344,34 @@ function scanFiles(top: string, fault: Fault): ScanFile[] | null {
     const abs = resolve(PACKAGE_DIR, path);
     const repo = repoPath(top, abs);
     if (unscanned.some((glob) => glob.match(repo))) continue;
+    // `run` decodes git's output as UTF-8, so a path byte that is not UTF-8 reads as U+FFFD and
+    // the path names no file on disk.
+    if (path.includes("\uFFFD")) {
+      fault(
+        annotation(
+          `clone gate: listed path ${repo} holds non-UTF-8 bytes and cannot be scanned`,
+          repo
+        )
+      );
+      continue;
+    }
+    let stat: Stats;
     try {
-      if (!statSync(abs).isFile()) continue;
+      stat = statSync(abs);
     } catch (error) {
       const code = (error as NodeJS.ErrnoException).code;
       if (code === "ENOENT" || code === "ENOTDIR") continue;
       fault(annotation(`clone gate: could not stat ${repo}: ${oneLine(String(error))}`, repo));
+      continue;
+    }
+    if (!stat.isFile()) continue;
+    if (stat.size > MAX_FILE_BYTES) {
+      fault(
+        annotation(
+          `clone gate: ${repo} is ${stat.size} bytes, above the ${MAX_FILE_BYTES}-byte limit that jscpd scans`,
+          repo
+        )
+      );
       continue;
     }
     files.push({ path, repo });
@@ -385,6 +422,7 @@ function updateBaseline(
 /** Part (1): jscpd over the listed files with the baseline on disk; each new clone is a fault. */
 function scan(jscpd: string, paths: readonly string[], top: string, fault: Fault): void {
   inRunDirectory((options, out) => {
+    // Paths after `--fail-on-new-clones` would be read as its optional number, so they come first.
     const done = run([
       jscpd,
       ...paths,
@@ -442,15 +480,28 @@ function scan(jscpd: string, paths: readonly string[], top: string, fault: Fault
 
 /** Part (2): each `jscpd:ignore-start` mark in the listed files says why on its own line. */
 function marks(files: readonly ScanFile[], fault: Fault): void {
+  const utf8 = new TextDecoder("utf-8", { fatal: true });
   let found = 0;
   let bare = 0;
   for (const file of files) {
-    let text: string;
+    let bytes: Uint8Array;
     try {
-      text = readFileSync(resolve(PACKAGE_DIR, file.path), "utf8");
+      bytes = readFileSync(resolve(PACKAGE_DIR, file.path));
     } catch (error) {
       fault(
         annotation(`clone marks: could not read ${file.repo}: ${oneLine(String(error))}`, file.repo)
+      );
+      continue;
+    }
+    let text: string;
+    try {
+      text = utf8.decode(bytes);
+    } catch {
+      fault(
+        annotation(
+          `clone marks: ${file.repo} is not valid UTF-8, so jscpd would skip it`,
+          file.repo
+        )
       );
       continue;
     }
