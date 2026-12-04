@@ -1873,16 +1873,15 @@ type PullRequest struct {
 	//
 	// The store keeps it in a table of its own, pull_request_settled_heads, one row for each head
 	// of the pull request's issue and branch (migration 20261120144241 says why, and
-	// 20261202072700 keys it by the branch), which only the whole reads load: PullRequest,
-	// PullRequestOfTask, MergePullRequest, TaskPullRequests, PullRequestOnBranch,
-	// PullRequestByNumber and PullRequestByBranch. A list read and a row read (PullRequestRow,
-	// MergePullRequestRow, TaskPullRequestRows, PullRequestRowOnBranch, PullRequestRowByNumber,
-	// PullRequestRowByBranch) load none of it and mark their records (readBy), which PutPullRequest
-	// refuses.
+	// 20261202072700 keys it by the branch), which only the whole reads load: PullRequestOfTask,
+	// MergePullRequest, TaskPullRequests, PullRequestOnBranch, PullRequestByNumber and
+	// PullRequestByBranch. A list read and a row read (MergePullRequestRow, TaskPullRequestRows,
+	// PullRequestRowOnBranch, PullRequestRowByNumber, PullRequestRowByBranch) load none of it and
+	// mark their records (readBy), which PutPullRequest refuses.
 	SettledHeads []Settlement
 	// readBy names the read that made the record with none of what it remembers - the list reads
-	// OpenPullRequests, OpenPullRequestsOnBase and PullRequestsOf, and the row reads
-	// PullRequestRow, MergePullRequestRow, TaskPullRequestRows, PullRequestRowOnBranch,
+	// OpenPullRequests, OpenPullRequestsOnBase, PullRequestsOf and ProjectionPullRequests, and the
+	// row reads MergePullRequestRow, TaskPullRequestRows, PullRequestRowOnBranch,
 	// PullRequestRowByNumber and PullRequestRowByBranch - and is "" for a record one of the whole
 	// reads made, or that no read made. Such a read loads neither SettledHeads nor HeadRun.Settled,
 	// so a write of its record would delete every remembered head: PutPullRequest refuses it,

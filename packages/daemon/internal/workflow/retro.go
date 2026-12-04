@@ -245,9 +245,10 @@ func (e *Engine) openRetroAfterClose(ctx context.Context, tx pgx.Tx, issue recor
 		RetroRun: plan.run, Task: retroAfterCloseTask(stood, at, topic)})
 }
 
-// taskPullRequest is issue's pull request row, nil for none, where plan hands the retro's agent its
-// task, which names it, and nil otherwise: what a root's leave, which reads no pull request of its
-// own, hands openRetroAfterClose.
+// taskPullRequest is the row of the issue's merge pull request, the one of the task that merges
+// (record.Store.MergePullRequestRow), nil for none, where plan hands the retro's agent its task,
+// which names it, and nil otherwise: what a root's leave, which reads no pull request of its own,
+// hands openRetroAfterClose.
 func (e *Engine) taskPullRequest(ctx context.Context, tx pgx.Tx, issue record.Issue, plan retroClosePlan) (*record.PullRequest, error) {
 	if !plan.handsTask() {
 		return nil, nil
