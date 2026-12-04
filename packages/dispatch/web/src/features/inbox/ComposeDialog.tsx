@@ -57,12 +57,14 @@ import {
   composerSend,
   composeSendKey,
   INBOX_COMPOSE_COMMENT_KEY,
+  useComposeMovedSends,
   useHeldSends,
 } from "../conversation/held-sends";
 import { DiscardDraftPrompt, type HostDraft } from "../conversation/MentionComposer";
 import {
   commandWithoutTextRefusal,
   deliveryPlan,
+  movedSendNote,
   requestFor,
   type SentRequest,
   sendAttempt,
@@ -583,6 +585,18 @@ export function ComposeDialog({ onClose }: { onClose: () => void }): ReactNode {
 
   const titleOf = (sessionId: string) => seen.current.get(sessionId)?.title;
   const oneAgent = one === undefined ? undefined : seen.current.get(one);
+  const movedSends = useComposeMovedSends(
+    oneSendKey,
+    one === undefined || oneAgent === undefined
+      ? undefined
+      : {
+          anchor: undefined,
+          edit: undefined,
+          owner: commentOwner ?? { kind: "session", sessionId: one },
+          replyTo: null,
+          statement: undefined,
+        }
+  );
 
   let composer: ReactNode = null;
   if (recipients.length === 0) {
@@ -753,6 +767,11 @@ export function ComposeDialog({ onClose }: { onClose: () => void }): ReactNode {
                 </ul>
               )}
               {composer}
+              {movedSends.map(({ id, request }) => (
+                <p className={`text-sm ${textSecondaryOnSurface}`} key={id} role="status">
+                  {movedSendNote(request)}
+                </p>
+              ))}
               {confirmingDiscard && !sending ? (
                 <DiscardDraftPrompt
                   onDiscard={() => closeIfIdle("discard")}
