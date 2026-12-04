@@ -1499,6 +1499,11 @@
       "count": 1
     }
   },
+  "packages/dispatch/web/src/features/issue/RelatedItems.tsx": {
+    "@typescript-eslint/switch-exhaustiveness-check": {
+      "count": 1
+    }
+  },
   "packages/dispatch/web/src/features/issue/RepoControl.tsx": {
     "sonarjs/cognitive-complexity": {
       "count": 1
