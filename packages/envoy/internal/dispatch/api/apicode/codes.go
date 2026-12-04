@@ -8,6 +8,14 @@
 // ORIGIN_REFUSED, QUERY_KEY_UNKNOWN and STATE_INVALID (TestV1CodesAreTheCodesOfC8a44f97 holds the
 // v1 pairs to the codes of c8a44f97, to those later merges on main added, and to the exceptions it
 // names, v1CodeExceptions). Most codes answer alike in both versions.
+//
+// Three kinds of code belong to no API version, so InV1 and InV2 are false for each. A server code
+// is answered off the API (the sign-in routes, the dashboard, the GitHub proxy, a test hook) under
+// one name and one status whatever the version (ServerName, ServerStatus). A frame code is the name
+// of a live-socket frame, which has no status (FrameName). A relayed code is the name and status
+// another system answered and Dispatch passes on (Relayed): it is made at the call that relays it,
+// from text this package never saw, so it is not in All, and a writer judges its shape
+// (IsValidCodeShape) before it writes it.
 package apicode
 
 import (
@@ -31,7 +39,27 @@ type Code struct {
 	// fromCall marks the code whose status is the call's rather than the code's
 	// (AnswerNotKept): its statuses are 0, and writeErrorAt writes it.
 	fromCall bool
+	// kind is what a code no API version answers is (serverKind, frameKind, relayedKind), and
+	// apiKind, the zero kind, for every other code, the zero Code among them. Such a code names
+	// itself in otherName and otherStatus (0 for a frame), and its name, status, v1Name and
+	// v1Status are empty, so InV1 and InV2 are false for it.
+	kind        codeKind
+	otherName   string
+	otherStatus int
 }
+
+// codeKind is the kind of a Code.
+type codeKind uint8
+
+const (
+	apiKind codeKind = iota
+	serverKind
+	frameKind
+	relayedKind
+)
+
+// maxCodeBytes is the longest wire name IsValidCodeShape accepts.
+const maxCodeBytes = 64
 
 // Name is the code /api/v2 answers, and "" for a code /api/v2 never answers.
 func (c Code) Name() string { return c.name }
@@ -56,11 +84,97 @@ func (c Code) InV2() bool { return c.name != "" }
 // StatusFromCall reports whether the code takes its status from the call that writes it.
 func (c Code) StatusFromCall() bool { return c.fromCall }
 
+// IsServer reports whether the code is a server code: one answered off the API under one name
+// and one status whatever the version (ServerName, ServerStatus).
+func (c Code) IsServer() bool { return c.kind == serverKind }
+
+// ServerName is the name a server code answers under, and "" for any other code.
+func (c Code) ServerName() string {
+	if c.kind != serverKind {
+		return ""
+	}
+	return c.otherName
+}
+
+// ServerStatus is the status a server code answers with, and 0 for any other code.
+func (c Code) ServerStatus() int {
+	if c.kind != serverKind {
+		return 0
+	}
+	return c.otherStatus
+}
+
+// IsFrame reports whether the code is a frame code: the name of a live-socket frame, which no
+// HTTP writer answers.
+func (c Code) IsFrame() bool { return c.kind == frameKind }
+
+// FrameName is the name a frame code carries, and "" for any other code.
+func (c Code) FrameName() string {
+	if c.kind != frameKind {
+		return ""
+	}
+	return c.otherName
+}
+
+// IsRelayed reports whether the code is a relayed code (Relayed).
+func (c Code) IsRelayed() bool { return c.kind == relayedKind }
+
+// RelayedName is the name a relayed code carries, as the other system wrote it, and "" for any
+// other code. It is not known to be a code's shape (IsValidCodeShape).
+func (c Code) RelayedName() string {
+	if c.kind != relayedKind {
+		return ""
+	}
+	return c.otherName
+}
+
+// RelayedStatus is the status a relayed code carries, as the other system answered it, and 0 for
+// any other code.
+func (c Code) RelayedStatus() int {
+	if c.kind != relayedKind {
+		return 0
+	}
+	return c.otherStatus
+}
+
+// IsValidCodeShape reports whether name has the shape of a code's name: upper-case ASCII letters,
+// digits and underscores, a letter first, at most 64 bytes. A relayed code's name comes from
+// another system, so its writer answers it only when it has this shape.
+func IsValidCodeShape(name string) bool {
+	if name == "" || len(name) > maxCodeBytes {
+		return false
+	}
+	for i := range len(name) {
+		switch c := name[i]; {
+		case 'A' <= c && c <= 'Z':
+		case i > 0 && ('0' <= c && c <= '9' || c == '_'):
+		default:
+			return false
+		}
+	}
+	return true
+}
+
 // IsZero reports whether c is the zero Code, which names no code.
 func (c Code) IsZero() bool { return c == Code{} }
 
-// String names the code by both of its pairs, for a test's or a log's message.
+// String names the code by both of its pairs, for a test's or a log's message. A server code is
+// named by its name and status, a frame code by its name, and a relayed code by its status and its
+// name where that has a code's shape: the name came from another system, and a message that holds
+// it must not hold what is no code's name.
 func (c Code) String() string {
+	switch c.kind {
+	case serverKind:
+		return fmt.Sprintf("server %s %d", c.otherName, c.otherStatus)
+	case frameKind:
+		return "frame " + c.otherName
+	case relayedKind:
+		name := c.otherName
+		if !IsValidCodeShape(name) {
+			name = "(not a code's shape)"
+		}
+		return fmt.Sprintf("relayed %s %d", name, c.otherStatus)
+	}
 	if c.IsZero() {
 		return "no code"
 	}
@@ -110,6 +224,25 @@ func v1Only(name string, status int) Code {
 // statusFromCall is a code both versions answer by one name, with the status its call names.
 func statusFromCall(name string) Code {
 	return declare(Code{name: name, v1Name: name, fromCall: true})
+}
+
+// server is a code answered off the API under one name and one status whatever the version.
+func server(name string, status int) Code {
+	return declare(Code{kind: serverKind, otherName: name, otherStatus: status})
+}
+
+// frame is the name of a live-socket frame, which carries no status.
+func frame(name string) Code {
+	return declare(Code{kind: frameKind, otherName: name})
+}
+
+// Relayed is the code of a refusal another system answered and Dispatch passes on, with the name
+// and status that system gave it. It is no declared code: it is made at the call that relays,
+// from text this package never saw, so it is not in All and no list of names holds it, and a
+// writer answers it only when name has a code's shape (IsValidCodeShape) and status is an HTTP
+// status.
+func Relayed(name string, status int) Code {
+	return Code{kind: relayedKind, otherName: name, otherStatus: status}
 }
 
 // The codes both versions answer alike: the name and the status the /api/v1 sites wrote.
@@ -826,4 +959,86 @@ var (
 	// ThreadRootless refuses a comment whose thread reaches no root comment within the replies the
 	// outbox walks up (maxThreadFollowDepth), which /api/v1 answers under the comment's code at 409.
 	ThreadRootless = v1Only("INVALID_COMMENT", http.StatusConflict)
+)
+
+// The server codes: the refusals written off the API, under one name and one status whatever the
+// version (ServerName, ServerStatus). No API version answers them, so InV1 and InV2 are false for
+// each, and the v1 list, the v2 code list and the OpenAPI document do not hold them. The router's
+// /auth routes, its dashboard files and its dev sign-in answer the first group; the GitHub proxy
+// answers the second, and the test hooks the third.
+var (
+	// SigninStartFailed is a sign-in /auth/start could not open: no random state or nonce, or a
+	// state cookie that could not be signed.
+	SigninStartFailed = server("SIGNIN_START_FAILED", http.StatusInternalServerError)
+	// AuthParamsInvalid is an /auth/callback that carries the issuer's error, lacks a code or a
+	// state, or carries a code longer than oidc.MaxCallbackCode.
+	AuthParamsInvalid = server("AUTH_PARAMS_INVALID", http.StatusBadRequest)
+	// AuthStateInvalid is an /auth/callback with no state cookie, or one that does not verify, has
+	// lapsed, or names another sign-in's state.
+	AuthStateInvalid = server("AUTH_STATE_INVALID", http.StatusBadRequest)
+	// SigninFailed is a code exchange the token endpoint answered with a 4xx, a 3xx, or a 2xx that
+	// names an error or holds no token; one that meets an issuer this process has not discovered,
+	// or that the endpoint could not answer, is SigninUnavailable.
+	SigninFailed = server("SIGNIN_FAILED", http.StatusBadGateway)
+	// SigninRecordFailed is a sign-in whose person could not be recorded or read back.
+	SigninRecordFailed = server("SIGNIN_RECORD_FAILED", http.StatusInternalServerError)
+	// SessionFailed is a session generation that could not be ensured or revoked.
+	SessionFailed = server("SESSION_FAILED", http.StatusInternalServerError)
+	// SigninSuperseded is a sign-in that another Google account's sign-in to the same address
+	// replaced while it was in flight.
+	SigninSuperseded = server("SIGNIN_SUPERSEDED", http.StatusConflict)
+	// SigninUnconfigured is a sign-in on a server whose sign-in issuer is not configured.
+	SigninUnconfigured = server("SIGNIN_UNCONFIGURED", http.StatusServiceUnavailable)
+	// EventHeadUnavailable says that no event id is proven final yet, which the page asks again
+	// for; EventHeadReadFailed is the event log's head that could not be read at all, which the
+	// page retries on its bounded rule.
+	EventHeadUnavailable = server("EVENT_HEAD_UNAVAILABLE", http.StatusServiceUnavailable)
+	EventHeadReadFailed  = server("EVENT_HEAD_READ_FAILED", http.StatusServiceUnavailable)
+	// DevSigninForbidden is a dev sign-in request from a peer that is not loopback or that carries
+	// a forwarding header; DevSigninInput is one without a login or with a next that names no page
+	// of the dashboard's origin.
+	DevSigninForbidden = server("DEV_SIGNIN_FORBIDDEN", http.StatusForbidden)
+	DevSigninInput     = server("DEV_SIGNIN_INPUT", http.StatusBadRequest)
+	// DashboardNotBuilt is a dashboard path on a server with no dashboard build to serve.
+	DashboardNotBuilt = server("DASHBOARD_NOT_BUILT", http.StatusNotFound)
+	// StaticNotFound is a file path no build holds, here or in the asset store.
+	StaticNotFound = server("STATIC_NOT_FOUND", http.StatusNotFound)
+	// StaticReadFailed is a dashboard file the filesystem failed to stat or read.
+	StaticReadFailed = server("STATIC_READ_FAILED", http.StatusInternalServerError)
+	// AssetStoreUnavailable is an asset store read that failed.
+	AssetStoreUnavailable = server("ASSET_STORE_UNAVAILABLE", http.StatusBadGateway)
+	// AssetStoreBusy is a retained asset refused at the memory cap or past its fetch bound.
+	AssetStoreBusy = server("ASSET_STORE_BUSY", http.StatusServiceUnavailable)
+
+	// The GitHub proxy's own refusals; any other answer of the proxy is GitHub's, passed through.
+	//
+	// MethodNotAllowed is a method the proxy does not take.
+	MethodNotAllowed = server("METHOD_NOT_ALLOWED", http.StatusMethodNotAllowed)
+	// GitHubPathRefused is a GitHub path the proxy does not serve.
+	GitHubPathRefused = server("GITHUB_PATH_REFUSED", http.StatusNotFound)
+	// GitHubTokenUnavailable is an installation token the proxy could not mint.
+	GitHubTokenUnavailable = server("GITHUB_TOKEN_UNAVAILABLE", http.StatusServiceUnavailable)
+	// GitHubUpstream is a read of GitHub that failed or that GitHub's answer could not serve.
+	GitHubUpstream = server("GITHUB_UPSTREAM", http.StatusBadGateway)
+	// GitHubRateLimited is a read GitHub refused for its rate limit.
+	GitHubRateLimited = server("GITHUB_RATE_LIMITED", http.StatusServiceUnavailable)
+
+	// The test hooks' refusals, beside TestHookFailed and StreamUnavailable, which both versions
+	// answer.
+	//
+	// TestHookTimeout is a test hook call whose time ran out before every acknowledgement came;
+	// TestHookUnavailable is one the database refused.
+	TestHookTimeout     = server("TEST_HOOK_TIMEOUT", http.StatusGatewayTimeout)
+	TestHookUnavailable = server("TEST_HOOK_UNAVAILABLE", http.StatusServiceUnavailable)
+)
+
+// The frame codes: the names the live socket's error frames carry. A frame has no status, and no
+// HTTP writer answers one (InV1 and InV2 are false, and a writer given a frame code answers 500
+// INTERNAL).
+var (
+	// InvalidFrame is a frame the live socket cannot read: a view of no known shape, or a resume
+	// seq that is not a decimal change position.
+	InvalidFrame = frame("INVALID_FRAME")
+	// TooManySubscriptions is a subscription past the socket's bound.
+	TooManySubscriptions = frame("TOO_MANY_SUBSCRIPTIONS")
 )
