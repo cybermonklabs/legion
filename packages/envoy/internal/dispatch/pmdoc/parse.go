@@ -383,6 +383,9 @@ func parseMarkdown(
 	rest := 0
 	if readFrontmatter {
 		front, rest, unclosedFrontmatter = parseFrontmatterBlock(source)
+		if front != nil && budget != nil && budget.elements.limit != 0 {
+			budget.elements.made++
+		}
 		at.line += bytes.Count(source[:rest], []byte("\n"))
 		at.server = max(0, at.server-rest)
 		source = source[rest:]

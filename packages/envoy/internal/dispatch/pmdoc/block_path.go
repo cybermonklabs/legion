@@ -208,7 +208,7 @@ func (d ValidDocument) TableRows() (map[string][]TableRow, error) {
 			}
 			return true
 		}
-		layout := layoutTable(spans, node)
+		layout := layoutTable(&renderer{spanBudget: maxSpanCells}, node)
 		cells, heads := make([][]string, len(node.Children)), make([][]int, len(node.Children))
 		for rowIndex, row := range node.Children {
 			cells[rowIndex], heads[rowIndex] = cellOpenings(row), layout.cellHeaders(node, rowIndex)
@@ -296,7 +296,7 @@ func (w *blockPathWalker) record(node *Node, id string, hasID bool, table *Table
 
 func (w *blockPathWalker) table(table *Node, id string, hasID bool) {
 	w.record(table, id, hasID, &TablePosition{ID: id})
-	layout := layoutTable(w.spans, table)
+	layout := layoutTable(&renderer{spanBudget: maxSpanCells}, table)
 	headers := make([]string, len(table.Children[0].Children))
 	for index, cell := range table.Children[0].Children {
 		headers[index] = oneLineText(cell)
@@ -322,7 +322,7 @@ func (w *blockPathWalker) table(table *Node, id string, hasID bool) {
 			if h := heads[rowIndex][column]; h >= 0 {
 				header = &headers[h]
 			}
-			position := &TablePosition{ID: id, Row: &ordinals[rowIndex], Column: &ordinals[column], Header: header, Cells: cells[rowIndex]}
+			position := &TablePosition{ID: id, Row: &ordinals[rowIndex], Column: &ordinals[column], Header: header, Cells: slices.Clone(cells[rowIndex])}
 			cellID, cellHasID := cell.Attrs[BlockIDAttr].(string)
 			w.stack = append(w.stack, BlockPathEntry{Type: cell.Type, ID: cellID, Index: column})
 			w.record(cell, cellID, cellHasID, position)

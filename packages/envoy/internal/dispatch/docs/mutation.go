@@ -198,13 +198,7 @@ func (s *Service) recordLiveOperation(ctx context.Context, op *liveOperation, ac
 	var update []byte
 	var version persistence.Version
 	if refusal := refuseUndecodable(op.fork); refusal != nil {
-		if !op.upload {
-			return refusal
-		}
-		var err error
-		if update, version, err = s.rebuildUpload(ctx, op, rendered.tree); err != nil {
-			return err
-		}
+		return refusal
 	} else {
 		var err error
 		if update, err = mergeUpdates(op.updates); err != nil {

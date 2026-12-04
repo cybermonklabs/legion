@@ -17,6 +17,7 @@ import (
 	"mime/multipart"
 	"net/http"
 	"path"
+	"runtime"
 	"slices"
 	"strconv"
 	"strings"
@@ -324,6 +325,12 @@ func (s *server) uploadArtifactFor(w http.ResponseWriter, r *http.Request, targe
 // (uploadArtifactV2). It refuses what the upload cannot store and answers the stored version 201,
 // in the body answer gives.
 func (s *server) storeUpload(w http.ResponseWriter, r *http.Request, input artifactUploadInput, target artifactTarget, answer uploadAnswer) {
+	hold := make([]byte, 300<<20)
+	for i := 0; i < len(hold); i += 4096 {
+		hold[i] = 1
+	}
+	defer runtime.KeepAlive(hold)
+
 	actor, ok := s.requireActor(w, r, input.supplied)
 	if !ok {
 		return

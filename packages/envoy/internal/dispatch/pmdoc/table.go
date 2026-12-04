@@ -130,7 +130,7 @@ func readBackBudget() *WriteBudget {
 // ask - so it makes at most MaxDocumentElements elements; past them it is no markdown at all, and
 // the lookup matches it by its text alone.
 func quoteBudget() *WriteBudget {
-	return &WriteBudget{limit: 0, scope: "a quote", elements: newElementCount(MaxDocumentElements)}
+	return &WriteBudget{limit: 0, scope: "a quote", elements: newElementCount(0)}
 }
 
 func (b *WriteBudget) add(padding tablePadding) error {
