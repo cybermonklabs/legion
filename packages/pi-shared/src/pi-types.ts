@@ -249,8 +249,9 @@ export interface AsyncJobDelivery {
  * Read out of Oh My Pi 18.16.0-sami.20261105-032528 (the fork's build of 2026-11-05), which builds
  * the extension context with `getContextUsage: () => this.#d()` over a session method answering
  * `{tokens: usedTokens, contextWindow, percent: usedTokens / contextWindow * 100}`. The pinned
- * build (18.18.6-sami.20261203-095017, `.omp-pin`) answers undefined only before its runner is
- * initialised, and `contextWindow: 0` for a model with no window or for no model at all.
+ * build (18.18.6-sami.20261204-164134, `.omp-pin`) returns undefined before the runner binds
+ * the host's context actions. After binding, `SessionStats.getContextUsage` returns
+ * `contextWindow: 0` if there is no model or its window is not positive and finite.
  * `percent` is nullable because the older build's status-line startup wiring answered
  * `{tokens: 0, contextWindow, percent: null}`: a reader of these figures handles a host that
  * reports a window and no percentage.
@@ -317,7 +318,7 @@ export interface AgentEndMessage {
    * provider failure, `length` a truncation. */
   readonly stopReason?: string;
   /** What the provider said about an `error` stop, when it said anything: Oh My Pi carries
-   * Anthropic's `stop_details` on its `AssistantMessage` (`packages/ai/src/types.ts:1528`,
+   * Anthropic's `stop_details` on `AssistantMessage.stopDetails` (`packages/ai/src/types.ts`,
    * `StopDetails` at `packages/ai/src/providers/anthropic-wire.ts:481-487`, at the pinned tag). */
   readonly stopDetails?: {
     readonly type?: string | null;
@@ -325,15 +326,14 @@ export interface AgentEndMessage {
     readonly explanation?: string | null;
   } | null;
   /** The error text of an `error` stop, which each provider writes its own way (`AssistantMessage`,
-   * `packages/ai/src/types.ts:1529-1535` at the pinned tag). `classifyProviderTurn`
+   * `packages/ai/src/types.ts:1531-1537` at the pinned tag). `classifyProviderTurn`
    * (`./provider-refusal`) reads it to tell a content filter from any other provider failure. */
   readonly errorMessage?: string;
   /** The HTTP status of the provider request an `error` stop failed on, where the provider gave
-   * one (`AssistantMessage.errorStatus`, `packages/ai/src/types.ts:1552-1553` of
-   * cybermonklabs/oh-my-pi at the pinned tag `v18.18.6-sami.20261203-095017`). The host copies this
-   * field into its `prompt_result`'s `httpStatus`
-   * (`packages/coding-agent/src/modes/rpc/rpc-prompt-results.ts:236` at that tag), and the
-   * turn-outcome report carries it as its own `httpStatus` (`packages/pi-legion/src/turn-outcome.ts`). */
+   * one (`AssistantMessage.errorStatus`, `packages/ai/src/types.ts:1554-1555` of
+   * cybermonklabs/oh-my-pi at the pinned tag `v18.18.6-sami.20261204-164134`). The host copies it
+   * to `prompt_result.error.httpStatus` (`rpc-prompt-results.ts`'s `promptError` at that tag).
+   * The outcome of a refused turn carries it if valid (`packages/pi-legion/src/turn-outcome.ts`). */
   readonly errorStatus?: number;
 }
 

@@ -676,9 +676,9 @@ export default function legionExtension(pi: PiApi): void {
   // Whether the host holds a message to go on with at a run's end, read for the activity report's
   // `agent_end` handler below and kept by the event: the runner hands every handler of one emit
   // the same event object but a context of its own (`createHandlerContext`,
-  // `extensibility/extensions/runner.ts:2009-2013` at the pinned tag). The host takes that message
-  // for its next turn without waiting on this emit (`agent-session.ts:7239`), and the runner
-  // awaits each of this entry's handlers before it calls the next (`runner.ts:2119-2120`), so a
+  // `extensibility/extensions/runner.ts`). The host takes that message for its next turn
+  // without waiting for `#settleAgentEnd`'s extension notification. The runner awaits each of
+  // this entry's handlers before it calls the next (`ExtensionRunner.#emitTo`), so a
   // read made once one of them has been awaited can find the message gone and take the end for a
   // turn closed with no pass. This handler reads it before anything else, so it must stay the
   // first `agent_end` handler this entry registers: one registered above it is awaited before
@@ -997,26 +997,24 @@ export default function legionExtension(pi: PiApi): void {
   //   and reports its wake (`continuationDropped`).
   // - A turn the host closes with no pass, whose pass was aborted, or whose pass the runner stopped
   //   waiting for, is reported at its `agent_end`, below (`endClosedTurn`). The pinned host runs
-  //   the pass at every end of a run it does not go on from (`STOP_CONTINUATION`, `:886-897`), a
-  //   reply that ended on tool calls and a compaction that blocked its own continuation among
-  //   them, but where an abort is in progress as the run settles (`:7256-7260`), and where, as the
-  //   pass is due, an abort is in progress, the session is disposed or the prompt generation moved
-  //   (`:7367-7375`).
+  //   the pass at terminal ends (`STOP_CONTINUATION` in `agent-session.ts`), including a reply
+  //   that ended on tool calls or a compaction that blocked its own continuation. It skips the
+  //   pass on abort, disposal or a moved prompt generation (`#settleStoppedAgentEnd` and
+  //   `#emitSessionStopEvent`).
   // - At an end the host goes on from, and at a subagent's run's end, `agent_end` reports nothing.
   //
   // A mark names the run whose pass set it (`sessionRuns`). Only that run's `agent_end` takes it
   // for a pass's report, and the session's next `agent_end` that is not a subagent's and sets no
   // `willContinue` takes it off, whichever run it names: an end the host goes on from keeps it for
   // the terminal end of the same run that follows it when no turn starts. The host emits a turn's
-  // `agent_end` once the pass has returned (`:7281-7282`, and `:7341-7352` for a pass it deferred
-  // on a background job), unless the runner stopped waiting for the pass: it stops on an abort of
-  // the pass and at its timeout
-  // (`raceHandlerWithTimeout`, `extensibility/extensions/runner.ts:336`), and the end then
+  // `agent_end` once the pass has returned (`AgentSession.#settleStoppedAgentEnd` and
+  // `#maybeFinishDeferredAgentEnd`). The runner stops waiting on abort or timeout
+  // (`raceHandlerWithTimeout` in `extensibility/extensions/runner.ts`), and the end then
   // reaches this entry while the pass still awaits the ladder. Such a pass reports nothing once
   // its await returns (`endedRuns`). The end does not always come either: after the deferred pass
   // of a run that waited on a background job, the host publishes the run's end only if no wake
-  // came during the pass and no run started (`:7347-7353`), and the mark such a pass left is that
-  // run's, so the next turn the host closes with no pass is still reported.
+  // came during the pass and no run started (`#maybeFinishDeferredAgentEnd`). The mark belongs
+  // to that run, so the next turn the host closes with no pass is still reported.
   const reportingStopPasses = new Map<string, object>();
   // The run each session is in, a new token at each of its `agent_start`s that is not a
   // subagent's (a session whose start this entry did not see gets one at its first pass), and the
@@ -1088,7 +1086,7 @@ export default function legionExtension(pi: PiApi): void {
     // after what the runner does before it reaches this entry: a handler of another extension the
     // runner reaches first runs before it and can await, and so can the runner's own wait for this
     // entry's delivery turn while an earlier event of this entry is still being handled
-    // (`extensibility/extensions/runner.ts:2104-2116` at the pinned tag).
+    // (`ExtensionRunner.#emitTo`).
     const pendingMessages = pendingAtEnd.has(event);
     const sessionID = context.sessionManager.getSessionId();
     // A subagent's run is no turn of this session's: it takes no mark off and sends no activity
