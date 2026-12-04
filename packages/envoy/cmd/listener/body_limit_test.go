@@ -52,7 +52,12 @@ type bodyLimitRig struct {
 
 func newBodyLimitRig(t *testing.T) *bodyLimitRig {
 	t.Helper()
-	client := setupPublishTestClient(t)
+	// Every bound of a request this rig serves runs on fake, which nothing moves: the routes'
+	// (listenerDeps.clock), the Slack answer budget's and the bus's acknowledgement bound. The
+	// rows assert what a body of each size is answered, not how soon, so a loaded machine ends no
+	// request (body_limit at the limit, merge-group runs 46921937800 and 47147023246).
+	fake := clocktest.New(time.Unix(1_700_000_000, 0))
+	client := setupPublishTestClient(t, bus.WithPublishAcknowledgementClock(fake))
 	registry, sessions := openRouteTestRegistries(t, client)
 	ctx := testwait.Context(t)
 	legionAgents, err := legionagents.Open(ctx, client.Conn, legionagents.WithReplicas(1))
@@ -66,7 +71,6 @@ func newBodyLimitRig(t *testing.T) *bodyLimitRig {
 	t.Cleanup(ciStore.StopWatch)
 	logs := &cmdtest.LockedBuffer{}
 	v1 := http.NewServeMux()
-	fake := clocktest.New(time.Unix(1_700_000_000, 0))
 	consumers := setupSessionConsumers(t, client)
 	consumers.clock = fake
 	registerV1Routes(v1, withPublishRoute(t, &listenerDeps{
@@ -81,7 +85,7 @@ func newBodyLimitRig(t *testing.T) *bodyLimitRig {
 		GitHub:     &webhook.GitHubWebhook{Secret: webhookSecret, MentionTrigger: "@legion"},
 		Slack:      &webhook.SlackWebhook{Secret: webhookSecret},
 		BodyBudget: webhook.DefaultBodyBudget,
-	}, nil, webhook.WithSlackClock(fake))
+	}, nil, webhook.WithSlackClock(fake), webhook.WithSlackAnswerClock(fake))
 	gate := newStartingGate("webhook", logging.New("test"))
 	openWebhooks(gate, hooks, client, ciStore)
 	var webhookPaths []string
