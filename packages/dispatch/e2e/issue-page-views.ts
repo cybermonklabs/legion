@@ -208,17 +208,41 @@ export async function pressChord(page: Page, keys: readonly string[]): Promise<v
   }
 }
 
-/** Scrolls the document so `top` of it stands at the top of the screen, as a reader's scroll
- *  does, and waits two frames for what sticks to follow. */
+/** Scrolls the document so `top` of it stands at the top of the screen (or as far as it
+ *  scrolls), as a reader's scroll does, and waits until it has stood there for two frames, for
+ *  what sticks to follow. A scroll the page was still to make lands after a single `scrollTo`: a
+ *  row's turn of the wheel just before, while the page draws its rows in chunks, left B1's page
+ *  at 1 px where it was put at 0 (at 94d65d1a), so the place is set again until it holds. */
 export async function scrollDocumentTo(page: Page, top: number): Promise<void> {
   await page.evaluate(async (y) => {
-    window.scrollTo(0, y);
-    for (let frame = 0; frame < 2; frame += 1) {
+    const frame = async () => {
       const drawn = Promise.withResolvers<void>();
       requestAnimationFrame(() => drawn.resolve());
       await drawn.promise;
+    };
+    const wanted = () =>
+      Math.max(0, Math.min(y, document.documentElement.scrollHeight - window.innerHeight));
+    for (let attempt = 0; attempt < 20; attempt += 1) {
+      window.scrollTo(0, y);
+      await frame();
+      await frame();
+      if (Math.abs(window.scrollY - wanted()) < 1) return;
     }
+    throw new Error(`the document never stood at ${y} px: it stands at ${window.scrollY} px`);
   }, top);
+}
+
+/** A reader's turn of the wheel, 1 px down, once the page has scrolled by it: `mouse.wheel`
+ *  returns before the scroll it makes lands, which a page drawing its rows in chunks makes later,
+ *  and a place set before it lands is moved by it. */
+export async function turnWheel(page: Page): Promise<void> {
+  const before = await page.evaluate(() => window.scrollY);
+  await page.mouse.wheel(0, 1);
+  await expect
+    .poll(() => page.evaluate(() => window.scrollY), {
+      message: "the turn of the wheel never scrolled the page",
+    })
+    .not.toBe(before);
 }
 
 /** The document's height less the screen's: how far down it scrolls. */

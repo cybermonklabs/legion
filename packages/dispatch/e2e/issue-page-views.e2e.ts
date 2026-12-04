@@ -298,6 +298,7 @@ import {
   tallStandings,
   textBoxCount,
   threadsHeaderCounts,
+  turnWheel,
   VIEW_BODIES,
   VIEWS,
   type View,
@@ -3996,7 +3997,7 @@ async function expectBackToReadersPlace(
     // A turn of the wheel first, the reader's own act, which ends whatever the page's opening
     // holds on the screen - the question it lands on where one waits on the reader - as the
     // reader's own scroll does; then the page put where the case reads it.
-    await page.mouse.wheel(0, 1);
+    await turnWheel(page);
     await scrollDocumentTo(page, middle ? (await scrollRoom(page)) / 2 : 0);
     const had = middle ? await rowAtColumnTop(page) : null;
     if (middle) {
@@ -4217,7 +4218,7 @@ async function expectIndexPressWritesOneEntry(
   await openView(page, seed, view);
   // A turn of the wheel first, the reader's own act, which ends whatever the page's opening holds
   // on the screen; then the page put at its middle.
-  await page.mouse.wheel(0, 1);
+  await turnWheel(page);
   await scrollDocumentTo(page, (await scrollRoom(page)) / 2);
   const had = await rowAtColumnTop(page);
   expect(had, `no row stands at the column's top at ${view}'s middle`).not.toBeNull();
