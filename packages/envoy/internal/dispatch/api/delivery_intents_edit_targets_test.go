@@ -60,7 +60,10 @@ func TestACommentEditNamingMoreTargetsThanACreateTakesIsStoredAsAtTheBase(t *tes
 		if got.Code != http.StatusOK {
 			t.Fatalf("GET /api/v1/comments/%s: status=%d body=%s", created.ID, got.Code, got.Body.String())
 		}
-		read := decodeBody[mentionedCommentRead](t, got)
+		// GET /api/v1/comments/{id} answers the comment beside its replies (commentRead).
+		read := decodeBody[struct {
+			Comment mentionedCommentRead `json:"comment"`
+		}](t, got).Comment
 		if read.Body != body {
 			t.Errorf("after PATCH %s{id} the comment's body reads %q, want the text the edit sent", route, read.Body)
 		}
