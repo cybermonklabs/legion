@@ -1,0 +1,159 @@
+package api
+
+import (
+	"errors"
+	"fmt"
+	"net/http"
+
+	"github.com/jackc/pgx/v5"
+	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
+	"github.com/sjawhar/envoy/internal/dispatch/refs"
+)
+
+// The limit on the outer read stops the recursive walk without sorting or aggregating its
+// whole result. Carrying the row's values through the walk avoids a second read of each issue.
+var issueMapWalkStatement = `
+	with recursive map_subtree as (
+		select i.key, i.parent_key, i.title, i.status, i.priority, i.rank,
+		       ` + issueClaimColumns + `, i.updated_at, 1 as depth
+		from issues i where i.parent_key = $1
+		union
+		select i.key, i.parent_key, i.title, i.status, i.priority, i.rank,
+		       ` + issueClaimColumns + `, i.updated_at, s.depth + 1
+		from issues i join map_subtree s on i.parent_key = s.key
+		where s.depth < ` + parentDepthCapSQL + `
+	)
+	select * from map_subtree limit $2`
+
+var issueMapPrioritiesStatement = `
+	with recursive subjects as (select unnest($1::text[]) as key),
+	` + refs.IssuePriorityTermsOver("subjects", "priority_resolved") + `
+	select i.key, i.priority, ` + refs.IssuePriorityColumns + `
+	from subjects s join issues i on i.key = s.key
+	` + refs.IssuePriorityJoinOn("i.key")
+
+type issueMapTooLarge struct {
+	Code  string `json:"code"`
+	Error string `json:"error"`
+	Found int    `json:"found"`
+	Limit int    `json:"limit"`
+}
+
+func (s *server) getIssueMap(w http.ResponseWriter, r *http.Request) {
+	if !s.requireAuthenticated(w, r) {
+		return
+	}
+	ctx, key := r.Context(), r.PathValue("key")
+	pool := s.deps.Store.Pool
+	nodes := []issueMapNode{}
+	indexes := map[string]int{}
+	var walked, drawn []string
+	first := &pgx.Batch{}
+	first.Queue(`select key from issues where key = $1`, key).QueryRow(func(row pgx.Row) error {
+		var found string
+		err := row.Scan(&found)
+		if errors.Is(err, pgx.ErrNoRows) {
+			return errorf(apicode.IssueNotFound, "issue not found")
+		}
+		return err
+	})
+	first.Queue(issueMapWalkStatement, key, s.issueMapWalkLimit+1).Query(func(rows pgx.Rows) error {
+		for rows.Next() {
+			var node issueMapNode
+			var claim claimScan
+			var depth int
+			if err := rows.Scan(&node.Key, &node.Parent, &node.Title, &node.Status,
+				&node.Priority, &node.Rank, &claim.actor, &claim.at, &node.UpdatedAt, &depth); err != nil {
+				return err
+			}
+			var err error
+			node.Claim, err = claim.resolve(node.Key)
+			if err != nil {
+				return err
+			}
+			indexes[node.Key] = len(nodes)
+			nodes = append(nodes, node)
+			walked = append(walked, node.Key)
+			if depth <= 2 {
+				drawn = append(drawn, node.Key)
+			}
+		}
+		return rows.Err()
+	})
+	if err := pool.SendBatch(ctx, first).Close(); err != nil {
+		s.writeHandlerError(w, r, err)
+		return
+	}
+	if len(nodes) > s.issueMapWalkLimit {
+		code, status := refusalPair(r, apicode.MapTooLarge)
+		WriteJSON(w, status, issueMapTooLarge{Code: code,
+			Error: fmt.Sprintf("issue map walk found %d issues, above the limit of %d", len(nodes), s.issueMapWalkLimit),
+			Found: len(nodes), Limit: s.issueMapWalkLimit})
+		return
+	}
+	if len(drawn) == 0 || len(drawn) > issueMapCardBound {
+		WriteJSON(w, http.StatusOK, layoutIssueMap(key, nodes, nil, nil))
+		return
+	}
+
+	var links []issueMapLink
+	outsideKeys := map[string]bool{}
+	second := &pgx.Batch{}
+	second.Queue(issueMapPrioritiesStatement, drawn).Query(func(rows pgx.Rows) error {
+		for rows.Next() {
+			var cardKey string
+			var priority, resolved *int
+			var source *string
+			if err := rows.Scan(&cardKey, &priority, &resolved, &source); err != nil {
+				return err
+			}
+			node := &nodes[indexes[cardKey]]
+			node.Priority, node.ResolvedPriority, node.PriorityFrom = priority, resolved, source
+		}
+		return rows.Err()
+	})
+	second.Queue(`select issue_key, target_key from issue_links
+		where kind = 'blocked_by' and issue_key = any($1::text[])`, walked).Query(func(rows pgx.Rows) error {
+		for rows.Next() {
+			var link issueMapLink
+			if err := rows.Scan(&link.Waiter, &link.Target); err != nil {
+				return err
+			}
+			links = append(links, link)
+			if _, reached := indexes[link.Target]; !reached {
+				outsideKeys[link.Target] = true
+			}
+		}
+		return rows.Err()
+	})
+	if err := pool.SendBatch(ctx, second).Close(); err != nil {
+		s.writeHandlerError(w, r, err)
+		return
+	}
+	outside := map[string]issueMapOutsideIssue{}
+	if len(outsideKeys) > 0 {
+		keys := make([]string, 0, len(outsideKeys))
+		for outsideKey := range outsideKeys {
+			keys = append(keys, outsideKey)
+		}
+		rows, err := pool.Query(ctx, `select key, title, status from issues where key = any($1::text[])`, keys)
+		if err != nil {
+			s.writeHandlerError(w, r, err)
+			return
+		}
+		defer rows.Close()
+		for rows.Next() {
+			var issue issueMapOutsideIssue
+			if err := rows.Scan(&issue.Key, &issue.Title, &issue.Status); err != nil {
+				s.writeHandlerError(w, r, err)
+				return
+			}
+			outside[issue.Key] = issue
+		}
+		if err := rows.Err(); err != nil {
+			s.writeHandlerError(w, r, err)
+			return
+		}
+	}
+	WriteJSON(w, http.StatusOK, layoutIssueMap(key, nodes, links, outside))
+}

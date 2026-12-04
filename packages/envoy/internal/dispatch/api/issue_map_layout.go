@@ -14,9 +14,9 @@ import (
 const issueMapCardBound = 200
 
 // issueMapNode is one issue of the subtree below the map's root, as the route's walk reads it.
-// Parent is the key of the issue above it, the root's own key for a child. Priority and
-// ResolvedPriority are the issue read's, resolved in SQL; the layout reads them only for the
-// drawn cards.
+// Parent is the key of the issue above it, the root's own key for a child. Priority,
+// ResolvedPriority and PriorityFrom are the issue read's, resolved in SQL; the layout reads
+// them only for drawn cards.
 type issueMapNode struct {
 	Key              string
 	Parent           string
@@ -24,6 +24,7 @@ type issueMapNode struct {
 	Status           string
 	Priority         *int
 	ResolvedPriority *int
+	PriorityFrom     *string
 	Rank             string
 	Claim            *model.IssueClaim
 	UpdatedAt        time.Time
@@ -66,6 +67,7 @@ type issueMapCard struct {
 	Status           string            `json:"status"`
 	Priority         *int              `json:"priority"`
 	ResolvedPriority *int              `json:"resolved_priority"`
+	PriorityFrom     *string           `json:"priority_from"`
 	SubtreeDone      int               `json:"subtree_done"`
 	SubtreeTotal     int               `json:"subtree_total"`
 	ActiveAt         time.Time         `json:"active_at"`
@@ -147,7 +149,7 @@ func layoutIssueMap(root string, nodes []issueMapNode, links []issueMapLink, out
 		place := places[node.Key]
 		if place.depth <= 2 {
 			card := &issueMapCard{Key: node.Key, Title: node.Title, Status: node.Status,
-				Priority: node.Priority, ResolvedPriority: node.ResolvedPriority, Claim: node.Claim}
+				Priority: node.Priority, ResolvedPriority: node.ResolvedPriority, PriorityFrom: node.PriorityFrom, Claim: node.Claim}
 			cards[node.Key], ranks[node.Key] = card, node.Rank
 			if place.depth == 1 {
 				children = append(children, node.Key)

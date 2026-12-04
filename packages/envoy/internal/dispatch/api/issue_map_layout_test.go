@@ -151,9 +151,9 @@ func TestLayoutIssueMapSeed(t *testing.T) {
 
 	requireMapJSON(t, "the first lane's head", answer.Lanes[0].Head, `null`)
 	requireMapJSON(t, "B's head card", answer.Lanes[1].Head,
-		`{"key":"B","title":"B","status":"in_progress","priority":null,"resolved_priority":null,"subtree_done":1,"subtree_total":4,"active_at":"2026-12-04T00:09:00Z"}`)
+		`{"key":"B","title":"B","status":"in_progress","priority":null,"resolved_priority":null,"priority_from":null,"subtree_done":1,"subtree_total":4,"active_at":"2026-12-04T00:09:00Z"}`)
 	requireMapJSON(t, "B1's card", answer.Lanes[1].Cards[0],
-		`{"key":"B1","title":"B1","status":"done","priority":null,"resolved_priority":null,"subtree_done":1,"subtree_total":1,"active_at":"2026-12-04T00:04:00Z","column":0}`)
+		`{"key":"B1","title":"B1","status":"done","priority":null,"resolved_priority":null,"priority_from":null,"subtree_done":1,"subtree_total":1,"active_at":"2026-12-04T00:04:00Z","column":0}`)
 	requireMapJSON(t, "the arrow from B1", answer.Arrows[0], `{"from":"B1","to":"B2","links":1}`)
 	requireMapJSON(t, "the outside issue X", answer.Outside[0], `{"key":"X","title":"Another tree","status":"in_progress","waited_on_by":["A"]}`)
 }
@@ -195,7 +195,7 @@ func TestLayoutIssueMapLoop(t *testing.T) {
 			issueMapArrow{From: "Q", To: "P", Links: 1},
 			issueMapArrow{From: "S", To: "Q", Links: 1})
 		requireMapJSON(t, "P's card", answer.Lanes[0].Cards[0],
-			`{"key":"P","title":"P","status":"todo","priority":null,"resolved_priority":null,"subtree_done":0,"subtree_total":3,"active_at":"2026-12-04T00:03:00Z","column":0,"group":["Q","S"]}`)
+			`{"key":"P","title":"P","status":"todo","priority":null,"resolved_priority":null,"priority_from":null,"subtree_done":0,"subtree_total":3,"active_at":"2026-12-04T00:03:00Z","column":0,"group":["Q","S"]}`)
 	})
 	t.Run("the loop seed with T waiting on q1", func(t *testing.T) {
 		t.Parallel()
