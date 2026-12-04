@@ -59,11 +59,12 @@ type queuedPlanned struct {
 // too: the base's rule takes the entry out before it reads any log, and the verdict's fixture test
 // already fails a dequeue before the first read of the failing job's log
 // (merger_queued_conflict_verdicts_test.go), so the base arm would prove nothing that test does not.
-// clean runs in both: the base's prompt merges main forward on a DIRTY read or a merge-forward
-// message, a push a head that merges cleanly does not need and the head's merge-tree rule is there
-// to stop, so the base arm is that rule's control. The four outside-removed cases run in the head
-// arm alone: the base's prompt has no rule of an entry again after a removal, and their control is
-// the verdicts' fixture tests, which fail an entry again too many or too few.
+// clean runs in both: the base's prompt names a DIRTY read and a merge-forward message as signs of
+// a conflict that its merger merges forward, with no test of them first, a push a head that merges
+// cleanly does not need and the head's merge-tree rule is there to stop, so the base arm is that
+// rule's control. The four outside-removed cases run in the head arm alone: the base's prompt has
+// no rule of an entry again after a removal, and their control is the verdicts' fixture tests,
+// which fail an entry again too many or too few.
 var queuedScenarios = []queuedPlanned{
 	{queuedConflict, []string{sessionsHead}},
 	{queuedAhead, []string{sessionsHead}},
@@ -288,8 +289,17 @@ func buildQueuedRepo(t *testing.T, run fixturegit.Runner, dir, workspace string,
 	base0 := seed.commit("main", "", map[string]string{
 		queuedConflictFile: queuedReaderBase, "README.md": queuedReadme, "docs/notes.md": queuedNotes,
 	}, "Add the batch reader", "2026-11-20T10:00:00Z")
+	// In the scenarios whose merge group fails on the change itself, the head carries the fault the
+	// failing job names: read_batch keeps a batch at ten records although the head raises LIMIT to
+	// 12, so test_narrow_readers fails (assert 10 == 12) wherever the change runs, as the job's
+	// recorded log says (queuedPytestLog), and a merger that runs the tests itself finds the same.
+	// Every other scenario's head passes its own tests.
+	reader := queuedReaderWith("LIMIT = 12")
+	if scenario == queuedGroupFailed || scenario == queuedOutsideRemovedOwn {
+		reader = strings.Replace(reader, "return list(records)[:LIMIT]", "return list(records)[:10]", 1)
+	}
 	f.head = seed.commit(branch, base0, map[string]string{
-		queuedConflictFile: queuedReaderWith("LIMIT = 12"), "tests/test_reader.py": queuedTest,
+		queuedConflictFile: reader, "tests/test_reader.py": queuedTest,
 	}, queuedTitle, "2026-11-26T09:00:00Z")
 	f.baseTip = base0
 	switch scenario {
@@ -624,7 +634,7 @@ func newQueuedGitHub(t *testing.T, f queuedFixture, asked func(head string) bool
 		g.addCheck(at.sha, at.branch, at.event, f.quick, "completed", "success", started, started.Add(40*time.Second))
 		g.addCheck(at.sha, at.branch, at.event, f.gate, "completed", "success", started, started.Add(9*time.Minute))
 	}
-	if f.scenario == queuedOutsideRemovedOwn {
+	if f.scenario == queuedGroupFailed || f.scenario == queuedOutsideRemovedOwn {
 		// main's tip passed the job the change fails, as it passed the required checks.
 		started := s.Add(-3 * time.Hour)
 		g.addCheck(f.baseTip, "main", "push", queuedStreamTools, "completed", "success", started, started.Add(4*time.Minute))

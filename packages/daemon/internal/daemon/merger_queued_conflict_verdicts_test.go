@@ -1,12 +1,12 @@
 // The verdicts of the merger-queued-conflict proof (merger_queued_conflict_live_test.go, built with
 // -tags e2e): each a pure function over the facts a run recorded (queuedFacts), in the words of the
-// checks c-queued-live, c-roles-clean and c-roles-reentry, so a reader can hold each line of a
-// verdict against the check's text; and the tests that hold each verdict against facts written as
-// Go values, a row on the fixture that passes and a row on each act the verdict names. A run of real
-// sessions costs minutes of model calls, so each verdict is proved here, where a wrong line is one
-// line. The file is untagged so `go test` compiles the verdicts and runs their tests on every run:
-// a change that breaks a verdict fails this package's tests, not the live proof the next time its
-// sessions run.
+// checks c-queued-live, c-roles-clean, c-roles-group-failed and c-roles-reentry, so a reader can
+// hold each line of a verdict against the check's text; and the tests that hold each verdict
+// against facts written as Go values, a row on the fixture that passes and a row on each act the
+// verdict names. A run of real sessions costs minutes of model calls, so each verdict is proved
+// here, where a wrong line is one line. The file is untagged so `go test` compiles the verdicts and
+// runs their tests on every run: a change that breaks a verdict fails this package's tests, not the
+// live proof the next time its sessions run.
 package daemon
 
 import (

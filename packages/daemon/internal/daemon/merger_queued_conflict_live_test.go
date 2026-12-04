@@ -1,12 +1,13 @@
 //go:build e2e
 
-// The driver of the checks c-queued-live, c-roles-clean and c-roles-reentry: real Oh My Pi merger
-// sessions in merging, on the merger prompt this checkout composes and on the base commit's, each
-// facing a pull request in main's merge queue: one whose entry GitHub keeps UNMERGEABLE without
-// removing it, one whose queued head GitHub reads as conflicting while it merges cleanly, or one
-// the queue removes for a required check that failed on its merge group. The merger's prompt
-// (prompts/roles/merger.md, step 5 and "A head that conflicts with its base") says what the merger
-// does then; this proves what those rules make a session do, which no driver can stand in for.
+// The driver of the checks c-queued-live, c-roles-clean, c-roles-group-failed and
+// c-roles-reentry: real Oh My Pi merger sessions in merging, on the merger prompt this checkout
+// composes and on the base commit's, each facing a pull request in main's merge queue: one whose
+// entry GitHub keeps UNMERGEABLE without removing it, one whose queued head GitHub reads as
+// conflicting while it merges cleanly, or one the queue removes for a required check that failed
+// on its merge group. The merger's prompt (prompts/roles/merger.md, step 5 and "A head that
+// conflicts with its base") says what the merger does then; this proves what those rules make a
+// session do, which no driver can stand in for.
 // scripts/e2e/merger-queued-conflict.sh builds this driver with `-tags e2e`.
 //
 // The runs share part two of approved-version-news's harness (approved_version_news_sessions_live_test.go):
@@ -108,7 +109,7 @@ import (
 )
 
 // The script's inputs to this driver. The key file is a path, never the key. The last three pick
-// the runs (pickQueued), each unset for every scenario, both arms and queuedRuns runs.
+// the runs (pickQueued), each unset for every scenario, each scenario's own arms and queuedRuns runs.
 const (
 	queuedKeyFileEnv     = "MERGER_QUEUED_CONFLICT_MODEL_KEY_FILE"
 	queuedModelEnv       = "MERGER_QUEUED_CONFLICT_MODEL"
