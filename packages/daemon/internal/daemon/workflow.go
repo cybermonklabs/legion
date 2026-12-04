@@ -462,13 +462,13 @@ type appCallBounds struct {
 // boot waits 2 min 20 s (five 15 s attempts and 65 s between them) before it refuses, naming the
 // last failure. The API listens only after the key proof, so /healthz is refused meanwhile; the
 // rest of a boot takes a second or two, which leaves a boot that passes on the last attempt inside
-// the 180 s Stage 3 gives a daemon to answer /healthz. A wait for GitHub's rate limit is none of
-// these attempts: it lasts until the time GitHub names, within the start's own bound (appAttempt,
-// rateLimits). Of that policy, a wait lasts at most an hour, the window of GitHub's REST limit, so
-// a spent counter is waited until its reset and a Retry-After longer than that is not waited
-// whole. All waits of one start end 70 minutes after the first, the hour and ten minutes more:
-// the refusals of 2026-11-14 and 2026-11-15 ended 5.6 to 13.9 minutes after the first exit. A
-// refusal that names no time waits a minute, the least GitHub's REST documentation gives.
+// the 180 s `claude-backend-tmux.sh` gives a daemon to answer /healthz. A wait for GitHub's rate
+// limit is none of these attempts: it lasts until the time GitHub names, within the start's own
+// bound (appAttempt, rateLimits). Of that policy, a wait lasts at most an hour, the window of
+// GitHub's REST limit, so a spent counter is waited until its reset and a Retry-After longer than
+// that is not waited whole. All waits of one start end 70 minutes after the first, the hour and ten
+// minutes more: the refusals of 2026-11-14 and 2026-11-15 ended 5.6 to 13.9 minutes after the first
+// exit. A refusal that names no time waits a minute, the least GitHub's REST documentation gives.
 func productionAppCalls() appCallBounds {
 	return appCallBounds{
 		attempt:    15 * time.Second,
@@ -919,18 +919,26 @@ func openWorkflow(ctx context.Context, cfg config.Config, st *store.Store, proje
 	engineCfg.ExperimentSource = source
 	w.engine = workflow.New(w.records, engineCfg, log)
 	w.admission = workflowAdmission(w.records, w.engine, cfg, clock, log)
+	// The tick's slots reading counts a holder `stopped` for a claim nothing will wake, judged as
+	// `legion state` judges it (workflow.Stranded), and a released claim is judged by the wakes
+	// of its released pod, which only the store of this daemon holds (strandedReleaseWakes).
+	releaseToken, err := claim.ProjectToken(cfg.Project)
+	if err != nil {
+		return nil, err
+	}
+	w.admission.UseReleasedWakes(func(ctx context.Context, tx pgx.Tx, claims []supervise.Claim) ([]workflow.ReleasedWake, error) {
+		return strandedReleaseWakes(ctx, st, tx, releaseToken, claims, clock().UTC())
+	})
 	// Every admission pass that judges the block reports the next linger deadline it reads, and
 	// the daemon's one timer for it runs a pass then (wakeAtLingerDeadlines, which run starts). A
 	// pass reports only with the state events on, which the boot turns on after this.
 	w.lingerWake = newLingerWake()
 	w.admission.UseLingerWake(w.lingerWake.arm)
-	// The mirror runs before both deciders, and that order is load-bearing. The engine decides
-	// whether to start a child and admission whether to admit a root inside this same
-	// transaction, from the mirror's rows, so the row an event carries must already be written
-	// when they look. Neither could write it itself: the engine returns early on an event whose
-	// sequence or status it has already seen (Engine.dispatchIssue), which is exactly the
-	// blocked-by-only edit this mirror exists for, and admission runs second in any case.
-	w.handlers, w.reviewAppLogin = []intake.Handler{blockers.NewMirror(w.records, cfg.Project), w.engine, w.admission}, reviewAppLogin
+	// The chain and why its order is load-bearing are admit.Handlers'. Neither decider could write
+	// the mirror row itself: the engine returns early on an event whose sequence or status it has
+	// already seen (Engine.dispatchIssue), which is exactly the blocked-by-only edit the mirror
+	// exists for, and admission runs second in any case.
+	w.handlers, w.reviewAppLogin = admit.Handlers(w.records, cfg.Project, w.engine, w.admission), reviewAppLogin
 	w.gatedSteps = cfg.Gates.Steps()
 	// The boot records itself, with the reset after an earlier release's boot, before its first
 	// write of a record and before any fact (recordBoot). A step after it that fails stamps the row
@@ -1763,7 +1771,7 @@ func (w *workflowRuntime) retroAfterCloseHolds(ctx context.Context, key string, 
 }
 
 // phaseRole answers supervise's Deps.PhaseRole from the issue record: the worker of key's first
-// step that takes work (workflow.FirstOpenStep, which reads the running steps with the issue),
+// step that takes work (record.Issue.FirstOpenStep, which reads the running steps with the issue),
 // which the pod start gate puts first among the starts no request
 // raised — deaths, a roles container's restart, a pod an update round replaced
 // (dispatch://INFRA-5297/spec R3). An issue in a phase the architect works (admitted, accepting)
@@ -1779,7 +1787,7 @@ func (w *workflowRuntime) phaseRole(ctx context.Context, key string) (claim.Role
 	if issue == nil {
 		return "", nil
 	}
-	if open, ok := workflow.FirstOpenStep(*issue); ok {
+	if open, ok := issue.FirstOpenStep(); ok {
 		return open.Role, nil
 	}
 	return "", nil
@@ -2754,6 +2762,9 @@ func (w *workflowRuntime) attachIdleRelease(supervision *supervision) {
 	})
 	w.idleRepositoryDrifted = supervision.podRepositoryDrifted
 	w.outbox.backstop = releaseBackstop(supervision.cfg)
+	// The idle rule for a pod with no live claim runs, so it ends a start's wait for a pod built
+	// before the start's role (outbox.idleReleases).
+	w.outbox.idleReleases = true
 }
 
 // replayTerminal applies the ready or failure fact of every stored claim in either state that no

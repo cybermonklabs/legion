@@ -25,7 +25,11 @@ The kind check keeps the name after the rollback, and the rollback needs no stat
 The tables `step_starts` and `step_starts_rollback` and the function `step_run_witness` (`20261117004117_step_starts`) stay in place: an earlier release names none of them in a statement, so that release boots with them and their rows there.
 `step_starts` holds the count of the starts of each step of each issue, which carries a record's id from the step's start to its end (`StepID` in `internal/workflow/steps.go`), and the mark that gives each run one end.
 An earlier release starts and ends steps and counts none of them, so the rollback keeps in `step_starts_rollback` what the roll forward needs to tell the runs this release counted from the ones it did not: for each issue with a row in `step_starts`, its tree, its witness (`step_run_witness`) and the moment of the rollback.
-Run this with every daemon of the database stopped, before the earlier image is pinned, and before the block of any older release, each in its file of [`docs/rollbacks/`](README.md) or in [Pinning a release that drops what a running pod still uses](../kubernetes.md#pinning-a-release-that-drops-what-a-running-pod-still-uses), which can drop the phase entries the witness reads:
+Where the rollback also goes past the release that keys a phases row by its step, run that release's way back first ([Rolling back the release that keys a phases row by its step](20261203085337_phase_step_key.md#rolling-back-the-release-that-keys-a-phases-row-by-its-step)), the natural order of a rollback, which undoes the newest migration first.
+The witness reads the implementer's pass from one phases row, in a subquery that takes at most one row, and while that key stands the implementer of every issue with plan rows has two rows once its retro is entered: its step's row and its retro's, at place 0.
+So on almost every database that ran that release the `insert` below fails with `more than one row returned by a subquery used as an expression` (SQLSTATE 21000) and keeps no witness.
+A wrong order fails loudly and keeps nothing; run that way back, then this block again.
+Run this with every daemon of the database stopped, before the earlier image is pinned, and before the block of any older release below, which can drop the phase entries the witness reads:
 
 ```sql
 insert into step_starts_rollback (issue, tree, witness, taken_at)

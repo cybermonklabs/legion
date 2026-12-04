@@ -25,4 +25,7 @@ A rollback section or supplemental rollback instruction may name any migration, 
 A name inside an HTML comment counts for nothing.
 
 Historical guide headings link to moved procedures; other inline rollback prose and general guide references remain in the guide.
-The tests in `packages/daemon/internal/textcheck` read the guide's phase entry and these files together.
+
+A migration that adds an outbox kind inserts one row into `outbox_kinds`, `insert into outbox_kinds (kind) values ('<kind>') on conflict do nothing`, and rewrites no list of kinds.
+
+The tests in `packages/daemon/internal/textcheck` read the guide's list and these files as one list and hold both to the migrations the daemon embeds.
