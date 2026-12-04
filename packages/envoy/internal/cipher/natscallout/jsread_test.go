@@ -16,7 +16,6 @@ import (
 
 	"github.com/sjawhar/envoy/internal/bus"
 	"github.com/sjawhar/envoy/internal/cipher/config"
-	"github.com/sjawhar/envoy/internal/cipher/identity/boot"
 	"github.com/sjawhar/envoy/internal/metrics"
 	"github.com/sjawhar/envoy/internal/testnats"
 	"github.com/sjawhar/envoy/internal/testwait"
@@ -99,7 +98,7 @@ func authorizedUser(t *testing.T, server *testnats.Server, cid uint64) string {
 // mux's subscribe to _INBOX.<nuid>.*. The control is the same hub with the jsread entry left out of
 // BROKER_NATS_SERVICES, which refuses the reader's connection service_not_listed.
 func TestAJSReadServiceReadsStreamStateThroughTheHub(t *testing.T) {
-	listed, err := config.ParseNATSServices("jsread/-/*="+jsreadAccount, boot.Settings{})
+	listed, err := config.ParseNATSServices("jsread/-/*=" + jsreadAccount)
 	require.NoError(t, err)
 
 	t.Run("listed", func(t *testing.T) {

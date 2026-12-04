@@ -886,22 +886,18 @@ func TestTheBinaryNarrowsATradeOnRequest(t *testing.T) {
 
 // TestTheBinaryExchangesAJobPodTokenForOneThatNamesItsAccount is the live proof of a job entry, on
 // the real binary and a fresh schema: a pod of the account BROKER_EXCHANGE_JOB_ACCOUNTS lists for
-// public,PRIVA with a session of its own, the entry naming the cluster's issuer in its issuer
-// field after that session, presents its projected token with a DPoP proof of its own key and no
-// client credential, naming no session and no project, and is answered a token the listed API
-// account reads back as exactly the job's: its account as the service, the project scope public,
-// the one private project its entry lists, the session the entry fixes, this test's own key, and
-// no person and no OAuth scope. Nothing was registered for the pod, since the entry fixes the
-// session.
+// public,PRIVA with a session of its own presents its projected token with a DPoP proof of its own
+// key and no client credential, naming no session and no project, and is answered a token the
+// listed API account reads back as exactly the job's: its account as the service, the project
+// scope public, the one private project its entry lists, the session the entry fixes, this
+// test's own key, and no person and no OAuth scope. Nothing was registered for the pod, since the
+// entry fixes the session.
 func TestTheBinaryExchangesAJobPodTokenForOneThatNamesItsAccount(t *testing.T) {
 	t.Parallel()
 	const (
 		jobAccount = "system:serviceaccount:example-ns:example-sweeper"
 		jobSession = "example-sweeper"
 		jobPodUID  = "pod-uid-sweeper"
-		// jobIssuer is the cluster's issuer's name in BROKER_K8S_OIDC_ISSUER, which the job
-		// entry names.
-		jobIssuer = "cluster"
 	)
 	databaseURL := storetest.URL(t)
 	cluster, github := oidctest.New(t), oidctest.New(t)
@@ -914,8 +910,7 @@ func TestTheBinaryExchangesAJobPodTokenForOneThatNamesItsAccount(t *testing.T) {
 	}
 	apiToken := accountToken(t, cluster, clusterKey, apiAccount)
 	broker := startBroker(t, brokerOptions{Env: append(exchangeEnv(t, databaseURL, cluster, github, longAccessSeconds),
-		"BROKER_K8S_OIDC_ISSUER="+jobIssuer+"="+cluster.URL(),
-		"BROKER_EXCHANGE_JOB_ACCOUNTS="+jobAccount+"=public,PRIVA="+jobSession+"="+jobIssuer)})
+		"BROKER_EXCHANGE_JOB_ACCOUNTS="+jobAccount+"=public,PRIVA="+jobSession)})
 	broker.Await(t, "token exchange")
 	live := newLiveBroker(broker.Addr, key)
 	var token string
@@ -2042,18 +2037,10 @@ type brokerCall struct {
 }
 
 // send sends one request to the broker, reads its answer and logs both halves as the live run's
-// transcript, the answer's Retry-After beside its status when it carries one. The answer is handed
-// back as the bytes the broker sent, because what a route's answer has to be is its caller's to
-// hold it to: JSON for most of them, and RFC 7009's empty body for a revocation that worked.
+// transcript. The answer is handed back as the bytes the broker sent, because what a route's
+// answer has to be is its caller's to hold it to: JSON for most of them, and RFC 7009's empty
+// body for a revocation that worked.
 func (l *liveBroker) send(t *testing.T, client *http.Client, call brokerCall) (int, []byte) {
-	t.Helper()
-	status, _, answer := l.sendWithHeader(t, client, call)
-	return status, answer
-}
-
-// sendWithHeader is send answering the headers of the broker's answer too, for a caller that
-// holds the answer to one of them, such as the Retry-After of a 503.
-func (l *liveBroker) sendWithHeader(t *testing.T, client *http.Client, call brokerCall) (int, http.Header, []byte) {
 	t.Helper()
 	request, err := http.NewRequest(call.method, l.base+call.path, strings.NewReader(call.body))
 	if err != nil {
@@ -2077,19 +2064,17 @@ func (l *liveBroker) sendWithHeader(t *testing.T, client *http.Client, call brok
 	if err != nil {
 		t.Fatal(err)
 	}
-	status := strconv.Itoa(response.StatusCode)
-	if after := response.Header.Get("Retry-After"); after != "" {
-		status += " (Retry-After: " + after + ")"
-	}
-	t.Logf("> %s %s %s\n< %s %s", call.method, call.path, call.shown, status, shownAnswer(answer))
-	return response.StatusCode, response.Header, answer
+	t.Logf("> %s %s %s\n< %d %s", call.method, call.path, call.shown, response.StatusCode, shownAnswer(answer))
+	return response.StatusCode, answer
 }
 
-// post sends one form to the broker and answers the status and the JSON body it gave, with
-// header's fields on the request where one is given.
+// post sends one form to the broker and answers the status and the JSON body it gave.
 func (l *liveBroker) post(t *testing.T, client *http.Client, path string, form url.Values, bearer string, header ...http.Header) (int, map[string]any) {
 	t.Helper()
-	call := formCall(path, form, bearer)
+	call := brokerCall{
+		method: http.MethodPost, path: path, contentType: formContentType,
+		body: form.Encode(), bearer: bearer, shown: shownForm(form),
+	}
 	if len(header) != 0 {
 		call.header = header[0]
 	}
@@ -2101,35 +2086,9 @@ func (l *liveBroker) post(t *testing.T, client *http.Client, path string, form u
 	return status, body
 }
 
-// formCall is the brokerCall that posts form to path, every credential in it named in the
-// transcript rather than repeated.
-func formCall(path string, form url.Values, bearer string) brokerCall {
-	return brokerCall{
-		method: http.MethodPost, path: path, contentType: formContentType,
-		body: form.Encode(), bearer: bearer, shown: shownForm(form),
-	}
-}
-
 // postJSON sends one JSON body to the broker, with no DPoP proof, every credential in the body
-// named in the transcript rather than repeated, with header's fields on the request where one is
-// given.
-func (l *liveBroker) postJSON(t *testing.T, path string, fields map[string]any, bearer string, header ...http.Header) (int, map[string]any) {
-	t.Helper()
-	call := jsonCall(t, path, fields, bearer)
-	if len(header) != 0 {
-		call.header = header[0]
-	}
-	status, answer := l.send(t, l.plain, call)
-	var body map[string]any
-	if err := json.Unmarshal(answer, &body); err != nil {
-		t.Fatalf("POST %s answered %d %s, which is not JSON: %v", path, status, answer, err)
-	}
-	return status, body
-}
-
-// jsonCall is the brokerCall that posts fields to path as one JSON body, every credential in it
 // named in the transcript rather than repeated.
-func jsonCall(t *testing.T, path string, fields map[string]any, bearer string) brokerCall {
+func (l *liveBroker) postJSON(t *testing.T, path string, fields map[string]any, bearer string, header ...http.Header) (int, map[string]any) {
 	t.Helper()
 	encoded, err := json.Marshal(fields)
 	if err != nil {
@@ -2143,10 +2102,19 @@ func jsonCall(t *testing.T, path string, fields map[string]any, bearer string) b
 		}
 		shown[name] = value
 	}
-	return brokerCall{
+	call := brokerCall{
 		method: http.MethodPost, path: path, contentType: "application/json",
 		body: string(encoded), bearer: bearer, shown: fmt.Sprint(shown),
 	}
+	if len(header) != 0 {
+		call.header = header[0]
+	}
+	status, answer := l.send(t, l.plain, call)
+	var body map[string]any
+	if err := json.Unmarshal(answer, &body); err != nil {
+		t.Fatalf("POST %s answered %d %s, which is not JSON: %v", path, status, answer, err)
+	}
+	return status, body
 }
 
 // formContentType is what an OAuth request's form body is sent as (RFC 6749 Section 3.2).

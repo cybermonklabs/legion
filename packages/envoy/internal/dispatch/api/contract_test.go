@@ -135,7 +135,7 @@ func newContractRig(t *testing.T, introspection ...*ciphertokentest.StubBroker) 
 	// 70-minute guard outlasts an hour, so the lease is pastTheRun: no slow run sees it close.
 	enr := &enroll.Service{
 		Store: brokerStore, Lease: pastTheRun, Pod: ciphertest.ClusterPods(t, issuer.URL(), contractTokenAudience),
-		ServiceLogins: map[string]enroll.ServiceLogin{contractDaemonAccount: {Service: "legion-daemon"}},
+		ServiceLogins: map[string]string{contractDaemonAccount: "legion-daemon"},
 		Subjects:      subjects, Policy: subjects.Policy(),
 	}
 	enr.Chain = enroll.NewChainVerifier(brokerStore, brokerServer.URL, time.Minute)

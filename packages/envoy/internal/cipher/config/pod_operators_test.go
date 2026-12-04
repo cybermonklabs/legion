@@ -3,13 +3,11 @@ package config
 
 import (
 	"maps"
-	"reflect"
 	"slices"
 	"strconv"
 	"strings"
 	"testing"
 
-	"github.com/sjawhar/envoy/internal/cipher/enroll"
 	"github.com/sjawhar/envoy/internal/cipher/identity"
 	"github.com/sjawhar/envoy/internal/cipher/identity/boot"
 	"github.com/sjawhar/envoy/internal/cipher/identity/google"
@@ -135,7 +133,7 @@ func mappedAccountRefusalCases(t *testing.T) []mappedAccountRefusalCase {
 			reachable: func(cfg Config) (string, bool) {
 				_, binds := cfg.ServicesByAccount[adaAccount]
 				return "BROKER_SERVICES names the login service " + adaLoginService + " of " + adaAccount + " and does not bind the account itself",
-					cfg.ServiceLogins[adaAccount].Service == adaLoginService && slices.Contains(slices.Collect(maps.Values(cfg.ServicesByAccount)), adaLoginService) && !binds
+					cfg.ServiceLogins[adaAccount] == adaLoginService && slices.Contains(slices.Collect(maps.Values(cfg.ServicesByAccount)), adaLoginService) && !binds
 			},
 			names: []string{"BROKER_SERVICES names its login service " + strconv.Quote(adaLoginService)},
 		},
@@ -149,7 +147,7 @@ func mappedAccountRefusalCases(t *testing.T) []mappedAccountRefusalCase {
 			},
 			reachable: func(cfg Config) (string, bool) {
 				return "BROKER_SERVICES binds " + adaAccount + " to legion-daemon and names no service " + adaLoginService,
-					cfg.ServiceLogins[adaAccount].Service == adaLoginService && cfg.ServicesByAccount[adaAccount] == "legion-daemon" &&
+					cfg.ServiceLogins[adaAccount] == adaLoginService && cfg.ServicesByAccount[adaAccount] == "legion-daemon" &&
 						!slices.Contains(slices.Collect(maps.Values(cfg.ServicesByAccount)), adaLoginService)
 			},
 			names: []string{"BROKER_SERVICES binds it to the service " + strconv.Quote("legion-daemon")},
@@ -165,7 +163,7 @@ func mappedAccountRefusalCases(t *testing.T) []mappedAccountRefusalCase {
 			reachable: func(cfg Config) (string, bool) {
 				machines, _ := boot.ConfigOf[google.Config](cfg.Identity, google.Kind)
 				return "BROKER_VM_SERVICES names example-service, the login service of " + adaAccount + ", and BROKER_SERVICES is unset",
-					cfg.ServiceLogins[adaAccount].Service == "example-service" && machines.ServicesByAccount[exampleVMServiceAccount] == "example-service" && len(cfg.ServicesByAccount) == 0
+					cfg.ServiceLogins[adaAccount] == "example-service" && machines.ServicesByAccount[exampleVMServiceAccount] == "example-service" && len(cfg.ServicesByAccount) == 0
 			},
 			names: []string{"BROKER_VM_SERVICES names its login service " + strconv.Quote("example-service")},
 		},
@@ -216,32 +214,9 @@ func mappedAccountRefusalCases(t *testing.T) []mappedAccountRefusalCase {
 			},
 			reachable: func(cfg Config) (string, bool) {
 				return "the NATS auth service runs, and BROKER_NATS_SERVICES names " + adaAccount,
-					cfg.NATS.Enabled() && entryTexts(cfg.NATS.Services) == "daemon/-/*="+adaAccount && cfg.ServiceLogins[adaAccount].Service == adaLoginService
+					cfg.NATS.Enabled() && entryTexts(cfg.NATS.Services) == "daemon/-/*="+adaAccount && cfg.ServiceLogins[adaAccount] == adaLoginService
 			},
 			names: []string{"the BROKER_NATS_SERVICES entry " + strconv.Quote("daemon/-/*="+adaAccount) + " names it"},
-		},
-		{
-			// The entry ends in the issuer names its account's token is taken from, which
-			// ParseNATSServices cuts off before it reads the account; mappedAccountRefusal reads
-			// that account from cfg.NATS.Services.
-			name: "a BROKER_NATS_SERVICES entry that names its issuers names it",
-			env: func() map[string]string {
-				e := namedIssuersEnv()
-				e["BROKER_SERVICE_LOGINS"] = adaLoginService + "=" + adaAccount + "=" + firstIssuer.Name
-				e["BROKER_NATS_URLS"] = "nats://hub-a:4222"
-				e["BROKER_NATS_SEED_FILE"] = natsUser
-				e["BROKER_NATS_ISSUER_SEED_FILE"] = natsIssuer
-				e["BROKER_NATS_XKEY_SEED_FILE"] = natsCurve
-				e["BROKER_NATS_SERVICES"] = "daemon/-/*=" + adaAccount + "=" + firstIssuer.Name + "," + secondIssuer.Name
-				return e
-			},
-			reachable: func(cfg Config) (string, bool) {
-				return "the NATS auth service runs, and BROKER_NATS_SERVICES names " + adaAccount + " with the issuers first and second",
-					cfg.NATS.Enabled() && entryTexts(cfg.NATS.Services) == "daemon/-/*="+adaAccount+"=first,second" &&
-						cfg.NATS.Services[0].Account.Address == adaAccount && reflect.DeepEqual(cfg.NATS.Services[0].Issuers, []string{firstIssuer.Name, secondIssuer.Name}) &&
-						reflect.DeepEqual(cfg.ServiceLogins[adaAccount], enroll.ServiceLogin{Service: adaLoginService, Issuers: []string{firstIssuer.Name}})
-			},
-			names: []string{"the BROKER_NATS_SERVICES entry " + strconv.Quote("daemon/-/*="+adaAccount+"=first,second") + " names it"},
 		},
 		{
 			name: "a BROKER_NATS_SERVICES jsread entry and stepdown entry name it",
@@ -257,7 +232,7 @@ func mappedAccountRefusalCases(t *testing.T) []mappedAccountRefusalCase {
 			},
 			reachable: func(cfg Config) (string, bool) {
 				return "the NATS auth service runs, and BROKER_NATS_SERVICES names " + adaAccount + " in a jsread entry and a stepdown entry",
-					cfg.NATS.Enabled() && entryTexts(cfg.NATS.Services) == "jsread/-/*="+adaAccount+" stepdown/-/*="+adaAccount && cfg.ServiceLogins[adaAccount].Service == adaLoginService
+					cfg.NATS.Enabled() && entryTexts(cfg.NATS.Services) == "jsread/-/*="+adaAccount+" stepdown/-/*="+adaAccount && cfg.ServiceLogins[adaAccount] == adaLoginService
 			},
 			names: []string{"the BROKER_NATS_SERVICES entries " + strconv.Quote("jsread/-/*="+adaAccount) + " and " + strconv.Quote("stepdown/-/*="+adaAccount) + " name it"},
 		},
@@ -272,7 +247,7 @@ func mappedAccountRefusalCases(t *testing.T) []mappedAccountRefusalCase {
 			reachable: func(cfg Config) (string, bool) {
 				caller, calls := cfg.APIAccounts[identity.Account{Kind: kubernetes.Kind, Address: adaAccount}]
 				return "BROKER_API_ACCOUNTS names " + adaAccount + " as the caller dispatch",
-					calls && caller.Name == "dispatch" && cfg.ServiceLogins[adaAccount].Service == adaLoginService
+					calls && caller.Name == "dispatch" && cfg.ServiceLogins[adaAccount] == adaLoginService
 			},
 			names: []string{"BROKER_API_ACCOUNTS names it as the caller " + strconv.Quote("dispatch")},
 		},
@@ -286,7 +261,7 @@ func mappedAccountRefusalCases(t *testing.T) []mappedAccountRefusalCase {
 			},
 			reachable: func(cfg Config) (string, bool) {
 				return "BROKER_POD_REGISTRARS pairs " + adaAccount + ", as the registrar, with " + adaWorker,
-					len(cfg.PodRegistrars) == 1 && cfg.PodRegistrars.Lists(adaAccount, adaWorker) && cfg.ServiceLogins[adaAccount].Service == adaLoginService
+					len(cfg.PodRegistrars) == 1 && cfg.PodRegistrars.Lists(adaAccount, adaWorker) && cfg.ServiceLogins[adaAccount] == adaLoginService
 			},
 			names: []string{"the BROKER_POD_REGISTRARS entry " + strconv.Quote(adaAccount+"="+adaWorker) + " names it as a registrar"},
 		},
@@ -303,7 +278,7 @@ func mappedAccountRefusalCases(t *testing.T) []mappedAccountRefusalCase {
 				pods, _ := boot.ConfigOf[kubernetes.Config](cfg.Identity, kubernetes.Kind)
 				return "BROKER_EXCHANGE_READ_ACCOUNTS names " + adaAccount + " as a reader of example-reader",
 					len(pods.Reads) == 1 && pods.Reads[0].Account == adaAccount && pods.Reads[0].Service == "example-reader" &&
-						cfg.ServiceLogins[adaAccount].Service == adaLoginService
+						cfg.ServiceLogins[adaAccount] == adaLoginService
 			},
 			names: []string{"BROKER_EXCHANGE_READ_ACCOUNTS names it as a reader of the service " + strconv.Quote("example-reader")},
 		},
@@ -320,7 +295,7 @@ func mappedAccountRefusalCases(t *testing.T) []mappedAccountRefusalCase {
 				pods, _ := boot.ConfigOf[kubernetes.Config](cfg.Identity, kubernetes.Kind)
 				return "BROKER_EXCHANGE_JOB_ACCOUNTS names " + adaAccount + " as a job's account for the projects EXAMPLE",
 					len(pods.Accounts) == 1 && pods.Accounts[0].Account == adaAccount && pods.Accounts[0].Job.String() == "EXAMPLE" &&
-						cfg.ServiceLogins[adaAccount].Service == adaLoginService
+						cfg.ServiceLogins[adaAccount] == adaLoginService
 			},
 			names: []string{"BROKER_EXCHANGE_JOB_ACCOUNTS names it as a job's account for the projects EXAMPLE"},
 		},
@@ -334,7 +309,7 @@ func mappedAccountRefusalCases(t *testing.T) []mappedAccountRefusalCase {
 			},
 			reachable: func(cfg Config) (string, bool) {
 				return "BROKER_SESSION_ACCOUNT_PAIRS pairs " + adaAccount + " with " + adaWorker,
-					len(cfg.SessionAccountPairs) == 1 && cfg.SessionAccountPairs[0] == [2]string{adaAccount, adaWorker} && cfg.ServiceLogins[adaAccount].Service == adaLoginService
+					len(cfg.SessionAccountPairs) == 1 && cfg.SessionAccountPairs[0] == [2]string{adaAccount, adaWorker} && cfg.ServiceLogins[adaAccount] == adaLoginService
 			},
 			names: []string{"the BROKER_SESSION_ACCOUNT_PAIRS pair " + strconv.Quote(adaAccount+"="+adaWorker) + " names it"},
 		},
@@ -348,7 +323,7 @@ func mappedAccountRefusalCases(t *testing.T) []mappedAccountRefusalCase {
 			},
 			reachable: func(cfg Config) (string, bool) {
 				return "BROKER_SESSION_ACCOUNT_PAIRS pairs " + adaWorker + " with " + adaAccount,
-					len(cfg.SessionAccountPairs) == 1 && cfg.SessionAccountPairs[0] == [2]string{adaWorker, adaAccount} && cfg.ServiceLogins[adaAccount].Service == adaLoginService
+					len(cfg.SessionAccountPairs) == 1 && cfg.SessionAccountPairs[0] == [2]string{adaWorker, adaAccount} && cfg.ServiceLogins[adaAccount] == adaLoginService
 			},
 			names: []string{"the BROKER_SESSION_ACCOUNT_PAIRS pair " + strconv.Quote(adaWorker+"="+adaAccount) + " names it"},
 		},
@@ -454,8 +429,7 @@ func TestPodOperatorsUnsetMapsNoDaemonToAPerson(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	want := map[string]enroll.ServiceLogin{alphaDaemon: {Service: "legion-daemon", Issuers: []string{""}}, betaDaemon: {Service: "legion-daemon", Issuers: []string{""}}}
-	if !reflect.DeepEqual(cfg.ServiceLogins, want) {
+	if want := map[string]string{alphaDaemon: "legion-daemon", betaDaemon: "legion-daemon"}; !maps.Equal(cfg.ServiceLogins, want) {
 		t.Fatalf("ServiceLogins = %v, want %v", cfg.ServiceLogins, want)
 	}
 	pods, _ := boot.ConfigOf[kubernetes.Config](cfg.Identity, kubernetes.Kind)

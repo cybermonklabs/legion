@@ -43,10 +43,10 @@ const (
 func newPersonPodFixture(t *testing.T) *Service {
 	t.Helper()
 	svc := newFixture(t)
-	svc.Enroll.ServiceLogins = map[string]enroll.ServiceLogin{
-		adaPodAccount:      {Service: adaLoginService},
-		daemonTokenAccount: {Service: "legion-daemon"},
-		adaWorkerAccount:   {Service: adaWorkerService},
+	svc.Enroll.ServiceLogins = map[string]string{
+		adaPodAccount:      adaLoginService,
+		daemonTokenAccount: "legion-daemon",
+		adaWorkerAccount:   adaWorkerService,
 	}
 	svc.Enroll.PodOperators = map[string]string{adaPodAccount: adaPerson}
 	return svc

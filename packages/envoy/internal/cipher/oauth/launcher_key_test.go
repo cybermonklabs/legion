@@ -210,7 +210,7 @@ func newLauncherAPI(t *testing.T, pool *pgxpool.Pool) *launcherAPI {
 	issuer := oidctest.New(t)
 	key := issuer.PublishKey(t, "launcher-api-key")
 	accounts := ciphertest.ClusterPods(t, issuer.URL(), launcherAPIAudience)
-	enr := &enroll.Service{Store: st, Lease: time.Hour, Pod: accounts, ServiceLogins: map[string]enroll.ServiceLogin{ciphertest.DaemonAccount: {Service: "legion-daemon"}}}
+	enr := &enroll.Service{Store: st, Lease: time.Hour, Pod: accounts, ServiceLogins: map[string]string{ciphertest.DaemonAccount: "legion-daemon"}}
 	rules := policytest.Current(t, memory.New())
 	provider := ciphertest.NewOAuthProvider(t, st, issuer)
 	logins := &machine.Service{

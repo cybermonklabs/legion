@@ -73,10 +73,7 @@ func (p *Provider) CallerVerifier(audiences []string) identity.CallerVerifier {
 }
 
 func (v callerVerifier) Kind() identity.Kind { return Kind }
-
-// TakesIssuer reports whether iss is BROKER_GOOGLE_OIDC_ISSUER as written: Google's tokens name
-// accounts.google.com with and without a scheme, and the verifier takes only the spelling it holds.
-func (v callerVerifier) TakesIssuer(iss string) bool { return iss == v.issuer }
+func (v callerVerifier) Issuer() string      { return v.issuer }
 
 // VerifyCaller answers the token's verified email address as its account, and
 // *identity.NoAccountError for a sound token naming none or an unverified one.

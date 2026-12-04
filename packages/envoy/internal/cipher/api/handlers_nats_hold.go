@@ -21,7 +21,6 @@ import (
 	"github.com/sjawhar/envoy/internal/cipher/natshold"
 	"github.com/sjawhar/envoy/internal/ciphertoken"
 	"github.com/sjawhar/envoy/internal/holdrecord"
-	"github.com/sjawhar/envoy/internal/oidc"
 )
 
 // NATSHold is what the NATS writer hold's routes need: the tables they write
@@ -41,15 +40,12 @@ type NATSHold struct {
 	Keys []ed25519.PublicKey
 	// OperatorToken verifies a platform identity token for the NATS audiences, as the auth service
 	// verifies a service's (cmd/cipherd passes natscallout.PlatformTokens.Verify), and answers the
-	// caller it names: the account, the name of the issuer that signed it, and when the token was
-	// issued and expires. Nil, a broker with no NATS audience, admits no caller.
+	// caller it names: the account, and when the token was issued and expires. Nil, a broker with
+	// no NATS audience, admits no caller.
 	OperatorToken func(ctx context.Context, raw string) (identity.Caller, error)
 	// OperatorAccount is the operator entry's account, of its own kind: the one caller the routes
-	// admit. An empty address, a list with no operator entry, admits none. OperatorIssuers are the
-	// names of the issuers its token is taken from, as the entry names them (config.NATSService's
-	// Issuers): the same account name in another cluster is another ServiceAccount.
+	// admit. An empty address, a list with no operator entry, admits none.
 	OperatorAccount identity.Account
-	OperatorIssuers []string
 	// RowFloor is this process's one floor of the hold row (signedrecord.Floor): the routes put
 	// every verified row they serve, write or restore through it, and the auth service's hold view
 	// (natscallout.NewHoldView) puts every row it reads through the same one, so neither half of the
@@ -65,12 +61,9 @@ const longestOperatorToken = machine.MaxTokenLoginLifetime + ciphertoken.ProofCl
 
 // operatorCaller authenticates the operator's own platform token for authenticate, the one
 // credential operatorAuth's routes take: verified as the auth service verifies a service's, no
-// longer lived than an hour from its issue and not expired, naming the operator entry's account
-// and signed by an issuer that entry names. Anything else is 403 not_operator, whatever was wrong
-// with it, so a caller learns nothing of the operator's identity from the refusal, and none
-// repeats the token. A token whose check reached no verdict because its issuer's key set could not
-// be read, or its discovery document has not been read, is no refusal: 503 issuer_unavailable with
-// Retry-After (noteIssuerUnavailable), which says nothing of the operator either.
+// longer lived than an hour from its issue and not expired, naming the operator entry's account.
+// Anything else is 403 not_operator, whatever was wrong with it, so a caller learns nothing of the
+// operator's identity from the refusal, and none repeats the token.
 func (s *server) operatorCaller(w http.ResponseWriter, r *http.Request) (caller, bool) {
 	hold := s.deps.NATSHold
 	if hold.OperatorToken == nil || hold.OperatorAccount.Address == "" {
@@ -79,10 +72,6 @@ func (s *server) operatorCaller(w http.ResponseWriter, r *http.Request) (caller,
 	}
 	verified, err := hold.OperatorToken(r.Context(), bearer(r))
 	switch {
-	case errors.Is(err, oidc.ErrIssuerUnavailable):
-		noteIssuerUnavailable(w, "verify the operator's platform token", err)
-		writeHoldRefusal(w, http.StatusServiceUnavailable, "issuer_unavailable", "the broker could not check the caller's token, because its issuer's key set could not be read: send it again after Retry-After", nil)
-		return caller{}, false
 	case err != nil:
 		writeHoldRefusal(w, http.StatusForbidden, "not_operator", "the caller's token does not verify as a platform token of the NATS audiences", nil)
 		return caller{}, false
@@ -92,7 +81,7 @@ func (s *server) operatorCaller(w http.ResponseWriter, r *http.Request) (caller,
 	case !verified.Expiry.After(time.Now()):
 		writeHoldRefusal(w, http.StatusForbidden, "not_operator", "the caller's token has expired", nil)
 		return caller{}, false
-	case verified.Account != hold.OperatorAccount || !oidc.NamesIssuer(hold.OperatorIssuers, verified.Issuer):
+	case verified.Account != hold.OperatorAccount:
 		writeHoldRefusal(w, http.StatusForbidden, "not_operator", "the caller's token names an account other than the operator entry's", nil)
 		return caller{}, false
 	}
@@ -141,8 +130,7 @@ func holdRowAnswer(row natshold.Row) holdRow {
 // operator's client read it, and what was refused, with the hold row it was refused against.
 type holdRefusal struct {
 	// The refusal's code: bad_request, too_large, bad_signature, bad_transition, not_operator,
-	// no_row, gen_mismatch, hold_mismatch, row_exists, below_floor, clock_skew or
-	// issuer_unavailable.
+	// no_row, gen_mismatch, hold_mismatch, row_exists, below_floor or clock_skew.
 	Error string `json:"error"`
 	// What was refused.
 	Message string `json:"message"`

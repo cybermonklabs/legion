@@ -23,7 +23,6 @@ import (
 	"github.com/sjawhar/envoy/internal/cipher/projectaccess"
 	"github.com/sjawhar/envoy/internal/cipher/record"
 	"github.com/sjawhar/envoy/internal/clock"
-	"github.com/sjawhar/envoy/internal/oidc"
 )
 
 // ErrProjectAccessUnavailable is a request, release, decision or airlock connection that holds a
@@ -136,19 +135,13 @@ func anyProjectTagged(set *policy.Set, granted []requestedSecret) bool {
 // BROKER_POD_OPERATORS still maps its account to its person (personPodGrant, unmappedPersonPod),
 // since it named them when it enrolled as that session does and was checked against that person
 // (enroll.Service.Create); a pod of no person names the one project its operator's entry maps its
-// service account to, checked against that entry's person, and so does a person's pod the setting
-// no longer maps, which acts for no person — but only while that entry names the issuer whose
-// token enrolled the pod (exchange.Set.MappedProjectsFrom), since the same account name in
-// another cluster is another ServiceAccount, whose token the exchange refuses too. The enrollment
-// records that issuer's URL, read as its name in BROKER_K8S_OIDC_ISSUER (Issuers, oidc.IssuerName):
-// one recording none was enrolled before enrollments recorded one, under the first issuer, and a
-// URL the setting no longer holds is no issuer's, so such a pod names no project. A machine's own
-// session names the one its fleet's Google account maps to; anything else names none. A job entry
+// service account to (exchange.Set.MappedProjects), checked against that entry's person, and so
+// does a person's pod the setting no longer maps, which acts for no person; a machine's own
+// session the one its fleet's Google account maps to; anything else names none. A job entry
 // (BROKER_EXCHANGE_JOB_ACCOUNTS for a pod, BROKER_VM_EXCHANGE_JOB_ACCOUNTS for a machine) maps
 // its identity to its whole list and no person: a named list's one project, or a public list's
-// private projects, the list its token carries. A pod's job entry gives that list only while it
-// names the issuer whose token enrolled the pod, as every pod's entry does. Such a credential acts
-// for no person, so it sees no private project of its list (collectProjectFacts).
+// private projects, the list its token carries. Such a credential acts for no person, so it sees
+// no private project of its list (collectProjectFacts).
 func (m *Machine) credentialProjects(e enrollmentRow) (person string, projects []string) {
 	switch {
 	case e.Kind == "session" && e.Operator != nil:
@@ -158,11 +151,7 @@ func (m *Machine) credentialProjects(e enrollmentRow) (person string, projects [
 	case m.Exchange == nil || e.Subject == nil:
 		return "", nil
 	case e.Kind == "pod":
-		issuer, known := oidc.IssuerName(m.Issuers, e.Issuer)
-		if !known {
-			return "", nil
-		}
-		person, projects, _ := m.Exchange.MappedProjectsFrom(m.Subjects.PodPrincipal(*e.Subject), issuer)
+		person, projects, _ := m.Exchange.MappedProjects(m.Subjects.PodPrincipal(*e.Subject))
 		return person, projects
 	case e.Kind == "session":
 		if read := m.Subjects.ReadSubject(*e.Subject); read.Kind == identity.SubjectMachine {

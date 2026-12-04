@@ -7,6 +7,8 @@ import (
 	"strings"
 	"testing"
 
+	gooidc "github.com/coreos/go-oidc/v3/oidc"
+
 	"github.com/sjawhar/envoy/internal/oidc/oidctest"
 )
 
@@ -120,36 +122,19 @@ func TestATokenCarryingWhiteSpaceVerifiesAsBefore(t *testing.T) {
 	}
 }
 
-// An issuer set reads a token's iss as a Verifier reads the token, every space removed, so each
-// white-spaced form of a token of the set's second issuer goes to that issuer alone and verifies,
-// as it verifies through a Verifier.
-func TestATokenCarryingWhiteSpaceVerifiesThroughAnIssuerSet(t *testing.T) {
-	set, first, second, _, secondKey := twoIssuers(t)
-	compact := second.Mint(t, secondKey, second.Claims(testSubject, testAudience))
-	want := NamedIssuer{Name: "second", URL: second.URL()}
-	for name, raw := range whiteSpaced(compact) {
-		claims, issuer, err := set.VerifyClaims(context.Background(), raw)
-		if err != nil || claims.Subject != testSubject || issuer != want {
-			t.Errorf("%s: claims %+v, issuer %+v, err %v; want it verified by the second issuer as the compact token is", name, claims, issuer, err)
-		}
-	}
-	if got := reads(first); got != [2]int{} {
-		t.Fatalf("the second issuer's tokens read the first issuer's discovery document and key set %v times, want none", got)
-	}
-}
-
-// The sign-in's verifier (discoverCodeFlow) reads the issuer's keys through a Keys of its own, as
-// every other verifier of this package does, and takes the compact serialization alone: a
-// JSON-form ID token is refused as malformed, and a compact one, white space and all, verifies.
+// The sign-in's verifier (newVerifier) checks signatures with go-oidc's own RemoteKeySet, which
+// verifies the JWS JSON serialization too, so verify's own refusal is the one compact check that
+// verifier has: a JSON-form ID token is refused as malformed there, and a compact one, white
+// space and all, verifies.
 func TestTheSignInVerifierTakesOnlyTheCompactSerialization(t *testing.T) {
 	issuer := oidctest.New(t)
 	signing := oidctest.NewKey(t, "signing-key")
 	issuer.Publish(signing)
-	discovered, err := discoverCodeFlow(context.Background(), issuer.URL(), testAudience, "client-secret")
+	provider, err := gooidc.NewProvider(context.Background(), issuer.URL())
 	if err != nil {
-		t.Fatalf("discoverCodeFlow(%s): %v", issuer.URL(), err)
+		t.Fatalf("gooidc.NewProvider(%s): %v", issuer.URL(), err)
 	}
-	verifier := discovered.verifier
+	verifier := newVerifier(provider, issuer.URL(), testAudience)
 	compact := issuer.Mint(t, signing, issuer.Claims(testSubject, testAudience))
 	if claims, err := verifier.Verify(context.Background(), compact); err != nil || claims.Subject != testSubject {
 		t.Fatalf("the compact form: claims %+v, err %v; want it verified", claims, err)
