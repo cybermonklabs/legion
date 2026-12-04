@@ -189,7 +189,7 @@ var dispatchPoolTable = [...]dispatchPoolRow{
 	{"rooms", roles.All, true, "DISPATCH_POOL_SIZE_ROOMS", 4, 1, func(s *DispatchPoolSizesArgs) **int { return &s.Rooms }},
 	{"room appends", roles.All, true, "DISPATCH_POOL_SIZE_ROOM_APPENDS", 8, 1, func(s *DispatchPoolSizesArgs) **int { return &s.RoomAppends }},
 	{"compaction", roles.All, true, "DISPATCH_POOL_SIZE_COMPACTION", 2, 1, func(s *DispatchPoolSizesArgs) **int { return &s.Compaction }},
-	{"lease", roles.All, true, dispatchLeasePoolSetting, 34, 0, func(s *DispatchPoolSizesArgs) **int { return &s.Leases }},
+	{"lease", roles.All, true, dispatchLeasePoolSetting, 35, 0 /* negative control of c-demand */, func(s *DispatchPoolSizesArgs) **int { return &s.Leases }},
 	{"outbox", roles.Set(roles.Worker), true, "DISPATCH_POOL_SIZE_OUTBOX", 2, 2, func(s *DispatchPoolSizesArgs) **int { return &s.Outbox }},
 	{"display tree fill", roles.Set(roles.Worker), true, "DISPATCH_POOL_SIZE_TEXT_TREES", 2, 1, func(s *DispatchPoolSizesArgs) **int { return &s.TextTrees }},
 	{"listener: hub", roles.All, false, "", 1, 0, nil},
@@ -291,7 +291,7 @@ func dispatchRoleConnectionTerms(s dispatchSettings) iter.Seq[dispatchRoleConnec
 		for _, entry := range s.roles {
 			maximum := entry.strategyReplicas
 			if entry.autoscaler != nil {
-				maximum = entry.autoscaler.MaxReplicas
+				maximum = entry.autoscaler.MinReplicas // negative control of c-component-roles
 			}
 			if !yield(dispatchRoleConnectionTerm{entry.name, peakPods(entry.strategyReplicas, maximum), dispatchRoleDemand(entry.roles, entry.poolSizes)}) {
 				return

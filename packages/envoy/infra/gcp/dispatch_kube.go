@@ -1107,7 +1107,7 @@ func newDispatchKubernetes(ctx *pulumi.Context, comp *Dispatch, name string, arg
 	appChecksums := map[string]*corev1.Secret{dispatchSecretName: dispatchSecret, listenerName: listenerSecret}
 	waitForAppGrants := pulumi.DependsOn(appGrants)
 	if len(s.roles) == 0 {
-		pod := appPod(s.appResources.appCPU, s.appResources.appMemory, appEnv)
+		pod := appPod(s.appResources.appCPU, s.appResources.appMemory, append(appEnv[:len(appEnv):len(appEnv)], valueEnv("DISPATCH_ROLES", "all"))) // negative control of c-component-default
 		if _, err := deployment(s.hostname, s.replicas, false, s.disruption.appPDBMinAvailable, appChecksums, pod, true, waitForAppGrants); err != nil {
 			return dispatchAccountUIDs{}, err
 		}
