@@ -1,4 +1,5 @@
 -- 20261112024320_priority_nodes.up.sql — the cross-project priority, as a node and its tuples.
+-- replaces: 20261112024320_priority_nodes.up.sql sha256:fe6022681f006c560e751e8bfc1f801bcfde252428a23b3b79fb271d626cb56e
 --
 -- INFRA-2947: a priority is a thing the whole deployment holds rather than a row of one project's
 -- board, and work in any project states that it advances one. The two tables are the shape of
@@ -34,7 +35,7 @@
 --
 -- Two new tables no earlier release names: nothing existing is read or rewritten, no foreign key
 -- reaches another table, and the release before this one neither reads nor writes them, so this
--- rolls (cmd/dispatch/README.md, "Database migrations") and the census answers 0. The identifier
+-- rolls (`internal/dispatch/store/README.md`) and the census answers 0. The identifier
 -- is the UTC moment this was written, as `migrationid` requires of every migration past the
 -- numbered series, which closed at 0161.
 

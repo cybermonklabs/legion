@@ -1,4 +1,5 @@
 -- 20261125125703_btree_gin.up.sql
+-- replaces: 20261125125703_btree_gin.up.sql sha256:5b78e8a04d9118e6400eba5d8be0f1636d906ff17b0e7ef7f838a39a9d51364f
 --
 -- Creates the extension btree_gin, which gives GIN the operator classes of the btree types, such
 -- as timestamptz. A later migration builds a GIN index that holds a btree column beside an array,
@@ -16,5 +17,5 @@
 --
 -- The migration holds this one statement and ships in a release before the index: a pending
 -- migration that creates an extension takes the census's size exemptions from every pending
--- migration after it (cmd/dispatch/README.md, "Pre-deploy census").
+-- migration after it (`pgmigrate.Census`, run by `envoy-dispatch census`).
 create extension if not exists btree_gin;

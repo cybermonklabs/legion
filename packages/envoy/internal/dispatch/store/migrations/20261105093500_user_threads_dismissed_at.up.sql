@@ -1,4 +1,5 @@
 -- 20261105093500_user_threads_dismissed_at.up.sql
+-- replaces: 20261105093500_user_threads_dismissed_at.up.sql sha256:bbc01fef0ef5206255b8f1c0824fb286d3448424d4e6f16fb6c7f4d2b7ec5d2b
 --
 -- INFRA-450: a thread stays in a person's Inbox, read or not, until they dismiss it, as an email
 -- stays until it is archived. This adds the two columns one person's dismissal of one thread is
@@ -32,6 +33,13 @@
 -- `go test ./internal/dispatch/api/ -run 'InboxRead|Replies|InboxRows'` ran (sampled every 0.3 s).
 -- The window does not grow with that count, since no row is read or rewritten; a production table
 -- of any size takes the same catalogue write.
+--
+-- The series from `20261105093500_user_threads_dismissed_at` through
+-- `20261105093507_user_agent_thread_dismissed_clear` adds Inbox dismissal. Adding
+-- `user_threads.dismissed_at` does not backfill a mark.
+--
+-- Every census in the run answers `0`, and each up-file names the lock it takes and the row count
+-- its window was judged against.
 alter table user_threads
   add column dismissed_at timestamptz,
   add column version bigint not null default 0;

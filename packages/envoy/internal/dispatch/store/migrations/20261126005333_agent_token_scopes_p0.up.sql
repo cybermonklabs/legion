@@ -1,4 +1,5 @@
 -- 20261126005333_agent_token_scopes_p0.up.sql — a personal agent token may hold `p0`.
+-- replaces: 20261126005333_agent_token_scopes_p0.up.sql sha256:b86ae89f3079ec6d4e892fb6fa65fd6c8f03fe41febecc527e36f4eb7d1763f0
 --
 -- INFRA-5637: a write that makes an issue's own priority 0 (P0) needs the scope `p0`. A person's
 -- own sign-in holds it, and a personal token holds it only where its maker gave it, at the mint
@@ -25,7 +26,7 @@
 --
 -- The add records the check in the catalog and scans no stored row (`not valid`), which is the
 -- rule for a constraint a migration adds to a table that already has rows
--- (packages/envoy/cmd/dispatch/README.md): both subcommands are catalog-only (`drop constraint`
+-- (`internal/pgmigrate/exempt.go`): both subcommands are catalog-only (`drop constraint`
 -- without `cascade`, `add constraint … check … not valid`), so the statement takes ACCESS
 -- EXCLUSIVE on agent_tokens for the catalog write alone, under the runner's lock_timeout, and its
 -- hold does not grow with the table. The check still refuses every row written or updated after
@@ -33,7 +34,7 @@
 -- release validates it: the check it replaces is narrower, so every row the table holds already
 -- satisfies the new one. Its identifier is the UTC moment it was written, as `migrationid`
 -- requires of every migration past the numbered series, which closed at 0161
--- (cmd/dispatch/README.md, "Database migrations").
+-- (`migrationid.Check`).
 alter table agent_tokens
     drop constraint agent_tokens_scopes_check,
     add constraint agent_tokens_scopes_check

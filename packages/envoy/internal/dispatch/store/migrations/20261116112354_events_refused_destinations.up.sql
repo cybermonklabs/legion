@@ -1,4 +1,5 @@
 -- 20261116112354_events_refused_destinations.up.sql
+-- replaces: 20261116112354_events_refused_destinations.up.sql sha256:08499011d1457d024b5f8ffe52700dbb804521827fbfcdc0b569429fcc90fe63
 --
 -- INFRA-3589: the destinations NATS refused for good, kept apart from the ones it took.
 --
@@ -20,9 +21,12 @@
 -- A plain nullable add with no default is a catalog change that rewrites no row, so it holds
 -- events ACCESS EXCLUSIVE for milliseconds. The release before this one neither reads nor writes
 -- the column (its batch read names the columns it takes), so the two roll side by side
--- (cmd/dispatch/README.md, "Database migrations"). While they do, the old build still records a
+-- (`internal/dispatch/store/README.md`). While they do, the old build still records a
 -- refused destination in published_destinations, as it always has. No backfill moves those
--- rows: a census that rewrites a row refuses the deploy (cmd/dispatch/README.md, "Pre-deploy
--- census"). Rolling back past this migration is an image rollback alone; the column left behind
+-- rows: this migration refuses and rewrites none, and its census answers 0.
+-- Rolling back past this migration is an image rollback alone; the column left behind
 -- is read by nothing.
+--
+-- `events.refused_destinations` is `jsonb`. In `internal/dispatch/outbox/publisher.go`,
+-- `publishBatch` skips subjects in both destination columns and `recordBatch` records the outcome.
 alter table events add column refused_destinations jsonb;

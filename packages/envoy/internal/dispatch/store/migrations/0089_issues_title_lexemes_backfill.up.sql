@@ -1,4 +1,5 @@
 -- 0089_issues_title_lexemes_backfill.up.sql
+-- replaces: 0089_issues_title_lexemes_backfill.up.sql sha256:63314a5e27a7658dc78d268663f1fe0d2d294d972ce42355f77135f50da560e3
 -- Fills issues.title_lexemes (0088) on every issue stored before it, with title_lexemes(title), as
 -- the issues trigger does for every row after it. Setting only that column does not fire the
 -- trigger, which reads an update of the key or the title, so search keeps the vector it has.
@@ -21,9 +22,14 @@
 -- key names one (its foreign-key check takes the row's key share), until this commits: on 2,905
 -- issues holding production's titles the update took 0.58 s at load 85, 0088 3 ms. Such writes
 -- already wait for it, since the event each appends locks and updates its issue's row. It waits for
--- the lock at most the runner's lock_timeout (pgmigrate.LockTimeout, 5 s) and fails the boot past
--- that, as 0088 does. Its own migration, so the ACCESS EXCLUSIVE lock 0088 takes is not held while it
+-- the lock at most the runner's pgmigrate.LockTimeout on each attempt; boot fails if the final
+-- attempt times out,
+-- as for 0088. Its own migration, so the ACCESS EXCLUSIVE lock 0088 takes is not held while it
 -- runs.
+--
+-- Migrations `0088_issues_title_lexemes` and `0089_issues_title_lexemes_backfill` store the title
+-- lexemes that the duplicate-title check reads (`api/duplicates.go`). Neither migration refuses a
+-- row; both censuses answer `0`.
 lock table issues in exclusive mode;
 
 update issues set title_lexemes = title_lexemes(title);

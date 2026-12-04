@@ -1,4 +1,5 @@
 -- 20261125002856_issue_role_holders_daemon_proven.up.sql — whether the Legion daemon's own token
+-- replaces: 20261125002856_issue_role_holders_daemon_proven.up.sql sha256:bfea9dfa519bfb71eefe81c3dd171ae5492a57917c8cbea30c309494eb87f244
 -- wrote each role holder pair.
 --
 -- INFRA-4732, R26 of dispatch://INFRA-3320: with DISPATCH_LEGION_STATUS_SCOPE on, the architect
@@ -7,7 +8,8 @@
 -- name the daemon's session and write a pair. So the pair records which credential wrote it.
 --
 --   daemon_proven   true when the credential of the publication that wrote the pair last proved
---                   the session legion-daemon:<PROJECT> of the issue's project and held the
+--                   legion-daemon:<project> of the issue's project or legion-daemon:<P> of
+--                   another project's daemon whose token names P, and held the
 --                   legion-status scope: the daemon's own broker token
 --                   (api/issue_role_holders.go, putIssueRoleHolders). Each publication writes it
 --                   on each pair it stores, a pair it keeps unchanged included, with the setting
@@ -21,11 +23,16 @@
 -- ALTER takes ACCESS EXCLUSIVE on issue_role_holders, which each publication writes and each read
 -- of an issue's role holders reads, and holds it for the catalog write alone. It must first wait
 -- for each transaction that holds the table: the runner bounds that wait at
--- pgmigrate.LockTimeout (five seconds) and tries again up to pgmigrate.LockTimeoutAttempts times.
+-- `pgmigrate.LockTimeout` and tries again up to `pgmigrate.LockTimeoutAttempts` times.
 --
 -- The release before this one neither reads nor writes the column, so the two roll side by side
--- (cmd/dispatch/README.md, "Database migrations"): a pair that release inserts names its own
+-- (`internal/dispatch/store/README.md`): a pair that release inserts names its own
 -- columns alone and takes the default, unmarked, and a pair it keeps keeps its mark. The census
 -- answers 0. Rolling back past this migration is an image rollback alone; the column left behind
 -- is read by nothing.
+--
+-- `issue_role_holders.daemon_proven` is `boolean not null default false`.
+-- `PUT /api/v1/issues/{key}/role-holders` writes it through `putIssueRoleHoldersFrom`.
+-- For R26's exception the marked architect pair must be on the issue's ancestor chain, and the
+-- architect must prove its session and pass the status guard's other checks.
 alter table issue_role_holders add column daemon_proven boolean not null default false;

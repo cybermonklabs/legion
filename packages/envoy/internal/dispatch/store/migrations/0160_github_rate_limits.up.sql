@@ -1,4 +1,5 @@
 -- 0160_github_rate_limits.up.sql
+-- replaces: 0160_github_rate_limits.up.sql sha256:2dff40cbf1e2824bf4ad3b57d74a347c70ab084d510172020dbcee6832eb5c9c
 -- The GitHub rate limits every Dispatch process obeys together. GitHub budgets the App
 -- (its JWT calls) and each installation (its token's calls), not a process, and warns that requests
 -- sent while limited may get the integration banned; while each process kept what GitHub answered
@@ -24,8 +25,8 @@
 --               never a limit another process recorded after it.
 --
 -- A new table: nothing existing is read, locked or rewritten, and the release before this one
--- neither reads nor writes it, so it rolls beside this one (cmd/dispatch/README.md, "Database
--- migrations"), each of its processes obeying GitHub's answers on its own as before and its
+-- neither reads nor writes it, so it rolls beside this one (`internal/dispatch/store/README.md`),
+-- each of its processes obeying GitHub's answers on its own as before and its
 -- sweeps keeping their backoff in the NATS KV bucket. The census answers 0, and rolling back past
 -- it is an image rollback alone.
 create table github_rate_limits (

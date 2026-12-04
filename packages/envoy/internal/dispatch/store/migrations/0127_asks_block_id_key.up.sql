@@ -1,4 +1,5 @@
 -- 0127_asks_block_id_key.up.sql
+-- replaces: 0127_asks_block_id_key.up.sql sha256:eb24630ab050a177ad1c442792a7b329a2b44b9887ea110a2340d18e7d000a27
 --
 -- A block id is a string a browser's edit can make any length, and a B-tree index entry holds at
 -- most 2704 bytes, so asks_block_id_unique (0018) and asks_anchor_block_id_idx (0023), which key
@@ -15,6 +16,15 @@
 -- escape format reads text, each other character as its own bytes and a doubled backslash as one,
 -- which is immutable; convert_to, which gives the same bytes, is only stable. The backslashes are
 -- E'' literals, which read alike whatever standard_conforming_strings says when the body runs.
+--
+-- Each drop holds `asks` `ACCESS EXCLUSIVE` until this migration commits, so every read and write
+-- of an ask waits while the two indexes build. Each rebuild is a plain `create index`, not
+-- `concurrently`, which cannot run inside this unmarked migration's transaction
+-- (`internal/pgmigrate`, `pgmigrate.Exec`). The preceding release could keep reading through the
+-- leading columns and writing through the indexes. The rebuild rewrites no row and, absent a
+-- SHA-256 collision within a document, refuses none. Its census answers `0`. How long the lock
+-- lasts on production-scale data is unmeasured: a run on a throwaway Postgres gives a number from
+-- other disks, another cache and no live workload, which a deployer must not plan a lock window by.
 create function block_id_key(id text) returns bytea
   language sql immutable strict parallel safe
   as $$ select sha256(decode(replace(id, E'\\', E'\\\\'), 'escape')) $$;

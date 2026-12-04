@@ -1,4 +1,5 @@
 -- 20261109013400_graph_store.up.sql
+-- replaces: 20261109013400_graph_store.up.sql sha256:150a742994aab3335efb35ead71bad287b5d5b1d8b80d6a6909334f2168835f9
 --
 -- The node and tuple store. A node is a thing Dispatch holds; a tuple is one fact stated about
 -- it at one moment, by one writer, caused by one event. Nothing updates a tuple and nothing
@@ -29,7 +30,8 @@
 -- Neither table is partitioned. `create index concurrently` is reachable on a table past
 -- `pgmigrate.CensusTableLimit` through a `-- pgmigrate:non-transactional` migration, which the
 -- census exempts from the size limit by name (`pgmigrate/census.go`, `ConcurrentIndex`);
--- `store/README.md` holds that route beside the shape it uses. A range-partitioned log would
+-- `concurrentIndex` in `internal/pgmigrate` checks the shape of that statement. A range-partitioned
+-- log would
 -- prune nothing, because a current read out of a node constrains no `seq`, and PostgreSQL
 -- refuses a default partition on a hash-partitioned table.
 

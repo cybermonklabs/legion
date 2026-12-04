@@ -1,4 +1,5 @@
 -- 20261116015736_project_access.up.sql — who may see a project: its owner, its access list, the
+-- replaces: 20261116015736_project_access.up.sql sha256:9fc0b4afc227c7b201fa055981cc69b2f2353d64f71c067d0b7fc6100ab34564
 -- groups that list names, and whether the project is public or private.
 --
 -- A Dispatch project can be private, so its people and its agents see only that
@@ -8,8 +9,7 @@
 --     non-empty lowercase login (its check). No foreign key holds it: a project is never left
 --     without one by a write (projects_owner_kept, below), and a project the fill cannot give one
 --     is named at boot by store.EnsureProjectOwners, which DISPATCH_PROJECT_OWNER_FALLBACK or
---     `envoy-dispatch project-owner` repairs (cmd/dispatch/README.md, "Giving a project to another
---     owner").
+--     `envoy-dispatch project-owner` repairs.
 --   - projects.visibility, `public` (every full member sees the project, as today) or `private`.
 --   - project_access, the people and groups a project's owner lists. principal is a person's
 --     lowercase email or a group's name.

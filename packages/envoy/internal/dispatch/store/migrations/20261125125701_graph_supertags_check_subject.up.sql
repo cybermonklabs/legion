@@ -1,4 +1,5 @@
 -- 20261125125701_graph_supertags_check_subject.up.sql
+-- replaces: 20261125125701_graph_supertags_check_subject.up.sql sha256:62571a5dda3b5be584c7ffc092a1403686b5d8a0cd047c34f1aa2dff80547c2d
 --
 -- It sorts below 20261125125703_btree_gin on purpose: a pending `create extension` takes the
 -- census's size exemptions from every later pending migration, and this one needs them.
@@ -16,12 +17,13 @@
 --
 -- It is a type migration written after the store's backfill, as 20261123080000 is, the first of
 -- them: a deployment may have run `backfill-graph-store`, which fills graph_nodes and graph_tuples
--- with a node and its tuples for every comment, block and block reference it holds, and above the
+-- with a node and its tuples for each eligible comment, block and block reference, and above the
 -- migration census's table limit the census admits a write of either table only as a bounded
 -- write. So this migration writes nothing else: each node and its tuples as literal rows, with no
 -- `on conflict`, and each block type's supertag node by an update of its primary key to a literal.
 -- cmd/dispatch's TestATypeMigrationAfterTheBackfillIsAdmittedAndLeavesTheFilesSchema runs it after
--- a backfill, with the census at a one-byte limit, and holds what it leaves to the file.
+-- a backfill, with the census at a one-byte limit, and compares the fully migrated store to the
+-- file.
 --
 -- It runs once, as the runner applies every file: its inserts are not repeatable, so it joins no
 -- second run (typeMigrations in cmd/dispatch/supertag_nodes_test.go). A second run all the same
@@ -40,15 +42,15 @@
 -- The change is stated here as rows rather than read from the file, for the reason the seed
 -- copies its text in: a migration states what the database held at one version and must not
 -- change when the file does. What it leaves is what the seed would build from the file as it
--- stands at version 6, and TestEveryBlockTypeIsASupertagNodeAndValidationReadsIt holds the two
--- together field by field.
+-- stands at version 6. TestEveryBlockTypeIsASupertagNodeAndValidationReadsIt checks the fully
+-- migrated store against the current file field by field.
 --
 -- The runner applies a migration in one transaction, so the commit is the one moment the schema
 -- changes: a server reads the new attributes and the new version together, or neither. The
 -- triggers of 20261109051232 announce the change once, at that commit, however many rows it
--- writes, and every running server installs the schema the nodes then build. now() is the
--- transaction's start, so every row below carries one time. The migration records no event, so
--- every row it writes carries the `source_event` sentinel 0, and its rows carry a writer of their
+-- writes, and each running server can reinstall the schema at its own build version. now() is the
+-- transaction's start, so the new rows carry one time. The migration records no event, so
+-- each new row carries the `source_event` sentinel 0, and the new rows carry a writer of their
 -- own, so a reader of the store can tell them from the seed's and from 20261123080000's.
 
 -- The attribute nodes. Each id is `<supertag>/<store name>`, and each node's attributes are what
@@ -57,6 +59,10 @@
 -- attribute, so each store name is its own name (pmdoc/schemanodes/schemanodestest.StoreName). The
 -- position is the attribute's place among the type's attributes, counted from 0: serves, surface,
 -- run, when, negative_control and ci_check hold 0 to 5, so subject holds 6 and program 7.
+--
+-- Apply `20261123080000` first; the type nodes it leaves at version 5 are the ones this
+-- migration moves to version 6.
+
 insert into graph_nodes (kind, id, supertag, visibility, state, attributes, made_at, made_by, source_event)
 values ('attribute', 'check/subject', 'attribute', 'project', 'live',
         '{"kind": "enum", "choices": ["code", "production", "graph"], "since": 6, "creatable_since": 7, "name": "subject", "store_name": "subject", "position": 6}'::jsonb,

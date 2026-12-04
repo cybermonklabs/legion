@@ -1,12 +1,13 @@
 -- 20261107234701_branch_commits.up.sql
+-- replaces: 20261107234701_branch_commits.up.sql sha256:b31cfdac0d970572bc105bd70a746955ff474c9b6edee109e4fbb031a598ab6f
 --
 -- What Dispatch's GitHub App answered about one commit of one branch of one repository: is that
--- branch's history carrying it? A result for an after-merge check is current at a commit on the
--- branch the check's issue's pull request merged into or on the repository's default branch,
--- and one for a default-branch check only at a commit on the repository's default branch; the
+-- branch's history carrying it? In the release that added this table, an `after_merge` result
+-- could use a commit on the branch its issue merged into or on the repository's default branch,
+-- and a `default_branch` result used only the repository's default branch. The
 -- answer is read when the results are read, never written by a push, so this is the cache that
 -- keeps those reads off GitHub.
---   repo         the repository, lowercased ("acme/widgets"). It is the one key this table has,
+--   repo         the repository, lowercased ("acme/widgets"). It is the only key column lowercased,
 --                because two spellings of a repository meet here: a merge seeds a row under
 --                GitHub's own spelling, and the results read asks under the lowercased name the
 --                repository-to-project mapping stores. Every writer and reader lowercases
@@ -17,14 +18,14 @@
 --   on_branch    GitHub's answer. A yes is kept for good: a rewrite of a branch does not undo
 --                that the work reached it. A no is re-read after five minutes, since a commit
 --                merges later. A merge writes one yes of its own, for its own merge commit on
---                its base branch, which GitHub's merge proves and nothing can prove later
+--                its base branch, using the merge itself as proof
 --                (delivery.UpsertPullRequestHead).
 --   checked_at   when it was read, which is what the five minutes are measured from.
 --
 -- A new table rather than a branch column on default_branch_commits, whose primary key is
 -- (repo, sha). The release before this one writes `insert ... on conflict (repo, sha) do
 -- update` and reads `where repo = $1 and sha = $2`, and a Dispatch release rolls, so both
--- builds run against one schema (cmd/dispatch/README.md, "Database migrations"). Widening that
+-- builds run against one schema (`internal/dispatch/store/README.md`). Widening that
 -- key would leave the old build's `on conflict` targeting no unique constraint, so every write
 -- of it would fail, and its single-row read could answer a non-default branch's yes as the
 -- default branch's. Nothing in this release reads or writes default_branch_commits, which is
@@ -33,11 +34,22 @@
 --
 -- This table starts empty, with no backfill: the rows default_branch_commits holds carry no
 -- branch name, and the default branch they were asked about may since have been renamed, so no
--- backfill could be faithful. Every answer is earned again with one GitHub read.
+-- backfill could be faithful. Apart from merge seeds, each answer takes a GitHub comparison.
 --
 -- A new table: nothing existing is read, locked or rewritten, and the release before this one
--- neither reads nor writes it, so it rolls beside this one (cmd/dispatch/README.md, "Database
--- migrations"). The census answers 0, and rolling back past it is an image rollback alone.
+-- neither reads nor writes it, so it rolls beside this one (`internal/dispatch/store/README.md`).
+-- The census answers 0, and rolling back past it is an image rollback alone.
+--
+-- The primary key is `(repo, branch, sha)`. The current comparison uses `branchBases` and
+-- `branchesIn` in `api/results_comparison.go` to choose branch bases and any required merge
+-- commit. If an integration base is deleted after a squash merge to the default branch, a later
+-- compare cannot prove the issue's original merge commit was on the base branch: the default
+-- branch carries only a squash of it.
+--
+-- The migration did not backfill seeds for merges recorded before this release, and an older
+-- build recording a merge during the roll did not write this cache. A later head refresh can
+-- learn and store a merge commit from GitHub. On 2026-11-08 no issue that merged into another
+-- base held an `after_merge` result, so that set was empty.
 create table branch_commits (
     repo text not null,
     branch text not null,

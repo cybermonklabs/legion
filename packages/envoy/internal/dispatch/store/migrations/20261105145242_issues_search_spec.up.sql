@@ -1,4 +1,5 @@
 -- 20261105145242_issues_search_spec.up.sql
+-- replaces: 20261105145242_issues_search_spec.up.sql sha256:5ca9dcc554480198bf8de2e51c85bc81c22bc2e6f8590c721e7bb08ea3f5cb0a
 -- An issue's keyword vector carries the text of its primary document, not its key and its title
 -- alone, so an issue whose title holds none of the words its spec uses is still found by them.
 -- 0140 made the issue's embedding its title and its spec for the same reason; this is the keyword
@@ -11,7 +12,7 @@
 -- C and not B, because ts_rank_cd's default weights are A 1.0, B 0.4, C 0.2 (api/search.go ranks
 -- every keyword arm with ts_rank_cd), and a spec is hundreds of times longer than the title it
 -- belongs to: it matches far more queries than the issue's own name does, so a weight a fifth of
--- A keeps every key or title match above every spec-only match, where B, two fifths, leaves less
+-- A favors key or title matches over spec-only matches, where B, two fifths, leaves less
 -- room for the lexeme count and the proximity ts_rank_cd scores on. The spec's own words are
 -- already searched at full strength on the document arm (20261101182447's document_search), which
 -- answers with the document itself; what this weight ranks is the weaker claim that the issue is
@@ -43,6 +44,20 @@
 -- issues in ROW EXCLUSIVE and a row lock on each issue it rewrites until the commit. The
 -- migration that follows this one keeps the vector current from here on, and a version written in
 -- the moment between the two commits is taken by the next write of its issue's document.
+--
+-- Together with `20261105145243_artifact_versions_issues_search_trigger`, this migration puts the
+-- primary document in the issue's keyword vector (`internal/dispatch/api/search.go`), as `0140` did
+-- for the embedding.
+--
+-- The `issues_search` trigger uses `issue_search_vector` to build `search`. The re-index also takes
+-- `search_term_queue` through its trigger. It names neither `artifacts` nor `artifact_versions`
+-- directly; `issue_embedding_spec` reads them. Neither table is sized for this migration by the
+-- pre-deploy census (`pgmigrate.Census`, `envoy-dispatch census`), including `artifact_versions`,
+-- which was 5.2 GiB at the time.
+--
+-- Its census answers `0`: `search` is derived and no application code writes it, the re-index keeps
+-- every key and title lexeme at weight `A`, and the update leaves issues without document text
+-- alone.
 create function issue_search_vector(p_key text, p_title text, p_spec text) returns tsvector
 language plpgsql immutable as $$
 declare

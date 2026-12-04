@@ -1,4 +1,5 @@
 -- 20261128191029_pull_request_heads_merged_unread_any_issue.up.sql
+-- replaces: 20261128191029_pull_request_heads_merged_unread_any_issue.up.sql sha256:278bf008137d87518e6169665555fa14f58ce7ee93210b3064cec5389e031c4c
 --
 -- The index behind the unread term of the reconcile's merged arm, which now takes a merged row no
 -- read has reached whatever its issue (delivery.ListStalePullRequestHeads): an incomplete write
@@ -10,14 +11,15 @@
 -- the arm; this one leaves it partial on `state = 'merged' and checked_at is null`.
 --
 -- Replacing an index leaves the release before this one working, which is what the expand-then-
--- contract rule asks of a drop (cmd/dispatch/README.md, "Database migrations"). That release's
+-- contract rule asks of a drop (`internal/dispatch/store/README.md`). That release's
 -- unread term is `state = 'merged' and issue_key is null and checked_at is null`, which implies
 -- this predicate, so every row it wants is in the new index, with the test on issue_key left to
 -- the recheck. And an index decides a plan, never an answer: that release would answer the same
 -- rows from a sequential scan if the planner chose one.
 --
 -- Every lock a statement here takes is held until the runner's one transaction commits. `drop
--- index` takes ACCESS EXCLUSIVE on pull_request_heads first, so every read and write of the table,
+-- index`, the first SQL statement, takes ACCESS EXCLUSIVE on pull_request_heads, so every read
+-- and write of the table,
 -- the results route's reads among them, waits through the build that follows and the commit. The
 -- build reads a row per pull request Dispatch has seen an event for: thousands, not millions.
 --
@@ -27,9 +29,12 @@
 -- row `for no key update`, which takes ROW SHARE, granted beside SHARE; its insert then needs ROW
 -- EXCLUSIVE, which waits behind SHARE, while the `drop index` needs ACCESS EXCLUSIVE, which waits
 -- behind that ROW SHARE. Postgres aborts one of the two, and a migration aborted with 40P01 fails
--- the boot, since the runner retries a lock timeout alone. Dropping first takes the strongest lock
--- at once, with nothing to upgrade from, so the migration only waits.
+-- the boot, since the runner retries a lock timeout alone. Dropping first avoids upgrading from
+-- an index build's SHARE lock.
 -- The census answers 0: this migration refuses and rewrites no row.
+--
+-- Before this repair, an incomplete merge envelope could keep both the earlier issue and the
+-- time of that earlier read, so the unread arm never offered the merged row again.
 drop index pull_request_heads_merged_unread;
 create index pull_request_heads_merged_unread on pull_request_heads (repo, number)
   where state = 'merged' and checked_at is null;

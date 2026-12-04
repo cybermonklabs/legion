@@ -1,5 +1,6 @@
 -- pgmigrate:non-transactional
--- The second fault of the priorities read (api.priorityBacklogQuery) and the listing's ?moved=true
+-- replaces: 20261125131100_events_backlog_moves.up.sql sha256:abdbc77a89c50fbb26839c0eec279f53d7e85d4d7cf181351a3299bec281cb67
+-- The second fault of the priorities read (api.priorityBacklogTerms) and the listing's ?moved=true
 -- (api.issueMovedJoin) read when an issue in backlog or icebox was moved there through one
 -- lateral, api.backlogMoveLateral: the issue's newest issue.updated event whose payload names
 -- status in changed and whose status is one of the two. This index serves that lateral. It holds
@@ -14,11 +15,19 @@
 -- index whose predicate holds the new list, or the lateral no longer reads through one.
 --
 -- It is built `concurrently`, outside the runner's transaction, for the reason 20261111002444's
--- header gives: events is the largest table a Dispatch deployment holds, a plain build holds SHARE
+-- header gives: events was the largest table when the index was added, a plain build holds SHARE
 -- on it, which blocks every write to it, for as long as the build reads the table, and a
 -- concurrent build takes no lock that blocks a write. It comes after 20261125125703, which creates
 -- an extension, in a later deploy, so the census keeps its concurrent index exemption
 -- (20261125131000's header says why). A failed concurrent build leaves an INVALID index of this
 -- name on events, which the runner drops with DROP INDEX CONCURRENTLY and builds again on the next
 -- attempt.
+--
+-- `events_backlog_moves` keys `events (issue_key, seq)`. Its predicate repeats the lateral's exact
+-- conditions: `type = 'issue.updated'`, `payload->'changed' @> '"status"'::jsonb` and
+-- `payload->>'status' in ('icebox', 'backlog')`. Before the index, the lateral read and sorted each
+-- parked issue's events for this lookup. It serves the second fault of `GET /api/v1/priorities`.
+--
+-- The server applies the concurrent build before it serves, so the build adds to startup time
+-- during the rollout. Its census answers `0`.
 create index concurrently if not exists events_backlog_moves on events (issue_key, seq) where type = 'issue.updated' and payload->'changed' @> '"status"'::jsonb and payload->>'status' in ('icebox', 'backlog');

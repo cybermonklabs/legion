@@ -1,4 +1,5 @@
 -- 20261101183525_graph_edges_ask_parts_and_block_pointers.up.sql
+-- replaces: 20261101183525_graph_edges_ask_parts_and_block_pointers.up.sql sha256:b2b6bf959bd7c156f621aee92cadcbf1f8a5ef5a1eea3138bdd3a6969b3029f4
 --
 -- Two branches open at once each re-stated graph_edges from 0142's arms: 20261101143211 added an
 -- ask's parts (each current part's part_of edge to its ask, each link a current part holds, and
@@ -6,13 +7,16 @@
 -- filtered the block_refs arm by block_ref_listed, so a typed block's pointer is listed only
 -- while its target has a type the attribute allows. Timestamps sort them, so the later one
 -- replaced the view the earlier one wrote and the ask arms went with it. This states the view
--- once, with every arm of both, and is the only arm list a later migration re-states from.
+-- once, with every arm of both; 20261105014808 used this list for its replacement.
 --
 -- It creates nothing and rewrites no row; the tables and the function its arms read are the ones
 -- those two migrations of the same release created.
 
 -- graph_edges re-stated: 20261101144855's arms, the block_refs arm filtered by block_ref_listed,
 -- plus 20261101143211's ask arms and its split of the comment reply arm.
+--
+-- It reads and refuses no stored row. Its census answers `0`. It takes `ACCESS EXCLUSIVE` on
+-- `graph_edges` for its short transaction, as the two preceding view replacements did.
 create or replace view graph_edges (from_kind, from_id, kind, to_kind, to_id, created_at, source_seq) as
   select from_kind, from_id, kind, to_kind, to_id, created_at, source_seq from refs
   union all

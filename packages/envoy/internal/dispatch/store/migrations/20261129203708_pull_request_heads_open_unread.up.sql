@@ -1,7 +1,8 @@
 -- 20261129203708_pull_request_heads_open_unread.up.sql
+-- replaces: 20261129203708_pull_request_heads_open_unread.up.sql sha256:d9941045acf4f82d176599ec71adbc8a99c33d92049bc1348f7dbdb5a86130e3
 --
 -- Leaves every open pull request's head row unread, once. From this release the delivery
--- reconcile reads an open row only while it is unread (delivery.ListStalePullRequestHeads): a
+-- reconcile's unread arm reads open rows while unread (delivery.ListStalePullRequestHeads): a
 -- write that carries no read of GitHub leaves a row unread (delivery.UpsertPullRequestHead), and
 -- the pull request's own `pull_request` events carry every later change of it. Until now it read
 -- every open row again at every pass, and that read was the one repair of an open row whose
@@ -9,17 +10,19 @@
 -- action, and a row an older attribution rule judged. Such a row was stamped by the read that last
 -- decided it, so the new arm would never offer it. Unread, each open row is read once by the
 -- first passes of this release, at most delivery.PullRequestHeadBatch (200) a pass, and then no
--- more until a write leaves it unread again.
+-- more unless a later write leaves it unread or a newer rule rejudges it.
 --
 -- The release before this one reads every open row whose read is older than 4.5 minutes, an
 -- unread one included, and stamps what it reads, so it serves beside this one unchanged
--- (cmd/dispatch/README.md, "Database migrations"). A row it stamps while both run is a row read
+-- (`internal/dispatch/store/README.md`). A row it stamps while both run is a row read
 -- through GitHub, which is what this migration asks for.
 --
 -- One statement over the open rows, through pull_request_heads_open_stale, which is partial on
 -- `state = 'open'`: an open row is a pull request not yet merged or closed, in a table that holds
 -- a row per pull request Dispatch has seen an event for. It takes ROW EXCLUSIVE on
--- pull_request_heads and a row lock on each open row until the runner's one transaction commits,
--- so a head write of an open pull request waits for that commit. It changes no key, so no foreign
+-- pull_request_heads and a row lock on each open row it updates until the runner's one transaction
+-- commits, so a head write to an updated row waits for commit. It changes no key, so no foreign
 -- key is checked. The census answers 0: the migration refuses no row.
+--
+-- The update clears `pull_request_heads.checked_at` on open rows; rows already null need no write.
 update pull_request_heads set checked_at = null where state = 'open' and checked_at is not null;

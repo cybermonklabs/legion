@@ -1,4 +1,5 @@
 -- 20261105093501_user_threads_record_dismissed.up.sql
+-- replaces: 20261105093501_user_threads_record_dismissed.up.sql sha256:fe361b795cd197510cfbed38efdec8b969a4547e7022d829a92aa26396bb7bd9
 --
 -- INFRA-450: a new write by somebody else brings a dismissed thread back, unread, and the
 -- person's own reply does not - a reply they send from the Dismissed view leaves the thread
@@ -32,7 +33,7 @@
 --
 -- Nor is there anything for the clear to protect: a trigger runs once, inside the writing
 -- transaction, so every mark this statement can reach was written before this write committed,
--- by a dismiss that had not seen it. A dismiss that had seen it is turned away by the version
+-- by a dismiss that had not seen it. A dismiss that had not seen it is turned away by the version
 -- instead - its update writes only rows whose version is still the one the list answered - and
 -- the increment below moves that version under the row lock that dismissal holds.
 --
@@ -46,6 +47,13 @@
 -- `go test ./internal/dispatch/api/ -run 'InboxRead|Replies|InboxRows'` ran (sampled every 0.3 s).
 -- The window does not grow with that count: a function replacement reads no row of any size of
 -- table.
+--
+-- Migrations `20261105093500_user_threads_dismissed_at` through
+-- `20261105093507_user_agent_thread_dismissed_clear` are the Inbox's dismissal: a thread stays in a
+-- person's Inbox, read or not, until they dismiss it.
+--
+-- Every census in the run answers `0`, and each up-file names the lock it takes and the row count
+-- its window was judged against.
 create or replace function user_threads_record(
   p_thread uuid, p_kind text, p_author_kind text, p_author_id text, p_at timestamptz,
   p_write uuid, p_reply boolean, p_issue text, p_artifact uuid

@@ -1,9 +1,10 @@
 -- 20261130115613_dashboard_builds_last_live.up.sql
+-- replaces: 20261130115613_dashboard_builds_last_live.up.sql sha256:d80fabf7c2ed0b06bb96e73abf0ec764cd7733d0c37f100aba4a46ad579df934
 --
 -- Each dashboard build records when a server process of it last left the registry, so Dispatch can
 -- tell how long ago the fleet last served a build other than the one it serves now: a live socket
 -- of a page of another build is closed as retired only an hour after that (api.retiredBuild,
--- cmd/dispatch/README.md, `GET /ws/live`). The registry keeps no row of a process that has gone -
+-- `GET /ws/live`). The registry keeps no row of a process that has gone -
 -- Deregister deletes it, and the prune deletes the row of a process gone without one once its
 -- heartbeat is ten minutes old (processes.PruneAge) - so without this a rollout stopped halfway and
 -- undone leaves no trace of the build it took back.
@@ -19,13 +20,15 @@
 -- and each build is stamped once for it. It fires for the release before this one too, whose
 -- Deregister and prune delete the same rows, so a build of either release that leaves during the
 -- roll is stamped. That release names its columns in every statement on dashboard_builds and never
--- reads this one, so the two roll side by side (cmd/dispatch/README.md, "Database migrations").
+-- reads this one, so the two roll side by side (internal/dispatch/store/README.md).
 --
 -- A plain nullable add with no default is a catalog change that rewrites no row, under
 -- dashboard_builds' ACCESS EXCLUSIVE for milliseconds; create trigger takes SHARE ROW EXCLUSIVE on
 -- server_processes, a few rows, which waits for a heartbeat in flight and holds back the next for as
--- long as it waits, under the runner's five-second bound. Rolling back past it is an image rollback
--- alone: the column left behind is read by nothing, and the trigger only writes it.
+-- long as it waits, under pgmigrate.LockTimeout. Rolling back past it is an image rollback
+-- alone: the earlier release does not read the column left behind, and the trigger only writes it.
+--
+-- The migration refuses no row, and its census answers `0`.
 alter table dashboard_builds add column last_live_at timestamptz;
 
 create function dashboard_builds_last_live() returns trigger language plpgsql as $$

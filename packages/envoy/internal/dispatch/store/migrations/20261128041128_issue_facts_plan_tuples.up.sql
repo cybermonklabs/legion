@@ -1,4 +1,5 @@
 -- 20261128041128_issue_facts_plan_tuples.up.sql
+-- replaces: 20261128041128_issue_facts_plan_tuples.up.sql sha256:f05b7e32b2d3aa73f51658b3056f00460c474a0d91dd43e9aa76bd0b146a0f98
 --
 -- issue_facts keeps, for each row, how many tuples its issue's plans and its issue's runs held
 -- when the row was computed (dispatch://INFRA-5577, R2), so the Legion facts consumer can find a
@@ -31,6 +32,10 @@
 -- row's counts, and a row a build without the columns writes is another build's (written_build),
 -- which the build a project's record names computes again (legionfacts.otherBuildsRows). The
 -- census answers 0.
+--
+-- `issue_facts.plan_tuples` and `issue_facts.run_tuples` are each `bigint not null default 0`. The
+-- comparison on consumer start and reconnect is in
+-- `internal/dispatch/legionfacts/workflow_feed.go`.
 alter table issue_facts
   add column plan_tuples bigint not null default 0,
   add column run_tuples bigint not null default 0;

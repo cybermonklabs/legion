@@ -1,4 +1,5 @@
 -- pgmigrate:non-transactional
+-- replaces: 20261120004316_events_ask_state.up.sql sha256:2926fef4356e3ba427d5c2fb7395638596b4782e1a7fdbd84710a82ad34e1073
 -- 20261120004316_events_ask_state.up.sql: the index on events through which a read at a cut
 -- finds the state of each ask, built concurrently.
 --
@@ -37,7 +38,8 @@
 --
 -- What it costs at boot. Dispatch applies its migrations before it serves, and the deployment
 -- runs one replica under a Kubernetes Deployment's `strategy: Recreate`
--- (packages/envoy/infra/README.md). So the build's time is downtime. The build reads all of
+-- (`infra/gcp/dispatch.go`, `dispatchStrategyFor`). So the build's time is downtime. The build
+-- reads all of
 -- events two times; on the copy, events and its indexes were 1,359 MB. This change did not
 -- measure the build's time, which depends on the machine.
 --

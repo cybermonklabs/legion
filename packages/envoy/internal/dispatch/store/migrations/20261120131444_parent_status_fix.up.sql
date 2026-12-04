@@ -1,4 +1,5 @@
 -- 20261120131444_parent_status_fix.up.sql
+-- replaces: 20261120131444_parent_status_fix.up.sql sha256:65090cf35e00002da55263ccda48b26f628838b854dcce1b4cb063ea23e26a7a
 --
 -- INFRA-4731: the record that R25's fix ran on this database. With DISPATCH_PARENT_STATUS_RULE
 -- on, one process runs the fix at boot under the lease parent-status-fix
@@ -15,10 +16,12 @@
 --   moved      how many issues the fix moved to in_progress.
 --
 -- A new table nothing before this release names: the release before this one neither reads nor
--- writes it, so the two roll side by side (cmd/dispatch/README.md, "Database migrations"), and
+-- writes it, so the two roll side by side (`internal/dispatch/store/README.md`), and
 -- the census answers 0 because the table holds no row at this schema. Rolling back past it is an
 -- image rollback alone. The identifier is the UTC moment this file was created, as every
 -- migration past the numbered series is named.
+--
+-- Creating `parent_status_fix` reads, locks and rewrites no existing table.
 create table parent_status_fix (
     id boolean primary key default true check (id),
     ran_at timestamptz not null default now(),

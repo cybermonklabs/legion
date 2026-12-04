@@ -1,4 +1,5 @@
 -- 20261127114415_graph_supertags_plan_task_parent.up.sql
+-- replaces: 20261127114415_graph_supertags_plan_task_parent.up.sql sha256:4e32b759bbe38e842c42b27c39682a58688d9c9d5362069bd3a388a018fad21c
 --
 -- The block schema moves to version 7. `pmdoc/schema/blocks.json` gave the `plan_task` type a
 -- fourth attribute, `parent`, a `block[]` declared after `steps` that a build reads from version 7
@@ -18,14 +19,14 @@
 -- exemptions from every later pending migration, and this migration needs them, so it needs a
 -- store where 20261125125703 is applied already. That migration's release note requires its
 -- release (from legion-envoy-v35.4.0) to be applied before any release that holds a later
--- migration, so the store this release meets has it.
+-- migration that needs those exemptions, so the store this release meets has it.
 --
 -- It is written after the store's backfill, as 20261123080000 is, and in the same shape: the
 -- migration census admits a write of graph_nodes or graph_tuples above its table limit only as a
 -- bounded write, so this migration writes the node and its tuples as literal rows, with no `on
 -- conflict`, and each block type's supertag node by an update of its primary key to a literal.
 -- cmd/dispatch's TestATypeMigrationAfterTheBackfillIsAdmittedAndLeavesTheFilesSchema runs this file
--- after a backfill, with the census at a one-byte limit, and holds what it leaves to the file.
+-- after a backfill, with the census at one byte, and compares the fully migrated store to the file.
 --
 -- It runs once, as the runner applies every file: its inserts are not repeatable, so it joins no
 -- second run (typeMigrations in cmd/dispatch/supertag_nodes_test.go). A second run all the same
@@ -44,16 +45,16 @@
 -- The change is stated here as rows rather than read from the file, for the reason the seed
 -- copies its text in: a migration states what the database held at one version and must not
 -- change when the file does. What it leaves is what the seed would build from the file as it
--- stands at version 7: TestEveryBlockTypeIsASupertagNodeAndValidationReadsIt holds the attribute
--- nodes to the file field by field, and every block type's node to the file's version
--- (requireEveryBlockTypeCarriesTheFilesVersion).
+-- stands at version 7. On the fully migrated store,
+-- TestEveryBlockTypeIsASupertagNodeAndValidationReadsIt checks the attribute nodes and each type's
+-- version against the current file (requireEveryBlockTypeCarriesTheFilesVersion).
 --
 -- The runner applies a migration in one transaction, so the commit is the one moment the schema
 -- changes: a server reads the new attribute and the new version together, or neither. The
 -- triggers of 20261109051232 announce the change once, at that commit, however many rows it
--- writes, and every running server installs the schema the nodes then build. now() is the
--- transaction's start, so every row below carries one time. The migration records no event, so
--- every row it writes carries the `source_event` sentinel 0, and its rows carry a writer of their
+-- writes, and each running server can reinstall the schema at its own build version. now() is the
+-- transaction's start, so the new rows carry one time. The migration records no event, so
+-- each new row carries the `source_event` sentinel 0, and the new rows carry a writer of their
 -- own, so a reader of the store can tell them from the seed's and from the earlier type
 -- migrations'.
 
@@ -63,6 +64,11 @@
 -- is the name of no base attribute, so its store name is its own name
 -- (pmdoc/schemanodes/schemanodestest.StoreName). The position is its place among the type's
 -- attributes, counted from 0: serves, needs and steps hold 0 to 2, so parent holds 3.
+--
+-- Apply `20261125125701` first.
+-- `TestATypeMigrationAfterTheBackfillIsAdmittedAndLeavesTheFilesSchema` runs `pgmigrate.Census`
+-- for this file after applying the migrations through `btree_gin`.
+
 insert into graph_nodes (kind, id, supertag, visibility, state, attributes, made_at, made_by, source_event)
 values ('attribute', 'plan_task/parent', 'attribute', 'project', 'live',
         '{"kind": "block[]", "since": 7, "creatable_since": 8, "name": "parent", "store_name": "parent", "position": 3}'::jsonb,

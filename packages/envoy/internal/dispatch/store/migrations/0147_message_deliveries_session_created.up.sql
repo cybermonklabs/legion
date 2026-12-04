@@ -1,19 +1,32 @@
 -- 0147_message_deliveries_session_created.up.sql
--- GET /api/v1/agents/{session_id}/answers (sessionanswers.List) reads one session's sent message
+-- replaces: 0147_message_deliveries_session_created.up.sql sha256:02f7e58f80076a409e4233216f0a26747723d35643c905867faee4366f212596
+-- GET /api/v1/agents/{session_id}/answers (sessionanswers.List) originally read one session's sent
+-- message
 -- deliveries created since an hour before its window. message_deliveries_session (0051) keys
--- session_id alone, so through it that read fetches the session's whole delivery history and
--- filters it by time: a long-lived session that receives every broadcast copy reads tens of
--- thousands of rows on every model request. This index keys time within the session, so the read
--- takes only its window's range, as comment_deliveries_session (0146) does for the session's
--- mentions. It holds only sent deliveries, the read's own predicate, and carries message_id, the
--- one column the read returns, so the read is an index-only scan. That is also what makes a cached
--- generic plan choose it: knowing neither the session nor the window's start, the planner costs a
--- plain (session_id, created_at desc) index within a percent of 0051 and keeps 0051, while an
--- index-only scan costs a fraction of either. message_deliveries_session stays: the conversation
+-- session_id alone, so through it that read fetched the session's whole delivery history and
+-- filtered it by time: a long-lived session that received every broadcast copy read tens of
+-- thousands of rows on every model request. This index keyed time within the session, so the read
+-- took only its window's range, as comment_deliveries_session (0146) does for the session's
+-- mentions. It held only sent deliveries, the old read's own predicate, and carried message_id, the
+-- one column the read returned, so the read was an index-only scan. That also let a cached
+-- generic plan choose it: knowing neither the session nor the window's start, the planner costed a
+-- plain (session_id, created_at desc) index within a percent of 0051 and kept 0051, while an
+-- index-only scan cost a fraction of either. message_deliveries_session stays: the conversation
 -- window (api/messages.go) reads every delivery a session ever received, at any time, through it.
--- session_id is not null, so no sent row is left out. A plain `create index`, as every migration's
--- is (the runner applies each inside one transaction, where `concurrently` cannot run): the build
+-- session_id is not null, so no sent row was left out. This is a plain `create index`
+-- (the runner applies it inside one transaction, where `concurrently` cannot run): the build
 -- holds `SHARE` on message_deliveries, which blocks writes and not reads, while it reads the table.
+--
+-- `0147_message_deliveries_session_created` created `message_deliveries_session_created` on
+-- `message_deliveries (session_id, created_at desc) include (message_id)` where `state` is `sent`.
+-- `20261114081436_drop_message_deliveries_session_created` drops it. The answers route now reads
+-- queued deliveries too and uses `message_deliveries_session_taken` (`20261114081435`).
+--
+-- On the local Postgres 17 seed used for `0145` and `0146`, one session had 60,003 sent deliveries,
+-- 1,019 since an hour before its window. In custom and generic plans alike the read went from
+-- fetching and discarding 58,984 rows (798 buffers, 20–22 ms) to an index-only scan of the 1,019
+-- (11 buffers, 0.3–0.4 ms). The index built in 0.34–0.52 s over three runs on 110,003 deliveries.
+-- Its census answers `0`.
 create index message_deliveries_session_created on message_deliveries (session_id, created_at desc)
   include (message_id)
   where state = 'sent';

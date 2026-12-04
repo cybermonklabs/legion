@@ -1,4 +1,5 @@
 -- 20261130120654_search_records.up.sql
+-- replaces: 20261130120654_search_records.up.sql sha256:ce0b842c25950bbda79be338a76b6c167ba4d516e74de7b75970248e65ffec59
 --
 -- A record of each search Dispatch answers, from every caller, and of each hit a person opens
 -- from a search in the command bar. The request log holds no query text (accesslog's package
@@ -36,6 +37,10 @@
 -- drop table search_opened_hits;
 -- drop table search_records;
 -- delete from schema_migrations where version = 20261130120654;
+--
+-- `search_records_searched_at` on `(searched_at, id)` serves the read route's pages and the sweep's
+-- oldest-first delete. The read route reads each search's opened hits through
+-- `search_opened_hits_search`.
 create table search_records (
     -- Made at the search's entry, before it runs, and answered as the answer's search_id.
     id uuid primary key,

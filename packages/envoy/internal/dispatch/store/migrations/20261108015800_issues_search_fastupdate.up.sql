@@ -1,4 +1,5 @@
 -- 20261108015800_issues_search_fastupdate.up.sql — issues_search carries no pending list, so the
+-- replaces: 20261108015800_issues_search_fastupdate.up.sql sha256:75e1effaf9ceca1d730a20c56abd3b81cefdc7c1c1280aff01834df373a19a9c
 -- planner can price it.
 --
 -- INFRA-1042: a GIN index created with the default fastupdate batches new entries into a pending
@@ -35,6 +36,6 @@
 -- indexes and 38 MB of TOAST - far below the 1 GiB bound.
 --
 -- Its identifier is the UTC moment it was written, as `migrationid` requires of every migration
--- past the numbered series, which closed at 0161 (cmd/dispatch/README.md, "Database migrations").
+-- past the numbered series, which closed at 0161 (`migrationid.Check`).
 alter index issues_search set (fastupdate = off);
 select gin_clean_pending_list('issues_search');

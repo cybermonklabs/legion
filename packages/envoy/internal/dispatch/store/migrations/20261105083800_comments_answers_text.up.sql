@@ -1,1 +1,22 @@
+-- 20261105083800_comments_answers_text.up.sql
+-- replaces: 20261105083800_comments_answers_text.up.sql sha256:9d839526008070cb3dcda163e267e60d66ec0543d6c0d4e539f03ad57c08a76c
+--
+-- Migration `20261105083800_comments_answers_text` adds the partial expression index on
+-- `answers::text` used by graph reads and backlink counts, retaining the UUID index for foreign-key
+-- checks.
+--
+-- It holds `comments` in `SHARE` while the index builds, refuses and rewrites no row, and its
+-- census answers `0`. This file does not re-state `graph_edges`. The release's
+-- `20261105014808_comments_answers` migration re-states the view from the arm list of
+-- `20261101183525_graph_edges_ask_parts_and_block_pointers`, with `answers` beside the comment
+-- reply arm. It holds `graph_edges` in `ACCESS EXCLUSIVE` until commit, so a reference read waits.
+-- The next migration to re-state that list is `20261109215947_graph_edges_tuples`.
+--
+-- The release before the `answers` column was added named it in no statement and wrote replies with
+-- `reply_to` alone. A reply it writes during the roll or after rollback carries no `answers` and
+-- reads as a reply to its thread's head, as in earlier releases.
+--
+-- Rolling Dispatch back past it is an image rollback alone;
+-- `20261105014808_comments_answers.down.sql` is the by-hand script that also drops the column,
+-- which loses which comment each reply answered.
 create index comments_answers_text on comments ((answers::text)) where answers is not null;

@@ -1,4 +1,5 @@
 -- 20261121043859_request_key_steps.up.sql
+-- replaces: 20261121043859_request_key_steps.up.sql sha256:beebf38bfd996e63633edb8d3f94b87b06ef8dafb6819af8265e534fcd23d116
 --
 -- INFRA-4731: each committed step's entry of a keyed status change (POST
 -- /api/v1/issues/{key}/status-change), in the order the steps committed, beside its request key's
@@ -34,8 +35,9 @@
 -- A new table nothing before this release names. The foreign key holds request_keys in SHARE ROW
 -- EXCLUSIVE for the short transaction of the migration, so a keyed request's claim waits behind it
 -- while a read does not; otherwise nothing existing is read or rewritten. The release before this
--- one neither reads nor writes the table, so the two roll side by side (cmd/dispatch/README.md,
--- "Database migrations"), and the census answers 0 because the table holds no row at this schema.
+-- one neither reads nor writes the table, so the two roll side by side
+-- (`internal/dispatch/store/README.md`), and the census answers 0 because the table holds no row
+-- at this schema.
 -- Rolling back past it is an image rollback alone. The identifier is the UTC moment this file was
 -- created, as every migration past the numbered series is named.
 create table request_key_steps (

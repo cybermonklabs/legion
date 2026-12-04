@@ -1,4 +1,5 @@
 -- 0148_asks_anchor_artifact_id.up.sql
+-- replaces: 0148_asks_anchor_artifact_id.up.sql sha256:0e69b6277c5cb95a0fde7328004666d14b258295fc9959b145df94b1f68650d7
 --
 -- Settlement's sweep reads the marks a document's asks record by the anchor's artifact alone,
 -- whatever block_artifact_id holds (docs/marks.go recordedMarkRefs), and no existing index reaches
@@ -28,4 +29,16 @@
 -- refuses none, so its census answers 0. The release before this one never reads the index, so
 -- that release serves beside it unchanged. This unmarked migration runs in one transaction,
 -- so the build is a plain create index, not concurrently.
+--
+-- `asks_anchor_artifact_id` uses the cast from `comments_anchor_artifact` (`0032`) guarded as `case
+-- when anchor->>'artifact_id' ~ '^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$'
+-- then (anchor->>'artifact_id')::uuid end`. An ask that also names a block on another document
+-- keeps its mark on the document named by the anchor.
+--
+-- On boot `store.AsksOutsideAnchorArtifactIndex` counts rows whose anchor has a noncanonical
+-- artifact id and Dispatch warns when the count is nonzero.
+--
+-- The preceding release's sweep still drops the mark of an ask that holds both columns, although
+-- the release that shipped this migration did not write such a row. Rollback to the preceding image
+-- needs no schema restore; the index is left for the next release that reads it.
 create index asks_anchor_artifact_id on asks ((case when anchor->>'artifact_id' ~ '^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$' then (anchor->>'artifact_id')::uuid end)) where anchor is not null;

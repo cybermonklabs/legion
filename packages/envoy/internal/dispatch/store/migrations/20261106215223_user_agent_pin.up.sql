@@ -1,4 +1,5 @@
 -- 20261106215223_user_agent_pin.up.sql
+-- replaces: 20261106215223_user_agent_pin.up.sql sha256:702445bb11cb222292545bf1a0bbe1a586f9828f07173444aa11ad13695e300e
 -- The agent conversations a person pinned. A pin is what puts a session in the sidebar's Agents
 -- list, so the few agents a person is working with stay in front of them on every page and on
 -- every device they sign in from, which is what the browser kept per device until now.
@@ -17,7 +18,7 @@
 --
 -- A new table: nothing existing is read, locked or rewritten, its census answers 0, and the
 -- release before this one neither reads nor writes it, so it rolls beside this one
--- (cmd/dispatch/README.md, "Database migrations"). Its identifier is the UTC moment it was
+-- (`internal/dispatch/store/README.md`). Its identifier is the UTC moment it was
 -- written, as `migrationid` requires of every migration past the numbered series, which closed at
 -- 0161.
 create table user_agent_pin (

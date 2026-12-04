@@ -1,4 +1,5 @@
 -- 20261120023712_agent_read_tokens.up.sql — the personal agent tokens that may only read.
+-- replaces: 20261120023712_agent_read_tokens.up.sql sha256:be9b30743b4f161a2f4764281cb5a657db56db3e1d6f6fd386dc2f8338ee0a3f
 --
 -- INFRA-4619: a person can mint a personal token narrowed to reading. Dispatch answers such a
 -- token on the GET routes it classes as reads and refuses it every other route, 403
@@ -25,7 +26,7 @@
 -- newest first, as agent_tokens_owner_created_at serves it there.
 --
 -- A new table that no earlier release names: nothing existing is read or rewritten, so it rolls
--- (cmd/dispatch/README.md, "Database migrations") and the census answers 0. The identifier is the
+-- (`internal/dispatch/store/README.md`) and the census answers 0. The identifier is the
 -- UTC moment this was written, as `migrationid` requires of every migration past the numbered
 -- series.
 create table agent_read_tokens (

@@ -1,3 +1,4 @@
+-- replaces: 20261101143203_outbox_claim.up.sql sha256:811ce7807b8286f945e6e1defffd8772c8322fa7fbfb5e067dedcbf4b2fbaf99
 -- The outbox reads its batch through three partial indexes and writes an event once,
 -- when it records what the event came to (outbox.readBatch, outbox.recordBatch). One process
 -- publishes at a time (the dispatch-outbox hold, migration 20261101143201_duty_holds), so no row is claimed any more:
@@ -30,7 +31,33 @@
 -- each of its scans reads all of events in a sequential scan (125 ms on 1,000,000 rows, against
 -- 3.4 ms through events_unpublished). It pays that while it serves beside this release in a
 -- rolling update, one more reason to deploy this release with `strategy: Recreate`
--- (cmd/dispatch/README.md).
+-- (the ordinary rolling-release rule is in `internal/dispatch/store/README.md`).
+--
+-- The three index keys are `(id)`, `(next_attempt_at, id)`, and `(coalesce(issue_key,
+-- artifact_id::text, project_key), id)`, respectively. None holds a published event.
+-- `events.publish_error` is nullable text with no default. The release's measured claim scans on
+-- Postgres 17, with the last 100 of 1,000,000 events unpublished, visited all 19,231 pages without
+-- the old index. A rollback to that release paid the same full-scan cost. On Postgres 17 with two
+-- cores, the three builds took 1.1 s on 1,000,000 rows and 7.2 s on 5,000,000. The census answers
+-- `0`: the migration refuses and rewrites no row, and the report names `events`, the table it
+-- locks, with row count and size.
+--
+-- From the release that shipped `20261101143203_outbox_claim`, an unpublished event holds back its
+-- owner's later events from each destination it has not reached. The rows that changed at deploy
+-- were the unpublished events that were not pending subscription commands; to count them by attempt
+-- before the deploy, run:
+--
+--     select attempt_count, count(*) from events
+--     where published_at is null and (payload ->> 'pending') is distinct from 'true'
+--     group by attempt_count order by attempt_count;
+--
+-- The earlier release took no publisher hold and still claimed and published batches of its own.
+-- This release treated those one-minute claims as back-offs, so in a rolling update both could
+-- publish an issue's events out of order and both could send the same event. The former was already
+-- possible between two earlier processes. JetStream's message ID (`Nats-Msg-Id`) or the receiver's
+-- dedupe dropped the second copy where its dedupe still covered it. To avoid both and the older
+-- release's whole-table claim scans, deployments replaced the server rather than rolling it for
+-- this one release (`strategy: Recreate`).
 create index events_outbox_fresh on events (id)
   where published_at is null and next_attempt_at is null and (payload ->> 'pending') is distinct from 'true';
 

@@ -1,13 +1,29 @@
 -- 20261117025904_artifact_versions_refs_forms_trigger.up.sql
+-- replaces: 20261117025904_artifact_versions_refs_forms_trigger.up.sql sha256:d7dd968ef9a032891ae96a6807482c9d131ed4fb2fa928900a9663a5ad4c943a
 -- Every document version any build writes owes its document an index with the forms
 -- 20261117025900 adds (refs_forms_owed and refs_forms_owe_version): a build that predates them
 -- indexes the version's text without them, which deletes the rows they wrote. An image or file
 -- version carries no markdown and owes nothing, which is 0122's and 20261103205041's predicate.
 -- A version this build writes with its rendering indexes its own text and its blocks in the same
--- transaction, which deletes the document's row (refs.replaceRefs). One it writes with no rendering
+-- transaction, which deletes the document's row (docs.replaceVersionRefs). One it writes with no
+-- rendering
 -- leaves its blocks to the block index, and the row stays owed until this build's index of the
 -- document settles it. So only a version an older build writes, or one whose blocks this build has
 -- not yet indexed, stays owed.
 -- Its own migration, so the transaction holds artifact_versions' lock alone (0122's precedent).
+--
+-- Migrations `20261117025901_comments_refs_forms_trigger`,
+-- `20261117025902_asks_refs_forms_trigger`, `20261117025903_messages_refs_forms_trigger` and
+-- `20261117025904_artifact_versions_refs_forms_trigger` attach the functions from `20261117025900`.
+-- On writes they share with `20261103205038`–`20261103205041` they use the same predicates. Each
+-- transaction holds one table's `SHARE ROW EXCLUSIVE` alone. A build that predates these forms can
+-- delete their edges when it re-indexes on such a write.
+--
+-- A writer that reads these forms settles the source's own row in the write's transaction once the
+-- source's whole text and blocks have been indexed. `refs.Replacement.SettlingForms` and
+-- `refs.ItemIndexing.SettlingForms` each ride in a statement of the write's batch. An earlier build
+-- does not settle the row, and a write that defers blocks can also leave it owed.
+--
+-- These migrations touch no stored row; each census answers `0`.
 create trigger artifact_versions_refs_forms_owed after insert on artifact_versions
   for each row when (new.markdown is not null) execute function refs_forms_owe_version();

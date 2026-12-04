@@ -1,18 +1,35 @@
 -- pgmigrate:non-transactional
--- GET /api/v1/agents/{session_id}/answers (sessionanswers.List) now reads a fifth type beside the
+-- replaces: 20261111002444_events_person_words_with_declines.up.sql sha256:621d20ecbb87731e3c3e7ff505d917fd150efe4cfa2782a4ea1415be6b382f09
+-- GET /api/v1/agents/{session_id}/answers (sessionanswers.List) began reading a fifth type beside
+-- the
 -- four that carry a person's words to a session: ask.resolved, of which it lists the declines, an
 -- ask a person chose not to answer. events_person_words (0145) is partial on the other four, so a
 -- read of five types cannot use it at all and would scan events. This index is that one widened:
--- the same key and the same actor test, over the five types the read names, so the planner reads
--- only the window's human events of those types through it and filters published_destinations on
--- those rows, exactly as it did through 0145.
--- It is built `concurrently`, outside the runner's transaction, because events is the largest
+-- the same key and the same actor test, over the five types it read, so the planner read
+-- only the window's human events through it and filtered published_destinations on
+-- those rows with the historical = any predicate, exactly as it did through 0145. The current @>
+-- predicate can use events_person_words_destinations (20261125131000).
+-- It is built `concurrently`, outside the runner's transaction, because events was the largest
 -- table a Dispatch deployment holds and grows with every write Dispatch makes: 0145's plain build
 -- held SHARE on events for the length of one read of the table, which blocks every write to it,
 -- and that wait now grows with the table. A concurrent build takes no lock that blocks a write,
 -- at the cost of two passes over the table and of waiting for the transactions already open.
 -- A failed concurrent build leaves an INVALID index of this name on events, which the runner drops
 -- with DROP INDEX CONCURRENTLY and builds again on the next attempt.
+--
+-- `20261111002444_events_person_words_with_declines` creates `events_person_words_with_declines` on
+-- `events (created_at desc, id desc)` for a person's `ask.answered`, `comment.created`,
+-- `message.created`, `message.answered` or `ask.resolved` events.
+-- `20261111002445_drop_events_person_words` drops the four-type index behind it. The answers route
+-- reads a decline from an `ask.resolved` whose `published_destinations` contains the session's own
+-- topic. The build uses the `-- pgmigrate:non-transactional` marker in `internal/pgmigrate`.
+--
+-- The drop shipped with the build: the preceding release's four types imply the new five-type
+-- predicate. `api.TestTheAnswersListHoldsADeclineForEachSessionItReached` requires this index for
+-- both historical `= any` reads (four and five types), and the destination index for the current
+-- `@>` read, on seeded `events` rows.
+--
+-- Both censuses answer `0`: an index build and an index drop each refuse and rewrite no row.
 create index concurrently if not exists events_person_words_with_declines on events (created_at desc, id desc)
   where actor->>'kind' = 'user'
     and type in ('ask.answered', 'comment.created', 'message.created', 'message.answered', 'ask.resolved');

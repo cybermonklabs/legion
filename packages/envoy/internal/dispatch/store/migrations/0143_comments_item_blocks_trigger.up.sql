@@ -1,4 +1,5 @@
 -- 0143_comments_item_blocks_trigger.up.sql
+-- replaces: 0143_comments_item_blocks_trigger.up.sql sha256:422bc7150eb727fc1e25411215f3d233e1697e7109f5bc90cc5e23e15bb57cd4
 --
 -- A comment any build writes, on insert and on an edit of its body, is owed a block index
 -- (0142's comment_block_state.owed_at). A block-aware build indexes the comment later in the same
@@ -10,6 +11,11 @@
 -- transaction: the trigger holds comments SHARE ROW EXCLUSIVE until the commit, so no comment is
 -- written between the two and none is left without a state row. Its own migration, so the
 -- transaction holds comments' lock alone (0123's precedent).
+--
+-- This migration attaches `item_blocks_owe` to `comments`, `after insert or update of body`. The
+-- seed reads `comments` once. Readers do not wait behind `SHARE ROW EXCLUSIVE`; writers do. The
+-- census answers `0`: the only writes insert new work owed into `0142`'s table, which is new in the
+-- release, not rewrites of stored rows.
 create trigger comments_item_blocks_owed after insert or update of body on comments
   for each row execute function item_blocks_owe('comment');
 

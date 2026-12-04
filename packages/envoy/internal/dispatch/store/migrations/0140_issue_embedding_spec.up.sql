@@ -1,9 +1,10 @@
 -- 0140_issue_embedding_spec.up.sql
+-- replaces: 0140_issue_embedding_spec.up.sql sha256:10d7bcbada474e05e39a9033143ce513994a29b593f2a487d455f19f84c892ea
 -- An issue's vector is its title and its spec, not its title alone, so the related-item
 -- check, which embeds a new issue's title and spec, compares like with like, and an issue whose
 -- title is terse is still found by what its spec says. The spec is the markdown of the latest
 -- version of the issue's primary document, raw, ask-block markup included, as 0074 embeds every
--- document, so an issue's vector and its spec's stay comparable.
+-- document in the original release, so an issue's vector and its spec's were comparable.
 --
 -- Two triggers enqueue the issue's text: 0073's on issues, still on an insert or a title update,
 -- whose function this migration replaces, and a new one on artifact_versions for a new version of
@@ -11,11 +12,20 @@
 -- migration takes one table's lock, artifact_versions', for its trigger, as 0073-0077 each do.
 --
 -- internal/dispatch/embedqueue's coverage pass builds the same text (issueRows), so once an
--- embedder runs it re-queues every existing issue, whose stored text is its title alone.
+-- embedder runs it re-queues existing issues whose stored text no longer matches.
 
 -- The text an issue embeds: its title alone when the spec is null or holds only white space (an
 -- issue created without a spec has an empty primary document), else the title, a blank line and
 -- the spec. White space is embedqueue's nothingToEmbed test.
+--
+-- `issue_embedding_text(title, spec)` joins the title and the latest primary-document markdown with
+-- a blank line, or keeps the title alone if the markdown is missing, empty or all white space.
+--
+-- With an embedder, the first coverage pass of the release that shipped this migration queued issue
+-- embeddings whose title-only text was stale, for re-embedding with their specs. The preceding
+-- release's pass could still point them back at the title alone while both were serving, so a roll
+-- spanning passes could embed an issue more than once. Without an embedder there is no such pass.
+-- The migration re-embeds nothing and its census answers `0`.
 create function issue_embedding_text(title text, spec text) returns text
 language sql immutable parallel safe as $$
   select case when spec is null or spec !~ '[^[:space:]]' then title else title || E'\n\n' || spec end

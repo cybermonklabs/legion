@@ -1,4 +1,5 @@
 -- 20261116235202_workflow_nodes.up.sql — the record of each step of an issue, as a node and its tuples.
+-- replaces: 20261116235202_workflow_nodes.up.sql sha256:0f9d86a0aa66ac9414934eb00809c4affe9400ea9dee92b7f3a09aefcec4708a
 --
 -- Each run of each step of an issue's workflow is one node of kind `step`: who ran it, with which
 -- model, when it started and ended, and its result. The Legion daemon writes it at the start of the
@@ -26,7 +27,7 @@
 --
 -- Two new tables no earlier release names: nothing existing is read or rewritten, no foreign key
 -- reaches another table, and the release before this one neither reads nor writes them, so this
--- rolls (cmd/dispatch/README.md, "Database migrations") and the census answers 0.
+-- rolls (`internal/dispatch/store/README.md`) and the census answers 0.
 
 create table workflow_nodes (
   kind text not null,

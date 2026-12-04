@@ -1,7 +1,27 @@
 -- 20261103205040_messages_refs_grammar_trigger.up.sql
+-- replaces: 20261103205040_messages_refs_grammar_trigger.up.sql sha256:e9b2f8c36a8156a0ed0ddb36cf649c4af172b640a8a03b0a605e91853e6fe027
 -- An issue message any build writes is owed an index with the whole grammar (20261103205037's
 -- refs_grammar_owed), unconditionally among the messages the index reads: a direct message is
 -- indexed by nothing, so it owes nothing, and that is the one predicate here, as it is 0125's.
 -- Its own migration, so the transaction holds messages' lock alone (0125's precedent).
+--
+-- Migrations `20261103205038_comments_refs_grammar_trigger`,
+-- `20261103205039_asks_refs_grammar_trigger`, `20261103205040_messages_refs_grammar_trigger` and
+-- `20261103205041_artifact_versions_refs_grammar_trigger` attach the functions from
+-- `20261103205037`. The `0122`–`0125` precedent gives each a separate transaction and one `SHARE
+-- ROW EXCLUSIVE` table lock: ordinary reads continue while writes on that table wait.
+--
+-- The group enqueues qualifying writes regardless of what their text says: no cheap SQL predicate
+-- finds a bare issue key, a `#id` or a short id. `0123`–`0125` could test `like '%#b-%'`; `0122`
+-- set the precedent of owing every Markdown version. Where a trigger tests a text's scope, it
+-- checks the fields `refs.ScopeOf` uses to resolve `#id` against a document; unchanged text and
+-- scope cite the same targets.
+--
+-- The issue-message trigger fires on insert or update of `body`.
+--
+-- The release that shipped these migrations settled the source's own row in the write's transaction
+-- (`refs.replaceRefs`), so only earlier builds left that source row owed. A scope row is separate.
+--
+-- These migrations touch no stored row; each census answers `0`.
 create trigger messages_refs_grammar_owed after insert or update of body on messages
   for each row when (new.issue_key is not null) execute function refs_grammar_owe('message');

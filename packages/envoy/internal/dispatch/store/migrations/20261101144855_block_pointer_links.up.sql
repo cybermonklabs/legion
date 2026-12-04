@@ -1,4 +1,5 @@
 -- 20261101144855_block_pointer_links.up.sql
+-- replaces: 20261101144855_block_pointer_links.up.sql sha256:28b5021e0cf353c37c278f3df0146918208bb85583a6cad142e29437699c102f
 --
 -- A typed block's `block[]` attribute is a link of the attribute's kind from the block to each
 -- block it names, and the attribute can limit the types it points at. The link is listed only
@@ -8,6 +9,20 @@
 -- function, and the view restated with its block_refs arm filtered.
 
 -- The block types the link may point at, the attribute's targets; null points at any block.
+--
+-- This migration adds `block_refs.to_types text[]` with no default, so it rewrites no row.
+-- `block_ref_listed(to_types, to_id)` is true if `to_types` is null or no current `document_blocks`
+-- row for the target has a type outside it. It filters the `block_refs` arm as the migration
+-- restates `graph_edges` from `0142`'s arms. The typed pointer rules are in
+-- `pmdoc.CheckBlockPointers` and `refs.pointerPairs`.
+--
+-- The transaction takes `ACCESS EXCLUSIVE` on `block_refs` for the column and on `graph_edges` for
+-- the view: a block index write and a reference read wait behind it. It refuses and rewrites no
+-- row; its census answers `0`.
+--
+-- The shipped `plan_task` declares `serves` and `needs` as `block[]`; `check` declares `serves`. A
+-- document using them can hold pointer rows, which an older build that does not read `to_types`
+-- lists like every other `block_refs` row.
 alter table block_refs add column to_types text[];
 
 -- Whether a block link is listed: it has no limit, or no current block row of its target has a

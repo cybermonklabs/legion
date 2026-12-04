@@ -1,4 +1,5 @@
 -- 0130_comments_written_version.up.sql
+-- replaces: 0130_comments_written_version.up.sql sha256:ea8fa4b7317b16312cbe535757d1b5fafded8bfede29807d5479eb688245dfda
 --
 -- A comment written on a document without an anchor belongs to the document's version current when
 -- it was written (its graph node's parent_version). comments.written_version records it: a
@@ -12,6 +13,9 @@
 -- transaction holds comments' ACCESS EXCLUSIVE lock for milliseconds. Its own migration, so the
 -- transaction holds comments' lock alone (0075's precedent); 0131 does the same for asks. The
 -- trigger reads artifact_versions only when it fires, which this transaction does not.
+--
+-- The graph read that uses `written_version` for `parent_version` is `refs.loadCommentNodes`. It
+-- refuses and rewrites no row; its census answers `0`.
 alter table comments add column written_version integer;
 
 create function comments_written_version() returns trigger language plpgsql as $$

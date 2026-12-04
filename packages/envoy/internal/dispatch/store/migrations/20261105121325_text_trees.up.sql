@@ -1,4 +1,5 @@
 -- 20261105121325_text_trees.up.sql — the display tree of every stored text, so a read serves
+-- replaces: 20261105121325_text_trees.up.sql sha256:1757669b83781fc03f289ca79a217115b88cf415994f56831b68686fb8ad8190
 -- stored bytes instead of reading the markdown again.
 --
 -- sjawhar/legion#2712 (INFRA-635): a response carries the display tree of every stored text it
@@ -38,7 +39,8 @@
 -- leaves behind (texttreefill's retainQuery).
 --
 -- Two new tables, nothing altered: the release before this one neither reads nor writes them, so
--- it rolls beside this one and reads and writes this schema as it always did (store/README.md).
+-- it rolls beside this one and reads and writes this schema as it always did
+-- (`internal/dispatch/store/README.md`).
 -- The census answers 0, no row of any existing table being read, refused or rewritten, and rolling
 -- back past it is an image rollback alone.
 create table text_trees (

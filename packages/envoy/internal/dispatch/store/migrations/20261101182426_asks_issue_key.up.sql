@@ -1,16 +1,20 @@
 -- 20261101182426_asks_issue_key.up.sql
+-- replaces: 20261101182426_asks_issue_key.up.sql sha256:b30052f61902d5ced5575a4962d0feb8506f6f208410020d25269afec0e48d24
 -- GET /api/v1/issues/{key}/asks with no state filter reads every ask of one issue
--- (api/asks.go listIssueAsksQueryAll), and no index serves it: asks_open (0001) is partial on
--- state = 'open', which Postgres cannot apply to a read that asks for every state, and every
--- other index of asks is keyed on something else, so the read scans the whole table. The
--- reference closure reads asks by issue_key the same way (refs/closure.go).
+-- (api/asks.go listIssueAsksQueryAll), and before this migration no index served it: asks_open
+-- (0001) is partial on state = 'open', which Postgres cannot apply to a read that asks for every
+-- state, and every other index of asks was keyed on something else, so the read scanned the table.
+-- The reference closure reads asks by issue_key the same way (refs/closure.go).
 -- The read orders its rows by created_at, id within the issue, so an index on
 -- (issue_key, created_at, id) would be strictly better than this one: it would answer the
 -- order as well as the predicate and leave the plan no sort. This migration keeps the plain
 -- (issue_key) key the approved spec names, because the sort is over one issue's asks, which is
 -- a short list, and the statement is not changed by this release; the composite is the shape to
 -- take if a later measurement finds that sort costly.
--- A plain `create index`, as every migration's is (the runner applies each inside one
+-- A plain `create index` (the runner applies this migration inside one
 -- transaction, where `concurrently` cannot run): the build holds `SHARE` on asks while it reads
 -- the table, so an ask write waits for it and no read does.
+--
+-- `asks_issue_key` keys `asks (issue_key)`. Its census answers `0`: an index on an existing column
+-- refuses and rewrites no row.
 create index asks_issue_key on asks (issue_key);

@@ -1,4 +1,5 @@
 -- 20261110214252_issue_design_gates.up.sql — the document each design-gate step records on an issue.
+-- replaces: 20261110214252_issue_design_gates.up.sql sha256:7177437d6d78c81ab8bbbe7ae05ab0bc3c7b7da99453a725a739d0f71ee5ba97
 --
 -- INFRA-1727: a project's row names the steps the Legion deployment that serves it gates, in the
 -- order it gates them (projects.gated_steps, 20261105204141_project_gated_steps.up.sql). This
@@ -26,12 +27,11 @@
 -- of its own.
 --
 -- A new table no earlier release names: nothing existing is read or rewritten, and the release
--- before this one neither reads nor writes it, so it rolls (cmd/dispatch/README.md, "Database
--- migrations") and the census answers 0. The foreign key holds issues in SHARE ROW EXCLUSIVE for
+-- before this one neither reads nor writes it, so it rolls (`internal/dispatch/store/README.md`)
+-- and the census answers 0. The foreign key holds issues in SHARE ROW EXCLUSIVE for
 -- the migration's short transaction, so an issue write waits behind it while a read does not.
 -- The identifier is the UTC moment this was written, as `migrationid` requires of every
--- migration past the numbered series, which closed at 0161 (cmd/dispatch/README.md, "Database
--- migrations").
+-- migration past the numbered series, which closed at 0161 (`migrationid.Check`).
 create table design_gates (
   issue text not null references issues(key) on delete cascade,
   step text not null check (step in ('decisions', 'criteria', 'spec')),

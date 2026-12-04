@@ -1,4 +1,5 @@
 -- 20261105093505_user_agent_thread_dismissed.up.sql
+-- replaces: 20261105093505_user_agent_thread_dismissed.up.sql sha256:351069b729ca23455cc34293c59585500b4d0bcc69f4b4b339c8848e7edbd550
 --
 -- INFRA-450: the Inbox's Agent rows are one-off messages a person sent an agent session, read
 -- straight from messages rather than from a row of their own (api/replies_agent.go,
@@ -37,6 +38,16 @@
 -- 24 rows after the api suite's Inbox seeds, the largest any one test's database held while
 -- `go test ./internal/dispatch/api/ -run 'InboxRead|Replies|InboxRows'` ran (sampled every 0.3 s).
 -- This table is created empty whatever that count is, here and in production.
+--
+-- Migrations `20261105093500_user_threads_dismissed_at` through
+-- `20261105093507_user_agent_thread_dismissed_clear` are the Inbox's dismissal: a thread stays in a
+-- person's Inbox, read or not, until they dismiss it.
+--
+-- `user_agent_thread_dismissed` holds `login`, `message_id` and `dismissed_at`. Its Dismissed index
+-- is on `(login, dismissed_at desc, message_id desc)`.
+--
+-- Every census in the run answers `0`, and each up-file names the lock it takes and the row count
+-- its window was judged against.
 create table user_agent_thread_dismissed (
   login        text not null,
   message_id   uuid not null,

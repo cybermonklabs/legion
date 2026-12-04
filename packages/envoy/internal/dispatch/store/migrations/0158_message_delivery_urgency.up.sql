@@ -1,4 +1,5 @@
 -- 0158_message_delivery_urgency.up.sql
+-- replaces: 0158_message_delivery_urgency.up.sql sha256:9752b5dcd1c6fd5d7ee4902ce4a55ee59af420a349a5d0d48cbcf11a519a8ed7
 -- The urgency a targeted message was sent with, kept on its attempt row so a send that resumes a
 -- stranded attempt (api/delivery_sweep.go, resumeOwedDeliveries) hands the listener the urgency
 -- the person chose rather than none. A direct message's attempt 1 is written in the transaction
@@ -8,7 +9,7 @@
 -- attempt such a release wrote goes out without an urgency, as its first send did. The column and
 -- its check are two statements: an inline check is validated at once, which reads every row of
 -- the table under its ACCESS EXCLUSIVE lock, while `not valid` writes the catalog alone and still
--- refuses every row written or updated after it (packages/envoy/cmd/dispatch/README.md). No
+-- refuses every row written or updated after it (`internal/pgmigrate/exempt.go`). No
 -- release validates it: every row below it carries no urgency at all.
 --
 -- An attempt a person's Retry opens records no urgency and sends none. The column writes the

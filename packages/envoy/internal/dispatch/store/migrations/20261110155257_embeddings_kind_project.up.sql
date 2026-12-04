@@ -1,4 +1,5 @@
 -- pgmigrate:non-transactional
+-- replaces: 20261110155257_embeddings_kind_project.up.sql sha256:526e0a99cc439ef18ec291a9668a4053a3ff5e6fa4cb2d80ef87888ed29044e9
 -- 20261110155257_embeddings_kind_project.up.sql — the index a project-scoped meaning arm reads,
 -- built concurrently.
 --
@@ -10,7 +11,7 @@
 -- pre-deploy census refuses that too: a migration touching a table over
 -- pgmigrate.CensusTableLimit (1 GiB) is refused unless it is exempt (pgmigrate/census.go,
 -- censusTable)
--- and a census that refuses fails the deploy (cmd/dispatch/README.md, "Database migrations").
+-- and a census that refuses fails the deploy (`pgmigrate.Census`, run by `envoy-dispatch census`).
 --
 -- Apart, each half is exempt. ADD COLUMN of a nullable text with no default is a catalog-only
 -- ALTER (pgmigrate/exempt.go, catalogOnlyAlterTable), and a migration whose first line is
@@ -22,7 +23,7 @@
 -- over the table and a wait for every older snapshot between them.
 --
 -- The version is this file's own creation time, as every version added since the numbered set
--- is (store/README.md), so it sorts above 20261109120100's cursor row and 20261110064913's
+-- is (`migrationid.Check`), so it sorts above 20261109120100's cursor row and 20261110064913's
 -- label trigger rather than between them. Nothing of the fill reads this index: the cursor is a
 -- one-row table of its own, the label trigger reads the row being inserted, and the pass walks
 -- embeddings_pkey by keyset (store/embedding_project_key_fill.go). Boot applies every version

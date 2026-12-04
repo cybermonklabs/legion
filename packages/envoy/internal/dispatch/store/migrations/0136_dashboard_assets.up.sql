@@ -1,3 +1,4 @@
+-- replaces: 0136_dashboard_assets.up.sql sha256:4a2f5cf7d0aa3c0d109a4f081acccdf758102fad4d4327b414bf164ec520ce95
 -- INFRA-559: every server process keeps its build's dashboard assets in the database, so a page of
 -- one build is served its chunks by a process running another. A rolling update and a rollback run
 -- two builds behind one load balancer at once, and each image carries its own build's web dist
@@ -25,7 +26,11 @@
 --
 -- Three new tables: nothing existing is read, locked or rewritten, and the release before this one
 -- never reads or writes them, so it serves beside this one unchanged while both run, and a rollback
--- is an image rollback alone (cmd/dispatch/README.md, "Database migrations").
+-- is an image rollback alone (internal/dispatch/store/README.md).
+--
+-- Its census answers `0`. The preceding release still served its own pages from its image. An image
+-- rollback leaves these tables in place for the next release that uses them; that release's boot
+-- prunes unused assets subject to `dashboard.Prune`'s build retention rule.
 create table dashboard_builds (
     build text primary key,
     entry text not null,

@@ -1,21 +1,25 @@
 -- pgmigrate:non-transactional
+-- replaces: 20261117100010_issues_unowned_p0.up.sql sha256:7a0f22d3271a42b82bd1edd91e9e3339601513a2dcafe210a9bfe3aa5170323a
 -- 20261117100010_issues_unowned_p0.up.sql
 --
--- The index behind the reads of the open P0 issues (dispatch://INFRA-2916, R13): the P0 issues
--- with no owner, which the delivery measures route lists and delivery.CountUnownedP0 counts for one
--- project (an issue with priority 0, a status other than done, no claim and no route, the rule of
+-- In the shipping release this index served the open P0 reads (dispatch://INFRA-2916, R13):
+-- the P0 issues with no owner, which the delivery measures route listed and delivery.CountUnownedP0
+-- counted for one project (an issue with priority 0, a status other than done, no claim and no
+-- route,
 -- delivery.ListUnownedP0 and delivery.CountUnownedP0), and the delivery live hub's set of every
 -- open P0 issue's key (delivery.OpenP0Keys), which the hub reads each time it stands up its event
--- feed and which marks the views a P0 issue's change moves. No index of issues holds priority, so
+-- feed and which marks the views a P0 issue's change moves. Before this build no index held
+-- priority, so
 -- each of those reads, over every project at once, scanned the whole table, and the count of one
 -- project's (`select count(*) from issues where project_key = $1 and priority = 0 and status <>
 -- 'done' and claimed_by is null and route is null`, CountUnownedP0's) could at best read every
 -- issue of that project.
 --
--- The predicate is the clauses the two reads share, `priority = 0 and status <> 'done'`, so the
--- planner proves it from either read's own clauses and the index holds the open P0 issues alone:
--- a few hundred rows at INFRA's size. The hub's read is the whole of this small index; the count
--- of unowned ones is one range of it by project_key, its key, with the claim and the route a
+-- The predicate matches the clauses the two reads shared, `priority = 0 and status <> 'done'`, so
+-- the
+-- planner could prove it from either read and the index holds the open issues with own P0:
+-- a few hundred rows at INFRA's size. The hub's read took the whole of this small index; the count
+-- of unowned ones took one range of it by project_key, its key, with the claim and the route a
 -- filter over that range. An issue enters it and leaves it as its priority or its status changes,
 -- which costs a write to this index on those updates alone.
 --
@@ -23,9 +27,15 @@
 -- issue write, claim, route and status change writes. A plain build holds SHARE on it for one
 -- read of the table, which blocks every one of those writes until it ends. A concurrent build
 -- takes SHARE UPDATE EXCLUSIVE, which no ordinary read or write waits on, at the cost of two passes
--- over the table and a wait for the transactions already open, each wait bounded at five seconds
+-- over the table and a wait for the open transactions, bounded by pgmigrate.IndexBuildLockTimeout
 -- and tried again as the runner tries every lock wait (pgmigrate.ExecNonTransactional). A failed
--- build leaves an INVALID index of this name on issues, which the runner drops with DROP INDEX
+-- build can leave an INVALID index of this name on issues, which the runner drops with DROP INDEX
 -- CONCURRENTLY and builds again on its next attempt or boot.
+--
+-- `issues_open_p0` keys `issues (project_key) where priority = 0 and status <> 'done'`, which held
+-- 161 of 13,279 production issues on 2026-11-23. It now supplies the open seeds for `openP0Descent`
+-- in `internal/dispatch/delivery/unowned.go`; `20261127112234_issues_done_p0` supplies the done
+-- seeds. The runner uses the file's `-- pgmigrate:non-transactional` marker. Its census answers
+-- `0`: an ordinary index refuses and rewrites no row.
 create index concurrently if not exists issues_open_p0 on issues (project_key)
     where priority = 0 and status <> 'done';

@@ -1,4 +1,5 @@
 -- 20261109120000_embeddings_project_key.up.sql — the project a vector belongs to, on the row
+-- replaces: 20261109120000_embeddings_project_key.up.sql sha256:e86839498810ebef895189cee858c4525755dae5264817254fa6987e8f764e5c
 -- that holds the vector.
 --
 -- Meaning search ranks each kind on its own arm, each arm `order by embedding <=> $9 limit n`
@@ -59,8 +60,8 @@
 -- What this costs to apply. The ALTER adds a nullable column with no default, which rewrites
 -- no row: it writes one pg_attribute row and takes embeddings' ACCESS EXCLUSIVE lock for as
 -- long as that takes, which is microseconds once the lock is granted.
--- pgmigrate.LockTimeout (5 s) bounds the wait for the lock itself, and the runner fails the
--- boot past it rather than holding every reader of embeddings behind a queued ALTER.
+-- pgmigrate.LockTimeout bounds each wait for the lock. If every attempt times out, the runner
+-- fails the boot rather than holding every reader of embeddings behind a queued ALTER.
 --
 -- The index the scoped arms read is not here. It was, inside this transaction and under that
 -- same ACCESS EXCLUSIVE lock, which made this migration a build over every row of the table
@@ -71,7 +72,7 @@
 -- The pre-deploy census reports the table's size and refuses a migration touching a table over
 -- pgmigrate.CensusTableLimit (1 GiB), which embeddings is far over wherever it holds a million
 -- 1,536-float vectors, unless the migration is exempt (pgmigrate/census.go, censusTable); a census
--- that refuses fails the deploy (cmd/dispatch/README.md, "Database migrations"). The column
+-- that refuses fails the deploy (`pgmigrate.Census`, run by `envoy-dispatch census`). The column
 -- and the index are each exempt apart, which is why they are apart. ADD COLUMN of a nullable
 -- text with no default is a catalog-only ALTER (pgmigrate/exempt.go, catalogOnlyAlterTable),
 -- and a create function in plpgsql is catalog-only too (catalogOnlyFunction): it writes pg_proc

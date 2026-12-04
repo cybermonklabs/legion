@@ -1,4 +1,5 @@
 -- 20261105093507_user_agent_thread_dismissed_clear.up.sql
+-- replaces: 20261105093507_user_agent_thread_dismissed_clear.up.sql sha256:0413cf9a457695d85b66ca3f5c2ba11f1f5a9ad71a921d3c5c6b83a871c61448
 --
 -- INFRA-450: the Agent half's own "a write by somebody else brings the thread back", as a trigger,
 -- which is what user_threads_record does for a Reply thread (20261105093501). Until this migration
@@ -12,14 +13,15 @@
 --
 -- Somebody else, on this half, is the session: an Agent row is a one-off message the person sent a
 -- session, and the only writes the Inbox reads in that thread are the session's own replies
--- (api/replies_agent.go). So the trigger fires on a session's write and on nothing else, which is what
+-- (api/replies_agent.go). So the trigger clears a mark only on a session's reply, which is what
 -- leaves the person's own reply from the Dismissed view with the thread still dismissed, exactly as
 -- their own reply leaves a Reply thread's mark where it stands.
 --
 -- The delete takes the root's mark whatever its time: it compares the mark with nothing. A
 -- trigger runs once, at this insert and inside the writing transaction, so every mark it can
 -- reach was written before this reply committed, by a dismiss that cannot have seen it. A
--- dismiss that had seen this reply is turned away before it writes a mark at all, by the check it
+-- dismiss that had not seen this reply is turned away before it writes a mark at all, by the check
+-- it
 -- makes under the root lock against the thread's own replies (inboxDismissCheckAgentRoots,
 -- api/inbox_dismiss.go), which is a comparison of reply ids and not of times. A time could
 -- decide nothing here, for the reason written on 20261105093501's increment.
@@ -58,6 +60,13 @@
 -- after the api suite's Inbox seeds, the largest any one test's database held while
 -- `go test ./internal/dispatch/api/ -run 'InboxRead|Replies|InboxRows'` ran. The window does not
 -- grow with either count: attaching a trigger reads no row of either table.
+--
+-- Migrations `20261105093500_user_threads_dismissed_at` through
+-- `20261105093507_user_agent_thread_dismissed_clear` are the Inbox's dismissal: a thread stays in a
+-- person's Inbox, read or not, until they dismiss it.
+--
+-- Every census in the run answers `0`, and each up-file names the lock it takes and the row count
+-- its window was judged against.
 create function user_agent_thread_dismissed_clear() returns trigger language plpgsql as $$
 declare
   v_root uuid := new.id;

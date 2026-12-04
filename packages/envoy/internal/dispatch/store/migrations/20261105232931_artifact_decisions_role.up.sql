@@ -1,4 +1,5 @@
 -- 20261105232931_artifact_decisions_role.up.sql — the decisions document joins the roles.
+-- replaces: 20261105232931_artifact_decisions_role.up.sql sha256:51a14b71f0ecbca1eea8a5eedc7511c06ac233396cd6943a09c31db1555c7ffb
 --
 -- INFRA-1272: a Legion deployment's design gate becomes a list of steps, each naming one document
 -- of a root issue, and the `decisions` step names the issue's decisions document. The daemon binds
@@ -28,7 +29,7 @@
 -- so the hold grows with the table; every stored row satisfies the new check, since the one it
 -- replaces is narrower, so the scan refuses none. Its identifier is the UTC moment it was written,
 -- as `migrationid` requires of every migration past the numbered series, which closed at 0161
--- (cmd/dispatch/README.md, "Database migrations").
+-- (`migrationid.Check`).
 alter table artifacts
     drop constraint artifacts_role_check,
     add constraint artifacts_role_check check (role is null or role in ('verification', 'plan', 'decisions'));

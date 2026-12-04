@@ -1,4 +1,5 @@
 -- pgmigrate:non-transactional
+-- replaces: 20261118011208_embeddings_window_embedded.up.sql sha256:f194fd5412a26e3bf4f8d28b21caf4cd9294cc2b996bf2049b9e1911d2274f2d
 -- 20261118011208_embeddings_window_embedded.up.sql — the first of the two indexes the search
 -- coverage statement reads the window kinds through, built concurrently.
 --
@@ -40,7 +41,8 @@
 --
 -- What it costs at boot. Dispatch applies its migrations before it serves, and the deployment
 -- runs one replica under a Kubernetes Deployment's `strategy: Recreate`
--- (packages/envoy/infra/README.md), so the old pod has stopped before this build starts and the
+-- (`infra/gcp/dispatch.go`, `dispatchStrategyFor`), so the old pod has stopped before this build
+-- starts and the
 -- build's time is downtime. TestCoverageStatementScale (embedqueue) drops both indexes and builds
 -- them again with these files' own statements at each scale it measures, and logs each build's
 -- time: in two runs of the builds Job scripts/coverage-scale.sh runs (8 CPUs, 16 GiB each, on

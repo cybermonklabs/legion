@@ -1,4 +1,5 @@
 -- 20261103170923_legion_state.up.sql — what Dispatch records of each Legion daemon's state.
+-- replaces: 20261103170923_legion_state.up.sql sha256:3c269694bedf2afc1a5c20b1cb964536e70c8d6996b377645d6b99b04fbcc6bc
 --
 -- dispatch://INFRA-1077: Dispatch reads each Legion daemon's `GET /legion/v1/state` every minute
 -- from one replica (internal/dispatch/legion, the leased `legion-state` loop) and records what
@@ -48,8 +49,8 @@
 --   changes over a window.
 --
 -- Three new tables no earlier release names: nothing existing is read or rewritten, and the
--- release before this one never names them, so it rolls (cmd/dispatch/README.md, "Database
--- migrations") and the census answers 0. Each foreign key holds projects in SHARE ROW EXCLUSIVE
+-- release before this one never names them, so it rolls (`internal/dispatch/store/README.md`)
+-- and the census answers 0. Each foreign key holds projects in SHARE ROW EXCLUSIVE
 -- only while its table is created. The identifier is the UTC moment this was written, as
 -- `migrationid` requires of every migration past the numbered series.
 create table legion_settings (

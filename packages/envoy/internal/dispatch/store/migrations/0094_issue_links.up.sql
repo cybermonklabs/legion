@@ -1,7 +1,14 @@
 -- 0094_issue_links.up.sql
+-- replaces: 0094_issue_links.up.sql sha256:fc630e13bdc8273202229afc3673dd0e4d34a7772f6249d873e74596c1f6f709
 --
 -- Issue-to-issue dependency links. Today an issue can wait only on another issue through
 -- blocked_by; the kind column keeps the table extensible without changing its identity.
+--
+-- The migration creates the `issue_links_target` index and re-states the `graph_edges` view with
+-- the `blocked_by` arm. The two foreign keys take `SHARE ROW EXCLUSIVE` on `issues` for the
+-- migration's short transaction, so an issue write waits behind it while an issue read does not.
+-- Re-stating the view holds `graph_edges` `ACCESS EXCLUSIVE`, so a reference read of the view waits
+-- too. It touches no existing row; its census answers `0`.
 create table issue_links (
   issue_key text not null references issues (key) on delete cascade,
   kind text not null check (kind in ('blocked_by')),

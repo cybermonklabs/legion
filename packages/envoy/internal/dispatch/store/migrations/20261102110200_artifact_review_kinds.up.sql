@@ -1,4 +1,5 @@
 -- 20261102110200_artifact_review_kinds.up.sql
+-- replaces: 20261102110200_artifact_review_kinds.up.sql sha256:2efb11e4399559eb73095eaf38530ddd349c126f46f791a01ada3785b0b90139
 --
 -- Who gave a review. Every review stored until now is a person's, given by answering an approval
 -- request or from the document header, or carried to a later version in a person's name; a Plan
@@ -16,7 +17,7 @@
 -- stores such a default in the catalog), and its check admits that default, so the statement
 -- holds artifact_reviews' ACCESS EXCLUSIVE lock for the catalog change alone. The release before
 -- this one inserts reviews without naming the column and gets 'person', the only kind it writes,
--- so it rolls beside this one (cmd/dispatch/README.md, "Database migrations"). The census
+-- so it rolls beside this one (`internal/dispatch/store/README.md`). The census
 -- answers 0.
 alter table artifact_reviews
     add column kind text not null default 'person'

@@ -1,4 +1,5 @@
 -- pgmigrate:non-transactional
+-- replaces: 20261114081435_message_deliveries_session_taken.up.sql sha256:cc8a21c632342840987138b67ef49d99f82bf63cfa27518bd6fc4769619d10ca
 -- 20261114081435_message_deliveries_session_taken.up.sql
 -- GET /api/v1/agents/{session_id}/answers (sessionanswers.List) reads one session's message
 -- deliveries the listener took, created since an hour before its window: `sent`, handed to the
@@ -28,6 +29,10 @@
 -- that ground (pgmigrate's concurrentIndex). A failed build leaves an INVALID index of this name
 -- on message_deliveries, which the runner drops with DROP INDEX CONCURRENTLY and builds again on
 -- the next boot, recording the version only after a build that finished.
+--
+-- `20261114081436_drop_message_deliveries_session_created` drops the old index after this build.
+-- This build uses the `-- pgmigrate:non-transactional` marker in `internal/pgmigrate`. Both
+-- censuses answer `0`: an index build and an index drop each refuse and rewrite no row.
 create index concurrently if not exists message_deliveries_session_taken
   on message_deliveries (session_id, created_at desc)
   include (message_id, state)

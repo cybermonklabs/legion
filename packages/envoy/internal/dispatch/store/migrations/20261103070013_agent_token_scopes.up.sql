@@ -1,4 +1,5 @@
 -- 20261103070013_agent_token_scopes.up.sql — the OAuth scopes a personal agent token holds.
+-- replaces: 20261103070013_agent_token_scopes.up.sql sha256:9208d8b8df4ea2f0ff0320ea694d910e2e32eaf1bb05c479dbed8a6ac91bde10
 --
 -- INFRA-1017: Dispatch stops refusing every bearer token on the routes only a browser could call,
 -- and two scopes decide instead: `person`, "this credential acts as its person", and `approve`,
@@ -23,7 +24,7 @@
 -- agent_tokens' ACCESS EXCLUSIVE lock for milliseconds and rewrites no row; the check is on the
 -- new column alone, whose every existing row takes the default, so it refuses none either. Its
 -- identifier is the UTC moment it was written, as `migrationid` requires of every migration past
--- the numbered series, which closed at 0161 (cmd/dispatch/README.md, "Database migrations").
+-- the numbered series, which closed at 0161 (`migrationid.Check`).
 alter table agent_tokens
   add column scopes text[] not null default array['person','approve']
   check (scopes <@ array['person','approve']

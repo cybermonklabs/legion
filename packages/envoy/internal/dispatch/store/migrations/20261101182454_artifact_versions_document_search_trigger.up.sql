@@ -1,8 +1,9 @@
 -- 20261101182454_artifact_versions_document_search_trigger.up.sql
--- Keeps 20261101182447's document_search in step with artifact_versions: every version any build
--- writes replaces its document's row, unless the row already names a higher version.
+-- replaces: 20261101182454_artifact_versions_document_search_trigger.up.sql sha256:834613b9af6276ef128b73659e9ed282ffeb57f6cdfcc52e5e085f2174f73793
+-- Keeps 20261101182447's document_search in step with artifact_versions: every markdown version
+-- any build writes replaces its document's row, unless the row already names a higher version.
 --
--- A function and a trigger alone, and nothing else, so the pre-deploy census exempts the
+-- A function and a trigger alone, and nothing else, so the pre-deploy census can exempt the
 -- migration from its table-size limit (internal/pgmigrate/exempt.go tableSizeExemption): neither
 -- statement reads a row, and artifact_versions, at 5.2 GiB, is far above that limit. Its own
 -- migration for the same reason (0122's precedent), so the transaction holds this table's lock
@@ -15,9 +16,10 @@
 --
 -- `when (new.markdown is not null)` for the reason 0122's trigger carries the same guard: a
 -- column list restricts an update but never an insert, so a version with no markdown - an image
--- or a file upload - fires this trigger too, and its search is null, every function of 0058's
--- expression being strict. Its number being the highest, it would blank the document's row. The
--- guard leaves the document's last version with text standing instead, which is the row search
+-- or a file upload - would fire this trigger without that guard, and its search is null, every
+-- function of 0058's expression being strict. Its number being the highest, it would blank the
+-- document's row. The guard leaves the document's last version with text standing, which is the row
+-- search
 -- reads.
 --
 -- `where excluded.number >= document_search.number` is what keeps the latest version's vector:
@@ -26,8 +28,25 @@
 -- so that a rewrite of the version the row already names still updates it.
 --
 -- No filter on the artifact's kind: that would read artifacts inside the trigger on every
--- version write, and a row for an artifact that is not a doc is harmless, since every reader of
+-- version write, and a row for an artifact that is not a doc is harmless, since document readers of
 -- document_search joins artifacts on a.kind = 'doc'.
+--
+-- `artifact_versions_document_search` is both the function and the `after insert or update of
+-- markdown, search` trigger on `artifact_versions`. Its census answers `0`: a trigger runs only on
+-- later writes and rewrites no stored row.
+--
+-- The risk is its lock. `create trigger` takes `SHARE ROW EXCLUSIVE` on `artifact_versions`, the
+-- table document saves write and current search reads for document snippets. It does not conflict
+-- with `ACCESS SHARE` reads, but waits for in-flight version writes and holds other version writes
+-- until commit.
+--
+-- `internal/pgmigrate` bounds the runner's first lock with `pgmigrate.FirstLockTimeout` and the
+-- trigger statement's wait with `pgmigrate.LockTimeout`. A lock timeout can take
+-- `pgmigrate.LockTimeoutAttempts` attempts, with pauses doubling from
+-- `pgmigrate.LockTimeoutRetryPause` and no migration lock held between attempts. A blocker that
+-- outlasts them fails the migration and boot: in a rolling deployment the old pods keep serving and
+-- the new pod never serves and restarts. The failed transaction left no version record, so another
+-- boot can apply the migration from the same state.
 create or replace function artifact_versions_document_search() returns trigger language plpgsql as $$
 begin
   insert into document_search (artifact_id, number, created_at, search)

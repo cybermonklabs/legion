@@ -1,4 +1,5 @@
 -- 20261130131132_commit_pull_reads.up.sql
+-- replaces: 20261130131132_commit_pull_reads.up.sql sha256:67d1511b96aa4942629d3910b55b960e232e5cdaef12cb79e259b3f17355cd86
 --
 -- The moment before which no process reads GitHub again for the pull requests of one commit of
 -- one repository, shared by every process: a process that keeps that moment in its own memory
@@ -21,7 +22,7 @@
 -- (nameWrite); its count of the rows that still name an old name reads the table too.
 --
 -- A new table the release before this migration neither reads nor writes, so the two roll side by
--- side (cmd/dispatch/README.md, "Database migrations"), and the census answers 0 because the table
+-- side (`internal/dispatch/store/README.md`), and the census answers 0 because the table
 -- holds no row at this schema. Rolling back past this migration is an image rollback alone.
 create table commit_pull_reads (
     repo text not null,

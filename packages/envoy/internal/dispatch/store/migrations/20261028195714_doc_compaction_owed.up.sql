@@ -1,13 +1,15 @@
 -- 20261028195714_doc_compaction_owed.up.sql
+-- replaces: 20261028195714_doc_compaction_owed.up.sql sha256:276e01939b3d591692c8aaadd88bf98cda4d2d68c3f0a8009df421ded7382f52
 -- INFRA-593: the documents with rows a compaction could fold, one row each, so the hourly
 -- compaction sweep (docs.Service.compactionSweepPass) reads only them. Listing them from
 -- doc_updates itself reads at least one entry per document every hour, by its heap or its primary
--- key, and doc_updates cannot take a migration that would add an index or a column for it: the
--- pre-deploy census refuses a migration that locks a table of 1 GiB or more, and doc_updates may be
+-- key, and a plain index build would lock doc_updates against writers and face the
+-- pre-deploy census's 1 GiB table-size limit. doc_updates may be
 -- that large.
 --
--- Every durable append (docs.PgVersioned.appendUpdateTxClass) records its document here, in the
--- statement that inserts its row, when that row is not the document's first; a document already
+-- Every durable append (docs.PgVersioned.appendUpdatesTx) records its document here, in the
+-- statement that inserts its updates, once it adds a row after the document's first; a document
+-- already
 -- here is left as it is. A compaction that leaves no row above its fold point deletes the
 -- document's row in its write's transaction, and one that leaves younger rows keeps it. A rebuild,
 -- which leaves one row, and a document's deletion delete it too. Every one of those writes holds the
@@ -22,6 +24,8 @@
 -- The release before this one neither reads nor writes the table. A document that only that release
 -- appends to during the roll, after the backfill, is not named here; the new release's compaction
 -- queue compacts it on its next append or load, and that append names it.
+--
+-- The migration refuses and rewrites no existing row; its census answers `0`.
 create table doc_compaction_owed (
   artifact_id uuid primary key
 );

@@ -1,4 +1,5 @@
 -- 20261128154633_delivery_pull_requests_trailer_keys.up.sql
+-- replaces: 20261128154633_delivery_pull_requests_trailer_keys.up.sql sha256:4a37b264a32363e867316e12041ddd539f9b7421dd23910f5df0ea6a2276c331
 --
 -- The keys a pull request's `Dispatch:` trailer lines name, which the attribution ranks above
 -- every key the same text only mentions (delivery/attribution.go, dispatchTrailer):
@@ -12,8 +13,8 @@
 -- this migration holds null in both, and so does a row whose inputs the previous release stores
 -- while both builds run, or after an image rollback, since its writes name neither column. The
 -- attribution reads null as no trailer, so until such a row is read again the batch judges it by
--- its mentions alone, while its head row, which the reconcile reads from GitHub again under rule
--- 10, is judged by its trailer: two rows of one pull request that would disagree for good. So
+-- its mentions alone, while its head row, which the release that shipped this migration read
+-- again under rule 10, is judged by its trailer: two rows that would disagree for good. So
 -- the backfill reads it again (ListUnreadAttributionPullRequests): it takes a complete row whose
 -- title keys or body trailer keys are null, where it took one whose title keys are null alone.
 -- What the backfill stores, and which rows a failed read may mark, is below. Every write of
@@ -22,9 +23,9 @@
 -- while nearly every pull request has under 100 commits, so 4,000 rows take about 70 passes, six
 -- hours (attributionBackfillCalls, delivery/reconcile.go).
 --
--- delivery_pull_requests_attribution_unread (0085) follows the backfill's condition, so its read
--- stays an index scan. Replacing it leaves the release before this one working, which is what
--- the expand-then-contract rule asks of a drop (cmd/dispatch/README.md, "Database migrations"):
+-- delivery_pull_requests_attribution_unread (0085) follows the backfill's condition, so an index
+-- scan remains available. Replacing it leaves the release before this one working, which is what
+-- the expand-then-contract rule asks of a drop (`internal/dispatch/store/README.md`):
 -- that release's condition is `attribution_title_keys is null and not partial and unfetchable_at
 -- is null`, which implies the new predicate, so every row it wants is in the new index, with the
 -- test on the title keys left to the recheck; and an index decides a plan, never an answer.
@@ -36,7 +37,7 @@
 -- a read that began after the edit's forget ends the mark: the forget moves the row's updated_at,
 -- and the backfill stores only while the row holds the updated_at it listed
 -- (delivery.StoreAttributionInputs). A read of a row with stored inputs that GitHub answers gone
--- (404, or no installation) stores those inputs back, an empty array in place of a null trailer
+-- (404, 410 or no installation) stores the inputs back, an empty array in place of a null trailer
 -- column, which ends the mark (delivery.StoreAttributionInputs again); only a row whose inputs
 -- were never read is marked unfetchable (delivery.MarkPullRequestUnfetchable, whose condition is
 -- unchanged). The constant default writes the catalog alone.
@@ -47,6 +48,12 @@
 -- cannot be built before the ALTER. The build reads the delivery population's merged pull
 -- requests, thousands of rows, not millions. The census answers 0: this migration refuses and
 -- rewrites no row.
+--
+-- Both trailer columns are `text[]`. An `edited` envelope that arrives while the backfill reads
+-- prevents it from storing stale inputs; the next pass reads the edited text. If GitHub instead
+-- says the pull request is gone, storing the inputs back keeps the row complete for the timeline's
+-- metrics and takes it out of the backfill. The previous release names its insert columns and
+-- ignores these, so the two builds can run together and an image rollback leaves them in place.
 alter table delivery_pull_requests
   add column attribution_body_trailer_keys text[],
   add column attribution_commit_trailer_keys text[],

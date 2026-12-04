@@ -1,4 +1,5 @@
 -- 0133_comments_written_version_backfill.up.sql
+-- replaces: 0133_comments_written_version_backfill.up.sql sha256:f99b1b3a5808d82e11b6c05086c99fe013c3017b9aaa5b27c1dd17046ac099bd
 --
 -- Fills comments.written_version (0130) on the comments stored before 0130's trigger, with the
 -- trigger's predicate: artifact_id set, anchor null. Nothing recorded the version current when such
@@ -16,6 +17,10 @@
 -- EXCLUSIVE blocks no read; it holds every comment write until this commits, which updates only the
 -- unanchored comments of documents. Its own migration, so the transaction holds comments' lock
 -- alone; 0134 fills asks.
+--
+-- Its census answers `0`: the backfill fills a column only the release that shipped the migration
+-- read and changes no value any reader had before `0130`. The census cannot name the column, which
+-- does not exist when taken before that release's migrations run.
 lock table comments in exclusive mode;
 
 update comments c

@@ -1,4 +1,5 @@
 -- 20261111212235_write_suggestions_other_project.up.sql — a cross-project offer joins the roles.
+-- replaces: 20261111212235_write_suggestions_other_project.up.sql sha256:7ebceff136c1da98dbc5e6312e4a4b65d6db2bd7319c802acc1903d60eec7284
 --
 -- INFRA-2337: the related-item check of a question also offers the answered asks of the other
 -- projects, and api.persistSuggestions records every item a check offered, one row per item. Such
@@ -23,14 +24,13 @@
 --
 -- The add records the check in the catalog and scans no stored row (`not valid`), which is the
 -- rule for a constraint a migration adds to a table that already has rows
--- (packages/envoy/cmd/dispatch/README.md): the statement takes ACCESS EXCLUSIVE on
+-- (`internal/pgmigrate/exempt.go`): the statement takes ACCESS EXCLUSIVE on
 -- write_suggestions for the catalog write alone, so its hold does not grow with the table. The
 -- check still refuses every row written or updated after it, which is what the new role needs.
 -- That no stored row would violate it is what the census beside this file shows, and no release
 -- validates it: the check it replaces is narrower, so every row the table holds already satisfies
 -- the new one. Its identifier is the UTC moment it was written, as `migrationid` requires of every
--- migration past the numbered series, which closed at 0161 (cmd/dispatch/README.md, "Database
--- migrations").
+-- migration past the numbered series, which closed at 0161 (`migrationid.Check`).
 alter table write_suggestions
     drop constraint write_suggestions_role_check,
     add constraint write_suggestions_role_check check (role in ('related', 'decision', 'other_project')) not valid;

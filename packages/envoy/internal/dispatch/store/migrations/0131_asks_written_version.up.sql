@@ -1,4 +1,5 @@
 -- 0131_asks_written_version.up.sql
+-- replaces: 0131_asks_written_version.up.sql sha256:f8c938bc07c360f518c0a2ed3e3f5e79bdb72708f1636d931e2719b5eced2aaa
 --
 -- An ask written on a document without an anchor belongs to the document's version current when it
 -- was written (its graph node's parent_version). asks.written_version records it: a `before insert`
@@ -18,6 +19,8 @@
 -- transaction holds asks' ACCESS EXCLUSIVE lock for milliseconds. Its own migration, so the
 -- transaction holds asks' lock alone (0076's precedent). The trigger reads artifact_versions only
 -- when it fires, which this transaction does not.
+--
+-- It refuses and rewrites no row; its census answers `0`.
 alter table asks add column written_version integer;
 
 create function asks_written_version() returns trigger language plpgsql as $$

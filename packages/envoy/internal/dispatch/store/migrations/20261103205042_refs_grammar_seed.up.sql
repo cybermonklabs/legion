@@ -1,15 +1,26 @@
 -- 20261103205042_refs_grammar_seed.up.sql
+-- replaces: 20261103205042_refs_grammar_seed.up.sql sha256:b7e0e62840b7d0f659f21f87d7ab0d46d61d03cb93f1d8d19ddfa5b2dff85154
 -- Owes an index with the whole grammar to every text already stored: each comment, each ask, each
 -- issue message and each document with a markdown version - the sources rebuild-refs reads
 -- (refs.RebuildAll) - and each such document's scope, since a `#id` any of those texts wrote
 -- before its question settled resolves now and was indexed by no build that stored it.
 -- It enqueues every row rather than the ones whose text looks like a citation: no SQL predicate
 -- finds a bare issue key, a `#id` or a short id, which is why the four triggers before it enqueue
--- unconditionally too. The drain reads each text once and writes only what moved.
+-- without matching text too. The drain reads each text once and writes only what moved.
 -- Those triggers are live by now, so a write that lands while this runs is owed by its trigger,
 -- and a row a trigger already wrote keeps its enqueued_at.
 -- Reads comments, asks, messages, artifacts and artifact_versions (ACCESS SHARE) and writes only
 -- refs_grammar_owed (0126's precedent).
+--
+-- A write of a text already stored can wait for the seed to commit if its trigger meets a `(kind,
+-- id)` key inserted but not yet committed. A writer touching two stored sources in reverse seed
+-- order can deadlock with it (`40P01`), which `internal/pgmigrate` does not retry.
+--
+-- Its census answers `0`: `20261103205037` creates the queue empty at deploy, and the seed inserts
+-- new work rather than rewriting a stored row. The server drains it in
+-- `docs.Service.RunBlockIndexReconciliation`, in the whole-grammar batch following the documents,
+-- block-grammar and item-block batches. Pre-release text gets its links and edges with no edit or
+-- command run.
 insert into refs_grammar_owed (kind, id)
 select 'comment', id from comments
 union all

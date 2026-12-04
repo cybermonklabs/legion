@@ -1,4 +1,5 @@
 -- 20261116163813_issue_role_holders.up.sql — the session that holds each Legion role of an issue.
+-- replaces: 20261116163813_issue_role_holders.up.sql sha256:49852b66838764e7d3005ae179f5ff5b485c36056ae36f70b178c6de6d53ddfb
 --
 -- The Legion daemon gives each of its sessions one role of one issue, and it is the only party
 -- that does. It publishes the live set of each issue here (PUT /api/v1/issues/{key}/role-holders,
@@ -12,18 +13,23 @@
 -- an issue at once, and the route replaces the rows of the issue with it, so a session whose
 -- claim ended leaves the set and no delete route is necessary. The issue cascades, since the row
 -- has nothing to say once its issue is gone. The check holds role to the six Legion roles
--- (legionagents.Roles), so a misspelt role is refused where it is written.
+-- (legionclaim.Roles), so a misspelt role is refused where it is written. A later migration
+-- (`20261124122030_issue_role_holders_any_role`) widened the check to custom issue roles.
 --
--- The row is the daemon's own fact, not a person's. Only that daemon writes here, and the write
--- appends no issue event (api/issue_role_holders.go says why), so the table grows no event log of
--- its own.
+-- The row is the daemon's own fact, not a person's. In the release that shipped this migration,
+-- the write appended no issue event. A write that changes the set now appends an
+-- `issue.role_holders_changed` event; republishing the same set appends none.
 --
 -- A new table that no earlier release names: nothing existing is read or rewritten, and the release
--- before this one neither reads nor writes it, so it rolls (cmd/dispatch/README.md, "Database
--- migrations") and the census answers 0. The foreign key holds issues in SHARE ROW EXCLUSIVE for
+-- before this one neither reads nor writes it, so it rolls (`internal/dispatch/store/README.md`)
+-- and the census answers 0. The foreign key holds issues in SHARE ROW EXCLUSIVE for
 -- the short transaction of the migration, so an issue write waits behind it while a read does not.
 -- The identifier is the UTC moment this was written, as `migrationid` requires of every migration
--- past the numbered series (cmd/dispatch/README.md, "Database migrations").
+-- past the numbered series.
+--
+-- `POST /api/v1/issues/{key}/results` stores the recording session's role on the recording issue,
+-- or no role when the session holds none or lacks proof in a project that requires it. The
+-- release that added the table still stored the role named in the request.
 create table issue_role_holders (
   issue_key text not null references issues(key) on delete cascade,
   role text not null check (role in ('architect', 'planner', 'implementer', 'tester', 'reviewer', 'merger')),

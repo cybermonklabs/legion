@@ -1,4 +1,5 @@
 -- 20261202061244_pull_request_closes.up.sql
+-- replaces: 20261202061244_pull_request_closes.up.sql sha256:b9b8793a7e46d93810448d55b6b0a4288bf405d20b3a9061ad2d2fe98db91638
 --
 -- One row per pull request, issue, rule and entry. The stale pull request close
 -- pass (internal/dispatch/prclose) keeps the attempt state. The status is what
@@ -28,6 +29,9 @@
 -- SHARE ROW EXCLUSIVE on issues for the foreign key, until the transaction
 -- commits. It reads, rewrites and backfills no stored rows. The census answers
 -- zero, and the previous release neither reads nor writes the new table.
+--
+-- The attempt also records the comment ID (`comment_id`) and when it was refused, dropped or
+-- recorded closed (`refused_at`, `dropped_at`, `closed_at`).
 create table pull_request_closes (
     id bigint generated always as identity primary key,
     repo text not null,

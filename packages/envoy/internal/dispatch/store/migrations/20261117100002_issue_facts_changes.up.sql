@@ -1,4 +1,5 @@
 -- 20261117100002_issue_facts_changes.up.sql
+-- replaces: 20261117100002_issue_facts_changes.up.sql sha256:0fa65c43073a89a4b655d29cfc57d6d055ab5aa6900da12971be57678d5539fd
 --
 -- issue_facts logs its changes (dispatch://INFRA-2915, dispatch://INFRA-2916, R26), so a write of
 -- the stored per-issue Legion facts wakes every view built on them and names the days of the
@@ -25,7 +26,7 @@
 --   a delete carries the old row's closed_at and null,
 --   an update carries the old row's closed_at and the new row's,
 -- so an open issue's change carries null in both and names no day, though it is logged all the
--- same, since the Legion board serves every open issue's row (legionfacts.Read). The evals
+-- same, since the Legion board serves every open issue's row (legionfacts.ReadOpen). The evals
 -- refresher rewrites exactly the days the two name (evals' refresher_work.go), and reads no row to
 -- find them.
 --
@@ -42,6 +43,15 @@
 -- moved: updated_at is ignored, so a write that moved a row's time alone logs nothing.
 --
 -- The census answers 0: one function and one trigger, reading and rewriting no row.
+--
+-- `issue_facts_changed` logs one pending `issue_facts` change per changed row; a repository change
+-- can also log the filing change described above.
+--
+-- The migrations that create `issue_facts` and `issue_filings` are additive, as are their triggers.
+-- `20261117100001_delivery_changes_pending` drops and adds the `delivery_changes` check `not
+-- valid`: no row is scanned, and `ACCESS EXCLUSIVE` covers only the catalog change. The previous
+-- release neither reads nor writes the new tables and writes only the kinds the old check admitted.
+-- All the census queries answer `0`.
 create function issue_facts_changed() returns trigger language plpgsql as $$
 declare
   ignored constant text[] := array['updated_at'];

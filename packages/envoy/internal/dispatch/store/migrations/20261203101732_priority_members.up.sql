@@ -1,4 +1,5 @@
 -- 20261203101732_priority_members.up.sql — the stored projection of `advances` priority
+-- replaces: 20261203101732_priority_members.up.sql sha256:82d269c1695ce4f5b990b10c435be8a446c70bfe83ce0f4f2478126722237273
 -- membership, the function that writes it, and the deferred constraint triggers on
 -- `issues.parent_key` that keep it equal to that source. The trigger on its other source,
 -- `priority_tuples`, is migration 20261203101733's.
@@ -56,6 +57,58 @@
 -- The fill's progress table and row live in migration 20261203101734, after both triggers, both so
 -- these migrations stay catalog-only and so the progress row's `pg_current_xact_id()` is strictly
 -- after the transactions that committed the triggers.
+--
+-- `20261203101732_priority_members`, `20261203101733_priority_members_tuples` and
+-- `20261203101734_priority_members_fill` store the `advances` walk for `GET /api/v1/priorities`.
+-- This migration creates `priority_members_issue` on `issue_key`. Each of the three censuses
+-- answers `0`.
+--
+-- `TestThePriorityMembersMigrationsApplyBesideWritesInBothLockOrders` in `internal/dispatch/store`
+-- checks the two writer lock orders.
+-- `TestPriorityMembersMigrationsTakeNoAccessExclusiveLockOnReadTables` checks the migration locks:
+-- both trigger migrations are catalog-only and exempt from the table-size limit, and the
+-- fill-progress migration locks only its own table.
+--
+-- `store.FillPriorityMembers` recomputes membership for issues and relations older than the
+-- triggers. Every process starts it in the background at boot (`api.RunPriorityMembersFill`)
+-- without a lease. Before the first batch it waits for `pg_snapshot_xmin(pg_current_snapshot())` to
+-- pass `migration_xid`, so writes from before the triggers existed are visible. The wait is on
+-- transaction IDs cluster-wide, so an older write transaction in a different database on the same
+-- Postgres server can delay the fill until it ends.
+--
+-- Each batch starts a short transaction on the shared pool, takes `priority_members_lock` and locks
+-- the progress row `for update`. It recomputes up to `store.PriorityMembersBatch` (500) issues
+-- above the cursor in key order, moves the cursor and commits. A batch finding no issue left sets
+-- `done`, so processes share the batches and stop when they see `done`.
+--
+-- The logs are `dispatch: the priority_members fill began` with cursor and batch size, `dispatch:
+-- the priority_members fill is filling` every 30 s while it runs, and `dispatch: the
+-- priority_members fill finished` with issue count, batch count and duration. A pass waiting for
+-- older transactions logs `dispatch: the priority_members fill is waiting for transactions older
+-- than the migration` once. A pass finding `done` logs `dispatch: the priority_members fill has
+-- nothing to do: every issue stored before this release has its membership` and reads nothing else.
+--
+-- A failed pass logs at ERROR and retries after a jittered wait of about 30 s; if the progress row
+-- is missing, that process stops retrying.
+--
+-- Once `done` is true, the full and summary reads of `GET /api/v1/priorities` and `GET
+-- /api/v2/priorities` take their members from `priority_members` (`priorityReadQuery`,
+-- `prioritySummaryQuery` in `internal/dispatch/api/priority_queries.go`). Until then and at a cut
+-- (`as_of`) for reads that support it, they use the walking statements.
+-- `TestThePrioritiesReadAnswersAsTheMergeBaseAnswers` in `internal/dispatch/api` compares both
+-- paths byte for byte. Each process reads the record on its first live priority read, at most once
+-- a second thereafter while not done, and caches a done result for its life.
+--
+-- `graphcensus.CensusPriorityMembers` compares the table with the read's own
+-- `prioritystore.AdvancesMemberWalk` in one read-only repeatable-read transaction. Its summary is
+-- one line: `census: priority_members table=N walk=N table_md5=… walk_md5=… only_in_table=N
+-- only_in_walk=N`. It prints up to 20 rows of each kind of difference, then `census:
+-- priority_members ok` or `census: priority_members REFUSED (N difference(s))`. Tests run it; the
+-- `census` subcommand does not.
+--
+-- A rollback to the preceding release leaves the table, functions, triggers and progress row in
+-- place. That release neither reads nor fills the table, but its writes fire the triggers to keep
+-- the rows current. When the newer release restarts, an interrupted fill resumes at its cursor.
 set local lock_timeout = '500ms';
 
 create table priority_members (

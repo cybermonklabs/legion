@@ -1,4 +1,5 @@
 -- 20261110004829_drop_default_branch_commits.up.sql
+-- replaces: 20261110004829_drop_default_branch_commits.up.sql sha256:7a89eda80f981caf68438a98cbbc425c7f0e0cd8d1965b19f35a8631ce77126b
 --
 -- INFRA-1700: 20261102122400_default_branch_commits created default_branch_commits as the cache
 -- of what Dispatch's GitHub App answered about one commit of one repository: does the
@@ -15,7 +16,7 @@
 -- 0a8fa2eb~1). So a rollback past that release answers every after_merge and default_branch
 -- check with one GitHub compare read on every results read, and two WARN lines with it. That
 -- is the rollback cost of a contracting drop, as 0141_drop_broadcast_idempotency_keys has one
--- (cmd/dispatch/README.md, "Database migrations").
+-- (`internal/dispatch/store/README.md`).
 --
 -- No `if exists`: 20261102122400 creates the table unconditionally, so every database recording
 -- that version holds it, and `if exists` would pass over a schema that is not the one we think

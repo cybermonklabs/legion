@@ -1,4 +1,5 @@
 -- 20261102001033_route_roster_reason.up.sql
+-- replaces: 20261102001033_route_roster_reason.up.sql sha256:268a2b7f5c68673974e0563cba9ae5fd3e5ce1d8007139f1ed458b961bc40e43
 --
 -- Why the listener gave no session list, on the one row every process reads
 -- (api/issue_route_status.go). route_roster (0159) recorded only that the listener answered or
@@ -25,7 +26,7 @@
 -- Three columns added to a table of at most one row, two with a constant default and one
 -- nullable: a catalog change that rewrites no row, under route_roster's ACCESS EXCLUSIVE lock for
 -- milliseconds. The release before this one keeps reading and writing the row, naming its own
--- columns alone (cmd/dispatch/README.md, "Database migrations"), so this rolls beside it. The
+-- columns alone (`internal/dispatch/store/README.md`), so this rolls beside it. The
 -- census answers 0, and rolling back past it is an image rollback alone.
 alter table route_roster
     add column reason text not null default '',

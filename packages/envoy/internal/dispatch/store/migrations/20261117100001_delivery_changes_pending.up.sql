@@ -1,4 +1,5 @@
 -- 20261117100001_delivery_changes_pending.up.sql
+-- replaces: 20261117100001_delivery_changes_pending.up.sql sha256:5d1762be7f6724a7c7c034817cb3b6f0310984613ab021f990e3a8680757641c
 --
 -- The delivery change log admits the five kinds of the eval and Legion tables, and gains the
 -- outbox those tables' triggers record their changes in (dispatch://INFRA-2915,
@@ -40,7 +41,8 @@
 --
 -- delivery_changes_pending holds exactly the columns a delivery_changes row takes: kind, run_kind,
 -- repo, ref, t_old, t_new and at, set by clock_timestamp() when the pending row is written, which
--- the move keeps. Its kinds are the five above, the ones the eval and Legion tables' triggers
+-- the original move kept. Its kinds are the five above, the ones the eval and Legion tables'
+-- triggers
 -- write. Every other change
 -- of the delivery intake is written into delivery_changes directly: pull_request, run, run_job and
 -- session_group, and the settings change of a delivery_settings write, which logs it last, in its
@@ -59,8 +61,9 @@
 -- delivery_changes and answers how many it moved. It reads first whether any row is pending and,
 -- where none is, returns at once, taking no lock. Otherwise it takes 6900 and, in one statement,
 -- deletes those pending rows and inserts them into delivery_changes in id order, keeping each
--- row's at; where it moved any, it notifies 'delivery_changes', as every insert into
--- delivery_changes does at its commit. Its caller runs it as a statement of its own
+-- row's at in the original definition; 20261127133240 uses the log's database clock. Where it
+-- moved any rows, it notifies 'delivery_changes' at commit. Its caller runs it as a statement of
+-- its own
 -- (delivery.DrainPendingBatch, 250 rows a batch, and delivery.DrainPending, again while a whole
 -- batch moved), so each call holds 6900 for one batch's statement and its commit alone, whatever
 -- the burst: on the pod it was measured on, a batch of 1,000 answered in up to 94 ms under load,
@@ -85,6 +88,11 @@
 -- migration locks
 -- delivery_changes alone, for milliseconds (0073's reason): the outbox and the two functions are
 -- new, and creating them locks no table that exists. It reads no row, and the census answers 0.
+--
+-- The three eval kinds have triggers added by later migrations. The two statements dropping and
+-- adding `delivery_changes_kind_check` run in one transaction, so other writers never see a missing
+-- check. The tables' trigger functions call `delivery_change_log_pending`, which returns the
+-- pending row's id as a `bigint`.
 alter table delivery_changes drop constraint delivery_changes_kind_check;
 alter table delivery_changes add constraint delivery_changes_kind_check check (
   kind in ('pull_request', 'run', 'run_job', 'session_group', 'settings', 'issue_facts',

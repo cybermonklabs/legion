@@ -1,10 +1,11 @@
 -- 20261111002445_drop_events_person_words.up.sql
+-- replaces: 20261111002445_drop_events_person_words.up.sql sha256:afbe3069b4ea235a0e4021e7b4958179a86cfc95b8e5222477a433b6aa2bbac8
 -- events_person_words, `events (created_at desc, id desc)` where the actor is a person and the
 -- type is one of ask.answered, comment.created, message.created and message.answered (0145), was
 -- built for the one read that lists what people wrote to a session
--- (sessionanswers.List). That read names five types now and reads
+-- (sessionanswers.List). The release that added declines read five types and used
 -- events_person_words_with_declines (20261111002444) instead, so this index serves nothing and is
--- write cost on every event Dispatch appends, on the largest table it holds.
+-- write cost on every qualifying event Dispatch appends, on its largest table at the time.
 -- Dropping it in the same release as the wider index is safe while the release before this one
 -- still serves: that build's read names four of the five types the wider index is partial on, and
 -- a query over a subset of a predicate's values implies that predicate, so the planner uses the
@@ -18,4 +19,14 @@
 -- statement holds its lock does not grow with the table. The exemption is for this shape alone -
 -- RESTRICT, which is the default, and no cascade - and the census withholds it from every kind
 -- while an enabled DDL event trigger would run code of its own on the command.
+--
+-- The fifth type is `ask.resolved`: the answers route lists an ask a person chose not to answer
+-- when its event's `published_destinations` contains the session's topic. The four-type predicate
+-- cannot serve that five-type read.
+--
+-- `api.TestTheAnswersListHoldsADeclineForEachSessionItReached` requires the five-type index for
+-- both historical `= any` reads on seeded `events` rows, and `events_person_words_destinations` for
+-- the current `@>` read.
+--
+-- Both censuses answer `0`: an index build and an index drop each refuse and rewrite no row.
 drop index events_person_words;

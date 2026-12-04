@@ -1,4 +1,5 @@
 -- 20261114020013_design_gates_holds.up.sql — whether a design-gate row holds its issue's tree.
+-- replaces: 20261114020013_design_gates_holds.up.sql sha256:f38ddc5a06f1fa9a9863e7f6d86308e2646c42c961ce290c45e810d70167f089
 --
 --   holds  whether the Legion deployment's gate holds the issue's tree on this row's step, as the
 --          daemon that published the row says it: true or false, and null for a row a daemon
@@ -20,7 +21,7 @@
 -- row for each registered step of each gated issue, tens and not millions. The release before
 -- this one neither reads nor writes the column and names its columns in its one insert
 -- (api/issue_design_gates.go), so it keeps taking publications against this schema while it still
--- serves (cmd/dispatch/README.md, "Database migrations"). Its identifier is the UTC moment it was
+-- serves (`internal/dispatch/store/README.md`). Its identifier is the UTC moment it was
 -- written, as `migrationid` requires of every migration past the numbered series, which closed at
 -- 0161.
 alter table design_gates add column holds boolean;

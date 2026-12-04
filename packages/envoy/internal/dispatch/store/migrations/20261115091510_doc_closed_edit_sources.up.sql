@@ -1,4 +1,5 @@
 -- 20261115091510_doc_closed_edit_sources.up.sql
+-- replaces: 20261115091510_doc_closed_edit_sources.up.sql sha256:23e51408c121d054d32a4c270fa2ff695510826f24f26f223837711feaf86c80
 --
 -- INFRA-1138: the editor a settlement of a closed issue's document credited, kept for the
 -- settlement after the issue reopens (docs.clearSettlementPending, docs.settlementPendingStatement).
@@ -27,15 +28,37 @@
 --
 -- A new table: no existing row is read, refused or rewritten. The foreign key takes SHARE ROW
 -- EXCLUSIVE on artifacts for the migration's short transaction, which holds artifacts writes
--- behind it for that long and no read, within pgmigrate.LockTimeout's five seconds; its on delete
+-- behind it for that long and no read. pgmigrate.LockTimeout bounds the lock wait; its on delete
 -- cascade keeps that release's document deletes working, a deleted document taking its row with
 -- it.
 --
 -- The release before this one neither reads nor writes the table, so the two roll side by side
--- (cmd/dispatch/README.md, "Database migrations"). A settlement or a reopen by that release leaves
+-- (internal/dispatch/store/README.md). A settlement or a reopen by that release leaves
 -- a row as it is: the next settlement of the document by this release deletes it or writes it
 -- again. Rolling back past this migration is an image rollback alone; the table left behind is
 -- read by nothing.
+--
+-- During that roll, a reopen by the earlier release did none of what the release that shipped this
+-- migration did once a settlement of the closed issue's document had saved it: no reopen mark
+-- (`docs.Service.MarkReopenOwedAskDocuments`), no move of the approval request or carry of approval
+-- to the version the settlement wrote (`docs.Service.FollowClosedIssueVersions`), and no deletion
+-- of the editors these settlements kept. Such a document waited until its next edit for the asks of
+-- its blocks that no settlement indexed, for the retraction of a restored ask whose block left it
+-- while the issue was closed, and for the move of its approval request or the carry of its
+-- approval.
+--
+-- The release that shipped this migration named the editor kept in `doc_closed_edit_sources` on the
+-- ask events for the text they wrote, but not on a version that added none of their text: a version
+-- that listed no one, whose latest edit source was only the kept editor, was written as
+-- `SettlementActor` (`docs.settlementVersionCredit`).
+--
+-- When the earlier release's reopen wrote a pending row, it named no editor, so the next settlement
+-- named `SettlementActor` rather than the kept editor, whichever release ran it. A write by the
+-- release that shipped this migration that inserted a pending row before then and named no editor
+-- of its own instead named the kept editor. A settlement of that row by the earlier release also
+-- named the kept editor on its version, since it could not tell that editor apart.
+--
+-- The census answers `0`.
 create table doc_closed_edit_sources (
   artifact_id uuid primary key references artifacts(id) on delete cascade,
   last_actor jsonb not null

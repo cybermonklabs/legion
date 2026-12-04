@@ -1,4 +1,5 @@
 -- 20261124011838_drop_embeddings_window_unembedded.up.sql
+-- replaces: 20261124011838_drop_embeddings_window_unembedded.up.sql sha256:f3d6d412c3566ec3c9688e7feb03561561a71ecfac400262492692f34ce8a938
 -- embeddings_window_unembedded, `embeddings (kind)` over the window rows with no vector of their
 -- current text (20261118011258), was one of the two indexes the coverage statement read the window
 -- kinds through until embeddings_window_unembedded_since (20261124011835), `embeddings (kind,
@@ -24,10 +25,22 @@
 -- reasons 20261120222733_drop_block_refs_to gives: Dispatch's shutdown cancels no statement in
 -- flight, production sets no server statement_timeout, so a read of embeddings that the stopped
 -- pod left (a meaning search, a coverage statement, an embed-queue scan) can still run when the
--- drop asks for its lock, and under the runner's own bound of 5 s a read that outlasts about 19 s
--- would make the boot exit and start again. The drop waits only while such a read still runs. The
+-- drop asks for its lock. Under the runner's ordinary `pgmigrate.LockTimeout`, a reader that
+-- outlasted all attempts would make the boot exit and start again. The drop waits only while such a
+-- read still runs. The
 -- bound's cost is the one 20261120222733 names: under Recreate nothing serves while the drop
 -- waits, and where two builds serve at once its queued lock holds off the earlier build's reads
 -- and writes of embeddings for as long as it waits.
+--
+-- This is one of the four migrations that replace both coverage window indexes: both replacements
+-- are built before the old indexes are dropped in the same release. The four censuses answer `0`:
+-- building or dropping an index refuses and rewrites no row.
+--
+-- The oldest lacking age is not a count: it is the earliest `pending_since` of a window item that
+-- is neither current nor dead. For each window kind the route probes the first entry of `kind = k
+-- and not dead` in the unembedded half. In the embedded half it probes `kind = k and not dead and
+-- model is null` and each `model = m` other than the configured identity's that the kind's live
+-- matched classes name. Each takes one probe regardless of corpus size
+-- (`internal/dispatch/embedqueue`, `coverageRead`).
 set local lock_timeout = '120s';
 drop index embeddings_window_unembedded;

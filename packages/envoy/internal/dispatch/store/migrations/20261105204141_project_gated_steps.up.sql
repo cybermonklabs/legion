@@ -1,4 +1,5 @@
 -- 20261105204141_project_gated_steps.up.sql — the design-gate steps a project's deployment gates.
+-- replaces: 20261105204141_project_gated_steps.up.sql sha256:7d990bd3d7e3c3171d56902e0ff73e6e755b9d553c4bf07f7d7ab778966545de
 --
 -- INFRA-1272: a Legion deployment's design gate stops being one document and becomes a list of
 -- steps, each naming one document of a root issue: `decisions` its decisions document, `criteria`
@@ -26,7 +27,7 @@
 -- projects' ACCESS EXCLUSIVE lock for milliseconds and rewrites no row; the check is on the new
 -- column alone, whose every existing row takes the default, so it refuses none either. Its
 -- identifier is the UTC moment it was written, as `migrationid` requires of every migration past
--- the numbered series, which closed at 0161 (cmd/dispatch/README.md, "Database migrations").
+-- the numbered series, which closed at 0161 (`migrationid.Check`).
 alter table projects
   add column gated_steps text[] not null default '{}'
   check (gated_steps <@ array['decisions', 'criteria', 'spec']);

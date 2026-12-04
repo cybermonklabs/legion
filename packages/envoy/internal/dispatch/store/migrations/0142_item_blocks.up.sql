@@ -1,5 +1,6 @@
 -- 0142_item_blocks.up.sql
 -- replaces: 0142_item_blocks.up.sql sha256:3c451206c844c5f65ab15afe23fc9742419d1c8440d829995f062c4f2fbae130
+-- replaces: 0142_item_blocks.up.sql sha256:a63cc02a512427be48a3ac81de9e77e50e8a387c241a163ec0cba9b05921f239
 --
 -- Every comment and message is a collection of blocks, its body split as the document parser reads
 -- it (internal/dispatch/itemblocks). A block is a graph node: its node id is
@@ -19,6 +20,21 @@
 -- block, null for a block found at the first indexing of a comment edited before this migration,
 -- whose making time was never recorded. changed_revision and changed_at are the revision a
 -- comment block's text last changed in and that revision's time.
+--
+-- The new tables are `comment_blocks`, `message_blocks`, `comment_block_texts`,
+-- `comment_block_state`, `message_block_state`, `comment_block_refs` and `message_block_refs`. Each
+-- references `comments` or `messages` with `on delete cascade`. The partial indexes
+-- `comment_block_state_owed` and `message_block_state_owed` serve block-index reconciliation.
+--
+-- The new nullable columns are `comments.replies_to_block` and `messages.replies_to_block`, each
+-- with a partial index. Adding the columns is a catalog change, with no row scan or rewrite. The
+-- trigger function is `item_blocks_owe`.
+--
+-- Adding the columns holds `ACCESS EXCLUSIVE` on `comments` and `messages`; restating `graph_edges`
+-- holds `ACCESS EXCLUSIVE` on the view for the same short transaction. Comment and message reads
+-- and writes, and reference reads through the view, wait behind these locks. This migration writes
+-- no row; the trigger migrations seed the new state. It refuses and rewrites no existing row, and
+-- its census answers `0`.
 create table comment_blocks (
   comment_id uuid not null references comments (id) on delete cascade,
   block_id text not null,

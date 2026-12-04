@@ -1,4 +1,5 @@
 -- 20261128205540_graph_supertags_plan_task_owner.up.sql
+-- replaces: 20261128205540_graph_supertags_plan_task_owner.up.sql sha256:632763163a4558f5cf7649f4ad2ccf1ac2697c07f4f3ac98d74159c325b3514a
 --
 -- The block schema moves to version 8. `pmdoc/schema/blocks.json` gave the `plan_task` type a
 -- fifth attribute, `owner`, a `string` declared after `parent` that a build reads from version 8
@@ -17,14 +18,14 @@
 -- pending `create extension` takes the census's size exemptions from every later pending
 -- migration, and this migration needs them, so it needs a store where 20261125125703 is applied
 -- already. That migration's release note requires its release (from legion-envoy-v35.4.0) to be
--- applied before any release that holds a later migration, so the store this release meets has it.
+-- applied before any release with a later migration that needs those exemptions.
 --
 -- It is written after the store's backfill, as 20261123080000 is, and in the same shape: the
 -- migration census admits a write of graph_nodes or graph_tuples above its table limit only as a
 -- bounded write, so this migration writes the node and its tuples as literal rows, with no `on
 -- conflict`, and each block type's supertag node by an update of its primary key to a literal.
 -- cmd/dispatch's TestATypeMigrationAfterTheBackfillIsAdmittedAndLeavesTheFilesSchema runs this file
--- after a backfill, with the census at a one-byte limit, and holds what it leaves to the file.
+-- after a backfill, with the census at one byte, and compares the fully migrated store to the file.
 --
 -- It runs once, as the runner applies every file: its inserts are not repeatable, so it joins no
 -- second run (typeMigrations in cmd/dispatch/supertag_nodes_test.go). A second run all the same
@@ -43,16 +44,16 @@
 -- The change is stated here as rows rather than read from the file, for the reason the seed
 -- copies its text in: a migration states what the database held at one version and must not
 -- change when the file does. What it leaves is what the seed would build from the file as it
--- stands at version 8: TestEveryBlockTypeIsASupertagNodeAndValidationReadsIt holds the attribute
--- nodes to the file field by field, and every block type's node to the file's version
--- (requireEveryBlockTypeCarriesTheFilesVersion).
+-- stands at version 8. On the fully migrated store,
+-- TestEveryBlockTypeIsASupertagNodeAndValidationReadsIt checks the attribute nodes and each type's
+-- version against the current file (requireEveryBlockTypeCarriesTheFilesVersion).
 --
 -- The runner applies a migration in one transaction, so the commit is the one moment the schema
 -- changes: a server reads the new attribute and the new version together, or neither. The
 -- triggers of 20261109051232 announce the change once, at that commit, however many rows it
--- writes, and every running server installs the schema the nodes then build. now() is the
--- transaction's start, so every row below carries one time. The migration records no event, so
--- every row it writes carries the `source_event` sentinel 0, and its rows carry a writer of their
+-- writes, and each running server can reinstall the schema at its own build version. now() is the
+-- transaction's start, so the new rows carry one time. The migration records no event, so
+-- each new row carries the `source_event` sentinel 0, and the new rows carry a writer of their
 -- own, so a reader of the store can tell them from the seed's and from the earlier type
 -- migrations'.
 
@@ -62,6 +63,9 @@
 -- the name of no base attribute, so its store name is its own name
 -- (pmdoc/schemanodes/schemanodestest.StoreName). The position is its place among the type's
 -- attributes, counted from 0: serves, needs, steps and parent hold 0 to 3, so owner holds 4.
+--
+-- Apply `20261127114415` first; this file advances the schema it leaves at version 7.
+
 insert into graph_nodes (kind, id, supertag, visibility, state, attributes, made_at, made_by, source_event)
 values ('attribute', 'plan_task/owner', 'attribute', 'project', 'live',
         '{"kind": "string", "since": 8, "creatable_since": 9, "name": "owner", "store_name": "owner", "position": 4}'::jsonb,

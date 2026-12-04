@@ -1,4 +1,5 @@
 -- 20261113230000_graph_supertags_check_ci_check.up.sql
+-- replaces: 20261113230000_graph_supertags_check_ci_check.up.sql sha256:6671853856fd5aef73e593402824c31f14884add4b2ce82897b32511e4c346f8
 --
 -- The block schema moves to version 4. `pmdoc/schema/blocks.json` on main gave the `check` type a
 -- sixth attribute, `ci_check`, a string declared after `negative_control`, and raised the file's
@@ -12,18 +13,18 @@
 -- The change is stated here as rows rather than read from the file, for the reason the seed
 -- copies its text in: a migration states what the database held at one version and must not
 -- change when the file does. What it leaves is what the seed would build from the file as it
--- stands at version 4, and TestEveryBlockTypeIsASupertagNodeAndValidationReadsIt holds the two
--- together field by field.
+-- stands at version 4. TestEveryBlockTypeIsASupertagNodeAndValidationReadsIt compares the
+-- fully migrated store with the current file field by field.
 --
 -- The runner applies a migration in one transaction, so the commit is the one moment the schema
 -- changes: a server reads the new attribute and the new version together, or neither. The
 -- triggers of 20261109051232 announce the change once, at that commit, however many rows it
--- writes, and every running server installs the schema the nodes then build.
+-- writes, and each running server can reinstall the schema at its own build version.
 --
--- Running this file again writes the same rows, as running the seed again does: the node upsert
--- moves every column but `made_at` and `made_by`, each tuple insert appends only a fact the node
+-- Running this file again before later type migrations leaves the same rows: the node upsert
+-- keeps the primary key, `made_at` and `made_by`; each tuple insert appends only a fact the node
 -- does not already carry, and the version is set to the value it already holds. The migration
--- records no event, so every row it writes carries the `source_event` sentinel 0, and its rows
+-- records no event, so the new node and tuples carry the `source_event` sentinel 0, and they
 -- carry a writer of their own, so a reader of the store can tell them from the seed's.
 
 -- The attribute node. Its id is `<supertag>/<store name>`, and its attributes are what the seed
@@ -32,6 +33,9 @@
 -- so its store name is its own name (pmdoc/schemanodes/schemanodestest.StoreName). The position is its place
 -- among the type's attributes, counted from 0: serves, surface, run, when and negative_control
 -- hold 0 to 4, so ci_check holds 5.
+--
+-- This is the first type change after the seed (`20261109051232`), which must be applied first.
+
 with change as (
   select now() as at, '{"kind": "system", "id": "block-schema-check-ci-check"}'::jsonb as writer
 )

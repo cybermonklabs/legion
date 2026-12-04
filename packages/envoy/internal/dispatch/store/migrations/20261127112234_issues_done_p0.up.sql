@@ -1,4 +1,5 @@
 -- pgmigrate:non-transactional
+-- replaces: 20261127112234_issues_done_p0.up.sql sha256:c2d45be4e9a28b398be316027db9ea217962c760ab02158f1da94d2980b9ccaf
 -- 20261127112234_issues_done_p0.up.sql
 --
 -- The index of the done issues whose own priority is 0 (dispatch://INFRA-5793, the plan's
@@ -19,9 +20,25 @@
 -- issue write, claim, route and status change writes. A plain build holds SHARE on it for one read
 -- of the table, which blocks every one of those writes until it ends. A concurrent build takes
 -- SHARE UPDATE EXCLUSIVE, which no ordinary read or write waits on, at the cost of two passes over
--- the table and a wait for the transactions already open, each wait bounded at five seconds and
+-- the table and a wait for the open transactions, bounded by pgmigrate.IndexBuildLockTimeout and
 -- tried again as the runner tries every lock wait (pgmigrate.ExecNonTransactional). A failed build
--- leaves an INVALID index of this name on issues, which the runner drops with DROP INDEX
+-- can leave an INVALID index of this name on issues, which the runner drops with DROP INDEX
 -- CONCURRENTLY and builds again on its next attempt or boot.
+--
+-- `issues_done_p0` keys `issues (key) where priority = 0 and status = 'done'`. Its census answers
+-- `0` (`select 0;`): an ordinary non-unique index refuses and rewrites no row, whereas counting its
+-- hundreds of production members instead would make the census refuse the deploy.
+--
+-- The nearest ancestor rule works within `refs.IssueDepthCap` links and across projects.
+-- `openP0Descent` in `internal/dispatch/delivery/unowned.go` repeats the partial predicates and
+-- follows `issues_parent_key` only through children whose own priority is null, at most
+-- `refs.IssueDepthCap` links. It keeps not-done issues; the unowned reads also require no claim and
+-- no route. Even a single-project read seeds from all projects, then filters to its project,
+-- because an issue can inherit from another project.
+--
+-- The live hub reads `OpenP0Keys` when it takes its event feed and when it recomputes a timeline or
+-- measures view. Between those reads it applies `resolved_priority` from `issue.created`,
+-- `issue.updated` and `issue.closed`, including quiet events (`applyEventLocked` in
+-- `api/delivery_live_hub_intake.go`).
 create index concurrently if not exists issues_done_p0 on issues (key)
     where priority = 0 and status = 'done';
