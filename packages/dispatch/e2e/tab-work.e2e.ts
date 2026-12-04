@@ -874,14 +874,34 @@ test("tab work of five pages, each event class, and the hidden, quiet and sign-i
   // Each page's copy of the context's clock catches up with real time on a timer of its own, so a
   // page whose main thread is busy reads behind the others (at `production` the first page read
   // more than a step behind, and the pause refused to move another page back): the pause is set
-  // past the latest of them.
-  const clocks = await Promise.all(
-    [...tabs.values()].map((page) => page.evaluate(() => Date.now()))
-  );
-  if (clocks.length === 0) throw new Error("no page opened");
-  const now = Math.max(...clocks);
-  grid = { originMs: now + SETTLE_MS };
-  await context.clock.pauseAt(grid.originMs);
+  // past the latest of them. A busy page's running clock can still pass that origin before the
+  // pause reaches it, so the pause is retried with wider slack if that happens.
+  const pauseSlacksMs = [0, 10_000, 30_000, 60_000, 120_000, 300_000] as const;
+  for (const [attempt, slackMs] of pauseSlacksMs.entries()) {
+    const clocks = await Promise.all(
+      [...tabs.values()].map((page) => page.evaluate(() => Date.now()))
+    );
+    if (clocks.length === 0) throw new Error("no page opened");
+    const originMs = Math.max(...clocks) + SETTLE_MS + slackMs;
+    if (attempt > 0) {
+      diagnose(
+        `the pause after the load: attempt ${attempt + 1}/${pauseSlacksMs.length}, slack ${slackMs / 1000} s, origin ${originMs}`
+      );
+    }
+    try {
+      await context.clock.pauseAt(originMs);
+      grid = { originMs };
+      break;
+    } catch (error) {
+      const errorMessage = error instanceof Error ? error.message : String(error);
+      if (
+        !errorMessage.includes("Cannot fast-forward to the past") ||
+        attempt === pauseSlacksMs.length - 1
+      ) {
+        throw error;
+      }
+    }
+  }
   clockIndex = 0;
   await settle("the pause after the load", LOAD_TIMEOUT_MS);
   const loadTo = log.length;
