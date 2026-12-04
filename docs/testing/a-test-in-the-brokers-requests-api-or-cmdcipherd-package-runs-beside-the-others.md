@@ -13,3 +13,7 @@ a clock holds no end and only measures how much of the run is left, and a `clock
 So its test gives the run a real deadline an hour ahead on the wall clock (`judgeRun`), sets the fake the run's length before it, and runs beside the others.
 It makes the pending request (`pendingJudgeable`) before it sets `m.Clock` to the fake, since `Create` stamps the request's expiry from `m.clock().Now()` and the fake stands nearly an hour ahead of the wall clock.
 `landedWait` takes only its length from the machine's `Clock`, half of what is left of the run, and the server's `lock_timeout` ends its wait, so moving the fake ends nothing.
+
+`internal/cipher/natscallout` holds to the same rule with no `TestMain`, so go test runs 4 of its
+tests at once on CI's runner (its default `-parallel`, `GOMAXPROCS`); its tests that write a
+package variable, or hold a wall-clock bound, stay serial and say which.
