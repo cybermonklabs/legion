@@ -343,43 +343,46 @@ func closeReadAgain(now time.Time, unreadSince time.Time) time.Time {
 	return now.Add(wait)
 }
 
-// enterVerifying is the move of issue into verifying on trigger, the merge, where its close waits
-// (D1): the move itself (arrive, which writes the status testing and no message), the stored wait
-// with the moment of the entry, since when the issue waits (GitHub's merged_at of the merge), the
-// row that writes close-wait.md, the first read of the checks, and one close-waits notice to the
-// owning architect. It starts nobody and suspends nothing: no role works the wait, the claims and
-// the pod stand, and the idle release frees the pod.
+// enterVerifying is the move of s's task, the task that merges, into verifying on trigger, the
+// merge, where its close waits (D1): the move itself (arrive, which writes the status testing and no
+// message, the task done at its merge and the issue in verifying over it), the stored wait with the
+// moment of the entry, since when the issue waits (GitHub's merged_at of the merge), the row that
+// writes close-wait.md, the first read of the checks, and one close-waits notice to the owning
+// architect. It starts nobody and suspends nothing: no role works the wait, the claims and the pod
+// stand, and the idle release frees the pod.
 //
 // The merge ends the change it merged (changeMerged), whose reasons it marks merged, and it records
 // whether the merger's completion of the generation that merged is still owed
 // (Issue.MergerCompletionOwed), which a next change waits for (changeDue) and which lets the merger
 // report a defect in verifying until it lands (mayReportDefect).
-func (e *Engine) enterVerifying(ctx context.Context, tx pgx.Tx, issue record.Issue, w Walk, trigger TriggerKind, handoff record.PhaseRow, pr *record.PullRequest) error {
+func (e *Engine) enterVerifying(ctx context.Context, tx pgx.Tx, s TaskScope, trigger TriggerKind, handoff record.PhaseRow, pr *record.PullRequest) error {
 	now := e.now()
-	issue, ended, err := e.mergedEntry(ctx, tx, issue, pr, now)
+	entered, ended, err := e.mergedEntry(ctx, tx, s, pr, now)
 	if err != nil {
 		return err
 	}
-	entering := issue
+	s.issue = entered
+	entering := s.issue
 	entering.Phase, entering.Hold = phase.Verifying, nil
 	view, err := e.closeWaitFrom(ctx, tx, entering, now)
 	if err != nil {
 		return err
 	}
-	old, err := storedWaitOf(issue)
+	old, err := storedWaitOf(s.issue)
 	if err != nil {
 		return err
 	}
-	stored := e.waitOf(issue, view, old, now)
+	stored := e.waitOf(s.issue, view, old, now)
 	stored.Entered, stored.Ended = now, ended
-	if err := putStoredWait(&issue, stored); err != nil {
+	if err := putStoredWait(&s.issue, stored); err != nil {
 		return err
 	}
-	if issue.CloseWaitSince == nil && !issue.Merge.MergedAt.IsZero() {
-		since := issue.Merge.MergedAt.UTC()
-		issue.CloseWaitSince = &since
+	if s.issue.CloseWaitSince == nil && !s.issue.Merge.MergedAt.IsZero() {
+		since := s.issue.Merge.MergedAt.UTC()
+		s.issue.CloseWaitSince = &since
 	}
-	if _, err := e.arrive(ctx, tx, &issue, &w, trigger, phase.Verifying, PhaseStatus(phase.Verifying), nil, handoff, pr, ""); err != nil {
+	_, issue, err := e.arrive(ctx, tx, &s, trigger, phase.Verifying, nil, handoff, pr, "")
+	if err != nil {
 		return err
 	}
 	if _, err := e.clearMergeForward(ctx, tx, issue.Key); err != nil {
@@ -839,31 +842,33 @@ func checkFailedReason(issue record.Issue, check string, wait record.CloseWait) 
 // suspends a merged child's pod where its production check closed while it stood in verifying. In
 // a lingering tree no transition runs, so the close writes the member's done directly, as a merge
 // in a lingering tree did before the wait. withdrawn is what judgeCloseNoting names once: the
-// withdrawal that left the close waiting for nothing.
+// withdrawal that left the close waiting for nothing. The move is that of the task that merges
+// (mergingScope), whose merge the issue waited on and whose copy stands in verifying over its done
+// (scopeStanding): the issue's every other task is done already.
 func (e *Engine) closeOnChecks(ctx context.Context, tx pgx.Tx, issue record.Issue, view closeView, withdrawn []record.WaitWithdrawal) error {
 	now := e.now()
-	old, err := storedWaitOf(issue)
+	s, err := e.mergingScope(ctx, tx, issue)
 	if err != nil {
 		return err
 	}
-	stored := e.waitOf(issue, view, old, now)
+	old, err := storedWaitOf(s.issue)
+	if err != nil {
+		return err
+	}
+	stored := e.waitOf(s.issue, view, old, now)
 	stored.Withdrawn = append(stored.Withdrawn, withdrawn...)
 	stored.Closed = &now
-	if err := putStoredWait(&issue, stored); err != nil {
+	if err := putStoredWait(&s.issue, stored); err != nil {
 		return err
 	}
 	closedAt := now
-	issue.ClosedOnChecksAt = &closedAt
-	if err := e.publishWait(ctx, tx, issue); err != nil {
+	s.issue.ClosedOnChecksAt = &closedAt
+	if err := e.publishWait(ctx, tx, s.issue); err != nil {
 		return err
 	}
-	w, err := e.walk(ctx, tx, issue)
-	if err != nil {
-		return err
-	}
-	row, ok := w.row(issue.Phase, TriggerChecksPassed, "", Snapshot{Phase: issue.Phase})
+	row, ok := s.walk.row(s.issue.Phase, TriggerChecksPassed, "", Snapshot{Phase: s.issue.Phase})
 	if !ok {
-		return fmt.Errorf("close %s on its checks: its table holds no row out of %s", issue.Key, issue.Phase)
+		return fmt.Errorf("close %s on its checks: its table holds no row out of %s", issue.Key, s.issue.Phase)
 	}
 	e.logOnCommit(ctx, "workflow: a merged issue closes on the checks of its goal", "issue", issue.Key, "tree", issue.Tree, "generation", issue.Generation)
 	lingers, err := record.TreeLingers(ctx, e.store, tx, issue.Tree)
@@ -871,34 +876,37 @@ func (e *Engine) closeOnChecks(ctx context.Context, tx pgx.Tx, issue record.Issu
 		return err
 	}
 	if lingers {
-		return e.closeLingeringMember(ctx, tx, issue, w, row)
+		return e.closeLingeringMember(ctx, tx, s, row)
 	}
-	if _, err := e.arrive(ctx, tx, &issue, &w, TriggerChecksPassed, row.To, PhaseStatus(row.To), nil, record.PhaseRow{}, nil, ""); err != nil {
+	_, written, err := e.arrive(ctx, tx, &s, TriggerChecksPassed, row.To, nil, record.PhaseRow{}, nil, "")
+	if err != nil {
 		return err
 	}
-	return e.leave(ctx, tx, issue, "done")
+	return e.leave(ctx, tx, written, "done")
 }
 
-// closeLingeringMember writes the close of issue, a member of a lingering tree, on row, the table's
-// row out of verifying: the status done, the end of the step it stood in, its task done, the issue
-// written, and child-closed to the architect above a child. It retires nobody and suspends nothing:
-// the linger's own rows already did, and the tree's close retires every member's claims.
-func (e *Engine) closeLingeringMember(ctx context.Context, tx pgx.Tx, issue record.Issue, w Walk, row Row) error {
+// closeLingeringMember writes the close of the issue of s, its task that merges, a member of a
+// lingering tree, on row, the table's row out of verifying: the status done, the end of the step it
+// stood in, its task done, the issue written where its tasks put it (putScope), and child-closed to
+// the architect above a child. It retires nobody and suspends nothing: the linger's own rows
+// already did, and the tree's close retires every member's claims.
+func (e *Engine) closeLingeringMember(ctx context.Context, tx pgx.Tx, s TaskScope, row Row) error {
 	status := PhaseStatus(row.To)
-	if err := e.status(ctx, tx, issue, status, ""); err != nil {
+	if err := e.status(ctx, tx, s.issue, status, ""); err != nil {
 		return err
 	}
-	if err := e.nameMoveEnd(ctx, w, issue, TriggerChecksPassed, row.To, record.PhaseRow{}); err != nil {
+	if err := e.nameMoveEnd(ctx, s.walk, s.issue, TriggerChecksPassed, row.To, record.PhaseRow{}); err != nil {
 		return err
 	}
-	if err := e.moveTask(ctx, tx, &issue, &w, row.To, record.TaskDone); err != nil {
+	if err := e.moveTask(ctx, tx, &s, row.To, record.TaskDone); err != nil {
 		return err
 	}
-	issue.Hold = nil
+	s.issue.Hold = nil
 	if status != "" {
-		issue.Status = status
+		s.issue.Status = status
 	}
-	if err := e.WriteIssue(ctx, tx, issue); err != nil {
+	issue, err := e.putScope(ctx, tx, &s)
+	if err != nil {
 		return err
 	}
 	e.logOnCommit(ctx, "workflow: a lingering tree's member closed on its checks", "issue", issue.Key, "tree", issue.Tree, "status", issue.Status)

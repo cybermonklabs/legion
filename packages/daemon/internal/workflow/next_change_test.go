@@ -611,8 +611,8 @@ func ownersPlanRows(t *testing.T, rig *waitRig, issue string, generation uint64,
 	seedRecord(t, rig.pool, func(tx pgx.Tx) error { return record.NewStore().PutPlan(t.Context(), tx, version, tasks, planSteps) })
 }
 
-// planOf is issue's plan of generation as the store holds it, failing where none stands.
-func planOf(t *testing.T, rig *waitRig, issue string, generation uint64) *record.StoredPlan {
+// storedPlanOf is issue's plan of generation as the store holds it, failing where none stands.
+func storedPlanOf(t *testing.T, rig *waitRig, issue string, generation uint64) *record.StoredPlan {
 	t.Helper()
 	stored := planStandingOf(t, rig.pool, rig.engine, issue, generation).plan
 	if stored == nil {
@@ -634,7 +634,7 @@ func TestANextChangeRunsTheDefaultStepsAndNotTheLastPlan(t *testing.T) {
 
 	firstStep(t, rig.pool, rig.engine, waitRoot)
 
-	if stored := planOf(t, rig, waitRoot, changeGeneration); stored.Version.Source != record.PlanSourceDefault {
+	if stored := storedPlanOf(t, rig, waitRoot, changeGeneration); stored.Version.Source != record.PlanSourceDefault {
 		t.Fatalf("the change's plan = %+v, want the default steps, not the owner's last plan", stored.Version)
 	}
 	if got := rig.issue(waitRoot); got.Phase != phase.Planning {
@@ -653,7 +653,7 @@ func TestANextChangeRunsThePlanGivenForIt(t *testing.T) {
 
 	firstStep(t, rig.pool, rig.engine, waitRoot)
 
-	if stored := planOf(t, rig, waitRoot, changeGeneration); stored.Version.Source != record.PlanSourceOwner {
+	if stored := storedPlanOf(t, rig, waitRoot, changeGeneration); stored.Version.Source != record.PlanSourceOwner {
 		t.Fatalf("the change's plan = %+v, want the owner's", stored.Version)
 	}
 	if got := rig.issue(waitRoot); got.Phase != phase.Implementing {
@@ -673,7 +673,7 @@ func TestTheExperimentsSecondGroupRunsTheDefaultStepsOnItsNextChange(t *testing.
 
 	firstStep(t, rig.pool, rig.engine, waitRoot)
 
-	if stored := planOf(t, rig, waitRoot, changeGeneration); stored.Version.Source != record.PlanSourceDefault {
+	if stored := storedPlanOf(t, rig, waitRoot, changeGeneration); stored.Version.Source != record.PlanSourceDefault {
 		t.Fatalf("the change's plan = %+v, want the default steps", stored.Version)
 	}
 	if got := rig.issue(waitRoot); got.Phase != phase.Planning {

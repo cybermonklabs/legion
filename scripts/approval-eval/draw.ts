@@ -186,7 +186,6 @@ Options:
 
 Exit status: 0 when the draw was written, 2 when it could not run.`;
 
-/** How many cases of each kind each slice is drawn for. The rest is the reserve. */
 export interface SliceTargets {
   fit: number;
   report: number;
@@ -199,7 +198,6 @@ export const TARGETS: Readonly<Record<CaseKind, SliceTargets>> = {
   question: { fit: 20, report: 50, anchor: 12 },
 };
 
-/** The kinds of case, in the order every count of them is held and printed. */
 export const KINDS: readonly CaseKind[] = ["approval", "question"];
 
 /** What a case is grouped by, which `draw.json` records and a later reading of it reads. */
@@ -223,7 +221,6 @@ const RENDER_CONCURRENCY = 16;
 /** How many issues one page of the issue list asks for, which is that route's own maximum. */
 const ISSUE_PAGE = 250;
 
-/** How many case ids of each slice the command prints. */
 const IDS_SHOWN = 10;
 
 /**
@@ -244,14 +241,6 @@ const RENDERING_BOUND =
   "or that puts its answer into the agreement measurement, needs the text held to " +
   "`assertNoLeak` in full, both of its rules, first.";
 
-/**
- * What `rule.renderingCheck` records: what this draw's renderings said was done to them, under
- * the bound above where no guard was run over them. The fact is the renderings' own, so a
- * change to what the draw does to the text it puts to the rule changes the record with it. A
- * draw that rendered nothing has no such fact and says that, rather than leaving the bound
- * standing over nothing, and a draw whose renderings were held to the guard has met that bound
- * already, so its sentences stand without it.
- */
 export function renderingCheckOf(checks: readonly string[], guard: RenderGuard): string {
   if (checks.length === 0) return "No case was rendered in this draw, so no text was checked.";
   const said = checks.join(" ");
@@ -269,19 +258,11 @@ interface Flags {
   roundSessions: string | undefined;
 }
 
-/** One post-cut case as the draw was given it: the row, the rule's answer and its document. */
 export interface DrawCase {
   row: CaseRow;
-  /**
-   * What the never-decide rule said over this case's rendered evidence, and null in a draw under
-   * a registered read of the reserve, which applies no rule (`drawSlices`).
-   */
   hold: NeverDecideAnswer | null;
-  /** The first document of the approval request that could be read, and null where none was. */
   documentId: string | null;
-  /** The version that document was asked about. */
   requestedVersion: number | null;
-  /** The SHA-256 of that document as rendered, or of the rendered case where there is none. */
   sha256: string;
 }
 
@@ -295,17 +276,14 @@ export interface AnchorDescriptor {
   sha256: string;
 }
 
-/** Why a case the rule did not hold could still not be drawn. */
 export type UndrawableKind = "too-few-options" | "no-option-chosen" | "rule-unreadable";
 
-/** The undrawable kinds, in the order they are counted and printed. */
 const UNDRAWABLE_KINDS: readonly UndrawableKind[] = [
   "too-few-options",
   "no-option-chosen",
   "rule-unreadable",
 ];
 
-/** What each undrawable kind is called where a count of it is printed. */
 const UNDRAWABLE_NAMES: Readonly<Record<UndrawableKind, string>> = {
   "too-few-options": "questions with too few options",
   "no-option-chosen": "questions answered with no option",
@@ -320,18 +298,14 @@ export class DrawError extends CannotRunError {
   override readonly name = "DrawError";
 }
 
-/** One case left out before the draw, and why. */
 export interface ExcludedCase {
   caseId: string;
   kind: CaseKind;
   reason: string;
-  /** The kind of hold, for a case the never-decide rule held. */
   heldKind?: NeverDecideKind;
-  /** Which rule left it out, for a case no arm could be scored on. */
   undrawableKind?: UndrawableKind;
 }
 
-/** What one draw did: the slices, the counts they reached and what never reached them. */
 export interface Draw {
   seed: number;
   targets: Readonly<Record<CaseKind, SliceTargets>>;
@@ -339,7 +313,6 @@ export interface Draw {
   counts: Record<SliceName, Record<CaseKind, number>>;
   /** What the cases were grouped by, a whole group going into one slice. */
   groupKey: string;
-  /** How many groups there were under that key. */
   groupCount: number;
   /** How many of those groups hold a case of each kind, a group being able to hold both. */
   groups: Record<CaseKind, number>;
@@ -375,7 +348,6 @@ interface Group {
   cases: DrawCase[];
 }
 
-/** `items` in a random order under `seed`, by a Fisher-Yates walk of that one stream. */
 function shuffled<T>(items: readonly T[], seed: number): T[] {
   const order = [...items];
   const random = randomStream(seed);
@@ -403,7 +375,6 @@ function groupKeyOf(row: CaseRow, finalTest: FinalTestSource | null): string {
   return `${GROUP_KEY}:${row.issueKey ?? row.askId}`;
 }
 
-/** The slices and the counts each starts at. */
 function emptyDraw(seed: number, groupKey: string): Draw {
   const counts = {} as Record<SliceName, Record<CaseKind, number>>;
   const slices = {} as DrawnSlices;
@@ -428,7 +399,6 @@ function emptyDraw(seed: number, groupKey: string): Draw {
   };
 }
 
-/** The slices any group that is not eligible tries, under a read of the reserve: never report. */
 const DEVELOPMENT_ORDER: readonly SliceName[] = SLICES.filter((slice) => slice !== "report");
 
 /**
@@ -482,8 +452,6 @@ export function drawSlices(
           "build cannot produce: the draw stops rather than passing over it"
       );
     }
-    // The draw's mode, read once for the case: under a registered read the outcome of its tree,
-    // and outside one the never-decide rule's answer, which only that draw asks for.
     const outcome = finalTest === null ? null : outcomeOf(groupKeyOf(row, finalTest));
     const hold = drawCase.hold;
     if ((outcome === null) !== (hold !== null)) {
@@ -501,8 +469,6 @@ export function drawSlices(
       beforeCut.push(row.caseId);
       continue;
     }
-    // Every eligible tree goes to report whole (the claim's point 9): no rule's answer is read
-    // under a read, and a question no arm can be scored on is left out only of the other groups.
     if (outcome === "eligible") {
       drawable.push(drawCase);
       continue;
@@ -577,7 +543,6 @@ export function drawSlices(
     let taken: SliceName = eligible ? "report" : "reserve";
     for (const slice of eligible ? [] : finalTest === null ? SLICES : DEVELOPMENT_ORDER) {
       if (slice === "reserve") break;
-      // A group holding both kinds goes where both still fit: one group, one slice, whole.
       const fits = KINDS.every(
         (kind) => group.counts[kind] <= TARGETS[kind][slice] - draw.counts[slice][kind]
       );
@@ -739,17 +704,11 @@ export async function pinnedBacklogRoots(path: string): Promise<BacklogRoots> {
   return { readAt: stringOf(held.readAt) ?? "unknown", source: path, issues };
 }
 
-/** What the never-decide rule is handed beside each case, and how it is asked. */
 interface RuleInputs {
   issues: ReadonlyMap<string, IssueFacts>;
   options: NeverDecideOptions;
 }
 
-/**
- * One post-cut case rendered and put to the rule, which is what the draw is given. With no
- * `rule`, in a draw under a registered read, the case is rendered for its descriptor's digest
- * and put to no rule.
- */
 async function drawCaseOf(
   row: CaseRow,
   rule: RuleInputs | null,
@@ -757,9 +716,6 @@ async function drawCaseOf(
 ): Promise<{ drawCase: DrawCase; unread: number; check: string }> {
   const replayed = row.kind === "approval" ? await replayCase(row, config) : null;
   const documents = replayed?.documents ?? [];
-  // `DRAW_GUARD` is this draw's one guard choice, a decision and not an oversight:
-  // `NOT_HELD_TO_GUARD` in `render.ts` holds the reason, rule by rule, and `check` is the
-  // sentence the rendering wrote of what was done to its text.
   const { text, check } = renderChecked(row, documents, DRAW_GUARD);
   // The descriptor's digest is over the first document of the request that could be read, as
   // `renderDocument` renders it, which is that document's own body inside the case rendered
@@ -801,7 +757,6 @@ async function drawCaseOf(
   };
 }
 
-/** The post-cut cases, rendered and put to the rule, `RENDER_CONCURRENCY` of them at a time. */
 async function drawCasesOf(
   rows: readonly CaseRow[],
   rule: RuleInputs | null,
@@ -924,14 +879,8 @@ function countsTable(draw: Draw): string {
   return lines.join("\n");
 }
 
-/** A rule record as a draw writes it now: the fields older draws lack are always set. */
 type WrittenRule = DrawRule & Required<Pick<DrawRule, "servedModels" | "answers">>;
 
-/**
- * What `draw.json` records of the never-decide rule over the cases it read: the prose it applied,
- * what applying it cost, which model each answer says served it (admitted, held and unreadable
- * alike, and whether or not a cache was kept), and what was checked of the text it was handed.
- */
 function ruleRecordOf(
   cases: readonly DrawCase[],
   checks: readonly string[],
@@ -955,7 +904,6 @@ function ruleRecordOf(
     inputTokens: answered.reduce((total, { hold }) => total + (hold.inputTokens ?? 0), 0),
     outputTokens: answered.reduce((total, { hold }) => total + (hold.outputTokens ?? 0), 0),
     servedModels,
-    // One line per case the rule read, so each answer's served model is kept with the draw.
     answers: answered.map(({ caseId, hold }) => ({
       caseId,
       source: hold.source,
@@ -1005,11 +953,6 @@ export async function claimOutRefusal(
   );
 }
 
-/**
- * The draw's mode, settled once from the corpus it read: the claim's draw under a registered read
- * of the reserve, which groups by tree and applies no never-decide rule, or a draw the rule is
- * applied to. Every later step of the command branches on this one value.
- */
 type DrawMode =
   | { kind: "claim"; finalTest: FinalTestSource; claimRun: BuildChain; toRender: CaseRow[] }
   | {
@@ -1090,10 +1033,6 @@ async function claimModeOf(
   };
 }
 
-/**
- * The mode of a draw that reads no reserve: the labelled roots on the backlog or in icebox, read
- * from Dispatch or pinned from a file, and the rule's prose, put to every post-cut case.
- */
 async function ruledModeOf(
   post: readonly CaseRow[],
   flags: Flags,
@@ -1129,26 +1068,17 @@ async function ruledModeOf(
   };
 }
 
-/** What a caller may hand the command beside its flags: a test's registration, root and model. */
 export interface DrawOptions {
   registration?: Registration;
   root?: string;
-  /** How the never-decide rule asks its model, where a draw applies the rule. */
   ask?: AskModel;
 }
 
-/** The fields of a draw's record its mode settles, in the order the record holds them. */
 type ModeFields = Pick<
   DrawRecord,
   "backlogLegionRootsRead" | "backlogLegionRoots" | "rule" | "neverDecideApplied" | "claimRun"
 >;
 
-/**
- * The draw over the mode's cases: rendered, put to the rule where the mode applies one, and drawn
- * into the slices; with the record fields the mode settles and the lines it prints, those after
- * the groups (`held`) and those after the undrawable cases (`rule`). The one place the mode is
- * branched on after it is settled.
- */
 async function drawnOf(
   mode: DrawMode,
   seed: number,
@@ -1225,7 +1155,6 @@ async function draw(flags: Flags, options: DrawOptions): Promise<number> {
     );
   }
   if (reading && (flags.backlogRoots !== undefined || flags.cache !== undefined)) {
-    // The claim's point 9: its draw applies no never-decide rule, so takes nothing the rule reads.
     throw new UsageError(
       "a draw that reads the reserve applies no never-decide rule, so it takes no " +
         `--backlog-roots and no --cache\n\n${USAGE}`
@@ -1351,7 +1280,6 @@ async function draw(flags: Flags, options: DrawOptions): Promise<number> {
   return 0;
 }
 
-/** The command: the flags, the draw, and the exit status it takes. */
 export async function main(argv: readonly string[], options: DrawOptions = {}): Promise<number> {
   let flags: Flags;
   try {

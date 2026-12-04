@@ -502,7 +502,7 @@ func applyAskBacklinkCounts(asks []*model.Ask, counts map[string]int) {
 func queueAskDetails(ctx context.Context, b *pgx.Batch, who model.Actor, asks []*model.Ask) func() error {
 	askIDs := distinctAskIDs(asks)
 	openedEventIDs := make(map[string]int64, len(askIDs))
-	events.QueueOpenedEventIDs(b, askIDs, openedEventIDs)
+	events.QueueOpenedEventIDs(ctx, b, askIDs, openedEventIDs)
 	if _, atCut := asof.CutFrom(ctx); atCut {
 		return func() error { return applyOpenedEventIDs(asks, openedEventIDs) }
 	}
