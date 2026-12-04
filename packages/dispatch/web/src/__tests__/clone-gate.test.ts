@@ -1,15 +1,17 @@
 /**
  * The scan and the marks of the clone gate (packages/dispatch/web/scripts/clone-gate.ts, its
- * parts (1) and (2)). The scan finds a copy in each file it lists, whatever ignore file, git
- * attribute or jscpd configuration sits beside it, and fails by name on a listed file it cannot
- * read. A copy kept on purpose passes only between a start mark that says why on its own line (up
- * to the first end of a block comment, a `*` followed by a `/`, or to the end of the line) and an
- * end mark, and the gate reads marks only in the files its scan reads, so a test file, which the
- * scan leaves out, holds no mark the gate reads.
+ * parts (1) and (2)), and the base its ratchet reads on a `workflow_dispatch` run (part (3)). The
+ * scan finds a copy in each file it lists, whatever ignore file, git attribute or jscpd
+ * configuration sits beside it, and fails by name on a listed file it cannot read. A copy kept on
+ * purpose passes only between a start mark that says why on its own line (up to the first end of
+ * a block comment, a `*` followed by a `/`, or to the end of the line) and an end mark, and the
+ * gate reads marks only in the files its scan reads, so a test file, which the scan leaves out,
+ * holds no mark the gate reads.
  *
  * Each row runs the gate's own script, copied into a git repository of the row's own laid out as
- * packages/dispatch and packages/proof-editor are, with a baseline that holds no clone, and with
- * the head commit as the ratchet's base, so only the scan and the marks decide the row.
+ * packages/dispatch and packages/proof-editor are, with a baseline that holds no clone. Every row
+ * but the `workflow_dispatch` one takes the head commit as the ratchet's base, so only the scan
+ * and the marks decide it.
  */
 import { expect, test } from "bun:test";
 import { copyFileSync, mkdirSync, symlinkSync, writeFileSync } from "node:fs";
@@ -123,11 +125,14 @@ function commit(repo: Repository, message: string): void {
   ]);
 }
 
-function gate(repo: Repository): { code: number; out: string } {
+/** The gate with `--base HEAD`, or, given `ci`, with those variables and no `--base`, so it reads
+ *  its base from the event as a CI run does. */
+function gate(repo: Repository, ci?: Record<string, string>): { code: number; out: string } {
+  const base = ci === undefined ? ["--base", "HEAD"] : [];
   const done = Bun.spawnSync({
-    cmd: [process.execPath, join("web", "scripts", "clone-gate.ts"), "--base", "HEAD"],
+    cmd: [process.execPath, join("web", "scripts", "clone-gate.ts"), ...base],
     cwd: repo.dispatch,
-    env: repo.env,
+    env: ci === undefined ? repo.env : { ...repo.env, ...ci },
     stdout: "pipe",
     stderr: "pipe",
   });
@@ -348,4 +353,29 @@ test("a file whose name spells U+FFFD in valid UTF-8 is scanned", () => {
   expect(out).toContain("packages/dispatch/web/src/original.ts:1-10");
   expect(out).not.toContain("non-UTF-8");
   expect(code).toBe(1);
+});
+
+test("a workflow_dispatch that names migration-base compares the push with that commit", () => {
+  if (GIT === null) throw new Error("this host has no git");
+  const repo = repository();
+  const root = resolve(repo.dispatch, "..", "..");
+  const before = run(root, repo.env, [GIT, "rev-parse", "HEAD"]).trim();
+  writeFileSync(
+    join(repo.dispatch, "web", "scripts", "jscpd-baseline.json"),
+    `${JSON.stringify({ version: 1, fingerprints: { ffffffffffffffff: 1 } }, null, 2)}\n`
+  );
+  commit(repo, "a push that grows the baseline");
+  const events = scratch("events");
+  const named = join(events, "named.json");
+  writeFileSync(named, JSON.stringify({ inputs: { "migration-base": before } }));
+  const compared = gate(repo, { GITHUB_EVENT_NAME: "workflow_dispatch", GITHUB_EVENT_PATH: named });
+  expect(compared.out).toContain("fingerprint ffffffffffffffff is new");
+  expect(compared.code).toBe(1);
+
+  const unnamed = join(events, "unnamed.json");
+  writeFileSync(unnamed, JSON.stringify({ inputs: {} }));
+  const itself = gate(repo, { GITHUB_EVENT_NAME: "workflow_dispatch", GITHUB_EVENT_PATH: unnamed });
+  expect(itself.out).toContain("is its own base");
+  expect(itself.out).not.toContain("is new");
+  expect(itself.code).toBe(0);
 });

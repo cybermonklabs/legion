@@ -40,11 +40,13 @@
  *     would record a new copy and the scan would pass it. The base is `--base <rev>` where given;
  *     on CI, by GITHUB_EVENT_NAME, the merge group's `merge_group.base_sha`, the first parent of a
  *     pull request's merge ref (on `pull_request`, and on `pull_request_review`, the event of the
- *     approval-time run that .github/workflows/large-pr-lanes.yaml calls ci.yaml under), and HEAD
- *     itself on a schedule or workflow_dispatch run, which names no base; and on a local run (no
- *     GITHUB_EVENT_NAME) `git merge-base HEAD origin/main`. A base commit the checkout lacks is
- *     fetched from origin as .github/scripts/check-daemon-api-contract.sh fetches one. A base with
- *     no baseline passes.
+ *     approval-time run that .github/workflows/large-pr-lanes.yaml calls ci.yaml under), the
+ *     commit a `workflow_dispatch` names in ci.yaml's `migration-base` input, read from the event
+ *     payload (the bypass check of .github/workflows/main-bypass-check.yaml passes the commit main
+ *     pointed at before a push that skipped the merge queue), and HEAD itself on a `schedule` run
+ *     and on a `workflow_dispatch` that names none; and on a local run (no GITHUB_EVENT_NAME)
+ *     `git merge-base HEAD origin/main`. A base commit the checkout lacks is fetched from origin as
+ *     .github/scripts/check-daemon-api-contract.sh fetches one. A base with no baseline passes.
  *
  * `--update-baseline` first rewrites the baseline from the tree on disk (jscpd's own
  * `--update-baseline`), then runs the three parts, so the ratchet still refuses a baseline that
@@ -578,6 +580,26 @@ function fetched(sha: string, what: string): Base {
   return { sha, what };
 }
 
+function eventPayload(event: string): { path: string; payload: unknown } | { error: string } {
+  const path = process.env.GITHUB_EVENT_PATH;
+  if (path === undefined || path === "")
+    return { error: `a ${event} run has no GITHUB_EVENT_PATH` };
+  try {
+    return { path, payload: JSON.parse(readFileSync(path, "utf8")) };
+  } catch (error) {
+    return { error: `could not read the event payload at ${path}: ${oneLine(String(error))}` };
+  }
+}
+
+/** HEAD as its own base, for a run that names none; `why` opens the line that says so. */
+function headBase(why: string): Base {
+  const done = git(["rev-parse", "--verify", "HEAD^{commit}"]);
+  if (done.code !== 0) return { error: `could not read HEAD: ${said("git rev-parse", done)}` };
+  const sha = done.stdout.trim();
+  console.log(`clone baseline: ${why}, so the head commit ${sha.slice(0, 12)} is its own base`);
+  return { sha, what: `HEAD (${sha})` };
+}
+
 /** The commit the ratchet reads the base's baseline at; see the header's part (3). */
 function baseCommit(given: string | undefined): Base {
   if (given !== undefined) {
@@ -597,15 +619,9 @@ function baseCommit(given: string | undefined): Base {
     return { sha: done.stdout.trim(), what: "the merge base of HEAD and origin/main" };
   }
   if (event === "merge_group") {
-    const path = process.env.GITHUB_EVENT_PATH;
-    if (path === undefined || path === "")
-      return { error: "a merge_group run has no GITHUB_EVENT_PATH" };
-    let payload: unknown;
-    try {
-      payload = JSON.parse(readFileSync(path, "utf8"));
-    } catch (error) {
-      return { error: `could not read the event payload at ${path}: ${oneLine(String(error))}` };
-    }
+    const read = eventPayload(event);
+    if ("error" in read) return read;
+    const { path, payload } = read;
     const sha =
       isObject(payload) && isObject(payload.merge_group) ? payload.merge_group.base_sha : undefined;
     if (typeof sha !== "string" || sha === "") {
@@ -632,14 +648,20 @@ function baseCommit(given: string | undefined): Base {
     }
     return fetched(first, `${what} (${first})`);
   }
-  if (event === "schedule" || event === "workflow_dispatch") {
-    const done = git(["rev-parse", "--verify", "HEAD^{commit}"]);
-    if (done.code !== 0) return { error: `could not read HEAD: ${said("git rev-parse", done)}` };
-    const sha = done.stdout.trim();
-    console.log(
-      `clone baseline: a ${event} run names no base, so the head commit ${sha.slice(0, 12)} is its own base`
-    );
-    return { sha, what: `HEAD (${sha})` };
+  if (event === "schedule") return headBase("a schedule run names no base");
+  if (event === "workflow_dispatch") {
+    const read = eventPayload(event);
+    if ("error" in read) return read;
+    const { path, payload } = read;
+    if (!isObject(payload)) return { error: `the event payload at ${path} is not a JSON object` };
+    const sha = isObject(payload.inputs) ? payload.inputs["migration-base"] : undefined;
+    if (typeof sha === "string" && sha !== "") {
+      return fetched(
+        sha,
+        `the commit main pointed at before the push this dispatch checks (migration-base, ${sha})`
+      );
+    }
+    return headBase("a workflow_dispatch run that names no migration-base names no base");
   }
   return {
     error: `GITHUB_EVENT_NAME is ${event}, an event this gate reads no base for: it runs on pull_request, pull_request_review, merge_group, schedule and workflow_dispatch, or with --base <rev>`,
