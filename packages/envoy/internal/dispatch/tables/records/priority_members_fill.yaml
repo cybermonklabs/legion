@@ -3,8 +3,12 @@ owner: graph
 class: backfill
 lifecycle: one-time
 retire: >-
-  Drop under a contract migration after production records the fill complete and no live or
-  rollback release reads or writes this cursor.
+  The fill ends when production's priority_members_fill row reads done, which
+  store.FillPriorityMembers sets after its last batch. Then a contract migration, naming the first
+  legion-envoy release whose boot neither runs that fill nor reads this row, drops the table, and
+  the change that drops it removes the fill's loop. Production held no priority_members_fill on
+  2026-12-04 (dispatch://INFRA-7373/comment/64c876ce-4454-4696-8081-c808338e699d), so the fill has
+  not run there.
 lifecycle_reason: >-
   The boot's batched pass records the last issue key it filled, whether it finished, and the
   transaction id after which no write can have missed the membership triggers.
