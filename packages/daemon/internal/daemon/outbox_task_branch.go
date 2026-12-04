@@ -57,9 +57,13 @@ func (r *outbox) branchClient(ctx context.Context, issue record.Issue) (githubre
 // step that waits for that join, and changes nothing where the task no longer waits for it, a task
 // a stop and a later version changed while the row joined, whose start again queued a join of its
 // own, or a run a re-admission carried to the next generation, whose join the settle of that
-// re-admission queued again there (workflow's joinAgain). A row of a task its plan no longer holds,
-// of a generation the issue has left, or of a tree that lingers finishes without acting, as
-// issueBranch's does.
+// re-admission queued again there (workflow's joinAgain). The row acts for the task's current
+// attempt alone: it reads the task in one read-only transaction before it reads or writes anything
+// on GitHub, and finishes without acting (no ref, no merge, no fact, no retry) where the task is
+// not running, its step does not wait for a join, or its attempt is not the row's
+// (record.PlanTask.JoinAttempt), a row that a stop and a later start of the task left behind. A row
+// of a task its plan no longer holds, of a generation the issue has left, or of a tree that lingers
+// finishes without acting too, as issueBranch's does.
 func (r *outbox) taskBranch(ctx context.Context, row record.OutboxRow, payload record.TaskBranch) error {
 	issue, err := r.issue(ctx, row.Issue)
 	if err != nil {
@@ -92,6 +96,11 @@ func (r *outbox) taskBranch(ctx context.Context, row record.OutboxRow, payload r
 			"task", payload.Task, "generation", payload.Generation)
 		return nil
 	}
+	if task.State != record.TaskRunning || task.StepWait != record.StepWaitJoin || task.JoinAttempt != payload.Attempt {
+		r.log.Info("outbox task branch of a join the task's step does not wait for; finished without acting", "row", row.ID, "issue", issue.Key,
+			"task", payload.Task, "state", task.State, "wait", task.StepWait, "attempt", task.JoinAttempt, "row_attempt", payload.Attempt)
+		return nil
+	}
 	needs := make([]record.PlanTask, 0, len(task.Needs))
 	for _, id := range task.Needs {
 		need, ok := stored.TaskOf(id)
@@ -110,7 +119,7 @@ func (r *outbox) taskBranch(ctx context.Context, row record.OutboxRow, payload r
 		return fmt.Errorf("make the branch %s of task %s of %s: %w", branch, task.Task, issue.Key, err)
 	}
 	return r.joined(ctx, row, intake.TaskJoined{Issue: issue.Key, Generation: payload.Generation, Task: task.Task, Branch: branch, Needs: task.Needs,
-		Conflicts: conflicts, Unmerged: unmerged})
+		Conflicts: conflicts, Unmerged: unmerged, Attempt: payload.Attempt})
 }
 
 // joined applies fact, the end of the join row made (intake.TaskJoined), through the outbox's

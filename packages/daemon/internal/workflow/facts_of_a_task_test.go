@@ -186,7 +186,7 @@ func TestEveryFactOfATaskMovesOnlyThatTask(t *testing.T) {
 			prepare: func(t *testing.T, pool *pgxpool.Pool, _ *Engine) {
 				joinWaits(t, pool, "LEGION-208", 1, "b")
 			},
-			fact:  given(intake.TaskJoined{Issue: "LEGION-208", Generation: 1, Task: "b", Branch: branch}),
+			fact:  given(intake.TaskJoined{Issue: "LEGION-208", Generation: 1, Task: "b", Branch: branch, Attempt: 1}),
 			state: record.TaskRunning, place: stepPlace(1)},
 	} {
 		t.Run(row.name, func(t *testing.T) {

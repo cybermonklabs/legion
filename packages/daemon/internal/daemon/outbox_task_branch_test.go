@@ -33,6 +33,8 @@ type taskBranchRig struct {
 	records *record.Postgres
 	github  *githubtest.GitRepo
 	runner  *outbox
+	// nextRow numbers the rows rowOf makes, so the facts two rows apply carry two ids.
+	nextRow int64
 }
 
 // plannedTask is a task of the stored plan: its id and the ids it needs. Each has one implementer
@@ -175,7 +177,10 @@ func (rig *taskBranchRig) rowOf(generation uint64, id string) (record.OutboxRow,
 	}); err != nil {
 		return record.OutboxRow{}, err
 	}
-	return record.NewOutboxRow(taskBranchIssue.Key, record.TaskBranch{Generation: generation, Task: id, Attempt: attempt}, time.Now())
+	row, err := record.NewOutboxRow(taskBranchIssue.Key, record.TaskBranch{Generation: generation, Task: id, Attempt: attempt}, time.Now())
+	rig.nextRow++
+	row.ID = rig.nextRow
+	return row, err
 }
 
 // joinsAgain is a start again of task id at the issue's first generation: its step waits for a join
@@ -303,7 +308,7 @@ func TestTheEndOfAJoinIsAppliedAsAFact(t *testing.T) {
 	}
 
 	want := intake.TaskJoined{Issue: taskBranchIssue.Key, Generation: taskBranchIssue.Generation, Task: "d", Branch: "legion/LEGION-208.d",
-		Needs: []string{"a", "c"}, Conflicts: []string{"c"}}
+		Needs: []string{"a", "c"}, Conflicts: []string{"c"}, Attempt: 1}
 	got := handler.facts()
 	if len(got) != 1 || !reflect.DeepEqual(got[0], want) {
 		t.Fatalf("the facts the row applied = %#v, want the one %#v", got, want)

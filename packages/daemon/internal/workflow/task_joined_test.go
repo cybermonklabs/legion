@@ -32,7 +32,7 @@ func joinWaits(t *testing.T, pool *pgxpool.Pool, key string, generation uint64, 
 // branch.
 func joinedFact(key string, generation uint64) intake.TaskJoined {
 	return intake.TaskJoined{Issue: key, Generation: generation, Task: "d", Branch: "legion/" + key + ".d", Needs: []string{"c"},
-		Conflicts: []string{"c"}, Unmerged: true}
+		Conflicts: []string{"c"}, Unmerged: true, Attempt: 1}
 }
 
 // countedStarts is the count of starts of the step of task of key at place, and its run, as the

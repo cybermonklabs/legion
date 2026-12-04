@@ -58,9 +58,10 @@ func (e *Engine) startTaskCopy(ctx context.Context, tx pgx.Tx, s *TaskScope) err
 // nothing of it started, and its start raises its entry, or writes that the step waits for its
 // agent where that agent runs a step of another task. The task is read as its own scope, never as
 // the task the issue's phase derives. Any other end of a join changes nothing: one of a generation
-// the issue has left, of a task its plan no longer holds or whose step waits for no join, and one
-// onto another branch or from other needs, a row that a stop and a later version of the task left
-// behind, whose start again queued a join of its own.
+// the issue has left, of a task its plan no longer holds or whose step waits for no join, one onto
+// another branch or from other needs, and one of an attempt that is not the task's current one, a
+// row that a stop and a later version of the task left behind, whose start again queued a join of
+// its own, on the same branch with the same needs or not.
 func (e *Engine) taskJoined(ctx context.Context, tx pgx.Tx, fact intake.TaskJoined) (intake.Result, error) {
 	issue, err := e.store.Issue(ctx, tx, fact.Issue)
 	if err != nil || issue == nil || issue.Generation != fact.Generation {
@@ -74,11 +75,11 @@ func (e *Engine) taskJoined(ctx context.Context, tx pgx.Tx, fact intake.TaskJoin
 	if !ok {
 		return intake.Result{}, nil
 	}
-	if joined.State != record.TaskRunning || joined.StepWait != record.StepWaitJoin || joined.BranchOf(issue.Key) != fact.Branch ||
-		!slices.Equal(joined.Needs, fact.Needs) {
+	if joined.State != record.TaskRunning || joined.StepWait != record.StepWaitJoin || joined.JoinAttempt != fact.Attempt ||
+		joined.BranchOf(issue.Key) != fact.Branch || !slices.Equal(joined.Needs, fact.Needs) {
 		e.logOnCommit(ctx, "workflow: the end of a join the task's step does not wait for changes nothing", "issue", issue.Key, "task", fact.Task,
 			"state", joined.State, "wait", joined.StepWait, "branch", joined.BranchOf(issue.Key), "needs", joined.Needs,
-			"joined_branch", fact.Branch, "joined_needs", fact.Needs)
+			"joined_branch", fact.Branch, "joined_needs", fact.Needs, "attempt", joined.JoinAttempt, "joined_attempt", fact.Attempt)
 		return intake.Result{}, nil
 	}
 	if err := e.store.SetJoinConflicts(ctx, tx, issue.Key, issue.Generation, fact.Task, fact.Conflicts); err != nil {

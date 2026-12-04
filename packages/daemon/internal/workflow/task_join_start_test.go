@@ -40,7 +40,7 @@ func joinEnds(t *testing.T, pool *pgxpool.Pool, engine *Engine, key, task string
 	row := tasksOf(t, pool, engine, key)[task]
 	id := fmt.Sprintf("task-joined:%s:%d:%s:%v", key, issue.Generation, task, row.StepWaitSince)
 	spent(t, "the end of the join of task "+task, applyFacts(t, pool, engine)(id,
-		intake.TaskJoined{Issue: key, Generation: issue.Generation, Task: task, Branch: row.BranchOf(key), Needs: row.Needs}))
+		intake.TaskJoined{Issue: key, Generation: issue.Generation, Task: task, Branch: row.BranchOf(key), Needs: row.Needs, Attempt: row.JoinAttempt}))
 }
 
 // roleBlock is the plan_task block of task id as a version gives it: "Do <id>." with text added,
@@ -228,11 +228,11 @@ func TestAJoinThatWaitedAtAReadmissionStartsAgain(t *testing.T) {
 
 	apply := applyFacts(t, pool, engine)
 	spent(t, "the end of d's join at generation 1", apply("task-joined:1",
-		intake.TaskJoined{Issue: root.Key, Generation: root.Generation, Task: "d", Branch: branch, Needs: []string{"c"}}))
+		intake.TaskJoined{Issue: root.Key, Generation: root.Generation, Task: "d", Branch: branch, Needs: []string{"c"}, Attempt: attempt}))
 	assertWaits(t, tasksOf(t, pool, engine, root.Key), "d", stepPlace(1), record.StepWaitJoin)
 
 	spent(t, "the end of d's join at generation 2", apply("task-joined:2",
-		intake.TaskJoined{Issue: root.Key, Generation: root.Generation + 1, Task: "d", Branch: branch, Needs: []string{"c"}}))
+		intake.TaskJoined{Issue: root.Key, Generation: root.Generation + 1, Task: "d", Branch: branch, Needs: []string{"c"}, Attempt: attempt}))
 	assertWaits(t, tasksOf(t, pool, engine, root.Key), "d", stepPlace(1), record.StepWaitNone)
 	if starts := roleStartsOf(t, pool, root.Key, claim.RoleImplementer); len(starts) != 1 {
 		t.Fatalf("the implementer's starts of %s after d's join at generation 2 = %+v, want d's one", root.Key, starts)
