@@ -64,8 +64,8 @@ func TestAMissingPullRequestIsToldOnlyWhileTheCompletionWaitsForOne(t *testing.T
 // The notice names both heads as its fields, the handoff commit (handoff_commit) and the head the
 // pull request stands at (head), with the pull request (pull_request), its branch and the issue;
 // what moves the issue on in a way the `legion` tool takes is the architect's prompt's
-// (go/architect-common.md, which the daemon package's
-// TestEveryStepTakenOutOfATextIsInItsReadersPrompt holds to it): where the pull request's head
+// (go/architect-common.md, which the reviewer reads against the daemon package's goldenSteps rows
+// of pull-request-missing): where the pull request's head
 // holds the completion's commit, the implementer stands on that head and completes there; where
 // the commit is newer, it carries the pull request with an empty commit, pushes it and completes
 // there. A synchronize that moves no head tells nothing

@@ -360,8 +360,8 @@ func TestTheChildrenFirstNoticeNamesNoMoveUnderAnotherIssueOfTheTree(t *testing.
 // the WAITING_ON_CHILDREN refusal an architect receives. Each notice that names the open children
 // — the children-first notice, the awaiting_children notice and the retro-held notice of such a
 // child — names the child of another project among them, and says nothing of it: the architect's
-// prompt says it, once (go/architect-common.md, which internal/daemon's
-// TestEveryStepTakenOutOfATextIsInItsReadersPrompt holds to each of the three kinds).
+// prompt says it, once (go/architect-common.md, which the reviewer reads against the rows of
+// internal/daemon's goldenSteps for each of the three kinds).
 func TestTheChildrenWaitNoticesSayAChildOfAnotherProjectIsNotTheirs(t *testing.T) {
 	t.Parallel()
 	const sentence = "A child of another project is not yours to release or end: it runs as the top of a tree of its own, in its own project, " +

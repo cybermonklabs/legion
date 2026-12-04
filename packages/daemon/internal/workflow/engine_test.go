@@ -410,39 +410,61 @@ func TestAPhaseFinishedNoticeCarriesTheWorkersSummaryAndItsVerdict(t *testing.T)
 	}
 }
 
-// R1: a worker's summary reaches the architect cut to its first 1,000 UTF-16 units, the count of
-// the rest in the notice's words object, by the worker at its completion's time, beside the
-// handoff's reference (its phase word and version), which holds the whole of what the worker
-// wrote.
+// R1: a worker's summary reaches the architect cut to its first 1,000 UTF-16 units where its
+// completion names a handoff record, the count of the rest in the notice's words object, by the
+// worker at its completion's time, beside the handoff's reference (its phase word and version),
+// which holds the whole of what the worker wrote. A completion that names no handoff record, as
+// the implementer's retro writes none, has no record to hold the rest: its summary reaches the
+// architect whole, with a rest of 0 by the worker and no handoff named.
 func TestAPhaseFinishedSummaryIsCutAtOneThousandCharacters(t *testing.T) {
 	t.Parallel()
-	pool := migratedPool(t)
-	ctx := context.Background()
-	seedIssue(t, pool, record.Issue{Key: "LEGION-208", Repo: "sjawhar/legion", DefaultBranch: "main", GitHubRepo: "sjawhar/legion", Tree: "LEGION-208", Project: "LEGION", Title: "root", Phase: phase.Testing, Generation: 1, Status: "testing", Rank: "U"})
-	seedPhase(t, pool, record.PhaseRow{Issue: "LEGION-208", Role: claim.RoleTester, Claim: "test-claim"})
 	summary := strings.Repeat("s", 3000)
-	if _, err := intake.ApplyFact(ctx, pool, "api", "tester-passed", intake.HandoffComplete{
-		Issue: "LEGION-208", Role: claim.RoleTester, Claim: "test-claim", Generation: 1, Summary: summary, Verdict: "pass", HandoffRecord: "test-handoff", HandoffVersion: 4,
-	}, testEngine(config.DesignGateRootIssues, nil), admissionStub{}); err != nil {
-		t.Fatalf("ApplyFact tester completion: %v", err)
-	}
-	var finished []record.Notice
-	for _, payload := range noticeRows(t, pool) {
-		if notice := asNotice(payload); notice.Kind == texts.PhaseFinished {
-			finished = append(finished, notice)
+	// finishedNotice applies completion, under the fact key key, to LEGION-208 standing in current
+	// with status, and returns the one phase-finished notice it wrote.
+	finishedNotice := func(t *testing.T, key string, current phase.Phase, status string, completion intake.HandoffComplete) record.Notice {
+		t.Helper()
+		pool := migratedPool(t)
+		ctx := context.Background()
+		seedIssue(t, pool, record.Issue{Key: "LEGION-208", Repo: "sjawhar/legion", DefaultBranch: "main", GitHubRepo: "sjawhar/legion", Tree: "LEGION-208", Project: "LEGION", Title: "root", Phase: current, Generation: 1, Status: status, Rank: "U"})
+		seedPhase(t, pool, record.PhaseRow{Issue: "LEGION-208", Role: completion.Role, Claim: completion.Claim})
+		if _, err := intake.ApplyFact(ctx, pool, "api", key, completion, testEngine(config.DesignGateRootIssues, nil), admissionStub{}); err != nil {
+			t.Fatalf("ApplyFact %s completion: %v", completion.Role, err)
 		}
+		var finished []record.Notice
+		for _, payload := range noticeRows(t, pool) {
+			if notice := asNotice(payload); notice.Kind == texts.PhaseFinished {
+				finished = append(finished, notice)
+			}
+		}
+		if len(finished) != 1 {
+			t.Fatalf("phase-finished notices %+v, want one", finished)
+		}
+		notice := finished[0]
+		t.Logf("notice: summary of %d bytes, words %+v, handoff %s version %d", len(notice.Summary), notice.Words, notice.HandoffPhase, notice.HandoffVersion)
+		return notice
 	}
-	if len(finished) != 1 {
-		t.Fatalf("phase-finished notices %+v, want one", finished)
-	}
-	notice := finished[0]
-	t.Logf("notice: summary of %d bytes, words %+v, handoff %s version %d", len(notice.Summary), notice.Words, notice.HandoffPhase, notice.HandoffVersion)
-	words := notice.Words["summary"]
-	if notice.Summary != summary[:1000] || words.Rest != 2000 || words.By != string(claim.RoleTester) ||
-		notice.HandoffPhase != "test" || notice.HandoffVersion != 4 {
-		t.Fatalf("the notice carries %d bytes of summary with %+v and handoff %s version %d, want the first 1000, rest 2000 by the tester and the test handoff at version 4",
-			len(notice.Summary), words, notice.HandoffPhase, notice.HandoffVersion)
-	}
+	t.Run("a completion that names a handoff record", func(t *testing.T) {
+		notice := finishedNotice(t, "tester-passed", phase.Testing, "testing", intake.HandoffComplete{
+			Issue: "LEGION-208", Role: claim.RoleTester, Claim: "test-claim", Generation: 1, Summary: summary, Verdict: "pass", HandoffRecord: "test-handoff", HandoffVersion: 4,
+		})
+		words := notice.Words["summary"]
+		if notice.Summary != summary[:1000] || words.Rest != 2000 || words.By != string(claim.RoleTester) ||
+			notice.HandoffPhase != "test" || notice.HandoffVersion != 4 {
+			t.Fatalf("the notice carries %d bytes of summary with %+v and handoff %s version %d, want the first 1000, rest 2000 by the tester and the test handoff at version 4",
+				len(notice.Summary), words, notice.HandoffPhase, notice.HandoffVersion)
+		}
+	})
+	t.Run("a completion that names no handoff record", func(t *testing.T) {
+		notice := finishedNotice(t, "retro-completed", phase.Retro, "retro", intake.HandoffComplete{
+			Issue: "LEGION-208", Role: claim.RoleImplementer, Claim: "implement-claim", Generation: 1, Summary: summary, Commit: "head",
+		})
+		words := notice.Words["summary"]
+		if notice.Summary != summary || words.Rest != 0 || words.By != string(claim.RoleImplementer) ||
+			notice.HandoffPhase != "" || notice.HandoffVersion != 0 {
+			t.Fatalf("the notice carries %d bytes of summary with %+v and handoff %q version %d, want all 3000, rest 0 by the implementer and no handoff",
+				len(notice.Summary), words, notice.HandoffPhase, notice.HandoffVersion)
+		}
+	})
 }
 
 // A root's merge while a child runs records the merge and waits, so the close is the one its last
