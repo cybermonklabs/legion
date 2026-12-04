@@ -314,9 +314,9 @@ func (s *Sweeper) run(ctx context.Context, interval time.Duration, leases duty.L
 // sweep notes the failures only it can tell, a listing or a redelivery request GitHub refused
 // (Sweep, decide) and a rate limit that stopped the sweep (below). ctx is the context the lease
 // handed the pass, so a sweep this process's shutdown cut short records nothing. Begin also names
-// the read as the caller kind of the sweep's calls, which the rate reading would count them under
-// were any made with an installation token; the sweep's are the App's JWT's alone, which no
-// installation pays for.
+// the read as the caller kind of the sweep's calls, webhook_redelivery. The App's JWT signs every
+// one of them, so each counts under the App (githubrate.WithApp), in the process's App-JWT counts
+// and its GitHub series, and none in an installation's window of the rate reading's own counts.
 func (s *Sweeper) sweepAndReport(ctx context.Context) {
 	caller := ctx
 	ctx, attempt := githubreads.Begin(ctx, githubreads.WebhookRedelivery)
@@ -773,15 +773,17 @@ func (s *Sweeper) outcomeNotRecorded(claimedAt time.Time, decision Decision) {
 		append(s.attrs(decision), "outcome", string(decision.Outcome), "claim_expires_at", claimEndsAt(claimedAt).Format(time.RFC3339))...)
 }
 
-// undoClaim puts a delivery's record back as it was before this sweep claimed it, when the
-// request was never taken: nothing counts against the delivery.
+// undoClaim puts back the record this sweep read before it claimed the delivery, when the request
+// was never taken: nothing counts against the delivery. Where the claim was the delivery's first
+// write, that record is the zero record (readState), whose zero delivery leaves it not open.
 //
 // It is the one record write that leaves the index alone. The claim's write moved the delivery's
 // entry to the claim's own key and deleted the entry before it, so the record put back here keeps
-// the claim's key and this deletes nothing: the restored record is due now, and the claim's entry,
-// a claimDeadline after the claim, is what the sweep after this one finds it by. Deleting it here
-// would leave a delivery nothing looks at again until its failed attempt is listed, which for an
-// attempt already older than the window never happens.
+// the claim's key and this deletes nothing: a restored open record is due now, and the claim's
+// entry, a claimDeadline after the claim, is what the sweep after this one finds it by; the record
+// a first claim puts back is not open, so a sweep reads its entry as a stray (openDue). Deleting
+// the entry here would leave an open record nothing looks at again until its failed attempt is
+// listed, which for an attempt already older than the window never happens.
 func (s *Sweeper) undoClaim(guid string, before record, claim record, claimRevision uint64, decision Decision) {
 	before.Pending = claim.Pending
 	_, written, err := s.putRecord(guid, before, claimRevision)
