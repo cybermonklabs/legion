@@ -251,14 +251,11 @@ func mergePushOf(t *testing.T, held, side, added map[string]string) (repo, base,
 
 // pushAdds is the commits a push of head to destination adds, as git rev-list lists them, a child
 // before its parent: those head reaches and no branch or tag the destination advertises reaches,
-// which are what the guard reads the destination to hold (Guard.destinationTips).
+// which are what the guard reads the destination to hold (Guard.destinationTips). ls-remote's
+// answer is read as the guard reads it (advertisedIDs).
 func pushAdds(t *testing.T, fixture fixturegit.Runner, repo, head, destination string) []string {
 	t.Helper()
-	argv := []string{"git", "rev-list", head, "--not"}
-	// listed is ls-remote's lines as fields, each line an object ID and the ref it names.
-	listed := strings.Fields(fixture.Run(repo, "git", "ls-remote", "--heads", "--tags", destination))
-	for i := 0; i < len(listed); i += 2 {
-		argv = append(argv, listed[i])
-	}
+	advertised, _ := advertisedIDs(fixture.Run(repo, "git", "ls-remote", "--heads", "--tags", destination))
+	argv := append([]string{"git", "rev-list", head, "--not"}, advertised...)
 	return strings.Fields(fixture.Run(repo, argv...))
 }

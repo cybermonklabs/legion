@@ -15,8 +15,8 @@ import (
 // parent, and a parent is either a commit this same push adds, read as records of its own since
 // Guard.commits lists every commit the destination does not reach, or a commit the destination
 // already holds. A path at which no parent has anything is one the merge adds, and a record of
-// its own. A file that differs from every parent's is compared with each parent's file at its
-// path, each blob once (Guard.entryLines): a line one of them holds is text that parent brings,
+// its own. A file that differs from every parent's is compared with each parent's file at its path,
+// each blob once (fileReader.entryLines): a line one of them holds is text that parent brings,
 // wherever the merge puts it, and a line none of them holds is the merge's own. A parent's file
 // that is absent or a submodule holds none, and a path the merge has no file at, or a submodule
 // at, adds no line. The files are read as a commit's are (Guard.fileLines): one cat-file --batch,
@@ -24,7 +24,7 @@ import (
 // it, and a text file above blobBound, the merge's or a parent's, refuses the push. The records
 // come in the order of the diff against the first parent, as a commit's come in its listing's: a
 // path the merge adds hands emit its path just before its lines, but for the entries held back for
-// git's answer on a file with a zero byte, whose lines come last (Guard.heldLines).
+// git's answer on a file with a zero byte, whose lines come last (fileReader.heldLines).
 //
 // The paths are those at which the merge's tree differs from every parent's. One diff-tree reads
 // every parent, from a line "<merge> <parent>" each on its standard input, which it reads as the
@@ -51,8 +51,12 @@ import (
 // v18.18.6-sami.20261122-091943, have 51, 73 and 95 parents.
 func (g *Guard) mergeLines(ctx context.Context, dir, merge string, parents []string, emit func(Record) error) error {
 	var asked strings.Builder
+	asked.Grow(len(parents) * (2*len(merge) + 2))
 	for _, parent := range parents {
-		asked.WriteString(merge + " " + parent + "\n")
+		asked.WriteString(merge)
+		asked.WriteByte(' ')
+		asked.WriteString(parent)
+		asked.WriteByte('\n')
 	}
 	// listedPath is a path the first diff lists: entry, the merge's file there and the parents'
 	// files it is compared with; diffs, how many of the diffs read so far list the path, counted
@@ -102,17 +106,19 @@ func (g *Guard) mergeLines(ctx context.Context, dir, merge string, parents []str
 			case !seen || listed[at].diffs != diffs-1:
 				return nil
 			}
-			path := &listed[at]
-			path.diffs = diffs
-			path.added = path.added && status == 'A'
+			kept := &listed[at]
+			kept.diffs = diffs
+			kept.added = kept.added && status == 'A'
 			switch {
-			case theirs == "":
+			case theirs == "", kept.entry.ours == "":
 			case theirs == ours:
-				// That parent has the merge's file as it is, and so brings every line of it.
-				path.entry.ours = ""
-			case !slices.ContainsFunc(path.entry.theirs, func(file parentFile) bool { return file.blob == theirs }):
+				// That parent has the merge's file as it is, and so brings every line of it: the
+				// merge's file is read no more, nor compared with another parent's.
+				kept.entry.ours = ""
+				kept.entry.theirs = nil
+			case !slices.ContainsFunc(kept.entry.theirs, func(file parentFile) bool { return file.blob == theirs }):
 				// A diff past the last parent's fails the read once it ends.
-				path.entry.theirs = append(path.entry.theirs, parentFile{theirs, parents[min(diffs, len(parents))-1]})
+				kept.entry.theirs = append(kept.entry.theirs, parentFile{theirs, parents[min(diffs, len(parents))-1]})
 			}
 			return nil
 		})
@@ -125,42 +131,22 @@ func (g *Guard) mergeLines(ctx context.Context, dir, merge string, parents []str
 	case diffs != len(parents):
 		return fmt.Errorf("git diff-tree of merge %s answered %d diffs for its %d parents", short(merge), diffs, len(parents))
 	}
-	var batch *blobBatch
-	// held are the entries held back, in the first diff's order.
-	var held []heldEntry
-	for _, path := range listed {
-		if path.diffs != diffs {
+	files := fileReader{g: g, ctx: ctx, dir: dir, kind: "merge", commit: merge, emit: emit}
+	for _, kept := range listed {
+		if kept.diffs != diffs {
 			continue
 		}
-		if path.added {
-			if err = emit(Record{Label: path.entry.path, Text: path.entry.path, Path: path.entry.path}); err != nil {
+		if kept.added {
+			if err = emit(pathRecord(kept.entry.path)); err != nil {
 				break
 			}
 		}
-		if path.entry.ours == "" {
+		if kept.entry.ours == "" {
 			continue
 		}
-		if batch == nil {
-			started, err := g.startGit(ctx, dir, "cat-file", "--batch")
-			if err != nil {
-				return err
-			}
-			batch = &blobBatch{gitBatch: started}
-		}
-		var on hold
-		var noted []parentFile
-		if on, noted, err = g.entryLines(batch, "merge", merge, path.entry, nil, nil, emit); on != holdNone {
-			held = append(held, heldEntry{path.entry, on, noted})
-		}
-		if err != nil {
+		if err = files.read(kept.entry); err != nil {
 			break
 		}
 	}
-	if err == nil && len(held) > 0 {
-		err = g.heldLines(ctx, dir, batch, "merge", merge, held, emit)
-	}
-	if batch != nil {
-		err = batch.close(err)
-	}
-	return err
+	return files.end(err)
 }

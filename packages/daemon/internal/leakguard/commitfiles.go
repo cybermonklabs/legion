@@ -30,10 +30,10 @@ import (
 // hold a zero byte is binary or text as git's own diff decides (Guard.binaries), and every other
 // file is text. A binary file adds no line and holds none, passed over unkept, whatever its size.
 // git is asked once the listing is read, for the commit's held files, then for the parent's files
-// of the entries still held, each in as many calls as numstatBound makes (Guard.heldLines): the
-// listing holds back each entry, never a blob, whose own file's head holds a zero byte, and each
-// whose own file has a line left to compare with a file whose head holds one. Their records come
-// last: those held on the commit's file, then on the parent's, each in the listing's order.
+// of the entries still held, each in as many calls as numstatBound makes (fileReader.heldLines):
+// the listing holds back each entry, never a blob, whose own file's head holds a zero byte, and
+// each whose own file has a line left to compare with a file whose head holds one. Their records
+// come last: those held on the commit's file, then on the parent's, each in the listing's order.
 //
 // A text file, the commit's own or the one it is compared with, is read only where it is at most
 // blobBound bytes, and one above that refuses the push: a file passed over, or read in part, would
@@ -50,14 +50,12 @@ func (g *Guard) fileLines(ctx context.Context, dir, commit string, parents int, 
 	} else {
 		parent = commit + "^"
 	}
-	var batch *blobBatch
+	files := fileReader{g: g, ctx: ctx, dir: dir, kind: "commit", commit: commit, emit: emit}
 	// entry is the listing's entry being read, status its letter, and paths how many of its paths
 	// are still to come.
 	var entry rawEntry
 	var status byte
 	paths := 0
-	// held are the entries the listing holds back, in its order.
-	var held []heldEntry
 	_, err := g.gitWith(ctx, dir, func(out io.Reader) error {
 		err := eachField(out, 0, func(field []byte) error {
 			field, ended := bytes.CutSuffix(field, []byte{0})
@@ -89,7 +87,7 @@ func (g *Guard) fileLines(ctx context.Context, dir, commit string, parents int, 
 			}
 			entry.path = string(field)
 			if named {
-				if err := emit(Record{Label: entry.path, Text: entry.path, Path: entry.path}); err != nil {
+				if err := emit(pathRecord(entry.path)); err != nil {
 					return err
 				}
 			}
@@ -99,31 +97,14 @@ func (g *Guard) fileLines(ctx context.Context, dir, commit string, parents int, 
 			if entry.from == "" {
 				entry.from = entry.path
 			}
-			if batch == nil {
-				started, err := g.startGit(ctx, dir, "cat-file", "--batch")
-				if err != nil {
-					return err
-				}
-				batch = &blobBatch{gitBatch: started}
-			}
-			on, noted, err := g.entryLines(batch, "commit", commit, entry, nil, nil, emit)
-			if on != holdNone {
-				held = append(held, heldEntry{entry, on, noted})
-			}
-			return err
+			return files.read(entry)
 		})
 		if err == nil && paths > 0 {
 			err = rawShape(commit)
 		}
 		return err
 	}, append(args, "--raw", "-z", commit)...)
-	if err == nil && len(held) > 0 {
-		err = g.heldLines(ctx, dir, batch, "commit", commit, held, emit)
-	}
-	if batch != nil {
-		err = batch.close(err)
-	}
-	return err
+	return files.end(err)
 }
 
 // rawEntry is what Guard.fileLines reads of one entry of diff-tree's raw listing, which -z writes
@@ -142,13 +123,14 @@ type rawEntry struct {
 }
 
 // parentFile is a file a commit's file is compared with: its blob, and the parent that has it, in
-// whose tree git's own diff decides whether a blob with a zero byte is binary (Guard.heldLines).
+// whose tree git's own diff decides whether a blob with a zero byte is binary
+// (fileReader.heldLines).
 type parentFile struct {
 	blob, parent string
 }
 
-// fileKey is a parent's file as git's answer for it is kept (Guard.heldLines): by its path and its
-// blob, since two parents of a merge can hold two blobs at one path.
+// fileKey is a parent's file as git's answer for it is kept (fileReader.heldLines): by its path and
+// its blob, since two parents of a merge can hold two blobs at one path.
 type fileKey struct {
 	path, blob string
 }
@@ -216,20 +198,71 @@ func rawShape(commit string) error {
 	return fmt.Errorf("git diff-tree of commit %s wrote an entry of a shape it does not write", short(commit))
 }
 
-// entryLines hands emit the lines the commit's file of entry adds (Guard.fileLines,
-// Guard.mergeLines), the commit's kind, "commit" or "merge", naming it in a failure. ours and
-// theirs are git's answers for the commit's files and the parents' (Guard.binaries): true is a
-// binary file, never asked of cat-file, and a nil map is git not yet asked, where a file whose head
-// holds a zero byte is passed over unread and noted. The commit's own holds the entry back on it,
-// and the parents' noted files hold it back on them, all of them, unless the files read hold every
-// line of the commit's. own is the commit's lines no parent's file read so far has shown.
-func (g *Guard) entryLines(batch *blobBatch, kind, commit string, entry rawEntry, ours map[string]bool, theirs map[fileKey]bool, emit func(Record) error) (hold, []parentFile, error) {
+// pathRecord is the record of a path the destination would hold that it does not hold already
+// (Guard.fileLines, Guard.mergeLines): the path is its label, its text and its Path.
+func pathRecord(path string) Record {
+	return Record{Label: path, Text: path, Path: path}
+}
+
+// fileReader reads the files of one commit, commit, of kind "commit" or "merge", which a failure
+// names it by (Guard.fileLines, Guard.mergeLines), and hands emit their lines. The files are read
+// through one cat-file --batch, batch, started at the first file read, and the entries held back
+// wait in held, in the order they are read, until the read ends (fileReader.end).
+type fileReader struct {
+	g            *Guard
+	ctx          context.Context
+	dir          string
+	kind, commit string
+	emit         func(Record) error
+	batch        *blobBatch
+	held         []heldEntry
+}
+
+// read hands emit the lines the commit's file of entry adds, or holds entry back
+// (fileReader.entryLines). It starts the batch at the first file read, and a batch that does not
+// start fails the read with Guard.startGit's answer.
+func (r *fileReader) read(entry rawEntry) error {
+	if r.batch == nil {
+		started, err := r.g.startGit(r.ctx, r.dir, "cat-file", "--batch")
+		if err != nil {
+			return err
+		}
+		r.batch = &blobBatch{gitBatch: started}
+	}
+	on, noted, err := r.entryLines(entry, nil, nil)
+	if on != holdNone {
+		r.held = append(r.held, heldEntry{entry, on, noted})
+	}
+	return err
+}
+
+// end ends the read, whose failure so far is err: where err is nil, it hands emit the lines of the
+// entries held back (fileReader.heldLines), and then it closes the batch, where one started, which
+// answers the read's failure (gitBatch.close).
+func (r *fileReader) end(err error) error {
+	if err == nil && len(r.held) > 0 {
+		err = r.heldLines()
+	}
+	if r.batch != nil {
+		err = r.batch.close(err)
+	}
+	return err
+}
+
+// entryLines hands emit the lines the commit's file of entry adds (fileReader.read,
+// fileReader.heldLines). ours and theirs are git's answers for the commit's files and the parents'
+// (Guard.binaries): true is a binary file, never asked of cat-file, and a nil map is git not yet
+// asked, where a file whose head holds a zero byte is passed over unread and noted. The commit's
+// own holds the entry back on it, and the parents' noted files hold it back on them, all of them,
+// unless the files read hold every line of the commit's. own is the commit's lines no parent's
+// file read so far has shown.
+func (r *fileReader) entryLines(entry rawEntry, ours map[string]bool, theirs map[fileKey]bool) (hold, []parentFile, error) {
 	// unread is the failure of the read of the file at path, the commit's own or, where parent is
 	// true, a parent's: err, and where err is nil the file's size, size bytes, above the bound.
 	unread := func(parent bool, path string, size int64, err error) error {
-		whose := kind + " " + short(commit) + "'s"
+		whose := r.kind + " " + short(r.commit) + "'s"
 		switch {
-		case parent && kind == "merge":
+		case parent && r.kind == "merge":
 			whose = "a parent of " + whose
 		case parent:
 			whose = "the parent of " + whose
@@ -237,12 +270,12 @@ func (g *Guard) entryLines(batch *blobBatch, kind, commit string, entry rawEntry
 		if err != nil {
 			return fmt.Errorf("%s file %s could not be read: %w", whose, shownText(path), err)
 		}
-		return fmt.Errorf("%s file %s is %d bytes, more than the %d bytes a %s's file is read up to", whose, shownText(path), size, g.blobBound, kind)
+		return fmt.Errorf("%s file %s is %d bytes, more than the %d bytes a %s's file is read up to", whose, shownText(path), size, r.g.blobBound, r.kind)
 	}
 	if ours[entry.path] {
 		return holdNone, nil, nil
 	}
-	file, zero, over, err := batch.text(entry.ours, g.blobBound, ours != nil)
+	file, zero, over, err := r.batch.text(entry.ours, r.g.blobBound, ours != nil)
 	switch {
 	case err != nil || over > 0:
 		return holdNone, nil, unread(false, entry.path, over, err)
@@ -268,7 +301,7 @@ func (g *Guard) entryLines(batch *blobBatch, kind, commit string, entry rawEntry
 		if len(own) == 0 {
 			break
 		}
-		zero, over, err := batch.eachLine(their.blob, g.blobBound, theirs != nil, func(line []byte) bool {
+		zero, over, err := r.batch.eachLine(their.blob, r.g.blobBound, theirs != nil, func(line []byte) bool {
 			// The lookup reads the line without a copy of it, which delete makes.
 			if own[string(line)] {
 				delete(own, string(line))
@@ -295,7 +328,7 @@ func (g *Guard) entryLines(batch *blobBatch, kind, commit string, entry rawEntry
 		if strings.TrimSpace(text) == "" || (own != nil && !own[text]) {
 			continue
 		}
-		if err := emit(Record{Label: entry.path, Text: text, Path: entry.path, FirstLine: at}); err != nil {
+		if err := r.emit(Record{Label: entry.path, Text: text, Path: entry.path, FirstLine: at}); err != nil {
 			return holdNone, nil, err
 		}
 	}
@@ -303,7 +336,7 @@ func (g *Guard) entryLines(batch *blobBatch, kind, commit string, entry rawEntry
 }
 
 // hold is the file of an entry whose head holds a zero byte git has not been asked about: none,
-// the commit's own, or the parents' files it is compared with (Guard.entryLines).
+// the commit's own, or the parents' files it is compared with (fileReader.entryLines).
 type hold int
 
 const (
@@ -313,29 +346,29 @@ const (
 )
 
 // heldEntry is an entry held back, the file that holds it, and where that is the parents' files,
-// noted, those of them git is to be asked about (Guard.entryLines).
+// noted, those of them git is to be asked about (fileReader.entryLines).
 type heldEntry struct {
 	rawEntry
 	on    hold
 	noted []parentFile
 }
 
-// heldLines hands emit the lines of held (Guard.fileLines, Guard.mergeLines): first those held on
+// heldLines hands emit the lines of the entries held back (fileReader.end): first those held on
 // the commit's file, in the listing's order, with git's answer for those files, then those held on
 // the parents' files, some of them by that read, in the listing's order, with both answers. git is
 // asked about the parents' noted files once a parent, in the order the entries first name each, so
 // a commit of one parent asks once.
-func (g *Guard) heldLines(ctx context.Context, dir string, batch *blobBatch, kind, commit string, held []heldEntry, emit func(Record) error) error {
+func (r *fileReader) heldLines() error {
 	var ours map[string]bool
 	var paths []string
-	for _, entry := range held {
+	for _, entry := range r.held {
 		if entry.on == holdOurs {
 			paths = append(paths, entry.path)
 		}
 	}
 	if len(paths) > 0 {
 		var err error
-		if ours, err = g.binaries(ctx, dir, commit, emptyTree(commit), commit, paths); err != nil {
+		if ours, err = r.g.binaries(r.ctx, r.dir, r.commit, emptyTree(r.commit), r.commit, paths); err != nil {
 			return err
 		}
 	}
@@ -343,18 +376,19 @@ func (g *Guard) heldLines(ctx context.Context, dir string, batch *blobBatch, kin
 	// named, and asked the files of each.
 	var parents []string
 	asked := map[string][]fileKey{}
-	for i := range held {
-		if held[i].on == holdOurs {
+	for i := range r.held {
+		held := &r.held[i]
+		if held.on == holdOurs {
 			var err error
-			if held[i].on, held[i].noted, err = g.entryLines(batch, kind, commit, held[i].rawEntry, ours, nil, emit); err != nil {
+			if held.on, held.noted, err = r.entryLines(held.rawEntry, ours, nil); err != nil {
 				return err
 			}
 		}
-		for _, file := range held[i].noted {
+		for _, file := range held.noted {
 			if _, ok := asked[file.parent]; !ok {
 				parents = append(parents, file.parent)
 			}
-			asked[file.parent] = append(asked[file.parent], fileKey{held[i].from, file.blob})
+			asked[file.parent] = append(asked[file.parent], fileKey{held.from, file.blob})
 		}
 	}
 	if len(parents) == 0 {
@@ -366,7 +400,7 @@ func (g *Guard) heldLines(ctx context.Context, dir string, batch *blobBatch, kin
 		for _, file := range asked[parent] {
 			paths = append(paths, file.path)
 		}
-		binary, err := g.binaries(ctx, dir, commit, emptyTree(commit), parent, paths)
+		binary, err := r.g.binaries(r.ctx, r.dir, r.commit, emptyTree(r.commit), parent, paths)
 		if err != nil {
 			return err
 		}
@@ -374,9 +408,9 @@ func (g *Guard) heldLines(ctx context.Context, dir string, batch *blobBatch, kin
 			theirs[file] = binary[file.path]
 		}
 	}
-	for _, entry := range held {
+	for _, entry := range r.held {
 		if entry.on == holdTheirs {
-			if _, _, err := g.entryLines(batch, kind, commit, entry.rawEntry, ours, theirs, emit); err != nil {
+			if _, _, err := r.entryLines(entry.rawEntry, ours, theirs); err != nil {
 				return err
 			}
 		}
@@ -457,7 +491,7 @@ func counted(field []byte) bool {
 
 // lineText is line with its line ending off: a trailing "\n", then one trailing "\r". It is the
 // text a line of a commit's file and a line of the file it is compared with are compared by, and
-// the text of the line's record (Guard.entryLines).
+// the text of the line's record (fileReader.entryLines).
 func lineText[T string | []byte](line T) T {
 	if n := len(line); n > 0 && line[n-1] == '\n' {
 		line = line[:n-1]

@@ -510,8 +510,7 @@ func (g *Guard) git(ctx context.Context, dir string, args ...string) (string, er
 }
 
 // gitWith is git with its standard output read by stdout as git writes it (Guard.readOutput),
-// where stdout is not nil, rather than answered whole: the listing of a commit's files, the diffs
-// of a merge against its parents and git's line counts of files with a zero byte are read so.
+// where stdout is not nil, rather than answered whole: the listing of a commit's files is read so.
 func (g *Guard) gitWith(ctx context.Context, dir string, stdout func(io.Reader) error, args ...string) (string, error) {
 	return g.gitFed(ctx, child{dir: dir}, stdout, args...)
 }
@@ -519,8 +518,11 @@ func (g *Guard) gitWith(ctx context.Context, dir string, stdout func(io.Reader) 
 // gitFed runs git with the given child settings. It sets the child's command and captures
 // standard error separately, and writes it to c.stderr too where the caller set that, which reads
 // it once git has ended (gitBatch). Like gitWith, it passes standard output to stdout if set and
-// returns it whole otherwise; where the caller sets c.stdout instead, standard output goes to
-// c.stdout as git writes it, and gitFed then answers none of it (blobBatch).
+// returns it whole otherwise. The diffs of a merge against its parents, which bring a standard
+// input of their own (Guard.mergeLines), and git's line counts of files with a zero byte, which
+// bring an environment of their own (Guard.binaries), are read through it by stdout. Where the
+// caller sets c.stdout instead, standard output goes to c.stdout as git writes it, and gitFed then
+// answers none of it (blobBatch).
 func (g *Guard) gitFed(ctx context.Context, c child, stdout func(io.Reader) error, args ...string) (string, error) {
 	var stderr bytes.Buffer
 	c.argv = gitArgv(args...)
