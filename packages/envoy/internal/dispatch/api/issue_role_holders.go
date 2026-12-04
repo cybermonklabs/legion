@@ -381,7 +381,7 @@ func (s *server) putIssueRoleHolders(w http.ResponseWriter, r *http.Request) {
 		}
 		holders = &pairs
 	}
-	s.putIssueRoleHoldersFrom(w, r, input.Actor, holders, nil, nil)
+	s.putIssueRoleHoldersFrom(w, r, input.Actor, holders, nil, false)
 }
 
 // putIssueRoleHoldersV2 answers PUT /api/v2/issues/{key}/role-holder-set: the /api/v2 successor of
@@ -412,7 +412,7 @@ func (s *server) putIssueRoleHoldersV2(w http.ResponseWriter, r *http.Request) {
 		}
 		return sameV1RoleHolders(pairs, stored.Holders), nil
 	}
-	s.putIssueRoleHoldersFrom(w, r, body.Actor, holders, noop, nil)
+	s.putIssueRoleHoldersFrom(w, r, body.Actor, holders, noop, false)
 }
 
 // putIssueRoleHolderSessionSet answers PUT /api/v2/issues/{key}/role-holder-session-set: the
@@ -443,11 +443,7 @@ func (s *server) putIssueRoleHolderSessionSet(w http.ResponseWriter, r *http.Req
 		}
 		return sameRoleHolderSet(pairs, stored.Holders), nil
 	}
-	answer := func(ctx context.Context, q queryer) (any, error) {
-		set, _, err := readIssueRoleHolderSet(ctx, q, key)
-		return set, err
-	}
-	s.putIssueRoleHoldersFrom(w, r, body.Actor, holders, noop, answer)
+	s.putIssueRoleHoldersFrom(w, r, body.Actor, holders, noop, true)
 }
 
 // sameV1RoleHolders reports whether the body names the stored v1 set by (role, session), each put
@@ -511,15 +507,51 @@ func sameRoleHolderSet(body []roleHolderPair, stored []issueRoleHolderSetRecord)
 	return true
 }
 
-// roleHoldersAnswer reads the set a role-holder route answers: the by-session set through answer
-// where it is given (the /api/v2 session-set route), else the v1 set (the /api/v1 and
-// role-holder-set routes, which pass no answer).
-func (s *server) roleHoldersAnswer(ctx context.Context, q queryer, key string, answer func(ctx context.Context, q queryer) (any, error)) (any, error) {
-	if answer != nil {
-		return answer(ctx, q)
+// roleHoldersStored reads the set a role-holder route answers for a no-op write: the by-session set
+// where bySession (the /api/v2/issues/{key}/role-holder-session-set route), else the v1 set (the
+// /api/v1 and role-holder-set routes).
+func (s *server) roleHoldersStored(ctx context.Context, q queryer, key string, bySession bool) (any, error) {
+	if bySession {
+		set, _, err := readIssueRoleHolderSet(ctx, q, key)
+		return set, err
 	}
 	set, _, err := readIssueRoleHolders(ctx, q, key)
 	return set, err
+}
+
+// compareRoleHolderOrder orders holders as the role-holder reads answer them: Legion's roles in the
+// order of legionclaim.Roles first (array_position), every other role after them by name, then
+// session.
+func compareRoleHolderOrder(aRole, aSession, bRole, bSession string) int {
+	ai, bi := slices.Index(legionclaim.Roles, aRole), slices.Index(legionclaim.Roles, bRole)
+	switch {
+	case ai >= 0 && bi >= 0 && ai != bi:
+		if ai < bi {
+			return -1
+		}
+		return 1
+	case ai >= 0 && bi < 0:
+		return -1
+	case ai < 0 && bi >= 0:
+		return 1
+	}
+	if aRole != bRole {
+		return strings.Compare(aRole, bRole)
+	}
+	return strings.Compare(aSession, bSession)
+}
+
+// foldWins reports whether a holder beats another for its role's one row in issue_role_holders: the
+// holder whose claim works the role's step, else the newest (recorded_at, then session), the fold
+// the way back and the migration name.
+func foldWins(aWorks bool, aAt time.Time, aSession string, bWorks bool, bAt time.Time, bSession string) bool {
+	if aWorks != bWorks {
+		return aWorks
+	}
+	if !aAt.Equal(bAt) {
+		return aAt.After(bAt)
+	}
+	return aSession > bSession
 }
 
 // putIssueRoleHoldersFrom publishes the session of each role of an issue, the set holders names,
@@ -531,14 +563,19 @@ func (s *server) roleHoldersAnswer(ctx context.Context, q queryer, key string, a
 // Deps.LegionStatusScope on, every other credential is refused 403 ROLE_HOLDER_FORBIDDEN. With it
 // off, the actor must be that session (this file's comment).
 //
-// The write reaches both tables. It replaces the issue's rows in issue_role_session_holders, keyed
-// by (issue_key, session), the set by session, then writes issue_role_holders one row per role: the
-// fold of that set, the holder whose claim works the role's step, else the newest (recorded_at,
-// then session). It sets legion.role_holders_by_session for its transaction (set local), which the
+// The write reaches both tables, and does every read before its first write, so the transaction
+// takes its transaction id only at that write and holds it across no read: route_xid_window_test.go
+// holds every role-holder write route to a window of its writes and the COMMIT (INFRA-636). Under
+// the issue's owner lock it reads the issue, the by-session set it replaces and the moment now(),
+// then computes in Go the set to store, the fold issue_role_holders keeps (one row per role: the
+// holder whose claim works the role's step, else the newest, recorded_at then session), the
+// issue.role_holders_changed event and the answer. It then clears both tables and marks the
+// project in one statement, inserts the new set and its fold in one statement, and appends the
+// event. It sets legion.role_holders_by_session for its transaction (set local), which the
 // migration's mirror trigger reads and skips, so its own write of issue_role_holders does not fire
-// the trigger over the set it has already written to issue_role_session_holders. The release before
-// writes issue_role_holders alone, with no setting, so the trigger keeps the new table in step for
-// it. A pair that did not change keeps its recorded_at. issue_role_holders.daemon_proven records
+// the trigger over the set it writes to issue_role_session_holders; the release before writes
+// issue_role_holders alone, with no setting, so the trigger keeps the new table in step for it. A
+// session a kept pair names keeps its recorded_at; a new one takes now(). daemon_proven records
 // whether the credential is the daemon's own, written on the fold's rows; the answer does not carry
 // the mark.
 //
@@ -551,13 +588,14 @@ func (s *server) roleHoldersAnswer(ctx context.Context, q queryer, key string, a
 // after those refusals; a write the route takes marks the issue's project in its transaction
 // (project_role_holder_marks).
 //
-// noop, where it is given (the /api/v2 route), is asked of the stored by-session set once the body
-// has passed every check: true answers that set, read by answer, and writes nothing, once the proof
-// the write would ask for has been asked too, and only on a project a publication has marked already
-// and where every stored pair's daemon_proven is what this write would write. /api/v1 gives none,
-// and runs the write whatever the stored set is. answer, where it is given, reads the set the route
-// answers (the by-session set for /api/v2); a nil answer names the v1 set this write stored.
-func (s *server) putIssueRoleHoldersFrom(w http.ResponseWriter, r *http.Request, actor *model.Actor, holders *[]roleHolderPair, noop func(ctx context.Context, q queryer) (bool, error), answer func(ctx context.Context, q queryer) (any, error)) {
+// noop, where it is given (the /api/v2 routes), is asked of the stored set once the body has passed
+// every check: true answers that set and writes nothing, once the proof the write would ask for has
+// been asked too, and only on a project a publication has marked already and where every stored
+// pair's daemon_proven is what this write would write. /api/v1 gives none, and runs the write
+// whatever the stored set is. bySession names which answer the route gives: the by-session set for
+// /api/v2/issues/{key}/role-holder-session-set, the v1 set for the /api/v1 and role-holder-set
+// routes.
+func (s *server) putIssueRoleHoldersFrom(w http.ResponseWriter, r *http.Request, actor *model.Actor, holders *[]roleHolderPair, noop func(ctx context.Context, q queryer) (bool, error), bySession bool) {
 	writer, err := s.requestWriter(r, actor)
 	if err != nil {
 		s.writeAuthenticationError(w, r, err)
@@ -660,7 +698,7 @@ func (s *server) putIssueRoleHoldersFrom(w http.ResponseWriter, r *http.Request,
 				return
 			}
 			if marked && pairsMarked {
-				stored, err := s.roleHoldersAnswer(r.Context(), s.deps.Store.Pool, key, answer)
+				stored, err := s.roleHoldersStored(r.Context(), s.deps.Store.Pool, key, bySession)
 				if err != nil {
 					s.writeHandlerError(w, r, err)
 					return
@@ -678,20 +716,24 @@ func (s *server) putIssueRoleHoldersFrom(w http.ResponseWriter, r *http.Request,
 	}
 	defer tx.Rollback(r.Context())
 	// Mark this transaction as a write of this release, so the migration's mirror trigger over
-	// issue_role_holders does not fire for the fold this write stores there (set local is scoped to
-	// the transaction). The release before sets nothing, so the trigger fills the new table for it.
+	// issue_role_holders does not fire for the fold this write stores there. set local is scoped to
+	// the transaction and takes no transaction id, so it is outside the xid window the first write
+	// below opens.
 	if _, err := tx.Exec(r.Context(), `set local legion.role_holders_by_session = 'on'`); err != nil {
 		s.writeHandlerError(w, r, err)
 		return
 	}
-	// The issue row is read under the issue's owner lock, which a second write of the same issue
-	// waits for (store.LockOwner), so the two replaces run one after the other and each answers the
-	// set it stored. Two writes of one issue at once store the set of the one that finishes last.
+	// Every read is here, before the first write, under the issue's owner lock, which a second
+	// write of the same issue waits for (store.LockOwner): the issue row, the moment now() a new
+	// session's recorded_at takes, the by-session set this write replaces and the v1 set the event
+	// names as what it replaced. The lock and these reads hold no transaction id until the first
+	// write, so the xid window holds only the writes below and the COMMIT (INFRA-636).
 	var issue, project string
 	var provenSessions bool
+	var now time.Time
 	if err := store.LockOwnerAndRead(r.Context(), tx, store.IssueOwner(key), `
-		select i.key, i.project_key, p.proven_sessions from issues i join projects p on p.key = i.project_key where i.key = $1
-	`, []any{key}, &issue, &project, &provenSessions); err != nil {
+		select i.key, i.project_key, p.proven_sessions, now() from issues i join projects p on p.key = i.project_key where i.key = $1
+	`, []any{key}, &issue, &project, &provenSessions, &now); err != nil {
 		if errors.Is(err, pgx.ErrNoRows) {
 			writeRoleHoldersIssueNotFound(w, r, key)
 			return
@@ -705,100 +747,112 @@ func (s *server) putIssueRoleHoldersFrom(w http.ResponseWriter, r *http.Request,
 		writeRoleHoldersNotProven(w, r, project, key)
 		return
 	}
-	// The v1 set before this write, read under the owner lock, so the event names the set this
-	// write really replaced.
+	before, _, err := readIssueRoleHolderSet(r.Context(), tx, issue)
+	if err != nil {
+		s.writeHandlerError(w, r, err)
+		return
+	}
 	previous, _, err := readIssueRoleHolders(r.Context(), tx, issue)
 	if err != nil {
 		s.writeHandlerError(w, r, err)
 		return
 	}
-	// issue_role_session_holders holds the whole set by session: delete the sessions the body does
-	// not name, then upsert the named, keeping the recorded_at of a session the body keeps.
-	if _, err := tx.Exec(r.Context(), `
-		delete from issue_role_session_holders where issue_key = $1 and session <> all($2::text[])
-	`, issue, sessions); err != nil {
-		s.writeHandlerError(w, r, err)
-		return
+	// recorded_at a session the body keeps keeps, a session new to the issue takes now().
+	kept := make(map[string]time.Time, len(before.Holders))
+	for _, holder := range before.Holders {
+		kept[holder.Session] = holder.RecordedAt
 	}
-	if len(pairs) > 0 {
-		if _, err := tx.Exec(r.Context(), `
-			insert into issue_role_session_holders (issue_key, role, session, claim, works_step)
-			select $1::text, published.role, published.session, published.claim, published.works_step
-			from unnest($2::text[], $3::text[], $4::text[], $5::boolean[]) as published(role, session, claim, works_step)
-			on conflict (issue_key, session) do update
-				set role = excluded.role, claim = excluded.claim, works_step = excluded.works_step
-				where issue_role_session_holders.role is distinct from excluded.role
-				   or issue_role_session_holders.claim is distinct from excluded.claim
-				   or issue_role_session_holders.works_step is distinct from excluded.works_step
-		`, issue, roles, sessions, claims, worksStep); err != nil {
-			s.writeHandlerError(w, r, err)
-			return
+	recordedAts := make([]time.Time, len(pairs))
+	for index, holder := range pairs {
+		if at, ok := kept[holder.Session]; ok {
+			recordedAts[index] = at
+		} else {
+			recordedAts[index] = now
 		}
 	}
-	// issue_role_holders is the fold, one row per role: the holder whose claim works the role's
-	// step, else the newest (recorded_at, then session). Mark the project even where the body names
-	// no holder, and delete each stored pair the fold does not keep, before the insert, so the
-	// insert meets neither key of the table.
+	// storedSession is the by-session answer, the body ordered by role then session.
+	storedSession := make([]issueRoleHolderSetRecord, len(pairs))
+	for index, holder := range pairs {
+		storedSession[index] = issueRoleHolderSetRecord{Role: holder.Role, Session: holder.Session, Claim: holder.Claim, WorksStep: holder.WorksStep, RecordedAt: recordedAts[index]}
+	}
+	slices.SortFunc(storedSession, func(a, b issueRoleHolderSetRecord) int {
+		return compareRoleHolderOrder(a.Role, a.Session, b.Role, b.Session)
+	})
+	// The fold: one row per role, the winner of foldWins, which issue_role_holders stores and the
+	// v1 routes answer. foldRoles, foldSessions and foldAts carry it to the insert; storedV1 is the
+	// same rows in the v1 answer's order.
+	winner := make(map[string]int, len(pairs))
+	for index, holder := range pairs {
+		if best, named := winner[holder.Role]; !named || foldWins(holder.WorksStep, recordedAts[index], holder.Session, pairs[best].WorksStep, recordedAts[best], pairs[best].Session) {
+			winner[holder.Role] = index
+		}
+	}
+	foldRoles := make([]string, 0, len(winner))
+	foldSessions := make([]string, 0, len(winner))
+	foldAts := make([]time.Time, 0, len(winner))
+	storedV1 := make([]issueRoleHolderRecord, 0, len(winner))
+	for _, index := range winner {
+		foldRoles = append(foldRoles, pairs[index].Role)
+		foldSessions = append(foldSessions, pairs[index].Session)
+		foldAts = append(foldAts, recordedAts[index])
+		storedV1 = append(storedV1, issueRoleHolderRecord{Role: pairs[index].Role, Session: pairs[index].Session, RecordedAt: recordedAts[index]})
+	}
+	slices.SortFunc(storedV1, func(a, b issueRoleHolderRecord) int {
+		return compareRoleHolderOrder(a.Role, a.Session, b.Role, b.Session)
+	})
+
+	// The writes, the whole of the xid window. Clear both tables and mark the project in one
+	// statement: the mark's insert is the main statement, the two deletes its data-modifying CTEs.
+	// The trigger the delete of issue_role_holders fires skips, since the transaction set the
+	// marker.
 	if _, err := tx.Exec(r.Context(), `
-		with fold as (
-			select distinct on (role) role, session
-			from issue_role_session_holders
-			where issue_key = $1
-			order by role, works_step desc, recorded_at desc, session desc
-		), marked_project as (
-			insert into project_role_holder_marks (project_key) values ($2) on conflict do nothing
+		with cleared_sessions as (
+			delete from issue_role_session_holders where issue_key = $1
+		), cleared_fold as (
+			delete from issue_role_holders where issue_key = $1
 		)
-		delete from issue_role_holders
-		where issue_key = $1 and (role, session) not in (select role, session from fold)
+		insert into project_role_holder_marks (project_key) values ($2) on conflict do nothing
 	`, issue, project); err != nil {
 		s.writeHandlerError(w, r, err)
 		return
 	}
-	if _, err := tx.Exec(r.Context(), `
-		insert into issue_role_holders (issue_key, role, session, daemon_proven)
-		select $1::text, fold.role, fold.session, $2::boolean
-		from (
-			select distinct on (role) role, session
-			from issue_role_session_holders
-			where issue_key = $1
-			order by role, works_step desc, recorded_at desc, session desc
-		) fold
-		on conflict (issue_key, role) do update set session = excluded.session, daemon_proven = excluded.daemon_proven
-		where issue_role_holders.session is distinct from excluded.session
-		   or issue_role_holders.daemon_proven is distinct from excluded.daemon_proven
-	`, issue, daemonProven); err != nil {
-		s.writeHandlerError(w, r, err)
-		return
-	}
-	stored, _, err := readIssueRoleHolders(r.Context(), tx, issue)
-	if err != nil {
-		s.writeHandlerError(w, r, err)
-		return
+	// Insert the new by-session set and its fold in one statement, when the body names a holder:
+	// the by-session insert is a data-modifying CTE, the fold's insert the main statement.
+	if len(pairs) > 0 {
+		if _, err := tx.Exec(r.Context(), `
+			with published as (
+				insert into issue_role_session_holders (issue_key, role, session, claim, works_step, recorded_at)
+				select $1::text, u.role, u.session, u.claim, u.works_step, u.recorded_at
+				from unnest($2::text[], $3::text[], $4::text[], $5::boolean[], $6::timestamptz[]) as u(role, session, claim, works_step, recorded_at)
+			)
+			insert into issue_role_holders (issue_key, role, session, recorded_at, daemon_proven)
+			select $1::text, f.role, f.session, f.recorded_at, $7::boolean
+			from unnest($8::text[], $9::text[], $10::timestamptz[]) as f(role, session, recorded_at)
+		`, issue, roles, sessions, claims, worksStep, recordedAts, daemonProven, foldRoles, foldSessions, foldAts); err != nil {
+			s.writeHandlerError(w, r, err)
+			return
+		}
 	}
 	var changed []model.Event
-	if !sameRoleHolders(previous.Holders, stored.Holders) {
+	if !sameRoleHolders(previous.Holders, storedV1) {
 		event, err := s.appendEvent(r.Context(), tx, issueOwner(issue).event("issue.role_holders_changed", writer.actor,
-			issueRoleHoldersChange{Key: issue, Holders: stored.Holders, PreviousHolders: previous.Holders}))
+			issueRoleHoldersChange{Key: issue, Holders: storedV1, PreviousHolders: previous.Holders}))
 		if err != nil {
 			s.writeHandlerError(w, r, err)
 			return
 		}
 		changed = append(changed, event)
 	}
-	var response any = stored
-	if answer != nil {
-		response, err = answer(r.Context(), tx)
-		if err != nil {
-			s.writeHandlerError(w, r, err)
-			return
-		}
-	}
 	if err := tx.Commit(r.Context()); err != nil {
 		s.writeHandlerError(w, r, err)
 		return
 	}
 	s.publish(r.Context(), changed...)
-	WriteJSON(w, http.StatusOK, response)
+	if bySession {
+		WriteJSON(w, http.StatusOK, issueRoleHolderSet{Issue: issue, Holders: storedSession})
+		return
+	}
+	WriteJSON(w, http.StatusOK, issueRoleHolders{Issue: issue, Holders: storedV1})
 }
 
 // getIssueRoleHolders answers the stored v1 set of an issue: GET /api/v1/issues/{key}/role-holders,
