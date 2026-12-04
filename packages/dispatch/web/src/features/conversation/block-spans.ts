@@ -237,8 +237,7 @@ export function carriedBlocks(
   const named = new Set<string>();
   const carried: CarriedBlock[] = [];
   for (const span of [...spans.live].sort((left, right) => left.start - right.start)) {
-    let from = span.start - lead;
-    from = characterStart(trimmed, from);
+    const from = characterStart(trimmed, span.start - lead);
     const last = carried.at(-1);
     if (
       from < 0 ||

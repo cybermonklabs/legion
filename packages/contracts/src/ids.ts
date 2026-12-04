@@ -18,10 +18,11 @@ import { v4, v7 } from "uuid";
 const V7_SHAPE = /^[0-9a-f]{8}-[0-9a-f]{4}-7[0-9a-f]{3}-[0-9a-f]{4}-[0-9a-f]{12}$/;
 
 /**
- * A v7 UUID whose first 48 bits are the millisecond it was minted (`uuidV7Time`). The clock is
- * handed in rather than left to `uuid`'s own v7 state, which keeps the latest millisecond it has
- * seen when the clock steps back: a key must carry the millisecond it was minted, which the page
- * reads back to tell whether Dispatch still keeps the key.
+ * A v7 UUID whose first 48 bits are the millisecond it was minted (`uuidV7Time`). Options keep
+ * `uuid`'s own v7 state out of the mint: that state keeps the latest millisecond it has seen when
+ * the clock steps back, and a key must carry the millisecond it was minted, which the page reads
+ * back to tell whether Dispatch still keeps the key. The options name the clock, so the line
+ * says where that millisecond comes from.
  */
 export function uuidV7(): string {
   return v7({ msecs: Date.now() });

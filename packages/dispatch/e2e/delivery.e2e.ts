@@ -488,7 +488,7 @@ test("the freshness row shows a named reconcile failure, distinct from mere stal
 
   await expect(page.getByRole("heading", { name: "Delivery timeline" })).toBeVisible();
   await expect(
-    page.getByText(/^PRs \d+ h ago: the installation lacks Actions: read on acme\/widgets$/)
+    page.getByText(/^PRs \d+ d ago: the installation lacks Actions: read on acme\/widgets$/)
   ).toBeVisible();
   // Never the never-checked wording once a pass has succeeded.
   await expect(page.getByText("PRs never checked")).toHaveCount(0);

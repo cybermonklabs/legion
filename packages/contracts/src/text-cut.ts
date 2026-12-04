@@ -1,7 +1,7 @@
 /**
  * Cuts and steps in a JavaScript string, whose length counts UTF-16 units, that never fall
- * between the two halves of a surrogate pair. Every place that cuts a text uses these, so two
- * views of one text cut it alike, a lone surrogate included.
+ * between the two halves of a surrogate pair. A cut at a number of units goes through `cutText`,
+ * so two views that cut one text at one length cut it alike, a lone surrogate included.
  *
  * Imported as `@legion/contracts/text-cut`, never from the package's root: the root brings its
  * schemas and zod with it.
