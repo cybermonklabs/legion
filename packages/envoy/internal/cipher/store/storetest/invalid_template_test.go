@@ -39,11 +39,16 @@ func TestAnInvalidTemplateIsMadeAgain(t *testing.T) {
 	}
 	name := "broker_template_" + digest[:16] + "_" + loginKey(server.User.Username())
 	quoted := pgx.Identifier{name}.Sanitize()
-	if _, err := admin.Exec(ctx, "create database "+quoted); err != nil {
-		t.Fatalf("create template %s to mark invalid: %v", name, err)
-	}
-	if _, err := admin.Exec(ctx, "alter database "+quoted+" with allow_connections false"); err != nil {
-		t.Fatalf("close template %s to connections: %v", name, err)
+	// A file copy with JIT off, as every database this module creates is (docs/testing.md, "A
+	// database a Go test creates").
+	for _, statement := range []string{
+		"create database " + quoted + " strategy file_copy",
+		testdb.WithoutJIT(quoted),
+		"alter database " + quoted + " with allow_connections false",
+	} {
+		if _, err := admin.Exec(ctx, statement); err != nil {
+			t.Fatalf("plant the template %s to mark invalid (%s): %v", name, statement, err)
+		}
 	}
 	tag, err := admin.Exec(ctx, "update pg_database set datconnlimit = -2 where datname = $1", name)
 	if err != nil {
