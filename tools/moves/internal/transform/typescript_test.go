@@ -1,0 +1,1208 @@
+package transform_test
+
+import (
+	"bytes"
+	"context"
+	"errors"
+	"fmt"
+	"path"
+	"regexp"
+	"slices"
+	"sort"
+	"strings"
+	"testing"
+
+	"github.com/sjawhar/legion/tools/moves/internal/gitx"
+	"github.com/sjawhar/legion/tools/moves/internal/manifest"
+	"github.com/sjawhar/legion/tools/moves/internal/refuse"
+	"github.com/sjawhar/legion/tools/moves/internal/testrepo"
+	"github.com/sjawhar/legion/tools/moves/internal/transform"
+)
+
+// The rows of R1 and R2 of dispatch://INFRA-7733/spec (#specifiers, #resolution). Each row plants
+// a tree, applies one file_rename to it with transform.Apply, and requires either the whole moved
+// tree, file by file (the files it names with their exact bytes, every other file moved or left
+// with its blob and mode unchanged), or the refusal and the two lines refuse.Print writes for it.
+// The file uses only what the base commit already has, so it compiles there alone.
+
+// tsRow is one row: the tree it plants, the map, and what the move must give.
+type tsRow struct {
+	name  string
+	files map[string]string // regular files (mode 100644): path to content
+	links map[string]string // symbolic links (mode 120000): path to link text
+	m     manifest.Manifest
+	// want holds each moved-tree path whose bytes change, with its exact bytes. Every other
+	// planted path must sit at its new place with its blob and mode unchanged.
+	want map[string]string
+	// again requires the map applied to the moved tree to give the same tree.
+	again   bool
+	refusal *tsRefusal
+}
+
+// tsRefusal is the refusal a row requires. subject is the repository path the refusal names.
+// Each entry of names is a group of texts of which the printed reason names at least one through
+// refuse.Path: a moved target may be named at its old or at its new path. line is the line an
+// unscanned-module reason names.
+type tsRefusal struct {
+	kind, subject string
+	names         [][]string
+	line          int
+}
+
+// tsLab is the one scratch repository a test plants its rows' trees in: a row's tree is built
+// from blobs with no commit, so a row costs no repository of its own.
+type tsLab struct {
+	r     *gitx.Repo
+	empty string
+}
+
+func newTSLab(t *testing.T) *tsLab {
+	t.Helper()
+	testrepo.Isolate(t)
+	r, _, _ := repo(t, nil)
+	empty, err := r.Line(context.Background(), "mktree")
+	if err != nil {
+		t.Fatal(err)
+	}
+	return &tsLab{r: r, empty: empty}
+}
+
+// plant writes the row's files and links into the store and returns their tree, with each
+// planted path's entry.
+func (l *tsLab) plant(t *testing.T, row tsRow) (string, map[string]gitx.Entry) {
+	t.Helper()
+	ctx := context.Background()
+	modes := map[string]string{}
+	contents := map[string]string{}
+	for p, c := range row.files {
+		modes[p], contents[p] = "100644", c
+	}
+	for p, c := range row.links {
+		modes[p], contents[p] = "120000", c
+	}
+	paths := make([]string, 0, len(contents))
+	for p := range contents {
+		paths = append(paths, p)
+	}
+	sort.Strings(paths)
+	data := make([][]byte, len(paths))
+	for i, p := range paths {
+		data[i] = []byte(contents[p])
+	}
+	ids, err := l.r.HashBlobs(ctx, data)
+	if err != nil {
+		t.Fatal(err)
+	}
+	planted := make(map[string]gitx.Entry, len(paths))
+	edits := make([]gitx.Edit, len(paths))
+	for i, p := range paths {
+		planted[p] = gitx.Entry{Mode: modes[p], Type: "blob", OID: ids[i], Path: p}
+		edits[i] = gitx.Edit{Path: p, Mode: modes[p], OID: ids[i]}
+	}
+	tree, err := l.r.EditTree(ctx, l.empty, edits)
+	if err != nil {
+		t.Fatal(err)
+	}
+	return tree, planted
+}
+
+func (l *tsLab) run(t *testing.T, row tsRow) {
+	t.Helper()
+	ctx := context.Background()
+	tree, planted := l.plant(t, row)
+	got, err := transform.Apply(ctx, l.r, tree, row.m)
+	if row.refusal != nil {
+		tsRequireRefusal(t, err, row.m, *row.refusal)
+		return
+	}
+	if err != nil {
+		t.Fatalf("Apply = %v, want the moved tree", err)
+	}
+	tsRequireTree(t, l.r, got, row, planted)
+	if row.again {
+		again, err := transform.Apply(ctx, l.r, got, row.m)
+		if err != nil || again != got {
+			t.Fatalf("the map applied to its own result gave %s, %v; want the same tree %s", again, err, got)
+		}
+	}
+}
+
+// tsMoved is where the map puts p: a source's own path goes to its destination, a path under a
+// source goes under the destination, and every other path stays.
+func tsMoved(m manifest.Manifest, p string) string {
+	for i, source := range m.Sources {
+		if p == source {
+			return m.Destinations[i]
+		}
+		if rest, ok := strings.CutPrefix(p, source+"/"); ok {
+			return m.Destinations[i] + "/" + rest
+		}
+	}
+	return p
+}
+
+// tsRequireTree holds the moved tree got to the row: it holds exactly the planted paths at their
+// new places, each with its planted mode; each path of row.want holds exactly those bytes, and
+// every other path keeps its planted blob.
+func tsRequireTree(t *testing.T, r *gitx.Repo, got string, row tsRow, planted map[string]gitx.Entry) {
+	t.Helper()
+	ctx := context.Background()
+	want := make(map[string]gitx.Entry, len(planted))
+	for p, e := range planted {
+		want[tsMoved(row.m, p)] = e
+	}
+	for p := range row.want {
+		if _, ok := want[p]; !ok {
+			t.Fatalf("the row requires bytes at %s, which no planted path moves to", p)
+		}
+	}
+	entries, err := r.LsTree(ctx, got)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var read []string
+	for _, e := range entries {
+		if _, changes := row.want[e.Path]; changes || e.OID != want[e.Path].OID {
+			read = append(read, e.OID)
+		}
+	}
+	contents, err := r.Blobs(ctx, read)
+	if err != nil {
+		t.Fatal(err)
+	}
+	held := map[string]bool{}
+	for _, e := range entries {
+		held[e.Path] = true
+		w, isPlanted := want[e.Path]
+		content, changes := row.want[e.Path]
+		switch {
+		case !isPlanted:
+			t.Errorf("the moved tree holds %s, which is no planted path's new place:\n%s", e.Path, contents[e.OID])
+		case e.Mode != w.Mode:
+			t.Errorf("%s has mode %s, want %s", e.Path, e.Mode, w.Mode)
+		case changes && string(contents[e.OID]) != content:
+			t.Errorf("%s =\n%s\nwant\n%s", e.Path, contents[e.OID], content)
+		case !changes && e.OID != w.OID:
+			t.Errorf("%s changed, and the row requires its blob %s unchanged; it holds\n%s", e.Path, w.OID, contents[e.OID])
+		}
+	}
+	var missing []string
+	for p := range want {
+		if !held[p] {
+			missing = append(missing, p)
+		}
+	}
+	if len(missing) > 0 {
+		sort.Strings(missing)
+		t.Errorf("the moved tree has no %s", strings.Join(missing, ", "))
+	}
+}
+
+// tsRequireRefusal holds err to the refusal want: a *refuse.Refusal of its kind whose subject is
+// the path through refuse.Path, which refuse.Print writes as exit 1 and two lines, the REFUSED
+// line whose reason names each group of want.names (and the map, for ambiguous-specifier, or the
+// line, for unscanned-module), and a Next line that says something.
+func tsRequireRefusal(t *testing.T, err error, m manifest.Manifest, want tsRefusal) {
+	t.Helper()
+	subject := refuse.Path(want.subject)
+	var refusal *refuse.Refusal
+	if !errors.As(err, &refusal) {
+		t.Fatalf("Apply = %v, want the refusal %s naming %s", err, want.kind, subject)
+	}
+	if refusal.Kind != want.kind || refusal.Subject != subject {
+		t.Errorf("Apply refused [%s] %s, want [%s] %s", refusal.Kind, refusal.Subject, want.kind, subject)
+	}
+	var printed bytes.Buffer
+	if code := refuse.Print(&printed, err); code != 1 {
+		t.Errorf("refuse.Print gives exit %d, want 1", code)
+	}
+	prefix := "legion-carry: REFUSED [" + want.kind + "]: " + subject + ": "
+	lines := strings.Split(strings.TrimSuffix(printed.String(), "\n"), "\n")
+	if len(lines) != 2 || !strings.HasPrefix(lines[0], prefix) || len(lines[0]) == len(prefix) ||
+		!strings.HasPrefix(lines[1], "Next: ") || strings.TrimSpace(strings.TrimPrefix(lines[1], "Next: ")) == "" {
+		t.Fatalf("refuse.Print wrote\n%s\nwant two lines: %q and a reason, then \"Next: \" and what to do", printed.String(), prefix)
+	}
+	reason := strings.TrimPrefix(lines[0], prefix)
+	for _, group := range want.names {
+		quoted := make([]string, len(group))
+		for i, name := range group {
+			quoted[i] = refuse.Path(name)
+		}
+		if !slices.ContainsFunc(quoted, func(q string) bool { return strings.Contains(reason, q) }) {
+			t.Errorf("the reason %q names none of %s", reason, strings.Join(quoted, " and "))
+		}
+	}
+	if want.kind == "ambiguous-specifier" && !strings.Contains(reason, m.ID) {
+		t.Errorf("the reason %q does not name the map %s", reason, m.ID)
+	}
+	if want.line > 0 && !regexp.MustCompile(fmt.Sprintf(`(?i)\bline %d\b|:%d\b`, want.line, want.line)).MatchString(reason) {
+		t.Errorf("the reason %q does not name line %d", reason, want.line)
+	}
+}
+
+// tsLines is a file of these lines, each ended by a line break.
+func tsLines(lines ...string) string { return strings.Join(lines, "\n") + "\n" }
+
+// tsModule is the content of a planted module or asset of no interest beyond its path.
+func tsModule(p string) string {
+	switch base := path.Base(p); {
+	case strings.HasSuffix(base, ".json"):
+		return "{\"a\": 1}\n"
+	case strings.HasSuffix(base, ".svg"):
+		return "<svg xmlns=\"http://www.w3.org/2000/svg\"/>\n"
+	case strings.HasSuffix(base, ".css"):
+		return ".a { color: red; }\n"
+	case strings.Contains(base, ".d."):
+		return "export declare const a: number;\n"
+	default:
+		return "export const a = 1;\n"
+	}
+}
+
+// tsModules is a tree of modules of no interest beyond their paths, plus extra.
+func tsModules(extra map[string]string, paths ...string) map[string]string {
+	files := map[string]string{}
+	for _, p := range paths {
+		files[p] = tsModule(p)
+	}
+	for p, c := range extra {
+		files[p] = c
+	}
+	return files
+}
+
+// R1: the move of web/src/features/shell to web/src/lib/shell, with reads web/src/**, the tree
+// every R1 row plants, and the trailing import every hazard row ends with.
+const (
+	tsRovingPath    = "web/src/features/shell/roving.ts"
+	tsRoving        = "export const roving = () => \"roving\";\nexport type Roving = ReturnType<typeof roving>;\n"
+	tsPane          = "web/src/features/inbox/pane.ts"
+	tsTrailing      = `import { roving } from "../shell/roving";` + "\n"
+	tsTrailingMoved = `import { roving } from "../../lib/shell/roving";` + "\n"
+)
+
+func tsShellMap() manifest.Manifest {
+	return manifest.Manifest{
+		ID: "20261210120000-shell", Kind: manifest.FileRename,
+		Sources: []string{"web/src/features/shell"}, Destinations: []string{"web/src/lib/shell"},
+		Reads: []string{"web/src/**"}, Writes: []string{"web/src"},
+	}
+}
+
+// tsImporter is a row of R1's move whose tree holds roving.ts and one more file at p that does not
+// move and holds before: the row requires after there, or its blob unchanged where after is
+// before.
+func tsImporter(name, p, before, after string) tsRow {
+	row := tsRow{name: name, m: tsShellMap(), files: map[string]string{tsRovingPath: tsRoving, p: before}}
+	if after != before {
+		row.want = map[string]string{p: after}
+	}
+	return row
+}
+
+// The rows of R1 and the files they read: each form, quote and suffix, which files are read,
+// a moving file and a moving target, the form a rewrite keeps, the order of the two text passes,
+// imports of files that are no module, a second application, hazards from real files and planted
+// ones, and decoys that only look like a specifier.
+func TestRenameTypeScript(t *testing.T) {
+	lab := newTSLab(t)
+	for _, rows := range [][]tsRow{
+		tsForms(), tsQuotes(), tsSuffixes(), tsReads(), tsMoves(), tsForm(), tsNonGoTargets(),
+		tsAssets(), tsSecondApply(), tsHazards(), tsDecoys(),
+	} {
+		for _, row := range rows {
+			t.Run(row.name, func(t *testing.T) { lab.run(t, row) })
+		}
+	}
+}
+
+// Inventory 1: one row per form of R1, each an importer under web/src/features/inbox/ of the
+// moved roving.ts, rewritten in its own form.
+func tsForms() []tsRow {
+	return []tsRow{
+		tsImporter("forms/static_import", tsPane,
+			tsLines(`import { roving } from "../shell/roving";`),
+			tsLines(`import { roving } from "../../lib/shell/roving";`)),
+		tsImporter("forms/import_type", tsPane,
+			tsLines(`import type { Roving } from '../shell/roving';`),
+			tsLines(`import type { Roving } from '../../lib/shell/roving';`)),
+		tsImporter("forms/side_effect_import", tsPane,
+			tsLines(`import "../shell/roving";`),
+			tsLines(`import "../../lib/shell/roving";`)),
+		// R1's `import … from "s"`, with the defer phase.
+		tsImporter("forms/import_defer", tsPane,
+			tsLines(`import defer * as ns from "../shell/roving";`),
+			tsLines(`import defer * as ns from "../../lib/shell/roving";`)),
+		tsImporter("forms/export_named", tsPane,
+			tsLines(`export { roving } from "../shell/roving";`),
+			tsLines(`export { roving } from "../../lib/shell/roving";`)),
+		tsImporter("forms/export_type", tsPane,
+			tsLines(`export type { Roving } from "../shell/roving";`),
+			tsLines(`export type { Roving } from "../../lib/shell/roving";`)),
+		tsImporter("forms/export_star", tsPane,
+			tsLines(`export * from "../shell/roving";`),
+			tsLines(`export * from "../../lib/shell/roving";`)),
+		tsImporter("forms/export_star_as", tsPane,
+			tsLines(`export * as shell from "../shell/roving";`),
+			tsLines(`export * as shell from "../../lib/shell/roving";`)),
+		tsImporter("forms/dynamic_import", tsPane,
+			tsLines(
+				`const m = await import("../shell/roving");`,
+				`const j = import("../shell/roving", { with: { type: "json" } });`),
+			tsLines(
+				`const m = await import("../../lib/shell/roving");`,
+				`const j = import("../../lib/shell/roving", { with: { type: "json" } });`)),
+		tsImporter("forms/typeof_import", tsPane,
+			tsLines(
+				`type M = typeof import("../shell/roving");`,
+				`let r: import("../shell/roving").Roving;`),
+			tsLines(
+				`type M = typeof import("../../lib/shell/roving");`,
+				`let r: import("../../lib/shell/roving").Roving;`)),
+		tsImporter("forms/import_equals_require", tsPane,
+			tsLines(`import roving = require("../shell/roving");`),
+			tsLines(`import roving = require("../../lib/shell/roving");`)),
+		tsImporter("forms/require_call", tsPane,
+			tsLines(`const r = require("../shell/roving");`),
+			tsLines(`const r = require("../../lib/shell/roving");`)),
+		tsImporter("forms/new_url_import_meta", tsPane,
+			tsLines(
+				`const u = new URL("../shell/roving.ts", import.meta.url);`,
+				`const v = new URL(`,
+				`  "../shell/roving.ts",`,
+				`  import.meta.url,`,
+				`);`),
+			tsLines(
+				`const u = new URL("../../lib/shell/roving.ts", import.meta.url);`,
+				`const v = new URL(`,
+				`  "../../lib/shell/roving.ts",`,
+				`  import.meta.url,`,
+				`);`)),
+		tsImporter("forms/mock_module", tsPane,
+			tsLines(`mock.module("../shell/roving", () => ({}));`),
+			tsLines(`mock.module("../../lib/shell/roving", () => ({}));`)),
+	}
+}
+
+// R1: s is a string in single or double quotes, or a template literal with no substitution; an
+// escaped literal is resolved by its value and written with no escape.
+func tsQuotes() []tsRow {
+	return []tsRow{
+		tsImporter("quotes/single", tsPane,
+			tsLines(`import { roving } from '../shell/roving';`),
+			tsLines(`import { roving } from '../../lib/shell/roving';`)),
+		tsImporter("quotes/double", tsPane,
+			tsLines(`import { roving } from "../shell/roving";`),
+			tsLines(`import { roving } from "../../lib/shell/roving";`)),
+		tsImporter("quotes/backtick_no_substitution", tsPane,
+			tsLines("const m = await import(`../shell/roving`);"),
+			tsLines("const m = await import(`../../lib/shell/roving`);")),
+		tsImporter("quotes/escaped_literal", tsPane,
+			tsLines(`import { roving } from "../shell/rov\x69ng";`),
+			tsLines(`import { roving } from "../../lib/shell/roving";`)),
+	}
+}
+
+// Inventory 2: an importer of each of R1's eight suffixes that reads selects is read and
+// rewritten; a .css and a .md file holding the same text are not read.
+func tsSuffixes() []tsRow {
+	var rows []tsRow
+	for _, suffix := range []string{".ts", ".tsx", ".mts", ".cts", ".js", ".jsx", ".mjs", ".cjs"} {
+		rows = append(rows, tsImporter("suffixes/"+suffix, "web/src/features/inbox/pane"+suffix, tsTrailing, tsTrailingMoved))
+	}
+	return append(rows,
+		tsImporter("suffixes/css_not_read", "web/src/features/inbox/pane.css", tsTrailing, tsTrailing),
+		tsImporter("suffixes/md_not_read", "web/src/features/inbox/pane.md", tsTrailing, tsTrailing),
+	)
+}
+
+// R1: which files the pass reads.
+func tsReads() []tsRow {
+	outsideReads := tsShellMap()
+	outsideReads.Reads = nil
+	return []tsRow{
+		// A file the move moves is read whatever reads says: reads is empty, and the moved x.ts's
+		// import of the unmoved peer.ts is written from its new directory.
+		{
+			name: "reads/moved_file_outside_reads", m: outsideReads,
+			files: map[string]string{
+				tsRovingPath:                  tsRoving,
+				"web/src/features/peer.ts":    tsModule("peer.ts"),
+				"web/src/features/shell/x.ts": tsLines(`import { peer } from "../peer";`),
+			},
+			want: map[string]string{"web/src/lib/shell/x.ts": tsLines(`import { peer } from "../../features/peer";`)},
+		},
+		// A file that reads does not select and that does not move is not read.
+		tsImporter("reads/outside_reads_untouched", "other/pane.ts",
+			tsLines(`import { roving } from "../web/src/features/shell/roving";`),
+			tsLines(`import { roving } from "../web/src/features/shell/roving";`)),
+		// A symbolic link is not read: link.ts moves with its mode and its text, a quote with no
+		// end that a scan would refuse.
+		{
+			name: "reads/symlink_not_read", m: tsShellMap(),
+			files: map[string]string{tsRovingPath: tsRoving},
+			links: map[string]string{"web/src/features/shell/link.ts": "'unterminated"},
+		},
+	}
+}
+
+// R1: the file moves, its target moves, both move, or neither does.
+func tsMoves() []tsRow {
+	keyword := manifest.Manifest{
+		ID: "20261210120000-use", Kind: manifest.FileRename,
+		Sources: []string{"old/use.ts"}, Destinations: []string{"new/use.ts"},
+		Reads: []string{"old/**", "new/**"}, Writes: []string{"old", "new"},
+	}
+	return []tsRow{
+		// Resolved from the file's old path: the moved view.ts names list.ts, which stays.
+		{
+			name: "moves/importer_moves", m: tsShellMap(),
+			files: map[string]string{
+				tsRovingPath:                     tsRoving,
+				"web/src/features/inbox/list.ts": tsModule("list.ts"),
+				"web/src/features/shell/view.ts": tsLines(`import { list } from "../inbox/list";`),
+			},
+			want: map[string]string{"web/src/lib/shell/view.ts": tsLines(`import { list } from "../../features/inbox/list";`)},
+		},
+		tsImporter("moves/target_moves", "web/src/main.ts",
+			tsLines(`import { roving } from "./features/shell/roving";`, `console.log(roving());`),
+			tsLines(`import { roving } from "./lib/shell/roving";`, `console.log(roving());`)),
+		// A keyword after "." is a property name, so the slash after its call divides, and the
+		// require(".") between the two divisions is read: from new/, "." names new/index.ts, so
+		// the moved file must name old/index.ts as "../old", every other byte of the line kept.
+		{
+			name: "moves/keyword_property_require", m: keyword,
+			files: map[string]string{
+				"old/index.ts": tsLines(`export const at = "old";`),
+				"new/index.ts": tsLines(`export const at = "new";`),
+				"old/use.ts":   tsLines(`const ratio = obj.if(n) / require(".") / 2;`),
+			},
+			want: map[string]string{"new/use.ts": tsLines(`const ratio = obj.if(n) / require("../old") / 2;`)},
+		},
+		// A specifier whose target and file both stay is not changed: the file keeps its blob.
+		{
+			name: "moves/unrelated_unchanged", m: tsShellMap(),
+			files: map[string]string{
+				tsRovingPath:                     tsRoving,
+				"web/src/features/inbox/item.ts": tsModule("item.ts"),
+				"web/src/features/inbox/list.ts": tsLines(`import { item } from "./item";`),
+			},
+		},
+		// Two files that move together keep their specifier.
+		{
+			name: "moves/together", m: tsShellMap(),
+			files: map[string]string{
+				tsRovingPath:                     tsRoving,
+				"web/src/features/shell/pane.ts": tsLines(`import { roving } from "./roving";`),
+			},
+		},
+		// The pass works path by path: one blob in two directories names a moved file in one and a
+		// file that stays in the other, and only the first is rewritten.
+		{
+			name: "moves/same_blob_two_directories", m: tsShellMap(),
+			files: map[string]string{
+				tsRovingPath:                    tsRoving,
+				"web/src/other/shell/roving.ts": tsRoving,
+				"web/src/features/inbox/a.ts":   tsTrailing,
+				"web/src/other/inbox/a.ts":      tsTrailing,
+			},
+			want: map[string]string{"web/src/features/inbox/a.ts": tsTrailingMoved},
+		},
+	}
+}
+
+// R1: the rewrite keeps the specifier's form, and its new path starts with ./ or ../.
+func tsForm() []tsRow {
+	shellIndex := func(name, before, after string) tsRow {
+		return tsRow{
+			name: name, m: tsShellMap(),
+			files: map[string]string{"web/src/features/shell/index.ts": tsLines(`export const shell = "shell";`), tsPane: before},
+			want:  map[string]string{tsPane: after},
+		}
+	}
+	return []tsRow{
+		// No ending where it had none, also for a .tsx target.
+		{
+			name: "form/no_ending", m: tsShellMap(),
+			files: map[string]string{
+				"web/src/features/shell/Panel.tsx": tsLines(`export const Panel = () => null;`),
+				tsPane:                             tsLines(`import { Panel } from "../shell/Panel";`),
+			},
+			want: map[string]string{tsPane: tsLines(`import { Panel } from "../../lib/shell/Panel";`)},
+		},
+		tsImporter("form/js_for_ts", tsPane,
+			tsLines(`import { roving } from "../shell/roving.js";`),
+			tsLines(`import { roving } from "../../lib/shell/roving.js";`)),
+		// A directory named by its index.ts is written as the directory, without /index.
+		shellIndex("form/directory",
+			tsLines(`import { shell } from "../shell";`),
+			tsLines(`import { shell } from "../../lib/shell";`)),
+		shellIndex("form/trailing_slash",
+			tsLines(`import { shell } from "../shell/";`),
+			tsLines(`import { shell } from "../../lib/shell/";`)),
+		shellIndex("form/explicit_index",
+			tsLines(`import { shell } from "../shell/index";`),
+			tsLines(`import { shell } from "../../lib/shell/index";`)),
+		tsImporter("form/query_suffix", tsPane,
+			tsLines(`import raw from "../shell/roving.ts?raw";`),
+			tsLines(`import raw from "../../lib/shell/roving.ts?raw";`)),
+		tsImporter("form/hash_suffix", tsPane,
+			tsLines(`const u = new URL("../shell/roving.ts#top", import.meta.url);`),
+			tsLines(`const u = new URL("../../lib/shell/roving.ts#top", import.meta.url);`)),
+		tsImporter("form/quote", tsPane,
+			tsLines(`const r = require('../shell/roving');`),
+			tsLines(`const r = require('../../lib/shell/roving');`)),
+		// An importer in the destination directory, which does not move, names roving.ts as ./roving.
+		tsImporter("form/own_directory", "web/src/lib/shell/pane.ts",
+			tsLines(`import { roving } from "../../features/shell/roving";`),
+			tsLines(`import { roving } from "./roving";`)),
+		tsImporter("form/parent_directory", "web/src/lib/shell/sub/pane.ts",
+			tsLines(`import { roving } from "../../../features/shell/roving";`),
+			tsLines(`import { roving } from "../roving";`)),
+	}
+}
+
+// R1: only the specifier rewrite changes a relative specifier, also in a file non_go_targets
+// selects; rewriteText still rewrites the rest of such a file.
+func tsNonGoTargets() []tsRow {
+	both := tsShellMap()
+	both.Reads = []string{"web/src/**", "scripts/**"}
+	both.NonGoTargets = []string{"scripts/**"}
+	both.Writes = []string{"web/src", "scripts"}
+	only := tsShellMap()
+	only.NonGoTargets = []string{"scripts/**"}
+	only.Writes = []string{"web/src", "scripts"}
+	symbols := both
+	symbols.Symbols = map[string]string{"@legion/shell-features": "@legion/shell-lib"}
+	return []tsRow{
+		// reads and non_go_targets both select x.ts: its specifier, which spells the source path,
+		// is rewritten once.
+		{
+			name: "non_go_targets/spelled_source_path", m: both,
+			files: map[string]string{
+				tsRovingPath:       tsRoving,
+				"scripts/e2e/x.ts": tsLines(`import { roving } from "../../web/src/features/shell/roving";`),
+			},
+			want: map[string]string{"scripts/e2e/x.ts": tsLines(`import { roving } from "../../web/src/lib/shell/roving";`)},
+		},
+		// Only non_go_targets selects x.ts: its comment is rewritten, and its relative specifier,
+		// which spells the source path, stays.
+		{
+			name: "non_go_targets/only", m: only,
+			files: map[string]string{
+				tsRovingPath: tsRoving,
+				"scripts/e2e/x.ts": tsLines(
+					`// roving lives in web/src/features/shell.`,
+					`import { roving } from "../../web/src/features/shell/roving";`),
+			},
+			want: map[string]string{"scripts/e2e/x.ts": tsLines(
+				`// roving lives in web/src/lib/shell.`,
+				`import { roving } from "../../web/src/features/shell/roving";`)},
+		},
+		// A symbols key in a bare specifier is rewriteText's, and it is still rewritten.
+		{
+			name: "non_go_targets/bare_specifier_still_rewritten", m: symbols,
+			files: map[string]string{
+				tsRovingPath:       tsRoving,
+				"scripts/e2e/y.ts": tsLines(`import { shell } from "@legion/shell-features";`),
+			},
+			want: map[string]string{"scripts/e2e/y.ts": tsLines(`import { shell } from "@legion/shell-lib";`)},
+		},
+	}
+}
+
+// R1: imports of files that are no module.
+func tsAssets() []tsRow {
+	asset := func(name, file, before, after string) tsRow {
+		return tsRow{
+			name: name, m: tsShellMap(),
+			files: map[string]string{"web/src/features/shell/" + file: tsModule(file), tsPane: before},
+			want:  map[string]string{tsPane: after},
+		}
+	}
+	return []tsRow{
+		asset("assets/css", "styles.css",
+			tsLines(`import "../shell/styles.css";`),
+			tsLines(`import "../../lib/shell/styles.css";`)),
+		asset("assets/json", "data.json",
+			tsLines(`import data from "../shell/data.json" with { type: "json" };`),
+			tsLines(`import data from "../../lib/shell/data.json" with { type: "json" };`)),
+		asset("assets/svg_raw_hash", "icon.svg",
+			tsLines(`import icon from "../shell/icon.svg?raw#top";`),
+			tsLines(`import icon from "../../lib/shell/icon.svg?raw#top";`)),
+		{
+			name: "assets/moved_importer_of_unmoved_asset", m: tsShellMap(),
+			files: map[string]string{
+				"web/src/features/inbox/styles.css": tsModule("styles.css"),
+				"web/src/features/shell/view.ts":    tsLines(`import "../inbox/styles.css";`),
+			},
+			want: map[string]string{"web/src/lib/shell/view.ts": tsLines(`import "../../features/inbox/styles.css";`)},
+		},
+	}
+}
+
+// R1: the map applied to its own result changes nothing, after a first application that rewrote
+// specifiers; with_non_go_targets also has rewriteText run on a moved file and on a file whose
+// specifier spells a source path.
+func tsSecondApply() []tsRow {
+	targets := tsShellMap()
+	targets.Reads = []string{"web/src/**", "scripts/**"}
+	targets.NonGoTargets = []string{"scripts/**", "web/src/lib/**"}
+	targets.Writes = []string{"web/src", "scripts"}
+	return []tsRow{
+		{
+			name: "second_apply/plain", m: tsShellMap(), again: true,
+			files: map[string]string{
+				tsRovingPath:                     tsRoving,
+				"web/src/features/peer.ts":       tsModule("peer.ts"),
+				"web/src/features/shell/view.ts": tsLines(`import { peer } from "../peer";`),
+				"web/src/main.ts":                tsLines(`import { roving } from "./features/shell/roving";`),
+			},
+			want: map[string]string{
+				"web/src/lib/shell/view.ts": tsLines(`import { peer } from "../../features/peer";`),
+				"web/src/main.ts":           tsLines(`import { roving } from "./lib/shell/roving";`),
+			},
+		},
+		{
+			name: "second_apply/with_non_go_targets", m: targets, again: true,
+			files: map[string]string{
+				tsRovingPath:               tsRoving,
+				"web/src/features/peer.ts": tsModule("peer.ts"),
+				"web/src/features/shell/view.ts": tsLines(
+					`// moved from web/src/features/shell`,
+					`import { peer } from "../peer";`),
+				"scripts/e2e/x.ts": tsLines(`import { roving } from "../../web/src/features/shell/roving";`),
+				"web/src/main.ts":  tsLines(`import { roving } from "./features/shell/roving";`),
+			},
+			want: map[string]string{
+				"web/src/lib/shell/view.ts": tsLines(
+					`// moved from web/src/lib/shell`,
+					`import { peer } from "../../features/peer";`),
+				"scripts/e2e/x.ts": tsLines(`import { roving } from "../../web/src/lib/shell/roving";`),
+				"web/src/main.ts":  tsLines(`import { roving } from "./lib/shell/roving";`),
+			},
+		},
+	}
+}
+
+// Fixtures from real files, each captured at 6fe28d84b with the command above it. Each range
+// starts and ends between statements.
+
+// git show 6fe28d84b:packages/dispatch/web/src/components/one-definition.test.ts | sed -n '47,66p'
+const tsOneDefinitionMarks = "/** The four marks no page under `features/` may carry, whatever it is. */\n" +
+	"const SHARED_MARKS: readonly Mark[] = [\n" +
+	"  {\n" +
+	"    what: 'writes a search box of its own (`type=\"search\"`) — draw `components/SearchBox.tsx`',\n" +
+	"    pattern: /type\\s*[:=]\\s*(?:\\{\\s*)?[\"'`]search[\"'`]|role=(?:\\{\\s*)?[\"'`]searchbox[\"'`]/,\n" +
+	"  },\n" +
+	"  {\n" +
+	"    what: \"writes a `<table>` of its own — draw `components/TableShell.tsx` or `components/DataTable.tsx`\",\n" +
+	"    pattern:\n" +
+	"      /<table(?![\\w-])|\\bcreateElement\\(\\s*[\"'`]table[\"'`]|role=(?:\\{\\s*)?[\"'`](?:table|grid)[\"'`]/,\n" +
+	"  },\n" +
+	"  {\n" +
+	"    what: \"writes a `data-control` attribute by hand — a page draws the control, which carries its own name from `components/control-names.ts`\",\n" +
+	"    pattern: /data-control|\\bdataset(?:\\.control\\b|\\[[\"']control[\"']\\])/,\n" +
+	"  },\n" +
+	"  {\n" +
+	"    what: \"imports `components/AnchoredPanel` — open a panel through `components/PanelTrigger.tsx`, `components/DisplayMenu.tsx` or `components/MultiSelect.tsx`\",\n" +
+	"    pattern: /components\\/AnchoredPanel(?:\\.js)?[\"']/,\n" +
+	"  },\n" +
+	"];\n"
+
+// git show 6fe28d84b:packages/dispatch/web/src/__tests__/hold-lazy-loads.ts | sed -n '52,65p'
+const tsHoldLazyLoads = "/** A dynamic import of a string literal. A type's `typeof import(\"...\")` loads nothing. */\n" +
+	"const LAZY_IMPORT = /(?<!typeof\\s+)(?<![\\w$.])import\\(\\s*([\"'])([^\"']+)\\1\\s*\\)/g;\n" +
+	"\n" +
+	"/** The extensions of a JavaScript or TypeScript file, the only files this holds. */\n" +
+	"const SCRIPT_EXTENSIONS: ReadonlySet<string> = new Set([\n" +
+	"  \".js\",\n" +
+	"  \".mjs\",\n" +
+	"  \".cjs\",\n" +
+	"  \".jsx\",\n" +
+	"  \".ts\",\n" +
+	"  \".mts\",\n" +
+	"  \".cts\",\n" +
+	"  \".tsx\",\n" +
+	"]);\n"
+
+// git show 6fe28d84b:packages/dispatch/web/src/features/credentials/CredentialRequestsSection.tsx | sed -n '197,199p'
+const tsCredentialRequests = `  if (status === "failed") {
+    return <p className={dangerText}>Couldn't load credential requests.</p>;
+  }
+`
+
+// git show 6fe28d84b:packages/dispatch/web/src/features/delivery/DrillDown.tsx | sed -n '140,143p'
+const tsDrillDown = "  if (detail.isPending) return <div className={`text-sm ${textMutedOnSurface}`}>Loading…</div>;\n" +
+	"  if (detail.isError) {\n" +
+	"    return <div className={`text-sm ${textMutedOnSurface}`}>The run's jobs could not be read.</div>;\n" +
+	"  }\n"
+
+// git show 6fe28d84b:packages/dispatch/web/src/components/MultiSelect.test.tsx | sed -n '2054,2061p'
+const tsMultiSelectArrows = `  parent.insertBefore = <T extends Node>(node: T, child: Node | null): T => {
+    blurMoved(node);
+    return insertBefore.call(parent, node, child) as T;
+  };
+  parent.appendChild = <T extends Node>(node: T): T => {
+    blurMoved(node);
+    return appendChild.call(parent, node) as T;
+  };
+`
+
+// git show 6fe28d84b:packages/dispatch/web/src/features/refs/markdown-engine.ts | sed -n '24,26p;269,271p'
+const tsMarkdownEngine = `import { renderAskBlockShell, renderTypedBlock } from "../doc/typed-block-drawing";
+import type { ParsedBody, ParseRequest } from "./markdown-parse.worker";
+import { markdownWorkerThreshold } from "./markdown-worker-threshold";
+function newParseWorker(): Worker {
+  return new Worker(new URL("./markdown-parse.worker.ts", import.meta.url), { type: "module" });
+}
+`
+
+// git show 6fe28d84b:packages/proof-editor/src/block-schema.ts | sed -n '15,19p'
+const tsBlockSchema = `import { askReferenceProblem, otherIssueRefusal, parseBlockPointers } from './block-pointers.js';
+import { withBlockIdSpec } from './editor/schema/block-ids.js';
+import { withDomAttributes } from './editor/schema/dom-attributes.js';
+import { maxDirectiveNesting } from './directive-container.js';
+import { markdownSource } from './typed-block-drawing.js';
+`
+
+// R1: text inside a comment, a string, a template, JSX text or a regular expression is no
+// specifier, and the scanner reads past each to the trailing import. Each hazard row plants its
+// text in web/src/features/inbox/<row><suffix>, followed by the trailing import, and requires
+// every relative specifier of R1's forms in it rewritten (the trailing import, and the one inside
+// JSX or a substitution where the row holds one) and every other byte unchanged. The excerpts'
+// own specifiers name no file of the tree and stay.
+func tsHazards() []tsRow {
+	hazard := func(name, suffix, before, after string) tsRow {
+		return tsImporter("hazards/"+name, "web/src/features/inbox/"+name+suffix, before+tsTrailing, after+tsTrailingMoved)
+	}
+	same := func(name, suffix, text string) tsRow { return hazard(name, suffix, text, text) }
+	jsxApostrophe := "function f() {\n" + tsCredentialRequests + "}\n" + "function g() {\n" + tsDrillDown + "}\n"
+	return []tsRow{
+		// Regular expressions holding a backtick and both quotes.
+		same("regex_backtick", ".ts", tsOneDefinitionMarks),
+		// A regular expression holding import\( and quotes, and the set after it.
+		same("regex_import", ".ts", tsHoldLazyLoads),
+		// JSX text with an apostrophe, each excerpt inside a function body.
+		same("jsx_apostrophe", ".tsx", jsxApostrophe),
+		// Two <T extends Node>(…): T => arrows in a .tsx file.
+		same("tsx_generic_arrow", ".tsx", tsMultiSelectArrows),
+		// A dotted-stem import type among two other imports, and new URL starting a worker.
+		same("worker_url", ".ts", tsMarkdownEngine),
+		// Five imports that write .js for .ts files.
+		same("js_for_ts", ".ts", tsBlockSchema),
+
+		// A ")" that closes the head of an if comes before a regular expression.
+		same("regex_after_if", ".ts", tsLines(`if (ok) /a'b/.test(s);`)),
+		// A "(" after the await of for await is a statement head too.
+		same("regex_after_for_await", ".ts", tsLines(`async function f(xs) { for await (const x of xs) /'/.test(x); }`)),
+		// A "/" after the ")" of a call divides: the second line would hold a regular expression
+		// ending inside its string, and a string a line break ends, were it read as one.
+		same("division_after_call", ".ts", tsLines(
+			`const q = f(ok) / 2 / x;`,
+			`const half = f(ok) / 2, note = "it's a/b";`)),
+		// A "/" taken for a regular expression that meets a line break divides.
+		same("non_null_division", ".ts", tsLines(`const y = x! / 2;`)),
+		// A JSX attribute string ends at its quote with no escape.
+		same("jsx_attribute_backslash", ".tsx", tsLines(`const a = <a title="C:\">it's</a>;`)),
+		hazard("jsx_expression", ".tsx",
+			tsLines(`const e = <div>{import("../shell/roving")}</div>;`),
+			tsLines(`const e = <div>{import("../../lib/shell/roving")}</div>;`)),
+		hazard("template_substitution", ".ts",
+			tsLines("const t = `a ${import(\"../shell/roving\")} b`;"),
+			tsLines("const t = `a ${import(\"../../lib/shell/roving\")} b`;")),
+		// A template inside a substitution, each holding a quote of its own.
+		hazard("nested_template", ".ts",
+			tsLines("const n = `a ${`b ${import(\"../shell/roving\")} '`} \"`;"),
+			tsLines("const n = `a ${`b ${import(\"../../lib/shell/roving\")} '`} \"`;")),
+		// TypeScript 5.9.3's TSX lookahead: <const T,> opens a generic arrow's type parameters.
+		same("tsx_const_generic_arrow", ".tsx", tsLines(`const id = <const T,>(x: T) => x;`)),
+		same("tsx_default_generic_arrow", ".tsx", tsLines(`const g = <T = string>(x: T) => x;`)),
+		// extends followed by "=" is a JSX attribute, so this is an element, and it's is its text.
+		same("jsx_extends_attribute", ".tsx", tsLines(`const p = <Panel extends="yes">it's ok</Panel>;`)),
+		// A generic function type after ":" in a .tsx file: the element it would open never
+		// closes, so the "<" is read again as code.
+		same("type_annotation_generic", ".tsx", tsLines(`const f: <T>(x: T) => T = g;`)),
+		same("hashbang", ".ts", tsLines(`#!/usr/bin/env bun`)),
+	}
+}
+
+// R1: text that only looks like a specifier changes nothing; each decoy file keeps its blob.
+func tsDecoys() []tsRow {
+	decoy := func(name, p, text string) tsRow { return tsImporter("decoys/"+name, p, text, text) }
+	return []tsRow{
+		decoy("line_comment", tsPane, tsLines(`// import { roving } from "../shell/roving";`, `export {};`)),
+		decoy("block_comment", tsPane, tsLines(`/* import("../shell/roving") */`, `export {};`)),
+		decoy("string", tsPane, tsLines(`const s = 'import("../shell/roving")';`)),
+		decoy("template", tsPane, tsLines("const s = `require(\"../shell/roving\")`;")),
+		decoy("jsx_text", "web/src/features/inbox/pane.tsx", tsLines(`const e = <p>import "../shell/roving";</p>;`)),
+		// Read as code, the string in this regular expression would be "../shell/roving".
+		decoy("regex", tsPane, tsLines(`const re = /import("..\/shell\/roving")/;`)),
+		decoy("template_with_substitution", tsPane, tsLines("const m = await import(`../shell/${name}`);")),
+		decoy("new_url_other_base", tsPane, tsLines(`const u = new URL("../shell/roving.ts", base);`)),
+		decoy("member_require", tsPane, tsLines(`obj.require("../shell/roving");`)),
+		decoy("member_module", tsPane, tsLines(`other.module("../shell/roving", () => ({}));`)),
+		// From web/src/features/, shell/roving read as a relative path would name the moved file.
+		decoy("bare_specifier", "web/src/features/x.ts", tsLines(`import x from "shell/roving";`)),
+	}
+}
+
+// R2: a move of each source to its destination (pairs), read by every file of src.
+func tsSrcMap(pairs ...string) manifest.Manifest {
+	m := manifest.Manifest{ID: "20261210140000-resolve", Kind: manifest.FileRename, Reads: []string{"src/**"}, Writes: []string{"src"}}
+	for i := 0; i+1 < len(pairs); i += 2 {
+		m.Sources = append(m.Sources, pairs[i])
+		m.Destinations = append(m.Destinations, pairs[i+1])
+	}
+	return m
+}
+
+// The rows of R2: the candidates of a specifier, read from R2's table, each with only the file of
+// its rule in the tree; the second resolution and the nearest form; and the refusals.
+func TestRenameTypeScriptResolution(t *testing.T) {
+	lab := newTSLab(t)
+	for _, rows := range [][]tsRow{
+		tsFile(), tsEndings(), tsEndingRule(), tsAppended(), tsIndex(), tsPackageDirectory(),
+		tsDirectories(), tsURLs(), tsNearest(), tsAmbiguous(), tsMissing(), tsUnscanned(),
+	} {
+		for _, row := range rows {
+			t.Run(row.name, func(t *testing.T) { lab.run(t, row) })
+		}
+	}
+}
+
+// tsCandidate is a row of Inventory 3: the tree holds only the candidate file and src/main.ts,
+// which imports it as specifier; the move takes the candidate into src/moved/ under its own name,
+// and main.ts must hold moved, in the specifier's own form.
+func tsCandidate(name, candidate, specifier, moved string) tsRow {
+	return tsRow{
+		name:  name,
+		files: map[string]string{"src/" + candidate: tsModule(candidate), "src/main.ts": tsLines(`import "` + specifier + `";`)},
+		m:     tsSrcMap("src/"+candidate, "src/moved/"+candidate),
+		want:  map[string]string{"src/main.ts": tsLines(`import "` + moved + `";`)},
+	}
+}
+
+// R2: the file P itself, after the specifier's ?… or #… suffix is removed.
+func tsFile() []tsRow {
+	return []tsRow{
+		tsCandidate("file/styles_css", "styles.css", "./styles.css", "./moved/styles.css"),
+		tsCandidate("file/data_json", "data.json", "./data.json", "./moved/data.json"),
+		tsCandidate("file/roving_ts", "roving.ts", "./roving.ts", "./moved/roving.ts"),
+		tsCandidate("file/svg_raw_hash", "icon.svg", "./icon.svg?raw#top", "./moved/icon.svg?raw#top"),
+	}
+}
+
+// tsEndingTable is R2's table: for each ending E a specifier's path ends in, the endings its stem
+// S takes, in R2's order.
+var tsEndingTable = []struct {
+	endings, candidates []string
+}{
+	{[]string{".ts", ".d.ts", ".js"}, []string{".ts", ".tsx", ".d.ts", ".js", ".jsx"}},
+	{[]string{".tsx", ".jsx"}, []string{".tsx", ".ts", ".d.ts", ".jsx", ".js"}},
+	{[]string{".mts", ".d.mts", ".mjs"}, []string{".mts", ".d.mts", ".mjs"}},
+	{[]string{".cts", ".d.cts", ".cjs"}, []string{".cts", ".d.cts", ".cjs"}},
+	{[]string{".json"}, []string{".d.json.ts", ".json"}},
+	// Any other E, such as .css: the declaration file TypeScript names for it, S, .d, E and .ts.
+	{[]string{".css"}, []string{".d.css.ts"}},
+}
+
+// R2: one row per entry of the table, ending/<E>/<candidate>: ./a<E> names a<candidate>.
+func tsEndings() []tsRow {
+	var rows []tsRow
+	for _, line := range tsEndingTable {
+		for _, e := range line.endings {
+			for _, c := range line.candidates {
+				rows = append(rows, tsCandidate("ending/"+e+"/"+c, "a"+c, "./a"+e, "./moved/a"+e))
+			}
+		}
+	}
+	return rows
+}
+
+// R2: E is the first named ending P ends in, or the text from P's last dot on. Each row also
+// plants a file that the wrong split would name, and moves it elsewhere, so that reading it would
+// give a second text.
+func tsEndingRule() []tsRow {
+	return []tsRow{
+		// ./a.d.ts is S a and E .d.ts: it names a.ts, and not a.d.tsx, which S a.d would name.
+		{
+			name:  "ending_rule/d_ts_is_one_ending",
+			files: tsModules(map[string]string{"src/main.ts": tsLines(`import "./a.d.ts";`)}, "src/a.ts", "src/a.d.tsx"),
+			m:     tsSrcMap("src/a.ts", "src/moved/a.ts", "src/a.d.tsx", "src/other/a.d.tsx"),
+			want:  map[string]string{"src/main.ts": tsLines(`import "./moved/a.d.ts";`)},
+		},
+		// ./a.mjs is E .mjs, not .js: it names a.mts, and not a.ts, which E .js would name.
+		{
+			name:  "ending_rule/mjs_is_not_js",
+			files: tsModules(map[string]string{"src/main.ts": tsLines(`import "./a.mjs";`)}, "src/a.mts", "src/a.ts"),
+			m:     tsSrcMap("src/a.mts", "src/moved/a.mts", "src/a.ts", "src/other/a.ts"),
+			want:  map[string]string{"src/main.ts": tsLines(`import "./moved/a.mjs";`)},
+		},
+		// ./a.worker has no named ending: E is .worker, so it names a.d.worker.ts.
+		tsCandidate("ending_rule/last_dot", "a.d.worker.ts", "./a.worker", "./moved/a.worker"),
+	}
+}
+
+// tsAddedEndings are the ten endings R2 adds to P, and puts after index under the directory P.
+var tsAddedEndings = []string{".tsx", ".jsx", ".ts", ".mts", ".cts", ".mjs", ".js", ".cjs", ".json", ".d.ts"}
+
+// R2: P with each of the ten endings added.
+func tsAppended() []tsRow {
+	var rows []tsRow
+	for _, e := range tsAddedEndings {
+		rows = append(rows, tsCandidate("appended/"+e, "roving"+e, "./roving", "./moved/roving"))
+	}
+	return append(rows,
+		// A stem with a dot of its own: ./markdown-parse.worker names markdown-parse.worker.ts, and
+		// ../playwright.config names playwright.config.ts.
+		tsRow{
+			name: "appended/dotted_stem",
+			files: tsModules(map[string]string{"src/main.ts": tsLines(
+				`import type { ParsedBody } from "./markdown-parse.worker";`,
+				`import config from "../playwright.config";`)},
+				"src/markdown-parse.worker.ts", "playwright.config.ts"),
+			m: tsSrcMap("src/markdown-parse.worker.ts", "src/moved/markdown-parse.worker.ts", "playwright.config.ts", "moved/playwright.config.ts"),
+			want: map[string]string{"src/main.ts": tsLines(
+				`import type { ParsedBody } from "./moved/markdown-parse.worker";`,
+				`import config from "../moved/playwright.config";`)},
+		},
+		// After a named ending: ./a.js names a.js.ts.
+		tsCandidate("appended/after_named_ending", "a.js.ts", "./a.js", "./moved/a.js"),
+	)
+}
+
+// R2: index with each of the ten endings under the directory P; the specifier keeps naming the
+// directory.
+func tsIndex() []tsRow {
+	var rows []tsRow
+	for _, e := range tsAddedEndings {
+		rows = append(rows, tsRow{
+			name:  "index/" + e,
+			files: tsModules(map[string]string{"src/main.ts": tsLines(`import "./shell";`)}, "src/shell/index"+e),
+			m:     tsSrcMap("src/shell/index"+e, "src/moved/shell/index"+e),
+			want:  map[string]string{"src/main.ts": tsLines(`import "./moved/shell";`)},
+		})
+	}
+	return rows
+}
+
+// R2: the directory P where it holds a package.json, and no index; the source is the directory
+// itself, so the directory target moves.
+func tsPackageDirectory() []tsRow {
+	return []tsRow{{
+		name: "package_directory",
+		files: map[string]string{
+			"src/pkg/package.json": tsLines(`{"name": "pkg"}`),
+			"src/main.ts":          tsLines(`import pkg from "./pkg";`),
+		},
+		m:    tsSrcMap("src/pkg", "src/lib/pkg"),
+		want: map[string]string{"src/main.ts": tsLines(`import pkg from "./lib/pkg";`)},
+	}}
+}
+
+// R2: a specifier that ends in "/", or whose last part is "." or "..", names a directory and has
+// only its index and package directory for candidates. Each row plants the file a file reading
+// would name beside the directory, which does not move, so reading it would give a second text.
+func tsDirectories() []tsRow {
+	return []tsRow{
+		{
+			name:  "directory/trailing_slash",
+			files: tsModules(map[string]string{"src/main.ts": tsLines(`import { z } from "./z/";`)}, "src/z.ts", "src/z/index.ts"),
+			m:     tsSrcMap("src/z", "src/moved/z"),
+			want:  map[string]string{"src/main.ts": tsLines(`import { z } from "./moved/z/";`)},
+		},
+		{
+			name:  "directory/dot",
+			files: tsModules(map[string]string{"src/main.ts": tsLines(`import { x } from ".";`)}, "src.ts", "src/index.ts"),
+			m:     tsSrcMap("src/index.ts", "src/moved/index.ts"),
+			want:  map[string]string{"src/main.ts": tsLines(`import { x } from "./moved";`)},
+		},
+		{
+			name:  "directory/dotdot",
+			files: tsModules(map[string]string{"src/sub/main.ts": tsLines(`import { x } from "..";`)}, "src.ts", "src/index.ts"),
+			m:     tsSrcMap("src/index.ts", "src/moved/index.ts"),
+			want:  map[string]string{"src/sub/main.ts": tsLines(`import { x } from "../moved";`)},
+		},
+		{
+			name:  "directory/sub_dotdot",
+			files: tsModules(map[string]string{"src/main.ts": tsLines(`import { x } from "./sub/..";`)}, "src.ts", "src/index.ts"),
+			m:     tsSrcMap("src/index.ts", "src/moved/index.ts"),
+			want:  map[string]string{"src/main.ts": tsLines(`import { x } from "./moved";`)},
+		},
+	}
+}
+
+// R2: new URL(s, import.meta.url) names a file, and also the directory P where the tree holds a
+// file under it.
+func tsURLs() []tsRow {
+	dotdot := tsSrcMap("a/b/c/main.ts", "x/y/z/main.ts")
+	dotdot.Reads, dotdot.Writes = []string{"a/**"}, []string{"a", "x"}
+	contracts := tsSrcMap("contracts", "api/contracts")
+	contracts.Reads, contracts.Writes = []string{"web/**"}, []string{"contracts", "api", "web"}
+	ancestor := tsSrcMap("src", "lib")
+	ancestor.Reads, ancestor.Writes = []string{"main.ts"}, []string{"src", "lib", "main.ts"}
+	return []tsRow{
+		{
+			name:  "url/file",
+			files: tsModules(map[string]string{"src/main.ts": tsLines(`const w = new Worker(new URL("./worker.ts", import.meta.url), { type: "module" });`)}, "src/worker.ts"),
+			m:     tsSrcMap("src/worker.ts", "src/moved/worker.ts"),
+			want:  map[string]string{"src/main.ts": tsLines(`const w = new Worker(new URL("./moved/worker.ts", import.meta.url), { type: "module" });`)},
+		},
+		// In a moved file, "../.." names the directory a, which holds logo.svg and stays; it is
+		// written from the file's new directory.
+		{
+			name:  "url/dotdot_in_moved_file",
+			files: tsModules(map[string]string{"a/b/c/main.ts": tsLines(`const root = new URL("../..", import.meta.url);`)}, "a/logo.svg"),
+			m:     dotdot,
+			want:  map[string]string{"x/y/z/main.ts": tsLines(`const root = new URL("../../../a", import.meta.url);`)},
+		},
+		// A directory that is the source moves, and the specifier keeps its "/".
+		{
+			name:  "url/trailing_slash_directory",
+			files: tsModules(map[string]string{"web/src/main.ts": tsLines(`const contracts = new URL("../../contracts/", import.meta.url);`)}, "contracts/schema.json"),
+			m:     contracts,
+			want:  map[string]string{"web/src/main.ts": tsLines(`const contracts = new URL("../../api/contracts/", import.meta.url);`)},
+		},
+		// A source that holds the directory target moves it: src to lib takes src/assets along.
+		{
+			name:  "url/ancestor_source",
+			files: tsModules(map[string]string{"main.ts": tsLines(`const assets = new URL("./src/assets/", import.meta.url);`)}, "src/assets/logo.svg"),
+			m:     ancestor,
+			want:  map[string]string{"main.ts": tsLines(`const assets = new URL("./lib/assets/", import.meta.url);`)},
+		},
+		// A URL naming a directory under which the tree holds no file names nothing, not the
+		// assets.ts beside it, which moves: the specifier stays.
+		{
+			name:  "url/no_file_under_directory",
+			files: tsModules(map[string]string{"src/main.ts": tsLines(`const assets = new URL("./assets/", import.meta.url);`)}, "src/assets.ts"),
+			m:     tsSrcMap("src/assets.ts", "src/moved/assets.ts"),
+		},
+	}
+}
+
+// R1's nearest form, where the old form cannot name the new target, and R2's second resolution of
+// the text it writes.
+func tsNearest() []tsRow {
+	return []tsRow{
+		{
+			name:  "nearest/index_renamed",
+			files: tsModules(map[string]string{"src/main.ts": tsLines(`import { widget } from "./lib/widget";`)}, "src/lib/widget/index.ts"),
+			m:     tsSrcMap("src/lib/widget/index.ts", "src/lib/entry.ts"),
+			want:  map[string]string{"src/main.ts": tsLines(`import { widget } from "./lib/entry";`)},
+		},
+		{
+			name:  "nearest/js_to_mjs",
+			files: tsModules(map[string]string{"src/main.ts": tsLines(`import { a } from "./a.js";`)}, "src/a.ts"),
+			m:     tsSrcMap("src/a.ts", "src/b.mts"),
+			want:  map[string]string{"src/main.ts": tsLines(`import { a } from "./b.mjs";`)},
+		},
+		// use.ts moves into widget/, whose index.ts it names: its own directory is "./".
+		{
+			name:  "nearest/own_directory",
+			files: tsModules(map[string]string{"src/use.ts": tsLines(`import { widget } from "./widget";`)}, "src/widget/index.ts"),
+			m:     tsSrcMap("src/use.ts", "src/widget/use.ts"),
+			want:  map[string]string{"src/widget/use.ts": tsLines(`import { widget } from "./";`)},
+		},
+		// The nearest form ./b.mjs names b.mts and the b.d.mts the tree already holds.
+		{
+			name:  "nearest/names_another_file",
+			files: tsModules(map[string]string{"src/main.ts": tsLines(`import { a } from "./a.js";`)}, "src/a.ts", "src/b.d.mts"),
+			m:     tsSrcMap("src/a.ts", "src/b.mts"),
+			refusal: &tsRefusal{kind: "ambiguous-specifier", subject: "src/main.ts",
+				names: [][]string{{"./a.js"}, {"src/b.mts", "src/a.ts"}, {"src/b.d.mts"}}},
+		},
+	}
+}
+
+// R2: each candidate the tree holds is a target; targets that give two texts, and a moved tree in
+// which a specifier names other targets than the new paths of its old ones, are refused.
+func tsAmbiguous() []tsRow {
+	main := func(specifier string) map[string]string {
+		return map[string]string{"src/main.ts": tsLines(`import { foo } from "` + specifier + `";`)}
+	}
+	return []tsRow{
+		{
+			name:  "ambiguous/pair_moves_together",
+			files: tsModules(main("./ui/foo"), "src/ui/foo.ts", "src/ui/foo.tsx"),
+			m:     tsSrcMap("src/ui", "src/lib/ui"),
+			want:  map[string]string{"src/main.ts": tsLines(`import { foo } from "./lib/ui/foo";`)},
+		},
+		{
+			name:  "ambiguous/pair_untouched",
+			files: tsModules(main("./ui/foo"), "src/ui/foo.ts", "src/ui/foo.tsx", "src/other/x.ts"),
+			m:     tsSrcMap("src/other/x.ts", "src/moved/x.ts"),
+		},
+		{
+			name:  "ambiguous/pair_splits",
+			files: tsModules(main("./ui/foo"), "src/ui/foo.ts", "src/ui/foo.tsx"),
+			m:     tsSrcMap("src/ui/foo.ts", "src/lib/foo.ts"),
+			refusal: &tsRefusal{kind: "ambiguous-specifier", subject: "src/main.ts",
+				names: [][]string{{"./ui/foo"}, {"src/ui/foo.ts", "src/lib/foo.ts"}, {"src/ui/foo.tsx"}}},
+		},
+		{
+			name:  "ambiguous/destination_holds_second",
+			files: tsModules(main("./ui/foo"), "src/ui/foo.ts", "src/lib/foo.tsx"),
+			m:     tsSrcMap("src/ui/foo.ts", "src/lib/foo.ts"),
+			refusal: &tsRefusal{kind: "ambiguous-specifier", subject: "src/main.ts",
+				names: [][]string{{"./ui/foo"}, {"src/lib/foo.ts", "src/ui/foo.ts"}, {"src/lib/foo.tsx"}}},
+		},
+		{
+			name:  "ambiguous/unmoved_target_gains_second",
+			files: tsModules(main("./lib/foo"), "src/lib/foo.ts", "src/ui/foo.tsx"),
+			m:     tsSrcMap("src/ui/foo.tsx", "src/lib/foo.tsx"),
+			refusal: &tsRefusal{kind: "ambiguous-specifier", subject: "src/main.ts",
+				names: [][]string{{"./lib/foo"}, {"src/lib/foo.ts"}, {"src/lib/foo.tsx", "src/ui/foo.tsx"}}},
+		},
+		{
+			name:  "ambiguous/no_candidate_gains_one",
+			files: tsModules(main("./lib/foo"), "src/ui/foo.ts"),
+			m:     tsSrcMap("src/ui/foo.ts", "src/lib/foo.ts"),
+			refusal: &tsRefusal{kind: "ambiguous-specifier", subject: "src/main.ts",
+				names: [][]string{{"./lib/foo"}, {"src/lib/foo.ts", "src/ui/foo.ts"}}},
+		},
+	}
+}
+
+// R2: a specifier with no candidate, which the move gives none, is left as it is, also in a file
+// that moves.
+func tsMissing() []tsRow {
+	return []tsRow{{
+		name:  "missing_target_unchanged",
+		files: map[string]string{"src/ui/use.ts": tsLines(`import { gone } from "./gone";`)},
+		m:     tsSrcMap("src/ui", "src/lib/ui"),
+	}}
+}
+
+// Inventory 4: a file the scanner cannot read to its end is refused with unscanned-module, which
+// names the file and the line, 3 in each row; rows 1 to 6 name the moved foo.ts first.
+func tsUnscanned() []tsRow {
+	const head = `import { foo } from "./ui/foo";` + "\nfoo;\n"
+	plain := tsSrcMap("src/ui/foo.ts", "src/lib/foo.ts")
+	targets := tsSrcMap("src/ui/foo.ts", "src/lib/foo.ts")
+	targets.NonGoTargets, targets.Writes = []string{"scripts/**"}, []string{"src", "scripts"}
+	var rows []tsRow
+	for _, tc := range []struct {
+		name, file, content string
+		m                   manifest.Manifest
+	}{
+		{"block_comment", "src/bad.ts", head + "/* a comment with no end", plain},
+		{"single_string", "src/bad.ts", head + "const s = 'a string a line break ends\nfoo;\n", plain},
+		{"double_string", "src/bad.ts", head + "const s = \"a string a line break ends\nfoo;\n", plain},
+		{"template", "src/bad.ts", head + "const t = `a template with no end", plain},
+		{"template_substitution", "src/bad.ts", head + "const t = `a ${foo", plain},
+		{"open_bracket", "src/bad.ts", head + "function f() { return foo;", plain},
+		// No name filter skips a file before its scan: bad.ts names no moved file.
+		{"no_moved_name", "src/bad.ts", "export const a = 1;\nexport const b = 2;\nconst s = 'unterminated\n", plain},
+		// A file only non_go_targets selects is scanned, to keep rewriteText out of its specifiers.
+		{"non_go_target_only", "scripts/e2e/bad.ts", `import { foo } from "../../src/ui/foo";` + "\nfoo;\nconst s = \"unterminated\n", targets},
+	} {
+		rows = append(rows, tsRow{
+			name:    "unscanned/" + tc.name,
+			files:   map[string]string{"src/ui/foo.ts": tsModule("foo.ts"), tc.file: tc.content},
+			m:       tc.m,
+			refusal: &tsRefusal{kind: "unscanned-module", subject: tc.file, line: 3},
+		})
+	}
+	return rows
+}
