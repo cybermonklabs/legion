@@ -7,10 +7,17 @@ import {
   type StepBeforeEffects,
   stepBeforeEffects,
 } from "../../__tests__/before-effects";
-import { jump, onFakeClock, realClock, settle } from "../../__tests__/fake-clock";
+import { patchedPriority } from "../../__tests__/fake-answers/priorities";
+import { jump, onFakeClock, onRealTurns, realClock, settle } from "../../__tests__/fake-clock";
+import { received, serve } from "../../__tests__/fake-server";
 import { COMPOSING, KEY_CODE_229, pressInputMethodKey } from "../../__tests__/input-method-keys";
 import { userOnFakeClock } from "../../__tests__/user";
-import { createApiClient, priorityPatchRequest } from "../../api/client";
+import {
+  api,
+  createApiClient,
+  type FetchImplementation,
+  priorityPatchRequest,
+} from "../../api/client";
 import type { WriteAnswer } from "./field-arrival";
 import { InPlaceField, SAVE_AFTER_MS } from "./InPlaceField";
 
@@ -78,38 +85,86 @@ test("a text written elsewhere replaces what a field the reader is not holding s
 // comes when the row moves it past `SAVE_AFTER_MS` and never between two keys of the typing. The
 // server's text stays the old one throughout, as it does while the rested write's answer is out.
 test("a text written when the typing rested is not written again when the field is left", async () => {
+  serve("patch", "/api/v2/priorities/{id}", ({ body }) =>
+    patchedPriority({ title: body.title ?? "Old name" })
+  );
   await onFakeClock(async () => {
     const user = userOnFakeClock();
-    const writes: string[] = [];
+    let pressed = 0;
     const view = render(
-      <InPlaceField label="Title" onSave={(next) => void writes.push(next)} value="Old name" />
+      <InPlaceField
+        label="Title"
+        onSave={(title) => {
+          pressed += 1;
+          void api.send(priorityPatchRequest("rocq-lean", { title }), { key: `press-${pressed}` });
+        }}
+        value="Old name"
+      />
     );
-    const field = within(view.container).getByRole("textbox", { name: "Title" });
+    const field = within(view.container).getByRole("textbox", {
+      name: "Title",
+    }) as HTMLInputElement;
     await user.clear(field);
     await user.type(field, "New name");
-    expect(writes).toEqual([]);
+    expect(field.value).toBe("New name");
+    expect(received({ method: "patch", route: "/api/v2/priorities/{id}" })).toEqual([]);
     await jump(SAVE_AFTER_MS);
-    expect(writes).toEqual(["New name"]);
+    await onRealTurns(
+      () => received({ method: "patch", route: "/api/v2/priorities/{id}" }).length === 1,
+      "rested priority write"
+    );
+    expect(field.value).toBe("New name");
+    expect(
+      received({ method: "patch", route: "/api/v2/priorities/{id}" }).map((request) => request.body)
+    ).toEqual([{ title: "New name" }]);
     await user.tab();
-    expect(writes).toEqual(["New name"]);
+    await settle();
+    expect(field.value).toBe("New name");
+    expect(
+      received({ method: "patch", route: "/api/v2/priorities/{id}" }).map((request) => request.body)
+    ).toEqual([{ title: "New name" }]);
     view.unmount();
   });
 });
 
 test("a text changed after the typing rested is written when the field is left", async () => {
+  serve("patch", "/api/v2/priorities/{id}", ({ body }) =>
+    patchedPriority({ title: body.title ?? "Old name" })
+  );
   await onFakeClock(async () => {
     const user = userOnFakeClock();
-    const writes: string[] = [];
+    let pressed = 0;
     const view = render(
-      <InPlaceField label="Title" onSave={(next) => void writes.push(next)} value="Old name" />
+      <InPlaceField
+        label="Title"
+        onSave={(title) => {
+          pressed += 1;
+          void api.send(priorityPatchRequest("rocq-lean", { title }), { key: `press-${pressed}` });
+        }}
+        value="Old name"
+      />
     );
-    const field = within(view.container).getByRole("textbox", { name: "Title" });
+    const field = within(view.container).getByRole("textbox", {
+      name: "Title",
+    }) as HTMLInputElement;
     await user.clear(field);
     await user.type(field, "New");
     await jump(SAVE_AFTER_MS);
+    await onRealTurns(
+      () => received({ method: "patch", route: "/api/v2/priorities/{id}" }).length === 1,
+      "rested priority write"
+    );
+    expect(field.value).toBe("New");
     await user.type(field, " name");
     await user.tab();
-    expect(writes).toEqual(["New", "New name"]);
+    await onRealTurns(
+      () => received({ method: "patch", route: "/api/v2/priorities/{id}" }).length === 2,
+      "leave priority write"
+    );
+    expect(field.value).toBe("New name");
+    expect(
+      received({ method: "patch", route: "/api/v2/priorities/{id}" }).map((request) => request.body)
+    ).toEqual([{ title: "New" }, { title: "New name" }]);
     view.unmount();
   });
 });
@@ -312,13 +367,20 @@ test("the page going while the typing waits writes it, once", async () => {
 // closed tab to make it again, so it is let finish as the page goes (`keepalive`), its key and all
 // (R14). A write made while the page stays - the reader leaving the field by Enter - is not: a
 // reload makes it again under its key, as it makes every write (`api/client.ts`'s `send`).
+// Bun 1.4.4's `Request` does not implement `keepalive`, so MSW's `FetchInterceptor` drops
+// `init.keepalive`; the pass-through wrapper below observes `init?.keepalive` and gives no
+// Dispatch answer of its own, so every response still comes from and is checked by the fake server.
 test("the write the page going makes is let finish as the page goes, and one made while the page stays is not", async () => {
+  serve("patch", "/api/v2/priorities/{id}", ({ body }) =>
+    patchedPriority({ title: body.title ?? "Old name" })
+  );
   const user = userEvent.setup({ delay: null });
-  const sent: RequestInit[] = [];
-  const client = createApiClient(async (_path, init) => {
-    sent.push(init ?? {});
-    return Response.json({});
-  });
+  const keepalives: (boolean | undefined)[] = [];
+  const keepaliveObserver: FetchImplementation = (input, init) => {
+    keepalives.push(init?.keepalive);
+    return fetch(input, init);
+  };
+  const client = createApiClient(keepaliveObserver);
   let pressed = 0;
   const view = render(
     <InPlaceField
@@ -330,37 +392,48 @@ test("the write the page going makes is let finish as the page goes, and one mad
       value="Old name"
     />
   );
-  const field = within(view.container).getByRole("textbox", { name: "Title" });
-  await onFakeClock(async () => {
-    await user.type(field, ", left{Enter}");
-    await user.type(field, ", gone");
-    act(() => {
-      window.dispatchEvent(new Event("pagehide"));
+  const field = within(view.container).getByRole("textbox", { name: "Title" }) as HTMLInputElement;
+  try {
+    await onFakeClock(async () => {
+      await user.type(field, ", left{Enter}");
+      await user.type(field, ", gone");
+      act(() => {
+        window.dispatchEvent(new Event("pagehide"));
+      });
+      await onRealTurns(
+        () => received({ method: "patch", route: "/api/v2/priorities/{id}" }).length === 2,
+        "pagehide priority write"
+      );
     });
-    await settle();
-  });
-  view.unmount();
-  expect(
-    sent.map((init) => ({
-      body: init.body,
-      key: new Headers(init.headers).get("Idempotency-Key"),
-      keepalive: init.keepalive,
-      method: init.method,
-    }))
-  ).toEqual([
-    {
-      body: JSON.stringify({ title: "Old name, left" }),
-      key: "press-1",
-      keepalive: undefined,
-      method: "PATCH",
-    },
-    {
-      body: JSON.stringify({ title: "Old name, left, gone" }),
-      key: "press-2",
-      keepalive: true,
-      method: "PATCH",
-    },
-  ]);
+    expect(field.value).toBe("Old name, left, gone");
+    expect(
+      received({ method: "patch", route: "/api/v2/priorities/{id}" }).map(
+        ({ body, idempotencyKey, method, path }) => ({
+          body,
+          idempotencyKey,
+          method,
+          path,
+        })
+      )
+    ).toEqual([
+      {
+        body: { title: "Old name, left" },
+        idempotencyKey: "press-1",
+        method: "PATCH",
+        path: "/api/v2/priorities/rocq-lean",
+      },
+      {
+        body: { title: "Old name, left, gone" },
+        idempotencyKey: "press-2",
+        method: "PATCH",
+        path: "/api/v2/priorities/rocq-lean",
+      },
+    ]);
+    expect(keepalives).toEqual([undefined, true]);
+  } finally {
+    window.dispatchEvent(new Event("pageshow"));
+    view.unmount();
+  }
 });
 
 // The Enter that ends an input method's composition - of Japanese, Chinese or Korean - takes the

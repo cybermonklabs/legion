@@ -1,16 +1,24 @@
-import { beforeAll, expect, jest, spyOn, test } from "bun:test";
+import { beforeAll, expect, spyOn, test } from "bun:test";
 import { DELIVERY_DUPLICATE_WINDOW_MS } from "@legion/contracts/dispatch-api-constants";
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import { act, render, screen, waitFor, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { MemoryRouter, Route, Routes } from "react-router-dom";
-import { realClock, tick } from "../../__tests__/fake-clock";
+import { agentsPage } from "../../__tests__/fake-answers/agents";
+import { asksPage } from "../../__tests__/fake-answers/asks";
+import {
+  type ReceivedRequest,
+  received,
+  serve,
+  serveError,
+  serveHeld,
+} from "../../__tests__/fake-server";
 import { pressHeld } from "../../__tests__/held-press";
 import { keyedAttempt } from "../../__tests__/keyed-attempt";
 import { messageCorrectionFields } from "../../__tests__/message-fixture";
-import { answerAgentStates } from "../../__tests__/send-answers";
+import { emptyPage } from "../../__tests__/network";
 import { wholeText } from "../../__tests__/whole-text";
-import { ApiError, api } from "../../api/client";
+import { api } from "../../api/client";
 import type {
   Agent,
   BroadcastExclusion,
@@ -19,6 +27,8 @@ import type {
   MessageDelivery,
 } from "../../api/types";
 import { warmMarkdownRenderer } from "../refs/markdown-engine";
+import { Sidebar } from "../sidebar/Sidebar";
+import { writesOf } from "../writes/write-store";
 import { BroadcastPage } from "./BroadcastPage";
 import { messageDeliveryFields } from "./delivery-fixture";
 import { type MarkFields, markOf, marksOf } from "./marks-fixture";
@@ -90,27 +100,13 @@ function broadcast(deliveries: MessageDelivery[]): BroadcastRead {
   };
 }
 
-function renderBroadcast(
-  read: BroadcastRead,
-  state?: { excluded: readonly BroadcastExclusion[] },
-  agentState: Readonly<Record<string, MarkFields>> = {},
-  markRefused = false
-) {
+function renderBroadcast(read: BroadcastRead, state?: { excluded: readonly BroadcastExclusion[] }) {
   const getBroadcast = spyOn(api, "getBroadcast").mockResolvedValue(read);
   const listAgents = spyOn(api, "listAgents").mockResolvedValue(agents);
   const createMessageDelivery = spyOn(api, "createMessageDelivery").mockResolvedValue(
     attempt({ attempt: 2, state: "sent" })
   );
-  const getMyAgentState = spyOn(api, "getMyAgentState").mockResolvedValue(
-    marksOf("agent", agentState)
-  );
-  const putAgentState = markRefused
-    ? answerAgentStates().mockRejectedValue(
-        new ApiError(400, { code: "STATE_INPUT", error: "an old server's refusal" })
-      )
-    : answerAgentStates().mockResolvedValue(
-        markOf("agent", "planner-session", { unread_replies: 0 })
-      );
+  const getMyAgentState = spyOn(api, "getMyAgentState").mockResolvedValue({});
   const queryClient = new QueryClient({ defaultOptions: { queries: { retry: false } } });
   const view = render(
     <MemoryRouter initialEntries={[{ pathname: "/agents/broadcasts/broadcast-1", state }]}>
@@ -123,10 +119,7 @@ function renderBroadcast(
   );
   return {
     createMessageDelivery,
-    putAgentState,
-    queryClient,
     restore: () => {
-      putAgentState.mockRestore();
       getMyAgentState.mockRestore();
       createMessageDelivery.mockRestore();
       listAgents.mockRestore();
@@ -153,9 +146,9 @@ function threadMessage(id: string, author: Message["author"], body: string): Mes
 }
 
 /** A broadcast whose one recipient's thread holds two answers from the session and the viewer's
- *  own follow-up between them. */
-function answeredBroadcast(): BroadcastRead {
-  const read = broadcast([attempt({ envelope_id: "e1", state: "sent" })]);
+ *  own follow-up between them, its one attempt sent with `delivered` beside. */
+function answeredBroadcast(delivered: Partial<MessageDelivery> = {}): BroadcastRead {
+  const read = broadcast([attempt({ envelope_id: "e1", state: "sent", ...delivered })]);
   const [recipient] = read.recipients ?? [];
   if (recipient === undefined) throw new Error("the fixture has no recipient");
   const session = { id: "planner-session", kind: "session" } as const;
@@ -174,25 +167,89 @@ function answeredBroadcast(): BroadcastRead {
   };
 }
 
+/** Serves alice's marks of the sessions, `GET /api/v2/me/marks?kind=agent`: the fields each mark
+ *  holds, by session. */
+function serveAgentMarks(agentState: Readonly<Record<string, MarkFields>>): void {
+  const items = Object.values(marksOf("agent", agentState));
+  serve(
+    "get",
+    "/api/v2/me/marks",
+    { ...emptyPage, items, total: items.length },
+    { when: ({ query }) => query.kind === "agent" }
+  );
+}
+
+/**
+ * `read` at broadcast-1 beside the navigation, whose Agents entry counts the replies alice has
+ * not read, as the app lays them out, with every answer Dispatch's own: the broadcast, the live
+ * sessions, alice's marks of them (`agentState`) and the navigation's reads of her asks and
+ * pinned issues.
+ */
+function renderServedBroadcast(
+  read: BroadcastRead,
+  agentState: Readonly<Record<string, MarkFields>>
+) {
+  serve("get", "/api/v2/broadcasts/{id}", read);
+  serve("get", "/api/v2/agents", agentsPage({ items: agents, total: agents.length }));
+  serveAgentMarks(agentState);
+  serve("get", "/api/v2/asks", asksPage());
+  serve("get", "/api/v2/issues", emptyPage);
+  const queryClient = new QueryClient({ defaultOptions: { queries: { retry: false } } });
+  const view = render(
+    <MemoryRouter initialEntries={["/agents/broadcasts/broadcast-1"]}>
+      <QueryClientProvider client={queryClient}>
+        <Sidebar user={{ event_head: "0", kind: "user", login: "alice" }} />
+        <Routes>
+          <Route element={<BroadcastPage />} path="/agents/broadcasts/:id" />
+        </Routes>
+      </QueryClientProvider>
+    </MemoryRouter>
+  );
+  return { queryClient, view };
+}
+
+/** The navigation's Agents entry, which wears the badge of the replies alice has not read. */
+function agentsLink(): HTMLElement {
+  return screen.getByRole("link", { name: /^Agents/ });
+}
+
+/** The marks of the Planner's replies Dispatch received, each attempt one, in order. */
+function plannerMarks(): ReceivedRequest[] {
+  return received({ method: "patch", route: "/api/v2/me/marks/{kind}/{id}" });
+}
+
+/** The one mark the row's answers make: the session's two answers by id, and not the viewer's
+ *  follow-up between them. */
+const answersMark = expect.objectContaining({
+  body: { read_replies: ["answer-1", "answer-2"] },
+  idempotencyKey: expect.any(String),
+  params: { id: "planner-session", kind: "agent" },
+});
+
 // The page shows a recipient's whole thread, which holds the viewer's own follow-ups beside the
 // session's answers. The read marks the session's messages alone: the server refuses an id the
 // session did not write, and one such id in the list would leave every answer on the page unread.
 test("opening a broadcast marks the recipient's answers read by id, and only the session's own", async () => {
-  const page = renderBroadcast(answeredBroadcast(), undefined, {
+  const mark = serveHeld("patch", "/api/v2/me/marks/{kind}/{id}");
+  const page = renderServedBroadcast(answeredBroadcast(), {
     "planner-session": { unread_replies: 2 },
   });
   try {
-    await waitFor(() =>
-      expect(page.putAgentState).toHaveBeenCalledWith(
-        "planner-session",
-        { read_replies: ["answer-1", "answer-2"] },
-        expect.objectContaining({ key: expect.any(String) })
-      )
-    );
-    expect(page.putAgentState).toHaveBeenCalledTimes(1);
+    const row = await screen.findByRole("article", { name: "Planner" });
+    expect(await within(row).findByText("Standing down.")).toBeInTheDocument();
+    expect(within(row).getByText("Green.")).toBeInTheDocument();
+    // While the mark is out, both answers are still unread.
+    await waitFor(() => expect(agentsLink()).toHaveTextContent("New replies 2"));
+    await mark.arrived();
+
+    // Dispatch takes the mark: its answer, and every read of the marks after it, count no reply
+    // of the Planner's unread.
+    serveAgentMarks({ "planner-session": { unread_replies: 0 } });
+    await act(async () => mark.release(markOf("agent", "planner-session", { unread_replies: 0 })));
+    await waitFor(() => expect(agentsLink().textContent).toBe("Agents"));
+    expect(plannerMarks()).toEqual([answersMark]);
   } finally {
     page.view.unmount();
-    page.restore();
   }
 });
 
@@ -200,22 +257,37 @@ test("opening a broadcast marks the recipient's answers read by id, and only the
 // the row waits for the unread count or the replies it shows to change. A refetch of the broadcast
 // renders the same replies in a new array, as every render does, and sends nothing more.
 test("a refused mark is sent once and then left alone, however often the row re-renders", async () => {
-  jest.useFakeTimers();
-  const page = renderBroadcast(
-    answeredBroadcast(),
-    undefined,
-    { "planner-session": { unread_replies: 2 } },
-    true
-  );
+  serveError("patch", "/api/v2/me/marks/{kind}/{id}", 400, {
+    code: "INVALID_STATE",
+    error: "an old server's refusal",
+  });
+  const page = renderServedBroadcast(answeredBroadcast(), {
+    "planner-session": { unread_replies: 2 },
+  });
+  /** Whether the page holds no write: a refused mark is let go, never shown. */
+  const noWriteOut = () => expect(writesOf(page.queryClient).rows()).toEqual([]);
   try {
-    await waitFor(() => expect(page.putAgentState).toHaveBeenCalledTimes(1));
-    await page.queryClient.invalidateQueries({ queryKey: ["broadcast"] });
-    await tick(500);
-    expect(page.putAgentState).toHaveBeenCalledTimes(1);
+    const row = await screen.findByRole("article", { name: "Planner" });
+    expect(await within(row).findByText("Green.")).toBeInTheDocument();
+    await waitFor(() => expect(plannerMarks()).toHaveLength(1));
+    await waitFor(noWriteOut);
+
+    // The session's receipt lands: the broadcast read again says it took the message as its own
+    // turn, so the row draws again, with the same replies in a new array. The refused mark is not
+    // sent again, and the answers stay unread.
+    serve(
+      "get",
+      "/api/v2/broadcasts/{id}",
+      answeredBroadcast({ accepted_as: "user_turn", accepted_at: new Date().toISOString() })
+    );
+    await act(() => page.queryClient.invalidateQueries({ queryKey: ["broadcast"] }));
+    expect(received({ method: "get", route: "/api/v2/broadcasts/{id}" })).toHaveLength(2);
+    await waitFor(noWriteOut);
+    expect(within(row).getByText("Green.")).toBeInTheDocument();
+    expect(agentsLink()).toHaveTextContent("New replies 2");
+    expect(plannerMarks()).toEqual([answersMark]);
   } finally {
-    realClock();
     page.view.unmount();
-    page.restore();
   }
 });
 

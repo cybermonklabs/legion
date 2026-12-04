@@ -1,16 +1,14 @@
 import { afterEach, expect, jest, test } from "bun:test";
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import { act, render } from "@testing-library/react";
-import { http } from "msw";
 import type { ReactNode } from "react";
 
 import { jump } from "../../__tests__/fake-clock";
+import { received, serve } from "../../__tests__/fake-server";
 import { dwellOn, installIntersectionObserver } from "../../__tests__/intersection-observer";
-import { keyedAttempt } from "../../__tests__/keyed-attempt";
-import { answerRequests } from "../../__tests__/network";
-import { answerThreadReads } from "../../__tests__/send-answers";
 import { myRepliesOwnerQuery, whoAmIQuery } from "../../api/queries";
 import type { MyReplyRow, MyThreadsV2 } from "../../api/types";
+import { markOf } from "../agents/marks-fixture";
 import { replyRow as row } from "./replies-fixture";
 import { useMarkThreadRead } from "./useMarkThreadRead";
 
@@ -36,12 +34,26 @@ function Thread({ at, threadId }: { at: string | undefined; threadId: string }):
   );
 }
 
-/** The unread set and the viewer are already cached, so the hook decides at once. */
+/** Each thread read mark the fake server received, in order: the thread it names, its body and
+ *  whether it went under a key (`Idempotency-Key`), as every attempt of a press does. */
+function marks() {
+  return received({ method: "patch", route: "/api/v2/me/marks/{kind}/{id}" }).map(
+    ({ body, idempotencyKey, params }) => ({
+      body,
+      keyed: idempotencyKey !== undefined,
+      mark: `${params.kind}/${params.id}`,
+    })
+  );
+}
+
+/** The unread set and the viewer are already cached, so the hook decides at once. Each mark is
+ *  answered as Dispatch answers one: with the thread's mark. */
 function renderThread(set: MyThreadsV2, props: { at: string | undefined; threadId: string }) {
   // A mark that lands invalidates the owner's unread set, so the hook reads it again over HTTP;
   // the shell's answer is an empty page, which would retire a thread this test still holds
   // unread. The set under test is what that read answers, as the server's would.
-  answerRequests(http.get("/api/v2/me/threads", () => Response.json(set)));
+  serve("get", "/api/v2/me/threads", set);
+  serve("patch", "/api/v2/me/marks/{kind}/{id}", ({ params }) => markOf("thread", params.id));
   const queryClient = new QueryClient({
     defaultOptions: {
       mutations: { retry: false },
@@ -68,7 +80,6 @@ function renderThread(set: MyThreadsV2, props: { at: string | undefined; threadI
 test("a thread outside the viewer's unread set is never watched or marked", async () => {
   jest.useFakeTimers();
   const screen = installIntersectionObserver();
-  const mark = answerThreadReads().mockResolvedValue(undefined);
   const { view } = renderThread(unreadSet([row("other-thread")]), {
     at: "2026-10-12T00:00:00Z",
     threadId: "thread-1",
@@ -77,10 +88,9 @@ test("a thread outside the viewer's unread set is never watched or marked", asyn
     const newest = view.getByTestId("newest");
     expect(screen.observed()).not.toContain(newest);
     await dwellOn(screen, newest);
-    expect(mark).not.toHaveBeenCalled();
+    expect(marks()).toEqual([]);
   } finally {
     view.unmount();
-    mark.mockRestore();
     screen.restore();
   }
 });
@@ -88,7 +98,6 @@ test("a thread outside the viewer's unread set is never watched or marked", asyn
 test("an unread thread is marked through its newest reply once that reply dwells, once per reply", async () => {
   jest.useFakeTimers();
   const screen = installIntersectionObserver();
-  const mark = answerThreadReads().mockResolvedValue(undefined);
   const first = "2026-10-12T00:00:00.123456Z";
   const second = "2026-10-12T00:05:00Z";
   const { rerender, view } = renderThread(unreadSet([row("thread-1")]), {
@@ -102,25 +111,27 @@ test("an unread thread is marked through its newest reply once that reply dwells
     act(() => {
       jest.advanceTimersByTime(999);
     });
-    expect(mark).not.toHaveBeenCalled();
+    expect(marks()).toEqual([]);
     await jump(1);
-    expect(mark.mock.calls).toEqual([["thread-1", { read_through: first }, keyedAttempt]]);
+    expect(marks()).toEqual([
+      { body: { read_through: first }, keyed: true, mark: "thread/thread-1" },
+    ]);
 
     // The same reply seen again sends nothing more.
     act(() => screen.hide(newest));
     await dwellOn(screen, newest);
-    expect(mark).toHaveBeenCalledTimes(1);
+    expect(marks()).toHaveLength(1);
 
-    // A newer reply is a new mark, through its own timestamp.
+    // A newer reply is a new mark, through its own timestamp; a mark of the same reply seen
+    // again, had one gone out, would stand before it.
     rerender({ at: second, threadId: "thread-1" });
     await dwellOn(screen, view.getByTestId("newest"));
-    expect(mark.mock.calls).toEqual([
-      ["thread-1", { read_through: first }, keyedAttempt],
-      ["thread-1", { read_through: second }, keyedAttempt],
+    expect(marks()).toEqual([
+      { body: { read_through: first }, keyed: true, mark: "thread/thread-1" },
+      { body: { read_through: second }, keyed: true, mark: "thread/thread-1" },
     ]);
   } finally {
     view.unmount();
-    mark.mockRestore();
     screen.restore();
   }
 });
@@ -130,19 +141,17 @@ test("an unread thread is marked through its newest reply once that reply dwells
 test("an owner with more unread threads than its set holds watches every thread", async () => {
   jest.useFakeTimers();
   const screen = installIntersectionObserver();
-  const mark = answerThreadReads().mockResolvedValue(undefined);
   const { view } = renderThread(unreadSet([row("other-thread")], 201), {
     at: "2026-10-12T00:00:00Z",
     threadId: "thread-1",
   });
   try {
     await dwellOn(screen, view.getByTestId("newest"));
-    expect(mark.mock.calls).toEqual([
-      ["thread-1", { read_through: "2026-10-12T00:00:00Z" }, keyedAttempt],
+    expect(marks()).toEqual([
+      { body: { read_through: "2026-10-12T00:00:00Z" }, keyed: true, mark: "thread/thread-1" },
     ]);
   } finally {
     view.unmount();
-    mark.mockRestore();
     screen.restore();
   }
 });

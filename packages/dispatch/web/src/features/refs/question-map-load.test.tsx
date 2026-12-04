@@ -1,11 +1,11 @@
-import { afterEach, beforeAll, beforeEach, expect, jest, type Mock, spyOn, test } from "bun:test";
+import { afterEach, beforeAll, beforeEach, expect, jest, test } from "bun:test";
 import { focusManager, type QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import { act, type RenderResult, render } from "@testing-library/react";
 import type { ReactNode } from "react";
 import { MemoryRouter } from "react-router-dom";
 
-import { realClock, tick } from "../../__tests__/fake-clock";
-import { api } from "../../api/client";
+import { onRealTurns, realClock, tick } from "../../__tests__/fake-clock";
+import { received, serve } from "../../__tests__/fake-server";
 import { eventRefreshTargets } from "../../api/event-refresh";
 import {
   MIN_REFETCH_INTERVAL_MS,
@@ -26,12 +26,15 @@ import type { TextSource } from "./text-references";
  * `#q2` and `#6224`; 5 comments of CORE-2 bound to document E, whose `copy` block is a copy of D's
  * ask; and 5 comments of CORE-3 bound to document F, which declares no question. Each row
  * refreshes the page for one event as the feed does (`eventRefreshTargets`, then
- * `refreshQueries`), runs the scheduler's timers, and counts the page's calls of
- * `GET /api/v2/asks?source=<kind>:<id>`.
+ * `refreshQueries`), runs the scheduler's timers, and counts the requests
+ * `GET /api/v2/asks?source=<kind>:<id>` the fake server received.
  *
  * The page runs on the app's client (`appClient`: a 30 s `staleTime`, a fetch on window focus
  * once stale), on the fake clock, so the scheduler's one-second interval
  * (`MIN_REFETCH_INTERVAL_MS`) and the app's staleness are moved through and never waited for.
+ * A read reaches the fake server and answers on turns of the real event loop, which the fake
+ * clock leaves alone, so each step that sends reads then takes those turns until none is out
+ * (`readsAnswered`).
  */
 
 beforeAll(async () => {
@@ -105,10 +108,11 @@ function PageView({ client, without }: { client: QueryClient; without?: string }
 
 interface Page {
   readonly client: QueryClient;
-  readonly getAsk: Mock<typeof api.getAsk>;
-  readonly getReferenceQuestions: Mock<typeof api.getReferenceQuestions>;
   /** The map the server answers for each document, which a row may change. */
   readonly maps: Record<string, WholeList<"/api/v2/asks">>;
+  /** How many question-map reads and ask reads the server had received when the page had drawn
+   *  every text's links: a row counts only what its own event sends after them. */
+  readonly drawnAfter: { readonly asks: number; readonly maps: number };
   readonly view: RenderResult;
   close(): void;
 }
@@ -129,17 +133,47 @@ function linksBySource(container: HTMLElement): Record<string, (string | null)[]
 const byKindAndId = (one: readonly string[], other: readonly string[]): number =>
   `${one[0]} ${one[1]}`.localeCompare(`${other[0]} ${other[1]}`);
 
-function expectCalls(page: Page, expected: readonly string[][]): void {
-  const calls = page.getReferenceQuestions.mock.calls
-    .map(([kind, id]): string[] => [kind, id])
+/** The question-map reads the fake server received from the `from`th on, each as the
+ *  `[kind, id]` of the source it names, in the order compared by `byKindAndId`. */
+function mapReads(from = 0): string[][] {
+  return received({ method: "get", route: "/api/v2/asks" })
+    .slice(from)
+    .map(({ query }): string[] => String(query.source).split(":"))
     .sort(byKindAndId);
-  expect(calls, `the page made ${calls.length} question-map calls`).toEqual(
+}
+
+/** The ask reads the fake server received from the `from`th on, each as the ask's id. */
+function askReads(from = 0): string[] {
+  return received({ method: "get", route: "/api/v2/asks/{id}" })
+    .slice(from)
+    .map(({ params }) => params.id ?? "");
+}
+
+function expectMapReads(page: Page, expected: readonly string[][]): void {
+  const reads = mapReads(page.drawnAfter.maps);
+  expect(reads, `the page made ${reads.length} question-map reads`).toEqual(
     [...expected].sort(byKindAndId)
   );
 }
 
-/** Opens the page, waits until each text has drawn its links from its reads, and clears the
- *  spies, so a row counts only what its own event sends. */
+/** Takes turns of the real event loop until no read the page sent is out. */
+async function readsAnswered(client: QueryClient): Promise<void> {
+  await onRealTurns(() => client.isFetching() === 0, "every read the page sent answered", {
+    state: () => `${client.isFetching()} reads out`,
+  });
+}
+
+/** The links every text draws once its reads have answered: each text of D and E links its one
+ *  `#id` to the source ask, and no text of F anything. */
+const DRAWN_LINKS = Object.fromEntries(
+  TEXTS.map((source) => [
+    source.id,
+    source.issue === "CORE-3" ? [] : [`/issues/CORE-1/asks/${SOURCE_ASK}`],
+  ])
+);
+
+/** Opens the page, its every read answered by the fake server, and waits until each text has
+ *  drawn its links from its reads. */
 async function openPage(): Promise<Page> {
   const maps: Record<string, WholeList<"/api/v2/asks">> = {
     "doc-d": questionsRead(
@@ -152,63 +186,52 @@ async function openPage(): Promise<Page> {
     ),
     "doc-f": questionsRead([], "doc-f"),
   };
-  const getReferenceQuestions = spyOn(api, "getReferenceQuestions").mockImplementation(
-    async (kind, id) => {
-      const map = maps[documentOf(kind, id)];
-      if (map === undefined) {
-        throw new Error(`no map for ${kind} ${id}`);
-      }
-      return structuredClone(map);
+  serve("get", "/api/v2/asks", ({ query }) => {
+    const [kind = "", id = ""] = String(query.source).split(":");
+    const map = maps[documentOf(kind, id)];
+    if (map === undefined) {
+      throw new Error(`no map for ${kind} ${id}`);
     }
-  );
+    return structuredClone(map);
+  });
   // The ask an `#id` names, which its link reads to title itself.
-  const getAsk = spyOn(api, "getAsk").mockImplementation(async (id) =>
-    askWithThread({ block_id: "q2", created_at: "2026-11-29T00:00:00Z", id })
+  serve("get", "/api/v2/asks/{id}", ({ params }) =>
+    askWithThread({ block_id: "q2", created_at: "2026-11-29T00:00:00Z", id: params.id })
   );
   const client = appClient();
   // The feed starts the scheduler's record of each fetch as it subscribes (`useEventFeed`).
   trackQueryFetches(client);
   const view = render(<PageView client={client} />);
-  const page: Page = {
-    client,
-    close: () => {
-      act(() => view.unmount());
-      client.clear();
-      getReferenceQuestions.mockRestore();
-      getAsk.mockRestore();
-    },
-    getAsk,
-    getReferenceQuestions,
-    maps,
-    view,
+  const close = () => {
+    act(() => view.unmount());
+    client.clear();
   };
   try {
     await tick(200, 10);
     // The control of every row: the page drew each text's link from a read of its own source,
-    // so a row that counts no call counts it over 50 mounted reads. Each text of D and E links
-    // its one `#id`, and no text of F anything.
-    expect(linksBySource(view.container), "the page drew each text's #id").toEqual(
-      Object.fromEntries(
-        TEXTS.map((source) => [
-          source.id,
-          source.issue === "CORE-3" ? [] : [`/issues/CORE-1/asks/${SOURCE_ASK}`],
-        ])
-      )
+    // so a row that counts no read counts it over 50 mounted reads.
+    await onRealTurns(
+      () =>
+        client.isFetching() === 0 &&
+        JSON.stringify(linksBySource(view.container)) === JSON.stringify(DRAWN_LINKS),
+      "the page drew each text's #id from its answered reads",
+      { state: () => `${client.isFetching()} reads out` }
     );
-    const sources = getReferenceQuestions.mock.calls
-      .map(([kind, id]): string[] => [kind, id])
-      .filter(([kind]) => kind === "comment")
-      .sort(byKindAndId);
-    expect(sources, "the page read the question map of each text's source").toEqual(
-      TEXTS.map((source): string[] => [source.kind, source.id]).sort(byKindAndId)
-    );
+    expect(
+      mapReads().filter(([kind]) => kind === "comment"),
+      "the page read the question map of each text's source"
+    ).toEqual(TEXTS.map((source): string[] => [source.kind, source.id]).sort(byKindAndId));
   } catch (error) {
-    page.close();
+    close();
     throw error;
   }
-  getReferenceQuestions.mockClear();
-  getAsk.mockClear();
-  return page;
+  return {
+    client,
+    close,
+    drawnAfter: { asks: askReads().length, maps: mapReads().length },
+    maps,
+    view,
+  };
 }
 
 let sequence = 0;
@@ -243,11 +266,12 @@ function versionOf(document: string, issue: string): DispatchEvent {
   );
 }
 
-/** Refreshes the page for `event` as the feed does, and runs the scheduler's timers past its
- *  interval, so every read the event asks for has been sent and has answered. */
+/** Refreshes the page for `event` as the feed does, runs the scheduler's timers past its
+ *  interval, and lets every read the event asked for reach the server and answer. */
 async function deliver(page: Page, event: DispatchEvent): Promise<void> {
   act(() => refreshQueries(page.client, eventRefreshTargets(event, "alice")));
   await tick(MIN_REFETCH_INTERVAL_MS + 100, 100);
+  await readsAnswered(page.client);
 }
 
 for (const row of [
@@ -388,7 +412,7 @@ for (const row of [
     const page = await openPage();
     try {
       await deliver(page, row.event);
-      expectCalls(page, row.expected);
+      expectMapReads(page, row.expected);
     } finally {
       page.close();
     }
@@ -407,7 +431,7 @@ test("a version that moves q2 to another ask relinks #q2 after one read", async 
     for (const source of BOUND_TO_D) {
       expect(links[source.id], `the #q2 of ${source.id}`).toEqual(["/issues/CORE-1/asks/ask-2"]);
     }
-    expectCalls(page, [["artifact", "doc-d"]]);
+    expectMapReads(page, [["artifact", "doc-d"]]);
   } finally {
     page.close();
   }
@@ -415,15 +439,30 @@ test("a version that moves q2 to another ask relinks #q2 after one read", async 
 
 test("a window focus 31 s after the page loaded reads no question map", async () => {
   const page = await openPage();
+  // Each text of D and E draws its one `#id` as the question of the ask it names.
+  const drawnQuestions = TEXTS.filter((source) => source.issue !== "CORE-3").map(
+    () => "Which way round?"
+  );
+  const questions = () =>
+    [...page.view.container.querySelectorAll("a[data-dispatch-ref]")].map(
+      (link) => link.textContent
+    );
   try {
+    expect(questions()).toEqual(drawnQuestions);
     act(() => focusManager.setFocused(false));
     await tick(31_000);
     act(() => focusManager.setFocused(true));
     await tick(100, 10);
+    await readsAnswered(page.client);
     // The row's control: the ask each link reads keeps the app's staleness, so the focus, 31 s
     // past it, read it again. The question maps beside it are held.
-    expect(page.getAsk, "the focus reached the page's reads").toHaveBeenCalled();
-    expectCalls(page, []);
+    expect(askReads(page.drawnAfter.asks), "the focus reached the page's reads").toEqual([
+      SOURCE_ASK,
+    ]);
+    expectMapReads(page, []);
+    // Each `#id` still names the ask the map settled it into, by that ask's question.
+    expect(linksBySource(page.view.container)).toEqual(DRAWN_LINKS);
+    expect(questions()).toEqual(drawnQuestions);
   } finally {
     focusManager.setFocused(undefined);
     page.close();
@@ -441,13 +480,16 @@ test("a text that mounts again over a held map reads none", async () => {
     await tick(31_000);
     page.view.rerender(<PageView client={page.client} />);
     await tick(100, 10);
+    await readsAnswered(page.client);
     expect(linksBySource(page.view.container)["c-0"]).toEqual([
       `/issues/CORE-1/asks/${SOURCE_ASK}`,
     ]);
     // The row's control: the ask the remounted link reads keeps the app's staleness, so the
     // remount, 31 s past its read, read it again. The question maps beside it are held.
-    expect(page.getAsk, "the remount reached the page's stale reads").toHaveBeenCalled();
-    expectCalls(page, []);
+    expect(askReads(page.drawnAfter.asks), "the remount reached the page's stale reads").toEqual([
+      SOURCE_ASK,
+    ]);
+    expectMapReads(page, []);
   } finally {
     page.close();
   }

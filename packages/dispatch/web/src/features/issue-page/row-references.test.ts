@@ -543,17 +543,26 @@ test("a text's fifth list of keys evicts the slot asked longest ago, and keeps o
     const text = "Slots kept: see CORE-301, CORE-302, CORE-303, CORE-304 and CORE-305.";
     const first = ["CORE-301"];
     const second = ["CORE-302"];
-    for (const issues of [first, second, ["CORE-303"], ["CORE-304"]]) {
-      rowReferences(text, issues);
-    }
+    const refs = (issues: readonly string[]) =>
+      rowReferences(text, issues).map((one) => one.reference);
+    expect(refs(first)).toEqual(["dispatch://CORE-301"]);
+    expect(refs(second)).toEqual(["dispatch://CORE-302"]);
+    expect(refs(["CORE-303"])).toEqual(["dispatch://CORE-303"]);
+    expect(refs(["CORE-304"])).toEqual(["dispatch://CORE-304"]);
     expect(reads, "four lists of keys were not each read once").toHaveBeenCalledTimes(4);
-    rowReferences(text, first);
+    expect(refs(first), "a kept list returned different references").toEqual([
+      "dispatch://CORE-301",
+    ]);
     expect(reads, "a kept list was read again").toHaveBeenCalledTimes(4);
-    rowReferences(text, ["CORE-305"]);
+    expect(refs(["CORE-305"])).toEqual(["dispatch://CORE-305"]);
     expect(reads, "the fifth list of keys was not read").toHaveBeenCalledTimes(5);
-    rowReferences(text, first);
+    expect(refs(first), "the list just asked again returned different references").toEqual([
+      "dispatch://CORE-301",
+    ]);
     expect(reads, "the list just asked again was evicted by the fifth").toHaveBeenCalledTimes(5);
-    rowReferences(text, second);
+    expect(refs(second), "the evicted list returned wrong references when read again").toEqual([
+      "dispatch://CORE-302",
+    ]);
     expect(reads, "the list asked longest ago was kept past the fifth").toHaveBeenCalledTimes(6);
   } finally {
     reads.mockRestore();
@@ -573,10 +582,15 @@ test("the 65th set of keys forgets the first 64, counted from a table the row st
   const reads = spyOn(textReferences, "readTextReferences");
   try {
     const text = "Kept list: see CORE-401 and CORE-402.";
-    rowReferences(text, ["CORE-401"]);
-    rowReferences(text, ["CORE-402"]);
+    const refs = (issues: readonly string[]) =>
+      rowReferences(text, issues).map((one) => one.reference);
+    expect(refs(["CORE-401"])).toEqual(["dispatch://CORE-401"]);
+    expect(refs(["CORE-402"])).toEqual(["dispatch://CORE-402"]);
     expect(reads, "the two lists of keys were not each read once").toHaveBeenCalledTimes(2);
-    rowReferences(text, ["CORE-401"]);
+    expect(
+      refs(["CORE-401"]),
+      "a new array of the first set's keys returned wrong references"
+    ).toEqual(["dispatch://CORE-401"]);
     expect(
       reads,
       "the 65th set of keys did not forget the first list's set, so the table did not start empty"

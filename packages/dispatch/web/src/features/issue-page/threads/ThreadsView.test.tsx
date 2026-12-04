@@ -1,23 +1,30 @@
-import { describe, expect, spyOn, test } from "bun:test";
-import { NO_ROUTE_ROLLING_RELEASE_MESSAGE } from "@legion/contracts";
+import { describe, expect, test } from "bun:test";
+import { NO_ROUTE_RETRY_DELAYS_MS } from "@legion/contracts";
 import { QueryClient } from "@tanstack/react-query";
 import { act, screen, waitFor } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
-import { http } from "msw";
 
+import { capturedAnswer } from "../../../__tests__/captured-answers";
 import { signedInAsReader } from "../../../__tests__/draft-matrix-fixture";
-import { answerRequests } from "../../../__tests__/network";
-import { ApiError, api } from "../../../api/client";
-import type { CommentThreadPage } from "../../../api/types";
+import { onFakeClock } from "../../../__tests__/fake-clock";
+import {
+  failTransport,
+  received,
+  serve,
+  serveHeld,
+  serveRouterRefusal,
+} from "../../../__tests__/fake-server";
 import { dashboardRepliesQuery } from "../../dashboard/useWaitingItems";
 import { ANSWER_LINES, CONTROL_LABELS, EMPTY_STATE_LINES, THREADS_WORDS } from "../page-words";
-import asksThreadBody from "./fixtures/asks-thread.json";
-import commentsInBody from "./fixtures/comments-in.json";
-import messagesInBody from "./fixtures/messages-in.json";
-import messagesNoneAuthorBody from "./fixtures/messages-none-author.json";
 import { KEY } from "./thread-fixtures";
 import { commentThreadsQuery, messageThreadsQuery, threadEventsQuery } from "./thread-reads";
-import { answerThreads, drawThreads, stubWindow, threadsAt } from "./threads-view-fixture";
+import {
+  agentsRead,
+  answerThreads,
+  drawThreads,
+  stubWindow,
+  threadsAt,
+} from "./threads-view-fixture";
 
 /**
  * The Threads view over the server's answers captured (`fixtures/README.md`), with a query
@@ -25,7 +32,7 @@ import { answerThreads, drawThreads, stubWindow, threadsAt } from "./threads-vie
  */
 
 /** The newest thread of All's first pages, the reader's comment: a record a page holds. */
-const FIRST = (commentsInBody as unknown as CommentThreadPage).items?.[0]?.id ?? "";
+const FIRST = capturedAnswer("threads/comments-in.json").items?.[0]?.id ?? "";
 
 /** The widths the cases read: a desktop's, past R2's 1024 px, and a phone's, below it. */
 const DESKTOP_WIDTH = 1440;
@@ -38,6 +45,13 @@ const list = () => document.querySelector("[data-thread-list]");
 const record = () => document.querySelector("[data-thread-record]");
 const rows = () => document.querySelectorAll("[data-thread-row]");
 const backToList = () => screen.queryByRole("button", { name: THREADS_WORDS.back_to_list });
+
+/** The reads of the message-threads route the fake server received: All's, or Agents' where
+ *  `agents` holds. */
+const messageReads = (agents: boolean) =>
+  received({ method: "get", route: "/api/v2/issues/{key}/message-threads" }).filter(
+    (request) => agentsRead(request) === agents
+  );
 
 describe("the widths (R2)", () => {
   test("at 1440 px the list and the opened record stand side by side", async () => {
@@ -125,14 +139,8 @@ describe("the widths (R2)", () => {
 describe("load, failure, an older build and empty", () => {
   test("while one of All's three first pages is out All draws no row, and its 20 rows once it answers", async () => {
     const window = stubWindow(DESKTOP_WIDTH);
-    const asks = Promise.withResolvers<void>();
     answerThreads();
-    answerRequests(
-      http.get("/api/v2/issues/:key/ask-threads", async () => {
-        await asks.promise;
-        return Response.json(asksThreadBody);
-      })
-    );
+    const asks = serveHeld("get", "/api/v2/issues/{key}/ask-threads");
     const drawn = drawThreads(listPath);
     try {
       const { client } = drawn;
@@ -148,10 +156,10 @@ describe("load, failure, an older build and empty", () => {
         }
       });
       expect(rows().length, "All drew rows with the asks' page out").toBe(0);
-      await act(async () => asks.resolve());
+      await act(async () => asks.release(capturedAnswer("threads/asks-thread.json")));
       await waitFor(() => expect(rows().length, "All drew no row once the asks answered").toBe(20));
     } finally {
-      asks.resolve();
+      asks.release(capturedAnswer("threads/asks-thread.json"));
       drawn.done();
       window.restore();
     }
@@ -159,18 +167,11 @@ describe("load, failure, an older build and empty", () => {
 
   test("a route that fails draws the page's failed-read line with Retry, which reads that route again", async () => {
     const window = stubWindow(DESKTOP_WIDTH);
-    let lost = true;
-    let messageReads = 0;
     answerThreads();
-    answerRequests(
-      http.get("/api/v2/issues/:key/message-threads", ({ request }) => {
-        if (new URL(request.url).searchParams.get("with_person") === "false") {
-          return Response.json(messagesNoneAuthorBody);
-        }
-        messageReads += 1;
-        return lost ? Response.error() : Response.json(messagesInBody);
-      })
-    );
+    // All's messages' page meets a lost connection until the case brings the server back.
+    failTransport("get", "/api/v2/issues/{key}/message-threads", "failed fetch", {
+      when: (request) => !agentsRead(request),
+    });
     const client = signedInAsReader(
       new QueryClient({ defaultOptions: { queries: { retry: false, retryDelay: 0 } } })
     );
@@ -183,11 +184,20 @@ describe("load, failure, an older build and empty", () => {
         screen.queryByText(EMPTY_STATE_LINES.threads),
         "All drew its empty line with a read failed"
       ).toBeNull();
-      const before = messageReads;
-      lost = false;
+      const before = messageReads(false).length;
+      serve(
+        "get",
+        "/api/v2/issues/{key}/message-threads",
+        capturedAnswer("threads/messages-in.json"),
+        {
+          when: (request) => !agentsRead(request),
+        }
+      );
       await userEvent.setup().click(screen.getByRole("button", { name: CONTROL_LABELS.retry }));
       await waitFor(() => expect(rows().length, "Retry drew no row").toBe(20));
-      expect(messageReads, "Retry did not read the messages' page once more").toBe(before + 1);
+      expect(messageReads(false), "Retry did not read the messages' page once more").toHaveLength(
+        before + 1
+      );
       expect(screen.queryByText(ANSWER_LINES.threads_unreadable)).toBeNull();
     } finally {
       drawn.done();
@@ -198,42 +208,48 @@ describe("load, failure, an older build and empty", () => {
   test("a build that answers a thread route no route draws the older-build sentence, and that route is read once", async () => {
     const window = stubWindow(DESKTOP_WIDTH);
     answerThreads();
-    // The client has sent the read again as often as it does (`isNoRoute`), and rejects with
-    // the rolling-release refusal once its attempts are spent (`api/client.ts`).
-    const comments = spyOn(api, "listCommentThreads").mockRejectedValue(
-      new ApiError(404, { code: "NOT_FOUND", error: NO_ROUTE_ROLLING_RELEASE_MESSAGE })
-    );
-    const drawn = drawThreads(listPath);
-    try {
-      await screen.findByText(ANSWER_LINES.threads_older_build);
-      await waitFor(() => expect(drawn.client.isFetching(), "a read is still out").toBe(0));
-      expect(rows().length, "All drew rows with an older build's answer").toBe(0);
-      expect(
-        screen.queryByRole("button", { name: CONTROL_LABELS.retry }),
-        "the older build's answer draws a Retry"
-      ).toBeNull();
-      expect(screen.queryByText(ANSWER_LINES.threads_unreadable)).toBeNull();
-      expect(comments, "the older build's route was read again").toHaveBeenCalledTimes(1);
-    } finally {
-      comments.mockRestore();
-      drawn.done();
-      window.restore();
-    }
+    // A build older than the page serves no route for the comments' pages: its router answers
+    // each attempt `404 NO_ROUTE`, which the client sends again after each of its waits before it
+    // rejects with the rolling-release refusal (`isNoRoute`, `api/client.ts`). The waits run on
+    // the fake clock, which the case's waits move.
+    serveRouterRefusal("get", `/api/v2/issues/${KEY}/comment-threads`, "NO_ROUTE");
+    await onFakeClock(async () => {
+      const drawn = drawThreads(listPath);
+      try {
+        await screen.findByText(ANSWER_LINES.threads_older_build);
+        await waitFor(() => expect(drawn.client.isFetching(), "a read is still out").toBe(0));
+        expect(rows().length, "All drew rows with an older build's answer").toBe(0);
+        expect(
+          screen.queryByRole("button", { name: CONTROL_LABELS.retry }),
+          "the older build's answer draws a Retry"
+        ).toBeNull();
+        expect(screen.queryByText(ANSWER_LINES.threads_unreadable)).toBeNull();
+        expect(
+          received({ method: "get", route: "/api/v2/issues/{key}/comment-threads" }),
+          "the older build's route was read again: more than the attempts of one read"
+        ).toHaveLength(NO_ROUTE_RETRY_DELAYS_MS.length + 1);
+      } finally {
+        drawn.done();
+        window.restore();
+      }
+    });
   });
 
   test("a choice with no row draws its empty line, and reads its route only once the reader turns it on", async () => {
     const window = stubWindow(DESKTOP_WIDTH);
-    const sent = answerThreads();
+    answerThreads();
     const drawn = drawThreads(listPath);
     try {
       await waitFor(() => expect(rows().length, "All drew no row").toBe(20));
-      expect(sent.agents, "Agents read its route before the reader turned it on").toBe(0);
+      expect(messageReads(true), "Agents read its route before the reader turned it on").toEqual(
+        []
+      );
       const agents = screen.getByRole("button", { name: THREADS_WORDS.choices.agents });
       await userEvent.setup().click(agents);
       expect(agents).toHaveAttribute("aria-pressed", "true");
       await screen.findByText(EMPTY_STATE_LINES.threads_agents);
       expect(rows().length, "Agents drew a row of an empty page").toBe(0);
-      expect(sent.agents).toBe(1);
+      expect(messageReads(true)).toHaveLength(1);
     } finally {
       drawn.done();
       window.restore();

@@ -4,7 +4,9 @@ import { act, render, screen, waitFor, within } from "@testing-library/react";
 import type { ReactNode } from "react";
 import { MemoryRouter } from "react-router-dom";
 
-import { jump, realClock, tick } from "../../__tests__/fake-clock";
+import { agentsPage } from "../../__tests__/fake-answers/agents";
+import { jump, onRealTurns, realClock, tick } from "../../__tests__/fake-clock";
+import { received, serve } from "../../__tests__/fake-server";
 import { ApiError, api } from "../../api/client";
 import { queryRetry } from "../../api/query-client";
 import type { Actor, Agent } from "../../api/types";
@@ -556,11 +558,7 @@ test("names mounted at staggered times plus a polled useAgents caller fetch at m
   jest.useFakeTimers();
   const start = Date.now();
   jest.setSystemTime(start);
-  const fetchedAt: number[] = [];
-  const agents = spyOn(api, "listAgents").mockImplementation(async () => {
-    fetchedAt.push(Date.now() - start);
-    return [listed(LISTED_ID, "Planner")];
-  });
+  serve("get", "/api/v2/agents", agentsPage({ items: [listed(LISTED_ID, "Planner")], total: 1 }));
   const client = newClient();
   // Mount offsets (ms) of five names and the useAgents caller.
   const mounts: Array<{ at: number; node: ReactNode }> = [
@@ -579,43 +577,56 @@ test("names mounted at staggered times plus a polled useAgents caller fetch at m
       </QueryClientProvider>
     </MemoryRouter>
   );
+  // A read reaches the fake server and answers on turns of the real event loop, which the fake
+  // clock leaves alone: each read is let answer before the clock moves on, so the server
+  // receives it within the second it was sent in.
+  const readAnswered = () =>
+    onRealTurns(() => client.isFetching() === 0, "the registry read answered");
+  const pass = async (ms: number) => {
+    for (let left = ms; left > 0; left -= 1_000) {
+      await act(async () => {
+        jest.advanceTimersByTime(Math.min(1_000, left));
+      });
+      await readAnswered();
+    }
+  };
+  /** When the fake server received each registry read, in ms from the start. */
+  const readsAt = () =>
+    received({ method: "get", route: "/api/v2/agents" }).map(({ at }) => at - start);
   const view = render(tree(0));
   try {
     let elapsed = 0;
     for (const [index, mount] of mounts.entries()) {
-      await act(async () => {
-        jest.advanceTimersByTime(mount.at - elapsed);
-      });
+      await pass(mount.at - elapsed);
       elapsed = mount.at;
       view.rerender(tree(index + 1));
-      await act(async () => {});
+      await readAnswered();
     }
-    await act(async () => {
-      jest.advanceTimersByTime(45_000 - elapsed);
-    });
-    await act(async () => {});
+    await pass(45_000 - elapsed);
 
+    // Every name reads the one registry answer: the listed session by its title, the others by
+    // their short ids.
+    expect(
+      [LISTED_ID, "s-2", "s-3", "s-4", "s-5"].map((id) => agentNode(view.container, id).textContent)
+    ).toEqual(["Planner", "session:s-2…", "session:s-3…", "session:s-4…", "session:s-5…"]);
     // The poller kept refreshing across the window (a first load, then its polls), and no two
     // requests were closer than one poll apart, however many readers mounted in between.
-    expect(fetchedAt.length).toBeGreaterThanOrEqual(3);
-    for (let index = 1; index < fetchedAt.length; index += 1) {
-      expect((fetchedAt[index] ?? 0) - (fetchedAt[index - 1] ?? 0)).toBeGreaterThanOrEqual(
+    const reads = readsAt();
+    expect(reads.length).toBeGreaterThanOrEqual(3);
+    for (let index = 1; index < reads.length; index += 1) {
+      expect((reads[index] ?? 0) - (reads[index - 1] ?? 0)).toBeGreaterThanOrEqual(
         AGENT_REGISTRY_POLL_MS
       );
     }
 
     // With nothing showing an agent, the poller stops.
     view.rerender(tree(0));
-    const before = fetchedAt.length;
-    await act(async () => {
-      jest.advanceTimersByTime(60_000);
-    });
-    expect(fetchedAt.length).toBe(before);
+    await pass(60_000);
+    expect(readsAt()).toEqual(reads);
   } finally {
     view.unmount();
     jest.useRealTimers();
     environmentManager.setIsServer(() => wasServer);
-    agents.mockRestore();
   }
 });
 

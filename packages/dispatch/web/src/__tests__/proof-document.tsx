@@ -1,12 +1,10 @@
 import { afterEach, beforeEach, expect, spyOn } from "bun:test";
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import { act, render, waitFor } from "@testing-library/react";
-import { http, type RequestHandler } from "msw";
 import { MemoryRouter, useLocation } from "react-router-dom";
 
 import { api } from "../api/client";
-import type { ArtifactText, ArtifactV2, AskV2, IssueDecisionsV2, MarkV2 } from "../api/types";
-import type { WholeList } from "../api/whole-list";
+import type { ArtifactText, ArtifactV2, AskV2 } from "../api/types";
 import type { ComposerAnchor } from "../features/conversation/composer-model";
 import { type DocumentToolbar, ProofDocument } from "../features/doc/ProofDocument";
 import { DocumentRuntime } from "../features/doc/runtime";
@@ -14,6 +12,9 @@ import { MarginProvider, useMargin } from "../features/margin/margin-context";
 import type { MarginOwner, MarkPlacement } from "../features/margin/useMarginItems";
 import { RefPreviewHost } from "../features/refs/RefPreview";
 import { type FakeDocumentRuntime, fakeDocumentRuntime } from "./document-runtime";
+import { issueDecisions } from "./fake-answers/issues";
+import { serve, serveError } from "./fake-server";
+import { emptyPage } from "./network";
 
 /** The ProofDocument suites' shared page: an issue's spec, rendered with a fake document runtime,
  * the margin, and the reference preview host, as the issue page renders it. */
@@ -44,100 +45,83 @@ export function createQueryClient(): QueryClient {
 }
 
 /**
- * The issue's decisions and the viewer's read mark on a document, answered with the API's empty
- * shape so the page renders its loaded-empty state rather than its error state. A test that
- * asserts one of these spies the `api` method that fetches it and never reaches these handlers.
- *
- * Built afresh on each call rather than held in a module constant: an msw `RequestHandler`
- * carries the state of its own run, and `answerRequests` registers the instance it is handed.
+ * The issue's decisions and the viewer's read mark on a document, answered by the fake server
+ * with the API's empty shape so the page renders its loaded-empty state rather than its error
+ * state. A test that asserts one of these spies the `api` method that fetches it, or serves its
+ * own answer after these, which takes the route from them.
  */
-export function decisionsAndReadMarkHandlers(): RequestHandler[] {
-  return [
-    http.get("/api/v2/issues/:key/decisions", () =>
-      Response.json({
-        document: null,
-        items: [],
-        limit: 50,
-        offset: 0,
-        open_questions: [],
-        total: 0,
-      } satisfies IssueDecisionsV2)
-    ),
-    // A document the viewer has never read: its mark names no version.
-    http.get("/api/v2/me/marks/document/:id", ({ params }) =>
-      Response.json({ id: String(params.id), kind: "document" } satisfies MarkV2)
-    ),
-    // Opening a document the viewer has never read records the version they are looking at: the
-    // page's own write of the mark above.
-    http.patch("/api/v2/me/marks/document/:id", async ({ params, request }) => {
-      const { read_version } = (await request.json()) as { read_version: number };
-      return Response.json({
-        id: String(params.id),
-        kind: "document",
-        read_at: "2026-09-09T00:00:00Z",
-        read_version,
-      } satisfies MarkV2);
+export function serveDecisionsAndReadMarks(): void {
+  serve("get", "/api/v2/issues/{key}/decisions", issueDecisions());
+  // A document the viewer has never read: its mark names no version.
+  serve(
+    "get",
+    "/api/v2/me/marks/{kind}/{id}",
+    ({ params }) => ({ id: params.id, kind: "document" as const }),
+    { when: ({ params }) => params.kind === "document" }
+  );
+  // Opening a document the viewer has never read records the version they are looking at: the
+  // page's own write of the mark above.
+  serve(
+    "patch",
+    "/api/v2/me/marks/{kind}/{id}",
+    ({ body, params }) => ({
+      id: params.id,
+      kind: "document" as const,
+      read_at: "2026-09-09T00:00:00Z",
+      // A document's mark is written with the version read (`documentReadRequest`); a mark with
+      // no version read answers none.
+      read_version: "read_version" in body ? (body.read_version ?? undefined) : undefined,
     }),
-  ];
+    { when: ({ params }) => params.kind === "document" }
+  );
 }
 
 /**
- * `GET /api/v2/artifacts/:id` answered from `recordOf`, with the API's own answer for an artifact
- * nobody has where that finds none. A read that asks for the document's blocks
+ * `GET /api/v2/artifacts/{id}` answered from `recordOf`, with the API's own refusal of an id that
+ * names no document where that finds none. A read that asks for the document's blocks
  * (`include=blocks`) is answered with none. Each file keeps its own lookup - this module's one
  * artifact, or the set a stubbed issue carries - and the not-found answer stays in one place.
  */
-export function artifactRecordHandler(
-  recordOf: (id: string) => ArtifactV2 | undefined
-): RequestHandler {
-  return http.get("/api/v2/artifacts/:id", ({ params, request }) => {
-    const record = recordOf(String(params.id));
-    if (record === undefined) {
-      return Response.json(
-        { code: "ARTIFACT_NOT_FOUND", error: `no artifact ${String(params.id)}` },
-        { status: 404 }
-      );
-    }
-    const include = new URL(request.url).searchParams
-      .getAll("include")
-      .flatMap((value) => value.split(","));
-    return Response.json(include.includes("blocks") ? { ...record, blocks: [] } : record);
-  });
+export function serveArtifactRecords(recordOf: (id: string) => ArtifactV2 | undefined): void {
+  serveError(
+    "get",
+    "/api/v2/artifacts/{id}",
+    404,
+    { code: "ARTIFACT_NOT_FOUND", error: "no artifact holds that id" },
+    { when: ({ params }) => recordOf(params.id) === undefined }
+  );
+  serve(
+    "get",
+    "/api/v2/artifacts/{id}",
+    ({ params, query }) => {
+      // `when` takes only an id `recordOf` holds.
+      const record = recordOf(params.id) as ArtifactV2;
+      const include = [query.include ?? []].flat().flatMap((value) => value.split(","));
+      return include.includes("blocks") ? { ...record, blocks: [] } : record;
+    },
+    { when: ({ params }) => recordOf(params.id) !== undefined }
+  );
 }
 
 /**
  * The reads the document surface makes of its own record, blocks, versions and read mark, and of
- * the issue's asks and decisions: the record handler and the read-mark and decision handlers
- * above, with the versions and the asks beside them. An id this module's artifact does not carry
- * is answered as the API answers an artifact nobody has, and a document's versions as a document
- * that holds none.
+ * the issue's asks and decisions, answered by the fake server: the records and the read marks
+ * and decisions above, with the versions and the asks beside them. An id this module's artifact
+ * does not carry is answered as the API answers an artifact nobody has, and a document's
+ * versions as a document that holds none.
  *
  * `asks` is read on each request, so a file that reassigns the rows it seeds between tests is
- * answered the rows it holds then. A caller that answers one of these routes itself passes its
- * own handler before the spread of these: `answerRequests` prepends, so of one call's handlers
- * the first given a path wins it.
+ * answered the rows it holds then. A caller that answers one of these routes itself serves its
+ * own answer after this: the answer served last takes each request it fits (`fake-server.ts`).
  */
-export function documentSurfaceHandlers({
-  asks = () => [],
-}: {
-  asks?: () => AskV2[];
-} = {}): RequestHandler[] {
-  return [
-    artifactRecordHandler((id) => (id === artifact.id ? artifact : undefined)),
-    http.get("/api/v2/artifacts/:id/versions", () =>
-      Response.json({
-        items: [],
-        limit: 50,
-        offset: 0,
-        total: 0,
-      } satisfies WholeList<"/api/v2/artifacts/{id}/versions">)
-    ),
-    http.get("/api/v2/issues/:key/asks", () => {
-      const rows = asks();
-      return Response.json({ items: rows, limit: 50, offset: 0, total: rows.length });
-    }),
-    ...decisionsAndReadMarkHandlers(),
-  ];
+export function serveDocumentSurface({ asks = () => [] }: { asks?: () => AskV2[] } = {}): void {
+  serveArtifactRecords((id) => (id === artifact.id ? artifact : undefined));
+  serve("get", "/api/v2/artifacts/{id}/versions", emptyPage);
+  serve("get", "/api/v2/issues/{key}/asks", () => {
+    const rows = asks();
+    return { ...emptyPage, items: rows, total: rows.length };
+  });
+  serveDecisionsAndReadMarks();
 }
 
 let defaultText: Pick<ArtifactText, "markdown" | "asks"> = { markdown: "" };

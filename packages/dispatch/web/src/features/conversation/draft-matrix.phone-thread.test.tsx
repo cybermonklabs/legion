@@ -59,7 +59,7 @@
  * `draft-matrix.phone-thread.coverage.ts`, which holds each census item this file answers for to
  * a test above or to one of them.
  */
-import { beforeAll, expect, type Mock, spyOn, test } from "bun:test";
+import { beforeAll, expect, test } from "bun:test";
 import type { MutationKey } from "@tanstack/react-query";
 import { act, render, screen, waitFor, within } from "@testing-library/react";
 import userEvent, { type UserEvent } from "@testing-library/user-event";
@@ -81,14 +81,14 @@ import {
   NOTHING_READ,
   newQueryClient,
   noteIn,
-  REFUSAL,
   REFUSED_NOTE,
   signedInAsReader,
-  stubLists,
   tab,
 } from "../../__tests__/draft-matrix-fixture";
+import { failTransport, received, serve, serveError } from "../../__tests__/fake-server";
+import { emptyPage } from "../../__tests__/network";
 import { sentRequest, stopSend } from "../../__tests__/stop-late-write";
-import { api } from "../../api/client";
+import type { Comment } from "../../api/types";
 import { PHONE_WIDTH, stubViewport } from "../margin/margin-fixture";
 import { warmMarkdownRenderer } from "../refs/markdown-engine";
 import type { ReplyTarget } from "./composer-model";
@@ -117,7 +117,6 @@ const replyToA: ReplyTarget = {
 };
 
 interface Page {
-  readonly createComment: Mock<typeof api.createComment>;
   /** Reads the issue's comments again, as a refetch does, and answers them without Comment A:
    *  its card, and its Reply with it, leave the list. */
   readonly dropCommentA: () => Promise<void>;
@@ -139,35 +138,49 @@ async function listed(): Promise<void> {
 }
 
 /**
- * The Conversation of CORE-1 on a phone, over Comment A and Comment B. Every comment the page
- * writes is refused, so a send pressed here comes back refused; with `stopped`, a reply of `BODY`
- * to Comment A is sent through the held-send store under the thread composer's name before the
- * page is drawn and stopped once late, as the reader's Stop trying does. With `signedIn` the page
+ * The Conversation of CORE-1 on a phone, over Comment A and Comment B, every read answered by the
+ * fake server. Every comment the page writes is refused, so a send pressed here comes back
+ * refused; with `stopped`, a reply of `BODY` to Comment A is sent through the held-send store
+ * under the thread composer's name before the page is drawn, every attempt of it meeting a lost
+ * connection, and stopped once late, as the reader's Stop trying does. With `signedIn` the page
  * is signed in as the reader, as a reload row's is, so the tab keeps what it sends.
  */
 async function openPhone(stopped: boolean, signedIn = false): Promise<Page> {
   const user = userEvent.setup();
   let queryClient = signedIn ? signedInAsReader(newQueryClient()) : newQueryClient();
-  const reads = stubLists({ comments: [commentA, commentB] });
-  const createComment = spyOn(api, "createComment");
+  // The Conversation's reads, each answered as an issue with nothing on it but its comments
+  // answers; the agents are the server's default answer, none.
+  let comments: Comment[] = [commentA, commentB];
+  serve("get", "/api/v2/issues/{key}/comments", () => ({
+    ...emptyPage,
+    items: comments,
+    total: comments.length,
+  }));
+  serve("get", "/api/v2/issues/{key}/asks", emptyPage);
+  serve("get", "/api/v2/issues/{key}/messages", emptyPage);
+  serve("get", "/api/v2/issues/{key}/handoffs", emptyPage);
+  serve("get", "/api/v2/issues/{key}/events", emptyPage);
   if (stopped) {
-    await stopSend(queryClient, THREAD_KEY, sentRequest(BODY, replyToA), [createComment]);
+    failTransport("post", "/api/v2/issues/{key}/comments", "failed fetch");
+    await stopSend(queryClient, THREAD_KEY, sentRequest(BODY, replyToA), []);
   }
-  createComment.mockRejectedValue(REFUSAL);
+  serveError("post", "/api/v2/issues/{key}/comments", 400, {
+    code: "INVALID_COMMENT",
+    error: "Dispatch refused the message",
+  });
   const restoreViewport = stubViewport(PHONE_WIDTH);
   let view = render(tab(NOTHING_READ, true, queryClient));
   await listed();
   return {
-    createComment,
     dropCommentA: async () => {
-      reads.lists.comments = [commentB];
+      comments = [commentB];
       await act(() => queryClient.invalidateQueries({ queryKey: ["comments", "CORE-1"] }));
       await waitFor(() =>
         expect(document.querySelector('[data-turn="comment:comment-a"]')).toBe(null)
       );
     },
     deleteCommentA: async () => {
-      reads.lists.comments = [
+      comments = [
         {
           ...commentA,
           body: "",
@@ -188,8 +201,6 @@ async function openPhone(stopped: boolean, signedIn = false): Promise<Page> {
     restore: () => {
       view.unmount();
       restoreViewport();
-      createComment.mockRestore();
-      reads.restore();
     },
     user,
   };
@@ -289,15 +300,16 @@ test(`${HOST} · Reply on another comment, then back · typed`, async () => {
 for (const held of ["refused", "stopped"] as const) {
   test(`${HOST} · Reply on another comment, then back · ${held}`, async () => {
     const page = await openPhone(held === "stopped");
+    const posts = () => received({ method: "post", route: "/api/v2/issues/{key}/comments" });
     try {
       const dialogA = await holdInThreadA(page, held);
       // Counted from here, so the attempts a seeded stopped send made before it stopped are not.
-      const sent = page.createComment.mock.calls.length;
+      const sent = posts().length;
       await back(page.user, dialogA);
       const dialog = await reply(page.user, commentB.id);
       expect({
         note: note(dialog),
-        sent: page.createComment.mock.calls.length,
+        sent: posts().length,
         text: threadField(dialog).value,
         thread: threadOf(dialog),
       }).toEqual({ note: held, sent, text: BODY, thread: "comment:comment-a" });

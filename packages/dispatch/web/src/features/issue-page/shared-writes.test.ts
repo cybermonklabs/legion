@@ -6,17 +6,29 @@ import {
   type QueryKey,
   useQuery,
 } from "@tanstack/react-query";
-import { act, type RenderResult, renderHook, waitFor, within } from "@testing-library/react";
+import {
+  act,
+  type RenderResult,
+  render,
+  renderHook,
+  screen,
+  waitFor,
+  within,
+} from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
-import { createElement, type ReactNode } from "react";
+import { createElement, type ReactNode, useState } from "react";
 import { MemoryRouter } from "react-router-dom";
 
+import { whoami } from "../../__tests__/fake-answers/auth";
 import { realClock, settle } from "../../__tests__/fake-clock";
+import { failTransport, received, serve } from "../../__tests__/fake-server";
+import { emptyPage } from "../../__tests__/network";
 import { renderWithQueries } from "../../__tests__/query-provider";
 import { answerIssuePatches } from "../../__tests__/send-answers";
 import { stopTheLateWrite } from "../../__tests__/stop-late-write";
-import { ApiError, api, NetworkError } from "../../api/client";
-import { landIssueWrite } from "../../api/issue-cache";
+import { userOnFakeClock } from "../../__tests__/user";
+import { ApiError, api } from "../../api/client";
+import { landIssueWrite, primarySpec } from "../../api/issue-cache";
 import { userStateQuery } from "../../api/queries";
 import { DispatchQueryClient } from "../../api/query-client";
 import type {
@@ -36,12 +48,15 @@ import { componentsControlName, IssueComponentsLine } from "../issue/IssueCompon
 import { IssueLabels, labelsControlName } from "../issue/IssueLabels";
 import { type IssueState, stateForIssue } from "../issue/pins";
 import { RepoControl, repoControlName } from "../issue/RepoControl";
+import { MarginProvider } from "../margin/margin-context";
 import { issue as marginIssue } from "../margin/margin-fixture";
 import { IssuePriorityLine } from "../priorities/IssuePriorityLine";
 import { warmMarkdownRenderer } from "../refs/markdown-engine";
-import { stoppedWriteNote } from "../writes/keyed-write";
 import { writesOf } from "../writes/write-store";
+import type { IssueField } from "./IssueFieldForms";
+import { IssueMarginPanel, PARENT_ERROR_ID } from "./IssueMargin";
 import { narrowIssue } from "./issue-fixtures";
+import { PROPERTY_LABELS } from "./page-structure";
 import { ANSWER_LINES, CONTROL_LABELS } from "./page-words";
 import {
   architecture,
@@ -196,36 +211,75 @@ test("a status pick is kept in the write store when the page that made it goes",
   }
 });
 
-// A parent save the reader stopped may have been saved: the hook's parent line says so, and that
-// saving it again is a write of its own, rather than that the save failed.
+// A parent save the reader stopped may have been saved: the Parent row on the page says so, and
+// that saving it again is a write of its own, rather than that the save failed.
 test("a parent save the reader stopped says it may have been saved, not that it failed", async () => {
+  serve("get", "/auth/whoami", whoami({ login: "alice" }));
+  serve("get", "/api/v2/projects/{key}/architecture-sources", emptyPage);
+  serve("get", "/api/v2/reference-targets", emptyPage);
+  serve("get", "/api/v2/issues/{key}/subscribers", emptyPage);
+  serve("get", "/api/v2/issues/{key}/events", emptyPage);
+  serve("get", "/api/v2/issues/{key}/step-tasks", emptyPage);
+  serve("get", "/api/v2/issues/{key}/handoffs", emptyPage);
+  serve("get", "/api/v2/issues/{key}/asks", emptyPage);
+  serve("get", "/api/v2/issues/{key}/comments", emptyPage);
+  serve("get", "/api/v2/issues/{key}/messages", emptyPage);
+  // Every attempt of the save meets a lost connection until the reader stops it.
+  failTransport("patch", "/api/v2/issues/{key}", "failed fetch");
   const client = new QueryClient({
     defaultOptions: { mutations: { retry: false }, queries: { retry: false } },
   });
-  client.setQueryData(["whoami"], { event_head: "0", kind: "user", login: "alice" });
-  const wrapper = ({ children }: { children: ReactNode }) =>
-    createElement(QueryClientProvider, { client }, children);
-  const patchIssue = answerIssuePatches().mockRejectedValue(
-    new NetworkError(`/api/v2/issues/${issue.key}`, new TypeError("Failed to fetch"))
-  );
-  jest.useFakeTimers();
-  const hook = renderHook(() => useIssueHeaderWrites(issue, state), { wrapper });
-  try {
-    act(() => {
-      hook.result.current.drafts.writeParent("CORE-9");
-      hook.result.current.drafts.requestParentSubmit();
+  function DetailsPanel(): ReactNode {
+    const writes = useIssueHeaderWrites(issue, state);
+    const [editingField, setEditingField] = useState<IssueField | null>(null);
+    return createElement(IssueMarginPanel, {
+      documentArtifact: primarySpec(issue),
+      editingField,
+      isClosed: false,
+      issue,
+      onEditingField: setEditingField,
+      state: undefined,
+      writes,
     });
+  }
+  const user = userEvent.setup();
+  const view = render(
+    createElement(
+      MemoryRouter,
+      { initialEntries: ["/issues/CORE-1"] },
+      createElement(
+        QueryClientProvider,
+        { client },
+        createElement(MarginProvider, null, createElement(DetailsPanel))
+      )
+    )
+  );
+  try {
+    const label = await screen.findByText(PROPERTY_LABELS.parent, {
+      selector: "[data-page-chrome]",
+    });
+    const parentRow = label.closest(".grid");
+    if (!(parentRow instanceof HTMLElement)) throw new Error("Details draws no Parent row");
+    await user.click(within(parentRow).getByRole("button", { name: CONTROL_LABELS.set_parent }));
+    await user.click(await screen.findByLabelText(PROPERTY_LABELS.parent));
+    await user.paste("CORE-9");
+    jest.useFakeTimers();
+    await userOnFakeClock().click(screen.getByRole("button", { name: CONTROL_LABELS.save_parent }));
     await stopTheLateWrite(client);
-    expect(hook.result.current.parentSaveFailed).toBe(true);
-    expect(hook.result.current.parentError).toBe(
-      stoppedWriteNote("the new parent", "saved", {
-        anew: "Saving it again sends it as a new write.",
-      })
+    const alert = within(parentRow).getByRole("alert");
+    expect(alert.id).toBe(PARENT_ERROR_ID);
+    expect(alert.textContent).toBe(
+      "Dispatch has not confirmed the new parent: it may have been saved. Saving it again sends it as a new write."
     );
+    const patches = received({ method: "patch", route: "/api/v2/issues/{key}" });
+    expect(patches.length).toBeGreaterThan(0);
+    expect(patches[0]?.params).toEqual({ key: "CORE-1" });
+    expect(patches[0]?.body).toEqual({ parent: "CORE-9" });
+    expect(patches[0]?.idempotencyKey).toEqual(expect.any(String));
   } finally {
     realClock();
-    hook.unmount();
-    patchIssue.mockRestore();
+    view.unmount();
+    client.clear();
   }
 });
 

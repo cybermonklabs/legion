@@ -9,14 +9,18 @@ import { act, cleanup, render, screen, waitFor } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { MemoryRouter } from "react-router-dom";
 
-import { onFakeClock, realClock, tick } from "../../__tests__/fake-clock";
+import { whoami } from "../../__tests__/fake-answers/auth";
+import { issue } from "../../__tests__/fake-answers/issues";
+import { onFakeClock, onRealTurns, realClock, tick } from "../../__tests__/fake-clock";
+import { failTransport, received, serve } from "../../__tests__/fake-server";
 import { dwellOn, installIntersectionObserver } from "../../__tests__/intersection-observer";
 import { keyedAttempt } from "../../__tests__/keyed-attempt";
 import { messageCorrectionFields } from "../../__tests__/message-fixture";
+import { emptyPage } from "../../__tests__/network";
 import { answerAgentStates, answerThreadReads } from "../../__tests__/send-answers";
 import { stopTheLateWrite } from "../../__tests__/stop-late-write";
 import { userOnFakeClock } from "../../__tests__/user";
-import { api, NetworkError } from "../../api/client";
+import { api } from "../../api/client";
 import {
   inboxQuery,
   inboxThreadsQuery,
@@ -27,10 +31,10 @@ import {
 } from "../../api/queries";
 import type { Agent, Comment, IssueDetails, Message, MyReplyRow } from "../../api/types";
 import type { WholeList } from "../../api/whole-list";
+import { markOf } from "../agents/marks-fixture";
 import { warmMarkdownRenderer } from "../refs/markdown-engine";
 import { KeymapProvider } from "../shell/KeymapProvider";
 import { plannerAgentRow, replyRow } from "../threads/replies-fixture";
-import { SendStoppedError, stoppedWriteNote } from "../writes/keyed-write";
 import { Inbox } from "./Inbox";
 import { ThreadRowCard } from "./ThreadRowCard";
 
@@ -247,11 +251,25 @@ test("a row read in the column stays in the list after the selection moves off i
 // A card's Mark read is a `PUT` of the thread's mark. One the reader stopped may have been saved,
 // so the card neither says it failed nor shows the stopped write's own words, which are a
 // composer's and speak of a message: it says what its Retry does with the mark.
+function serveCommentReads(): void {
+  const items = [
+    comment("comment-1", "The retry budget is too small."),
+    comment("comment-2", "Agreed.", {
+      author: { id: "bob", kind: "user" },
+      created_at: NEWEST,
+      reply_to: "comment-1",
+    }),
+    comment("comment-9", "And the timeout."),
+  ];
+  serve("get", "/auth/whoami", whoami({ login: "alice" }));
+  serve("get", "/api/v2/issues/{key}", issue({ closed_at: null }));
+  serve("get", "/api/v2/issues/{key}/comments", { ...emptyPage, items, total: items.length });
+  serve("get", "/api/v2/issues/{key}/subscribers", emptyPage);
+}
+
 test("a Mark read the reader stopped says what Retry does, not a message's words", async () => {
-  answerThreadReads().mockRejectedValue(
-    new NetworkError("/api/v2/me/marks/thread/comment-1", new TypeError("Failed to fetch"))
-  );
-  mockCommentReads();
+  failTransport("patch", "/api/v2/me/marks/{kind}/{id}", "failed fetch");
+  serveCommentReads();
   // No thread is unread to the card's watcher, so the press is the one write the card makes.
   const client = seeded([]);
   render(
@@ -270,9 +288,7 @@ test("a Mark read the reader stopped says what Retry does, not a message's words
 
     // The alert's paragraph, without its Retry button's name.
     expect(screen.getByRole("alert").querySelector("p")?.textContent).toBe(
-      stoppedWriteNote("this thread's read mark", "saved", {
-        stopped: new SendStoppedError(),
-      })
+      "Dispatch has not confirmed this thread's read mark: it may have been saved. Retry asks again under the same key, so it is saved at most once if you retry within 24 hours of the first try. After that Dispatch no longer knows the key: a Retry is a new write and may be saved twice."
     );
   } finally {
     realClock();
@@ -283,10 +299,8 @@ test("a Mark read the reader stopped says what Retry does, not a message's words
 // list read again names it. The card's Retry is still the stopped mark, so it marks the thread
 // through the reply that mark was of, not through the newer one the card draws by then.
 test("a Mark read's Retry marks what the stopped press marked, not the row's newer reply", async () => {
-  const mark = answerThreadReads().mockRejectedValue(
-    new NetworkError("/api/v2/me/marks/thread/comment-1", new TypeError("Failed to fetch"))
-  );
-  mockCommentReads();
+  failTransport("patch", "/api/v2/me/marks/{kind}/{id}", "failed fetch");
+  serveCommentReads();
   const client = seeded([]);
   const row = commentRow("comment-1", "The retry budget");
   const card = (thread: MyReplyRow) => (
@@ -303,8 +317,10 @@ test("a Mark read's Retry marks what the stopped press marked, not the row's new
     const user = userOnFakeClock();
     await user.click(screen.getByRole("button", { name: "Mark read" }));
     await stopTheLateWrite(client);
-    const stoppedKey = mark.mock.calls[0]?.[2]?.key;
-    const stopped = mark.mock.calls.length;
+    const before = received({ method: "patch", route: "/api/v2/me/marks/{kind}/{id}" });
+    const stoppedKey = before[0]?.idempotencyKey;
+    expect(stoppedKey).toEqual(expect.any(String));
+    const stopped = before.length;
 
     view.rerender(
       card({
@@ -312,14 +328,34 @@ test("a Mark read's Retry marks what the stopped press marked, not the row's new
         reply: { ...row.reply, created_at: "2026-10-12T01:30:00Z", id: "comment-1-later" },
       })
     );
-    mark.mockResolvedValue(undefined);
+    serve("patch", "/api/v2/me/marks/{kind}/{id}", ({ body, params }) =>
+      markOf(
+        "thread",
+        params.id,
+        "read_through" in body && typeof body.read_through === "string"
+          ? { read_through: body.read_through }
+          : {}
+      )
+    );
     await user.click(screen.getByRole("button", { name: "Retry" }));
     await tick(1_000);
+    await onRealTurns(
+      () =>
+        received({ method: "patch", route: "/api/v2/me/marks/{kind}/{id}" }).length ===
+          stopped + 1 && screen.queryByRole("alert") === null,
+      "retried read mark settled"
+    );
 
-    expect(mark).toHaveBeenCalledTimes(stopped + 1);
-    const again = mark.mock.calls.at(-1);
-    expect(again?.[1]).toEqual({ read_through: NEWEST });
-    expect(again?.[2]?.key).toBe(stoppedKey);
+    expect(screen.queryByRole("alert")).toBeNull();
+    const after = received({ method: "patch", route: "/api/v2/me/marks/{kind}/{id}" });
+    expect(after).toHaveLength(stopped + 1);
+    expect(after.at(-1)).toEqual(
+      expect.objectContaining({
+        body: { read_through: NEWEST },
+        idempotencyKey: stoppedKey,
+        params: { id: "comment-1", kind: "thread" },
+      })
+    );
   } finally {
     realClock();
   }

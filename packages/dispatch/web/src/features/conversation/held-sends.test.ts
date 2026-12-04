@@ -10,6 +10,7 @@ import { act, render, renderHook, waitFor } from "@testing-library/react";
 import { createElement, type ReactNode } from "react";
 
 import { onFakeClock, settle } from "../../__tests__/fake-clock";
+import { received, serveHeld } from "../../__tests__/fake-server";
 import { type KeptTab, keptTab, keyMinted, UnloadTarget } from "../../__tests__/kept-sends-harness";
 import { keyedAttempt } from "../../__tests__/keyed-attempt";
 import { ApiError, api, NetworkError } from "../../api/client";
@@ -285,28 +286,31 @@ test("a reply to a thread is kept and resumed whole", async () => {
 // sends that first body: the same ids, at the same revision, under the same key.
 test("a comment edit retried after a reload sends the body its first save sent", async () => {
   const tab = keptTab();
-  const editComment = spyOn(api, "editComment").mockReturnValue(
-    Promise.withResolvers<Comment>().promise
-  );
+  // Neither save is answered: the page reloads while the first is out, and the Retry's is still
+  // out when the row ends.
+  const firstSave = serveHeld("patch", "/api/v2/comments/{id}");
+  const retriedSave = serveHeld("patch", "/api/v2/comments/{id}");
+  const firstBody = expect.objectContaining({
+    body: editPatch,
+    idempotencyKey: "send-edit",
+    params: { id: "comment-1" },
+  });
   try {
     heldOf(tab).held.send(editKey, editSend);
+    expect(await firstSave.arrived()).toEqual(firstBody);
     await settle();
-    expect(editComment.mock.calls).toEqual([["comment-1", editPatch, keyedAttempt]]);
-    expect(editComment.mock.calls[0]?.[2]?.key).toBe("send-edit");
     pressedLongAgo(tab, "send-edit");
 
     const { held: after, writes } = heldOf(tab);
     writes.resume("alice");
     await settle();
     retryHeld(after, editKey);
-    await settle();
-    expect(editComment.mock.calls).toEqual([
-      ["comment-1", editPatch, keyedAttempt],
-      ["comment-1", editPatch, keyedAttempt],
+    expect(await retriedSave.arrived()).toEqual(firstBody);
+    expect(received({ method: "patch", route: "/api/v2/comments/{id}" })).toEqual([
+      firstBody,
+      firstBody,
     ]);
-    expect(editComment.mock.calls[1]?.[2]?.key).toBe("send-edit");
   } finally {
-    editComment.mockRestore();
     tab.close();
   }
 });
@@ -316,11 +320,21 @@ test("a comment edit retried after a reload sends the body its first save sent",
 // still sends the body its first save sent.
 test("a comment edit keeps its ids through two reloads and through a reload that interrupts its Retry", async () => {
   const tab = keptTab();
-  const editComment = spyOn(api, "editComment").mockReturnValue(
-    Promise.withResolvers<Comment>().promise
-  );
+  // No save is answered: each reload comes while the save before it is out, and the last Retry's
+  // is still out when the row ends.
+  const saves = [
+    serveHeld("patch", "/api/v2/comments/{id}"),
+    serveHeld("patch", "/api/v2/comments/{id}"),
+    serveHeld("patch", "/api/v2/comments/{id}"),
+  ] as const;
+  const firstBody = expect.objectContaining({
+    body: editPatch,
+    idempotencyKey: "send-edit",
+    params: { id: "comment-1" },
+  });
   try {
     heldOf(tab).held.send(editKey, editSend);
+    await saves[0].arrived();
     await settle();
     pressedLongAgo(tab, "send-edit");
     heldOf(tab).writes.resume("alice");
@@ -331,6 +345,7 @@ test("a comment edit keeps its ids through two reloads and through a reload that
     second.writes.resume("alice");
     await settle();
     retryHeld(second.held, editKey);
+    await saves[1].arrived();
     await settle();
     pressedLongAgo(tab, "send-edit");
 
@@ -338,19 +353,13 @@ test("a comment edit keeps its ids through two reloads and through a reload that
     third.writes.resume("alice");
     await settle();
     retryHeld(third.held, editKey);
-    await settle();
-    expect(editComment.mock.calls).toEqual([
-      ["comment-1", editPatch, keyedAttempt],
-      ["comment-1", editPatch, keyedAttempt],
-      ["comment-1", editPatch, keyedAttempt],
-    ]);
-    expect(editComment.mock.calls.map((call) => call[2]?.key)).toEqual([
-      "send-edit",
-      "send-edit",
-      "send-edit",
+    await saves[2].arrived();
+    expect(received({ method: "patch", route: "/api/v2/comments/{id}" })).toEqual([
+      firstBody,
+      firstBody,
+      firstBody,
     ]);
   } finally {
-    editComment.mockRestore();
     tab.close();
   }
 });

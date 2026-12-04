@@ -6,22 +6,30 @@ import { type ComponentProps, useState } from "react";
 import { MemoryRouter } from "react-router-dom";
 
 import { commentDeliveryFields } from "../../__tests__/comment-fixture";
+import { asksPage } from "../../__tests__/fake-answers/asks";
+import { postedArtifactComment } from "../../__tests__/fake-answers/comments";
+import { threadMark } from "../../__tests__/fake-answers/marks";
+import { onRealTurns } from "../../__tests__/fake-clock";
+import { received, serve } from "../../__tests__/fake-server";
 import { graphNode } from "../../__tests__/graph-fixture";
 import { dwellOn, installIntersectionObserver } from "../../__tests__/intersection-observer";
 import { keyedAttempt } from "../../__tests__/keyed-attempt";
+import { emptyPage } from "../../__tests__/network";
 import { expectSameElements } from "../../__tests__/same-elements";
-import { answerThreadReads } from "../../__tests__/send-answers";
 import { heldDraftWords, stopReplySend } from "../../__tests__/stop-late-write";
 import { ApiError, api } from "../../api/client";
-import type { Comment } from "../../api/types";
+import type { Result } from "../../api/paths";
+import type { ArtifactV2, Comment } from "../../api/types";
 import { heldSends } from "../conversation/held-sends";
 import { unsentDraftsOf } from "../conversation/unsent-drafts";
 import { warmMarkdownRenderer } from "../refs/markdown-engine";
+import { buildProjectPath } from "../refs/page-routes";
 import { userPreferenceStorageKey } from "../shell/userPreference";
 import { seedUnread } from "../threads/replies-fixture";
 import { SendStoppedError } from "../writes/keyed-write";
-import { marginReplySendKey } from "./margin-context";
-import { issue as issueFixture } from "./margin-fixture";
+import { Margin } from "./Margin";
+import { MarginProvider, marginReplySendKey } from "./margin-context";
+import { issue as issueFixture, specArtifact } from "./margin-fixture";
 import { ThreadCard } from "./ThreadCard";
 import type { Thread } from "./useMarginItems";
 
@@ -404,16 +412,42 @@ test("a comment body with inline code renders it as <code>", async () => {
 
 test("Escape with an empty inline reply collapses the thread", async () => {
   const user = userEvent.setup();
-  let collapsed = false;
-  const view = renderCard(undefined, {
-    onToggle: () => {
-      collapsed = true;
-    },
-  });
+  const view = render(
+    <MemoryRouter>
+      <QueryClientProvider
+        client={
+          new QueryClient({
+            defaultOptions: { mutations: { retry: false }, queries: { retry: false } },
+          })
+        }
+      >
+        <ToggledCard
+          actionFailure={undefined}
+          artifactSlug="spec"
+          hovered={false}
+          isClosed={false}
+          onAction={() => {}}
+          onEdit={async () => undefined}
+          onRetryAction={() => {}}
+          owner={{ key: "CORE-1", kind: "issue" }}
+          pendingAction={false}
+          thread={thread()}
+          viewerLogin="alice"
+        />
+      </QueryClientProvider>
+    </MemoryRouter>
+  );
   try {
+    expect(screen.getByTestId(`margin-comment-${root.id}`)).toHaveAttribute(
+      "aria-expanded",
+      "true"
+    );
     await user.click(screen.getByLabelText("Reply"));
     await user.keyboard("{Escape}");
-    expect(collapsed).toBe(true);
+    expect(screen.getByTestId(`margin-comment-${root.id}`)).toHaveAttribute(
+      "aria-expanded",
+      "false"
+    );
   } finally {
     view.unmount();
   }
@@ -665,46 +699,90 @@ test("a suggestion tied to no text offers Reject and no Accept", () => {
   }
 });
 
+/** The project document the margin below stands beside, which no issue owns. Its id is
+ *  `specArtifact`'s. */
+const designNotes: ArtifactV2 = {
+  ...specArtifact,
+  issue_key: null,
+  primary: false,
+  ref_key: "CORE/design-notes",
+  slug: "design-notes",
+};
+
+/** Answers what the margin of `designNotes` reads, by the fake server: its one comment, and
+ *  those the posts made, which Dispatch lists on the next read. */
+function serveDocumentThread(): void {
+  const comments: Result<"/api/v2/artifacts/{id}/comments", "post">[] = [
+    postedArtifactComment({ body: "Document-owned comment", id: "document-root" }),
+  ];
+  serve("get", "/api/v2/projects/{key}/artifacts", {
+    ...emptyPage,
+    items: [designNotes],
+    total: 1,
+  });
+  serve("get", "/api/v2/artifacts/{id}/asks", emptyPage);
+  serve("get", "/api/v2/asks", asksPage());
+  serve("get", "/api/v2/artifacts/{id}/comments", () => ({
+    ...emptyPage,
+    items: comments,
+    total: comments.length,
+  }));
+  serve("post", "/api/v2/artifacts/{id}/comments", ({ body, params }) => {
+    const posted = postedArtifactComment({
+      artifact_id: params.id,
+      body: body.body,
+      id: `document-reply-${comments.length}`,
+      reply_to: body.reply_to ?? null,
+    });
+    comments.push(posted);
+    return posted;
+  });
+}
+
 test("a document-owned comment thread posts its inline reply to the artifact route", async () => {
   const user = userEvent.setup();
-  const createArtifactComment = spyOn(api, "createArtifactComment").mockResolvedValue(
-    undefined as never
-  );
-  const documentRoot = comment("document-root", "Document-owned comment", "2026-09-10T00:00:00Z", {
-    issue_key: null,
-  });
-  const view = renderCard(
-    thread({
-      key: documentRoot.id,
-      root: { comment: documentRoot, kind: "comment" },
-    }),
-    {
-      owner: {
-        artifactId: "artifact-1",
-        kind: "document",
-        project: "CORE",
-        slug: "design-notes",
-      },
-    }
+  serveDocumentThread();
+  const view = render(
+    <MemoryRouter
+      initialEntries={[
+        buildProjectPath({ kind: "document", project: "CORE", slug: designNotes.slug }),
+      ]}
+    >
+      <QueryClientProvider
+        client={
+          new QueryClient({
+            defaultOptions: { mutations: { retry: false }, queries: { retry: false } },
+          })
+        }
+      >
+        <MarginProvider>
+          <Margin />
+        </MarginProvider>
+      </QueryClientProvider>
+    </MemoryRouter>
   );
   try {
-    const reply = screen.getByLabelText("Reply");
-    await user.click(reply);
+    await user.click(await screen.findByTestId("margin-comment-document-root"));
+    await user.click(await screen.findByLabelText("Reply"));
     await user.paste("Document reply");
     await user.keyboard("{Control>}{Enter}{/Control}");
-    await waitFor(() =>
-      expect(createArtifactComment).toHaveBeenCalledWith(
-        "artifact-1",
-        {
-          body: "Document reply",
-          reply_to: documentRoot.id,
-        },
-        keyedAttempt
-      )
+
+    // The reply is in the thread, under the comment it answers.
+    const replies = await screen.findByRole("list", { name: "Replies" });
+    expect(replies).toHaveTextContent("Document reply");
+    expect(screen.getByTestId("margin-comment-document-root")).toHaveTextContent(
+      "Document-owned comment"
     );
+    expect(received({ method: "post" })).toEqual([
+      expect.objectContaining({
+        body: { body: "Document reply", reply_to: "document-root" },
+        idempotencyKey: expect.any(String),
+        params: { id: designNotes.id },
+        route: "/api/v2/artifacts/{id}/comments",
+      }),
+    ]);
   } finally {
     view.unmount();
-    createArtifactComment.mockRestore();
   }
 });
 
@@ -790,13 +868,13 @@ afterEach(() => {
 });
 
 /** Renders the card on `CORE-1`, whose root-1 thread is unread for alice, with time and the
- *  screen in the test's hands. */
+ *  screen in the test's hands. Dispatch takes the read mark of the thread the card names. */
 async function renderUnreadCard(expanded: boolean) {
   // A reply is Markdown (`MarkdownBody`), empty until the lazy Markdown engine loads in real time.
   await warmMarkdownRenderer();
   jest.useFakeTimers();
   const screen = installIntersectionObserver();
-  const mark = answerThreadReads().mockResolvedValue(undefined);
+  serve("patch", "/api/v2/me/marks/{kind}/{id}", threadMark({ id: root.id }));
   const queryClient = new QueryClient({
     defaultOptions: {
       mutations: { retry: false },
@@ -808,10 +886,8 @@ async function renderUnreadCard(expanded: boolean) {
   return {
     cleanup: () => {
       view.unmount();
-      mark.mockRestore();
       screen.restore();
     },
-    mark,
     screen,
     view,
   };
@@ -824,10 +900,23 @@ test("an expanded thread is marked read once its newest reply has been on screen
     if (newest === null) throw new Error("expected the newest reply's item");
     // The watched element is the newest reply's own, not the card around the whole thread.
     expectSameElements(card.screen.observed(), [newest]);
+    expect(received({ method: "patch" })).toEqual([]);
     await dwellOn(card.screen, newest);
-    expect(card.mark.mock.calls).toEqual([
-      [root.id, { read_through: reply.created_at }, keyedAttempt],
+    await onRealTurns(() => received({ method: "patch" }).length > 0, "the thread's read mark");
+    // Dispatch is asked to move the thread's mark through its newest reply, once, and the thread's
+    // unread set is read again for what that left.
+    expect(received({ method: "patch" })).toEqual([
+      expect.objectContaining({
+        body: { read_through: reply.created_at },
+        idempotencyKey: expect.any(String),
+        params: { id: root.id, kind: "thread" },
+        route: "/api/v2/me/marks/{kind}/{id}",
+      }),
     ]);
+    await onRealTurns(
+      () => received({ method: "get", route: "/api/v2/me/threads" }).length > 0,
+      "the unread set's read after the mark"
+    );
   } finally {
     card.cleanup();
   }
@@ -838,7 +927,7 @@ test("a collapsed thread shows no reply and marks nothing", async () => {
   try {
     expect(card.screen.observed().length).toBe(0);
     await dwellOn(card.screen, screen.getByTestId(`margin-comment-${root.id}`));
-    expect(card.mark).not.toHaveBeenCalled();
+    expect(received({ method: "patch" })).toEqual([]);
   } finally {
     card.cleanup();
   }

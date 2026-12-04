@@ -1,4 +1,4 @@
-import { describe, expect, jest, type Mock, spyOn, test } from "bun:test";
+import { describe, expect, jest, spyOn, test } from "bun:test";
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import {
   act,
@@ -10,26 +10,19 @@ import {
   within,
 } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
-import { http } from "msw";
 import type { ReactNode } from "react";
 import { MemoryRouter } from "react-router-dom";
 
+import { whoami } from "../../../__tests__/fake-answers/auth";
+import { issueCoverage } from "../../../__tests__/fake-answers/issues";
 import { realClock, tick } from "../../../__tests__/fake-clock";
+import { received, serve, serveError } from "../../../__tests__/fake-server";
 import { pick } from "../../../__tests__/list-picks";
-import { answerRequests } from "../../../__tests__/network";
-import { decisionsAndReadMarkHandlers } from "../../../__tests__/proof-document";
-import { answerIssuePatches } from "../../../__tests__/send-answers";
-import { api, type WriteBounds } from "../../../api/client";
-import type { IssuePatchAnswer } from "../../../api/issue-cache";
-import type {
-  IssueChild,
-  IssueCoverage,
-  IssueDetails,
-  IssueSummary,
-  PatchIssueV2Input,
-  StatusChangeAnswer,
-} from "../../../api/types";
-import { marksOf } from "../../agents/marks-fixture";
+import { emptyPage } from "../../../__tests__/network";
+import { serveDecisionsAndReadMarks } from "../../../__tests__/proof-document";
+import { api } from "../../../api/client";
+import type { IssueChild, IssueDetails, IssueSummary } from "../../../api/types";
+import { markOf } from "../../agents/marks-fixture";
 import { HeaderSlot } from "../../issue-page/slots/header";
 import { issueStatuses } from "../../project/board-model";
 import { IssueBoard } from "../../project/IssueBoard";
@@ -41,7 +34,6 @@ import { IssueHeader } from "../IssueHeader";
 import { issuePriority } from "../issue-priority";
 import type { IssueState } from "../pins";
 import { useIssuePriority } from "../useIssuePriority";
-import { answerStatusChanges, type StatusChangeAnswerer } from "./status-change-fixtures";
 import type { StatusChangeInput } from "./useParentStatusMove";
 
 // The inventory of every control of the page that writes an issue's status (INFRA-4731's plan,
@@ -127,37 +119,29 @@ function signedIn(): QueryClient {
   return client;
 }
 
-/** The writes a case may send: the route's requests, and the issue's PATCH. */
-interface Writes {
-  readonly patches: Mock<
-    (key: string, input: PatchIssueV2Input, bounds: WriteBounds) => Promise<IssuePatchAnswer>
-  >;
-  readonly statusChanges: Mock<StatusChangeAnswerer>;
+/** Every PATCH of an issue the page sends - the move's dry run, or any write - held unanswered
+ *  for the rest of the test, so what each case reads is what the page sent before any answer. */
+function holdIssuePatches(): void {
+  serve("patch", "/api/v2/issues/{key}", () => new Promise<never>(() => {}));
 }
 
-/** Every request of the route, the dry run held, and every PATCH, which no case may reach. */
-function answerWrites(): Writes {
-  const statusChanges = answerStatusChanges().mockImplementation(
-    () => new Promise<StatusChangeAnswer>(() => {})
-  );
-  const patches = answerIssuePatches();
-  return { patches, statusChanges };
+/** Each PATCH of an issue the fake server received, in order: the issue and the body. */
+function issuePatches() {
+  return received({ method: "patch", route: "/api/v2/issues/{key}" }).map(({ body, params }) => ({
+    body,
+    key: params.key,
+  }));
 }
 
 /** The move's dry run went out, with `options` beside its status, and nothing was written before
- *  it. */
+ *  it: the one PATCH the fake server received is that dry run. */
 async function expectDryRunFirst(
-  writes: Writes,
   key: string,
   status: string,
   options: Omit<StatusChangeInput, "status"> = {}
 ): Promise<void> {
-  await waitFor(() => expect(writes.statusChanges).toHaveBeenCalledTimes(1));
-  expect(writes.statusChanges.mock.calls[0]?.slice(0, 2)).toEqual([
-    key,
-    { dry_run: true, status, ...options },
-  ]);
-  expect(writes.patches).not.toHaveBeenCalled();
+  await waitFor(() => expect(issuePatches()).toHaveLength(1));
+  expect(issuePatches()).toEqual([{ body: { dry_run: true, status, ...options }, key }]);
 }
 
 function Header({ shown }: { shown: IssueDetails }): ReactNode {
@@ -205,30 +189,27 @@ function IssueScope(): null {
 }
 
 /** The new issue page's header over `shown`, as that page's root mounts it (`HeaderSlot`), with
- *  the reads it makes answered: the issue and the reader's state of it, and the comments,
- *  decisions, coverage and projects that its count of what waits and its approval read. */
+ *  the reads it makes answered by the fake server: the issue and the reader's state of it, and
+ *  the asks, comments, decisions and coverage that its count of what waits and its approval read.
+ *  The projects are the server's default answer, none. */
 function renderOutlineHeader(shown: IssueDetails) {
-  const reads = [
-    spyOn(api, "getIssue").mockResolvedValue(shown),
-    spyOn(api, "getMyState").mockResolvedValue(
-      marksOf("issue", { [shown.key]: { ...state, pinned_items: [...state.pinned_items] } })
-    ),
-    spyOn(api, "listIssueAsks").mockResolvedValue([]),
-    spyOn(api, "listComments").mockResolvedValue([]),
-    spyOn(api, "listProjects").mockResolvedValue([]),
-  ];
-  answerRequests(
-    http.get("/api/v2/issues/:key/coverage", ({ params }) =>
-      Response.json({
-        gaps: [],
-        has_plan: false,
-        issue: String(params.key),
-        requirements: [],
-        spec_artifact_id: "",
-      } satisfies IssueCoverage)
-    ),
-    ...decisionsAndReadMarkHandlers()
+  serve("get", "/api/v2/issues/{key}", shown);
+  serve(
+    "get",
+    "/api/v2/me/marks",
+    {
+      ...emptyPage,
+      items: [markOf("issue", shown.key, { ...state, pinned_items: [...state.pinned_items] })],
+      total: 1,
+    },
+    { when: ({ query }) => query.kind === "issue" }
   );
+  serve("get", "/api/v2/issues/{key}/asks", emptyPage);
+  serve("get", "/api/v2/issues/{key}/comments", emptyPage);
+  serve("get", "/api/v2/issues/{key}/coverage", ({ params }) =>
+    issueCoverage({ issue: params.key })
+  );
+  serveDecisionsAndReadMarks();
   const path = `/issues/${shown.key}`;
   const route = parseIssuePath(path, "");
   if (route === undefined) throw new Error(`${path} is no issue's address`);
@@ -242,10 +223,7 @@ function renderOutlineHeader(shown: IssueDetails) {
       </QueryClientProvider>
     </MemoryRouter>
   );
-  return () => {
-    view.unmount();
-    for (const read of reads) read.mockRestore();
-  };
+  return () => view.unmount();
 }
 
 /** The palette's row labelled `label`, as `$mod+k` offers it now. */
@@ -255,14 +233,22 @@ function paletteRow(label: string) {
   return row;
 }
 
+/** `issue` as a row of the issue list (`GET /api/v2/issues`), which carries none of the members
+ *  only the issue's own read holds, with `overrides` on it. */
 function card(overrides: Partial<IssueSummary>): IssueSummary {
   const {
     artifacts: _artifacts,
     children: _children,
+    decisions_artifact_id: _decisions,
     design_gates: _gates,
-    reach,
+    external_links: _links,
+    number: _number,
     open_asks: _asks,
+    plan_artifact_id: _plan,
+    project: _project,
+    reach,
     referenced_by_count: _references,
+    verification_artifact_id: _verification,
     ...fields
   } = issue;
   return {
@@ -345,15 +331,15 @@ async function dropInColumn(article: HTMLElement, status: string): Promise<void>
 }
 
 /** The project's issues table over `list`, at the address's `search`, with the reads it makes
- *  answered and any create refused: no case may reach one. */
+ *  answered by the fake server - the list, and alice signed in; the reader's marks and the agents
+ *  are the server's default answers, none - and any create refused: no case may reach one. */
 function renderTable(list: IssueSummary[], search = "") {
-  const reads = [
-    spyOn(api, "listIssues").mockResolvedValue(list),
-    spyOn(api, "getMyState").mockResolvedValue({}),
-    spyOn(api, "listAgents").mockResolvedValue([]),
-    spyOn(api, "whoAmI").mockResolvedValue({ event_head: "0", kind: "user", login: "alice" }),
-  ];
-  const create = spyOn(api, "createIssue").mockRejectedValue(new Error("Unexpected create"));
+  serve("get", "/api/v2/issues", { ...emptyPage, items: list, total: list.length });
+  serve("get", "/auth/whoami", whoami());
+  serveError("post", "/api/v2/issues", 400, {
+    code: "INVALID_ISSUE",
+    error: "no case of this file creates an issue",
+  });
   // The unit DOM has no layout: the table's scroll box gets the height a browser would give it,
   // so its rows are drawn.
   const height = Object.getOwnPropertyDescriptor(HTMLElement.prototype, "clientHeight");
@@ -372,27 +358,23 @@ function renderTable(list: IssueSummary[], search = "") {
       </QueryClientProvider>
     </MemoryRouter>
   );
-  return {
-    create,
-    cleanup: () => {
-      view.unmount();
-      for (const read of [...reads, create]) read.mockRestore();
-      if (height) Object.defineProperty(HTMLElement.prototype, "clientHeight", height);
-      else Reflect.deleteProperty(HTMLElement.prototype, "clientHeight");
-    },
+  return () => {
+    view.unmount();
+    if (height) Object.defineProperty(HTMLElement.prototype, "clientHeight", height);
+    else Reflect.deleteProperty(HTMLElement.prototype, "clientHeight");
   };
 }
 
 describe("every status writer of the page asks", () => {
   test("the header's status select", async () => {
-    const writes = answerWrites();
+    holdIssuePatches();
     const user = userEvent.setup();
     const cleanup = renderHeader(issue);
     try {
       // An open issue's select offers no Done, so the move is to Backlog, which a parent with a
       // child in work cannot take either.
       await user.selectOptions(await screen.findByRole("combobox", { name: "Status" }), "backlog");
-      await expectDryRunFirst(writes, "CORE-1", "backlog");
+      await expectDryRunFirst("CORE-1", "backlog");
       expect(screen.getByRole("combobox", { name: "Status" })).toHaveValue("backlog");
     } finally {
       cleanup();
@@ -400,60 +382,60 @@ describe("every status writer of the page asks", () => {
   });
 
   test("the header's Close", async () => {
-    const writes = answerWrites();
+    holdIssuePatches();
     const user = userEvent.setup();
     const cleanup = renderHeader(issue);
     try {
       await user.click(await screen.findByRole("button", { name: "Close issue" }));
-      await expectDryRunFirst(writes, "CORE-1", "done");
+      await expectDryRunFirst("CORE-1", "done");
     } finally {
       cleanup();
     }
   });
 
   test("the header's Reopen", async () => {
-    const writes = answerWrites();
+    holdIssuePatches();
     const user = userEvent.setup();
     const cleanup = renderHeader(closedChild);
     try {
       await user.click(await screen.findByRole("button", { name: "Reopen issue" }));
-      await expectDryRunFirst(writes, "CORE-1", "backlog");
+      await expectDryRunFirst("CORE-1", "backlog");
     } finally {
       cleanup();
     }
   });
 
   test("the palette's Close issue", async () => {
-    const writes = answerWrites();
+    holdIssuePatches();
     const cleanup = renderHeader(issue);
     try {
       await screen.findByRole("button", { name: "Close issue" });
       await act(async () => paletteRow("Close issue").run());
-      await expectDryRunFirst(writes, "CORE-1", "done");
+      await expectDryRunFirst("CORE-1", "done");
     } finally {
       cleanup();
     }
   });
 
   test("the palette's Reopen issue", async () => {
-    const writes = answerWrites();
+    holdIssuePatches();
     const cleanup = renderHeader(closedChild);
     try {
       await screen.findByRole("button", { name: "Reopen issue" });
       await act(async () => paletteRow("Reopen issue").run());
-      await expectDryRunFirst(writes, "CORE-1", "backlog");
+      await expectDryRunFirst("CORE-1", "backlog");
     } finally {
       cleanup();
     }
   });
 
   test("the new issue page's status select", async () => {
-    const writes = answerWrites();
+    holdIssuePatches();
     const user = userEvent.setup();
     const cleanup = renderOutlineHeader(issue);
     try {
       await user.selectOptions(await screen.findByRole("combobox", { name: "Status" }), "backlog");
-      await expectDryRunFirst(writes, "CORE-1", "backlog");
+      await expectDryRunFirst("CORE-1", "backlog");
       expect(screen.getByRole("combobox", { name: "Status" })).toHaveValue("backlog");
     } finally {
       cleanup();
@@ -461,50 +443,50 @@ describe("every status writer of the page asks", () => {
   });
 
   test("the new issue page's Close", async () => {
-    const writes = answerWrites();
+    holdIssuePatches();
     const user = userEvent.setup();
     const cleanup = renderOutlineHeader(issue);
     try {
       await user.click(await screen.findByRole("button", { name: "Issue actions" }));
       await user.click(screen.getByRole("button", { name: "Close issue" }));
-      await expectDryRunFirst(writes, "CORE-1", "done");
+      await expectDryRunFirst("CORE-1", "done");
     } finally {
       cleanup();
     }
   });
 
   test("the new issue page's Reopen", async () => {
-    const writes = answerWrites();
+    holdIssuePatches();
     const user = userEvent.setup();
     const cleanup = renderOutlineHeader(closedChild);
     try {
       await user.click(await screen.findByRole("button", { name: "Issue actions" }));
       await user.click(screen.getByRole("button", { name: "Reopen into Backlog" }));
-      await expectDryRunFirst(writes, "CORE-1", "backlog");
+      await expectDryRunFirst("CORE-1", "backlog");
     } finally {
       cleanup();
     }
   });
 
   test("the new issue page's palette Close issue", async () => {
-    const writes = answerWrites();
+    holdIssuePatches();
     const cleanup = renderOutlineHeader(issue);
     try {
       await screen.findByRole("button", { name: "Issue actions" });
       await act(async () => paletteRow("Close issue").run());
-      await expectDryRunFirst(writes, "CORE-1", "done");
+      await expectDryRunFirst("CORE-1", "done");
     } finally {
       cleanup();
     }
   });
 
   test("the new issue page's palette Reopen issue", async () => {
-    const writes = answerWrites();
+    holdIssuePatches();
     const cleanup = renderOutlineHeader(closedChild);
     try {
       await screen.findByRole("button", { name: "Issue actions" });
       await act(async () => paletteRow("Reopen issue").run());
-      await expectDryRunFirst(writes, "CORE-1", "backlog");
+      await expectDryRunFirst("CORE-1", "backlog");
     } finally {
       cleanup();
     }
@@ -517,13 +499,13 @@ describe("every status writer of the page asks", () => {
   // the 50 ms before it ends, as the drags of `IssueBoard.test.tsx` do.
   test("the board's pointer drop", async () => {
     jest.useFakeTimers();
-    const writes = answerWrites();
+    holdIssuePatches();
     const layout = layOutBoard();
     const cleanup = renderBoard([card({ status: "retro" })], { showEdges: true });
     try {
       const board = await screen.findByRole("region", { name: "Project board" });
       await dropInColumn(within(board).getByRole("article", { name: /^CORE-1 / }), "done");
-      await expectDryRunFirst(writes, "CORE-1", "done");
+      await expectDryRunFirst("CORE-1", "done");
       // The card stays where it is until the person confirms.
       expect(
         within(within(board).getByRole("region", { name: "Retro" })).getByRole("article")
@@ -537,7 +519,7 @@ describe("every status writer of the page asks", () => {
   });
 
   test("the board's Shift+L", async () => {
-    const writes = answerWrites();
+    holdIssuePatches();
     const user = userEvent.setup();
     const cleanup = renderBoard([card({ status: "retro" })]);
     try {
@@ -545,14 +527,14 @@ describe("every status writer of the page asks", () => {
       const article = within(board).getByRole("article", { name: /^CORE-1 / });
       act(() => article.focus());
       await user.keyboard("{Shift>}L{/Shift}");
-      await expectDryRunFirst(writes, "CORE-1", "done");
+      await expectDryRunFirst("CORE-1", "done");
     } finally {
       cleanup();
     }
   });
 
   test("the board's Shift+H", async () => {
-    const writes = answerWrites();
+    holdIssuePatches();
     const user = userEvent.setup();
     const cleanup = renderBoard([card({ status: "todo" })]);
     try {
@@ -561,14 +543,14 @@ describe("every status writer of the page asks", () => {
       act(() => article.focus());
       // Back to Backlog, which a parent with a child in work cannot take.
       await user.keyboard("{Shift>}H{/Shift}");
-      await expectDryRunFirst(writes, "CORE-1", "backlog");
+      await expectDryRunFirst("CORE-1", "backlog");
     } finally {
       cleanup();
     }
   });
 
   test("the board's lane move", async () => {
-    const writes = answerWrites();
+    holdIssuePatches();
     const user = userEvent.setup();
     const cleanup = renderBoard([card({ priority: 0, status: "retro" })], { lanes: true });
     try {
@@ -576,7 +558,7 @@ describe("every status writer of the page asks", () => {
       const article = within(lane).getByRole("article", { name: /^CORE-1 / });
       act(() => article.focus());
       await user.keyboard("{Shift>}L{/Shift}");
-      await expectDryRunFirst(writes, "CORE-1", "done");
+      await expectDryRunFirst("CORE-1", "done");
     } finally {
       cleanup();
     }
@@ -585,29 +567,29 @@ describe("every status writer of the page asks", () => {
   // The issues table's parent writers ask before any write: each moves an issue in work under an
   // epic that is not in work, which Dispatch's rule needs in work first (D12).
   test("the issues table's New epic, over an issue in work, before its create", async () => {
-    const writes = answerWrites();
+    holdIssuePatches();
     const user = userEvent.setup();
-    const { cleanup, create } = renderTable([card({ key: "CORE-3", parent: null })]);
+    const cleanup = renderTable([card({ key: "CORE-3", parent: null })]);
     try {
       await user.click(await screen.findByRole("checkbox", { name: "Select CORE-3" }));
       await user.click(screen.getByRole("button", { name: "New epic from these" }));
       const naming = await screen.findByRole("dialog", { name: "Name the new epic" });
       await user.type(within(naming).getByRole("textbox", { name: "Name" }), "Platform");
       await user.click(within(naming).getByRole("button", { name: "Create epic" }));
-      // A new epic is no issue yet, so it asks with no dry run.
+      // A new epic is no issue yet, so it asks with no dry run: the question is shown before
+      // the fake server received any create or any status write.
       await screen.findByRole("dialog", { name: "Move “Platform” into work too?" });
-      expect(create).not.toHaveBeenCalled();
-      expect(writes.statusChanges).not.toHaveBeenCalled();
-      expect(writes.patches).not.toHaveBeenCalled();
+      expect(received({ method: "post", route: "/api/v2/issues" })).toEqual([]);
+      expect(issuePatches()).toEqual([]);
     } finally {
       cleanup();
     }
   });
 
   test("the issues table's Move to epic, of an issue in work to an epic on the backlog", async () => {
-    const writes = answerWrites();
+    holdIssuePatches();
     const user = userEvent.setup();
-    const { cleanup } = renderTable([
+    const cleanup = renderTable([
       card({ key: "CORE-3", parent: null }),
       card({ key: "CORE-9", labels: ["epic"], status: "backlog", title: "Platform" }),
     ]);
@@ -617,16 +599,16 @@ describe("every status writer of the page asks", () => {
       // title, and Move commits the pick (INFRA-3135's R3).
       await pick(user, "Move to epic", "Platform");
       await user.click(screen.getByRole("button", { name: "Move" }));
-      await expectDryRunFirst(writes, "CORE-9", "in_progress", { include_parent: true });
+      await expectDryRunFirst("CORE-9", "in_progress", { include_parent: true });
     } finally {
       cleanup();
     }
   });
 
   test("the issues table's Merge, of an epic holding an issue in work into an epic on the backlog", async () => {
-    const writes = answerWrites();
+    holdIssuePatches();
     const user = userEvent.setup();
-    const { cleanup } = renderTable(
+    const cleanup = renderTable(
       [
         card({ key: "CORE-1", labels: ["epic"], title: "Source" }),
         card({ key: "CORE-2", labels: ["epic"], status: "backlog", title: "Target" }),
@@ -641,7 +623,7 @@ describe("every status writer of the page asks", () => {
       // The shared single pick, which names each epic by its title (INFRA-3135's R3).
       await pick(user, "Merge into another epic", "Target");
       await user.click(screen.getByRole("button", { name: "Merge…" }));
-      await expectDryRunFirst(writes, "CORE-2", "in_progress", { include_parent: true });
+      await expectDryRunFirst("CORE-2", "in_progress", { include_parent: true });
     } finally {
       cleanup();
     }

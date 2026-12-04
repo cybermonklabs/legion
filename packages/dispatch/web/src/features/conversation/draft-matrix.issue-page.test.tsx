@@ -46,11 +46,10 @@
  * in `draft-matrix.issue-page.coverage.ts`, which holds each census item this file answers for to
  * a test above or to one of them.
  */
-import { beforeAll, expect, type Mock, spyOn, test } from "bun:test";
+import { beforeAll, expect, test } from "bun:test";
 import { type MutationKey, QueryClientProvider } from "@tanstack/react-query";
 import { render, screen, waitFor, within } from "@testing-library/react";
 import userEvent, { type UserEvent } from "@testing-library/user-event";
-import { http } from "msw";
 import type { ReactNode } from "react";
 import { MemoryRouter, Route, Routes, useNavigate } from "react-router-dom";
 
@@ -66,12 +65,12 @@ import {
   listTurn,
   newQueryClient,
   noteIn,
-  REFUSAL,
   REFUSED_NOTE,
 } from "../../__tests__/draft-matrix-fixture";
-import { answerRequests, emptyPage } from "../../__tests__/network";
+import { asksPage } from "../../__tests__/fake-answers/asks";
+import { failTransport, serve, serveError } from "../../__tests__/fake-server";
+import { emptyPage } from "../../__tests__/network";
 import { sentRequest, stopSend } from "../../__tests__/stop-late-write";
-import { api } from "../../api/client";
 import type { IssueDetails } from "../../api/types";
 import { markOf } from "../agents/marks-fixture";
 import { DocumentRuntime } from "../doc/runtime";
@@ -144,16 +143,16 @@ function Travel(): ReactNode {
 }
 
 interface Page {
-  readonly createComment: Mock<typeof api.createComment>;
   readonly restore: () => void;
   readonly user: UserEvent;
 }
 
 /**
  * CORE-1's issue page on its Conversation tab, at a phone width or above it, over Comment A and
- * Comment B. Every comment the page writes is refused, so a send pressed here comes back refused;
- * `stopped`, when given, is sent through the held-send store under its name before the page is
- * drawn and stopped once late, as the reader's Stop trying does, so the page arrives showing it.
+ * Comment B, every read answered by the fake server. Every comment the page writes is refused,
+ * so a send pressed here comes back refused; `stopped`, when given, is sent through the held-send
+ * store under its name before the page is drawn, every attempt of it meeting a lost connection,
+ * and stopped once late, as the reader's Stop trying does, so the page arrives showing it.
  */
 async function openIssuePage(
   phone: boolean,
@@ -164,36 +163,35 @@ async function openIssuePage(
   queryClient.setQueryData(["whoami"], { kind: "user", login: "alice" });
   const state = (key: string) =>
     markOf("issue", key, { last_read_seq: 0, pinned: false, pinned_items: [], seq: 0 });
-  const reads = [
-    spyOn(api, "getIssue").mockImplementation(async (key) =>
-      key === otherIssue.key ? otherIssue : issue
-    ),
-    spyOn(api, "getMyState").mockResolvedValue({
-      "CORE-1": state("CORE-1"),
-      "CORE-2": state("CORE-2"),
-    }),
-    spyOn(api, "getInbox").mockResolvedValue([]),
-    spyOn(api, "getIssueEvents").mockResolvedValue([]),
-    spyOn(api, "listIssueAsks").mockResolvedValue([]),
-    spyOn(api, "listIssueAskThreads").mockResolvedValue([]),
-    spyOn(api, "listComments").mockImplementation(async (key) =>
-      key === issue.key ? [commentA, commentB] : []
-    ),
-    spyOn(api, "listIssueMessages").mockResolvedValue([]),
-    spyOn(api, "listHandoffs").mockResolvedValue([]),
-    spyOn(api, "listAgents").mockResolvedValue([]),
-    spyOn(api, "getIssueSubscribers").mockResolvedValue([]),
-    spyOn(api, "listProjects").mockResolvedValue([]),
-  ];
-  // The header's own reads, each answered with the API's empty shape.
-  answerRequests(
-    http.get("/api/v2/projects/:project/architecture-sources", () => Response.json(emptyPage))
+  // The issue page's reads, each answered as an issue with nothing else on it answers but CORE-1's
+  // two comments; the agents and the projects are the server's default answers, none of either.
+  serve("get", "/api/v2/issues/{key}", ({ params }) =>
+    params.key === otherIssue.key ? otherIssue : issue
   );
-  const createComment = spyOn(api, "createComment");
+  serve(
+    "get",
+    "/api/v2/me/marks",
+    { ...emptyPage, items: [state("CORE-1"), state("CORE-2")], total: 2 },
+    { when: ({ query }) => query.kind === "issue" }
+  );
+  serve("get", "/api/v2/asks", asksPage());
+  serve("get", "/api/v2/issues/{key}/events", emptyPage);
+  serve("get", "/api/v2/issues/{key}/asks", emptyPage);
+  serve("get", "/api/v2/issues/{key}/comments", ({ params }) =>
+    params.key === issue.key ? { ...emptyPage, items: [commentA, commentB], total: 2 } : emptyPage
+  );
+  serve("get", "/api/v2/issues/{key}/messages", emptyPage);
+  serve("get", "/api/v2/issues/{key}/handoffs", emptyPage);
+  serve("get", "/api/v2/issues/{key}/subscribers", emptyPage);
+  serve("get", "/api/v2/projects/{key}/architecture-sources", emptyPage);
   if (stopped !== undefined) {
-    await stopSend(queryClient, stopped.key, stopped.request, [createComment]);
+    failTransport("post", "/api/v2/issues/{key}/comments", "failed fetch");
+    await stopSend(queryClient, stopped.key, stopped.request, []);
   }
-  createComment.mockRejectedValue(REFUSAL);
+  serveError("post", "/api/v2/issues/{key}/comments", 400, {
+    code: "INVALID_COMMENT",
+    error: "Dispatch refused the message",
+  });
   const restoreViewport = stubViewport(phone ? PHONE_WIDTH : DESKTOP_WIDTH);
   const runtime = fakeDocumentRuntime();
   const view = render(
@@ -217,12 +215,9 @@ async function openIssuePage(
   );
   await listed();
   return {
-    createComment,
     restore: () => {
       view.unmount();
       restoreViewport();
-      createComment.mockRestore();
-      for (const read of reads) read.mockRestore();
     },
     user,
   };

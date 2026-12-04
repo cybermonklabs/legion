@@ -1,13 +1,19 @@
 import { expect, spyOn, test } from "bun:test";
-import { act, cleanup, render, screen } from "@testing-library/react";
+import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
+import { act, cleanup, render, screen, waitFor, within } from "@testing-library/react";
 import userEvent, { type UserEvent } from "@testing-library/user-event";
+import { MemoryRouter } from "react-router-dom";
 
+import { deliveryTimeline, deployRun } from "../../__tests__/fake-answers/delivery";
+import { received, serve } from "../../__tests__/fake-server";
+import { installFakeLiveSockets, snapshotFrame } from "../../__tests__/live-socket-harness";
 import { endWindowScroll } from "../../__tests__/scroll-box";
 import type { DeliveryPR } from "../../api/types";
 import { surfaceMutedHoverBg } from "../../theme/classes";
 import { surfaceBg, surfaceMutedBg } from "../../theme/shell-classes";
 import { KeymapProvider } from "../shell/KeymapProvider";
 import { appKeymap } from "../shell/keymap";
+import { DeliveryPage } from "./DeliveryPage";
 import { ROW_HEIGHT_PX } from "./lib/prList";
 import { PRList } from "./PRList";
 
@@ -77,12 +83,7 @@ function measureBoxAt(height: number): () => void {
   };
 }
 
-function renderList(
-  rows: DeliveryPR[],
-  onSelect = (_id: string) => {},
-  onSelectRun = (_id: number) => {},
-  selectedId?: string
-) {
+function renderList(rows: DeliveryPR[], onSelect = (_id: string) => {}, selectedId?: string) {
   return render(
     <KeymapProvider>
       <PRList
@@ -95,7 +96,7 @@ function renderList(
         issueTitles={{}}
         onColumnFiltersChange={() => {}}
         onSelect={onSelect}
-        onSelectRun={onSelectRun}
+        onSelectRun={() => {}}
         onSortingChange={() => {}}
         prs={rows}
         selectedId={selectedId}
@@ -215,29 +216,77 @@ test("arrowing past the last rendered row renders and focuses the next, and Home
   }
 });
 
-test("a deployed row's 'deployed' opens its deploy run, and the row's own click opens the PR", async () => {
+// The list hands a press on to the Delivery page that holds it, which opens its details: the
+// deploy run a deployed row's "deployed" names, and the pull request the row's own click names.
+test("on the Delivery page, a deployed row's 'deployed' opens its deploy run, and the row's own click opens the PR", async () => {
   const user = userEvent.setup();
   const restore = measureBoxAt(10 * ROW_HEIGHT_PX);
-  const opened: string[] = [];
-  const runs: number[] = [];
+  const sockets = installFakeLiveSockets();
+  serve("get", "/api/v2/deploy-runs/{id}", deployRun());
+  const queryClient = new QueryClient({ defaultOptions: { queries: { retry: false } } });
   try {
-    renderList(
-      [
-        {
-          ...base,
-          deploy_run: 500,
-          deployed_at: "2024-06-01T01:40:00Z",
-          deployed_status: "deployed",
-        },
-      ],
-      (id) => opened.push(id),
-      (id) => runs.push(id)
+    render(
+      <MemoryRouter initialEntries={["/delivery?mode=list"]}>
+        <QueryClientProvider client={queryClient}>
+          <KeymapProvider>
+            <DeliveryPage />
+          </KeymapProvider>
+        </QueryClientProvider>
+      </MemoryRouter>
     );
-    await user.click(screen.getByRole("button", { name: "Open deploy run #500" }));
-    expect(runs).toEqual([500]);
-    expect(opened).toEqual([]);
+    await waitFor(() => expect(sockets.sockets.length).toBeGreaterThan(0));
+    const socket = sockets.latest();
+    act(() => socket.open());
+    const { sub } = await waitFor(() => socket.subscribed("timeline"));
+    const run = {
+      completed_at: "2024-06-01T01:40:00Z",
+      conclusion: "success",
+      failed_jobs: [],
+      head_at: "2024-06-01T01:10:00Z",
+      head_sha: "3be61df5aa001122334455667788990011223344",
+      id: 500,
+      production: { completed_at: "2024-06-01T01:40:00Z", conclusion: "success" },
+      prs: [{ id: base.id, title: base.title }],
+      root_failing_job: null,
+      started_at: "2024-06-01T01:10:00Z",
+      url: "https://github.com/acme/widgets/actions/runs/500",
+    };
+    const shipped: DeliveryPR = {
+      ...base,
+      deploy_run: 500,
+      deployed_at: "2024-06-01T01:40:00Z",
+      deployed_status: "deployed",
+    };
+    act(() =>
+      socket.receive(snapshotFrame(sub, deliveryTimeline({ prs: [shipped], runs: [run] })))
+    );
+
+    await user.click(await screen.findByRole("button", { name: "Open deploy run #500" }));
+    const deploy = await screen.findByRole("dialog", { name: "Details" });
+    expect(within(deploy).getByRole("heading", { name: "Deploy: run #500" })).toBeDefined();
+    expect(within(deploy).getByRole("link", { name: "Open run" })).toHaveAttribute(
+      "href",
+      "https://github.com/acme/widgets/actions/runs/500"
+    );
+    // The run's jobs, which the details read from Dispatch once they open.
+    expect(await within(deploy).findByText("release / release")).toBeDefined();
+    expect(
+      received({ method: "get", route: "/api/v2/deploy-runs/{id}" }).map(({ params }) => params)
+    ).toEqual([{ id: "500" }]);
+    await user.click(within(deploy).getByRole("button", { name: "Close details" }));
+
+    await user.click(screen.getByText("feat: widget 1"));
+    const pr = await screen.findByRole("dialog", { name: "Details" });
+    expect(within(pr).getByRole("heading", { name: "acme/widgets#1" })).toBeDefined();
+    expect(within(pr).getByRole("link", { name: "Open on GitHub" })).toHaveAttribute(
+      "href",
+      "https://github.com/acme/widgets/pull/1"
+    );
   } finally {
+    // Inside the row, so the page's own timers stop before the event loop turns again.
     cleanup();
+    queryClient.clear();
+    sockets.restore();
     restore();
   }
 });
@@ -248,7 +297,7 @@ test("a deployed row's 'deployed' opens its deploy run, and the row's own click 
 test("an unselected row's hover shows on every cell, and a selected row keeps its colour", () => {
   const restore = measureBoxAt(10 * ROW_HEIGHT_PX);
   try {
-    renderList(prs(2), undefined, undefined, "acme/widgets#2");
+    renderList(prs(2), undefined, "acme/widgets#2");
     const plain = document.querySelector<HTMLElement>('[data-pr-row="acme/widgets#1"]');
     const picked = document.querySelector<HTMLElement>('[data-pr-row="acme/widgets#2"]');
     if (plain === null || picked === null) throw new Error("the two rows are not drawn");

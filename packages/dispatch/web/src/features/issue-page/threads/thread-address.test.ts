@@ -1,10 +1,7 @@
 import { describe, expect, test } from "bun:test";
 
+import { capturedAnswer } from "../../../__tests__/captured-answers";
 import type { MessageThreadPage, MessageThreadV2 } from "../../../api/types";
-import type { WholeList } from "../../../api/whole-list";
-import messagesInBody from "./fixtures/messages-in.json";
-import messagesListBody from "./fixtures/messages-list.json";
-import messagesNoneBody from "./fixtures/messages-none.json";
 import { focusedEntry, messageRecord, recordChoice } from "./thread-address";
 import { PROJECT } from "./thread-fixtures";
 import { threadRecords } from "./thread-records";
@@ -17,10 +14,9 @@ import { threadRecords } from "./thread-records";
 
 /** The issue's conversation as the outline reads it: every root with its replies, the rows of
  *  `GET /api/v2/issues/{key}/messages` (`api.listIssueMessages`). */
-const CONVERSATION = (messagesListBody as unknown as WholeList<"/api/v2/issues/{key}/messages">)
-  .items;
-const AGENTS_PAGE = messagesNoneBody as unknown as MessageThreadPage;
-const IN_PAGE = messagesInBody as unknown as MessageThreadPage;
+const CONVERSATION = capturedAnswer("threads/messages-list.json").items ?? [];
+const AGENTS_PAGE: MessageThreadPage = capturedAnswer("threads/messages-none.json");
+const IN_PAGE: MessageThreadPage = capturedAnswer("threads/messages-in.json");
 
 function threadOf(test: (thread: MessageThreadV2) => boolean, what: string): MessageThreadV2 {
   const thread = CONVERSATION.find(test);

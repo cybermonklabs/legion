@@ -7,23 +7,22 @@ import {
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import { act, render, screen, waitFor, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
-import { http } from "msw";
 import type { ReactNode } from "react";
 import { Link, MemoryRouter, Route, Routes, useLocation, useNavigate } from "react-router-dom";
 
 import { commentDeliveryFields } from "../../__tests__/comment-fixture";
 import { correction } from "../../__tests__/correction-feed";
 import { fakeDocumentRuntime, markedText } from "../../__tests__/document-runtime";
+import { asksPage } from "../../__tests__/fake-answers/asks";
+import { issueCoverage } from "../../__tests__/fake-answers/issues";
 import { onFakeClock, tick } from "../../__tests__/fake-clock";
+import { received, serve, serveHeld } from "../../__tests__/fake-server";
 import { graphNode } from "../../__tests__/graph-fixture";
 import { ALICE_DETAILS_KEY, openIssueDetails } from "../../__tests__/issue-details";
 import { keyedAttempt } from "../../__tests__/keyed-attempt";
 import { pickNamed } from "../../__tests__/list-picks";
-import { answerRequests, emptyPage } from "../../__tests__/network";
-import {
-  artifactRecordHandler,
-  decisionsAndReadMarkHandlers,
-} from "../../__tests__/proof-document";
+import { emptyPage } from "../../__tests__/network";
+import { serveArtifactRecords, serveDecisionsAndReadMarks } from "../../__tests__/proof-document";
 import { answerIssuePatches } from "../../__tests__/send-answers";
 import { userOnFakeClock } from "../../__tests__/user";
 import { AGENT_LIST_REFILLING, AnswerNotKeptError, ApiError, api } from "../../api/client";
@@ -32,9 +31,7 @@ import type {
   Agent,
   ArtifactText,
   ArtifactV2,
-  ArtifactVersionText,
   InboxRow,
-  IssueCoverage,
   IssueDetails,
   IssueReachV2,
   IssueSummary,
@@ -42,7 +39,6 @@ import type {
   Subscriber,
   Version,
 } from "../../api/types";
-import type { WholeList } from "../../api/whole-list";
 import { type MarkFields, markOf, marksOf } from "../agents/marks-fixture";
 import type { ConnectionCallbacks } from "../doc/connection";
 import { thePageLeftItThere } from "../doc/readers-place";
@@ -208,19 +204,34 @@ function routedIssue(reach: Partial<IssueReachV2>): IssueDetails {
   return { ...issue, reach: { ...issue.reach, ...reach }, route: "role:sre" };
 }
 
-/** The issue as a list of issues answers it (`api.listIssues`): its own fields, with no open
- *  ask, and its route's reach beside them. */
-function listedIssue(details: IssueDetails): IssueSummary {
+/** The issue as a list of issues answers it (`api.listIssues`, `GET /api/v2/issues`): its own
+ *  fields without those only the issue's own read holds, with no open ask, and its route's reach
+ *  beside them. */
+function listedIssue({
+  artifacts,
+  children,
+  decisions_artifact_id,
+  design_gates,
+  external_links,
+  number,
+  open_asks,
+  plan_artifact_id,
+  project,
+  reach,
+  referenced_by_count,
+  verification_artifact_id,
+  ...own
+}: IssueDetails): IssueSummary {
   return {
-    ...details,
+    ...own,
     open_asks: 0,
-    route_holder: details.reach.route_holder,
-    route_status: details.reach.route_status,
-    route_status_reason: details.reach.route_status_reason,
+    route_holder: reach.route_holder,
+    route_status: reach.route_status,
+    route_status_reason: reach.route_status_reason,
   };
 }
 
-/** The issue the file's stub is answering for, so the handlers below hand a panel that re-reads
+/** The issue the file's stub is answering for, so the answers below hand a panel that re-reads
  *  one of its documents the same document the test stubbed. */
 let stubbedIssue: IssueDetails = issue;
 
@@ -278,87 +289,103 @@ function stubIssuePage(
   };
 }
 
+/** The issue page's own reads that `stubIssuePage` answers above the network, answered by the
+ *  fake server instead, for a row that takes every answer from it: `nextIssue`, the reader's
+ *  mark of CORE-1 with nothing read and nothing pinned, and no inbox row, event, ask, comment,
+ *  message, handoff or subscriber. The agents and the projects are the server's default
+ *  answers, none of either. */
+function serveIssuePage(nextIssue: IssueDetails): void {
+  stubbedIssue = nextIssue;
+  serve("get", "/api/v2/issues/{key}", nextIssue);
+  serve("get", "/api/v2/asks", asksPage());
+  serve(
+    "get",
+    "/api/v2/me/marks",
+    {
+      ...emptyPage,
+      items: [markOf("issue", "CORE-1", { last_read_seq: 0, pinned: false, seq: 0 })],
+      total: 1,
+    },
+    { when: ({ query }) => query.kind === "issue" }
+  );
+  serve("get", "/api/v2/issues/{key}/events", emptyPage);
+  serve("get", "/api/v2/issues/{key}/asks", emptyPage);
+  serve("get", "/api/v2/issues/{key}/comments", emptyPage);
+  serve("get", "/api/v2/issues/{key}/messages", emptyPage);
+  serve("get", "/api/v2/issues/{key}/handoffs", emptyPage);
+  serve("get", "/api/v2/issues/{key}/subscribers", emptyPage);
+}
+
+/** Whether a read of a document asks for its live text (`include=text`, `api.getArtifactText`). */
+function readsText({ query }: { query: { include?: string | string[] } }): boolean {
+  return [query.include ?? []]
+    .flat()
+    .flatMap((value) => value.split(","))
+    .includes("text");
+}
+
 /**
- * The reads the issue page's own panels make: the header's component line, the Spec tab's
- * requirements, the Artifacts tab's lists, the issue's references, and each document's own
- * record, text, blocks and versions, with the decisions and read marks
- * `decisionsAndReadMarkHandlers` answers. Each is answered with the API's empty shape, so a
- * panel renders its loaded-empty state rather than its error state. A test that asserts one of
- * these spies the `api` method that fetches it (`spyOn(api, "getArtifactText")`) and never
- * reaches these handlers.
+ * The reads the issue page's own panels make, answered by the fake server: the header's
+ * component line, the Spec tab's requirements, the Artifacts tab's lists, the issue's references,
+ * and each document's own record, text, blocks and versions, with the decisions and read marks
+ * `serveDecisionsAndReadMarks` answers. Each is answered with the API's empty shape, so a panel
+ * renders its loaded-empty state rather than its error state. A test that asserts one of these
+ * spies the `api` method that fetches it (`spyOn(api, "getArtifactText")`), or serves its own
+ * answer after these, which takes the route from them.
  */
 function answerIssuePageReads(): void {
-  answerRequests(
-    http.get("/api/v2/projects/:key/architecture-sources", () => Response.json(emptyPage)),
-    http.get("/api/v2/issues/:key/coverage", ({ params }) =>
-      Response.json({
-        gaps: [],
-        has_plan: false,
-        issue: String(params.key),
-        requirements: [],
-        spec_artifact_id: "",
-      } satisfies IssueCoverage)
-    ),
-    http.get("/api/v2/issues/:key/artifacts", () => Response.json(emptyPage)),
-    http.get("/api/v2/issues/:key/references", () =>
-      Response.json(emptyPage satisfies WholeList<"/api/v2/issues/{key}/references">)
-    ),
-    http.get("/api/v2/references", ({ request }) =>
-      Response.json(
-        referencesRead(
-          graphNode({ id: new URL(request.url).searchParams.get("to") ?? "", kind: "artifact" })
-        )
-      )
-    ),
-    // A document's live text (`include=text`) as a document with no version answers it; every
-    // other read of the record falls through to the record handler below.
-    http.get("/api/v2/artifacts/:id", ({ params, request }) => {
-      const include = new URL(request.url).searchParams
-        .getAll("include")
-        .flatMap((value) => value.split(","));
-      const document = (stubbedIssue.artifacts ?? []).find((each) => each.id === params.id);
-      if (!include.includes("text") || document === undefined) return undefined;
-      return Response.json({
-        ...document,
-        markdown: "",
-        token: "sha256:empty",
-        unsettled: true,
-      } satisfies ArtifactText);
-    }),
-    // A document's versions as a document holding none; a test whose document holds some
-    // answers them itself (`answerVersions`).
-    http.get("/api/v2/artifacts/:id/versions", () => Response.json(emptyPage)),
-    http.get("/api/v2/artifacts/:id/versions/:number", ({ params }) =>
-      Response.json({
-        authors: [],
-        created_at: "2026-09-09T00:00:00Z",
-        markdown: "",
-        named: false,
-        number: Number(params.number),
-        summary: null,
-      } satisfies ArtifactVersionText)
-    ),
-    // The document the page re-reads is the one the stubbed issue carries.
-    artifactRecordHandler((id) => (stubbedIssue.artifacts ?? []).find((each) => each.id === id)),
-    ...decisionsAndReadMarkHandlers()
+  stubbedIssue = issue;
+  serve("get", "/api/v2/projects/{key}/architecture-sources", emptyPage);
+  serve("get", "/api/v2/issues/{key}/coverage", ({ params }) =>
+    issueCoverage({ issue: params.key })
   );
+  serve("get", "/api/v2/issues/{key}/artifacts", emptyPage);
+  serve("get", "/api/v2/issues/{key}/references", emptyPage);
+  serve("get", "/api/v2/references", ({ query }) =>
+    referencesRead(graphNode({ id: String(query.to ?? ""), kind: "artifact" }))
+  );
+  // The document the page re-reads is the one the stubbed issue carries.
+  serveArtifactRecords((id) => (stubbedIssue.artifacts ?? []).find((each) => each.id === id));
+  // A document's live text (`include=text`) as a document with no version answers it; every
+  // other read of the record is the records' above.
+  serve(
+    "get",
+    "/api/v2/artifacts/{id}",
+    ({ params }) => ({
+      // `when` takes only a document the stubbed issue holds.
+      ...((stubbedIssue.artifacts ?? []).find((each) => each.id === params.id) as ArtifactV2),
+      markdown: "",
+      token: "sha256:empty",
+      unsettled: true,
+    }),
+    {
+      when: (request) =>
+        readsText(request) &&
+        (stubbedIssue.artifacts ?? []).some((each) => each.id === request.params.id),
+    }
+  );
+  // A document's versions as a document holding none; a test whose document holds some
+  // answers them itself (`answerVersions`).
+  serve("get", "/api/v2/artifacts/{id}/versions", emptyPage);
+  serve("get", "/api/v2/artifacts/{id}/versions/{number}", ({ params }) => ({
+    authors: [],
+    created_at: "2026-09-09T00:00:00Z",
+    markdown: "",
+    named: false,
+    number: Number(params.number),
+    summary: null,
+  }));
+  serveDecisionsAndReadMarks();
 }
 
 /** `GET /api/v2/artifacts/{id}/versions` for the rest of this test: each document's versions by
  *  its id, a document it does not name holding none. A document's own read carries only its
  *  latest version's number; the page reads the history from this list. */
 function answerVersions(versionsOf: Readonly<Record<string, Version[]>>): void {
-  answerRequests(
-    http.get("/api/v2/artifacts/:id/versions", ({ params }) => {
-      const items = versionsOf[String(params.id)] ?? [];
-      return Response.json({
-        items,
-        limit: 50,
-        offset: 0,
-        total: items.length,
-      } satisfies WholeList<"/api/v2/artifacts/{id}/versions">);
-    })
-  );
+  serve("get", "/api/v2/artifacts/{id}/versions", ({ params }) => {
+    const items = versionsOf[params.id] ?? [];
+    return { ...emptyPage, items, total: items.length };
+  });
 }
 
 beforeEach(answerIssuePageReads);
@@ -1133,9 +1160,10 @@ test("IssuePage shows the labels the server stored after a save, so s and ſ sho
 test("IssuePage does not save after a label is toggled off and back on", async () => {
   const user = userEvent.setup();
   const labeledIssue = { ...issue, labels: ["bug", "api"] };
-  const restore = stubIssuePage(labeledIssue);
-  const listIssues = spyOn(api, "listIssues").mockResolvedValue([listedIssue(labeledIssue)]);
-  const patchIssue = answerIssuePatches().mockResolvedValue(labeledIssue);
+  serveIssuePage(labeledIssue);
+  serve("get", "/api/v2/issues", { ...emptyPage, items: [listedIssue(labeledIssue)], total: 1 });
+  // A save of the labels is held, so a close that sent one would leave the control saying so.
+  serveHeld("patch", "/api/v2/issues/{key}");
   const view = renderIssuePage();
 
   try {
@@ -1152,12 +1180,14 @@ test("IssuePage does not save after a label is toggled off and back on", async (
       await Promise.resolve();
     });
 
-    expect(patchIssue).not.toHaveBeenCalled();
+    expect(screen.queryByRole("listbox", { name: "Label options" })).not.toBeInTheDocument();
+    expect(trigger).not.toHaveTextContent("Saving labels…");
+    const row = screen.getByTestId("issue-labels");
+    expect(within(row).getByText("bug")).toBeDefined();
+    expect(within(row).getByText("api")).toBeDefined();
+    expect(received({ method: "patch", route: "/api/v2/issues/{key}" })).toEqual([]);
   } finally {
     view.unmount();
-    patchIssue.mockRestore();
-    listIssues.mockRestore();
-    restore();
   }
 });
 
@@ -2194,28 +2224,50 @@ test("IssuePage does not mount an image as the hidden Spec document", async () =
       },
     ],
   });
-  const restore = stubIssuePage({ ...issue, artifacts: [...issue.artifacts, imageArtifact] });
-  const getArtifactText = spyOn(api, "getArtifactText").mockResolvedValue(
+  serveIssuePage({ ...issue, artifacts: [...issue.artifacts, imageArtifact] });
+  serve(
+    "get",
+    "/api/v2/artifacts/{id}",
     liveText({
-      markdown: "# Primary",
+      markdown: "The primary specification",
       version: 1,
       unsettled: false,
       token: "sha256:primary",
-    })
+    }),
+    { when: (request) => readsText(request) && request.params.id === "artifact-1" }
   );
-  const view = renderIssuePage("/issues/CORE-1/spec", "/issues/CORE-1/artifacts/diagram-png");
+  const view = renderIssuePage(
+    "/issues/CORE-1/spec",
+    "/issues/CORE-1/artifacts/diagram-png",
+    "The primary specification"
+  );
 
   try {
     await screen.findByRole("tab", { name: "Spec", selected: true });
-    await waitFor(() => expect(getArtifactText).toHaveBeenCalledWith("artifact-1"));
-    getArtifactText.mockClear();
+    // The Spec draws the primary document's text once its connection has synced, and the page
+    // opens that connection only once the document's reads have answered.
+    await waitFor(() => expect(view.runtime.connections).toHaveLength(1));
+    act(() => view.syncOpenedDocuments());
+    await waitFor(() =>
+      expect(within(view.container).getByRole("article")).toHaveTextContent(
+        "The primary specification"
+      )
+    );
     await user.click(screen.getByRole("link", { name: "Navigate to test route" }));
     await screen.findByRole("img", { name: "diagram.png version 1" });
-    expect(getArtifactText).not.toHaveBeenCalledWith("artifact-image");
+    // Back on the Spec, the primary document is drawn again with its version control; by then
+    // every read the image's route made has come, and none of them asked for the image's text
+    // as a document's.
+    await user.click(screen.getByRole("tab", { name: "Spec" }));
+    await screen.findByRole("tab", { name: "Spec", selected: true });
+    expect(await screen.findByRole("combobox", { name: "Version" })).not.toBeNull();
+    const textReads = received({ method: "get", route: "/api/v2/artifacts/{id}" })
+      .filter(readsText)
+      .map(({ params }) => params.id);
+    expect(textReads).toContain("artifact-1");
+    expect(textReads).not.toContain("artifact-image");
   } finally {
     view.unmount();
-    getArtifactText.mockRestore();
-    restore();
   }
 });
 
@@ -2510,48 +2562,55 @@ test("IssuePage keeps version controls in the active Spec tab row", async () => 
 });
 
 test("IssuePage copies the issue key on click, its reference on a modifier click, and the Spec's reference at the shown version", async () => {
+  // The clipboard is the one `userEvent.setup()` puts on the page, read back as a paste would
+  // read it; it starts empty, so no text an earlier row copied stands for a press here.
   const user = userEvent.setup();
-  const originalClipboard = navigator.clipboard;
-  const writeText = spyOn({ writeText: async () => undefined }, "writeText");
-  Object.defineProperty(navigator, "clipboard", { configurable: true, value: { writeText } });
-  const restore = stubIssuePage(issue);
-  const getArtifact = spyOn(api, "getArtifact").mockResolvedValue({
-    ...issue.artifacts[0],
-  });
-  const getArtifactText = spyOn(api, "getArtifactText").mockResolvedValue(
+  await navigator.clipboard.writeText("");
+  const copied = async (text: string) =>
+    waitFor(async () => expect(await navigator.clipboard.readText()).toBe(text));
+  serveIssuePage(issue);
+  serve(
+    "get",
+    "/api/v2/artifacts/{id}",
     liveText({
       markdown: "# Primary",
       version: 1,
       unsettled: false,
       token: "sha256:primary",
-    })
+    }),
+    { when: (request) => readsText(request) && request.params.id === "artifact-1" }
   );
-  const getArtifactVersion = spyOn(api, "getArtifactVersion").mockResolvedValue({
-    authors: [{ id: "alice", kind: "user" }],
-    created_at: "2026-09-09T00:00:00Z",
-    markdown: "# Primary v1",
-    named: false,
-    number: 1,
-    summary: null,
-  });
+  serve(
+    "get",
+    "/api/v2/artifacts/{id}/versions/{number}",
+    {
+      authors: [{ id: "alice", kind: "user" }],
+      created_at: "2026-09-09T00:00:00Z",
+      markdown: "# Primary v1",
+      named: false,
+      number: 1,
+      summary: null,
+    },
+    { when: ({ params }) => params.id === "artifact-1" && params.number === "1" }
+  );
   const view = renderIssuePage("/issues/CORE-1/spec", "/issues/CORE-1/artifacts/spec?v=1");
 
   try {
     const keyButton = await screen.findByRole("button", { name: /^Copy issue key CORE-1 · / });
     await user.click(keyButton);
-    await waitFor(() => expect(writeText).toHaveBeenLastCalledWith("CORE-1"));
+    await copied("CORE-1");
     // A modifier click is the modifier held across the press: user-event's `click` takes no
     // modifier of its own.
     await user.keyboard("{Control>}");
     await user.click(keyButton);
     await user.keyboard("{/Control}");
-    await waitFor(() => expect(writeText).toHaveBeenLastCalledWith("dispatch://CORE-1"));
+    await copied("dispatch://CORE-1");
 
     const tabs = await screen.findByTestId("issue-tabs");
     await user.click(
       within(tabs).getByRole("button", { name: "Copy reference dispatch://CORE-1/spec" })
     );
-    await waitFor(() => expect(writeText).toHaveBeenLastCalledWith("dispatch://CORE-1/spec"));
+    await copied("dispatch://CORE-1/spec");
 
     await user.click(screen.getByRole("link", { name: "Navigate to test route" }));
     await user.click(
@@ -2559,16 +2618,9 @@ test("IssuePage copies the issue key on click, its reference on a modifier click
         name: "Copy reference dispatch://CORE-1/artifact/spec@v1",
       })
     );
-    await waitFor(() =>
-      expect(writeText).toHaveBeenLastCalledWith("dispatch://CORE-1/artifact/spec@v1")
-    );
+    await copied("dispatch://CORE-1/artifact/spec@v1");
   } finally {
-    Object.defineProperty(navigator, "clipboard", { configurable: true, value: originalClipboard });
     view.unmount();
-    getArtifact.mockRestore();
-    getArtifactText.mockRestore();
-    getArtifactVersion.mockRestore();
-    restore();
   }
 });
 

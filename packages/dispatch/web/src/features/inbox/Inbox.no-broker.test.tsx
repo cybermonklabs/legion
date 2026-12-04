@@ -1,16 +1,14 @@
 import { afterEach, beforeAll, beforeEach, expect, type Mock, spyOn, test } from "bun:test";
 import { focusManager, type QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import { act, render, screen, waitFor } from "@testing-library/react";
-import { http } from "msw";
 import type { ReactNode } from "react";
 import { MemoryRouter } from "react-router-dom";
 
+import { serve, serveError, serveHeld } from "../../__tests__/fake-server";
 import { installFakeLiveSockets } from "../../__tests__/live-socket-harness";
-import { answerRequests } from "../../__tests__/network";
 import { api, isRetryableQueryError } from "../../api/client";
 import { useEventFeed } from "../../api/event-feed";
 import { liveSocketFor } from "../../api/live-socket";
-import type { Result } from "../../api/paths";
 import { DispatchQueryClient, queryRetryDelay } from "../../api/query-client";
 import { refreshQueries } from "../../api/query-refresh";
 import { warmMarkdownRenderer } from "../refs/markdown-engine";
@@ -25,22 +23,10 @@ beforeAll(async () => {
 // A Dispatch with no secrets broker refuses the credential-request list `404 FEATURE_OFF`, an
 // answer that holds until the page reloads or the event feed has a gap (the server reads its
 // broker setting at boot), and which the client reads as `null`: no broker, not a failure. The
-// QueryClient here is main.tsx's own. Every credential-list request after the ones a test queues
-// is held open, so a refetch, had one started, would leave the list loading and the empty state
-// off the screen.
+// QueryClient here is main.tsx's own. The fake server answers the first credential-list request
+// so, and the next one a test serves once; every one after them is held open, so a refetch, had
+// one started, would leave the list loading and the empty state off the screen.
 const never = () => Promise.withResolvers<never>().promise;
-
-/** What a Dispatch with no secrets broker answers on every credential route. */
-function noBroker(): Response {
-  return Response.json(
-    { code: "FEATURE_OFF", error: "agent-secrets is not configured on this Dispatch" },
-    { status: 404 }
-  );
-}
-
-/** What `GET /api/v2/credential-requests` answers, one entry per request in order; a request
- *  past the last is held open. */
-let credentialAnswers: (() => Response | Promise<Response>)[];
 
 let whoAmI: Mock<typeof api.whoAmI>;
 let getInbox: Mock<typeof api.getInbox>;
@@ -54,10 +40,14 @@ beforeEach(() => {
     login: "alice",
   });
   getInbox = spyOn(api, "getInbox").mockResolvedValue([]);
-  credentialAnswers = [noBroker];
-  answerRequests(
-    http.get("/api/v2/credential-requests", () => (credentialAnswers.shift() ?? never)())
+  serveError(
+    "get",
+    "/api/v2/credential-requests",
+    404,
+    { code: "FEATURE_OFF", error: "agent-secrets is not configured on this Dispatch" },
+    { once: true }
   );
+  serve("get", "/api/v2/credential-requests", never);
   // Counted, not answered: the client's own read goes to the route above.
   getCredentialPending = spyOn(api, "getCredentialPending");
   // A listed request names what the broker can still do; this Dispatch has none, so it offers
@@ -173,8 +163,7 @@ test("with no broker, a gap in the event feed asks the list again once, and a fo
   const sockets = installFakeLiveSockets();
   // The server restarted with a broker: the second answer lists a request, and is held until the
   // whole-cache refresh the gap starts has run.
-  const relisted = Promise.withResolvers<Result<"/api/v2/credential-requests", "get">>();
-  credentialAnswers.push(async () => Response.json(await relisted.promise));
+  const relisted = serveHeld("get", "/api/v2/credential-requests");
   const queryClient = productionQueryClient();
   const view = render(
     shell(
@@ -229,7 +218,7 @@ test("with no broker, a gap in the event feed asks the list again once, and a fo
     expect(getCredentialPending).toHaveBeenCalledTimes(2);
 
     await act(async () => {
-      relisted.resolve({
+      relisted.release({
         items: [
           {
             approve_url: "https://secrets.example.com/approve/record-1",

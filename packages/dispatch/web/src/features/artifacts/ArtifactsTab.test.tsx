@@ -7,6 +7,7 @@ import { MemoryRouter, useLocation } from "react-router-dom";
 
 import { displayTree } from "../../__tests__/display-trees";
 import { realClock, tick } from "../../__tests__/fake-clock";
+import { received } from "../../__tests__/fake-server";
 import { graphNode } from "../../__tests__/graph-fixture";
 import { keyedAttempt } from "../../__tests__/keyed-attempt";
 import { userOnFakeClock } from "../../__tests__/user";
@@ -595,7 +596,7 @@ test("the filter rides in the address: absent until set, and found again after a
 // marked as linking back. A one-hop read reaches no 8th hop, so no row draws a depth and no line
 // says the read was cut. Each row's node and name come in the answer, so the tab reads nothing to
 // draw them: its two reads, which the test answers above the network, are the only requests it
-// makes, and no request reaches `fetch`.
+// makes, and no request reaches the fake server.
 test("References lists the issue's links and Referenced by the nodes that link to it, each node once, with no depth and no read beyond the references route", async () => {
   const comment = "cccccccc-0000-4000-8000-000000000009";
   const message = "eeeeeeee-0000-4000-8000-000000000007";
@@ -704,7 +705,6 @@ test("References lists the issue's links and Referenced by the nodes that link t
       },
     ],
   };
-  const fetches = spyOn(globalThis, "fetch");
   const { getIssueReferences, listArtifacts, view } = renderTab([artifact], answer);
 
   try {
@@ -767,14 +767,11 @@ test("References lists the issue's links and Referenced by the nodes that link t
       ["CORE-1", { relation: "links" }],
       ["CORE-1", { relation: "linked_from" }],
     ]);
-    expect(
-      fetches.mock.calls.map(([input]) => (input instanceof Request ? input.url : String(input)))
-    ).toEqual([]);
+    expect(received()).toEqual([]);
   } finally {
     view.unmount();
     listArtifacts.mockRestore();
     getIssueReferences.mockRestore();
-    fetches.mockRestore();
   }
 });
 

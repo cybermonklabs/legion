@@ -28,8 +28,9 @@ import {
   installActMessageRecorder,
   restoreQuietConsoleError,
 } from "./act-warnings";
+import { forgetServedAnswers, takeRecordedProblems } from "./fake-server";
 import { reportableJestDomMatchers } from "./jest-dom-matchers";
-import { forgetTestAnswers, requestsThatReachedNetwork } from "./network";
+import { requestsThatReachedNetwork } from "./network";
 import { resetRouteAnswers } from "./send-answers";
 
 // The DOM assertions (`toBeInTheDocument`, `toHaveAttribute`, `toHaveFocus`, …): one matcher that
@@ -171,10 +172,12 @@ configure({
   },
 });
 
-// A route a test answers - `answerRoute` above this seam, `answerRequests` at it - is that test's:
-// the next test answers its own.
+// A route a test answers - `answerRoute` above this seam, `serve` and the rest on the fake server
+// below it - is that test's: the next test answers its own. So is what the fake server received,
+// which `received()` reads. What the fake server recorded of an answer outside its contract is not
+// forgotten here: the checks at the end of this file fail the row with it.
 afterEach(resetRouteAnswers);
-afterEach(forgetTestAnswers);
+afterEach(forgetServedAnswers);
 
 class WebSocketStub {
   binaryType = "arraybuffer";
@@ -306,16 +309,17 @@ afterEach(restoreQuietConsoleError);
 // preload `afterAll` that throws is reported as `(fail) (unnamed)` under the file and skips every
 // preload `afterAll` after it.
 //
-// So the `afterEach` below, the preload's last, runs the network report and then the act check,
-// and throws what failed, as one error when both did: as two `afterEach` hooks, the first to throw
-// would skip the other. Placed earlier, a check that throws would leave the next row what every
-// reset above clears, the fake clock and the quiet spy. That hook charges an act message to the
-// row that printed it, that row's earlier `afterEach` hooks included. A message printed between
-// two rows, or in a row whose check was skipped because one of the file's own `afterEach` hooks
-// threw first, is charged to the next row, hence "in or before this row"; the failure's test
-// frames still point at the code that printed it. A message printed after the last row's check,
-// or in a last row whose check was skipped, fails the file through the `afterAll` below, hence
-// "in or after this file's last row".
+// So the `afterEach` below, the preload's last, runs the network report, the fake server's report
+// of the answers it sent outside their contract (`fake-server.ts`) and then the act check, and
+// throws what failed, as one error when more than one did: as separate `afterEach` hooks, the
+// first to throw would skip the others. Placed earlier, a check that throws would leave the next
+// row what every reset above clears, the fake clock and the quiet spy. That hook charges an act
+// message to the row that printed it, that row's earlier `afterEach` hooks included. A message
+// printed between two rows, or in a row whose check was skipped because one of the file's own
+// `afterEach` hooks threw first, is charged to the next row, hence "in or before this row"; the
+// failure's test frames still point at the code that printed it. A message printed after the last
+// row's check, or in a last row whose check was skipped, fails the file through the `afterAll`
+// below, hence "in or after this file's last row".
 //
 // That `afterAll` runs the same checks, once per file under `--parallel`, which `test:web` passes;
 // a plain `bun test` over several files runs it once, at the end of the run. Keep this block the
@@ -345,11 +349,24 @@ const reportReachedNetwork = () => {
   throw new Error(`requests reached the network, answered by nothing: ${reached.join(", ")}`);
 };
 
-/** Runs the network report and then the act check, which charges what it found to `where`, and
- *  throws what failed: one error when both did. */
+// An answer the fake server sent outside its route's contract fails its test the same way, each
+// problem named as `<METHOD> <route> <status> <field>: <message>` (`fake-server.ts`), whether the
+// page under test read the 500 the server sent in its place or swallowed it.
+const reportFakeServerProblems = () => {
+  const problems = takeRecordedProblems();
+  if (problems.length === 0) return;
+  throw new Error(`the fake server sent answers outside their contract: ${problems.join(", ")}`);
+};
+
+/** Runs the network report, the fake server's report and then the act check, which charges what
+ *  it found to `where`, and throws what failed: one error when more than one did. */
 function runChecks(where: string): void {
   const failures: Error[] = [];
-  for (const check of [reportReachedNetwork, () => failOnActMessages(where)]) {
+  for (const check of [
+    reportReachedNetwork,
+    reportFakeServerProblems,
+    () => failOnActMessages(where),
+  ]) {
     try {
       check();
     } catch (failure) {

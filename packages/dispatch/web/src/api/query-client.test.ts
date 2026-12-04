@@ -1,5 +1,6 @@
 import { expect, jest, spyOn, test } from "bun:test";
 import { IDEMPOTENCY_KEY_TTL_MS } from "@legion/contracts";
+import { turn } from "@legion/test-fixtures/fake-clock";
 import {
   focusManager,
   onlineManager,
@@ -7,9 +8,13 @@ import {
   QueryObserver,
   skipToken,
 } from "@tanstack/react-query";
+import { waitFor } from "@testing-library/react";
+
+import { searchResults } from "../__tests__/fake-answers/search";
+import { received, serve, serveError } from "../__tests__/fake-server";
 
 import { SEND_DEADLINE_MS } from "../features/writes/keyed-write";
-import { ApiError, createApiClient, isRetryableQueryError } from "./client";
+import { ApiError, api, createApiClient, isRetryableQueryError } from "./client";
 import {
   askSignInAgain,
   DispatchQueryClient,
@@ -963,42 +968,77 @@ test("a polled search answered 503 SEARCH_TIMEOUT asks once, and one answered 50
 // Neither refetch nor invalidation repeats a timed-out search, including when no observer
 // renders it. Both a 503 SEARCH_TIMEOUT and a marked keyword answer hold the search.
 // A busy error does not hold it.
+function searchCounts(): Record<string, number> {
+  const counts: Record<string, number> = {};
+  for (const request of received({ method: "get", route: "/api/v2/search-results" })) {
+    const term = String(request.query.q ?? "");
+    counts[term] = (counts[term] ?? 0) + 1;
+  }
+  return counts;
+}
+
 test("refetch and invalidation skip searches that timed out even if keyword fallback found hits", async () => {
+  serveError(
+    "get",
+    "/api/v2/search-results",
+    503,
+    {
+      code: "SEARCH_TIMEOUT",
+      error: "the search statement ran past its 15s bound, so nothing was found",
+    },
+    { when: ({ query }) => query.q === "astrolabe" }
+  );
+  serveError(
+    "get",
+    "/api/v2/search-results",
+    503,
+    { code: "SEARCH_BUSY", error: "the search is busy" },
+    { when: ({ query }) => query.q === "sextant" }
+  );
+  serve(
+    "get",
+    "/api/v2/search-results",
+    searchResults({
+      degraded: "meaning_timeout",
+      items: [
+        {
+          href: "/issues/ACME-1",
+          id: "ACME-1",
+          kind: "issue",
+          owner: { key: "ACME-1", kind: "issue", project: "ACME", status: "open", title: "Hit" },
+          rank: 1,
+          snippet: "Navigation hit",
+        },
+      ],
+      total: 1,
+    }),
+    { when: ({ query }) => query.q === "navigation" }
+  );
   const queryClient = new DispatchQueryClient({ defaultOptions: { queries: { retry: false } } });
-  const asked = { busy: 0, fallback: 0, timedOut: 0 };
   try {
     await queryClient
       .fetchQuery({
-        queryFn: async () => {
-          asked.timedOut += 1;
-          throw searchTimedOut;
-        },
+        queryFn: () => api.search("astrolabe"),
         queryKey: ["search", "astrolabe"],
       })
       .catch(() => undefined);
     await queryClient
       .fetchQuery({
-        queryFn: async () => {
-          asked.busy += 1;
-          throw databaseBusy;
-        },
+        queryFn: () => api.search("sextant"),
         queryKey: ["search", "sextant"],
       })
       .catch(() => undefined);
     await queryClient.fetchQuery({
-      queryFn: async () => {
-        asked.fallback += 1;
-        return { degraded: "meaning_timeout", results: [{ id: "ACME-1" }], total: 1 };
-      },
+      queryFn: () => api.search("navigation"),
       queryKey: ["search", "navigation"],
     });
-    expect(asked).toEqual({ busy: 1, fallback: 1, timedOut: 1 });
+    expect(searchCounts()).toEqual({ astrolabe: 1, navigation: 1, sextant: 1 });
 
     await queryClient.refetchQueries();
-    expect(asked).toEqual({ busy: 2, fallback: 1, timedOut: 1 });
+    expect(searchCounts()).toEqual({ astrolabe: 1, navigation: 1, sextant: 2 });
 
     await queryClient.invalidateQueries({ refetchType: "all" });
-    expect(asked).toEqual({ busy: 3, fallback: 1, timedOut: 1 });
+    expect(searchCounts()).toEqual({ astrolabe: 1, navigation: 1, sextant: 3 });
   } finally {
     queryClient.clear();
   }
@@ -1196,58 +1236,85 @@ test("a search held after 503 SEARCH_TIMEOUT that a value is put into with no re
 // invalidation of every query sends the held search, while a search refused for another reason,
 // stale since its refusal, is sent by each.
 test("a search held after 503 SEARCH_TIMEOUT that a value is put into with no read out is sent again by neither focus, reconnect, refetchQueries nor an invalidation of every query", async () => {
+  const initialHits = searchResults({
+    items: [
+      {
+        href: "/issues/ACME-1",
+        id: "ACME-1",
+        kind: "issue",
+        owner: { key: "ACME-1", kind: "issue", project: "ACME", status: "open", title: "Hit" },
+        rank: 1,
+        snippet: "Astrolabe hit",
+      },
+    ],
+    total: 1,
+  });
+  serve("get", "/api/v2/search-results", initialHits, {
+    once: true,
+    when: ({ query }) => query.q === "astrolabe",
+  });
+  serveError(
+    "get",
+    "/api/v2/search-results",
+    503,
+    {
+      code: "SEARCH_TIMEOUT",
+      error: "the search statement ran past its 15s bound, so nothing was found",
+    },
+    { when: ({ query }) => query.q === "astrolabe" }
+  );
+  serveError(
+    "get",
+    "/api/v2/search-results",
+    503,
+    { code: "SEARCH_BUSY", error: "the search is busy" },
+    { when: ({ query }) => query.q === "sextant" }
+  );
   const queryClient = new DispatchQueryClient({
     defaultOptions: { queries: { retry: false, staleTime: 30_000 } },
   });
   // Mounted, as the page's provider mounts it, so its queries hear the tab's focus and the network.
   queryClient.mount();
-  const asked = { busy: 0, timedOut: 0 };
-  const out: { resolve: (hits: string) => void; reject: (error: ApiError) => void }[] = [];
   const observers = [
     new QueryObserver(queryClient, {
-      queryFn: () => {
-        asked.timedOut += 1;
-        const read = Promise.withResolvers<string>();
-        out.push(read);
-        return read.promise;
-      },
+      queryFn: () => api.search("astrolabe"),
       queryKey: ["search", "astrolabe"],
     }),
     new QueryObserver(queryClient, {
-      queryFn: async (): Promise<string> => {
-        asked.busy += 1;
-        throw databaseBusy;
-      },
+      queryFn: () => api.search("sextant"),
       queryKey: ["search", "sextant"],
     }),
   ];
   const unsubscribes = observers.map((observer) => observer.subscribe(() => {}));
   try {
-    await settle();
-    out[0]?.resolve("hits");
-    await settle();
-    void queryClient.invalidateQueries({ queryKey: ["search", "astrolabe"] });
-    await settle();
-    out[1]?.reject(searchTimedOut);
-    await settle();
-    replaceQueryData<string>(queryClient, ["search", "astrolabe"], "hits, one edited");
-    expect(asked).toEqual({ busy: 1, timedOut: 2 });
+    await waitFor(() => expect(searchCounts()).toEqual({ astrolabe: 1, sextant: 1 }));
+    await waitFor(() =>
+      expect(queryClient.getQueryState(["search", "astrolabe"])?.status).toBe("success")
+    );
+    await queryClient.invalidateQueries({ queryKey: ["search", "astrolabe"] });
+    await waitFor(() =>
+      expect(queryClient.getQueryState(["search", "astrolabe"])?.fetchStatus).toBe("idle")
+    );
+    replaceQueryData(
+      queryClient,
+      ["search", "astrolabe"],
+      searchResults({ ...initialHits, took_ms: 2 })
+    );
+    expect(searchCounts()).toEqual({ astrolabe: 2, sextant: 1 });
 
     focusManager.setFocused(false);
     focusManager.setFocused(true);
-    await settle();
-    expect(asked).toEqual({ busy: 2, timedOut: 2 });
+    await waitFor(() => expect(searchCounts()).toEqual({ astrolabe: 2, sextant: 2 }));
 
     onlineManager.setOnline(false);
     onlineManager.setOnline(true);
-    await settle();
-    expect(asked).toEqual({ busy: 3, timedOut: 2 });
+    await waitFor(() => expect(searchCounts()).toEqual({ astrolabe: 2, sextant: 3 }));
 
     await queryClient.refetchQueries();
-    expect(asked).toEqual({ busy: 4, timedOut: 2 });
+    expect(searchCounts()).toEqual({ astrolabe: 2, sextant: 4 });
 
     await queryClient.invalidateQueries();
-    expect(asked).toEqual({ busy: 5, timedOut: 2 });
+    expect(searchCounts()).toEqual({ astrolabe: 2, sextant: 5 });
   } finally {
     focusManager.setFocused(undefined);
     onlineManager.setOnline(true);
@@ -1260,18 +1327,16 @@ test("a search held after 503 SEARCH_TIMEOUT that a value is put into with no re
 /**
  * When each request of one read went out, in ms after the first, through main.tsx's retry options
  * and the real API client, with every response a 503 refusal carrying `headers`. The clock is
- * fake and moves in 10 ms steps until `ms` have passed.
+ * fake and advances to each scheduled timer until `ms` have passed.
  */
 async function refusedReadStarts(
   headers: Record<string, string>,
   ms: number,
-  code = "OVERLOADED"
+  code = "BROKER_UNAVAILABLE"
 ): Promise<number[]> {
-  const starts: number[] = [];
-  const client = createApiClient(async () => {
-    starts.push(Date.now());
-    return Response.json({ code, error: "busy" }, { headers, status: 503 });
-  });
+  const before = received({ method: "get", route: "/api/v2/search-results" }).length;
+  serveError("get", "/api/v2/search-results", 503, { code, error: "busy" }, { headers });
+  const client = createApiClient();
   const queryClient = new DispatchQueryClient({
     defaultOptions: {
       queries: {
@@ -1282,22 +1347,29 @@ async function refusedReadStarts(
   });
   jest.useFakeTimers();
   try {
+    const origin = Date.now();
     void queryClient
       .fetchQuery({
         queryFn: () => client.search("navigation"),
         queryKey: ["search", "navigation"],
       })
       .catch(() => undefined);
-    for (let elapsed = 0; elapsed < ms; elapsed += 10) {
-      await settle();
-      jest.advanceTimersByTime(10);
-    }
+    await turn();
     await settle();
+    while (jest.getTimerCount() > 0 && Date.now() - origin < ms) {
+      jest.advanceTimersToNextTimer();
+      await turn();
+      await settle();
+    }
   } finally {
     jest.useRealTimers();
     queryClient.clear();
   }
-  return starts.map((start) => start - (starts[0] ?? start));
+  const starts = received({ method: "get", route: "/api/v2/search-results" })
+    .slice(before)
+    .map((request) => request.at);
+  const first = starts[0] ?? 0;
+  return starts.map((start) => start - first).filter((offset) => offset <= ms);
 }
 
 test("a read refused with Retry-After: 2 is retried no sooner than 2 s later and before 4 s", async () => {

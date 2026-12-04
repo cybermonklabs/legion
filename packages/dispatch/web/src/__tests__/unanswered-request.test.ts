@@ -26,7 +26,8 @@ test("an upload no handler answers is reported with its method and path", async 
 });
 
 test("a request a handler answers is not reported", async () => {
-  // One of the shell's own routes, which `network.ts` answers for every page.
+  // One of the shell's own routes, which the fake server answers for every page
+  // (`fake-server.ts`).
   const response = await fetch("/api/v2/agents");
   expect(response.status).toBe(200);
   expect(await response.json()).toEqual({ items: [], limit: 50, offset: 0, total: 0 });

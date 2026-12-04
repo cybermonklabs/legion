@@ -1,17 +1,18 @@
 import { describe, expect, test } from "bun:test";
 import { LEGION_CLAIM_STATES } from "@legion/contracts/legion-api";
 
+import { capturedAnswer } from "../../__tests__/captured-answers";
 import type { LegionIssueResponse } from "../../api/types";
 import { ROLE_STATE_WORDS } from "../issue-page/page-words";
-import awaitingPersonBody from "./fixtures/legion-issue/awaiting_person.json";
-import planningBody from "./fixtures/legion-issue/planning.json";
 import { agentsAtWork, roleStateWord } from "./role-words";
 
 // The bodies the server at this branch's head answered (`fixtures/README.md`): at planning, one
 // role per claim state the daemon names and `role-unlisted` in a state it does not; awaiting a
 // person, the architect working and the planner idle.
-const PLANNING: LegionIssueResponse = planningBody;
-const AWAITING_PERSON: LegionIssueResponse = awaitingPersonBody;
+const PLANNING: LegionIssueResponse = capturedAnswer("dashboard/legion-issue/planning.json");
+const AWAITING_PERSON: LegionIssueResponse = capturedAnswer(
+  "dashboard/legion-issue/awaiting_person.json"
+);
 
 /** A claim state no list holds, which the planning body's `role-unlisted` is in. */
 const UNKNOWN = "unknown_state";

@@ -7,8 +7,10 @@ import type { ReactNode } from "react";
 import { MemoryRouter } from "react-router-dom";
 
 import { realClock, tick } from "../../__tests__/fake-clock";
+import { failTransport, received, serve } from "../../__tests__/fake-server";
 import { ALICE_DETAILS_KEY, openIssueDetails } from "../../__tests__/issue-details";
 import { keyedAttempt } from "../../__tests__/keyed-attempt";
+import { emptyPage } from "../../__tests__/network";
 import { stopTheLateWrite } from "../../__tests__/stop-late-write";
 import { userOnFakeClock } from "../../__tests__/user";
 import { ApiError, api, NetworkError } from "../../api/client";
@@ -18,7 +20,6 @@ import { runningAgent } from "../credentials/agent-fixture";
 import { claimIssue as base, sessionClaim as claim } from "../issue-page/issue-fixtures";
 import { MarginProvider } from "../margin/margin-context";
 import { warmMarkdownRenderer } from "../refs/markdown-engine";
-import { SendStoppedError, stoppedWriteNote } from "../writes/keyed-write";
 import { writesOf } from "../writes/write-store";
 import { claimIsTakeable } from "./ClaimChip";
 import { IssueHeader } from "./IssueHeader";
@@ -96,6 +97,53 @@ function header(
     },
     user,
   };
+}
+
+/** `IssueHeader` as `header` renders it, with every read served from the fake server rather than
+ *  spied on `api`: no project architecture sources, so the components line offers no picker. */
+function servedHeader(
+  issue: Issue,
+  liveness: ClaimHolderLiveness = {}
+): { client: QueryClient; unmount: () => void; user: UserEvent } {
+  serve("get", "/api/v2/projects/{key}/architecture-sources", emptyPage);
+  const details: IssueDetails = {
+    ...issue,
+    reach: {
+      holder_state: null,
+      last_seen: null,
+      route_holder: null,
+      route_status: null,
+      route_status_reason: null,
+      takeable_at: null,
+      ...liveness,
+    },
+    artifacts: [],
+    children: [],
+    design_gates: [],
+    open_asks: [],
+    progress: { tasks: null, children: null },
+    referenced_by_count: 0,
+  };
+  const client = new QueryClient({ defaultOptions: { queries: { retry: false } } });
+  const wrapper = ({ children }: { children: ReactNode }) => (
+    <MemoryRouter>
+      <QueryClientProvider client={client}>
+        <MarginProvider>{children}</MarginProvider>
+      </QueryClientProvider>
+    </MemoryRouter>
+  );
+  const user = userEvent.setup();
+  const view = render(
+    <IssueHeader
+      documentArtifact={undefined}
+      isClosed={false}
+      issue={details}
+      priorityWrite={idlePriorityWrite}
+      state={stateForIssue(undefined, issue.key)}
+    />,
+    { wrapper }
+  );
+  return { client, unmount: view.unmount, user };
 }
 
 test("a claimed issue names its holder and releases the claim from the header", async () => {
@@ -450,12 +498,16 @@ async function unsubscribePlanner(user: UserEvent, held: boolean) {
 // and that its Retry asks again under the same key - every write goes under its key, a `PUT` or a
 // `DELETE` too - rather than that it failed.
 test("a release the reader stopped says Retry sends it again, not that it failed", async () => {
-  const subscribers = spyOn(api, "getIssueSubscribers").mockResolvedValue([]);
-  const agents = spyOn(api, "listAgents").mockResolvedValue([
-    runningAgent({ session_id: "session-one", title: "Implementer" }),
-  ]);
-  const release = spyOn(api, "releaseIssueClaim").mockRejectedValue(dropped());
-  const view = header({ ...base, claim });
+  serve("get", "/api/v2/issues/{key}/subscribers", emptyPage);
+  serve("get", "/api/v2/agents", {
+    ...emptyPage,
+    items: [runningAgent({ session_id: "session-one", title: "Implementer" })],
+    total: 1,
+  });
+  // Every attempt of the release meets a lost connection until the reader stops it: a held attempt
+  // would be given up after its silence and made again, which a held answer takes only once.
+  failTransport("delete", "/api/v2/issues/{key}/claim", "failed fetch");
+  const view = servedHeader({ ...base, claim });
   try {
     const button = await screen.findByRole("button", { name: "Release the claim on CORE-1" });
     jest.useFakeTimers();
@@ -463,44 +515,52 @@ test("a release the reader stopped says Retry sends it again, not that it failed
     await stopTheLateWrite(view.client);
     // The alert's paragraph, without its Retry button's name.
     expect(screen.getByRole("alert").querySelector("p")?.textContent).toBe(
-      stoppedWriteNote("the release of this claim", "made", {
-        stopped: new SendStoppedError(),
+      "Dispatch has not confirmed the release of this claim: it may have been made. Retry asks again under the same key, so it is made at most once if you retry within 24 hours of the first try. After that Dispatch no longer knows the key: a Retry is a new write and may be made twice."
+    );
+    expect(
+      received({ method: "delete", route: "/api/v2/issues/{key}/claim" })[0],
+      "the release never went out"
+    ).toEqual(
+      expect.objectContaining({
+        idempotencyKey: expect.any(String),
+        path: "/api/v2/issues/CORE-1/claim",
       })
     );
   } finally {
     realClock();
     view.unmount();
     view.client.clear();
-    release.mockRestore();
-    agents.mockRestore();
-    subscribers.mockRestore();
   }
 });
 
 test("a pin the reader stopped says Retry sends it again, not that it failed", async () => {
-  const subscribers = spyOn(api, "getIssueSubscribers").mockResolvedValue([]);
-  const agents = spyOn(api, "listAgents").mockResolvedValue([]);
-  const pin = spyOn(api, "putIssueState").mockRejectedValue(dropped());
-  const state = spyOn(api, "getMyState").mockResolvedValue({});
-  const view = header(base);
+  serve("get", "/api/v2/issues/{key}/subscribers", emptyPage);
+  // Every attempt of the pin meets a lost connection until the reader stops it: a held attempt
+  // would be given up after its silence and made again, which a held answer takes only once.
+  failTransport("patch", "/api/v2/me/marks/{kind}/{id}", "failed fetch");
+  const view = servedHeader(base);
   try {
     const button = await screen.findByRole("button", { name: "Pin issue" });
     jest.useFakeTimers();
     await userOnFakeClock().click(button);
     await stopTheLateWrite(view.client);
     expect(screen.getByRole("alert").querySelector("p")?.textContent).toBe(
-      stoppedWriteNote("the pin status", "saved", {
-        stopped: new SendStoppedError(),
+      "Dispatch has not confirmed the pin status: it may have been saved. Retry asks again under the same key, so it is saved at most once if you retry within 24 hours of the first try. After that Dispatch no longer knows the key: a Retry is a new write and may be saved twice."
+    );
+    expect(
+      received({ method: "patch", route: "/api/v2/me/marks/{kind}/{id}" })[0],
+      "the pin never went out"
+    ).toEqual(
+      expect.objectContaining({
+        body: { pinned: true },
+        idempotencyKey: expect.any(String),
+        path: "/api/v2/me/marks/issue/CORE-1",
       })
     );
   } finally {
     realClock();
     view.unmount();
     view.client.clear();
-    pin.mockRestore();
-    state.mockRestore();
-    agents.mockRestore();
-    subscribers.mockRestore();
   }
 });
 
@@ -546,25 +606,35 @@ test("a stopped pin's line goes once the shell's Retry of it lands", async () =>
 });
 
 test("an unsubscribe the reader stopped says Retry sends it again, not that it failed", async () => {
-  const subscribers = spyOn(api, "getIssueSubscribers").mockResolvedValue([planner]);
-  const agents = spyOn(api, "listAgents").mockResolvedValue([]);
-  const unsubscribe = spyOn(api, "unsubscribeIssueSession").mockRejectedValue(dropped());
-  const view = header(base);
+  serve("get", "/api/v2/issues/{key}/subscribers", {
+    ...emptyPage,
+    items: [planner],
+    total: 1,
+  });
+  // Every attempt of the unsubscribe meets a lost connection until the reader stops it: a held
+  // attempt would be given up after its silence and made again, which a held answer takes only
+  // once.
+  failTransport("delete", "/api/v2/issues/{key}/subscribers/{session_id}", "failed fetch");
+  const view = servedHeader(base);
   try {
     await unsubscribePlanner(view.user, true);
     await stopTheLateWrite(view.client);
     expect(screen.getByRole("alert").querySelector("p")?.textContent).toBe(
-      stoppedWriteNote("this agent's unsubscribe", "made", {
-        stopped: new SendStoppedError(),
+      "Dispatch has not confirmed this agent's unsubscribe: it may have been made. Retry asks again under the same key, so it is made at most once if you retry within 24 hours of the first try. After that Dispatch no longer knows the key: a Retry is a new write and may be made twice."
+    );
+    expect(
+      received({ method: "delete", route: "/api/v2/issues/{key}/subscribers/{session_id}" })[0],
+      "the unsubscribe never went out"
+    ).toEqual(
+      expect.objectContaining({
+        idempotencyKey: expect.any(String),
+        path: `/api/v2/issues/CORE-1/subscribers/${planner.session_id}`,
       })
     );
   } finally {
     realClock();
     view.unmount();
     view.client.clear();
-    unsubscribe.mockRestore();
-    agents.mockRestore();
-    subscribers.mockRestore();
   }
 });
 

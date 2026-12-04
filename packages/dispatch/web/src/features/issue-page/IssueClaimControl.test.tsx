@@ -6,11 +6,15 @@ import userEvent, { type UserEvent } from "@testing-library/user-event";
 import type { ReactNode } from "react";
 import { MemoryRouter } from "react-router-dom";
 
+import { agentsPage } from "../../__tests__/fake-answers/agents";
+import { issue as issueAnswer } from "../../__tests__/fake-answers/issues";
 import { realClock } from "../../__tests__/fake-clock";
+import { failTransport, received, serve, serveHeld } from "../../__tests__/fake-server";
 import { keyedAttempt } from "../../__tests__/keyed-attempt";
+import { emptyPage } from "../../__tests__/network";
 import { stopTheLateWrite } from "../../__tests__/stop-late-write";
 import { userOnFakeClock } from "../../__tests__/user";
-import { ApiError, api, NetworkError } from "../../api/client";
+import { ApiError, api } from "../../api/client";
 import { issueQuery } from "../../api/queries";
 import type { ClaimHolderLiveness, Issue, IssueClaim, IssueDetails } from "../../api/types";
 import { pageFailedText, pageHeaderControl } from "../../theme/classes";
@@ -18,7 +22,6 @@ import { dangerText } from "../../theme/shell-classes";
 import { runningAgent } from "../credentials/agent-fixture";
 import { stateForIssue } from "../issue/pins";
 import { MarginProvider } from "../margin/margin-context";
-import { SendStoppedError, stoppedWriteNote } from "../writes/keyed-write";
 import { emulateChromiumFocusFixup } from "./chromium-focus-fixup";
 import { IssueClaimControl, RELEASE_FAILED } from "./IssueClaimControl";
 import {
@@ -263,17 +266,20 @@ test("a release Dispatch refuses says Dispatch's reason beside its words", async
 // release failed. The line is about that press while the release its Retry sent is out too, so
 // it keeps those words then rather than turn to the failure's.
 test("a release the reader stopped says in Details that it may have been made, not that it failed", async () => {
-  const subscribers = spyOn(api, "getIssueSubscribers").mockResolvedValue([]);
-  const agents = spyOn(api, "listAgents").mockResolvedValue([
-    runningAgent({ session_id: "session-one", title: "Implementer" }),
-  ]);
-  const release = spyOn(api, "releaseIssueClaim").mockRejectedValue(
-    new NetworkError("/api/v2/issues/CORE-1/claim", new TypeError("Failed to fetch"))
+  serve("get", "/api/v2/issues/{key}/subscribers", emptyPage);
+  serve(
+    "get",
+    "/api/v2/agents",
+    agentsPage({
+      items: [runningAgent({ session_id: "session-one", title: "Implementer" })],
+      total: 1,
+    })
   );
+  // Every attempt of the release meets a lost connection until the reader stops it.
+  failTransport("delete", "/api/v2/issues/{key}/claim", "failed fetch");
   const view = claimRow({ ...base, claim });
-  const stopped = stoppedWriteNote("the release of this claim", "made", {
-    stopped: new SendStoppedError(),
-  });
+  const stopped =
+    "Dispatch has not confirmed the release of this claim: it may have been made. Retry asks again under the same key, so it is made at most once if you retry within 24 hours of the first try. After that Dispatch no longer knows the key: a Retry is a new write and may be made twice.";
   try {
     const control = await screen.findByRole("button", { name: "Release the claim on CORE-1" });
     jest.useFakeTimers();
@@ -281,27 +287,32 @@ test("a release the reader stopped says in Details that it may have been made, n
     await user.click(control);
     await stopTheLateWrite(view.client);
     expect(screen.getByRole("alert").textContent).toBe(stopped);
+    const stoppedAttempts = received({ method: "delete", route: "/api/v2/issues/{key}/claim" });
+    expect(stoppedAttempts.length).toBeGreaterThan(0);
+    expect(stoppedAttempts[0]?.params).toEqual({ key: "CORE-1" });
+    expect(stoppedAttempts[0]?.idempotencyKey).toEqual(expect.any(String));
+    const made = stoppedAttempts.length;
 
-    const retried = Promise.withResolvers<Issue>();
-    release.mockImplementationOnce(() => retried.promise);
-    const made = release.mock.calls.length;
+    const retried = serveHeld("delete", "/api/v2/issues/{key}/claim");
     await user.click(screen.getByRole("button", { name: CONTROL_LABELS.retry }));
-    await waitFor(() => expect(release).toHaveBeenCalledTimes(made + 1));
+    const retryRequest = await retried.arrived();
+    expect(received({ method: "delete", route: "/api/v2/issues/{key}/claim" }).length).toBe(
+      made + 1
+    );
+    expect(retryRequest.params).toEqual({ key: "CORE-1" });
+    expect(retryRequest.idempotencyKey).toEqual(expect.any(String));
     await waitFor(() => expect(control).toHaveTextContent(ANSWER_LINES.saving_release));
     expect(
       screen.getByRole("alert").textContent,
       "the line turned to a failure while the release its Retry sent is out"
     ).toBe(stopped);
 
-    await act(async () => retried.resolve({ ...base, claim: null }));
+    retried.release(issueAnswer({ ...base, claim: null }));
     expect(await screen.findByText(CONTROL_LABELS.none)).toBeDefined();
   } finally {
     realClock();
     view.unmount();
     view.client.clear();
-    release.mockRestore();
-    agents.mockRestore();
-    subscribers.mockRestore();
   }
 });
 

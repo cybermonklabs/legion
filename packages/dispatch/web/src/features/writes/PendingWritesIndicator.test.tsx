@@ -5,19 +5,16 @@ import { act, render, screen, waitFor, within } from "@testing-library/react";
 import userEvent, { type UserEvent } from "@testing-library/user-event";
 import type { ReactNode } from "react";
 
+import { apiV1Ended } from "../../__tests__/fake-answers/v1-issues";
 import { jump, realClock } from "../../__tests__/fake-clock";
+import { received, serveV1 } from "../../__tests__/fake-server";
 import { keptTab, keyMinted } from "../../__tests__/kept-sends-harness";
 import { watchMoves } from "../../__tests__/laid-out-rows";
 import { answerSends } from "../../__tests__/send-answers";
 import { userOnFakeClock } from "../../__tests__/user";
 import { ApiError, api, type WriteBounds, type WriteMethod } from "../../api/client";
 import { emulateChromiumFocusFixup } from "../issue-page/chromium-focus-fixup";
-import {
-  expiredRetryNote,
-  FIRST_BACKOFF_MS,
-  SEND_DEADLINE_MS,
-  sameKeyRetryNote,
-} from "./keyed-write";
+import { FIRST_BACKOFF_MS, SEND_DEADLINE_MS } from "./keyed-write";
 import { API_V1_ENDED_REASON, PendingWritesIndicator } from "./PendingWritesIndicator";
 import { KEPT_SEND_RESUME_MS } from "./write-storage";
 import { defineWriteKind, plainWrite, type Writes, writesOf } from "./write-store";
@@ -961,7 +958,7 @@ test("a write whose key has run out says a Retry saves it again, with Retry and 
     const indicator = screen.getByTestId("pending-writes");
     expect(
       within(indicator).getByText(
-        `Not saved: CORE-1 set to done — Dispatch has not confirmed it. ${expiredRetryNote("saved")}`
+        "Not saved: CORE-1 set to done — Dispatch has not confirmed it. Its key is 24 hours old or more, so Dispatch no longer holds it: a Retry is a new write, which can be saved a second time if the first one was."
       )
     ).toBeTruthy();
     expect(attempts).toBe(1);
@@ -1200,15 +1197,7 @@ test("a kept /api/v1 write answered 410 reads Not saved, with Discard and no Ret
       version: 1,
     })
   );
-  const fetched = spyOn(globalThis, "fetch").mockImplementation((async () =>
-    Response.json(
-      {
-        code: "API_V1_ENDED",
-        error: "/api/v1 ended at 2026-11-20T00:00:00Z; GET /api/v2 lists every route",
-        hint: "GET /api/v2",
-      },
-      { status: 410 }
-    )) as unknown as typeof fetch);
+  serveV1("patch", "/api/v1/issues/{key}", apiV1Ended.body, { status: apiV1Ended.status });
   const user = userEvent.setup();
   const { client, unmount } = mountIndicator();
   try {
@@ -1220,7 +1209,9 @@ test("a kept /api/v1 write answered 410 reads Not saved, with Discard and no Ret
     expect(
       await within(indicator).findByText(`Not saved: CORE-1 set to done — ${API_V1_ENDED_REASON}`)
     ).toBeTruthy();
-    expect(fetched.mock.calls.map(([input]) => String(input))).toEqual(["/api/v1/issues/CORE-1"]);
+    expect(
+      received({ method: "patch", route: "/api/v1/issues/{key}" }).map((request) => request.path)
+    ).toEqual(["/api/v1/issues/CORE-1"]);
     expect(within(indicator).queryByRole("button", { name: "Retry" })).not.toBeInTheDocument();
     // Nothing of it is kept for a reload to bring back.
     expect(window.sessionStorage.getItem(entry)).toBeNull();
@@ -1228,10 +1219,9 @@ test("a kept /api/v1 write answered 410 reads Not saved, with Discard and no Ret
     await user.click(within(indicator).getByRole("button", { name: "Discard" }));
     await settle();
     expect(screen.queryByTestId("pending-writes")).not.toBeInTheDocument();
-    expect(fetched).toHaveBeenCalledTimes(1);
+    expect(received({ method: "patch", route: "/api/v1/issues/{key}" })).toHaveLength(1);
   } finally {
     unmount();
-    fetched.mockRestore();
     window.sessionStorage.removeItem(entry);
   }
 });
@@ -1262,7 +1252,7 @@ test("a stopped DELETE goes under its key too, so its Retry asks again under tha
   try {
     expect(
       within(indicator).getByText(
-        `Not saved: Source removed — Dispatch has not confirmed it. ${sameKeyRetryNote("saved")}`
+        "Not saved: Source removed — Dispatch has not confirmed it. Retry asks again under the same key, so it is saved at most once if you retry within 24 hours of the first try. After that Dispatch no longer knows the key: a Retry is a new write and may be saved twice."
       )
     ).toBeTruthy();
   } finally {
@@ -1276,7 +1266,7 @@ test("a stopped write that goes under its key says its Retry asks again under th
   try {
     expect(
       within(indicator).getByText(
-        `Not saved: CORE-1 set to done — Dispatch has not confirmed it. ${sameKeyRetryNote("saved")}`
+        "Not saved: CORE-1 set to done — Dispatch has not confirmed it. Retry asks again under the same key, so it is saved at most once if you retry within 24 hours of the first try. After that Dispatch no longer knows the key: a Retry is a new write and may be saved twice."
       )
     ).toBeTruthy();
   } finally {

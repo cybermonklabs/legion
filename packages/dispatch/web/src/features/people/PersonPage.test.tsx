@@ -1,10 +1,10 @@
 import { beforeAll, expect, spyOn, test } from "bun:test";
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import { render, waitFor, within } from "@testing-library/react";
-import { http } from "msw";
 import { MemoryRouter, Route, Routes } from "react-router-dom";
 
-import { answerRequests, emptyPage } from "../../__tests__/network";
+import { received, serve } from "../../__tests__/fake-server";
+import { emptyPage } from "../../__tests__/network";
 import { api } from "../../api/client";
 import type { PageOfPersonNode, PersonNode } from "../../api/types";
 import { warmMarkdownRenderer } from "../refs/markdown-engine";
@@ -257,20 +257,23 @@ function renderAt(address: string) {
 // and the read names the address's login as written, which the server folds the same way.
 test("the page reads GET /api/v2/nodes for its person and heads the page with the login folded as the server folds it", async () => {
   await warmMarkdownRenderer();
-  const asked: URL[] = [];
-  answerRequests(
-    http.get("/api/v2/nodes", ({ request }) => {
-      asked.push(new URL(request.url));
-      return Response.json({ items: [commentNode("comment-1")], limit: 50, offset: 0, total: 1 });
-    })
-  );
+  serve("get", "/api/v2/nodes", {
+    items: [commentNode("comment-1")],
+    limit: 50,
+    offset: 0,
+    total: 1,
+  });
   const view = renderAt(encodeURIComponent(" Alice "));
   try {
     const heading = await view.findByRole("heading", { level: 1 });
     expect(heading.textContent).toBe("alice");
-    expect(asked.map(({ pathname }) => pathname)).toEqual(["/api/v2/nodes"]);
-    expect(asked.map(({ searchParams }) => searchParams.get("person"))).toEqual([" Alice "]);
-    expect(asked.map(({ searchParams }) => searchParams.get("limit"))).toEqual(["50"]);
+    // The person's node the read answered is drawn, so the read has come.
+    await waitFor(() =>
+      expect(view.getByRole("list", { name: "Person nodes" })).toHaveTextContent("Agreed.")
+    );
+    const asked = received({ method: "get", route: "/api/v2/nodes" });
+    expect(asked.map(({ query }) => query.person)).toEqual([" Alice "]);
+    expect(asked.map(({ query }) => query.limit)).toEqual(["50"]);
   } finally {
     view.unmount();
   }
@@ -279,7 +282,7 @@ test("the page reads GET /api/v2/nodes for its person and heads the page with th
 // A person whom the reader may not open answers an empty page on `/api/v2`, where `/api/v1`
 // answered `404`: the page draws its empty state, not "Could not load this page".
 test("a person the reader may not open draws the empty state", async () => {
-  answerRequests(http.get("/api/v2/nodes", () => Response.json(emptyPage)));
+  serve("get", "/api/v2/nodes", emptyPage);
   const view = renderAt("bob");
   try {
     expect(await view.findByRole("region", { name: "Person empty state" })).toBeTruthy();

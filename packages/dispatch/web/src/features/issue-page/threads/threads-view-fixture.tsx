@@ -7,17 +7,19 @@
  * address under what the app and the page provide, with the router's
  * address and its Back, and a window whose width a case sets.
  */
-import { expect, spyOn } from "bun:test";
+import { spyOn } from "bun:test";
 import type { QueryClient } from "@tanstack/react-query";
 import { act, render } from "@testing-library/react";
-import { http } from "msw";
 import type { ReactNode } from "react";
 import { MemoryRouter, type NavigateFunction, useLocation, useNavigate } from "react-router-dom";
 
+import { capturedAnswer } from "../../../__tests__/captured-answers";
 import { newQueryClient, signedInAsReader } from "../../../__tests__/draft-matrix-fixture";
-import { answerRequests } from "../../../__tests__/network";
+import { whoami } from "../../../__tests__/fake-answers/auth";
+import { type ReceivedRequest, received, serve, serveError } from "../../../__tests__/fake-server";
 import { issueCollaborators } from "../../../__tests__/search-fixture";
 import { api } from "../../../api/client";
+import type { AskThreadPage, CommentThreadPage, MessageThreadPage } from "../../../api/types";
 import { parseIssuePath } from "../../refs/page-routes";
 import type { PublishedReferences } from "../../refs/reference-names";
 import { useKeymapScope } from "../../shell/keymap";
@@ -25,21 +27,24 @@ import { issueDetails } from "../decisions-filter/decisions-fixtures";
 import { NoTooltips } from "../NoTooltips";
 import { Publisher } from "../projection-fixture";
 import { AppProviders } from "../slots/stage-fixtures";
-import asksThreadBody from "./fixtures/asks-thread.json";
-import commentsInBody from "./fixtures/comments-in.json";
-import commentsInBeforeBody from "./fixtures/comments-in-before.json";
-import eventsBody from "./fixtures/events.json";
-import meStateBody from "./fixtures/me-state.json";
-import messagesInBody from "./fixtures/messages-in.json";
-import messagesNoneAuthorBody from "./fixtures/messages-none-author.json";
-import repliesLimitBody from "./fixtures/replies-limit-200.json";
-import repliesUnreadBody from "./fixtures/replies-unread.json";
 import { ThreadsView } from "./ThreadsView";
 import { KEY, PROJECT } from "./thread-fixtures";
 
 /** The seeded issue the fixtures were read from (`thread-fixtures.ts`), as the page's issue read
  *  answers it. */
 export const ISSUE = { ...issueDetails(), key: KEY, project: PROJECT };
+
+/** The server's captured answers to the reads Threads sends, each read once. */
+const COMMENTS_PAGE = capturedAnswer("threads/comments-in.json");
+const COMMENTS_NEXT_PAGE = capturedAnswer("threads/comments-in-before.json");
+const MESSAGES_PAGE = capturedAnswer("threads/messages-in.json");
+const NO_THREAD_PAGE = capturedAnswer("threads/messages-none-author.json");
+const ASKS_PAGE = capturedAnswer("threads/asks-thread.json");
+const EVENTS_PAGE = capturedAnswer("threads/events.json");
+const UNREAD = capturedAnswer("threads/replies-unread.json");
+const UNREAD_LIMITED = capturedAnswer("threads/replies-limit-200.json");
+const MARKS = capturedAnswer("threads/me-state.json");
+const NO_COMMENT = capturedAnswer("threads/comment-404.json");
 
 /** The address of Threads, and of the record `id`. */
 export function threadsAt(id?: string): string {
@@ -50,84 +55,100 @@ export function threadsAt(id?: string): string {
 export type PageAnswers = Partial<Record<"asks" | "comments" | "messages", () => unknown>>;
 
 /** How many reads of each route the page sent: All's three, Agents', and the reader's unread
- *  threads with no limit (Waiting on me's) and with `limit=200` (the read mark's). */
+ *  threads with no limit (Waiting on me's) and with `limit=200` (the read mark's), each read from
+ *  what the fake server received. */
 export interface SentReads {
-  agents: number;
-  asks: number;
-  comments: number;
-  messages: number;
-  unread: number;
-  limited: number;
+  readonly agents: number;
+  readonly asks: number;
+  readonly comments: number;
+  readonly messages: number;
+  readonly unread: number;
+  readonly limited: number;
 }
+
+/** Whether `request` of a message-threads route is Agents' read, of the threads no person wrote
+ *  in, rather than All's. */
+export const agentsRead = ({ query }: Pick<ReceivedRequest, "query">) =>
+  query.with_person === "false";
 
 /** Answers every read Threads sends with the server's captured answers, a route of All its own
- *  way where `pages` names one, and counts them. */
+ *  way where `pages` names one, and counts them from what the fake server received. A case that
+ *  serves one of these routes itself afterwards answers it in their place: the answer served last
+ *  takes each request it fits (`fake-server.ts`). */
 export function answerThreads(pages: PageAnswers = {}): SentReads {
-  const sent: SentReads = { agents: 0, asks: 0, comments: 0, limited: 0, messages: 0, unread: 0 };
-  answerRequests(
-    http.get("/api/v2/issues/:key/comment-threads", ({ request }) => {
-      sent.comments += 1;
-      if (new URL(request.url).searchParams.has("before")) {
-        return Response.json(commentsInBeforeBody);
-      }
-      return Response.json(pages.comments?.() ?? commentsInBody);
-    }),
-    http.get("/api/v2/issues/:key/message-threads", ({ request }) => {
-      if (new URL(request.url).searchParams.get("with_person") === "false") {
-        sent.agents += 1;
-        return Response.json(messagesNoneAuthorBody);
-      }
-      sent.messages += 1;
-      return Response.json(pages.messages?.() ?? messagesInBody);
-    }),
-    http.get("/api/v2/issues/:key/ask-threads", () => {
-      sent.asks += 1;
-      return Response.json(pages.asks?.() ?? asksThreadBody);
-    }),
-    http.get("/api/v2/issues/:key/events", () => Response.json(eventsBody)),
-    http.get("/api/v2/me/threads", ({ request }) => {
-      if (new URL(request.url).searchParams.has("limit")) {
-        sent.limited += 1;
-        return Response.json(repliesLimitBody);
-      }
-      sent.unread += 1;
-      return Response.json(repliesUnreadBody);
-    }),
-    http.get("/api/v2/me/marks", () => Response.json(meStateBody)),
-    // An edit reads its comment's blocks as it opens (`include=blocks`). A server that holds no
-    // blocks refuses the read, and the edit then carries no block ids (`MentionComposer`); every
-    // other read of a comment goes on to the handler that answers it.
-    http.get("/api/v2/comments/:id", ({ request }) =>
-      new URL(request.url).searchParams
-        .getAll("include")
-        .flatMap((value) => value.split(","))
-        .includes("blocks")
-        ? new Response(null, { status: 404 })
-        : undefined
-    ),
-    // New thread's chooser reads the issue's collaborators as it opens, as the `@` picker does.
-    // No capture holds that read, so it answers as every picker's test does: no agent on the
-    // issue (`search-fixture.ts`). A case about the chooser's parties answers it its own way.
-    http.get("/api/v2/issues/:key/collaborators", () =>
-      Response.json(issueCollaborators({ issue_key: KEY }))
-    )
+  // The captured pages are the server's own answers, which the fake server holds to the routes'
+  // contracts as it sends them.
+  serve("get", "/api/v2/issues/{key}/comment-threads", ({ query }) =>
+    query.before === undefined
+      ? ((pages.comments?.() ?? COMMENTS_PAGE) as CommentThreadPage)
+      : COMMENTS_NEXT_PAGE
   );
-  return sent;
-}
-
-/** Spies on the three reads that look a record up by its id (`useThreadLookup`), which still go
- *  to the network as they would unspied, so that a case can say none was sent. */
-export function spyOnLookups() {
-  const spies = [spyOn(api, "getAsk"), spyOn(api, "getComment"), spyOn(api, "getMessage")];
+  serve("get", "/api/v2/issues/{key}/message-threads", (request) =>
+    agentsRead(request)
+      ? NO_THREAD_PAGE
+      : ((pages.messages?.() ?? MESSAGES_PAGE) as MessageThreadPage)
+  );
+  serve(
+    "get",
+    "/api/v2/issues/{key}/ask-threads",
+    () => (pages.asks?.() ?? ASKS_PAGE) as AskThreadPage
+  );
+  serve("get", "/api/v2/issues/{key}/events", EVENTS_PAGE);
+  serve("get", "/api/v2/me/threads", ({ query }) =>
+    query.limit === undefined ? UNREAD : UNREAD_LIMITED
+  );
+  serve("get", "/api/v2/me/marks", MARKS);
+  // An edit reads its comment's blocks as it opens (`include=blocks`). A server that holds no
+  // blocks refuses the read, and the edit then carries no block ids (`MentionComposer`); every
+  // other read of a comment goes on to the answer a case serves for it.
+  serveError("get", "/api/v2/comments/{id}", 404, NO_COMMENT, {
+    when: ({ query }) =>
+      [query.include ?? []]
+        .flat()
+        .flatMap((value) => value.split(","))
+        .includes("blocks"),
+  });
+  // New thread's chooser reads the issue's collaborators as it opens, as the `@` picker does.
+  // No capture holds that read, so it answers as every picker's test does: no agent on the
+  // issue (`search-fixture.ts`). A case about the chooser's parties answers it its own way.
+  serve("get", "/api/v2/issues/{key}/collaborators", issueCollaborators({ issue_key: KEY }));
+  const reads = (route: string, takes: (request: ReceivedRequest) => boolean = () => true) =>
+    received({ method: "get", route }).filter(takes).length;
   return {
-    /** Fails the case, saying `why`, where one of the three was read. */
-    expectNone(why: string): void {
-      for (const spy of spies) expect(spy, why).not.toHaveBeenCalled();
+    get agents() {
+      return reads("/api/v2/issues/{key}/message-threads", agentsRead);
     },
-    restore(): void {
-      for (const spy of spies) spy.mockRestore();
+    get asks() {
+      return reads("/api/v2/issues/{key}/ask-threads");
+    },
+    get comments() {
+      return reads("/api/v2/issues/{key}/comment-threads");
+    },
+    get limited() {
+      return reads("/api/v2/me/threads", ({ query }) => query.limit !== undefined);
+    },
+    get messages() {
+      return reads("/api/v2/issues/{key}/message-threads", (request) => !agentsRead(request));
+    },
+    get unread() {
+      return reads("/api/v2/me/threads", ({ query }) => query.limit === undefined);
     },
   };
+}
+
+/** The routes of the three reads that look a record up by its id (`useThreadLookup`). */
+const LOOKUP_ROUTES: readonly string[] = [
+  "/api/v2/asks/{id}",
+  "/api/v2/comments/{id}",
+  "/api/v2/messages/{id}",
+];
+
+/** Each read that looked a record up by its id (`useThreadLookup`) the fake server received, by
+ *  its path, so that a case can say none was sent. */
+export function lookupsSent(): string[] {
+  return received({ method: "get" })
+    .filter(({ route }) => LOOKUP_ROUTES.includes(route))
+    .map(({ path }) => path);
 }
 
 /** What the router holds as a case reads it: its own navigation, which a case moves the address
@@ -158,10 +179,12 @@ export function drawThreads(
     published,
   }: { readonly client?: QueryClient; readonly published?: PublishedReferences } = {}
 ) {
-  const spies = [
-    spyOn(api, "whoAmI").mockResolvedValue({ kind: "user", login: "alice" } as never),
-    spyOn(api, "listAgents").mockResolvedValue([]),
-  ];
+  // The page's sign-in read, where its client reads it again, is the reader's own. The registry
+  // is the fake server's default, no session listed, which a case lists its sessions in by
+  // serving `GET /api/v2/agents`; it is watched, answering nothing, so that a case of
+  // `MessageBox.test.tsx` can say opening a record never read it.
+  serve("get", "/auth/whoami", whoami());
+  const registry = spyOn(api, "listAgents");
   const held: Held = {};
   const view = render(
     <MemoryRouter initialEntries={[path]}>
@@ -194,7 +217,7 @@ export function drawThreads(
     view,
     done(): void {
       view.unmount();
-      for (const spy of spies) spy.mockRestore();
+      registry.mockRestore();
     },
   };
 }

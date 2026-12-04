@@ -1,4 +1,4 @@
-import { beforeAll, beforeEach, expect, jest, type Mock, spyOn, test } from "bun:test";
+import { beforeAll, beforeEach, expect, jest, spyOn, test } from "bun:test";
 import { RECEIPT_TIMEOUT_CAUSE } from "@legion/contracts/dispatch-api-constants";
 import {
   focusManager,
@@ -12,12 +12,23 @@ import type { UserEvent } from "@testing-library/user-event";
 import userEvent from "@testing-library/user-event";
 import { MemoryRouter, useLocation } from "react-router-dom";
 import { displayTree } from "../../__tests__/display-trees";
-import { jump, realClock, tick } from "../../__tests__/fake-clock";
+import { agentsPage } from "../../__tests__/fake-answers/agents";
+import { asksPage } from "../../__tests__/fake-answers/asks";
+import { whoami } from "../../__tests__/fake-answers/auth";
+import { jump, onRealTurns, realClock, tick } from "../../__tests__/fake-clock";
+import {
+  failTransport,
+  type ReceivedRequest,
+  received,
+  serve,
+  serveRouterRefusal,
+} from "../../__tests__/fake-server";
 import { afterFrameAndTasks } from "../../__tests__/frames";
 import { pressHeld } from "../../__tests__/held-press";
 import { pickIn } from "../../__tests__/issue-picks";
 import { listOf, panelOf, pickNamed, rows, textBoxes } from "../../__tests__/list-picks";
 import { messageCorrectionFields } from "../../__tests__/message-fixture";
+import { emptyPage } from "../../__tests__/network";
 import { ownReplies } from "../../__tests__/own-replies";
 import { architectureTree, issueCollaborators } from "../../__tests__/search-fixture";
 import { answerAgentStates } from "../../__tests__/send-answers";
@@ -63,7 +74,6 @@ import type { AgentPart } from "../refs/AgentName";
 import { warmMarkdownRenderer } from "../refs/markdown-engine";
 import { KEYED_SEND_ATTEMPT_MS, SendStoppedError } from "../writes/keyed-write";
 import { resetWriteStorage } from "../writes/write-storage";
-import { KEYED_SEND_LATE_TEXT } from "../writes/write-words";
 // The page itself is a lazy route of the app too, loaded here for the same reason.
 import "./AgentsPage";
 import type { AgentGroup } from "./agent-groups";
@@ -92,11 +102,6 @@ const keyedAttempt = expect.objectContaining({
 
 /** The bounds a read mark's write carries: the one write path's key and deadline. */
 const markAttempt = keyedAttempt;
-
-/** The key each message to one agent went under, in order. */
-function messageKeys(createAgentMessage: Mock<typeof api.createAgentMessage>): string[] {
-  return createAgentMessage.mock.calls.map(([, , bounds]) => bounds.key);
-}
 
 /** Dispatch's refusal of a broadcast. A 4xx is the one failure a broadcast is not tried again
  *  after under its key: a failed fetch, a 5xx or a 429 is. */
@@ -442,6 +447,97 @@ function renderAgents({
     view,
     whoAmI,
   };
+}
+
+/**
+ * The Agents page signed in as alice, with every answer Dispatch's own (the fake server): the
+ * live sessions `listedAgents`, each session's conversations among `messages` (those whose root
+ * targets it), the open issues `issues`, no ask, nobody else signed in, and the reference
+ * picker's reads of an issue's people and its project's components. A message Dispatch takes -
+ * sent to a session, or posted on an issue to a session - is stored in that session's
+ * conversation, under the exchange that holds the message it answers or as an exchange of its
+ * own, and answered as stored. `takeMessages` serves that again, over an outage a row served.
+ */
+function renderServedAgents({
+  issues = [],
+  listedAgents = agents,
+  messages = [],
+}: {
+  issues?: IssueSummary[];
+  listedAgents?: Agent[];
+  messages?: AgentMessageV2[];
+} = {}) {
+  const exchanges = [...messages];
+  let taken = 0;
+  /** Stores the message Dispatch made of a post, and answers it. */
+  const store = (body: string, fields: Partial<Message>): Message => {
+    taken += 1;
+    const sent = message(body, {
+      created_at: new Date().toISOString(),
+      id: `taken-${taken}`,
+      ...fields,
+    });
+    const at = exchanges.findIndex(
+      ({ id, replies }) =>
+        id === sent.in_reply_to || (replies ?? []).some((reply) => reply.id === sent.in_reply_to)
+    );
+    const parent = exchanges[at];
+    if (parent === undefined) {
+      exchanges.unshift(exchangeOf(sent));
+    } else {
+      exchanges[at] = { ...parent, replies: [...(parent.replies ?? []), sent] };
+    }
+    return sent;
+  };
+  const takeMessages = () => {
+    serve("post", "/api/v2/agents/{session_id}/messages", ({ body, params }) =>
+      store(body.body, {
+        in_reply_to: body.in_reply_to ?? null,
+        target: `session:${params.session_id}`,
+      })
+    );
+    serve("post", "/api/v2/issues/{key}/messages", ({ body, params }) =>
+      store(body.body, {
+        in_reply_to: body.in_reply_to ?? null,
+        issue_key: params.key,
+        target: body.target ?? null,
+      })
+    );
+  };
+  serve("get", "/auth/whoami", whoami());
+  serve("get", "/api/v2/asks", asksPage());
+  serve("get", "/api/v2/agents", agentsPage({ items: listedAgents, total: listedAgents.length }));
+  serve("get", "/api/v2/agents/{session_id}/messages", ({ params }) => {
+    const items = exchanges.filter(({ target }) => target === `session:${params.session_id}`);
+    return { ...emptyPage, items, total: items.length };
+  });
+  serve("get", "/api/v2/issues", ({ query }) =>
+    query.open === "true" ? { ...emptyPage, items: issues, total: issues.length } : emptyPage
+  );
+  serve("get", "/api/v2/users", { ...emptyPage, items: [{ login: "alice" }], total: 1 });
+  serve("get", "/api/v2/issues/{key}/collaborators", issueCollaborators());
+  serve("get", "/api/v2/projects/{key}/architecture", architectureTree());
+  takeMessages();
+  const view = render(
+    <MemoryRouter initialEntries={["/agents"]}>
+      <QueryClientProvider
+        client={new QueryClient({ defaultOptions: { queries: { retry: false } } })}
+      >
+        <AuthGate />
+      </QueryClientProvider>
+    </MemoryRouter>
+  );
+  return { takeMessages, view };
+}
+
+/** Every write Dispatch received in this row, in order: each request but a read. */
+function writesReceived(): ReceivedRequest[] {
+  return received().filter(({ method }) => method !== "GET");
+}
+
+/** The messages to one session Dispatch received, each attempt one, in order. */
+function sessionSends(): ReceivedRequest[] {
+  return received({ method: "post", route: "/api/v2/agents/{session_id}/messages" });
 }
 
 /** Reads the agent list again, as the poller's next tick would, inside `act`: the read's answer
@@ -1436,26 +1532,34 @@ test("Agents pins a card by writing the person's agent state, not a browser pref
 
 test("Agents sends without an issue through the agent message route", async () => {
   const user = userEvent.setup();
-  const page = renderAgents();
+  const { view } = renderServedAgents();
 
   try {
     const region = await screen.findByRole("region", { name: "Agents" });
     const planner = card(region, "Planner");
     await expand(user, planner, "Planner");
-    const comment = within(planner).getByRole("textbox", { name: "Comment" });
+    const comment = within(planner).getByRole<HTMLTextAreaElement>("textbox", { name: "Comment" });
     await type(user, comment, "/btw Check the deployment");
     // The composer's own form submit, which user-event has no form for.
     fireEvent.submit(within(planner).getByRole("form", { name: "Comment composer" }));
-    await waitFor(() =>
-      expect(page.createAgentMessage).toHaveBeenCalledWith(
-        "planner-session",
-        { body: "Check the deployment", delivery: "btw" },
-        keyedAttempt
-      )
-    );
+    // The message landed: the conversation shows it as Dispatch stored it, and the box is empty
+    // for the next one.
+    const conversation = await within(planner).findByRole("list", {
+      name: "Conversation with Planner",
+    });
+    expect(await within(conversation).findByText("Check the deployment")).toBeInTheDocument();
+    expect(comment.value).toBe("");
+    // It went to the session's own messages, on no issue, as the BTW the command asked for.
+    expect(writesReceived()).toEqual([
+      expect.objectContaining({
+        body: { body: "Check the deployment", delivery: "btw" },
+        idempotencyKey: expect.any(String),
+        params: { session_id: "planner-session" },
+        route: "/api/v2/agents/{session_id}/messages",
+      }),
+    ]);
   } finally {
-    page.view.unmount();
-    page.restore();
+    view.unmount();
   }
 });
 
@@ -1684,18 +1788,39 @@ test("an upload that lands after an Agents row's issue pick joins the message at
 
 test("Agents loads only open issues when an optional picker is opened", async () => {
   const user = userEvent.setup();
-  const page = renderAgents();
+  const { view } = renderServedAgents();
+  // Dispatch answers the open issues where the read asks for them, and the closed one beside them
+  // to a read that does not.
+  const shipped = {
+    ...coreIssue,
+    closed_at: "2026-09-15T00:00:00Z",
+    key: "CORE-2",
+    status: "done",
+  };
+  serve("get", "/api/v2/issues", ({ query }) => {
+    const items = query.open === "true" ? [coreIssue] : [coreIssue, shipped];
+    return { ...emptyPage, items, total: items.length };
+  });
 
   try {
     const region = await screen.findByRole("region", { name: "Agents" });
     const planner = card(region, "Planner");
     await expand(user, planner, "Planner");
-    expect(page.listIssues).not.toHaveBeenCalled();
+    // An optional picker reads no issue until the reader opens it.
+    expect(received({ method: "get", route: "/api/v2/issues" })).toEqual([]);
     await user.click(within(planner).getByRole("button", { name: pickNamed("Choose issue") }));
-    await waitFor(() => expect(page.listIssues).toHaveBeenCalledWith({ open: true }));
+    const list = issueList(planner);
+    // The picker offers No issue and the open issue Dispatch answered, and not the closed one.
+    expect(
+      await within(list).findByRole("option", { name: "CORE-1 · Core work" })
+    ).toBeInTheDocument();
+    expect(within(list).getByRole("option", { name: "No issue" })).toBeInTheDocument();
+    expect(within(list).getAllByRole("option")).toHaveLength(2);
+    expect(received({ method: "get", route: "/api/v2/issues" })).toEqual([
+      expect.objectContaining({ query: expect.objectContaining({ open: "true" }) }),
+    ]);
   } finally {
-    page.view.unmount();
-    page.restore();
+    view.unmount();
   }
 });
 
@@ -1806,7 +1931,7 @@ test("Agents keeps an issue-attached legacy reply on its issue message route", a
       },
     ],
   });
-  const page = renderAgents({ messages: [exchangeOf(root)] });
+  const { view } = renderServedAgents({ messages: [exchangeOf(root)] });
 
   try {
     const planner = card(await screen.findByRole("region", { name: "Agents" }), "Planner");
@@ -1818,22 +1943,27 @@ test("Agents keeps an issue-attached legacy reply on its issue message route", a
     // The composer's own form submit, which user-event has no form for.
     fireEvent.submit(within(planner).getByRole("form", { name: "Comment composer" }));
 
-    await waitFor(() =>
-      expect(page.createMessage).toHaveBeenCalledWith(
-        "CORE-1",
-        {
+    // The reply landed under the message it answers, as Dispatch stored it.
+    const conversation = within(planner).getByRole("list", { name: "Conversation with Planner" });
+    const replies = await within(conversation).findByRole("list", { name: "Replies" });
+    expect(await within(replies).findByText("Follow up")).toBeInTheDocument();
+    // It went to the issue's messages, the route its parent was posted on, and nothing went to
+    // the session's own messages beside it.
+    expect(writesReceived()).toEqual([
+      expect.objectContaining({
+        body: {
           body: "Follow up",
           delivery: "btw",
           in_reply_to: "message-1",
           target: "session:planner-session",
         },
-        keyedAttempt
-      )
-    );
-    expect(page.createAgentMessage).not.toHaveBeenCalled();
+        idempotencyKey: expect.any(String),
+        params: { key: "CORE-1" },
+        route: "/api/v2/issues/{key}/messages",
+      }),
+    ]);
   } finally {
-    page.view.unmount();
-    page.restore();
+    view.unmount();
   }
 });
 
@@ -2716,7 +2846,7 @@ test("a reply to an Aside-only agent after a refused Send goes as an Aside", asy
     ],
     target: "session:reviewer-session",
   });
-  const page = renderAgents({ messages: [exchangeOf(root)] });
+  const { view } = renderServedAgents({ messages: [exchangeOf(root)] });
 
   try {
     const reviewer = card(await screen.findByRole("region", { name: "Agents" }), "Reviewer");
@@ -2727,20 +2857,24 @@ test("a reply to an Aside-only agent after a refused Send goes as an Aside", asy
     await type(user, comment, "Can this ship now?");
     // The composer's own form submit, which user-event has no form for.
     fireEvent.submit(within(reviewer).getByRole("form", { name: "Comment composer" }));
-    await waitFor(() =>
-      expect(page.createAgentMessage).toHaveBeenCalledWith(
-        "reviewer-session",
-        {
-          body: "Can this ship now?",
-          delivery: "aside",
-          in_reply_to: "message-1",
-        },
-        keyedAttempt
-      )
-    );
+
+    // The reply landed under the message it answers, as Dispatch stored it.
+    const conversation = within(reviewer).getByRole("list", {
+      name: "Conversation with Reviewer",
+    });
+    const replies = await within(conversation).findByRole("list", { name: "Replies" });
+    expect(await within(replies).findByText("Can this ship now?")).toBeInTheDocument();
+    // The Reviewer takes Aside alone, so the reply went as an Aside, not as the BTW it refuses too.
+    expect(writesReceived()).toEqual([
+      expect.objectContaining({
+        body: { body: "Can this ship now?", delivery: "aside", in_reply_to: "message-1" },
+        idempotencyKey: expect.any(String),
+        params: { session_id: "reviewer-session" },
+        route: "/api/v2/agents/{session_id}/messages",
+      }),
+    ]);
   } finally {
-    page.view.unmount();
-    page.restore();
+    view.unmount();
   }
 });
 
@@ -2930,7 +3064,7 @@ test("a reply inherits the mode of the exchange's newest attempt even within one
       attempt("aside", "2026-09-14T00:00:01.123456Z", 1),
     ],
   });
-  const page = renderAgents({
+  const { view } = renderServedAgents({
     messages: [
       exchangeOf(root, [
         message("Yes, it can.", {
@@ -2956,20 +3090,20 @@ test("a reply inherits the mode of the exchange's newest attempt even within one
     await type(user, within(planner).getByRole("textbox", { name: "Comment" }), "Ship it.");
     // The composer's own form submit, which user-event has no form for.
     fireEvent.submit(within(planner).getByRole("form", { name: "Comment composer" }));
-    await waitFor(() =>
-      expect(page.createAgentMessage).toHaveBeenCalledWith(
-        "planner-session",
-        {
-          body: "Ship it.",
-          delivery: "btw",
-          in_reply_to: "message-2",
-        },
-        keyedAttempt
-      )
-    );
+
+    // The reply landed in the exchange, as Dispatch stored it.
+    expect(await within(replies).findByText("Ship it.")).toBeInTheDocument();
+    // It went in the mode of the newest attempt, BTW, by its microseconds.
+    expect(writesReceived()).toEqual([
+      expect.objectContaining({
+        body: { body: "Ship it.", delivery: "btw", in_reply_to: "message-2" },
+        idempotencyKey: expect.any(String),
+        params: { session_id: "planner-session" },
+        route: "/api/v2/agents/{session_id}/messages",
+      }),
+    ]);
   } finally {
-    page.view.unmount();
-    page.restore();
+    view.unmount();
   }
 });
 
@@ -5482,20 +5616,65 @@ async function sendFromLiveView(user: UserEvent, body: string): Promise<void> {
   );
 }
 
+/** `renderPlannerLiveView` with every answer Dispatch's own (`renderServedAgents`): Dispatch is
+ *  down, refusing every message to Planner's session 503 before any route runs, until a row
+ *  serves it back (`takeMessages`). */
+async function renderServedPlannerLiveView() {
+  const page = renderServedAgents();
+  serveRouterRefusal("post", "/api/v2/agents/planner-session/messages", "DATABASE_UNAVAILABLE", {
+    error: "the server is down",
+  });
+  await screen.findByRole("region", { name: "Agents" });
+  // Both pages are opened on the real clock, before any test holds it still.
+  await openLiveView(userEvent.setup(), "Planner");
+  await screen.findByRole("combobox", { name: "Delivery mode" });
+  return page;
+}
+
+/** Moves the held clock 100 ms each turn of the event loop until `done`. An answer of the fake
+ *  server reaches the page only on the loop's own turns, which a held clock does not move, so a
+ *  failing send's attempts end, and the waits between them start, within a turn of when they
+ *  would. */
+async function onTheClock(done: () => boolean, what: string): Promise<void> {
+  let moved = 0;
+  await onRealTurns(done, what, {
+    each: () => {
+      act(() => jest.advanceTimersByTime(100));
+      moved += 100;
+    },
+    state: () => `the clock moved ${moved} ms`,
+  });
+}
+
+/** What a send says once it is past its deadline: it is still being tried under its key. */
+const STILL_SENDING =
+  "Still sending — Dispatch has not confirmed it yet. It keeps trying, and the message is delivered once.";
+
+/** `count` attempts of the one message "Status please" to Planner, as an Aside, every one under
+ *  the key of the first Dispatch received. */
+function attemptsOfOneSend(count: number) {
+  const [first] = sessionSends();
+  return Array.from({ length: count }, () =>
+    expect.objectContaining({
+      body: { body: "Status please", delivery: "aside" },
+      idempotencyKey: first?.idempotencyKey,
+      params: { session_id: "planner-session" },
+    })
+  );
+}
+
 // A send belongs to its session, not to the view that made it: one the live view made during an
 // outage is still being tried while the reader looks at another session and at the Agents page,
 // under the key it was pressed with, and the view shows it again on return. It ends when the
 // reader stops it.
 test("a live-view send that keeps failing outlives the view, under one key, until Stop trying", async () => {
-  const page = await renderPlannerLiveView();
+  const { view } = await renderServedPlannerLiveView();
   jest.useFakeTimers({ now });
   const user = userOnFakeClock();
 
   try {
     await sendFromLiveView(user, "Status please");
-    expect(page.createAgentMessage).toHaveBeenCalledTimes(1);
-    await jump(1_000);
-    expect(page.createAgentMessage).toHaveBeenCalledTimes(2);
+    await onTheClock(() => sessionSends().length === 2, "the send tried again");
 
     // Another session's live view holds nothing of Planner's: only its own empty box refuses Send.
     await backToAgents(user);
@@ -5505,8 +5684,8 @@ test("a live-view send that keeps failing outlives the view, under one key, unti
     expect(
       within(screen.getByTestId("agent-composer")).getByRole("button", { name: "Send" })
     ).toHaveAttribute("title", "Type a message first.");
-    await jump(2_000);
-    expect(page.createAgentMessage).toHaveBeenCalledTimes(3);
+    // Planner's send is still being tried while the reader is here.
+    await onTheClock(() => sessionSends().length === 3, "the send tried while away");
 
     // Back on Planner: the same send, still out.
     await backToAgents(user);
@@ -5515,32 +5694,25 @@ test("a live-view send that keeps failing outlives the view, under one key, unti
     expect(within(held).getByText("Your message")).toBeTruthy();
     expect(within(held).getByText("Status please")).toBeTruthy();
     expect(within(held).getByRole("status").textContent).toBe("Sending…");
-    await jump(4_000);
-    await jump(8_000);
-    expect(page.createAgentMessage).toHaveBeenCalledTimes(5);
-    await jump(15_000);
-    expect(within(held).getByRole("status").textContent).toBe(KEYED_SEND_LATE_TEXT);
+    await onTheClock(
+      () => within(held).queryByRole("button", { name: "Stop trying" }) !== null,
+      "the send late"
+    );
+    expect(within(held).getByRole("status").textContent).toBe(STILL_SENDING);
+    expect(sessionSends()).toHaveLength(5);
 
     await user.click(within(held).getByRole("button", { name: "Stop trying" }));
     await tick(0);
     expect(screen.getByTestId("agent-send-error").textContent).toBe(keyedStopped);
     await jump(30 * 60_000);
-    expect(page.createAgentMessage).toHaveBeenCalledTimes(5);
-    expect(
-      new Set(
-        page.createAgentMessage.mock.calls.map(
-          ([session, input, bounds]) => `${session} ${input.body} ${bounds.key}`
-        )
-      ).size
-    ).toBe(1);
-    expect(page.createAgentMessage.mock.calls[0]?.[0]).toBe("planner-session");
+    // Five attempts of the one message, under the key its press minted, and none after the stop.
+    expect(sessionSends()).toEqual(attemptsOfOneSend(5));
 
     await user.click(within(held).getByRole("button", { name: "Discard" }));
     expect(screen.queryByTestId("agent-send-held")).not.toBeInTheDocument();
   } finally {
     realClock();
-    page.view.unmount();
-    page.restore();
+    view.unmount();
   }
 });
 
@@ -5550,14 +5722,13 @@ test("a live-view send that keeps failing outlives the view, under one key, unti
 // write, and the row's Retry sends it again under the same key, where it lands, and it leaves both
 // surfaces.
 test("the session's Agents row shows a live-view send as its own turn and can stop and retry it", async () => {
-  const page = await renderPlannerLiveView();
+  const { takeMessages, view } = await renderServedPlannerLiveView();
   jest.useFakeTimers({ now });
   const user = userOnFakeClock();
 
   try {
     await sendFromLiveView(user, "Status please");
-    await jump(1_000);
-    expect(page.createAgentMessage).toHaveBeenCalledTimes(2);
+    await onTheClock(() => sessionSends().length === 2, "the send tried again");
 
     await backToAgents(user);
     const region = screen.getByRole("region", { name: "Agents" });
@@ -5571,30 +5742,43 @@ test("the session's Agents row shows a live-view send as its own turn and can st
     expect(field.value).toBe("");
     expect(field.closest("fieldset")?.disabled).toBe(false);
 
-    for (const wait of [2_000, 4_000, 8_000, 15_000]) await jump(wait);
-    expect(page.createAgentMessage).toHaveBeenCalledTimes(5);
-    expect(within(held).getByRole("status").textContent).toBe(KEYED_SEND_LATE_TEXT);
+    await onTheClock(
+      () => within(held).queryByRole("button", { name: "Stop trying" }) !== null,
+      "the send late"
+    );
+    expect(within(held).getByRole("status").textContent).toBe(STILL_SENDING);
+    expect(sessionSends()).toHaveLength(5);
     await user.click(within(held).getByRole("button", { name: "Stop trying" }));
     await tick(0);
     expect(within(planner).getByTestId("agent-send-error").textContent).toBe(keyedStopped);
     await jump(30 * 60_000);
-    expect(page.createAgentMessage).toHaveBeenCalledTimes(5);
+    expect(sessionSends()).toHaveLength(5);
 
-    // Retry from the row is the same message, so it goes under the same key, and lands.
-    page.createAgentMessage.mockResolvedValueOnce(message("Status please"));
+    // Dispatch is back. Retry from the row is the same message, so it goes under the same key,
+    // and lands: the row shows it in the conversation, and no turn of it is left.
+    takeMessages();
     await user.click(
       within(within(planner).getByTestId("agent-send-held")).getByRole("button", {
         name: "Retry",
       })
     );
-    await tick(0);
-    expect(page.createAgentMessage).toHaveBeenCalledTimes(6);
-    expect(new Set(messageKeys(page.createAgentMessage)).size).toBe(1);
-    expect(within(planner).queryByTestId("agent-send-held")).not.toBeInTheDocument();
+    const conversation = () =>
+      within(planner).queryByRole("list", { name: "Conversation with Planner" });
+    await onRealTurns(
+      () =>
+        within(planner).queryByTestId("agent-send-held") === null &&
+        conversation()?.textContent?.includes("Status please") === true,
+      "the retry landed and the conversation read again"
+    );
+    expect(
+      within(within(planner).getByRole("list", { name: "Conversation with Planner" })).getByText(
+        "Status please"
+      )
+    ).toBeInTheDocument();
+    expect(sessionSends()).toEqual(attemptsOfOneSend(6));
   } finally {
     realClock();
-    page.view.unmount();
-    page.restore();
+    view.unmount();
   }
 });
 
@@ -5916,35 +6100,43 @@ test("a send alice left behind is not resumed for bob, and is dropped", async ()
 // would make no attempt, start no deadline and offer no way out.
 test("a send pressed offline goes late with Stop trying, and lands when the network returns", async () => {
   const online = onlineManager.isOnline();
-  const page = await renderPlannerLiveView();
-  page.createAgentMessage.mockRejectedValue(
-    new NetworkError("/api/v2/agents/planner-session/messages", new TypeError("Failed to fetch"))
-  );
+  const { takeMessages, view } = await renderServedPlannerLiveView();
+  // No request reaches Dispatch: every attempt of the send fails to fetch.
+  failTransport("post", "/api/v2/agents/{session_id}/messages", "failed fetch");
   jest.useFakeTimers({ now });
   const user = userOnFakeClock();
 
   try {
     onlineManager.setOnline(false);
     await sendFromLiveView(user, "Status please");
-    expect(page.createAgentMessage).toHaveBeenCalledTimes(1);
+    await onRealTurns(() => sessionSends().length === 1, "the send tried offline");
     const held = screen.getByTestId("agent-send-held");
     expect(within(held).getByRole("status").textContent).toBe("Sending…");
 
-    for (const wait of [1_000, 2_000, 4_000, 8_000, 15_000]) await jump(wait);
-    expect(within(held).getByRole("status").textContent).toBe(KEYED_SEND_LATE_TEXT);
+    await onTheClock(
+      () => within(held).queryByRole("button", { name: "Stop trying" }) !== null,
+      "the send late"
+    );
+    expect(within(held).getByRole("status").textContent).toBe(STILL_SENDING);
     expect(within(held).getByRole("button", { name: "Stop trying" })).toBeTruthy();
-    expect(page.createAgentMessage.mock.calls.length).toBeGreaterThan(1);
+    expect(sessionSends().length).toBeGreaterThan(1);
 
-    page.createAgentMessage.mockResolvedValueOnce(message("Status please"));
+    // The network is back, and Dispatch takes the message: the live view shows it as the
+    // reader's own, and no turn of it is left.
+    takeMessages();
     onlineManager.setOnline(true);
-    await tick(30_000);
-    expect(screen.queryByTestId("agent-send-held")).not.toBeInTheDocument();
-    expect(new Set(messageKeys(page.createAgentMessage)).size).toBe(1);
+    await onTheClock(
+      () =>
+        screen.queryByTestId("agent-send-held") === null &&
+        screen.queryByTestId("agent-message-user") !== null,
+      "the send landed and the conversation read again"
+    );
+    expect(screen.getByTestId("agent-message-user").textContent).toBe("Status please");
+    expect(sessionSends()).toEqual(attemptsOfOneSend(sessionSends().length));
   } finally {
     realClock();
     onlineManager.setOnline(online);
-    page.view.unmount();
-    page.restore();
+    view.unmount();
   }
 });
 

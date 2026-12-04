@@ -4,17 +4,16 @@ import { render, screen, waitFor, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { MemoryRouter } from "react-router-dom";
 
+import { seededIssue, seededOpenAsks } from "../../__tests__/fake-answers/dashboard-seed";
 import type { AskV2, IssueDetails } from "../../api/types";
 import { DASHBOARD_WORDS, NODE_TYPE_NAMES } from "../issue-page/page-words";
 import { Publisher, publishedNames } from "../issue-page/projection-fixture";
 import { AppProviders } from "../issue-page/slots/stage-fixtures";
 import { buildDispatchReference } from "../refs/routes";
-import asksOpenBody from "./fixtures/asks-open-v2.json";
-import issueBody from "./fixtures/issue-v2.json";
 import { Tiles } from "./ProgressTiles";
 
-const ISSUE: IssueDetails = issueBody as unknown as IssueDetails;
-const ASKS: readonly AskV2[] = asksOpenBody.items as unknown as AskV2[];
+const ISSUE = seededIssue() as IssueDetails;
+const ASKS: readonly AskV2[] = seededOpenAsks().items ?? [];
 const READER = "alice";
 
 /** The open asks the questions tile counts for the reader: those whose turn is not theirs. */

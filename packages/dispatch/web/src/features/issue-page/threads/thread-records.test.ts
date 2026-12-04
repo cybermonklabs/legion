@@ -1,36 +1,28 @@
 import { expect, test } from "bun:test";
 
+import { capturedAnswer } from "../../../__tests__/captured-answers";
 import type {
   AskThreadPage,
   AskThreadWithThread,
   AskWithThread,
   CommentReadV2,
-  CommentThreadPage,
   CommentThreadV2,
   MessageThreadItemV2,
-  MessageThreadPage,
 } from "../../../api/types";
 import { compareTimestamps } from "../../../lib/timestamps";
-import askBody from "./fixtures/ask.json";
-import asksThreadBody from "./fixtures/asks-thread.json";
-import commentReplyToBody from "./fixtures/comment-reply-to.json";
-import commentsInBody from "./fixtures/comments-in.json";
-import commentsInBeforeBody from "./fixtures/comments-in-before.json";
-import messagesInBody from "./fixtures/messages-in.json";
-import messagesNoneBody from "./fixtures/messages-none.json";
 import { KEY } from "./thread-fixtures";
 import { nodeLink, type ThreadRecord, threadRecords } from "./thread-records";
 
 // The pages the server answered (fixtures/README.md).
 const COMMENT_ROWS = [
-  ...((commentsInBody as unknown as CommentThreadPage).items ?? []),
-  ...((commentsInBeforeBody as unknown as CommentThreadPage).items ?? []),
+  ...(capturedAnswer("threads/comments-in.json").items ?? []),
+  ...(capturedAnswer("threads/comments-in-before.json").items ?? []),
 ];
 const MESSAGE_ROWS = [
-  ...((messagesInBody as unknown as MessageThreadPage).items ?? []),
-  ...((messagesNoneBody as unknown as MessageThreadPage).items ?? []),
+  ...(capturedAnswer("threads/messages-in.json").items ?? []),
+  ...(capturedAnswer("threads/messages-none.json").items ?? []),
 ];
-const ASK_ROWS = (asksThreadBody as unknown as AskThreadPage).items ?? [];
+const ASK_ROWS = (capturedAnswer("threads/asks-thread.json") as AskThreadPage).items ?? [];
 
 function commentRow(prefix: string): CommentThreadV2 {
   const row = COMMENT_ROWS.find((one) => one.id.startsWith(prefix));
@@ -194,7 +186,7 @@ test("each record of an open ask's thread names the person the ask waits on", ()
 });
 
 test("the read of one ask by its id gives the record its page row gives", () => {
-  const fromRead = threadRecords(askBody as unknown as AskWithThread);
+  const fromRead = threadRecords(capturedAnswer("threads/ask.json") as AskWithThread);
   const fromPage = threadRecords(askRow("6e895e6e"));
   expect(shape(fromRead)).toEqual(shape(fromPage));
   expect(fromRead[0]?.writes).toEqual(fromPage[0]?.writes ?? []);
@@ -206,7 +198,7 @@ test("the read of one ask by its id gives the record its page row gives", () => 
 });
 
 test("the read of a post by its id gives the records its page row gives", () => {
-  const fromRead = threadRecords(commentReplyToBody as unknown as CommentReadV2);
+  const fromRead = threadRecords(capturedAnswer("threads/comment-reply-to.json"));
   expect(shape(fromRead)).toEqual(shape(threadRecords(commentRow("e16887a3"))));
 });
 

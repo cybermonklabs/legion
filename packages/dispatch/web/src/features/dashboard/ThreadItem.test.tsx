@@ -3,6 +3,8 @@ import { QueryClient } from "@tanstack/react-query";
 import { act, render, screen, waitFor } from "@testing-library/react";
 import { MemoryRouter } from "react-router-dom";
 
+import { capturedAnswer } from "../../__tests__/captured-answers";
+import { seededOpenAsks } from "../../__tests__/fake-answers/dashboard-seed";
 import { api } from "../../api/client";
 import type {
   AskV2,
@@ -23,8 +25,6 @@ import { AgentRegistryPoller, agentsQuery } from "../refs/agent-registry";
 import { warmMarkdownRenderer } from "../refs/markdown-engine";
 import { askWithThread } from "../refs/reference-fixture";
 import { replyRow } from "../threads/replies-fixture";
-import asksOpenBody from "./fixtures/asks-open-v2.json";
-import changesBody from "./fixtures/changes-v2.json";
 import { replySendKey, ThreadItem } from "./ThreadItem";
 
 // A thread item of what waits (dispatch://INFRA-5702/spec#b-r-in-place): it reads its thread's
@@ -41,7 +41,8 @@ const PLANNER = { id: "dashboard-planner", kind: "session" } as const;
 const MARK = "2026-11-25T10:00:00Z";
 const BEFORE = "2026-11-25T09:00:00Z";
 const AFTER = "2026-11-25T11:00:00Z";
-const COMMENT_BASE = changesBody.items[0] as unknown as CommentWithTrees;
+const COMMENT_BASE = (capturedAnswer("dashboard/changes-v2.json").items ??
+  [])[0] as CommentWithTrees;
 
 function comment(id: string, body: string, at: string, author: CommentWithTrees["author"]) {
   return {
@@ -163,7 +164,7 @@ test("a message thread draws its root and the unread write, and links the messag
 });
 
 test("an ask thread draws the ask body and the unread reply, and links the ask", async () => {
-  const ask = { ...asksOpenBody.items[0], issue_key: KEY } as unknown as AskV2;
+  const ask: AskV2 = { ...(seededOpenAsks().items ?? [])[0], issue_key: KEY };
   const read = askWithThread(ask, {
     replies: [comment("r-new", "Which thread do you mean?", AFTER, PLANNER)],
   });

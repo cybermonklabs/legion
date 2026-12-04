@@ -1,13 +1,15 @@
-import { afterEach, beforeAll, describe, expect, type Mock, spyOn, test } from "bun:test";
+import { afterEach, beforeAll, describe, expect, test } from "bun:test";
 import { QueryClient } from "@tanstack/react-query";
 import { render, waitFor } from "@testing-library/react";
-import { http } from "msw";
 import type { ReactNode } from "react";
 import { MemoryRouter, useLocation } from "react-router-dom";
 
-import { answerRequests } from "../../__tests__/network";
-import { api } from "../../api/client";
-import type { MessageThreadPage, MessageThreadV2 } from "../../api/types";
+import { capturedAnswer } from "../../__tests__/captured-answers";
+import { whoami } from "../../__tests__/fake-answers/auth";
+import { issueChecks, issueCoverage, issueDecisions } from "../../__tests__/fake-answers/issues";
+import { serve, serveError } from "../../__tests__/fake-server";
+import { emptyPage } from "../../__tests__/network";
+import type { MessageThreadV2 } from "../../api/types";
 import type { WholeList } from "../../api/whole-list";
 import { warmMarkdownRenderer } from "../refs/markdown-engine";
 import { buildIssuePath, parseIssuePath } from "../refs/page-routes";
@@ -15,13 +17,9 @@ import { KEY_REPORTS } from "./page-structure";
 import { PRESET_NAMES, THREADS_WORDS } from "./page-words";
 import { ProvidersSlot } from "./slots/providers";
 import { StageSlot } from "./slots/stage";
-import { AppProviders, stubReads } from "./slots/stage-fixtures";
-import ask404Body from "./threads/fixtures/ask-404.json";
-import comment404Body from "./threads/fixtures/comment-404.json";
-import messagesListBody from "./threads/fixtures/messages-list.json";
-import messagesNoneBody from "./threads/fixtures/messages-none.json";
+import { AppProviders } from "./slots/stage-fixtures";
 import { KEY } from "./threads/thread-fixtures";
-import { answerThreads, ISSUE, stubWindow } from "./threads/threads-view-fixture";
+import { agentsRead, answerThreads, ISSUE, stubWindow } from "./threads/threads-view-fixture";
 
 /**
  * Where `/issues/<KEY>/messages/<id>` opens on the new page (`useAddressFallback`,
@@ -35,8 +33,10 @@ import { answerThreads, ISSUE, stubWindow } from "./threads/threads-view-fixture
 
 /** The issue's conversation as the outline reads it: every root with its replies, the rows of
  *  `GET /api/v2/issues/{key}/messages` (`api.listIssueMessages`). */
-const CONVERSATION = (messagesListBody as unknown as WholeList<"/api/v2/issues/{key}/messages">)
-  .items;
+const CONVERSATION_PAGE = capturedAnswer(
+  "threads/messages-list.json"
+) as WholeList<"/api/v2/issues/{key}/messages">;
+const CONVERSATION = CONVERSATION_PAGE.items;
 
 function threadOf(test: (thread: MessageThreadV2) => boolean, what: string): MessageThreadV2 {
   const thread = CONVERSATION.find(test);
@@ -110,23 +110,38 @@ function drawMessage(
   conversation: readonly MessageThreadV2[] = CONVERSATION
 ): DrawnMessage {
   const window = stubWindow(1440);
-  const stubs = [...stubReads(), spyOn(api, "listAgents").mockResolvedValue([])];
-  (api.listIssueMessages as Mock<typeof api.listIssueMessages>).mockResolvedValue([
-    ...conversation,
-  ]);
+  // The reads the page's tree is built from, each the server's answer for an issue that holds
+  // nothing but its conversation: no plan or coverage, no decision, no check, no ask, no comment,
+  // no block in its documents and no reference the texts name.
+  serve("get", "/auth/whoami", whoami());
+  serve("get", "/api/v2/issues/{key}/coverage", issueCoverage({ issue: KEY }));
+  serve("get", "/api/v2/issues/{key}/decisions", issueDecisions());
+  serve("get", "/api/v2/issues/{key}/checks", issueChecks({ issue: KEY }));
+  serve("get", "/api/v2/issues/{key}/asks", emptyPage);
+  serve("get", "/api/v2/issues/{key}/comments", emptyPage);
+  serve("get", "/api/v2/reference-targets", emptyPage);
+  for (const document of ISSUE.artifacts ?? []) {
+    serve(
+      "get",
+      "/api/v2/artifacts/{id}",
+      { ...document, blocks: [] },
+      { when: ({ params }) => params.id === document.id }
+    );
+  }
+  serve("get", "/api/v2/issues/{key}/messages", { ...CONVERSATION_PAGE, items: [...conversation] });
   answerThreads();
-  const agents = messagesNoneBody as unknown as MessageThreadPage;
-  answerRequests(
-    http.get("/api/v2/asks/:id", () => Response.json(ask404Body, { status: 404 })),
-    http.get("/api/v2/comments/:id", () => Response.json(comment404Body, { status: 404 })),
-    // The whole conversation of a message is `GET /api/v2/messages/{id}`: the root's own members
-    // beside its replies.
-    http.get("/api/v2/messages/:id", () => Response.json(BETWEEN_AGENTS)),
-    http.get("/api/v2/issues/:key/message-threads", ({ request }) =>
-      new URL(request.url).searchParams.get("with_person") === "false"
-        ? Response.json(agents)
-        : undefined
-    )
+  serveError("get", "/api/v2/asks/{id}", 404, capturedAnswer("threads/ask-404.json"));
+  serveError("get", "/api/v2/comments/{id}", 404, capturedAnswer("threads/comment-404.json"));
+  // The whole conversation of a message is `GET /api/v2/messages/{id}`: the root's own members
+  // beside its replies.
+  serve("get", "/api/v2/messages/{id}", BETWEEN_AGENTS);
+  serve(
+    "get",
+    "/api/v2/issues/{key}/message-threads",
+    capturedAnswer("threads/messages-none.json"),
+    {
+      when: agentsRead,
+    }
   );
   const held: Held = {};
   const client = new QueryClient({ defaultOptions: { queries: { retry: false } } });
@@ -141,7 +156,6 @@ function drawMessage(
     held,
     done(): void {
       view.unmount();
-      for (const stub of stubs) stub.mockRestore();
       window.restore();
     },
   };

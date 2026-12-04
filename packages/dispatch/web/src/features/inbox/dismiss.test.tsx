@@ -16,11 +16,17 @@ import userEvent from "@testing-library/user-event";
 import type { ReactNode } from "react";
 import { MemoryRouter } from "react-router-dom";
 
+import { asksPage } from "../../__tests__/fake-answers/asks";
+import { whoami } from "../../__tests__/fake-answers/auth";
+import { issue } from "../../__tests__/fake-answers/issues";
 import { realClock, settle } from "../../__tests__/fake-clock";
-import { answerAskSnoozes, answerMarksPatches } from "../../__tests__/send-answers";
+import { failTransport, serve } from "../../__tests__/fake-server";
+import { graphNode } from "../../__tests__/graph-fixture";
+import { emptyPage } from "../../__tests__/network";
+import { answerMarksPatches } from "../../__tests__/send-answers";
 import { stopTheLateWrite } from "../../__tests__/stop-late-write";
 import { userOnFakeClock } from "../../__tests__/user";
-import { ApiError, api, NetworkError } from "../../api/client";
+import { ApiError, api } from "../../api/client";
 import {
   dismissedThreadsQuery,
   inboxQuery,
@@ -39,9 +45,9 @@ import type {
 } from "../../api/types";
 import type { WholeList } from "../../api/whole-list";
 import { warmMarkdownRenderer } from "../refs/markdown-engine";
+import { referencesRead } from "../refs/reference-fixture";
 import { KeymapProvider } from "../shell/KeymapProvider";
 import { plannerAgentRow, replyRow } from "../threads/replies-fixture";
-import { stoppedWriteNote } from "../writes/keyed-write";
 import { Inbox } from "./Inbox";
 import { issueAsk } from "./inbox-fixture";
 import {
@@ -667,23 +673,44 @@ test.each([
 // A dismissal the reader stopped may have been made: the rows come back as after a refusal, but
 // the page says Dispatch may have made it and that the next press is one of its own, rather
 // than a refusal in the stopped write's own words, which are a composer's.
-test("a dismissal the reader stopped says it may have been made, not that it was refused", async () => {
-  jest.useFakeTimers();
-  const user = userOnFakeClock();
-  const dismissed = answerMarksPatches();
-  dismissed.mockRejectedValue(
-    new NetworkError("/api/v2/me/marks", new TypeError("Failed to fetch"))
+/** Like `seeded`, but every read the Inbox makes goes to the fake server rather than `api` spies. */
+function servedSeeded(rows: readonly MyReplyRow[], asks: readonly InboxRow[] = []): QueryClient {
+  serve("get", "/auth/whoami", whoami({ login: "alice" }));
+  serve("get", "/api/v2/me/threads", threadsRead(rows));
+  serve("get", "/api/v2/issues/{key}", issue({ closed_at: null }));
+  serve("get", "/api/v2/issues/{key}/comments", emptyPage);
+  serve("get", "/api/v2/issues/{key}/subscribers", emptyPage);
+  serve("get", "/api/v2/references", referencesRead(graphNode({ id: "", kind: "ask" })));
+  serve(
+    "get",
+    "/api/v2/asks",
+    asksPage({ count: asks.length, items: [...asks], total: asks.length })
   );
-  const client = seeded([replyRow("c1"), replyRow("c9")]);
+  const client = new QueryClient({
+    defaultOptions: {
+      mutations: { retry: false },
+      queries: { retry: false, staleTime: Number.POSITIVE_INFINITY },
+    },
+  });
+  client.setQueryData(whoAmIQuery().queryKey, { event_head: "0", kind: "user", login: "alice" });
+  client.setQueryData(inboxQuery().queryKey, [...asks]);
+  client.setQueryData(inboxThreadsQuery().queryKey, threadsRead(rows));
+  client.setQueryData(myRepliesCountQuery().queryKey, rows.length);
+  return client;
+}
+
+test("a dismissal the reader stopped says it may have been made, not that it was refused", async () => {
+  failTransport("patch", "/api/v2/me/marks", "failed fetch");
+  const client = servedSeeded([replyRow("c1"), replyRow("c9")]);
   renderInbox(client);
   try {
     await waitFor(() => expect(rowIds()).toEqual(["reply:c1", "reply:c9"]));
+    jest.useFakeTimers();
+    const user = userOnFakeClock();
     await user.click(document.querySelector('[data-inbox-dismiss="reply:c1"]') as HTMLElement);
     await stopTheLateWrite(client);
     expect(screen.getByRole("alert").textContent).toBe(
-      stoppedWriteNote("the dismissal of 1 thread", "made", {
-        anew: "Dismissing it again sends a new write.",
-      })
+      "Dispatch has not confirmed the dismissal of 1 thread: it may have been made. Dismissing it again sends a new write."
     );
   } finally {
     realClock();
@@ -694,13 +721,8 @@ test("a dismissal the reader stopped says it may have been made, not that it was
 // A move back to the Inbox the reader stopped may have been made as well: the rows come back to
 // the Dismissed view, and the page says so in the words of the move, not of a dismissal.
 test("a move back to the Inbox the reader stopped says it may have been made", async () => {
-  jest.useFakeTimers();
-  const user = userOnFakeClock();
-  const dismissed = answerMarksPatches();
-  dismissed.mockRejectedValue(
-    new NetworkError("/api/v2/me/marks", new TypeError("Failed to fetch"))
-  );
-  const client = seeded([]);
+  failTransport("patch", "/api/v2/me/marks", "failed fetch");
+  const client = servedSeeded([]);
   client.setQueryData(dismissedThreadsQuery().queryKey, {
     pageParams: [undefined],
     pages: [threadsRead([replyRow("c1"), replyRow("c9")])],
@@ -708,12 +730,12 @@ test("a move back to the Inbox the reader stopped says it may have been made", a
   renderInbox(client, "/?show=dismissed");
   try {
     await waitFor(() => expect(rowIds()).toEqual(["reply:c1", "reply:c9"]));
+    jest.useFakeTimers();
+    const user = userOnFakeClock();
     await user.click(document.querySelector('[data-inbox-dismiss="reply:c1"]') as HTMLElement);
     await stopTheLateWrite(client);
     expect(screen.getByRole("alert").textContent).toBe(
-      stoppedWriteNote("the move of 1 thread back to the Inbox", "made", {
-        anew: "Moving it back again sends a new write.",
-      })
+      "Dispatch has not confirmed the move of 1 thread back to the Inbox: it may have been made. Moving it back again sends a new write."
     );
   } finally {
     realClock();
@@ -725,14 +747,10 @@ test("a move back to the Inbox the reader stopped says it may have been made", a
 // and that the next pick is a press of its own, rather than "Could not snooze" in the stopped
 // write's own words, which are a composer's.
 test("a bulk snooze the reader stopped says it may have been saved, not that it was refused", async () => {
-  const snoozes = answerAskSnoozes().mockRejectedValue(
-    new NetworkError("/api/v2/me/marks/ask/ask-1", new TypeError("Failed to fetch"))
-  );
-  restores.push(snoozes);
   const ask = issueAsk({ id: "ask-1", question: "Which approach?" });
-  // The pick reads the Inbox again once its writes settle.
-  restores.push(spyOn(api, "getInbox").mockResolvedValue([ask]));
-  const client = seeded([], [ask]);
+  failTransport("patch", "/api/v2/me/marks/{kind}/{id}", "failed fetch");
+  serve("get", "/api/v2/asks/{id}", ask);
+  const client = servedSeeded([], [ask]);
   renderInbox(client);
   try {
     await screen.findByText("Which approach?");
@@ -748,9 +766,7 @@ test("a bulk snooze the reader stopped says it may have been saved, not that it 
     await stopTheLateWrite(client);
     await waitFor(() =>
       expect(screen.getByRole("alert").textContent).toBe(
-        stoppedWriteNote("the snooze of 1 of 1", "saved", {
-          anew: "It stays marked, and the next pick snoozes it as a new write.",
-        })
+        "Dispatch has not confirmed the snooze of 1 of 1: it may have been saved. It stays marked, and the next pick snoozes it as a new write."
       )
     );
   } finally {

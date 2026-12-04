@@ -30,8 +30,10 @@ import * as Y from "yjs";
 import { correction } from "../../__tests__/correction-feed";
 import { displayTree } from "../../__tests__/display-trees";
 import { jump, realClock } from "../../__tests__/fake-clock";
+import { received, serve } from "../../__tests__/fake-server";
 import { COMPOSING, KEY_CODE_229 } from "../../__tests__/input-method-keys";
 import { messageCorrectionFields } from "../../__tests__/message-fixture";
+import { emptyPage } from "../../__tests__/network";
 import { userOnFakeClock } from "../../__tests__/user";
 import { ApiError, api } from "../../api/client";
 import { markCorrectedPost } from "../../api/corrected-post";
@@ -11750,9 +11752,9 @@ async function expectReadersPlace(container: HTMLElement, id: string): Promise<v
 async function expectDropLeavesBody(
   when: string,
   readerAct?: (user: UserEvent, client: QueryClient) => Promise<void>
-): Promise<void> {
+): Promise<{ readonly scrolledTo: number; readonly unmount: () => void }> {
   setViewport(1440);
-  const names = spyOn(api, "getReferenceTargets").mockResolvedValue(pageOf([]));
+  serve("get", "/api/v2/reference-targets", emptyPage);
   const scrolls = [
     spyOn(window, "scrollBy").mockImplementation(() => {}),
     spyOn(window, "scrollTo").mockImplementation(() => {}),
@@ -11778,9 +11780,8 @@ async function expectDropLeavesBody(
       scrolls.map((spy) => spy.mock.calls.length),
       `a read that dropped the focused row ${when} scrolled the page or a box`
     ).toEqual([0, 0, 0]);
-    unmount();
+    return { scrolledTo, unmount };
   } finally {
-    names.mockRestore();
     for (const spy of scrolls) spy.mockRestore();
   }
 }
@@ -11804,7 +11805,13 @@ test.each([
 ] as const)(
   "a read that drops the focused row %s leaves the focus on the page's body and scrolls nothing",
   async (when, readerAct) => {
-    await expectDropLeavesBody(when, readerAct);
+    const { scrolledTo, unmount } = await expectDropLeavesBody(when, readerAct);
+    try {
+      expect(document.body).toHaveFocus();
+      expect(window.scrollY).toBe(scrolledTo);
+    } finally {
+      unmount();
+    }
   }
 );
 
@@ -11813,14 +11820,26 @@ test.each([
 // state of that issue alone. A read by another session that then drops the focused row is still
 // none of the reader's doing, so the focus stays on the page's body and nothing scrolls.
 test("a read that drops the focused row after a pin of another issue landed leaves the focus on the page's body and scrolls nothing", async () => {
-  const states = spyOn(api, "getIssueMark").mockResolvedValue(
-    markOf("issue", "OTHER-9", { last_read_seq: 0, pinned: false, pinned_items: [], seq: 0 })
+  serve(
+    "get",
+    "/api/v2/me/marks/{kind}/{id}",
+    markOf("issue", "OTHER-9", { last_read_seq: 0, pinned: false, pinned_items: [], seq: 0 }),
+    { when: ({ params }) => params.kind === "issue" && params.id === "OTHER-9" }
   );
-  const pinned = spyOn(api, "putIssueState").mockResolvedValue(
-    markOf("issue", "OTHER-9", { last_read_seq: 0, pinned: false, pinned_items: [], seq: 1 })
+  serve(
+    "patch",
+    "/api/v2/me/marks/{kind}/{id}",
+    markOf("issue", "OTHER-9", {
+      last_read_seq: 0,
+      pinned: false,
+      pinned_items: ["ask:other-1"],
+      seq: 1,
+    }),
+    { when: ({ params }) => params.kind === "issue" && params.id === "OTHER-9" }
   );
-  try {
-    await expectDropLeavesBody("after a pin of another issue landed", async (_user, client) => {
+  const { scrolledTo, unmount } = await expectDropLeavesBody(
+    "after a pin of another issue landed",
+    async (_user, client) => {
       const landed = Promise.withResolvers<void>();
       const heard = writesOf(client).onOutcome((outcome) => {
         if (outcome.kind === "landed") landed.resolve();
@@ -11833,11 +11852,24 @@ test("a read that drops the focused row after a pin of another issue landed leav
       } finally {
         heard();
       }
-      expect(pinned, "the pin of the other issue was not written").toHaveBeenCalled();
-    });
+    }
+  );
+  try {
+    expect(document.body).toHaveFocus();
+    expect(window.scrollY).toBe(scrolledTo);
+    const writes = received({ method: "patch", route: "/api/v2/me/marks/{kind}/{id}" });
+    expect(
+      writes.map(({ body, params }) => ({ body, params })),
+      "the pin of the other issue was not written"
+    ).toEqual([
+      {
+        body: { pinned_items: ["pinned_items:ask:other-1"], seq: 1 },
+        params: { id: "OTHER-9", kind: "issue" },
+      },
+    ]);
+    expect(writes[0]?.idempotencyKey).toEqual(expect.any(String));
   } finally {
-    states.mockRestore();
-    pinned.mockRestore();
+    unmount();
   }
 });
 

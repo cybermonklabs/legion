@@ -5,22 +5,33 @@ import { act, fireEvent, render, screen, waitFor } from "@testing-library/react"
 import userEvent from "@testing-library/user-event";
 import { MemoryRouter, Route, Routes } from "react-router-dom";
 
+import { asksPage } from "../../__tests__/fake-answers/asks";
+import { issueCoverage } from "../../__tests__/fake-answers/issues";
 import { realClock } from "../../__tests__/fake-clock";
+import {
+  failTransport,
+  type ReceivedRequest,
+  received,
+  serve,
+  serveError,
+  serveHeld,
+} from "../../__tests__/fake-server";
 import { ALICE_DETAILS_KEY, openIssueDetails } from "../../__tests__/issue-details";
 import { keyedAttempt } from "../../__tests__/keyed-attempt";
+import { emptyPage } from "../../__tests__/network";
 import { answerIssuePatches } from "../../__tests__/send-answers";
 import { stopTheLateWrite } from "../../__tests__/stop-late-write";
 import { userOnFakeClock } from "../../__tests__/user";
-import { ApiError, api, NetworkError } from "../../api/client";
+import { ApiError, api } from "../../api/client";
 import { projectIssuesQueryKey } from "../../api/queries";
-import type { Issue, IssueDetails, IssueSummary } from "../../api/types";
-import { marksOf } from "../agents/marks-fixture";
+import type { Issue, IssueDetails, IssueSummary, PatchIssueV2Input } from "../../api/types";
+import { markOf, marksOf } from "../agents/marks-fixture";
 import { narrowIssue, patchAnswer } from "../issue-page/issue-fixtures";
 import { titleWrittenElsewhere } from "../issue-page/title-elsewhere-fixture";
 import type { IssueStatus } from "../project/board-model";
 import { useBoardMoves } from "../project/board-moves";
 import { warmMarkdownRenderer } from "../refs/markdown-engine";
-import { stoppedWriteNote } from "../writes/keyed-write";
+import { writesOf } from "../writes/write-store";
 import { IssuePage } from "./IssuePage";
 
 // The rows draw through the shared renderer, whose Markdown engine loads lazily, and they run in
@@ -162,6 +173,83 @@ function stubIssueApi() {
       patchIssue.mockRestore();
     },
   };
+}
+
+/** The page's reads `stubIssueApi` answers above the network, answered by the fake server
+ *  instead, for a row that takes every answer from it: the issue, the reader's mark of CORE-1
+ *  with nothing read and nothing pinned, the issue's coverage (nothing stated), and no inbox row,
+ *  event, subscriber or architecture source. The issue is the one each save so far left: a PATCH
+ *  is answered as Dispatch answers it (`patchAnswer`), where a row serves no answer of its own
+ *  after this, and the function this returns is that answer, for a row that releases a save it
+ *  held. */
+function serveIssuePage(): (body: PatchIssueV2Input) => Issue {
+  let stored: IssueDetails = issue;
+  const save = (body: PatchIssueV2Input): Issue => {
+    const answer = patchAnswer(stored, body);
+    stored = { ...stored, ...answer };
+    return answer;
+  };
+  serve("get", "/api/v2/issues/{key}", () => stored);
+  serve("get", "/api/v2/asks", asksPage());
+  serve("get", "/api/v2/issues/{key}/events", emptyPage);
+  serve("get", "/api/v2/issues/{key}/subscribers", emptyPage);
+  serve(
+    "get",
+    "/api/v2/me/marks",
+    {
+      ...emptyPage,
+      items: [markOf("issue", "CORE-1", { last_read_seq: 0, pinned: false, seq: 0 })],
+      total: 1,
+    },
+    { when: ({ query }) => query.kind === "issue" }
+  );
+  serve("get", "/api/v2/issues/{key}/coverage", ({ params }) =>
+    issueCoverage({ issue: params.key })
+  );
+  serve("get", "/api/v2/projects/{key}/architecture-sources", emptyPage);
+  serve("patch", "/api/v2/issues/{key}", ({ body }) => save(body));
+  return save;
+}
+
+/** Every PATCH of CORE-1 the fake server received, in the order they came. */
+function issuePatches(): ReceivedRequest[] {
+  return received({ method: "patch", route: "/api/v2/issues/{key}" });
+}
+
+/** What a PATCH of CORE-1 carrying `body` arrives as: under a key of its own. */
+function patchOf(body: PatchIssueV2Input) {
+  return expect.objectContaining({
+    body,
+    idempotencyKey: expect.any(String),
+    path: "/api/v2/issues/CORE-1",
+  });
+}
+
+/** Waits until the store holds no write of CORE-1, each it held landed or ended, and the page
+ *  has taken each one's ending: none of its writes is still pending, so what the page does with
+ *  an answer (`onSuccess`, `onSettled`) is done. */
+async function untilIssueWritesSettle(queryClient: QueryClient): Promise<void> {
+  await waitFor(() => {
+    expect(
+      writesOf(queryClient)
+        .rows()
+        .filter((write) => write.issue === "CORE-1")
+    ).toEqual([]);
+    expect(queryClient.isMutating()).toBe(0);
+  });
+}
+
+/** Dispatch's refusal of the next save of CORE-1: one it gives no reason for the header to show
+ *  beside the field, so the header says "Could not update this issue." with its Retry, and one
+ *  that is no outage, so the write ends at once rather than being asked again under its key. */
+function refuseNextSave(): void {
+  serveError(
+    "patch",
+    "/api/v2/issues/{key}",
+    409,
+    { code: "ISSUE_CHANGED", error: "the issue changed while the save was out" },
+    { once: true }
+  );
 }
 
 async function openTitleEditor(): Promise<HTMLInputElement> {
@@ -446,30 +534,38 @@ test("IssuePage keeps an unsaved title draft when a stale refetch arrives", asyn
 
 test("IssuePage ignores a same-task duplicate title save", async () => {
   const user = userEvent.setup();
-  const { patchIssue, restore } = stubIssueApi();
-  const { unmount } = renderIssuePage();
+  serveIssuePage();
+  const { queryClient, unmount } = renderIssuePage();
 
   try {
     const title = await openTitleEditor();
     await user.clear(title);
     await user.click(title);
     await user.paste("Guarded title");
-    // Blur has no user-event form, and the pair is the point: two saves in one task.
-    fireEvent.blur(title);
-    fireEvent.blur(title);
+    // Blur has no user-event form, and the pair is the point: two saves in one task. One act
+    // batch holds both, so the second blur reaches the editor's save as the first did, before
+    // the first's close of the editor is drawn.
+    act(() => {
+      fireEvent.blur(title);
+      fireEvent.blur(title);
+    });
 
-    await waitFor(() => expect(patchIssue).toHaveBeenCalledTimes(1));
-    expect(patchIssue).toHaveBeenLastCalledWith("CORE-1", { title: "Guarded title" }, keyedAttempt);
+    await waitFor(() => expect(issuePatches()).not.toEqual([]));
+    expect(issuePatches()).toEqual([patchOf({ title: "Guarded title" })]);
+    await untilIssueWritesSettle(queryClient);
+    expect(screen.getByRole("heading", { level: 1 })).toHaveTextContent("Guarded title");
+    expect(issuePatches(), "the title's save was sent a second time").toEqual([
+      patchOf({ title: "Guarded title" }),
+    ]);
   } finally {
     unmount();
-    restore();
   }
 });
 
 test("IssuePage ignores same-task duplicate route saves", async () => {
   const user = userEvent.setup();
-  const { patchIssue, restore } = stubIssueApi();
-  const { unmount } = renderIssuePage();
+  serveIssuePage();
+  const { queryClient, unmount } = renderIssuePage();
 
   try {
     const route = await openRouteEditor();
@@ -480,34 +576,47 @@ test("IssuePage ignores same-task duplicate route saves", async () => {
     }
     await user.click(route);
     await user.paste("role:guarded");
-    // Submit has no user-event form, and the pair is the point: two saves in one task.
-    fireEvent.submit(routeForm);
-    fireEvent.submit(routeForm);
+    // Submit has no user-event form, and the pair is the point: two saves in one task. One act
+    // batch holds both, so the second submit reaches the form's save as the first did, before
+    // the first's close of the editor is drawn.
+    act(() => {
+      fireEvent.submit(routeForm);
+      fireEvent.submit(routeForm);
+    });
 
-    await waitFor(() => expect(patchIssue).toHaveBeenCalledTimes(1));
-    expect(patchIssue).toHaveBeenLastCalledWith("CORE-1", { route: "role:guarded" }, keyedAttempt);
+    await untilIssueWritesSettle(queryClient);
+    expect(
+      await screen.findByRole("button", { name: "Messages default to role:guarded" })
+    ).toBeInTheDocument();
+    expect(issuePatches(), "the route's save was sent other than once").toEqual([
+      patchOf({ route: "role:guarded" }),
+    ]);
   } finally {
     unmount();
-    restore();
   }
 });
 
 test("IssuePage ignores a same-task duplicate status save", async () => {
-  const { patchIssue, restore } = stubIssueApi();
-  const { unmount } = renderIssuePage();
+  serveIssuePage();
+  const { queryClient, unmount } = renderIssuePage();
 
   try {
     const status = (await screen.findByLabelText("Status")) as HTMLSelectElement;
     // The same selection delivered twice in one task is what the guard under test ignores, and
-    // user-event's `selectOptions` cannot deliver a selection the control already holds.
-    fireEvent.change(status, { target: { value: "backlog" } });
-    fireEvent.change(status, { target: { value: "backlog" } });
+    // user-event's `selectOptions` cannot deliver a selection the control already holds. One act
+    // batch holds both, so the second reaches the select's save before the first is drawn.
+    act(() => {
+      fireEvent.change(status, { target: { value: "backlog" } });
+      fireEvent.change(status, { target: { value: "backlog" } });
+    });
 
-    await waitFor(() => expect(patchIssue).toHaveBeenCalledTimes(1));
-    expect(patchIssue).toHaveBeenLastCalledWith("CORE-1", { status: "backlog" }, keyedAttempt);
+    await untilIssueWritesSettle(queryClient);
+    expect(screen.getByLabelText("Status")).toHaveValue("backlog");
+    expect(issuePatches(), "the status's save was sent other than once").toEqual([
+      patchOf({ status: "backlog" }),
+    ]);
   } finally {
     unmount();
-    restore();
   }
 });
 
@@ -624,10 +733,9 @@ test("IssuePage preserves an edit made after a failed title save and retries tha
 
 test("IssuePage does not retry an invalid route draft after a failed save", async () => {
   const user = userEvent.setup();
-  const { patchIssue, restore } = stubIssueApi();
-  const failedSave = Promise.withResolvers<Issue>();
-  patchIssue.mockImplementationOnce(() => failedSave.promise);
-  const { unmount } = renderIssuePage();
+  serveIssuePage();
+  refuseNextSave();
+  const { queryClient, unmount } = renderIssuePage();
 
   try {
     let route = await openRouteEditor();
@@ -640,20 +748,19 @@ test("IssuePage does not retry an invalid route draft after a failed save", asyn
     await user.paste("role:a");
     // Submit has no user-event form; the route form saves on its own submit.
     fireEvent.submit(routeForm);
-    await waitFor(() =>
-      expect(patchIssue).toHaveBeenLastCalledWith("CORE-1", { route: "role:a" }, keyedAttempt)
-    );
+    expect(await screen.findByRole("alert")).toHaveTextContent("Could not update this issue.");
+    expect(issuePatches()).toEqual([patchOf({ route: "role:a" })]);
 
-    act(() => {
-      failedSave.reject(new Error("offline"));
-    });
-    await screen.findByRole("alert");
     route = await openRouteEditor();
     await user.clear(route);
     await user.click(route);
     await user.paste("not-a-route");
     await user.click(screen.getByRole("button", { name: "Retry" }));
-    expect(patchIssue).toHaveBeenCalledTimes(1);
+    await untilIssueWritesSettle(queryClient);
+    expect(route).toHaveValue("not-a-route");
+    expect(issuePatches(), "Retry sent a route Dispatch does not take").toEqual([
+      patchOf({ route: "role:a" }),
+    ]);
 
     saveRoute = screen.getByRole("button", { name: "Save route" });
     routeForm = saveRoute.closest("form");
@@ -665,21 +772,22 @@ test("IssuePage does not retry an invalid route draft after a failed save", asyn
     await user.paste("role:b");
     // Submit has no user-event form; the route form saves on its own submit.
     fireEvent.submit(routeForm);
-    await waitFor(() =>
-      expect(patchIssue).toHaveBeenLastCalledWith("CORE-1", { route: "role:b" }, keyedAttempt)
-    );
+    expect(
+      await screen.findByRole("button", { name: "Messages default to role:b" })
+    ).toBeInTheDocument();
+    await untilIssueWritesSettle(queryClient);
+    expect(screen.queryByRole("alert")).not.toBeInTheDocument();
+    expect(issuePatches()).toEqual([patchOf({ route: "role:a" }), patchOf({ route: "role:b" })]);
   } finally {
     unmount();
-    restore();
   }
 });
 
 test("IssuePage does not retry an empty title draft after a failed save", async () => {
   const user = userEvent.setup();
-  const { patchIssue, restore } = stubIssueApi();
-  const failedSave = Promise.withResolvers<Issue>();
-  patchIssue.mockImplementationOnce(() => failedSave.promise);
-  const { unmount } = renderIssuePage();
+  serveIssuePage();
+  refuseNextSave();
+  const { queryClient, unmount } = renderIssuePage();
 
   try {
     let title = await openTitleEditor();
@@ -688,18 +796,15 @@ test("IssuePage does not retry an empty title draft after a failed save", async 
     await user.paste("a");
     // Blur has no user-event form; it is what the title editor saves on.
     fireEvent.blur(title);
-    await waitFor(() =>
-      expect(patchIssue).toHaveBeenLastCalledWith("CORE-1", { title: "a" }, keyedAttempt)
-    );
+    expect(await screen.findByRole("alert")).toHaveTextContent("Could not update this issue.");
+    expect(issuePatches()).toEqual([patchOf({ title: "a" })]);
 
-    act(() => {
-      failedSave.reject(new Error("offline"));
-    });
-    await screen.findByRole("alert");
     title = await openTitleEditor();
     await user.clear(title);
     await user.click(screen.getByRole("button", { name: "Retry" }));
-    expect(patchIssue).toHaveBeenCalledTimes(1);
+    await untilIssueWritesSettle(queryClient);
+    expect(await screen.findByText("Title is required.")).toBeInTheDocument();
+    expect(issuePatches(), "Retry sent an empty title").toEqual([patchOf({ title: "a" })]);
 
     // Pressing Retry takes focus off the title, which closes click-to-edit as it does in a
     // browser: the next edit re-opens the editor.
@@ -708,12 +813,13 @@ test("IssuePage does not retry an empty title draft after a failed save", async 
     await user.paste("b");
     // Blur has no user-event form; it is what the title editor saves on.
     fireEvent.blur(title);
-    await waitFor(() =>
-      expect(patchIssue).toHaveBeenLastCalledWith("CORE-1", { title: "b" }, keyedAttempt)
-    );
+    expect(await screen.findByRole("heading", { level: 1, name: "b" })).toBeInTheDocument();
+    await untilIssueWritesSettle(queryClient);
+    expect(screen.getByRole("heading", { level: 1 })).toHaveTextContent("b");
+    expect(screen.queryByRole("alert")).not.toBeInTheDocument();
+    expect(issuePatches()).toEqual([patchOf({ title: "a" }), patchOf({ title: "b" })]);
   } finally {
     unmount();
-    restore();
   }
 });
 
@@ -813,17 +919,14 @@ test("IssuePage queues a route draft edited while a save is pending", async () =
 // settled, and dropped.
 test("IssuePage drains a title draft after a different issue write settles", async () => {
   const user = userEvent.setup();
-  const { patchIssue, restore } = stubIssueApi();
-  const firstSave = Promise.withResolvers<Issue>();
-  patchIssue.mockImplementationOnce(() => firstSave.promise);
-  const { unmount } = renderIssuePage();
+  const save = serveIssuePage();
+  const statusSave = serveHeld("patch", "/api/v2/issues/{key}");
+  const { queryClient, unmount } = renderIssuePage();
 
   try {
     const status = (await screen.findByLabelText("Status")) as HTMLSelectElement;
     await user.selectOptions(status, "backlog");
-    await waitFor(() =>
-      expect(patchIssue).toHaveBeenLastCalledWith("CORE-1", { status: "backlog" }, keyedAttempt)
-    );
+    expect(await statusSave.arrived()).toEqual(patchOf({ status: "backlog" }));
 
     // The status select takes focus when it is used, which would blur (and submit) an open title
     // editor as a click does in a browser; open the editor after that write is away.
@@ -833,17 +936,22 @@ test("IssuePage drains a title draft after a different issue write settles", asy
     await user.paste("Queued title");
     // Blur has no user-event form; it is what the title editor saves on.
     fireEvent.blur(title);
-    act(() => {
-      firstSave.resolve({ ...issue, status: "backlog" });
+    expect(issuePatches(), "the title went out beside the status write").toEqual([
+      patchOf({ status: "backlog" }),
+    ]);
+    await act(async () => {
+      statusSave.release(save({ status: "backlog" }));
     });
 
-    await waitFor(() =>
-      expect(patchIssue).toHaveBeenLastCalledWith("CORE-1", { title: "Queued title" }, keyedAttempt)
-    );
-    expect(patchIssue).toHaveBeenCalledTimes(2);
+    await untilIssueWritesSettle(queryClient);
+    expect(screen.getByRole("heading", { level: 1 })).toHaveTextContent("Queued title");
+    expect(screen.getByLabelText("Status")).toHaveValue("backlog");
+    expect(issuePatches()).toEqual([
+      patchOf({ status: "backlog" }),
+      patchOf({ title: "Queued title" }),
+    ]);
   } finally {
     unmount();
-    restore();
   }
 });
 
@@ -981,20 +1089,16 @@ test("IssuePage retries an unchanged failed route draft", async () => {
 
 test("IssuePage retries a failed drained title before sending the queued route", async () => {
   const user = userEvent.setup();
-  const { patchIssue, restore } = stubIssueApi();
-  const statusSave = Promise.withResolvers<Issue>();
-  const titleSave = Promise.withResolvers<Issue>();
-  patchIssue
-    .mockImplementationOnce(() => statusSave.promise)
-    .mockImplementationOnce(() => titleSave.promise);
-  const { unmount } = renderIssuePage();
+  const save = serveIssuePage();
+  // The status write is held; the title drained after it is refused; the rest land.
+  const statusSave = serveHeld("patch", "/api/v2/issues/{key}");
+  refuseNextSave();
+  const { queryClient, unmount } = renderIssuePage();
 
   try {
     const status = (await screen.findByLabelText("Status")) as HTMLSelectElement;
     await user.selectOptions(status, "backlog");
-    await waitFor(() =>
-      expect(patchIssue).toHaveBeenLastCalledWith("CORE-1", { status: "backlog" }, keyedAttempt)
-    );
+    expect(await statusSave.arrived()).toEqual(patchOf({ status: "backlog" }));
 
     // The route input takes focus when it opens, which would blur (and submit) an open title
     // editor exactly as a click does in a browser; open it first so both drafts can be staged.
@@ -1014,24 +1118,32 @@ test("IssuePage retries a failed drained title before sending the queued route",
     // Submit has no user-event form; the route form saves on its own submit.
     fireEvent.submit(routeForm);
 
-    act(() => {
-      statusSave.resolve({ ...issue, status: "backlog" });
+    await act(async () => {
+      statusSave.release(save({ status: "backlog" }));
     });
-    await waitFor(() =>
-      expect(patchIssue).toHaveBeenLastCalledWith("CORE-1", { title: "Queued title" }, keyedAttempt)
-    );
-    titleSave.reject(new Error("offline"));
-    await screen.findByRole("alert");
-    expect(patchIssue).toHaveBeenCalledTimes(2);
+    expect(await screen.findByRole("alert")).toHaveTextContent("Could not update this issue.");
+    await untilIssueWritesSettle(queryClient);
+    expect(issuePatches(), "the route went out before the refused title's Retry").toEqual([
+      patchOf({ status: "backlog" }),
+      patchOf({ title: "Queued title" }),
+    ]);
 
     await user.click(screen.getByRole("button", { name: "Retry" }));
-    await waitFor(() =>
-      expect(patchIssue).toHaveBeenLastCalledWith("CORE-1", { route: "role:queued" }, keyedAttempt)
-    );
-    expect(patchIssue).toHaveBeenCalledTimes(4);
+    await untilIssueWritesSettle(queryClient);
+    expect(screen.queryByRole("alert")).not.toBeInTheDocument();
+    expect(screen.getByRole("heading", { level: 1 })).toHaveTextContent("Queued title");
+    expect(
+      screen.getByRole("button", { name: "Messages default to role:queued" })
+    ).toBeInTheDocument();
+    expect(screen.getByLabelText("Status")).toHaveValue("backlog");
+    expect(issuePatches()).toEqual([
+      patchOf({ status: "backlog" }),
+      patchOf({ title: "Queued title" }),
+      patchOf({ title: "Queued title" }),
+      patchOf({ route: "role:queued" }),
+    ]);
   } finally {
     unmount();
-    restore();
   }
 });
 
@@ -2061,9 +2173,7 @@ test("IssuePage renders the server's reason inline when a parent save is refused
   }
 });
 
-const unreachable = new NetworkError("/api/v2/issues/CORE-1", new TypeError("Failed to fetch"));
-
-/** The issue page on its Children tab, whose reads `stubIssueApi` answers: the two cases below
+/** The issue page on its Children tab, whose reads `serveIssuePage` answers: the two cases below
  *  hold the clock through a write's whole minute, in which the Spec tab's own reads of its
  *  document would go out unanswered. */
 const childrenTab = "/issues/CORE-1/children";
@@ -2074,8 +2184,10 @@ const childrenTab = "/issues/CORE-1/children";
 test("IssuePage says what Retry does after a title save the reader stopped", async () => {
   jest.useFakeTimers();
   const user = userOnFakeClock();
-  const { patchIssue, restore } = stubIssueApi();
-  patchIssue.mockRejectedValue(unreachable);
+  serveIssuePage();
+  // Every attempt of the save meets a lost connection until the reader stops it: a held attempt
+  // would be given up after its silence and made again, which a held answer takes only once.
+  failTransport("patch", "/api/v2/issues/{key}", "failed fetch");
   const { queryClient, unmount } = renderIssuePage(childrenTab);
   queryClient.setQueryData(["whoami"], { event_head: "0", kind: "user", login: "alice" });
 
@@ -2091,13 +2203,13 @@ test("IssuePage says what Retry does after a title save the reader stopped", asy
 
     // The alert's paragraph, without its Retry button's name.
     expect(screen.getByRole("alert").querySelector("p")?.textContent).toBe(
-      stoppedWriteNote("this change to the issue", "saved", {
-        anew: "Retry sends what the field holds now as a new write.",
-      })
+      "Dispatch has not confirmed this change to the issue: it may have been saved. Retry sends what the field holds now as a new write."
+    );
+    expect(issuePatches()[0], "the title's save never went out").toEqual(
+      patchOf({ title: "Renamed" })
     );
   } finally {
     unmount();
-    restore();
     realClock();
   }
 });
@@ -2108,8 +2220,10 @@ test("IssuePage says what Retry does after a title save the reader stopped", asy
 test("IssuePage says what saving the parent again does after a save the reader stopped", async () => {
   jest.useFakeTimers();
   const user = userOnFakeClock();
-  const { patchIssue, restore } = stubIssueApi();
-  patchIssue.mockRejectedValue(unreachable);
+  serveIssuePage();
+  // Every attempt of the save meets a lost connection until the reader stops it: a held attempt
+  // would be given up after its silence and made again, which a held answer takes only once.
+  failTransport("patch", "/api/v2/issues/{key}", "failed fetch");
   const { queryClient, unmount } = renderIssuePage(childrenTab);
   queryClient.setQueryData(["whoami"], { event_head: "0", kind: "user", login: "alice" });
 
@@ -2122,13 +2236,13 @@ test("IssuePage says what saving the parent again does after a save the reader s
     await stopTheLateWrite(queryClient);
 
     expect(document.getElementById("issue-parent-error")?.textContent).toBe(
-      stoppedWriteNote("the new parent", "saved", {
-        anew: "Saving it again sends it as a new write.",
-      })
+      "Dispatch has not confirmed the new parent: it may have been saved. Saving it again sends it as a new write."
+    );
+    expect(issuePatches()[0], "the parent's save never went out").toEqual(
+      patchOf({ parent: "CORE-9" })
     );
   } finally {
     unmount();
-    restore();
     realClock();
   }
 });
@@ -2139,26 +2253,10 @@ test("IssuePage says what saving the parent again does after a save the reader s
 // move's answer is the slower of the two.
 test("a board move then a header status change land in press order after an outage", async () => {
   const user = userEvent.setup();
-  const { patchIssue, restore } = stubIssueApi();
+  const save = serveIssuePage();
+  // Dispatch is down: every attempt of a write meets a lost connection.
+  failTransport("patch", "/api/v2/issues/{key}", "failed fetch");
   const { queryClient, unmount } = renderIssuePage();
-  let up = false;
-  const landed: string[] = [];
-  // The move's answer is the slower of the two, and how much slower is the test's rather than
-  // real time's: `outstanding` says the move is out again, and its answer lands only when the
-  // test lets it, with the header's change already queued behind it.
-  const outstanding = Promise.withResolvers<void>();
-  const moveAnswers = Promise.withResolvers<void>();
-  patchIssue.mockImplementation(async (key, input, bounds) => {
-    // As `api.patchIssue` does, the request is told to `sent` before anything goes out.
-    bounds.sent?.({ body: input, method: "PATCH", path: `/api/v2/issues/${key}` });
-    if (!up) throw new NetworkError("/api/v2/issues/CORE-1", new TypeError("Failed to fetch"));
-    if (input.rank !== undefined) {
-      outstanding.resolve();
-      await moveAnswers.promise;
-    }
-    landed.push(input.rank !== undefined ? `board move to ${input.status}` : `${input.status}`);
-    return narrowIssue({ ...issue, status: input.status ?? issue.status });
-  });
   const summary: IssueSummary = {
     ...narrowIssue(issue),
     open_asks: 0,
@@ -2184,24 +2282,42 @@ test("a board move then a header status change land in press order after an outa
     act(() => {
       moved = moveCard?.("CORE-1", "in_progress", 0);
     });
-    await waitFor(() => expect(patchIssue).toHaveBeenCalledTimes(1));
+    await waitFor(() => expect(issuePatches()).not.toEqual([]));
     await user.selectOptions(status, "backlog");
-    up = true;
+
+    // Dispatch is back. The move's answer is the slower of the two, and how much slower is the
+    // test's rather than real time's: the move's next attempt is held, and its answer lands only
+    // when the test lets it, with the header's change already queued behind it.
+    const moveAgain = serveHeld("patch", "/api/v2/issues/{key}");
+    serve("patch", "/api/v2/issues/{key}", ({ body }) => save(body));
     act(() => {
       window.dispatchEvent(new Event("online"));
     });
+    const move = await moveAgain.arrived();
+    expect(move.body).toMatchObject({ status: "in_progress" });
+    expect(
+      issuePatches().map(({ body }) => body),
+      "the header's change went out while the move was still out"
+    ).not.toContainEqual({ status: "backlog" });
     await act(async () => {
-      await outstanding.promise;
-    });
-    moveAnswers.resolve();
-    await act(async () => {
+      moveAgain.release(save(move.body as PatchIssueV2Input));
       await moved;
     });
-    await waitFor(() => expect(landed).toHaveLength(2));
-    expect(landed).toEqual(["board move to in_progress", "backlog"]);
+
+    await untilIssueWritesSettle(queryClient);
+    expect(screen.getByLabelText("Status")).toHaveValue("backlog");
+    const patches = issuePatches();
+    // Every request before the header's change is an attempt of the move, under its one key: the
+    // ones the outage met, then the one that landed.
+    const moves = patches.slice(0, -1);
+    expect(moves.length).toBeGreaterThan(1);
+    expect(moves.map(({ body, idempotencyKey }) => ({ body, idempotencyKey }))).toEqual(
+      moves.map(() => ({ body: move.body, idempotencyKey: move.idempotencyKey }))
+    );
+    expect(patches.at(-1)).toEqual(patchOf({ status: "backlog" }));
+    expect(patches.at(-1)?.idempotencyKey).not.toBe(move.idempotencyKey);
   } finally {
     board.unmount();
     unmount();
-    restore();
   }
 });

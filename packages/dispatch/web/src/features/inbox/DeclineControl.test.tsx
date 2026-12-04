@@ -7,18 +7,20 @@ import userEvent from "@testing-library/user-event";
 import type { ReactNode } from "react";
 import { MemoryRouter } from "react-router-dom";
 
+import { whoami } from "../../__tests__/fake-answers/auth";
 import { realClock, settle } from "../../__tests__/fake-clock";
+import { failTransport, serve } from "../../__tests__/fake-server";
 import { graphNode } from "../../__tests__/graph-fixture";
+import { emptyPage } from "../../__tests__/network";
 import { stopTheLateWrite } from "../../__tests__/stop-late-write";
 import { userOnFakeClock } from "../../__tests__/user";
-import { ApiError, api, type DeclineAskInput, NetworkError } from "../../api/client";
+import { ApiError, api, type DeclineAskInput } from "../../api/client";
 import { inboxQuery } from "../../api/queries";
 import { DispatchQueryClient, hearLiveEvent } from "../../api/query-client";
 import type { AskV2, AskWithThread, DispatchEvent, InboxRow } from "../../api/types";
 import { warmMarkdownRenderer } from "../refs/markdown-engine";
 import { askRow, referencesRead, withThread } from "../refs/reference-fixture";
 import { KeymapProvider } from "../shell/KeymapProvider";
-import { stoppedWriteNote } from "../writes/keyed-write";
 import { AskCard } from "./AskCard";
 import { issueAsk } from "./inbox-fixture";
 
@@ -617,33 +619,28 @@ test("an Inbox read held behind a decline goes on the decline's own event, and s
 // A decline the reader stopped may have been made: the dialog says so, and that its button is a
 // press of its own, rather than a failure it cannot know of.
 test("a decline the reader stopped says it may have been made, not that it failed", async () => {
-  jest.useFakeTimers();
-  const user = userOnFakeClock();
+  whoAmI.mockRestore();
+  getReferences.mockRestore();
+  getIssueSubscribers.mockRestore();
   const open = openAsk();
-  const { queryClient, view } = renderCard(
-    <AskCard
-      ask={open}
-      declineAsk={() =>
-        Promise.reject(new NetworkError("/api/v2/asks/ask-1/state", new TypeError("Failed")))
-      }
-      getAskThread={async () => thread(open)}
-      initialThread={thread(open)}
-    />
-  );
+  serve("get", "/auth/whoami", whoami({ login: "alice" }));
+  serve("get", "/api/v2/references", referencesRead(graphNode({ id: "ask-1", kind: "ask" })));
+  serve("get", "/api/v2/issues/{key}/subscribers", emptyPage);
+  serve("get", "/api/v2/asks/{id}", thread(open));
+  failTransport("put", "/api/v2/asks/{id}/state", "failed fetch");
+  const { queryClient, view } = renderCard(<AskCard ask={open} initialThread={thread(open)} />);
   const card = within(view.container);
   try {
-    // The who-am-I read settles here, in a wait that moves the held clock inside `act`. The
-    // button below is found at once, and the wait for it ends before the read's answer lands,
-    // which would then update the card outside `act`.
+    // The who-am-I read settles before the clock is held so the dialog clicks stay inside `act`.
     await waitFor(() => expect(queryClient.getQueryState(["whoami"])?.status).toBe("success"));
+    jest.useFakeTimers();
+    const user = userOnFakeClock();
     await user.click(await card.findByRole("button", { name: "Decline to answer" }));
     const dialog = card.getByRole("dialog", { name: "Decline to answer" });
     await user.click(within(dialog).getByRole("button", { name: "Decline to answer" }));
     await stopTheLateWrite(queryClient);
     expect(within(dialog).getByRole("alert").textContent).toBe(
-      stoppedWriteNote("your decline", "made", {
-        anew: "Pressing Decline to answer again sends a new decline.",
-      })
+      "Dispatch has not confirmed your decline: it may have been made. Pressing Decline to answer again sends a new decline."
     );
   } finally {
     realClock();

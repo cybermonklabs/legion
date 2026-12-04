@@ -4,12 +4,7 @@ import { render, waitFor } from "@testing-library/react";
 import { MemoryRouter } from "react-router-dom";
 
 import { fakeDocumentRuntime } from "../../__tests__/document-runtime";
-import { answerRequests } from "../../__tests__/network";
-import {
-  artifact,
-  createQueryClient,
-  documentSurfaceHandlers,
-} from "../../__tests__/proof-document";
+import { artifact, createQueryClient, serveDocumentSurface } from "../../__tests__/proof-document";
 import { api } from "../../api/client";
 import { MarginProvider } from "../margin/margin-context";
 import { stubViewport } from "../margin/margin-fixture";
@@ -25,7 +20,7 @@ beforeAll(async () => {
 });
 
 beforeEach(() => {
-  answerRequests(...documentSurfaceHandlers());
+  serveDocumentSurface();
 });
 
 test("ProofDocument keeps transport active without cursor decorations in the compact layout", async () => {

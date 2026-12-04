@@ -4,10 +4,11 @@ import type { AgentStreamFrame } from "@legion/contracts";
 import { LIVE_SOCKET_MAX_AGE_CLOSE } from "@legion/contracts/dispatch-api-constants";
 import { LIVE_SOCKET_BUILD_RETIRED_CLOSE } from "@legion/contracts/dispatch-api-limits";
 import { QueryClient, QueryClientProvider, QueryObserver } from "@tanstack/react-query";
-import { act, renderHook } from "@testing-library/react";
+import { act, renderHook, waitFor } from "@testing-library/react";
 import { createElement, type ReactNode } from "react";
 
 import { realClock } from "../__tests__/fake-clock";
+import { received, serve } from "../__tests__/fake-server";
 import {
   type FakeLiveSocket,
   type FakeLiveSockets,
@@ -30,6 +31,7 @@ import {
   reconnectDelayMs,
   useLiveSocketPill,
 } from "./live-socket";
+import { deliveryRunQuery } from "./queries";
 import { refreshQueries } from "./query-refresh";
 import type {
   DeliveryLiveBody,
@@ -597,34 +599,32 @@ test("state is open with the last change time, reconnecting since <t>, or closed
 });
 
 test("for each run a delta upserts, an open drill-down's run is read again", async () => {
+  serve("get", "/api/v2/deploy-runs/{id}", ({ params }) => ({
+    id: Number(params.id),
+    jobs: [],
+    url: `https://github.com/acme/deploy/actions/runs/${params.id}`,
+  }));
   const { unsubscribe } = observe();
-  let runReads = 0;
-  const run = new QueryObserver(queryClient, {
-    queryKey: ["delivery", "run", 42],
-    queryFn: async () => {
-      runReads += 1;
-      return { id: 42, url: "", jobs: [] };
-    },
-  });
+  const run = new QueryObserver(queryClient, deliveryRunQuery(42));
   const stopRun = run.subscribe(() => {});
+  const runReads = () => received({ method: "get", route: "/api/v2/deploy-runs/{id}" });
   try {
     const { socket, sub } = await opened();
     socket.receive(snapshot(sub));
-    await settle();
-    expect(runReads).toBe(1);
+    await waitFor(() => expect(runReads()).toHaveLength(1));
 
     // A delta that changes no run reads nothing; one that upserts run 42 reads its drill-down.
     socket.receive(merged(sub));
     await settle();
-    expect(runReads).toBe(1);
+    expect(runReads()).toHaveLength(1);
     socket.receive({
       ...merged(sub, "42"),
       items: { runs: { upsert: [{ id: 42 } as never], remove: [] } },
       counts: {},
       revs: { items: { runs: { "42": "cccccccccccccccc" } } },
     });
-    await settle();
-    expect(runReads).toBe(2);
+    await waitFor(() => expect(runReads()).toHaveLength(2));
+    expect(runReads().map((request) => request.params)).toEqual([{ id: "42" }, { id: "42" }]);
   } finally {
     stopRun();
     unsubscribe();

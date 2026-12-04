@@ -1,10 +1,54 @@
-import { expect, test } from "bun:test";
+import { beforeAll, expect, jest, test } from "bun:test";
 import { SEARCH_QUERY_MAX } from "@legion/contracts/dispatch-tools";
-import { render, screen } from "@testing-library/react";
+import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
+import { render, screen, waitFor } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
-import { type KeyboardEvent, type Ref, useRef, useState } from "react";
+import { type KeyboardEvent, type ReactNode, type Ref, useRef, useState } from "react";
+import { MemoryRouter, useLocation } from "react-router-dom";
 
+import { realClock, tick } from "../__tests__/fake-clock";
+import { received, serve } from "../__tests__/fake-server";
+import { userOnFakeClock } from "../__tests__/user";
+import type { SearchResult } from "../api/types";
+import { warmMarkdownRenderer } from "../features/refs/markdown-engine";
+import { SearchPalette } from "../features/search/SearchPalette";
+import { searchAnswer } from "../features/search/search-fixture";
+import { KeymapProvider } from "../features/shell/KeymapProvider";
 import { SearchBox } from "./SearchBox";
+
+beforeAll(async () => {
+  await warmMarkdownRenderer();
+});
+
+const documentHit: SearchResult = {
+  artifact: { name: "spec.md", slug: "spec" },
+  href: "/issues/LEGION-2/spec?q=astrolabe",
+  id: "document-2",
+  kind: "document",
+  owner: { key: "LEGION-2", kind: "issue", status: "done", title: "Navigation instruments" },
+  rank: 3,
+  snippet: "The <mark>astrolabe</mark> measures altitude.",
+};
+
+function CurrentRoute(): ReactNode {
+  const location = useLocation();
+  return <output data-testid="current-route">{`${location.pathname}${location.search}`}</output>;
+}
+
+function renderPalette() {
+  const queryClient = new QueryClient({ defaultOptions: { queries: { retry: false } } });
+  const view = render(
+    <MemoryRouter initialEntries={["/"]}>
+      <QueryClientProvider client={queryClient}>
+        <KeymapProvider>
+          <CurrentRoute />
+          <SearchPalette onClose={() => {}} open />
+        </KeymapProvider>
+      </QueryClientProvider>
+    </MemoryRouter>
+  );
+  return { queryClient, unmount: view.unmount };
+}
 
 function Host({
   changes,
@@ -141,36 +185,64 @@ test("the ref is the input, so a page's shortcut puts the reader in the box", as
 });
 
 test("onKeyDown sees Enter, which is how a picker takes the first hit", async () => {
-  const user = userEvent.setup();
-  const keys: string[] = [];
-  const view = render(<Host onKeyDown={(event) => keys.push(event.key)} />);
+  jest.useFakeTimers();
+  const user = userOnFakeClock();
+  serve("get", "/api/v2/search-results", searchAnswer([documentHit]));
+  const view = renderPalette();
   try {
-    await user.click(screen.getByRole("searchbox", { name: "Search issues" }));
+    const box = screen.getByRole("combobox", { name: "Search" });
+    await user.click(box);
+    await user.paste("astrolabe");
+    await tick(150);
+    await waitFor(() => expect(screen.getAllByRole("option")).toHaveLength(1));
+
     await user.keyboard("{Enter}");
-    expect(keys).toEqual(["Enter"]);
+    expect(screen.getByTestId("current-route").textContent).toBe(
+      "/issues/LEGION-2/spec?q=astrolabe"
+    );
+    expect(received({ method: "get", route: "/api/v2/search-results" })).toEqual([
+      expect.objectContaining({ query: expect.objectContaining({ q: "astrolabe" }) }),
+    ]);
   } finally {
     view.unmount();
+    view.queryClient.clear();
+    realClock();
   }
 });
 
 // The command bar's author filter takes what was typed when the reader walks off the box, so
 // a login they finished but never pressed Enter on is still the one they chose.
 test("onBlur fires when the reader leaves the box", async () => {
-  const user = userEvent.setup();
-  let left = 0;
-  const view = render(
-    <>
-      <SearchBox label="Author" onBlur={() => (left += 1)} onChange={() => undefined} value="" />
-      <button type="button">Elsewhere</button>
-    </>
-  );
+  jest.useFakeTimers();
+  const user = userOnFakeClock();
+  serve("get", "/api/v2/search-results", searchAnswer([documentHit]));
+  const view = renderPalette();
   try {
-    await user.click(screen.getByRole("searchbox", { name: "Author" }));
-    expect(left).toBe(0);
-    await user.click(screen.getByRole("button", { name: "Elsewhere" }));
-    expect(left).toBe(1);
+    const box = screen.getByRole("combobox", { name: "Search" });
+    await user.click(box);
+    await user.paste("astrolabe");
+    await tick(150);
+    await waitFor(() => expect(screen.getAllByRole("option")).toHaveLength(1));
+
+    await user.click(screen.getByRole("button", { name: "Filter" }));
+    const author = screen.getByRole("searchbox", { name: "Author" });
+    await user.click(author);
+    await user.paste("alice");
+    expect(screen.queryByRole("button", { name: "Remove Author alice filter" })).toBeNull();
+
+    // Moving focus to another control inside the still-open Filter panel blurs Author alone.
+    await user.click(screen.getByLabelText("Updated since"));
+    expect(await screen.findByRole("button", { name: "Remove Author alice filter" })).toBeTruthy();
+    expect(screen.queryByRole("searchbox", { name: "Author" })).toBeNull();
+    await waitFor(() =>
+      expect(received({ method: "get", route: "/api/v2/search-results" }).at(-1)?.query).toEqual(
+        expect.objectContaining({ author: "alice", q: "astrolabe" })
+      )
+    );
   } finally {
     view.unmount();
+    view.queryClient.clear();
+    realClock();
   }
 });
 

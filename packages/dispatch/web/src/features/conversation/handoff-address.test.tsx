@@ -1,12 +1,12 @@
 import { beforeAll, expect, spyOn, test } from "bun:test";
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import { render, screen, waitFor, within } from "@testing-library/react";
-import { http } from "msw";
 import { MemoryRouter, Route, Routes } from "react-router-dom";
 
 import { fakeDocumentRuntime } from "../../__tests__/document-runtime";
-import { answerRequests, emptyPage } from "../../__tests__/network";
-import { api } from "../../api/client";
+import { asksPage } from "../../__tests__/fake-answers/asks";
+import { received, serve } from "../../__tests__/fake-server";
+import { emptyPage } from "../../__tests__/network";
 import type { Handoff, HandoffSummary } from "../../api/types";
 import { markOf } from "../agents/marks-fixture";
 import * as readersPlace from "../doc/readers-place";
@@ -46,34 +46,41 @@ test("the address of a handoff opens the Conversation tab with that handoff's ca
     handoff(ADDRESSED, 1, "First pass", "2026-09-10T09:00:00Z"),
   ];
   const listed: HandoffSummary[] = handoffs.map(({ body: _body, ...summary }) => summary);
-  const state = markOf("issue", issue.key, {
-    last_read_seq: 0,
-    pinned: false,
-    pinned_items: [],
-    seq: 0,
+  // The issue page's reads, each answered by the fake server as an issue with nothing else on it
+  // answers but its two handoffs, whose bodies are read one at a time; the agents and the
+  // projects are the server's default answers, none of either.
+  serve("get", "/api/v2/issues/{key}", issue);
+  serve(
+    "get",
+    "/api/v2/me/marks",
+    {
+      ...emptyPage,
+      items: [
+        markOf("issue", issue.key, { last_read_seq: 0, pinned: false, pinned_items: [], seq: 0 }),
+      ],
+      total: 1,
+    },
+    { when: ({ query }) => query.kind === "issue" }
+  );
+  serve("get", "/api/v2/asks", asksPage());
+  serve("get", "/api/v2/issues/{key}/events", emptyPage);
+  serve("get", "/api/v2/issues/{key}/asks", emptyPage);
+  serve("get", "/api/v2/issues/{key}/comments", emptyPage);
+  serve("get", "/api/v2/issues/{key}/messages", emptyPage);
+  serve("get", "/api/v2/issues/{key}/handoffs", {
+    ...emptyPage,
+    items: listed,
+    total: listed.length,
   });
-  const reads = [
-    spyOn(api, "getIssue").mockResolvedValue(issue),
-    spyOn(api, "getMyState").mockResolvedValue({ [issue.key]: state }),
-    spyOn(api, "getInbox").mockResolvedValue([]),
-    spyOn(api, "getIssueEvents").mockResolvedValue([]),
-    spyOn(api, "listIssueAsks").mockResolvedValue([]),
-    spyOn(api, "listIssueAskThreads").mockResolvedValue([]),
-    spyOn(api, "listComments").mockResolvedValue([]),
-    spyOn(api, "listIssueMessages").mockResolvedValue([]),
-    spyOn(api, "listHandoffs").mockResolvedValue(listed),
-    spyOn(api, "listAgents").mockResolvedValue([]),
-    spyOn(api, "getIssueSubscribers").mockResolvedValue([]),
-    spyOn(api, "listProjects").mockResolvedValue([]),
-  ];
-  const getHandoff = spyOn(api, "getHandoff").mockImplementation(async (id) => {
-    const found = handoffs.find((each) => each.id === id);
-    if (found === undefined) throw new Error(`no handoff ${id}`);
-    return found;
-  });
-  // The header's own reads, each answered with the API's empty shape.
-  answerRequests(
-    http.get("/api/v2/projects/:project/architecture-sources", () => Response.json(emptyPage))
+  serve("get", "/api/v2/issues/{key}/subscribers", emptyPage);
+  serve("get", "/api/v2/projects/{key}/architecture-sources", emptyPage);
+  // Only a handoff of the issue is answered: a read of any other reaches the network, which fails
+  // the row.
+  serve(
+    "get",
+    "/api/v2/handoffs/{id}",
+    ({ params }) => handoffs.find((each) => each.id === params.id) as Handoff,
+    { when: ({ params }) => handoffs.some((each) => each.id === params.id) }
   );
   // Each element the page brings into view: through the call that records it as the page's own
   // move (`placeInView`, `readers-place.ts`), or as the browser would scroll to it; happy-dom lays
@@ -141,15 +148,14 @@ test("the address of a handoff opens the Conversation tab with that handoff's ca
       "aria-expanded",
       "false"
     );
-    expect(getHandoff.mock.calls, "the page read a body the address did not open").toEqual([
-      [ADDRESSED],
-    ]);
+    expect(
+      received({ method: "get", route: "/api/v2/handoffs/{id}" }).map(({ params }) => params.id),
+      "the page read a body the address did not open"
+    ).toEqual([ADDRESSED]);
   } finally {
     view.unmount();
     restoreViewport();
     intoView.mockRestore();
     placed.mockRestore();
-    getHandoff.mockRestore();
-    for (const read of reads) read.mockRestore();
   }
 });

@@ -9,11 +9,11 @@ import {
   within,
 } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
-import { http } from "msw";
 import type { ReactNode } from "react";
 import { MemoryRouter, useLocation, useNavigate } from "react-router-dom";
 
-import { answerRequests, emptyPage } from "../../__tests__/network";
+import { serve } from "../../__tests__/fake-server";
+import { emptyPage } from "../../__tests__/network";
 import { answerIssuePatches } from "../../__tests__/send-answers";
 import { ApiError, api } from "../../api/client";
 import type { ArchitectureSource, InboxRow, IssueSummary } from "../../api/types";
@@ -126,7 +126,7 @@ function renderPage(
   // except for a fetch the last assertion of a test starts: its query function awaits the
   // board-move gate first, so the call lands a microtask later, after this render's spies are
   // restored. That one reaches the client, and this answers it with the same empty list.
-  answerRequests(http.get("/api/v2/issues", () => Response.json(emptyPage)));
+  serve("get", "/api/v2/issues", emptyPage);
   const getInbox = spyOn(api, "getInbox").mockResolvedValue(inboxRows);
   const whoAmI = spyOn(api, "whoAmI");
   if (login === null) {

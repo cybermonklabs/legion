@@ -1,0 +1,7 @@
+kind: Changed
+body: |-
+  `build:dispatch` also builds `dispatch-api`, whose `/api/v1` route types the dashboard's unit
+  tests import for the fake server's answers of a `/api/v1` route.
+time: 2026-12-04T08:04:55Z
+custom:
+    Issue: INFRA-7704

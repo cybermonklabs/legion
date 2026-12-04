@@ -1,4 +1,4 @@
-import { afterAll, beforeAll, expect, jest, spyOn, test } from "bun:test";
+import { beforeAll, beforeEach, expect, jest, spyOn, test } from "bun:test";
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 // biome-ignore lint/style/noRestrictedImports: a paste and a drop of files, a form's own submit, the same-task pair of presses, a press on a control the send holds disabled, and a key that must not press the button it reaches
 import { act, fireEvent, render, screen, waitFor, within } from "@testing-library/react";
@@ -26,9 +26,13 @@ import { Inbox } from "../features/inbox/Inbox";
 import { warmMarkdownRenderer } from "../features/refs/markdown-engine";
 import { askRow, askWithThread, referencesRead } from "../features/refs/reference-fixture";
 import { commentDeliveryFields } from "./comment-fixture";
+import { answeredAsk } from "./fake-answers/asks";
+import { whoami } from "./fake-answers/auth";
 import { realClock, tick } from "./fake-clock";
+import { received, serve } from "./fake-server";
 import { graphNode } from "./graph-fixture";
 import { keyedAttempt } from "./keyed-attempt";
+import { emptyPage } from "./network";
 import { architectureTree, issueCollaborators } from "./search-fixture";
 import { specFormRefusal, specFormRefusalBody } from "./spec-form-fixture";
 import { userOnFakeClock } from "./user";
@@ -39,13 +43,33 @@ beforeAll(async () => {
   await warmMarkdownRenderer();
 });
 
-const getReferences = spyOn(api, "getReferences").mockResolvedValue(
-  referencesRead(graphNode({ id: "ask-1", kind: "ask" }))
-);
-
-afterAll(() => {
-  getReferences.mockRestore();
+beforeEach(() => {
+  serve("get", "/api/v2/references", referencesRead(graphNode({ id: "ask-1", kind: "ask" })));
 });
+
+/** Serves one open ask on the fake server, updating its thread read once `PUT /api/v2/asks/{id}/state`
+ *  answers it so the card renders the recorded answer without handed-over props. */
+function serveAskCard(initial: AskV2): void {
+  let current = initial;
+  serve("get", "/auth/whoami", whoami({ login: "alice" }));
+  serve("get", "/api/v2/asks/{id}", () => ({ ...current, thread: threadOf() }));
+  serve("get", "/api/v2/issues/{key}/subscribers", emptyPage);
+  serve("get", "/api/v2/artifacts/{id}/subscribers", emptyPage);
+  serve("put", "/api/v2/asks/{id}/state", ({ body }) => {
+    const text = "text" in body ? (body.text ?? null) : null;
+    const selected = "selected" in body ? (body.selected ?? null) : null;
+    const answer = { at: "2026-09-09T00:05:00Z", selected, text, user: "alice" };
+    current = answered(initial, selected, text);
+    return answeredAsk({
+      answer,
+      id: initial.id,
+      multiple: initial.multiple,
+      options: initial.options,
+      question: initial.question,
+      state: "answered",
+    });
+  });
+}
 
 function ask(overrides: Partial<AskV2> = {}): AskV2 {
   return askRow({
@@ -486,17 +510,24 @@ test("AskCard shows an inline failure when neither clipboard path can copy", asy
 
 test("AskCard copies its dispatch:// reference under its issue, else under the owning document", async () => {
   const user = userEvent.setup();
-  const originalClipboard = navigator.clipboard;
-  const writeText = spyOn({ writeText: async () => undefined }, "writeText");
-  Object.defineProperty(navigator, "clipboard", { configurable: true, value: { writeText } });
+  await navigator.clipboard.writeText("");
   const issueAsk = ask();
-  const documentAsk = ask({ issue_key: null });
+  const documentAsk = ask({
+    id: "ask-2",
+    issue_key: null,
+    ref: "dispatch://CORE/artifact/design-notes/ask/ask-2",
+  });
+  serve("get", "/api/v2/asks/{id}", ({ params }) => ({
+    ...(params.id === "ask-2" ? documentAsk : issueAsk),
+    thread: threadOf(),
+  }));
+  serve("get", "/api/v2/issues/{key}/subscribers", emptyPage);
+  serve("get", "/api/v2/artifacts/{id}/subscribers", emptyPage);
   const { view } = renderCard(
     <>
-      <AskCard ask={issueAsk} getAskThread={emptyThread(issueAsk)} />
+      <AskCard ask={issueAsk} />
       <AskCard
         ask={documentAsk}
-        getAskThread={emptyThread(documentAsk)}
         owner={{ project: "CORE", slug: "design-notes" }}
         variant="compact"
       />
@@ -504,20 +535,28 @@ test("AskCard copies its dispatch:// reference under its issue, else under the o
   );
 
   try {
+    const issueCard = view.getByTestId("ask-ask-1");
+    const docCard = view.getByTestId("ask-ask-2");
     await user.click(
-      view.getByRole("button", { name: "Copy reference dispatch://CORE-1/ask/ask-1" })
+      within(issueCard).getByRole("button", { name: "Copy reference dispatch://CORE-1/ask/ask-1" })
     );
-    await waitFor(() => expect(writeText).toHaveBeenCalledWith("dispatch://CORE-1/ask/ask-1"));
+    await waitFor(async () =>
+      expect(await navigator.clipboard.readText()).toBe("dispatch://CORE-1/ask/ask-1")
+    );
+    expect(within(issueCard).getByText("Copied")).toBeTruthy();
+
     await user.click(
-      view.getByRole("button", {
-        name: "Copy reference dispatch://CORE/artifact/design-notes/ask/ask-1",
+      within(docCard).getByRole("button", {
+        name: "Copy reference dispatch://CORE/artifact/design-notes/ask/ask-2",
       })
     );
-    await waitFor(() =>
-      expect(writeText).toHaveBeenCalledWith("dispatch://CORE/artifact/design-notes/ask/ask-1")
+    await waitFor(async () =>
+      expect(await navigator.clipboard.readText()).toBe(
+        "dispatch://CORE/artifact/design-notes/ask/ask-2"
+      )
     );
+    expect(within(docCard).getByText("Copied")).toBeTruthy();
   } finally {
-    Object.defineProperty(navigator, "clipboard", { configurable: true, value: originalClipboard });
     view.unmount();
   }
 });
@@ -732,8 +771,8 @@ test("AskCard writes a picture pasted into its answer as an inline picture, and 
   );
 
   try {
-    // The who-am-I read (a 401, as `network.ts` answers it) settles here, before the first press,
-    // rather than during a press, where its answer would update the card outside `act`.
+    // The who-am-I read (a 401, as the fake server answers it) settles here, before the first
+    // press, rather than during a press, where its answer would update the card outside `act`.
     await waitFor(() => expect(queryClient.getQueryState(["whoami"])?.status).toBe("error"));
     const answer = view.getByLabelText("Your answer") as HTMLTextAreaElement;
     await user.click(answer);
@@ -812,27 +851,26 @@ test("AskCard uploads a picture dropped into a document ask's reply to the docum
 
 test("AskCard submits every checked multiple option", async () => {
   const user = userEvent.setup();
-  const submitted: AnswerAskInput[] = [];
   const input = ask({ multiple: true, options: [{ label: "Docs" }, { label: "Tests" }] });
-  const { view } = renderCard(
-    <AskCard
-      ask={input}
-      answerAsk={async (_id, submission) => {
-        submitted.push(submission);
-        return answered(input, submission.selected);
-      }}
-      getAskThread={emptyThread(input)}
-    />
-  );
+  serveAskCard(input);
+  const { view } = renderCard(<AskCard ask={input} />);
 
   try {
     await user.click(await view.findByRole("checkbox", { name: "Docs" }));
     await user.click(view.getByRole("checkbox", { name: "Tests" }));
     await user.click(view.getByRole("button", { name: "Answer" }));
 
-    await waitFor(() =>
-      expect(submitted).toEqual([{ selected: ["Docs", "Tests"], expected_edited_at: null }])
-    );
+    await view.findByRole("button", { name: "Change answer" });
+    expect(view.container).toHaveTextContent(/Answered by\s+alice/);
+    expect(view.container).toHaveTextContent("Docs");
+    expect(view.container).toHaveTextContent("Tests");
+    expect(received({ method: "put", route: "/api/v2/asks/{id}/state" })).toEqual([
+      expect.objectContaining({
+        body: { expected_edited_at: null, selected: ["Docs", "Tests"], state: "answered" },
+        idempotencyKey: expect.any(String),
+        params: { id: "ask-1" },
+      }),
+    ]);
   } finally {
     view.unmount();
   }
@@ -840,29 +878,30 @@ test("AskCard submits every checked multiple option", async () => {
 
 test("AskCard submits free-text without inventing a selected option", async () => {
   const user = userEvent.setup();
-  const submitted: AnswerAskInput[] = [];
   const input = ask();
-  const { view } = renderCard(
-    <AskCard
-      ask={input}
-      answerAsk={async (_id, submission) => {
-        submitted.push(submission);
-        return answered(input, submission.selected, submission.text ?? null);
-      }}
-      getAskThread={emptyThread(input)}
-    />
-  );
+  serveAskCard(input);
+  const { view } = renderCard(<AskCard ask={input} />);
 
   try {
     await user.click(view.getByLabelText("Your answer"));
     await user.paste("Take the third path");
     await user.click(view.getByRole("button", { name: "Answer" }));
 
-    await waitFor(() =>
-      expect(submitted).toEqual([
-        { selected: [], text: "Take the third path", expected_edited_at: null },
-      ])
-    );
+    await view.findByRole("button", { name: "Change answer" });
+    expect(view.container).toHaveTextContent(/Answered by\s+alice/);
+    expect(view.container).toHaveTextContent("Take the third path");
+    expect(received({ method: "put", route: "/api/v2/asks/{id}/state" })).toEqual([
+      expect.objectContaining({
+        body: {
+          expected_edited_at: null,
+          selected: [],
+          state: "answered",
+          text: "Take the third path",
+        },
+        idempotencyKey: expect.any(String),
+        params: { id: "ask-1" },
+      }),
+    ]);
   } finally {
     view.unmount();
   }
@@ -870,32 +909,34 @@ test("AskCard submits free-text without inventing a selected option", async () =
 
 test("AskCard submits on Ctrl+Enter but not on plain Enter", async () => {
   const user = userEvent.setup();
-  const submitted: AnswerAskInput[] = [];
   const input = ask();
-  const { view } = renderCard(
-    <AskCard
-      ask={input}
-      answerAsk={async (_id, submission) => {
-        submitted.push(submission);
-        return answered(input, submission.selected, submission.text ?? null);
-      }}
-      getAskThread={emptyThread(input)}
-    />
-  );
+  serveAskCard(input);
+  const { view } = renderCard(<AskCard ask={input} />);
 
   try {
     const field = view.getByLabelText("Your answer");
     await user.click(field);
     await user.paste("Take the third path");
     await user.keyboard("{Enter}");
-    expect(submitted).toEqual([]);
-    await user.keyboard("{Control>}{Enter}{/Control}");
+    expect(view.queryByText(/Answered by/)).toBeNull();
+    expect(received({ method: "put", route: "/api/v2/asks/{id}/state" })).toEqual([]);
 
-    await waitFor(() =>
-      expect(submitted).toEqual([
-        { selected: [], text: "Take the third path", expected_edited_at: null },
-      ])
-    );
+    await user.keyboard("{Control>}{Enter}{/Control}");
+    await view.findByRole("button", { name: "Change answer" });
+    expect(view.container).toHaveTextContent(/Answered by\s+alice/);
+    expect(view.container).toHaveTextContent("Take the third path");
+    expect(received({ method: "put", route: "/api/v2/asks/{id}/state" })).toEqual([
+      expect.objectContaining({
+        body: {
+          expected_edited_at: null,
+          selected: [],
+          state: "answered",
+          text: "Take the third path",
+        },
+        idempotencyKey: expect.any(String),
+        params: { id: "ask-1" },
+      }),
+    ]);
   } finally {
     view.unmount();
   }
@@ -984,18 +1025,9 @@ test("AskCard offers to ask back for a question-shaped answer without closing th
 
 test("AskCard lets a human explicitly answer with a question-shaped response", async () => {
   const user = userEvent.setup();
-  const submitted: AnswerAskInput[] = [];
   const input = ask({ options: [{ label: "Ship" }, { label: "Hold" }] });
-  const { view } = renderCard(
-    <AskCard
-      ask={input}
-      answerAsk={async (_id, submission) => {
-        submitted.push(submission);
-        return answered(input, submission.selected, submission.text ?? null);
-      }}
-      getAskThread={emptyThread(input)}
-    />
-  );
+  serveAskCard(input);
+  const { view } = renderCard(<AskCard ask={input} />);
 
   try {
     await user.click(view.getByLabelText("Your answer"));
@@ -1003,9 +1035,16 @@ test("AskCard lets a human explicitly answer with a question-shaped response", a
     await user.click(view.getByRole("button", { name: "Answer" }));
     await user.click(await view.findByRole("button", { name: "Answer with it anyway" }));
 
-    await waitFor(() =>
-      expect(submitted).toEqual([{ selected: [], text: "Why wait?", expected_edited_at: null }])
-    );
+    await view.findByRole("button", { name: "Change answer" });
+    expect(view.container).toHaveTextContent(/Answered by\s+alice/);
+    expect(view.container).toHaveTextContent("Why wait?");
+    expect(received({ method: "put", route: "/api/v2/asks/{id}/state" })).toEqual([
+      expect.objectContaining({
+        body: { expected_edited_at: null, selected: [], state: "answered", text: "Why wait?" },
+        idempotencyKey: expect.any(String),
+        params: { id: "ask-1" },
+      }),
+    ]);
   } finally {
     view.unmount();
   }
@@ -2071,18 +2110,9 @@ test("the compact card focuses the reason field when Request changes is picked, 
 
 test("AskCard submits selected options alongside a typed note", async () => {
   const user = userEvent.setup();
-  const submitted: AnswerAskInput[] = [];
   const input = ask({ multiple: true, options: [{ label: "Docs" }, { label: "Tests" }] });
-  const { view } = renderCard(
-    <AskCard
-      ask={input}
-      answerAsk={async (_id, submission) => {
-        submitted.push(submission);
-        return answered(input, submission.selected, submission.text ?? null);
-      }}
-      getAskThread={emptyThread(input)}
-    />
-  );
+  serveAskCard(input);
+  const { view } = renderCard(<AskCard ask={input} />);
 
   try {
     await user.click(await view.findByRole("checkbox", { name: "Docs" }));
@@ -2090,11 +2120,22 @@ test("AskCard submits selected options alongside a typed note", async () => {
     await user.paste("Also update the wiki");
     await user.click(view.getByRole("button", { name: "Answer" }));
 
-    await waitFor(() =>
-      expect(submitted).toEqual([
-        { selected: ["Docs"], text: "Also update the wiki", expected_edited_at: null },
-      ])
-    );
+    await view.findByRole("button", { name: "Change answer" });
+    expect(view.container).toHaveTextContent(/Answered by\s+alice/);
+    expect(view.container).toHaveTextContent("Docs");
+    expect(view.container).toHaveTextContent("Also update the wiki");
+    expect(received({ method: "put", route: "/api/v2/asks/{id}/state" })).toEqual([
+      expect.objectContaining({
+        body: {
+          expected_edited_at: null,
+          selected: ["Docs"],
+          state: "answered",
+          text: "Also update the wiki",
+        },
+        idempotencyKey: expect.any(String),
+        params: { id: "ask-1" },
+      }),
+    ]);
   } finally {
     view.unmount();
   }
@@ -2141,18 +2182,9 @@ test("AskCard requires text when Other is selected with real multiple options", 
 
 test("AskCard submits a selected single option with added context", async () => {
   const user = userEvent.setup();
-  const submitted: AnswerAskInput[] = [];
   const input = ask({ options: [{ label: "Ship" }, { label: "Hold" }] });
-  const { view } = renderCard(
-    <AskCard
-      ask={input}
-      answerAsk={async (_id, submission) => {
-        submitted.push(submission);
-        return answered(input, submission.selected, submission.text ?? null);
-      }}
-      getAskThread={emptyThread(input)}
-    />
-  );
+  serveAskCard(input);
+  const { view } = renderCard(<AskCard ask={input} />);
 
   try {
     await user.click(await view.findByRole("radio", { name: "Ship" }));
@@ -2160,11 +2192,22 @@ test("AskCard submits a selected single option with added context", async () => 
     await user.paste("After review.");
     await user.click(view.getByRole("button", { name: "Answer" }));
 
-    await waitFor(() =>
-      expect(submitted).toEqual([
-        { selected: ["Ship"], text: "After review.", expected_edited_at: null },
-      ])
-    );
+    await view.findByRole("button", { name: "Change answer" });
+    expect(view.container).toHaveTextContent(/Answered by\s+alice/);
+    expect(view.container).toHaveTextContent("Ship");
+    expect(view.container).toHaveTextContent("After review.");
+    expect(received({ method: "put", route: "/api/v2/asks/{id}/state" })).toEqual([
+      expect.objectContaining({
+        body: {
+          expected_edited_at: null,
+          selected: ["Ship"],
+          state: "answered",
+          text: "After review.",
+        },
+        idempotencyKey: expect.any(String),
+        params: { id: "ask-1" },
+      }),
+    ]);
   } finally {
     view.unmount();
   }

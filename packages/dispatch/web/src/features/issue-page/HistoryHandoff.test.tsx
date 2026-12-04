@@ -5,6 +5,7 @@ import userEvent from "@testing-library/user-event";
 import type { ReactNode } from "react";
 import { MemoryRouter } from "react-router-dom";
 
+import { capturedAnswer } from "../../__tests__/captured-answers";
 import { displayTree } from "../../__tests__/display-trees";
 import {
   type IntersectionControl,
@@ -15,7 +16,6 @@ import type { DisplayTree, HandoffSummary, IssueDetails } from "../../api/types"
 import { marksOf } from "../agents/marks-fixture";
 import { warmMarkdownRenderer } from "../refs/markdown-engine";
 import { issueSummary } from "../refs/reference-fixture";
-import capturedBodies from "./fixtures/handoff-bodies.json";
 import { useHandoffFold } from "./HistoryHandoff";
 import { IssueHistory } from "./IssueHistory";
 import { ANSWER_LINES, CONTROL_LABELS } from "./page-words";
@@ -328,11 +328,13 @@ describe("a handoff's values are drawn as lists and keys", () => {
     }
   });
 
-  // Each shape the bodies of two real issues held (`fixtures/handoff-bodies.json`): every key at
-  // the top is a field, every key of an object inside it is drawn, every item of a list inside it
-  // is one entry, and every string inside them is drawn as written.
+  // Each shape the bodies of two real issues held (`issue-page/handoff-bodies.json` of
+  // `captured-answers.ts`): every key at the top is a field, every key of an object inside it is
+  // drawn, every item of a list inside it is one entry, and every string inside them is drawn as
+  // written.
   test("H5: each shape of the captured bodies draws every key", async () => {
     await warmMarkdownRenderer();
+    const capturedBodies = capturedAnswer("issue-page/handoff-bodies.json");
     expect(capturedBodies.length, "the fixture holds the captured shapes").toBeGreaterThan(5);
     // The bodies cite issues by their addresses, which the renderer names by each one's title.
     summaries = spyOn(api, "getIssueSummary").mockImplementation(async (key) =>

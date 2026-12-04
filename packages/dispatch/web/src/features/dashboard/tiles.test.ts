@@ -2,6 +2,8 @@ import { describe, expect, test } from "bun:test";
 import { readFileSync } from "node:fs";
 import { join } from "node:path";
 
+import { capturedAnswer } from "../../__tests__/captured-answers";
+import { seededIssue, seededOpenAsks } from "../../__tests__/fake-answers/dashboard-seed";
 import type {
   AskV2,
   CheckResult,
@@ -10,7 +12,6 @@ import type {
   IssueCoverage,
   IssueDetails,
 } from "../../api/types";
-import type { WholeList } from "../../api/whole-list";
 import { pageSegmentBg, pageSegmentProgressBg } from "../../theme/classes";
 import { pageSegmentDoneBg } from "../../theme/shell-classes";
 import { checkStanding } from "../issue-page/statement-rules";
@@ -32,16 +33,10 @@ import {
 const READER = "alice";
 const FIXTURES = join(import.meta.dir, "fixtures");
 
-/** A captured body, read whole as the server wrote it. */
-function captured<Body>(name: string): Body {
-  return JSON.parse(readFileSync(join(FIXTURES, name), "utf8"));
-}
-
-const ISSUE: IssueDetails = captured("issue-v2.json");
-const COVERAGE: IssueCoverage = captured("coverage-v2.json");
-const RESULTS: IssueChecksV2 = captured("results-v2.json");
-const ASKS: readonly AskV2[] =
-  captured<WholeList<"/api/v2/issues/{key}/asks">>("asks-open-v2.json").items;
+const ISSUE = seededIssue() as IssueDetails;
+const COVERAGE: IssueCoverage = capturedAnswer("dashboard/coverage-v2.json");
+const RESULTS: IssueChecksV2 = capturedAnswer("dashboard/results-v2.json");
+const ASKS: readonly AskV2[] = seededOpenAsks().items ?? [];
 
 function checkOf(id: string): CheckV2 {
   const found = (RESULTS.items ?? []).find((check) => check.block_id === id);

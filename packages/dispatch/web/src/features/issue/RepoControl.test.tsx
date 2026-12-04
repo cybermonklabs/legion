@@ -9,6 +9,9 @@ import {
   holdNotifications,
   recordCommits,
 } from "../../__tests__/commits";
+import { patchedIssue } from "../../__tests__/fake-answers/issues";
+import { projectsPage } from "../../__tests__/fake-answers/projects";
+import { received, serve } from "../../__tests__/fake-server";
 import { pressAsInputMethod } from "../../__tests__/input-method-keys";
 import { keyedAttempt } from "../../__tests__/keyed-attempt";
 import { answerIssuePatches } from "../../__tests__/send-answers";
@@ -142,7 +145,7 @@ function renderControl(
   own: { repo: string | null; resolvedRepo: string | null },
   listed: ProjectV2[] = projects
 ) {
-  const listProjects = spyOn(api, "listProjects").mockResolvedValue(listed);
+  serve("get", "/api/v2/projects", projectsPage({ items: listed, total: listed.length }));
   const queryClient = new QueryClient({
     defaultOptions: { mutations: { retry: false }, queries: { retry: false } },
   });
@@ -183,11 +186,9 @@ function renderControl(
   return {
     commits,
     user,
-    listProjects,
     queryClient,
     unmount: () => {
       view.unmount();
-      listProjects.mockRestore();
     },
   };
 }
@@ -215,19 +216,17 @@ async function write(user: UserEvent, repo: string): Promise<void> {
 // The suggestion comes from the project list, the read the sidebar and the issue header share:
 // the control reads no route of its own.
 test("RepoControl suggests the project's default repository, shows the resolved one, and patches repo", async () => {
-  // The one read is the project list, which `renderControl` answers at the api client, and the
-  // write is answered by `answerIssuePatches`, so a request that reaches the network is one the
-  // control should not make.
-  const network = spyOn(globalThis, "fetch").mockRejectedValue(
-    new Error("RepoControl sent a request")
+  serve(
+    "patch",
+    "/api/v2/issues/{key}",
+    patchedIssue({
+      ...issue,
+      last_seq: 2,
+      repo: "acme/gadgets",
+      resolved_repo: "acme/gadgets",
+    })
   );
-  const patchIssue = answerIssuePatches().mockResolvedValue({
-    ...issue,
-    repo: "acme/gadgets",
-    resolved_repo: "acme/gadgets",
-    last_seq: 2,
-  });
-  const { listProjects, queryClient, unmount, user } = renderControl({
+  const { queryClient, unmount, user } = renderControl({
     repo: null,
     resolvedRepo: "acme/widgets",
   });
@@ -238,21 +237,26 @@ test("RepoControl suggests the project's default repository, shows the resolved 
     expect(box().placeholder).toBe("acme/widgets");
     // CORE's default alone; OTHER's is absent.
     await waitFor(() => expect(suggestions()).toEqual(["acme/widgets"]));
-    expect(listProjects).toHaveBeenCalledTimes(1);
+    expect(received({ method: "get", route: "/api/v2/projects" })).toHaveLength(1);
     await write(user, "acme/gadgets");
-    await waitFor(() =>
-      expect(patchIssue).toHaveBeenCalledWith("CORE-1", { repo: "acme/gadgets" }, keyedAttempt)
-    );
     await waitFor(() =>
       expect(queryClient.getQueryData<IssueDetails>(detailKey)?.last_seq).toBe(2)
     );
     expect(box().value).toBe("acme/gadgets");
     expect(queryClient.getQueryData<IssueSummary[]>(listKey)?.[0]?.repo).toBe("acme/gadgets");
-    expect(network).not.toHaveBeenCalled();
+    expect(received({ method: "patch", route: "/api/v2/issues/{key}" })).toEqual([
+      expect.objectContaining({
+        body: { repo: "acme/gadgets" },
+        idempotencyKey: expect.any(String),
+        params: { key: "CORE-1" },
+      }),
+    ]);
+    expect(received().map(({ method, route }) => `${method} ${route}`)).toEqual([
+      "GET /api/v2/projects",
+      "PATCH /api/v2/issues/{key}",
+    ]);
   } finally {
     unmount();
-    patchIssue.mockRestore();
-    network.mockRestore();
   }
 });
 
@@ -312,20 +316,32 @@ test("RepoControl sends null for the clear control", async () => {
 
 // An emptied box is the same clearing: there is no repository in a blank box to write.
 test("RepoControl sends null for an emptied box", async () => {
-  const patchIssue = answerIssuePatches().mockResolvedValue({
-    ...issue,
-    repo: null,
-    resolved_repo: "acme/widgets",
-  });
+  serve(
+    "patch",
+    "/api/v2/issues/{key}",
+    patchedIssue({
+      ...issue,
+      repo: null,
+      resolved_repo: "acme/widgets",
+    })
+  );
   const { unmount, user } = renderControl({ repo: "acme/gadgets", resolvedRepo: "acme/gadgets" });
   try {
     await write(user, "");
-    await waitFor(() =>
-      expect(patchIssue).toHaveBeenCalledWith("CORE-1", { repo: null }, keyedAttempt)
-    );
+    await waitFor(() => expect(box().placeholder).toBe("acme/widgets"));
+    expect(box().value).toBe("");
+    expect(
+      screen.queryByRole("button", { name: "Clear the repository of CORE-1" })
+    ).not.toBeInTheDocument();
+    expect(received({ method: "patch", route: "/api/v2/issues/{key}" })).toEqual([
+      expect.objectContaining({
+        body: { repo: null },
+        idempotencyKey: expect.any(String),
+        params: { key: "CORE-1" },
+      }),
+    ]);
   } finally {
     unmount();
-    patchIssue.mockRestore();
   }
 });
 

@@ -3,24 +3,24 @@ import { QueryClient, QueryClientProvider, useQuery } from "@tanstack/react-quer
 import { act, cleanup, renderHook, waitFor } from "@testing-library/react";
 import { createElement, type ReactNode } from "react";
 
+import { capturedAnswer } from "../__tests__/captured-answers";
 import {
   type FakeLiveSocket,
   type FakeLiveSockets,
   installFakeLiveSockets,
   snapshotFrame,
 } from "../__tests__/live-socket-harness";
-import configuredFalseBody from "../features/dashboard/fixtures/legion-issue/configured-false.json";
-import planningBody from "../features/dashboard/fixtures/legion-issue/planning.json";
-import testingBody from "../features/dashboard/fixtures/legion-issue/testing.json";
 import { legionIssueQuery } from "./legion-issue";
 import { liveSocketFor } from "./live-socket";
 import type { DeliveryLiveDelta, LegionIssueResponse, LiveSubscribe } from "./types";
 
 // The bodies the server at this branch's head answered (the fixtures' README says how each was
 // captured): an issue at planning, one at testing, and one of a project with no Legion daemon.
-const PLANNING: LegionIssueResponse = planningBody;
-const TESTING: LegionIssueResponse = testingBody;
-const CONFIGURED_FALSE: LegionIssueResponse = configuredFalseBody;
+const PLANNING: LegionIssueResponse = capturedAnswer("dashboard/legion-issue/planning.json");
+const TESTING: LegionIssueResponse = capturedAnswer("dashboard/legion-issue/testing.json");
+const CONFIGURED_FALSE: LegionIssueResponse = capturedAnswer(
+  "dashboard/legion-issue/configured-false.json"
+);
 
 let sockets: FakeLiveSockets;
 let queryClient: QueryClient;

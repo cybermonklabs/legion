@@ -5,19 +5,20 @@ import userEvent from "@testing-library/user-event";
 import { MemoryRouter } from "react-router-dom";
 
 import { jump, realClock } from "../../__tests__/fake-clock";
+import { failTransport, received } from "../../__tests__/fake-server";
 import { afterFrameAndTasks } from "../../__tests__/frames";
 import { heldNotDisabled, pressHeld } from "../../__tests__/held-press";
 import { keyedAttempt } from "../../__tests__/keyed-attempt";
 import { seedDeliveryReads } from "../../__tests__/live-socket-harness";
 import { stopTheLateWrite } from "../../__tests__/stop-late-write";
 import { userOnFakeClock } from "../../__tests__/user";
-import { ApiError, api, NetworkError } from "../../api/client";
+import { ApiError, api } from "../../api/client";
 import { deliveryTimelineQuery } from "../../api/queries";
 import type { Agent, DeliverySessionGroup, DeliveryTimelineWithMeasures } from "../../api/types";
 import { emulateChromiumFocusFixup } from "../issue-page/chromium-focus-fixup";
 import { warmMarkdownRenderer } from "../refs/markdown-engine";
 import { KeymapProvider } from "../shell/KeymapProvider";
-import { SEND_DEADLINE_MS, stoppedWriteNote } from "../writes/keyed-write";
+import { SEND_DEADLINE_MS } from "../writes/keyed-write";
 import { SessionGroupsEditor } from "./SessionGroupsEditor";
 
 // The rows draw through the shared renderer, whose Markdown engine loads lazily, and they run in
@@ -284,28 +285,29 @@ test("rename, add, remove and delete each write their one change", async () => {
 });
 
 // A change the reader stopped may have been saved: the editor says so, and that each button is
-// a press of its own, rather than a failure it cannot know of.
+// a press of its own, rather than a failure it cannot know of. The editor is drawn on the real
+// clock, and the clock is held for the press.
 test("a change the reader stopped says it may have been saved, not that it failed", async () => {
-  jest.useFakeTimers();
-  const user = userOnFakeClock();
-  const remove = spyOn(api, "deleteDeliverySessionGroup").mockRejectedValue(
-    new NetworkError("/api/v2/session-groups/1", new TypeError("Failed to fetch"))
-  );
+  // Every attempt of the deletion meets a lost connection until the reader stops it: a held
+  // attempt would be given up after its silence and made again, which a held answer takes once.
+  failTransport("delete", "/api/v2/session-groups/{id}", "failed fetch");
   const { queryClient } = renderEditor([crew]);
   try {
     const group = screen.getByRole("group", { name: "Release crew" });
-    await user.click(within(group).getByRole("button", { name: "Delete group" }));
+    jest.useFakeTimers();
+    await userOnFakeClock().click(within(group).getByRole("button", { name: "Delete group" }));
     await stopTheLateWrite(queryClient);
     expect(screen.getByRole("alert").textContent).toBe(
-      stoppedWriteNote("the deletion of the group Release crew", "saved", {
-        anew: "Making it again sends it as a new write.",
-      })
+      "Dispatch has not confirmed the deletion of the group Release crew: it may have been saved. Making it again sends it as a new write."
     );
+    expect(
+      received({ method: "delete", route: "/api/v2/session-groups/{id}" })[0],
+      "the deletion never went out"
+    ).toEqual(expect.objectContaining({ params: { id: crew.id } }));
   } finally {
     realClock();
     cleanup();
     queryClient.clear();
-    remove.mockRestore();
   }
 });
 

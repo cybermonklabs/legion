@@ -1,24 +1,18 @@
 import { expect, test } from "bun:test";
+import { capturedAnswer } from "../../../__tests__/captured-answers";
 import type { AskThreadPage, CommentThreadPage, MessageThreadPage } from "../../../api/types";
-import asksThreadBody from "./fixtures/asks-thread.json";
-import asksThreadAuthorBody from "./fixtures/asks-thread-author.json";
-import commentsInBody from "./fixtures/comments-in.json";
-import commentsInAuthorBody from "./fixtures/comments-in-author.json";
-import commentsInBeforeBody from "./fixtures/comments-in-before.json";
-import messagesInBody from "./fixtures/messages-in.json";
-import messagesInAuthorBody from "./fixtures/messages-in-author.json";
 import { mergeThreads, type ThreadPage } from "./thread-merge";
 
 // The pages the server answered (fixtures/README.md): All's three first pages, the comments'
 // second page, which the `before` of the first page's last thread reads, and Mine's three pages.
-const COMMENTS = commentsInBody as unknown as CommentThreadPage;
-const COMMENTS_NEXT = commentsInBeforeBody as unknown as CommentThreadPage;
-const MESSAGES = messagesInBody as unknown as MessageThreadPage;
-const ASKS = asksThreadBody as unknown as AskThreadPage;
+const COMMENTS: CommentThreadPage = capturedAnswer("threads/comments-in.json");
+const COMMENTS_NEXT: CommentThreadPage = capturedAnswer("threads/comments-in-before.json");
+const MESSAGES: MessageThreadPage = capturedAnswer("threads/messages-in.json");
+const ASKS = capturedAnswer("threads/asks-thread.json") as AskThreadPage;
 const MINE = [
-  [commentsInAuthorBody as unknown as CommentThreadPage],
-  [messagesInAuthorBody as unknown as MessageThreadPage],
-  [asksThreadAuthorBody as unknown as AskThreadPage],
+  [capturedAnswer("threads/comments-in-author.json")],
+  [capturedAnswer("threads/messages-in-author.json")],
+  [capturedAnswer("threads/asks-thread-author.json") as AskThreadPage],
 ];
 
 /** Each row's record id, cut to its first eight characters, as the fixtures' README names them. */

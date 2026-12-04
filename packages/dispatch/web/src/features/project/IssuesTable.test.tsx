@@ -5,7 +5,9 @@ import userEvent, { type UserEvent } from "@testing-library/user-event";
 import type { ComponentProps, ReactNode } from "react";
 import { MemoryRouter, useLocation } from "react-router-dom";
 import { drawnSize } from "../../__tests__/control-size";
+import { patchedIssue } from "../../__tests__/fake-answers/issues";
 import { realClock, tick } from "../../__tests__/fake-clock";
+import { serveHeld } from "../../__tests__/fake-server";
 import { FootFloat } from "../../__tests__/foot-float";
 import { afterFrameAndTasks } from "../../__tests__/frames";
 import { drawOver, type FocusMove, layRowsOut, watchMoves } from "../../__tests__/laid-out-rows";
@@ -367,24 +369,18 @@ test("Created sorts RFC3339 fractional timestamps by instant, not by text", asyn
 
 test("a table rank write is held by the durable store on the issue's write line", async () => {
   const user = userEvent.setup();
-  const response = Promise.withResolvers<Response>();
-  const send = spyOn(globalThis, "fetch").mockReturnValue(response.promise);
+  const patch = serveHeld("patch", "/api/v2/issues/{key}");
   const { client } = table([
     issue("CORE-1", { labels: ["legion"] }),
     issue("CORE-2", { labels: ["legion"] }),
   ]);
-  restores.push(() => send.mockRestore());
   await user.click(await screen.findByRole("checkbox", { name: "Select CORE-2" }));
   await user.click(within(screen.getByRole("toolbar")).getByRole("button", { name: "Start next" }));
   await waitFor(() => expect(writesOf(client).rows().length).toBe(1));
   expect(writesOf(client).rows()[0]?.target).toBe("issue:CORE-2");
   expect(writesOf(client).rows()[0]?.login).toBe("alice");
-  response.resolve(
-    new Response(JSON.stringify(savedIssue("CORE-2")), {
-      status: 200,
-      headers: { "Content-Type": "application/json" },
-    })
-  );
+  await patch.arrived();
+  patch.release(patchedIssue({ key: "CORE-2", number: 2, title: "Work CORE-2" }));
   await waitFor(() =>
     expect(
       within(screen.getByRole("region", { name: "Project issues" })).getByRole("status").textContent

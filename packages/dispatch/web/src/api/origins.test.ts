@@ -1,9 +1,12 @@
 import { afterEach, beforeEach, expect, test } from "bun:test";
 import type { Window as HappyDOMWindow } from "happy-dom";
 
+import { whoami } from "../__tests__/fake-answers/auth";
+import { serve } from "../__tests__/fake-server";
 import { referenceRouteFromHref } from "../features/refs/routes";
 import { createApiClient } from "./client";
 import { dispatchOrigins, hereHref, setDispatchOrigins } from "./origins";
+import type { AuthenticatedUser } from "./types";
 
 /** The test DOM is happy-dom's window (`__tests__/register-dom.ts` registers it), which
  *  TypeScript knows only as the DOM's; each test puts the page on the served address first. */
@@ -34,19 +37,18 @@ afterEach(() => {
 });
 
 /** A client whose `/auth/whoami` answers `answer`, as a Dispatch of that deployment does. */
-function whoamiAnswering(answer: Record<string, unknown>) {
-  return createApiClient(async () => Response.json(answer));
+function whoamiAnswering(answer: AuthenticatedUser) {
+  serve("get", "/auth/whoami", answer, { once: true });
+  return createApiClient();
 }
 
 /** A person's whoami answer naming `origins`, or naming none where they are left out, as a
  *  Dispatch that lists no second address answers, and one older than the lists. */
-function signedIn(origins?: readonly string[]): Record<string, unknown> {
-  return {
-    event_head: "0",
-    kind: "user",
+function signedIn(origins?: readonly string[]): AuthenticatedUser {
+  return whoami({
     login: "alice@a.example.test",
-    ...(origins === undefined ? {} : { origins }),
-  };
+    ...(origins === undefined ? {} : { origins: [...origins] }),
+  });
 }
 
 test("an href of the canonical address opens on the served address the page is on", () => {

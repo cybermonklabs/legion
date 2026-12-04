@@ -8,6 +8,8 @@ import { type ReactNode, useMemo, useState } from "react";
 import { createPortal } from "react-dom";
 import { MemoryRouter } from "react-router-dom";
 
+import { issueDecisions } from "../../__tests__/fake-answers/issues";
+import { serve } from "../../__tests__/fake-server";
 import { nextFrame as oneFrame } from "../../__tests__/frames";
 import { api } from "../../api/client";
 import type { AskV2, Comment } from "../../api/types";
@@ -64,6 +66,9 @@ function answerAnchoredAsk() {
   return spyOn(api, "getAsk").mockResolvedValue(withThread(anchoredAsk));
 }
 
+/** Stubs the layout the margin's hold reads, with `cardTop` the card's offset in the margin's
+ *  content: a card sits in the margin's port, 600 px tall, at that offset less however far the
+ *  margin is scrolled, as it does in a browser. */
 function stubRects(cardTop: () => number): () => void {
   const bounds = (top: number, height: number) =>
     ({
@@ -86,17 +91,24 @@ function stubRects(cardTop: () => number): () => void {
       return bounds(0, 600);
     }
     if (this.hasAttribute("data-margin-item")) {
-      return bounds(cardTop(), 80);
+      const scrolled = this.closest('[data-testid="margin-sheet"]')?.scrollTop ?? 0;
+      return bounds(cardTop() - scrolled, 80);
     }
     return bounds(0, 0);
   });
   return () => rect.mockRestore();
 }
 
-/** Stubs `scrollTo` on every element, the call the margin brings a card into view with. On
- *  Element, which owns the method, for the reason `stubRects` gives. */
+/** Stubs `scrollTo` on every element, the call the margin brings a card into view with, so that
+ *  it scrolls the element to the `top` it is given, as a browser does. On Element, which owns the
+ *  method, for the reason `stubRects` gives. */
 function stubScrollTo() {
-  return spyOn(Element.prototype, "scrollTo").mockImplementation(() => {});
+  return spyOn(Element.prototype, "scrollTo").mockImplementation(function (
+    this: Element,
+    options?: ScrollToOptions | number
+  ) {
+    if (typeof options === "object" && options.top !== undefined) this.scrollTop = options.top;
+  });
 }
 
 function landingClient(comments: Comment[], asks: AskV2[] = []): QueryClient {
@@ -726,29 +738,31 @@ test("the margin holds a linked card in view while the margin is still filling i
     if (placement === null) {
       throw new Error("Expected the anchored card to be positioned by its placement wrapper");
     }
+    const sheet = screen.getByTestId("margin-sheet");
     // Unplaced at the top of the margin, the card needs no scroll - and is not settled.
     await marginSettled();
-    const beforePlacement = scrollTo.mock.calls.length;
-    expect(beforePlacement).toBe(0);
+    expect(sheet.scrollTop).toBe(0);
 
-    // The document's marks land and the card takes its real place, far below the scrollport.
+    // The document's marks land and the card takes its real place, far below the scrollport: the
+    // margin scrolls to it.
     cardTop = 1826;
     act(() => placement.setAttribute("style", "position: absolute; top: 1826px;"));
-    await waitFor(() => expect(scrollTo.mock.calls.length).toBeGreaterThan(beforePlacement));
+    await waitFor(() => expect(sheet.scrollTop).toBe(1826));
 
     // Inside the scrollport, the margin leaves the card - and the reader's scrolling - alone.
-    cardTop = 120;
-    act(() => placement.setAttribute("style", "position: absolute; top: 120px;"));
+    cardTop = 1826 + 120;
+    act(() => placement.setAttribute("style", "position: absolute; top: 1946px;"));
     await marginSettled();
-    const settled = scrollTo.mock.calls.length;
-    act(() => placement.setAttribute("style", "position: absolute; top: 140px;"));
+    expect(sheet.scrollTop).toBe(1826);
+    cardTop = 1826 + 140;
+    act(() => placement.setAttribute("style", "position: absolute; top: 1966px;"));
     await marginSettled();
-    expect(scrollTo.mock.calls.length).toBe(settled);
+    expect(sheet.scrollTop).toBe(1826);
 
     // Cards rendered above push it back out of the scrollport: the margin brings it back.
-    cardTop = 900;
-    act(() => placement.setAttribute("style", "position: absolute; top: 900px;"));
-    await waitFor(() => expect(scrollTo.mock.calls.length).toBeGreaterThan(settled));
+    cardTop = 1826 + 900;
+    act(() => placement.setAttribute("style", "position: absolute; top: 2726px;"));
+    await waitFor(() => expect(sheet.scrollTop).toBe(2726));
   } finally {
     view.unmount();
     restoreMatchMedia();
@@ -771,17 +785,18 @@ test("the margin stops correcting a linked card once the reader scrolls the marg
     if (placement === null) {
       throw new Error("Expected the anchored card to be positioned by its placement wrapper");
     }
-    await waitFor(() => expect(scrollTo.mock.calls.length).toBeGreaterThan(0));
+    const sheet = screen.getByTestId("margin-sheet");
+    await waitFor(() => expect(sheet.scrollTop).toBe(900));
 
     // user-event has no form for a wheel: `hover` sends a fixed mouse sequence and no wheel.
-    fireEvent.wheel(screen.getByTestId("margin-sheet"));
+    fireEvent.wheel(sheet);
     await marginSettled();
-    const afterReader = scrollTo.mock.calls.length;
 
-    cardTop = 1200;
-    act(() => placement.setAttribute("style", "position: absolute; top: 1200px;"));
+    // The card moves out of the scrollport, and the margin leaves where the reader has it.
+    cardTop = 2100;
+    act(() => placement.setAttribute("style", "position: absolute; top: 2100px;"));
     await marginSettled();
-    expect(scrollTo.mock.calls.length).toBe(afterReader);
+    expect(sheet.scrollTop).toBe(900);
   } finally {
     view.unmount();
     restoreMatchMedia();
@@ -817,14 +832,7 @@ test("a press in the document takes over once the document has reported an empty
   const scrollTo = stubScrollTo();
   const restoreMatchMedia = stubViewport(DESKTOP_WIDTH);
   // The spec's margin reads the issue's decisions, which this issue has none of.
-  const getIssueDecisions = spyOn(api, "getIssueDecisions").mockResolvedValue({
-    document: `dispatch://${issue.key}/artifact/decisions-md`,
-    items: [],
-    limit: 50,
-    offset: 0,
-    open_questions: [],
-    total: 0,
-  });
+  serve("get", "/api/v2/issues/{key}/decisions", issueDecisions());
   const view = renderLandingWithReport();
 
   try {
@@ -833,7 +841,8 @@ test("a press in the document takes over once the document has reported an empty
     if (placement === null) {
       throw new Error("Expected the anchored card to be positioned by its placement wrapper");
     }
-    await waitFor(() => expect(scrollTo.mock.calls.length).toBeGreaterThan(0));
+    const sheet = screen.getByTestId("margin-sheet");
+    await waitFor(() => expect(sheet.scrollTop).toBe(900));
 
     await user.click(screen.getByRole("button", { name: "Report layout" }));
     await marginSettled();
@@ -841,18 +850,17 @@ test("a press in the document takes over once the document has reported an empty
       document.body.dispatchEvent(new window.PointerEvent("pointerdown", { bubbles: true }));
     });
     await marginSettled();
-    const afterReader = scrollTo.mock.calls.length;
 
-    cardTop = 1200;
-    act(() => placement.setAttribute("style", "position: absolute; top: 1200px;"));
+    // The press took the margin over: the card moves out of the scrollport and it stays put.
+    cardTop = 2100;
+    act(() => placement.setAttribute("style", "position: absolute; top: 2100px;"));
     await marginSettled();
-    expect(scrollTo.mock.calls.length).toBe(afterReader);
+    expect(sheet.scrollTop).toBe(900);
   } finally {
     view.unmount();
     restoreMatchMedia();
     restoreRects();
     scrollTo.mockRestore();
-    getIssueDecisions.mockRestore();
   }
 });
 
@@ -873,7 +881,8 @@ test("a press in the document leaves the hold armed while the layout reported is
     if (placement === null) {
       throw new Error("Expected the anchored card to be positioned by its placement wrapper");
     }
-    await waitFor(() => expect(scrollTo.mock.calls.length).toBeGreaterThan(0));
+    const sheet = screen.getByTestId("margin-sheet");
+    await waitFor(() => expect(sheet.scrollTop).toBe(900));
 
     await user.click(screen.getByRole("button", { name: "Report layout" }));
     await marginSettled();
@@ -881,11 +890,11 @@ test("a press in the document leaves the hold armed while the layout reported is
       document.body.dispatchEvent(new window.PointerEvent("pointerdown", { bubbles: true }));
     });
     await marginSettled();
-    const afterPress = scrollTo.mock.calls.length;
 
-    cardTop = 1200;
-    act(() => placement.setAttribute("style", "position: absolute; top: 1200px;"));
-    await waitFor(() => expect(scrollTo.mock.calls.length).toBeGreaterThan(afterPress));
+    // The hold is still armed: the card moves out of the scrollport and the margin follows it.
+    cardTop = 2100;
+    act(() => placement.setAttribute("style", "position: absolute; top: 2100px;"));
+    await waitFor(() => expect(sheet.scrollTop).toBe(2100));
   } finally {
     view.unmount();
     restoreMatchMedia();
@@ -907,14 +916,14 @@ test("a text update in the margin keeps its anchoring scroll from taking over", 
     if (placement === null) {
       throw new Error("Expected the anchored card to be positioned by its placement wrapper");
     }
-    await waitFor(() => expect(scrollTo.mock.calls.length).toBeGreaterThan(0));
+    const sheet = screen.getByTestId("margin-sheet");
+    await waitFor(() => expect(sheet.scrollTop).toBe(900));
     await marginSettled();
 
     const text = document.createTreeWalker(card, NodeFilter.SHOW_TEXT).nextNode();
     if (!(text instanceof Text)) {
       throw new Error("Expected the margin card to contain text");
     }
-    const sheet = screen.getByTestId("margin-sheet");
     act(() => {
       text.data = `${text.data} after the reference title resolves`;
       sheet.scrollTop = 240;
@@ -922,11 +931,11 @@ test("a text update in the margin keeps its anchoring scroll from taking over", 
       fireEvent.scroll(sheet);
     });
     await marginSettled();
-    const afterReference = scrollTo.mock.calls.length;
 
-    cardTop = 1400;
-    act(() => placement.setAttribute("style", "position: absolute; top: 1400px;"));
-    await waitFor(() => expect(scrollTo.mock.calls.length).toBeGreaterThan(afterReference));
+    // The scroll was the layout's: the hold is still armed and follows the card out of the port.
+    cardTop = 2000;
+    act(() => placement.setAttribute("style", "position: absolute; top: 2000px;"));
+    await waitFor(() => expect(sheet.scrollTop).toBe(2000));
   } finally {
     view.unmount();
     restoreMatchMedia();
@@ -951,22 +960,22 @@ test("a scroll the margin did not perform, with nothing having changed, ends the
     if (placement === null) {
       throw new Error("Expected the anchored card to be positioned by its placement wrapper");
     }
-    await waitFor(() => expect(scrollTo.mock.calls.length).toBeGreaterThan(0));
+    const sheet = screen.getByTestId("margin-sheet");
+    await waitFor(() => expect(sheet.scrollTop).toBe(900));
 
     // Long enough for the margin's own relayout to have settled, so the scroll below is the
     // reader's and nothing else's.
     await marginSettled();
-    const sheet = screen.getByTestId("margin-sheet");
     sheet.scrollTop = 404;
     // The reader's scroll with no gesture behind it, which user-event has no form for.
     fireEvent.scroll(sheet);
     await marginSettled();
-    const afterReader = scrollTo.mock.calls.length;
 
-    cardTop = 1200;
-    act(() => placement.setAttribute("style", "position: absolute; top: 1200px;"));
+    // The card moves out of the scrollport, and the margin leaves where the reader has it.
+    cardTop = 2100;
+    act(() => placement.setAttribute("style", "position: absolute; top: 2100px;"));
     await marginSettled();
-    expect(scrollTo.mock.calls.length).toBe(afterReader);
+    expect(sheet.scrollTop).toBe(404);
   } finally {
     view.unmount();
     restoreMatchMedia();
@@ -991,10 +1000,10 @@ test("a relayout that scrolls the margin twice leaves the hold alone", async () 
     if (placement === null) {
       throw new Error("Expected the anchored card to be positioned by its placement wrapper");
     }
-    await waitFor(() => expect(scrollTo.mock.calls.length).toBeGreaterThan(0));
+    const sheet = screen.getByTestId("margin-sheet");
+    await waitFor(() => expect(sheet.scrollTop).toBe(900));
     await marginSettled();
 
-    const sheet = screen.getByTestId("margin-sheet");
     act(() => placement.setAttribute("style", "position: absolute; top: 950px;"));
     sheet.scrollTop = 120;
     // One relayout's two scrolls, which user-event has no form for.
@@ -1002,11 +1011,11 @@ test("a relayout that scrolls the margin twice leaves the hold alone", async () 
     sheet.scrollTop = 240;
     fireEvent.scroll(sheet);
     await marginSettled();
-    const beforeTheNextRelayout = scrollTo.mock.calls.length;
 
-    cardTop = 1400;
-    act(() => placement.setAttribute("style", "position: absolute; top: 1400px;"));
-    await waitFor(() => expect(scrollTo.mock.calls.length).toBeGreaterThan(beforeTheNextRelayout));
+    // Both were the layout's: the hold is still armed and follows the card out of the port.
+    cardTop = 2000;
+    act(() => placement.setAttribute("style", "position: absolute; top: 2000px;"));
+    await waitFor(() => expect(sheet.scrollTop).toBe(2000));
   } finally {
     view.unmount();
     restoreMatchMedia();
@@ -1031,13 +1040,13 @@ test("a stream of scrolls after one relayout does not slide the window along", a
     if (placement === null) {
       throw new Error("Expected the anchored card to be positioned by its placement wrapper");
     }
-    await waitFor(() => expect(scrollTo.mock.calls.length).toBeGreaterThan(0));
+    const sheet = screen.getByTestId("margin-sheet");
+    await waitFor(() => expect(sheet.scrollTop).toBe(900));
     await marginSettled();
 
     // One relayout, then a stream of scrolls one frame apart, so each lands inside the window the
     // one before it would have extended - a reader dragging a scrollbar the page sees no pointer
     // event for, or paging through find-in-page hits. Twelve frames is four windows' worth.
-    const sheet = screen.getByTestId("margin-sheet");
     act(() => placement.setAttribute("style", "position: absolute; top: 950px;"));
     for (const step of [1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12]) {
       sheet.scrollTop = 100 * step;
@@ -1045,12 +1054,13 @@ test("a stream of scrolls after one relayout does not slide the window along", a
       fireEvent.scroll(sheet);
       await nextFrame();
     }
-    const afterReader = scrollTo.mock.calls.length;
 
-    cardTop = 1400;
-    act(() => placement.setAttribute("style", "position: absolute; top: 1400px;"));
+    // The stream ended the hold: the card moves out of the scrollport, and the margin leaves
+    // where the reader's last scroll put it.
+    cardTop = 3000;
+    act(() => placement.setAttribute("style", "position: absolute; top: 3000px;"));
     await marginSettled();
-    expect(scrollTo.mock.calls.length).toBe(afterReader);
+    expect(sheet.scrollTop).toBe(1200);
   } finally {
     view.unmount();
     restoreMatchMedia();
@@ -1077,10 +1087,10 @@ test("a relayout's own scroll that lands after a long task leaves the hold alone
     if (placement === null) {
       throw new Error("Expected the anchored card to be positioned by its placement wrapper");
     }
-    await waitFor(() => expect(scrollTo.mock.calls.length).toBeGreaterThan(0));
+    const sheet = screen.getByTestId("margin-sheet");
+    await waitFor(() => expect(sheet.scrollTop).toBe(900));
     await marginSettled();
 
-    const sheet = screen.getByTestId("margin-sheet");
     // The relayout, the long task after it and the clamp's scroll all happen on Bun's fake
     // clock, so whatever clock the page reads at the relayout and at the scroll is that one
     // clock (its fake `performance.now()` does not carry on from the real one). The long task:
@@ -1105,11 +1115,12 @@ test("a relayout's own scroll that lands after a long task leaves the hold alone
       jest.useRealTimers();
     }
     await marginSettled();
-    const afterClamp = scrollTo.mock.calls.length;
 
-    cardTop = 1400;
-    act(() => placement.setAttribute("style", "position: absolute; top: 1400px;"));
-    await waitFor(() => expect(scrollTo.mock.calls.length).toBeGreaterThan(afterClamp));
+    // The clamp's scroll was the layout's: the hold is still armed and follows the card out of
+    // the port.
+    cardTop = 2000;
+    act(() => placement.setAttribute("style", "position: absolute; top: 2000px;"));
+    await waitFor(() => expect(sheet.scrollTop).toBe(2000));
   } finally {
     view.unmount();
     restoreMatchMedia();

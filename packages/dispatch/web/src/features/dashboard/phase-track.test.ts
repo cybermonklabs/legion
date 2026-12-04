@@ -1,25 +1,27 @@
 import { describe, expect, test } from "bun:test";
 
+import { capturedAnswer } from "../../__tests__/captured-answers";
 import type { LegionIssueResponse } from "../../api/types";
 import { PHASE_WORDS } from "../issue-page/page-words";
-import accepting from "./fixtures/legion-issue/accepting.json";
-import admitted from "./fixtures/legion-issue/admitted.json";
-import another from "./fixtures/legion-issue/another.json";
-import awaitingMerge from "./fixtures/legion-issue/awaiting_merge.json";
-import awaitingPerson from "./fixtures/legion-issue/awaiting_person.json";
-import configuredFalse from "./fixtures/legion-issue/configured-false.json";
-import done from "./fixtures/legion-issue/done.json";
-import held from "./fixtures/legion-issue/held.json";
-import implementing from "./fixtures/legion-issue/implementing.json";
-import integrating from "./fixtures/legion-issue/integrating.json";
-import merging from "./fixtures/legion-issue/merging.json";
-import planning from "./fixtures/legion-issue/planning.json";
-import retro from "./fixtures/legion-issue/retro.json";
-import reviewing from "./fixtures/legion-issue/reviewing.json";
-import stateNull from "./fixtures/legion-issue/state-null.json";
-import testing from "./fixtures/legion-issue/testing.json";
-import unrecorded from "./fixtures/legion-issue/unrecorded.json";
 import { legionRuns, type PhaseTrack, phaseTrack, TRACK_STEPS } from "./phase-track";
+
+const accepting = capturedAnswer("dashboard/legion-issue/accepting.json");
+const admitted = capturedAnswer("dashboard/legion-issue/admitted.json");
+const another = capturedAnswer("dashboard/legion-issue/another.json");
+const awaitingMerge = capturedAnswer("dashboard/legion-issue/awaiting_merge.json");
+const awaitingPerson = capturedAnswer("dashboard/legion-issue/awaiting_person.json");
+const configuredFalse = capturedAnswer("dashboard/legion-issue/configured-false.json");
+const done = capturedAnswer("dashboard/legion-issue/done.json");
+const held = capturedAnswer("dashboard/legion-issue/held.json");
+const implementing = capturedAnswer("dashboard/legion-issue/implementing.json");
+const integrating = capturedAnswer("dashboard/legion-issue/integrating.json");
+const merging = capturedAnswer("dashboard/legion-issue/merging.json");
+const planning = capturedAnswer("dashboard/legion-issue/planning.json");
+const retro = capturedAnswer("dashboard/legion-issue/retro.json");
+const reviewing = capturedAnswer("dashboard/legion-issue/reviewing.json");
+const stateNull = capturedAnswer("dashboard/legion-issue/state-null.json");
+const testing = capturedAnswer("dashboard/legion-issue/testing.json");
+const unrecorded = capturedAnswer("dashboard/legion-issue/unrecorded.json");
 
 /** One row of the plan's phase table: the body the server at this branch's head answered for
  *  the case (`fixtures/README.md`), the `configured` and `state.phase` it holds, and the track
@@ -48,30 +50,27 @@ const EACH_STEP: readonly PhaseRow[] = STEPS_MARKED.map((row) => ({
   row: `each step: ${row.phase}`,
 }));
 
+/** The captured `another` with only its phase changed to `phase`. */
+function anotherIn(phase: string): LegionIssueResponse {
+  if (another.state === null) throw new Error("the captured another.json holds no state");
+  return { ...another, state: { ...another.state, phase } };
+}
+
 /** `awaiting_children`, the phase a parent waits in while a child of it is open. No captured body
  *  holds it, so this one is the captured `another` with only its phase changed, as
  *  `waiting-items.test.ts` changes one member of a captured body for a case the seed does not
  *  hold (`fixtures/README.md`). */
-const awaitingChildren: LegionIssueResponse = {
-  ...another,
-  state: { ...another.state, phase: "awaiting_children" },
-};
+const awaitingChildren = anotherIn("awaiting_children");
 
 /** `step`, a step of a role the deployment defines, which may stand at any place of the plan, so
  *  it marks no step of the track. No captured body holds it, so this one is the captured `another`
  *  with only its phase changed, as `awaitingChildren` is. */
-const atDeploymentStep: LegionIssueResponse = {
-  ...another,
-  state: { ...another.state, phase: "step" },
-};
+const atDeploymentStep = anotherIn("step");
 
 /** `verifying`, the phase a merged issue waits in while its close is pending. No captured body
  *  holds it, so this one is the captured `another` with only its phase changed, as
  *  `awaiting_children` above is (`fixtures/README.md`). */
-const verifying: LegionIssueResponse = {
-  ...another,
-  state: { ...another.state, phase: "verifying" },
-};
+const verifying = anotherIn("verifying");
 
 const PHASE_TABLE: readonly PhaseRow[] = [
   {

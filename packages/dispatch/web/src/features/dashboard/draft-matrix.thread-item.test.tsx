@@ -35,6 +35,7 @@ import {
   REFUSED_NOTE,
   signedInAsReader,
 } from "../../__tests__/draft-matrix-fixture";
+import { seededIssue, seededOpenAsks } from "../../__tests__/fake-answers/dashboard-seed";
 import { messageCorrectionFields } from "../../__tests__/message-fixture";
 import { sentRequest, stopSend } from "../../__tests__/stop-late-write";
 import { api } from "../../api/client";
@@ -45,8 +46,6 @@ import { AppProviders } from "../issue-page/slots/stage-fixtures";
 import { warmMarkdownRenderer } from "../refs/markdown-engine";
 import { NOTHING_PUBLISHED } from "../refs/reference-names";
 import { replyRow } from "../threads/replies-fixture";
-import asksOpenBody from "./fixtures/asks-open-v2.json";
-import issueBody from "./fixtures/issue-v2.json";
 import { replySendKey, threadQuery } from "./ThreadItem";
 import type { WaitingItem } from "./useWaitingItems";
 import { WAITING_STEP, WaitingList } from "./WaitingList";
@@ -56,7 +55,7 @@ const KINDS = ["comment", "message", "ask"] as const;
 type ThreadKind = (typeof KINDS)[number];
 type Thread = Extract<WaitingItem, { kind: "thread" }>;
 
-const ISSUE = { ...(issueBody as unknown as IssueDetails), key: "ACME-1" };
+const ISSUE = { ...(seededIssue() as IssueDetails), key: "ACME-1" };
 const AUTHOR = { id: "writer", kind: "user" } as const;
 const AT = "2026-11-25T10:00:00Z";
 const REPLY_AT = "2026-11-25T11:00:00Z";
@@ -72,7 +71,7 @@ function threadItem(kind: ThreadKind, id = `${kind}-root`): Thread {
 }
 
 function question(id: string): WaitingItem {
-  const base = asksOpenBody.items[0] as unknown as AskV2;
+  const base: AskV2 = (seededOpenAsks().items ?? [])[0];
   return { ask: { ...base, id, issue_key: ISSUE.key }, at: AT, id, kind: "question" };
 }
 

@@ -14,16 +14,20 @@ import { MemoryRouter, useLocation } from "react-router-dom";
 import { commentDeliveryFields } from "../../__tests__/comment-fixture";
 import { holdNotifications } from "../../__tests__/commits";
 import { displayTree } from "../../__tests__/display-trees";
+import { whoami } from "../../__tests__/fake-answers/auth";
+import { patchedIssue } from "../../__tests__/fake-answers/issues";
 import { realClock } from "../../__tests__/fake-clock";
+import { failTransport, received, serve, serveHeld } from "../../__tests__/fake-server";
 import { nextFrame } from "../../__tests__/frames";
 import { graphNode } from "../../__tests__/graph-fixture";
 import { pressAsInputMethod } from "../../__tests__/input-method-keys";
 import { keyedAttempt } from "../../__tests__/keyed-attempt";
 import { messageCorrectionFields } from "../../__tests__/message-fixture";
+import { emptyPage } from "../../__tests__/network";
 import { answerIssuePatches } from "../../__tests__/send-answers";
 import { stopTheLateWrite } from "../../__tests__/stop-late-write";
 import { userOnFakeClock } from "../../__tests__/user";
-import { ApiError, api, NetworkError } from "../../api/client";
+import { ApiError, api } from "../../api/client";
 import { eventRefreshTargets } from "../../api/event-refresh";
 import { primarySpec } from "../../api/issue-cache";
 import { issueQuery, referenceTargetsQuery, userStateQuery } from "../../api/queries";
@@ -66,7 +70,6 @@ import { buildDispatchReference } from "../refs/routes";
 import { KeymapProvider } from "../shell/KeymapProvider";
 import { appKeymap, useKeymapScope } from "../shell/keymap";
 import { userPreferenceStorageKey } from "../shell/userPreference";
-import { SendStoppedError, stoppedWriteNote } from "../writes/keyed-write";
 import { emulateChromiumFocusFixup } from "./chromium-focus-fixup";
 import { blockedByControlName, referencedByControlName } from "./details-names";
 import { emptyDetailsReads } from "./details-reads-fixture";
@@ -318,6 +321,34 @@ function stubIssueApi() {
   };
 }
 
+/** Answers every read open Details makes of the fixture's issue through the fake server, with
+ *  `current` as the issue Dispatch holds now; `draw` updates both what the server answers next
+ *  and the query client's cached issue. */
+function serveDetailsApi(initial: IssueDetails = issue): {
+  draw: (queryClient: QueryClient, next: IssueDetails) => void;
+} {
+  let current = initial;
+  serve("get", "/auth/whoami", whoami({ login: "alice" }));
+  serve("get", "/api/v2/issues/{key}", () => current);
+  serve("get", "/api/v2/projects/{key}/architecture-sources", emptyPage);
+  serve("get", "/api/v2/reference-targets", emptyPage);
+  serve("get", "/api/v2/issues/{key}/subscribers", emptyPage);
+  serve("get", "/api/v2/issues/{key}/events", emptyPage);
+  serve("get", "/api/v2/issues/{key}/step-tasks", emptyPage);
+  serve("get", "/api/v2/issues/{key}/handoffs", emptyPage);
+  serve("get", "/api/v2/issues/{key}/asks", emptyPage);
+  serve("get", "/api/v2/issues/{key}/comments", emptyPage);
+  serve("get", "/api/v2/issues/{key}/messages", emptyPage);
+  return {
+    draw: (queryClient, next) => {
+      current = next;
+      act(() => {
+        queryClient.setQueryData(issueQuery("CORE-1").queryKey, next);
+      });
+    },
+  };
+}
+
 /** Draws `details` as the issue Dispatch holds now: the cached issue Details draws, and the
  *  answer to the issue's next read. */
 function drawIssue(
@@ -515,10 +546,9 @@ test("the blocked-by editor stays open on a refusal and says what Dispatch refus
 // as a new write, and Save does: under a key of its own, not the stopped save's.
 test("a blocked-by save the reader stopped says it may have been saved, and Save sends it anew", async () => {
   const user = userEvent.setup();
-  const { patchIssue, restore } = stubIssueApi();
-  patchIssue.mockRejectedValue(
-    new NetworkError("/api/v2/issues/CORE-1", new TypeError("Failed to fetch"))
-  );
+  const detailsApi = serveDetailsApi();
+  // Every attempt of the save meets a lost connection until the reader stops it.
+  failTransport("patch", "/api/v2/issues/{key}", "failed fetch");
   const { queryClient, unmount } = renderDetails();
 
   try {
@@ -533,9 +563,7 @@ test("a blocked-by save the reader stopped says it may have been saved, and Save
     await stopTheLateWrite(queryClient);
     const stoppedLine = screen.getByRole("alert");
     expect(stoppedLine.textContent).toBe(
-      stoppedWriteNote("what CORE-1 waits on", "saved", {
-        anew: "Saving again sends what the box holds now as a new write.",
-      })
+      "Dispatch has not confirmed what CORE-1 waits on: it may have been saved. Saving again sends what the box holds now as a new write."
     );
     expect(stoppedLine, "the stopped sentence is not marked as the page's words").toHaveAttribute(
       "data-page-chrome"
@@ -548,26 +576,33 @@ test("a blocked-by save the reader stopped says it may have been saved, and Save
       "the stopped list is no longer in the box"
     ).toBe("CORE-9");
 
-    const stoppedKey = patchIssue.mock.calls[0]?.[2].key;
-    const made = patchIssue.mock.calls.length;
-    const saved = Promise.withResolvers<Issue>();
-    patchIssue.mockImplementation(() => saved.promise);
+    const stoppedAttempts = received({ method: "patch", route: "/api/v2/issues/{key}" });
+    expect(stoppedAttempts.length).toBeGreaterThan(0);
+    const stoppedKey = stoppedAttempts[0]?.idempotencyKey;
+    expect(stoppedKey).toEqual(expect.any(String));
+    const made = stoppedAttempts.length;
+
+    const saved = serveHeld("patch", "/api/v2/issues/{key}");
     await held.click(screen.getByRole("button", { name: CONTROL_LABELS.save_blocked_by }));
-    await waitFor(() => expect(patchIssue).toHaveBeenCalledTimes(made + 1));
-    expect(patchIssue).toHaveBeenLastCalledWith("CORE-1", { blocked_by: ["CORE-9"] }, keyedAttempt);
-    expect(
-      patchIssue.mock.calls.at(-1)?.[2].key,
-      "Save asked the stopped save again under its key"
-    ).not.toBe(stoppedKey);
+    const retryRequest = await saved.arrived();
+    expect(received({ method: "patch", route: "/api/v2/issues/{key}" }).length).toBe(made + 1);
+    expect(retryRequest.params).toEqual({ key: "CORE-1" });
+    expect(retryRequest.body).toEqual({ blocked_by: ["CORE-9"] });
+    expect(retryRequest.idempotencyKey).toEqual(expect.any(String));
+    expect(retryRequest.idempotencyKey, "Save asked the stopped save again under its key").not.toBe(
+      stoppedKey
+    );
     // The new save lands, which closes the editor.
-    await act(async () => saved.resolve(narrowIssue({ ...issue, blocked_by: ["CORE-9"] })));
+    const updated: IssueDetails = { ...issue, blocked_by: ["CORE-9"] };
+    detailsApi.draw(queryClient, updated);
+    saved.release(patchedIssue(narrowIssue(updated)));
     await waitFor(() =>
       expect(screen.queryByLabelText("Issues CORE-1 waits on")).not.toBeInTheDocument()
     );
+    expect(await screen.findByRole("link", { name: "CORE-9" })).toBeInTheDocument();
   } finally {
     realClock();
     unmount();
-    restore();
   }
 });
 
@@ -3783,25 +3818,30 @@ const orphan: IssueDetails = {
 // it, though the reader pressed nothing.
 test("a value set elsewhere for Add's last entry shuts its open menu, so Add comes back with its menu closed", async () => {
   const user = userEvent.setup();
-  const { getIssue, restore } = stubIssueApi();
-  // The Advances row reads the priorities, to name the one the issue advances.
-  const priorities = spyOn(api, "listPriorities").mockResolvedValue(noLivePriorities);
-  getIssue.mockResolvedValue(orphan);
+  const detailsApi = serveDetailsApi(orphan);
   const { queryClient, unmount } = renderDetails();
 
   try {
     await screen.findByRole("link", { name: "CORE-3" });
-    await waitFor(() => expect(priorities).toHaveBeenCalled());
-    await expectAddMenuShut(user, getIssue, queryClient, {
-      away: { ...orphan, parent: "CORE-2" },
-      back: orphan,
-      change: "the parent",
-      entries: [PROPERTY_LABELS.parent],
-    });
+    await waitFor(() =>
+      expect(received({ method: "get", route: "/api/v2/priorities" }).length).toBe(1)
+    );
+    await user.click(await screen.findByRole("button", { name: CONTROL_LABELS.add }));
+    const menu = await screen.findByRole("menu", { name: CONTROL_LABELS.add });
+    expect(
+      within(menu)
+        .getAllByRole("menuitem")
+        .map((entry) => entry.textContent),
+      `Add lists other than ${PROPERTY_LABELS.parent}`
+    ).toEqual([PROPERTY_LABELS.parent]);
+    detailsApi.draw(queryClient, { ...orphan, parent: "CORE-2" });
+    await waitFor(() => expect(addMenuControl(), "the parent left Add on the page").toBeNull());
+    detailsApi.draw(queryClient, orphan);
+    const add = await screen.findByRole("button", { name: CONTROL_LABELS.add });
+    expect(add, "Add came back with its menu open").toHaveAttribute("aria-expanded", "false");
+    expect(screen.queryByRole("menu"), "Add came back with its menu drawn").not.toBeInTheDocument();
   } finally {
     unmount();
-    priorities.mockRestore();
-    restore();
   }
 });
 
@@ -5632,10 +5672,9 @@ test("a repository refused because the issue closed is said without Retry", asyn
 // rather than offer that Retry.
 test("a stopped repository pick offers its Retry while the issue is open, and says it is closed once it is", async () => {
   const user = userEvent.setup();
-  const { getIssue, patchIssue, restore } = stubIssueApi();
-  patchIssue.mockRejectedValue(
-    new NetworkError("/api/v2/issues/CORE-1", new TypeError("Failed to fetch"))
-  );
+  const detailsApi = serveDetailsApi();
+  // Every attempt of the save meets a lost connection until the reader stops it.
+  failTransport("patch", "/api/v2/issues/{key}", "failed fetch");
   const { queryClient, unmount } = renderDetails();
 
   try {
@@ -5651,26 +5690,25 @@ test("a stopped repository pick offers its Retry while the issue is open, and sa
     await stopTheLateWrite(queryClient);
     const row = detailsRow(PROPERTY_LABELS.repository);
     expect(within(row).getByRole("alert").textContent).toBe(
-      stoppedWriteNote("the repository of CORE-1", "saved", {
-        stopped: new SendStoppedError(),
-      })
+      "Dispatch has not confirmed the repository of CORE-1: it may have been saved. Retry asks again under the same key, so it is saved at most once if you retry within 24 hours of the first try. After that Dispatch no longer knows the key: a Retry is a new write and may be saved twice."
     );
     expect(within(row).queryByRole("button", { name: CONTROL_LABELS.retry })).not.toBeNull();
+    const patches = received({ method: "patch", route: "/api/v2/issues/{key}" });
+    expect(patches.length).toBeGreaterThan(0);
+    expect(patches[0]?.body).toEqual({ repo: "acme/web" });
+    expect(patches[0]?.idempotencyKey).toEqual(expect.any(String));
 
-    drawIssue(getIssue, queryClient, closedIssue);
+    detailsApi.draw(queryClient, closedIssue);
     expect(
       within(row).getByRole("alert").textContent,
       "the stopped pick's line on a closed issue offers a Retry the row does not draw"
     ).toBe(
-      stoppedWriteNote("the repository of CORE-1", "saved", {
-        anew: "The issue is closed, so the repository cannot be saved again.",
-      })
+      "Dispatch has not confirmed the repository of CORE-1: it may have been saved. The issue is closed, so the repository cannot be saved again."
     );
     expect(within(row).queryByRole("button", { name: CONTROL_LABELS.retry })).toBeNull();
   } finally {
     realClock();
     unmount();
-    restore();
   }
 });
 
@@ -6604,10 +6642,9 @@ test("a parent Dispatch refuses is said in the Parent row with Dispatch's reason
 // says the issue is closed rather than offer that save.
 test("a stopped parent save says it can be saved anew while the issue is open, and that it is closed once it is", async () => {
   const user = userEvent.setup();
-  const { getIssue, patchIssue, restore } = stubIssueApi();
-  patchIssue.mockRejectedValue(
-    new NetworkError("/api/v2/issues/CORE-1", new TypeError("Failed to fetch"))
-  );
+  const detailsApi = serveDetailsApi();
+  // Every attempt of the save meets a lost connection until the reader stops it.
+  failTransport("patch", "/api/v2/issues/{key}", "failed fetch");
   const { queryClient, unmount } = renderDetails();
 
   try {
@@ -6625,24 +6662,23 @@ test("a stopped parent save says it can be saved anew while the issue is open, a
     const line = () =>
       detailsRow(PROPERTY_LABELS.parent).querySelector(`#${PARENT_ERROR_ID}`)?.textContent;
     expect(line()).toBe(
-      stoppedWriteNote("the new parent", "saved", {
-        anew: "Saving it again sends it as a new write.",
-      })
+      "Dispatch has not confirmed the new parent: it may have been saved. Saving it again sends it as a new write."
     );
+    const patches = received({ method: "patch", route: "/api/v2/issues/{key}" });
+    expect(patches.length).toBeGreaterThan(0);
+    expect(patches[0]?.body).toEqual({ parent: "CORE-9" });
+    expect(patches[0]?.idempotencyKey).toEqual(expect.any(String));
 
-    drawIssue(getIssue, queryClient, closedIssue);
+    detailsApi.draw(queryClient, closedIssue);
     expect(
       line(),
       "the stopped save's line on a closed issue offers a save the row does not draw"
     ).toBe(
-      stoppedWriteNote("the new parent", "saved", {
-        anew: "The issue is closed, so the parent cannot be saved again.",
-      })
+      "Dispatch has not confirmed the new parent: it may have been saved. The issue is closed, so the parent cannot be saved again."
     );
   } finally {
     realClock();
     unmount();
-    restore();
   }
 });
 
@@ -6697,11 +6733,10 @@ test("a route Dispatch refuses is said in the Messages go to row with Dispatch's
 // cannot be saved again, as the parent's and the repository's lines say.
 test("a route save the reader stopped says in its row that it may have been saved, not that it failed, and that the issue is closed once it is", async () => {
   const user = userEvent.setup();
-  const { getIssue, patchIssue, restore } = stubIssueApi();
+  const detailsApi = serveDetailsApi();
   const route = "role:legion-controller-core";
-  patchIssue.mockRejectedValue(
-    new NetworkError("/api/v2/issues/CORE-1", new TypeError("Failed to fetch"))
-  );
+  // Every attempt of the save meets a lost connection until the reader stops it.
+  failTransport("patch", "/api/v2/issues/{key}", "failed fetch");
   const { queryClient, unmount } = renderDetails();
 
   try {
@@ -6712,29 +6747,28 @@ test("a route save the reader stopped says in its row that it may have been save
     await userOnFakeClock().click(screen.getByRole("button", { name: CONTROL_LABELS.save_route }));
     await stopTheLateWrite(queryClient);
     expect(within(rowAt("route")).getByRole("alert").textContent).toBe(
-      stoppedWriteNote("this change to the issue", "saved", {
-        anew: "Retry sends what the field holds now as a new write.",
-      })
+      "Dispatch has not confirmed this change to the issue: it may have been saved. Retry sends what the field holds now as a new write."
     );
     expect(
       within(rowAt("route")).queryByRole("button", { name: CONTROL_LABELS.retry }),
       "the sentence names a Retry the row does not offer"
     ).not.toBeNull();
+    const patches = received({ method: "patch", route: "/api/v2/issues/{key}" });
+    expect(patches.length).toBeGreaterThan(0);
+    expect(patches[0]?.body).toEqual({ route });
+    expect(patches[0]?.idempotencyKey).toEqual(expect.any(String));
 
-    drawIssue(getIssue, queryClient, closedIssue);
+    detailsApi.draw(queryClient, closedIssue);
     expect(
       within(rowAt("route")).getByRole("alert").textContent,
       "the stopped save's line on a closed issue names a Retry the row does not draw"
     ).toBe(
-      stoppedWriteNote("this change to the issue", "saved", {
-        anew: "The issue is closed, so the route cannot be saved again.",
-      })
+      "Dispatch has not confirmed this change to the issue: it may have been saved. The issue is closed, so the route cannot be saved again."
     );
     expect(within(rowAt("route")).queryByRole("button", { name: CONTROL_LABELS.retry })).toBeNull();
   } finally {
     realClock();
     unmount();
-    restore();
   }
 });
 

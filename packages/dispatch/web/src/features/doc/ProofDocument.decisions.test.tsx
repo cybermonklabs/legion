@@ -5,13 +5,12 @@ import { type Node as ProseMirrorNode, Schema } from "prosemirror-model";
 
 import { commentDeliveryFields } from "../../__tests__/comment-fixture";
 import { keyedAttempt } from "../../__tests__/keyed-attempt";
-import { answerRequests } from "../../__tests__/network";
 import {
   answerTextReadsWithTheSeededText,
   artifact,
   createQueryClient,
-  documentSurfaceHandlers,
   renderProofDocument,
+  serveDocumentSurface,
 } from "../../__tests__/proof-document";
 import { answerQuestionOf, NAMED_QUESTION } from "../../__tests__/question-answers";
 import { api } from "../../api/client";
@@ -36,7 +35,7 @@ let issueAskRows: AskV2[] = [];
 
 beforeEach(() => {
   issueAskRows = [];
-  answerRequests(...documentSurfaceHandlers({ asks: () => issueAskRows }));
+  serveDocumentSurface({ asks: () => issueAskRows });
 });
 
 // ---------------------------------------------------------------------------------------------

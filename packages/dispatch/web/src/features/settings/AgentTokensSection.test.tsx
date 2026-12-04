@@ -5,11 +5,11 @@ import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import { act, cleanup, fireEvent, render, screen, waitFor, within } from "@testing-library/react";
 import type { UserEvent } from "@testing-library/user-event";
 import userEvent from "@testing-library/user-event";
-import { http } from "msw";
 import { realClock, settle, tick } from "../../__tests__/fake-clock";
+import { received, serve, serveError, serveHeld } from "../../__tests__/fake-server";
 import { pressHeld } from "../../__tests__/held-press";
 import { keyedAttempt } from "../../__tests__/keyed-attempt";
-import { answerRequests } from "../../__tests__/network";
+import { emptyPage } from "../../__tests__/network";
 import { stopTheLateWrite } from "../../__tests__/stop-late-write";
 import { TABLE_SHELL } from "../../__tests__/table-shell";
 import { userOnFakeClock } from "../../__tests__/user";
@@ -21,7 +21,6 @@ import type {
   DispatchTokenScope,
 } from "../../api/types";
 import { warmMarkdownRenderer } from "../refs/markdown-engine";
-import { SendStoppedError, stoppedWriteNote } from "../writes/keyed-write";
 import { AgentTokensSection } from "./AgentTokensSection";
 
 // The rows draw through the shared renderer, whose Markdown engine loads lazily, and they run in
@@ -378,9 +377,10 @@ const SETUP: Record<string, readonly DispatchTokenScope[]> = {
   "person,read": ["approve", "read"],
 };
 
-/** The Settings token section listing `listed`, none unless given, its mint form at its start. */
+/** The Settings token section listing `listed`, none unless given, as the fake server answers its
+ *  list read, its mint form at its start. */
 function renderMintForm(listed: AgentToken[] = []): () => void {
-  const listAgentTokens = spyOn(api, "listAgentTokens").mockResolvedValue(listed);
+  serve("get", "/api/v2/me/agent-tokens", { ...emptyPage, items: listed, total: listed.length });
   const queryClient = new QueryClient({ defaultOptions: { queries: { retry: false } } });
   render(
     <QueryClientProvider client={queryClient}>
@@ -390,7 +390,6 @@ function renderMintForm(listed: AgentToken[] = []): () => void {
   return () => {
     cleanup();
     queryClient.clear();
-    listAgentTokens.mockRestore();
   };
 }
 
@@ -406,38 +405,36 @@ const NAMES_P0: WhoamiAnswer = { scopes: ["person", "approve", "p0"] };
 const NAMES_NO_P0: WhoamiAnswer = { scopes: ["person", "approve"] };
 
 /**
- * Answers the row's `GET /api/v2/me` with `answer` at the test network layer, and counts the
- * reads that reached it. A `held` answer is given only once `release` is called, so the page reads
- * it as a read still out until then; a row that holds it releases it in its `finally`, given or
- * not.
+ * Answers the row's `GET /api/v2/me` with `answer` on the fake server, every read of it. A `held`
+ * answer of scopes is given only once `release` is called, so the page reads it as a read still
+ * out until then; a row that holds it releases it in its `finally`, given or not. A failure is
+ * given at once.
  */
 function answerWhoami(
   answer: WhoamiAnswer,
   { held = false }: { held?: boolean } = {}
-): { asked: () => number; release: () => void } {
-  let asked = 0;
+): { release: () => void } {
   const gate = Promise.withResolvers<void>();
   if (!held) gate.resolve();
-  answerRequests(
-    http.get("/api/v2/me", async () => {
-      asked += 1;
+  if (answer === "failed") {
+    serveError("get", "/api/v2/me", 500, { code: "INTERNAL", error: "the server failed" });
+  } else {
+    serve("get", "/api/v2/me", async () => {
       await gate.promise;
-      return answer === "failed"
-        ? Response.json({ code: "INTERNAL", error: "the server failed" }, { status: 500 })
-        : Response.json({
-            cut: null,
-            kind: "user",
-            person: "alice",
-            project: null,
-            project_scope: null,
-            scopes: [...answer.scopes],
-            service: null,
-            session: null,
-            sign_in_required: false,
-          });
-    })
-  );
-  return { asked: () => asked, release: () => gate.resolve() };
+      return {
+        cut: null,
+        kind: "user" as const,
+        person: "alice",
+        project: null,
+        project_scope: null,
+        scopes: [...answer.scopes],
+        service: null,
+        session: null,
+        sign_in_required: false,
+      };
+    });
+  }
+  return { release: () => gate.resolve() };
 }
 
 // The mint form's state table, one test a row: from the state the row names, the one press it
@@ -678,15 +675,42 @@ const holdsP0: AgentToken = {
   scopes: ["person", "approve", "p0"],
 };
 
-/** The mint, answered as Dispatch answers one: a new token holding the scopes the mint named. */
-function answerMints(): Mock<typeof api.createAgentToken> {
-  return spyOn(api, "createAgentToken").mockImplementation(async (input) => ({
+/** Answers each mint as Dispatch answers one: a new token holding the scopes the mint named. */
+function serveMints(): void {
+  serve("post", "/api/v2/me/agent-tokens", ({ body }) => ({
     ...token,
     id: "22222222-2222-2222-2222-222222222222",
-    name: input.name,
-    scopes: input.scopes ?? null,
+    name: body.name,
+    scopes: body.scopes ?? null,
     token: MINTED,
   }));
+}
+
+/** Each mint the fake server received, in order: its body, and whether it went under a key
+ *  (`Idempotency-Key`), as every attempt of a press does. */
+function mints() {
+  return received({ method: "post", route: "/api/v2/me/agent-tokens" }).map(
+    ({ body, idempotencyKey }) => ({ body, keyed: idempotencyKey !== undefined })
+  );
+}
+
+/** Answers each change of a token's scopes as Dispatch answers one, `base` holding the scopes the
+ *  change named, and returns what reads each change the fake server received, in order: the
+ *  token, the body, and whether it went under a key. */
+function serveScopeChanges(base: AgentToken) {
+  serve("patch", "/api/v2/me/agent-tokens/{id}", ({ body, params }) => ({
+    ...base,
+    id: params.id,
+    scopes: body.scopes ?? null,
+  }));
+  return () =>
+    received({ method: "patch", route: "/api/v2/me/agent-tokens/{id}" }).map(
+      ({ body, idempotencyKey, params }) => ({
+        body,
+        id: params.id,
+        keyed: idempotencyKey !== undefined,
+      })
+    );
 }
 
 /** Writes `label` in the mint form and presses New token. */
@@ -715,17 +739,16 @@ test("once whoami names p0, the mint form draws Set P0, clear, with the line say
 test("while whoami has not answered, the mint form draws no Set P0 and mints person and approve; once it names p0, the box is drawn, clear", async () => {
   const user = userEvent.setup();
   const whoami = answerWhoami(NAMES_P0, { held: true });
-  const createAgentToken = answerMints();
+  serveMints();
   const restore = renderMintForm();
 
   try {
     expect(setP0Box("new token")).toBeNull();
     await pressNewToken(user, "reviewer");
     await waitFor(() =>
-      expect(createAgentToken).toHaveBeenCalledWith(
-        { name: "reviewer", scopes: ["person", "approve"] },
-        keyedAttempt
-      )
+      expect(mints()).toEqual([
+        { body: { name: "reviewer", scopes: ["person", "approve"] }, keyed: true },
+      ])
     );
     await screen.findByText(MINTED);
     expect(setP0Box("new token")).toBeNull();
@@ -736,7 +759,6 @@ test("while whoami has not answered, the mint form draws no Set P0 and mints per
   } finally {
     restore();
     whoami.release();
-    createAgentToken.mockRestore();
   }
 });
 
@@ -749,13 +771,18 @@ for (const [state, answer] of [
 ] as const) {
   test(`a whoami that ${state} draws no Set P0 on the mint form or on a token's row, and the form still mints person and approve with nothing else on the page broken`, async () => {
     const user = userEvent.setup();
-    const whoami = answerWhoami(answer);
-    const createAgentToken = answerMints();
+    answerWhoami(answer);
+    serveMints();
     const restore = renderMintForm([token]);
 
     try {
       await screen.findByRole("cell", { name: "dsp_AbCdEf12…" });
-      await waitFor(() => expect(whoami.asked(), "the reads of GET /api/v2/me").toBeGreaterThan(0));
+      await waitFor(() =>
+        expect(
+          received({ method: "get", route: "/api/v2/me" }).length,
+          "the reads of GET /api/v2/me"
+        ).toBeGreaterThan(0)
+      );
       expect(setP0Box("new token")).toBeNull();
       expect(setP0Box("architect")).toBeNull();
       expect(box("Act as you", "architect").checked).toBe(true);
@@ -763,10 +790,9 @@ for (const [state, answer] of [
 
       await pressNewToken(user, "reviewer");
       await waitFor(() =>
-        expect(createAgentToken).toHaveBeenCalledWith(
-          { name: "reviewer", scopes: ["person", "approve"] },
-          keyedAttempt
-        )
+        expect(mints()).toEqual([
+          { body: { name: "reviewer", scopes: ["person", "approve"] }, keyed: true },
+        ])
       );
       await screen.findByText(MINTED);
       expect(setP0Box("new token")).toBeNull();
@@ -776,7 +802,6 @@ for (const [state, answer] of [
       expect(screen.queryByRole("alert")).not.toBeInTheDocument();
     } finally {
       restore();
-      createAgentToken.mockRestore();
     }
   });
 }
@@ -784,7 +809,7 @@ for (const [state, answer] of [
 test("with whoami naming p0, ticking Set P0 and pressing New token sends person, approve and p0", async () => {
   const user = userEvent.setup();
   answerWhoami(NAMES_P0);
-  const createAgentToken = answerMints();
+  serveMints();
   const restore = renderMintForm();
 
   try {
@@ -792,15 +817,13 @@ test("with whoami naming p0, ticking Set P0 and pressing New token sends person,
     expect(formHolds()).toEqual(["person", "approve", "p0"]);
     await pressNewToken(user, "planner");
     await waitFor(() =>
-      expect(createAgentToken).toHaveBeenCalledWith(
-        { name: "planner", scopes: ["person", "approve", "p0"] },
-        keyedAttempt
-      )
+      expect(mints()).toEqual([
+        { body: { name: "planner", scopes: ["person", "approve", "p0"] }, keyed: true },
+      ])
     );
     await screen.findByText(MINTED);
   } finally {
     restore();
-    createAgentToken.mockRestore();
   }
 });
 
@@ -809,9 +832,7 @@ test("with whoami naming p0, ticking Set P0 and pressing New token sends person,
 test("with whoami naming p0, a writing token's row shows Set P0 as the token holds it, and ticking it sends the token's whole set with p0", async () => {
   const user = userEvent.setup();
   answerWhoami(NAMES_P0);
-  const setAgentTokenScopes = spyOn(api, "setAgentTokenScopes").mockImplementation(
-    async (id: string, scopes: DispatchScope[]) => ({ ...token, id, scopes })
-  );
+  const scopeChanges = serveScopeChanges(token);
   const restore = renderMintForm([token, holdsP0]);
 
   try {
@@ -821,19 +842,17 @@ test("with whoami naming p0, a writing token's row shows Set P0 as the token hol
 
     await user.click(architect);
     await waitFor(() =>
-      expect(setAgentTokenScopes).toHaveBeenCalledWith(
-        token.id,
-        ["person", "approve", "p0"],
-        keyedAttempt
-      )
+      expect(scopeChanges()).toEqual([
+        { body: { scopes: ["person", "approve", "p0"] }, id: token.id, keyed: true },
+      ])
     );
     await waitFor(() => expect(setP0Box("architect")?.checked).toBe(true));
     expect(box("Act as you", "architect").checked).toBe(true);
     expect(box("Approve and control credentials", "architect").checked).toBe(true);
-    for (const call of setAgentTokenScopes.mock.calls) expect(call[1]).not.toContain("read");
+    // No other change went out: the one above sent the token's whole set, with no `read`.
+    expect(scopeChanges()).toHaveLength(1);
   } finally {
     restore();
-    setAgentTokenScopes.mockRestore();
   }
 });
 
@@ -848,21 +867,26 @@ for (const [state, answer, held] of [
   test(`while whoami ${state}, the row of a token holding p0 draws no Set P0, and clearing Approve sends person and p0`, async () => {
     const user = userEvent.setup();
     const whoami = answerWhoami(answer, { held });
-    const setAgentTokenScopes = spyOn(api, "setAgentTokenScopes").mockImplementation(
-      async (id: string, scopes: DispatchScope[]) => ({ ...holdsP0, id, scopes })
-    );
+    const scopeChanges = serveScopeChanges(holdsP0);
     const restore = renderMintForm([holdsP0]);
 
     try {
       await screen.findByRole("cell", { name: "dsp_PlNr5678…" });
       // The read is in the state the test names: asked, and held, answered or failed.
-      await waitFor(() => expect(whoami.asked(), "the reads of GET /api/v2/me").toBeGreaterThan(0));
+      await waitFor(() =>
+        expect(
+          received({ method: "get", route: "/api/v2/me" }).length,
+          "the reads of GET /api/v2/me"
+        ).toBeGreaterThan(0)
+      );
       expect(setP0Box("planner")).toBeNull();
       expect(box("Approve and control credentials", "planner").checked).toBe(true);
 
       await user.click(box("Approve and control credentials", "planner"));
       await waitFor(() =>
-        expect(setAgentTokenScopes).toHaveBeenCalledWith(holdsP0.id, ["person", "p0"], keyedAttempt)
+        expect(scopeChanges()).toEqual([
+          { body: { scopes: ["person", "p0"] }, id: holdsP0.id, keyed: true },
+        ])
       );
       await waitFor(() =>
         expect(box("Approve and control credentials", "planner").checked).toBe(false)
@@ -872,7 +896,6 @@ for (const [state, answer, held] of [
     } finally {
       restore();
       whoami.release();
-      setAgentTokenScopes.mockRestore();
     }
   });
 }
@@ -905,21 +928,20 @@ test("with whoami naming p0, a read-only token's row offers no Set P0 box", asyn
 test("with whoami naming p0, the mint form after a mint with Set P0 ticked is back at person and approve, with Set P0 clear", async () => {
   const user = userEvent.setup();
   answerWhoami(NAMES_P0);
-  const createAgentToken = answerMints();
+  serveMints();
   const restore = renderMintForm();
 
   try {
     await user.click(await drawnSetP0Box("new token"));
     expect(formHolds()).toEqual(["person", "approve", "p0"]);
     await pressNewToken(user, "planner");
-    await waitFor(() => expect(createAgentToken).toHaveBeenCalledTimes(1));
+    await waitFor(() => expect(mints()).toHaveLength(1));
     await screen.findByText(MINTED);
 
     await waitFor(() => expect(formHolds()).toEqual(["person", "approve"]));
     expect(setP0Box("new token")?.checked).toBe(false);
   } finally {
     restore();
-    createAgentToken.mockRestore();
   }
 });
 
@@ -929,10 +951,12 @@ function madeAt(id: string, name: string, offsetMs: number): AgentToken {
   return { ...token, created_at: new Date(Date.now() + offsetMs).toISOString(), id, name };
 }
 
-/** The Settings token section, its mint answered `409 KEY_COMMITTED` and its list then read as
- *  `listed`; the list read before the press holds those of `listed` made before it, which the page
- *  tells apart from the lost mint's by id. `confirmAnswers` answers each `window.confirm` in
- *  turn, and `boxes` are the mint form's boxes pressed before New token. */
+/** The Settings token section, its list read and its writes answered by the fake server: its
+ *  mint answered `409 KEY_COMMITTED` and its list then read as `listed`; the list read before the
+ *  press holds those of `listed` made before it, which the page tells apart from the lost mint's
+ *  by id. Each mint after the lost one is answered with a token `dsp_replacement` holding the
+ *  scopes it named, and each revoke as Dispatch answers one. `confirmAnswers` answers each
+ *  `window.confirm` in turn, and `boxes` are the mint form's boxes pressed before New token. */
 async function mintLostWith(
   user: UserEvent,
   listed: AgentToken[],
@@ -940,16 +964,25 @@ async function mintLostWith(
   boxes: readonly DispatchTokenScope[] = []
 ) {
   const now = Date.now();
-  const listAgentTokens = spyOn(api, "listAgentTokens")
-    .mockResolvedValueOnce(listed.filter((made) => Date.parse(made.created_at) <= now))
-    .mockResolvedValue(listed);
-  // Held, and given inside `act` after the press, as docs/testing.md ("The act rule of a Dispatch
+  const before = listed.filter((made) => Date.parse(made.created_at) <= now);
+  serve(
+    "get",
+    "/api/v2/me/agent-tokens",
+    { ...emptyPage, items: before, total: before.length },
+    { once: true }
+  );
+  serve("get", "/api/v2/me/agent-tokens", { ...emptyPage, items: listed, total: listed.length });
+  // Held, and given inside `act` once it is out, as docs/testing.md ("The act rule of a Dispatch
   // unit test") says.
-  const lostMint = Promise.withResolvers<never>();
-  const createAgentToken = spyOn(api, "createAgentToken")
-    .mockReturnValueOnce(lostMint.promise)
-    .mockResolvedValue({ ...token, id: "replacement", name: "reviewer", token: "dsp_replacement" });
-  const revokeAgentToken = spyOn(api, "revokeAgentToken").mockResolvedValue();
+  const lostMint = serveHeld("post", "/api/v2/me/agent-tokens");
+  serve("post", "/api/v2/me/agent-tokens", ({ body }) => ({
+    ...token,
+    id: "replacement",
+    name: body.name,
+    scopes: body.scopes ?? null,
+    token: "dsp_replacement",
+  }));
+  serve("delete", "/api/v2/me/agent-tokens/{id}", undefined);
   const asked: string[] = [];
   const originalConfirm = window.confirm;
   window.confirm = (message?: string) => {
@@ -970,25 +1003,29 @@ async function mintLostWith(
   await user.paste("reviewer");
   for (const scope of boxes) await user.click(box(LABELS[scope], "new token"));
   await user.click(screen.getByRole("button", { name: "New token" }));
-  await act(async () => {
-    lostMint.reject(new ApiError(409, { code: "KEY_COMMITTED", error: "already made" }));
-  });
+  await waitFor(() => expect(mints()).toHaveLength(1));
+  await act(async () =>
+    lostMint.release({ code: "KEY_COMMITTED", error: "already made" }, { status: 409 })
+  );
   await screen.findByTestId("landed-without-answer");
   return {
     asked,
-    createAgentToken,
     label,
     restore: () => {
       cleanup();
       queryClient.clear();
       window.confirm = originalConfirm;
-      listAgentTokens.mockRestore();
-      createAgentToken.mockRestore();
-      revokeAgentToken.mockRestore();
     },
-    revokeAgentToken,
     user,
   };
+}
+
+/** Each revoke the fake server received, in order: the token, and whether it went under a key
+ *  (`Idempotency-Key`), as every attempt of a press does. */
+function revokes() {
+  return received({ method: "delete", route: "/api/v2/me/agent-tokens/{id}" }).map(
+    ({ idempotencyKey, params }) => ({ id: params.id, keyed: idempotencyKey !== undefined })
+  );
 }
 
 /** What the replace offer asks before it revokes `made`. */
@@ -1016,32 +1053,28 @@ test("a mint answered KEY_COMMITTED offers the one token made since the press, c
     // The form submitted with no control pressed: user-event has no form for submit.
     fireEvent.submit(page.label.closest("form") as HTMLFormElement);
     await tick(20);
-    expect(page.createAgentToken).toHaveBeenCalledTimes(1);
+    expect(mints()).toHaveLength(1);
 
     const replace = await screen.findByRole("button", { name: "Revoke it and mint another" });
     // Cancelled: nothing revoked.
     await page.user.click(replace);
     expect(page.asked).toEqual([confirmFor(lost)]);
     await tick(20);
-    expect(page.revokeAgentToken).not.toHaveBeenCalled();
+    expect(revokes()).toEqual([]);
 
     // The revoke's answer is held as the lost mint's was, and given inside `act` once it is out.
-    const revoked = Promise.withResolvers<void>();
-    page.revokeAgentToken.mockReturnValueOnce(revoked.promise);
+    const revoked = serveHeld("delete", "/api/v2/me/agent-tokens/{id}");
     await page.user.click(replace);
-    await waitFor(() => expect(page.revokeAgentToken).toHaveBeenCalledWith(lost.id, keyedAttempt));
-    await act(async () => {
-      revoked.resolve();
-    });
-    await waitFor(() => expect(page.createAgentToken).toHaveBeenCalledTimes(2));
-    // The replacement holds what the lost token held.
-    expect(page.createAgentToken.mock.calls[1]?.[0]).toEqual({
-      name: "reviewer",
-      scopes: ["person", "approve"],
-    });
+    await waitFor(() => expect(revokes()).toEqual([{ id: lost.id, keyed: true }]));
+    await act(async () => revoked.release(undefined));
     expect(await screen.findByText("dsp_replacement")).toBeDefined();
+    // The replacement holds what the lost token held.
+    expect(mints().map(({ body }) => body)).toEqual([
+      { name: "reviewer", scopes: ["person", "approve"] },
+      { name: "reviewer", scopes: ["person", "approve"] },
+    ]);
     expect(screen.queryByTestId("landed-without-answer")).not.toBeInTheDocument();
-    expect(page.revokeAgentToken).toHaveBeenCalledTimes(1);
+    expect(revokes()).toHaveLength(1);
   } finally {
     realClock();
     page.restore();
@@ -1068,7 +1101,7 @@ test("a lost mint with no token made since the press says so and revokes nothing
       screen.queryByRole("button", { name: /^Revoke the one created/ })
     ).not.toBeInTheDocument();
     expect(page.asked).toEqual([]);
-    expect(page.revokeAgentToken).not.toHaveBeenCalled();
+    expect(revokes()).toEqual([]);
   } finally {
     page.restore();
   }
@@ -1099,9 +1132,10 @@ test("a lost mint with several tokens made since the press lists them and revoke
 
     await page.user.click(picks[1] as HTMLElement);
     expect(page.asked).toEqual([confirmFor(first)]);
-    await waitFor(() => expect(page.revokeAgentToken).toHaveBeenCalledWith(first.id, keyedAttempt));
-    await waitFor(() => expect(page.createAgentToken).toHaveBeenCalledTimes(2));
-    expect(page.revokeAgentToken).toHaveBeenCalledTimes(1);
+    await waitFor(() => expect(revokes()).toEqual([{ id: first.id, keyed: true }]));
+    expect(await screen.findByText("dsp_replacement")).toBeDefined();
+    expect(mints()).toHaveLength(2);
+    expect(revokes()).toHaveLength(1);
   } finally {
     page.restore();
   }
@@ -1169,19 +1203,18 @@ test.each([
     const listed = made.map((id, index) => madeAt(id, "reviewer", 60_000 * (index + 1)));
     const page = await mintLostWith(userEvent.setup(), [...listed, token], [true]);
     // The revoke's answer, held until the case gives it inside `act`.
-    const revoked = Promise.withResolvers<void>();
-    page.revokeAgentToken.mockReturnValue(revoked.promise);
+    const revoked = serveHeld("delete", "/api/v2/me/agent-tokens/{id}");
 
     try {
       const [pressed] = await screen.findAllByRole("button", { name: new RegExp(`^${name}`) });
       if (pressed === undefined) throw new Error(`The section drew no ${name}`);
       await pressHeld(page.user, pressed, {
         name,
-        sent: () => page.revokeAgentToken.mock.calls.length,
+        sent: () => revokes().length,
       });
       expect(page.asked).toHaveLength(1);
     } finally {
-      await act(async () => revoked.resolve());
+      await act(async () => revoked.release(undefined));
       page.restore();
     }
   }
@@ -1195,19 +1228,20 @@ test("a lost read-only mint is replaced by a read-only token", async () => {
 
   try {
     // The lost mint asked for a read-only token.
-    expect(page.createAgentToken.mock.calls[0]?.[0]).toEqual({
-      name: "reviewer",
-      scopes: ["person", "read"],
-    });
+    expect(mints()).toEqual([
+      { body: { name: "reviewer", scopes: ["person", "read"] }, keyed: true },
+    ]);
     await page.user.click(
       await screen.findByRole("button", { name: "Revoke it and mint another" })
     );
-    await waitFor(() => expect(page.revokeAgentToken).toHaveBeenCalledWith(lost.id, keyedAttempt));
-    await waitFor(() => expect(page.createAgentToken).toHaveBeenCalledTimes(2));
-    expect(page.createAgentToken.mock.calls[1]?.[0]).toEqual({
-      name: "reviewer",
-      scopes: ["person", "read"],
-    });
+    // The lost token is revoked and a read-only one minted in its place, whose value is shown.
+    expect(await screen.findByText("dsp_replacement")).toBeDefined();
+    expect(screen.queryByTestId("landed-without-answer")).not.toBeInTheDocument();
+    expect(revokes()).toEqual([{ id: lost.id, keyed: true }]);
+    expect(mints()).toEqual([
+      { body: { name: "reviewer", scopes: ["person", "read"] }, keyed: true },
+      { body: { name: "reviewer", scopes: ["person", "read"] }, keyed: true },
+    ]);
   } finally {
     page.restore();
   }
@@ -1393,9 +1427,7 @@ test("a mint the reader stopped says Retry asks again under its key", async () =
     await stopTheLateWrite(queryClient);
     // The alert's paragraph, without its Retry button's name.
     expect(screen.getByRole("alert").querySelector("p")?.textContent).toBe(
-      stoppedWriteNote("the new agent token", "made", {
-        stopped: new SendStoppedError(),
-      })
+      "Dispatch has not confirmed the new agent token: it may have been made. Retry asks again under the same key, so it is made at most once if you retry within 24 hours of the first try. After that Dispatch no longer knows the key: a Retry is a new write and may be made twice."
     );
   } finally {
     realClock();

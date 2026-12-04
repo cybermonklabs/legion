@@ -2,18 +2,19 @@ import { afterEach, beforeAll, describe, expect, jest, spyOn, test } from "bun:t
 import { act, screen, waitFor, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 
+import { capturedAnswer } from "../../../__tests__/captured-answers";
 import { BODY, newQueryClient, REFUSAL } from "../../../__tests__/draft-matrix-fixture";
 import { jump, realClock } from "../../../__tests__/fake-clock";
+import { received, serve } from "../../../__tests__/fake-server";
 import { pressAsInputMethod } from "../../../__tests__/input-method-keys";
 import {
   dwellOn,
   type IntersectionControl,
   installIntersectionObserver,
 } from "../../../__tests__/intersection-observer";
-import { keyedAttempt } from "../../../__tests__/keyed-attempt";
 import { answerThreadReads } from "../../../__tests__/send-answers";
 import { api } from "../../../api/client";
-import type { CommentThreadPage, MessageThreadPage, MessageWithTrees } from "../../../api/types";
+import type { MessageWithTrees } from "../../../api/types";
 import { compareTimestamps } from "../../../lib/timestamps";
 import { calloutSuccessBg, pageHairBorder, pagePaneBg, pagePaperBg } from "../../../theme/classes";
 import {
@@ -23,15 +24,11 @@ import {
   pageLineBorder,
   pageMutedText,
 } from "../../../theme/shell-classes";
+import { markOf } from "../../agents/marks-fixture";
 import { ASK_DECLINE_WORDS } from "../../ask-body/ask-body-words";
 import { warmMarkdownRenderer } from "../../refs/markdown-engine";
 import { ANSWER_LINES, CONTROL_LABELS, THREADS_WORDS } from "../page-words";
 import { publishedNames } from "../projection-fixture";
-import asksThreadBody from "./fixtures/asks-thread.json";
-import commentsInBody from "./fixtures/comments-in.json";
-import commentsInBeforeBody from "./fixtures/comments-in-before.json";
-import messageCreatedBody from "./fixtures/message-created.json";
-import messagesInBody from "./fixtures/messages-in.json";
 import { KEY } from "./thread-fixtures";
 import { commentThreadsQuery } from "./thread-reads";
 import { answerThreads, drawThreads, stubWindow, threadsAt } from "./threads-view-fixture";
@@ -42,8 +39,10 @@ import { answerThreads, drawThreads, stubWindow, threadsAt } from "./threads-vie
  * entries are drawn through, and the link of a record on text to its node (R8).
  */
 
-const COMMENTS = (commentsInBody as unknown as CommentThreadPage).items ?? [];
-const MESSAGES = (messagesInBody as unknown as MessageThreadPage).items ?? [];
+const COMMENTS_PAGE = capturedAnswer("threads/comments-in.json");
+const COMMENTS = COMMENTS_PAGE.items ?? [];
+const MESSAGES = capturedAnswer("threads/messages-in.json").items ?? [];
+const ASKS = capturedAnswer("threads/asks-thread.json").items ?? [];
 
 /** The thread of a page whose root's words begin with `words`. */
 function commentThread(words: string) {
@@ -58,11 +57,9 @@ const REMARK = commentThread("The list should name the daemon");
 /** The reader's comment on the spec's text, also of the unread set. */
 const TEXT = commentThread("Is a tie broken by the id?");
 /** The settled question with replies, of no row of the unread set. */
-const SETTLED = asksThreadBody.items.find((row) => row.question.startsWith("Does the list keep"));
+const SETTLED = ASKS.find((row) => row.question.startsWith("Does the list keep"));
 /** The question still open, with replies, which the reader may answer or decline. */
-const OPEN_ASK = asksThreadBody.items.find((row) =>
-  row.question.startsWith("Should Waiting on me")
-);
+const OPEN_ASK = ASKS.find((row) => row.question.startsWith("Should Waiting on me"));
 /** The reader's message to the planner's role, with the planner's replies. */
 const FIRST_MESSAGE = MESSAGES.find((row) => row.body.startsWith("Can the list show"));
 
@@ -115,25 +112,34 @@ describe("the read mark (R9)", () => {
   test("a record whose newest entry stood on screen under a second sends no mark, and once it stood a second one, with the thread's id and the newest entry's time", async () => {
     const window = stubWindow(1440);
     const control = installIntersectionObserver();
-    const mark = answerThreadReads().mockResolvedValue(undefined);
     answerThreads();
+    serve("patch", "/api/v2/me/marks/{kind}/{id}", ({ body, params }) =>
+      markOf("thread", params.id, {
+        read_through: "read_through" in body ? (body.read_through ?? undefined) : undefined,
+      })
+    );
     const drawn = drawThreads(threadsAt(REMARK.id));
     try {
       const foot = await watchedFoot(control);
+      expect(opened()).toHaveTextContent(REMARK.body);
       jest.useFakeTimers();
       act(() => control.show(foot));
       act(() => {
         jest.advanceTimersByTime(999);
       });
-      expect(mark).not.toHaveBeenCalled();
+      expect(received({ method: "patch", route: "/api/v2/me/marks/{kind}/{id}" })).toEqual([]);
       await jump(1);
-      expect(mark.mock.calls).toEqual([
-        [REMARK.id, { read_through: newestOf(REMARK) }, keyedAttempt],
+      const marks = received({ method: "patch", route: "/api/v2/me/marks/{kind}/{id}" });
+      expect(marks.map(({ body, params }) => ({ body, params }))).toEqual([
+        {
+          body: { read_through: newestOf(REMARK) },
+          params: { id: REMARK.id, kind: "thread" },
+        },
       ]);
+      expect(marks[0]?.idempotencyKey).toEqual(expect.any(String));
     } finally {
       restoreClock();
       drawn.done();
-      mark.mockRestore();
       control.restore();
       window.restore();
     }
@@ -401,10 +407,10 @@ describe("the boxes and the send (R9, R11)", () => {
         within(box(root?.id ?? "") as HTMLElement).getByText(ANSWER_LINES.sending)
       ).toBeTruthy();
       expect(replyField(root?.id ?? "").value).toBe("Under the root.");
-      await act(async () => answered.resolve(messageCreatedBody as unknown as MessageWithTrees));
+      await act(async () => answered.resolve(capturedAnswer("threads/message-created.json")));
       await waitFor(() => expect(box(root?.id ?? ""), "the box stays once sent").toBeUndefined());
     } finally {
-      answered.resolve(messageCreatedBody as unknown as MessageWithTrees);
+      answered.resolve(capturedAnswer("threads/message-created.json"));
       create.mockRestore();
       drawn.done();
       window.restore();
@@ -491,7 +497,7 @@ describe("the boxes and the send (R9, R11)", () => {
     const window = stubWindow(1440);
     answerThreads({
       comments: () => ({
-        ...commentsInBody,
+        ...COMMENTS_PAGE,
         items: COMMENTS.map((row) =>
           row.id === REMARK.id
             ? {
@@ -521,8 +527,8 @@ describe("the boxes and the send (R9, R11)", () => {
     const window = stubWindow(1440);
     const sent = answerThreads();
     const user = userEvent.setup();
-    const plannerReply = SETTLED?.thread.replies[0];
-    const readerReply = SETTLED?.thread.replies[1];
+    const plannerReply = SETTLED?.thread?.replies?.[0];
+    const readerReply = SETTLED?.thread?.replies?.[1];
     const create = spyOn(api, "createComment").mockResolvedValue({
       ...(readerReply ?? {}),
       body: "Under the ask's reply.",
@@ -596,7 +602,7 @@ describe("the renderer of an entry (R9)", () => {
     const [planner] = REMARK.replies ?? [];
     answerThreads({
       comments: () => ({
-        ...commentsInBody,
+        ...COMMENTS_PAGE,
         items: COMMENTS.map((row) =>
           row.id === REMARK.id
             ? {
@@ -749,7 +755,7 @@ describe("the new page's palette (R9, root R42)", () => {
 
 /** The reader's post, whose second block the planner's reply quotes: a thread of the comment
  *  route's second page. */
-const POST = ((commentsInBeforeBody as unknown as CommentThreadPage).items ?? []).find((row) =>
+const POST = (capturedAnswer("threads/comments-in-before.json").items ?? []).find((row) =>
   row.body.startsWith("The list reads three routes")
 );
 /** The reader's message, whose second block the tester's reply quotes. */
@@ -776,7 +782,7 @@ describe("the link of a record on text to its node (R8)", () => {
       throw new Error("The fixtures hold no post with a quoting reply.");
     }
     // The post's thread stands on All's first page, so the record opens with no lookup.
-    answerThreads({ comments: () => ({ ...commentsInBody, items: [...COMMENTS, POST] }) });
+    answerThreads({ comments: () => ({ ...COMMENTS_PAGE, items: [...COMMENTS, POST] }) });
     const user = userEvent.setup();
     const drawn = drawThreads(threadsAt(quoting.id));
     try {

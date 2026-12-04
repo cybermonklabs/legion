@@ -1,30 +1,40 @@
 import { beforeAll, expect, jest, spyOn, test } from "bun:test";
 import { turn as realTurn } from "@legion/test-fixtures/fake-clock";
+import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import {
   act,
   // biome-ignore lint/style/noRestrictedImports: the bare pointer press below has no user-event form - `click` would also send the click this row proves the page has not had.
   fireEvent,
+  render,
   renderHook,
   screen,
   waitFor,
   within,
 } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
+import { MemoryRouter } from "react-router-dom";
 
 import { endAsAReload, planner } from "./__tests__/draft-matrix-fixture";
+import { asksPage } from "./__tests__/fake-answers/asks";
+import { whoami } from "./__tests__/fake-answers/auth";
 import { onRealTurns, realClock, tick } from "./__tests__/fake-clock";
+import { failTransport, received, serve } from "./__tests__/fake-server";
 import { keptWrites } from "./__tests__/kept-sends-harness";
+import { installFakeLiveSockets } from "./__tests__/live-socket-harness";
+import { emptyPage } from "./__tests__/network";
 import { answerAgentStates } from "./__tests__/send-answers";
 import { userOnFakeClock } from "./__tests__/user";
 import { wholeText } from "./__tests__/whole-text";
 import { ApiError, api, NetworkError } from "./api/client";
+import { liveSocketFor } from "./api/live-socket";
+import { AuthGate } from "./app";
 import { aliceWrite, type OtherTab, otherTab, renderApp } from "./app-sign-out-fixture";
 import { markOf } from "./features/agents/marks-fixture";
 import { unsentDraftsOf } from "./features/conversation/unsent-drafts";
 import { answerDraft, setAnswerDraft } from "./features/inbox/answer-drafts";
 import { setReplyDraft, useReplyDraft } from "./features/inbox/reply-drafts";
 import { OTHER_TABS_ANSWER_MS, type UnsentChange } from "./features/shell/sign-in-channel";
-import { SEND_DEADLINE_MS, stoppedWriteNote } from "./features/writes/keyed-write";
+import { SEND_DEADLINE_MS } from "./features/writes/keyed-write";
 import { writesOf } from "./features/writes/write-store";
 // The margin is a lazy part of the shell (`MarginColumn.tsx`), which loads it at `/` too. No row
 // here reads it, and a load that lands between two `act` scopes of a row is React's report of a
@@ -139,34 +149,60 @@ test("a sign-out discards only once Dispatch answers it, and one that fails keep
 // not: so it does not say the person is still signed in. It says Dispatch has not confirmed the
 // sign-out, that every change is still here, and what its Retry does.
 test("a sign-out the reader stopped does not say the person is still signed in", async () => {
-  jest.useFakeTimers();
-  const user = userOnFakeClock();
-  const app = renderApp({
-    logout: () =>
-      Promise.reject(new NetworkError("/auth/logout", new TypeError("Failed to fetch"))),
-    whoAmI: async () => ({ event_head: "0", kind: "user", login: "alice" }),
-  });
+  serve("get", "/auth/whoami", whoami({ login: "alice" }));
+  serve("get", "/api/v2/asks", asksPage());
+  serve("get", "/api/v2/issues", emptyPage);
+  // A held attempt would time out inside `SEND_DEADLINE_MS` and retry, so the transport fails
+  // every attempt until the reader stops the late sign-out.
+  failTransport("post", "/auth/logout", "failed fetch");
+  const sockets = installFakeLiveSockets();
+  const originalMatchMedia = window.matchMedia;
+  window.matchMedia = (() =>
+    ({
+      addEventListener: () => {},
+      addListener: () => {},
+      dispatchEvent: () => true,
+      matches: false,
+      media: "",
+      onchange: null,
+      removeEventListener: () => {},
+      removeListener: () => {},
+    }) as MediaQueryList) as typeof window.matchMedia;
+  const queryClient = new QueryClient({ defaultOptions: { queries: { retry: false } } });
+  const view = render(
+    <MemoryRouter initialEntries={["/"]}>
+      <QueryClientProvider client={queryClient}>
+        <AuthGate />
+      </QueryClientProvider>
+    </MemoryRouter>
+  );
   try {
     await screen.findByText(wholeText("Signed in as alice"));
+    jest.useFakeTimers();
+    const user = userOnFakeClock();
     await user.click(screen.getByRole("button", { name: "Sign out" }));
-    await waitFor(() => expect(app.logout).toHaveBeenCalledTimes(1));
+    await waitFor(() =>
+      expect(received({ method: "post", route: "/auth/logout" }).length).toBeGreaterThanOrEqual(1)
+    );
     await tick(SEND_DEADLINE_MS + 1_000);
-    const late = writesOf(app.queryClient)
+    const late = writesOf(queryClient)
       .rows()
       .find((row) => row.label === "Sign out");
     expect(late?.status).toBe("late");
-    act(() => writesOf(app.queryClient).stop(late?.id ?? 0));
+    act(() => writesOf(queryClient).stop(late?.id ?? 0));
     await tick(60_000);
 
     const alert = await screen.findByRole("alert");
     expect(alert.textContent).toBe(
-      `${stoppedWriteNote("the sign-out", "made", {
-        anew: "Every change is still here. Retry ends your session, or finds it ended, and signs you out here.",
-      })} Retry`
+      "Dispatch has not confirmed the sign-out: it may have been made. Every change is still here. Retry ends your session, or finds it ended, and signs you out here. Retry"
     );
   } finally {
     realClock();
-    app.teardown();
+    view.unmount();
+    liveSocketFor(queryClient).close();
+    sockets.restore();
+    window.matchMedia = originalMatchMedia;
+    queryClient.clear();
   }
 });
 

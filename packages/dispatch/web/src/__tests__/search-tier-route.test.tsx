@@ -1,43 +1,28 @@
-import { expect, spyOn, test } from "bun:test";
+import { expect, test } from "bun:test";
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import { renderHook, waitFor } from "@testing-library/react";
-import { http } from "msw";
 import type { ReactNode } from "react";
 
-import { api } from "../api/client";
-import { searchAnswer } from "../features/search/search-fixture";
 import {
   KEYSTROKE_DEBOUNCE_MS,
   MEANING_PAUSE_MS,
   useTieredSearch,
 } from "../features/search/useTieredSearch";
 import { onFakeClock, tick } from "./fake-clock";
-import { answerRequests } from "./network";
+import { received, serve } from "./fake-server";
+import { searchResponse } from "./search-fixture";
+
+/** The query of each search the fake server received, in the order the tiers asked. */
+const searches = () =>
+  received({ method: "get", route: "/api/v2/search-results" }).map(({ query }) => query);
 
 // Both tiers ask `/api/v2/search-results`, the one search route. The keystroke's tier asks for the
 // keyword leg alone (`useTieredSearch`, `keywords_only=true`), which makes no embedding call
 // behind each keystroke; the pause's tier sends the request as the chips built it, so a reader
 // who narrowed by nothing searches by meaning too wherever an embedder is configured.
 test("the keystroke tier asks for the keyword leg alone, and the pause tier for the whole search", async () => {
-  // What the two tiers asked for, in the order they were asked. Each is answered an empty page,
-  // which is all the hook needs to resolve.
-  const asked: string[] = [];
-  answerRequests(
-    http.get("/api/v2/search-results", ({ request }) => {
-      const url = new URL(request.url);
-      asked.push(`${url.pathname}${url.search}`);
-      return Response.json({
-        filters: {},
-        items: [],
-        limit: 50,
-        offset: 0,
-        query: {},
-        reachable: 0,
-        took_ms: 1,
-        total: 0,
-      });
-    })
-  );
+  // Each tier is answered a page with no hit, which is all the hook needs to resolve.
+  serve("get", "/api/v2/search-results", searchResponse([]));
 
   const client = new QueryClient({ defaultOptions: { queries: { retry: false } } });
   const wrapper = ({ children }: { children: ReactNode }): ReactNode => (
@@ -52,10 +37,7 @@ test("the keystroke tier asks for the keyword leg alone, and the pause tier for 
     // Both tiers' waits, and the answers behind them, end inside the wait's budget, which
     // `setup.ts` sets from the row's deadline.
     await waitFor(() =>
-      expect(asked).toEqual([
-        "/api/v2/search-results?q=astrolabe&keywords_only=true",
-        "/api/v2/search-results?q=astrolabe",
-      ])
+      expect(searches()).toEqual([{ keywords_only: "true", q: "astrolabe" }, { q: "astrolabe" }])
     );
   } finally {
     hook.unmount();
@@ -65,7 +47,7 @@ test("the keystroke tier asks for the keyword leg alone, and the pause tier for 
 
 test("enabling search starts both waits even when the words have not changed", async () => {
   await onFakeClock(async () => {
-    const search = spyOn(api, "search").mockResolvedValue(searchAnswer([]));
+    serve("get", "/api/v2/search-results", searchResponse([]));
     const client = new QueryClient({ defaultOptions: { queries: { retry: false } } });
     const wrapper = ({ children }: { children: ReactNode }): ReactNode => (
       <QueryClientProvider client={client}>{children}</QueryClientProvider>
@@ -76,18 +58,17 @@ test("enabling search starts both waits even when the words have not changed", a
     );
     try {
       await tick(MEANING_PAUSE_MS);
-      expect(search).not.toHaveBeenCalled();
+      expect(searches()).toEqual([]);
       hook.rerender({ enabled: true });
       await tick(0);
-      expect(search).not.toHaveBeenCalled();
+      expect(searches()).toEqual([]);
       await tick(KEYSTROKE_DEBOUNCE_MS);
-      expect(search.mock.calls.map((args) => args[1]?.keywords_only)).toEqual([true]);
+      expect(searches()).toEqual([{ keywords_only: "true", q: "astrolabe" }]);
       await tick(MEANING_PAUSE_MS - KEYSTROKE_DEBOUNCE_MS);
-      expect(search.mock.calls.map((args) => args[1]?.keywords_only)).toEqual([true, undefined]);
+      expect(searches()).toEqual([{ keywords_only: "true", q: "astrolabe" }, { q: "astrolabe" }]);
     } finally {
       hook.unmount();
       client.clear();
-      search.mockRestore();
     }
   });
 });

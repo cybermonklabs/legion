@@ -4,36 +4,33 @@ import { focusManager, QueryClient, QueryClientProvider } from "@tanstack/react-
 import { act, type RenderHookResult, renderHook } from "@testing-library/react";
 import { createElement, type ReactNode } from "react";
 
+import { capturedAnswer } from "../../../__tests__/captured-answers";
 import { jump, realClock, tick } from "../../../__tests__/fake-clock";
 import { ApiError, api, NetworkError } from "../../../api/client";
 import { routeUrl } from "../../../api/paths";
 import { queryRetry, queryRetryDelay } from "../../../api/query-client";
 import type { AskWithThread, CommentReadV2, MessageReadV2 } from "../../../api/types";
 import { askQuery, useReferenceQuery } from "../../refs/reference-target";
-import askBody from "./fixtures/ask.json";
-import ask404Body from "./fixtures/ask-404.json";
-import comment404Body from "./fixtures/comment-404.json";
-import commentHeadBody from "./fixtures/comment-head.json";
-import commentQuoteReplyBody from "./fixtures/comment-quote-reply.json";
-import commentReplyToBody from "./fixtures/comment-reply-to.json";
-import message404Body from "./fixtures/message-404.json";
-import messageRootBody from "./fixtures/message-root.json";
 import { KEY, SECOND_KEY } from "./thread-fixtures";
 import { type ThreadLookup, useThreadLookup } from "./thread-lookup";
 
 // The answers the server gave (fixtures/README.md), and the ids it read them by.
-const ASK = askBody as unknown as AskWithThread;
-const HEAD = commentHeadBody as unknown as CommentReadV2;
-const QUOTE_REPLY = commentQuoteReplyBody as unknown as CommentReadV2;
-const REPLY_TO = commentReplyToBody as unknown as CommentReadV2;
+const ASK = capturedAnswer("threads/ask.json") as AskWithThread;
+const HEAD: CommentReadV2 = capturedAnswer("threads/comment-head.json");
+const QUOTE_REPLY: CommentReadV2 = capturedAnswer("threads/comment-quote-reply.json");
+const REPLY_TO: CommentReadV2 = capturedAnswer("threads/comment-reply-to.json");
 /** The conversation of a message (`getMessage`): the root beside its replies. */
-const ROOT = messageRootBody as unknown as MessageReadV2;
+const ROOT: MessageReadV2 = capturedAnswer("threads/message-root.json");
 const ASK_ID = ASK.id;
 const HEAD_ID = HEAD.id;
 const QUOTE_REPLY_ID = QUOTE_REPLY.id;
 const REPLY_TO_ID = QUOTE_REPLY.reply_to ?? "";
 const ROOT_ID = ROOT.id;
 
+// The refusals the server gave for an id that names nothing.
+const ask404Body = capturedAnswer("threads/ask-404.json");
+const comment404Body = capturedAnswer("threads/comment-404.json");
+const message404Body = capturedAnswer("threads/message-404.json");
 const ASK_404 = () => new ApiError(404, ask404Body);
 const COMMENT_404 = () => new ApiError(404, comment404Body);
 const MESSAGE_404 = () => new ApiError(404, message404Body);
@@ -260,7 +257,7 @@ test("a comment reply with a quote is read once more by its reply_to, whose thre
 
 test("a quoting reply on an ask is read once more by its ask_id, whose thread gives its record", async () => {
   // No captured fixture holds a quoting reply on an ask, so this case builds one from
-  // `fixtures/ask.json` and `fixtures/comment-quote-reply.json`.
+  // `threads/ask.json` and `threads/comment-quote-reply.json`.
   const askQuoteId = "a5c00000-0000-4000-8000-000000000001";
   const followUpId = "a5c00000-0000-4000-8000-000000000002";
   const { replies: _replies, ...quoteReply } = QUOTE_REPLY;

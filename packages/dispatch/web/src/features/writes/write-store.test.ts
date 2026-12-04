@@ -2,7 +2,10 @@ import { afterEach, beforeEach, expect, jest, spyOn, test } from "bun:test";
 import { IDEMPOTENCY_KEY_TTL_MS } from "@legion/contracts/dispatch-api-constants";
 import { QueryClient, QueryObserver } from "@tanstack/react-query";
 
-import { onFakeClock, settle } from "../../__tests__/fake-clock";
+import { issue, patchedIssue } from "../../__tests__/fake-answers/issues";
+import { apiV1Ended, v1PatchedIssue } from "../../__tests__/fake-answers/v1-issues";
+import { onFakeClock, onRealTurns, settle } from "../../__tests__/fake-clock";
+import { failTransport, received, serve, serveError, serveV1 } from "../../__tests__/fake-server";
 import {
   type KeptTab,
   keptTab,
@@ -46,6 +49,26 @@ async function tick(ms: number): Promise<void> {
   for (let left = ms; left > 0; left -= 100) {
     jest.advanceTimersByTime(Math.min(100, left));
     await settle();
+  }
+}
+
+/** Lets a request through the fake server finish its body and schedule its next timer without
+ *  moving the fake clock: MSW and `watchBody` read a response stream across turns of the real
+ *  event loop, which microtasks alone do not flush. */
+async function settleWire(): Promise<void> {
+  const { promise, resolve } = Promise.withResolvers<void>();
+  setImmediate(resolve);
+  await promise;
+  await settle();
+}
+
+/** Moves the fake clock `ms` on in 100 ms steps, letting each request through the fake server
+ *  finish on real turns before the clock moves again. */
+async function tickWire(ms: number): Promise<void> {
+  await settleWire();
+  for (let left = ms; left > 0; left -= 100) {
+    jest.advanceTimersByTime(Math.min(100, left));
+    await settleWire();
   }
 }
 
@@ -618,29 +641,6 @@ test("a resumed write that learns its issue from its attempt names it in its row
   });
 });
 
-/** A fetch that records what each request carried - its method, its path, its body and its
- *  `Idempotency-Key` - and answers it with `answer()`: the wire, under the page's own client. */
-function recordedFetch(answer: () => Response): {
-  fetched: { body: unknown; key: string | null; method: string | undefined; path: string }[];
-  restore: () => void;
-} {
-  const fetched: { body: unknown; key: string | null; method: string | undefined; path: string }[] =
-    [];
-  const spy = spyOn(globalThis, "fetch").mockImplementation((async (
-    input: RequestInfo | URL,
-    init?: RequestInit
-  ) => {
-    fetched.push({
-      body: init?.body,
-      key: new Headers(init?.headers).get("Idempotency-Key"),
-      method: init?.method,
-      path: String(input),
-    });
-    return answer();
-  }) as typeof fetch);
-  return { fetched, restore: () => spy.mockRestore() };
-}
-
 /** A status pick of CORE-1 as a build of the page older than `/api/v2` kept it: to its `/api/v1`
  *  path, the request it first went out as. */
 const keptV1Patch: WriteRequest = {
@@ -657,14 +657,21 @@ const keptV1Patch: WriteRequest = {
 test("a write an older build kept goes to its own /api/v1 path under its own key", async () => {
   await onFakeClock(async () => {
     const tab = keptTab();
-    const wire = recordedFetch(() => Response.json({ key: "CORE-1", status: "done" }));
+    serveV1("patch", "/api/v1/issues/{key}", v1PatchedIssue.body);
     try {
       const key = keyMinted(Date.now());
       const writes = resuming(tab, key, { status: "sending" }, keptV1Patch);
-      await settle();
-      expect(wire.fetched).toEqual([
+      await onRealTurns(() => writes.rows().length === 0, "the resumed /api/v1 write lands");
+      expect(
+        received({ method: "patch", route: "/api/v1/issues/{key}" }).map((request) => ({
+          body: request.body,
+          key: request.idempotencyKey,
+          method: request.method,
+          path: request.path,
+        }))
+      ).toEqual([
         {
-          body: JSON.stringify({ status: "done" }),
+          body: { status: "done" },
           key,
           method: "PATCH",
           path: "/api/v1/issues/CORE-1",
@@ -673,7 +680,6 @@ test("a write an older build kept goes to its own /api/v1 path under its own key
       expect(writes.rows()).toEqual([]);
       expect(tab.kept(key)).toBeUndefined();
     } finally {
-      wire.restore();
       tab.close();
     }
   });
@@ -686,21 +692,14 @@ test("a write an older build kept goes to its own /api/v1 path under its own key
 test("a kept /api/v1 write answered 410 is dropped from the store and made no more", async () => {
   await onFakeClock(async () => {
     const tab = keptTab();
-    const wire = recordedFetch(() =>
-      Response.json(
-        {
-          code: "API_V1_ENDED",
-          error: "/api/v1 ended at 2026-11-20T00:00:00Z; GET /api/v2 lists every route",
-          hint: "GET /api/v2",
-        },
-        { status: 410 }
-      )
-    );
+    serveV1("patch", "/api/v1/issues/{key}", apiV1Ended.body, { status: apiV1Ended.status });
     try {
       const key = keyMinted(Date.now());
       const writes = resuming(tab, key, { status: "sending" }, keptV1Patch);
       await tick(60_000);
-      expect(wire.fetched.map(({ path }) => path)).toEqual(["/api/v1/issues/CORE-1"]);
+      expect(
+        received({ method: "patch", route: "/api/v1/issues/{key}" }).map((request) => request.path)
+      ).toEqual(["/api/v1/issues/CORE-1"]);
       const ended = row(writes);
       expect(ended).toMatchObject({ label: "CORE-1 set to done", status: "refused" });
       expect(ended?.status === "refused" ? ended.refusal : undefined).toMatchObject({
@@ -711,19 +710,18 @@ test("a kept /api/v1 write answered 410 is dropped from the store and made no mo
 
       writes.retry(ended?.id ?? 0);
       await tick(60_000);
-      expect(wire.fetched).toHaveLength(1);
+      expect(received({ method: "patch", route: "/api/v1/issues/{key}" })).toHaveLength(1);
       expect(row(writes)).toBe(ended);
 
       const reloaded = new Writes(signedIn(), tab.page(), memoryFiles());
       reloaded.resume("alice");
       await tick(60_000);
       expect(reloaded.rows()).toEqual([]);
-      expect(wire.fetched).toHaveLength(1);
+      expect(received({ method: "patch", route: "/api/v1/issues/{key}" })).toHaveLength(1);
 
       expect(writes.discard(ended?.id ?? 0)).toBe(true);
       expect(writes.rows()).toEqual([]);
     } finally {
-      wire.restore();
       tab.close();
     }
   });
@@ -1722,14 +1720,20 @@ test("a write lands within 2 s of the network returning, and KEY_IN_FLIGHT honou
 test("the backoff doubles from 1 s and is capped at 30 s", async () => {
   await onFakeClock(async () => {
     const { writes } = storeOf();
-    const times: number[] = [];
-    const start = Date.now();
-    void statusWrite(writes, () => {
-      times.push(Date.now() - start);
-      return Promise.reject(dropped());
-    }).catch(() => {});
-    await tick(1_000 + 2_000 + 4_000 + 8_000 + 16_000 + 30_000 + 30_000 + 500);
-    const gaps = times.slice(1).map((at, index) => at - (times[index] ?? 0));
+    failTransport("patch", "/api/v2/issues/{key}", "failed fetch");
+    void writes
+      .run({
+        detail: null,
+        kind: plainWrite,
+        label: "CORE-1 set to done",
+        presentation: "indicator",
+        write: (bounds) => api.send(patch, bounds),
+      })
+      .catch(() => {});
+    await tickWire(1_000 + 2_000 + 4_000 + 8_000 + 16_000 + 30_000 + 30_000 + 500);
+    writes.clear();
+    const attempts = received({ method: "patch", route: "/api/v2/issues/{key}" });
+    const gaps = attempts.slice(1).map((request, index) => request.at - (attempts[index]?.at ?? 0));
     // Each gap is read at the 100 ms the clock moves by.
     expect(gaps.map((gap) => Math.round(gap / 1_000))).toEqual([1, 2, 4, 8, 16, 30, 30]);
   });
@@ -1927,22 +1931,51 @@ test("a write waiting its turn and never sent can be discarded; one out cannot",
 // so it keeps the 1 s, 2 s, 4 s backoff whatever `Retry-After` it carries.
 test("a write answered 503 DATABASE_BUSY or REQUEST_TIMEOUT waits out its Retry-After, any other 503 backs off", async () => {
   await onFakeClock(async () => {
-    const gapsAfter = async (code: string, ms: number) => {
+    const gapsAfter = async (answer: () => void, ms: number) => {
       const { writes } = storeOf();
-      const times: number[] = [];
-      const start = Date.now();
-      void statusWrite(writes, () => {
-        times.push(Date.now() - start);
-        return Promise.reject(new ApiError(503, { code, error: "not now" }, 7_000));
-      }).catch(() => {});
-      await tick(ms);
+      const before = received({ method: "patch", route: "/api/v2/issues/{key}" }).length;
+      answer();
+      void writes
+        .run({
+          detail: null,
+          kind: plainWrite,
+          label: "CORE-1 set to done",
+          presentation: "indicator",
+          write: (bounds) => api.send(patch, bounds),
+        })
+        .catch(() => {});
+      await tickWire(ms);
       writes.clear();
-      await settle();
-      return times.slice(1).map((at, index) => Math.round((at - (times[index] ?? 0)) / 1_000));
+      await settleWire();
+      const attempts = received({ method: "patch", route: "/api/v2/issues/{key}" }).slice(before);
+      return attempts
+        .slice(1)
+        .map((request, index) => Math.round((request.at - (attempts[index]?.at ?? 0)) / 1_000));
     };
-    expect(await gapsAfter("DATABASE_BUSY", 21_500)).toEqual([7, 7, 7]);
-    expect(await gapsAfter("REQUEST_TIMEOUT", 21_500)).toEqual([7, 7, 7]);
-    expect(await gapsAfter("UNAVAILABLE", 7_500)).toEqual([1, 2, 4]);
+    // `DATABASE_BUSY` and `REQUEST_TIMEOUT` are not declared on `PATCH /api/v2/issues/{key}` in
+    // the OpenAPI document, so they are served as transport faults while the documented `503`
+    // (`DOC_SERVICE_UNAVAILABLE`) is served through `serveError`.
+    const busy = (code: string) => () =>
+      failTransport("patch", "/api/v2/issues/{key}", {
+        headers: { "Retry-After": "7" },
+        json: { code, error: "not now" },
+        status: 503,
+      });
+    expect(await gapsAfter(busy("DATABASE_BUSY"), 21_500)).toEqual([7, 7, 7]);
+    expect(await gapsAfter(busy("REQUEST_TIMEOUT"), 21_500)).toEqual([7, 7, 7]);
+    expect(
+      await gapsAfter(
+        () =>
+          serveError(
+            "patch",
+            "/api/v2/issues/{key}",
+            503,
+            { code: "DOC_SERVICE_UNAVAILABLE", error: "not now" },
+            { headers: { "Retry-After": "7" } }
+          ),
+        7_500
+      )
+    ).toEqual([1, 2, 4]);
   });
 });
 
@@ -1953,25 +1986,35 @@ test("a write answered 503 DATABASE_BUSY or REQUEST_TIMEOUT waits out its Retry-
 test("a route that keeps answering 503 backs off to its cap while other requests succeed", async () => {
   await onFakeClock(async () => {
     const { writes } = storeOf();
-    const times: number[] = [];
-    const start = Date.now();
-    void statusWrite(writes, () => {
-      times.push(Date.now() - start);
-      return Promise.reject(unavailable);
-    }).catch(() => {});
+    serveError("patch", "/api/v2/issues/{key}", 503, {
+      code: "DOC_SERVICE_UNAVAILABLE",
+      error: "the server is down",
+    });
+    const attempts = () => received({ method: "patch", route: "/api/v2/issues/{key}" });
+    void writes
+      .run({
+        detail: null,
+        kind: plainWrite,
+        label: "CORE-1 set to done",
+        presentation: "indicator",
+        write: (bounds) => api.send(patch, bounds),
+      })
+      .catch(() => {});
     for (let elapsed = 0; elapsed < 91_500; elapsed += 500) {
       // Another route's 2xx, while Dispatch was reachable all along.
       reachable("answer", routeOf("GET", "/api/v2/projects"));
-      await tick(500);
+      await tickWire(500);
     }
-    const gaps = times.slice(1).map((at, index) => at - (times[index] ?? 0));
+    const firstRun = attempts();
+    const gaps = firstRun.slice(1).map((request, index) => request.at - (firstRun[index]?.at ?? 0));
     expect(gaps.map((gap) => Math.round(gap / 1_000))).toEqual([1, 2, 4, 8, 16, 30, 30]);
 
     unreachable(routeOf(patch.method, patch.path));
     reachable("answer", routeOf(patch.method, patch.path));
-    const made = times.length;
-    await tick(2_200);
-    expect(times.length).toBe(made + 2);
+    const made = attempts().length;
+    await tickWire(2_200);
+    writes.clear();
+    expect(attempts().length).toBe(made + 2);
   });
 });
 
@@ -1985,74 +2028,68 @@ test("a route that keeps answering 503 backs off to its cap while other requests
 test("a route that keeps failing at the connection backs off to its cap while other routes answer", async () => {
   await onFakeClock(async () => {
     const { writes } = storeOf();
-    const times: number[] = [];
-    const start = Date.now();
+    failTransport("patch", "/api/v2/issues/{key}", "failed fetch");
+    serve("get", "/api/v2/issues/{key}", issue());
+    const writeAttempts = () =>
+      received({ method: "patch", route: "/api/v2/issues/{key}" }).filter(
+        (request) => request.idempotencyKey !== "another press"
+      );
     let projectsUp = false;
-    const fetched = spyOn(globalThis, "fetch").mockImplementation((async (
-      input: RequestInfo | URL,
-      init?: RequestInit
-    ) => {
-      const path = String(input);
-      const key = new Headers(init?.headers).get("Idempotency-Key");
-      if (path === patch.path && init?.method === "PATCH" && key !== "another press") {
-        times.push(Date.now() - start);
-        throw new TypeError("Failed to fetch");
-      }
-      if (path === "/api/v2/projects" && !projectsUp) throw new TypeError("Failed to fetch");
-      return new Response("{}", { headers: { "Content-Type": "application/json" }, status: 200 });
-    }) as typeof fetch);
-    try {
-      void writes
-        .run({
-          detail: null,
-          kind: plainWrite,
-          label: "CORE-1 set to done",
-          presentation: "indicator",
-          write: (bounds) => api.send(patch, bounds),
-        })
-        .catch(() => {});
-      for (let elapsed = 0; elapsed < 91_500; elapsed += 500) {
-        // Another route, failing at the connection and answering by turns, after the write's own
-        // attempt failed at the connection.
-        projectsUp = !projectsUp;
-        void api.listProjects().catch(() => {});
-        await tick(500);
-      }
-      const gaps = times.slice(1).map((at, index) => at - (times[index] ?? 0));
-      expect(gaps.map((gap) => Math.round(gap / 1_000))).toEqual([1, 2, 4, 8, 16, 30, 30]);
-
-      // A read of the issue answering, on the write's own path, starts nothing over: it is
-      // another route.
-      const capped = times.length;
-      void api.getIssue("CORE-1").catch(() => {});
-      await tick(2_200);
-      expect(times.length).toBe(capped);
-
-      // Its own route answering - another press's PATCH of the issue, after another route
-      // answered last - starts it over.
-      projectsUp = false;
+    const readProjects = () => {
+      if (!projectsUp) failTransport("get", "/api/v2/projects", "failed fetch", { once: true });
       void api.listProjects().catch(() => {});
-      await settle();
-      projectsUp = true;
-      void api.listProjects().catch(() => {});
-      await settle();
-      const made = times.length;
-      void api
-        .send(patch, { deadlineMs: KEYED_SEND_ATTEMPT_MS, key: "another press" })
-        .catch(() => {});
-      await tick(2_200);
-      expect(times.length).toBe(made + 2);
-
-      // So does the live socket reopening after it was lost, once the backoff has grown again.
-      await tick(20_000);
-      const grown = times.length;
-      unreachable();
-      reachable("socket");
-      await tick(2_200);
-      expect(times.length).toBe(grown + 2);
-    } finally {
-      fetched.mockRestore();
+    };
+    void writes
+      .run({
+        detail: null,
+        kind: plainWrite,
+        label: "CORE-1 set to done",
+        presentation: "indicator",
+        write: (bounds) => api.send(patch, bounds),
+      })
+      .catch(() => {});
+    for (let elapsed = 0; elapsed < 91_500; elapsed += 500) {
+      // Another route, failing at the connection and answering by turns, after the write's own
+      // attempt failed at the connection.
+      projectsUp = !projectsUp;
+      readProjects();
+      await tickWire(500);
     }
+    const firstRun = writeAttempts();
+    const gaps = firstRun.slice(1).map((request, index) => request.at - (firstRun[index]?.at ?? 0));
+    expect(gaps.map((gap) => Math.round(gap / 1_000))).toEqual([1, 2, 4, 8, 16, 30, 30]);
+
+    // A read of the issue answering, on the write's own path, starts nothing over: it is
+    // another route.
+    const capped = writeAttempts().length;
+    void api.getIssue("CORE-1").catch(() => {});
+    await tickWire(2_200);
+    expect(writeAttempts().length).toBe(capped);
+
+    // Its own route answering - another press's PATCH of the issue, after another route
+    // answered last - starts it over.
+    projectsUp = false;
+    readProjects();
+    await settleWire();
+    projectsUp = true;
+    readProjects();
+    await settleWire();
+    const made = writeAttempts().length;
+    serve("patch", "/api/v2/issues/{key}", patchedIssue({ status: "done" }), { once: true });
+    void api
+      .send(patch, { deadlineMs: KEYED_SEND_ATTEMPT_MS, key: "another press" })
+      .catch(() => {});
+    await tickWire(2_200);
+    expect(writeAttempts().length).toBe(made + 2);
+
+    // So does the live socket reopening after it was lost, once the backoff has grown again.
+    await tickWire(20_000);
+    const grown = writeAttempts().length;
+    unreachable();
+    reachable("socket");
+    await tickWire(2_200);
+    writes.clear();
+    expect(writeAttempts().length).toBe(grown + 2);
   });
 });
 

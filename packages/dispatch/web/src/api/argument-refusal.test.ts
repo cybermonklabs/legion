@@ -1,5 +1,6 @@
 import { expect, test } from "bun:test";
 
+import { received } from "../__tests__/fake-server";
 import { createApiClient, type DispatchApiClient } from "./client";
 
 // An argument the client itself refuses - a path parameter the route pattern has no value for
@@ -111,22 +112,11 @@ async function settledAs(call: () => Promise<unknown>): Promise<string> {
   }
 }
 
-/** A client whose transport answers anything at all and records what it was asked for: the
- *  refusals here land before any request, so what it records must stay empty. */
-function stubbedClient(): { api: DispatchApiClient; requests: string[] } {
-  const requests: string[] = [];
-  const api = createApiClient(async (input) => {
-    requests.push(input.toString());
-    return Response.json({});
-  });
-  return { api, requests };
-}
-
 for (const { call, message, method } of refusals) {
   test(`${method} rejects the argument it refuses, and sends no request`, async () => {
-    const { api, requests } = stubbedClient();
+    const api = createApiClient();
 
     expect(await settledAs(() => call(api))).toBe(`rejected: ${message}`);
-    expect(requests).toEqual([]);
+    expect(received()).toEqual([]);
   });
 }

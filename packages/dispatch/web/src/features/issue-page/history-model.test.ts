@@ -1,6 +1,7 @@
 import { describe, expect, spyOn, test } from "bun:test";
 
 import { commentDeliveryFields } from "../../__tests__/comment-fixture";
+import { reportedStepRun } from "../../__tests__/fake-answers/steps";
 import { messageCorrectionFields } from "../../__tests__/message-fixture";
 import type {
   Actor,
@@ -18,7 +19,6 @@ import { parseNodeReference, referenceHref } from "../refs/routes";
 import { stepRecord } from "../steps/step-record-fixture";
 import * as stepsModel from "../steps/steps-model";
 import { type StepTask, stepTasks } from "../steps/steps-model";
-import capturedRun from "./fixtures/step-with-report.json";
 import {
   addressedPlace,
   buildHistory,
@@ -1484,13 +1484,13 @@ describe("the timeline holds each run and the handoff it reports", () => {
     }
   });
 
-  // The record a running Dispatch answered with (`fixtures/step-with-report.json`): its entry
-  // holds the handoff its `report` names, with that handoff's own fields from the list, and no
-  // other entry holds it; the handoff no run reports has its own entry. The reported handoff is
-  // the one that run wrote: `implement` version 12, at 19:51:43Z, before the run ended.
+  // The record a running Dispatch answered with (`reportedStepRun` of `fake-answers/steps.ts`):
+  // its entry holds the handoff its `report` names, with that handoff's own fields from the list,
+  // and no other entry holds it; the handoff no run reports has its own entry. The reported
+  // handoff is the one that run wrote: `implement` version 12, at 19:51:43Z, before the run ended.
   test("M3: the handoff a run reports is in that run's entry and in no other", () => {
     seq = 0;
-    const record = stepRecord(capturedRun as Partial<StepRecord> & Pick<StepRecord, "id">);
+    const record = reportedStepRun();
     const reported = handoffOf(record.report ?? "", "2026-11-21T19:51:43.091294Z", {
       issue_key: record.issue,
       phase: "implement",

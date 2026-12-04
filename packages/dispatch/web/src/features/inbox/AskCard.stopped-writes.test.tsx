@@ -3,13 +3,18 @@ import { beforeAll, expect, jest, mock, spyOn, test } from "bun:test";
 import { act, fireEvent, screen, waitFor, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 
-import { realClock, tick } from "../../__tests__/fake-clock";
+import { answeredAsk as answeredAskWrite } from "../../__tests__/fake-answers/asks";
+import { whoami } from "../../__tests__/fake-answers/auth";
+import { onRealTurns, realClock, tick } from "../../__tests__/fake-clock";
+import { failTransport, received, serve } from "../../__tests__/fake-server";
+import { graphNode } from "../../__tests__/graph-fixture";
+import { emptyPage } from "../../__tests__/network";
 import { stopTheLateWrite, untilAttempted } from "../../__tests__/stop-late-write";
 import { userOnFakeClock } from "../../__tests__/user";
 import { type AnswerAskInput, api, NetworkError, type WriteBounds } from "../../api/client";
 import type { AskV2, AskWithThread, Comment } from "../../api/types";
 import { warmMarkdownRenderer } from "../refs/markdown-engine";
-import { SendStoppedError, stoppedWriteNote } from "../writes/keyed-write";
+import { referencesRead } from "../refs/reference-fixture";
 import { AskCard } from "./AskCard";
 import { answerDraft, setAnswerDraft } from "./answer-drafts";
 import {
@@ -40,17 +45,31 @@ beforeAll(warmMarkdownRenderer);
 // A hand-on is a `PUT` of whom the ask waits on. One the reader stopped may have been made, so
 // the card neither says it failed nor shows the stopped write's own words, which are a
 // composer's and speak of a message: it says what its Retry does with the hand-on.
+/** Restores the file's shared `api` spies and serves the card's baseline reads from the fake
+ *  server instead. */
+function serveAskCardReads(): void {
+  for (const name of ["whoAmI", "getReferences", "getIssueSubscribers"] as const) {
+    const method = api[name];
+    if ("mockRestore" in method && typeof method.mockRestore === "function") {
+      method.mockRestore();
+    }
+  }
+  serve("get", "/auth/whoami", whoami({ login: "alice" }));
+  serve("get", "/api/v2/references", referencesRead(graphNode({ id: "ask-1", kind: "ask" })));
+  serve("get", "/api/v2/issues/{key}/subscribers", emptyPage);
+}
+
 test("a hand-on the reader stopped says what Retry does, not a message's words", async () => {
+  serveAskCardReads();
   const open = answeredAsk({ answer: null, state: "open" });
-  const handAskTo = spyOn(api, "handAskTo").mockRejectedValue(
-    new NetworkError("/api/v2/asks/ask-1", new TypeError("Failed to fetch"))
-  );
-  const listUsers = spyOn(api, "listUsers").mockResolvedValue([
-    { login: "alice" },
-    { login: "bob" },
-  ]);
+  failTransport("patch", "/api/v2/asks/{id}", "failed fetch");
+  serve("get", "/api/v2/users", {
+    ...emptyPage,
+    items: [{ login: "alice" }, { login: "bob" }],
+    total: 2,
+  });
   // The hand-on reads the ask's thread again once it settles, stopped or not.
-  const getAsk = spyOn(api, "getAsk").mockResolvedValue(thread(open, []));
+  serve("get", "/api/v2/asks/{id}", thread(open, []));
   const { queryClient, view } = renderCard(<AskCard ask={open} initialThread={thread(open, [])} />);
   const card = within(view.container);
   try {
@@ -64,16 +83,11 @@ test("a hand-on the reader stopped says what Retry does, not a message's words",
 
     // The alert's paragraph, without its Retry button's name.
     expect(card.getByRole("alert").querySelector("p")?.textContent).toBe(
-      stoppedWriteNote("the hand-on of this question", "made", {
-        stopped: new SendStoppedError(),
-      })
+      "Dispatch has not confirmed the hand-on of this question: it may have been made. Retry asks again under the same key, so it is made at most once if you retry within 24 hours of the first try. After that Dispatch no longer knows the key: a Retry is a new write and may be made twice."
     );
   } finally {
     realClock();
     view.unmount();
-    handAskTo.mockRestore();
-    listUsers.mockRestore();
-    getAsk.mockRestore();
   }
 });
 
@@ -81,24 +95,21 @@ test("a hand-on the reader stopped says what Retry does, not a message's words",
  *  stop. */
 const dropped = (path: string) => new NetworkError(path, new TypeError("Failed to fetch"));
 
-/** An open question on its card over the held clock, its answer write `answerAsk`: the reader
+/** An open question on its card over the held clock, answered through the fake server: the reader
  *  picks Ship and presses Answer. */
-async function answerOpenQuestion(
-  answerAsk: (id: string, input: AnswerAskInput, bounds: WriteBounds) => Promise<AskV2>
-) {
+async function answerOpenQuestion() {
+  serveAskCardReads();
   const open = answeredAsk({ answer: null, state: "open" });
-  const rendered = renderCard(
-    <AskCard answerAsk={answerAsk} ask={open} initialThread={thread(open, [])} />
-  );
-  jest.useFakeTimers();
-  const user = userOnFakeClock();
+  serve("get", "/api/v2/asks/{id}", thread(open, []));
+  failTransport("put", "/api/v2/asks/{id}/state", "failed fetch");
+  const rendered = renderCard(<AskCard ask={open} initialThread={thread(open, [])} />);
   const card = within(rendered.view.container);
-  // The who-am-I read settles here, in a wait that moves the held clock inside `act`. The radio
-  // below is found at once, and the wait for it ends before the read's answer lands, which would
-  // then update the card outside `act`.
+  // The who-am-I read settles before the clock is held so the radio and click stay inside `act`.
   await waitFor(() =>
     expect(rendered.queryClient.getQueryState(["whoami"])?.status).toBe("success")
   );
+  jest.useFakeTimers();
+  const user = userOnFakeClock();
   await user.click(await card.findByRole("radio", { name: "Ship" }));
   await user.click(card.getByRole("button", { name: "Answer" }));
   return { ...rendered, card, open };
@@ -107,16 +118,12 @@ async function answerOpenQuestion(
 // An answer the reader stopped may have been saved: the card says so, and that its Retry asks
 // again under the answer's key (`retryLast`), rather than a failure it cannot know of.
 test("an answer the reader stopped says Retry asks again under its key, not that it failed", async () => {
-  const { card, queryClient, view } = await answerOpenQuestion(() =>
-    Promise.reject(dropped("/api/v2/asks/ask-1/state"))
-  );
+  const { card, queryClient, view } = await answerOpenQuestion();
   try {
     await stopTheLateWrite(queryClient);
     // The alert's paragraph, without its Retry button's name.
     expect(card.getByRole("alert").querySelector("p")?.textContent).toBe(
-      stoppedWriteNote("your answer", "saved", {
-        stopped: new SendStoppedError(),
-      })
+      "Dispatch has not confirmed your answer: it may have been saved. Retry asks again under the same key, so it is saved at most once if you retry within 24 hours of the first try. After that Dispatch no longer knows the key: a Retry is a new write and may be saved twice."
     );
   } finally {
     realClock();
@@ -127,9 +134,7 @@ test("an answer the reader stopped says Retry asks again under its key, not that
 // Once the question has closed the card shows its record and no form, so no Retry either: a
 // stopped answer says what the card shows instead of promising a Retry it does not offer.
 test("an answer stopped on a question that closed promises no Retry the card does not show", async () => {
-  const { card, open, queryClient, view } = await answerOpenQuestion(() =>
-    Promise.reject(dropped("/api/v2/asks/ask-1/state"))
-  );
+  const { card, open, queryClient, view } = await answerOpenQuestion();
   try {
     await stopTheLateWrite(queryClient);
     act(() => {
@@ -142,9 +147,7 @@ test("an answer stopped on a question that closed promises no Retry the card doe
       expect(card.queryByRole("button", { name: "Answer" })).not.toBeInTheDocument()
     );
     expect(card.getByRole("alert").textContent).toBe(
-      stoppedWriteNote("your answer", "saved", {
-        anew: "The question has closed, and the record above shows how.",
-      })
+      "Dispatch has not confirmed your answer: it may have been saved. The question has closed, and the record above shows how."
     );
   } finally {
     realClock();
@@ -155,13 +158,14 @@ test("an answer stopped on a question that closed promises no Retry the card doe
 // A question back the reader stopped may have been sent: the card says so, and that its Retry
 // asks again under its key, rather than a failure it cannot know of.
 test("a clarification the reader stopped says Retry asks again under its key, not that it failed", async () => {
-  const createComment = spyOn(api, "createComment").mockRejectedValue(
-    dropped("/api/v2/issues/CORE-1/comments")
-  );
+  serveAskCardReads();
+  failTransport("post", "/api/v2/issues/{key}/comments", "failed fetch");
   const open = answeredAsk({ answer: null, state: "open" });
+  serve("get", "/api/v2/asks/{id}", thread(open, []));
   const { queryClient, view } = renderCard(<AskCard ask={open} initialThread={thread(open, [])} />);
   const card = within(view.container);
   try {
+    await waitFor(() => expect(queryClient.getQueryState(["whoami"])?.status).toBe("success"));
     jest.useFakeTimers();
     const user = userOnFakeClock();
     const field = card.getByLabelText("Your answer");
@@ -170,29 +174,27 @@ test("a clarification the reader stopped says Retry asks again under its key, no
     await user.click(card.getByRole("button", { name: "Ask back" }));
     await stopTheLateWrite(queryClient);
     expect(card.getByRole("alert").querySelector("p")?.textContent).toBe(
-      stoppedWriteNote("your clarification", "sent", {
-        stopped: new SendStoppedError(),
-      })
+      "Dispatch has not confirmed your clarification: it may have been sent. Retry asks again under the same key, so it is sent at most once if you retry within 24 hours of the first try. After that Dispatch no longer knows the key: a Retry is a new write and may be sent twice."
     );
   } finally {
     realClock();
     view.unmount();
-    createComment.mockRestore();
   }
 });
 
 // A reply the reader stopped on an answered question may have been posted: the composer says so,
 // and that its Retry asks again under its key, rather than a failure it cannot know of.
 test("a reply the reader stopped says Retry asks again under its key", async () => {
-  const createComment = spyOn(api, "createComment").mockRejectedValue(
-    dropped("/api/v2/issues/CORE-1/comments")
-  );
+  serveAskCardReads();
+  failTransport("post", "/api/v2/issues/{key}/comments", "failed fetch");
   const answered = answeredAsk();
+  serve("get", "/api/v2/asks/{id}", thread(answered));
   const { queryClient, view } = renderCard(
     <AskCard ask={answered} initialThread={thread(answered)} />
   );
   const card = within(view.container);
   try {
+    await waitFor(() => expect(queryClient.getQueryState(["whoami"])?.status).toBe("success"));
     jest.useFakeTimers();
     const user = userOnFakeClock();
     await user.click(card.getByRole("textbox", { name: "Reply" }));
@@ -200,14 +202,11 @@ test("a reply the reader stopped says Retry asks again under its key", async () 
     await user.click(card.getByRole("button", { name: "Reply" }));
     await stopTheLateWrite(queryClient);
     expect(card.getByRole("alert").querySelector("p")?.textContent).toBe(
-      stoppedWriteNote("your reply", "posted", {
-        stopped: new SendStoppedError(),
-      })
+      "Dispatch has not confirmed your reply: it may have been posted. Retry asks again under the same key, so it is posted at most once if you retry within 24 hours of the first try. After that Dispatch no longer knows the key: a Retry is a new write and may be posted twice."
     );
   } finally {
     realClock();
     view.unmount();
-    createComment.mockRestore();
   }
 });
 
@@ -289,27 +288,43 @@ test("a stopped hand-on's Retry after the card moves to another ask hands on the
 // the ask the card shows, it would answer that ask with the first one's answer, or be refused
 // `422 KEY_REUSED` where the first had reached Dispatch, since the key covers the path.
 test("a stopped answer's Retry after the card moves to another ask answers the ask it was pressed on", async () => {
-  const answerAsk = mock((_id: string, _input: AnswerAskInput, _bounds: WriteBounds) =>
-    Promise.reject<AskV2>(dropped("/api/v2/asks/ask-1/state"))
-  );
-  const { open, queryClient, rerender, view } = await answerOpenQuestion(answerAsk);
+  const { open, queryClient, rerender, view } = await answerOpenQuestion();
   try {
     await stopTheLateWrite(queryClient);
-    const stoppedKey = answerAsk.mock.calls[0]?.[2].key;
-    const stopped = answerAsk.mock.calls.length;
+    const before = received({ method: "put", route: "/api/v2/asks/{id}/state" });
+    const stoppedKey = before[0]?.idempotencyKey;
+    expect(stoppedKey).toEqual(expect.any(String));
+    const stopped = before.length;
 
     const next = nextQuestion();
-    rerender(<AskCard answerAsk={answerAsk} ask={next} initialThread={thread(next, [])} />);
-    answerAsk.mockImplementation(
-      answersOnTheClock({ ...open, answer: firstAnswer, state: "answered" })
+    serve("get", "/api/v2/asks/{id}", ({ params }) =>
+      params.id === next.id ? thread(next, []) : thread(open, [])
+    );
+    rerender(<AskCard ask={next} initialThread={thread(next, [])} />);
+    serve(
+      "put",
+      "/api/v2/asks/{id}/state",
+      answeredAskWrite({ answer: firstAnswer, id: open.id, state: "answered" })
     );
     await retryTheRefusal();
+    await onRealTurns(
+      () =>
+        received({ method: "put", route: "/api/v2/asks/{id}/state" }).length === stopped + 1 &&
+        screen.queryByRole("alert") === null,
+      "retried answer settled"
+    );
 
-    expect(answerAsk).toHaveBeenCalledTimes(stopped + 1);
-    const again = answerAsk.mock.calls.at(-1);
-    expect(again?.[0]).toBe("ask-1");
-    expect(again?.[1]).toEqual({ expected_edited_at: null, selected: ["Ship"] });
-    expect(again?.[2].key).toBe(stoppedKey);
+    expect(screen.queryByRole("alert")).toBeNull();
+    expect(screen.getByText(next.question)).toBeInTheDocument();
+    const after = received({ method: "put", route: "/api/v2/asks/{id}/state" });
+    expect(after).toHaveLength(stopped + 1);
+    expect(after.at(-1)).toEqual(
+      expect.objectContaining({
+        body: { expected_edited_at: null, selected: ["Ship"], state: "answered" },
+        idempotencyKey: stoppedKey,
+        params: { id: "ask-1" },
+      })
+    );
   } finally {
     realClock();
     view.unmount();

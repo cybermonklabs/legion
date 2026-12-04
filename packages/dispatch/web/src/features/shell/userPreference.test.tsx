@@ -417,8 +417,8 @@ describe("a preference reaches every reader", () => {
 
   test("a pending or failed identity writes nothing to storage", async () => {
     const user = userEvent.setup();
-    // The unit network answers the sign-in read with Dispatch's own "no identity"
-    // (`network.ts`), so this client's identity has failed.
+    // The fake server answers the sign-in read with Dispatch's own "no identity"
+    // (`fake-server.ts`), so this client's identity has failed.
     const failed = new QueryClient({ defaultOptions: { queries: { retry: false } } });
     await failed.prefetchQuery(whoAmIQuery());
     const pending = new QueryClient({ defaultOptions: { queries: { retry: false } } });

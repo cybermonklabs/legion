@@ -5,7 +5,9 @@ import userEvent from "@testing-library/user-event";
 import { MemoryRouter } from "react-router-dom";
 import { countEngineParses, displayTree } from "../../__tests__/display-trees";
 import { realClock } from "../../__tests__/fake-clock";
+import { failTransport, received, serve } from "../../__tests__/fake-server";
 import { keyedAttempt } from "../../__tests__/keyed-attempt";
+import { emptyPage } from "../../__tests__/network";
 import { answerIssuePatches } from "../../__tests__/send-answers";
 import { stopTheLateWrite } from "../../__tests__/stop-late-write";
 import { userOnFakeClock } from "../../__tests__/user";
@@ -17,7 +19,6 @@ import type {
   IssueComponents,
 } from "../../api/types";
 import { warmMarkdownRenderer } from "../refs/markdown-engine";
-import { stoppedWriteNote } from "../writes/keyed-write";
 import {
   ADD_SOURCE,
   ADD_SOURCE_PATH,
@@ -424,32 +425,65 @@ test("an explicit set naming components of two sources shows each as a bare id c
 // A save the reader stopped may have been made: the line says so, and that a new save is a press
 // of its own, rather than the stopped write's own words, which are a composer's, of a message.
 test("components the reader stopped say they may have been saved, not a message's words", async () => {
-  const view = renderLine(
-    { mode: "inherit", ids: [], unknown: [], reason: null, inherited_from: null },
-    tree
+  serve("get", "/api/v2/projects/{key}/architecture-sources", {
+    ...emptyPage,
+    items: [source, { ...source, components: 1, repo: "acme/infra" }],
+    total: 2,
+  });
+  serve("get", "/api/v2/projects/{key}/architecture", tree);
+  // Every attempt of the save meets a lost connection until the reader stops it: a held attempt
+  // would be given up after its silence and made again, which a held answer takes only once.
+  failTransport("patch", "/api/v2/issues/{key}", "failed fetch");
+  const queryClient = new QueryClient({ defaultOptions: { queries: { retry: false } } });
+  const view = render(
+    <MemoryRouter>
+      <QueryClientProvider client={queryClient}>
+        <IssueComponentsLine
+          issue={{
+            components: {
+              mode: "inherit",
+              ids: [],
+              unknown: [],
+              reason: null,
+              inherited_from: null,
+            },
+            key: "CORE-7",
+            project: "CORE",
+            status: "todo",
+            title: "Ship",
+          }}
+        />
+      </QueryClientProvider>
+    </MemoryRouter>
   );
+  const q = within(view.container);
   try {
-    view.patchIssue.mockRejectedValue(
-      new NetworkError("/api/v2/issues/CORE-7", new TypeError("Failed to fetch"))
-    );
     await userEvent
       .setup()
-      .click(await view.q.findByRole("button", { name: "Edit components of CORE-7" }));
+      .click(await q.findByRole("button", { name: "Edit components of CORE-7" }));
     const option = await screen.findByRole("option", { name: "dispatch-server · Dispatch server" });
     jest.useFakeTimers();
     const user = userOnFakeClock();
     await user.click(option);
     screen.getByRole("combobox", { name: "Search components" }).focus();
     await user.keyboard("{Escape}");
-    await stopTheLateWrite(view.queryClient);
-    expect(view.q.getByRole("alert").textContent).toBe(
-      stoppedWriteNote("the components of CORE-7", "saved", {
-        anew: "They are read again from Dispatch, and saving them again sends a new write.",
+    await stopTheLateWrite(queryClient);
+    expect(q.getByRole("alert").textContent).toBe(
+      "Dispatch has not confirmed the components of CORE-7: it may have been saved. They are read again from Dispatch, and saving them again sends a new write."
+    );
+    expect(
+      received({ method: "patch", route: "/api/v2/issues/{key}" })[0],
+      "the components' save never went out"
+    ).toEqual(
+      expect.objectContaining({
+        body: { components: { ids: ["dispatch-server"], mode: "explicit" } },
+        idempotencyKey: expect.any(String),
+        path: "/api/v2/issues/CORE-7",
       })
     );
   } finally {
     realClock();
-    view.unmountAll();
-    view.queryClient.clear();
+    view.unmount();
+    queryClient.clear();
   }
 });

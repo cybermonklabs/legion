@@ -1,14 +1,20 @@
-import { beforeAll, describe, expect, spyOn, test } from "bun:test";
+import { beforeAll, describe, expect, test } from "bun:test";
 import { QueryClient } from "@tanstack/react-query";
 import { act, screen, waitFor, within } from "@testing-library/react";
 import userEvent, { type UserEvent } from "@testing-library/user-event";
-import { http } from "msw";
 
+import { capturedAnswer } from "../../../__tests__/captured-answers";
 import { signedInAsReader } from "../../../__tests__/draft-matrix-fixture";
-import { answerRequests } from "../../../__tests__/network";
-import { api } from "../../../api/client";
+import {
+  failTransport,
+  received,
+  serve,
+  serveError,
+  serveRouterRefusal,
+} from "../../../__tests__/fake-server";
 import { prependEventToLog } from "../../../api/event-feed";
 import { eventRefreshTargets } from "../../../api/event-refresh";
+import type { Result } from "../../../api/paths";
 import { refreshQueries } from "../../../api/query-refresh";
 import type {
   Actor,
@@ -32,22 +38,12 @@ import {
   EMPTY_STATE_LINES,
   THREADS_WORDS,
 } from "../page-words";
-import ask404Body from "./fixtures/ask-404.json";
-import asksThreadBody from "./fixtures/asks-thread.json";
-import comment404Body from "./fixtures/comment-404.json";
-import commentReplyToBody from "./fixtures/comment-reply-to.json";
-import commentsInBody from "./fixtures/comments-in.json";
-import commentsInBeforeBody from "./fixtures/comments-in-before.json";
-import eventsBody from "./fixtures/events.json";
-import message404Body from "./fixtures/message-404.json";
-import messagesInBody from "./fixtures/messages-in.json";
-import messagesNoneBody from "./fixtures/messages-none.json";
-import messagesNoneAuthorBody from "./fixtures/messages-none-author.json";
-import repliesUnreadBody from "./fixtures/replies-unread.json";
+import { KEY } from "./thread-fixtures";
 import {
+  agentsRead,
   answerThreads,
   drawThreads,
-  spyOnLookups,
+  lookupsSent,
   stubWindow,
   threadsAt,
 } from "./threads-view-fixture";
@@ -69,17 +65,17 @@ import {
 /** The reader the fixtures were read for. */
 const READER = "alice";
 
-const ASKS = asksThreadBody as unknown as AskThreadPage;
-const COMMENTS = commentsInBody as unknown as CommentThreadPage;
-const COMMENTS_NEXT = commentsInBeforeBody as unknown as CommentThreadPage;
-const MESSAGES = messagesInBody as unknown as MessageThreadPage;
-const AGENTS_PAGE = messagesNoneBody as unknown as MessageThreadPage;
+const ASKS = capturedAnswer("threads/asks-thread.json") as AskThreadPage;
+const COMMENTS: CommentThreadPage = capturedAnswer("threads/comments-in.json");
+const COMMENTS_NEXT: CommentThreadPage = capturedAnswer("threads/comments-in-before.json");
+const MESSAGES: MessageThreadPage = capturedAnswer("threads/messages-in.json");
+const AGENTS_PAGE: MessageThreadPage = capturedAnswer("threads/messages-none.json");
 /** The server's answer for a route that holds no thread. */
-const NO_THREAD = messagesNoneAuthorBody as unknown as MessageThreadPage;
+const NO_THREAD: MessageThreadPage = capturedAnswer("threads/messages-none-author.json");
 /** The issue's events as `GET /api/v2/issues/{key}/events` answers them, a page, newest first. */
-const EVENTS_PAGE = eventsBody as unknown as EventsPage;
+const EVENTS_PAGE = capturedAnswer("threads/events.json") as EventsPage;
 const EVENTS = EVENTS_PAGE.items ?? [];
-const REPLIES = repliesUnreadBody as unknown as MyThreadsV2;
+const REPLIES: MyThreadsV2 = capturedAnswer("threads/replies-unread.json");
 
 /** The comment thread of All's first comment page whose root's id begins with `prefix`, as the
  *  fixtures' README and `thread-merge.test.ts` name them. */
@@ -264,8 +260,6 @@ interface Server {
   comments: CommentThreadPage;
   /** What the answer of All's first comment page waits for, where a case holds it. */
   commentsHeld: Promise<void> | undefined;
-  /** The comments' second page, or a lost connection where it is null. */
-  commentsNext: CommentThreadPage | null;
   messages: MessageThreadPage;
   /** What the answer of All's message page waits for, where a case holds it. */
   messagesHeld: Promise<void> | undefined;
@@ -275,62 +269,73 @@ interface Server {
   /** Each comment thread's own read by its head's id, which Waiting on me sends for a row whose
    *  thread no page holds. */
   threads: Map<string, ThreadRead>;
-  /** How many times each of those reads was sent, by the head's id. */
-  threadReads: Map<string, number>;
 }
 
 /** Answers every read Threads sends from `Server`, which starts as the captured answers moved by
- *  `start`, and every other read as Threads' own (`answerThreads`). */
+ *  `start`, and every other read as Threads' own (`answerThreads`): the comments' second page,
+ *  the read mark's read of the unread threads (with `limit`), and every comment no thread of
+ *  `threads` heads. */
 function answerServer(start: Partial<Server>): Server {
   const server: Server = {
     agents: AGENTS_PAGE,
     asks: ASKS,
     comments: COMMENTS,
     commentsHeld: undefined,
-    commentsNext: COMMENTS_NEXT,
     events: EVENTS,
     messages: MESSAGES,
     messagesHeld: undefined,
     replies: REPLIES,
-    threads: new Map([[POST.id, { body: commentReplyToBody }]]),
-    threadReads: new Map(),
+    threads: new Map([[POST.id, { body: capturedAnswer("threads/comment-reply-to.json") }]]),
     ...start,
   };
   answerThreads();
-  // Answered last, so each runs before Threads' own.
-  answerRequests(
-    http.get("/api/v2/issues/:key/comment-threads", async ({ request }) => {
-      if (new URL(request.url).searchParams.has("before")) {
-        return server.commentsNext === null ? Response.error() : Response.json(server.commentsNext);
-      }
+  // Served last, so each answers the requests it takes in place of Threads' own.
+  serve(
+    "get",
+    "/api/v2/issues/{key}/comment-threads",
+    async () => {
       await server.commentsHeld;
-      return Response.json(server.comments);
-    }),
-    http.get("/api/v2/issues/:key/message-threads", async ({ request }) => {
-      if (new URL(request.url).searchParams.get("with_person") === "false") {
-        return Response.json(server.agents);
-      }
-      await server.messagesHeld;
-      return Response.json(server.messages);
-    }),
-    http.get("/api/v2/issues/:key/ask-threads", () => Response.json(server.asks)),
-    http.get("/api/v2/issues/:key/events", () =>
-      Response.json({ ...EVENTS_PAGE, items: server.events })
-    ),
-    // The read mark's read, with `limit`, stays Threads' own.
-    http.get("/api/v2/me/threads", ({ request }) =>
-      new URL(request.url).searchParams.has("limit") ? undefined : Response.json(server.replies)
-    ),
-    http.get("/api/v2/comments/:id", async ({ params }) => {
-      const id = String(params.id);
-      const answer = server.threads.get(id);
-      if (answer === undefined) return undefined;
-      server.threadReads.set(id, (server.threadReads.get(id) ?? 0) + 1);
-      await answer.held;
-      return Response.json(answer.body);
-    })
+      return server.comments;
+    },
+    { when: ({ query }) => query.before === undefined }
+  );
+  serve("get", "/api/v2/issues/{key}/message-threads", async (request) => {
+    if (agentsRead(request)) return server.agents;
+    await server.messagesHeld;
+    return server.messages;
+  });
+  serve("get", "/api/v2/issues/{key}/ask-threads", () => server.asks);
+  serve(
+    "get",
+    "/api/v2/issues/{key}/events",
+    () =>
+      ({ ...EVENTS_PAGE, items: server.events }) as unknown as Result<
+        "/api/v2/issues/{key}/events",
+        "get"
+      >
+  );
+  serve("get", "/api/v2/me/threads", () => server.replies, {
+    when: ({ query }) => query.limit === undefined,
+  });
+  serve(
+    "get",
+    "/api/v2/comments/{id}",
+    async ({ params }) => {
+      const answer = server.threads.get(params.id);
+      await answer?.held;
+      return answer?.body as Result<"/api/v2/comments/{id}", "get">;
+    },
+    { when: ({ params }) => server.threads.has(params.id) }
   );
   return server;
+}
+
+/** The reads of `id`'s own comment thread (`GET /api/v2/comments/{id}`) the fake server
+ *  received. */
+function threadReads(id: string): number {
+  return received({ method: "get", route: "/api/v2/comments/{id}" }).filter(
+    ({ params }) => params.id === id
+  ).length;
 }
 
 /** Threads at 1440 px at `path`, every read answered from the server's state, which starts as
@@ -427,7 +432,7 @@ describe("live updates (R14)", () => {
     const drawn = drawAt(threadsAt());
     const user = userEvent.setup();
     const own = commentReply(TEXT, READER_ACTOR, OWN_REPLY, "My own reply.");
-    const create = spyOn(api, "createComment").mockImplementation(async () => {
+    serve("post", "/api/v2/issues/{key}/comments", () => {
       // The server stores the reply. Its thread is the newest now, and the reader's own write
       // moves the reader's read mark of it past the reply, so it leaves the reader's unread
       // threads (migration `0095_user_threads`), and their total counts one thread fewer.
@@ -438,7 +443,7 @@ describe("live updates (R14)", () => {
         items: unread,
         total: (REPLIES.total ?? 0) - ((REPLIES.items ?? []).length - unread.length),
       };
-      return own as never;
+      return own as Result<"/api/v2/issues/{key}/comments", "post">;
     });
     let watch: RowWatch | undefined;
     try {
@@ -457,7 +462,17 @@ describe("live updates (R14)", () => {
       await waitFor(() =>
         expect(markOf(TEXT.id), "the reader's own write is counted").toBeUndefined()
       );
-      expect(create).toHaveBeenCalledTimes(1);
+      expect(
+        received({ method: "post", route: "/api/v2/issues/{key}/comments" }).map(
+          ({ body, params }) => ({ body, key: params.key })
+        ),
+        "the reply was not sent once, to its thread, with the reader's words"
+      ).toEqual([
+        {
+          body: expect.objectContaining({ body: "My own reply.", reply_to: TEXT.id }),
+          key: KEY,
+        },
+      ]);
       expect(record(), "the record was drawn anew").toBe(opened);
       expect(drawn.address()).toBe(threadsAt(TEXT.id));
       expect(new Set(rowIds()), "the list draws other rows than it was paged to").toEqual(
@@ -466,7 +481,6 @@ describe("live updates (R14)", () => {
       expectEachStayed(watch.seen, paged);
     } finally {
       watch?.stop();
-      create.mockRestore();
       drawn.done();
     }
   });
@@ -540,7 +554,6 @@ describe("live updates (R14)", () => {
   test("a person's reply in a thread between agents takes it out of Agents and into All, and its open record stays open through the move", async () => {
     const drawn = drawAt(threadsAt());
     const user = userEvent.setup();
-    const lookups = spyOnLookups();
     const joined = Promise.withResolvers<void>();
     const reply: MessageReply = {
       ...(AGENTS_ROW?.replies?.[0] as MessageReply),
@@ -584,10 +597,11 @@ describe("live updates (R14)", () => {
       );
       expect(record(), "the record went as All was turned on").toBe(opened);
       expect(drawn.address()).toBe(threadsAt(AGENTS));
-      lookups.expectNone("the record was looked up while a page that holds it was out");
+      expect(lookupsSent(), "the record was looked up while a page that holds it was out").toEqual(
+        []
+      );
     } finally {
       joined.resolve();
-      lookups.restore();
       drawn.done();
     }
   });
@@ -603,18 +617,14 @@ describe("live updates (R14)", () => {
       })
     );
     // R12's lookups of the address: the ask and the comment route answer their 404, and the
-    // message route fails with its 404's body under the status 503 each time it is read.
-    let messageReads = 0;
-    answerRequests(
-      http.get("/api/v2/asks/:id", () => Response.json(ask404Body, { status: 404 })),
-      http.get("/api/v2/comments/:id", ({ params }) =>
-        params.id === AGENTS ? Response.json(comment404Body, { status: 404 }) : undefined
-      ),
-      http.get("/api/v2/messages/:id", () => {
-        messageReads += 1;
-        return Response.json(message404Body, { status: 503 });
-      })
-    );
+    // message route fails each time it is read, with the 503 the router answers while its
+    // database is out of reach.
+    serveError("get", "/api/v2/asks/{id}", 404, capturedAnswer("threads/ask-404.json"));
+    serveError("get", "/api/v2/comments/{id}", 404, capturedAnswer("threads/comment-404.json"), {
+      when: ({ params }) => params.id === AGENTS,
+    });
+    serveRouterRefusal("get", `/api/v2/messages/${AGENTS}`, "DATABASE_UNAVAILABLE");
+    const messageReads = () => received({ method: "get", route: "/api/v2/messages/{id}" }).length;
     const drawn = drawAt(threadsAt(AGENTS), client);
     const user = userEvent.setup();
     const main = () => document.querySelector<HTMLElement>("[data-thread-main]");
@@ -645,7 +655,7 @@ describe("live updates (R14)", () => {
           ANSWER_LINES.threads_unreadable
         )
       );
-      expect(messageReads, "the message lookup was not read past its retries").toBe(3);
+      expect(messageReads(), "the message lookup was not read past its retries").toBe(3);
       await user.click(choice(THREADS_WORDS.choices.agents));
       await waitFor(() => expect(record()).toHaveAttribute("data-thread-record", AGENTS));
       const opened = record();
@@ -676,7 +686,9 @@ describe("live updates (R14)", () => {
       await waitFor(() => expect(entry(PERSON_REPLY), "the record draws no reply").toBeDefined());
       expect(record(), "the record was drawn anew once All held it").toBe(opened);
       expect(slips, "the main column drew the failed read or no record for a moment").toEqual([]);
-      expect(messageReads, "the failed lookup was read again while a page held the record").toBe(3);
+      expect(messageReads(), "the failed lookup was read again while a page held the record").toBe(
+        3
+      );
     } finally {
       watch?.disconnect();
       joined.resolve();
@@ -754,7 +766,7 @@ describe("live updates (R14)", () => {
       deliver(drawn.client, event);
       await waitFor(() =>
         expect(
-          drawn.server.threadReads.get(OLDEST.id),
+          threadReads(OLDEST.id),
           "Waiting on me sent no read of the thread its new row names"
         ).toBe(1)
       );
@@ -802,13 +814,18 @@ describe("live updates (R14)", () => {
       const paged = await pageAll(user);
       watch = watchRows();
       drawn.server.comments = commentsWith(QUIET, reply);
-      drawn.server.commentsNext = null;
+      // The comments' second page meets a lost connection until the case brings it back.
+      failTransport("get", "/api/v2/issues/{key}/comment-threads", "failed fetch", {
+        when: ({ query }) => query.before !== undefined,
+      });
       drawn.server.events = [event, ...EVENTS];
       deliver(drawn.client, event);
       await screen.findByText(ANSWER_LINES.threads_unreadable);
       expect(rowIds(), "the rows drawn moved with the pages' read failed").toEqual(paged);
       expectEachStayed(watch.seen, paged);
-      drawn.server.commentsNext = COMMENTS_NEXT;
+      serve("get", "/api/v2/issues/{key}/comment-threads", COMMENTS_NEXT, {
+        when: ({ query }) => query.before !== undefined,
+      });
       await user.click(screen.getByRole("button", { name: CONTROL_LABELS.retry }));
       await waitFor(() => expect(rowIds()[0], "Retry did not read the pages again").toBe(QUIET.id));
       expect(screen.queryByText(ANSWER_LINES.threads_unreadable)).toBeNull();
