@@ -34,6 +34,11 @@ import {
 
 const ENTRY_PREFIX = "dispatch.write:";
 
+/** The storage slot the write under `key` is kept in. */
+export function keptSlot(key: string): string {
+  return `${ENTRY_PREFIX}${key}`;
+}
+
 /** The format this build reads and writes. Other versions stay in storage unread. */
 const FORMAT_VERSION = 1;
 
@@ -378,7 +383,7 @@ export class WriteStorage {
 
   /** Drops the write kept under `key`: it landed, or the reader discarded it. */
   forget(key: string): void {
-    this.forgetName(`${ENTRY_PREFIX}${key}`);
+    this.forgetName(keptSlot(key));
   }
 
   /** Drops the exact slot, without trusting an embedded key that may name a different write. */
