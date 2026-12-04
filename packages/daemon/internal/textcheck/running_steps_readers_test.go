@@ -75,8 +75,8 @@ var runningStepsReaders = map[readerSite]inventoryReader{
 	{file: "internal/record/record.go", fn: "Issue.RunningAt"}: {calls: 1, tests: []string{"TestAnIssueReadsEachOfItsRunningSteps"}},
 	{file: "internal/record/record.go", fn: "Issue.RunsAt"}: {calls: 1, tests: []string{
 		"TestACompletionOfALeftPhaseOfAnEntryRaisedSinceIsRefused", "TestClaimOwedIsThePhaseOnceTheCheckHasLeftTheLookItsTesterServed"}},
-	{file: "internal/record/record.go", fn: "Issue.RunningTaskStep"}: {calls: 1, tests: []string{
-		"TestTheOutboxFencesEachTaskAgainstItsOwnStepEntry"}},
+	{file: "internal/record/record.go", fn: "Issue.TaskStartStep"}: {calls: 1, tests: []string{
+		"TestTheOutboxFencesEachTaskAgainstItsOwnStepEntry", "TestTheOutboxStartsATaskWhileItsSiblingWaitsForChildren"}},
 	{file: "internal/record/record.go", fn: "Issue.RolesAt"}: {calls: 1, tests: []string{
 		"TestAWaitByDesignIsNeverToldAsAStall", "TestArchitectUnchangedByABackwardMoveFromAdmitted"}},
 	{file: "internal/record/record.go", fn: "Issue.WorkerAt"}: {calls: 1, tests: []string{
@@ -85,7 +85,9 @@ var runningStepsReaders = map[readerSite]inventoryReader{
 	{file: "internal/record/record.go", fn: "Issue.FirstOpenStep"}: {calls: 1, tests: []string{
 		"TestPhaseRoleAnswersTheRoleOfTheRunningStep"}},
 	{file: "internal/record/record.go", fn: "TaskPhaseHolds"}: {calls: 1, tests: []string{
-		"TestTheOutboxFencesEachTaskAgainstItsOwnPhase", "TestAdmissionFencesHeldStartsAgainstTheirOwnTaskPhase"}},
+		"TestTheOutboxFencesEachTaskAgainstItsOwnPhase", "TestAdmissionFencesHeldStartsAgainstTheirOwnTaskPhase",
+		"TestTheOutboxStartsATaskWhileItsSiblingWaitsForChildren", "TestTheSupervisorStartsATaskWhileItsSiblingWaitsForChildren",
+		"TestAdmissionKeepsATasksStartWhileItsSiblingWaitsForChildren"}},
 	{file: "internal/record/record.go", fn: "Issue.StepOfAgent"}: {calls: 1, tests: []string{"TestAnIssueReadsEachOfItsRunningSteps"}},
 	{file: "internal/record/record.go", fn: "Issue.StepIsOf"}:    {calls: 1, tests: []string{"TestAReportOfADeploymentRoleThatRunsNoStepThereMovesNothing"}},
 	{file: "internal/record/store.go", fn: "scanIssue"}: {calls: 1, tests: []string{
@@ -351,7 +353,7 @@ func readOfRunningSteps(info *types.Info, node ast.Node) string {
 			return ""
 		}
 		switch name := read.Sel.Name; name {
-		case "Running", "RunningAt", "RunsAt", "RolesAt", "WorkerAt", "StepOfAgent", "FirstOpenStep", "RunningTaskStep":
+		case "Running", "RunningAt", "RunsAt", "RolesAt", "WorkerAt", "StepOfAgent", "FirstOpenStep", "TaskStartStep":
 			return "running"
 		default:
 			if isGoneReader(modulePath+"/internal/record", name) {

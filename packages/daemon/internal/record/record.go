@@ -390,6 +390,10 @@ type Issue struct {
 	// rows (pods.RunningColumn, read as RunningOf reads it), in task id order. It is read only:
 	// PutIssue writes nothing of it, and workflow's moveTask reads it again on the issue it moves.
 	Running []RunningStep
+	// StartStepsDuringWait is the plan's steps that are not held while the issue is in
+	// awaiting_children over another task's start. Only task start fences use these steps.
+	// The issue-wide Running remains empty during the wait.
+	StartStepsDuringWait []RunningStep
 	// ClaimsByTask reports that the run has more than one task, even if none is running.
 	// The record reads it with Running and PutIssue does not write it.
 	ClaimsByTask bool
@@ -799,10 +803,15 @@ func issueStandsAt(issue Issue, task PlanTask, stored *StoredPlan) phase.Phase {
 // release before wrote, read as before tasks held starts of their own. issue waits in
 // awaiting_children.
 func heldStartOf(issue Issue, task PlanTask, stored *StoredPlan) phase.Phase {
-	if stored.HoldsStarts() {
-		return task.HeldStart.Start
+	return childrenWaitPhase(issue.ChildrenWait.Start, task.HeldStart.Start, stored.HoldsStarts())
+}
+
+// childrenWaitPhase picks the phase held for a task from either kind of children wait.
+func childrenWaitPhase(issueStart, taskStart phase.Phase, startsByTask bool) phase.Phase {
+	if startsByTask {
+		return taskStart
 	}
-	return issue.ChildrenWait.Start
+	return issueStart
 }
 
 // StartHeldByChildren says whether the start of task of stored, the plan of issue's run, at at is
@@ -1257,9 +1266,14 @@ func (i Issue) RolesAt(p phase.Phase) []claim.Role {
 	return roles
 }
 
-// RunningTaskStep is the current running step of the named plan task, held or not.
-func (i Issue) RunningTaskStep(task string) (RunningStep, bool) {
-	for _, step := range i.Running {
+// TaskStartStep finds the named task's step for the start fences. While the issue waits
+// for children, task starts are judged on the unheld places from the plan rows, not Running.
+func (i *Issue) TaskStartStep(task string) (RunningStep, bool) {
+	steps := i.Running
+	if i.Phase == phase.AwaitingChildren {
+		steps = i.StartStepsDuringWait
+	}
+	for _, step := range steps {
 		if step.Task == task {
 			return step, true
 		}
@@ -5051,7 +5065,7 @@ func TaskPhaseHolds(issue *Issue, queuedFor phase.Phase, generation uint64, task
 	if issue.Phase == phase.Held || (generation != 0 && generation != issue.Generation) {
 		return false
 	}
-	step, ok := issue.RunningTaskStep(task)
+	step, ok := issue.TaskStartStep(task)
 	return ok && !step.Held && step.Phase == queuedFor
 }
 

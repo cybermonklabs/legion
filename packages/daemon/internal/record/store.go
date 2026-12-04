@@ -169,7 +169,10 @@ var issueColumns = `key, tree, project, title, parent, phase, generation, status
 	`coalesce(merge_number, 0), coalesce(merge_head, ''), coalesce(merge_sha, ''), coalesce(merge_base, ''), coalesce(merge_repo, ''), merged_at, ` +
 	`close_wait_since, close_wait, closed_on_checks_at, coalesce(next_change, 0), coalesce(next_change_follows, 0), branch_started_generation, next_changes, merger_completion_owed, standing_told_at, coalesce(observed_step_role, ''), claim_left, ` +
 	`case when held_from is not null then (select held_at from issue_holds where issue_holds.issue = issues.key) end, ` +
-	pods.ClaimsByTaskSQL("issues.key", "issues.generation") + `, ` + pods.RunningColumn("issues.key", "issues.generation")
+	pods.ClaimsByTaskSQL("issues.key", "issues.generation") + `, ` +
+	`case when issues.phase = 'awaiting_children' then exists (select 1 from plan_tasks waiting
+		where waiting.issue = issues.key and waiting.generation = issues.generation and waiting.children_wait_start <> '') else false end, ` +
+	pods.RunningColumn("issues.key", "issues.generation")
 
 var issueByKeySQL = "select " + issueColumns + " from issues where key = $1"
 
@@ -899,6 +902,7 @@ func scanIssue(row scanner) (*Issue, error) {
 	var childrenWaitChildren []string
 	var priority, resolvedPriority *int
 	var claimLeft, running []byte
+	var taskWaits bool
 	var observedStepRole string
 	var mergedAt *time.Time
 	var closeWait []byte
@@ -914,7 +918,7 @@ func scanIssue(row scanner) (*Issue, error) {
 		&childrenWaitedAt, &issue.MembersOwed, &priority, &issue.Resolved.Known, &resolvedPriority, &issue.Resolved.From,
 		&issue.Merge.Number, &issue.Merge.Head, &issue.Merge.SHA, &issue.Merge.Base, &issue.Merge.Repo, &mergedAt,
 		&issue.CloseWaitSince, &closeWait, &issue.ClosedOnChecksAt, &nextChange, &issue.NextChangeFollows, &branchStarted, &issue.NextChanges, &issue.MergerCompletionOwed, &issue.StandingToldAt,
-		&observedStepRole, &claimLeft, &heldSince, &issue.ClaimsByTask, &running); err != nil {
+		&observedStepRole, &claimLeft, &heldSince, &issue.ClaimsByTask, &taskWaits, &running); err != nil {
 		return nil, err
 	}
 	issue.Merge.MergedAt = utcOrZero(mergedAt)
@@ -1001,16 +1005,36 @@ func scanIssue(row scanner) (*Issue, error) {
 	}
 	issue.Generation = uint64(generation)
 	issue.ObservedStepRole = claim.Role(observedStepRole)
-	// An issue that stands at no step has no running steps whatever its plan rows hold (RunningOf),
-	// so its column is not decoded.
-	if standsAtStep(issue.WorkingPhase()) {
+	atStep := standsAtStep(issue.WorkingPhase())
+	waiting := issue.ClaimsByTask && issue.Phase == phase.AwaitingChildren && issue.ChildrenWait != nil
+	if atStep || waiting {
 		rows, planned, err := pods.DecodeRunning(running)
 		if err != nil {
 			return nil, fmt.Errorf("issue %s: %w", issue.Key, err)
 		}
-		issue.Running = RunningOf(issue, planned, rows)
+		if waiting {
+			issue.StartStepsDuringWait = siblingStartSteps(rows, issue.ChildrenWait.Start, taskWaits)
+		} else {
+			issue.Running = RunningOf(issue, planned, rows)
+		}
 	}
 	return &issue, nil
+}
+
+// siblingStartSteps reads each running task's place from its plan row. As in StandingOfTask,
+// the parent's wait takes a task out of its phase only if that wait holds its start there.
+func siblingStartSteps(rows []pods.RunningRow, waitPhase phase.Phase, taskWaits bool) []RunningStep {
+	var steps []RunningStep
+	for _, row := range rows {
+		if row.Held {
+			continue
+		}
+		step := stepOfRow(row)
+		if step.Phase != childrenWaitPhase(waitPhase, row.HeldStart, taskWaits) {
+			steps = append(steps, step)
+		}
+	}
+	return steps
 }
 
 // runningStepsSQL and stoppedStepSQL read the running steps of one issue at one generation, and

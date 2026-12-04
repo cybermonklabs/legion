@@ -6174,7 +6174,7 @@ func (r *outbox) phaseEntry(ctx context.Context, issue string, role claim.Role) 
 // single-task start reads the role's row now, as phaseEntry does.
 func (r *outbox) startPhaseRow(ctx context.Context, issue record.Issue, start record.SuperviseRequest) (record.PhaseRow, error) {
 	if issue.ClaimsByTask && start.PlanTask != "" {
-		if step, ok := issue.RunningTaskStep(start.PlanTask); ok {
+		if step, ok := issue.TaskStartStep(start.PlanTask); ok {
 			return r.phaseRowAt(ctx, issue.Key, start.Role, step.Task, step.Place.Position)
 		}
 	}

@@ -276,6 +276,8 @@ var IssueRecordFields = []RecordFieldDecision{
 		Reason: "the mark that holds the daily notice of the terms that still hold the close to once a day: it is the daemon's own record of what it has already told the owning architect, and a reader is told the terms themselves"},
 	{Field: "Running", Column: ColumnWithheld,
 		Reason: "the running steps of each task of the issue, read from its run's plan rows: no contract entry of the state names a key for them, so no surface carries them"},
+	{Field: "StartStepsDuringWait", Column: ColumnWithheld,
+		Reason: "plan task places that the daemon uses to check starts while a sibling waits for children"},
 	{Field: "ClaimsByTask", Column: ColumnWithheld,
 		Reason: "whether the saved plan has several tasks, used by the daemon to judge a queued start against its own task, not served in state"},
 	{Field: "ViewTask", Column: ColumnWithheld,

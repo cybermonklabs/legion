@@ -274,16 +274,18 @@ func StepRoleSQL(key, generation string) string {
 // implementation. It holds the rows as the store keeps them and decides nothing: record.RunningOf
 // reads the steps from them. ByTask says the plan of this run holds more than one task
 // (record.ClaimsByTask), so a step of it reads its own agent's claim rather than the role's row.
+// HeldStart is the phase of the start that the task's children hold, if any.
 type RunningRow struct {
-	Task     string `json:"task"`
-	Held     bool   `json:"held"`
-	Kind     string `json:"kind"`
-	Position int    `json:"position"`
-	Role     string `json:"role"`
-	Key      string `json:"key"`
-	Agent    string `json:"agent"`
-	At       int    `json:"at"`
-	ByTask   bool   `json:"by_task,omitempty"`
+	Task      string      `json:"task"`
+	Held      bool        `json:"held"`
+	Kind      string      `json:"kind"`
+	Position  int         `json:"position"`
+	Role      string      `json:"role"`
+	Key       string      `json:"key"`
+	Agent     string      `json:"agent"`
+	At        int         `json:"at"`
+	ByTask    bool        `json:"by_task,omitempty"`
+	HeldStart phase.Phase `json:"held_start,omitempty"`
 }
 
 // RunningColumn is the one read of an issue's running steps from its plan rows: an SQL expression
@@ -327,7 +329,7 @@ func stepsColumn(key, generation, which, order string) string {
 	return `case when exists (select 1 from issue_plans p where p.issue = ` + key + ` and p.generation = ` + generation + `) then ` +
 		`coalesce((select json_agg(json_build_object('task', t.task, 'held', t.state = 'held', 'kind', t.running_kind, ` +
 		`'position', t.position, 'role', coalesce(a.role, ''), 'key', coalesce(a.agent_key, ''), 'agent', coalesce(a.agent, ''), ` +
-		`'at', coalesce(a.position, 0), 'by_task', ` + ClaimsByTaskSQL(key, generation) + `) order by ` + order + `) ` +
+		`'at', coalesce(a.position, 0), 'held_start', t.children_wait_start, 'by_task', ` + ClaimsByTaskSQL(key, generation) + `) order by ` + order + `) ` +
 		`from plan_tasks t left join lateral (select s.role, s.agent_key, s.agent, s.position from plan_steps s ` +
 		`where s.issue = t.issue and s.generation = t.generation and s.task = t.task ` +
 		`and (t.running_kind = 'step' and s.position = t.position or t.running_kind = 'retro' and s.type = 'implementation') ` +
