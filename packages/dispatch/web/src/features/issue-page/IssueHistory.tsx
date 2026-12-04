@@ -13,6 +13,7 @@ import type { IssueDetails, UserState } from "../../api/types";
 import { compareTimestamps } from "../../lib/timestamps";
 import { pageInkText, pageMutedText, pageQuietText } from "../../theme/shell-classes";
 import { dateKey } from "../activity/activity-model";
+import { nearestScroll } from "../doc/readers-place";
 import { writePin } from "../issue/pin-write";
 import { eventItemId, isPinnedEvent, stateForIssue } from "../issue/pins";
 import { HISTORY_ENTRY_ATTRIBUTE } from "../margin/details-focus-keeper";
@@ -48,7 +49,7 @@ import { useOutlineWriter } from "./outline-writer";
 import { authorText, pageChrome } from "./page-structure";
 import { ANSWER_LINES, CONTROL_LABELS } from "./page-words";
 import { abortOnReaderAct } from "./reader-acts";
-import { nearestScroll, scrollingAncestor } from "./scroll-box";
+import { scrollingAncestor } from "./scroll-box";
 
 /** How many events a page of the log holds, as the server answers it. */
 const PAGE = 200;
@@ -902,7 +903,7 @@ interface HeldParts {
 /**
  * Keeps `element`, which a hand-on of the history just gave the focus to, wholly in the view of
  * `box`, Details' own, through its own later changes of height, by the least scroll
- * (`nearestScroll`), which `scrollBy` makes. The element can grow after the hand-on: a reference
+ * (`nearestScroll`), which `moveBy` makes. The element can grow after the hand-on: a reference
  * in an entry's line is drawn by its address until the names of the references are read, then by
  * its target's name, which can wrap over several lines and take the focused link's foot below the
  * view, where a keyboard reader no longer sees the whole focus. An element taller than the view,
@@ -929,7 +930,7 @@ interface HeldParts {
 function keepFocusedInView(
   element: HTMLElement,
   box: HTMLElement,
-  scrollBy: (by: number) => void,
+  moveBy: (by: number) => void,
   handOn: (control: HTMLElement) => void
 ): AbortController {
   const kept = abortOnReaderAct();
@@ -957,7 +958,7 @@ function keepFocusedInView(
     const view = box.getBoundingClientRect();
     if (at.height > view.height || !overlaps(at, view)) return;
     const by = nearestScroll(at, view);
-    if (by !== 0) scrollBy(by);
+    if (by !== 0) moveBy(by);
   });
   const removals = new MutationObserver(() => {
     if (!element.isConnected) left();

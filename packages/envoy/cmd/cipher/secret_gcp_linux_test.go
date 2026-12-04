@@ -43,6 +43,13 @@ const gcloudExecs = "AGENT_SECRETS_GCLOUD_EXECS"
 // gcloudPidName is the file, beside the child's pid file, the stub of gcloudExecs writes its own pid to.
 const gcloudPidName = "gcloud.pid"
 
+// gcloudOutputWait is TestGcloudSignInSignalHelper's own wait for the output a leftover child of
+// its stub gcloud holds once gcloud has exited (exec.Cmd.WaitDelay): at childWaited the stub exits
+// leaving its child, which holds gcloud's output until it is killed. It is short, so the
+// childWaited row does not wait runChild's childWaitDelay of a second for that output; the child
+// is killed after the wait in any case.
+const gcloudOutputWait = 20 * time.Millisecond
+
 // TestGcloudSignInSignalHelper is the process the gcloud sign-in signal rows signal: `secret list`
 // against a fake broker serving the GCP store, with no other source of a Google credential, so
 // its sign-in runs `gcloud auth list` through the stub gcloud of gcptest.GcloudStubIn, written beside the
@@ -53,9 +60,10 @@ const gcloudPidName = "gcloud.pid"
 // gcloudSignalAt set, it sends SIGINT to the thread that runs onChildStep at that
 // step, once the stub's child has named itself, so the signal is handled on that thread before
 // runChild goes on; at childWaited the stub exits at once, leaving its child holding its
-// output (TestGcloudSignInSignalledAtGcloudsStartOrEndKillsGcloudsChild).
+// output, which the helper waits for no more than gcloudOutputWait
+// (TestGcloudSignInSignalledAtGcloudsStartOrEndKillsGcloudsChild).
 func TestGcloudSignInSignalHelper(t *testing.T) {
-	// Not parallel: it sets environment variables of the whole process (t.Setenv at secret_gcp_linux_test.go:98); it signals the test process or changes its signal handling (main.runSecretOn, (*testStores).env, main.runChild, main.watchSignalsWhileChildRuns, signal.Notify at children.go:119); it sets a package variable the package's other tests read (onChildStep set at secret_gcp_linux_test.go:85).
+	// Not parallel: it sets environment variables of the whole process (t.Setenv of PATH and CLOUDSDK_CORE_ACCOUNT); it signals the test process or changes its signal handling (main.runSecretIn, main.runChild, main.watchSignalsWhileChildRuns' signal.Notify); it sets a package variable the package's other tests read (onChildStep).
 	pidFile := os.Getenv("AGENT_SECRETS_GCLOUD_SIGNAL_HELPER")
 	if pidFile == "" {
 		t.Skip("subprocess helper")
@@ -99,7 +107,12 @@ func TestGcloudSignInSignalHelper(t *testing.T) {
 	gcptest.UsePathGcloud(&stores.gcp)
 	t.Setenv("CLOUDSDK_CORE_ACCOUNT", "")
 	startSecretBrokerWith(t, gcpTestSettings(), gcpServedBy(fake, gcpTestSettings()))
-	_, stderr, code := runSecretOn(t, stores, "list")
+	opts := stores.env()
+	opts.Run = func(cmd *exec.Cmd) error {
+		cmd.WaitDelay = gcloudOutputWait
+		return runChild(cmd)
+	}
+	_, stderr, code := runSecretIn(opts, "list")
 	fmt.Println("RETURNED", code, stderr)
 }
 

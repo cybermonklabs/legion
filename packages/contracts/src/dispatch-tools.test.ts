@@ -17,6 +17,7 @@ import { MAX_BLOCK_ID_BYTES } from "./dispatch-block-ref";
 import {
   ARTIFACT_STORED_TEXT_RULE,
   DISPATCH_BLOCK_UNITS,
+  DISPATCH_EVENT_BODY_MAX,
   DISPATCH_HANDOFF_BODY_MAX,
   DISPATCH_ITEM_BLOCKS,
   type DispatchToolSpec,
@@ -113,6 +114,7 @@ const validCalls = {
     kind: "retracted",
     reason: "A newer question supersedes this one.",
   },
+  dispatch_answer: specFor("dispatch_answer").example,
   dispatch_resolve_comment: { comment: "dispatch://DSP-1/comment/comment-1" },
   dispatch_follow: { ask: "ask-1" },
   dispatch_unfollow: { comment: "comment-1" },
@@ -197,7 +199,7 @@ function expectNotAProjectKey(schema: z.ZodType, inputs: readonly Record<string,
 }
 
 const ISSUE_UPDATE_FIELDS_RULE =
-  "Issue update requires at least one field besides issue: status, title, labels, labels_add, priority, assignee, external_links, route, parent, blocked_by, advances, components, repo, before, or after.";
+  "Issue update requires at least one field besides issue: status, title, labels, labels_add, priority, assignee, external_links, route, parent, blocked_by, advances, components, repo, due_date, before, or after.";
 const ISSUE_UPDATE_DONE_RULE =
   "status done requires reason, a non-empty note saying why the issue is closing, posted on the issue before it closes so the close carries its note.";
 const reasonOnlyWithDone = (status: string): string =>
@@ -264,6 +266,7 @@ describe("dispatchToolSpecs", () => {
       "dispatch_ask",
       "dispatch_edit_ask",
       "dispatch_resolve_ask",
+      "dispatch_answer",
       "dispatch_resolve_comment",
       "dispatch_follow",
       "dispatch_unfollow",
@@ -1031,6 +1034,8 @@ describe("dispatchToolSpecs", () => {
       { issue: "DSP-1", components: { mode: "none", reason: "hiring" } },
       { issue: "DSP-1", repo: "acme/widgets" },
       { issue: "DSP-1", repo: "" },
+      { issue: "DSP-1", due_date: "2026-12-03" },
+      { issue: "DSP-1", due_date: null },
       { issue: "DSP-1", before: "DSP-2" },
       { issue: "DSP-1", after: "DSP-2" },
       { issue: "DSP-1", before: "DSP-2", after: "DSP-3" },
@@ -1053,6 +1058,25 @@ describe("dispatchToolSpecs", () => {
     }
     expect(schema.safeParse({ issue: "DSP-1", repo: 42 }).success).toBe(false);
     expect(schema.safeParse({ issue: "DSP-1", before: 42 }).success).toBe(false);
+  });
+
+  // A due date is a day of the calendar or null, which clears it. The tools take a day as the
+  // text it is and leave its form to Dispatch, which refuses a text that is no day `YYYY-MM-DD`
+  // with 400 DUE_DATE_INPUT; a number is no text at all, so the tools refuse it before a call.
+  test("dispatch_issue and dispatch_issue_update take a due date, and null clears it", () => {
+    for (const [name, call] of [
+      ["dispatch_issue", { project: "DSP", title: "Native workspace" }],
+      ["dispatch_issue_update", { issue: "DSP-1" }],
+    ] as const) {
+      const schema = schemaFor(name);
+      for (const due_date of ["2026-12-03", null]) {
+        expect(schema.safeParse({ ...call, due_date }), `${name} ${due_date}`).toMatchObject({
+          success: true,
+          data: { due_date },
+        });
+      }
+      expect(schema.safeParse({ ...call, due_date: 20261203 }).success, name).toBe(false);
+    }
   });
 
   test("dispatch_issue_update accepts only Legion lifecycle statuses", () => {
@@ -1896,6 +1920,78 @@ describe("dispatchToolSpecs", () => {
     ]) {
       expect(schema.safeParse(args).success, JSON.stringify(args)).toBe(false);
     }
+  });
+
+  test("dispatch_answer takes an ask, labels, text or both, and the edited_at the caller read, and nothing else", () => {
+    const schema = schemaFor("dispatch_answer");
+    const ask = "01234567-0000-4000-8000-000000000001";
+    const edited_at = "null";
+
+    for (const args of [
+      { ask, options: ["Hold"], edited_at },
+      { ask, options: ["Hold", "Ship"], edited_at },
+      { ask, text: "Hold it until Monday.", edited_at },
+      { ask, options: ["Hold"], text: "Until Monday.", edited_at: "2026-12-01T10:00:00.123456Z" },
+      { ask: `dispatch://DSP-1/ask/${ask}`, text: "\uFEFF", edited_at },
+      { ask, text: "x".repeat(DISPATCH_EVENT_BODY_MAX), edited_at },
+    ]) {
+      expect(schema.safeParse(args).success, JSON.stringify(args)).toBe(true);
+    }
+    for (const args of [
+      { options: ["Hold"], edited_at },
+      { ask, options: ["Hold"] },
+      { ask, options: ["Hold"], edited_at: "" },
+      { ask, options: ["Hold"], edited_at: null },
+      { ask, options: [""], edited_at },
+      { ask, options: Array.from({ length: 9 }, (_, at) => `Option ${at}`), edited_at },
+      { ask, text: "x".repeat(DISPATCH_EVENT_BODY_MAX + 1), edited_at },
+      { ask, options: ["Hold"], edited_at, expected_edited_at: null },
+    ]) {
+      expect(schema.safeParse(args).success, JSON.stringify(args)).toBe(false);
+    }
+  });
+
+  // ask_transitions.go reads a blank text with Go's strings.TrimSpace, which reads U+0085 as
+  // space, where JavaScript's trim does not (go-blank.ts).
+  test("dispatch_answer refuses an answer with no option and no words, and names the rule", () => {
+    const schema = schemaFor("dispatch_answer");
+    const ask = "01234567-0000-4000-8000-000000000001";
+    const edited_at = "null";
+
+    for (const args of [
+      { ask, edited_at },
+      { ask, options: [], edited_at },
+      { ask, text: "", edited_at },
+      { ask, text: "   ", edited_at },
+      { ask, options: [], text: "\u0085", edited_at },
+    ]) {
+      const result = schema.safeParse(args);
+      expect(result.success, JSON.stringify(args)).toBe(false);
+      expect(result.error?.issues.map((issue) => issue.message)).toEqual([
+        "An answer gives at least one option or a text: options, the labels of the options it chooses, or text, its own words.",
+      ]);
+    }
+  });
+
+  test("dispatch_answer's description, which --help prints, names the scope, each refusal Dispatch answers it with, and the document page for an approval", () => {
+    const { description } = specFor("dispatch_answer");
+
+    for (const words of [
+      "person scope",
+      "403 OAUTH_SCOPE_REQUIRED",
+      "400 INVALID_ANSWER",
+      "409 ASK_EDITED",
+      "409 ASK_CLOSED",
+      "409 ASK_RESOLVED",
+      "409 ISSUE_CLOSED",
+      "before any write",
+      "the document's page in Dispatch",
+      "AskGate",
+    ]) {
+      expect(description, words).toContain(words);
+    }
+    // An approval names no command: dispatch review is not a write AskGate reviews.
+    expect(description).not.toContain("dispatch review");
   });
 
   // reviews.go trims the reason with Go's strings.TrimSpace, which reads U+0085 as space and

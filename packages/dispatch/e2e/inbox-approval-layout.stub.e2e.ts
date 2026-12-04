@@ -113,8 +113,9 @@ async function framesDrawn(page: Page, count: number): Promise<void> {
   }, count);
 }
 
-/** The box under the request's question, which holds the skeleton and then the document. */
-const BOX = '[data-testid="pane-approval-question"] + *';
+/** The box under the request's question and its replies, which holds the skeleton and then the
+ *  document. */
+const BOX = "[data-approval-held]";
 
 /** The box's height once ten frames have laid out and observed each change of its width, in two
  *  steps: `window`, at the open width and after the reader resizes the window to each of

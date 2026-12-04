@@ -143,7 +143,8 @@ const (
 	// does (keyedWrites): past it the run's context ends, its work rolls back, and the key is
 	// released as for a 5xx. It is far past what any route takes - an architecture refresh's
 	// imports each end at two minutes - and only stops a run that would otherwise hold its key,
-	// its connections and the shutdown wait for ever.
+	// its connections and the shutdown wait for ever. The bound runs on the server's clock
+	// (server.clock): a test whose server runs on a fake ends the run by moving the fake to it.
 	keyedHandlerLimit = 10 * time.Minute
 	// keyedLeaseRenewal is how often a running keyed handler renews its key's lease, a third of
 	// IdempotencyLease, so two renewals can fail in a row before a repeat presumes the run dead.
@@ -575,7 +576,7 @@ func (s *server) keyLease() time.Duration {
 }
 
 // keyedRunLimit is how long a keyed handler runs once its client's cancellation no longer bounds
-// it (keyedHandlerLimit; requestKeyRunLimit in a test).
+// it (keyedHandlerLimit; requestKeyRunLimit in a test), on the server's clock (server.clock).
 func (s *server) keyedRunLimit() time.Duration {
 	if s.requestKeyRunLimit > 0 {
 		return s.requestKeyRunLimit

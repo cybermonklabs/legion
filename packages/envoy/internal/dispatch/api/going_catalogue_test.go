@@ -65,6 +65,9 @@ var goingMutatingRoutesWithNoTool = []string{
 	"POST /api/v1/artifacts/{id}/versions",
 	// dispatch_review's review, kept here for the reason the document header's above is.
 	"POST /api/v1/artifacts/{id}/versions/{number}/reviews",
+	// dispatch_answer's answer, kept here for the reason the reviews above are: an answer records
+	// a person's answer in their name, and an approval request's answer is a review of its
+	// document. goingToolRoutes gives it no row on purpose; never give it one.
 	"POST /api/v1/asks/{id}/answer",
 	"POST /api/v1/asks/{id}/decline",
 	"POST /api/v1/broadcasts",
@@ -108,6 +111,7 @@ var goingMutatingRoutesWithNoTool = []string{
 	"PUT /api/v1/issues/{key}/plans/{id}",
 	"PUT /api/v1/issues/{key}/role-holders",
 	"PUT /api/v1/issues/{key}/steps/{id}",
+	"PUT /api/v1/issues/{key}/steps/{id}/commit-set",
 	"PUT /api/v1/issues/{key}/steps/{id}/experiment",
 	"PUT /api/v1/issues/{key}/steps/{id}/rating",
 	"PUT /api/v1/me/agents/{session_id}/state",

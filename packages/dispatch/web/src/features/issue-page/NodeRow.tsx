@@ -32,6 +32,7 @@ import {
   pageWordsText,
 } from "../../theme/classes";
 import { pageInkText, pageMutedText, pageQuietText } from "../../theme/shell-classes";
+import { moveTheScroll } from "../doc/readers-place";
 import { useAgentText } from "../refs/AgentName";
 import { MarkdownBody } from "../refs/MarkdownBody";
 import { EditedMark } from "../refs/PostMarks";
@@ -595,7 +596,7 @@ function belowWhatStays(element: HTMLElement, below: number): void {
   const stays = Number.parseFloat(getComputedStyle(document.documentElement).scrollPaddingTop);
   if (!Number.isFinite(stays)) return;
   const top = element.getBoundingClientRect().top;
-  if (top < stays) window.scrollBy({ top: top - stays - below });
+  if (top < stays) moveTheScroll(element, top - stays - below);
 }
 
 /** The kinds of node the page draws no tag for: what somebody said, which is the conversation's
@@ -1222,7 +1223,7 @@ export function NodeEdges({
   return (
     <>
       {node.alsoUnder.map((chip) => (
-        <Chip
+        <NodeReference
           chip={chip}
           issue={issue}
           key={`also:${chip.ref}`}
@@ -1231,7 +1232,13 @@ export function NodeEdges({
         />
       ))}
       {node.chips.map((chip) => (
-        <Chip chip={chip} issue={issue} key={chip.ref} label={chip.label} tabStops={tabStops} />
+        <NodeReference
+          chip={chip}
+          issue={issue}
+          key={chip.ref}
+          label={chip.label}
+          tabStops={tabStops}
+        />
       ))}
       {node.gaps.map((gap) => (
         <span data-gap="" data-gap-kind={gap} key={gap} {...pageChrome}>
@@ -1280,7 +1287,7 @@ export function NodeEdges({
  * edited by its citation cut to the chip's length, then ` · edited` (`EditedMark`), drawn after
  * the cut, so no cut takes the mark.
  */
-function Chip({
+function NodeReference({
   chip,
   issue,
   label,

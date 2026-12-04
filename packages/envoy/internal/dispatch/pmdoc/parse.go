@@ -28,8 +28,6 @@ type markdownReader struct {
 	display bool
 }
 
-// blockReader is the configuration every document is read with, its delimiter runs read by
-// editorRules.
 var blockReader = markdownReader{md: goldmark.New(
 	goldmark.WithParser(parser.NewParser(
 		parser.WithBlockParsers(blockParsers()...),
@@ -48,18 +46,6 @@ var blockReader = markdownReader{md: goldmark.New(
 	),
 )}
 
-// blockParsers is goldmark's default block parsers with its list parser held off an empty item
-// that would interrupt a paragraph (emptyItemGuard), its list and quote parsers opening no
-// container inside maxNesting blocks (nestingGuard), its list, list item, setext heading and
-// fenced code parsers reading a tab in a line's indentation as the columns it spans, its indented
-// code parser measuring a blank line's columns as a line of code's (codeColumns), its setext
-// heading parser opening no heading under a table (underlineAfterTable), its list, list item and
-// quote parsers recording where their containers' lines end (endsContainers), its list and quote
-// parsers opening nothing at the document's level after an unclosed front-matter opener
-// (frontmatterAttempt), its list parser closing a list once a write's markdown has passed the
-// element guard (elementListGuard), its HTML block parser opening a declaration block at any ASCII
-// letter (declarationBlockParser), and every one placing the block it opens where its text starts
-// (tabIndented).
 func blockParsers() []util.PrioritizedValue {
 	parsers := parser.DefaultBlockParsers()
 	listParser := reflect.TypeOf(parser.NewListParser())
@@ -93,8 +79,6 @@ func blockParsers() []util.PrioritizedValue {
 	return parsers
 }
 
-// Parse converts markdown into the closed Proof ProseMirror tree. Its tables' short rows are
-// padded only while they add at most maxTablePaddingCells cells, as a caller write's markdown.
 func Parse(markdown string) (*Node, error) {
 	return parseStamped(markdown, NewWriteBudget())
 }
@@ -330,11 +314,8 @@ func LineFeeds(text string) string {
 	return lineEndings.Replace(text)
 }
 
-// lineEndings writes a CR LF, and then a lone carriage return, as a line feed.
 var lineEndings = strings.NewReplacer("\r\n", "\n", "\r", "\n")
 
-// LineFeedAttrs is attrs with LineFeeds applied to every string value, alone or in a list: the
-// attributes a caller writes onto a typed block reach the document with line feeds alone too.
 func LineFeedAttrs(attrs map[string]any) map[string]any {
 	if attrs == nil {
 		return nil
@@ -462,25 +443,13 @@ func sourceStarts(doc *Node, root ast.Node, offset int) []int {
 	return starts
 }
 
-// outlineOf is the Outline of root, the goldmark tree of source, which rest bytes of front matter
-// stood ahead of in markdown's parse: each typed block root holds through typed blocks alone, and
-// each ATX heading those blocks hold, directly or inside a list, a quote or a footnote definition,
-// at offsets mapped back to markdown's bytes (startsInMarkdown).
 func outlineOf(root ast.Node, source []byte, rest int, markdown string) Outline {
 	var outline Outline
-	// addHeading adds the ATX heading that starts at start in source, which the typed block at
-	// index within of outline.TypedBlocks holds, or none where within is -1, and which a list, a
-	// quote or a footnote definition that ends at containerEnd, past rest, holds, or none where
-	// containerEnd is -1.
 	addHeading := func(start, within, containerEnd int) {
 		outline.Headings = append(outline.Headings, OutlineHeading{
 			LineStart: rest + lineStart(source, start), Start: rest + start, Within: within, ContainerEnd: containerEnd,
 		})
 	}
-	// held adds each ATX heading node holds, at any depth, which the typed block at index within
-	// of outline.TypedBlocks holds, or none where within is -1, and which a list, a quote or a
-	// footnote definition that ends at containerEnd holds. A block whose first child is no block
-	// holds text alone, so it is not read further.
 	var held func(node ast.Node, within, containerEnd int)
 	held = func(node ast.Node, within, containerEnd int) {
 		for child := node.FirstChild(); child != nil; child = child.NextSibling() {
@@ -493,11 +462,6 @@ func outlineOf(root ast.Node, source []byte, rest int, markdown string) Outline 
 			}
 		}
 	}
-	// walk reads parent's blocks, which the typed block at index within of outline.TypedBlocks
-	// holds, or none where within is -1. Parent's lines end where last starts: the line of its
-	// closing fence, or the source's end. A typed block ends where its closing line ends: the line
-	// of its own closing fence or, where no line of its own closes it, the line at last, which
-	// closes both.
 	var walk func(parent ast.Node, within, last int)
 	walk = func(parent ast.Node, within, last int) {
 		for child := parent.FirstChild(); child != nil; child = child.NextSibling() {
@@ -519,8 +483,6 @@ func outlineOf(root ast.Node, source []byte, rest int, markdown string) Outline 
 				outline.TypedBlocks = append(outline.TypedBlocks, OutlineTypedBlock{Start: rest + lineStart(source, start), End: rest + closer + len(line), Within: within})
 				walk(block, len(outline.TypedBlocks)-1, closer)
 			case *ast.List, *ast.Blockquote, *extensionast.Footnote:
-				// Its lines run up to the line the next block starts on, or to the end of
-				// parent's lines, less the line feeds of the blank lines between.
 				containerEnd := last
 				for next := child.NextSibling(); next != nil; next = next.NextSibling() {
 					if at := sourceStart(next); at >= 0 {
@@ -584,12 +546,8 @@ func startsInMarkdown(starts []int, markdown string) []int {
 	return starts
 }
 
-// nulReplacements is where each U+0000 of a markdown stands in the source its parse reads, in
-// order (startsInMarkdown).
 type nulReplacements []int
 
-// replacementsIn is where each U+0000 of markdown stands in the source its parse reads: where the
-// U+0000 stood plus the two bytes each earlier replacement added.
 func replacementsIn(markdown string) nulReplacements {
 	var replacements nulReplacements
 	for index := range len(markdown) {
@@ -600,18 +558,13 @@ func replacementsIn(markdown string) nulReplacements {
 	return replacements
 }
 
-// inMarkdown maps *offset, an offset into the source parsed, in place to the byte of markdown it
-// stands at (startsInMarkdown). A negative offset, which names no position, stays as it is.
 func (replacements nulReplacements) inMarkdown(offset *int) {
 	if *offset >= 0 {
-		// The replacements before offset, which is where the first one at or past it stands.
 		earlier, _ := slices.BinarySearch(replacements, *offset)
 		*offset -= 2 * earlier
 	}
 }
 
-// sourceStart is startOf, or -1 for a block that records neither the position nor the line startOf
-// reads.
 func sourceStart(block ast.Node) int {
 	if (isParagraph(block) || block.Pos() < 0) && block.Lines().Len() == 0 {
 		return -1
@@ -686,7 +639,6 @@ func parseInlineWithDefinitions(markdown string, labels []string, reader inlineR
 	return paragraph.Children, diverged, nil
 }
 
-// referencedLabels is the footnote labels nodes refer to, each once, in order.
 func referencedLabels(nodes []*Node) []string {
 	var labels []string
 	for _, node := range nodes {
@@ -796,15 +748,12 @@ func ReadBackBlock(block *Node) BlockReadBack {
 	return BlockReadBack{}
 }
 
-// readsBackAs is a block's markdown reading back as blocks of another shape (ReadBackBlock's
-// Shape): a refusal, so it is ErrSchema, worded as what reads back.
 type readsBackAs string
 
 func (reason readsBackAs) Error() string { return string(reason) }
 
 func (readsBackAs) Unwrap() error { return ErrSchema }
 
-// endOf names where a block's children end, as a reader names it.
 func endOf(nodeType string) string {
 	if nodeType == "doc" {
 		return "the document's end"
@@ -916,7 +865,6 @@ func syntheticTableHeader(width int) string {
 // cell's text to it, so the bare-row line check trims no more.
 const rowSpace = " \t\n\r"
 
-// tableRowCells splits a fragment line into cells, trimmed of rowSpace alone.
 func tableRowCells(line string) ([]string, bool) {
 	line = strings.Trim(line, rowSpace)
 	if line == "" {
@@ -1060,12 +1008,8 @@ func parseBlock(node ast.Node, source []byte, footnotes map[int]string, depth in
 	case *extensionast.Table:
 		return parseTable(current, source, footnotes)
 	case *displayText:
-		// Only the display read makes one, where it shows a block as the markdown it is written
-		// as (drawDisplayBlocks).
 		return &Node{Type: "paragraph", Children: displayLiteral(current.text)}, nil
 	case *displayHTML:
-		// Only the display read makes one, where it shows a block of HTML as the browser's
-		// engine draws it (drawDisplayBlocks).
 		return &Node{Type: "paragraph", Children: []*Node{{Type: "html", Attrs: Attrs{"value": current.value}}}}, nil
 	default:
 		// refuseBlocks refuses every block outside convertedBlocks before conversion starts.
@@ -1157,9 +1101,6 @@ func opensWithAParagraph(name string) bool {
 	return typ.Content == BlockContentParagraphs || typ.Content == BlockContentParagraphsOptionalBulletList
 }
 
-// parseList reads a list's and its items' spread as browserListSpacing recorded them, or, where it
-// recorded none, from goldmark's looseness: a loose list's items holding more than one block are
-// spread, and the list is spread when none of them is.
 func parseList(list *ast.List, source []byte, footnotes map[int]string, depth int) (*Node, error) {
 	browserSpread, browser := list.Attribute(browserSpreadAttr)
 	attrs := Attrs{"spread": !list.IsTight}
@@ -1337,8 +1278,6 @@ func parseInline(parent ast.Node, source []byte, initial []Mark, footnotes map[i
 func parseInlineMarks(parent ast.Node, source []byte, initial []Mark, footnotes map[int]string) (children []*Node, ended []Mark, err error) {
 	trimLineSuffixes(parent, source)
 	active := append([]Mark(nil), initial...)
-	// within reads a mark node's content under active and marks, then ends for the text after it
-	// each open mark that a close inside it ended, or that it opened again and so closed.
 	within := func(node ast.Node, marks ...Mark) ([]*Node, error) {
 		next := append([]Mark(nil), active...)
 		for _, mark := range marks {
@@ -1545,8 +1484,6 @@ func appendInline(target *[]*Node, nodes []*Node) {
 	}
 }
 
-// appendText adds value under marks to target, joined to target's last node where that is text
-// under the same marks.
 func appendText(target *[]*Node, value string, marks []Mark) {
 	node := textNode(value, marks)
 	if node == nil {
@@ -1562,8 +1499,6 @@ func appendText(target *[]*Node, value string, marks []Mark) {
 	*target = append(*target, node)
 }
 
-// appendTextPiece is nodes with value under marks as a text node after them, not yet joined to
-// the text before it (joinTexts).
 func appendTextPiece(nodes []*Node, value string, marks []Mark) []*Node {
 	if node := textNode(value, marks); node != nil {
 		return append(nodes, node)
@@ -1571,7 +1506,6 @@ func appendTextPiece(nodes []*Node, value string, marks []Mark) []*Node {
 	return nodes
 }
 
-// textNode is value as a text node under a sorted copy of marks, or nil for no text.
 func textNode(value string, marks []Mark) *Node {
 	if value == "" {
 		return nil

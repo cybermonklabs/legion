@@ -59,6 +59,7 @@ import { rootOf } from "../conversation/conversation-model";
 import { deliveryMode, noDeliveryLine } from "../conversation/delivery";
 import { KeptReplyToDeleted } from "../conversation/KeptDraftOffers";
 import { MentionComposer } from "../conversation/MentionComposer";
+import { placeInView } from "../doc/readers-place";
 import { useProjectArtifact } from "../document/useProjectArtifact";
 import { AgentName } from "../refs/AgentName";
 import { agentsQuery } from "../refs/agent-registry";
@@ -216,7 +217,8 @@ function ThreadTurns({
   const openAt = openAtFirstUnread && openedIn.current.order === "oldest" ? threadId : undefined;
   useEffect(() => {
     if (openAt === undefined) return;
-    firstUnread.current?.scrollIntoView({ block: "start" });
+    const unreadFrom = firstUnread.current;
+    if (unreadFrom !== null) placeInView(unreadFrom, { block: "start" });
   }, [openAt]);
   /** The first message of the thread, in drawn order, that the reader has not read. */
   const firstUnreadId = [...(root === undefined ? [] : [root]), ...shown].find((turn) =>
@@ -556,9 +558,10 @@ function AskThreadBody({
   return (
     <div className="mt-2" data-inbox-thread={thread.thread_id} ref={markNewest}>
       {/* Keyed by the ask: the column draws this body for one ask's thread after another, and
-          the card holds the writes it made - an answer, a question back, a reply, a decline, a
-          hand-on, an upload, an unfollow, an unsubscribe - each with its refusal and its Retry,
-          so the next ask is drawn with a card of its own, never under this one's refusal. */}
+          the card holds the writes it made - an upload, an unfollow, an unsubscribe - each with
+          its refusal and its Retry, so the next ask is drawn with a card of its own, never under
+          this one's refusal. Its answer, question back, reply, decline and hand-on are the
+          Inbox's, by ask, so the card drawn for an ask shows that ask's own. */}
       <AskCard
         ask={read.data.ask}
         initialThread={read.data}

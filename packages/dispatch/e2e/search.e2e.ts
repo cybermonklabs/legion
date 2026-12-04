@@ -9,6 +9,9 @@ import {
   resolveAsk,
 } from "./api";
 import { documentEditor } from "./editor";
+import { modKey } from "./keyboard-palette";
+import { commentField, openRefPicker } from "./ref-picker";
+import { expectIssueReference } from "./reference-surfaces";
 import {
   openSearchFromRail,
   searchPath,
@@ -28,7 +31,7 @@ import { asUser } from "./users";
  * `search.stub.e2e.ts`, and the fixture both files read is in `search.ts`.
  */
 
-test("Ctrl+K and Cmd+K open the palette, grouped results navigate a document to its highlighted term", async ({
+test("Ctrl+K opens the palette, grouped results navigate a document to its highlighted term", async ({
   browser,
 }) => {
   const fixture = await seedSearchFixture();
@@ -97,7 +100,9 @@ test("Ctrl+K and Cmd+K open the palette, grouped results navigate a document to 
       .toBe(true);
     await expect(dialog).toHaveCount(0);
 
-    await page.keyboard.press("Meta+k");
+    // The project's user agent names no Mac, so `$mod` is Control and Cmd+K is no key here (the
+    // Mac user agent rows of `keyboard-palette.e2e.ts` read Cmd+K).
+    await page.keyboard.press("Control+k");
     await expect(dialog).toBeVisible();
     await page.keyboard.press("Escape");
     await expect(dialog).toHaveCount(0);
@@ -226,8 +231,9 @@ test("an ask hit says whether it is answered, and an answered one shows its late
 // A search for an issue's key, the commonest search there is, over the marks Postgres itself
 // writes: ts_headline marks `CORE-1` as `<b>CORE</b><b>-1</b>`, inside an address and as a bare key
 // alike, so no fixture of this suite decides the shape the palette draws. Each hit that cites the
-// issue reads as its name, with no address left, and the name is marked whole: it is drawn in
-// place of the words the server marked, so no character of it is one the server matched.
+// issue reads as its status mark and its key, its title in its accessible name, with no address
+// left, and the key is marked whole: it is drawn in place of the words the server marked, so no
+// character of it is one the server matched.
 test("a search for an issue key names the issue in every hit that cites it, marked whole", async ({
   browser,
 }) => {
@@ -248,12 +254,13 @@ test("a search for an issue key names the issue in every hit that cites it, mark
     for (const name of [/^comment /, /^message /]) {
       const hit = dialog.getByRole("option", { name });
       await expect(hit).toHaveCount(1);
-      await expect(hit.locator("mark")).toHaveText([`${cited.key} Gyroscope alignment`]);
+      await expect(hit.locator("mark")).toHaveText([cited.key]);
+      await expectIssueReference(hit.locator("[data-dispatch-ref]"), cited);
       await expect(hit.locator("[data-dispatch-ref] mark")).toHaveCount(1);
       await expect(hit).not.toContainText("dispatch://");
       // A body the headline window holds whole is the hit whole, its stop included
       // (`pmdoc.SearchSnippet`), which ts_headline alone drops.
-      await expect(hit).toContainText(`Tracked as ${cited.key} Gyroscope alignment since Monday.`);
+      await expect(hit).toContainText(`Tracked as ${cited.key} since Monday.`);
     }
   } finally {
     await context.close();
@@ -294,6 +301,74 @@ test("a search hit draws no reference the comment it quotes holds in code, and n
     await expect(worded).toHaveCount(1);
     await expect.soft(worded).not.toContainText("](");
     await expect.soft(worded).not.toContainText(cited.title);
+  } finally {
+    await context.close();
+  }
+});
+
+// A search hit draws a cut of the body it was found in, so the `<!-- legion: … -->` footer an
+// agent appends to a comment, which the body itself draws as nothing, must not come back as
+// literal text in the hit's row either. The comment is short, so the hit's snippet holds the
+// whole body, footer and all, and the row reads the snippet's tree.
+test("a search hit of a comment that ends in Legion's footer shows the comment's words and no footer text", async ({
+  browser,
+}) => {
+  await createProject({ key: "CORE", name: "Core" });
+  const issue = await createIssue({ project: "CORE", title: "Bench work" });
+  await createComment(
+    issue.key,
+    {
+      body: '**Sextant** calibration notes tagfooter\n\n<!-- legion: {"session":"s-search","phase":"implement"} -->',
+    },
+    searchSession
+  );
+  const context = await asUser(browser, "alice");
+
+  try {
+    const page = await context.newPage();
+    await openSearchFromRail(page, false);
+    const box = page.getByRole("combobox", { name: "Search" });
+    const dialog = page.getByRole("dialog", { name: "Search" });
+
+    await box.fill("tagfooter");
+    const hit = dialog.getByRole("option", { name: /tagfooter/ });
+    await expect(hit).toHaveCount(1);
+    await expect(hit.locator("strong")).toHaveText("Sextant");
+    await expect(hit).toContainText("calibration notes");
+    await expect.soft(hit).not.toContainText("<!--");
+    await expect.soft(hit).not.toContainText("legion:");
+  } finally {
+    await context.close();
+  }
+});
+
+// The reference picker of a writing box lists the same comment hit of the search route, through
+// the `[[` door, which searches every kind (`#` lists issues alone), and its row draws the
+// comment's plain words from snippet_tree with no text of Legion's footer.
+test("a reference picker row of a comment that ends in Legion's footer shows the comment's words and no footer text", async ({
+  browser,
+}) => {
+  await createProject({ key: "CORE", name: "Core" });
+  const issue = await createIssue({ project: "CORE", title: "Bench work" });
+  await createComment(
+    issue.key,
+    {
+      body: '**Sextant** calibration notes pickerfooter\n\n<!-- legion: {"session":"s-search","phase":"implement"} -->',
+    },
+    searchSession
+  );
+  const context = await asUser(browser, "alice");
+
+  try {
+    const page = await context.newPage();
+    await page.goto(`/issues/${issue.key}/conversation`);
+    const list = await openRefPicker(commentField(page), "[[pickerfooter");
+    const hit = list.getByRole("option", { name: /pickerfooter/ });
+    await expect(hit).toHaveCount(1);
+    // Wait for PlainText to project snippet_tree (the bold `**` gone), not just the fallback label.
+    await expect(hit).toContainText("Sextant calibration notes pickerfooter");
+    await expect.soft(hit).not.toContainText("<!--");
+    await expect.soft(hit).not.toContainText("legion:");
   } finally {
     await context.close();
   }
@@ -446,7 +521,7 @@ test("a search mark stays as the server sent it, and a reference it falls in tha
       .getByRole("option", { name: /^comment / })
       .filter({ hasText: "is waiting on" });
     await expect(linked).toHaveCount(1);
-    await expect(linked.locator("mark")).toHaveText([`${issue.key} Bench work`]);
+    await expect(linked.locator("mark")).toHaveText([issue.key]);
     await expect(linked.locator("[data-dispatch-ref] mark")).toHaveCount(1);
   } finally {
     await context.close();
@@ -460,8 +535,8 @@ test("a search mark stays as the server sent it, and a reference it falls in tha
 // a reference the link pass links, so each link holds the server's marks. Wherever the words are
 // drawn they keep those marks as sent: the issue's address while its summary is held, then the
 // issue that does not exist, the document that does not exist and the component of a project with
-// no architecture, which stay words with no link. Only the issue's name, once it answers, is
-// marked, and whole.
+// no architecture, which stay words with no link. Only the issue, once it answers, is marked,
+// and whole: its key, after its status mark.
 // SLOW(>=2s): two seeded comments, two searches, and a summary read held until the row lets go.
 test("a search mark inside a reference stays on the words as the server sent it, and marks only a title whole", async ({
   browser,
@@ -498,10 +573,8 @@ test("a search mark inside a reference stays on the words as the server sent it,
     await expect(hit.locator("mark")).toHaveText(["CORE", "CORE", "CORE"]);
 
     summaryHeld.resolve();
-    await expect(hit.locator("mark")).toHaveText([`${issue.key} Bench work`, "CORE", "CORE"]);
-    await expect(hit.locator(`[data-dispatch-ref="dispatch://${issue.key}"]`)).toHaveText(
-      `${issue.key} Bench work`
-    );
+    await expect(hit.locator("mark")).toHaveText([issue.key, "CORE", "CORE"]);
+    await expectIssueReference(hit.locator(`[data-dispatch-ref="dispatch://${issue.key}"]`), issue);
     await expect(hit.locator("[data-dispatch-missing]")).toHaveText([
       missingIssue,
       missingDocument,
@@ -531,8 +604,9 @@ test("a search mark inside a reference stays on the words as the server sent it,
 // Tuesday.` answers `design](dispatch://<b>CORE</b>-1) since Tuesday`, no word of the link marked
 // (measured on the pod's Postgres 18, 2026-11-14). The server keeps a mark on the words alone and
 // the address as stored (`pmdoc.DisplaySnippetJSON`), so the autolink is still a reference to
-// the issue and reads as its name, marked whole; and the worded link keeps its words, unmarked,
-// as a reference to the same issue. The palette is a `control` host, so neither is a live link.
+// the issue and reads as its status mark and its key, the key marked whole; and the worded link
+// keeps its words, unmarked, as a reference to the same issue. The palette is a `control` host, so
+// neither is a live link.
 // SLOW(>=2s): two seeded project documents and a search answered by Postgres's headline.
 test("a search hit on a stored autolink's key reads as the issue it links to, and a worded link keeps its words", async ({
   browser,
@@ -557,12 +631,13 @@ test("a search hit on a stored autolink's key reads as the issue it links to, an
 
     const autolink = dialog.getByRole("option", { name: /^doc / }).filter({ hasText: "Monday" });
     await expect(autolink).toHaveCount(1);
-    await expect(autolink.locator(`[data-dispatch-ref="dispatch://${issue.key}"]`)).toHaveText(
-      `${issue.key} Bench work`
+    await expectIssueReference(
+      autolink.locator(`[data-dispatch-ref="dispatch://${issue.key}"]`),
+      issue
     );
-    await expect(autolink.locator("mark")).toHaveText([`${issue.key} Bench work`]);
+    await expect(autolink.locator("mark")).toHaveText([issue.key]);
     await expect(autolink.locator("[data-dispatch-ref] mark")).toHaveCount(1);
-    await expect(autolink).toContainText(`See ${issue.key} Bench work since Monday.`);
+    await expect(autolink).toContainText(`See ${issue.key} since Monday.`);
     await expect(autolink).not.toContainText("dispatch://");
 
     const worded = dialog.getByRole("option", { name: /^doc / }).filter({ hasText: "Tuesday" });
@@ -626,7 +701,7 @@ test("a project-document hit is grouped under the document and opens it; a messa
     ).toContainText("Sextant calibration done.");
 
     // The palette opens on the page the reader is already on: Ctrl+K, not another load.
-    await page.keyboard.press("Control+k");
+    await page.keyboard.press(`${await modKey(page)}+k`);
     await page.getByRole("combobox", { name: "Search" }).fill("sextant");
     await dialog.getByRole("option", { name: /^doc / }).click();
     await expect(page).toHaveURL(
@@ -737,7 +812,7 @@ test("the palette's keyboard hints show for a pointer and not for a touch reader
     } else {
       await expect(page.getByRole("button", { name: /^search/i })).toBeVisible();
       await page.locator("body").focus();
-      await page.keyboard.press("Control+k");
+      await page.keyboard.press(`${await modKey(page)}+k`);
     }
     await page.getByRole("combobox", { name: "Search" }).fill("conversation");
     await expect(page.getByRole("option").first()).toBeVisible();

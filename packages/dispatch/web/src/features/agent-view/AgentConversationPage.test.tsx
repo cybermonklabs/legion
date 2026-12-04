@@ -40,7 +40,9 @@ import { AGENT_LIST_REFILLING, ApiError, api, NetworkError } from "../../api/cli
 import { liveSocketFor } from "../../api/live-socket";
 import type { Agent, Message, MessageRead, UserAgentStates } from "../../api/types";
 import { messageDeliveryFields } from "../agents/delivery-fixture";
+import { thePageLeftItThere } from "../doc/readers-place";
 import { warmMarkdownRenderer } from "../refs/markdown-engine";
+import { DIALOG_RETURN_ATTRIBUTE, useDialog } from "../shell/useDialog";
 import { Sidebar } from "../sidebar/Sidebar";
 import {
   KEYED_SEND_ATTEMPT_MS,
@@ -3086,6 +3088,67 @@ for (const capabilities of [[], ["future-capability"]]) {
   });
 }
 
+/** The slash list's own box and the rows in it: happy-dom lays nothing out, computes no
+ *  overflow and scrolls nothing, so what `whatScrolls` reads to find the box and the
+ *  rectangles the placement measures are stated here (`features/doc/readers-place.ts`). */
+const COMMAND_LIST_TOP = 100;
+const COMMAND_LIST_HEIGHT = 120;
+const COMMAND_ROW_HEIGHT = 40;
+
+test("the list keeping its highlighted command in view is the page's own move", async () => {
+  const user = userEvent.setup();
+  const input = await renderWithCommands(COMMANDS);
+  await type(user, input, "/");
+  // The list opens with the delivery modes' rows above the session's own commands.
+  await waitFor(() => expect(commandOptions()).toHaveLength(MODE_OPTIONS.length + 4));
+  const list = screen.getByRole("listbox", { name: "Slash commands" });
+  let scrolled = 0;
+  list.style.overflowY = "auto";
+  Object.defineProperty(list, "clientHeight", {
+    configurable: true,
+    get: () => COMMAND_LIST_HEIGHT,
+  });
+  Object.defineProperty(list, "scrollHeight", { configurable: true, get: () => 1_000 });
+  Object.defineProperty(list, "scrollTop", {
+    configurable: true,
+    get: () => scrolled,
+    set: (next: number) => {
+      scrolled = next;
+    },
+  });
+  const rect = spyOn(Element.prototype, "getBoundingClientRect").mockImplementation(function (
+    this: Element
+  ) {
+    if (this === list) {
+      return {
+        bottom: COMMAND_LIST_TOP + COMMAND_LIST_HEIGHT,
+        height: COMMAND_LIST_HEIGHT,
+        top: COMMAND_LIST_TOP,
+      } as DOMRect;
+    }
+    const index = [...list.querySelectorAll('[role="option"]')].indexOf(this);
+    const top = COMMAND_LIST_TOP + index * COMMAND_ROW_HEIGHT - scrolled;
+    return index === -1
+      ? ({ bottom: 0, height: 0, top: 0 } as DOMRect)
+      : ({ bottom: top + COMMAND_ROW_HEIGHT, height: COMMAND_ROW_HEIGHT, top } as DOMRect);
+  });
+  spies.push(rect);
+
+  // The arrows move the highlight through a list taller than the popover, so each highlighted
+  // row is kept in view. That is the page moving what it draws, written through the one call
+  // that records it (`placeInView`, `features/doc/readers-place.ts`), which measures what the
+  // browser's own `scrollIntoView({ block: "nearest" })` would do: the fourth row is below the
+  // fold, so its bottom edge comes to the list's bottom edge and no further.
+  await user.keyboard("{ArrowDown}".repeat(3));
+
+  await waitFor(() => expect(list.scrollTop).toBe(COMMAND_ROW_HEIGHT * 4 - COMMAND_LIST_HEIGHT));
+  expect(thePageLeftItThere(list)).toBe(true);
+
+  // A scrollbar drag of the reader's own leaves the list standing where the page did not.
+  list.scrollTop = 20;
+  expect(thePageLeftItThere(list)).toBe(false);
+});
+
 // A corrected issue message reaches the session's own page too: its byline carries the edit,
 // and a deleted one reads as deleted where its text was.
 test("the live view marks an edited issue message and reads a deleted one as deleted", async () => {
@@ -3391,6 +3454,42 @@ test("a clearing frame leaves the ring's open panel open and saying so, the next
   );
   expect(screen.getByTestId("agent-context-ring")).toHaveAttribute("aria-expanded", "false");
   expect(screen.queryByTestId("agent-context-popover")).not.toBeInTheDocument();
+});
+
+/** A dialog with an element of its own, open while it is drawn, as the search bar is. */
+function OpenDialog(): ReactNode {
+  const dialog = useDialog<HTMLDivElement>({ onClose: () => undefined, open: true });
+  return (
+    <div aria-label="Search" ref={dialog.containerRef} role="dialog">
+      <input aria-label="Search words" />
+    </div>
+  );
+}
+
+// A ring with no reading is drawn only while its panel is open. A dialog opening over the panel -
+// the search bar - closes it, and the ring goes with it, so the dialog had no control to give the
+// focus back to as it closed, and the focus fell to the page's body. It now goes back to the group
+// the ring stood in, beside the question mark, which stays.
+test("a dialog opened over the open panel of a ring with no reading gives the focus back to the ring's group as it closes", async () => {
+  const user = userEvent.setup();
+  const view = await renderWithPickers([settingsFrame(1), commandsFrame(2, SWITCHES)]);
+  view.frame(contextFrame(3, 8_192, 32_768));
+  await waitFor(() => expect(screen.getByTestId("agent-context-ring")).toBeTruthy());
+  await user.click(screen.getByTestId("agent-context-ring"));
+  view.frame(clearedFrame(4));
+  await waitFor(() =>
+    expect(screen.getByTestId("agent-context-share").textContent).toBe("No reading")
+  );
+  expect(screen.getByTestId("agent-context-ring")).toHaveFocus();
+
+  const dialog = render(<OpenDialog />);
+  await waitFor(() => expect(screen.queryByTestId("agent-context-ring")).toBeNull());
+  dialog.unmount();
+  const group = screen.getByTestId("agent-help").closest(`[${DIALOG_RETURN_ATTRIBUTE}]`);
+  expect(
+    document.activeElement,
+    `the dialog gave the focus to ${document.activeElement?.tagName}`
+  ).toBe(group);
 });
 
 // R6. The page prints no rule, so the question mark is where a person reads what `!` does, where

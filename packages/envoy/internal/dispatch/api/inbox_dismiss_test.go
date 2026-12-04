@@ -10,6 +10,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/sjawhar/envoy/internal/clock/clocktest"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
@@ -286,7 +287,7 @@ func TestDismissTakesWhatTheFiltersMatchThroughTheMark(t *testing.T) {
 
 	// The whole Inbox, both kinds, through a later mark: the other project's thread, the Agent
 	// thread and the thread written in since go too.
-	if dismissed := dismissThrough(t, handler, "alice", time.Now(), nil); dismissed != 3 {
+	if dismissed := dismissThrough(t, handler, "alice", databaseNow(t, database.Pool), nil); dismissed != 3 {
 		t.Fatalf("dismissed = %d, want the three threads left in the Inbox", dismissed)
 	}
 	if inbox := threadsInState(t, handler, "alice", myRepliesStateInbox); len(inbox) != 0 {
@@ -295,7 +296,7 @@ func TestDismissTakesWhatTheFiltersMatchThroughTheMark(t *testing.T) {
 
 	// restore over the same filters brings back what was dismissed at or before its mark.
 	response := postInboxDismiss(t, handler, "alice", map[string]any{
-		"dismiss_through": time.Now().UTC().Format(time.RFC3339Nano),
+		"dismiss_through": databaseNow(t, database.Pool).UTC().Format(time.RFC3339Nano),
 		"project":         []string{"TEST"},
 		"restore":         true,
 	})
@@ -324,7 +325,7 @@ func TestDismissTakesWhatTheFiltersMatchThroughTheMark(t *testing.T) {
 	// An unfiltered restore brings those two back as well, the Agent thread among them, which only
 	// a request naming no owner, project or priority reaches.
 	unfiltered := postInboxDismiss(t, handler, "alice", map[string]any{
-		"dismiss_through": time.Now().UTC().Format(time.RFC3339Nano),
+		"dismiss_through": databaseNow(t, database.Pool).UTC().Format(time.RFC3339Nano),
 		"restore":         true,
 	})
 	if unfiltered.Code != http.StatusOK {
@@ -486,7 +487,7 @@ func TestDismissRefusesAnAgentRootWhoseNewestReplyThePageNeverDrew(t *testing.T)
 		t.Fatalf("reply to the agent thread: status=%d body=%s", replied.Code, replied.Body.String())
 	}
 	read := dispatchRequest(t, handler, http.MethodPut, "/api/v1/me/agents/s1/state", map[string]any{
-		"read_through": time.Now().UTC().Format(time.RFC3339Nano),
+		"read_through": databaseNow(t, database.Pool).UTC().Format(time.RFC3339Nano),
 	}, "alice")
 	if read.Code != http.StatusOK {
 		t.Fatalf("alice reads the conversation: status=%d body=%s", read.Code, read.Body.String())
@@ -536,7 +537,13 @@ func TestDismissRefusesAnAgentRootWhoseNewestReplyThePageNeverDrew(t *testing.T)
 // which checks nothing, or beside the filters, where the server draws the rows itself.
 func TestDismissRefusesWhatItCannotChange(t *testing.T) {
 	t.Parallel()
-	handler := newTestHandler(t)
+	// The fake stands an hour behind the wall clock, so a route that judged a mark on the wall
+	// clock in place of its own clock would accept the "mark ahead" row's mark (nearly an hour
+	// behind the wall clock) and the row would fail; with the fake at the wall clock's moment,
+	// such a defect failed the row only when more than a second of wall time passed before the
+	// request.
+	fake := clocktest.New(time.Now().Add(-time.Hour))
+	handler, _, _ := newTestServer(t, testServerOptions{clock: fake})
 	issue := createInteractionIssue(t, handler, "TEST", "Refusals", "A spec")
 	thread := "7c9e6679-7425-40de-944b-e07fc1f90ae7"
 	root := "0a4f4b0c-2c3b-4f6a-9b6a-7a1f0d2e5c48"
@@ -554,7 +561,10 @@ func TestDismissRefusesWhatItCannotChange(t *testing.T) {
 	named := func(row string, entry any) map[string]any {
 		return map[string]any{"threads": []string{row}, "seen_replies": map[string]any{row: entry}}
 	}
-	now := time.Now().UTC().Format(time.RFC3339Nano)
+	// The server judges each mark on the fake, which stands still an hour behind the wall clock,
+	// so the other rows' mark is the fake's own moment. A wall-clock read stands more than the
+	// allowance ahead of it, and the route would then answer INVALID_STATE before the query check.
+	now := fake.Now().UTC().Format(time.RFC3339Nano)
 	for name, refusal := range map[string]struct {
 		body map[string]any
 		code string
@@ -568,11 +578,15 @@ func TestDismissRefusesWhatItCannotChange(t *testing.T) {
 		"no mark":               {map[string]any{}, "INVALID_STATE"},
 		"no mark with filters":  {map[string]any{"project": []string{"TEST"}}, "INVALID_STATE"},
 		"unreadable mark":       {map[string]any{"dismiss_through": "yesterday"}, "INVALID_STATE"},
-		"mark ahead":            {map[string]any{"dismiss_through": time.Now().Add(agentStateCutoffSkew + runLeft(t)).UTC().Format(time.RFC3339Nano)}, "INVALID_STATE"},
-		"both owners":           {map[string]any{"dismiss_through": now, "issue": issue.Key, "artifact": thread}, "INVALID_QUERY"},
-		"unknown kind":          {map[string]any{"dismiss_through": now, "kind": []string{"ask"}}, "INVALID_QUERY"},
-		"unknown priority":      {map[string]any{"dismiss_through": now, "priority": []string{"P9"}}, "INVALID_QUERY"},
-		"unreadable owner":      {map[string]any{"dismiss_through": now, "artifact": "not-a-uuid"}, "INVALID_QUERY"},
+		// One second past the one-minute allowance (agentStateCutoffSkew) on the server's own
+		// clock, which stands still, so the mark stays past it however slowly the run goes. The
+		// offset is written out and not derived from agentStateCutoffSkew, so a change to that
+		// constant fails this test.
+		"mark ahead":       {map[string]any{"dismiss_through": fake.Now().Add(time.Minute + time.Second).UTC().Format(time.RFC3339Nano)}, "INVALID_STATE"},
+		"both owners":      {map[string]any{"dismiss_through": now, "issue": issue.Key, "artifact": thread}, "INVALID_QUERY"},
+		"unknown kind":     {map[string]any{"dismiss_through": now, "kind": []string{"ask"}}, "INVALID_QUERY"},
+		"unknown priority": {map[string]any{"dismiss_through": now, "priority": []string{"P9"}}, "INVALID_QUERY"},
+		"unreadable owner": {map[string]any{"dismiss_through": now, "artifact": "not-a-uuid"}, "INVALID_QUERY"},
 		// A row threads names and seen_replies leaves out: the whole map missing, which is the
 		// client that predates it, and a map that carries the other row the request named.
 		"no seen_replies at all": {map[string]any{"threads": []string{replyRow}}, "INVALID_QUERY"},
@@ -735,7 +749,7 @@ func TestDismissedPagesFromItsCursor(t *testing.T) {
 // them - which is the lock order markInboxReadThreads writes down, taken by this route too. The
 // crossing is made rather than waited for, exactly as TestInboxReadRacingAnotherMarkAll makes it:
 // the two dismisses run on servers whose plans are forced apart (markAllOnPlan), so they reach the
-// caller's rows in two orders, and both queue behind a row the test holds.
+// caller's rows in two orders, and both queue behind a row the test holds (raceBehindGate).
 func TestDismissRacingAnotherDismissAndAMarkAll(t *testing.T) {
 	t.Parallel()
 	handler, database, deps := newTestServer(t, testServerOptions{})
@@ -753,24 +767,23 @@ func TestDismissRacingAnotherDismissAndAMarkAll(t *testing.T) {
 		restoreRows(t, handler, "alice", dismissRowIDs(threads)...)
 		unreadAgain(t, database, threads)
 		gate, marks := raceGate(t, database, threads)
-		held := holdGateThread(t, database, gate)
-		// race holds the test's goroutine until both dismisses answer, and they answer only once
-		// the gate is released, so a goroutine of its own releases it (releaseOnceQueued).
-		queued := releaseOnceQueued(t, held.tx, 2, held.release)
-		mark := time.Now()
+		// The Mark all read's mark, read off the clock that stamps the rows (databaseNow).
+		mark := databaseNow(t, database.Pool)
 		// One body for both presses: they name the same rows, so they carry the same versions,
 		// which the round's own state answers (dismissBody). Nobody writes in these threads
 		// while the round runs, so every version still stands when each press reaches its rows.
 		dismissing := dismissBody(t, database, "alice", dismissRowIDs(marks))
-		first, second := race(t, round,
+		held := holdGateThread(t, database, gate)
+		first, second, queued := raceBehindGate(t, round, held,
+			[2]string{"the dismiss in thread_id order", "the dismiss in heap order"},
 			func() *httptest.ResponseRecorder {
 				return postInboxDismiss(t, byThreadID, "alice", dismissing)
 			},
 			func() *httptest.ResponseRecorder {
 				return postInboxDismiss(t, byHeap, "alice", dismissing)
 			})
-		if waiting := <-queued; waiting.err != nil || waiting.count != 2 {
-			t.Fatalf("round %d: %d dismisses queued on the gate row, want both of them (read error: %v)", round, waiting.count, waiting.err)
+		if queued != 2 {
+			t.Fatalf("round %d: %d dismisses queued on the gate row, want both of them", round, queued)
 		}
 		if first.Code != http.StatusOK || second.Code != http.StatusOK {
 			t.Fatalf("round %d: the dismiss in thread_id order %d %s, the dismiss in heap order %d %s",
@@ -782,11 +795,13 @@ func TestDismissRacingAnotherDismissAndAMarkAll(t *testing.T) {
 			t.Fatalf("round %d: the two dismisses changed %d threads between them, want %d",
 				round, changed, len(marks))
 		}
+		// The round's threads are read in one query (threadStates).
+		dismissed := threadStates(t, database, "alice", marks)
 		for _, thread := range marks {
-			if at := threadDismissal(t, database, "alice", thread); at == nil {
+			if at := dismissed[thread].dismissedAt; at == nil {
 				t.Fatalf("round %d: thread %s is in the Inbox, want it dismissed", round, thread)
 			}
-			if _, unread := threadMark(t, database, "alice", thread); unread {
+			if unread := dismissed[thread].unread; unread {
 				t.Fatalf("round %d: thread %s is unread, want a dismissal to mark it read", round, thread)
 			}
 		}
@@ -808,8 +823,9 @@ func TestDismissRacingAnotherDismissAndAMarkAll(t *testing.T) {
 			t.Fatalf("round %d: dismiss %d %s, mark-all %d %s",
 				round, dismiss.Code, dismiss.Body.String(), all.Code, all.Body.String())
 		}
+		read := threadStates(t, database, "alice", threads)
 		for _, thread := range threads {
-			if _, unread := threadMark(t, database, "alice", thread); unread {
+			if unread := read[thread].unread; unread {
 				t.Fatalf("round %d: thread %s is unread after both wrote, want it read", round, thread)
 			}
 		}
@@ -832,7 +848,7 @@ func TestDismissLeavesTheUnreadCountAsItWas(t *testing.T) {
 	seed := seedInboxRead(t)
 	handler, database := seed.handler, seed.database
 	// Alice reads one thread, which leaves it in her Inbox and out of the count.
-	if marked := markThreadRead(t, handler, "alice", seed.second, time.Now()); marked.Code != http.StatusNoContent {
+	if marked := markThreadRead(t, handler, "alice", seed.second, databaseNow(t, database.Pool)); marked.Code != http.StatusNoContent {
 		t.Fatalf("read the thread: status=%d body=%s", marked.Code, marked.Body.String())
 	}
 	before := unreadThreads(t, handler, "alice")
@@ -883,7 +899,7 @@ func TestDismissAppendsOneEventPerProjectAndSession(t *testing.T) {
 	handler, database := seed.handler, seed.database
 	agentStates := countEvents(t, database, "user_agent_state.updated")
 
-	if dismissed := dismissThrough(t, handler, "alice", time.Now(), nil); dismissed != 5 {
+	if dismissed := dismissThrough(t, handler, "alice", databaseNow(t, database.Pool), nil); dismissed != 5 {
 		t.Fatalf("dismissed = %d, want the four Reply threads and the Agent thread", dismissed)
 	}
 	if projects := markAllProjects(t, database); !slices.Equal(projects, []string{"OTHER", "TEST"}) {

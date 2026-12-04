@@ -35,7 +35,7 @@ import {
   IDEMPOTENCY_KEY_COMMITTED,
   legacyDispatchIssueSubject,
   type SessionAnswer,
-  uncapturedTopicRefusal,
+  uncapturedTopicWarning,
 } from "@legion/contracts";
 import {
   askgateState,
@@ -51,6 +51,7 @@ import { appendResult, readSessionTitle } from "@legion/envoy-client/dispatch-se
 import { SHUTDOWN_SETTLE_MS } from "@legion/envoy-client/envoy-settings";
 import { machineID } from "@legion/envoy-client/machine";
 import { natsConnectionOptions } from "@legion/envoy-client/nats-connection";
+import { TaskHeader } from "@legion/envoy-client/relay-frame";
 import {
   renderSessionAnswers,
   sessionAnswersFailureLine,
@@ -78,7 +79,11 @@ import { consumerDelivery, projectRefusal } from "@legion/envoy-client/test/subs
 import { envoyToolSpecs } from "@legion/envoy-client/tool-contract";
 import { UNRESPONSIVE_RULE } from "@legion/envoy-client/transport";
 import { matchInjectedUserTurn } from "@legion/pi-shared/injected-user-turns";
-import { envoyPluginInterface, LOCAL_ENVOY_NOTICE } from "@legion/pi-shared/interface";
+import {
+  type EnvoyTaskSignal,
+  envoyPluginInterface,
+  LOCAL_ENVOY_NOTICE,
+} from "@legion/pi-shared/interface";
 import type {
   ContextUsage,
   HostSlashCommand,
@@ -91,6 +96,7 @@ import {
   refusedForRoleNotHeld,
   subscribeLegionNotice,
 } from "@legion/pi-shared/role-claim-bridge";
+import { takeTaskSignals } from "@legion/pi-shared/task-values";
 import { testAgentRoster } from "@legion/pi-shared/test/host-registry";
 import { captureEnvironment } from "@legion/test-fixtures/environment";
 import { turnsUntil } from "@legion/test-fixtures/fake-clock";
@@ -3617,8 +3623,8 @@ describe("envoy OMP extension", () => {
         return responseWithRegistration(input, init, {});
       }
       routes.push(path);
-      // The listener's 429 for a session past its sending limit (`senderRateLimitedAnswer`,
-      // packages/envoy/cmd/listener/sender_limit.go).
+      // The listener's 429 for a session past its sending limit (`listenerwire.SenderRateLimited`,
+      // built in packages/envoy/cmd/listener/sender_limit.go).
       return new Response(
         JSON.stringify({
           error: sentence,
@@ -12475,33 +12481,46 @@ console.log(JSON.stringify(args));
     ]);
   });
 
-  // A topic the stream captures nothing of is left out of every registration
-  // (`registrationTopics`), since the listener stores none: it drops such a topic from the row
-  // and names it in a warning (INFRA-771). It is followed all the same when it came back from
-  // the interest row or the transcript a restore reads, and refused by name when a caller named
-  // it itself, in the listener's own words.
-  test("never registers a topic no stream subject captures, however it was followed", async () => {
+  // No topic is judged uncaptured here on the stream subjects this build was compiled with: the
+  // listener judges that on the deployed stream's, which during a roll hold a newer build's too,
+  // so every followed topic is registered (`registrationTopics`). The caller is shown the
+  // listener's uncaptured-topic warning only for a topic it named in this call: not for the base an
+  // `X.>` adds (`expandSubscriptionTopics`), nor for another topic the session follows
+  // (`warningsForNamedTopics`). `notifications.x.y` stands for a topic only a newer build's
+  // subject captures (`notifications.x.>`, which this build does not compile).
+  test("registers a topic no compiled stream subject captures, however it was followed, and shows the listener's warning only for a topic the caller named", async () => {
+    const session = "ses_uncaptured";
+    // What the listener, reading the deployed stream, finds nothing captures yet.
+    const uncaptured = new Set([
+      "notifications.team",
+      "notifications.lxspec.probe",
+      "notifications.y.z",
+    ]);
     const registrations: string[][] = [];
-    const carried: string[] = [];
     globalThis.fetch = standInFetch(async (input, init) => {
       const url = new URL(input.toString());
-      const body = init?.body == null ? undefined : JSON.parse(init.body.toString());
       if (url.pathname === "/v1/interests/subscribe") {
-        const topics: string[] = Array.isArray(body?.topics) ? body.topics : [];
-        registrations.push(topics);
-        // What the listener would drop from the row it stores and warn about (cmd/listener's
-        // subscribeHandler); none is expected to reach it at all.
-        carried.push(
-          ...topics.filter(
-            (topic) => topic === "notifications.team" || topic === "notifications.lxspec.probe"
-          )
-        );
-      }
-      if (url.pathname === "/v1/interests/ses_uncaptured") {
-        // The row an earlier build left: it expanded `notifications.team.>` to the bare base
-        // beside it, which this build's stream captures nothing of.
+        const body = JSON.parse(init?.body?.toString() ?? "{}") as {
+          readonly dir: string;
+          readonly topics: readonly string[];
+        };
+        registrations.push([...body.topics]);
         return response({
-          session_id: "ses_uncaptured",
+          session_id: session,
+          machine_id: "test",
+          dir: body.dir,
+          topics: body.topics,
+          warnings: body.topics
+            .filter((topic) => uncaptured.has(topic))
+            .map((topic) => uncapturedTopicWarning(topic, session)),
+          delivery: consumerDelivery(session, { streamID: TEST_STREAM_ID }),
+        });
+      }
+      if (url.pathname === `/v1/interests/${session}`) {
+        // The row an earlier build left: it expanded `notifications.team.>` to the bare base
+        // beside it, which no stream subject captures.
+        return response({
+          session_id: session,
           machine_id: "test",
           dir: "/tmp",
           topics: ["notifications.team", "notifications.team.deploys"],
@@ -12516,7 +12535,7 @@ console.log(JSON.stringify(args));
     await envoyExtension(fixture.pi);
     // A resumed session, which is what reads its stored interest row again and follows what it
     // holds (`recoverRegisteredInterests`).
-    const base = sessionContext("ses_uncaptured");
+    const base = sessionContext(session);
     const context = {
       ...base,
       sessionManager: { ...base.sessionManager, getBranch: () => [{}] },
@@ -12525,36 +12544,100 @@ console.log(JSON.stringify(args));
     const subscribeTool = fixture.tools.find((tool) => tool.name === "envoy_subscribe");
     if (subscribeTool === undefined) throw new Error("envoy_subscribe was not registered");
 
-    const refused = await subscribeTool.execute("", {
-      topics: ["notifications.lxspec.probe", "notifications.team.>"],
+    // A wildcard whose base no stream subject captures: the base is registered, and its warning,
+    // like the restored `notifications.team`'s, is not shown, since the caller named neither.
+    const wildcard = await subscribeTool.execute("", { topics: ["notifications.y.z.>"] });
+
+    expect(wildcard.isError).toBeFalsy();
+    expect(wildcard.details).toMatchObject({ added: ["notifications.y.z", "notifications.y.z.>"] });
+    expect(wildcard.details).not.toHaveProperty("warnings");
+    expect(wildcard.content[0]?.text).not.toContain("Warnings:");
+    expect(registrations.at(-1)).toEqual(
+      expect.arrayContaining(["notifications.team", "notifications.y.z", "notifications.y.z.>"])
+    );
+
+    const subscribed = await subscribeTool.execute("", {
+      topics: ["notifications.x.y", "notifications.lxspec.probe"],
     });
 
-    // The caller named the uncaptured topic itself, so the tool refuses it by name, in the one
-    // sentence the listener's own warning is generated from, and follows nothing of that call.
-    expect(refused.isError).toBe(true);
-    expect(refused.content[0]?.text).toContain(
-      uncapturedTopicRefusal("notifications.lxspec.probe", "ses_uncaptured")
-    );
-    expect(await followedTopics(fixture.tools, context)).not.toContain(
-      "notifications.lxspec.probe"
-    );
-
-    const subscribed = await subscribeTool.execute("", { topics: ["notifications.team.>"] });
-
+    // A topic the caller named itself still has its warning shown, and that one alone.
     expect(subscribed.isError).toBeFalsy();
-    expect(subscribed.details).toMatchObject({ added: ["notifications.team.>"] });
-    // The bare base the restore brought back is followed, and never carried to the listener.
+    expect(subscribed.details).toMatchObject({
+      added: ["notifications.x.y", "notifications.lxspec.probe"],
+      warnings: [uncapturedTopicWarning("notifications.lxspec.probe", session)],
+    });
+    expect(subscribed.content[0]?.text).toEndWith(
+      `\nWarnings: ${uncapturedTopicWarning("notifications.lxspec.probe", session)}`
+    );
     const followed = await followedTopics(fixture.tools, context);
-    expect(followed).toContain("notifications.team");
-    expect(carried).toEqual([]);
+    expect(followed).toEqual(
+      expect.arrayContaining([
+        "notifications.team",
+        "notifications.x.y",
+        "notifications.lxspec.probe",
+      ])
+    );
+    // Every registration carries the bare base the restore brought back, and the last one every
+    // topic the caller named.
     expect(registrations.length).toBeGreaterThan(0);
-    for (const topics of registrations) {
-      expect(topics).not.toContain("notifications.team");
-      expect(topics).not.toContain("notifications.lxspec.probe");
-    }
-    const registered = registrations.at(-1) ?? [];
-    expect(registered).toContain("notifications.team.>");
-    expect(registered).toContain("notifications.team.deploys");
+    for (const topics of registrations) expect(topics).toContain("notifications.team");
+    expect(registrations.at(-1)).toEqual(
+      expect.arrayContaining([
+        "notifications.team",
+        "notifications.team.deploys",
+        "notifications.x.y",
+        "notifications.lxspec.probe",
+      ])
+    );
+  });
+
+  // The tool registers on every call, also one that adds no topic, so a caller that names again an
+  // uncaptured topic its session already follows is shown that topic's warning again, as
+  // claude-envoy's `follow` shows it: the warning goes with each topic the caller names.
+  test("shows the listener's warning again for an uncaptured topic the caller names again", async () => {
+    const session = "ses_uncaptured_again";
+    const topic = "notifications.lxspec.probe";
+    const warning = uncapturedTopicWarning(topic, session);
+    const registrations: string[][] = [];
+    globalThis.fetch = async (input, init) => {
+      if (new URL(input.toString()).pathname !== "/v1/interests/subscribe") {
+        return responseWithRegistration(input, init, []);
+      }
+      const body = JSON.parse(init?.body?.toString() ?? "{}") as {
+        readonly dir: string;
+        readonly topics: readonly string[];
+      };
+      registrations.push([...body.topics]);
+      return response({
+        session_id: session,
+        machine_id: "test",
+        dir: body.dir,
+        topics: body.topics,
+        warnings: body.topics.includes(topic) ? [warning] : [],
+        delivery: consumerDelivery(session, { streamID: TEST_STREAM_ID }),
+      });
+    };
+    // A module instance of its own, as every row here loads one: the extension keeps its
+    // session's state.
+    const { default: envoyExtension } = await import("./envoy.ts?uncaptured-subscribe-again");
+    const fixture = createPi();
+    await envoyExtension(fixture.pi);
+    await fixture.handlers.get("session_start")?.({}, sessionContext(session));
+    const subscribeTool = fixture.tools.find((tool) => tool.name === "envoy_subscribe");
+    if (subscribeTool === undefined) throw new Error("envoy_subscribe was not registered");
+
+    const first = await subscribeTool.execute("", { topics: [topic] });
+    expect(first.details).toMatchObject({ added: [topic], warnings: [warning] });
+    const registered = registrations.length;
+
+    const again = await subscribeTool.execute("", { topics: [topic] });
+
+    expect(again.isError).toBeFalsy();
+    expect(again.details).toEqual({ added: [], already: [topic], warnings: [warning] });
+    expect(again.content[0]?.text).toBe(`Subscribed: (none new)\nWarnings: ${warning}`);
+    // The listener answered the warning because the call registered again.
+    expect(registrations).toHaveLength(registered + 1);
+    expect(registrations.at(-1)).toContain(topic);
   });
 
   // An edge listener refuses a whole registration that names a topic of no project of the
@@ -14430,6 +14513,74 @@ console.log(JSON.stringify(args));
       agent.push(forwardedRoleEnvelope("legion-controller", "other mark", "other-mark-card"));
       await delivered(2);
       expect(sends[1]?.options).toEqual({ deliverAs: "aside", triggerTurn: true });
+    });
+
+    // The Legion entry's take names this session in the task-turn mark from the moment it holds
+    // a value it will ask about until the task's turn starts or the take is refused or dropped
+    // (`../src/card-wake`): an idle card meanwhile, in any mode and long after the startup phase,
+    // is a follow-up that starts no turn, so the take's text keeps the turn. Once the mark is
+    // gone, an idle card starts its own turn again.
+    test("holds a card that reaches an idle session while the task-turn mark names it as a follow-up that starts no turn, and releases the next once the mark is gone", async () => {
+      const { agent, delivered, sends } = await bootDirectSession("idle-card-task-turn", {
+        idle: () => true,
+      });
+      const iface = envoyPluginInterface();
+
+      iface.taskTurnPending = { session: "ses_delivery" };
+      agent.push(forwardedRoleEnvelope("legion-controller", "kept lane", "task-turn-card"));
+      await delivered(1);
+      expect(sends[0]?.options).toEqual({ deliverAs: "followUp", triggerTurn: false });
+
+      iface.taskTurnPending = { session: "ses_task_subagent" };
+      agent.push(forwardedRoleEnvelope("legion-controller", "another mark", "other-task-mark"));
+      await delivered(2);
+      expect(sends[1]?.options).toEqual({ deliverAs: "aside", triggerTurn: true });
+
+      iface.taskTurnPending = undefined;
+      agent.push(forwardedRoleEnvelope("legion-controller", "after the task", "after-task-card"));
+      await delivered(3);
+      expect(sends[2]?.options).toEqual({ deliverAs: "aside", triggerTurn: true });
+    });
+
+    // A claim's task value reaches the Legion entry only through this entry: the listener relays
+    // it on the session's relay subject as a task frame, which is no message of the consumer and
+    // is never answered, and each epoch of the relay the listener answers tells the claim to read
+    // its value again, since a frame relayed while the session was not subscribed is lost.
+    test("hands each task frame its relay carries, and each new epoch of that relay, to the Legion entry's taker, answering the frame nothing", async () => {
+      const signals: EnvoyTaskSignal[] = [];
+      takeTaskSignals((signal) => signals.push(signal));
+      const { sends } = await bootDirectSession("task-frame-taker", { idle: () => true });
+      await until("the first epoch's signal", () => signals.length > 0);
+      expect(signals).toEqual([{ kind: "epoch", session: "ses_delivery" }]);
+
+      const relay = natsState.controls.get(deliverSubject("ses_delivery"));
+      const publishedBefore = natsState.published.length;
+      // The listener sends a task frame with no reply subject.
+      relay?.push(JSON.stringify({ task: 4 }), "", {
+        [TaskHeader.claim]: "legion-legion-legion-208-implementer",
+        [TaskHeader.epoch]: "2026-11-13T16:21:44.123456789Z",
+        [TaskHeader.revision]: "12",
+        [TaskHeader.op]: "put",
+      });
+      await until("the task frame's signal", () => signals.length > 1);
+      expect(signals[1]).toEqual({
+        kind: "value",
+        session: "ses_delivery",
+        value: {
+          claim: "legion-legion-legion-208-implementer",
+          epoch: "2026-11-13T16:21:44.123456789Z",
+          revision: 12,
+          op: "put",
+          task: 4,
+        },
+      });
+      expect(natsState.published.slice(publishedBefore)).toEqual([]);
+      expect(sends).toEqual([]);
+
+      // A NATS reconnect begins a new epoch, which tells the claim once the listener answered it.
+      pushNatsStatus("reconnect");
+      await until("the reconnect's epoch signal", () => signals.length > 2);
+      expect(signals[2]).toEqual({ kind: "epoch", session: "ses_delivery" });
     });
 
     // Only Dispatch's 200 makes a turn: whatever it refuses, and whatever keeps it from answering,

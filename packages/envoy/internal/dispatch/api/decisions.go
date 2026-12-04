@@ -16,6 +16,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
 	"github.com/sjawhar/envoy/internal/dispatch/docs"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
+	"github.com/sjawhar/envoy/internal/dispatch/pmdoc"
 	"github.com/sjawhar/envoy/internal/dispatch/refs"
 )
 
@@ -350,7 +351,7 @@ func (s *server) readDecisions(
 		// Keep passes no reader: it answers no tree, so no footnote is read for it.
 		called := decisionFootnotes(document.ID, markdown, decisions)
 		for index := range decisions {
-			registerBlockTree(reader, &decisions[index].TextTree, decisions[index].Text, called[index])
+			registerBlockTree(reader, pmdoc.DisplayLatest, &decisions[index].TextTree, decisions[index].Text, called[index])
 		}
 	}
 	if !mark || !markable {

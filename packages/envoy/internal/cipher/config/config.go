@@ -232,12 +232,23 @@ type Config struct {
 	// token outside the airlock, which such a caller's own --target request never gets.
 	GitHubAppFieldRequesters string
 	// BROKER_GITHUB_APP_FIELD_SECRETS: the stored github-app secrets whose release the github_app
-	// field hands over outside the airlock, separated by commas or spaces, each an uppercase
-	// agent-secret name such as EXAMPLE_APP. Unset, the broker names none, so it answers the
-	// field for no secret: a deployment names the Apps the broker of its earlier release handed
-	// over raw. The field's answer removes the profile's proxy block, so this setting, and not
-	// the requester list, is what says which App may leave the airlock at all.
+	// field hands over outside the airlock, separated by commas or spaces, each an agent-secret
+	// name, uppercase or dotted, such as EXAMPLE_APP. Unset, the broker names none, so it answers
+	// the field for no secret: a deployment names the Apps the broker of its earlier release
+	// handed over raw. The field's answer removes the profile's proxy block, so this setting, and
+	// not the requester list, is what says which App may leave the airlock at all.
 	GitHubAppFieldSecrets string
+	// BROKER_UPPERCASE_NAMES: on (the default) or off; any other value refuses the start, a padded
+	// or capitalized one included. On, the broker serves the uppercase names, such as
+	// TYPESAFE_API_KEY, beside the dotted ones, such as typesafe.acme, as a deployment does while
+	// its names move. Off, each policy load refuses, name-malformed, each stored secret of an
+	// uppercase name and each profile of the profiles file of one, so the broker serves dotted
+	// names alone; each one left counts in broker_unservable_secrets, so turn it off once the
+	// store and the file hold no uppercase name. The settings that name a secret
+	// (BROKER_AZURE_LOGIN_SECRET, BROKER_SERVICE_ACCOUNT_SECRETS, BROKER_GITHUB_APP_FIELD_SECRETS)
+	// take a name of either form whatever this says: one that names a refused secret names a
+	// secret the broker serves to nobody.
+	UppercaseNamesOff bool
 	// BROKER_SIGNIN_WORKSPACE_DOMAINS: the other domains the Google Workspace owns beside
 	// BROKER_SIGNIN_DOMAIN, separated by commas, each a lowercase domain name; an
 	// internationalized one is written in Unicode or as its A-labels, and is held as its A-labels.
@@ -393,6 +404,10 @@ type Config struct {
 	// stack alone: a production start, one whose store (BROKER_SECRETS_STORE) is no development
 	// store, is refused naming it.
 	AirlockTestGitHubAPIBase string
+	// BROKER_AIRLOCK_TEST_GITHUB_API_HOST: the host the proxy may put the App's JSON Web Token
+	// into calls to, in place of api.github.com. It is a lower-case host name with no wildcard
+	// or port. For the broker's local stack alone: a production start refuses this setting.
+	AirlockTestGitHubAPIHost string
 	// BROKER_AIRLOCK_TEST_GOOGLE_TOKEN_URL: the token endpoint a google-login secret is
 	// refreshed at, in place of https://oauth2.googleapis.com/token, so a release of one mints
 	// at a stand-in Google. For the broker's local stack alone: a production start, one whose
@@ -580,21 +595,21 @@ type Config struct {
 	AzureTokenFile string
 	// BROKER_AZURE_LOGIN_SECRET: the one agent-secret name allowed to release the broker's Azure
 	// projected token, for example AZURE_LOGIN. Empty (the default) disables azure-login
-	// releases. Must be an uppercase agent-secret name, not its store id or slug. It names the
-	// stored secret, never a profile: a profile of that secret releases the token under its own
-	// name too. That secret or profile must be human tier in the policy snapshot checked for each
-	// release, with a person's approval recorded for that name in its grant. Another secret with
-	// type=azure-login, a profile of one, the named secret retagged to agent tier, or an automatic
-	// grant releases no token.
+	// releases. Must be an agent-secret name, uppercase or dotted, not its store id or slug. It
+	// names the stored secret, never a profile: a profile of that secret releases the token under
+	// its own name too. That secret or profile must be human tier in the policy snapshot checked
+	// for each release, with a person's approval recorded for that name in its grant. Another
+	// secret with type=azure-login, a profile of one, the named secret retagged to agent tier, or
+	// an automatic grant releases no token.
 	AzureLoginSecret string
 	// BROKER_SERVICE_ACCOUNT_SECRETS: the one Google service account each google-service-account
 	// agent secret mints an access token for, and each anthropic-federation agent secret mints
 	// the identity token of for Anthropic's token exchange, whitespace-separated
 	// <SECRET NAME>=<account email> entries, such as
 	// GCP_ADMIN=gcp-admin@example-project.iam.gserviceaccount.com. The name is the stored secret's
-	// uppercase agent-secret name (DEV_PERSON, GCP_ADMIN), never a profile's: a profile of a bound
-	// secret mints under its source's binding, whatever its own name. It is not that secret's store
-	// id or its slug, and each secret is named at most once; the account is a
+	// agent-secret name, uppercase or dotted (DEV_PERSON, GCP_ADMIN), never a profile's: a profile
+	// of a bound secret mints under its source's binding, whatever its own name. It is not that
+	// secret's store id or its slug, and each secret is named at most once; the account is a
 	// user-managed Google service account, <account id>@<project id>.iam.gserviceaccount.com in
 	// lowercase, held to secrets.ValidServiceAccountEmail, the minter's own rule, so no binding
 	// can ever name an address the minter would refuse. A Google-managed service agent is
@@ -648,10 +663,11 @@ type Config struct {
 	// service account (system:serviceaccount:<namespace>:<name>) is one the service's pods run as. A
 	// service may be named for several accounts, one entry each, but each account is given once and
 	// proves exactly one service. A session is the service's when a launcher logged in as the
-	// service enrolled it and it is a pod whose projected token proved it runs as one of that
-	// service's accounts. A machine login's service name is the machine's own claim, approved by
-	// whoever its login names, so the pod's verified service account is what proves the service,
-	// and an account bound to two names would prove neither. A namespace's default account
+	// service, or as a service whose BROKER_SERVICE_ENROLLERS entry lists it, enrolled it and it is
+	// a pod whose projected token proved it runs as one of that service's accounts. A machine
+	// login's service name is the machine's own claim, approved by whoever its login names, so the
+	// pod's verified service account is what proves the service, and an account bound to two names
+	// would prove neither. A namespace's default account
 	// (system:serviceaccount:<namespace>:default) is refused: every pod in the namespace whose spec
 	// names no account runs as it and can mount a token of an audience BROKER_K8S_OIDC_AUDIENCE
 	// lists, so it proves nothing about which pods are the service's. Keyed by account, each
@@ -689,6 +705,35 @@ type Config struct {
 	// authenticates none of the routes a service calls as itself: serviceAuth refuses it
 	// 403 PERSON_ACCOUNT.
 	ServiceLogins map[string]string
+	// BROKER_SERVICE_ENROLLERS: the services whose logins may enrol the pods of another service,
+	// whitespace-separated <enroller service>=<pod service> entries, such as
+	// legion-daemon=legion-worker. A token login of service E (BROKER_SERVICE_LOGINS) enrols a pod
+	// whose account BROKER_SERVICES binds to service S where S is E, as with the setting unset, or
+	// where an entry lists E=S (enroll.Service.launches). The login that made the enrollment of
+	// such a pod that does not run as the login's own account ends it while its credential
+	// authenticates, whatever BROKER_SERVICES and this setting say. A credential authenticates
+	// only while BROKER_SERVICE_LOGINS names its account (enroll.Service.tokenLoginListed). On
+	// this release one ServiceAccount holds one live login credential (migration 0015's
+	// launcher_credentials_live_subject, which migration 0029 keeps for one release), so each
+	// later login of the launcher's account, from a restarted or a replaced pod, is that login,
+	// and its end reads neither BROKER_SERVICES nor this setting. From the release that drops that
+	// index, each pod's login has a credential of its own, and another token login of the same
+	// ServiceAccount and service ends the enrollment only while BROKER_SERVICES binds the pod's
+	// account to that service or to one this setting lists for it (enroll.Service.sameLauncher),
+	// so this setting decides that end as it decides an enrollment. A login of another account or
+	// service is refused NOT_ENROLLING_CREDENTIAL, and a person's login OPERATOR_MISMATCH. Such a
+	// pod asks for secrets as S, never as E (enroll.PodService, read by
+	// requests.Machine.requester). Keyed by the enroller service, each answering the pod services
+	// its entries list, in the order given. Refused at start, naming the entry: one not of that
+	// form, an E that no BROKER_SERVICE_LOGINS entry logs in as, and an S that no BROKER_SERVICES
+	// entry binds an account to. E is read from the logins and not from BROKER_SERVICES, since a
+	// launcher's service need own no pod account: a deployment may bind its workers' accounts to
+	// legion-worker and no account to legion-daemon, the service its daemon logs in as. An entry
+	// given twice is one pair. A person's pod login (BROKER_POD_OPERATORS) enrols its own pod
+	// alone, whatever this lists. Unset or empty, each login enrols, beside its own pod, only the
+	// pods of its own service; the login that made an enrollment under the setting still ends it
+	// after the setting is removed, while its credential authenticates.
+	ServiceEnrollers map[string][]string
 	// BROKER_POD_REGISTRARS: who may register which pods at POST /v1/oauth/exchange/pod-sessions,
 	// whitespace-separated <registrar account>=<pod account> entries, such as
 	// system:serviceaccount:legion-system:legion-daemon-legion=system:serviceaccount:legion:legion-worker,
@@ -877,10 +922,13 @@ type Config struct {
 	// start, naming the entry. The auth service answers an edge listener's connection with
 	// natsgrant.Edge for the projects its entry lists. BROKER_NATS_K8S_AUDIENCE is the audience a
 	// service's projected Kubernetes token must carry, verified against BROKER_K8S_OIDC_ISSUER,
-	// which it needs; BROKER_NATS_GOOGLE_AUDIENCE the audience a service's Google identity token
-	// must carry, verified against BROKER_GOOGLE_OIDC_ISSUER; while the auth service runs, a
-	// service entry, an edge listener's included, whose kind of token has no audience is refused at
-	// start naming it. A session presents its broker access token and needs neither.
+	// which it needs; it is refused at start, naming it and BROKER_K8S_OIDC_ISSUER, when it equals
+	// that issuer, a trailing / on either aside, since the Kubernetes API server takes a token
+	// whose audience is its issuer. BROKER_NATS_GOOGLE_AUDIENCE is the audience a service's
+	// Google identity token must carry, verified against BROKER_GOOGLE_OIDC_ISSUER; while the auth
+	// service runs, a service entry, an edge listener's included, whose kind of token has no
+	// audience is refused at start naming it. A session presents its broker access token and
+	// needs neither.
 	// BROKER_NATS_ACCOUNT is the hub account every client the service admits is placed in, the
 	// operator and the hold's probe included, the audience of each user it answers: $G, the global
 	// account, when unset, where a hub whose configuration names no account keeps every user; a hub
@@ -1196,6 +1244,47 @@ func servicesByAccount(entries []serviceAccountEntry) map[string]string {
 	return byAccount
 }
 
+// parseServiceEnrollers reads setting's whitespace-separated <enroller service>=<pod service>
+// entries, the form BROKER_SERVICE_ENROLLERS takes, keyed by the enroller service, each answering
+// the pod services its entries list in the order given (Config.ServiceEnrollers). logins and
+// services are BROKER_SERVICE_LOGINS' and BROKER_SERVICES' accounts, each answering its service
+// (servicesByAccount). It refuses, naming the entry: one not of that form, such as one with no
+// "=" or with a second one; an enroller that no login logs in as; and a pod service that no
+// BROKER_SERVICES entry binds an account to. The enroller is read from the logins and not from
+// BROKER_SERVICES, since a launcher's service need own no pod account. A pair given twice is kept
+// once. No entry, no map: a setting left unset, empty or white space alone reads nil.
+func parseServiceEnrollers(setting, value string, logins, services map[string]string) (map[string][]string, error) {
+	entries := strings.Fields(value)
+	if len(entries) == 0 {
+		return nil, nil
+	}
+	loginServices := make(map[string]bool, len(logins))
+	for _, service := range logins {
+		loginServices[service] = true
+	}
+	podServices := make(map[string]bool, len(services))
+	for _, service := range services {
+		podServices[service] = true
+	}
+	enrollers := make(map[string][]string)
+	for _, text := range entries {
+		enroller, pod, ok := strings.Cut(text, "=")
+		if !ok || !record.ValidService(enroller) || !record.ValidService(pod) {
+			return nil, fmt.Errorf("%s must be <enroller service>=<pod service> entries, each service lowercase letters, digits and hyphens, at most 64, got %q", setting, text)
+		}
+		if !loginServices[enroller] {
+			return nil, fmt.Errorf("%s names the enroller service %q, got %q, but no BROKER_SERVICE_LOGINS entry logs in as it; an enroller is a service a launcher logs in as with its own token", setting, enroller, text)
+		}
+		if !podServices[pod] {
+			return nil, fmt.Errorf("%s names the pod service %q, got %q, but no BROKER_SERVICES entry binds an account to it; an enroller enrols the pods of an account BROKER_SERVICES binds", setting, pod, text)
+		}
+		if !slices.Contains(enrollers[enroller], pod) {
+			enrollers[enroller] = append(enrollers[enroller], pod)
+		}
+	}
+	return enrollers, nil
+}
+
 // bindOnce records in seen that account proves service, refusing an account seen already, since
 // each account proves one service: named for two services, the refusal names both; named twice for
 // the same service, it names the account and that service.
@@ -1312,7 +1401,7 @@ func parseServiceAccountSecrets(setting, value string) (map[string]string, error
 			return nil, fmt.Errorf("%s must be <SECRET NAME>=<account email> entries, such as GCP_ADMIN=gcp-admin@example-project.iam.gserviceaccount.com, got %q", setting, text)
 		}
 		if _, err := policy.NameToSlug(name); err != nil {
-			return nil, fmt.Errorf("%s names the secret %q, which is %w, got %q: write the uppercase name a session asks for, such as GCP_ADMIN, not the secret's store id or its slug", setting, name, err, text)
+			return nil, fmt.Errorf("%s names the secret %q, which is %w, got %q: write the name a session asks for, such as GCP_ADMIN, not the secret's store id or its slug", setting, name, err, text)
 		}
 		if !secrets.ValidServiceAccountEmail(account) {
 			return nil, fmt.Errorf("%s must bind each secret to a user-managed Google service account, <account id>@<project id>.iam.gserviceaccount.com in lowercase, which is the only address the minter impersonates, got %q", setting, text)
@@ -2126,15 +2215,10 @@ func MintedEntryDigest(profileDigest string, upstream PrivateUpstream) string {
 	return hex.EncodeToString(sum[:])
 }
 
-// parseAirlockTestAzureAuthority reads BROKER_AIRLOCK_TEST_AZURE_AUTHORITY, the host the proxy
-// holds every exchange to and compares the ASCII lower-cased host of a token request's
-// connection with, exactly. It refuses, naming the value and the reason, a host rulehost.Refusal
-// refuses, since a token request reaches the proxy only at a host an entry binds. On top of that
-// grammar it refuses two hosts a rules entry may hold: a "*." suffix, which is no one host, and a
-// capital letter, since the proxy compares the value as it is written with a lower-cased host. A
-// value of any of those would refuse every exchange.
-func parseAirlockTestAzureAuthority(value string) (string, error) {
-	const setting = "BROKER_AIRLOCK_TEST_AZURE_AUTHORITY"
+// parseAirlockTestHost reads a test-only host the proxy compares exactly against a request's
+// lower-case connection host. It refuses names an airlock rule cannot bind, wildcard names
+// that are not one host, and names with capital letters that would never compare equal.
+func parseAirlockTestHost(setting, value string) (string, error) {
 	host := strings.TrimSpace(value)
 	if host == "" {
 		return "", nil
@@ -2367,6 +2451,10 @@ func Load(getenv func(string) string) (Config, error) {
 	if err != nil {
 		return Config{}, err
 	}
+	uppercaseNamesOff, err := parseUppercaseNames(getenv(uppercaseNamesSetting))
+	if err != nil {
+		return Config{}, err
+	}
 	cfg := Config{
 		ListenAddr:                orDefault(getenv("BROKER_LISTEN_ADDR"), "127.0.0.1:13380"),
 		MetricsListenAddr:         orDefault(getenv("BROKER_METRICS_LISTEN_ADDR"), "127.0.0.1:13382"),
@@ -2406,6 +2494,7 @@ func Load(getenv func(string) string) (Config, error) {
 		GitHubAppFieldOff:         gitHubAppFieldOff,
 		GitHubAppFieldRequesters:  gitHubAppFieldRequesters,
 		GitHubAppFieldSecrets:     gitHubAppFieldSecrets,
+		UppercaseNamesOff:         uppercaseNamesOff,
 	}
 	// The local stack's test-only settings, the airlock's and the judge's: each is read
 	// whatever the rules file says, since the two minter bases are read with no airlock at all.
@@ -2428,7 +2517,10 @@ func Load(getenv func(string) string) (Config, error) {
 	if cfg.AirlockTestNoKind, testSwitchErr = onOffSetting("BROKER_AIRLOCK_TEST_NO_KIND", getenv("BROKER_AIRLOCK_TEST_NO_KIND")); testSwitchErr != nil {
 		return Config{}, testSwitchErr
 	}
-	if cfg.AirlockTestAzureAuthority, testSwitchErr = parseAirlockTestAzureAuthority(getenv("BROKER_AIRLOCK_TEST_AZURE_AUTHORITY")); testSwitchErr != nil {
+	if cfg.AirlockTestAzureAuthority, testSwitchErr = parseAirlockTestHost("BROKER_AIRLOCK_TEST_AZURE_AUTHORITY", getenv("BROKER_AIRLOCK_TEST_AZURE_AUTHORITY")); testSwitchErr != nil {
+		return Config{}, testSwitchErr
+	}
+	if cfg.AirlockTestGitHubAPIHost, testSwitchErr = parseAirlockTestHost("BROKER_AIRLOCK_TEST_GITHUB_API_HOST", getenv("BROKER_AIRLOCK_TEST_GITHUB_API_HOST")); testSwitchErr != nil {
 		return Config{}, testSwitchErr
 	}
 	if cfg.JudgeTestSkipChecks, testSwitchErr = onOffSetting("BROKER_JUDGE_TEST_SKIP_CHECKS", getenv("BROKER_JUDGE_TEST_SKIP_CHECKS")); testSwitchErr != nil {
@@ -2658,6 +2750,9 @@ func Load(getenv func(string) string) (Config, error) {
 	// doc says. An account BROKER_POD_OPERATORS maps is the exception: mappedAccountRefusal,
 	// below, refuses it.
 	cfg.ServiceLogins = servicesByAccount(logins)
+	if cfg.ServiceEnrollers, err = parseServiceEnrollers("BROKER_SERVICE_ENROLLERS", getenv("BROKER_SERVICE_ENROLLERS"), cfg.ServiceLogins, cfg.ServicesByAccount); err != nil {
+		return Config{}, err
+	}
 	if cfg.SessionAccountPairs, err = parseSessionAccountPairs("BROKER_SESSION_ACCOUNT_PAIRS", getenv("BROKER_SESSION_ACCOUNT_PAIRS")); err != nil {
 		return Config{}, err
 	}
@@ -2965,6 +3060,30 @@ func parseGitHubAppField(value string) (bool, error) {
 		return true, nil
 	}
 	return false, fmt.Errorf("%s must be off or unset, got %q", gitHubAppFieldSetting, value)
+}
+
+// uppercaseNamesSetting says whether the broker serves the uppercase names beside the dotted ones
+// (Config.UppercaseNamesOff), and uppercaseNamesOnValue and uppercaseNamesOffValue are the two
+// values it takes; unset, it is on.
+const (
+	uppercaseNamesSetting  = "BROKER_UPPERCASE_NAMES"
+	uppercaseNamesOnValue  = "on"
+	uppercaseNamesOffValue = "off"
+)
+
+// parseUppercaseNames reads BROKER_UPPERCASE_NAMES and answers whether the uppercase names are
+// off: unset or exactly on leaves them served, exactly off turns them off, and any other value
+// refuses the start naming the setting and the value. It trims no space, so a padded off is
+// refused rather than read: a misspelled off never leaves the uppercase names served, and a
+// misspelled on never refuses them.
+func parseUppercaseNames(value string) (bool, error) {
+	switch value {
+	case "", uppercaseNamesOnValue:
+		return false, nil
+	case uppercaseNamesOffValue:
+		return true, nil
+	}
+	return false, fmt.Errorf("%s must be %s, %s or unset, got %q", uppercaseNamesSetting, uppercaseNamesOnValue, uppercaseNamesOffValue, value)
 }
 
 // parseSignIn reads the broker's sign-in client, its session lasting sessionLifetime, the

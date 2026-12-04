@@ -59,9 +59,6 @@ const (
 		delete from doc_conditional_edit_queue where artifact_id = $1 and process_id = $2`
 )
 
-// conditionalEditGate is one document's conditional-edit queue in this process: the admission
-// every edit takes in turn, the turn every admitted edit waits for, first come first served, and
-// how many it has admitted.
 type conditionalEditGate struct {
 	// admit is held, by taking its one token, through one admission's whole transaction, so at
 	// most one connection of this process waits on the document's queue lock however many
@@ -80,8 +77,6 @@ type conditionalEditGate struct {
 	write sync.Mutex
 }
 
-// full is whether this process's own queue of the document holds maxQueuedConditionalEdits,
-// whatever the others hold.
 func (g *conditionalEditGate) full() bool {
 	g.mu.Lock()
 	defer g.mu.Unlock()
@@ -114,7 +109,6 @@ func (s *Service) AcquireConditionalEdit(ctx context.Context, artifactID string)
 	}
 }
 
-// joinConditionalGate is artifactID's gate, counted as one more user.
 func (s *Service) joinConditionalGate(artifactID string) *conditionalEditGate {
 	for {
 		created := &conditionalEditGate{admit: make(chan struct{}, 1), turn: make(chan struct{}, 1)}
@@ -132,7 +126,6 @@ func (s *Service) joinConditionalGate(artifactID string) *conditionalEditGate {
 	}
 }
 
-// leaveConditionalGate ends one user of gate, and forgets the gate once it has none.
 func (s *Service) leaveConditionalGate(artifactID string, gate *conditionalEditGate) {
 	gate.mu.Lock()
 	gate.users--
@@ -150,7 +143,6 @@ func (s *Service) leaveConditionalGate(artifactID string, gate *conditionalEditG
 // each reads the counts the earlier ones wrote; a release writes without it and only ever lowers
 // a count, so a sum read beside one can only overstate the queue.
 func (s *Service) admitConditionalEdit(ctx context.Context, artifactID string, gate *conditionalEditGate) error {
-	// Refused at once, without queuing for the admission, when this process's own queue is full.
 	if gate.full() {
 		return ErrPreconditionBusy
 	}
@@ -213,9 +205,6 @@ func (s *Service) admitConditionalEdit(ctx context.Context, artifactID string, g
 	return nil
 }
 
-// releaseConditionalEdit takes one admitted edit out of gate's queue, gives the turn to the next
-// edit when the leaving one held it, and writes this process's count again: the absolute number,
-// without the queue lock, and the row's deletion once it is zero.
 func (s *Service) releaseConditionalEdit(ctx context.Context, artifactID string, gate *conditionalEditGate, heldTurn bool) {
 	gate.mu.Lock()
 	gate.queued--

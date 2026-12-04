@@ -20,7 +20,8 @@ var _ = declareRow(func(s *server) routeRow {
 			"credential that names none may, but a project that does not exist and a private project the "+
 			"credential does not name are alike 404 NOT_FOUND, with nothing created. assignee defaults to the creating person, the personal token's owner, "+
 			"the parent's assignee when the parent is of the issue's own project, or the project's default "+
-			"assignee. A title over %d "+
+			"assignee. due_date sets an optional calendar day (YYYY-MM-DD, 0001-01-01 to 9999-12-31, or null; a day "+
+			"in the past is taken; any other value is 400 DUE_DATE_INPUT). A title over %d "+
 			"characters is 400 CAP_EXCEEDED. An unforced create, not an import, that is a near copy of an issue "+
 			"of the same project that is not done and is not its ancestor is 409 POSSIBLE_DUPLICATE with the "+
 			"candidates; a near-copy read that does not answer in time lets the create in. Answers 201 the issue with advice beside it, and 200 the issue an "+
