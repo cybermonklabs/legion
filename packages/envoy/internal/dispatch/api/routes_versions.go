@@ -293,13 +293,13 @@ var (
 	fileRoundTripBodyLimit     = routeBodyLimit{fileRoundTripLimit, errFileRoundTripTooLarge}
 )
 
-// requestPart is the part of a request an authority rule reads.
+// requestPart is the location an authority rule or command binding names an input by.
 type requestPart string
 
 const (
-	// partBody is a member of the decoded body.
+	// partBody is a member of the request body.
 	partBody requestPart = "body"
-	// partQuery is a key of the decoded query.
+	// partQuery is a key of the request query.
 	partQuery requestPart = "query"
 )
 
@@ -471,6 +471,15 @@ type routeRow struct {
 	// the routes callerIntrospectionRoutes names may state it (readClassRefusals). Its handler
 	// applies the credential's own limits inside its answer.
 	CallerIntrospection bool
+
+	// CLI lists the commands that call this operation, with the inputs that select and fill
+	// each command. Only /api/v2 publishes these bindings.
+	CLI []cliBinding
+	// NoCommand says why the operation has no command, instead of declaring CLI bindings.
+	NoCommand string
+	// DataChecks names the checks the handler makes on the data, for clients that explain
+	// what can still refuse a call after the caller meets its authority requirements.
+	DataChecks []dataCheck
 
 	// BodyLimit is the largest body the route reads, where its Body is a JSON body larger than a
 	// JSON body's own bound; zero takes the bound of its Body (routeRow.bodyLimit). On an

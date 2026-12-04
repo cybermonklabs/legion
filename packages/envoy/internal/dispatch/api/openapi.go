@@ -1000,6 +1000,17 @@ func (e *openAPIEmitter) operation(route apiRoute, hook bool) (*openapi31.Operat
 	if route.v2Bound() {
 		maps.Copy(extensions, openAPIV2Members(route))
 	}
+	if route.Version == apiV2 {
+		switch {
+		case len(route.CLI) > 0:
+			extensions["x-cli"] = map[string]any{"bindings": route.CLI}
+		case route.NoCommand != "":
+			extensions["x-cli"] = map[string]any{"no_command": route.NoCommand}
+		}
+		if len(route.DataChecks) > 0 {
+			extensions["x-data-checks"] = route.DataChecks
+		}
+	}
 	operation.WithMapOfAnything(extensions)
 
 	parameters, err := e.parameters(route, shape)
