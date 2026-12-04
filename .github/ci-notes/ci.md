@@ -20,7 +20,9 @@ that runs it (in `.github/workflows/ci-job-*.yaml`, `dispatch-browser.yaml`, or 
 `ci.yaml`): `BAZEL_UNIT` is `<ci.yaml job id>/<unit>[<legs>]` (default 1 leg) and `BAZEL_TARGETS`
 its whitespace-separated Bazel target patterns (a leading `-` subtracts); a sub-job running more
 than one unit on the same runner declares `BAZEL_UNIT_<n>` / `BAZEL_TARGETS_<n>` for `<n>` from 2
-to 9. A job's own workflow-step files are declared as `//.github/ci/jobs:<job>_steps`.
+to 9. A job's own workflow-step files are declared as `//.github/ci/jobs:<job>_steps`, and a unit
+with step files of its own may also name a unit-level `//.github/ci/jobs:<name>_steps` target among
+its patterns.
 
 The `changes` job runs `bazel/bazel-select.sh` in order:
 
@@ -43,12 +45,14 @@ The `changes` job runs `bazel/bazel-select.sh` in order:
   -mode=diff` checks that every Go package's `BUILD.bazel` matches Gazelle, and
   `bazel/test-inventory.sh` checks that every tracked test file belongs to a Bazel test target
   (or its explicit exclusion list).
-- `answer`: intersects the reached labels with each unit's patterns (or marks a job whole when its
-  `//.github/ci/jobs:<job>_steps` target was reached), splits each unit's sorted reached labels
-  across its `[<legs>]` runners in contiguous runs of equal count, writes one file per leg into
-  the `bazel-reached` artifact (`<job>/<unit>.<leg>.txt`, or `whole` followed by the unit's
-  patterns when run whole), writes each job's boolean output plus `bazel_units` and
-  `selector_failed`, and writes `answer.json` for `.github/scripts/lane-verdicts.py`. On any
+- `answer`: intersects the reached labels with each unit's patterns (marking a job whole when its
+  `//.github/ci/jobs:<job>_steps` target was reached, and marking a single unit whole when one of
+  its own `//.github/ci/jobs:<name>_steps` targets was reached while deciding the job's other units
+  as before), splits each unit's sorted reached labels across its `[<legs>]` runners in contiguous
+  runs of equal count, writes one file per leg into the `bazel-reached` artifact
+  (`<job>/<unit>.<leg>.txt`, or `whole` followed by the unit's patterns when run whole), writes each
+  job's boolean output plus `bazel_units` and `selector_failed`, and writes `answer.json` for
+  `.github/scripts/lane-verdicts.py`. On any
   selector failure (a failed plan, setup, query, Gazelle diff, or inventory step, or an unreadable
   unit), `answer` fails open on selection (every job true, every unit whole) and sets
   `selector_failed=true`, which `ci-ok` fails.

@@ -571,6 +571,40 @@ leg_targets=$(
 check "its leg runs the unit's Go test, //packages/envoy/cmd/dispatch:dispatch_test" \
   "$(contains "$leg_targets" '//packages/envoy/cmd/dispatch:dispatch_test')"
 
+echo "case: a reached unit step target runs that unit whole, and leaves the job's other units decided on their own"
+root=$(repo unit-steps-isolated)
+cat > "$root/.github/workflows/ci-job-dispatch-two-builds.yaml" <<'YAML'
+on: workflow_call
+jobs:
+  dispatch-two-builds:
+    runs-on: ubuntu-24.04
+    env:
+      BAZEL_UNIT: dispatch-two-builds/dispatch-two-builds
+      BAZEL_TARGETS: //packages/envoy/scripts:dispatch_previous_build //.github/ci/jobs:dispatch-two-builds_steps
+      BAZEL_UNIT_2: dispatch-two-builds/dispatch-two-builds-go[2]
+      BAZEL_TARGETS_2: //packages/envoy/cmd/dispatch:dispatch_test //.github/ci/jobs:dispatch_two_builds_go_steps
+      BAZEL_UNIT_3: dispatch-two-builds/partial
+      BAZEL_TARGETS_3: //packages/pi-shared:bun_test //packages/daemon/internal/lookpath:lookpath_test
+    steps:
+      - run: "true"
+YAML
+git -C "$root" commit -qam 'add partial sibling unit' && git -C "$root" tag -f base >/dev/null
+change "$root" bun.lock
+run_select "$root" merge_group "$MERGE_GROUP" bun-lock
+check "exits 0" "$(is "$status" 0)"
+check "the job itself is not marked whole in answer.json" \
+  "$(is "$(jq '.whole | has("dispatch-two-builds")' "$root.run/select/answer.json")" false)"
+check "the unit whose _steps target was reached runs whole on every leg" \
+  "$(file_is "$reached/dispatch-two-builds/dispatch-two-builds-go.2.txt" 'whole
+//packages/envoy/cmd/dispatch:dispatch_test
+//.github/ci/jobs:dispatch_two_builds_go_steps')"
+check "an unreached sibling unit of the same job is not listed" \
+  "$(is "$(jq '.["dispatch-two-builds"] | has("dispatch-two-builds")' <<<"$(units)")" false)"
+check "and its leg file is not written" \
+  "$([ ! -f "$reached/dispatch-two-builds/dispatch-two-builds.1.txt" ] && echo true || echo false)"
+check "a partially reached sibling unit runs only its reached target, not whole" \
+  "$(file_is "$reached/dispatch-two-builds/partial.1.txt" //packages/pi-shared:bun_test)"
+
 echo "case: a change no target reads: no job runs, and no leg starts"
 root=$(repo nothing)
 change "$root" README.md

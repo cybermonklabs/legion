@@ -58,7 +58,9 @@
 #       `tests(<its patterns>)` (bazel query), and a unit of no test (a build unit) on the
 #       targets it reached among the patterns themselves. A job whose step files,
 #       //.github/ci/jobs:<job>_steps, are reached runs all its units whole (D2's fourth case,
-#       D21). A unit's reached labels, sorted, are split across its legs in contiguous runs of
+#       D21); a unit that names its own step target (`//.github/ci/jobs:<name>_steps`) and has it
+#       reached runs that unit whole on all its legs while every other unit of the job is decided
+#       as before. A unit's reached labels, sorted, are split across its legs in contiguous runs of
 #       equal count (no label dropped); a whole unit's file is the line `whole` and then its
 #       patterns, and each of its legs takes its share when it expands them (the `leg` verb).
 #       Any failure (a step of the plan's that did not succeed, a query that failed, a unit that
@@ -144,6 +146,12 @@ UNIT_KEY = re.compile(r"BAZEL_UNIT(_[2-9])?")
 READS_SELECT = re.compile(r"\bsteps\.select\.outputs\.([A-Za-z0-9_-]+)")
 TESTED = re.compile(r"needs\.changes\.outputs\.([A-Za-z0-9_-]+)(\s*!=)?")
 MACHINERY = {"bazel_units", "selector_failed"}
+STEPS_PREFIX = "//.github/ci/jobs:"
+STEPS_SUFFIX = "_steps"
+
+
+def is_steps_target(label):
+    return label.startswith(STEPS_PREFIX) and label.endswith(STEPS_SUFFIX)
 
 
 class Failed(Exception):
@@ -407,7 +415,7 @@ def answer():
             failure = ("no BAZEL_UNIT names " + ", ".join(
                 [f"the job {job}, which an output of changes selects" for job in missing]
                 + [f"the unit {name.replace('_', '-')}, which answers the step gate {name}" for name in missing_gates]))
-    whole, ran = {}, {}
+    whole, whole_units, ran = {}, {}, {}
     # The steps the plan ran must each have succeeded: the graph checks on every run that checks
     # the head's graph (D15), and the query where it ran.
     if failure is None and mode in ("no-workspace", "workflow", "query"):
@@ -438,6 +446,7 @@ def answer():
                 every_rule = None
                 for job, job_units in todo:
                     for unit, entry in job_units.items():
+                        is_test_unit = True
                         tests = every_test.evaluate(entry["patterns"], every_positive_names=True)
                         if tests:
                             hit = sorted(tests & reached)
@@ -446,15 +455,22 @@ def answer():
                                 every_rule = Graph(query('"//..."'))
                             rules = every_rule.evaluate(entry["patterns"], every_positive_names=True)
                             if rules is not None and not (rules & every_test.labels):
+                                is_test_unit = False
                                 hit = sorted(rules & raw)
                             else:
                                 fallback = query(f"tests({expression(entry['patterns'])})")
-                                hit = (
-                                    sorted(set(fallback) & reached)
-                                    if fallback
-                                    else sorted(set(query(expression(entry["patterns"]))) & raw)
-                                )
-                        if hit:
+                                if fallback:
+                                    hit = sorted(set(fallback) & reached)
+                                else:
+                                    is_test_unit = False
+                                    hit = sorted(set(query(expression(entry["patterns"]))) & raw)
+                        reached_steps = [label for label in hit if is_steps_target(label)] if is_test_unit else []
+                        if reached_steps:
+                            be = "is" if len(reached_steps) == 1 else "are"
+                            whole_units.setdefault(job, {})[unit] = (
+                                f"{', '.join(reached_steps)}, this unit's own step files, {be} reached"
+                            )
+                        elif hit:
                             ran.setdefault(job, {})[unit] = hit
         except Failed as error:
             failure = str(error)
@@ -466,6 +482,7 @@ def answer():
     if failure is not None:
         mode = "failed"
         ran = {}
+        whole_units = {}
         whole = {job: f"the first job could not answer, so every job runs whole: {failure}" for job in units}
         print(f"::error::bazel-select: {failure}; every job runs whole, and selector_failed=true fails ci-ok (D11)")
 
@@ -474,7 +491,7 @@ def answer():
     for job, job_units in sorted(units.items()):
         for unit, entry in sorted(job_units.items()):
             folder = REACHED_DIR / job
-            if job in whole:
+            if job in whole or unit in whole_units.get(job, {}):
                 legs = list(range(1, entry["legs"] + 1))
                 body = "whole\n" + "".join(f"{p}\n" for p in entry["patterns"])
                 folder.mkdir(parents=True, exist_ok=True)
@@ -508,13 +525,18 @@ def answer():
 
     SELECT_DIR.mkdir(parents=True, exist_ok=True)
     summary = {"mode": mode, "why": failure if mode == "failed" else (record or {}).get("why", ""),
-               "whole": whole, "reached": {job: {u: len(l) for u, l in us.items()} for job, us in ran.items()},
+               "whole": whole, "whole_units": whole_units,
+               "reached": {job: {u: len(l) for u, l in us.items()} for job, us in ran.items()},
                "units": listed, "outputs": dict(values[:-2])}
     (SELECT_DIR / "answer.json").write_text(json.dumps(summary, indent=2, sort_keys=True) + "\n")
     print(f"bazel-select answer: {mode}; {len(listed)} job(s) with units to run")
     for job in sorted(listed):
         how = f"whole ({whole[job]})" if job in whole else "reached"
-        print(f"bazel-select answer: {job}: {how}: " + ", ".join(f"{u} {legs}" for u, legs in sorted(listed[job].items())))
+        parts = []
+        for u, legs in sorted(listed[job].items()):
+            why = whole_units.get(job, {}).get(u)
+            parts.append(f"{u} {legs} (whole: {why})" if why else f"{u} {legs}")
+        print(f"bazel-select answer: {job}: {how}: " + ", ".join(parts))
 
 
 # ------------------------------------------------------------------ leg
