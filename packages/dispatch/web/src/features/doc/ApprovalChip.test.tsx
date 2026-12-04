@@ -1491,3 +1491,69 @@ test("unknown outcome: a stopped Approve shows S3 on the chip beside one Pending
     realClock();
   }
 });
+
+// A kept Approve the chip made again is the chip's own press in all but name while it is out:
+// Approve is refused and sends no second review under a new key. Dispatch's refusal of it is
+// said once, by the chip: Pending changes, drawn beside it, holds no row of the refused write.
+test("a kept Approve's Retry holds Approve while it is out, and Dispatch's refusal of it is said once, by the chip", async () => {
+  const user = userEvent.setup();
+  const createArtifactReview = answerArtifactReviews().mockImplementation(
+    () => new Promise<never>(() => {})
+  );
+  const doc = artifact({ latest_version: 3, state: "awaiting" });
+
+  // Page 1: Approve goes out, and Dispatch never answers it.
+  const beforeClient = signedInClient();
+  const before = render(
+    <QueryClientProvider client={beforeClient}>
+      <ApprovalChip artifact={doc} variant="header" />
+    </QueryClientProvider>
+  );
+  let originalKey = "";
+  let kept: Record<string, unknown> = {};
+  try {
+    await user.click(screen.getByRole("button", { name: "Approve" }));
+    await waitFor(() => expect(createArtifactReview).toHaveBeenCalledTimes(1));
+    originalKey = createArtifactReview.mock.calls[0]?.[2].key ?? "";
+    kept = keptWriteOf(originalKey);
+  } finally {
+    writesOf(beforeClient).clear();
+    before.unmount();
+  }
+
+  // Page 2, after the reload: the chip beside Pending changes.
+  const { client: afterClient, writes: afterWrites } = reloadWith(originalKey, kept);
+  const page = render(
+    <QueryClientProvider client={afterClient}>
+      <PendingWritesIndicator />
+      <ApprovalChip artifact={doc} variant="header" />
+    </QueryClientProvider>
+  );
+  try {
+    const alert = await screen.findByRole("alert");
+    expect(alert.querySelector("p")?.textContent).toBe(S3_REVIEW);
+    const retried = Promise.withResolvers<ArtifactReview>();
+    createArtifactReview.mockImplementation(() => retried.promise);
+    await user.click(within(alert).getByRole("button", { name: "Retry" }));
+    await waitFor(() => expect(createArtifactReview).toHaveBeenCalledTimes(2));
+    expect(createArtifactReview.mock.calls[1]?.[2].key).toBe(originalKey);
+
+    const approve = screen.getByRole("button", { name: "Approve" });
+    expect(approve).toHaveAttribute("aria-disabled", "true");
+    await user.click(approve);
+    expect(createArtifactReview).toHaveBeenCalledTimes(2);
+
+    await act(async () => {
+      retried.reject(new ApiError(403, { code: "FORBIDDEN", error: "only a reviewer approves" }));
+    });
+    await waitFor(() =>
+      expect(screen.getByRole("alert").textContent).toBe("only a reviewer approves")
+    );
+    expect(screen.getAllByRole("alert")).toHaveLength(1);
+    expect(screen.queryByTestId("pending-writes")).toBeNull();
+    expect(afterWrites.rows()).toEqual([]);
+  } finally {
+    afterWrites.clear();
+    page.unmount();
+  }
+});

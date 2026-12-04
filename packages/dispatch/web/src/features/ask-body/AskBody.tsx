@@ -270,7 +270,7 @@ export function AskBody({
   // the form (`useAnswerFormFocus`).
   const [formRef, trackForm] = useAnswerFormFocus({
     formRefusal,
-    pending: mutation.isPending,
+    pending: mutation.isPending || mutation.keptPending,
     takeFormRefusalFocus,
   });
   // The change form takes the press's focus once, after its controls enter the page.
@@ -318,9 +318,13 @@ export function AskBody({
     ? `${primaryButtonBg} ${primaryButtonEnabledHoverBg} ${primaryButtonDisabled}`
     : ON_PAGE.filled;
   const answerLabel = changing ? ASK_FORM_WORDS.save_answer : ASK_FORM_WORDS.answer;
+  /** Whether this body's answer is out: its own press, or a kept answer it made again. */
+  const answering = mutation.isPending || mutation.keptPending;
+  /** Whether this body's question back is out, the same way. */
+  const askingBack = clarification.isPending || clarification.keptPending;
   /** What Answer says while it is busy: this body's own send, or an upload the draft is waiting
    *  on, which keeps the label while the picture lands. */
-  const answerBusy = mutation.isPending
+  const answerBusy = answering
     ? changing
       ? ASK_FORM_WORDS.saving
       : ASK_FORM_WORDS.answering
@@ -355,11 +359,11 @@ export function AskBody({
           type="button"
           {...marks?.pageChrome}
         >
-          {clarification.isPending ? ASK_FORM_WORDS.sending : ASK_FORM_WORDS.ask_back_instead}
+          {askingBack ? ASK_FORM_WORDS.sending : ASK_FORM_WORDS.ask_back_instead}
         </button>
         <RefusableButton
           busy={
-            mutation.isPending
+            answering
               ? ASK_FORM_WORDS.answering
               : uploading
                 ? ASK_FORM_WORDS.answer_anyway
@@ -410,11 +414,7 @@ export function AskBody({
         ) : (
           <RefusableButton
             busy={
-              clarification.isPending
-                ? ASK_FORM_WORDS.sending
-                : uploading
-                  ? ASK_FORM_WORDS.ask_back
-                  : undefined
+              askingBack ? ASK_FORM_WORDS.sending : uploading ? ASK_FORM_WORDS.ask_back : undefined
             }
             held={refusing}
             look="secondary"
@@ -753,7 +753,7 @@ export function AskBody({
           <QueryError
             message={answerFailure.message}
             onRetry={answerFailure.retryable ? () => submitGuard.retryLast(mutation) : undefined}
-            retrying={mutation.isPending}
+            retrying={answering}
           />
         ) : mutation.kept === undefined ? null : (
           <KeptWriteNotice
@@ -778,7 +778,7 @@ export function AskBody({
               ) ?? ASK_FORM_WORDS.clarification_failed
             }
             onRetry={() => submitGuard.retryLast(clarification)}
-            retrying={clarification.isPending}
+            retrying={askingBack}
           />
         ) : (
           keptClarification

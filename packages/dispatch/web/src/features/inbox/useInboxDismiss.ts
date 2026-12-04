@@ -285,7 +285,8 @@ export interface InboxDismiss {
   readonly kept:
     | { readonly discard: () => void; readonly note: string; readonly retry: () => void }
     | undefined;
-  /** Dismisses, or restores, the rows one press names. */
+  /** Dismisses, or restores, the rows one press names; nothing while a kept press the list made
+   *  again (`kept.retry`) is out. */
   readonly submit: (input: InboxDismissInput) => void;
 }
 
@@ -454,6 +455,10 @@ export function useInboxDismiss({
     pending,
     refusal,
     submit: (input) => {
+      // A kept press the list made again (`kept.retry()`) is out: its rows are back on the page
+      // since the reload, and a press of them now would send the same change a second time
+      // under a new key, so none goes until Dispatch has decided it.
+      if (write.keptPending) return;
       if ("rows" in input) {
         if (input.rows.length === 0) return;
         live(

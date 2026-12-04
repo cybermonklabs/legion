@@ -575,6 +575,9 @@ export function ApprovalChip({
       return Promise.all(rereads).then(() => setRequestChangesOpen(false));
     },
   });
+  // A kept review the chip made again (`kept.retry()`) holds the chip's actions as its own press
+  // does while it is out: a press then would send a second review under a new key.
+  const pending = review.isPending || review.keptPending;
 
   // Inside `NoTooltips` the review sent, by a press of Approve or by the Request changes dialog's
   // submit, is remembered until its write stops pending, which is once the new approval is read
@@ -598,12 +601,12 @@ export function ApprovalChip({
   const requestChangesButton = useRef<HTMLButtonElement>(null);
   const chipButton = useRef<HTMLButtonElement>(null);
   useEffect(() => {
-    if (sentReview === null || review.isPending) return;
+    if (sentReview === null || pending) return;
     setSentReview(null);
     if (requestChangesOpen) return;
     const sentButton = sentReview === "approved" ? approveButton : requestChangesButton;
     if (sentButton.current === null && focusOnDocument()) chipButton.current?.focus();
-  }, [sentReview, review.isPending, requestChangesOpen]);
+  }, [sentReview, pending, requestChangesOpen]);
 
   // The press a refusal answers keeps the focus on Approve while it is out (`aria-disabled`
   // below), and a header that its host drew again while the press was out takes the focus it
@@ -658,7 +661,7 @@ export function ApprovalChip({
           <QueryError
             message={stopped}
             onRetry={() => submitGuard.retryLast(review)}
-            retrying={review.isPending}
+            retrying={pending}
           />
         </div>
       );
@@ -719,7 +722,7 @@ export function ApprovalChip({
               // on both sides of `NoTooltips`, so it keeps the focus: a `disabled` button drops it
               // to the body in a browser, and the reader would meet a refusal of the form with the
               // focus on the page. The submit guard drops a press while one is out too.
-              aria-disabled={review.isPending || undefined}
+              aria-disabled={pending || undefined}
               aria-label={actionNames?.approve}
               className={
                 size === "compact"
@@ -727,7 +730,7 @@ export function ApprovalChip({
                   : `min-h-11 rounded-lg px-3 py-2 text-sm font-medium md:min-h-8 md:py-1 ${page === null ? `${primaryButtonBg} ${primaryButtonEnabledHoverBg} ${primaryButtonDisabled}` : ON_PAGE.filled}`
               }
               onClick={() => {
-                if (review.isPending) {
+                if (pending) {
                   return;
                 }
                 submitGuard.guard(() => {
@@ -755,16 +758,16 @@ export function ApprovalChip({
             // change request lands and its new approval is read, and a `disabled` button takes no
             // focus, which then falls to the body. Outside it is `disabled` while the write is
             // out, in the header's second action's look (`secondaryButton`).
-            aria-disabled={(page !== null && review.isPending) || undefined}
+            aria-disabled={(page !== null && pending) || undefined}
             aria-label={actionNames?.requestChanges}
             className={
               size === "compact"
                 ? pageHeaderControl
                 : `${page === null ? secondaryButton : `min-h-11 rounded-lg border px-3 py-2 text-sm font-medium ${ON_PAGE.action}`} md:min-h-8 md:py-1`
             }
-            disabled={page === null && review.isPending}
+            disabled={page === null && pending}
             onClick={() => {
-              if (review.isPending) {
+              if (pending) {
                 return;
               }
               setRequestChangesOpen(true);
@@ -817,7 +820,7 @@ export function ApprovalChip({
             // is. A write that keeps trying never holds the reader in the dialog, whose focus trap
             // would keep the indicator's Stop trying out of reach. With nothing out, closing
             // clears the refusal the dialog showed, on both sides.
-            if (page === null || !review.isPending) review.reset();
+            if (page === null || !pending) review.reset();
             setRequestChangesOpen(false);
           }}
           onStop={review.stop}
@@ -833,7 +836,7 @@ export function ApprovalChip({
             })
           }
           project={artifact.project}
-          saving={review.isPending}
+          saving={pending}
         />
       ) : null}
     </div>

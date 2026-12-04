@@ -474,3 +474,50 @@ test("unknown outcome: a reply a reload interrupted after its request went out s
     writes.clear();
   }
 });
+
+// A kept reply the composer made again is the composer's own send in all but name while it is
+// out: the field is off and Reply says Replying… and takes no press, so the same words never go
+// out a second time under a new key.
+test("a kept reply's Retry holds the composer as Replying… while it is out, and Reply sends nothing more", async () => {
+  const posted = answerIssueComments().mockImplementation(() => new Promise<never>(() => {}));
+  const before = signedInClient();
+  const first = render(replyPage(before));
+  let key = "";
+  let kept: Record<string, unknown> = {};
+  try {
+    await pressReply(first, "Shipped on Friday.");
+    await waitFor(() => expect(posted).toHaveBeenCalledTimes(1));
+    key = posted.mock.calls[0]?.[2].key ?? "";
+    kept = keptWriteOf(key);
+  } finally {
+    first.unmount();
+    writesOf(before).clear();
+  }
+
+  const { client, writes } = reloadWith(key, kept);
+  const second = render(replyPage(client));
+  try {
+    const user = userEvent.setup();
+    const alert = await screen.findByRole("alert");
+    expect(alert.querySelector("p")?.textContent).toBe(S3_REPLY);
+    const landed = Promise.withResolvers<Comment>();
+    posted.mockImplementation(() => landed.promise);
+    await user.click(within(alert).getByRole("button", { name: "Retry" }));
+    await waitFor(() => expect(posted).toHaveBeenCalledTimes(2));
+    expect(posted.mock.calls[1]?.[2].key).toBe(key);
+
+    expect(screen.getByRole("textbox", { name: "Reply" })).toBeDisabled();
+    const busy = screen.getByRole("button", { name: "Replying…" });
+    expect(busy).toHaveAttribute("aria-disabled", "true");
+    await user.click(busy);
+    expect(posted).toHaveBeenCalledTimes(2);
+
+    await act(async () => landed.resolve({ ...reply, body: "Shipped on Friday." }));
+    await waitFor(() => expect(screen.getByRole("button", { name: "Reply" })).toBeInTheDocument());
+    expect(posted).toHaveBeenCalledTimes(2);
+    expect(writes.rows()).toEqual([]);
+  } finally {
+    second.unmount();
+    writes.clear();
+  }
+});

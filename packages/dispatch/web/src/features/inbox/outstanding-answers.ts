@@ -86,10 +86,12 @@ export interface OutstandingAnswerWriteOptions<TData, TVariables extends AskPres
   readonly removesRow?: (variables: TVariables) => boolean;
   /** Called after the row is back, so a refusal the surface reads is read on the restored list. */
   readonly onError?: (error: Error, variables: TVariables, before: InboxRowsBefore) => void;
-  /** Called when a kept write this hook retried via `kept.retry()` is refused by Dispatch. */
+  /** Called when a kept write this hook retried via `kept.retry()` is refused by Dispatch
+   *  (`KeyedWriteOptions.onKeptError`). */
   readonly onKeptError?: (error: Error, write: Write) => void;
-  /** Called when a kept write of `drawnFor` that this hook instance did not press lands. */
-  readonly onKeptSuccess?: (data: TData | null, write: Write) => void;
+  /** Called when a kept write of `drawnFor` that this hook instance did not press lands, with the
+   *  body of the request `kept.retry()` made again (`KeyedWriteOptions.onKeptSuccess`). */
+  readonly onKeptSuccess?: (data: TData | null, write: Write, body?: unknown) => void;
   readonly onSettled?: () => void;
   readonly onSuccess?: (data: TData | null, variables: TVariables) => void;
 }

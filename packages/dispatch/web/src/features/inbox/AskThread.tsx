@@ -290,7 +290,7 @@ export function AskReplyComposer({
   // Keyed by the ask, so the send outlives the composer that started it and any composer for the
   // ask sees it in flight.
   const mutationKey = ["ask-reply", ask.id];
-  const { sending } = useSending(mutationKey);
+  const { sending: mutationSending } = useSending(mutationKey);
   // The form shows a refused reply itself, with Retry, under the draft it kept. Each press
   // carries the ask it replies to, as an answer's does (`useAskAnswerForm`): where it posts, and
   // the draft and the thread its landing clears and reads again, are that ask's, whichever ask a
@@ -321,6 +321,9 @@ export function AskReplyComposer({
     subject: (press: ReplyPress) => replySubject(press.ask.id),
     target: () => undefined,
   });
+  // A kept reply the composer made again (`kept.retry()`) holds the composer as its own send
+  // does while it is out: Reply then would post the same words a second time under a new key.
+  const sending = mutationSending || submit.keptPending;
   /** Why Reply refuses the draft as it stands: it posts what the box holds. */
   const refusal = emptyDraftRefusal(draft.text);
 
@@ -381,7 +384,7 @@ export function AskReplyComposer({
         <QueryError
           message={stoppedNote(submit, REPLY_WORDS.what, REPLY_WORDS.made) ?? REPLY_WORDS.failed}
           onRetry={submit.retry}
-          retrying={submit.isPending}
+          retrying={sending}
         />
       ) : submit.kept === undefined ? null : (
         <KeptWriteNotice

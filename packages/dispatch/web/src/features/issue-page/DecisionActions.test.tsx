@@ -1,4 +1,4 @@
-import { beforeAll, expect, type Mock, spyOn, test } from "bun:test";
+import { beforeAll, expect, jest, type Mock, spyOn, test } from "bun:test";
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import { act, render, screen, waitFor, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
@@ -6,8 +6,11 @@ import type { ReactNode } from "react";
 import { MemoryRouter } from "react-router-dom";
 
 import { displayTree } from "../../__tests__/display-trees";
+import { realClock } from "../../__tests__/fake-clock";
 import { keptWriteOf, reloadWith, signedInClient } from "../../__tests__/reloaded-write";
 import { answerIssueComments } from "../../__tests__/send-answers";
+import { stopTheLateWrite } from "../../__tests__/stop-late-write";
+import { userOnFakeClock } from "../../__tests__/user";
 import { ApiError, api } from "../../api/client";
 import type { Artifact, ArtifactText, Comment, Decision, IssueDecisions } from "../../api/types";
 import {
@@ -775,6 +778,158 @@ test("unknown outcome: a Change a reload interrupted after its request went out 
       await waitFor(() => expect(screen.queryByRole("alert")).toBeNull());
       expect(screen.queryByTestId("pending-writes")).toBeNull();
       expect(writes.rows()).toEqual([]);
+    } finally {
+      second.unmount();
+      writes.clear();
+    }
+  } finally {
+    decisions.mockRestore();
+    documentText.mockRestore();
+  }
+});
+
+/** Dispatch out of reach: every attempt of a Change is answered 503, so it is tried again under
+ *  its key until the reader stops it. */
+const unreachable = () => new ApiError(503, { code: "UNAVAILABLE", error: "the server is down" });
+
+// The decision's Change is one write, so a Change the reader stopped from its open form is said
+// once, by the form, with its one Send: no second write of the decision takes it up as a kept
+// Change beside it.
+test("a Change stopped while its form is open is said once, by the form, with one Send", async () => {
+  jest.useFakeTimers();
+  const user = userOnFakeClock();
+  const posted = answerIssueComments().mockRejectedValue(unreachable());
+  const decisions = spyOn(api, "getIssueDecisions").mockResolvedValue(read);
+  const documentText = spyDocumentText(DOCUMENT_TEXT);
+  const client = signedInClient();
+  client.setQueryData(["decisions", KEY], read);
+  const view = render(changePage(client));
+  try {
+    await user.click(await screen.findByRole("button", { name: CONTROL_LABELS.change_decision }));
+    await user.type(screen.getByLabelText(CONTROL_LABELS.your_change), "Keep one preset.");
+    await user.click(screen.getByRole("button", { name: CONTROL_LABELS.send_change }));
+    await waitFor(() => expect(posted).toHaveBeenCalled());
+    await stopTheLateWrite(client);
+
+    const alert = await screen.findByRole("alert");
+    expect(alert.textContent).toBe(ANSWER_LINES.change_not_confirmed);
+    expect(screen.getAllByRole("alert")).toHaveLength(1);
+    expect(screen.getAllByRole("button", { name: CONTROL_LABELS.send_change })).toHaveLength(1);
+    expect(screen.getByLabelText(CONTROL_LABELS.your_change)).toHaveValue("Keep one preset.");
+  } finally {
+    view.unmount();
+    writesOf(client).clear();
+    decisions.mockRestore();
+    documentText.mockRestore();
+    realClock();
+  }
+});
+
+// A kept Change's Send is a press of the decision's one write too: stopped while the form is
+// open, it is said once, by the form, beside the form's one Send, and no line under the controls
+// says it again with a Send of its own.
+test("a kept Change's Send stopped while the form is open is said once, by the form, with one Send", async () => {
+  const posted = answerIssueComments().mockImplementation(() => new Promise<never>(() => {}));
+  const decisions = spyOn(api, "getIssueDecisions").mockResolvedValue(read);
+  const documentText = spyDocumentText(DOCUMENT_TEXT);
+  try {
+    // Page 1: the Change goes out, and Dispatch never answers it.
+    const before = signedInClient();
+    before.setQueryData(["decisions", KEY], read);
+    const first = render(changePage(before));
+    let key = "";
+    let kept: Record<string, unknown> = {};
+    try {
+      await sendChange("Keep one preset.");
+      await waitFor(() => expect(posted).toHaveBeenCalledTimes(1));
+      key = posted.mock.calls[0]?.[2].key ?? "";
+      kept = keptWriteOf(key);
+    } finally {
+      first.unmount();
+      writesOf(before).clear();
+    }
+
+    // Page 2, after the reload: the form open beside the kept Change's line, whose Send goes out
+    // and is stopped.
+    jest.useFakeTimers();
+    const user = userOnFakeClock();
+    const { client, writes } = reloadWith(key, kept);
+    client.setQueryData(["decisions", KEY], read);
+    const second = render(changePage(client));
+    try {
+      const line = await screen.findByRole("alert");
+      await user.click(screen.getByRole("button", { name: CONTROL_LABELS.change_decision }));
+      await user.type(screen.getByLabelText(CONTROL_LABELS.your_change), "Say where.");
+      posted.mockRejectedValue(unreachable());
+      await user.click(within(line).getByRole("button", { name: CONTROL_LABELS.send_change }));
+      await waitFor(() => expect(posted).toHaveBeenCalledTimes(2));
+      expect(posted.mock.calls[1]?.[1]).toEqual(CHANGE_INPUT);
+      await stopTheLateWrite(client);
+
+      const alert = await screen.findByRole("alert");
+      expect(alert.textContent).toBe(ANSWER_LINES.change_not_confirmed);
+      expect(screen.getAllByRole("alert")).toHaveLength(1);
+      expect(screen.getAllByRole("button", { name: CONTROL_LABELS.send_change })).toHaveLength(1);
+    } finally {
+      second.unmount();
+      writes.clear();
+    }
+  } finally {
+    decisions.mockRestore();
+    documentText.mockRestore();
+    realClock();
+  }
+});
+
+// A kept Change the controls made again (its Retry) is the decision's Change out: the form's
+// Send holds while it is, so the reader cannot post a second Change beside it, and is pressable
+// again once it lands.
+test("a kept Change's Retry holds the form's Send while it is out", async () => {
+  const posted = answerIssueComments();
+  const decisions = spyOn(api, "getIssueDecisions").mockResolvedValue(read);
+  const documentText = spyDocumentText(DOCUMENT_TEXT);
+  try {
+    // Page 1: another tab's sign-out holds alice's writes, so the Change sends nothing.
+    const before = signedInClient();
+    before.setQueryData(["decisions", KEY], read);
+    const beforeWrites = writesOf(before);
+    beforeWrites.holdFor("alice");
+    const first = render(changePage(before));
+    let key = "";
+    let kept: Record<string, unknown> = {};
+    try {
+      await sendChange("Keep one preset.");
+      await waitFor(() => expect(beforeWrites.rows()).toHaveLength(1));
+      key = beforeWrites.rows()[0]?.key ?? "";
+      kept = keptWriteOf(key);
+    } finally {
+      first.unmount();
+      beforeWrites.clear();
+    }
+
+    const { client, writes } = reloadWith(key, kept);
+    client.setQueryData(["decisions", KEY], read);
+    const second = render(changePage(client));
+    try {
+      const user = userEvent.setup();
+      const line = await screen.findByRole("alert");
+      await user.click(screen.getByRole("button", { name: CONTROL_LABELS.change_decision }));
+      await user.type(screen.getByLabelText(CONTROL_LABELS.your_change), "Say where.");
+      const send = screen.getByRole("button", { name: CONTROL_LABELS.send_change });
+      expect(send).toBeEnabled();
+
+      const landed = Promise.withResolvers<Comment>();
+      posted.mockImplementation(() => landed.promise);
+      await user.click(within(line).getByRole("button", { name: CONTROL_LABELS.retry }));
+      await waitFor(() => expect(posted).toHaveBeenCalledTimes(1));
+      expect(posted.mock.calls[0]?.[2].key).toBe(key);
+      await waitFor(() => expect(send).toBeDisabled());
+      await user.click(send);
+      expect(posted).toHaveBeenCalledTimes(1);
+
+      await act(async () => landed.resolve({} as Comment));
+      await waitFor(() => expect(send).toBeEnabled());
+      expect(posted).toHaveBeenCalledTimes(1);
     } finally {
       second.unmount();
       writes.clear();

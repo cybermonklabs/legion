@@ -47,7 +47,7 @@ import { usePlainHeadline } from "../refs/plain-text";
 import { EVENT_FRESH } from "../refs/reference-target";
 import { type TextSource, textSourceOf } from "../refs/text-references";
 import { SendInterruptedError, SendStoppedError } from "../writes/keyed-write";
-import { type KeptSurfaceWrite, useKeyedWrite } from "../writes/useKeyedWrite";
+import { useKeyedWrite } from "../writes/useKeyedWrite";
 import { DISCARD_LABEL } from "../writes/write-words";
 import { useNoteOwnAct } from "./own-act";
 import { authorText, pageChrome } from "./page-structure";
@@ -118,28 +118,6 @@ function lineButtonOf(tones: (typeof TONES)[keyof typeof TONES]): string {
 function keepFocusOnRow(control: HTMLElement): void {
   if (!control.contains(document.activeElement)) return;
   control.closest<HTMLElement>("[data-node-row]")?.focus({ preventScroll: true });
-}
-
-/**
- * The Change of `decision` as one write, which the composer presses (`ChangeComposer`) and the
- * decision's controls take up after a reload that ended it without Dispatch's verdict
- * (`DecisionControls`): a comment of the issue, anchored to the decision's own words, made from
- * its request alone so the store keeps it from the press, and named for the decision
- * (`changeSubject`), as the decision card's Change is (`useDecisionWrites`). `name` is the
- * heading as plain words (`useDecisionHeadingWords`): a write's label holds no markup, the
- * reading list's `decision-heading-words`.
- */
-function changeWrite(decision: Decision, documentId: string, issueKey: string, name: string) {
-  return {
-    inline: true,
-    issue: issueKey,
-    label: () => `${CONTROL_LABELS.change_decision} ${name}`,
-    made: DECISION_ACT_WORDS.stopped.change_done,
-    request: (input: ChangeInput) =>
-      createCommentRequest(issueKey, changeCommentInput(documentId, input)),
-    subject: () => changeSubject(decision.ref),
-    target: () => undefined,
-  };
 }
 
 /**
@@ -227,12 +205,6 @@ function DecisionControls({
   // A form that comes back with the body takes no caret: the reader came back to the row, and a
   // press on Change is what puts the caret in the field.
   const [restored, setRestored] = useState(changing);
-  const change = (open: boolean) => {
-    setChanging(open);
-    setRestored(false);
-    if (open) drafts?.set(decision.ref, "");
-    else drafts?.delete(decision.ref);
-  };
   // Read once per answer of the decisions read, which is when the decision is a new object: the
   // block a Change is anchored to, and its words, which the write anchors to.
   const block = useMemo(() => anchorBlock(decision), [decision]);
@@ -268,27 +240,61 @@ function DecisionControls({
       );
     },
   });
-  // A Change of this decision a reload ended without Dispatch's verdict is shown here, where the
-  // decision's controls are drawn whether or not its form is open, and Pending changes names the
-  // same write too, with no alert of its own. The form presses each Change the reader writes
-  // itself (`ChangeComposer`); this write presses only the Send of a kept one, which is a new
-  // comment under a key of its own, since a Change's Retry is.
-  const resend = useKeyedWrite({
-    ...changeWrite(decision, documentId, issueKey, name),
+  // The decision's one Change write: a comment of the issue, anchored to the decision's own
+  // words, made from its request alone so the store keeps it from the press, and named for the
+  // decision (`changeSubject`), as the decision card's Change is (`useDecisionWrites`). The form
+  // presses each Change the reader writes (`ChangeComposer`), and a Change of this decision a
+  // reload ended without Dispatch's verdict is shown here (`kept`), where the decision's controls
+  // are drawn whether or not its form is open, and Pending changes names the same write too, with
+  // no alert of its own. One write for both, so a press of the form is never taken up as a kept
+  // write beside the form's own line, and every Send holds while any of it is out.
+  const send = useKeyedWrite({
     drawnFor: quote === undefined ? undefined : changeSubject(decision.ref),
+    inline: true,
+    issue: issueKey,
+    // A write's label holds no markup: the reading list's `decision-heading-words`.
+    label: () => `${CONTROL_LABELS.change_decision} ${name}`,
+    made: DECISION_ACT_WORDS.stopped.change_done,
+    request: (input: ChangeInput) =>
+      createCommentRequest(issueKey, changeCommentInput(documentId, input)),
+    subject: () => changeSubject(decision.ref),
+    target: () => undefined,
+    // The change is a comment of the issue's, and the comments read is what tells the page a
+    // decision was changed (`decision-review.ts`): read again, so the decision says so, leaves
+    // the review list and draws the change under it as soon as the comment lands.
     onSuccess: () => {
       void queryClient.invalidateQueries({ exact: true, queryKey: ["comments", issueKey] });
     },
+    // A send Dispatch refused, or one the reader stopped, gives the words back to the draft and
+    // opens the form, which says so, once: the form keeps them while it is drawn, and a body that
+    // closed before the refusal, or closes after it, opens again with the Change and its words.
+    // The mutation runs this after the controls have gone too, as it runs `onSuccess`. The form
+    // that opens takes no caret: the reader pressed nothing in it.
+    onError: (_error, input) => {
+      drafts?.set(decision.ref, input.body);
+      setChanging(true);
+      setRestored(true);
+    },
   });
-  const kept = resend.kept;
+  const { kept } = send;
   // What a kept Change carried, read back from the request it was kept as, which its Send posts
   // again; none where that request is not a Change's.
   const keptInput = kept === undefined ? undefined : changeInputOf(kept.body);
-  /** Posts the words of a Change that ended without Dispatch's verdict as a new comment, and lets
-   *  go of the one kept, which the new press stands for. */
-  const sendAgain = (input: ChangeInput, keptChange?: KeptSurfaceWrite) => {
-    keptChange?.discard();
-    resend.mutate(input);
+  // Whether a Change of this decision is out: a press of the form or of a kept Change's Send, or
+  // a kept Change made again (`keptPending`). Every Send holds while it is.
+  const pending = send.isPending || send.keptPending;
+  /** Posts `input` as a Change; `sent` runs once it lands. */
+  const sendChange = (input: ChangeInput, sent?: () => void) => {
+    send.mutate(input, sent === undefined ? undefined : { onSuccess: sent });
+  };
+  // Opens or closes the form. A form the reader closes takes the outcome of the Change it sent
+  // with it, as a form drawn anew holds none; one still out keeps it, and says it once it ends.
+  const change = (open: boolean) => {
+    setChanging(open);
+    setRestored(false);
+    if (open) drafts?.set(decision.ref, "");
+    else drafts?.delete(decision.ref);
+    if (!open && !pending) send.reset();
   };
   const lineButton = lineButtonOf(tones);
   return (
@@ -351,7 +357,13 @@ function DecisionControls({
           ) : keptInput === undefined ? null : (
             <button
               className={lineButton}
-              onClick={() => sendAgain(keptInput, kept)}
+              disabled={pending}
+              onClick={() => {
+                // The new comment stands for the kept one, which goes as it is sent; how the
+                // send ends is the form's to say, as its own send's is.
+                kept.discard();
+                sendChange(keptInput);
+              }}
               type="button"
               {...pageChrome}
             >
@@ -362,38 +374,19 @@ function DecisionControls({
             {DISCARD_LABEL}
           </button>
         </div>
-      ) : resend.error === null ? null : (
-        // The Send of a kept Change, refused or itself unconfirmed, says so as the form does.
-        <div className="flex min-w-0 flex-wrap items-baseline gap-2" role="alert">
-          <p className={`text-xs ${tones.failed}`} {...pageChrome}>
-            {resend.error instanceof SendStoppedError
-              ? ANSWER_LINES.change_not_confirmed
-              : ANSWER_LINES.change_not_sent}
-          </p>
-          {resend.error instanceof SendStoppedError && resend.variables !== undefined ? (
-            <button
-              className={lineButton}
-              disabled={resend.isPending}
-              onClick={() => {
-                if (resend.variables !== undefined) sendAgain(resend.variables);
-              }}
-              type="button"
-              {...pageChrome}
-            >
-              {CONTROL_LABELS.send_change}
-            </button>
-          ) : null}
-        </div>
-      )}
+      ) : null}
       {changing && quote !== undefined ? (
         <ChangeComposer
           block={block}
           decision={decision}
           documentId={documentId}
+          error={send.error}
           issueKey={issueKey}
           focusField={!restored}
           name={name}
           onDone={() => change(false)}
+          onSend={sendChange}
+          pending={pending}
           quote={quote}
           source={source}
         />
@@ -410,10 +403,13 @@ function ChangeComposer({
   block,
   decision,
   documentId,
+  error,
   focusField,
   issueKey,
   name,
   onDone,
+  onSend,
+  pending,
   quote,
   source,
 }: {
@@ -421,14 +417,22 @@ function ChangeComposer({
   block: DisplayTree | undefined;
   decision: Decision;
   documentId: string;
+  /** How the decision's last Change ended, where Dispatch refused it or the reader stopped it:
+   *  the form says so, once, for every Send of the decision's (`DecisionControls`). */
+  error: Error | null;
   /** Whether the field takes the caret as it mounts: it does when a press on Change opened the
    *  form, and not when the form comes back with its row's body. */
   focusField: boolean;
   issueKey: string;
-  /** The decision's heading as plain words (`useDecisionHeadingWords`), which the form and its
-   *  write are named after. */
+  /** The decision's heading as plain words (`useDecisionHeadingWords`), which the form is named
+   *  after. */
   name: string;
   onDone: () => void;
+  /** Posts the Change through the decision's one write (`DecisionControls`); `sent` runs once it
+   *  lands. */
+  onSend: (input: ChangeInput, sent: () => void) => void;
+  /** Whether a Change of the decision is out, which holds Send. */
+  pending: boolean;
   /** The words of `block` as the decisions document holds them, which the change is anchored to
    *  (`anchorQuote`). */
   quote: string;
@@ -450,26 +454,6 @@ function ChangeComposer({
   const queryClient = useQueryClient();
   const tones = TONES[useTooltips() ? "main" : "page"];
   const field = useRef<MentionFieldHandle | null>(null);
-  const send = useKeyedWrite({
-    ...changeWrite(decision, documentId, issueKey, name),
-    // The change is a comment of the issue's, and the comments read is what tells the page a
-    // decision was changed (`decision-review.ts`): read again, so the decision says so, leaves
-    // the review list and draws the change under it as soon as the comment lands.
-    onSuccess: () => {
-      setBody("");
-      void queryClient.invalidateQueries({ exact: true, queryKey: ["comments", issueKey] });
-      onDone();
-    },
-    // A send Dispatch refused, or one the reader stopped, gives the words back to the draft: the
-    // form keeps them while it is drawn, and a body that closed before the refusal, or closes
-    // after it, opens again with the Change and its words. The mutation runs this after the form
-    // has gone too, as it runs `onSuccess`. The form says so in the page's own words, never in
-    // the server's: a refusal's text names what the reader cannot act on, such as a quote that
-    // matches two places and the field that would say which (decision 92).
-    onError: (_error, input) => {
-      drafts?.set(decision.ref, input.body);
-    },
-  });
   // Whether the send is reading the decisions document's text, which it does before the comment
   // goes out: Send is off while it does, as it is while the comment is out.
   const [reading, setReading] = useState(false);
@@ -494,11 +478,11 @@ function ChangeComposer({
       className="flex min-w-0 flex-col gap-1"
       onSubmit={(event) => {
         event.preventDefault();
-        if (body.trim() === "" || reading) return;
+        if (body.trim() === "" || reading || pending) return;
         // Send is disabled while the comment is out, and the form goes once it lands. The draft
         // goes while the send is out: a body that closes then comes back with Change closed, and
         // the shell's pending-writes indicator holds the send, so a second press cannot write the
-        // change twice. A refusal gives the words back to the draft (`onError`).
+        // change twice. A refusal gives the words back to the draft (`DecisionControls`).
         keepFocusOnRow(event.currentTarget);
         drafts?.delete(decision.ref);
         // Which of the quote's places in the decisions document is this decision's own, counted
@@ -510,7 +494,10 @@ function ChangeComposer({
         setReading(true);
         void readChangeAnchor(queryClient, decision, documentId, issueKey, quote).then((anchor) => {
           setReading(false);
-          send.mutate({ anchor, body });
+          onSend({ anchor, body }, () => {
+            setBody("");
+            onDone();
+          });
         });
       }}
     >
@@ -537,11 +524,14 @@ function ChangeComposer({
         rows={3}
         writing={dispatchWritingBox("decisions-change", "comment")}
       />
-      {send.error === null ? null : (
+      {error === null ? null : (
         <p className={`text-xs ${tones.failed}`} role="alert" {...pageChrome}>
           {/* A send the reader stopped may have been posted, and Send change is a new comment;
-              one Dispatch refused was not, and its words stay in the field. */}
-          {send.error instanceof SendStoppedError
+              one Dispatch refused was not, and its words stay in the field. The form says so in
+              the page's own words, never in the server's: a refusal's text names what the reader
+              cannot act on, such as a quote that matches two places and the field that would say
+              which (decision 92). */}
+          {error instanceof SendStoppedError
             ? ANSWER_LINES.change_not_confirmed
             : ANSWER_LINES.change_not_sent}
         </p>
@@ -549,7 +539,7 @@ function ChangeComposer({
       <p className="flex min-w-0 flex-wrap items-baseline gap-2">
         <button
           className={lineButtonOf(tones)}
-          disabled={send.isPending || reading || body.trim() === ""}
+          disabled={pending || reading || body.trim() === ""}
           type="submit"
           {...pageChrome}
         >

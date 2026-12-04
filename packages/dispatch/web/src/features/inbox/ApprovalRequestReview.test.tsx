@@ -5,7 +5,7 @@ import { realClock, tick } from "../../__tests__/fake-clock";
 import { keptWriteOf, reloadWith, signedInClient } from "../../__tests__/reloaded-write";
 import { answerAskAnswers } from "../../__tests__/send-answers";
 import { userOnFakeClock } from "../../__tests__/user";
-import { NetworkError } from "../../api/client";
+import { ApiError, NetworkError } from "../../api/client";
 import type { Artifact, Ask, InboxRow } from "../../api/types";
 import { SEND_DEADLINE_MS } from "../writes/keyed-write";
 import { PendingWritesIndicator } from "../writes/PendingWritesIndicator";
@@ -378,6 +378,86 @@ test("nothing went out: a kept approval interrupted before any request went out 
   } finally {
     afterWrites.clear();
     after.unmount();
+    realClock();
+  }
+});
+
+// A kept Approve the column made again is the column's own press in all but name while it is
+// out: Approve says Approving… and takes no press, so no second approval goes under a new key.
+// Dispatch's refusal of it is said once, by the column: Pending changes, drawn beside it, holds
+// no row of the refused write.
+test("a kept approval's Retry holds Approve as Approving… while it is out, and Dispatch's refusal of it is said once, by the column", async () => {
+  jest.useFakeTimers();
+  const user = userOnFakeClock();
+  const ask = approvalRow();
+  const doc = leadDocument();
+  const answerAsk = answerAskAnswers().mockImplementation(() => new Promise<never>(() => {}));
+
+  // Page 1: Approve goes out, and Dispatch never answers it.
+  const beforeClient = signedInClient();
+  const before = render(
+    <QueryClientProvider client={beforeClient}>
+      <ApprovalRequestReview
+        artifact={doc}
+        ask={ask}
+        documents={waitingDocuments}
+        onAnswered={() => undefined}
+      />
+    </QueryClientProvider>
+  );
+  let originalKey = "";
+  let kept: Record<string, unknown> = {};
+  try {
+    await user.click(screen.getByRole("button", { name: "Approve" }));
+    await waitFor(() => expect(answerAsk).toHaveBeenCalledTimes(1));
+    originalKey = answerAsk.mock.calls[0]?.[2].key ?? "";
+    kept = keptWriteOf(originalKey);
+  } finally {
+    writesOf(beforeClient).clear();
+    before.unmount();
+  }
+
+  // Page 2, after the reload: the column beside Pending changes.
+  const { client: afterClient, writes: afterWrites } = reloadWith(originalKey, kept);
+  const page = render(
+    <QueryClientProvider client={afterClient}>
+      <PendingWritesIndicator />
+      <ApprovalRequestReview
+        artifact={doc}
+        ask={ask}
+        documents={waitingDocuments}
+        onAnswered={() => undefined}
+      />
+    </QueryClientProvider>
+  );
+  try {
+    const alert = await screen.findByRole("alert");
+    expect(alert.querySelector("p")?.textContent).toBe(S3_APPROVAL);
+    const retried = Promise.withResolvers<Ask>();
+    answerAsk.mockImplementation(() => retried.promise);
+    await user.click(within(alert).getByRole("button", { name: "Retry" }));
+    await waitFor(() => expect(answerAsk).toHaveBeenCalledTimes(2));
+    expect(answerAsk.mock.calls[1]?.[2].key).toBe(originalKey);
+
+    const approving = screen.getByRole("button", { name: "Approving…" });
+    expect(approving).toHaveAttribute("aria-disabled", "true");
+    await user.click(approving);
+    expect(answerAsk).toHaveBeenCalledTimes(2);
+
+    await act(async () => {
+      retried.reject(new ApiError(403, { code: "FORBIDDEN", error: "only a reviewer approves" }));
+    });
+    await tick(0);
+    await waitFor(() =>
+      expect(screen.getByRole("alert").textContent).toBe("only a reviewer approves")
+    );
+    expect(screen.getAllByRole("alert")).toHaveLength(1);
+    expect(screen.queryByTestId("pending-writes")).toBeNull();
+    expect(afterWrites.rows()).toEqual([]);
+    expect(screen.getByRole("button", { name: "Approve" })).not.toHaveAttribute("aria-disabled");
+  } finally {
+    afterWrites.clear();
+    page.unmount();
     realClock();
   }
 });

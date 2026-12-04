@@ -298,6 +298,9 @@ export function ApprovalRequestReview({
     ownRefusal === undefined
       ? undefined
       : stoppedNote(approve, APPROVAL_REQUEST_WORDS.what, APPROVAL_REQUEST_WORDS.made);
+  // A kept Approve the column made again (`kept.retry()`) holds Approve as its own press does
+  // while it is out: a press then would send a second approval under a new key.
+  const pending = approve.isPending || approve.keptPending;
   return (
     <>
       <ul
@@ -320,11 +323,11 @@ export function ApprovalRequestReview({
         <button
           // While the answer is out a press does nothing, and the button keeps the focus: a
           // `disabled` button drops it to the page.
-          aria-disabled={approve.isPending || undefined}
+          aria-disabled={pending || undefined}
           className={`min-h-11 rounded-lg px-3 py-2 text-sm font-medium md:min-h-8 md:py-1 ${primaryButtonBg} ${primaryButtonEnabledHoverBg} ${primaryButtonDisabled}`}
           data-approval-request-approve=""
           onClick={() => {
-            if (approve.isPending) return;
+            if (pending) return;
             submitGuard.guard(() => {
               setKeptRefusal(null);
               setFormRefusal(formRefusalKey, undefined);
@@ -337,7 +340,7 @@ export function ApprovalRequestReview({
           }}
           type="button"
         >
-          {approve.isPending ? APPROVAL_REQUEST_WORDS.approving : APPROVAL_REQUEST_WORDS.approve}
+          {pending ? APPROVAL_REQUEST_WORDS.approving : APPROVAL_REQUEST_WORDS.approve}
         </button>
       ) : null}
       {approve.late === undefined ? null : (
@@ -354,7 +357,7 @@ export function ApprovalRequestReview({
           <QueryError
             message={ownStop}
             onRetry={() => submitGuard.retryLast(approve)}
-            retrying={approve.isPending}
+            retrying={pending}
           />
         </div>
       ) : refusal !== undefined ? (

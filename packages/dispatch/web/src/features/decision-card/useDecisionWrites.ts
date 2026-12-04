@@ -114,7 +114,8 @@ export function useDecisionWrites({
             // The words a kept Change carried, read back from the request it was kept as.
             kept:
               kept === undefined ? undefined : { ...kept, body: changeInputOf(kept.body)?.body },
-            pending: reading || send.isPending,
+            // A kept Change the card made again (`kept.retry()`) holds Send as its own does.
+            pending: reading || send.isPending || send.keptPending,
             quote,
           },
     keep: { error: keep.error, keep: () => keep.mutate(documentId), pending: keep.isPending },

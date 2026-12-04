@@ -187,3 +187,44 @@ test("nothing went out: a Move to Inbox under the narrowing a reload interrupted
     "Not sent: this page was closed before the move of every selected thread back to the Inbox went out. Retry sends it again. If you retry within 24 hours of the first try, Dispatch keeps it only once. After 24 hours, a Retry is a new write, and it can be made twice."
   );
 });
+
+// A kept dismissal the list made again is the list's own press in all but name while it is out:
+// its row is back on the page since the reload, and a Dismiss of it then sends nothing, so the
+// same change never goes a second time under a new key.
+test("a kept dismissal's Retry that is out takes no Dismiss of its row", async () => {
+  const dismissed = answerInboxDismisses().mockImplementation(() => new Promise<never>(() => {}));
+  const before = seededPage(signedInClient());
+  const first = renderInbox(before);
+  let key = "";
+  let kept: Record<string, unknown> = {};
+  try {
+    await dismissRow("reply:c1");
+    await waitFor(() => expect(dismissed).toHaveBeenCalledTimes(1));
+    key = dismissed.mock.calls[0]?.[1].key ?? "";
+    kept = keptWriteOf(key);
+  } finally {
+    first.unmount();
+    writesOf(before).clear();
+  }
+
+  const { client, writes } = reloadWith(key, kept);
+  const second = renderInbox(seededPage(client), "/", <PendingWritesIndicator />);
+  try {
+    const alert = await keptLine();
+    const landed = Promise.withResolvers<InboxDismissResponse>();
+    dismissed.mockImplementation(() => landed.promise);
+    await userEvent.setup().click(within(alert).getByRole("button", { name: "Retry" }));
+    await waitFor(() => expect(dismissed).toHaveBeenCalledTimes(2));
+    expect(dismissed.mock.calls[1]?.[1].key).toBe(key);
+
+    await dismissRow("reply:c1");
+    expect(dismissed).toHaveBeenCalledTimes(2);
+
+    await act(async () => landed.resolve({ dismissed: 1 } as InboxDismissResponse));
+    await waitFor(() => expect(document.querySelector("[data-inbox-dismiss-kept]")).toBeNull());
+    expect(dismissed).toHaveBeenCalledTimes(2);
+  } finally {
+    second.unmount();
+    writes.clear();
+  }
+});

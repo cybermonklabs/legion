@@ -82,11 +82,17 @@ export type KeyedWriteOptions<TData, TVariables, TContext, D = null, K = D> = Om
   /** Called when a kept write of `drawnFor` that this hook instance did not press lands while
    *  this surface is still drawn for that subject - after `kept.retry()`, or one a reload took up
    *  (`Write.resumed`) and made again on its own - so the surface can show the outcome its own
-   *  landing shows. Another surface's own press of the same subject is none of this one's. */
-  readonly onKeptSuccess?: (data: TData | null, write: Write) => void;
+   *  landing shows. Another surface's own press of the same subject is none of this one's.
+   *  `body` is the body of the request `kept.retry()` made again (`KeptSurfaceWrite.body`), which
+   *  a surface reads the reader's own words back from where Dispatch's answer gives none;
+   *  `undefined` for one a reload made again on its own. */
+  readonly onKeptSuccess?: (data: TData | null, write: Write, body?: unknown) => void;
   /** Called when a kept write of `drawnFor` that this hook retried via `kept.retry()` is refused
    *  by Dispatch while still drawn for that subject (not a `SendStoppedError`, which shows as
-   *  `kept` again instead). */
+   *  `kept` again instead). The surface says that refusal itself, so the store lets the refused
+   *  write go first (`Writes.supersede`) and Pending changes never says it a second time; a
+   *  surface that leaves Dispatch's refusals to Pending changes names no `onKeptError`, and the
+   *  row stays there. */
   readonly onKeptError?: (error: Error, write: Write) => void;
 } & KeyedWriteMade<TData, TVariables> &
   KeyedWriteKind<TVariables, D, K>;
@@ -242,8 +248,14 @@ export type KeyedWriteResult<TData, TVariables, TContext> = UseMutationResult<
   readonly stop: () => void;
   /** The newest refused write of `drawnFor` that no press of this hook instance made and that
    *  ended without Dispatch's verdict (`SendStoppedError`), shown by this surface while it is
-   *  drawn for that subject and by Pending changes too; `undefined` when there is none. */
+   *  drawn for that subject and by Pending changes too; `undefined` when there is none, and for
+   *  one the store holds no request of, whose method no surface could say. */
   readonly kept: KeptSurfaceWrite | undefined;
+  /** Whether the kept write this surface made again (`kept.retry()`) is out - waiting its turn,
+   *  sending or late - while the surface is drawn for its subject: the surface's own press is
+   *  pending in all but name, so its controls hold as they hold for `isPending`, and a press
+   *  then would send the same words a second time under a new key. */
+  readonly keptPending: boolean;
 };
 
 /** Whether the newest press of `write` ended with the reader's stop: its `error` is then that
@@ -634,11 +646,13 @@ export function useKeyedWrite<TData, TVariables = void, TContext = unknown, D = 
   const retry = useCallback(() => {
     if (newest !== undefined && !again(newest)) mutate(newest.variables);
   }, [again, mutate, newest]);
-  // Track the id of any kept write this surface retried via `kept.retry()`, so `late`/`stop` and
-  // `onKeptSuccess` follow it while it is out.
+  // Track the id of any kept write this surface retried via `kept.retry()`, so `late`/`stop`,
+  // `keptPending` and `onKeptSuccess` follow it while it is out, and the body of the request it
+  // was kept as, which `onKeptSuccess` hands on: the store lets the request go as it lands.
   const [retriedKeptId, setRetriedKeptId] = useState<number | undefined>(undefined);
   const retriedKeptRef = useRef<number | undefined>(undefined);
   retriedKeptRef.current = retriedKeptId;
+  const retriedKeptBodyRef = useRef<unknown>(undefined);
   const drawnForRef = useRef<string | undefined>(drawnFor);
   drawnForRef.current = drawnFor;
   const onKeptSuccessRef = useRef(onKeptSuccess);
@@ -687,6 +701,20 @@ export function useKeyedWrite<TData, TVariables = void, TContext = unknown, D = 
     if (lateIdRef.current !== undefined) writes.stop(lateIdRef.current);
   }, [writes]);
 
+  // Whether the kept write this surface made again is still out for `drawnFor`: the press the
+  // surface shows as its own until Dispatch decides it, or the reader stops it again.
+  const keptPending = useWriteSelection(
+    `kept-pending:${retriedKeptId ?? ""}:${drawnFor ?? ""}`,
+    (rows) =>
+      retriedKeptId !== undefined &&
+      rows.some(
+        (row) =>
+          row.id === retriedKeptId &&
+          (row.status === "queued" || row.status === "sending" || row.status === "late") &&
+          (drawnFor === undefined || row.subject === drawnFor)
+      )
+  );
+
   // The newest refused write of `drawnFor` that this instance did not press and that ended
   // without Dispatch's verdict (`SendStoppedError`), read straight from the store and never
   // claimed: Pending changes shows it too, and once it lands or is discarded it leaves both.
@@ -707,18 +735,22 @@ export function useKeyedWrite<TData, TVariables = void, TContext = unknown, D = 
   });
   const kept = useMemo<KeptSurfaceWrite | undefined>(() => {
     if (keptRow === undefined) return undefined;
-    const { id, keyed: rowKeyed, refusal } = keptRow;
+    const { id, refusal } = keptRow;
+    // A kept write is shown and made again as the request it was kept as, whose method its
+    // sentence reads: one the store holds no request of is no write a surface can say.
     const keptRequest = writes.requestOf(id);
+    if (keptRequest === undefined) return undefined;
     return {
-      body: keptRequest?.body,
+      body: keptRequest.body,
       discard: () => {
         writes.discard(id);
       },
       id,
-      method: keptRequest?.method ?? (rowKeyed ? "POST" : "PUT"),
+      method: keptRequest.method,
       refusal,
       retry: () => {
         retriedKeptRef.current = id;
+        retriedKeptBodyRef.current = keptRequest.body;
         setRetriedKeptId(id);
         writes.retry(id);
       },
@@ -736,16 +768,24 @@ export function useKeyedWrite<TData, TVariables = void, TContext = unknown, D = 
     () =>
       writes.onOutcome((outcome) => {
         if (outcome.write.id === retriedKeptRef.current) {
+          const body = retriedKeptBodyRef.current;
           retriedKeptRef.current = undefined;
+          retriedKeptBodyRef.current = undefined;
           setRetriedKeptId(undefined);
           if (drawnForRef.current !== undefined && outcome.write.subject === drawnForRef.current) {
+            const onKeptRefusal = onKeptErrorRef.current;
             if (outcome.kind === "landed") {
-              onKeptSuccessRef.current?.(outcome.answer as TData | null, outcome.write);
+              onKeptSuccessRef.current?.(outcome.answer as TData | null, outcome.write, body);
             } else if (
               outcome.kind === "refused" &&
-              !(outcome.refusal instanceof SendStoppedError)
+              !(outcome.refusal instanceof SendStoppedError) &&
+              onKeptRefusal !== undefined
             ) {
-              onKeptErrorRef.current?.(outcome.refusal, outcome.write);
+              // The surface says Dispatch's refusal itself, so the refused write goes before it
+              // does: Pending changes, which shows every refusal it holds as an alert, never says
+              // it a second time beside the surface's own.
+              writes.supersede(outcome.write.id);
+              onKeptRefusal(outcome.refusal, outcome.write);
             }
           }
           return;
@@ -775,6 +815,7 @@ export function useKeyedWrite<TData, TVariables = void, TContext = unknown, D = 
     again,
     forgetUnanswered,
     kept,
+    keptPending,
     late,
     method: newestMethod,
     mutate,
