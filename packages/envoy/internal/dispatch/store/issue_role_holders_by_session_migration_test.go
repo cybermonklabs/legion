@@ -118,23 +118,30 @@ func TestTheBySessionMigrationAddsTheNewTableAndMirrorTrigger(t *testing.T) {
 		t.Fatalf("after the release before's delete the new table still holds ses-r = %v, %v; want the trigger to have removed it", present, err)
 	}
 
-	// A write of the release before that updates a legacy row — an old server re-recording a pair,
-	// here its daemon_proven and recorded_at — fires the trigger's UPDATE arm, which upserts the
-	// by-session row with the row's role and recorded_at.
+	// A made-up update of a legacy row drives the trigger's UPDATE arm. The release before's PUT
+	// updates daemon_proven alone, which does not change the by-session row, so this statement also
+	// sets recorded_at, to tell the UPDATE arm from the INSERT arm by that change. The UPDATE arm
+	// upserts the by-session row with the legacy row's role and recorded_at and resets its claim and
+	// works_step, which the release before knows nothing of.
 	if _, err := store.Pool.Exec(ctx, releaseBeforeInsert, "INFRA-1", []string{"planner"}, []string{"ses-p"}); err != nil {
 		t.Fatalf("the release before's insert of the planner: %v", err)
+	}
+	// Give the by-session row a claim and a step, as a write of this release would, so the UPDATE
+	// arm's reset of them shows.
+	if _, err := store.Pool.Exec(ctx, `update issue_role_session_holders set claim = 'claim-p', works_step = true where session = 'ses-p'`); err != nil {
+		t.Fatalf("seed ses-p's claim and step: %v", err)
 	}
 	if _, err := store.Pool.Exec(ctx, `update issue_role_holders set daemon_proven = true, recorded_at = now() where issue_key = 'INFRA-1' and role = 'planner'`); err != nil {
 		t.Fatalf("the release before's update of the planner: %v", err)
 	}
-	var updatedRole string
-	var updatedCarried bool
+	var updatedRole, updatedClaim string
+	var updatedCarried, updatedStep bool
 	if err := store.Pool.QueryRow(ctx, `
-		select s.role, s.recorded_at = h.recorded_at
+		select s.role, s.recorded_at = h.recorded_at, s.claim, s.works_step
 		from issue_role_session_holders s join issue_role_holders h on h.issue_key = s.issue_key and h.session = s.session
 		where s.session = 'ses-p'
-	`).Scan(&updatedRole, &updatedCarried); err != nil || updatedRole != "planner" || !updatedCarried {
-		t.Fatalf("the trigger's UPDATE arm mirrored ses-p as role %q carried=%v, %v; want planner with the updated recorded_at", updatedRole, updatedCarried, err)
+	`).Scan(&updatedRole, &updatedCarried, &updatedClaim, &updatedStep); err != nil || updatedRole != "planner" || !updatedCarried || updatedClaim != "" || updatedStep {
+		t.Fatalf("the trigger's UPDATE arm mirrored ses-p as role %q carried=%v claim=%q step=%v, %v; want planner with the updated recorded_at and claim and step reset", updatedRole, updatedCarried, updatedClaim, updatedStep, err)
 	}
 
 	// A write of this release sets legion.role_holders_by_session, so the trigger does not fire for

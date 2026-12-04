@@ -46,7 +46,7 @@ var _ = declareRow(func(s *server) routeRow {
 			"under a P0 parent needs the p0 scope unless the parent's own architect qualifies or the controller "+
 			"registered for the new issue's project uses its own broker credential. The controller's credential "+
 			"must prove the registered session. The parent's architect must be the session in the parent's own "+
-			"architect row of issue_role_holders (PUT /api/v2/issues/{key}/role-holder-set), in whatever project the "+
+			"architect row of issue_role_session_holders (PUT /api/v2/issues/{key}/role-holder-set), in whatever project the "+
 			"parent is. If that project requires proven sessions, the architect's credential must prove that "+
 			"session. An architect further above, a holder of another role of the parent and the parent's claim "+
 			"holder do not qualify as the parent's architect. Without the p0 scope or either exception, Dispatch "+

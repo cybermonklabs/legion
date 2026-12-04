@@ -2,11 +2,11 @@
 -- two sessions of one role among them, with the claim it holds the role by, beside the
 -- one-row-per-role issue_role_holders the release before reads and writes.
 --
--- 20261116163813 keyed issue_role_holders by (issue_key, role), as the daemon then kept one claim
--- per issue and role. Two claims of one issue can now hold one role: the agent of a key works a
--- step of another role than its name, beside that role's own claim of an earlier version of the
--- plan. The daemon publishes the session of each live claim, so the set of such an issue names a
--- role twice, which a table keyed by (issue_key, role) cannot hold.
+-- issue_role_holders is keyed by (issue_key, role), one claim per issue and role. Two claims of one
+-- issue hold one role: the agent of a key works a step of another role than its name, beside that
+-- role's own claim of an earlier version of the plan. The daemon publishes the session of each live
+-- claim, so the set of such an issue names a role twice, which a table keyed by (issue_key, role)
+-- cannot hold.
 --
 -- This is the expanding half of an expand-then-contract change (internal/dispatch/store/README.md),
 -- so it drops, renames and narrows nothing. issue_role_holders keeps its primary key (issue_key,
@@ -31,8 +31,12 @@
 -- role_holders_mirror fires after every insert, update and delete on issue_role_holders and mirrors
 -- the row into issue_role_session_holders: an insert or update upserts the (issue_key, session) row
 -- with the pair's role and recorded_at and no claim, and a delete removes it, so the release
--- before's whole-set replace (its delete of the omitted pairs then its insert of the rest) keeps
--- the new table in step. A write of this release sets legion.role_holders_by_session to 'on' for
+-- before's whole-set replace (its delete of the omitted pairs then its insert of the rest) mirrors
+-- each row of issue_role_holders. The trigger mirrors only rows of issue_role_holders, so during a
+-- roll that mixes this release's by-session publications with the release before's writes, a session
+-- that exists only in issue_role_session_holders survives a release-before replace, and a row it keeps
+-- without changing daemon_proven keeps its claim and works_step: the new table can hold a session the
+-- old table does not. A write of this release sets legion.role_holders_by_session to 'on' for
 -- its transaction (set local), which the trigger reads (current_setting(..., true)) and skips, so
 -- this release's own writes of issue_role_holders do not fire it over a set it has already written
 -- to issue_role_session_holders; a write of the release before sets nothing, so the trigger fires.
@@ -65,9 +69,6 @@
 -- drop table issue_role_session_holders;
 -- delete from schema_migrations where version = 20261203183106;
 -- commit;
--- Take issue_role_holders' lock before the create below locks issues through the foreign key, the
--- order an old server's write takes them (ROW EXCLUSIVE on issue_role_holders by its write, then
--- issues by the event it appends), so this roll and that write cannot deadlock.
 lock table issue_role_holders in share row exclusive mode;
 
 create table issue_role_session_holders (

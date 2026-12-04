@@ -15,9 +15,9 @@ package api
 // /api/v2/issues/{key}/role-holder-session-set (putIssueRoleHolderSessionSet,
 // getIssueRoleHolderSessionSet). It is named by the same rule: role-holder-set qualified by the
 // session the set is keyed on, singular and -set, distinct from role-holder-set a release-before
-// reader already knows. The Legion daemon publishes there, so an old server that does not serve the
-// route answers it with its router's 404 NO_ROUTE, a wait, rather than a coded 400 that the old
-// role-holder-set handler would answer the claim members or two sessions of one role with.
+// reader already knows. An old server does not serve the route, so a publication there of a role
+// two sessions hold reaches it as its router's 404 NO_ROUTE, a wait, rather than a coded 400 that
+// the old role-holder-set handler would answer the claim members or two sessions of one role with.
 
 // issueRoleHoldersText is what the role-holder routes' descriptions say of the set they answer.
 const issueRoleHoldersText = "holders, Legion's six roles in workflow order and then each role the " +
