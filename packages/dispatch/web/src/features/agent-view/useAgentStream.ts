@@ -20,10 +20,10 @@ import {
   type AgentHistory,
   acceptHistoryPage,
   acceptHistoryReplay,
+  anchorPendingGap,
   beginHistoryPage,
   EMPTY_HISTORY,
   finishHistoryProbe,
-  gapNewerTurn,
   type HistoryPageRead,
   type PageableGap,
   pauseHistory,
@@ -266,7 +266,11 @@ export function useAgentStream(sessionID: string): AgentStreamState {
             ) {
               return previous;
             }
-            return { ...previous, answered: true, conversation, responding: true };
+            const history =
+              conversation.messages === previous.conversation.messages
+                ? previous.history
+                : anchorPendingGap(previous.history, conversation);
+            return { ...previous, answered: true, conversation, history, responding: true };
           });
         },
         onUnavailable: () => {
@@ -360,7 +364,10 @@ export function useAgentStream(sessionID: string): AgentStreamState {
       } catch (error) {
         if (current.request !== request) return;
         const failure = rejectHistoryPage(history, read, isAgentHistoryNoAnswer(error), replays);
-        update((previous) => ({ ...previous, history: failure.history }));
+        update((previous) => ({
+          ...previous,
+          history: anchorPendingGap(failure.history, previous.conversation),
+        }));
         if (failure.resubscribe) current.resubscribe();
       } finally {
         if (current.request === request) current.request = undefined;
@@ -394,14 +401,10 @@ export function useAgentStream(sessionID: string): AgentStreamState {
     };
   }, [automatic, loadGap, scope]);
 
-  const gapMessages = history.gaps.some((gap) => gap.newer === undefined)
-    ? heard.conversation.messages
-    : EMPTY_CONVERSATION.messages;
   const gaps = useMemo<readonly GapControl[]>(() => {
     const controls: GapControl[] = [];
     for (const gap of history.gaps) {
-      const beforeMessageId = gapNewerTurn(gap, gapMessages)?.id;
-      if (beforeMessageId === undefined) continue;
+      const beforeMessageId = gap.newer.id;
       controls.push(
         gap.kind === "unavailable"
           ? { beforeMessageId, kind: "unavailable" }
@@ -409,13 +412,13 @@ export function useAgentStream(sessionID: string): AgentStreamState {
       );
     }
     return controls;
-  }, [disabled, gapMessages, history.gaps, loadGap]);
+  }, [disabled, history.gaps, loadGap]);
   let control: AgentHistoryView["control"];
   const page = top.kind === "loading" ? top.page : top;
   if (page.kind === "page" || page.kind === "error") {
     control = {
       disabled,
-      error: top.kind !== "loading" && page.kind === "error",
+      error: page.kind === "error",
       kind: "page",
       load: (beforePrepend) => readPage({ cursor: page, kind: "top" }, beforePrepend),
     };

@@ -82,7 +82,7 @@ function replay(
   );
 }
 
-function turn(id: string, at: number, seq: number): AgentStreamFrame {
+function turn(id: string, at: number, seq: number): Extract<AgentStreamFrame, { kind: "message" }> {
   return {
     kind: "message",
     message: { at, id, parts: [{ text: id, type: "text" }], role: "user", streaming: false },
@@ -324,7 +324,8 @@ test("an expired history cursor falls back to the newer replay on the next press
     act(() => first.drop(LIVE_SOCKET_MAX_AGE_CLOSE));
     const second = sockets.latest();
     act(() => second.open());
-    replay(second, PLANNER, { earlier: "new host" });
+    // The new replay overlaps the retained tail, so this cursor is for the top.
+    replay(second, PLANNER, { earlier: "new host", frames: [turn("live", 3, 2)] });
     await act(() => pressEarlier(result.current));
     expect(read.mock.calls.map((call) => call[1])).toEqual([
       "old host",
@@ -467,6 +468,86 @@ test("a metadata-only reconnect marks the first new live turn and a replacement 
   liveFrame(second, PLANNER, turn("new chain live", 7, 7));
   expect(result.current.conversation.messages.map(({ id }) => id)).toEqual(["new chain live"]);
   expect(result.current.history.gaps).toEqual([]);
+});
+
+test("a failed native restore leaves a pageable gap before the first new live turn", async () => {
+  const lastPage = Promise.withResolvers<Awaited<ReturnType<typeof api.getAgentStreamHistory>>>();
+  const read = spyOn(api, "getAgentStreamHistory")
+    .mockRejectedValueOnce(new ApiError(409, { code: "AGENT_HISTORY_NO_ANSWER" }))
+    .mockResolvedValueOnce({
+      earlier: "before t6",
+      frames: [turn("t6", 6, 1)],
+      kind: "history",
+      session_id: PLANNER,
+      v: 1,
+    })
+    .mockReturnValueOnce(lastPage.promise);
+  try {
+    const { result } = renderStream(PLANNER);
+    const first = sockets.latest();
+    act(() => first.open());
+    replay(first, PLANNER, { earlier: null, frames: [turn("t1", 1, 1), turn("t2", 2, 2)] });
+
+    act(() => first.drop(LIVE_SOCKET_MAX_AGE_CLOSE));
+    const second = sockets.latest();
+    act(() => second.open());
+    responder(second, PLANNER, true);
+    const failedRestore = {
+      earlier: "tail",
+      frames: [{ commands: [], kind: "commands", seq: 3, v: 1 }],
+    } satisfies Partial<AgentStreamReplay>;
+    replay(second, PLANNER, failedRestore);
+    replay(second, PLANNER, failedRestore);
+    expect(result.current.history).toEqual({ control: undefined, gaps: [], pages: 0 });
+    expect(read).not.toHaveBeenCalled();
+
+    const live = turn("t5", 5, 5);
+    const snapshot = { ...live, message: { ...live.message, streaming: true } };
+    liveFrame(second, PLANNER, snapshot);
+    expect(result.current.history.gaps).toMatchObject([
+      { beforeMessageId: "t5", error: false, kind: "gap" },
+    ]);
+    await act(async () => {});
+    expect(result.current.history.gaps).toMatchObject([
+      { beforeMessageId: "t5", error: true, kind: "gap" },
+    ]);
+    expect(result.current.history.control).toBeUndefined();
+    expect(read.mock.calls.map((call) => call[1])).toEqual(["tail"]);
+    expect(result.current.conversation.messages.map(({ id }) => id)).toEqual(["t1", "t2", "t5"]);
+
+    responder(second, PLANNER, true);
+    replay(second, PLANNER, { earlier: "restored tail", frames: [snapshot] });
+    expect(result.current.history.gaps).toMatchObject([
+      { beforeMessageId: "t5", error: false, kind: "gap" },
+    ]);
+    await act(async () => {});
+    expect(result.current.history.gaps).toMatchObject([
+      { beforeMessageId: "t5", error: false, kind: "gap" },
+    ]);
+    await act(async () => {
+      lastPage.resolve({
+        frames: [turn("t2", 2, 1), turn("t3", 3, 1), turn("t4", 4, 1), turn("t5", 5, 1)],
+        kind: "history",
+        session_id: PLANNER,
+        v: 1,
+      });
+    });
+    expect(read.mock.calls.map((call) => call[1])).toEqual(["tail", "restored tail", "before t6"]);
+    expect(result.current.history).toEqual({ control: undefined, gaps: [], pages: 2 });
+    expect(result.current.conversation.messages.map(({ id }) => id)).toEqual([
+      "t1",
+      "t2",
+      "t3",
+      "t4",
+      "t5",
+      "t6",
+    ]);
+    expect(result.current.conversation.messages.find(({ id }) => id === "t5")).toEqual(
+      snapshot.message
+    );
+  } finally {
+    read.mockRestore();
+  }
 });
 
 test("a history reply in flight is discarded when the view changes session", async () => {

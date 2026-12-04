@@ -4,10 +4,10 @@ import type { AgentStreamFrame } from "@legion/contracts";
 import {
   acceptHistoryPage,
   acceptHistoryReplay,
+  anchorPendingGap,
   beginHistoryPage,
   EMPTY_HISTORY,
   finishHistoryProbe,
-  gapNewerTurn,
   pauseHistory,
   rejectHistoryPage,
 } from "./agent-history";
@@ -55,6 +55,114 @@ test.each([
   expect<readonly string[]>(next.conversation.messages.map(({ id }) => id)).toEqual(ids);
 });
 
+test("a changed ordering tie does not hide a retained turn's overlap by ID", () => {
+  const held = turn(1);
+  const initial = acceptHistoryReplay(
+    empty,
+    [{ ...held, message: { ...held.message, historyTie: "A".repeat(43) } }],
+    null,
+    1,
+    true,
+    undefined
+  );
+  const sameTime = turn(1, "same time");
+  const next = acceptHistoryReplay(
+    { ...initial, history: pauseHistory(initial) },
+    [
+      { ...sameTime, message: { ...sameTime.message, historyTie: "Q".repeat(43) } },
+      { ...held, seq: 2 },
+    ],
+    "before same time",
+    2,
+    true,
+    undefined
+  );
+  expect(next.history.gaps).toEqual([]);
+  expect(next.conversation.messages.map(({ id }) => id)).toEqual(["same time", "t1"]);
+});
+
+test.each(
+  [false, true].flatMap((kept) =>
+    [false, true].flatMap((messages) =>
+      [
+        { cursor: "at the start", earlier: null },
+        { cursor: "without a cursor", earlier: undefined },
+        {
+          cursor: messages ? "with a cursor" : "with the failed restore's tail cursor",
+          earlier: messages ? "before t5" : "tail",
+        },
+      ].map(({ cursor, earlier }) => ({
+        cursor,
+        earlier,
+        kept,
+        messages,
+        shape: `${messages ? "message" : "empty"} replay ${kept ? "with" : "without"} kept turns`,
+      }))
+    )
+  )
+)("$shape $cursor leaves only the missing boundary reachable", ({ earlier, kept, messages }) => {
+  const initial = acceptHistoryReplay(
+    empty,
+    kept ? [turn(1), turn(2)] : [],
+    null,
+    1,
+    true,
+    undefined
+  );
+  const replayed = acceptHistoryReplay(
+    { ...initial, history: pauseHistory(initial) },
+    messages ? [turn(5)] : [],
+    earlier,
+    2,
+    true,
+    undefined
+  );
+  const conversation = applyFrame(replayed.conversation, turn(6));
+  const history = anchorPendingGap(replayed.history, conversation);
+  expect(conversation.messages.map(({ id }) => id)).toEqual([
+    ...(kept ? ["t1", "t2"] : []),
+    ...(messages ? ["t5"] : []),
+    "t6",
+  ]);
+
+  if (kept && earlier !== null) {
+    expect(history.gaps).toHaveLength(1);
+    expect(history.gaps[0]).toMatchObject({
+      kind: earlier === undefined ? "unavailable" : "gap",
+      newer: { id: messages ? "t5" : "t6" },
+      older: { id: "t2" },
+    });
+  } else {
+    expect(history.gaps).toEqual([]);
+  }
+
+  if (typeof earlier === "string") {
+    const cursor = kept ? history.gaps[0] : history.top;
+    if (cursor?.kind !== "gap" && cursor?.kind !== "page") throw new Error("no page to load");
+    expect(cursor.before).toBe(earlier);
+    const read =
+      cursor.kind === "gap" ? { cursor, kind: "gap" as const } : { cursor, kind: "top" as const };
+    const filled = acceptHistoryPage(
+      { conversation, history: beginHistoryPage(history, read) },
+      read,
+      [turn(1), turn(2), turn(3), turn(4), ...(messages ? [] : [turn(5)])],
+      null,
+      2
+    );
+    expect(filled.history.gaps).toEqual([]);
+    expect(filled.conversation.messages.map(({ id }) => id)).toEqual([
+      "t1",
+      "t2",
+      "t3",
+      "t4",
+      "t5",
+      "t6",
+    ]);
+  } else {
+    expect(history.top.kind).not.toBe("page");
+  }
+});
+
 test.each([
   { frames: [], name: "no frames" },
   { frames: [{ commands: [], kind: "commands", seq: 3, v: 1 }], name: "only metadata" },
@@ -70,18 +178,17 @@ test.each([
     true,
     undefined
   );
-  const [gap] = repeated.history.gaps;
-  expect(repeated.history.gaps).toHaveLength(1);
-  if (gap === undefined) throw new Error("expected an unavailable gap");
-  expect(gap).toMatchObject({ kind: "unavailable", newer: undefined, older: { id: "t2" } });
+  expect(repeated.history.gaps).toEqual([]);
   expect(repeated.conversation.messages.map(({ id }) => id)).toEqual(["t1", "t2"]);
-  expect(gapNewerTurn(gap, repeated.conversation.messages)).toBeUndefined();
+  expect(anchorPendingGap(repeated.history, repeated.conversation).gaps).toEqual([]);
 
   const update = applyFrame(repeated.conversation, turn(4, "t2"));
-  expect(gapNewerTurn(gap, update.messages)).toBeUndefined();
+  expect(anchorPendingGap(repeated.history, update).gaps).toEqual([]);
   const live = applyFrame(update, turn(5));
   expect(live.messages.map(({ id }) => id)).toEqual(["t1", "t2", "t5"]);
-  expect(gapNewerTurn(gap, live.messages)?.id).toBe("t5");
+  expect(anchorPendingGap(repeated.history, live).gaps).toMatchObject([
+    { kind: "unavailable", newer: { id: "t5" }, older: { id: "t2" } },
+  ]);
 });
 
 test("a later replay repairs an empty replay's gap without moving an earlier pageable gap", () => {
@@ -97,7 +204,7 @@ test("a later replay repairs an empty replay's gap without moving an earlier pag
     undefined
   );
   expect(next.history.gaps[0]).toBe(pageable);
-  expect(next.history.gaps[1]).toMatchObject({ kind: "unavailable", older: { id: "t4" } });
+  expect(next.history.gaps).toHaveLength(1);
 
   const live = { ...next, conversation: applyFrame(next.conversation, turn(8)) };
   const repaired = acceptHistoryReplay(live, [turn(7), turn(8)], "before t7", 4, true, undefined);
@@ -136,6 +243,49 @@ test("an overlapping replay closes the gap left by an empty replay before any li
   const closed = acceptHistoryReplay(next, [turn(4), turn(5, "t1")], null, 3, true, undefined);
   expect(closed.history.gaps).toEqual([]);
   expect(closed.conversation.messages.map(({ id }) => id)).toEqual(["t4", "t1"]);
+});
+
+test("a retimed replay closes the same gap whether it started pending or anchored", () => {
+  const initial = acceptHistoryReplay(empty, [turn(1)], null, 1, true, undefined);
+  const paused = { ...initial, history: pauseHistory(initial) };
+  const pending = acceptHistoryReplay(paused, [], undefined, 2, true, undefined);
+  const withLive = { ...pending, conversation: applyFrame(pending.conversation, turn(5)) };
+  const anchored = acceptHistoryReplay(paused, [turn(5)], undefined, 2, true, undefined);
+  const visible = [{ kind: "unavailable", older: { id: "t1" }, newer: { id: "t5" } }];
+  expect(anchorPendingGap(withLive.history, withLive.conversation).gaps).toMatchObject(visible);
+  expect(anchored.history.gaps).toMatchObject(visible);
+
+  for (const previous of [withLive, anchored]) {
+    const closed = acceptHistoryReplay(
+      { ...previous, history: pauseHistory(previous) },
+      [turn(2), turn(6, "t1")],
+      undefined,
+      3,
+      true,
+      undefined
+    );
+    expect(closed.history.gaps).toEqual([]);
+    expect(closed.conversation.messages.map(({ id }) => id)).toEqual(["t2", "t5", "t1"]);
+  }
+});
+
+test("a fetched turn does not anchor the gap before the next streamed turn", () => {
+  const initial = acceptHistoryReplay(empty, [turn(2)], "top", 1, true, undefined);
+  const pending = acceptHistoryReplay(initial, [], "tail", 2, true, undefined);
+  const top = pending.history.top;
+  if (top.kind !== "page") throw new Error("no top page to load");
+  const paged = acceptHistoryPage(
+    pending,
+    { cursor: top, kind: "top" },
+    [turn(1), turn(4)],
+    null,
+    2
+  );
+  expect(anchorPendingGap(paged.history, paged.conversation).gaps).toEqual([]);
+  const live = applyFrame(paged.conversation, turn(5));
+  expect(anchorPendingGap(paged.history, live).gaps).toMatchObject([
+    { before: "tail", kind: "gap", newer: { id: "t5" }, older: { id: "t2" } },
+  ]);
 });
 
 test("a cursorless replay leaves an earlier pageable gap's cursor intact", () => {
