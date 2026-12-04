@@ -178,6 +178,79 @@ func TestApplyFactLeavesEngineRecordedChildWithoutSlotOrEffects(t *testing.T) {
 	assertEffects(t, pool, nil)
 }
 
+// A cross-project parent is not on the issue's admission chain, even if a root from the
+// issue's own project is above that parent in Dispatch.
+func TestAChainEndsBeforeItsFirstAncestorOfAnotherProject(t *testing.T) {
+	for _, foreignParent := range []string{"OTHR-5", "OTHR-6"} {
+		t.Run(foreignParent, func(t *testing.T) {
+			pool := migratedPool(t)
+			a := quiet(t, 1)
+			const key, above = "LEGION-810", "LEGION-811"
+			inTx(t, pool, func(tx pgx.Tx) {
+				parent := ""
+				if foreignParent == "OTHR-6" {
+					parent = above
+				}
+				if _, err := a.store.PutDispatchReading(t.Context(), tx, record.DispatchReading{
+					Key: foreignParent, Project: "OTHR", Seq: 1, Status: record.Carry("in_progress"),
+					Parent: record.Carry(parent),
+				}); err != nil {
+					t.Fatal(err)
+				}
+			})
+			apply(t, pool, a, "foreign-parent", intake.DispatchIssue{
+				Key: key, Parent: foreignParent, Seq: 2, Type: "issue.updated", Rank: "A",
+				Status: "todo", HandedOver: handed, ResolvedRepo: "acme/widgets",
+			}, engineStub{})
+			assertSlots(t, pool, []record.Slot{{Issue: key, Index: 0, AdmittedAt: fixedNow}})
+			inTx(t, pool, func(tx pgx.Tx) {
+				chains, err := record.ReadChainsOf(t.Context(), tx, a.store, testProject, []string{key})
+				if err != nil {
+					t.Fatal(err)
+				}
+				if chain := chains.Chain(key); !chain.Known() || len(chain.Links) != 0 {
+					t.Fatalf("%s's chain under %s = %+v, want a known root", key, foreignParent, chain)
+				}
+			})
+		})
+	}
+}
+
+// Moving under a foreign parent has the same local admission and run effects as unlinking.
+func TestARootMovedUnderAParentOfAnotherProjectKeepsWhatAMoveToNoParentKeeps(t *testing.T) {
+	for _, tc := range []struct{ name, parent string }{
+		{"unlink", ""},
+		{"foreign parent", "OTHR-9"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			pool := migratedPool(t)
+			a := quiet(t, 1)
+			const running, waiting, previous = "LEGION-810", "LEGION-811", "LEGION-812"
+			seedSlottedInPhase(t, pool, testProject, running, "A", phase.Implementing, func(issue *record.Issue) {
+				issue.Parent = new(previous)
+			})
+			apply(t, pool, a, "previous", intake.DispatchIssue{
+				Key: previous, Seq: 2, Type: "issue.updated", Status: "done", Rank: "A", ResolvedRepo: "acme/widgets",
+			}, engineStub{})
+			apply(t, pool, a, "queued", intake.DispatchIssue{
+				Key: waiting, Parent: previous, Seq: 2, Type: "issue.updated", Status: "todo", Rank: "B", HandedOver: true, ResolvedRepo: "acme/widgets",
+			}, a.engine)
+			before := issue(t, pool, running)
+			for key, status := range map[string]string{running: "in_progress", waiting: "todo"} {
+				fact := intake.DispatchIssue{Key: key, Parent: tc.parent, Seq: 3, Type: "issue.updated", Status: status,
+					Title: key, Rank: "B", HandedOver: true, ResolvedRepo: "acme/widgets"}
+				apply(t, pool, a, "move-"+key, fact, a.engine)
+			}
+			got := issue(t, pool, running)
+			if got.Phase != before.Phase || got.Generation != before.Generation || got.Returns != before.Returns {
+				t.Fatalf("run after move to %q = %+v, want run %+v unchanged", tc.parent, got, before)
+			}
+			assertWaiting(t, pool, []string{waiting})
+			assertSlots(t, pool, []record.Slot{{Issue: running, Index: 0, AdmittedAt: fixedNow}})
+		})
+	}
+}
+
 func TestApplyFactDropsWaitingIssueWhenHumanMovesItOutOfTodo(t *testing.T) {
 	for _, status := range []string{"triage", "icebox", "backlog", "done"} {
 		t.Run(status, func(t *testing.T) {

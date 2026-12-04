@@ -121,8 +121,9 @@ func CallRefusal(ctx context.Context, tx pgx.Tx, store record.Store, project str
 		if owner := walk.Owner(key, true); owner != "" && owner != key {
 			taker = fmt.Sprintf("the architect of %s (%s) takes it", owner, architectOf(token, owner))
 		}
-		return &Refusal{Status: 403, Code: "ISSUE_NOT_OWNED", Message: fmt.Sprintf("%s of %s is refused: on its Dispatch chain %s is not under the issue of %s in Legion's work, and %s takes only an issue under its own; %s",
-			call.op, key, key, who, call.op, taker)}, nil
+		base := fmt.Sprintf("%s of %s is refused: on its Dispatch chain %s is not under the issue of %s in Legion's work, and %s takes only an issue under its own; %s",
+			call.op, key, key, who, call.op, taker)
+		return unownedAtProjectEdge(ctx, tx, store, chains, key, base)
 	default:
 		if record.ArchitectActsOn(token, chains, architect, key) {
 			return nil, nil
@@ -132,10 +133,32 @@ func CallRefusal(ctx context.Context, tx pgx.Tx, store record.Store, project str
 			return nil, err
 		}
 		owner := walk.Owner(key, false)
-		return &Refusal{Status: 403, Code: "ISSUE_NOT_OWNED", Message: fmt.Sprintf("%s of %s is refused: on its Dispatch chain %s is neither the issue of %s nor under it in Legion's work; the architect of %s (%s) acts on it",
-			call.op, key, key, who, owner, architectOf(token, owner))}, nil
+		base := fmt.Sprintf("%s of %s is refused: on its Dispatch chain %s is neither the issue of %s nor under it in Legion's work; the architect of %s (%s) acts on it",
+			call.op, key, key, who, owner, architectOf(token, owner))
+		return unownedAtProjectEdge(ctx, tx, store, chains, key, base)
 	}
 	return nil, nil
+}
+
+// unownedAtProjectEdge adds the project boundary to a refusal without making another walk.
+// The chain gives its own top; the copy of that issue gives the raw link the chain stopped at.
+func unownedAtProjectEdge(ctx context.Context, tx pgx.Tx, store record.Store, chains *record.Chains, key, message string) (*Refusal, error) {
+	top := key
+	if links := chains.Chain(key).Links; len(links) != 0 {
+		top = links[len(links)-1]
+	}
+	rows, err := store.DispatchIssuesOf(ctx, tx, []string{top})
+	if err != nil {
+		return nil, err
+	}
+	for _, row := range rows {
+		if row.Key == top && row.Parent != "" && record.InProjectParent(top, row.Parent) == "" {
+			message += fmt.Sprintf(". %s is a root in %s because its parent %s is of another project. The daemon for %s takes %s once it is labelled legion and todo.",
+				top, row.Project, row.Parent, row.Project, top)
+			break
+		}
+	}
+	return &Refusal{Status: 403, Code: "ISSUE_NOT_OWNED", Message: message}, nil
 }
 
 // architectOf is the architect claim token of key in the claim project project, as a refusal

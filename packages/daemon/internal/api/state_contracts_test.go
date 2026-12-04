@@ -12,6 +12,7 @@ import (
 	"testing"
 
 	"github.com/sjawhar/legion/daemon/internal/claim"
+	"github.com/sjawhar/legion/daemon/internal/dispatch"
 	"github.com/sjawhar/legion/daemon/internal/phase"
 	"github.com/sjawhar/legion/daemon/internal/record"
 )
@@ -210,13 +211,16 @@ func TestARegistrationWithATreeGrantsNothing(t *testing.T) {
 	const root, own, sibling, below, unrelated = "LEGION-208", "LEGION-209", "LEGION-210", "LEGION-211", "LEGION-999"
 	for _, tree := range []string{root, unrelated} {
 		t.Run("registered naming "+tree, func(t *testing.T) {
-			h, facts, _ := newArchitectHarness(t, nil, nil)
+			h, facts, statuses := newArchitectHarness(t, nil, nil)
 			seedChain(t, h,
 				chainRow{root, "", "in_progress", phase.Implementing},
 				chainRow{own, root, "in_progress", phase.Implementing},
 				chainRow{sibling, root, "in_progress", phase.Implementing},
 				chainRow{below, own, "in_progress", phase.Implementing},
 			)
+			for _, key := range []string{own, below} {
+				statuses.issues[key] = dispatch.Issue{Key: key, Status: "in_progress", LastSeq: 3}
+			}
 			architect := newLiveClaimIn(t, h, tree, own, claim.RoleArchitect)
 			signOff := func(issue string) int {
 				return h.request(http.MethodPost, "/legion/v1/signoff", map[string]any{"grantId": architect.grant(t), "issue": issue}, nil).Code

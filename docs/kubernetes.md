@@ -1992,6 +1992,11 @@ the operator's claims and pod carry the issue's tokens and names, so no stop, no
 The release before kept one such record for each tree (`tree_lifecycles`, bound by `claims.tree_epoch`).
 This release keeps writing it for that release, one open row for each tree that `issues.tree` stores while an issue that stores it is in Legion's work and has started, and reads it for no decision ([Rolling back the release that stores no tree](#rolling-back-the-release-that-stores-no-tree)).
 
+A parent link to another project ends the local ancestor chain without making it unknown.
+The issue is a root of its own project, and the daemon does not read the foreign parent to complete that chain.
+The daemon separately lists each waiting parent's Dispatch children across all projects.
+An open child in any project holds the parent's first or later phase, even though only the child's own architect or a person can move foreign work.
+
 A stop or a close of an issue queues that issue's own `issue_suspend` effect after its per-role stops, unless the close spares a claim of the issue: the checking role of a merged issue whose close opens a production check or records a wait for one, or the agent of a retro after the close (`leave`, `internal/workflow/leave.go`).
 A spared claim holds the pod, so the effect is queued later: each look of the check that ends pending queues it, the check's close queues it again (`endLookPending`, `closeCheck`, `internal/workflow/check.go`), and the end of the retro queues it (`finishRetroAfterClose`, `internal/workflow/retro.go`); while the check waits for a base merge no look runs, and the idle release takes the pod once it is idle and holds no unpushed work (`LeftPodClose`, `internal/workflow/idle.go`).
 The next look's wake makes the Sandbox again, and where the check's role is also the agent of the issue's open retro after the close, the effect waits while the retro's claim holds the pod.
@@ -4175,6 +4180,30 @@ It writes the daemon's status as that release writes it, with no read of the eve
 **Each project rolls back on its own.**
 Several projects' daemons can share one database ([Daemon-launched controller](#daemon-launched-controller), step 3), and the outbox is one table for all of them, but each daemon runs only its own project's rows (`DueRows` in `record/store.go`).
 So one project can roll back while another stays on this release, and the statement names the project: a daemon left on this release keeps the check on its own set-backs.
+
+#### Rolling back the release that writes an acceptance before it records it
+
+In this release a `sign_off` that accepts the issue, and every `close_root`, write `retro` or `done` in Dispatch before the daemon records the act, under an `Idempotency-Key` for each request; a `sign_off` its plan moves to a later step writes nothing ahead.
+Before each request, the route queues a set-back of that request: the status Dispatch showed before the act, written back over the act's status, observed at the sequence the request is fenced on (`record.ReassertStatusWrite`, the route's `queueSetBack`).
+The act's fact drops it once taken, and a refusal of the request, or a write back that landed, deletes it.
+A set-back left standing is the undo of a write the daemon sent and did not record: a daemon that stopped between the write and the fact, a write Dispatch did not settle within the act, or a write back that failed.
+Where Dispatch still stands at the request's sequence, this release first posts a message to the issue (the outbox's `fenceUnlanded`), after which Dispatch refuses any request fenced on that sequence, and then judges the issue as Dispatch shows it.
+
+**Nothing is removed before the earlier image is pinned.**
+The row is a set-back as the release before writes one: the kind `reassert` with `observedSeq`, which that release decodes and runs.
+That release writes the status before the act back where Dispatch shows the act's status and no one but the daemon changed the issue's status after the request's sequence, and writes nothing where Dispatch shows another status.
+It does not post the fence.
+So a request still in flight in front of Dispatch when the earlier release runs the row can land after it, and nothing then moves that status back by itself: a late `retro` stays until a person or a status repair of the earlier release moves it, and a late `done` stays until a person moves it, because the status repair of the earlier release passes over an issue Dispatch shows done.
+That needs a write Dispatch did not answer, a stop or a rollback while it is in flight, and a request that reaches Dispatch after the row ran; Dispatch runs a keyed request for at most ten minutes.
+
+To see what a project carries before it rolls back, run this with `<PROJECT>` replaced by the project's key, as the block above takes it:
+
+```sql
+-- The set-backs of one project over a retro or a done: those an acceptance or a close the daemon sent and did not record queued, and those of a session's retro or done.
+select id, issue, payload->>'status' as back, payload->>'observedStatus' as sent, payload->>'observedSeq' as seq from outbox where kind = 'dispatch_status' and payload->>'kind' = 'reassert' and payload->>'observedStatus' in ('retro', 'done') and split_part(issue, '-', 1) = '<PROJECT>';
+```
+
+Each project rolls back on its own, as the set-backs above do.
 
 #### Rolling back the release that tells a holder of an approved new version
 
@@ -14396,7 +14425,7 @@ Through such a launcher the daemon names no session and no file, and the agent's
 That launcher reads no row and tells the agent that its workspace was not recreated, so the daemon's own prompt for that launch says that the workspace may have been recreated since the session last ran.
 Where that start does not register as the recorded session, because its process ends first or the registration deadline passes, the next try forgets the session, and neither that end nor the forget is charged.
 Oh My Pi ends such a start with exit code 1 when no row holds the id, on both builds measured, `18.18.6-sami.20261117-013345` and `18.18.6-sami.20261119-162325` (dispatch://INFRA-4108/comment/c0824089-87ef-4e1b-80e2-016a08e4133f).
-The second measured build and the pinned build (`18.18.6-sami.20261201-121057`, read in its source) wait up to 35 s for another process's lease to go or expire.
+The second measured build and the pinned build (`18.18.6-sami.20261203-095017`, read in its source) wait up to 35 s for another process's lease to go or expire.
 If the session remains held, they exit with code 1, because the daemon sets `OMP_SESSION_EXCLUSIVE=1` on every Oh My Pi resume.
 A row whose recorded directory is gone ends such a start with exit code 1 on the first measured build only.
 In RPC mode the pinned build resumes the same row and id, uses the launch directory, and leaves the transcript at its recorded path (`SessionManager.#openWorkspace`, `main.ts`'s `keepSessionInPlace` and `switchToResumedProject`).

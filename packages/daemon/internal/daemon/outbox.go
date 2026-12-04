@@ -30,6 +30,7 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/ghrepo"
 	"github.com/sjawhar/legion/daemon/internal/githubrest"
 	"github.com/sjawhar/legion/daemon/internal/intake"
+	"github.com/sjawhar/legion/daemon/internal/issuelock"
 	"github.com/sjawhar/legion/daemon/internal/leakguard"
 	"github.com/sjawhar/legion/daemon/internal/notify"
 	"github.com/sjawhar/legion/daemon/internal/phase"
@@ -254,6 +255,17 @@ type outbox struct {
 	// start op): a test's seam alone (overrides.beforeStartTask), nil in production and in every
 	// outbox a test builds by hand, which runs nothing.
 	beforeStartTask func(ctx context.Context, row record.OutboxRow, payload record.SuperviseRequest)
+	// beforeStatusWrite is told of each Dispatch status row this outbox executes, before it reads
+	// or writes anything of Dispatch for it: the fact that queued the row has committed, so the
+	// daemon records the move while Dispatch may not show it yet. A test's seam alone
+	// (overrides.beforeOutboxStatusWrite), on the lane's goroutine, so the row waits for it to
+	// return; nil in production and in every outbox a test builds by hand, which tells no one.
+	beforeStatusWrite func(record.OutboxRow)
+	// issueLocks is the daemon's one coordination of the writers of an issue's Dispatch status
+	// (issuelock.Locks), which the API's sign_off and close_root hold from their read of Dispatch
+	// until their fact commits: each status row takes its issue's lock around its reads and its
+	// write (status). Nil, as in every outbox a test builds by hand, serializes nothing.
+	issueLocks *issuelock.Locks
 	// refreshPause reads the project's open pause into the daemon's flag
 	// (internal/pause's Service.Refresh) at each sweep (decision 18 of dispatch://INFRA-3759), so a
 	// pause made or ended through a daemon of an earlier release during an upgrade, which takes no

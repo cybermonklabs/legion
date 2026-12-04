@@ -432,3 +432,27 @@ func TestAnIssueWithNothingAboveItInWorkIsARoot(t *testing.T) {
 	assertHeldBy(t, held, shape1238, record.HeldAncestry, atWork)
 	assertHeldBy(t, held, shape500, record.HeldAcceptedAncestor, merging)
 }
+
+// An unread foreign parent is outside the chain, not an unread link on it.
+func TestAForeignParentLeavesAKnownStartingRoot(t *testing.T) {
+	pool := migratedPool(t)
+	a := quiet(t, 1)
+	const key, foreign = "LEGION-715", "OTHR-715"
+	noted := &notedChains{}
+	a.UseChainReread(noted.note)
+	apply(t, pool, a, "foreign-parent", intake.DispatchIssue{
+		Key: key, Parent: foreign, Seq: 1, Type: "issue.updated", Status: "todo",
+		Title: key, Rank: "A", HandedOver: true, ResolvedRepo: "acme/widgets",
+	}, a.engine)
+	_, held := passJudgement(t, pool, a)
+	if h, found := held[key]; found {
+		t.Fatalf("%s under foreign parent %s is held: %+v; want no hold", key, foreign, h)
+	}
+	if starts := architectStarts(t, pool, key); starts != 1 || !holdsSlot(t, pool, key) {
+		t.Fatalf("%s under foreign parent %s started %d architects (slot %t), want one root start with a slot",
+			key, foreign, starts, holdsSlot(t, pool, key))
+	}
+	if keys := noted.take(); len(keys) != 0 {
+		t.Fatalf("the known root queued Dispatch chain rereads for %v", keys)
+	}
+}

@@ -537,6 +537,9 @@ func (d *fleetHandoffs) Handoff(_ context.Context, id string) (dispatch.Handoff,
 func (d *fleetHandoffs) ListIssues(context.Context, string, []string) ([]dispatch.IssueSummary, error) {
 	return nil, nil
 }
+func (d *fleetHandoffs) ListChildren(context.Context, string) ([]dispatch.IssueSummary, error) {
+	return nil, nil
+}
 func (d *fleetHandoffs) IssueRow(context.Context, string) (dispatch.Issue, error) {
 	return dispatch.Issue{}, nil
 }
@@ -545,6 +548,9 @@ func (d *fleetHandoffs) SetStatusAt(context.Context, dispatch.Issue, string) (di
 }
 func (d *fleetHandoffs) ChangeStatus(context.Context, string, dispatch.StatusChange) (dispatch.StatusChangeResult, error) {
 	return dispatch.StatusChangeResult{}, errors.New("fleetHandoffs takes no status change")
+}
+func (d *fleetHandoffs) SetAcceptanceStatus(context.Context, dispatch.AcceptanceWrite) (dispatch.Issue, error) {
+	return dispatch.Issue{}, errors.New("fleetHandoffs takes no acceptance")
 }
 func (d *fleetHandoffs) HandOver(context.Context, dispatch.Issue, string) error    { return nil }
 func (d *fleetHandoffs) ReleaseClaim(context.Context, string) error                { return nil }

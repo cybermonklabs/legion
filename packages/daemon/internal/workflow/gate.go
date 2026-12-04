@@ -1129,18 +1129,10 @@ func gateFactOf(fact intake.DispatchArtifact) classify.GateFact {
 
 // personHandover says which of three outcomes fact comes to as a person's handover of its root
 // (handoverDecision). A person's handover is an approval (not a changes request or a version) that
-// Dispatch names a person as having made (Actor.Person()), of the primary document of a root — no
-// parent — that carries the legion label and is parked (backlog or icebox) in Dispatch's view
-// (intake.DispatchArtifact.MayQueueHandover), and that is not in Legion's work
-// (record.InLegionsWork): it queues the root (handoverQueued) unless the root's status changed
-// after it, which refuses it (handoverRefused, below). Every other fact is no handover
-// (handoverNone). The approval is the person's newer act than the park: a person who approves a
-// parked labelled root's spec wants it run, whoever parked it and whether or not it ran before. An
-// unrecorded root is queued by the write; a recorded one returns to work by the todo the write
-// makes, as a person's own todo returns it (ReturnToWork, NewRun's three cases). A root still in
-// Legion's work — its record not yet out of work, whatever Dispatch shows — is no handover: its
-// gate takes the approval as today, and the park's own event, when the daemon applies it, takes it
-// out (leave).
+// Dispatch attributes to a person. The primary document must belong to a parked, labelled
+// issue with no parent in its own project (intake.DispatchArtifact.MayQueueHandover).
+// An issue already in Legion's work keeps that work. A status change after the approval
+// refuses the handover. Otherwise the approval queues the root's todo.
 //
 // The decision reads Dispatch's view of the issue (fact.Issue), which the daemon's prepare stage
 // sets for a person's non-carried approval of an issue Dispatch lists parked and labelled, and
@@ -1153,8 +1145,9 @@ func gateFactOf(fact intake.DispatchArtifact) classify.GateFact {
 // of an earlier approval and not a new act of theirs.
 //
 // The controller's parked-root walk (skill://legion-controller/references/parked-decisions.md,
-// "The walk", step 3) repeats this decision in prose to skip the approvals it queues: a change to
-// what queues changes that step too.
+// "The walk", step 3) repeats this decision in prose to skip the approvals it queues, on an issue
+// with no parent or with a parent of another project: a change to what queues changes that step
+// too.
 //
 // The view is Dispatch's issue as it is when the fact is prepared, not as it was at the approval,
 // so it cannot say whether the park it shows came before the approval or after it. Dispatch's own

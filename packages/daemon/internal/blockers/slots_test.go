@@ -59,7 +59,7 @@ func (s slotsChainRows) ChainRows(context.Context, pgx.Tx, string, []string) ([]
 	return s.rows, nil
 }
 
-func (s slotsChainRows) DispatchChildren(context.Context, pgx.Tx, string, []string) (map[string][]record.DispatchIssueRow, error) {
+func (s slotsChainRows) DispatchChildren(context.Context, pgx.Tx, []string) (map[string][]record.DispatchIssueRow, error) {
 	return nil, nil
 }
 

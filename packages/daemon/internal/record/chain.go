@@ -81,8 +81,8 @@ func (c Chain) sameFromEachLink() bool {
 // (InLegionsWork) and which hold their own gate (Issue.HoldsGate). Each chain stops at its
 // project's boundary (inProjectParentSQL, R19): a parent of another project is no issue above, so
 // a chain ends at its last issue of its own project, and an issue right under such a parent is a
-// root, its own architect's and its own gate root; and a child of another project is none of
-// Children.
+// root, its own architect's and its own gate root. Children separately reads a parent's
+// Dispatch children across projects for phase waits.
 //
 // Each key's chain is walked once and kept: a walk that reads a chain to its top, or to a row the
 // copy lacks, keeps that chain's remainder for each link it passed, and a later walk that reaches
@@ -148,7 +148,7 @@ func readChainsFrom(ctx context.Context, tx pgx.Tx, store Store, project string,
 			starts = append(starts, row.Key)
 		}
 	}
-	children, err := store.DispatchChildren(ctx, tx, project, starts)
+	children, err := store.DispatchChildren(ctx, tx, starts)
 	if err != nil {
 		return nil, err
 	}

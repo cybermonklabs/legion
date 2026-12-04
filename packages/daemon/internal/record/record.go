@@ -3224,29 +3224,20 @@ type Store interface {
 	// wait on an issue of another project and a blocker whose row the judgement cannot read
 	// counts as unfinished for ever.
 	DispatchIssuesOf(ctx context.Context, tx pgx.Tx, keys []string) ([]DispatchIssueRow, error)
-	// DispatchChildren is every mirrored issue of the Dispatch project key project whose parent is
-	// one of parents, grouped by parent and in key order within each group; a parent with no
-	// children has no entry, and no parents reads nothing. A later step reads it to decide whether
-	// a parent's own first phase waits for a child of its own that is still open.
-	DispatchChildren(ctx context.Context, tx pgx.Tx, project string, parents []string) (map[string][]DispatchIssueRow, error)
-	// ChainRows is every row of the copy (dispatch_issues) a decision pass's chains reach, by key,
-	// in one query whatever the number of chains and links: the walk starts from every record of
-	// project at a phase other than done, every row of the project's copy at todo and each of
-	// extra, and follows each row's parent of its own project up to MaxChainLinks+1 links, ending a
-	// walk at a key it has already passed. A parent of another project ends the walk as no parent
-	// does, and the row reads with no parent (a chain stops at its project's boundary, R19). A key
-	// the walk reaches and the copy holds no row of reads as a row that is not Present, which ends
-	// that walk. ReadChains is its one reader.
+	// DispatchChildren is every mirrored issue, of any Dispatch project, whose parent is one of
+	// parents, grouped by parent and in key order within each group; a parent with no children has
+	// no entry, and no parents reads nothing. A later step reads it to decide whether a parent's
+	// own first phase waits for a child of its own that is still open.
+	DispatchChildren(ctx context.Context, tx pgx.Tx, parents []string) (map[string][]DispatchIssueRow, error)
+	// HasDispatchChildren is whether the mirror holds an issue, of any Dispatch project, whose
+	// parent is parent, of any status: one row's existence, read without the rows themselves
+	// (DispatchChildren reads them).
+	HasDispatchChildren(ctx context.Context, tx pgx.Tx, parent string) (bool, error)
+	// ChainRows walks the copy from live records and todo issues in project, and from extra keys.
+	// It stops at the project's boundary and marks missing rows as not Present.
 	ChainRows(ctx context.Context, tx pgx.Tx, project string, extra []string) ([]ChainRow, error)
-	// ChainRowsOf is ChainRows for a walk that starts from keys alone and no other issue, in one
-	// query whatever the chains' depth: the rows of each key's chain and no others, so a decision
-	// about one issue reads its own chain whatever the number of issues the project has at work.
-	// ReadChainsOf and ReadOwnerWalk are its readers.
+	// ChainRowsOf walks only from the given keys.
 	ChainRowsOf(ctx context.Context, tx pgx.Tx, keys []string) ([]ChainRow, error)
-	// HasDispatchChildren is whether the mirror holds an issue of the Dispatch project key project
-	// whose parent is parent, of any status: one row's existence, read without the rows
-	// themselves (DispatchChildren reads them).
-	HasDispatchChildren(ctx context.Context, tx pgx.Tx, project, parent string) (bool, error)
 	// DispatchClaim is who the claims mirror shows holding key's claim (`<kind>:<id>`, "" for
 	// nobody), "" when it holds no claim of key. It reads the claim alone (PutDispatchClaim), with
 	// or without a mirrored row of the issue: a claim event applied before the issue's first row is
@@ -3857,6 +3848,17 @@ type Store interface {
 	// GatesByPendingAsk is every gate pending on ask, the ancestor's open approval request, in
 	// issue and then step order, of every tree.
 	GatesByPendingAsk(ctx context.Context, tx pgx.Tx, ask string) ([]DesignGate, error)
+	// GatesOnBasisOfOtherProjects is every gate of an issue of project that Dispatch does not show
+	// done whose basis, standing or pending, is an issue of another project (the text of its key
+	// before the first "-"), in issue and then step order: the steps whose ancestor's events the
+	// daemon never hears, since it drops every event of another project's issue, so the controller
+	// tick reads each again. A step whose basis has ended is not among them.
+	GatesOnBasisOfOtherProjects(ctx context.Context, tx pgx.Tx, project string) ([]DesignGate, error)
+	// QueuedSeedSteps is each step of an issue of project that a gate seed or a pending-basis seed
+	// still in the outbox reads, whether it is due, running or waiting out its backoff: a seed
+	// queued for a step is the read another one would make, so the controller tick queues none
+	// beside it. A gate seed written before a deployment named steps reads the spec step.
+	QueuedSeedSteps(ctx context.Context, tx pgx.Tx, project string) (map[SeedStep]struct{}, error)
 	// GatesRestingOn is every gate that rests on one of ancestors in this generation
 	// (DesignGate.RestsOnIssue), in issue and then step order, of every tree: each a basis on
 	// such an ancestor opened at some point, and each whose basis names one now, standing or
@@ -4280,6 +4282,10 @@ type Store interface {
 	// A runner must check its lease again before sending; a request Dispatch already
 	// received may still complete, and its events describe what it wrote.
 	DropStatusWrites(ctx context.Context, tx pgx.Tx, issue string) ([]DroppedStatusWrite, error)
+	// DropSetBacksOver drops uncounted rollback rows superseded by a committed acceptance.
+	DropSetBacksOver(ctx context.Context, tx pgx.Tx, issue, status string) error
+	// DropOutboxRows retires particular rows, including a rollback that is no longer needed.
+	DropOutboxRows(ctx context.Context, tx pgx.Tx, rows []int64) error
 	StatusReplay(ctx context.Context, tx pgx.Tx, key string) (*StatusReplay, error)
 	SetStatusReplay(ctx context.Context, tx pgx.Tx, key string, replay *StatusReplay) error
 	StatusSendExplains(ctx context.Context, tx pgx.Tx, key, status string) (bool, error)
@@ -4292,12 +4298,6 @@ type Store interface {
 	// is queued, so its row, even while it waits, is no write the record has passed: its echo is
 	// what brings the todo to the record.
 	CountedStatusWriteQueued(ctx context.Context, tx pgx.Tx, issue string) (bool, error)
-	// DropQueuedChanges deletes each outbox row of rows, a row a runner has leased included: the
-	// changes requests a clear's forget found that the person's approval followed (KeptForget,
-	// QueuedChanges), whose gates the clear then deletes. A runner mid-attempt reads its lease in
-	// the snapshot it asks the gates in (OutboxLeased), so it finishes such a row unpublished, and
-	// its finish then finds nothing to delete.
-	DropQueuedChanges(ctx context.Context, tx pgx.Tx, rows []int64) error
 	// DropUnfencedCheckWakes deletes every check_wake row of issue the outbox still holds that
 	// carries no wake of its own (CheckWakeDue.WakeAt): a row a release before that field queued,
 	// which checkWakeDue cannot fence by the wake the check records. The workflow drops them where it
@@ -4305,7 +4305,7 @@ type Store interface {
 	// is dropped too; its fact is the one applying, and its finish then finds nothing to delete.
 	DropUnfencedCheckWakes(ctx context.Context, tx pgx.Tx, issue string) error
 	// OutboxLeased reports whether row id is still in the outbox under leaseToken: false once
-	// another transaction deleted it while the runner held it (DropCatchUps, DropQueuedChanges).
+	// another transaction deleted it while the runner held it (DropCatchUps, DropOutboxRows).
 	OutboxLeased(ctx context.Context, tx pgx.Tx, id int64, leaseToken string) (bool, error)
 	// EarlierNotices is every unfinished notice row of the issues of Dispatch project project
 	// written before row id, oldest first: the rows the fence reads, from which the daemon keeps

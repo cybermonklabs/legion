@@ -70,7 +70,7 @@ func TestAnArchitectActsOnItsIssueAndTheIssuesUnderItOnTheChain(t *testing.T) {
 		siblingChild       = "LEGION-213"
 	)
 	t.Run("sign_off and retry_or_escalate act on the architect's issue and the issues under it", func(t *testing.T) {
-		h, facts, _ := newArchitectHarness(t, nil, nil)
+		h, facts, statuses := newArchitectHarness(t, nil, nil)
 		seedChain(t, h,
 			chainRow{root, "", "in_progress", phase.Implementing},
 			chainRow{own, root, "in_progress", phase.Implementing},
@@ -79,6 +79,9 @@ func TestAnArchitectActsOnItsIssueAndTheIssuesUnderItOnTheChain(t *testing.T) {
 			chainRow{below, ownBacklog, "in_progress", phase.Implementing},
 			chainRow{siblingChild, sibling, "in_progress", phase.Implementing},
 		)
+		for _, key := range []string{root, own, sibling, ownBacklog, below, siblingChild} {
+			statuses.issues[key] = dispatch.Issue{Key: key, Status: "in_progress", LastSeq: 3}
+		}
 		rootArchitect := newLiveClaim(t, h, root, claim.RoleArchitect)
 		architect := newLiveClaim(t, h, own, claim.RoleArchitect)
 		for _, route := range []struct {
@@ -318,11 +321,12 @@ func TestAnArchitectCallCommittedAfterAReparentIsRefused(t *testing.T) {
 func TestAnArchitectAboveARootOutOfLegionsWorkActsOnNothingUnderIt(t *testing.T) {
 	const above = "LEGION-300"
 	t.Run("sign_off", func(t *testing.T) {
-		h, facts, _ := newArchitectHarness(t, nil, nil)
+		h, facts, statuses := newArchitectHarness(t, nil, nil)
 		seedChain(t, h,
 			chainRow{statusRoot, above, "in_progress", phase.Implementing},
 			chainRow{statusChild, statusRoot, "in_progress", phase.Implementing},
 		)
+		statuses.issues[statusChild] = dispatch.Issue{Key: statusChild, Status: "in_progress", LastSeq: 3}
 		if err := store.Transact(context.Background(), h.store.Pool(), func(_ context.Context, tx pgx.Tx) error {
 			return seedCopy(tx, above, "", "in_progress")
 		}); err != nil {

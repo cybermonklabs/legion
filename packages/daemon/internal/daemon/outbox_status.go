@@ -32,6 +32,21 @@ func (r *outbox) status(ctx context.Context, row record.OutboxRow, payload recor
 	if r.dispatch == nil {
 		return errors.New("dispatch status executor has no Dispatch client")
 	}
+	if r.beforeStatusWrite != nil {
+		r.beforeStatusWrite(row)
+	}
+	defer r.issueLocks.Lock(row.Issue)()
+	if row.ID != 0 && r.issueLocks != nil {
+		var leased bool
+		err := store.TransactWith(ctx, r.pool, pgx.TxOptions{AccessMode: pgx.ReadOnly}, func(ctx context.Context, tx pgx.Tx) error {
+			var err error
+			leased, err = r.records.OutboxLeased(ctx, tx, row.ID, row.LeaseToken)
+			return err
+		})
+		if err != nil || !leased {
+			return err
+		}
+	}
 	rule, err := ruleFor(payload.Kind)
 	if err != nil {
 		return fmt.Errorf("outbox row %d: %w", row.ID, err)
@@ -63,6 +78,22 @@ func (r *outbox) status(ctx context.Context, row record.OutboxRow, payload recor
 		}
 	} else if issue, err = r.dispatch.IssueRow(ctx, row.Issue); err != nil {
 		return fmt.Errorf("read Dispatch issue %s before status write: %w", row.Issue, err)
+	}
+	if payload.Kind == record.ReassertStatusRow && payload.ObservedSeq > 0 &&
+		issue.LastSeq == payload.ObservedSeq && issue.Status != payload.ObservedStatus {
+		// A failed acceptance request may still land. Posting at this sequence fences it.
+		if err := r.message(ctx, row, record.MessagePost{Body: fmt.Sprintf(
+			"The daemon's %s write of %s may not have landed when it was made: this message ends any chance that it lands later. "+
+				"If it landed before this message, the daemon writes %s back.",
+			payload.ObservedStatus, row.Issue, payload.Status)}); err != nil {
+			return err
+		}
+		if issue, err = r.dispatch.IssueRow(ctx, row.Issue); err != nil {
+			return fmt.Errorf("read %s after fencing its acceptance write: %w", row.Issue, err)
+		}
+	}
+	if protected, err := r.overAcceptance(ctx, row, payload, issue); err != nil || protected {
+		return err
 	}
 	proceed, err := rule.firstAttempt(ctx, r, row, payload, issue)
 	if err != nil || !proceed {
@@ -114,6 +145,24 @@ func (r *outbox) status(ctx context.Context, row record.OutboxRow, payload recor
 		return &statusWriteFailure{err: refused, wrote: statusWrites{status: true}}
 	}
 	return nil
+}
+
+// overAcceptance protects a committed acceptance from a stale repair or rollback.
+// A fresh status call is judged by its own sequence and ownership fence.
+func (r *outbox) overAcceptance(ctx context.Context, row record.OutboxRow, payload record.StatusWrite, shown dispatch.Issue) (bool, error) {
+	if payload.CallFenced() || payload.Status == shown.Status ||
+		(payload.Kind != record.OrdinaryStatusRow && payload.Kind != record.ReassertStatusRow) {
+		return false, nil
+	}
+	if !record.AcceptedStatus(shown.Status) {
+		return false, nil
+	}
+	current, err := r.recordedIssue(ctx, row.Issue)
+	if err != nil || current == nil {
+		return false, err
+	}
+	return shown.Status == record.DoneStatus && current.Status == record.DoneStatus ||
+		shown.Status != record.DoneStatus && record.Accepted(*current), nil
 }
 
 // statusWriteReads bounds how often one status row reads its issue again after Dispatch refused

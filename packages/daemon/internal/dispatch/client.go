@@ -129,7 +129,20 @@ func firstRequest(r *http.Request) *http.Request {
 func (c *HTTPClient) ListIssues(ctx context.Context, project string, statuses []string) ([]IssueSummary, error) {
 	query := url.Values{}
 	query.Set("project", project)
+	return c.listIssues(ctx, query, statuses)
+}
 
+// ListChildren reads GET /api/v1/issues?parent=<parent> with no project: every issue whose
+// Dispatch parent is parent, in any project, in Dispatch's order.
+func (c *HTTPClient) ListChildren(ctx context.Context, parent string) ([]IssueSummary, error) {
+	query := url.Values{}
+	query.Set("parent", parent)
+	return c.listIssues(ctx, query, nil)
+}
+
+// listIssues reads GET /api/v1/issues with query, and keeps the summaries whose status is one of
+// statuses, all of them for none, in Dispatch's order.
+func (c *HTTPClient) listIssues(ctx context.Context, query url.Values, statuses []string) ([]IssueSummary, error) {
 	var response []issueSummaryResponse
 	if err := c.request(ctx, http.MethodGet, "/api/v1/issues?"+query.Encode(), nil, &response); err != nil {
 		return nil, err
@@ -399,6 +412,20 @@ func (c *HTTPClient) ChangeStatus(ctx context.Context, key string, change Status
 		return StatusChangeResult{}, err
 	}
 	return StatusChangeResult{Issue: response.Issue.issue(), Changed: statusChangeEntries(response.Changed)}, nil
+}
+
+// SetAcceptanceStatus uses a keyed PATCH and fences the write on the issue's sequence.
+func (c *HTTPClient) SetAcceptanceStatus(ctx context.Context, write AcceptanceWrite) (Issue, error) {
+	var response issueResponse
+	if err := c.requestKeyed(ctx, http.MethodPatch, "/api/v1/issues/"+url.PathEscape(write.Issue), write.Key, daemonWrite{
+		Status:                    write.Status,
+		ExpectedSequence:          write.Sequence,
+		RefuseOpenForeignChildren: true,
+		Actor:                     c.actor(write.Issue),
+	}, &response); err != nil {
+		return Issue{}, err
+	}
+	return response.issue(), nil
 }
 
 // ReleaseClaim clears the issue's Dispatch claim through DELETE /api/v1/issues/{key}/claim, as
@@ -1022,8 +1049,8 @@ func (c *HTTPClient) request(ctx context.Context, method, path string, body, int
 	return c.requestKeyed(ctx, method, path, "", body, into)
 }
 
-// requestKeyed is request under the request key key, which Dispatch's Idempotency-Key header
-// carries; an empty key sends no header, as every route but the status change does.
+// requestKeyed sends the request under key, or with no key if it is empty. An acceptance
+// requires Dispatch to echo its key even on success.
 func (c *HTTPClient) requestKeyed(ctx context.Context, method, path, key string, body, into any) error {
 	bounded, cancel := context.WithTimeout(ctx, c.timeout)
 	defer cancel()
@@ -1047,7 +1074,7 @@ func (c *HTTPClient) requestKeyed(ctx context.Context, method, path, key string,
 		request.Header.Set("Content-Type", "application/json")
 	}
 	if key != "" {
-		request.Header.Set(idempotencyKeyHeader, key)
+		request.Header.Set(IdempotencyKeyHeader, key)
 	}
 
 	// A request that got no answer is named through redact.RequestError, before transportFailure
@@ -1063,12 +1090,18 @@ func (c *HTTPClient) requestKeyed(ctx context.Context, method, path, key string,
 	if err != nil {
 		return fmt.Errorf("read Dispatch %s %s: %w", method, path, transportFailure(redact.RequestError(dispatchServer, route, err)))
 	}
+	echoed := key != "" && response.Header.Get(IdempotencyKeyHeader) == key
+	replayed := strings.TrimSpace(response.Header.Get(IdempotencyReplayedHeader)) == "?1"
 	if response.StatusCode/100 != 2 {
 		refusal := dispatchError(response.StatusCode, response.Status, payload)
+		refusal.Echoed, refusal.Replayed = echoed, replayed
 		if seconds, err := strconv.Atoi(strings.TrimSpace(response.Header.Get("Retry-After"))); err == nil && seconds > 0 {
 			refusal.RetryAfter = time.Duration(seconds) * time.Second
 		}
 		return refusal
+	}
+	if method == http.MethodPatch && key != "" && !echoed {
+		return &Error{Status: response.StatusCode, Message: fmt.Sprintf("Dispatch's %s answer named no key back, so it is no answer of the keyed layer", response.Status), Replayed: replayed}
 	}
 	if into == nil {
 		return nil
@@ -1129,8 +1162,9 @@ func (c *HTTPClient) actor(key string) actor {
 
 func dispatchError(status int, statusText string, payload []byte) *Error {
 	var response struct {
-		Code  string `json:"code"`
-		Error string `json:"error"`
+		Code   string          `json:"code"`
+		Error  string          `json:"error"`
+		Issues json.RawMessage `json:"issues"`
 	}
 	if err := json.Unmarshal(payload, &response); err != nil {
 		response.Error = strings.TrimSpace(string(payload))
@@ -1139,24 +1173,32 @@ func dispatchError(status int, statusText string, payload []byte) *Error {
 		response.Error = statusText
 	}
 	refusal := &Error{Status: status, Code: response.Code, Message: response.Error}
-	// A status write's refusal names the issues that hold it and the status-change steps that
-	// committed before it. They are read apart from the code and the message, so the refusal of
-	// another route whose body holds a member of either name in another shape keeps both.
 	var members struct {
-		Issues  []conflictIssueResponse     `json:"issues"`
 		Changed []statusChangeEntryResponse `json:"changed"`
 	}
 	if json.Unmarshal(payload, &members) == nil {
-		for _, issue := range members.Issues {
-			refusal.Issues = append(refusal.Issues, ConflictIssue{Key: issue.Key, Status: issue.Status})
-		}
 		refusal.Changed = statusChangeEntries(members.Changed)
+	}
+	switch response.Code {
+	case ForeignChildOpen:
+		var children []ForeignChild
+		if json.Unmarshal(response.Issues, &children) == nil {
+			refusal.ForeignChildren = children
+		}
+	case parentStatusConflictCode:
+		var holding []struct {
+			Key      string `json:"key"`
+			Status   string `json:"status"`
+			Relation string `json:"relation"`
+		}
+		if json.Unmarshal(response.Issues, &holding) == nil {
+			for _, issue := range holding {
+				refusal.Issues = append(refusal.Issues, ConflictIssue{Key: issue.Key, Status: issue.Status})
+				if issue.Relation == "child" {
+					refusal.ForeignChildren = append(refusal.ForeignChildren, ForeignChild{Key: issue.Key, Project: claim.KeyProject(issue.Key), Status: issue.Status})
+				}
+			}
+		}
 	}
 	return refusal
 }
-
-// idempotencyKeyHeader is the request header a write names its intent with, the same on every
-// retry of that intent: Dispatch's contracts.IdempotencyKeyHeader (packages/envoy/internal/contracts,
-// generated from IDEMPOTENCY_KEY_HEADER in packages/contracts), which this module cannot import,
-// since it is internal to Envoy's. No mechanism shares the value, so the spellings change together.
-const idempotencyKeyHeader = "Idempotency-Key"

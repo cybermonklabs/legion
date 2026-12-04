@@ -401,6 +401,9 @@ const (
 // ancestorHeard says whether a notice keyed by key is heard at reach: the daemon records key, and
 // key's own chain, read once, answers reach.
 func (e *Engine) ancestorHeard(ctx context.Context, tx pgx.Tx, key string, reach ancestorReach) (bool, error) {
+	if e.ofAnotherProject(key) {
+		return false, nil
+	}
 	ancestor, err := e.store.Issue(ctx, tx, key)
 	if err != nil || ancestor == nil {
 		return false, err
@@ -413,6 +416,12 @@ func (e *Engine) ancestorHeard(ctx context.Context, tx pgx.Tx, key string, reach
 		return chains.Chain(key).Known(), nil
 	}
 	return chains.GateRoot(key) != "", nil
+}
+
+// ofAnotherProject says whether key is an issue of another project than the daemon's own, where
+// the daemon names one, by the one rule for the project of a key (claim.KeyOfProject).
+func (e *Engine) ofAnotherProject(key string) bool {
+	return e.cfg.Project != "" && !claim.KeyOfProject(e.cfg.Project, key)
 }
 
 // leaveBases is what root's leave of the workflow for status (leave) does to its steps that rest
@@ -1304,6 +1313,13 @@ func (e *Engine) ancestorEventSuperseded(ctx context.Context, tx pgx.Tx, fact in
 		return false, err
 	}
 	return slices.ContainsFunc(mirrored, func(row record.DispatchIssueRow) bool { return row.Key == fact.Key && row.Seq > fact.Seq }), nil
+}
+
+// An accepting route's retro is visible in Dispatch before it is a committed local fact.
+// Only the fact may end existing gate waits. A registration still sees the Dispatch status.
+func signOffWriteAhead(recorded *record.Issue, fact intake.DispatchIssue) bool {
+	return fact.DaemonActor && fact.Status == PhaseStatus(phase.Retro) &&
+		recorded != nil && record.InLegionsWork(*recorded) && !record.Accepted(*recorded)
 }
 
 // endPendingOn ends every step of another root that waits, closed, on a request of ancestor

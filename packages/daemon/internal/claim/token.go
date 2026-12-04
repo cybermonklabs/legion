@@ -75,11 +75,11 @@ func KeyProject(key string) string {
 func IsProjectKey(key string) bool { return projectKey.MatchString(key) }
 
 // KeyOfProject reports whether an outbox row keyed key belongs to project: the key's project
-// (KeyProject) — the whole key where it has none, as a row keyed by a project itself is (a pause's
-// stop of a claim of another project's issue, a controller notice, the gated-steps publish) — is
-// project, compared without regard to case, so that project may be the Dispatch key (`LEGION`) or
-// the claim token's project (`legion`, which ProjectToken lowercases one to one from every key a
-// Dispatch project has).
+// (KeyProject) — the whole key where it has no `-`, as a row keyed by a project itself is (a
+// pause's stop of a claim of another project's issue, a controller notice, the gated-steps
+// publish) — is project, compared without regard to case, so that project may be the Dispatch key
+// (`LEGION`) or the claim token's project (`legion`, which ProjectToken lowercases one to one from
+// every key a Dispatch project has).
 //
 // It is the one rule every write of an outbox row by key takes (internal/daemon's projectRecords
 // and workflowRuntime.enqueueRoleHolders; internal/store's queuesRoleHolders, EnqueueRoleHolders
@@ -87,6 +87,9 @@ func IsProjectKey(key string) bool { return projectKey.MatchString(key) }
 // dueRowsSQL, whose `split_part(outbox.issue, '-', 1)` is the same part). A row keyed otherwise is
 // run only by the daemon whose project its key names, against that daemon's own claims, so a daemon
 // that writes it writes into another project's work.
+//
+// The parent-chain boundary uses the same key split (internal/record's Chains): an issue under
+// a parent of another project is a root for admission and for a person's handover.
 func KeyOfProject(project, key string) bool {
 	return strings.EqualFold(KeyProject(key), project)
 }

@@ -8,8 +8,9 @@ body: |-
   before and the one above it now each get one `reparented` notice, an architect that is two of
   them only one. An issue keeps its own run, phase, sessions, slot, design gate and pull
   request across a change of parent. A chain stops at its project's boundary, as Dispatch's own
-  walk does: a parent of another project is no issue above, so an issue right under one is a root
-  of its own, its own architect's, and a child of another project holds no wait of its parent's.
+  walk does: a parent of another project is no issue above, so its child is a root in its own
+  project and answers to its own architect. An open child of another project still holds its
+  parent's first and later phase starts.
   Where the copy does not hold an issue's chain up to its top, the chain is unknown. On an unknown
   chain, an issue that holds no admission slot starts nothing. The daemon lists it held
   `chain_unknown` while it is in Legion's work. A stopped issue that returns to work also starts

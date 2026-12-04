@@ -19,14 +19,13 @@ const (
 	closeKindRoot  = "close_root"
 )
 
-// childrenNotDone is each Dispatch child of key that the copy shows at a status other than done,
-// as "KEY (status)", in key order (record.Chains.Children). Dispatch closes a parent only once
-// each of its children is done (R24 of dispatch://INFRA-3320), whatever stands in Legion's work,
-// so a child filed and never released, one in the backlog and one in icebox each hold the close.
+// childrenNotDone lists the same-project children of key that Dispatch has not closed.
+// The acceptance write checks foreign children in Dispatch, including children filed after
+// the copy was read.
 func childrenNotDone(chains *record.Chains, key string) []string {
 	var open []string
 	for _, child := range chains.Children(key) {
-		if child.Status != "done" {
+		if record.InProjectParent(child.Key, key) != "" && child.Status != "done" {
 			open = append(open, fmt.Sprintf("%s (%s)", child.Key, child.Status))
 		}
 	}

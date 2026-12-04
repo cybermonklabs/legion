@@ -30,7 +30,8 @@ questions, approve the spec, and review the pull request. Everything happens in
 2. For a new issue (status `triage`), that is the whole handover: your label is queued by the
    daemon, and the issue moves to `todo` itself. For a parked issue (`backlog` or `icebox`), set
    its status to **`todo`**, or approve its spec: your approval queues it the same way when the
-   issue has no parent. An approval that Dispatch carries in your name from an earlier one does
+   issue has no parent or a parent of another project. An approval that Dispatch carries in your
+   name from an earlier one does
    not queue it. An approval that Legion applies after the issue's status changed again (it reached
    Legion late, or the operator replayed it) does not queue the issue either: set its status to
    `todo` instead.
@@ -40,8 +41,10 @@ every slot is taken, the issue waits in `todo` for a free slot, in the order the
 A slot is one issue the daemon has started, a root or a child, so a tree of four issues at work
 holds four of them. An issue keeps its slot through a wait on you or on a review, and its
 agents stay live beside it. A started issue that waits on another issue gives its slot back, and
-nothing of its work stops, except a parent that an open child of its own holds: its phase stops,
-and it waits in `awaiting_children` until no child under it is open; in `accepting`, `retro` and
+nothing of its work stops, except when an open Dispatch child holds a parent's next phase.
+The parent's phase stops even if the child is in another project.
+The parent waits in `awaiting_children` until no child under it is open.
+In `accepting`, `retro` and
 `merging` an issue holds no slot at all,
 and a step after `accepting` whose phase keeps a slot waits for one again
 ([Admission and the `legion` label](/legion/legion/concepts/#admission-and-the-legion-label)).
@@ -60,12 +63,13 @@ window or work much larger than the agent's own, the agent asks you in a Dispatc
 file one, rather than filing it. Answer with `File it for Legion` and the controller files it
 labelled `legion`.
 
-Do not label child issues: a label on a child changes nothing, and a child starts once its parent
-is in Legion's work and the child is `todo`, by its architect's release or by you. The children do
-the work first: an issue starts no phase of its own while Dispatch shows an open child under it,
-so a parent's own pull request is built and merged after its children's. A child filed under an
-issue already at work stops that issue's phase. The issue waits, shown `in_progress`, and goes on
-by itself once its children are done ([Concepts](/legion/legion/concepts/#trees-and-the-architect)).
+Do not label a child issue under a parent of its own project: the label changes nothing.
+It starts once its parent is in Legion's work and the child is `todo`, by its architect's release or by you.
+An issue under a parent of another project is a root in its own project and runs only with its own `legion` label.
+The daemon does not need to read that foreign parent to know the chain.
+The children do the work first: an issue starts no phase of its own while Dispatch shows an open child under it, so a parent's own pull request is built and merged after its children's.
+A child filed under an issue already at work stops that issue's phase.
+The issue waits, shown `in_progress`, and goes on by itself once its children are done ([Concepts](/legion/legion/concepts/#trees-and-the-architect)).
 
 ## Ask Legion in Slack
 
@@ -196,7 +200,8 @@ each look ends, comes back for the next look, and goes for good when the check c
   (`phase: done`).
 - **To run it again**, set it back to `todo` with the label on, or approve its spec: a person's
   approval of a parked labelled issue's spec is queued by the daemon when the issue has no
-  parent, and the issue moves to `todo` itself; an approval that Dispatch carries in your name from
+  parent or a parent of another project, and the issue moves to `todo` itself; an approval that
+  Dispatch carries in your name from
   an earlier one does not queue it. An approval that Legion applies after the issue's status
   changed again (it reached Legion late, or the operator replayed it) does not queue the issue
   either: set it to `todo`. The issue resumes the phase it stood in, at a new phase entry and with

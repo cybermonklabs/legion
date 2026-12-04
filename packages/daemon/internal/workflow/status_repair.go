@@ -36,27 +36,16 @@ import (
 //     or the status its record last saw Dispatch show (daemon's statusMoved), and this row's
 //     observed status and that one are the same empty status, which nothing matches;
 //  4. the status recorded and the phase's status agree, so there is nothing to correct;
-//  5. no issue on its Dispatch chain carries the legion label (legionOnChain): its status is
-//     anyone's to write (R26 of dispatch://INFRA-3320);
-//  6. its gate root on the Dispatch chain (record.Chains.GateRoot) is not among the roots this run
-//     reads as running, by the one rule every reader of the question asks (record.TreeRuns, read
-//     here through record.RunningRoots, R4 of dispatch://INFRA-3320): it is out of Legion's work,
-//     or itself still waiting in the line for a slot it does not hold, its first start or the one
-//     its returned work needs. Its key goes in the run line's passed-over list;
-//  7. it already has an unfinished dispatch_status row of any kind (PendingStatusWrites), so a
-//     write is on its way. Its key goes in the run line's pending list.
-//
-// Rules 6 and 7 come last, and in that order, because the run line names them as the issues the
-// run would otherwise have repaired, which holds only once every other rule has been applied.
+//  5. no issue on its chain carries the legion label;
+//  6. an API acceptance is writing ahead of its fact (IssueLocks.Accepting);
+//  7. the gate root is not running;
+//  8. an unfinished status row is already on its way.
 //
 // Each repair writes its own log line, and every run writes one run line, including a run that
 // queued nothing. Those two lines are all a reader has: the daemon's state carries
 // record.Issue.Status, not record.Issue.DispatchStatus, and this repair adds no field to it. So an
-// issue whose board status still differs after a run is one of four things, and the log says which:
-// it is in the run line's passed-over list, it is in its pending list, it has a repair line of its
-// own, or it has none of the three — which by the rules above means no issue on its chain carries
-// the legion label, or its record holds a Dispatch status equal to its phase's, so what Dispatch
-// shows and what the record says have come apart and the record is what to look at.
+// issue whose board status differs may be listed as accepting, passed over or pending,
+// or have a repair line of its own.
 //
 // The repair tells nobody. The record cannot tell a person's move on the board from a write the
 // daemon lost, so any notice would name both, and most of them would be the person's own move
@@ -71,7 +60,7 @@ func (e *Engine) correctStatuses(ctx context.Context, tx pgx.Tx, chains *record.
 	for _, row := range pendingWrites {
 		hasPendingWrite[row.Issue] = true
 	}
-	passedOver, pending := []string{}, []string{}
+	passedOver, pending, accepting := []string{}, []string{}, []string{}
 	queued := 0
 	for _, issue := range issues {
 		if !record.InLegionsWork(issue) {
@@ -82,6 +71,10 @@ func (e *Engine) correctStatuses(ctx context.Context, tx pgx.Tx, chains *record.
 			continue
 		}
 		if !legionOnChain(chains, issue.Key) {
+			continue
+		}
+		if e.cfg.IssueLocks.Accepting(issue.Key) {
+			accepting = append(accepting, issue.Key)
 			continue
 		}
 		if _, runs := running[chains.GateRoot(issue.Key)]; !runs {
@@ -123,8 +116,9 @@ func (e *Engine) correctStatuses(ctx context.Context, tx pgx.Tx, chains *record.
 	// returned the issues in.
 	slices.Sort(passedOver)
 	slices.Sort(pending)
+	slices.Sort(accepting)
 	e.logOnCommit(ctx, "workflow: the status repair ran", "trigger", trigger, "queued", queued,
-		"passedOver", passedOver, "pending", pending)
+		"passedOver", passedOver, "pending", pending, "accepting", accepting)
 	return nil
 }
 

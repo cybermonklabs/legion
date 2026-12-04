@@ -1,6 +1,7 @@
 package api
 
 import (
+	"cmp"
 	"context"
 	"crypto/sha256"
 	"errors"
@@ -13,6 +14,8 @@ import (
 	"sync"
 	"time"
 
+	"github.com/jackc/pgx/v5"
+
 	"github.com/sjawhar/legion/daemon/internal/appauth"
 	"github.com/sjawhar/legion/daemon/internal/capabilities"
 	"github.com/sjawhar/legion/daemon/internal/claim"
@@ -21,6 +24,7 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/dispatch"
 	"github.com/sjawhar/legion/daemon/internal/ghrepo"
 	"github.com/sjawhar/legion/daemon/internal/intake"
+	"github.com/sjawhar/legion/daemon/internal/issuelock"
 	"github.com/sjawhar/legion/daemon/internal/plan"
 	"github.com/sjawhar/legion/daemon/internal/record"
 	"github.com/sjawhar/legion/daemon/internal/runtime"
@@ -297,6 +301,11 @@ type Options struct {
 	// run and its phase entry. It is a test's seam alone, to move a Dispatch chain or stop an
 	// issue between a call's decision and its commit; nil, the daemon's, tells no one.
 	CallJudged func(ctx context.Context, op string, issues []string)
+	// AfterSignOffStatusWrite runs after retro is written and before the acceptance fact commits.
+	AfterSignOffStatusWrite func(ctx context.Context, issue string)
+	AcceptanceRetryWait     time.Duration
+	Acceptance              AcceptanceJudge
+	IssueLocks              *issuelock.Locks
 	// StatusWriteRead is told of each status write a route queues for its caller (set_status,
 	// release_children, rerun_child: applyStatusCall) once the route holds the reading it writes
 	// at and before its status call is applied: the route's name and the issue, once for each issue
@@ -342,6 +351,17 @@ type ReleaseRecordStore interface {
 // a report older than the one recorded is dropped and still answers true.
 type ClaimActivityStore interface {
 	PutClaimActivity(ctx context.Context, token claim.Token, generation uint64, activity claim.SessionActivity) (bool, error)
+}
+
+// AcceptanceJudge is the workflow's judgement of the two acts that accept or close an issue
+// (workflow.Engine's SignOffRefusal and CloseRootRefusal), each read in the transaction it is
+// handed and never written: the refusal the act's fact meets as the daemon records the issue now,
+// nil where it is taken, the fences of the architect's request (its claim, generation and run)
+// among it. SignOffRefusal also says whether the sign-off accepts the issue: only such a sign-off
+// writes retro in Dispatch ahead of its fact.
+type AcceptanceJudge interface {
+	SignOffRefusal(ctx context.Context, tx pgx.Tx, fact intake.SignOff) (refusal *intake.Refusal, accepts bool, err error)
+	CloseRootRefusal(ctx context.Context, tx pgx.Tx, fact intake.CloseRoot) (*intake.Refusal, error)
 }
 
 type server struct {
@@ -420,11 +440,18 @@ type server struct {
 	roleHoldersChanged func(ctx context.Context, c supervise.Claim) error
 	releaseRecordStore ReleaseRecordStore
 	claimActivity      ClaimActivityStore
-	// gateRead is Options.GateRegistrationRead, statusWriteRead Options.StatusWriteRead.
+	// gateRead is Options.GateRegistrationRead, statusWriteRead Options.StatusWriteRead, and
+	// signOffWritten Options.AfterSignOffStatusWrite.
 	gateRead        func(ctx context.Context, issue string)
+	signOffWritten  func(ctx context.Context, issue string)
 	statusWriteRead func(ctx context.Context, route, issue string)
-	// callJudged is Options.CallJudged.
-	callJudged func(ctx context.Context, op string, issues []string)
+	callJudged      func(ctx context.Context, op string, issues []string)
+	// acceptanceRetryWait is Options.AcceptanceRetryWait, a second where it is zero.
+	acceptanceRetryWait time.Duration
+	// acceptance is Options.Acceptance, nil for a server built with no workflow.
+	acceptance AcceptanceJudge
+	// issueLocks is Options.IssueLocks, or a set of the server's own where none was given.
+	issueLocks *issuelock.Locks
 	// pause is Options.Pause, nil for a daemon with no workflow.
 	pause PauseService
 	// p0BoundConfigured is Options.P0BoundConfigured.
@@ -472,60 +499,64 @@ func NewServer(bind string, port int, opts Options) *http.Server {
 		served = func(ghrepo.Repository) bool { return false }
 	}
 	s := &server{
-		state:              opts.State,
-		stateTransactions:  opts.StateTransactions,
-		stateBound:         opts.StateReadBound,
-		consumerLag:        opts.ConsumerLag,
-		giveUps:            opts.Intake,
-		callerPod:          opts.CallerPod,
-		supervisor:         opts.Supervisor,
-		awaitStream:        opts.AwaitStream,
-		podUpdateRounds:    opts.PodUpdateRounds,
-		requestPodUpdate:   opts.RequestPodUpdate,
-		bootTokens:         opts.BootTokens,
-		project:            opts.Project,
-		dispatchProject:    opts.DispatchProject,
-		controller:         opts.Controller,
-		steps:              opts.Steps,
-		deployment:         opts.Deployment,
-		watchedWorkflows:   WatchedWorkflowsOf(opts.WatchedWorkflows),
-		controllerLaunched: opts.ControllerLaunched,
-		pluginRelaunchable: opts.PluginRelaunchable,
-		noPluginInstall:    opts.NoPluginInstall,
-		backend:            opts.Backend,
-		tokens:             opts.Tokens,
-		served:             served,
-		renames:            opts.RepositoryRenames,
-		serving:            serving,
-		githubAPI:          opts.GitHubAPI,
-		releaser:           opts.Releaser,
-		trees:              opts.Trees,
-		now:                opts.Now,
-		grants:             opts.Grants,
-		pool:               opts.Pool,
-		handlers:           opts.Handlers,
-		prepare:            opts.PrepareRepository,
-		unread:             opts.RepositoryUnread,
-		await:              opts.AwaitRecovery,
-		records:            opts.Record,
-		dispatch:           opts.Dispatch,
-		claimReady:         opts.ClaimReady,
-		handoffCompleted:   opts.HandoffCompleted,
-		promptAgents:       opts.PromptAgents,
-		capabilityReported: opts.CapabilityReported,
-		roleHoldersChanged: opts.RoleHoldersChanged,
-		releaseRecordStore: opts.ReleaseRecords,
-		claimActivity:      opts.ClaimActivity,
-		gateRead:           opts.GateRegistrationRead,
-		statusWriteRead:    opts.StatusWriteRead,
-		callJudged:         opts.CallJudged,
-		pause:              opts.Pause,
-		p0BoundConfigured:  opts.P0BoundConfigured,
-		readiness:          opts.Ready,
-		log:                opts.Log,
-		stopping:           opts.Stopping,
-		drained:            opts.Drained,
-		decisions:          opts.Decisions,
+		state:               opts.State,
+		stateTransactions:   opts.StateTransactions,
+		stateBound:          opts.StateReadBound,
+		consumerLag:         opts.ConsumerLag,
+		giveUps:             opts.Intake,
+		callerPod:           opts.CallerPod,
+		supervisor:          opts.Supervisor,
+		awaitStream:         opts.AwaitStream,
+		podUpdateRounds:     opts.PodUpdateRounds,
+		requestPodUpdate:    opts.RequestPodUpdate,
+		bootTokens:          opts.BootTokens,
+		project:             opts.Project,
+		dispatchProject:     opts.DispatchProject,
+		controller:          opts.Controller,
+		steps:               opts.Steps,
+		deployment:          opts.Deployment,
+		watchedWorkflows:    WatchedWorkflowsOf(opts.WatchedWorkflows),
+		controllerLaunched:  opts.ControllerLaunched,
+		pluginRelaunchable:  opts.PluginRelaunchable,
+		noPluginInstall:     opts.NoPluginInstall,
+		backend:             opts.Backend,
+		tokens:              opts.Tokens,
+		served:              served,
+		renames:             opts.RepositoryRenames,
+		serving:             serving,
+		githubAPI:           opts.GitHubAPI,
+		releaser:            opts.Releaser,
+		trees:               opts.Trees,
+		now:                 opts.Now,
+		grants:              opts.Grants,
+		pool:                opts.Pool,
+		handlers:            opts.Handlers,
+		prepare:             opts.PrepareRepository,
+		unread:              opts.RepositoryUnread,
+		await:               opts.AwaitRecovery,
+		records:             opts.Record,
+		dispatch:            opts.Dispatch,
+		claimReady:          opts.ClaimReady,
+		handoffCompleted:    opts.HandoffCompleted,
+		promptAgents:        opts.PromptAgents,
+		capabilityReported:  opts.CapabilityReported,
+		roleHoldersChanged:  opts.RoleHoldersChanged,
+		releaseRecordStore:  opts.ReleaseRecords,
+		claimActivity:       opts.ClaimActivity,
+		gateRead:            opts.GateRegistrationRead,
+		callJudged:          opts.CallJudged,
+		signOffWritten:      opts.AfterSignOffStatusWrite,
+		statusWriteRead:     opts.StatusWriteRead,
+		acceptanceRetryWait: cmp.Or(opts.AcceptanceRetryWait, time.Second),
+		acceptance:          opts.Acceptance,
+		issueLocks:          cmp.Or(opts.IssueLocks, &issuelock.Locks{}),
+		pause:               opts.Pause,
+		p0BoundConfigured:   opts.P0BoundConfigured,
+		readiness:           opts.Ready,
+		log:                 opts.Log,
+		stopping:            opts.Stopping,
+		drained:             opts.Drained,
+		decisions:           opts.Decisions,
 	}
 	if opts.OperatorToken != "" {
 		s.operatorSet, s.operatorHash = true, sha256.Sum256([]byte(opts.OperatorToken))

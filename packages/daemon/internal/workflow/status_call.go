@@ -408,7 +408,7 @@ func callStatus(chains *record.Chains, key string) string {
 func childrenInWork(chains *record.Chains, key, stopping string) []string {
 	var breach []string
 	for _, child := range chains.Children(key) {
-		if child.Key == stopping {
+		if child.Key == stopping || record.InProjectParent(child.Key, key) == "" {
 			continue
 		}
 		status := child.Status

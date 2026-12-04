@@ -249,6 +249,30 @@ func (d *tickDispatch) ListIssues(context.Context, string, []string) ([]dispatch
 	return d.summaries, nil
 }
 
+// ListChildren answers the children of parent among the summaries, as Dispatch's list of an
+// issue's children in every project would: the turn's list of a parent's children
+// (workflowRuntime.readObserved), counted by no listing.
+func (d *tickDispatch) ListChildren(_ context.Context, parent string) ([]dispatch.IssueSummary, error) {
+	d.mu.Lock()
+	defer d.mu.Unlock()
+	if d.err != nil {
+		return nil, d.err
+	}
+	return childrenIn(d.summaries, parent), nil
+}
+
+// childrenIn is the summaries whose Dispatch parent is parent, in their order: what a fake that
+// holds a listing answers for Dispatch's list of an issue's children.
+func childrenIn(summaries []dispatch.IssueSummary, parent string) []dispatch.IssueSummary {
+	var children []dispatch.IssueSummary
+	for _, summary := range summaries {
+		if summary.Parent != nil && *summary.Parent == parent {
+			children = append(children, summary)
+		}
+	}
+	return children
+}
+
 // asked is the keys the turn read one at a time, in the order it asked for them.
 func (d *tickDispatch) asked() []string {
 	d.mu.Lock()
@@ -278,6 +302,9 @@ func (d *tickDispatch) SetStatusAt(context.Context, dispatch.Issue, string) (dis
 }
 func (d *tickDispatch) ChangeStatus(context.Context, string, dispatch.StatusChange) (dispatch.StatusChangeResult, error) {
 	return dispatch.StatusChangeResult{}, errors.New("tickDispatch takes no status change")
+}
+func (d *tickDispatch) SetAcceptanceStatus(ctx context.Context, write dispatch.AcceptanceWrite) (dispatch.Issue, error) {
+	return d.SetStatusAt(ctx, dispatch.Issue{Key: write.Issue, LastSeq: write.Sequence}, write.Status)
 }
 func (d *tickDispatch) PostMessage(context.Context, string, string) error { return nil }
 func (d *tickDispatch) HandOver(context.Context, dispatch.Issue, string) error {
@@ -322,23 +349,27 @@ func tickRecords() record.Store {
 	return projectRecords{Store: record.NewStore(), project: "CAPTURE"}
 }
 
-// tickRuntime is a runtime whose turn reads client, with the production handler chain — the
-// mirror first, then the two handlers that judge from its rows — and one admission slot. The
-// admission notes each key it finds on a chain the copy cannot read to its top to the runtime's
-// re-read (unknownChains), as openWorkflow wires it.
+// tickRuntime defaults to CAPTURE and uses the production handler order.
 func tickRuntime(t *testing.T, pool *store.Pool, client dispatch.Client) *workflowRuntime {
 	t.Helper()
+	return tickRuntimeIn(t, pool, client, "CAPTURE")
+}
+
+// tickRuntimeIn is tickRuntime for the daemon of project.
+func tickRuntimeIn(t *testing.T, pool *store.Pool, client dispatch.Client, project string) *workflowRuntime {
+	t.Helper()
 	log := slog.New(slog.NewTextHandler(t.Output(), nil))
-	records := tickRecords()
-	engine := workflow.New(records, workflow.Config{Project: "CAPTURE", Repositories: testRepositories, Steps: config.DesignGateRootIssues.Steps()}, log)
-	admission := admit.New(records, engine, 1, "CAPTURE", log)
+	records := record.Store(projectRecords{Store: record.NewStore(), project: project})
+	engine := workflow.New(records, workflow.Config{Project: project, Repositories: testRepositories, Steps: config.DesignGateRootIssues.Steps()}, log)
+	admission := admit.New(records, engine, 1, project, log)
 	unknownChains := newWakeSet[string]()
 	admission.UseChainReread(unknownChains.add)
 	return &workflowRuntime{
-		pool: pool, records: records, admission: admission, unknownChains: unknownChains,
-		handlers:        []intake.Handler{blockers.NewMirror(records, "CAPTURE"), engine, admission},
+		pool: pool, records: records, admission: admission,
+		unknownChains: unknownChains, gatedSteps: config.DesignGateRootIssues.Steps(),
+		handlers:        []intake.Handler{blockers.NewMirror(records, project), engine, admission},
 		dispatch:        client,
-		dispatchProject: "CAPTURE", bootID: "test-boot", log: log,
+		dispatchProject: project, bootID: "test-boot", log: log,
 	}
 }
 

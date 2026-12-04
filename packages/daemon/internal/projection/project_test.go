@@ -146,7 +146,7 @@ func (s projectionStore) DispatchIssuesOf(_ context.Context, _ pgx.Tx, keys []st
 // DispatchChildren groups the copy's rows under the parent each names, as the real store does:
 // the chain read takes the children of every key it started from (record.ReadChains), which the
 // children-first judgement reads.
-func (s projectionStore) DispatchChildren(_ context.Context, _ pgx.Tx, _ string, parents []string) (map[string][]record.DispatchIssueRow, error) {
+func (s projectionStore) DispatchChildren(_ context.Context, _ pgx.Tx, parents []string) (map[string][]record.DispatchIssueRow, error) {
 	copied := s.copyRows()
 	children := make(map[string][]record.DispatchIssueRow, len(parents))
 	for _, key := range slices.Sorted(maps.Keys(copied)) {

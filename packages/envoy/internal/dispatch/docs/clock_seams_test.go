@@ -130,15 +130,16 @@ func TestTheSettleTimerFiresOnDepsClockOnlyOnceTheClockReachesIt(t *testing.T) {
 	testwait.Receive(t, "the room's settlement to start once the fake reached its timer", started)
 }
 
-// A socket deadline left zero hands ygo zero, its own bound; no end hands it the longest span a
+// A socket write deadline left zero hands ygo production's write bound, peerWriteTimeout, and a
+// close-frame deadline left zero hands it zero, its own bound; no end hands each the longest span a
 // duration holds. Shutdown's drain keeps the deadline it was given, zero for ShutdownDrainBudget.
 func TestADeadlineSeamLeftZeroIsMainsBound(t *testing.T) {
 	t.Parallel()
 	database := storetest.Open(t)
 	production := newSeamService(t, testServiceDeps(database))
-	if production.srv.PeerWriteTimeout != 0 || production.srv.CloseFrameTimeout != 0 || !production.shutdownDrain.IsZero() {
-		t.Fatalf("a service given no deadline hands ygo a write bound of %v and a close-frame bound of %v and drains under %q, want zero for each: production's",
-			production.srv.PeerWriteTimeout, production.srv.CloseFrameTimeout, production.shutdownDrain)
+	if production.srv.PeerWriteTimeout != peerWriteTimeout || production.srv.CloseFrameTimeout != 0 || !production.shutdownDrain.IsZero() {
+		t.Fatalf("a service given no deadline hands ygo a write bound of %v and a close-frame bound of %v and drains under %q, want production's: peerWriteTimeout, %v, for the write and zero for the others",
+			production.srv.PeerWriteTimeout, production.srv.CloseFrameTimeout, production.shutdownDrain, peerWriteTimeout)
 	}
 	none := clock.DeadlineAt(time.Time{}, false)
 	deps := testServiceDeps(database)

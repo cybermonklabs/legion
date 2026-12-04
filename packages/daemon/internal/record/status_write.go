@@ -305,13 +305,17 @@ func PersonHandoverStatusWrite(status, observed string) StatusWrite {
 // architect's move of a child out of the workflow. Such a session writes todo on an unrecorded
 // child under a parent in Legion's work, set back to the status Dispatch showed before it. A
 // session with no claim there writes a status on a gate root that runs or that waits on a person.
+// An API acceptance also queues a reassert before it sends its write. That row carries the
+// sequence the request is fenced on. The acceptance retires it when its fact commits.
 func ReassertStatusWrite(status, observed string, observedSeq int64) StatusWrite {
 	return StatusWrite{Kind: ReassertStatusRow, Status: status, ObservedStatus: observed, ObservedSeq: observedSeq}
 }
 
 // CloseStatusWrite is the daemon's own close of an issue, to status (done) from the observed
 // status Dispatch shows, with reason posted as a message before the status lands, fenced on the
-// generation of the run the close ended (CloseStatusRow).
+// generation of the run the close ended (CloseStatusRow). An architect's close_root writes done in
+// Dispatch itself before it queues this row, so there the post follows the status, which Dispatch
+// takes on a closed issue, and the row finds done already written.
 func CloseStatusWrite(status, observed, reason string, generation uint64) StatusWrite {
 	return StatusWrite{Kind: CloseStatusRow, Status: status, ObservedStatus: observed, Reason: reason,
 		CloseGeneration: generation}

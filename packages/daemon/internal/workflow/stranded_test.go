@@ -85,7 +85,7 @@ func (s *strandedStore) ChainRows(_ context.Context, _ pgx.Tx, _ string, _ []str
 
 // DispatchChildren and IssuesByKey answer the rest of the chain read: no child of a key the read
 // started from is asked about here, and a chain's records are the issues this store records.
-func (s *strandedStore) DispatchChildren(context.Context, pgx.Tx, string, []string) (map[string][]record.DispatchIssueRow, error) {
+func (s *strandedStore) DispatchChildren(context.Context, pgx.Tx, []string) (map[string][]record.DispatchIssueRow, error) {
 	return map[string][]record.DispatchIssueRow{}, nil
 }
 

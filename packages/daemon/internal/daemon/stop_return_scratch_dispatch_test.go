@@ -291,7 +291,7 @@ func (r *stopReturnRig) implementing(titles ...string) []scratchIssue {
 	return issues
 }
 
-// closeRoot is the root architect's close_root of key, with reason, which queues the close.
+// closeRoot makes the root architect's synchronous close_root of key, with reason.
 func (r *stopReturnRig) closeRoot(key string, grant func() string, reason string) {
 	r.t.Helper()
 	if status, body := r.d.request(http.MethodPost, "/legion/v1/roots/close", api.RootCloseRequest{GrantID: grant(), Issue: key, Reason: reason}, false); status/100 != 2 {
@@ -378,9 +378,10 @@ func TestAQueuedClosePausedAcrossAStopWritesNothing(t *testing.T) {
 	running := r.implementing("Kestrel across return", "Merlin behind consumer")
 
 	t.Run("a close with nothing between lands, its own reason passing the wait", func(t *testing.T) {
-		root, grant := r.runningRoot("Harrier plain finish")
+		root, _ := r.runningRoot("Harrier plain finish")
 		r.read.arm(closeRowOf(root.Key))
-		r.closeRoot(root.Key, grant, "the human decided no change is needed")
+		// The internal close row takes this path; close_root now writes synchronously.
+		r.queueClose(root.Key, "the human decided no change is needed")
 		seq := r.read.reached(t, "the close's read")
 		r.read.release()
 		awaitDispatchStatus(t, r.baseURL, root.Key, "done")

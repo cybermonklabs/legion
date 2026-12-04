@@ -222,19 +222,30 @@ const (
 	RefusedName
 )
 
-// LabelledTriageRoot says whether the fact shows a root (no Dispatch parent) in triage that
-// carries the label: the one kind of issue whose label's setter the prepare stage and the boot
-// listing read (LabelSetter), and admission then judges, so the two sides test one predicate.
+// LabelledTriageRoot is the one kind of issue whose label setter preparation reads and
+// admission judges: a labelled issue in triage with no parent in its own project.
 func (i DispatchIssue) LabelledTriageRoot() bool {
-	return i.Status == "triage" && i.Parent == "" && i.HandedOver
+	return i.Status == "triage" && topOfATree(i.Key, i.Parent) && i.HandedOver
+}
+
+// topOfATree uses the same project boundary as the Dispatch chain: a foreign parent ends it.
+func topOfATree(key, parent string) bool {
+	return record.InProjectParent(key, parent) == ""
+}
+
+// UnderParentOfItsProject reports whether the parent can be a link in the issue's chain.
+func (i DispatchIssue) UnderParentOfItsProject() bool {
+	return !topOfATree(i.Key, i.Parent)
 }
 
 // AdmissionBound says whether the fact is an event admission records an unrecorded issue from: in
-// todo, handed to Legion or a child of a tree. The daemon's preparation of an event and of its
-// boot listing read an unrecorded issue's repository and its view in Dispatch only for such an
-// event.
+// todo, handed to Legion or under a parent of its own project (UnderParentOfItsProject), which
+// makes it a child of that parent's tree. An unlabelled todo issue under a parent of another
+// project is at the top of a tree of its own, which nothing records until its own label hands it
+// over. The daemon's preparation of an event and of its boot listing read an unrecorded issue's
+// repository and its view in Dispatch only for such an event.
 func (i DispatchIssue) AdmissionBound() bool {
-	return i.Status == "todo" && (i.HandedOver || i.Parent != "")
+	return i.Status == "todo" && (i.HandedOver || i.UnderParentOfItsProject())
 }
 
 // ParentKey is the key a Dispatch parent names, as Dispatch's issue and listing and the record
@@ -497,18 +508,19 @@ func (a DispatchArtifact) PersonApproval() bool {
 }
 
 // MayQueueHandover says whether the review is a person's approval (PersonApproval) of the primary
-// document of a root that Dispatch's view (Issue) shows parked: no parent, the legion label, a
-// status of dispatch.ParkedStatuses. Such an approval queues the root as the person's handover
-// unless the root is in Legion's work (record.InLegionsWork) or its status changed after the
-// approval (StatusChangedSeq), which the workflow decides. The daemon reads the issue's event log
-// for it when it prepares the fact (NeedsEventLog), and the workflow decides from it, so the read
-// side and the deciding side test one predicate.
+// document of a parked root: no parent in its own project, the legion label, and a parked status.
+// The workflow takes the approval as handover unless the issue is already in Legion's work
+// (record.InLegionsWork) or a later event changed its status (StatusChangedSeq).
 func (a DispatchArtifact) MayQueueHandover() bool {
 	if a.Issue == nil || !a.PersonApproval() {
 		return false
 	}
 	view := a.Issue
-	return view.Parent == nil && view.HandedOver && dispatch.Parked(view.Status) && view.PrimaryArtifactID == a.ArtifactID
+	parent := ""
+	if view.Parent != nil {
+		parent = *view.Parent
+	}
+	return topOfATree(a.Key, parent) && view.HandedOver && dispatch.Parked(view.Status) && view.PrimaryArtifactID == a.ArtifactID
 }
 
 // GateAboveDispatch is the gate seed of a generation (Generation) finding the document at a version
@@ -1500,6 +1512,8 @@ type SignOff struct {
 	By         claim.Token
 	Generation uint64
 	Entry      record.StepEntry
+	// Written is the sequence of the retro write Dispatch confirmed, or zero for a later step.
+	Written int64
 }
 
 func (f SignOff) namedIssue() (string, bool) { return f.Issue, true }
@@ -1756,6 +1770,8 @@ type CloseRoot struct {
 	Reason     string
 	By         claim.Token
 	Generation uint64
+	// Written is the sequence of the confirmed done write. Internal callers can queue a close instead.
+	Written int64
 }
 
 func (f CloseRoot) namedIssue() (string, bool) { return f.Issue, true }

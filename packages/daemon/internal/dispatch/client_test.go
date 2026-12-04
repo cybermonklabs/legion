@@ -66,6 +66,34 @@ func TestListIssuesFiltersStatusesWithoutChangingDispatchOrder(t *testing.T) {
 	}
 }
 
+// A parent's children are read with the parent alone and no project, so Dispatch answers them in
+// every project, and each summary is decoded as the project listing decodes one.
+func TestListChildrenAsksForTheParentInEveryProject(t *testing.T) {
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.Method != http.MethodGet || r.URL.Path != "/api/v1/issues" {
+			t.Fatalf("request = %s %s, want GET /api/v1/issues", r.Method, r.URL.Path)
+		}
+		if got := r.URL.Query(); got.Get("parent") != "LEGION-1" || got.Has("project") {
+			t.Fatalf("query = %q, want parent LEGION-1 and no project", r.URL.RawQuery)
+		}
+		assertBearer(t, r)
+		writeJSON(t, w, []map[string]any{
+			{"key": "LEGION-2", "title": "Own child", "status": "todo", "rank": "a", "parent": "LEGION-1", "labels": []string{"legion"}},
+			{"key": "OTHR-5", "title": "Child of another project", "status": "in_progress", "rank": "b", "parent": "LEGION-1", "last_seq": 7},
+		})
+	}))
+	defer server.Close()
+
+	children, err := New(server.URL, BearerTransport(dispatchToken, nil)).ListChildren(context.Background(), "LEGION-1")
+	if err != nil {
+		t.Fatalf("list children: %v", err)
+	}
+	if len(children) != 2 || children[0].Key != "LEGION-2" || !children[0].HandedOver || children[1].Key != "OTHR-5" ||
+		children[1].Status != "in_progress" || children[1].Parent == nil || *children[1].Parent != "LEGION-1" || children[1].LastSeq != 7 {
+		t.Fatalf("children = %#v, want LEGION-2 handed over and OTHR-5 in_progress under LEGION-1 at 7, in Dispatch's order", children)
+	}
+}
+
 // ParkedLabelled asks Dispatch's listing for the project's issues that carry the legion label in
 // backlog or icebox, filtered by Dispatch, and reads each row with its primary document: the
 // fields a person's approval decides by, read with no issue's detail.
@@ -935,6 +963,80 @@ func parentOf(parent *string) string {
 		return "none"
 	}
 	return *parent
+}
+
+func TestSetAcceptanceStatusAsksForTheOpenChildCheckAndReadsItsRefusal(t *testing.T) {
+	replies := []struct {
+		status int
+		body   string
+	}{
+		{200, `{"key":"LEGION-4","status":"testing","last_seq":12}`},
+		{200, `{"key":"LEGION-4","status":"retro","last_seq":13}`},
+		{409, `{"code":"FOREIGN_CHILD_OPEN","issues":[{"key":"OTHR-5","project":"OTHR","status":"triage"}]}`},
+		{409, `{"code":"ISSUE_DUPLICATE","error":"a near duplicate","issues":"LEGION-9"}`},
+	}
+	call := 0
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		var body map[string]json.RawMessage
+		decodeJSON(t, r, &body)
+		if call == 0 {
+			if string(body["expected_sequence"]) != "11" || body["refuse_open_foreign_children"] != nil {
+				t.Errorf("ordinary status write: %v", body)
+			}
+		} else if string(body["expected_sequence"]) != "12" || string(body["refuse_open_foreign_children"]) != "true" ||
+			string(body["status"]) != `"retro"` || r.Header.Get(IdempotencyKeyHeader) != "accept-1" {
+			t.Errorf("acceptance status write: %v", body)
+		}
+		reply := replies[call]
+		call++
+		w.Header().Set(IdempotencyKeyHeader, r.Header.Get(IdempotencyKeyHeader))
+		w.WriteHeader(reply.status)
+		_, _ = w.Write([]byte(reply.body))
+	}))
+	defer server.Close()
+	client := New(server.URL, BearerTransport(dispatchToken, nil))
+	ctx := context.Background()
+	if _, err := client.SetStatusAt(ctx, Issue{Key: "LEGION-4", LastSeq: 11}, "testing"); err != nil {
+		t.Fatal(err)
+	}
+	write := AcceptanceWrite{Key: "accept-1", Issue: "LEGION-4", Status: "retro", Sequence: 12}
+	if got, err := client.SetAcceptanceStatus(ctx, write); err != nil || got.Status != "retro" || got.LastSeq != 13 {
+		t.Fatalf("acceptance write = %+v, %v; want retro at 13", got, err)
+	}
+	_, err := client.SetAcceptanceStatus(ctx, write)
+	children, open := ForeignChildrenOpen(err)
+	if !open || !slices.Equal(children, []ForeignChild{{Key: "OTHR-5", Project: "OTHR", Status: "triage"}}) {
+		t.Fatalf("children = %+v, error = %v", children, err)
+	}
+	_, err = client.SetAcceptanceStatus(ctx, write)
+	var refusal *Error
+	if _, open := ForeignChildrenOpen(err); open || !errors.As(err, &refusal) || refusal.Code != "ISSUE_DUPLICATE" || refusal.Message != "a near duplicate" || len(refusal.ForeignChildren) != 0 {
+		t.Fatalf("other refusal = %+v", err)
+	}
+}
+
+func TestAnAcceptanceWriteRefusedByTheParentStatusRuleNamesTheChildrenThatHoldIt(t *testing.T) {
+	for _, tc := range []struct {
+		issues string
+		want   []ForeignChild
+	}{
+		{`[{"key":"OTHR-5","status":"icebox","relation":"child"},{"key":"LEGION-6","status":"in_progress","relation":"child"},{"key":"OTHR-1","status":"backlog","relation":"parent"}]`,
+			[]ForeignChild{{Key: "OTHR-5", Project: "OTHR", Status: "icebox"}, {Key: "LEGION-6", Project: "LEGION", Status: "in_progress"}}},
+		{`[{"key":"OTHR-1","status":"backlog","relation":"parent"}]`, nil},
+	} {
+		server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			w.Header().Set(IdempotencyKeyHeader, r.Header.Get(IdempotencyKeyHeader))
+			w.WriteHeader(http.StatusConflict)
+			_, _ = w.Write([]byte(`{"code":"PARENT_STATUS_CONFLICT","issues":` + tc.issues + `}`))
+		}))
+		client := New(server.URL, BearerTransport(dispatchToken, nil))
+		_, err := client.SetAcceptanceStatus(context.Background(), AcceptanceWrite{Key: "close-1", Issue: "LEGION-4", Status: "done", Sequence: 12})
+		server.Close()
+		children, open := ForeignChildrenOpen(err)
+		if !ParentStatusConflict(err) || open != (len(tc.want) > 0) || !slices.Equal(children, tc.want) {
+			t.Fatalf("refusal = %v, children = %+v, open = %t; want %+v", err, children, open, tc.want)
+		}
+	}
 }
 
 // A claim release is a DELETE on the issue's claim, under the daemon's own session. It sends a
@@ -1953,6 +2055,14 @@ func clientWrites() []clientWrite {
 			body: `{"status":"backlog","expected_sequence":12,"include_children":true,"actor":{"kind":"session","id":"legion-daemon:OTHER"}}`,
 		},
 		{
+			method: "SetAcceptanceStatus", route: "PATCH /api/v1/issues/OTHER-7",
+			call: func(ctx context.Context, client *HTTPClient) error {
+				_, err := client.SetAcceptanceStatus(ctx, AcceptanceWrite{Key: "accept-7", Issue: "OTHER-7", Status: "retro", Sequence: 12})
+				return err
+			},
+			body: `{"status":"retro","expected_sequence":12,"refuse_open_foreign_children":true,"actor":{"kind":"session","id":"legion-daemon:OTHER"}}`,
+		},
+		{
 			method: "ReleaseClaim", route: "DELETE /api/v1/issues/OTHER-7/claim",
 			call: func(ctx context.Context, client *HTTPClient) error {
 				return client.ReleaseClaim(ctx, "OTHER-7")
@@ -2086,6 +2196,10 @@ func TestEveryWriteNamesTheSessionItsClientWritesAs(t *testing.T) {
 						if answer == "" {
 							answer = "{}"
 						}
+						// Dispatch's keyed layer names a keyed request's key back.
+						if key := r.Header.Get(IdempotencyKeyHeader); key != "" {
+							w.Header().Set(IdempotencyKeyHeader, key)
+						}
 						w.Header().Set("Content-Type", "application/json")
 						_, _ = io.WriteString(w, answer)
 					}))
@@ -2111,9 +2225,9 @@ func TestEveryWriteNamesTheSessionItsClientWritesAs(t *testing.T) {
 // *HTTPClient is a row of that table or one of the reads below, which send no actor, and each name
 // the two lists hold is a method the client has.
 func TestEveryMethodOfTheClientIsAReadOrAWriteOfTheTable(t *testing.T) {
-	reads := []string{"ListIssues", "ParkedLabelled", "IssueRow", "IssueChildren", "IssueResults", "IssueResultsAt", "WebhookAppInstalled", "Artifacts",
-		"Ask", "Reviews", "DocumentVersion", "EventsAfter", "MessageBodiesSince", "Approval", "ApprovedVersionBefore",
-		"ArtifactChanges", "PlanDocument", "Handoff", "Whoami"}
+	reads := []string{"ListIssues", "ListChildren", "ParkedLabelled", "IssueRow", "IssueChildren", "IssueResults", "IssueResultsAt",
+		"WebhookAppInstalled", "Artifacts", "Ask", "Reviews", "DocumentVersion", "EventsAfter", "MessageBodiesSince", "Approval",
+		"ApprovedVersionBefore", "ArtifactChanges", "PlanDocument", "Handoff", "Whoami"}
 	listed := map[string]string{}
 	for _, read := range reads {
 		listed[read] = "the list of reads"

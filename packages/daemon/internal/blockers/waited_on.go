@@ -47,9 +47,11 @@ const ReadFanout = 25
 // awaiting_children, and every parent held before its retro, which an open Dispatch child holds
 // as well: the keys of record.LineFacts.RetroHolds, which holds an entry for each such parent
 // (record.RetroHeldParents) whatever holds it. A child filed under such an issue is in no mirror
-// row until a listing shows it, and the admission pass holds the issue's next start, stops the
-// phase under way, or holds its retro, the moment the mirror does, so the tick reads the children
-// of each of them whatever the number of keys (ReadPlan).
+// row until a read of Dispatch shows it, and the admission pass holds the issue's next start,
+// stops the phase under way, or holds its retro, the moment the mirror does, so the tick reads the
+// children of each of them whatever the number of keys (ReadPlan). parents also holds every issue
+// whose own first phase the children-first rule can hold (record.ChildrenFirstCandidates), whose
+// children that rule reads too, and comes out sorted.
 //
 // blocked is the same judgement as the keys, for the caller's foreign blocker log.
 func WaitedOn(ctx context.Context, tx pgx.Tx, store record.Store, project string, steps []record.DesignStep) (keys, parents []string, blocked []record.BlockedIssue, err error) {
@@ -87,7 +89,8 @@ func WaitedOn(ctx context.Context, tx pgx.Tx, store record.Store, project string
 			add(blocker)
 		}
 	}
-	parents = slices.AppendSeq(record.StartedParents(issues, facts.Owed), maps.Keys(facts.RetroHolds))
+	parents = slices.Concat(record.StartedParents(issues, facts.Owed), record.ChildrenFirstCandidates(issues, facts))
+	parents = slices.AppendSeq(parents, maps.Keys(facts.RetroHolds))
 	slices.Sort(parents)
 	parents = slices.Compact(parents)
 	for _, parent := range parents {
@@ -96,6 +99,9 @@ func WaitedOn(ctx context.Context, tx pgx.Tx, store record.Store, project string
 		}
 		for _, child := range facts.RetroHolds[parent].Open {
 			add(child)
+		}
+		for _, child := range facts.ChildWaits[parent].Open {
+			add(child.Key)
 		}
 	}
 	// Read each incomplete chain again to refresh the copy, including any stale links it holds.

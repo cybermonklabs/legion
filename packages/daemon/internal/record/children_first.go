@@ -196,8 +196,8 @@ func withoutHeldUnderAccepted(waits map[string]ChildWait, chains *Chains) map[st
 // ChildOpen says whether one Dispatch child of a parent still holds that parent's phase starts:
 // its own first phase (childWaits) and, once its phases started, every later one
 // (LineFacts.StartedParentWaits). It is read over two sources and no others: the status Dispatch
-// shows the child in, from the daemon's copy of the project's issues, and the daemon's own
-// record of the child, nil when it has never recorded one.
+// shows the child in, from the daemon's copy of Dispatch's issues, and the daemon's own record
+// of the child, nil when no daemon has recorded one.
 //
 //	| Dispatch status of the child       | daemon record of the child                                   | open? |
 //	| ---------------------------------- | ------------------------------------------------------------ | ----- |
@@ -247,12 +247,8 @@ func ChildOpen(child DispatchIssueRow, recorded *Issue) bool {
 // again each pass costs one pass when a row of the copy is stale, and the boot listing and the
 // controller tick both read Dispatch again and write each value a newer reading shows.
 //
-// The wait is only as complete as the copy is. A child in backlog or triage that the daemon has
-// never recorded reaches the copy only from a Dispatch listing of the whole project — the boot
-// read and the controller tick's re-read — because the daemon consumes the events of its own
-// project's issues and such a child has none it has applied. So a daemon that has not listed
-// since the child was filed does not see it, and the children-first wait is complete only from
-// the first boot listing after the child exists.
+// The wait is only as complete as the copy. A child of another project reaches the copy at the
+// controller tick, which lists the Dispatch children of each parent in every project.
 //
 // chains is the pass's one chain (LineFacts.Chains), or the engine's read for the parents it
 // judges (OpenChildWaits): the cycle's own walk of the parent chain reads it exactly as the line

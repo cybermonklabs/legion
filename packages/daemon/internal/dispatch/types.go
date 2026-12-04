@@ -17,6 +17,10 @@ import (
 // writes the daemon owns; callers preserve the order ListIssues returns when deciding admission.
 type Client interface {
 	ListIssues(ctx context.Context, project string, statuses []string) ([]IssueSummary, error)
+	// ListChildren is every issue whose Dispatch parent is parent, in any project, as summaries in
+	// Dispatch's order: a parent's children are not all of its own project, and the project
+	// listing names none of another. A summary carries no project; its key names it.
+	ListChildren(ctx context.Context, parent string) ([]IssueSummary, error)
 	// ParkedLabelled is the project's issues that carry LegionLabel and stand in one of
 	// ParkedStatuses, as Dispatch's listing answers them: the issues among which a person's approval
 	// can queue that person's handover, read with none of an issue's documents, asks or children.
@@ -66,6 +70,8 @@ type Client interface {
 	// PARENT_STATUS_CONFLICT the issues that hold the rule (Error.Issues). A Dispatch older than
 	// the route answers its router's 404 (NoRoute).
 	ChangeStatus(ctx context.Context, key string, change StatusChange) (StatusChangeResult, error)
+	// SetAcceptanceStatus writes retro or done with a sequence fence and refuses open foreign children.
+	SetAcceptanceStatus(ctx context.Context, write AcceptanceWrite) (Issue, error)
 	// ReleaseClaim clears the issue's Dispatch claim through DELETE
 	// /api/v1/issues/{key}/claim, as the daemon's own session. Dispatch answers 409
 	// ISSUE_CLAIMED when this caller may not release the holder, and 409 CLAIM_CONTENDED when
@@ -930,19 +936,53 @@ type Caller struct {
 }
 
 // Error is a non-success response from Dispatch. Code is empty only when the response did not
-// carry Dispatch's normal error body. Issues and Changed are the members a status write's refusal
-// adds to that body: Issues each issue a PARENT_STATUS_CONFLICT names, with its status, and
-// Changed the entries of the status-change steps that committed before the refusal, empty when
-// none did. Every other refusal carries neither. RetryAfter is the wait the answer's Retry-After
-// header asks for, in whole seconds as Dispatch writes it (a 409 KEY_IN_FLIGHT's), and zero for
-// an answer that names none.
+// carry Dispatch's normal error body. Issues and Changed report the blockers and the committed
+// steps of a status change. ForeignChildren reports the children of an acceptance refusal.
+// Echoed and Replayed identify Dispatch's keyed answers. RetryAfter is the requested retry delay.
 type Error struct {
-	Status     int
-	Code       string
-	Message    string
-	Issues     []ConflictIssue
-	Changed    []StatusChangeEntry
-	RetryAfter time.Duration
+	Status          int
+	Code            string
+	Message         string
+	Issues          []ConflictIssue
+	Changed         []StatusChangeEntry
+	ForeignChildren []ForeignChild
+	RetryAfter      time.Duration
+	Echoed          bool
+	Replayed        bool
+}
+
+// ForeignChild is one child that Dispatch names as holding an acceptance write: its key, its
+// project and the status it shows. A ForeignChildOpen refusal names its project; a
+// ParentStatusConflict refusal names none, and its key's project is taken.
+type ForeignChild struct {
+	Key     string `json:"key"`
+	Project string `json:"project"`
+	Status  string `json:"status"`
+}
+
+// ForeignChildOpen is Dispatch's own spelling of its refusal of an acceptance write
+// (HTTPClient.SetAcceptanceStatus) while a child of another project is open: any status but done
+// and icebox, as record.ChildOpen reads a child the daemon does not record
+// (packages/envoy/internal/dispatch/api/issue_parent.go, refuseOpenForeignChildren). No mechanism
+// shares a value between this module and Dispatch's, so the spellings change together.
+const ForeignChildOpen = "FOREIGN_CHILD_OPEN"
+
+// ForeignChildrenOpen is the children that err, Dispatch's refusal of an acceptance write, names
+// as holding it, and whether err is such a refusal: a 409 ForeignChildOpen, or a 409
+// ParentStatusConflict that names at least one child (a parent entry holds no child, so one that
+// names only the parent is no such refusal).
+func ForeignChildrenOpen(err error) ([]ForeignChild, bool) {
+	var refusal *Error
+	if !errors.As(err, &refusal) || refusal.Status != http.StatusConflict {
+		return nil, false
+	}
+	switch refusal.Code {
+	case ForeignChildOpen:
+		return refusal.ForeignChildren, true
+	case parentStatusConflictCode:
+		return refusal.ForeignChildren, len(refusal.ForeignChildren) > 0
+	}
+	return nil, false
 }
 
 // Missing says whether a Dispatch call failed because what it asked for is not there, as against

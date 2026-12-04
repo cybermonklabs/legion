@@ -185,12 +185,12 @@ func newUnreadRelease(t *testing.T, issues ...dispatch.Issue) *unreadRelease {
 	t.Helper()
 	u := &unreadRelease{h: newHarness(t), records: record.NewStore(), statuses: &statusRecorder{}, unread: &atomic.Bool{}}
 	u.unread.Store(true)
-	u.engine = workflow.New(u.records, workflow.Config{Project: testProject, Repositories: unreadRepositories{u.unread}, Steps: config.DesignGateOff.Steps()}, slog.New(slog.NewTextHandler(io.Discard, nil)))
+	u.engine = workflow.New(u.records, workflow.Config{Project: testDispatchProject, Repositories: unreadRepositories{u.unread}, Steps: config.DesignGateOff.Steps()}, slog.New(slog.NewTextHandler(io.Discard, nil)))
 	u.h.handler = NewServer("127.0.0.1", 8437, Options{
 		Steps:      config.DesignGateOff.Steps(),
-		Supervisor: u.h.supervisor, BootTokens: u.h.tokens, Project: testProject, OperatorToken: testOperatorToken,
+		Supervisor: u.h.supervisor, BootTokens: u.h.tokens, Project: testProject, DispatchProject: testDispatchProject, OperatorToken: testOperatorToken,
 		Controller: u.h.store, Grants: credential.New(nil), Pool: u.h.store.Pool(), Record: u.records,
-		Handlers: []intake.Handler{blockers.NewMirror(u.records, testProject), u.engine, admit.New(u.records, u.engine, 8, testProject, slog.New(slog.NewTextHandler(io.Discard, nil)))}, Dispatch: u.statuses,
+		Handlers: []intake.Handler{blockers.NewMirror(u.records, testDispatchProject), u.engine, admit.New(u.records, u.engine, 8, testDispatchProject, slog.New(slog.NewTextHandler(io.Discard, nil)))}, Dispatch: u.statuses,
 		RepositoryUnread: func(resolved string) bool { return resolved == "zeta/tools" && u.unread.Load() },
 		AwaitRecovery: func(repo, tree, child, _ string) bool {
 			if u.refuse.Load() {
@@ -200,13 +200,13 @@ func newUnreadRelease(t *testing.T, issues ...dispatch.Issue) *unreadRelease {
 			return true
 		},
 	}).Handler
-	u.h.recordIssue(record.Issue{Key: unreadRoot, Repo: "acme/widgets", DefaultBranch: "main", GitHubRepo: "acme/widgets", Tree: unreadRoot, Project: testProject, Title: unreadRoot, Phase: phase.Planning, Generation: 1, Status: "in_progress", HandedOver: true})
+	u.h.recordIssue(record.Issue{Key: unreadRoot, Repo: "acme/widgets", DefaultBranch: "main", GitHubRepo: "acme/widgets", Tree: unreadRoot, Project: testDispatchProject, Title: unreadRoot, Phase: phase.Planning, Generation: 1, Status: "in_progress", HandedOver: true})
 	if err := store.Transact(context.Background(), u.h.store.Pool(), func(ctx context.Context, tx pgx.Tx) error {
 		return u.records.PutSlot(context.Background(), tx, record.Slot{Issue: unreadRoot, Index: 0, AdmittedAt: time.Date(2026, 9, 23, 12, 0, 0, 0, time.UTC)})
 	}); err != nil {
 		t.Fatalf("seed the live tree: %v", err)
 	}
-	u.h.openTree(t, testProject, unreadRoot)
+	u.h.openTree(t, testDispatchProject, unreadRoot)
 	u.statuses.issues = map[string]dispatch.Issue{unreadRoot: {Key: unreadRoot, ResolvedRepo: "acme/widgets", Status: "in_progress"}}
 	for _, issue := range issues {
 		u.statuses.issues[issue.Key] = issue
@@ -233,26 +233,37 @@ func (u *unreadRelease) release(t *testing.T, wave ...string) {
 	}
 }
 
-// notices is the reason of every notice queued to the root's architect.
+// notices verifies the normal phase wait and returns the remaining notices unchanged.
+// The release assertions account for every remaining notice.
 func (u *unreadRelease) notices(t *testing.T) []string {
 	t.Helper()
-	var reasons []string
+	var reasons, waits []string
 	if err := store.Transact(context.Background(), u.h.store.Pool(), func(ctx context.Context, tx pgx.Tx) error {
-		rows, err := tx.Query(context.Background(), `select payload::text from outbox where issue = $1 and kind = 'notice' order by id`, unreadRoot)
+		rows, err := tx.Query(ctx, `select payload->>'kind', payload::text from outbox where issue = $1 and kind = 'notice' order by id`, unreadRoot)
 		if err != nil {
 			return err
 		}
 		defer rows.Close()
 		for rows.Next() {
-			var reason string
-			if err := rows.Scan(&reason); err != nil {
+			var kind, reason string
+			if err := rows.Scan(&kind, &reason); err != nil {
 				return err
 			}
-			reasons = append(reasons, reason)
+			if kind == string(workflow.AwaitingChildrenNoticeKind) {
+				waits = append(waits, reason)
+			} else {
+				reasons = append(reasons, reason)
+			}
 		}
 		return rows.Err()
 	}); err != nil {
 		t.Fatal(err)
+	}
+	if root := recordedChild(t, u.h, unreadRoot); root == nil || root.Phase != phase.AwaitingChildren {
+		t.Fatalf("%s = %+v, want it waiting for its open children", unreadRoot, root)
+	}
+	if len(waits) != 1 || !strings.Contains(waits[0], "holding the start of planning") {
+		t.Fatalf("phase-wait notices = %q, want one holding the start of planning", waits)
 	}
 	return reasons
 }

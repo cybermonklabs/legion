@@ -366,12 +366,8 @@ func TestAChainEndsAtAParentInAnotherProject(t *testing.T) {
 	})
 }
 
-// A child of another project is no child of the wait (R9 of dispatch://INFRA-3320), as a parent
-// of another project is no issue above it: the copy's children of a parent are those of the
-// parent's own project (Chains.Children, Store.HasDispatchChildren), so an open child of another
-// project holds none of the parent's phase starts (OpenChildWaits), while an open child of the
-// parent's own project, the control, does.
-func TestAChildInAnotherProjectIsNoChildOfTheWait(t *testing.T) {
+// A foreign child holds its parent's phase starts but does not join its ancestor's chain.
+func TestAChildInAnotherProjectHoldsTheWaitButNotTheChain(t *testing.T) {
 	ctx := context.Background()
 	st := migratedStore(t)
 	records := NewStore()
@@ -390,20 +386,20 @@ func TestAChildInAnotherProjectIsNoChildOfTheWait(t *testing.T) {
 	inTx(t, st, func(tx pgx.Tx) {
 		chains, err := ReadChains(ctx, tx, records, "LEGION", nil)
 		must(t, err)
-		if children := chains.Children(parent.Key); len(children) != 0 {
-			t.Errorf("the children of %s = %v, want none: %s is of another project", parent.Key, children, foreign.Key)
+		if children := chains.Children(parent.Key); len(children) != 1 || children[0].Key != foreign.Key {
+			t.Errorf("the children of %s = %v, want %s", parent.Key, children, foreign.Key)
 		}
-		for key, want := range map[string]bool{parent.Key: false, control.Key: true} {
-			has, err := records.HasDispatchChildren(ctx, tx, "LEGION", key)
+		for _, key := range []string{parent.Key, control.Key} {
+			has, err := records.HasDispatchChildren(ctx, tx, key)
 			must(t, err)
-			if has != want {
-				t.Errorf("whether %s has a Dispatch child = %t, want %t", key, has, want)
+			if !has {
+				t.Errorf("%s has no Dispatch child, want one", key)
 			}
 		}
 		waits, err := OpenChildWaits(ctx, tx, records, "LEGION", []Issue{parent, control})
 		must(t, err)
-		if wait, held := waits[parent.Key]; held {
-			t.Errorf("%s waits for %+v, want no wait: its one open child is of another project", parent.Key, wait.Open)
+		if open := waits[parent.Key].Open; len(open) != 1 || open[0].Key != foreign.Key {
+			t.Errorf("%s waits for %+v, want its open foreign child %s", parent.Key, open, foreign.Key)
 		}
 		if open := waits[control.Key].Open; len(open) != 1 || open[0].Key != own.Key {
 			t.Errorf("%s waits for %+v, want its open child %s", control.Key, open, own.Key)

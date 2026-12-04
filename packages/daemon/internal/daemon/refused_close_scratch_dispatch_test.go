@@ -11,6 +11,7 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/api"
 	"github.com/sjawhar/legion/daemon/internal/claim"
 	"github.com/sjawhar/legion/daemon/internal/dispatch"
+	"github.com/sjawhar/legion/daemon/internal/intake"
 	"github.com/sjawhar/legion/daemon/internal/phase"
 	"github.com/sjawhar/legion/daemon/internal/record"
 	"github.com/sjawhar/legion/daemon/internal/store"
@@ -24,12 +25,12 @@ const parentRuleRefusal = "outbox status write refused by Dispatch's parent stat
 // A close Dispatch refuses for a child made after the daemon's decision, while the close waited
 // in the outbox, changes nothing and is written again (R24 of dispatch://INFRA-3320), on the rig's
 // Dispatch with its parent status rule on, the setting under which Dispatch refuses a close at
-// all. The close is close_root's, held at its entry check (overrides.statusRowChecked) until the
-// person's child, filed under the root after the call answered, is in the daemon's copy:
+// all. The close follows a pull request merge, held at its entry check (overrides.statusRowChecked)
+// until the person's child, filed under the root after the merge, is in the daemon's copy:
 //
-//   - refused, the root stays in its phase, at its run and phase entry, with its claims, its slot
-//     and no production check, Dispatch still shows it in_progress, the outbox holds no close of
-//     it, and its architect is told the child Dispatch's refusal body names, with its status;
+//   - refused, the root stays in its phase, at its run and phase entry, with its claims, unchanged
+//     slot membership and no production check; Dispatch still shows it in_progress, no close of
+//     it remains in the outbox, and its architect is told the child Dispatch named and its status;
 //   - the person's done on that child, while a second child filed after the refusal stands open,
 //     writes nothing, since the pass that reads the done sees the second child open in the copy;
 //     the done of the second child is the first pass whose copy shows each child done, which
@@ -39,16 +40,13 @@ const parentRuleRefusal = "outbox status write refused by Dispatch's parent stat
 //     close again, and Dispatch takes it with the child open and no longer under the root.
 //
 // Apart from the refused closes, no status write the daemon queues in the test is refused.
-// close_root's close opens no production check when it lands either; the merge's close, which
-// opens one, is queued only once no child of the merged issue stands open
-// (TestAMergedIssueWaitsInMergingForEachChildNotDone).
 func TestARefusedCloseChangesNothingAndIsWrittenAgain(t *testing.T) {
 	t.Parallel()
 	r := newStopReturnRig(t)
 
 	t.Run("written again and taken at the first pass whose copy shows each child done", func(t *testing.T) {
-		root, grant := r.runningRoot("Plover marsh survey")
-		first := r.refusedClose(t, root, grant, "Plover nest count")
+		root, _ := r.runningRoot("Plover marsh survey")
+		first := r.refusedMergeClose(t, root, 42, "Plover nest count")
 		second := r.create(asPerson, "Plover egg census", map[string]any{"parent": root.Key})
 		r.quiet(second.Key)
 		r.setStatus(first.Key, "done")
@@ -69,8 +67,8 @@ func TestARefusedCloseChangesNothingAndIsWrittenAgain(t *testing.T) {
 	})
 
 	t.Run("written again and taken once a person unlinks the child, leaving it open", func(t *testing.T) {
-		root, grant := r.runningRoot("Avocet tide log")
-		child := r.refusedClose(t, root, grant, "Avocet feeding grounds")
+		root, _ := r.runningRoot("Avocet tide log")
+		child := r.refusedMergeClose(t, root, 43, "Avocet feeding grounds")
 		r.patch(child.Key, asPerson, map[string]any{"parent": nil})
 		r.quiet(child.Key)
 		r.closeTaken(t, root)
@@ -91,18 +89,40 @@ func TestARefusedCloseChangesNothingAndIsWrittenAgain(t *testing.T) {
 	}
 }
 
-// refusedClose is close_root's close of root, held at its entry check while the person files a
-// child titled title under root, released once the daemon's copy holds the child, so the pass
-// that applies the refusal reads it, and refused by Dispatch for that child. It reads what the
-// refusal leaves and answers the child.
-func (r *stopReturnRig) refusedClose(t *testing.T, root scratchIssue, grant func() string, title string) scratchIssue {
+// refusedMergeClose holds the merge's queued close of root at its entry check while the person
+// files a child under root. It releases the close once the copy holds the child, then reads what
+// Dispatch's refusal leaves and answers the child.
+func (r *stopReturnRig) refusedMergeClose(t *testing.T, root scratchIssue, number int, title string) scratchIssue {
 	t.Helper()
+	r.moveRecord(root.Key, phase.Merging)
 	before, fence := r.record(root.Key), r.fence(root.Key)
+	pr := record.PullRequest{State: record.PullRequestOpen, Issue: root.Key,
+		Repo: before.GitHubRepo, Number: number, Branch: claim.IssueBranch(root.Key),
+		Base: before.DefaultBranch, HeadSHA: "head"}
+	if err := store.Transact(t.Context(), r.pool, func(ctx context.Context, tx pgx.Tx) error {
+		return record.NewStore().PutPullRequest(ctx, tx, pr)
+	}); err != nil {
+		t.Fatalf("record the pull request of %s: %v", root.Key, err)
+	}
+	r.mu.Lock()
+	apply := r.apply
+	r.mu.Unlock()
 	r.checked.arm(closeRowOf(root.Key))
-	r.closeRoot(root.Key, grant, "the human decided no change is needed")
+	result, err := apply(t.Context(), "github", "merge:"+root.Key, intake.PullRequestMerged{
+		Repo: pr.Repo, Number: pr.Number, Base: pr.Base, HeadSHA: pr.HeadSHA, MergeSHA: "merge",
+	})
+	if err != nil || result.Refusal != nil {
+		t.Fatalf("apply the merge of %s: %+v, %v", root.Key, result.Refusal, err)
+	}
 	r.checked.reached(t, "the close's check")
 	child := r.create(asPerson, title, map[string]any{"parent": root.Key})
 	r.mirrored(child.Key, child.LastSeq)
+	// The child's event refreshes the admission view after moveRecord seeded merging.
+	r.quiet(child.Key)
+	admissionBefore, _ := settled(t, r.d, "show "+root.Key+" without an admission slot in merging", func(s api.State) bool {
+		return !slices.Contains(s.Admission.Active, root.Key)
+	})
+	hadSlot := slices.Contains(admissionBefore.Admission.Active, root.Key)
 	r.checked.release()
 	testwait.Eventually(t, "the daemon to apply Dispatch's refusal of the close of "+root.Key, func() bool {
 		pending := r.record(root.Key).PendingClose
@@ -122,8 +142,8 @@ func (r *stopReturnRig) refusedClose(t *testing.T, root scratchIssue, grant func
 	if stopped := r.stoppedClaims(root.Key); len(stopped) != 0 {
 		t.Fatalf("the refused close of %s stopped claims %v, want none", root.Key, stopped)
 	}
-	if state, body := settled(t, r.d, "answer the state after the refused close of "+root.Key, func(api.State) bool { return true }); !slices.Contains(state.Admission.Active, root.Key) {
-		t.Fatalf("%s holds no slot after the refused close, want its slot kept\nstate %s", root.Key, body)
+	if state, body := settled(t, r.d, "answer the state after the refused close of "+root.Key, func(api.State) bool { return true }); slices.Contains(state.Admission.Active, root.Key) != hadSlot {
+		t.Fatalf("the refused close of %s changed slot membership: before = %t\nstate %s", root.Key, hadSlot, body)
 	}
 	var check *record.ProductionCheck
 	if err := store.Transact(t.Context(), r.pool, func(ctx context.Context, tx pgx.Tx) error {
@@ -148,8 +168,8 @@ func (r *stopReturnRig) refusedClose(t *testing.T, root scratchIssue, grant func
 }
 
 // closeTaken waits until Dispatch shows root done by the daemon's close written again, and reads
-// the run's end: the close queued twice (close_root's and the pass's), the record at phase done,
-// the architect's claim retired and the slot given back.
+// the run's end: the close queued twice (on merge and after the refusal), the record at phase done,
+// the architect's claim retired and no slot held.
 func (r *stopReturnRig) closeTaken(t *testing.T, root scratchIssue) {
 	t.Helper()
 	awaitDispatchStatus(t, r.baseURL, root.Key, "done")
@@ -164,11 +184,11 @@ func (r *stopReturnRig) closeTaken(t *testing.T, root scratchIssue) {
 	testwait.Eventually(t, "the daemon to retire the architect of "+root.Key, func() bool {
 		return slices.Contains(r.stoppedClaims(root.Key), string(claim.RoleArchitect)+" retired")
 	})
-	settled(t, r.d, "give back the slot of "+root.Key, func(s api.State) bool { return !slices.Contains(s.Admission.Active, root.Key) })
+	settled(t, r.d, "end the run with no slot held by "+root.Key, func(s api.State) bool { return !slices.Contains(s.Admission.Active, root.Key) })
 	queued := slices.DeleteFunc(loggedLines(t, r.logs.String(), "workflow: the daemon's close of an issue is queued"), func(line map[string]any) bool {
 		return line["issue"] != root.Key
 	})
 	if len(queued) != 2 {
-		t.Fatalf("the daemon queued the close of %s %d times, want twice: close_root's and the pass's after the refusal: %v", root.Key, len(queued), queued)
+		t.Fatalf("the daemon queued the close of %s %d times, want twice: on merge and after the refusal: %v", root.Key, len(queued), queued)
 	}
 }

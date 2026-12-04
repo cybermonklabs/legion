@@ -406,9 +406,12 @@ An issue gets the label in one of three ways:
 A free slot stays free until an issue gets the label one of these ways: the controller never takes
 one on its own.
 
-A child issue needs no label: it starts once its parent is in Legion's work and the issue is
-`todo`, written by the architect's release or by you, and a label on it changes nothing. Taking the label
-off a waiting root takes it out of line; taking it off a running tree does not stop the tree.
+A child issue under a parent of its own project needs no label: it starts once its parent is in Legion's work and the issue is `todo`, written by the architect's release or by you.
+A label on that child changes nothing.
+An issue under a parent of another project is a root in its own project's admission line and runs only with its own `legion` label.
+The ancestor chain ends there without a `chain_unknown` hold.
+An open Dispatch child of another project still holds its parent's first or later phase.
+Taking the label off a waiting root takes it out of line; taking it off a running root does not stop its work.
 
 A root whose architect asked you a question and now waits only on your answer keeps its slot while
 it waits: once nothing else of its tree runs and the architect has taken the task it was last
@@ -441,8 +444,9 @@ wait on you is no reason for the controller to label or admit anything: a root y
 handed to Legion takes its place through the waiting line.
 
 A parked root waits on nobody. When you approve its spec, the daemon sets it to `todo` itself,
-whoever parked it, when the root keeps its `legion` label and has no parent. An approval on a root
-that has a parent, and one that Dispatch carries in your name from an earlier one, do not queue it.
+whoever parked it, when the root keeps its `legion` label and has no parent or a parent of another
+project. An approval on an issue whose parent is of its own project, and one that Dispatch carries
+in your name from an earlier one, do not queue it.
 Such an approval, a request for changes, and an answer or a reply on one of its asks go to the
 controller, which reads the decision. If the controller parked the root for a hold of its own, which
 it marks with a comment that begins `Parked by Legion while it waits on:`, and the decision gives

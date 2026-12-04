@@ -53,7 +53,7 @@ func (e *Engine) forgetSuperseded(ctx context.Context, tx pgx.Tx, issue string, 
 }
 
 // dropSupersededChanges deletes in tx each changes request of queued, on the cleared issue, that the
-// person's approval followed (Store.DropQueuedChanges), asked as its delivery would ask it
+// person's approval followed (Store.DropOutboxRows), asked as its delivery would ask it
 // (NoticeSuperseded) of the gates of the issue it was made on, read in one read (Store.GatesOf):
 // that is the cleared issue, since the clear reads the requests the outbox holds on that issue's
 // own key (record.QueuedChanges.Issue). It writes one line for each once tx commits, naming the
@@ -86,7 +86,7 @@ func (e *Engine) dropSupersededChanges(ctx context.Context, tx pgx.Tx, cleared s
 	if len(spent) == 0 {
 		return nil
 	}
-	return e.store.DropQueuedChanges(ctx, tx, spent)
+	return e.store.DropOutboxRows(ctx, tx, spent)
 }
 
 // publishEmptied queues in tx, due at now, one publication of the empty set of design-gate
